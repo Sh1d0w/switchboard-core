@@ -1,0 +1,15 @@
+{
+  "about": "One file's diff and the line numbers both sides give each code line: read by internal/core (patchSides) and the app's tests (DiffModel::parse), which must agree.",
+  "patch": "@@ -1,4 +1,4 @@ func main\n ctx1\n-old2\n-old3\n+new2\n+new3\n ctx4\n@@ -20,2 +20,3 @@\n c20\n+n21\n c21\n\\ No newline at end of file",
+  "rows": [
+    [1, 1, "ctx1"],
+    [2, 0, "old2"],
+    [3, 0, "old3"],
+    [0, 2, "new2"],
+    [0, 3, "new3"],
+    [4, 4, "ctx4"],
+    [20, 20, "c20"],
+    [0, 21, "n21"],
+    [21, 22, "c21"]
+  ]
+}

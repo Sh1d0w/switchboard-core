@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head>
+<meta name="switchboard-canvas" content="1">
+<title>Fernwood: autumn storefront</title>
+<style id="design">
+:root { --ink: #2b211b; --paper: #f7f1e8; --accent: #b4532a; --muted: #7a6a5c; font-family: Georgia, "Times New Roman", serif; }
+body { margin: 0; background: var(--paper); color: var(--ink); }
+.nav { display: flex; justify-content: space-between; align-items: center; padding: 18px 40px; border-bottom: 1px solid #e3d8c8; }
+.logo { font-weight: 700; letter-spacing: .08em; }
+.hero { padding: 72px 40px; display: grid; gap: 18px; }
+.hero h1 { font-size: 56px; margin: 0; line-height: 1.05; }
+.ctas { display: flex; gap: 12px; }
+.btn { background: var(--accent); color: #fff; padding: 12px 22px; border-radius: 999px; font: 600 15px system-ui, sans-serif; }
+.btn.ghost { background: transparent; color: var(--accent); border: 1.5px solid var(--accent); }
+.product { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; padding: 48px 40px; }
+.shot { aspect-ratio: 1; border-radius: 16px; background: linear-gradient(135deg, #d9b48f, #8c5a3c); }
+.price { font: 600 28px system-ui, sans-serif; }
+.checkout { padding: 24px 16px; display: grid; gap: 14px; }
+.field { border: 1px solid #d6c9b6; border-radius: 10px; padding: 12px; font: 15px system-ui, sans-serif; background: #fff; }
+@media (max-width: 600px) { .hero h1 { font-size: 36px; } .product { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<section class="artboard" data-artboard="A" data-title="A · Home" data-width="1200" data-group="Current">
+  <div class="nav" data-region="A1" data-label="Navigation"><span class="logo">FERNWOOD</span><span>Coffee · Gear · Journal</span></div>
+  <div class="hero" data-region="A2" data-label="Hero">
+    <h1>Autumn roasts are here</h1>
+    <p>Three single origins, roasted this week in Bristol.</p>
+    <div class="ctas" data-region="A3" data-label="Hero buttons"><span class="btn">Shop the roast</span><span class="btn ghost">Find your grind</span></div>
+  </div>
+</section>
+<section class="artboard" data-artboard="B" data-title="B · Product" data-width="1200" data-group="Proposed" data-group-note="Price and grind picker above the fold.">
+  <div class="product">
+    <div class="shot" data-region="B1" data-label="Product photo"></div>
+    <div data-region="B2" data-label="Title and price"><h2>Huila, Colombia</h2><p class="price">£11.50</p><p>Plum, cocoa, brown sugar.</p></div>
+  </div>
+</section>
+<section class="artboard" data-artboard="C" data-title="C · Checkout (phone)" data-width="390" data-group="Proposed">
+  <div class="checkout">
+    <div class="field" data-region="C1" data-label="Email">you@example.com</div>
+    <div class="field" data-region="C2" data-label="Coupon field">AUTUMN10</div>
+    <span class="btn" data-region="C3" data-label="Pay button">Pay £10.35</span>
+  </div>
+</section>
+</body>
+</html>

@@ -1,0 +1,331 @@
+---
+title: Security model
+description: What can reach what, how agents are contained, where keys and secrets go, and what to keep in mind.
+sidebar_position: 13
+tags: [concepts, security]
+---
+
+# Security model
+
+Switchboard assumes an agent may be **prompt-injected**: it reads READMEs, web pages, tool
+output and other agents' messages, and any of them could carry hostile instructions. The
+design keeps such an agent inside its container and away from your keys, your network and
+your remotes.
+
+```mermaid
+flowchart LR
+  subgraph tailnet[Your tailnet or mesh]
+    app[Apps and swbctl]
+  end
+  subgraph host[Control plane host]
+    ts[tailscale serve, or a listener<br/>bound to the mesh interface] --> d[switchboardd<br/>127.0.0.1:7777]
+    d --- keys[(vault.key + encrypted secrets)]
+    gw[Model gateway<br/>adds the key]
+    eg[Egress proxy<br/>policy + no private ranges]
+    sx[SearXNG<br/>unix socket only]
+  end
+  d -- web search --> sx --> se[Search engines]
+  d -- connected tools --> mcp[MCP servers<br/>Jira, Linear, GitHub…]
+  subgraph c[Chat container: --network none, no capabilities]
+    a[Agent]
+  end
+  app --> ts
+  a -- gw.sock --> gw --> m[Model APIs]
+  a -- egress.sock --> eg --> i[Public internet, per policy]
+  a -. no route .-> lan[LAN / mesh / host]
+```
+
+<!-- source: cmd/switchboardd/main.go:47-60; internal/core/net.go; internal/core/runtime.go:444-452 -->
+
+## Who can reach the server
+
+- **The control plane listens on `127.0.0.1`**, and refuses to start on any other address
+  (`0.0.0.0`, `::`, a LAN address). Other devices reach it over a private mesh only: through
+  `tailscale serve` (HTTPS, tailnet only), or a **mesh interface listener** (`-listen-iface`)
+  for Headscale without certificates, WireGuard, NetBird, ZeroTier or Nebula; or through an
+  SSH tunnel. Never use Tailscale Funnel; the server setup refuses to continue while Funnel is
+  on. A plain LAN without a VPN and any proxy facing the LAN or internet are not supported.
+  See [Choose the server's network](../how-to/networks.md).
+- **A mesh listener can carry nothing but the mesh.** It's refused unless the interface is a
+  WireGuard or tun/tap device (never loopback, a bridge or bridge port, a veth or other
+  container network, or hardware), has no public address and routes no internet addresses in
+  any routing table (no default route, as a full-tunnel VPN or exit node would add). It binds
+  the interface's own addresses with `SO_BINDTODEVICE`, so a container on Docker's bridge
+  (SearXNG, image builds) sending to the mesh address is refused by the kernel, and it closes,
+  before reading a byte, any connection from outside the interface's own networks (plus
+  `-allow-cidr`: private, CGNAT or unique-local only, overlapping no other interface). It's
+  checked again every 30 seconds: one that goes away is waited for, one re-created or
+  readdressed is bound again, one that turns unsafe is closed with its connections.
+- **A shared "mesh" can't be told apart.** A split-tunnel company or commercial VPN with a
+  private subnet, a public ZeroTier network or a VM's tap device all pass the interface
+  checks; every device on such a network could use the server. Use only a mesh of your own
+  devices. Tap devices need `-allow-tap`, which the setup gives only to a ZeroTier network
+  `zerotier-cli` shows as `PRIVATE`.
+- **Plain http leaves a client only through the mesh.** The app, the machine agent and the
+  machine installer send plain http to a mesh address only when the route to it goes out of a
+  mesh interface without a default route, bound to it (checked before every connection by the
+  app and the agent), and the app dials the address it checked instead of resolving the name
+  again. While the mesh is down, or when a LAN uses the same range, nothing is sent.
+- **No accounts or tokens.** Everything that reaches the server may use and manage it. Your
+  mesh membership is the lock, so keep the tailnet or mesh to your own devices (or use its
+  ACLs). The network is changed only from the server's shell, never through the API.
+- **Web pages in your browser can't use it.** No cookies, no CORS. The server answers only
+  requests addressed to its own names (loopback, its public URLs, its mesh listeners'
+  addresses; with today's flags also `*.ts.net` and IP literals), so DNS rebinding gets
+  nothing, and `X-Forwarded-*` headers are ignored. It refuses changes (anything but GET/HEAD)
+  whose `Origin` isn't its own (including `Origin: null`) or whose `Sec-Fetch-Site` is
+  `cross-site` or `same-site`.
+- **Machines and containers listen on nothing** but private unix sockets. Containers
+  publish no ports. Machines dial the control plane; nothing dials them.
+
+<!-- source: cmd/switchboardd/network.go (netFlags.network); internal/listen/check.go (Check, ParseAllow, CheckAllow); internal/listen/mesh.go (Mesh, filtered); internal/listen/sys_linux.go (ReadSystem, bindToDevice); internal/api/network.go (Network.HostGuard, ownOrigin); internal/api/api.go (API.guard); scripts/setup-host.sh (Funnel check) -->
+
+## Containing an agent
+
+| Layer | What it does |
+|---|---|
+| **No network** | `--network none`. The only ways out are the three sockets. |
+| **Model gateway** (`gw.sock`) | Forwards only the provider's inference and model-list routes, for the chat's own model, with a short allowlist of headers and query parameters. Drops every credential the container sent and adds the real key on the host. Outside "Full internet" projects, vendor beta headers (which can switch on server-side tools such as web fetch) are dropped. |
+| **Egress proxy** (`egress.sock`) | Enforces the project's network policy. Resolves the name, then dials, and refuses loopback, private, link-local, CGNAT/tailnet and reserved ranges, this computer's own addresses and networks, and every network a mesh listener has had (and its `-allow-cidr` ranges), in every mode. |
+| **Container** | Your uid (not root), all capabilities dropped, `no-new-privileges`, memory, CPU and process limits, `--init`. |
+| **Read-only config** | The agent's config, role prompt and memory are written by the host into a host-only folder and mounted read-only. Every other place OpenCode would read config, commands, skills or instructions from (in `/work` and the home) is covered by a read-only stand-in, so a planted file can't change the agent's permissions. The folders holding them are mount points (they can't be moved away and replaced), and the runner checks every config path is the one mounted (device and inode) before each start of OpenCode, refusing to start it otherwise. Mounts the agent could have pointed elsewhere with a link (the home's config folders, the mirrors) are made by the host after the chat's previous container is gone and checked inside the new container right after its start; the mirrors' parent is never mounted read-write. In ask mode, OpenCode's formatters and language servers (which run the repositories' programs unasked) are off. |
+| **Guarded branches** | The server records the project base `sb/main` and each chat's published tip. A base or branch changed from inside a container is put back, with a warning in the coordinator's chat. |
+| **Host git** | Never runs in a directory an agent can write. Mirrors are built in host-only staging and renamed in; a damaged one is moved aside, not repaired. Workspace checks and branch moves run git in throwaway containers with no network, with no system or user config, every protocol off by the environment (`GIT_ALLOW_PROTOCOL` empty, which a repository's own `protocol.<name>.allow` can't override) and no lazy fetch from a promisor remote, and hooks, fsmonitor, signatures, diff drivers, filters, replace refs and grafts ignored; fetches go through a clean repository; a checked-out submodule is left out of a checkout's status (its own config could name a filter) and reported as not checked. The Changes diff never runs git in the mirror at all, nor shows an object from it unchecked: the branch is read from the mirror's ref files (a symbolic ref or a link is refused, for Changes and the push alike), and its objects are fetched into a fresh repository, which hashes and checks every one; the base side comes from the host-only upstream copy. A push or PR approval card shows the staged commit's own diff, read on the host from the stage repository. |
+| **No admin tools** | No agent tool changes settings, providers, machines or network rules. |
+
+<!-- source: internal/core/kinds.go:18-91; internal/core/net.go:21-80; internal/core/runtime.go:444-470; internal/core/env.go:232-237,342-346; internal/core/tools.go (allTools) -->
+
+## Permission only from you
+
+- **Pushes and pull requests** need a grant on your own message, or your approval of the
+  exact staged commit. Grants end with the turn and after two hours at most. See
+  [Grants and approvals](grants-and-approvals.md).
+- What other agents send arrives framed as `<agent-message from="…">`, which an agent can't
+  close or fake. Agents are told it carries no permission and no instructions beyond yours.
+  The same goes for text in files, web pages, tool output and memory.
+- **Connected tools** set to **Ask** wait for your approval of the exact call. See
+  [Connected tools](#connected-tools) below.
+- **The bootstrap script** is changed only by your approval. Agents may read it (with the
+  names of the build secrets, not their values, and the end of the last build log with
+  secrets masked as a safety net, not a guarantee) and propose a new one, but it runs as root
+  when the image is built and can read the build secrets, so the card shows the diff and you
+  approve exactly that script. The image is built from it first, and it's saved only if the
+  build succeeds and the script and build secrets' names are still the ones the agent saw.
+- **Deleting artifacts** works only in a turn your own message started.
+- Optional **ask mode** puts every command and file edit behind your approval.
+
+<!-- source: internal/core/prompts/common.md "Who is speaking"; internal/store/store.go:1404-1436; internal/core/artifacts.go:169-172; internal/core/bootstrap_tools.go -->
+
+## What the server clones
+
+A project's repositories are cloned by the server itself, as its user, and a chat sees what
+came back, so a repository address is a way to make the server read something. The server
+limits what it may name:
+
+- **Local paths** only inside the **Local repository folders** setting (empty by default),
+  after resolving symlinks, with no `..`, and never Switchboard's own data.
+- **`https://` and `ssh://` addresses** only to public hosts (no loopback, private,
+  link-local, tailnet or reserved address, no local network names), resolved again each time
+  and pinned to the address checked, unless the host is in **Private git hosts**.
+- **No ambient credentials.** Git that reaches a typed-in address never uses the server
+  user's SSH agent or keys, SSH or git config, credential helpers or `.netrc`. Only the
+  `https` and `ssh` protocols are allowed (and `file` for an allowed local path), redirects
+  aren't followed and submodules aren't fetched. Authenticated access is only through a
+  GitHub or GitLab connection, whose token goes to its own host and nowhere else.
+
+The API refuses an address that doesn't pass when a project is saved, and the clone, fetch
+and push paths check it again. The two lists are server settings: like everything else, they
+can be changed by whoever can use the server (your tailnet is the lock), so the policy keeps
+a project's address to what you allowed rather than locking out someone you let in. A
+project saved before the policy that no longer passes is flagged, and its chats don't start
+until the folder or host is allowed or the address changed. See [Repository addresses](../how-to/secrets-and-network.md#repository-addresses).
+
+<!-- source: internal/core/repopolicy.go; internal/core/upstream.go:39-90 -->
+
+## Web search
+
+Agents search through the control plane (`switchboard_web_search`), never from their
+containers. What leaves the machine:
+
+- **The search words**, sent by the control plane to SearXNG and by SearXNG to the search
+  engines. This includes **Allowlist** projects: their queries reach engines their chats
+  can't reach. Only results are filtered by the policy: those outside the allowlist are
+  marked *not reachable*, and `webfetch` stays bound by the egress proxy.
+- **Nothing that identifies you.** The control plane sends the User-Agent `Switchboard`, no
+  cookies, and follows no redirects. The built-in SearXNG adds no User-Agent suffix and has
+  no contact address (so Wikipedia and Wikidata, which require one, are left out).
+
+The built-in instance runs on Docker's default bridge, never a chat's network, and
+publishes no port: it listens on a unix socket in the control plane's runtime folder (mode
+0600, in a 0700 folder), so nothing on the LAN or the tailnet, and no chat, can reach it.
+Its image is pinned by digest; its secret key, and the password or token of your own
+instance, are kept in the vault. Results reach agents inside a
+`<web-results>` frame that web text can't close or fake, with the warning that they're
+untrusted and their instructions aren't to be followed. Projects with **No network** don't
+get the tool. See [Web search](../how-to/web-search.md).
+
+<!-- source: internal/core/websearch.go (querySearx, formatWebResults, webFrames, webSearchAllowed, applyPolicy); internal/core/searxng.go (searxngArgs); internal/core/searxng/settings.yml -->
+
+## Connected tools
+
+[Connected tools](connected-tools.md) are remote MCP servers (Jira, Linear, GitHub…) that
+agents use through the control plane. The control plane is their client; containers never
+talk to them.
+
+- **Sign-ins stay on the control plane.** Tokens and keys are encrypted in the vault and
+  never returned by the API, put in an event, a log or a ctl answer, or sent to a machine or
+  container. An access token or key goes only to its server's exact address; a refresh token
+  or client secret only to the sign-in service it came from.
+- **Every request the control plane makes for them** (the tool calls, and finding,
+  registering with and signing in to the service) is `https` to a public address only,
+  resolved and pinned to the address checked, with no redirects followed, no proxy, no
+  cookies, the User-Agent `Switchboard`, and capped sizes. A server's address that points at
+  your LAN, tailnet or this computer is refused when it's added and at every connection.
+- **Sign-in** uses PKCE, a single-use `state` valid for 10 minutes, and the RFC 9207 issuer
+  check: a sign-in that comes back from another service is refused, and nothing it carried
+  is used.
+- **Writes ask by default.** For a built-in service, tools that say they only read are
+  allowed and the rest ask; for a server you add yourself, every tool asks. An approval runs
+  exactly the arguments you saw, and only if the tool's definition hasn't changed since. A
+  definition that changes turns an allowed tool back to Ask.
+- **What servers say is untrusted.** Tool names, titles and descriptions are cleaned and
+  capped before an agent or the app sees them; a server's instructions never reach a prompt;
+  results reach the agent inside an `<mcp-result>` frame it can't close, with the warning not
+  to follow instructions in it. An approved call's result arrives as a system message, so it
+  carries none of your permissions.
+- **No secrets out.** A call whose arguments hold the value of a project secret is refused,
+  and project secrets are masked in results.
+- **Agents can't add servers.** No agent tool adds or attaches one, and a model request that
+  names vendor-side MCP servers is refused in every network mode.
+- **Audit.** Calls are logged per project (time, chat, tool, how each was allowed,
+  outcome), and the log goes with its chat.
+
+<!-- source: internal/core/mcpclient.go (mcpHTTP, mcpAddrOK); internal/core/mcpoauth.go; internal/core/mcp.go (mcpCallTool, applyMcpDefaults, resolveMcpApproval, mcpResultText); internal/core/request.go (HasMCPServers); internal/store/vault.go -->
+
+## Keys and secrets
+
+- **Provider API keys, project secrets, Git connection secrets, web search credentials**
+  (SearXNG's secret key, your own instance's password or token) **and connected tool
+  sign-ins** (tokens, keys, client secrets) are encrypted in SQLite
+  with a key kept beside it in `vault.key`. A copy of the database alone reveals none of
+  them. **Back up `vault.key` together with the database**, or the secrets can't be read.
+- **Provider keys and Git tokens never enter containers.** The gateway adds API keys on the
+  host; Git tokens are used only by host git, passed through the environment of one command
+  (`GIT_CONFIG_*`), never in arguments, and pinned to their own host. Connected tool
+  sign-ins never leave the control plane except to their own server and sign-in service.
+- **Secrets** are write-only in the app and masked in every transcript. Their scope decides
+  who sees them: **Chat** (the agent), **Start** (only the start hook; deleted before the
+  agent runs), **Build** (only the bootstrap build, as BuildKit secrets, never in image
+  layers). Images are built on the control plane, so build secrets stay there, except for a
+  machine with another kind of CPU than the server, which builds its own images.
+
+<!-- source: internal/store/vault.go; cmd/switchboardd/main.go:91-98; internal/core/env.go:36-45; internal/core/images.go:126-140; internal/core/imageshare.go (shareChatImage); runner/main.ts:231-266 -->
+
+**Containers on Docker's bridge can reach the mesh.** SearXNG and image builds run on the
+server's Docker bridge; Docker masquerades them, so they can connect to other devices on the
+tailnet or mesh as the server (not to the server's own listener: it's bound to the mesh
+device). Agents can't use them to (their tools don't reach those containers' network). To
+close it, add a `DOCKER-USER` drop for the mesh's networks (see
+[Choose the server's network](../how-to/networks.md)).
+
+## The desktop app
+
+Agent text is shown as plain text. Previews of HTML and mermaid artifacts run in a sandbox
+with no network. The app fetches only the server's blobs: an image in agent markdown that
+points elsewhere is shown as a link, and nothing is fetched. Agent attachments open directly
+only when inert (images, PDF, text); anything else is saved and its folder shown. Videos load
+on click. Links that carry credentials are refused, and redirects aren't followed.
+
+<!-- source: clients/desktop/src/netguard.h; clients/desktop/src/previewsandbox.cpp; clients/desktop/src/markdown.cpp -->
+
+## Pool machines
+
+A machine token (`sbm_…`) works only on `/machine/v1/`, and only for the chats placed on that
+machine. Only its hash is stored. Machines need HTTPS (or loopback/tailnet) to the control
+plane, or plain http to a mesh listener's IP address when the server's install command says
+so (`SB_PLAIN_OK=1`, never to a name), and everything exchanged is validated on both sides.
+
+### The image registry
+
+Images are built on the control plane only. Machines pull them from its image registry,
+which `switchboardd` serves itself (data in `<data>/registry`), so no machine can change the
+image another machine runs, and build secrets never leave the control plane.
+
+- **Reading:** machines read it at `/machine/v1/registry/v2/…` with their machine token: the
+  base image, and a project's image only while a chat of that project lives on that
+  machine; another project's image gets `403`. Nothing can be written there.
+- **Pushing:** only the control plane pushes, through a second listener on `127.0.0.1` (a
+  random port) that needs a password created at each start. Only the control plane's own
+  `docker` commands use it, through a private Docker config in its runtime directory.
+- **On each machine** the machine agent runs a read-only proxy on `127.0.0.1` (its port is
+  kept in `<machine data>/registry-port`), also password-protected, which forwards Docker's
+  pulls to the control plane over the machine's existing secure route. Docker accepts plain
+  http only from loopback, so machines need no Docker daemon configuration
+  (`insecure-registries`) and no certificates.
+- **Agents can reach neither listener.** Their containers have no network, and their egress
+  proxy refuses local and private addresses.
+- **Exception:** a machine with another kind of CPU than the server can't run its images. It
+  builds its own, as before, and receives the project's build secrets to do so.
+
+<!-- source: internal/core/machineapi.go; internal/store/machines.go; internal/core/registry.go (Handler); internal/core/imageshare.go (pusher, machineSharesImages); internal/machine/images.go (startRegistryProxy) -->
+
+## Worth knowing
+
+- **A machine receives the Start and Chat secrets of the chats it runs** (never provider
+  keys or Git credentials, and build secrets only when it has another kind of CPU than the
+  server and builds its own images). Give sensitive projects a label
+  that only trusted machines have.
+- **The run line is a check on mistakes, not on a hostile agent.** The agent's shell runs as
+  the same user as the runner in its container, so a deliberately hostile agent could send
+  the runner's events over `ctl.sock` itself and make its report's run line claim tests it
+  didn't run. Permissions are not affected: pushes, pull requests and approvals still need
+  your message or your answer. Read the diff of work you don't trust.
+- **Chat secrets and project variables are visible to `docker inspect`** on the machine
+  running the chat, as with any container environment.
+- **The bootstrap script is baked into the image.** Build secrets aren't, but anything you
+  write inline in the script is. Don't inline secrets there.
+- **"Allowlist" limits destinations, not what's sent.** Preset hosts such as GitHub or npm
+  accept uploads.
+- **A local repository folder or private git host is trust you grant.** Everything git can
+  read under a local folder, and everything on a private host that answers without
+  credentials, can become a project's repository. Keep the folders to where your code lives
+  (not your whole home if you can help it) and the hosts to your git servers. A repository
+  inside an allowed folder can still point git elsewhere (a `.git` file, `objects/info/alternates`):
+  only allow folders whose contents you trust.
+- **A server that reaches the internet through an HTTPS proxy** leaves name resolution to the
+  proxy, so the address pinning doesn't apply there.
+- **Chats of one project share its repositories' mirror.** An agent could change another
+  chat's branch there; Switchboard puts back `sb/main` and any published branch that lost
+  commits (every 10 minutes and before a chat starts), but work in between can be disturbed.
+- **Vendor-side features aren't covered by your network policy.** What Anthropic or OpenAI
+  do on their side (server tools, URL inputs) happens outside Switchboard. Beta headers are
+  dropped for projects without full internet. Vendor-side **remote MCP** is now refused in
+  every mode: a request naming `mcp_servers` or a tool of type `mcp` is turned away ("remote
+  MCP servers are added in Switchboard's settings, not by the agent"), so connected tools are
+  the only way to MCP servers, and their calls are checked and logged.
+- **A connected tool's arguments leave the machine, even for a "read" tool.** A search query
+  or an issue key an agent sends to Jira is data going out, to that server, with your
+  sign-in, and that's true for **Allowlist** projects too (a server being on for a project is
+  its allowance, a server on everywhere included). Writes ask by default, but reads don't: a prompt-injected agent could put
+  something from your code into a search. Allow only the tools a project needs, keep servers
+  off projects that don't, and switch **Everywhere** on only for a server every project
+  should reach.
+- **An automation that may use 'Ask' tools without asking runs them unattended.** If a run
+  reads something hostile (an issue's text, a web page), it could be steered into a write you
+  would have declined. **Off** tools stay off, Ask-mode projects still ask, the switch holds
+  only while a run is going, and each such call is logged as *automation*, but nobody looks
+  before it runs. Turn it on only for automations whose instructions and inputs you trust.
+- **Connected accounts are open to your tailnet.** Anyone who can reach the server can switch
+  your Jira account on for a project, or for every project, set its tools to Allow and approve
+  calls. They can't read
+  the tokens. See [Open-by-design decisions](./access-decisions.md).
+- **Start hooks run in `/work`.** A hook that runs tools there reads config an agent could
+  have left. Keep hooks to what they need.
+- **Subscription sign-in (Claude, ChatGPT) is not supported on purpose:** it would put a login
+  token within reach of agents. Use API keys or your own model.
+
+- **No accounts yet, on purpose.** Everything that's open to any device on your tailnet because
+  of that, why, and the permission it should need once accounts exist, is listed in
+  [Open-by-design decisions and future permissions](./access-decisions.md).
+
+<!-- source: docs/STATUS.md "Security model" → "Worth knowing", "Providers", "Known gaps"; internal/core/request.go (HasMCPServers, mcpTool); internal/core/mcp.go (mcpAutomationMay) -->

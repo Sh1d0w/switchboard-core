@@ -1,0 +1,272 @@
+{
+ "query": "golang context cancellation",
+ "results": [
+  {
+   "url": "https://go.dev/doc/database/cancel-operations",
+   "title": "Canceling in-progress operations - The Go Programming Language",
+   "content": "Canceling database operations after a timeout You can use a Context to set a timeout or deadline after which an operation will be canceled. To derive a Context with a timeout or deadline, call context.WithTimeout or context.WithDeadline. Code in the following timeout example derives a Context and passes it into the sql.DB QueryContext method.",
+   "engine": "duckduckgo",
+   "engines": [
+    "duckduckgo",
+    "yahoo"
+   ],
+   "publishedDate": null,
+   "score": 4.0,
+   "category": "general"
+  },
+  {
+   "url": "https://golangbot.com/context-timeout-cancellation/",
+   "title": "Golang Context - Cancellation, Timeout and Propagation | golangbot.com",
+   "content": "Jul 8, 2026 · Learn how to cancel long running tasks in Go using context cancellation and timeout. This tutorial also teaches how to terminate outstanding web requests which were cancelled by the client.",
+   "engine": "duckduckgo",
+   "engines": [
+    "duckduckgo",
+    "yahoo",
+    "mojeek"
+   ],
+   "publishedDate": null,
+   "score": 2.5,
+   "category": "general"
+  },
+  {
+   "url": "https://www.sohamkamani.com/golang/context/",
+   "title": "How to Use Context in Golang (Deadlines, Cancellation, and Passing Values)",
+   "content": "Jul 5, 2023 · When we execute doSomething, we create a context and defer its cancellation, which means the context will cancel after doSomething finishes execution. We pass this same context to the doSomethingElse function, which may rely on the context provided to it.",
+   "engine": "duckduckgo",
+   "engines": [
+    "duckduckgo",
+    "yahoo",
+    "mojeek"
+   ],
+   "publishedDate": null,
+   "score": 2.25,
+   "category": "general"
+  },
+  {
+   "url": "https://stackoverflow.com/questions/52799280/context-confusion-regarding-cancellation",
+   "title": "go - Context confusion regarding cancellation - Stack Overflow",
+   "content": "Canceling this context releases resources associated with it, so code should call cancel as soon as the operations running in this Context complete. It's good to always call cancel () function right after the context declaration. doesn't matter whether it's also called within the goroutine.",
+   "engine": "duckduckgo",
+   "engines": [
+    "duckduckgo",
+    "yahoo",
+    "mojeek"
+   ],
+   "publishedDate": null,
+   "score": 2.125,
+   "category": "general"
+  },
+  {
+   "url": "https://golangtutorial.com/golang-context/",
+   "title": "Go Context Tutorial: Cancellation and Deadlines",
+   "content": "Jul 29, 2026 · Learn Go context with practical cancellation, timeout, HTTP request, and goroutine examples.",
+   "engine": "duckduckgo",
+   "engines": [
+    "duckduckgo",
+    "yahoo"
+   ],
+   "publishedDate": null,
+   "score": 2.0,
+   "category": "general"
+  },
+  {
+   "url": "http:///go/v1/AcDbk7Nkzuj9awr9jAHiFE0tS5HMIbiH4L35-YgMgL_nk3QFD6f3_3ILhhZANvEp8CM3RYlupHPWy2rMk5cidspUWIUHmuZkBoJeRkm87W_iMxSDDQ1QwxRK423tK59Lm6uN4e_k5YntSPX5hy6WGg4JeTdcnu4KRFFU6MMWTxqBEsHXSDkKyT6KeSh15WEIYeD_-FJauGe2kltjxfkrCg",
+   "title": "Canceling in-progress operations - The Go Programming Language",
+   "content": "You can use a Context to set a timeout or deadline after which an operation will be canceled.",
+   "engine": "brave",
+   "engines": [
+    "brave"
+   ],
+   "publishedDate": null,
+   "score": 1.0,
+   "category": "general"
+  },
+  {
+   "url": "https://communities.apple.com/fr/thread/254534225",
+   "title": "Régler par facture mobile sur iPhone - Communauté Apple",
+   "content": "Jan 7, 2023 · Un code de vérification va vous être envoyer par sms, si vous ne le recevez pas au bout de quelques minutes, cliquez …Read more",
+   "engine": "bing",
+   "engines": [
+    "bing"
+   ],
+   "publishedDate": null,
+   "score": 1.0,
+   "category": "general"
+  },
+  {
+   "url": "https://dave.cheney.net/2017/08/20/context-isnt-for-cancellation",
+   "title": "Context isn’t for cancellation | Dave Cheney",
+   "content": "Package context defines the Context type, which carries deadlines, cancelation signals, and other request-scoped values across API boundaries and ...",
+   "engine": "mojeek",
+   "engines": [
+    "mojeek"
+   ],
+   "publishedDate": null,
+   "score": 1.0,
+   "category": "general"
+  },
+  {
+   "url": "https://stackoverflow.com/questions/70042646/best-practices-on-go-context-cancelation-functions",
+   "title": "Best practices on go context cancelation functions - Stack ...",
+   "content": "Nov 20, 2021 · If you have a situation where you have multiple long-running operations (e.g., servers, connections, etc.) and you want to shut all of them down as soon as the first one stops, context cancellation is a reasonable way to do that.",
+   "engine": "duckduckgo",
+   "engines": [
+    "duckduckgo",
+    "yahoo"
+   ],
+   "publishedDate": null,
+   "score": 0.8,
+   "category": "general"
+  },
+  {
+   "url": "https://pkg.go.dev/context",
+   "title": "context package - context - Go Packages",
+   "content": "Nov 10, 2026 · When a Context is canceled, all Contexts derived from it are also canceled. The WithCancel, WithDeadline, and WithTimeout functions take a Context (the parent) and return a derived Context (the child) and a CancelFunc.",
+   "engine": "duckduckgo",
+   "engines": [
+    "duckduckgo",
+    "yahoo"
+   ],
+   "publishedDate": null,
+   "score": 0.5714285714285714,
+   "category": "general"
+  },
+  {
+   "url": "https://communities.apple.com/fr/thread/253750501",
+   "title": "Voir qui est connecté sur mon partage de… - Communauté Apple",
+   "content": "Mar 17, 2022 · Pour savoir avec combien de personnes tu la partages, va dans ton centre de contrôle et fais un appui long sur le …Read more",
+   "engine": "bing",
+   "engines": [
+    "bing"
+   ],
+   "publishedDate": null,
+   "score": 0.5,
+   "category": "general"
+  },
+  {
+   "url": "http:///go/v1/AcDbk7Nkzuj9awr9jAHiFE0tS5HMIbiH4L35-YgMggNY1LQyOPgTJz29jQyRKl4lU-xrzz43NmU1ABTgrfHdxWJhc1Hc8GXFuMPpmwoz4usc3RXbDPNgw-k2t319uAtRI9CsoviZ7joPANpnVmEpiOlNRREftJk4fLrqSjdsj0hN25YgA25IEtxOfeUD",
+   "title": "context package - context - Go Packages",
+   "content": "The WithCancel, WithDeadline, and WithTimeout functions take a Context (the parent) and return a derived Context (the child) and a CancelFunc. Calling the CancelFunc directly cancels the child and its children, removes the parent's reference to the child, and stops any associated timers.",
+   "engine": "brave",
+   "engines": [
+    "brave"
+   ],
+   "publishedDate": null,
+   "score": 0.3333333333333333,
+   "category": "general"
+  },
+  {
+   "url": "https://mobile-de.forumactie.com/f3-mobile-de",
+   "title": "Mobile DE",
+   "content": "3 days ago · We zijn gespecialiseerd in het beter vindbaar maken van Google's nieuwe Accelerated Mobile Pages die het meest …Read more",
+   "engine": "bing",
+   "engines": [
+    "bing"
+   ],
+   "publishedDate": null,
+   "score": 0.3333333333333333,
+   "category": "general"
+  },
+  {
+   "url": "https://golangnews.com/stories/2551-context-isnt-for-cancellation",
+   "title": "Context isn't for cancellation - Golang News",
+   "content": "That said it d be fine to separate out the concept of context for request-specific values and context for request timeouts or cancellation (which ...",
+   "engine": "mojeek",
+   "engines": [
+    "mojeek"
+   ],
+   "publishedDate": null,
+   "score": 0.3333333333333333,
+   "category": "general"
+  },
+  {
+   "url": "http:///go/v1/AcDbk7Nkzuj9awr9jAHiFE0tS5HMIbiH4L35-YgMg780B6b78Om31SwWiHjZSymbkb1XHpOBLsEdg-9zdFkqtLOdUpWPhu0l3y5UO-E93xGxNvf4NnAa6KH3g1iaI8Y01SD2N72UQ1j5P_TKYRY8BxaelT9Sdgf-6ls24-tUFRrWQT4Z3VyP19HsWivRUzD1GCqW43noNc8Z60fLdYhUVKp4CWPEw--QHGBBtW7KS9zKgBrnpN2s22BMtunxe-yTqDWinK1hSJ9_YBpeAkdMxXoJ",
+   "title": "Best practices on go context cancelation functions - Stack Overflow",
+   "content": "The article you link to gives a specific reason why passing around cancellation contexts can do things that are hard to reason about, but the more general principle is that you should try to separate coordination work (cancellation, spinning up goroutines) from the underlying work to be done (whatever function1 and function2 are doing) as much as possible.",
+   "engine": "brave",
+   "engines": [
+    "brave"
+   ],
+   "publishedDate": null,
+   "score": 0.25,
+   "category": "general"
+  },
+  {
+   "url": "https://communities.apple.com/fr/thread/255981494",
+   "title": "Réception code Apple suspect - Communauté Apple",
+   "content": "Feb 22, 2025 · Saisissez ce code pour confirmer la facturation via opérateur mobile comme mode de paiement pour les services …Read more",
+   "engine": "bing",
+   "engines": [
+    "bing"
+   ],
+   "publishedDate": null,
+   "score": 0.25,
+   "category": "general"
+  },
+  {
+   "url": "https://www.kelche.co/blog/go/golang-context/",
+   "title": "Golang Context (A Complete Guide)",
+   "content": "In the someFunc function, we are using the select statement to check if the context has been canceled. ... If the context is not canceled, the ...",
+   "engine": "mojeek",
+   "engines": [
+    "mojeek"
+   ],
+   "publishedDate": null,
+   "score": 0.25,
+   "category": "general"
+  },
+  {
+   "url": "https://communities.apple.com/fr/thread/256071733",
+   "title": "Code confirmation - Communauté Apple",
+   "content": "May 31, 2025 · Code confirmation On m’a envoyé exactement ce message : Ne partagez ce code avec personne. Saisissez ce code …Read more",
+   "engine": "bing",
+   "engines": [
+    "bing"
+   ],
+   "publishedDate": null,
+   "score": 0.2,
+   "category": "general"
+  }
+ ],
+ "answers": [],
+ "corrections": [],
+ "infoboxes": [],
+ "suggestions": [
+  "golang context",
+  "golang context timeout",
+  "golang context cancel multiple times",
+  "golang context cancellation rule",
+  "golang context cancel example",
+  "golang context cancellation string",
+  "golang context deadline",
+  "golang context canceled error",
+  "golang context cancellation in sap",
+  "golang context timeout vs deadline",
+  "golang check if context is cancelled",
+  "golang context cancellation request",
+  "golang context cancellation form",
+  "golang context cancellation diagram",
+  "golang context cancellation method",
+  "golang context done",
+  "golang context example",
+  "golang context cancellation example"
+ ],
+ "unresponsive_engines": [
+  [
+   "google",
+   "access denied"
+  ],
+  [
+   "qwant",
+   "access denied"
+  ],
+  [
+   "startpage",
+   "CAPTCHA"
+  ],
+  [
+   "yep",
+   "HTTP error"
+  ]
+ ]
+}

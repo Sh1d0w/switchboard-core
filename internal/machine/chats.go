@@ -1,0 +1,424 @@
+package machine
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"switchboard/internal/core"
+)
+
+// chat is a chat running here: its sockets and what's needed to serve them again.
+type chat struct {
+	saved    savedChat
+	mu       sync.Mutex // guards saved.Policy
+	servers  []*http.Server
+	starting bool // its container is being started (guarded by Agent.mu)
+}
+
+// savedChat is kept (on the tmpfs run dir) while a chat runs, so its sockets come back when
+// the agent restarts and the container keeps running. No secrets.
+type savedChat struct {
+	ThreadID  string         `json:"thread_id"`
+	ProjectID string         `json:"project_id"`
+	Branch    string         `json:"branch"`
+	Repos     []string       `json:"repos"`
+	Policy    core.NetPolicy `json:"policy"`
+}
+
+// skillsDir is this machine's copy of a project's skills, mounted at /sb/skills in its chats.
+func (a *Agent) skillsDir(projectID string) string {
+	return filepath.Join(a.DataDir, "projects", projectID, "skills")
+}
+
+func (a *Agent) paths(threadID, projectID string) core.ChatPaths {
+	td := filepath.Join(a.DataDir, "threads", threadID)
+	pd := filepath.Join(a.DataDir, "projects", projectID)
+	return core.ChatPaths{Work: filepath.Join(td, "work"), Home: filepath.Join(td, "home"), Cfg: filepath.Join(td, "cfg"),
+		Sock: filepath.Join(a.RunDir, "t", threadID), Runner: a.runnerDir, Memory: filepath.Join(pd, "memory"), Skills: a.skillsDir(projectID),
+		Repos: filepath.Join(pd, "repos"), Upstream: filepath.Join(pd, "upstream"),
+		Secrets: filepath.Join(a.RunDir, "s", threadID), EnvFile: filepath.Join(a.RunDir, "s", threadID+".env"),
+		Identity: a.identity, Cleaner: a.images.BaseTag(), Cache: filepath.Join(pd, "cache")}
+}
+
+func (a *Agent) specPath(threadID string) string {
+	return filepath.Join(a.RunDir, "specs", threadID+".json")
+}
+
+// checkSpec refuses a start whose names could reach outside this chat's directories.
+func checkSpec(s *core.ChatSpec) error {
+	switch {
+	case !validID(s.ThreadID) || !validID(s.ProjectID) || s.Image.ProjectID != s.ProjectID:
+		return fmt.Errorf("bad chat or project id")
+	case !core.ValidRef("refs/heads/" + s.Branch):
+		return fmt.Errorf("bad branch %q", s.Branch)
+	case s.Policy.Network != "open" && s.Policy.Network != "restricted" && s.Policy.Network != "none":
+		return fmt.Errorf("bad network policy")
+	case len(s.Repos) > 100:
+		return fmt.Errorf("too many repositories")
+	}
+	for _, r := range s.Repos {
+		if !validName(r) {
+			return fmt.Errorf("bad repository name %q", r)
+		}
+	}
+	for _, m := range []map[string]string{s.StartSecrets, s.Image.BuildSecrets} {
+		for k := range m {
+			if !envNameRe.MatchString(k) {
+				return fmt.Errorf("bad secret name %q", k)
+			}
+		}
+	}
+	for _, kv := range s.Env {
+		if k, _, _ := strings.Cut(kv, "="); !envNameRe.MatchString(k) {
+			return fmt.Errorf("bad variable name %q", k)
+		}
+	}
+	return nil
+}
+
+func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) error {
+	if err := checkSpec(spec); err != nil {
+		return err
+	}
+	if err := a.checkPull(spec.Pull, spec.ProjectID, false); err != nil {
+		return err
+	}
+	if err := a.checkPull(spec.Base, spec.ProjectID, true); err != nil {
+		return err
+	}
+	if !labelRe.MatchString(spec.ImageID) {
+		return fmt.Errorf("bad image label")
+	}
+	a.stop(spec.ThreadID) // a container left from before goes first (and its secrets with it)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	prog := &startProgress{a: a, threadID: spec.ThreadID}
+	switch { // its first step here, as the control plane shows it
+	case spec.Pull == nil: // (built here: a build reports itself, chatImage)
+	case a.mustPull(ctx, spec):
+		prog.report(core.PhasePulling, 0, 0)
+	default:
+		prog.report(core.PhaseWorkspace, 0, 0) // (again only after a download)
+	}
+	image, err := a.chatImage(withProgress(ctx, prog), spec, a.buildLog(spec.ProjectID))
+	if err != nil {
+		return err
+	}
+	prog.report(core.PhaseWorkspace, 0, 0)
+	if err := a.syncProject(ctx, spec.ProjectID, spec.Repos); err != nil {
+		return err
+	}
+	if err := a.syncMemory(ctx, spec.ProjectID); err != nil {
+		return err
+	}
+	if err := a.syncSkills(ctx, spec.ProjectID); err != nil { // (a server from before skill folders has none to give)
+		log.Printf("skills of %s: %v", spec.ProjectID, err)
+	}
+	paths := a.paths(spec.ThreadID, spec.ProjectID)
+	if err := core.WriteChatFiles(spec, paths); err != nil {
+		return err
+	}
+	defer os.Remove(paths.EnvFile)
+	saved := savedChat{ThreadID: spec.ThreadID, ProjectID: spec.ProjectID, Branch: spec.Branch, Repos: spec.Repos, Policy: spec.Policy}
+	if err := a.serve(saved, true); err != nil {
+		return err
+	}
+	// (stop removed this machine's container; one it couldn't see must not get a twin)
+	if err := core.RemoveChatContainer(ctx, spec.ThreadID, a.hostLabel(), paths.Work); err != nil {
+		a.stop(spec.ThreadID)
+		return err
+	}
+	want, err := core.ChatMountWants(spec, paths)
+	if err != nil {
+		a.stop(spec.ThreadID)
+		return err
+	}
+	paths.Container = core.ChatContainerName(ctx, spec.ThreadID, a.hostLabel()) // (another host's may have sb-<thread>)
+	if _, err := core.Docker(ctx, core.ContainerArgs(spec, paths, a.hostLabel(), image, a.uid, a.gid)...); err != nil {
+		a.stop(spec.ThreadID)
+		return err
+	}
+	if err := core.VerifyChatMounts(ctx, paths.Container, want); err != nil { // (mountcheck.go)
+		a.stop(spec.ThreadID)
+		return err
+	}
+	if err := a.save(saved); err != nil {
+		a.stop(spec.ThreadID)
+		return err
+	}
+	a.mu.Lock()
+	if ch := a.chats[spec.ThreadID]; ch != nil {
+		ch.starting = false
+	}
+	a.mu.Unlock()
+	return nil
+}
+
+// stop removes a chat's container, sockets and secrets (its workspace stays).
+func (a *Agent) stop(threadID string) {
+	a.mu.Lock() // let go first: from now on it isn't reported running
+	ch := a.chats[threadID]
+	delete(a.chats, threadID)
+	a.mu.Unlock()
+	// this machine's container only: a control plane (or another machine) on the same Docker
+	// keeps its own container of the chat
+	p := a.paths(threadID, "")
+	if err := core.RemoveChatContainer(context.Background(), threadID, a.hostLabel(), p.Work); err != nil {
+		log.Printf("stopping chat %s: %v", threadID, err)
+	}
+	if ch != nil {
+		for _, s := range ch.servers {
+			s.Close()
+		}
+	}
+	_ = os.RemoveAll(p.Sock)
+	_ = os.RemoveAll(p.Secrets)
+	_ = os.Remove(a.specPath(threadID))
+}
+
+func (a *Agent) save(s savedChat) error {
+	if err := os.MkdirAll(filepath.Dir(a.specPath(s.ThreadID)), 0o700); err != nil {
+		return err
+	}
+	b, _ := json.Marshal(s)
+	tmp := a.specPath(s.ThreadID) + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, a.specPath(s.ThreadID))
+}
+
+// setPolicy applies a project's network policy to its running chats, now and after a restart.
+func (a *Agent) setPolicy(projectID string, policy core.NetPolicy) {
+	a.mu.Lock()
+	var chats []*chat
+	for _, ch := range a.chats {
+		if ch.saved.ProjectID == projectID {
+			chats = append(chats, ch)
+		}
+	}
+	a.mu.Unlock()
+	for _, ch := range chats {
+		ch.mu.Lock()
+		ch.saved.Policy = policy
+		s := ch.saved
+		ch.mu.Unlock()
+		if err := a.save(s); err != nil {
+			log.Printf("policy for %s: %v", s.ThreadID, err)
+		}
+	}
+}
+
+// reattach serves the chats whose containers outlived the agent, with fresh memory and
+// repositories (which also tells it what the control plane has).
+func (a *Agent) reattach(ctx context.Context, running map[string]bool) {
+	projects := map[string][]string{}
+	for id := range running {
+		a.mu.Lock()
+		_, live := a.chats[id]
+		a.mu.Unlock()
+		if live || !validID(id) {
+			continue
+		}
+		var s savedChat
+		b, err := os.ReadFile(a.specPath(id))
+		if err != nil || json.Unmarshal(b, &s) != nil || s.ThreadID != id || !validID(s.ProjectID) {
+			a.stop(id) // nothing to serve it with
+			continue
+		}
+		if err := a.serve(s, false); err != nil {
+			log.Printf("reattach %s: %v", id, err)
+			continue
+		}
+		projects[s.ProjectID] = s.Repos
+	}
+	for pid, repos := range projects {
+		if err := a.syncMemory(ctx, pid); err != nil {
+			log.Printf("memory of %s: %v", pid, err)
+		}
+		if err := a.syncSkills(ctx, pid); err != nil {
+			log.Printf("skills of %s: %v", pid, err)
+		}
+		if err := a.syncProject(ctx, pid, repos); err != nil {
+			log.Printf("repositories of %s: %v", pid, err)
+		}
+	}
+}
+
+// serve opens a chat's three sockets.
+func (a *Agent) serve(s savedChat, starting bool) error {
+	ch := &chat{saved: s, starting: starting}
+	dir := a.paths(s.ThreadID, s.ProjectID).Sock
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	target, _ := url.Parse(a.Server + "/machine/v1/t/" + s.ThreadID + "/gw")
+	gw := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme, pr.Out.URL.Host = target.Scheme, target.Host
+			pr.Out.URL.Path = target.Path + pr.In.URL.Path
+			pr.Out.URL.RawPath = ""
+			pr.Out.Host = target.Host
+			pr.Out.Header.Set("Authorization", "Bearer "+a.Token)
+		},
+		Transport:     a.client.Transport,
+		FlushInterval: -1,
+	}
+	egress := core.NewEgressProxy(func() (core.NetPolicy, error) {
+		ch.mu.Lock()
+		defer ch.mu.Unlock()
+		return ch.saved.Policy, nil
+	}, func(host, reason string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _, _ = a.post(ctx, "/machine/v1/t/"+s.ThreadID+"/egress", map[string]string{"host": host, "reason": reason}, nil)
+	})
+	for name, h := range map[string]http.Handler{"gw.sock": gw, "ctl.sock": a.ctl(s), "egress.sock": egress} {
+		path := filepath.Join(dir, name)
+		_ = os.Remove(path)
+		ln, err := net.Listen("unix", path)
+		if err != nil {
+			for _, srv := range ch.servers {
+				srv.Close()
+			}
+			return err
+		}
+		_ = os.Chmod(path, 0o600)
+		srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second}
+		ch.servers = append(ch.servers, srv)
+		go func() { _ = srv.Serve(ln) }()
+	}
+	a.mu.Lock()
+	a.chats[s.ThreadID] = ch
+	a.mu.Unlock()
+	return nil
+}
+
+// ctl forwards the runner's control API as resumable calls. The control plane reads the
+// chat's branch for its tools (push_branch, report) and when a turn ends, so it's sent first;
+// other chats' work (a helper's branch to merge) arrives with prompts and messages.
+func (a *Agent) ctl(s savedChat) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sha, ok := strings.CutPrefix(r.URL.Path, "/attachments/"); ok && r.Method == http.MethodGet {
+			a.attachment(w, r, s.ThreadID, sha)
+			return
+		}
+		if r.URL.Path == "/secrets-read" { // the start hook has read them: they go (here, where they are)
+			core.EmptyDir(a.paths(s.ThreadID, s.ProjectID).Secrets)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		// the control plane takes 128 MB of JSON; this is base64 in there
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 90<<20))
+		if err != nil {
+			http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		isTool := r.URL.Path == "/tool"
+		if isTool || (r.URL.Path == "/events" && bytes.Contains(body, []byte(`"run_finished"`))) {
+			if err := a.pushBranch(r.Context(), s); err != nil {
+				log.Printf("chat %s: sending its branch: %v", s.ThreadID, err)
+			}
+		}
+		res, status := a.call(r.Context(), s.ThreadID, r, body)
+		if status != http.StatusOK {
+			if r.Context().Err() == nil {
+				http.Error(w, "control plane unreachable", status)
+			}
+			return
+		}
+		if (r.URL.Path == "/next" && bytes.Contains(res.Body, []byte(`"type":"prompt"`))) ||
+			(isTool && bytes.Contains(body, []byte(`"wait_for_messages"`))) {
+			if err := a.syncProject(r.Context(), s.ProjectID, s.Repos); err != nil {
+				log.Printf("chat %s: syncing: %v", s.ThreadID, err)
+			}
+		}
+		if res.ContentType != "" {
+			w.Header().Set("Content-Type", res.ContentType)
+		}
+		w.WriteHeader(res.Status)
+		_, _ = w.Write(res.Body)
+	})
+}
+
+type callResult struct {
+	Status      int    `json:"status"`
+	ContentType string `json:"content_type"`
+	Body        []byte `json:"body"`
+}
+
+// call makes one resumable call: asked again until the control plane has the answer.
+// Refusals (400, 404, 413) are final; the rest may pass (403 while the control plane takes
+// this chat back after a restart). A runner that gives up withdraws it.
+func (a *Agent) call(ctx context.Context, threadID string, r *http.Request, body []byte) (callResult, int) {
+	id := make([]byte, 12)
+	_, _ = rand.Read(id)
+	c := map[string]any{"id": hex.EncodeToString(id), "method": r.Method, "path": r.URL.RequestURI(),
+		"content_type": r.Header.Get("Content-Type"), "body": body}
+	path := "/machine/v1/t/" + threadID + "/call"
+	var res callResult
+	for tries := 0; ; tries++ {
+		cctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+		status, _, err := a.post(cctx, path, c, &res)
+		cancel()
+		switch {
+		case ctx.Err() != nil:
+			wctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_, _, _ = a.post(wctx, path, map[string]any{"id": c["id"], "cancel": true}, nil)
+			cancel()
+			return res, http.StatusServiceUnavailable
+		case err == nil && status == http.StatusOK:
+			return res, http.StatusOK
+		case err == nil && status == http.StatusAccepted:
+			tries = 0 // running there: ask again
+			continue
+		case status == http.StatusBadRequest || status == http.StatusNotFound || status == http.StatusRequestEntityTooLarge:
+			return res, status
+		case tries >= 20:
+			return res, http.StatusBadGateway
+		}
+		sleep(ctx, 3*time.Second)
+	}
+}
+
+// buildLog batches image build output to the control plane (the project's build log).
+type buildLog struct {
+	a     *Agent
+	pid   string
+	lines []string
+	last  time.Time
+}
+
+func (a *Agent) buildLog(pid string) *buildLog { return &buildLog{a: a, pid: pid} }
+
+func (l *buildLog) add(line string) {
+	l.lines = append(l.lines, line)
+	if len(l.lines) >= 50 || time.Since(l.last) > time.Second {
+		l.flush()
+	}
+}
+
+func (l *buildLog) flush() {
+	if len(l.lines) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, _, _ = l.a.post(ctx, "/machine/v1/p/"+l.pid+"/log", map[string]any{"lines": l.lines}, nil)
+	l.lines, l.last = nil, time.Now()
+}

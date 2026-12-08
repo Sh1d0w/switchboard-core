@@ -1,0 +1,136 @@
+package core
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"switchboard/images"
+	"switchboard/runner"
+)
+
+// The runner and the base image's build context are compiled into the binary and written
+// out at start, so a machine needs nothing but the binary.
+
+// ProtocolVersion changes when the control plane and machines stop understanding each other.
+const ProtocolVersion = 3 // 2: images come from the control plane's registry; 3: consult agents (consult_config)
+
+// Version identifies this build's runner, base image and protocol: a machine and its control
+// plane must match.
+var Version = assetsHash(true, runner.Files, images.Files)
+
+// RunnerVersion identifies this build's runner alone. Chat containers are labelled with the
+// one they were started with (switchboard.runner): one adopted after an upgrade that runs an
+// older runner is restarted when its chat is next given work (ctl.go).
+var RunnerVersion = assetsHash(false, runner.Files)
+
+func assetsHash(protocol bool, files ...fs.FS) string {
+	h := sha256.New()
+	if protocol {
+		h.Write([]byte{ProtocolVersion})
+	}
+	for _, f := range files {
+		var names []string
+		_ = fs.WalkDir(f, ".", func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				names = append(names, p)
+			}
+			return nil
+		})
+		sort.Strings(names)
+		for _, n := range names {
+			b, _ := fs.ReadFile(f, n)
+			h.Write([]byte(n + "\x00"))
+			h.Write(b)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
+}
+
+// WriteAssets makes sure this version's runner and images/ are under dir/<Version> and
+// returns their paths. A version's directory is written once and never changed, since
+// running containers mount the runner; other versions go once a week old.
+func WriteAssets(dir string) (runnerDir, imagesDir string, err error) {
+	final := filepath.Join(dir, Version)
+	runnerDir, imagesDir = filepath.Join(final, "runner"), filepath.Join(final, "images")
+	if _, err := os.Stat(filepath.Join(final, ".complete")); err == nil {
+		pruneAssets(dir)
+		return runnerDir, imagesDir, nil
+	}
+	defer pruneAssets(dir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", "", err
+	}
+	tmp, err := os.MkdirTemp(dir, ".new-")
+	if err != nil {
+		return "", "", err
+	}
+	defer os.RemoveAll(tmp)
+	for _, x := range []struct {
+		src fs.FS
+		dst string
+	}{{runner.Files, filepath.Join(tmp, "runner")}, {images.Files, filepath.Join(tmp, "images")}} {
+		err := fs.WalkDir(x.src, ".", func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			out := filepath.Join(x.dst, p)
+			if d.IsDir() {
+				return os.MkdirAll(out, 0o755)
+			}
+			b, err := fs.ReadFile(x.src, p)
+			if err != nil {
+				return err
+			}
+			mode := fs.FileMode(0o644)
+			if strings.HasPrefix(p, "bin/") { // the runner's commands (bin/git: runner/guests.ts agentPath)
+				mode = 0o755
+			}
+			return os.WriteFile(out, b, mode)
+		})
+		if err != nil {
+			return "", "", err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tmp, ".complete"), nil, 0o644); err != nil {
+		return "", "", err
+	}
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		return "", "", err
+	}
+	_ = os.RemoveAll(final) // an incomplete earlier attempt
+	if err := os.Rename(tmp, final); err != nil {
+		return "", "", err
+	}
+	return runnerDir, imagesDir, nil
+}
+
+// pruneAssets removes versions replaced over a week ago (they may still serve containers
+// started before: a version's week starts when another one takes over), and unfinished
+// writes.
+func pruneAssets(dir string) {
+	_ = os.Remove(filepath.Join(dir, Version, ".superseded")) // in use again
+	entries, _ := os.ReadDir(dir)
+	for _, d := range entries {
+		path := filepath.Join(dir, d.Name())
+		marker := filepath.Join(path, ".superseded")
+		if d.IsDir() && d.Name() != Version && !strings.HasPrefix(d.Name(), ".") && !exists(marker) {
+			_ = os.WriteFile(marker, nil, 0o644)
+			continue
+		}
+		if strings.HasPrefix(d.Name(), ".new-") {
+			if fi, err := d.Info(); err == nil && time.Since(fi.ModTime()) > 24*time.Hour {
+				_ = os.RemoveAll(path)
+			}
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(path, ".superseded")); err == nil && d.Name() != Version && time.Since(fi.ModTime()) > 7*24*time.Hour {
+			_ = os.RemoveAll(path)
+		}
+	}
+}

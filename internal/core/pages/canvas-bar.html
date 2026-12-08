@@ -1,0 +1,16 @@
+<div id="bar">
+  <span id="tools" role="group" aria-label="Tool">
+    <button id="toolPan" aria-pressed="true" aria-label="Move (H)"><svg viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></svg><span class="tip">Move <kbd>H</kbd></span></button>
+    <button id="toolComment" aria-pressed="false" aria-label="Comment (C)"><svg viewBox="0 0 24 24"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="M12 8v6"/><path d="M9 11h6"/></svg><span class="tip">Comment <kbd>C</kbd></span></button>
+  </span>
+  <span class="sep"></span>
+  <span id="tabs"></span>
+  <label id="pickWrap" title="Go to an artboard"><select id="boardPick" aria-label="Artboard"></select><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></label>
+  <span class="spacer"></span>
+  <button id="zoomOut" title="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+  <span id="zoom">100%</span>
+  <button id="zoomIn" title="Zoom in"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+  <button id="fitAll" title="Fit all artboards"><svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg><span class="lbl">Fit</span></button>
+  <span class="sep" id="fbSep"></span>
+  <button id="fbToggle" aria-pressed="false" title="Feedback"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span class="lbl">Feedback</span> <b id="count"></b></button>
+</div>

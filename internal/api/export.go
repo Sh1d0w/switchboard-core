@@ -1,0 +1,101 @@
+package api
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+	"slices"
+	"strconv"
+	"time"
+
+	"switchboard/internal/store"
+)
+
+// exportFilter reads ?from=&to= (unix ms, both needed) and the repeatable ?project= and
+// ?model= of the export routes.
+func exportFilter(r *http.Request) (store.ExportFilter, error) {
+	q := r.URL.Query()
+	from, err1 := strconv.ParseInt(q.Get("from"), 10, 64)
+	to, err2 := strconv.ParseInt(q.Get("to"), 10, 64)
+	if err1 != nil || err2 != nil || from < 0 || to <= 0 {
+		return store.ExportFilter{}, fmt.Errorf("from and to: unix milliseconds")
+	}
+	if from > to {
+		return store.ExportFilter{}, fmt.Errorf("from is after to")
+	}
+	return store.ExportFilter{From: from, To: to, Projects: nonEmpty(q["project"]), Models: nonEmpty(q["model"])}, nil
+}
+
+func nonEmpty(xs []string) []string {
+	return slices.DeleteFunc(slices.Clone(xs), func(s string) bool { return s == "" })
+}
+
+type exportCount struct {
+	ID    string `json:"id"`
+	Chats int    `json:"chats"`
+}
+
+func (a *API) exportRoutes(h func(string, func(http.ResponseWriter, *http.Request) error)) {
+	// What an export with these filters holds ({chats, events, requests}), and the projects and models
+	// active in the range whatever the filters (with their chat counts), to pick from.
+	h("GET /api/v1/export/preview", func(w http.ResponseWriter, r *http.Request) error {
+		f, err := exportFilter(r)
+		if err != nil {
+			return err
+		}
+		all, err := a.st.ExportChats(store.ExportFilter{From: f.From, To: f.To})
+		if err != nil {
+			return err
+		}
+		var chats, events, requests int
+		projects, models := []exportCount{}, []exportCount{}
+		bump := func(list *[]exportCount, id string) {
+			for i := range *list {
+				if (*list)[i].ID == id {
+					(*list)[i].Chats++
+					return
+				}
+			}
+			*list = append(*list, exportCount{ID: id, Chats: 1})
+		}
+		for _, c := range all {
+			bump(&projects, c.ProjectID)
+			for _, m := range c.Models {
+				bump(&models, m)
+			}
+		}
+		picked := all
+		if len(f.Projects) > 0 || len(f.Models) > 0 { // (the export's own query: the counts can't drift from it)
+			if picked, err = a.st.ExportChats(f); err != nil {
+				return err
+			}
+		}
+		for _, c := range picked {
+			chats++
+			events += c.Events
+			requests += c.Requests
+		}
+		writeJSON(w, 200, map[string]any{"chats": chats, "events": events, "requests": requests, "projects": projects, "models": models})
+		return nil
+	})
+	// The chats as a zip of events.jsonl files (core/export.go) and a manifest, streamed as it's made.
+	h("GET /api/v1/export", func(w http.ResponseWriter, r *http.Request) error {
+		f, err := exportFilter(r)
+		if err != nil {
+			return err
+		}
+		name := fmt.Sprintf("switchboard-export-%s-%s.zip", time.UnixMilli(f.From).UTC().Format("20060102"), time.UnixMilli(f.To).UTC().Format("20060102"))
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+		w.Header().Set("Cache-Control", "no-store")
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{}) // (a big export takes a while)
+		w.WriteHeader(200)
+		if err := a.e.Export(w, f); err != nil {
+			// Past the header the status can't change: the connection is cut instead, so the
+			// client sees a failed download, not a short zip it would keep.
+			log.Printf("export: %v", err)
+			panic(http.ErrAbortHandler)
+		}
+		return nil
+	})
+}

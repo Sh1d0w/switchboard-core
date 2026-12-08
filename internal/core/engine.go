@@ -1,0 +1,465 @@
+// Package core is the Switchboard engine: it owns projects, threads, containers,
+// the per-thread unix sockets (LLM gateway + runner control), agent messaging,
+// memory and artifacts. In local mode the control plane and the machine daemon
+// are the same process; the boundary between them is the runner control socket.
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"switchboard/internal/store"
+)
+
+type Config struct {
+	DataDir   string // durable state: db, memory, workspaces, blobs
+	RunDir    string // tmpfs: sockets and start-only secrets (keep the path short)
+	RunnerDir string // host path of the runner source, mounted read-only into containers
+	ImagesDir string // host path of images/ (base Dockerfile)
+	UID, GID  int
+	MaxDepth  int
+	MaxActive int // per project
+}
+
+type Engine struct {
+	// repoFlagged: repositories a chat's start refused for what their host resolved to
+	// (project id + "\x00" + repo name → message), shown in project settings (repopolicy.go)
+	repoFlagged sync.Map
+	// verifyAsked: helpers whose report was refused for want of a run after their last change
+	// (thread id → the event id of the change it was asked about): once per change (runledger.go)
+	verifyAsked sync.Map
+	// uploadRefused: GitHub repositories ("owner/repo") whose image upload was refused for
+	// good, with when (prtools.go)
+	uploadRefused sync.Map
+	// planRefused: chat id -> time.Time its plan was last sent back for the format (planpage.go)
+	planRefused sync.Map
+	// todoEndAsked: chats asked to update their list at a turn's end, with the user's latest
+	// message then (thread id → its event id; todoend.go)
+	todoEndAsked sync.Map
+	// verifyEndAsked: chats asked at a turn's end to verify the code they changed, with the
+	// user's latest message then (todoend.go: once per message)
+	verifyEndAsked sync.Map
+	// verifyChecked: how far (an event id) a plain chat's work was checked at its turns' ends:
+	// the next check reads from there, so a change held back (a question to the user, a message
+	// waiting) is still checked at the next turn's end
+	verifyChecked sync.Map
+	// readyBuildAsked: the change a pull request's ready was refused for as only built (once)
+	readyBuildAsked sync.Map
+	textCallAsked   sync.Map // thread id → the turn (run_started id) told its reply was a tool call as text (textcall.go)
+	// toolDenialAsked: thread id → the turn (run_started id) told it has the tool it said it lacks (tooldenial.go)
+	toolDenialAsked sync.Map
+	// uncommittedAsked: helpers refused for a report left uncommitted that nothing they were
+	// told explains (thread id → their parent's message then, event id: once each; runledger.go)
+	uncommittedAsked sync.Map
+	checks           workspaceChecks // workspace checks under way, cancelled by a delete (done.go)
+	strand           strandWatch     // chats with waiting messages and nothing to start them (stranded.go)
+	starts           workspaceChecks // starts under way, given up by a delete, Stop or Done (startChat)
+	phases           startPhases     // where each start under way is, for the apps (startphase.go)
+	proofAsks        sync.Map        // chat id → times proofGate refused its report (helperwork.go)
+	videoAsked       sync.Map        // chat id → the task (its arrival) proofGate asked for a video in
+	reviewAsks       sync.Map        // chat id → verifyAsk: times reviewGate refused its report in a task
+	changesMemo      changesMemo     // each chat's last Changes answer (changes.go)
+	leads            leadNotes       // what coordinators are told of the user's changes to their agents (leadnote.go)
+	cfg              Config
+	st               *store.Store
+	hub              *Hub
+	mu               sync.Mutex
+	rts              map[string]*threadRT // live thread runtimes, by thread id
+	guests           map[string]*threadRT // live consult agents' runtimes, by thread id (no container of their own: consult.go; under mu)
+	consultEnds      sync.Map             // consult id -> chan int: its host's runner confirmed it ended it (consult.go)
+	consultOpenEnds  sync.Map             // consult id -> host chat id: an end not confirmed yet, tried again (retryEnds)
+	consultWatch     sync.Map             // "await:<id>" / "start:<id>": a goroutine on it already (a second restore starts none)
+	consultRetrying  atomic.Bool          // retryEnds under way
+	consultSeams     *consultSeams        // tests: Docker and the config write stood in for (nil: the real ones)
+	queued           map[string][]Command // control for a chat whose runtime is being made (contextactions.go; under mu)
+	emitMu           sync.Mutex           // keeps event ids and publish order identical
+	secMu            sync.Mutex
+	secrets          map[string][]string // project -> secret values to mask (cache)
+	noteSecret       string              // what chats' note keys come from (notekey.go; under noteKeyMu)
+	locks            sync.Map            // "build:<project>" / "memory:<project>" -> *sync.Mutex
+	reg              *Registry           // the images machines pull (registry.go, imageshare.go)
+	push             pusher              // the registry's loopback listener for this process's pushes
+	imageIDs         sync.Map            // image tag -> cachedID (imageshare.go)
+	baseJobs         sync.Map            // machine id -> *baseJob under way (imageshare.go)
+
+	memIndexed sync.Map      // project id -> true once its memory index was built in this process
+	recall     recallState   // memory recalled with messages (memrecall.go)
+	embedKick  chan struct{} // wakes the memory embedding worker (memsearch.go)
+	images     *ImageBuilder
+	instance   string // this control plane (labels its containers; DataDir/instance)
+
+	machineConns sync.Map // machine id -> *machineConn
+	usageReads   sync.Map // machine id -> *usageRead (hostusage.go)
+	storageReads sync.Map // machine id -> *storageRead (storagereport.go)
+	lowDiskAt    sync.Map // machine id -> when it was last tidied for being low on disk (storagereport.go)
+	diskSeen     sync.Map // machine id -> diskSeen: its disk at the last reading (the machines list shows it)
+	place        placer   // where new chats start (placement.go)
+	calls        sync.Map // machine call id -> *pendingCall (machineapi.go)
+	embedOnce    sync.Once
+
+	tsMu      sync.Mutex // this computer's Tailscale version, read at most every few minutes (machines.go)
+	tsVersion string
+	tsAt      time.Time
+
+	statsMu     sync.Mutex
+	stats       map[string]ChatStats // thread id -> its context and speed (stats.go)
+	permissions sync.Map             // inbox item id -> *pendingPermission (permissions.go)
+	retries     sync.Map             // automation id -> no new start before (automations.go)
+	runChats    sync.Map             // chat id -> the automation run it is (automations.go)
+
+	tidyRetry sync.Map // project id -> no automatic memory tidy before (memtidy.go)
+	clock     func() time.Time
+
+	checkWorkspace workspaceCheck // tests: instead of workspaceStatus (done.go)
+	sweeping       atomic.Bool    // a sweep of finished chats is under way (cleanup.go)
+	pullWatching   atomic.Bool    // a look at the open pull requests is under way (pulls.go)
+	// pullToken reads a request's host token (tests: a fake host); nil: hostToken
+	pullToken      func(ctx context.Context, r store.Repo) (*store.Connection, string, error)
+	sweepFrom      int         // where the next sweep starts (the last one ran out of time there)
+	acceptedChecks sync.Map    // chat/repo -> acceptedCheck: is its branch in the base or upstream (retention.go)
+	blobMu         sync.Mutex  // a blob's file is written or removed with its rows settled (attachments.go)
+	web            webSearch   // the SearXNG instance, rate limits and cache (websearch.go)
+	bk             backupState // the backup, check or restore under way (backup.go)
+	mt             modelTests  // capability tests running and queued (modeltest.go)
+
+	// Background work (chat starts, sweeps, titles, tidies…) runs through goBG, so Close can
+	// stop it (bgCtx ends) and wait for it; srvWG: the chats' socket servers.
+	bgCtx    context.Context
+	bgStop   context.CancelFunc
+	bgMu     sync.Mutex
+	bgClosed bool
+	bgWG     sync.WaitGroup
+	srvWG    sync.WaitGroup
+}
+
+func New(cfg Config, st *store.Store) (*Engine, error) {
+	_ = os.RemoveAll(filepath.Join(cfg.DataDir, "tmp")) // bundles left by a crash
+	for _, d := range []string{cfg.DataDir, cfg.RunDir, filepath.Join(cfg.DataDir, "blobs"), filepath.Join(cfg.DataDir, "projects"), filepath.Join(cfg.DataDir, "threads"), filepath.Join(cfg.DataDir, "tmp")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	for _, d := range []string{cfg.DataDir, cfg.RunDir} {
+		if err := SecureDir(d); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.MaxDepth == 0 {
+		// Two levels only: the coordinator (or a top-level chat) starts helpers; a helper that
+		// needs another agent asks its coordinator, which starts it and relays between them.
+		cfg.MaxDepth = 1
+	}
+	if cfg.MaxActive == 0 {
+		cfg.MaxActive = 4
+	}
+	images := &ImageBuilder{ImagesDir: cfg.ImagesDir, WorkDir: filepath.Join(cfg.DataDir, "build"), SecretDir: filepath.Join(cfg.RunDir, "b")}
+	e := &Engine{cfg: cfg, st: st, hub: NewHub(), rts: map[string]*threadRT{}, secrets: map[string][]string{}, images: images, stats: map[string]ChatStats{}}
+	images.Owner = e.hostLabel // (the instance is read below)
+	e.reg = NewRegistry(filepath.Join(cfg.DataDir, "registry"))
+	e.bgCtx, e.bgStop = context.WithCancel(context.Background())
+	if err := e.ensureLocalMachine(); err != nil {
+		return nil, err
+	}
+	var err error
+	if e.instance, err = instanceID(cfg.DataDir); err != nil {
+		return nil, err
+	}
+	e.initRepoPolicy()
+	if err := e.NumberDuplicateConnNames(); err != nil {
+		log.Printf("connections: numbering duplicate names: %v", err)
+	}
+	e.migrateMemoryLayouts() // (rules out of MEMORY.md, into RULES.md: memlayout.go)
+	e.recheckCanvases()      // (once: canvases taken by their marks, checked as a save is now)
+	return e, nil
+}
+
+// goBG runs f in the background, tracked so Close can wait for it. After Close it doesn't run
+// (and goBG reports false): the engine is shutting down.
+func (e *Engine) goBG(f func()) bool {
+	e.bgMu.Lock()
+	defer e.bgMu.Unlock()
+	if e.bgClosed {
+		return false
+	}
+	e.bgWG.Add(1) // (under bgMu: never concurrently with Close's Wait starting)
+	go func() {
+		defer e.bgWG.Done()
+		f()
+	}()
+	return true
+}
+
+// Close stops the engine's background work and waits for it to end, then closes the chats'
+// socket servers here (no new ones start after). Containers and workspaces are left as they
+// are; the store stays open (it's the caller's). Safe to call more than once.
+func (e *Engine) Close() {
+	e.bgMu.Lock()
+	if e.bgClosed {
+		e.bgMu.Unlock()
+		return
+	}
+	e.bgClosed = true
+	e.bgMu.Unlock()
+	e.bgStop()
+	e.bgWG.Wait()
+	e.closePusher()
+	e.mu.Lock()
+	for _, rt := range e.rts {
+		for _, s := range rt.servers {
+			s.Close()
+		}
+	}
+	e.mu.Unlock()
+	e.srvWG.Wait()
+}
+
+// SecureDir makes sure a directory holding sockets, secrets or data is this user's alone:
+// not a link, owned by this user (a directory someone else made in /tmp first is refused),
+// and 0700.
+func SecureDir(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !fi.IsDir() || !ok || int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("%s must be a directory of this user's (it isn't): remove it or choose another", dir)
+	}
+	return os.Chmod(dir, 0o700)
+}
+
+// instanceID is this control plane's id, made once in its data directory.
+func instanceID(dataDir string) (string, error) {
+	path := filepath.Join(dataDir, "instance")
+	if b, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(b))) == 16 {
+		return strings.TrimSpace(string(b)), nil
+	}
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	id := hex.EncodeToString(b)
+	return id, os.WriteFile(path, []byte(id+"\n"), 0o600)
+}
+
+func (e *Engine) Store() *store.Store { return e.st }
+
+func (e *Engine) DataDir() string { return e.cfg.DataDir }
+func (e *Engine) Hub() *Hub       { return e.hub }
+
+func (e *Engine) lock(key string) *sync.Mutex {
+	m, _ := e.locks.LoadOrStore(key, &sync.Mutex{})
+	return m.(*sync.Mutex)
+}
+
+// Emit records an event (unless ephemeral) and fans it out to subscribers.
+// Secret values of the project are masked before anything is stored or sent.
+func (e *Engine) Emit(projectID, threadID, typ string, payload any, ephemeral bool) *store.Event {
+	var raw json.RawMessage
+	switch p := payload.(type) {
+	case json.RawMessage:
+		raw = p
+	case []byte:
+		raw = p
+	default:
+		b, err := json.Marshal(p)
+		if err != nil {
+			b = []byte(`{}`)
+		}
+		raw = b
+	}
+	ev := &store.Event{ProjectID: projectID, ThreadID: threadID, Type: typ, Payload: e.mask(projectID, raw), Ephemeral: ephemeral}
+	if ephemeral {
+		e.hub.Publish(ev)
+		return ev
+	}
+	e.emitMu.Lock() // publish in id order, or SSE clients would skip events
+	defer e.emitMu.Unlock()
+	if err := e.st.AppendEvent(ev); err != nil {
+		log.Printf("emit %s: %v", typ, err)
+	}
+	e.hub.Publish(ev)
+	return ev
+}
+
+// InvalidateSecrets drops the masking cache after a secret changes.
+func (e *Engine) InvalidateSecrets(projectID string) {
+	e.secMu.Lock()
+	delete(e.secrets, projectID)
+	e.secMu.Unlock()
+}
+
+func (e *Engine) secretValues(projectID string) []string {
+	e.secMu.Lock()
+	defer e.secMu.Unlock()
+	if v, ok := e.secrets[projectID]; ok {
+		return v
+	}
+	secs, _ := e.st.Secrets(projectID)
+	var vals []string
+	for _, x := range secs {
+		vals = append(vals, secretForms(x.Value)...)
+	}
+	// longest first: a value that contains another is masked whole
+	slices.SortFunc(vals, func(a, b string) int { return len(b) - len(a) })
+	e.secrets[projectID] = slices.Compact(vals)
+	return e.secrets[projectID]
+}
+
+// secretForms: what to mask for a secret value. The value itself, the lines of a multi-line
+// one (a key file: logs print it a line at a time, behind prefixes), and its base64 and URL
+// encodings (as a tool may print it). Shorter pieces than 6 characters would mask ordinary
+// words, so they're left alone: masking is a safety net, not a guarantee.
+func secretForms(v string) []string {
+	var out []string
+	add := func(s string) {
+		if len(s) >= 6 {
+			out = append(out, s)
+		}
+	}
+	add(v)
+	if strings.Contains(v, "\n") {
+		for _, l := range strings.Split(v, "\n") {
+			if l = strings.TrimSpace(l); len(l) >= 12 { // (not "-----END" lines and the like)
+				add(l)
+			}
+		}
+	}
+	if len(v) >= 6 {
+		add(strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(v)), "="))
+		add(strings.TrimRight(base64.URLEncoding.EncodeToString([]byte(v)), "="))
+		if q := url.QueryEscape(v); q != v {
+			add(q)
+		}
+	}
+	return out
+}
+
+// mask replaces secret values inside the JSON payload's string values (never keys).
+func (e *Engine) mask(projectID string, raw json.RawMessage) json.RawMessage {
+	if projectID == "" {
+		return raw
+	}
+	vals := e.secretValues(projectID)
+	if len(vals) == 0 {
+		return raw
+	}
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return raw
+	}
+	changed := false
+	var walk func(any) any
+	walk = func(x any) any {
+		switch t := x.(type) {
+		case string:
+			for _, s := range vals {
+				if strings.Contains(t, s) {
+					t = strings.ReplaceAll(t, s, "•••")
+					changed = true
+				}
+			}
+			return t
+		case map[string]any:
+			for k, vv := range t {
+				t[k] = walk(vv)
+			}
+		case []any:
+			for i, vv := range t {
+				t[i] = walk(vv)
+			}
+		}
+		return x
+	}
+	v = walk(v)
+	if !changed {
+		return raw
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
+// maskText masks secret values in plain text (build logs).
+func (e *Engine) maskText(projectID, s string) string {
+	for _, v := range e.secretValues(projectID) {
+		s = strings.ReplaceAll(s, v, "•••")
+	}
+	return s
+}
+
+func (e *Engine) projectDir(id string) string { return filepath.Join(e.cfg.DataDir, "projects", id) }
+func (e *Engine) threadDir(id string) string  { return filepath.Join(e.cfg.DataDir, "threads", id) }
+func (e *Engine) memoryDir(id string) string  { return filepath.Join(e.projectDir(id), "memory") }
+func (e *Engine) sockDir(threadID string) string {
+	return filepath.Join(e.cfg.RunDir, "t", threadID)
+}
+
+// BlobPath is where a blob's bytes live on disk.
+func (e *Engine) BlobPath(sha string) string { return filepath.Join(e.cfg.DataDir, "blobs", sha) }
+
+// ---------- hub ----------
+
+// Sub is one event subscriber. If its buffer fills, Lagged is set and the subscriber
+// must re-read stored events from the database (ephemeral deltas are simply dropped).
+type Sub struct {
+	C       chan *store.Event
+	project string
+	lagged  atomic.Bool
+}
+
+func (s *Sub) TakeLagged() bool { return s.lagged.Swap(false) }
+
+type Hub struct {
+	mu   sync.Mutex
+	subs map[*Sub]struct{}
+}
+
+func NewHub() *Hub { return &Hub{subs: map[*Sub]struct{}{}} }
+
+func (h *Hub) Subscribe(projectID string) *Sub {
+	s := &Sub{C: make(chan *store.Event, 2048), project: projectID}
+	h.mu.Lock()
+	h.subs[s] = struct{}{}
+	h.mu.Unlock()
+	return s
+}
+
+func (h *Hub) Unsubscribe(s *Sub) {
+	h.mu.Lock()
+	delete(h.subs, s)
+	h.mu.Unlock()
+}
+
+func (h *Hub) Publish(ev *store.Event) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for s := range h.subs {
+		if s.project != "" && ev.ProjectID != "" && s.project != ev.ProjectID {
+			continue // events without a project (connections) go to everyone
+		}
+		select {
+		case s.C <- ev:
+		default:
+			if ev.ID > 0 {
+				s.lagged.Store(true)
+			}
+		}
+	}
+}

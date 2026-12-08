@@ -1,0 +1,20 @@
+3.13-alpine: Pulling from library/python
+916b0eb93fde: Pulling fs layer
+d912a9fc9da0: Pulling fs layer
+1ee4583cbc05: Pulling fs layer
+6b44e06d39a7: Pulling fs layer
+6b44e06d39a7: Waiting
+d912a9fc9da0: Verifying Checksum
+d912a9fc9da0: Download complete
+6b44e06d39a7: Verifying Checksum
+6b44e06d39a7: Download complete
+916b0eb93fde: Verifying Checksum
+916b0eb93fde: Download complete
+916b0eb93fde: Pull complete
+d912a9fc9da0: Pull complete
+1ee4583cbc05: Verifying Checksum
+1ee4583cbc05: Download complete
+1ee4583cbc05: Pull complete
+6b44e06d39a7: Pull complete
+Digest: sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
+Status: Downloaded newer image for python:3.13-alpine

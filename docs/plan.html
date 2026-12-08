@@ -1,0 +1,1194 @@
+<title>Switchboard Architecture</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,500..800&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: technical design review. Sticky contents rail on wide screens, one reading column, wide figures and mockups sit in their own scroll boxes. Lamp amber marks state and choice; teal marks links between agents. */
+:root{
+  --bg:#f4f5f7; --surface:#ffffff; --sunken:#eaecf0; --fg:#141720; --muted:#5a6070; --line:#d6d9e0;
+  --accent:#a95f00; --accent-soft:#f7e8d0; --patch:#1b6b74; --patch-soft:#d9eef0;
+  --ok:#2c7a4b; --ok-soft:#dcf0e3; --warn:#9a5a00; --warn-soft:#f8ebd2; --bad:#b0352c; --bad-soft:#f8dedb;
+  --display:"Archivo","Helvetica Neue",Arial,sans-serif;
+  --body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,"SFMono-Regular",Menlo,monospace;
+  --r:6px;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0f1117; --surface:#161922; --sunken:#0b0d12; --fg:#e3e5eb; --muted:#9aa0ae; --line:#2a2e3a;
+  --accent:#f0a43a; --accent-soft:#3a2a12; --patch:#5cc3cb; --patch-soft:#143236;
+  --ok:#62c78c; --ok-soft:#15301f; --warn:#f0a43a; --warn-soft:#382912; --bad:#f07a6e; --bad-soft:#3a1916;
+  color-scheme:dark }}
+:root[data-theme="dark"]{
+  --bg:#0f1117; --surface:#161922; --sunken:#0b0d12; --fg:#e3e5eb; --muted:#9aa0ae; --line:#2a2e3a;
+  --accent:#f0a43a; --accent-soft:#3a2a12; --patch:#5cc3cb; --patch-soft:#143236;
+  --ok:#62c78c; --ok-soft:#15301f; --warn:#f0a43a; --warn-soft:#382912; --bad:#f07a6e; --bad-soft:#3a1916;
+  color-scheme:dark }
+
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}}
+body{background:var(--bg);color:var(--fg);font-family:var(--body);font-size:16px;line-height:1.6;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+a{color:var(--patch);text-underline-offset:2px}
+a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,label:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+code,.mono{font-family:var(--mono);font-size:.86em}
+code{background:var(--sunken);padding:.08em .35em;border-radius:4px;overflow-wrap:anywhere}
+h1,h2,h3{font-family:var(--display);text-wrap:balance;line-height:1.15;margin:0}
+h1{font-size:clamp(2.2rem,5vw,3.4rem);font-weight:800;font-stretch:88%;letter-spacing:-.01em}
+h2{font-size:1.75rem;font-weight:750;font-stretch:92%}
+h3{font-size:1.12rem;font-weight:700;font-stretch:100%;margin-top:.4rem}
+p{margin:0}
+.eyebrow{font-family:var(--mono);font-size:.74rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+
+.shell{max-width:1180px;margin:0 auto;display:grid;grid-template-columns:1fr;gap:40px;padding-block:40px 80px}
+@media (min-width:1060px){.shell{grid-template-columns:200px minmax(0,1fr)}}
+.toc{display:none}
+@media (min-width:1060px){.toc{display:block;position:sticky;top:calc(env(safe-area-inset-top,0px) + 24px);align-self:start;max-height:calc(100vh - 48px);overflow:auto}}
+.toc ol{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:2px}
+.toc a{display:block;padding:4px 10px;border-left:2px solid var(--line);color:var(--muted);text-decoration:none;font-size:.88rem}
+.toc a:hover{color:var(--fg)}
+.toc a.on{border-left-color:var(--accent);color:var(--fg)}
+
+main{min-width:0;display:flex;flex-direction:column;gap:64px}
+section{display:flex;flex-direction:column;gap:18px;scroll-margin-top:24px}
+.col{max-width:72ch}
+.lede{font-size:1.15rem;color:var(--fg)}
+.muted{color:var(--muted)}
+ul.tight{margin:0;padding-left:1.2em;display:flex;flex-direction:column;gap:6px}
+
+/* hero */
+.hero{display:flex;flex-direction:column;gap:20px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.byline{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:.88rem;color:var(--muted)}
+.byline b{color:var(--fg);font-weight:600}
+.thesis{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:6px}
+.thesis div{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;display:flex;flex-direction:column;gap:6px}
+.thesis strong{font-family:var(--display);font-weight:700;font-size:1.02rem}
+.thesis span{color:var(--muted);font-size:.93rem}
+
+/* notes */
+.note{border:1px solid var(--patch);background:var(--patch-soft);border-radius:var(--r);padding:12px 16px;display:flex;flex-direction:column;gap:6px;max-width:80ch}
+.note .who{font-family:var(--mono);font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:var(--patch)}
+.callout{border-left:3px solid var(--accent);padding:4px 0 4px 16px;max-width:72ch}
+
+/* tables */
+.tbl{overflow-x:auto;border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}
+table{border-collapse:collapse;width:100%;font-size:.92rem}
+th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line)}
+th{font-family:var(--mono);font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:500;background:var(--sunken)}
+tr:last-child td{border-bottom:0}
+td:first-child{font-weight:600;white-space:nowrap}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:.8rem;font-weight:600;padding:2px 9px;border-radius:99px;white-space:nowrap}
+.pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.p-ok{background:var(--ok-soft);color:var(--ok)}
+.p-warn{background:var(--warn-soft);color:var(--warn)}
+.p-bad{background:var(--bad-soft);color:var(--bad)}
+.unv{font-family:var(--mono);font-size:.7rem;letter-spacing:.06em;color:var(--warn);border:1px solid currentColor;border-radius:3px;padding:0 4px;white-space:nowrap}
+
+/* vendor cards */
+.vendors{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
+.vendor{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.vendor header{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.vendor h3{margin:0}
+.vendor dl{margin:0;display:flex;flex-direction:column;gap:8px;font-size:.9rem}
+.vendor dt{font-family:var(--mono);font-size:.7rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.vendor dd{margin:0}
+.vendor blockquote{margin:0;padding:8px 10px;background:var(--sunken);border-radius:4px;font-size:.86rem;font-style:italic}
+
+/* figures */
+figure{margin:0;display:flex;flex-direction:column;gap:10px}
+.fig{overflow-x:auto;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px}
+.fig svg{display:block;width:100%;height:auto;min-width:640px;color:var(--fg)}
+figcaption{font-size:.88rem;color:var(--muted);max-width:80ch}
+svg text{font-family:var(--body);font-size:13px;fill:currentColor}
+svg .t-mono{font-family:var(--mono);font-size:11px}
+svg .t-h{font-family:var(--display);font-weight:700;font-size:14px}
+svg .t-m{fill:var(--muted)}
+svg .t-acc{fill:var(--accent)}
+svg .t-patch{fill:var(--patch)}
+svg .t-bad{fill:var(--bad)}
+svg .box{fill:var(--surface);stroke:currentColor;stroke-width:1.2}
+svg .box-s{fill:var(--sunken);stroke:var(--line);stroke-width:1}
+svg .box-acc{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.4}
+svg .box-patch{fill:var(--patch-soft);stroke:var(--patch);stroke-width:1.2}
+svg .box-bad{fill:var(--bad-soft);stroke:var(--bad);stroke-width:1.4}
+svg .edge{stroke:currentColor;stroke-width:1.3;fill:none}
+svg .edge-acc{stroke:var(--accent);stroke-width:1.6;fill:none}
+svg .edge-patch{stroke:var(--patch);stroke-width:1.4;fill:none}
+svg .dash{stroke-dasharray:5 4}
+svg .zone{fill:none;stroke:var(--muted);stroke-width:1;stroke-dasharray:3 4}
+
+/* wireframes */
+.wire-wrap{overflow-x:auto;padding-bottom:4px}
+.wf{font-family:var(--body);font-size:13px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;color:var(--fg)}
+.wf .mono{font-size:11.5px}
+.wf-desk{min-width:760px;display:grid;grid-template-columns:220px 1fr;height:430px}
+.wf-side{background:var(--sunken);border-right:1px solid var(--line);padding:12px 10px;display:flex;flex-direction:column;gap:4px;font-size:12.5px}
+.wf-side .lab{font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;color:var(--muted);margin:6px 4px 2px}
+.node{display:flex;align-items:center;gap:7px;padding:4px 6px;border-radius:4px}
+.node small{color:var(--muted);font-family:var(--mono);font-size:10.5px;margin-left:auto}
+.node.sel{background:var(--surface);box-shadow:inset 2px 0 0 var(--accent)}
+.ind{padding-left:20px}
+.lamp{width:8px;height:8px;border-radius:50%;flex:none;background:var(--muted)}
+.l-run{background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.l-q{background:transparent;border:1.5px solid var(--muted)}
+.l-ok{background:var(--ok)}
+.l-need{background:var(--bad)}
+.wf-main{display:flex;flex-direction:column;min-width:0}
+.wf-top{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)}
+.wf-top .crumb{font-weight:600}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:4px;padding:2px 8px;font-size:12px;background:var(--surface)}
+.chip.acc{border-color:var(--accent);color:var(--accent)}
+.wf-log{flex:1;padding:12px 16px;display:flex;flex-direction:column;gap:10px;overflow:hidden}
+.msg{display:grid;grid-template-columns:44px 1fr;gap:8px}
+.msg .who{font-family:var(--mono);font-size:11px;color:var(--muted);padding-top:1px}
+.tool{font-family:var(--mono);font-size:11.5px;color:var(--muted);display:flex;gap:6px;align-items:center}
+.bus{border:1px dashed var(--patch);color:var(--patch);border-radius:4px;padding:5px 8px;font-size:12px}
+.wf-comp{border-top:1px solid var(--line);padding:10px 14px;display:flex;flex-direction:column;gap:6px}
+.input{border:1px solid var(--line);border-radius:4px;padding:7px 10px;color:var(--muted);display:flex;justify-content:space-between;background:var(--bg)}
+.foot{font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+.wf-row{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start}
+.wf-pick{width:400px;max-width:100%;flex:1 1 340px}
+.wf-pick .grp{padding:8px 14px 4px;font-family:var(--mono);font-size:10.5px;letter-spacing:.07em;color:var(--muted);display:flex;justify-content:space-between;gap:8px}
+.wf-pick .opt{padding:5px 14px 5px 26px;display:flex;justify-content:space-between;gap:10px}
+.wf-pick .opt.cur{background:var(--accent-soft)}
+.wf-pick .opt.dim{color:var(--muted);opacity:.65}
+.caps{font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+.btns{display:flex;gap:6px;justify-content:flex-end}
+.btn{border:1px solid var(--line);border-radius:4px;padding:3px 10px;font-size:12px;background:var(--surface)}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}
+.wf-inbox{flex:1 1 380px;min-width:0}
+.inb{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:6px}
+.inb:last-child{border-bottom:0}
+.inb .h{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.phone{width:260px;flex:none;border:1px solid var(--line);border-radius:22px;padding:10px;background:var(--sunken)}
+.phone .scr{background:var(--surface);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;height:440px}
+.phone .tabs{display:flex;justify-content:space-around;border-top:1px solid var(--line);padding:8px 0;font-size:11.5px;color:var(--muted)}
+.phone .tabs b{color:var(--accent)}
+.appr{margin:4px 10px;border:1px solid var(--bad);background:var(--bad-soft);border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:6px}
+
+/* roadmap */
+.road{display:flex;flex-direction:column;gap:10px}
+.ph{display:grid;grid-template-columns:minmax(0,190px) minmax(0,1fr);gap:4px 16px;align-items:start}
+@media (max-width:620px){.ph{grid-template-columns:1fr}}
+.ph-name{font-family:var(--display);font-weight:700}
+.ph-name small{display:block;font-family:var(--mono);font-weight:400;font-size:.72rem;color:var(--muted);letter-spacing:.04em}
+.track{position:relative;height:12px;background:var(--sunken);border-radius:3px;margin-top:6px}
+.bar{position:absolute;top:0;height:12px;border-radius:3px;background:var(--accent)}
+.bar.opt{background:transparent;border:1.5px dashed var(--muted)}
+.cp-mark{position:absolute;top:-4px;width:4px;height:20px;margin-left:-2px;border-radius:2px;background:var(--ok)}
+.ph.cp .ph-name{color:var(--ok)}
+.checklist{background:var(--surface);border:1px solid var(--ok);border-radius:var(--r);padding:14px 18px;display:flex;flex-direction:column;gap:10px;max-width:80ch}
+.checklist ol{margin:0;padding-left:1.3em;display:flex;flex-direction:column;gap:6px}
+.ph p{grid-column:2;font-size:.92rem;color:var(--muted)}
+@media (max-width:620px){.ph p{grid-column:1}}
+
+/* lists of risks etc */
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.card h3{margin:0;font-size:1rem}
+.card p{font-size:.92rem;color:var(--muted)}
+
+/* decisions */
+.dec-tools{display:flex;flex-wrap:wrap;gap:10px;align-items:center;position:sticky;bottom:calc(env(safe-area-inset-bottom,0px) + 12px);z-index:5;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;box-shadow:0 6px 24px rgba(0,0,0,.12)}
+.dec-tools .count{font-variant-numeric:tabular-nums;color:var(--muted);font-size:.9rem;margin-right:auto}
+button{font:inherit;cursor:pointer;border-radius:5px;padding:7px 14px;border:1px solid var(--line);background:var(--surface);color:var(--fg)}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}
+.decs{display:flex;flex-direction:column;gap:12px}
+.dec{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.dec.answered{border-color:var(--accent)}
+.dec .q{display:flex;gap:10px;align-items:baseline}
+.dec .q .n{font-family:var(--mono);font-size:.78rem;color:var(--muted);font-variant-numeric:tabular-nums;flex:none}
+.dec .q b{font-weight:600}
+.dec .why{font-size:.88rem;color:var(--muted);margin-left:30px}
+.opts{display:flex;flex-wrap:wrap;gap:8px;margin-left:30px}
+.opts label{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:99px;padding:4px 12px 4px 10px;font-size:.9rem;cursor:pointer;background:var(--bg)}
+.opts input{accent-color:var(--accent);margin:0}
+.opts label:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+.opts .rec{font-family:var(--mono);font-size:.66rem;letter-spacing:.06em;color:var(--accent);text-transform:uppercase}
+.dec textarea{margin-left:30px;width:calc(100% - 30px);min-height:38px;resize:vertical;font:inherit;font-size:.9rem;padding:6px 10px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--fg)}
+#copyout{width:100%;min-height:160px;font-family:var(--mono);font-size:.8rem;padding:10px;border:1px solid var(--line);border-radius:5px;background:var(--sunken);color:var(--fg)}
+.status{font-size:.88rem;color:var(--ok)}
+pre.code{margin:0;font-family:var(--mono);font-size:.8rem;line-height:1.5;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;overflow-x:auto}
+</style>
+
+<div class="shell">
+<nav class="toc" aria-label="Contents">
+  <div class="eyebrow">Switchboard · draft 7</div>
+  <ol id="toc">
+    <li><a href="#summary">Summary</a></li>
+    <li><a href="#built">Built &amp; verified</a></li>
+    <li><a href="#changes">What changed</a></li>
+    <li><a href="#system">System</a></li>
+    <li><a href="#subscriptions">Subscriptions</a></li>
+    <li><a href="#runtimes">Runtimes &amp; handoff</a></li>
+    <li><a href="#orchestration">Orchestration</a></li>
+    <li><a href="#memory">Memory</a></li>
+    <li><a href="#containers">Containers</a></li>
+    <li><a href="#environments">Environments</a></li>
+    <li><a href="#machines">Machines</a></li>
+    <li><a href="#security">Security</a></li>
+    <li><a href="#protocol">Client protocol</a></li>
+    <li><a href="#ui">UI design</a></li>
+    <li><a href="#rich">Media &amp; artifacts</a></li>
+    <li><a href="#stack">Stack &amp; repo</a></li>
+    <li><a href="#roadmap">Roadmap</a></li>
+    <li><a href="#unthought">Easy to miss</a></li>
+    <li><a href="#risks">Risks</a></li>
+    <li><a href="#decisions">Your decisions</a></li>
+  </ol>
+</nav>
+
+<main>
+<p role="note" style="margin:0 0 24px;padding:12px 16px;border:1px solid var(--warn);border-radius:var(--r);background:var(--warn-soft);color:var(--fg);font-weight:600">Historical planning document; the current behaviour is documented in <a href="site/index.md">docs/site/</a>.</p>
+<!-- SUMMARY -->
+<section id="summary" class="hero">
+  <div class="eyebrow">Architecture &amp; plan · for review</div>
+  <h1>Switchboard</h1>
+  <p class="lede col">A self-hosted agentic coding platform inside your tailnet. You chat with one orchestrator per project, it spawns subagents you can open as sub-chats, and every chat runs in its own Docker container on a machine you enrolled. Each chat picks its own provider and model: Claude, OpenAI, Google, or a local model on the RTX 5090. Projects, memory, chats and requirements stay put when you switch.</p>
+  <div class="byline"><span>Drafted by <b>Fable 5.2</b></span><span>Spot-checked and laid out by <b>Claude Opus 5.5</b></span><span>Draft 8 · 28 Nov 2026 · local mode built and verified</span></div>
+  <div class="thesis">
+    <div><strong>Own the state, rent the loop</strong><span>Switchboard keeps the transcript, memory, tasks, agent messages and approvals. Vendor agents are swappable engines, and their session files are only a cache.</span></div>
+    <div><strong>One server, thin clients</strong><span>All logic lives in an always-on control plane. Desktop and phone are views over one event stream.</span></div>
+    <div><strong>The container is the sandbox</strong><span>Agents run freely inside it. Approvals guard what leaves it: pushes, network, secrets, spending.</span></div>
+    <div><strong>Logins stay where they were made</strong><span>Subscription sign-in uses each vendor's own CLI and flow on that machine. Switchboard never copies or stores those tokens.</span></div>
+  </div>
+  <div class="note">
+    <span class="who">Review note · Opus</span>
+    <p>The one place this draft departs from your description: you described the machine agent talking to the desktop app. Here, machines talk only to the control plane, and the desktop app is a client of that plane. That way runs keep going when your laptop sleeps and the phone sees the same state. You confirmed a dedicated always-on box in round 1.</p>
+  </div>
+</section>
+
+<!-- BUILT -->
+<section id="built">
+  <div class="eyebrow">Built · 28 Nov 2026</div>
+  <h2>Built and verified</h2>
+  <p class="col">Local mode is built in the repo: the Go control plane and daemon, the in-container runner, <code>swbctl</code>, and the Qt desktop app. The smoke test (<code>scripts/smoke.sh</code>) runs the checkpoint checklist against your <code>inkling-2-mini</code> endpoint and passes <strong>21 of 21</strong>: provider and model test, image built once then reused (25 ms), real code that passes <code>go test</code>, memory across chats, an orchestrator with two parallel helpers whose merged work passes the tests, artifact conflict protection, the network policy, and Stop tree. Fable reviewed both milestones, and every critical, high and medium finding has a fix. Fable hasn't re-reviewed the fixes. These were also checked live: resuming a chat after its container was removed, switching a chat's model with a handoff, attachments (image and video), and the network guard against a remote image in agent markdown. Implemented but not yet exercised end to end: recovery after an agent crash, redelivery of a message after a runner dies, and the conflict notice when you and an agent edit the same artifact. From checkpoint B, <strong>machine enrolment is not built</strong>: everything runs on this desktop.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Changed from the plan</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>SSE instead of WebSocket</td><td>The Qt WebSockets module isn't installed and needs root. SSE plus REST covers everything, and Qt reads it natively.</td></tr>
+      <tr><td>Containers have no network at all</td><td>Their only ways out are three unix sockets: model gateway, runner control, and an egress proxy enforcing the policy. This beats the planned firewall rules: it needs no root, and it blocks LAN and tailnet in every mode.</td></tr>
+      <tr><td>Git runs inside the container</td><td>Fable found that host git in agent-writable repos would run agent-planted hooks on your machine. Cloning, branching and publishing now happen in the sandbox.</td></tr>
+      <tr><td>Agent config mounted read-only from a host-only folder</td><td>Host writes into the agent's home could be redirected through symlinks.</td></tr>
+      <tr><td>Branches published after every turn</td><td>Helpers start from their parent's latest committed work, and the orchestrator can merge without the agents having to push.</td></tr>
+      <tr><td>Desktop app reaches only the daemon</td><td>Agent markdown could otherwise make the app fetch remote images, leaking data around the network policy.</td></tr>
+    </tbody>
+  </table></div>
+  <p class="col muted">Not built yet, as planned for later phases: remote machines, encrypted vault, upstream push and PRs, approval modes and grants, commercial providers, Android, HTML artifacts in a sandboxed web view, vector memory search, scheduled runs.</p>
+</section>
+
+<!-- CHANGES -->
+<section id="changes">
+  <div class="eyebrow">Drafts 2–7 · your answers applied</div>
+  <h2>What your answers changed</h2>
+  <p class="col">You accepted these recommendations as they were: Amp-style agentic chat, the Codex SDK, private personal use, Google by API key with agy as an opt-in, OpenCode for local models, a dedicated always-on box, native Android after desktop, a Go server with a TypeScript runner, a container and branch per subagent, and ntfy push. The rows below are the ones that changed the plan.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Your answer</th><th>What changed in the plan</th></tr></thead>
+    <tbody>
+      <tr><td>Local models first</td><td>The <a href="#roadmap">roadmap</a> is reordered. Everything up to the test checkpoints uses only the RTX 5090, and commercial providers come in phase 5. The adapter interface and event vocabulary are still checked against Claude and Codex in phase 0, so those providers plug in later without a rewrite.</td></tr>
+      <tr><td>Push when I say so</td><td>New design: <a href="#grants">grants travel with your message</a>. "Push it and open a PR" in your own message is the approval. A push the agent decides on by itself still goes to the inbox.</td></tr>
+      <tr><td>Open internet</td><td>Containers now default to the open public internet. The tailnet, LAN and host stay blocked (round 2 asks you to confirm). The risk is low while only local models run, because no subscription token sits in any container. When you add commercial subscriptions, Switchboard shows a one-time warning.</td></tr>
+      <tr><td>Memory, not in repos</td><td>That is how the design already worked, and the <a href="#memory">Memory</a> section now says it plainly. Memory lives on the control plane at <code>/var/lib/switchboard/memory/&lt;project&gt;</code>. Git is used there only for history and undo and is never pushed anywhere.</td></tr>
+      <tr><td>GitHub and GitLab</td><td>A git-host adapter on the daemon: <code>gh</code> for pull requests, <code>glab</code> for merge requests. It arrives in phase 3.</td></tr>
+      <tr><td>No backups now</td><td>Backups moved out of the roadmap to the optional phase. A backup would have covered the control plane: chats, memory and settings. Your code is safe in GitHub or GitLab either way. If that box's disk dies before backups exist, the chats and memory go with it.</td></tr>
+      <tr><td>Schedules and vector search earlier</td><td>Scheduled runs and vector memory search move into phase 3. The in-app terminal was dropped at your request and is listed under optional.</td></tr>
+      <tr><td>Embeddings</td><td> Embeddings come from a local model on the 5090.</td></tr>
+      <tr><td>Per-project environments and secrets</td><td>New section: <a href="#environments">Project environments</a>. Each project has one bootstrap script that installs anything it needs. It is built into an image once and reused until the script changes. There are also cache folders, an optional start hook, and secrets for the bootstrap, the start hook or the chat. No presets. The basics arrive in phase 1, Unity license handling in phase 3.</td></tr>
+      <tr><td>Test as soon as possible, Android last</td><td>The <a href="#roadmap">roadmap</a> now leads to two test checkpoints. Checkpoint A tests the backend from a terminal. Checkpoint B tests the whole approach from the desktop app, using local models, machine setup, the orchestrator and chat. Checkpoint B has a <a href="#checklist">nine-step checklist</a>. Android is the last phase.</td></tr>
+      <tr><td>Your own model server</td><td>The 5090 is just an OpenAI-compatible endpoint you provide. A provider is an endpoint URL plus an optional API key, and Switchboard installs nothing on that machine.</td></tr>
+      <tr><td>Test everything locally first</td><td>New <a href="#local-mode">local mode</a>: checkpoints A and B run entirely on your Omarchy desktop against your endpoint on <code>localhost:8000</code>. Remote machines come after the approach is verified.</td></tr>
+      <tr><td>Media, todos, artifacts</td><td>New section: <a href="#rich">Media, todos and artifacts</a>. Images and video inline, a todo panel per chat, and versioned artifacts that agents and you both edit. HTML renders in a sandbox with no network, and everything stays on the control plane. The backend pieces arrive in phase 1, the desktop basics in phase 2, and video plus HTML artifacts in phase 3.</td></tr>
+      <tr><td>Claude Ultra</td><td>Fable found that Ultra includes monthly API credits (amount <span class="unv">UNVERIFIED</span>). In phase 5, Claude defaults to those credits through the gateway, so the key never enters a container. Subscription login becomes the second option, with a concurrency cap of 5.</td></tr>
+    </tbody>
+  </table></div>
+  <div class="note">
+    <span class="who">Review note · Opus</span>
+    <p>Building local-first moves the biggest risk to the front. Local models are often weak at tool calls, so phase 0 now has to show that at least one model on the 5090 can drive OpenCode through real edits before any platform code is written. If none can, you'd learn it in the first week, and the fix would be to bring forward one commercial provider for testing.</p>
+  </div>
+</section>
+
+<!-- SYSTEM -->
+<section id="system">
+  <div class="eyebrow">How it fits together</div>
+  <h2>System architecture</h2>
+  <p class="col">The control plane runs on an always-on box on the tailnet, not on the desktop. In version one, the control plane and the first machine are the same host. Machines dial <em>out</em> to the control plane, so no machine exposes a listening port.</p>
+  <figure>
+    <div class="fig">
+      <svg viewBox="0 0 960 560" role="img" aria-label="Clients talk to the control plane over HTTPS and WebSocket. Machine daemons hold an outbound connection to it and run one container per chat. Containers reach local models through the machine's LLM gateway and reach vendor APIs only through an egress proxy.">
+        <defs>
+          <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+          <marker id="ara" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--accent)"/></marker>
+          <marker id="arp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--patch)"/></marker>
+        </defs>
+        <rect class="zone" x="8" y="8" width="760" height="544" rx="10"/>
+        <text x="24" y="30" class="t-mono t-m">YOUR TAILNET · WireGuard + Tailscale ACLs</text>
+
+        <!-- clients -->
+        <rect class="box" x="28" y="70" width="150" height="58" rx="6"/>
+        <text x="103" y="95" text-anchor="middle" class="t-h">Desktop app</text>
+        <text x="103" y="114" text-anchor="middle" class="t-mono t-m">Qt/QML · Omarchy</text>
+        <rect class="box" x="28" y="160" width="150" height="58" rx="6"/>
+        <text x="103" y="185" text-anchor="middle" class="t-h">Android app</text>
+        <text x="103" y="204" text-anchor="middle" class="t-mono t-m">Kotlin · Compose</text>
+
+        <!-- control plane -->
+        <rect class="box-acc" x="250" y="44" width="390" height="190" rx="8"/>
+        <text x="268" y="70" class="t-h">switchboardd · control plane</text>
+        <text x="268" y="88" class="t-mono t-m">always-on box · served by tailscale serve</text>
+        <rect class="box" x="268" y="102" width="170" height="30" rx="4"/><text x="353" y="122" text-anchor="middle">event log · SQLite</text>
+        <rect class="box" x="452" y="102" width="170" height="30" rx="4"/><text x="537" y="122" text-anchor="middle">memory repos · git</text>
+        <rect class="box" x="268" y="142" width="170" height="30" rx="4"/><text x="353" y="162" text-anchor="middle">vault · API keys</text>
+        <rect class="box" x="452" y="142" width="170" height="30" rx="4"/><text x="537" y="162" text-anchor="middle">agent message bus</text>
+        <rect class="box" x="268" y="182" width="170" height="30" rx="4"/><text x="353" y="202" text-anchor="middle">approvals · audit</text>
+        <rect class="box" x="452" y="182" width="170" height="30" rx="4"/><text x="537" y="202" text-anchor="middle">ntfy · push</text>
+
+        <line class="edge" x1="178" y1="92" x2="248" y2="92" marker-end="url(#ar)" marker-start="url(#ar)"/>
+        <text x="213" y="84" text-anchor="middle" class="t-mono">REST+WS</text>
+        <line class="edge" x1="178" y1="186" x2="248" y2="186" marker-end="url(#ar)" marker-start="url(#ar)"/>
+        <text x="213" y="178" text-anchor="middle" class="t-mono">REST+WS</text>
+        <path class="edge dash" d="M250 205 C215 210 205 212 180 206" marker-end="url(#ar)"/>
+        <text x="213" y="230" text-anchor="middle" class="t-mono t-m">push</text>
+
+        <!-- machine A -->
+        <rect class="box" x="200" y="290" width="372" height="240" rx="8"/>
+        <text x="218" y="314" class="t-h">Machine A · sb-agent daemon</text>
+        <text x="218" y="332" class="t-mono t-m">Docker · repo mirrors · login volumes</text>
+        <rect class="box-s" x="218" y="344" width="160" height="28" rx="4"/><text x="298" y="363" text-anchor="middle" class="t-mono">egress proxy</text>
+        <rect class="box-s" x="394" y="344" width="160" height="28" rx="4"/><text x="474" y="363" text-anchor="middle" class="t-mono">LLM gateway · adds keys</text>
+        <rect class="box-patch" x="218" y="400" width="160" height="112" rx="6"/>
+        <text x="298" y="422" text-anchor="middle" class="t-h">container · chat 12</text>
+        <text x="298" y="444" text-anchor="middle" class="t-mono">sb-runner</text>
+        <text x="298" y="462" text-anchor="middle" class="t-mono">+ claude</text>
+        <text x="298" y="480" text-anchor="middle" class="t-mono t-m">/work · git clone</text>
+        <text x="298" y="498" text-anchor="middle" class="t-mono t-m">branch sb/rate-limit</text>
+        <rect class="box-patch" x="394" y="400" width="160" height="112" rx="6"/>
+        <text x="474" y="422" text-anchor="middle" class="t-h">container · chat 13</text>
+        <text x="474" y="444" text-anchor="middle" class="t-mono">sb-runner</text>
+        <text x="474" y="462" text-anchor="middle" class="t-mono">+ opencode</text>
+        <text x="474" y="480" text-anchor="middle" class="t-mono t-m">/work · git clone</text>
+        <text x="474" y="498" text-anchor="middle" class="t-mono t-m">branch sb/tests</text>
+        <line class="edge" x1="298" y1="400" x2="298" y2="374" marker-end="url(#ar)"/>
+        <line class="edge" x1="474" y1="400" x2="474" y2="374" marker-end="url(#ar)"/>
+
+        <line class="edge-acc" x1="386" y1="290" x2="386" y2="236" marker-end="url(#ara)"/>
+        <text x="396" y="262" class="t-mono t-acc">outbound WS · key-signed</text>
+
+        <!-- 5090 -->
+        <rect class="box" x="598" y="300" width="150" height="96" rx="6"/>
+        <text x="673" y="324" text-anchor="middle" class="t-h">RTX 5090 PC</text>
+        <text x="673" y="344" text-anchor="middle" class="t-mono">your model server</text>
+        <text x="673" y="362" text-anchor="middle" class="t-mono t-m">/v1 endpoint</text>
+        <text x="673" y="382" text-anchor="middle" class="t-mono t-m">no Switchboard install</text>
+        <path class="edge" d="M554 358 L596 352" marker-end="url(#ar)"/>
+        <text x="673" y="414" text-anchor="middle" class="t-mono">← OpenAI-compatible API</text>
+
+        <!-- vendors -->
+        <rect class="box" x="796" y="420" width="156" height="92" rx="6"/>
+        <text x="874" y="446" text-anchor="middle" class="t-h">Vendor APIs</text>
+        <text x="874" y="468" text-anchor="middle" class="t-mono">Anthropic</text>
+        <text x="874" y="484" text-anchor="middle" class="t-mono">OpenAI · Google</text>
+        <path class="edge" d="M218 358 L188 358 L188 276 L874 276 L874 418" marker-end="url(#ar)"/>
+        <text x="700" y="268" text-anchor="middle" class="t-mono">allowlisted egress</text>
+        <text x="874" y="536" text-anchor="middle" class="t-mono t-m">outside the tailnet</text>
+      </svg>
+    </div>
+    <figcaption>One chat turn: the client posts a message, the control plane appends it to the chat's log and asks the machine to make sure the workspace is running, the runner starts a turn, and events stream back runner → daemon → control plane → every connected client. A container reaches the vendor APIs only through the egress proxy and local models only through the gateway. It has no route to the rest of the tailnet.</figcaption>
+  </figure>
+  <div class="grid2">
+    <div class="card"><h3>switchboardd <span class="muted mono">Go</span></h3><p>REST and WebSocket API, the event log, scheduling, memory repos, the vault, the message bus, approvals and audit. It is reachable only through <code>tailscale serve</code>.</p></div>
+    <div class="card"><h3>sb-agent <span class="muted mono">Go · same binary</span></h3><p>One per machine. It manages containers, volumes, repo mirrors, the egress proxy and the LLM gateway. It accepts a short list of typed operations and never passes Docker access through.</p></div>
+    <div class="card"><h3>sb-runner <span class="muted mono">TypeScript</span></h3><p>Runs inside each container. It hosts one runtime adapter, turns the vendor's events into Switchboard events, serves the Switchboard MCP tools, and forwards approvals.</p></div>
+    <div class="card"><h3>Clients</h3><p>Desktop (Qt/QML) and Android (Compose) contain no business logic. Each one renders the event stream and sends commands.</p></div>
+  </div>
+</section>
+
+<!-- SUBSCRIPTIONS -->
+<section id="subscriptions">
+  <div class="eyebrow">The tightest constraint</div>
+  <h2>Using your subscriptions</h2>
+  <p class="col">All three vendors point to the same permitted pattern. You run the <strong>unmodified official agent CLI</strong> on <strong>your own machine</strong>, signed in through <strong>the vendor's own login</strong>, for <strong>one person</strong>, and your app never handles the tokens. A loop of your own that calls the model with subscription tokens is prohibited by Anthropic and Google. OpenAI allows it only through its Sign in with ChatGPT programme.</p>
+  <div class="vendors">
+    <article class="vendor">
+      <header><h3>Anthropic</h3><span class="pill p-ok">Subscription OK</span></header>
+      <dl>
+        <dt>Engine</dt><dd>Claude Agent SDK (TypeScript/Python), which runs the Claude Code binary: same tools, sessions, subagents, MCP and hooks.</dd>
+        <dt>Login</dt><dd><code>claude auth login</code> in the container, or a one-year <code>claude setup-token</code> that can only make model requests.</dd>
+        <dt>Policy</dt><dd><blockquote>"Nor does it prevent an end user from signing in to the unmodified Claude Code binary with their own Claude subscription, including where a platform hosts Claude Code."</blockquote></dd>
+        <dt>Limit</dt><dd>Third parties may not "collect, store, or intermediate Claude.ai credentials." Plan limits assume "ordinary, individual usage". The Max and Ultra plans now include monthly API credits (amounts <span class="unv">UNVERIFIED</span>).</dd>
+      </dl>
+      <a href="https://code.claude.com/docs/en/legal-and-compliance">Legal and compliance ↗</a>
+    </article>
+    <article class="vendor">
+      <header><h3>OpenAI</h3><span class="pill p-warn">Tolerated</span></header>
+      <dl>
+        <dt>Engine</dt><dd>Codex SDK (TypeScript/Python) over <code>codex app-server</code>, a stdio JSON-RPC interface with threads, steering, streamed items and approval requests.</dd>
+        <dt>Login</dt><dd>Sign in with ChatGPT is the default. <code>codex login --device-auth</code> is documented for headless machines and Docker.</dd>
+        <dt>Policy</dt><dd>Existing local app-server integrations are tolerated. New ones are steered to Sign in with ChatGPT, and automation to API keys. <span class="unv">WORDING UNVERIFIED</span></dd>
+        <dt>Own loop</dt><dd>Possible through Sign in with ChatGPT (token scope and registration <span class="unv">UNVERIFIED</span>).</dd>
+      </dl>
+      <a href="https://developers.openai.com/codex/app-server">Codex app-server docs ↗</a>
+    </article>
+    <article class="vendor">
+      <header><h3>Google</h3><span class="pill p-bad">Ban risk</span></header>
+      <dl>
+        <dt>Engine</dt><dd>Gemini CLI stopped serving AI Pro and Ultra on 18 June 2026. Its successor is the <strong>Antigravity CLI</strong> (<code>agy</code>). The Antigravity SDK (Python, preview) accepts API keys only.</dd>
+        <dt>Login</dt><dd>Subscription quota is available only through <code>agy</code>'s own Google sign-in. Headless login <span class="unv">UNVERIFIED</span>.</dd>
+        <dt>Policy</dt><dd><blockquote>"Using third party software, tools, or services to access the Service … is a breach of this Agreement."</blockquote> <span class="unv">WORDING UNVERIFIED</span> Informal forum replies allow single-user orchestration, and users report bans.</dd>
+        <dt>Default</dt><dd>Gemini with an API key. <code>agy</code> on your subscription only as a warned opt-in, one task at a time.</dd>
+      </dl>
+      <a href="https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/">Gemini CLI → Antigravity ↗</a>
+    </article>
+  </div>
+  <div class="note">
+    <span class="who">Review note · Opus</span>
+    <p>I spot-checked the Anthropic quotes and Google's Gemini CLI shutdown by web search: results from the vendors' own pages carried these lines. I didn't open every page in full. I could not find OpenAI's "never permitted for commercial or hosted services" line verbatim, so treat that row as a paraphrase until phase 0. All three stances changed during 2026, and that is why the design keeps an API-key fallback configured for every vendor.</p>
+  </div>
+  <p class="col muted">Cross-vendor protocols: <strong>MCP</strong> works in all three harnesses and is how Switchboard injects its own tools. <strong>ACP</strong> (Zed's Agent Client Protocol) reaches about 50 agents and is the generic third adapter, not the core abstraction. <strong>A2A</strong> isn't needed, because agent-to-agent messaging stays inside Switchboard.</p>
+</section>
+
+<!-- RUNTIMES -->
+<section id="runtimes">
+  <div class="eyebrow">Provider-neutral core</div>
+  <h2>Runtimes, providers and model switching</h2>
+  <figure>
+    <div class="fig">
+      <svg viewBox="0 0 900 330" role="img" aria-label="Switchboard owns the durable state. sb-runner sends memory and MCP tools down to one of four adapters and turns their events into one event vocabulary going up.">
+        <defs>
+          <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+        </defs>
+        <rect class="box-acc" x="20" y="16" width="860" height="66" rx="8"/>
+        <text x="40" y="42" class="t-h">Switchboard owns</text>
+        <text x="40" y="66" class="t-mono">transcript / event log · project memory · tasks &amp; requirements · agent messages · approvals · usage</text>
+        <rect class="box" x="220" y="122" width="460" height="54" rx="6"/>
+        <text x="450" y="146" text-anchor="middle" class="t-h">sb-runner</text>
+        <text x="450" y="165" text-anchor="middle" class="t-mono t-m">normalizes events · serves switchboard MCP · injects memory preamble</text>
+        <line class="edge" x1="390" y1="120" x2="390" y2="84" marker-end="url(#ar2)"/>
+        <text x="382" y="106" text-anchor="end" class="t-mono">normalized events</text>
+        <line class="edge" x1="510" y1="84" x2="510" y2="120" marker-end="url(#ar2)"/>
+        <text x="518" y="106" class="t-mono">memory · tools · approvals</text>
+
+        <g>
+          <rect class="box-patch" x="20" y="222" width="200" height="76" rx="6"/>
+          <text x="120" y="246" text-anchor="middle" class="t-h">claude</text>
+          <text x="120" y="266" text-anchor="middle" class="t-mono">Claude Agent SDK</text>
+          <text x="120" y="284" text-anchor="middle" class="t-mono t-m">subscription or key</text>
+          <rect class="box-patch" x="240" y="222" width="200" height="76" rx="6"/>
+          <text x="340" y="246" text-anchor="middle" class="t-h">codex</text>
+          <text x="340" y="266" text-anchor="middle" class="t-mono">codex app-server</text>
+          <text x="340" y="284" text-anchor="middle" class="t-mono t-m">ChatGPT plan or key</text>
+          <rect class="box-patch" x="460" y="222" width="200" height="76" rx="6"/>
+          <text x="560" y="246" text-anchor="middle" class="t-h">acp</text>
+          <text x="560" y="266" text-anchor="middle" class="t-mono">OpenCode · agy · Goose</text>
+          <text x="560" y="284" text-anchor="middle" class="t-mono t-m">local models, Gemini</text>
+          <rect class="box" x="680" y="222" width="200" height="76" rx="6" stroke-dasharray="5 4"/>
+          <text x="780" y="246" text-anchor="middle" class="t-h">native</text>
+          <text x="780" y="266" text-anchor="middle" class="t-mono">own agent loop</text>
+          <text x="780" y="284" text-anchor="middle" class="t-mono t-m">only if needed · phase 7</text>
+        </g>
+        <path class="edge" d="M450 176 L450 196 M120 196 L780 196 M120 196 L120 220 M340 196 L340 220 M560 196 L560 220 M780 196 L780 220"/>
+        <text x="20" y="320" class="t-mono t-m">Each vendor harness runs its own loop and tools; Switchboard plugs in through MCP and the preamble.</text>
+      </svg>
+    </div>
+    <figcaption>Every adapter implements the same small interface: <code>start · send · interrupt · resume · events · onApproval</code>. The client-facing vocabulary is fixed: messages, text deltas, reasoning summaries, tool calls, approvals, agent messages, subagent start and finish, media, todo updates, artifact changes, handoff, compaction, usage, status, error.</figcaption>
+  </figure>
+
+  <h3>Native harness: reuse before building</h3>
+  <p class="col">A good agent loop is the biggest single piece of scope in this project and a permanent maintenance cost. It needs file tools, a shell, edit formats weak local models can follow, compaction and tool-call repair. Version one fills the native slot with <strong>OpenCode over ACP</strong>, pointed at the Switchboard LLM gateway. A first-party loop gets written only if that falls short.</p>
+
+  <h3>Adding the RTX 5090 as a provider</h3>
+  <p class="col">The 5090 runs your own model-serving software, and Switchboard doesn't install, start or manage anything on it. Adding it as a provider takes two fields: <strong>endpoint URL</strong> (an OpenAI-compatible <code>/v1</code> base URL) and an optional <strong>API key</strong>. The key is stored in the vault, and the machine's LLM gateway adds it to each request, so it never enters an agent container. Switchboard then reads <code>/v1/models</code> to list what the endpoint offers. A <strong>Test</strong> button checks each model with a plain completion, a tool call and an image input, which fills in capability flags (<code>tools</code>, <code>vision</code>, <code>context_tokens</code>). You can edit the flags by hand, and the picker greys out models that can't call tools. Any OpenAI-compatible endpoint works the same way, wherever it runs.</p>
+
+  <h3>Switching a chat to another model</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>Step</th><th>What happens</th></tr></thead>
+    <tbody>
+      <tr><td>Stop</td><td>The current run finishes or is interrupted.</td></tr>
+      <tr><td>Brief</td><td>Switchboard writes a handoff brief: a summary, the last several messages verbatim, open tasks, <code>git status</code> and a diff stat. It is saved to <code>memory/handoffs/</code>.</td></tr>
+      <tr><td>Resume</td><td>A new agent segment starts on the new runtime with the memory preamble and the brief. Files and branch stay as they were.</td></tr>
+      <tr><td>Switch back</td><td>The old vendor session id is kept, so switching back resumes it with a short "what happened while you were away" note.</td></tr>
+    </tbody>
+  </table></div>
+  <div class="grid2">
+    <div class="card"><h3>Kept</h3><p>Files, branch, memory, tasks, the full transcript in the UI, and the summary. Switching between two models on the <em>same</em> runtime keeps the whole session.</p></div>
+    <div class="card"><h3>Lost</h3><p>Private reasoning, tool history as structured turns (it becomes prose), the prompt cache, harness-only state such as checkpoints and background shells, and fine detail from early in long chats.</p></div>
+  </div>
+  <p class="col muted">The UI suggests spawning a subagent on the other model rather than switching a chat mid-task.</p>
+</section>
+
+<!-- ORCHESTRATION -->
+<section id="orchestration">
+  <div class="eyebrow">Agents talking to agents</div>
+  <h2>Orchestration</h2>
+  <p class="col">Every project has one long-lived <strong>orchestrator chat</strong>. It's an ordinary chat on any runtime whose role prompt tells it to plan, delegate, track tasks and keep memory current. Every agent on every runtime gets one MCP server called <code>switchboard</code>, scoped to its chat:</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Tool</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><code>spawn_agent(role, task, model?, workspace?)</code></td><td>Creates a subagent chat. It can run on another provider and another machine. The control plane handles it and checks budgets and concurrency caps.</td></tr>
+      <tr><td><code>send_message(to, body)</code></td><td>Messages the parent, a child or a sibling. If the recipient is mid-turn, the message is injected through steering (Claude streaming input, Codex <code>turn/steer</code>).</td></tr>
+      <tr><td><code>read_inbox · wait_for_messages</code></td><td>Receives messages, or blocks until a child reports.</td></tr>
+      <tr><td><code>list_agents · report(result)</code></td><td>Shows who exists. A subagent calls <code>report</code> to declare it is done and deliver its result to the parent.</td></tr>
+      <tr><td><code>memory_read · memory_search · memory_write</code></td><td>Project memory (see Memory).</td></tr>
+      <tr><td><code>task_list · task_update · ask_user</code></td><td>Requirements and todos, and questions that land in your inbox.</td></tr>
+    </tbody>
+  </table></div>
+  <div class="grid2">
+    <div class="card"><h3>Switchboard subagents</h3><p>Created with <code>spawn_agent</code>. Each is a full chat with its own model, container and branch. You can open it as a sub-chat and type into it.</p></div>
+    <div class="card"><h3>Vendor-internal subagents</h3><p>Claude's or Codex's own subagents run inside one harness process. They appear as read-only nested blocks in the parent and can't be messaged or moved to another model.</p></div>
+  </div>
+  <h3>Permission modes</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>Mode</th><th>Inside the container</th><th>At the boundary</th></tr></thead>
+    <tbody>
+      <tr><td>Ask</td><td>Every edit and command needs approval</td><td>Ask</td></tr>
+      <tr><td>Auto <span class="pill p-ok">default</span></td><td>Free</td><td>Ask</td></tr>
+      <tr><td>Unattended</td><td>Free</td><td>Follow project allow rules, deny the rest</td></tr>
+    </tbody>
+  </table></div>
+  <p class="col">Boundary actions are <code>git push</code>, PR and MR creation, use of a project secret, spawning past the budget, and writes to protected memory. Each vendor's approval hook feeds one inbox. <strong>Stop</strong> interrupts a chat and <strong>Stop tree</strong> interrupts all its descendants.</p>
+
+  <h3 id="grants">Grants travel with your message</h3>
+  <p class="col">When you tell an agent to push and open a PR, it should just do it. Switchboard can't let the agent decide for itself that you asked, because a prompt-injected agent would claim exactly that. So the permission is attached to your message by the client, not inferred by the model.</p>
+  <div class="wf" style="max-width:640px" role="img" aria-label="Composer mockup with a grant chip">
+    <div class="wf-comp" style="border-top:0">
+      <div class="input" style="color:var(--fg)"><span>Looks good. Push it and open a PR against main.</span><span class="mono">⏎</span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="chip acc">✓ may push sb/rate-limit</span><span class="chip acc">✓ may open PR</span><span class="foot">detected from your words · click to remove</span></div>
+    </div>
+  </div>
+  <ul class="tight col">
+    <li>As you type, the composer spots push, PR or MR intent and adds grant chips. You can remove them before sending, or add them with <code>/push</code> and <code>/pr</code>.</li>
+    <li>The grant is stored on your <code>user_message</code> event. Only clients can write user messages, so no agent can forge one.</li>
+    <li>When the agent calls <code>git_push</code> or <code>open_pr</code>, the control plane checks for a live grant on that chat and branch. If there is one, the daemon pushes. If not, the request goes to the inbox as before.</li>
+    <li>Subagents push only to the local mirror. The orchestrator merges their branches, and its own push uses your grant.</li>
+    <li>A scheduled run carries grants the same way, written in the schedule's own prompt.</li>
+  </ul>
+
+  <p class="col"><strong>Budgets.</strong> Subagents nest at most 2 levels deep, with at most 4 agents running per project. Each provider account has its own concurrency cap: Claude Ultra subscription 5, ChatGPT plan 3, <code>agy</code> 1, API keys 8, local endpoint 1 per GPU. Runs over a cap wait in a queue. Fanning out many agents on one subscription is the usage pattern most likely to trigger vendor enforcement, and the caps are the main guard against it. When an account hits a rate limit it is marked <em>cooling</em> until the reset, and queued runs offer to switch model.</p>
+</section>
+
+<!-- MEMORY -->
+<section id="memory">
+  <div class="eyebrow">Persistent per project</div>
+  <h2>Memory</h2>
+  <p class="col">Each project's memory lives <strong>on the control plane, never in your code repos</strong>: a folder of markdown files at <code>/var/lib/switchboard/memory/&lt;project&gt;</code>. Git runs inside that folder only to give you history and undo, and it is never pushed anywhere. Plain files, rather than database rows, mean you can read and edit memory in any editor as well as in the app.</p>
+<pre class="code">memory/&lt;project&gt;/
+  MEMORY.md          index and standing facts · always injected · ~200 line cap
+  REQUIREMENTS.md    what the project must do · yours; agent edits need approval
+  DECISIONS.md       dated decisions with reasons
+  notes/*.md         topic notes, loaded on demand
+  handoffs/*.md      summaries written at model switch or archive</pre>
+  <ul class="tight col">
+    <li><strong>Search:</strong> keyword search with SQLite FTS5 from phase 1. Vector search arrives in phase 3: <code>sqlite-vec</code> next to FTS5, with embeddings from a small local model on the 5090. Results from both are merged.</li>
+    <li><strong>Agent writes:</strong> only through <code>memory_write</code>. Each write is committed with the chat id as author and a reason, and shows as a diff event in the chat.</li>
+    <li><strong>Injection:</strong> Claude gets it appended to the system prompt, Codex through a user-level <code>AGENTS.md</code> in its home directory, ACP agents through <code>AGENTS.md</code> or a first-message prefix, and the native loop in the system prompt. The memory checkout is mounted read-only at <code>/sb/memory</code>.</li>
+    <li><strong>Repo instructions:</strong> each repo keeps one canonical <code>AGENTS.md</code>, and Switchboard generates a one-line <code>CLAUDE.md</code> that imports it. Nothing vendor-specific is maintained by hand.</li>
+  </ul>
+</section>
+
+<!-- CONTAINERS -->
+<section id="containers">
+  <div class="eyebrow">One per chat</div>
+  <h2>Containers and workspaces</h2>
+  <div class="grid2">
+    <div class="card"><h3>Images</h3><p>One base image (<code>switchboard/base</code>, see <a href="#environments">Environments</a>) carries Debian, build tools, Node, Python, sb-runner, and pinned <code>claude</code>, <code>codex</code> and OpenCode. Projects may add a Dockerfile or devcontainer, which is built and cached on the machine that runs it.</p></div>
+    <div class="card"><h3>Git: clones, not worktrees</h3><p>Each machine keeps a bare mirror per repo. A chat gets <code>git clone --local</code> on branch <code>sb/&lt;chat&gt;</code>. Containers push only to the mirror, and the daemon pushes upstream to GitHub or GitLab when a grant or approval allows it, so git credentials never enter a container.</p></div>
+    <div class="card"><h3>Limits</h3><p>4 CPU, 8 GB RAM and 256 PIDs by default. No <code>--privileged</code>, no host mounts, no Docker socket. An optional rootless Docker-in-Docker sidecar, off by default, covers agents that need Docker.</p></div>
+    <div class="card"><h3>Network</h3><p>Open public internet is the default, as you chose. A project can switch to allowlist mode, which permits only model APIs, the gateway and package registries. The tailnet range, the LAN and the host stay blocked in both modes.</p></div>
+  </div>
+  <div class="tbl"><table>
+    <thead><tr><th>State</th><th>Meaning</th><th>Trigger</th></tr></thead>
+    <tbody>
+      <tr><td>running</td><td>Container up, runner connected</td><td>First message</td></tr>
+      <tr><td>paused</td><td><code>docker stop</code>, volume kept</td><td>Idle 30 min</td></tr>
+      <tr><td>resumed</td><td>Container restarted, vendor session resumed by id</td><td>Next message</td></tr>
+      <tr><td>archived</td><td>Container removed, volume kept until merged or 14 days</td><td>Chat archived</td></tr>
+      <tr><td>destroyed</td><td>Volume removed</td><td>Manual or retention</td></tr>
+    </tbody>
+  </table></div>
+  <p class="col muted">GPU: local models run on the 5090 as a provider, outside any agent container. A container gets a GPU only when a project asks for one, for example to run ML tests.</p>
+</section>
+
+<!-- ENVIRONMENTS -->
+<section id="environments">
+  <div class="eyebrow">Draft 4 · bootstrap script, no presets</div>
+  <h2>Project environments</h2>
+  <p class="col">Each project has a <strong>Bootstrap</strong> text field in its settings, saved on the control plane. You type a shell script there that installs whatever the project needs: the Flutter SDK, the Unity editor, a database, your own tools. Switchboard builds <strong>one image per project</strong> on top of the shared base image and reuses it for every chat in that project. The image builds again only when the bootstrap text changes.</p>
+  <p class="col"><strong>Variables and secrets are not part of the image.</strong> They're added each time a container starts. Changing a variable or rotating a secret takes effect in the next chat without a rebuild, and no secret ever ends up stored in an image.</p>
+<pre class="code"># what the daemon generates from your Bootstrap field (you never edit this)
+FROM switchboard/base@sha256:…
+COPY bootstrap.sh /sb/bootstrap.sh
+RUN --mount=type=secret,id=build_secrets bash /sb/bootstrap.sh
+# tagged  sb/shopapp:&lt;hash of base digest + bootstrap text&gt;
+
+# at chat start (every chat):
+docker run sb/shopapp:&lt;hash&gt;  -e VARS…  + secrets on tmpfs  + caches  + /work clone</pre>
+  <figure>
+    <div class="fig">
+      <svg viewBox="0 0 900 300" role="img" aria-label="The project image is the base image plus one layer made by running your bootstrap script. Its tag is a hash of the base and the script, so it is rebuilt only when either changes. Each chat starts a container from that image and adds caches, secrets, its git clone and an optional start hook.">
+        <defs>
+          <marker id="ar4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+        </defs>
+        <text x="20" y="24" class="t-h">Built once per machine</text>
+        <text x="20" y="42" class="t-mono t-m">reused until the script changes</text>
+        <rect class="box-acc" x="20" y="60" width="300" height="70" rx="6"/>
+        <text x="36" y="86" class="t-h">bootstrap layer</text>
+        <text x="36" y="106" class="t-mono">your script, run once at build time</text>
+        <text x="36" y="122" class="t-mono t-m">anything: SDKs, editors, libraries</text>
+        <rect class="box" x="20" y="138" width="300" height="56" rx="6"/>
+        <text x="36" y="162" class="t-h">switchboard/base</text>
+        <text x="36" y="182" class="t-mono">debian · git · sb-runner · opencode</text>
+        <text x="20" y="222" class="t-mono t-m">tag = hash(base digest + bootstrap script)</text>
+        <text x="20" y="240" class="t-mono t-m">same hash → reuse · new hash → rebuild in background</text>
+
+        <line class="edge" x1="322" y1="128" x2="560" y2="128" marker-end="url(#ar4)"/>
+        <text x="440" y="120" text-anchor="middle" class="t-mono">docker run · seconds</text>
+
+        <text x="380" y="24" class="t-h">Added at chat start</text>
+        <rect class="box-s" x="380" y="40" width="160" height="36" rx="5"/><text x="460" y="63" text-anchor="middle" class="t-mono">cache folders</text>
+        <rect class="box-s" x="380" y="150" width="160" height="36" rx="5"/><text x="460" y="173" text-anchor="middle" class="t-mono">secrets · tmpfs</text>
+        <rect class="box-s" x="380" y="196" width="160" height="36" rx="5"/><text x="460" y="219" text-anchor="middle" class="t-mono">/work · git clone</text>
+        <rect class="box-s" x="380" y="242" width="160" height="36" rx="5"/><text x="460" y="265" text-anchor="middle" class="t-mono">start hook (optional)</text>
+        <path class="edge" d="M540 58 L620 58 L620 98" marker-end="url(#ar4)"/>
+        <path class="edge" d="M540 168 L600 168 L600 160" marker-end="url(#ar4)"/>
+        <path class="edge" d="M540 214 L640 214 L640 160" marker-end="url(#ar4)"/>
+        <path class="edge" d="M540 260 L680 260 L680 160" marker-end="url(#ar4)"/>
+        <rect class="box-patch" x="562" y="100" width="200" height="58" rx="6"/>
+        <text x="662" y="126" text-anchor="middle" class="t-h">chat container</text>
+        <text x="662" y="146" text-anchor="middle" class="t-mono t-m">ready for the agent</text>
+      </svg>
+    </div>
+    <figcaption>Saving a changed script starts a background build. Chats already running keep their container, and new chats use the new image once it's ready. If a chat starts while a build is running, it shows the build log until the image is done.</figcaption>
+  </figure>
+
+  <div class="grid2">
+<pre class="code"># bootstrap.sh · shopapp
+# Runs once per machine at build time; the result is cached.
+set -euo pipefail
+apt-get install -y libsqlite3-dev clang cmake ninja-build
+git clone --depth 1 -b 3.24.0 \
+  https://github.com/flutter/flutter /opt/flutter
+echo 'export PATH=/opt/flutter/bin:$PATH' >> /etc/profile.d/flutter.sh
+/opt/flutter/bin/flutter precache --linux</pre>
+<pre class="code"># bootstrap.sh · dungeon (Unity)
+set -euo pipefail
+# install Unity Hub + editor headless (exact commands
+# confirmed in the phase 0 spike)
+install-unity-hub
+unityhub --headless install --version 6000.0.x \
+  --module android
+
+# start hook · runs before the agent, every chat
+sb-unity-activate   # uses start-only secrets</pre>
+  </div>
+  <p class="col muted">The version numbers and Unity commands above are placeholders showing the shape of a script. They aren't tested.</p>
+
+  <div class="grid2">
+    <div class="card"><h3>When it rebuilds</h3><p>It rebuilds when you change the script, when Switchboard updates its base image, or when you press <strong>Rebuild</strong>. A script that installs "latest" of something does not rebuild by itself when upstream releases. Pin versions in the script, or press Rebuild.</p></div>
+    <div class="card"><h3>Cache folders</h3><p>You list folders that should survive between chats, such as <code>~/.pub-cache</code> or <code>~/.gradle</code>. Each one is a per-project volume shared by all chats. A folder inside the repo, like Unity's <code>Library</code>, is copied from the main branch's copy so imports don't start from zero.</p></div>
+    <div class="card"><h3>Start hook (optional)</h3><p>A second, short script runs at every chat start, before the agent. Use it for quick per-chat steps like <code>flutter pub get</code> or license activation. Anything slow belongs in the bootstrap script.</p></div>
+    <div class="card"><h3>Agents can suggest changes</h3><p>If an agent installs something mid-chat, it's gone in the next container. Instead the agent calls <code>env_propose(change)</code> with an edit to the bootstrap script. You approve it, and the image rebuilds.</p></div>
+  </div>
+
+  <h3>Secrets</h3>
+  <p class="col">Project secrets live in the vault. Each one is used in one of three ways:</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Used by</th><th>How it is delivered</th><th>Can the agent read it?</th></tr></thead>
+    <tbody>
+      <tr><td>bootstrap</td><td>BuildKit <code>--secret</code> mount while the image builds. It never lands in a layer</td><td>No</td></tr>
+      <tr><td>start hook</td><td>A tmpfs file for the start hook, wiped before the agent starts</td><td>No; it only sees what the hook leaves behind, such as an activated license</td></tr>
+      <tr><td>chat</td><td>An env var or a file on tmpfs for the whole chat</td><td>Yes, so keep these narrow</td></tr>
+    </tbody>
+  </table></div>
+  <p class="col muted">Secret values are masked as <code>•••</code> in tool output before it reaches the event log. Secrets the chat can read can be sent out by a hijacked agent over the open internet. Wherever a tool needs a credential only to activate, give it to the start hook instead.</p>
+
+  <div class="note">
+    <span class="who">Review note · Opus</span>
+    <p>Three Unity details need the phase 0 spike before this design can be relied on. They're marked <span class="unv">TO CONFIRM</span>. First, how a Personal license activates headless in a container. Second, Unity ties a license to a machine's identity, so throwaway containers could use up your activation seats. A fixed machine id per machine should make all containers on it look like one machine. Third, iOS builds of Unity or Flutter need macOS, which a Linux container can't provide.</p>
+  </div>
+  <p class="col">The environment screen in the app is small: the bootstrap script editor, the start hook, cache folders, variables, secrets (names visible, values write-only), network level and resources. It also has a <strong>Rebuild</strong> button with a live build log and a status line like <span class="mono">ready on homebox · built 2 h ago · 3.1 GB</span>. Power users can point the project at a Dockerfile or <code>devcontainer.json</code> instead of a script, and it is cached the same way.</p>
+</section>
+
+<!-- MACHINES -->
+<section id="machines">
+  <div class="eyebrow">Enrolment &amp; bootstrap</div>
+  <h2>Adding a machine</h2>
+  <ol class="tight col">
+    <li>Open Machines → Add. The server issues a single-use join token, valid for 10 minutes, and shows a one-liner:<br><code>curl -fsSL https://switchboard.&lt;tailnet&gt;.ts.net/install.sh | sh -s -- --token &lt;T&gt;</code></li>
+    <li>The script checks for Docker and Tailscale, downloads <code>sb-agent</code>, verifies its signature, creates an <code>sb</code> user and a systemd unit, and starts it.</li>
+    <li>The daemon generates an Ed25519 keypair, presents the token and its public key, and receives a machine id.</li>
+    <li>The machine shows up as <em>pending</em> with its detected CPU, RAM and GPU. <strong>You approve it</strong> before it can run anything.</li>
+    <li>The daemon pulls the base image and reports ready. Later updates are signed binaries, swapped only while no run is active.</li>
+  </ol>
+  <div class="callout"><p><strong>Docker access is root-equivalent, so being on the tailnet isn't enough.</strong> Daemons authenticate by signing a server challenge with their key. Tailscale tags (<code>tag:switchboard</code>, <code>tag:sb-machine</code>, <code>tag:sb-llm</code>) keep every path narrow. The daemon accepts typed operations only, with fixed mounts and flags, so even a compromised control plane can't ask for a privileged container. Per-machine flags (<code>allow_gpu</code>, <code>allow_open_network</code>, <code>allow_dind</code>) are set when you approve the machine and enforced on the machine. Removing a machine revokes its key at once.</p></div>
+</section>
+
+<!-- SECURITY -->
+<section id="security">
+  <div class="eyebrow">Untrusted agents, trusted you</div>
+  <h2>Security model</h2>
+  <p class="col">The realistic attack is prompt injection. A web page, an issue or a dependency turns an agent against you so it steals credentials, pushes bad code or reaches into the tailnet. API keys and subscription logins reach the model by two different paths, and only one of them can be fully sealed.</p>
+  <figure>
+    <div class="fig">
+      <svg viewBox="0 0 900 300" role="img" aria-label="API keys stay in the vault and the gateway and never enter the container. Subscription tokens sit in a login volume that is mounted into the container, so an injected agent could read them.">
+        <defs>
+          <marker id="ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+        </defs>
+        <text x="20" y="24" class="t-h">API key or local model</text>
+        <rect class="box-acc" x="20" y="44" width="170" height="48" rx="6"/><text x="105" y="66" text-anchor="middle" class="t-h">Vault</text><text x="105" y="83" text-anchor="middle" class="t-mono t-m">control plane · age</text>
+        <rect class="box" x="140" y="140" width="170" height="48" rx="6"/><text x="225" y="162" text-anchor="middle" class="t-h">LLM gateway</text><text x="225" y="179" text-anchor="middle" class="t-mono t-m">machine · in memory</text>
+        <rect class="box-patch" x="20" y="232" width="150" height="48" rx="6"/><text x="95" y="254" text-anchor="middle" class="t-h">Container</text><text x="95" y="271" text-anchor="middle" class="t-mono t-m">holds chat token only</text>
+        <rect class="box" x="250" y="232" width="150" height="48" rx="6"/><text x="325" y="260" text-anchor="middle" class="t-h">Model API</text>
+        <path class="edge" d="M105 92 L105 116 L190 116 L190 138" marker-end="url(#ar3)"/><text x="200" y="112" class="t-mono">key pushed</text>
+        <path class="edge" d="M95 232 L95 164 L138 164" marker-end="url(#ar3)"/><text x="102" y="216" class="t-mono">chat token</text>
+        <path class="edge" d="M260 188 L300 230" marker-end="url(#ar3)"/><text x="308" y="208" class="t-mono">adds key</text>
+
+        <line x1="450" y1="20" x2="450" y2="290" class="zone"/>
+
+        <text x="490" y="24" class="t-h">Subscription login</text>
+        <rect class="box-acc" x="490" y="44" width="200" height="48" rx="6"/><text x="590" y="66" text-anchor="middle" class="t-h">Vendor's own login</text><text x="590" y="83" text-anchor="middle" class="t-mono t-m">browser · device code</text>
+        <rect class="box" x="600" y="140" width="170" height="48" rx="6"/><text x="685" y="162" text-anchor="middle" class="t-h">Login volume</text><text x="685" y="179" text-anchor="middle" class="t-mono t-m">this machine only</text>
+        <rect class="box-bad" x="490" y="232" width="170" height="48" rx="6"/><text x="575" y="254" text-anchor="middle" class="t-h">Container</text><text x="575" y="271" text-anchor="middle" class="t-mono t-bad">token readable here</text>
+        <rect class="box" x="730" y="232" width="150" height="48" rx="6"/><text x="805" y="260" text-anchor="middle" class="t-h">Model API</text>
+        <path class="edge" d="M640 92 L640 138" marker-end="url(#ar3)"/><text x="650" y="120" class="t-mono">vendor CLI writes</text>
+        <path class="edge" d="M640 188 L600 230" marker-end="url(#ar3)"/><text x="556" y="214" class="t-mono">mounted</text>
+        <path class="edge" d="M660 256 L728 256" marker-end="url(#ar3)"/><text x="694" y="248" text-anchor="middle" class="t-mono">CLI</text>
+      </svg>
+    </div>
+    <figcaption>Left: an API key never enters the container, so it can't be stolen from it. Right: the vendor CLI has to read its own credential inside the container. A proxy that injects the header would close the gap, but that is exactly the token handling Anthropic and Google forbid. Mitigations: the egress allowlist, tailnet and LAN blocking, an inference-only <code>setup-token</code> for Claude, and a warning when you enable open network on a subscription chat.</figcaption>
+  </figure>
+  <div class="tbl"><table>
+    <thead><tr><th>Credential</th><th>Lives</th><th>Reaches the agent</th></tr></thead>
+    <tbody>
+      <tr><td>API keys</td><td>Vault: an age-encrypted column, with the master key in a root-only file or the TPM</td><td>Never; only the gateway sees the key</td></tr>
+      <tr><td>Subscription logins</td><td>Docker volume on the machine where you signed in</td><td>Mounted into that machine's containers</td></tr>
+      <tr><td>Git credentials</td><td>Machine daemon</td><td>Never; the daemon pushes</td></tr>
+      <tr><td>Project secrets</td><td>Vault</td><td>As an env var, only in chats you allow</td></tr>
+      <tr><td>Device tokens</td><td>Hashed in SQLite</td><td>Not applicable</td></tr>
+    </tbody>
+  </table></div>
+  <ul class="tight col">
+    <li><strong>Client auth:</strong> two factors. <code>tailscale serve</code> supplies your tailnet identity, and each device also holds a pairing token. No passwords.</li>
+    <li><strong>Login expiry:</strong> a first-class state. The daemon checks <code>claude auth status</code> daily, the account shows "re-auth in N days", and runs fail over to "choose another model" instead of hanging.</li>
+    <li><strong>Audit log:</strong> an append-only record of logins, machine approvals, approval decisions, secret use, pushes, memory writes and config changes.</li>
+    <li><strong>Backup:</strong> deferred at your request. When it comes back, it would be a nightly encrypted snapshot of chats, memory and settings sent to a second tailnet machine.</li>
+  </ul>
+</section>
+
+<!-- PROTOCOL -->
+<section id="protocol">
+  <div class="eyebrow">One API, every client</div>
+  <h2>Client protocol and sync</h2>
+  <ul class="tight col">
+    <li><strong>REST</strong> (<code>/api/v1</code>) for commands, such as <code>POST /threads/{id}/messages</code>, <code>/interrupt</code>, <code>/switch</code> and <code>POST /approvals/{id}</code>.</li>
+    <li><strong>One WebSocket</strong> (<code>/api/v1/stream</code>). A client subscribes with <code>{thread_id, since_seq}</code>. The server replays what the client missed, then streams live, and a global channel carries the inbox, machine and account status.</li>
+    <li><strong>Schema:</strong> JSON Schema defines everything once. Go, TypeScript and Kotlin types are generated from it, and the Qt client parses the small event vocabulary by hand. gRPC was rejected because it buys little for one user and makes the Qt client harder.</li>
+    <li><strong>Streaming:</strong> text deltas go out live but aren't stored. Only completed items are appended to the log, which keeps the log small and reconnects trivial.</li>
+    <li><strong>Offline:</strong> the server is the only source of truth. Clients cache recent events and queue unsent messages with idempotency keys, so there are no conflicts to resolve.</li>
+    <li><strong>Push to Android:</strong> self-hosted <strong>ntfy</strong> over the tailnet through UnifiedPush, with Approve and Deny buttons right on the notification. If delivery proves unreliable, FCM can carry a content-free wake-up signal instead.</li>
+  </ul>
+</section>
+
+<!-- UI -->
+<section id="ui">
+  <div class="eyebrow">Keep it small</div>
+  <h2>UI design</h2>
+  <p class="col">The desktop app is a native Omarchy app: C++ and Qt Quick, one binary, following the Omarchy theme live, shipped as a PKGBUILD and keyboard-first. Android comes later in Kotlin and Compose with the same screens, one pane at a time. The whole app is eight screens: <strong>Project view, Chat, Inbox, Changes, Memory, Environment, Machines, Providers</strong>. There is no in-app terminal for now. The mockups below are drawn in this page's colours; the real app follows your Omarchy theme.</p>
+
+  <figure>
+    <div class="wire-wrap">
+      <div class="wf wf-desk" role="img" aria-label="Desktop project view mockup">
+        <div class="wf-side">
+          <div class="lab">PROJECTS</div>
+          <div class="node"><b>▾ shopapi</b></div>
+          <div class="node sel ind"><span class="lamp l-run"></span>Orchestrator<small>opus</small></div>
+          <div class="node ind" style="padding-left:34px"><span class="lamp l-run"></span>api-impl<small>codex·gpt</small></div>
+          <div class="node ind" style="padding-left:34px"><span class="lamp l-q"></span>tests<small>5090·qwen</small></div>
+          <div class="node ind" style="padding-left:34px"><span class="lamp l-ok"></span>review<small>sonnet</small></div>
+          <div class="node">▸ blog</div>
+          <div class="node">▸ dotfiles</div>
+          <div style="flex:1"></div>
+          <div class="node"><span class="lamp l-need"></span>Inbox<small>2</small></div>
+          <div class="node">Machines · Providers</div>
+        </div>
+        <div class="wf-main">
+          <div class="wf-top"><span class="crumb">shopapi › Orchestrator</span><span style="flex:1"></span><span class="chip acc">Claude · Opus ▾</span><span class="chip"><span class="lamp l-run"></span>running</span></div>
+          <div class="wf-log">
+            <div class="msg"><span class="who">you</span><span>Add rate limiting to the public API</span></div>
+            <div class="msg"><span class="who">orch</span><span>Plan: 1) middleware 2) tests 3) docs. Delegating.</span></div>
+            <div class="msg"><span></span><div style="display:flex;flex-direction:column;gap:4px"><span class="tool">▸ spawn_agent api-impl · Codex · GPT</span><span class="tool">▸ spawn_agent tests · rtx5090 · qwen-coder</span><span class="tool">▸ memory_write notes/rate-limit.md · +14</span></div></div>
+            <div class="msg"><span></span><span class="bus">⇄ api-impl → orch: middleware done, 3 files changed</span></div>
+            <div class="msg"><span class="who">orch</span><span>Sending the diff to review.</span></div>
+          </div>
+          <div class="wf-comp">
+            <div class="input"><span>Message the orchestrator…</span><span class="mono">Stop · ⏎</span></div>
+            <div class="foot">homebox · sb/rate-limit · +84 −12 · 41k tok · auto mode</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <figcaption>Project view, the home screen. The sidebar tree is the sub-chat view: click any subagent to open its chat and type into it. Lamps show running, queued, done and needs-you. Tool calls collapse to one line, and agent-to-agent messages are drawn in teal. The footer always shows machine, branch, diff size and usage.</figcaption>
+  </figure>
+
+  <div class="wf-row">
+    <figure class="wf-pick">
+      <div class="wf" role="img" aria-label="Model picker mockup">
+        <div class="wf-top"><span class="crumb">Switch model · api-impl</span></div>
+        <div style="padding:8px 14px"><div class="input"><span>Filter models…</span><span class="mono">⌘K</span></div></div>
+        <div class="grp"><span>ANTHROPIC · subscription @homebox</span><span style="color:var(--ok)">login ok · 41 d</span></div>
+        <div class="opt"><span>Opus</span><span class="caps">tools vision 1M</span></div>
+        <div class="opt"><span>Sonnet</span><span class="caps">tools vision</span></div>
+        <div class="grp"><span>OPENAI · ChatGPT plan @homebox</span></div>
+        <div class="opt cur"><span>● GPT (current)</span><span class="caps">tools vision</span></div>
+        <div class="grp"><span>GOOGLE · API key</span><span>$ metered</span></div>
+        <div class="opt"><span>Gemini</span><span class="caps">tools vision</span></div>
+        <div class="grp"><span>RTX5090 · local</span><span>no cost</span></div>
+        <div class="opt"><span>qwen-coder:32b</span><span class="caps">tools 32k</span></div>
+        <div class="opt dim"><span>llama-small</span><span class="caps">chat only</span></div>
+        <div style="padding:10px 14px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px">
+          <span class="muted" style="font-size:12px">Switching writes a handoff summary and starts a new session. Files and branch stay as they are.</span>
+          <div class="btns"><span class="btn">Cancel</span><span class="btn pri">Switch ⏎</span></div>
+        </div>
+      </div>
+      <figcaption>Model picker. Two keystrokes. Models are grouped by account, with login state and cost model shown.</figcaption>
+    </figure>
+
+    <figure class="wf-inbox">
+      <div class="wf" role="img" aria-label="Approvals inbox mockup">
+        <div class="wf-top"><span class="crumb">Inbox</span><span class="chip">3 waiting</span></div>
+        <div class="inb"><div class="h"><span class="lamp l-need"></span><b>shopapi › api-impl</b><span class="muted">push sb/rate-limit to origin</span></div><span class="muted mono">3 commits · +84 −12</span><div class="btns"><span class="btn">View diff</span><span class="btn">Deny</span><span class="btn pri">Allow</span></div></div>
+        <div class="inb"><div class="h"><span class="lamp l-need"></span><b>shopapi › tests</b><span class="muted">network: registry.example.io</span></div><span class="muted mono">not in allowlist</span><div class="btns"><span class="btn">Deny</span><span class="btn">Allow once</span><span class="btn pri">Always allow</span></div></div>
+        <div class="inb"><div class="h"><span class="lamp l-run"></span><b>blog › Orchestrator</b><span class="muted">asks a question</span></div><span>"Keep the old RSS URLs?"</span><div class="btns"><span class="btn">No</span><span class="btn">Reply…</span><span class="btn pri">Yes</span></div></div>
+        <div class="inb"><div class="h"><span class="lamp" style="background:var(--warn)"></span><b>Anthropic @homebox</b><span class="muted">login expires in 3 days</span></div><div class="btns"><span class="btn pri">Sign in again</span></div></div>
+      </div>
+      <figcaption>Inbox. Approvals, questions and account alerts from every project in one list. Nothing makes you leave the chat to approve.</figcaption>
+    </figure>
+
+    <figure style="flex:none">
+      <div class="phone" role="img" aria-label="Android chat mockup">
+        <div class="scr wf">
+          <div class="wf-top" style="flex-direction:column;align-items:flex-start;gap:4px"><span class="crumb">← shopapi › Orchestrator</span><span class="chip acc">Claude · Opus ▾</span></div>
+          <div class="wf-log" style="padding:10px;gap:8px">
+            <span>Plan: 1) middleware 2) tests…</span>
+            <span class="tool">▸ api-impl <span class="lamp l-run"></span></span>
+            <span class="tool">▸ tests <span class="lamp l-q"></span></span>
+            <span class="bus">⇄ api-impl: done, 3 files</span>
+          </div>
+          <div class="appr"><b style="font-size:12px">Push sb/rate-limit?</b><div class="btns" style="justify-content:space-between"><span class="btn">Deny</span><span class="btn pri">Allow</span></div></div>
+          <div style="padding:8px 10px"><div class="input"><span>🎤 Message…</span><span>➤</span></div></div>
+          <div class="tabs"><b>Chats</b><span>Inbox</span><span>Agents</span></div>
+        </div>
+      </div>
+      <figcaption>Android, later. Voice-first composer.</figcaption>
+    </figure>
+  </div>
+  <p class="col muted"><strong>Why two client codebases:</strong> both clients are thin, a tiling-desktop keyboard UI and a touch UI share little layout, and Qt on Android makes the mobile-specific parts hard: notifications, a background connection, the share sheet and voice input. Those are the reasons to have a phone app at all. For iOS, the Android app's non-UI code would move to Kotlin Multiplatform when the time comes.</p>
+</section>
+
+<!-- RICH CHAT -->
+<section id="rich">
+  <div class="eyebrow">New in draft 7 · your request</div>
+  <h2>Media, todos and artifacts</h2>
+  <p class="col">The chat shows more than text. Images and videos play inline, each chat has a live todo list, and agents can create and edit <strong>artifacts</strong>: plans, documents, diagrams and small HTML pages that open in a side panel. All of it lives on your control plane and travels only inside your tailnet. Nothing is uploaded to a third party or fetched from a CDN.</p>
+
+  <figure>
+    <div class="wire-wrap">
+      <div class="wf" style="min-width:820px;display:grid;grid-template-columns:1fr 330px;height:470px" role="img" aria-label="Desktop chat mockup with a todo panel, an inline image and video, and an artifact open in a side panel">
+        <div class="wf-main" style="border-right:1px solid var(--line)">
+          <div class="wf-top"><span class="crumb">shopapp › Orchestrator</span><span style="flex:1"></span><span class="chip acc">5090 · inkling-2-mini ▾</span></div>
+          <div style="border-bottom:1px solid var(--line);padding:8px 14px;display:flex;flex-direction:column;gap:4px;background:var(--sunken)">
+            <div style="display:flex;justify-content:space-between"><b style="font-size:12px">Todos · 3 of 5</b><span class="foot">▾</span></div>
+            <div style="height:4px;background:var(--line);border-radius:2px"><div style="width:60%;height:4px;background:var(--ok);border-radius:2px"></div></div>
+            <span class="tool" style="color:var(--fg)"><span class="lamp l-ok"></span>Add rate-limit middleware</span>
+            <span class="tool" style="color:var(--fg)"><span class="lamp l-run"></span>Write tests <span class="chip" style="font-size:10.5px;padding:0 6px">→ tests · sub-chat</span></span>
+            <span class="tool"><span class="lamp l-q"></span>Update API docs</span>
+          </div>
+          <div class="wf-log">
+            <div class="msg"><span class="who">orch</span><span>Here's the screen with the new limit banner, and a recording of the retry flow.</span></div>
+            <div class="msg"><span></span>
+              <div style="display:flex;gap:10px">
+                <div style="width:170px;height:96px;border-radius:5px;border:1px solid var(--line);background:linear-gradient(135deg,var(--patch-soft),var(--accent-soft));display:flex;align-items:flex-end;padding:6px"><span class="foot">banner.png · 1280×720</span></div>
+                <div style="width:170px;height:96px;border-radius:5px;border:1px solid var(--line);background:var(--sunken);display:flex;flex-direction:column;justify-content:center;align-items:center;gap:6px"><span style="width:30px;height:30px;border-radius:50%;background:var(--accent);display:flex;align-items:center;justify-content:center;color:var(--bg);font-size:12px">▶</span><span class="foot">retry.mp4 · 0:14</span></div>
+              </div>
+            </div>
+            <div class="msg"><span></span><div class="bus" style="border-style:solid;border-color:var(--accent);color:var(--fg);display:flex;justify-content:space-between;gap:10px"><span>▤ <b>Plan: rate limiting</b> · updated to v3</span><span class="foot">open ▸</span></div></div>
+          </div>
+          <div class="wf-comp"><div class="input"><span>Message… (paste or drop images)</span><span class="mono">⏎</span></div></div>
+        </div>
+        <div style="display:flex;flex-direction:column;min-width:0">
+          <div class="wf-top"><span class="crumb">Plan: rate limiting</span><span style="flex:1"></span><span class="chip">v3 ▾</span><span class="chip">Edit</span></div>
+          <div style="padding:12px 14px;display:flex;flex-direction:column;gap:8px;font-size:12.5px">
+            <b style="font-family:var(--display);font-size:15px">Rate limiting for the public API</b>
+            <span class="muted">Goal: 100 req/min per key, 429 with Retry-After.</span>
+            <b style="font-size:12px">Steps</b>
+            <span>☑ Token bucket middleware</span>
+            <span>☐ Tests for burst and refill</span>
+            <span>☐ Docs and changelog</span>
+            <div style="border:1px solid var(--line);border-radius:4px;padding:8px;background:var(--sunken)" class="foot">mermaid diagram · request → limiter → handler</div>
+            <span class="foot" style="margin-top:auto">edited by you 4 min ago · v2 → v3 by orchestrator</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <figcaption>Desktop chat. Todos are pinned above the conversation, and an item can point at the subagent working on it. Media shows inline and opens full size on click. An artifact appears as a card in the chat and opens in the side panel, where you can edit it or step through its versions.</figcaption>
+  </figure>
+
+  <div class="grid2">
+    <div class="card"><h3>Images and video</h3><p>When an agent produces a file (a screenshot, a rendered chart, a video), it calls <code>attach(path)</code>. The runner copies the file into the control plane's blob store, where each file is named by its hash so it's stored only once. The chat event carries type, size, dimensions or duration, and a thumbnail or video poster. You can paste or drop images into the composer the same way.</p></div>
+    <div class="card"><h3>Images and non-vision models</h3><p>A model flagged without vision, like <code>inkling-2-mini</code>, never gets raw images, so it can't quietly invent a description. It gets the file path in its workspace instead, plus a note that it can't see images. A model with vision gets the image itself.</p></div>
+    <div class="card"><h3>Todos</h3><p>Each chat has one todo list. Vendor todo tools (Claude's TodoWrite, Codex plan updates, OpenCode's todo tool) and Switchboard's own <code>todo_write</code> all become one <code>todo_update</code> event, so the panel looks the same on every model. Project-wide requirements stay in the separate task list.</p></div>
+    <div class="card"><h3>Artifacts</h3><p>Kinds: markdown documents and plans, mermaid diagrams, HTML pages, code files and images. Tools: <code>artifact_create</code>, <code>artifact_read</code>, <code>artifact_list</code>, and <code>artifact_update</code> taking either small edits or full content plus the version it was based on. A stale version is rejected, so an agent never overwrites your edit. Every save is a new version you can compare or restore.</p></div>
+    <div class="card"><h3>You and the agent, one artifact</h3><p>You edit in the side panel, which saves a new version. The agent's next turn is told "the user changed Plan v3 → v4" with the diff. <strong>Turn into todos</strong> on a plan copies its checklist into the chat's todo list.</p></div>
+    <div class="card"><h3>Where they live</h3><p>Artifacts sit in the project's store on the control plane next to memory, versioned the same way, and never in your code repos unless you ask an agent to export one. Every project has an Artifacts list, and each artifact links back to the chat that made it.</p></div>
+  </div>
+
+  <h3>Keeping it secure and private</h3>
+  <p class="col">An artifact or media file can come from a prompt-injected agent, so the clients treat every one as untrusted.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Content</th><th>How it is shown</th><th>What it cannot do</th></tr></thead>
+    <tbody>
+      <tr><td>Markdown, plans</td><td>Rendered natively by the app</td><td>Run scripts or load remote images. Remote image links show as links, not pictures</td></tr>
+      <tr><td>HTML pages, mermaid</td><td>A sandboxed web view (QtWebEngine) on its own <code>sb-artifact://</code> origin, in a throwaway profile with no cookies or storage. A bundled renderer draws mermaid</td><td>Make any network request (all blocked by an interceptor and a CSP), reach the app or its API token (there is no bridge), download files, or navigate away. External links open in your browser only when you click them</td></tr>
+      <tr><td>Images, video</td><td>Native QML image and Qt Multimedia player. Thumbnails and posters are generated on the control plane</td><td>Carry scripts. SVG is converted to a plain picture before display</td></tr>
+      <tr><td>All blobs</td><td>Fetched with your device token from <code>/api/v1/blobs/{hash}</code>, with range requests so video can seek</td><td>Be reached without a paired device on your tailnet. There are no public links</td></tr>
+    </tbody>
+  </table></div>
+  <p class="col muted">Privacy rules: the clients load no fonts, scripts or images from the internet, and everything they render is bundled. There's no telemetry. Location data is stripped from photos on upload. Per-project storage limits and retention rules keep the blob store from filling the disk.</p>
+  <div class="note">
+    <span class="who">Review note · Opus</span>
+    <p>QtWebEngine is a large dependency, about the size of a Chromium build. It's worth it only for HTML pages and mermaid. Markdown, plans, todos and media all render natively, so the web view loads only when you open an HTML artifact. If you'd rather not ship it at first, HTML artifacts can open as text until phase 3.</p>
+  </div>
+</section>
+
+<!-- STACK -->
+<section id="stack">
+  <div class="eyebrow">Boring on purpose</div>
+  <h2>Tech stack and repo layout</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>Piece</th><th>Choice</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>Control plane + daemon</td><td>Go, one binary, two modes</td><td>A static binary the installer can drop on any x86 or ARM box, good Docker, WebSocket and proxy libraries, and low idle memory</td></tr>
+      <tr><td>In-container runner</td><td>TypeScript on Node</td><td>Dictated by the SDKs. app-server and ACP are stdio JSON-RPC</td></tr>
+      <tr><td>Database</td><td>SQLite (WAL) + FTS5</td><td>One user, one writer. Backup is one file</td></tr>
+      <tr><td>Queue</td><td>None</td><td>Go channels plus a <code>run</code> table polled by the scheduler</td></tr>
+      <tr><td>Desktop</td><td>C++ / Qt Quick, qmake6, PKGBUILD</td><td>The Omarchy convention</td></tr>
+      <tr><td>Android</td><td>Kotlin, Compose, OkHttp WS</td><td>Native notifications and background work</td></tr>
+      <tr><td>Push · TLS</td><td>ntfy · tailscale serve</td><td>Works inside the tailnet, with no certificate management</td></tr>
+    </tbody>
+  </table></div>
+<pre class="code">switchboard/
+  schema/     JSON Schema for events + API; codegen
+  server/     Go · cmd/switchboardd · cmd/sb-agent
+              internal/{api,store,sched,memory,vault,bus,machine,gateway,egress}
+  runner/     TypeScript · src/adapters/{claude,codex,acp}.ts · src/mcp · src/events
+  images/     base Dockerfile, pinned vendor CLI versions
+  clients/    desktop/ (Qt/QML + PKGBUILD) · android/ (Kotlin/Compose)
+  deploy/     install.sh · systemd units · Tailscale ACL example · backup
+  docs/       this plan · ADRs · protocol reference</pre>
+  <div class="note">
+    <span class="who">Review note · Opus</span>
+    <p>Four languages is a lot for one person, but each is forced by something: the SDKs, Omarchy, Android. Three of the four pieces are thin. The alternative worth weighing is an all-TypeScript server (<a href="#decisions">decision 8</a>): one less language and shared types, at the cost of a heavier installed daemon on every machine.</p>
+  </div>
+</section>
+
+<!-- ROADMAP -->
+<section id="roadmap">
+  <div class="eyebrow">Smallest useful slice first</div>
+  <h2>Roadmap</h2>
+  <p class="col muted">Bar lengths come from Fable's sizes: S is a few days, M is 1–2 weeks, L is 3–5 weeks of focused solo work with AI help. You can start testing from a terminal at <strong>checkpoint A, after about 3½–6 weeks</strong>, and test the whole idea from the desktop app at <strong>checkpoint B, after about 4½–8 weeks</strong>. Everything after checkpoint B waits until you have verified the approach. Android comes last.</p>
+  <div class="road" id="road"></div>
+  <div class="card" id="local-mode" style="border-color:var(--accent);max-width:80ch">
+    <h3>Local mode: checkpoints A and B on this one desktop</h3>
+    <p style="color:var(--fg)">Everything up to checkpoint B runs on your Omarchy machine, with no remote machines and no Tailscale needed:</p>
+    <ul class="tight" style="font-size:.92rem">
+      <li><code>switchboardd --local</code> runs the control plane and the machine daemon in one process, bound to <code>127.0.0.1</code>. The local machine is approved automatically.</li>
+      <li>Containers run on the local Docker. Inside a container, <code>localhost</code> is the container itself, so agents reach your endpoint on <code>localhost:8000</code> through the LLM gateway on the host, the same path a remote machine uses. The rule that blocks containers from the host gets exactly one exception: the gateway port.</li>
+      <li>The desktop app connects to <code>127.0.0.1</code>. You can also test the install-script enrolment flow against this same machine.</li>
+      <li>Going remote later adds <code>tailscale serve</code> and more machines, and nothing is rebuilt. This desktop can stay on as one of the machines.</li>
+      <li>Local mode can't test Tailscale ACLs, real cross-machine traffic or push to a phone. All of those come after checkpoint B anyway.</li>
+    </ul>
+  </div>
+  <div class="note">
+    <span class="who">First spike result · 28 Nov</span>
+    <p>Your endpoint at <code>localhost:8000</code> serves <code>inkling-2-mini</code> with a 1M-token context. On a plain probe it picked the right tool with the right arguments 5 out of 5 times. In a multi-turn test it checked the failing test before answering, and each call took about 0.2 s. It is a <strong>reasoning model</strong> that returns its thinking in a separate <code>reasoning_content</code> field. The runner has to map that to <code>reasoning</code> events, and probes need a generous token budget, because a 20-token limit came back empty. This is promising, but it isn't yet proof that the model can drive a full agent loop. The OpenCode spike tests that.</p>
+    <p><strong>No vision.</strong> The endpoint accepted an image without an error but dropped it: the prompt counted 39 tokens, about what the text alone would cost. The model then invented a description ("a panda-like animal") of a picture that was two coloured halves and a yellow square. That's why the Test button sends an image with a known answer and checks the reply. A request that merely succeeds doesn't prove vision.</p>
+  </div>
+  <div class="checklist" id="checklist">
+    <h3 style="margin:0">Checkpoint B · how you verify the approach</h3>
+    <ol>
+      <li>Add the RTX 5090 as a provider. Its models show up with probe results: which can call tools, and their context sizes.</li>
+      <li>Enroll a machine with the one-line install script and approve it in the desktop app.</li>
+      <li>Create a project and paste a bootstrap script. The image builds once. A second chat starts in seconds with no rebuild.</li>
+      <li>Chat with a local model. It reads and edits files in its own container on its own branch.</li>
+      <li>Ask the orchestrator for a task that needs two helpers. It spawns two subagents, possibly on different local models. You open each one as a sub-chat, see them message each other, and see the orchestrator merge their branches.</li>
+      <li>Memory persists. A brand-new chat in the project knows what earlier chats wrote to memory.</li>
+      <li>Change a variable or secret. The next chat sees it without an image rebuild.</li>
+      <li>Stop tree halts the orchestrator and all its subagents at once.</li>
+      <li>The orchestrator writes a plan artifact and fills the todo panel from it. You edit the plan in the side panel, and its next turn picks up your change without overwriting it. An image it attaches shows inline.</li>
+    </ol>
+    <p class="muted" style="font-size:.9rem">If all nine pass, the core idea works and the later phases are mostly adding things. If step 4 or 5 fails because the local models are too weak, you'd bring the claude or codex adapter forward and test the same checklist with one commercial model.</p>
+  </div>
+  <div class="note">
+    <span class="who">Review note · Opus</span>
+    <p>Local-first makes phase 1 smaller, with one adapter instead of two, but the orchestrator and machine setup move into it so checkpoint A can test them. swbctl costs a few days, and it lets you verify the backend before the Qt app exists. It also stays useful afterwards for scripting and debugging.</p>
+  </div>
+</section>
+
+<!-- UNTHOUGHT -->
+<section id="unthought">
+  <div class="eyebrow">Things you may not have thought of</div>
+  <h2>Easy to miss</h2>
+  <div class="grid2">
+    <div class="card"><h3>Usage across subscriptions</h3><p>Tokens are counted per run from each harness, in dollars for API keys and as "equivalent API cost" plus rate-limit hits for plans. Whether remaining quota can be queried is <span class="unv">UNVERIFIED</span>.</p></div>
+    <div class="card"><h3>No silent fallback</h3><p>When an account cools, you get a one-click switch. Automatic fallback stays off, so a plan limit never quietly turns into API spend.</p></div>
+    <div class="card"><h3>Role presets</h3><p>Per-project defaults such as planner on Opus, implementer on GPT and tests on local. This is where going multi-provider pays off most.</p></div>
+    <div class="card"><h3>Compaction &amp; caching</h3><p>Local models with 32k context need small preambles. The preamble stays byte-stable within a session so prompt caching keeps working.</p></div>
+    <div class="card"><h3>Local model reality</h3><p>Many local models are weak at tool calls. Honest "chat only" labels and narrow subagent roles prevent frustration.</p></div>
+    <div class="card"><h3>Merge policy</h3><p>The orchestrator merges its children's branches into its own branch, so you review one PR, not five.</p></div>
+    <div class="card"><h3>MCP &amp; skills portability</h3><p>Write one project-level MCP config and translate it per harness. Store skills once as <code>SKILL.md</code> folders and mount them where each harness looks.</p></div>
+    <div class="card"><h3>Vendor CLI churn</h3><p>Vendor CLIs ship weekly, and Google replaced a whole CLI this year. Pin versions, bump on purpose, and keep a recorded-conversation test per adapter.</p></div>
+    <div class="card"><h3>Disk</h3><p>Images, volumes and caches fill small boxes. Set retention defaults and ship a "reclaim space" button from day one.</p></div>
+    <div class="card"><h3>Phone on the tailnet</h3><p>Android's always-on VPN setting keeps Tailscale connected. A self-hosted Headscale needs its login server and may lack serve certificates: see docs/site/how-to/networks.md.</p></div>
+    <div class="card"><h3>Voice</h3><p>You dictate, so both composers get push-to-talk into the message box.</p></div>
+    <div class="card"><h3>Account safety net</h3><p>Keep an API-key account set up for each vendor, so a suspended subscription never stops your work.</p></div>
+  </div>
+</section>
+
+<!-- RISKS -->
+<section id="risks">
+  <div class="eyebrow">What could go wrong</div>
+  <h2>Top risks</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>Risk</th><th>Likelihood</th><th>Mitigation</th></tr></thead>
+    <tbody>
+      <tr><td>Vendor tightens subscription terms</td><td><span class="pill p-warn">Medium</span></td><td>It happened twice in 2026. Adapters are swappable, each vendor has an API-key fallback, and concurrency stays modest</td></tr>
+      <tr><td>CLI or protocol update breaks an adapter</td><td><span class="pill p-bad">High</span></td><td>Pinned versions, a recorded test per adapter, thin adapters</td></tr>
+      <tr><td>Local models too weak for agent work</td><td><span class="pill p-warn">Medium</span></td><td>Capability probes, narrow roles, honest labels</td></tr>
+      <tr><td>Scope creep for a solo developer</td><td><span class="pill p-bad">High</span></td><td>Phase order, and phase 1 has to be usable on its own</td></tr>
+      <tr><td>Subscription token leaked by an injected agent</td><td><span class="pill p-warn">Medium, from phase 5</span></td><td>No risk in phases 0–4, because no tokens are in containers. Open internet raises it later. Claude through Ultra API credits on the gateway avoids it, and the tailnet stays blocked</td></tr>
+      <tr><td>Local models can't drive the agent loop</td><td><span class="pill p-warn">Medium</span></td><td>Phase 0 tests this before any platform code is written. Fallback: bring forward one commercial provider for testing</td></tr>
+      <tr><td>Shared login volume breaks under concurrent token refresh</td><td><span class="pill p-warn">Unknown</span></td><td>Phase 0 spike, with one run per account as the fallback</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- DECISIONS -->
+<section id="decisions">
+  <div class="eyebrow">Your turn</div>
+  <h2>Decisions for you · round 2</h2>
+  <p class="col">Your round 1 answers are applied (see <a href="#changes">What changed</a>). These are the follow-ups they raised. Each question has a recommended answer already selected. Change what you disagree with, add notes, then press <strong>Copy answers</strong> and paste the result into the chat. Your picks are saved in this browser.</p>
+  <div class="decs" id="decs"></div>
+  <div class="dec-tools">
+    <span class="count" id="count"></span>
+    <button type="button" id="reset">Reset to recommended</button>
+    <button type="button" class="primary" id="copy">Copy answers</button>
+    <span class="status" id="status" aria-live="polite"></span>
+  </div>
+  <textarea id="copyout" hidden readonly aria-label="Your answers as text"></textarea>
+</section>
+</main>
+</div>
+
+<script>
+(function(){
+  /* roadmap */
+  var phases=[
+    {k:"Phase 0",n:"Spikes",s:"S",w:0.6,t:"Throwaway tests, about a week at most. Show that a local model on the 5090 can drive OpenCode through real edits in a container. Build one image from a bootstrap text and reuse it. Map the event vocabulary against OpenCode, the Claude Agent SDK and Codex on paper. If no local model is good enough, you learn it here."},
+    {k:"Phase 1",n:"Backend core",s:"L",w:3.5,t:"Control plane and machine daemon. Machine setup: join token, one-line install script, approve in the app. The RTX 5090 as a provider with model probes. Projects with a bootstrap image, variables and secrets. One container per chat. The orchestrator with spawn_agent, messaging and Stop tree. Basic memory (MEMORY.md and memory tools). Blob store, todo events and artifact tools with versions. A small swbctl command-line tool to drive all of it from a terminal."},
+    {cp:"A",n:"Backend works",t:"You can test from a terminal with swbctl: enroll a machine, register the 5090, create a project, chat with a local model, and watch the orchestrator spawn subagents in their own containers. This proves the engine before any UI exists."},
+    {k:"Phase 2",n:"Desktop app",s:"M",w:1.5,t:"The slim first build of the Qt app. Connect to the control plane, then projects, chat with markdown and inline images, the todo panel, the artifact side panel for markdown and plans, the sub-chat tree, model picker, inbox, provider and machine settings, and the bootstrap field. Everything else stays as config files for now."},
+    {cp:"B",n:"Test the approach",t:"Full end-to-end test from your Omarchy desktop with local models only. The checklist below is what \"it works\" means. Decide here whether to go deeper."},
+    {k:"Phase 3",n:"Daily use",s:"M",w:1.5,t:"Video playback, HTML and mermaid artifacts in the sandboxed web view, artifact version compare. Grants from your message, push and PRs to GitHub and MRs to GitLab, a Changes view with diffs, switching models with handoff, scheduled runs, vector memory search, Unity license handling."},
+    {k:"Phase 4",n:"More machines",s:"M",w:1.5,t:"Signed self-update, per-machine repo mirrors, machine picker per chat, GPU flag, a tailnet image registry so built images move between machines, Tailscale ACL template."},
+    {k:"Phase 5",n:"Commercial providers",s:"M–L",w:2.75,t:"claude adapter (Ultra API credits through the gateway, subscription login second), codex adapter with ChatGPT login, Gemini by API key, agy as a warned opt-in, usage and cost, rate-limit cooling."},
+    {k:"Phase 6",n:"Android",s:"M–L",w:2.75,t:"Last, after everything above is verified. Compose app with chats, sub-chat tree, inbox, model picker, voice input, and ntfy push with action buttons."},
+    {k:"Phase 7",n:"Optional",s:"—",w:2,opt:true,t:"In-app terminal, own native loop, Sign in with ChatGPT for it, iOS, backups, web UI, multi-user."}
+  ];
+  var total=phases.reduce(function(a,p){return a+(p.w||0)},0), acc=0, road=document.getElementById("road");
+  phases.forEach(function(p){
+    var row=document.createElement("div");
+    if(p.cp){
+      row.className="ph cp";
+      row.innerHTML='<div class="ph-name">Checkpoint '+p.cp+'<small>'+p.n+'</small></div><div><div class="track" aria-hidden="true"><div class="cp-mark" style="left:'+(acc/total*100).toFixed(2)+'%"></div></div></div><p>'+p.t+'</p>';
+    }else{
+      var left=(acc/total*100).toFixed(2), w=(p.w/total*100).toFixed(2); acc+=p.w;
+      row.className="ph";
+      row.innerHTML='<div class="ph-name">'+p.n+'<small>'+p.k+' · '+p.s+'</small></div><div><div class="track" aria-hidden="true"><div class="bar'+(p.opt?' opt':'')+'" style="left:'+left+'%;width:'+w+'%"></div></div></div><p>'+p.t+'</p>';
+    }
+    road.appendChild(row);
+  });
+
+  /* decisions */
+  var D=[
+    {q:"Which box runs the control plane?",why:"Name it in the note. An ARM board changes how images are built.",o:["Mini PC or home server (x86)","ARM board (Raspberry Pi or similar)","NAS"]},
+    {q:"How long does a push grant from your message last?",why:"A grant is created when your message asks to push or open a PR.",o:["Until that request's run ends","For the rest of the chat","Always, for the whole project"]},
+    {q:"What may a scheduled run do on its own?",why:"A schedule's prompt is your own words, so it can carry grants the same way a message does.",o:["Work and commit; push only if the schedule says so","Work and commit, never push","Anything"]},
+    {q:"With open internet, keep the tailnet, LAN and host blocked?",why:"Blocking them stops a hijacked agent from reaching your other machines.",o:["Yes, always blocked","Allow the LAN","Allow the tailnet too"]},
+    {q:"Which GitLab?",why:"Merge requests go through glab on the daemon.",o:["gitlab.com","Self-hosted GitLab","Both"]},
+    {q:"Memory lives on the control plane, outside your repos. Is that what you wanted?",why:"Git is used inside the control plane only for history and undo. It is never pushed anywhere.",o:["Yes","No (see note)"]},
+    {q:"Where do embeddings for memory search come from?",why:"A small embedding model on the 5090 keeps memory search local and free.",o:["Local embedding model on the 5090","A commercial embedding API later"]},
+    {q:"Which Unity build targets do you need?",why:"iOS needs macOS, which a Linux container can't provide. Name the editor version in the note.",multi:true,o:["Linux","Windows","Android","WebGL","iOS (needs a Mac)"]},
+    {q:"Should containers be able to run the Android emulator?",why:"The emulator needs /dev/kvm passed into the container, so it becomes a per-machine permission.",o:["No, builds and unit tests only","Yes, allow KVM on chosen machines"]},
+    {q:"How much desktop app in the first cut?",why:"A slimmer first build gets you using it weeks earlier. Providers and machines live in config files until the screens exist.",o:["Chat, sub-chats and inbox first","The full app as planned"]}
+  ];
+  var KEY="switchboard-decisions-v6", store={};
+  try{store=JSON.parse(localStorage.getItem(KEY)||"{}")||{}}catch(e){store={}}
+  var host=document.getElementById("decs");
+  function save(){try{localStorage.setItem(KEY,JSON.stringify(store))}catch(e){}}
+  function esc(s){return s.replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+  function render(){
+    host.innerHTML="";
+    D.forEach(function(d,i){
+      var st=store[i]||{}, el=document.createElement("div");
+      el.className="dec"+((st.changed||st.note)?" answered":"");
+      var type=d.multi?"checkbox":"radio", name="d"+i, html='<div class="q"><span class="n">'+String(i+1).padStart(2,"0")+'</span><b>'+esc(d.q)+'</b></div><p class="why">'+esc(d.why)+'</p><div class="opts">';
+      d.o.forEach(function(o,j){
+        var checked=d.multi?(st.sel||[]).indexOf(j)>-1:((st.sel!=null?st.sel:0)===j);
+        html+='<label><input type="'+type+'" id="'+name+'o'+j+'" name="'+name+'" value="'+j+'"'+(checked?" checked":"")+'>'+esc(o)+(!d.multi&&j===0?' <span class="rec">rec</span>':'')+'</label>';
+      });
+      html+='</div><textarea id="'+name+'n" placeholder="Note (optional)" aria-label="Note for decision '+(i+1)+'">'+esc(st.note||"")+'</textarea>';
+      el.innerHTML=html; host.appendChild(el);
+      el.addEventListener("change",function(ev){
+        if(ev.target.tagName!=="INPUT")return;
+        var s=store[i]||{};
+        if(d.multi){s.sel=[].slice.call(el.querySelectorAll("input:checked")).map(function(x){return +x.value})}
+        else{s.sel=+ev.target.value}
+        s.changed=true; store[i]=s; save(); el.classList.add("answered"); count();
+      });
+      el.querySelector("textarea").addEventListener("input",function(ev){
+        var s=store[i]||{}; s.note=ev.target.value; store[i]=s; save();
+        el.classList.toggle("answered",!!(s.changed||s.note)); count();
+      });
+    });
+    count();
+  }
+  function count(){
+    var n=D.filter(function(d,i){var s=store[i];return s&&(s.changed||s.note)}).length;
+    document.getElementById("count").textContent=n+" of "+D.length+" changed or annotated";
+  }
+  function text(){
+    var out=["Switchboard decisions (draft 2, round 2):"];
+    D.forEach(function(d,i){
+      var s=store[i]||{}, ans;
+      if(d.multi){ans=(s.sel||[]).map(function(j){return d.o[j]}).join(", ")||"(none)"}
+      else{var j=s.sel!=null?s.sel:0; ans=d.o[j]+(j===0&&!s.changed?" (recommended)":"")}
+      out.push((i+1)+". "+d.q+" → "+ans+(s.note?"\n   Note: "+s.note.trim():""));
+    });
+    return out.join("\n");
+  }
+  document.getElementById("copy").addEventListener("click",function(){
+    var t=text(), st=document.getElementById("status"), ta=document.getElementById("copyout");
+    ta.value=t;
+    function fallback(){ta.hidden=false;ta.focus();ta.select();st.textContent="Select-all and copy the text below."}
+    try{navigator.clipboard.writeText(t).then(function(){ta.hidden=true;st.textContent="Copied. Paste it into the chat."},fallback)}catch(e){fallback()}
+  });
+  document.getElementById("reset").addEventListener("click",function(){store={};save();render();document.getElementById("status").textContent="Reset."});
+  render();
+
+  /* toc highlight */
+  var links=[].slice.call(document.querySelectorAll("#toc a"));
+  if("IntersectionObserver" in window){
+    var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){links.forEach(function(a){a.classList.toggle("on",a.getAttribute("href")==="#"+e.target.id)})}})},{rootMargin:"-20% 0px -70% 0px"});
+    document.querySelectorAll("main section[id]").forEach(function(s){io.observe(s)});
+  }
+})();
+</script>

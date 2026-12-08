@@ -1,0 +1,897 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"switchboard/internal/store"
+)
+
+// docker runs the docker CLI and returns trimmed stdout.
+func docker(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return strings.TrimSpace(out.String()), fmt.Errorf("docker %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+func git(dir string, args ...string) (string, error) { return gitEnv(dir, nil, args...) }
+
+// gitEnv runs git non-interactively: the daemon has no terminal, so SSH must neither prompt
+// for passphrases (BatchMode) nor for unknown host keys (accept-new: trust on first use,
+// still refusing a key that changed). extra adds environment.
+func gitEnv(dir string, extra []string, args ...string) (string, error) {
+	return gitEnvCtx(context.Background(), dir, extra, args...)
+}
+
+// gitEnvCtx is gitEnv bounded by ctx as well as an overall 10 minutes (a hung remote must
+// not hold locks forever). It is for git on the server's own repositories: git that reaches
+// a project's repository URL runs through remoteGit (repopolicy.go) instead.
+func gitEnvCtx(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
+	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS=", "GIT_ASKPASS=")
+	if ssh := sshCommand(); ssh != "" {
+		env = append(env, "GIT_SSH_COMMAND="+ssh)
+	}
+	return runGit(ctx, dir, append(env, extra...), args...)
+}
+
+// runGit runs git with exactly env (plus Switchboard as author and committer), bounded by
+// ctx and 10 minutes.
+func runGit(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.WaitDelay = 5 * time.Second
+	cmd.Dir = dir
+	// (a copy: env may be shared, and appending in place would write into the caller's array)
+	cmd.Env = append(env[:len(env):len(env)], "GIT_AUTHOR_NAME=Switchboard", "GIT_AUTHOR_EMAIL=switchboard@localhost",
+		"GIT_COMMITTER_NAME=Switchboard", "GIT_COMMITTER_EMAIL=switchboard@localhost")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// sshCommand keeps the user's own SSH setup (GIT_SSH_COMMAND or core.sshCommand) and only
+// adds the non-interactive options when there is none.
+var sshCommand = sync.OnceValue(func() string {
+	if os.Getenv("GIT_SSH_COMMAND") != "" {
+		return ""
+	}
+	if out, err := exec.Command("git", "config", "--global", "--get", "core.sshCommand").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
+		return ""
+	}
+	return "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
+})
+
+// redactURL removes credentials from a URL before it is shown or logged.
+func redactURL(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.User != nil {
+		u.User = nil
+		return u.String()
+	}
+	return raw
+}
+
+// ---------- images ----------
+
+func imageID(ctx context.Context, ref string) string {
+	id, err := docker(ctx, "image", "inspect", "--format", "{{.Id}}", ref)
+	if err != nil {
+		return ""
+	}
+	return id
+}
+
+// EnsureBaseImage builds the base image from images/base if needed.
+func (e *Engine) EnsureBaseImage(ctx context.Context, logf func(string)) (tag, id string, err error) {
+	return e.images.Base(ctx, logf)
+}
+
+var generatedTag = regexp.MustCompile(`^[0-9a-f]{12}$`)
+
+// pruneImages removes the older images Switchboard built for one repository (a project's
+// previous bootstraps, previous base images), keeping keep. Only tags Switchboard generates
+// are touched, and an image a container still uses stays (docker refuses to remove it).
+// With an owner, only images labelled as that host's go: another control plane on this
+// Docker has the same project ids (a project image's tag isn't unique to a server).
+func pruneImages(repo, keep, owner string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	args := []string{"images", "--filter", "reference=" + repo + ":*", "--format", "{{.Repository}}:{{.Tag}}"}
+	if owner != "" {
+		args = append(args, "--filter", "label=switchboard.host="+owner)
+	}
+	out, err := docker(ctx, args...)
+	if err != nil {
+		return
+	}
+	for _, ref := range strings.Fields(out) {
+		r, tag, ok := strings.Cut(ref, ":")
+		if !ok || r != repo || ref == keep || !generatedTag.MatchString(tag) {
+			continue
+		}
+		if _, err := docker(ctx, "rmi", ref); err == nil {
+			log.Printf("removed old image %s", ref)
+		}
+	}
+}
+
+// pruneDangling removes the untagged images this server's builds left (Rebuild builds under
+// the same tag, and the image it replaces loses its name). Only images labelled as owner's.
+// pruneAllButNewest removes a repository's images but its newest, only owner's: a machine
+// can't tell which image of a project is current (the control plane decides), but the newest
+// is the one it built last.
+func pruneAllButNewest(repo, owner string) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	out, err := docker(ctx, "images", "--filter", "reference="+repo+":*", "--filter", "label=switchboard.host="+owner, "--format", "{{.Repository}}:{{.Tag}}")
+	if err != nil {
+		return
+	}
+	for _, ref := range strings.Fields(out) { // (newest first)
+		if _, tag, ok := strings.Cut(ref, ":"); ok && generatedTag.MatchString(tag) {
+			pruneImages(repo, ref, owner)
+			return
+		}
+	}
+}
+
+// buildCacheAge: Switchboard's build cache unused this long is removed (PruneBuildCache).
+const buildCacheAge = "24h"
+
+// switchboardBuildSteps matches the build cache records of Switchboard's own build steps (Docker
+// describes each by its command): a project's bootstrap script, and the base image's steps,
+// this Dockerfile's and earlier ones'. Docker's build cache has no owner label: this is how a
+// prune leaves other work's cache on a shared Docker alone. (No spaces: newer Dockerd's filter
+// parser refuses them, so "." stands for each.)
+const switchboardBuildSteps = `(/sb/bootstrap\.sh|npm.install.-g.opencode-ai@|ripgrep.procps.less.jq|chromium.ffmpeg.imagemagick|mkdir.-p./home/sb./sb|/out/opencode)`
+
+var pruneFailed atomic.Bool
+
+// PruneAllBuildCache removes all of Switchboard's build cache, however recent (a machine
+// uninstalling itself).
+func PruneAllBuildCache(ctx context.Context) error {
+	_, err := docker(ctx, "builder", "prune", "-a", "-f", "--filter", "description~="+switchboardBuildSteps)
+	return err
+}
+
+// PruneBuildCache removes the build cache of Switchboard's builds that nothing used for a day,
+// every hour, on the control plane and on machines. Builds run without the cache (Project), so
+// what a bootstrap build leaves is never used again: the control plane, which builds every
+// image, would keep a second copy of each layer it built, and a machine keeps what it built
+// before it pulled its images. -a: with Docker's containerd image store a build's cache is a
+// copy of the image's layer of its own, which Docker counts as shared with the image, and a
+// prune without -a never removes those (a project's current image kept a copy as long as
+// it was current: 7 GiB on a control plane with three projects' images, 2026-12-06).
+func PruneBuildCache(ctx context.Context) {
+	out, err := docker(ctx, "builder", "prune", "-a", "-f", "--filter", "until="+buildCacheAge, "--filter", "description~="+switchboardBuildSteps)
+	if err != nil {
+		if !pruneFailed.Swap(true) { // (once: a Docker without BuildKit's filters says so every hour)
+			log.Printf("build cache: %v", err)
+		}
+		return
+	}
+	if i := strings.LastIndex(out, "Total:"); i >= 0 && strings.TrimSpace(strings.TrimPrefix(out[i:], "Total:")) != "0B" {
+		log.Printf("removed Switchboard's build cache unused for a day (%s)", strings.TrimSpace(out[i:]))
+	}
+}
+
+// bootstrapSteps matches the build cache records of a project's bootstrap build only (its COPY
+// and RUN of /sb/bootstrap.sh), not the base image's. (In parentheses: Docker's filter parser
+// reads a value that starts with "/" as a /regexp/ and refuses the rest.)
+const bootstrapSteps = `(/sb/bootstrap\.sh)`
+
+// pruneBootstrapCache removes the build cache of bootstrap builds right after one, built or
+// failed: they run without the cache, so it is never used again, and the next build (a retry)
+// needs the room. A build still running keeps its own (Docker doesn't remove what's in use).
+// bootstrapPrunes counts pruneBootstrapCache runs in the background (tests wait for them
+// before their Docker goes away).
+var bootstrapPrunes sync.WaitGroup
+
+func pruneBootstrapCache() {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if _, err := docker(ctx, "builder", "prune", "-a", "-f", "--filter", "description~="+bootstrapSteps); err != nil && !pruneFailed.Swap(true) {
+		log.Printf("build cache: %v", err)
+	}
+}
+
+func pruneDangling(owner string) {
+	if owner == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	_, _ = docker(ctx, "image", "prune", "-f", "--filter", "label=switchboard.host="+owner)
+}
+
+// sweepImages removes, every hour, this server's images that no project needs any more:
+// those built from an earlier script or base (a base change leaves every project's image
+// stale, and a project nobody opens again would keep its old one for good) and the untagged
+// ones. An image a container still uses stays until a later sweep. (Old bases go when a new
+// base is built: another version of Switchboard on this Docker may still build on one.)
+func (e *Engine) sweepImages() {
+	e.goBG(func() {
+		ctx, cancel := context.WithTimeout(e.bgCtx, 5*time.Minute)
+		defer cancel()
+		e.sweepImagesNow(ctx)
+	})
+}
+
+func (e *Engine) sweepImagesNow(ctx context.Context) {
+	e.sweepRegistry()
+	PruneBuildCache(ctx)
+	baseID := imageID(ctx, e.images.BaseTag())
+	owner := e.hostLabel()
+	if baseID == "" || owner == "" {
+		return // (no base built here yet: nothing of ours to tell from stale)
+	}
+	ps, err := e.st.Projects()
+	if err != nil {
+		return
+	}
+	for _, listed := range ps {
+		e.sweepProjectImages(listed.ID, baseID, owner)
+	}
+	pruneDangling(owner)
+}
+
+// sweepProjectImages prunes one project's images but its current one, under the builder's
+// lock (a build finishing meanwhile mustn't lose its new image) and with the project as it
+// is now (its script may have just changed).
+func (e *Engine) sweepProjectImages(id, baseID, owner string) {
+	l := e.images.lock("p:" + id)
+	l.Lock()
+	defer l.Unlock()
+	p, err := e.st.Project(id)
+	if err != nil {
+		return // (deleted meanwhile: its deletion removes its images)
+	}
+	keep, ok := e.projectImageTag(p, baseID)
+	if !ok {
+		return // (can't tell which image is current: next time)
+	}
+	pruneImages("switchboard/p-"+p.ID, keep, owner)
+}
+
+// projectImageTag is the tag of a project's image for its script and build secrets as they
+// are now, on the base image baseID ("": a project without a script runs the base image); ok
+// is false when it can't be told now.
+func (e *Engine) projectImageTag(p *store.Project, baseID string) (string, bool) {
+	if strings.TrimSpace(p.Bootstrap) == "" {
+		return "", true
+	}
+	secs, err := e.st.Secrets(p.ID)
+	if err != nil {
+		return "", false
+	}
+	var names []string
+	for _, s := range secs {
+		if s.Scope == "build" {
+			names = append(names, s.Name)
+		}
+	}
+	return "switchboard/p-" + p.ID + ":" + projectImageHash(baseID, p.Bootstrap, names), true
+}
+
+// ImageUpToDate reports whether the project's image for its current bootstrap exists.
+func (e *Engine) ImageUpToDate(ctx context.Context, projectID string) bool {
+	p, err := e.st.Project(projectID)
+	if err != nil || p.Image == "" || p.BuildStatus != "ready" {
+		return false
+	}
+	baseTag, baseID, err := e.EnsureBaseImage(ctx, func(string) {})
+	if err != nil {
+		return false
+	}
+	if strings.TrimSpace(p.Bootstrap) == "" {
+		return p.Image == baseTag
+	}
+	secs, _ := e.st.Secrets(p.ID)
+	var names []string
+	for _, s := range secs {
+		if s.Scope == "build" {
+			names = append(names, s.Name)
+		}
+	}
+	return p.ImageHash == projectImageHash(baseID, p.Bootstrap, names) && imageID(ctx, p.Image) != ""
+}
+
+// EnsureProjectImage returns the image for a project on this machine, building it if
+// the bootstrap text (or base image) changed, and records it on the project.
+func (e *Engine) EnsureProjectImage(ctx context.Context, projectID string, force bool) (string, error) {
+	p, err := e.st.Project(projectID)
+	if err != nil {
+		return "", err
+	}
+	b, err := e.buildImage(ctx, p, p.Bootstrap, force)
+	if err != nil {
+		return "", err
+	}
+	e.markWarm(store.LocalMachine, p)
+	// recorded only while the project still has the script that was built (an approved
+	// bootstrap may have replaced it meanwhile, with its own image)
+	if cur, cerr := e.st.Project(projectID); cerr == nil && cur.Bootstrap == p.Bootstrap &&
+		(b.built || cur.Image != b.res.Tag || cur.BuildStatus != "ready") {
+		cur.Image, cur.ImageHash, cur.BuildStatus = b.res.Tag, b.res.Hash, "ready"
+		if b.built {
+			cur.BuildLog = b.log
+		}
+		_ = e.st.SetProjectBuild(cur)
+	}
+	return b.res.Tag, nil
+}
+
+type imageBuild struct {
+	res   ImageResult
+	built bool   // it was built now (not reused)
+	log   string // this build's log, secrets masked ("" when reused)
+}
+
+// buildImage builds (or reuses) the project's image for script. A build is recorded on the
+// project as it goes (building, then failed with its log) and streamed as build events; on
+// success the caller records the image.
+func (e *Engine) buildImage(ctx context.Context, p *store.Project, script string, force bool) (imageBuild, error) {
+	secs, _ := e.st.Secrets(p.ID)
+	secrets := map[string]string{}
+	for _, s := range secs {
+		if s.Scope == "build" {
+			secrets[s.Name] = s.Value
+		}
+	}
+	var logBuf bytes.Buffer
+	var b imageBuild
+	rec := *p
+	res, err := e.images.Project(ctx, ImageRequest{ProjectID: p.ID, Bootstrap: script, BuildSecrets: secrets, Force: force},
+		func(line string) {
+			if !b.built {
+				b.built = true
+				rec.BuildStatus = "building"
+				_ = e.st.SetProjectBuild(&rec)
+				e.Emit(p.ID, "", "build", map[string]string{"status": "building"}, false)
+			}
+			logBuf.WriteString(line + "\n")
+			e.Emit(p.ID, "", "build_log", map[string]string{"text": line}, true)
+		})
+	b.res = res
+	if b.built {
+		b.log = e.maskText(p.ID, tail(logBuf.String(), 20000))
+	}
+	if err != nil {
+		if cur, cerr := e.st.Project(p.ID); cerr == nil {
+			cur.BuildStatus = "failed"
+			if b.built {
+				cur.BuildLog = b.log
+			}
+			_ = e.st.SetProjectBuild(cur)
+		}
+		e.Emit(p.ID, "", "build", map[string]string{"status": "failed", "error": e.maskText(p.ID, err.Error())}, false)
+		return b, err
+	}
+	if b.built {
+		e.forgetImageID(res.Tag) // (its chats' containers now run an older image: staleImage)
+		e.Emit(p.ID, "", "build", map[string]any{"status": "ready", "hash": res.Hash, "image": res.Tag, "seconds": int(res.Took.Seconds())}, false)
+	}
+	return b, nil
+}
+
+type lineWriter struct {
+	buf []byte
+	fn  func(string)
+}
+
+func (w *lineWriter) Write(b []byte) (int, error) {
+	w.buf = append(w.buf, b...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			break
+		}
+		w.fn(string(w.buf[:i]))
+		w.buf = w.buf[i+1:]
+	}
+	return len(b), nil
+}
+
+func (w *lineWriter) Flush() {
+	if len(w.buf) > 0 {
+		w.fn(string(w.buf))
+		w.buf = nil
+	}
+}
+
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[len(s)-n:]
+}
+
+// ---------- repo mirrors & workspaces ----------
+//
+// Each project repo has a bare mirror at projects/<id>/repos/<name>.git, mounted into
+// containers at /sb/repos/<name>.git and used as `origin`. The host only ever creates a
+// mirror (from the host-only upstream copy of the user's URL, cloned under the repository
+// policy, before any agent can touch it). Everything else — cloning into /work/<name>, checking out sb/<chat-id>,
+// publishing the branch — runs inside the chat's container, because the mirrors and
+// workspaces are agent-writable and host git there would run agent-planted hooks/config.
+
+// (never starting with a dot: /work/.opencode, .claude, .agents… are read as configuration)
+var repoNameRe = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$`)
+
+// ProjectRepos returns the project's repos, or one implicit repo named after the project.
+func ProjectRepos(p *store.Project) []store.Repo {
+	if len(p.Repos) > 0 {
+		return p.Repos
+	}
+	return []store.Repo{{Name: slug(p.Name)}}
+}
+
+// ValidateRepos checks names are unique and path-safe, and that URLs carry no credentials
+// (those belong in a connection; a URL is stored and shown in places). What a URL may name
+// is the repository policy's (CheckNewRepos, repopolicy.go).
+func ValidateRepos(repos []store.Repo) error {
+	seen := map[string]bool{}
+	for _, r := range repos {
+		if u, err := url.Parse(r.URL); err == nil && u.User != nil && u.Scheme != "" && u.Scheme != "ssh" {
+			if _, hasPass := u.User.Password(); hasPass || u.Scheme == "https" || u.Scheme == "http" {
+				return fmt.Errorf("repository %q: remove the credentials from the URL and connect GitHub/GitLab in Settings → Git instead", r.Name)
+			}
+		}
+		if !repoNameRe.MatchString(r.Name) || r.Name == "." || r.Name == ".." {
+			return fmt.Errorf("invalid repo name %q (letters, digits, . _ - only, not starting with a dot)", r.Name)
+		}
+		if "/work/"+r.Name == AttachmentsDir {
+			return fmt.Errorf("the repo name %q is reserved (the user's attachments go there)", r.Name)
+		}
+		if seen[r.Name] {
+			return fmt.Errorf("duplicate repo name %q", r.Name)
+		}
+		seen[r.Name] = true
+	}
+	return nil
+}
+
+func slug(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case b.Len() > 0 && !strings.HasSuffix(b.String(), "-"):
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		out = "repo"
+	}
+	if len(out) > 40 {
+		out = out[:40]
+	}
+	return out
+}
+
+func (e *Engine) reposDir(projectID string) string {
+	return filepath.Join(e.projectDir(projectID), "repos")
+}
+
+func (e *Engine) mirrorPath(projectID, name string) string {
+	return filepath.Join(e.reposDir(projectID), name+".git")
+}
+
+// ensureMirrors creates the bare mirror chats share for every repo: a clone of the
+// host-only upstream copy, or a fresh seeded repository. Agents can write the mirrors, so
+// host git never runs in or under them: a mirror is built in a host-only staging directory
+// and renamed into place, and one that's been damaged (no HEAD) is moved aside, never
+// repaired in place (git there could run a planted hook).
+func (e *Engine) ensureMirrors(p *store.Project) error {
+	whole := func(m string) bool {
+		fi, err := os.Lstat(m)
+		hd, herr := os.Lstat(filepath.Join(m, "HEAD"))
+		return err == nil && herr == nil && fi.IsDir() && hd.Mode().IsRegular()
+	}
+	missing := false
+	for _, r := range ProjectRepos(p) {
+		missing = missing || !whole(e.mirrorPath(p.ID, r.Name))
+	}
+	if !missing {
+		return nil
+	}
+	l := e.lock("make-mirrors:" + p.ID) // a new project's first helpers start together
+	l.Lock()
+	defer l.Unlock()
+	if err := os.MkdirAll(e.reposDir(p.ID), 0o700); err != nil {
+		return err
+	}
+	for _, r := range ProjectRepos(p) {
+		m := e.mirrorPath(p.ID, r.Name)
+		if _, err := os.Lstat(m); err == nil {
+			if whole(m) {
+				continue
+			}
+			aside := fmt.Sprintf("%s.damaged-%d", m, time.Now().Unix())
+			if err := os.Rename(m, aside); err != nil {
+				return fmt.Errorf("the shared copy of %s is damaged: %v", r.Name, err)
+			}
+			log.Printf("project %s: the shared copy of %s was damaged; moved to %s and made again", p.ID, r.Name, aside)
+			// the first damaged copy (it holds the branches from before) and the latest are kept;
+			// an agent could make them at will
+			if old, _ := filepath.Glob(m + ".damaged-*"); len(old) > 2 {
+				slices.Sort(old)
+				for _, d := range old[1 : len(old)-1] {
+					_ = RemoveTree(d, e.images.BaseTag())
+				}
+			}
+		}
+		if err := e.buildMirror(p, r, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) buildMirror(p *store.Project, r store.Repo, m string) error {
+	stage, err := os.MkdirTemp(e.spoolDir(), "mirror-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	built := filepath.Join(stage, "x.git")
+	if r.URL != "" {
+		// The mirror starts as a local copy of the host-only upstream cache. --no-hardlinks:
+		// the mirror must not share files with it.
+		l := e.lock("upstream:" + e.upstreamPath(p.ID, r.Name)) // (as refreshUpstream, which may clone it too)
+		l.Lock()
+		err := e.ensureUpstream(context.Background(), p, r)
+		l.Unlock()
+		if err != nil {
+			return err
+		}
+		if _, err := git(stage, "clone", "--bare", "--quiet", "--no-hardlinks", "--", e.upstreamPath(p.ID, r.Name), built); err != nil {
+			return err
+		}
+	} else if err := seedRepo(stage, built, r.Name); err != nil {
+		return err
+	}
+	if err := os.Chmod(built, 0o700); err != nil {
+		return err
+	}
+	return os.Rename(built, m) // fails if something took the name meanwhile
+}
+
+// seedRepo makes a bare repository with one commit at dst, working in stage (host-only).
+func seedRepo(stage, dst, name string) error {
+	if _, err := git(stage, "init", "--bare", "-q", "-b", "main", dst); err != nil {
+		return err
+	}
+	seed := filepath.Join(stage, "seed")
+	if _, err := git(stage, "init", "-q", "-b", "main", seed); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("# "+name+"\n\nCreated by Switchboard.\n"), 0o644); err != nil {
+		return err
+	}
+	if _, err := git(seed, "add", "-A"); err != nil {
+		return err
+	}
+	if _, err := git(seed, "commit", "-q", "-m", "Initial commit"); err != nil {
+		return err
+	}
+	_, err := git(seed, "push", "-q", dst, "main")
+	return err
+}
+
+// parentBranch is the branch a helper starts from: its parent's latest committed work. A
+// lean parent has none: its helpers start from the project's base, sb/main (base.go).
+func (e *Engine) parentBranch(t *store.Thread) string {
+	if t.ParentID == "" {
+		return ""
+	}
+	p, err := e.st.Thread(t.ParentID)
+	if err != nil {
+		return ""
+	}
+	if e.leanNow(p) || e.isTidy(t) { // (a memory tidy checks facts against the base)
+		return mainBranch
+	}
+	return p.Branch
+}
+
+// ---------- memory ----------
+
+func (e *Engine) ensureMemory(projectID string) error {
+	d := e.memoryDir(projectID)
+	if _, err := os.Stat(filepath.Join(d, ".git")); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(d, "notes"), 0o700); err != nil {
+		return err
+	}
+	_ = os.WriteFile(filepath.Join(d, rulesFile), []byte(rulesTemplate), 0o644)
+	_ = os.WriteFile(filepath.Join(d, indexFile), []byte(memoryTemplate), 0o644)
+	if _, err := git(d, "init", "-q", "-b", "main"); err != nil {
+		return err
+	}
+	if _, err := git(d, "add", "-A"); err != nil {
+		return err
+	}
+	_, err := git(d, "commit", "-q", "-m", "Initialise memory")
+	return err
+}
+
+// memRel is a memory path as MemoryList reports it (cleaned, relative).
+func memRel(rel string) string { return strings.TrimPrefix(filepath.Clean("/"+rel), "/") }
+
+// safeMemPath resolves a memory path, refusing anything that escapes the memory dir.
+func (e *Engine) safeMemPath(projectID, rel string) (string, error) {
+	rel = strings.TrimPrefix(filepath.Clean("/"+rel), "/")
+	if rel == "" || rel == "." || strings.HasPrefix(rel, ".git") {
+		return "", fmt.Errorf("invalid memory path")
+	}
+	if !strings.HasSuffix(rel, ".md") {
+		return "", fmt.Errorf("memory files must end in .md")
+	}
+	return filepath.Join(e.memoryDir(projectID), rel), nil
+}
+
+func (e *Engine) MemoryRead(projectID, rel string) (string, error) {
+	if err := e.ensureMemory(projectID); err != nil {
+		return "", err
+	}
+	p, err := e.safeMemPath(projectID, rel)
+	if err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile(p)
+	if os.IsNotExist(err) {
+		return "", store.ErrNotFound
+	}
+	return string(b), err
+}
+
+func (e *Engine) MemoryWrite(projectID, threadID, rel, content, reason string) error {
+	l := e.lock("memory:" + projectID) // parallel helpers would collide on git's index.lock
+	l.Lock()
+	defer l.Unlock()
+	return e.memoryWriteLocked(projectID, threadID, rel, content, reason)
+}
+
+// MemoryEdit changes one memory file in place under the memory lock, so agents saving at
+// the same time never overwrite each other's entries: old (which must occur exactly once)
+// becomes new, or with old empty, new is appended as a line (creating the file).
+// It isn't checked (agents' edits go through AgentMemoryEdit); the user's answer to a
+// memory tidy's question about a rule is applied with it.
+func (e *Engine) MemoryEdit(projectID, threadID, rel, old, new, reason string) error {
+	return e.AgentMemoryEdit(projectID, threadID, rel, old, new, reason, true)
+}
+
+// AgentMemoryWrite is an agent's memory_write: unless force, it's refused when it adds a
+// near-duplicate of an entry (memdedup.go).
+func (e *Engine) AgentMemoryWrite(projectID, threadID, rel, content, reason string, force bool) error {
+	return e.agentMemoryChange(projectID, threadID, rel, reason, force, func(string) (string, error) { return content, nil })
+}
+
+// AgentMemoryEdit is an agent's memory_edit (see MemoryEdit), checked for duplicates
+// unless force.
+func (e *Engine) AgentMemoryEdit(projectID, threadID, rel, old, new, reason string, force bool) error {
+	return e.agentMemoryChange(projectID, threadID, rel, reason, force, func(cur string) (string, error) {
+		return applyMemoryEdit(rel, cur, old, new)
+	})
+}
+
+func (e *Engine) agentMemoryChange(projectID, threadID, rel, reason string, force bool, change func(cur string) (string, error)) error {
+	read := func() (string, bool, error) {
+		cur, err := e.MemoryRead(projectID, rel)
+		if errors.Is(err, store.ErrNotFound) {
+			return "", false, nil
+		}
+		return cur, err == nil, err
+	}
+	var tidy *tidyRun // a memory tidy: it keeps every rule, force or not
+	if threadID != "" {
+		tidy = e.tidyRunOf(threadID)
+	}
+	l := e.lock("memory:" + projectID)
+	l.Lock()
+	defer l.Unlock()
+	cur, existed, err := read()
+	if err != nil {
+		return err
+	}
+	next, err := change(cur)
+	if err != nil {
+		return err
+	}
+	if threadID != "" {
+		if err := e.checkMemoryWrite(tidy, projectID, threadID, rel, cur, next, existed, force); err != nil {
+			return err
+		}
+	}
+	return e.memoryWriteLocked(projectID, threadID, rel, next, reason)
+}
+
+// applyMemoryEdit is MemoryEdit's change to a file's text: old (exactly once) becomes new,
+// or with old empty, new is appended as a line.
+func applyMemoryEdit(rel, cur, old, new string) (string, error) {
+	switch n := strings.Count(cur, old); {
+	case old == "":
+		if cur != "" && !strings.HasSuffix(cur, "\n") {
+			cur += "\n"
+		}
+		return cur + strings.TrimRight(new, "\n") + "\n", nil
+	case n == 0:
+		return "", fmt.Errorf("the text to replace isn't in %s (read it again: it may have changed)", rel)
+	case n > 1:
+		return "", fmt.Errorf("the text to replace occurs %d times in %s: include more of the surrounding text", n, rel)
+	default:
+		i := strings.Index(cur, old)
+		end := i + len(old)
+		if new == "" && (i == 0 || cur[i-1] == '\n') && strings.HasPrefix(cur[end:], "\n") {
+			end++ // a whole line removed: its line break goes too
+		}
+		return cur[:i] + new + cur[end:], nil
+	}
+}
+
+func (e *Engine) memoryWriteLocked(projectID, threadID, rel, content, reason string) error {
+	if err := e.commitMemory(projectID, threadID, rel, content, reason, memAuthor(threadID), memBy(threadID)); err != nil {
+		return err
+	}
+	e.memoryWritten(projectID, threadID)
+	return nil
+}
+
+// writeMemoryAs writes a memory file for Switchboard itself (the work log), under the memory
+// lock: its own author, and no agent's write counted toward a tidy.
+func (e *Engine) writeMemoryAs(projectID, rel, content, reason, author, by string) error {
+	return e.commitMemory(projectID, "", rel, content, reason, author, by)
+}
+
+// commitMemory writes a memory file, indexes it and commits it (under the memory lock).
+func (e *Engine) commitMemory(projectID, threadID, rel, content, reason, author, by string) error {
+	if err := e.ensureMemory(projectID); err != nil {
+		return err
+	}
+	p, err := e.safeMemPath(projectID, rel)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		return err
+	}
+	e.indexMemoryFile(projectID, memRel(rel)) // searchable even if the git commit below fails
+	e.memoryChanged(projectID)
+	d := e.memoryDir(projectID)
+	if _, err := git(d, "add", "-A"); err != nil {
+		return err
+	}
+	if reason == "" {
+		reason = "update " + rel
+	}
+	if out, err := git(d, "commit", "-q", "-m", reason, "--author", author); err != nil && !strings.Contains(out, "nothing to commit") {
+		return err
+	}
+	e.Emit(projectID, threadID, "memory_write", map[string]string{"path": rel, "reason": reason, "by": by}, false)
+	return nil
+}
+
+// memBy is who changed memory, as events say it: "user" or "agent <chat id>".
+func memBy(threadID string) string {
+	if threadID == "" {
+		return "user"
+	}
+	return "agent " + threadID
+}
+
+// memAuthor is a memory commit's author (memoryTidyCommits finds an agent's by it).
+func memAuthor(threadID string) string {
+	if threadID == "" {
+		return "user <user@switchboard.local>"
+	}
+	return "agent " + threadID + " <agent-" + threadID + "@switchboard.local>"
+}
+
+// MemoryDelete removes a memory file (the user's editor); git keeps its history.
+func (e *Engine) MemoryDelete(projectID, rel string) error {
+	return e.memoryDelete(projectID, "", rel, "")
+}
+
+// memoryDelete removes a memory file for the user ("" threadID) or an agent (the memory
+// tidy, which removes notes nothing points to).
+func (e *Engine) memoryDelete(projectID, threadID, rel, reason string) error {
+	l := e.lock("memory:" + projectID)
+	l.Lock()
+	defer l.Unlock()
+	if err := e.ensureMemory(projectID); err != nil {
+		return err
+	}
+	p, err := e.safeMemPath(projectID, rel)
+	if err != nil {
+		return err
+	}
+	switch memRel(rel) {
+	case indexFile:
+		return fmt.Errorf("MEMORY.md holds the project's facts; edit it instead")
+	case rulesFile:
+		return fmt.Errorf("RULES.md holds the user's rules; edit it instead")
+	}
+	if r := memRel(rel); threadID != "" && (strings.HasPrefix(r, workDir) || strings.HasPrefix(r, archiveDir)) {
+		return fmt.Errorf("%s isn't deleted: the work log and the archive are kept (only the user deletes them)", r)
+	}
+	if threadID != "" { // an agent (the memory tidy) deletes only notes nothing relies on
+		base := ""
+		if r := e.tidyRunOf(threadID); r != nil {
+			base = r.Base
+		}
+		if e.keptNote(projectID, threadID, base, rel) || slicesContains(ruleNotes(e.readRules(projectID)), memRel(rel)) {
+			return fmt.Errorf("%s isn't deleted: MEMORY.md or RULES.md points to it, or you moved facts into it this run. "+
+				"Delete only notes nothing in memory points to", memRel(rel))
+		}
+	}
+	if err := os.Remove(p); err != nil {
+		if os.IsNotExist(err) {
+			return store.ErrNotFound
+		}
+		return err
+	}
+	e.indexMemoryFile(projectID, memRel(rel))
+	e.memoryChanged(projectID)
+	d := e.memoryDir(projectID)
+	if _, err := git(d, "add", "-A"); err != nil {
+		return err
+	}
+	msg := "delete " + rel
+	if reason != "" {
+		msg += ": " + reason
+	}
+	if _, err := git(d, "commit", "-q", "-m", msg, "--author", memAuthor(threadID)); err != nil {
+		return err
+	}
+	e.Emit(projectID, threadID, "memory_write", map[string]string{"path": rel, "reason": "deleted", "by": memBy(threadID)}, false)
+	e.memoryWritten(projectID, threadID)
+	return nil
+}
+
+func (e *Engine) MemoryList(projectID string) ([]string, error) {
+	if err := e.ensureMemory(projectID); err != nil {
+		return nil, err
+	}
+	d := e.memoryDir(projectID)
+	var out []string
+	err := filepath.WalkDir(d, func(path string, de os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if de.IsDir() && de.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if !de.IsDir() && strings.HasSuffix(path, ".md") {
+			rel, _ := filepath.Rel(d, path)
+			out = append(out, rel)
+		}
+		return nil
+	})
+	return out, err
+}

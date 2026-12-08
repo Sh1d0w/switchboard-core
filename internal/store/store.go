@@ -1,0 +1,2533 @@
+// Package store is Switchboard's durable state: one SQLite database (WAL) plus
+// blob files on disk. Everything provider-neutral lives here: providers, projects,
+// threads, the append-only event log, mailboxes, todos, artifacts and the inbox.
+package store
+
+import (
+	"cmp"
+	"crypto/cipher"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+var ErrNotFound = errors.New("not found")
+var ErrConflict = errors.New("version conflict")
+
+const schema = `
+CREATE TABLE IF NOT EXISTS providers(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL, api_key TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS models(
+  id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL,
+  caps TEXT NOT NULL DEFAULT '{}', tested INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS projects(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, repos TEXT NOT NULL DEFAULT '[]',
+  bootstrap TEXT NOT NULL DEFAULT '', start_hook TEXT NOT NULL DEFAULT '',
+  env TEXT NOT NULL DEFAULT '{}', default_model TEXT NOT NULL DEFAULT '',
+  network TEXT NOT NULL DEFAULT 'open', allow TEXT NOT NULL DEFAULT '[]',
+  image TEXT NOT NULL DEFAULT '', image_hash TEXT NOT NULL DEFAULT '',
+  build_status TEXT NOT NULL DEFAULT 'none', build_log TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS secrets(
+  project_id TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, scope TEXT NOT NULL,
+  PRIMARY KEY(project_id, name));
+CREATE TABLE IF NOT EXISTS threads(
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL, role TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '',
+  model_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'idle',
+  branch TEXT NOT NULL DEFAULT '', session_id TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL, updated INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS threads_project ON threads(project_id);
+CREATE TABLE IF NOT EXISTS events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+  type TEXT NOT NULL, payload TEXT NOT NULL, ts INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS events_thread ON events(thread_id, id);
+CREATE INDEX IF NOT EXISTS events_thread_type ON events(thread_id, type, id);
+CREATE INDEX IF NOT EXISTS events_project ON events(project_id, id);
+CREATE TABLE IF NOT EXISTS mailbox(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, from_thread TEXT NOT NULL,
+  kind TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS mailbox_thread ON mailbox(thread_id, delivered, id);
+CREATE INDEX IF NOT EXISTS mailbox_waiting ON mailbox(id) WHERE delivered=0; -- (every chat's waiting mail: QueuedEvents, PendingMailCounts)
+CREATE TABLE IF NOT EXISTS todos(thread_id TEXT PRIMARY KEY, items TEXT NOT NULL, updated INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS artifacts(
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, kind TEXT NOT NULL,
+  title TEXT NOT NULL, version INTEGER NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS artifact_versions(
+  artifact_id TEXT NOT NULL, version INTEGER NOT NULL, content TEXT NOT NULL, author TEXT NOT NULL,
+  ts INTEGER NOT NULL, PRIMARY KEY(artifact_id, version));
+CREATE TABLE IF NOT EXISTS blobs(
+  sha TEXT PRIMARY KEY, mime TEXT NOT NULL, size INTEGER NOT NULL, name TEXT NOT NULL,
+  project_id TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS uploads(
+  thread_id TEXT NOT NULL, sha TEXT NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL,
+  sent INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(thread_id, sha));
+CREATE TABLE IF NOT EXISTS grants(
+  thread_id TEXT PRIMARY KEY, push INTEGER NOT NULL, pr INTEGER NOT NULL,
+  active INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS connections(
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, base_url TEXT NOT NULL,
+  account TEXT NOT NULL DEFAULT '', secret TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS inbox(
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, kind TEXT NOT NULL,
+  body TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, answered INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS usage(
+  id INTEGER PRIMARY KEY, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, model_id TEXT NOT NULL,
+  input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS usage_ts ON usage(ts);
+CREATE INDEX IF NOT EXISTS usage_thread ON usage(thread_id);
+CREATE TABLE IF NOT EXISTS schedules(
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL, cron TEXT NOT NULL,
+  task TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, last_run INTEGER NOT NULL DEFAULT 0,
+  last_thread TEXT NOT NULL DEFAULT '', last_error TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS automation_runs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, automation_id TEXT NOT NULL, project_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL DEFAULT '', trigger TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0, answered INTEGER NOT NULL DEFAULT 0,
+  repeats INTEGER NOT NULL DEFAULT 1);
+CREATE INDEX IF NOT EXISTS automation_runs_auto ON automation_runs(automation_id, id);
+CREATE INDEX IF NOT EXISTS automation_runs_thread ON automation_runs(thread_id);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+  project_id UNINDEXED, path UNINDEXED, line UNINDEXED, hash UNINDEXED, heading, body, tokenize='porter unicode61');
+CREATE TABLE IF NOT EXISTS memory_vectors(
+  hash TEXT NOT NULL, model TEXT NOT NULL, vec BLOB NOT NULL, PRIMARY KEY(hash, model));
+CREATE TABLE IF NOT EXISTS machines(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, labels TEXT NOT NULL DEFAULT '[]',
+  capacity INTEGER NOT NULL DEFAULT 4, state TEXT NOT NULL DEFAULT 'active', info TEXT NOT NULL DEFAULT '{}',
+  created INTEGER NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS removed_machines(
+  token_hash TEXT PRIMARY KEY, id TEXT NOT NULL, name TEXT NOT NULL, removed INTEGER NOT NULL);
+`
+
+// Each migration adds a column; its optional follow-up runs once, when the column is new.
+var migrations = []struct{ add, then string }{
+	{`ALTER TABLE mailbox ADD COLUMN grant_push INTEGER NOT NULL DEFAULT 0`, ""},
+	{`ALTER TABLE mailbox ADD COLUMN grant_pr INTEGER NOT NULL DEFAULT 0`, ""},
+	{`ALTER TABLE providers ADD COLUMN kind TEXT NOT NULL DEFAULT 'openai-compatible'`, ""},
+	{`ALTER TABLE projects ADD COLUMN permission TEXT NOT NULL DEFAULT 'auto'`, ""},
+	{`ALTER TABLE schedules ADD COLUMN since INTEGER NOT NULL DEFAULT 0`, ""},
+	{`ALTER TABLE threads ADD COLUMN machine_id TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE projects ADD COLUMN machine_labels TEXT NOT NULL DEFAULT '[]'`, ""},
+	{`ALTER TABLE projects ADD COLUMN fallback_model TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE projects ADD COLUMN advisor TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE inbox ADD COLUMN ask TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE usage ADD COLUMN cache_write INTEGER NOT NULL DEFAULT 0`, ""},
+	{`ALTER TABLE usage ADD COLUMN cost REAL NOT NULL DEFAULT 0`, ""},
+	{`ALTER TABLE threads ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`,
+		`UPDATE threads SET archived=1 WHERE parent_id!='' AND status='done'`},
+	{`ALTER TABLE threads ADD COLUMN done_by TEXT NOT NULL DEFAULT ''`, ""},
+	// Archived chats a machine held were dropped there without a check before disk states
+	// existed: they count as freed (the sweep checks the rest before freeing them).
+	{`ALTER TABLE threads ADD COLUMN disk TEXT NOT NULL DEFAULT ''`,
+		`UPDATE threads SET disk='freed' WHERE archived=1 AND machine_id NOT IN ('', 'local') AND status NOT IN ('running','starting') AND updated < (CAST(strftime('%s','now') AS INTEGER) - 600) * 1000`},
+	// A version's page is a design canvas the server built (Artifact.Canvas). The pages saved
+	// before the column existed are taken at their word once, by the marks the server's build
+	// leaves (a v2 canvas meta and the artboards' start); from then on only a save that built
+	// the page sets it.
+	{`ALTER TABLE artifact_versions ADD COLUMN canvas INTEGER NOT NULL DEFAULT 0`,
+		`UPDATE artifact_versions SET canvas=2 WHERE instr(content, '<meta name="switchboard-canvas" content="2">') > 0 AND instr(content, '<!--sb-artboards-->') > 0 AND artifact_id IN (SELECT id FROM artifacts WHERE kind='html')`},
+	// (that first ran without the status condition: a chat working then wasn't freed. Runs
+	// at every start: cheap, and it only ever has the sweep look again.)
+	{`UPDATE threads SET disk='' WHERE disk='freed' AND status IN ('running','starting') AND done_by=''`, ""},
+	{`ALTER TABLE mailbox ADD COLUMN attachments TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE grants ADD COLUMN user_turn INTEGER NOT NULL DEFAULT 0`, ""},
+	{`ALTER TABLE machines ADD COLUMN price REAL NOT NULL DEFAULT 0`, ""},
+	// schedules became automations (automations.go): the defaults keep what a schedule did
+	{`ALTER TABLE schedules ADD COLUMN tz TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE schedules ADD COLUMN repos TEXT NOT NULL DEFAULT '[]'`, ""},
+	{`ALTER TABLE schedules ADD COLUMN model TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE schedules ADD COLUMN mode TEXT NOT NULL DEFAULT 'helper'`, ""},
+	{`ALTER TABLE schedules ADD COLUMN notify TEXT NOT NULL DEFAULT 'attention'`, ""},
+	{`ALTER TABLE schedules ADD COLUMN after TEXT NOT NULL DEFAULT 'archive'`, ""},
+	{`ALTER TABLE schedules ADD COLUMN created_by TEXT NOT NULL DEFAULT 'user'`, ""},
+	{`ALTER TABLE schedules ADD COLUMN rev INTEGER NOT NULL DEFAULT 0`, ""},
+	{`ALTER TABLE schedules ADD COLUMN once_at INTEGER NOT NULL DEFAULT 0`, ""},
+	{`ALTER TABLE schedules ADD COLUMN allow_push INTEGER NOT NULL DEFAULT 0`, ""},
+	{`ALTER TABLE schedules ADD COLUMN allow_pr INTEGER NOT NULL DEFAULT 0`, ""},
+	{`ALTER TABLE schedules ADD COLUMN approved_at INTEGER NOT NULL DEFAULT 0`, ""},
+	{`ALTER TABLE schedules ADD COLUMN updated INTEGER NOT NULL DEFAULT 0`, ""},
+	// rows from before automations: the app shows a one-time note where they went
+	{`ALTER TABLE schedules ADD COLUMN legacy INTEGER NOT NULL DEFAULT 1`, ""},
+	// a chat an automation started (it never gets the automation tools) and the repositories
+	// it checks out ("" all; a JSON list of names otherwise)
+	{`ALTER TABLE threads ADD COLUMN automation TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE threads ADD COLUMN repos TEXT NOT NULL DEFAULT ''`, ""},
+	// consecutive skipped runs share one row (so they don't push real runs out of the 50)
+	{`ALTER TABLE automation_runs ADD COLUMN repeats INTEGER NOT NULL DEFAULT 1`, ""},
+	// an automation's runs may use connected tools set to Ask without asking (the user's switch)
+	{`ALTER TABLE schedules ADD COLUMN allow_mcp_ask INTEGER NOT NULL DEFAULT 0`, ""},
+	// connected tools: global (project_id '') or one project's own; a global one's switch for
+	// every project. Servers from before are global and off: the projects that attached them
+	// keep them (their rows say on), the others don't get them (mcp.go)
+	{`ALTER TABLE mcp_servers ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE mcp_servers ADD COLUMN global_on INTEGER NOT NULL DEFAULT 0`, ""},
+	// OpenRouter's service tier for a provider's requests ("": OpenRouter's own default)
+	{`ALTER TABLE providers ADD COLUMN service_tier TEXT NOT NULL DEFAULT ''`, ""},
+	// reasoning effort: a chat's own ("" none) and a project's default for its chats
+	{`ALTER TABLE threads ADD COLUMN effort TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE projects ADD COLUMN default_effort TEXT NOT NULL DEFAULT ''`, ""},
+	// the user's Yes to a question about one pull request (AskedPR as JSON): on the answer
+	// that carries it, and on the turn that answer starts
+	{`ALTER TABLE mailbox ADD COLUMN grant_ask TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE grants ADD COLUMN ask TEXT NOT NULL DEFAULT ''`, ""},
+	// the model agents start on unless one is named ("": the model of the chat that starts them)
+	{`ALTER TABLE projects ADD COLUMN default_agent_model TEXT NOT NULL DEFAULT ''`, ""},
+	// a report's run line: Switchboard's own words on what the agent ran, read apart from the
+	// agent's (core/runledger.go)
+	{`ALTER TABLE mailbox ADD COLUMN run_line TEXT NOT NULL DEFAULT ''`, ""},
+	// the user_message event a user's message made: the apps show that bubble "Queued" until
+	// the agent takes the message (Store.QueuedEvents)
+	{`ALTER TABLE mailbox ADD COLUMN event_id INTEGER NOT NULL DEFAULT 0`, ""},
+	// a consult agent's state ("" for any other chat): core/consult.go
+	{`ALTER TABLE threads ADD COLUMN consult TEXT NOT NULL DEFAULT ''`, ""},
+}
+
+type Store struct {
+	db   *sql.DB
+	aead cipher.AEAD // credentials encryption (vault.go); nil in tests
+	mu   sync.Mutex  // serialises writes; SQLite has one writer anyway
+}
+
+func Open(path string) (*Store, error) {
+	// secure_delete: replaced and deleted values (secrets) are overwritten on disk, on every
+	// pooled connection.
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=secure_delete(on)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	if err := checkSchemaVersion(db); err != nil { // a database from a newer Switchboard
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(schema); err != nil {
+		return nil, fmt.Errorf("schema: %w", err)
+	}
+	if _, err := db.Exec(reviewSchema); err != nil {
+		return nil, fmt.Errorf("review schema: %w", err)
+	}
+	if _, err := db.Exec(pullsSchema); err != nil { // pull requests chats opened (pulls.go)
+		return nil, fmt.Errorf("pull requests schema: %w", err)
+	}
+	if _, err := db.Exec(mcpSchema); err != nil { // connected tools (mcp.go)
+		return nil, fmt.Errorf("connected tools schema: %w", err)
+	}
+	if _, err := db.Exec(pendingSchema); err != nil { // spawns refused at the agent limit (pending.go)
+		return nil, fmt.Errorf("pending spawns schema: %w", err)
+	}
+	if _, err := db.Exec(timerSchema); err != nil { // chats' timers (timers.go)
+		return nil, fmt.Errorf("timers schema: %w", err)
+	}
+	for _, f := range []string{path, path + "-wal", path + "-shm"} { // transcripts: this user's only
+		if err := os.Chmod(f, 0o600); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	for _, m := range migrations {
+		if err := migrate(db, m.add, m.then); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion())); err != nil {
+		return nil, err
+	}
+	// Devices and their tokens are gone: whatever reaches the server may use it.
+	if _, err := db.Exec(`DROP TABLE IF EXISTS devices`); err != nil {
+		return nil, err
+	}
+	// Once: usage recorded before costs were (or before the model had prices) is priced at
+	// the model's prices now.
+	var done string
+	if db.QueryRow(`SELECT value FROM settings WHERE key='usage_backfilled'`).Scan(&done) != nil {
+		if _, err := db.Exec(`UPDATE usage SET cost = (
+				(usage.input + usage.cache_write) * json_extract(m.caps, '$.price_in')
+				+ usage.cached * COALESCE(NULLIF(json_extract(m.caps, '$.price_cached'), 0), json_extract(m.caps, '$.price_in'))
+				+ usage.output * json_extract(m.caps, '$.price_out')) / 1e6
+			FROM models m WHERE usage.model_id = m.id AND usage.cost = 0
+				AND json_extract(m.caps, '$.price_in') IS NOT NULL AND json_extract(m.caps, '$.price_out') IS NOT NULL`); err != nil {
+			return nil, fmt.Errorf("pricing old usage: %w", err)
+		}
+		if _, err := db.Exec(`INSERT OR REPLACE INTO settings(key,value) VALUES('usage_backfilled','1')`); err != nil {
+			return nil, err
+		}
+	}
+	if err := uniqueProviderNames(db); err != nil {
+		return nil, err
+	}
+	return &Store{db: db}, nil
+}
+
+// uniqueProviderNames runs once, in one transaction: provider names became unique (case
+// aside), so a name used twice gets " (2)", " (3)"… by creation order, skipping names taken.
+func uniqueProviderNames(db *sql.DB) error {
+	var done string
+	if db.QueryRow(`SELECT value FROM settings WHERE key='provider_names_unique'`).Scan(&done) == nil {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	all, err := loadProviderNames(tx)
+	if err != nil {
+		return err
+	}
+	for i, r := range all {
+		if !all[:i].taken(r.name, "") {
+			continue
+		}
+		name := all.free(strings.TrimSpace(r.name))
+		all[i].name = name
+		if _, err := tx.Exec(`UPDATE providers SET name=? WHERE id=?`, name, r.id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO settings(key,value) VALUES('provider_names_unique','1')`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// providerNames are the providers' ids and names, by creation order. Names compare with
+// strings.EqualFold (Unicode case folding; SQLite's lower() only knows ASCII).
+type providerNames []struct{ id, name string }
+
+func loadProviderNames(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}) (providerNames, error) {
+	rows, err := q.Query(`SELECT id,name FROM providers ORDER BY created, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out providerNames
+	for rows.Next() {
+		var r struct{ id, name string }
+		if err := rows.Scan(&r.id, &r.name); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// taken: a provider other than except has that name, case aside.
+func (ns providerNames) taken(name, except string) bool {
+	for _, n := range ns {
+		if n.id != except && strings.EqualFold(strings.TrimSpace(n.name), strings.TrimSpace(name)) {
+			return true
+		}
+	}
+	return false
+}
+
+// free is name, or the first of "name (2)", "name (3)"… no provider has.
+func (ns providerNames) free(name string) string {
+	if !ns.taken(name, "") {
+		return name
+	}
+	for i := 2; ; i++ {
+		if n := fmt.Sprintf("%s (%d)", name, i); !ns.taken(n, "") {
+			return n
+		}
+	}
+}
+
+// migrate applies one migration and its follow-up in a single transaction.
+func migrate(db *sql.DB, add, then string) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(add); err != nil {
+		if strings.Contains(err.Error(), "duplicate column") {
+			return nil // already applied
+		}
+		return fmt.Errorf("migration %q: %w", add, err)
+	}
+	start, rows := time.Now(), int64(0)
+	if then != "" {
+		r, err := tx.Exec(then)
+		if err != nil {
+			return fmt.Errorf("migration %q: %w", then, err)
+		}
+		rows, _ = r.RowsAffected()
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// (applied now, once: what it was, how many rows its follow-up changed and how long it took)
+	if then != "" {
+		log.Printf("store: migrated: %.80s (%d rows, %s)", add, rows, time.Since(start).Round(time.Millisecond))
+	}
+	return nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func NewID(prefix string) string {
+	b := make([]byte, 5)
+	_, _ = rand.Read(b)
+	return prefix + hex.EncodeToString(b)
+}
+
+func now() int64 { return time.Now().UnixMilli() }
+
+// ---------- providers & models ----------
+
+type Provider struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"` // unique among providers, case aside
+	Kind    string `json:"kind"` // openai-compatible | anthropic | openai | google
+	BaseURL string `json:"base_url"`
+	APIKey  string `json:"-"`
+	HasKey  bool   `json:"has_key"`
+	Created int64  `json:"created"`
+	// ServiceTier: OpenRouter's service_tier sent with every request ("" sends none: the
+	// workspace's default). Set by the user only; agents can't choose it.
+	ServiceTier string `json:"service_tier"`
+}
+
+// ErrNameTaken: another provider has that name. It reads as a conflict (409).
+type ErrNameTaken struct{ Name string }
+
+func (e *ErrNameTaken) Error() string {
+	return fmt.Sprintf("a connection named %q already exists", e.Name)
+}
+func (e *ErrNameTaken) Is(err error) bool { return err == ErrConflict }
+
+// nameTaken: a provider other than id is named name (case aside). Callers hold s.mu.
+func (s *Store) nameTaken(name, id string) (bool, error) {
+	ns, err := loadProviderNames(s.db)
+	return err == nil && ns.taken(name, id), err
+}
+
+// FreeProviderName is name, or "name (2)", "name (3)"… when it's taken.
+func (s *Store) FreeProviderName(name string) (string, error) {
+	ns, err := loadProviderNames(s.db)
+	if err != nil {
+		return "", err
+	}
+	return ns.free(strings.TrimSpace(name)), nil
+}
+
+type Caps struct {
+	Tools   *bool  `json:"tools,omitempty"`
+	Vision  *bool  `json:"vision,omitempty"`
+	Context int    `json:"context,omitempty"`
+	Reason  *bool  `json:"reasoning,omitempty"`
+	Note    string `json:"note,omitempty"`
+	// Prices in USD per million tokens, set by the user (0: free or unknown). Cache reads
+	// cost PriceCached (PriceIn when unset); cache writes are priced as input.
+	PriceIn     float64 `json:"price_in,omitempty"`
+	PriceOut    float64 `json:"price_out,omitempty"`
+	PriceCached float64 `json:"price_cached,omitempty"`
+	// The user's context size for the model, over what the endpoint reports (Context).
+	ContextUser int `json:"context_user,omitempty"`
+	// The vendor's name for the model ("Claude Opus 5.5"), when it gives one.
+	Label string `json:"label,omitempty"`
+	// Priced: the prices come from the vendor's catalog (OpenRouter) and follow it on every
+	// refresh, rather than being set by the user.
+	Priced bool `json:"priced,omitempty"`
+	// Efforts: the reasoning effort levels the model takes, low to high (a subset of
+	// minimal low medium high xhigh max); none: no choice. DefaultEffort: the vendor's
+	// default, "" when it doesn't say. A listing that knows sets Efforts non-nil, even empty.
+	Efforts       []string `json:"efforts,omitempty"`
+	DefaultEffort string   `json:"default_effort"`
+}
+
+// HasEffort: the model takes that effort level.
+func (c Caps) HasEffort(level string) bool {
+	for _, l := range c.Efforts {
+		if l == level {
+			return true
+		}
+	}
+	return false
+}
+
+// DefaultContext is assumed when neither the endpoint nor the user gives a model's context
+// size. Agents compact their conversation as it nears the limit, so too small only
+// compacts early, while unknown would never compact at all.
+const DefaultContext = 128000
+
+// ContextLimit is the context size agents work with, and whether it is known.
+func (c Caps) ContextLimit() (int, bool) {
+	switch {
+	case c.ContextUser > 0:
+		return c.ContextUser, true
+	case c.Context > 0:
+		return c.Context, true
+	}
+	return DefaultContext, false
+}
+
+type Model struct {
+	ID         string `json:"id"` // provider_id/name
+	ProviderID string `json:"provider_id"`
+	Name       string `json:"name"`
+	Caps       Caps   `json:"caps"`
+	Tested     int64  `json:"tested"`
+	// Untested: a self-hosted model whose capability test hasn't run yet. Nothing has said
+	// what it can do, so chats treat it as text-only (no images) until it is tested.
+	Untested bool `json:"untested,omitempty"`
+	// Testing: its capability test is running now (filled by the engine, not stored).
+	Testing bool `json:"testing,omitempty"`
+}
+
+// modelCols are a Model's columns; untested is worked out from its provider's kind.
+const modelCols = `id,provider_id,name,caps,tested,
+	COALESCE(tested=0 AND (SELECT kind FROM providers WHERE providers.id=models.provider_id)='openai-compatible', 0)`
+
+func (s *Store) CreateProvider(name, kind, baseURL, key string) (*Provider, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name = strings.TrimSpace(name)
+	if taken, err := s.nameTaken(name, ""); err != nil {
+		return nil, err
+	} else if taken {
+		return nil, &ErrNameTaken{name}
+	}
+	p := &Provider{ID: NewID("pv_"), Name: name, Kind: kind, BaseURL: strings.TrimRight(baseURL, "/"), APIKey: key, Created: now()}
+	_, err := s.db.Exec(`INSERT INTO providers(id,name,kind,base_url,api_key,created) VALUES(?,?,?,?,?,?)`, p.ID, p.Name, p.Kind, p.BaseURL, s.seal("providers.api_key", p.APIKey), p.Created)
+	p.HasKey = key != ""
+	return p, err
+}
+
+func (s *Store) Providers() ([]Provider, error) {
+	rows, err := s.db.Query(`SELECT id,name,kind,base_url,api_key,created,service_tier FROM providers ORDER BY created`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Provider
+	for rows.Next() {
+		var p Provider
+		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.APIKey, &p.Created, &p.ServiceTier); err != nil {
+			return nil, err
+		}
+		if p.APIKey, err = s.unseal("providers.api_key", p.APIKey); err != nil {
+			return nil, err
+		}
+		p.HasKey = p.APIKey != ""
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Provider(id string) (*Provider, error) {
+	var p Provider
+	err := s.db.QueryRow(`SELECT id,name,kind,base_url,api_key,created,service_tier FROM providers WHERE id=?`, id).Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.APIKey, &p.Created, &p.ServiceTier)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err == nil {
+		p.APIKey, err = s.unseal("providers.api_key", p.APIKey)
+	}
+	p.HasKey = p.APIKey != ""
+	return &p, err
+}
+
+// SetProviderKey replaces a provider's API key (reconnecting an account).
+func (s *Store) SetProviderKey(id, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`UPDATE providers SET api_key=? WHERE id=?`, s.seal("providers.api_key", key), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RenameProvider gives a provider a new name, refused when another has it (case aside).
+func (s *Store) RenameProvider(id, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name = strings.TrimSpace(name)
+	if taken, err := s.nameTaken(name, id); err != nil {
+		return err
+	} else if taken {
+		return &ErrNameTaken{name}
+	}
+	return s.updateProvider(`UPDATE providers SET name=? WHERE id=?`, name, id)
+}
+
+// SetProviderTier records the service tier sent with the provider's requests ("": none).
+func (s *Store) SetProviderTier(id, tier string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.updateProvider(`UPDATE providers SET service_tier=? WHERE id=?`, tier, id)
+}
+
+func (s *Store) updateProvider(q string, args ...any) error {
+	res, err := s.db.Exec(q, args...)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) DeleteProvider(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.db.Exec(`DELETE FROM models WHERE provider_id=?`, id); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM providers WHERE id=?`, id)
+	return err
+}
+
+// SyncModels makes the provider's model list match names. What the endpoint reports about a
+// model (initial) is applied to new and known models alike; test results and prices stay.
+func (s *Store) SyncModels(providerID string, names []string, initial map[string]Caps) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	keep := map[string]bool{}
+	for _, n := range names {
+		id := providerID + "/" + n
+		keep[id] = true
+		var caps string
+		err := s.db.QueryRow(`SELECT caps FROM models WHERE id=?`, id).Scan(&caps)
+		if errors.Is(err, sql.ErrNoRows) {
+			b, _ := json.Marshal(initial[n])
+			if _, err := s.db.Exec(`INSERT INTO models(id,provider_id,name,caps) VALUES(?,?,?,?)`, id, providerID, n, string(b)); err != nil {
+				return err
+			}
+			continue
+		} else if err != nil {
+			return err
+		}
+		var c Caps
+		_ = json.Unmarshal([]byte(caps), &c)
+		in := initial[n]
+		if in.Context > 0 {
+			c.Context = in.Context
+		}
+		for _, f := range []struct{ dst, src **bool }{{&c.Tools, &in.Tools}, {&c.Vision, &in.Vision}, {&c.Reason, &in.Reason}} {
+			if *f.src != nil {
+				*f.dst = *f.src
+			}
+		}
+		if in.Label != "" {
+			c.Label = in.Label
+		}
+		if in.Efforts != nil { // (the vendor said: even none)
+			c.Efforts, c.DefaultEffort = in.Efforts, in.DefaultEffort
+		}
+		if in.Priced { // the vendor's catalog prices follow the vendor
+			c.PriceIn, c.PriceOut, c.PriceCached, c.Priced = in.PriceIn, in.PriceOut, in.PriceCached, true
+		}
+		b, _ := json.Marshal(c)
+		if _, err := s.db.Exec(`UPDATE models SET caps=? WHERE id=?`, string(b), id); err != nil {
+			return err
+		}
+	}
+	rows, err := s.db.Query(`SELECT id FROM models WHERE provider_id=?`, providerID)
+	if err != nil {
+		return err
+	}
+	var drop []string
+	for rows.Next() {
+		var id string
+		_ = rows.Scan(&id)
+		if !keep[id] {
+			drop = append(drop, id)
+		}
+	}
+	rows.Close()
+	for _, id := range drop {
+		if _, err := s.db.Exec(`DELETE FROM models WHERE id=?`, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UpdateModelTest records a capability test's results: test changes the caps as they are
+// now (not as they were when the test started, so the user's context size or prices set
+// meanwhile stay), and the model counts as tested from now.
+func (s *Store) UpdateModelTest(id string, test func(*Caps)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var raw string
+	if err := s.db.QueryRow(`SELECT caps FROM models WHERE id=?`, id).Scan(&raw); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	var c Caps
+	_ = json.Unmarshal([]byte(raw), &c)
+	test(&c)
+	b, _ := json.Marshal(c)
+	_, err := s.db.Exec(`UPDATE models SET caps=?, tested=? WHERE id=?`, string(b), now(), id)
+	return err
+}
+
+// SetModelNote records a note about the model (why its test failed) without counting it as
+// tested.
+func (s *Store) SetModelNote(id, note string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE models SET caps=json_set(caps, '$.note', ?) WHERE id=?`, note, id)
+	return err
+}
+
+// SetModelContext records the user's context size for a model (0: what the endpoint says).
+func (s *Store) SetModelContext(id string, tokens int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE models SET caps=json_set(caps, '$.context_user', ?) WHERE id=?`, tokens, id)
+	return err
+}
+
+// SetModelEfforts records a model's effort levels without touching the rest of its caps or
+// when it was tested.
+func (s *Store) SetModelEfforts(id string, efforts []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if efforts == nil {
+		efforts = []string{}
+	}
+	b, _ := json.Marshal(efforts)
+	_, err := s.db.Exec(`UPDATE models SET caps=json_set(caps, '$.efforts', json(?)) WHERE id=?`, string(b), id)
+	return err
+}
+
+// SetModelPrices records the user's prices without touching the test results.
+func (s *Store) SetModelPrices(id string, in, out, cached float64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE models SET caps=json_set(caps, '$.price_in', ?, '$.price_out', ?, '$.price_cached', ?) WHERE id=?`, in, out, cached, id)
+	return err
+}
+
+func (s *Store) Models() ([]Model, error) {
+	rows, err := s.db.Query(`SELECT ` + modelCols + ` FROM models ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Model
+	for rows.Next() {
+		var m Model
+		var caps string
+		if err := rows.Scan(&m.ID, &m.ProviderID, &m.Name, &caps, &m.Tested, &m.Untested); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(caps), &m.Caps)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Model(id string) (*Model, error) {
+	var m Model
+	var caps string
+	err := s.db.QueryRow(`SELECT `+modelCols+` FROM models WHERE id=?`, id).Scan(&m.ID, &m.ProviderID, &m.Name, &caps, &m.Tested, &m.Untested)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	_ = json.Unmarshal([]byte(caps), &m.Caps)
+	return &m, err
+}
+
+// ---------- projects & secrets ----------
+
+// Repo is one repository attached to a project. URL may be an https:// or ssh:// URL or a
+// local path, as the repository policy allows (core/repopolicy.go); the server clones it
+// (never inside containers) with a connection's credentials or none.
+type Repo struct {
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+	Branch string `json:"branch,omitempty"`
+	Conn   string `json:"conn,omitempty"` // connection (GitHub/GitLab) that grants access
+}
+
+type Project struct {
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Repos        []Repo            `json:"repos"`
+	Bootstrap    string            `json:"bootstrap"`
+	StartHook    string            `json:"start_hook"`
+	Env          map[string]string `json:"env"`
+	DefaultModel string            `json:"default_model"`
+	Network      string            `json:"network"`    // open | restricted | none
+	Permission   string            `json:"permission"` // auto (the container is the sandbox) | ask (commands and edits wait for the user)
+	// MachineLabels: chats run only on machines that have all of these labels (none: any).
+	MachineLabels []string `json:"machine_labels"`
+	// FallbackModel: chats switch to it when their provider keeps limiting requests ("": wait).
+	FallbackModel string `json:"fallback_model"`
+	// Advisor: the model its chats consult for a second opinion: "" the server's default,
+	// "off" none, or a model id (advisor.go).
+	Advisor string `json:"advisor"`
+	// DefaultEffort: the reasoning effort its chats use when they set none ("": the model's
+	// default), for models that take that level.
+	DefaultEffort string `json:"default_effort"`
+	// DefaultAgentModel: the model agents start on when spawn_agent names none ("": the
+	// model of the chat that starts them).
+	DefaultAgentModel string   `json:"default_agent_model"`
+	Allow             []string `json:"allow"` // restricted: domains, *.wildcards, or @presets
+	Image             string   `json:"image"`
+	ImageHash         string   `json:"image_hash"`
+	BuildStatus       string   `json:"build_status"`
+	BuildLog          string   `json:"build_log,omitempty"`
+	Created           int64    `json:"created"`
+}
+
+const projectCols = `id,name,repos,bootstrap,start_hook,env,default_model,network,allow,image,image_hash,build_status,build_log,created,permission,machine_labels,fallback_model,advisor,default_effort,default_agent_model`
+
+func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
+	var p Project
+	var env, repos, allow, labels string
+	if err := sc.Scan(&p.ID, &p.Name, &repos, &p.Bootstrap, &p.StartHook, &env, &p.DefaultModel, &p.Network, &allow, &p.Image, &p.ImageHash, &p.BuildStatus, &p.BuildLog, &p.Created, &p.Permission, &labels, &p.FallbackModel, &p.Advisor, &p.DefaultEffort, &p.DefaultAgentModel); err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(labels), &p.MachineLabels)
+	if p.MachineLabels == nil {
+		p.MachineLabels = []string{}
+	}
+	p.Env = map[string]string{}
+	_ = json.Unmarshal([]byte(env), &p.Env)
+	_ = json.Unmarshal([]byte(repos), &p.Repos)
+	_ = json.Unmarshal([]byte(allow), &p.Allow)
+	if p.Repos == nil {
+		p.Repos = []Repo{}
+	}
+	if p.Allow == nil {
+		p.Allow = []string{}
+	}
+	return &p, nil
+}
+
+func (s *Store) CreateProject(p *Project) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p.ID == "" {
+		p.ID = NewID("pj_")
+	}
+	if p.Env == nil {
+		p.Env = map[string]string{}
+	}
+	if p.Network == "" {
+		p.Network = "open"
+	}
+	if p.Permission == "" {
+		p.Permission = "auto"
+	}
+	p.BuildStatus = "none"
+	p.Created = now()
+	env, _ := json.Marshal(p.Env)
+	repos, _ := json.Marshal(nonNilRepos(p.Repos))
+	allow, _ := json.Marshal(nonNilStrings(p.Allow))
+	labels, _ := json.Marshal(nonNilStrings(p.MachineLabels))
+	_, err := s.db.Exec(`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Created, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel)
+	return err
+}
+
+func (s *Store) UpdateProject(p *Project) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	env, _ := json.Marshal(p.Env)
+	repos, _ := json.Marshal(nonNilRepos(p.Repos))
+	allow, _ := json.Marshal(nonNilStrings(p.Allow))
+	labels, _ := json.Marshal(nonNilStrings(p.MachineLabels))
+	_, err := s.db.Exec(`UPDATE projects SET name=?,repos=?,bootstrap=?,start_hook=?,env=?,default_model=?,network=?,allow=?,image=?,image_hash=?,build_status=?,build_log=?,permission=?,machine_labels=?,fallback_model=?,advisor=?,default_effort=?,default_agent_model=? WHERE id=?`,
+		p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel, p.ID)
+	return err
+}
+
+// SetProjectBuild records a project's image build (image, its hash, status, log) without
+// touching the rest of the row: a build can take minutes, and the project may change meanwhile.
+func (s *Store) SetProjectBuild(p *Project) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE projects SET image=?,image_hash=?,build_status=?,build_log=? WHERE id=?`, p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.ID)
+	return err
+}
+
+// SetProjectBootstrap sets the bootstrap script, and the image built for it, only while ok
+// accepts the current script (ErrConflict otherwise).
+func (s *Store) SetProjectBootstrap(id, script, image, imageHash string, ok func(cur string) bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var cur string
+	if err := s.db.QueryRow(`SELECT bootstrap FROM projects WHERE id=?`, id).Scan(&cur); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	if !ok(cur) {
+		return ErrConflict
+	}
+	_, err := s.db.Exec(`UPDATE projects SET bootstrap=?,image=?,image_hash=?,build_status='ready' WHERE id=?`, script, image, imageHash, id)
+	return err
+}
+
+// PendingInboxItems are a chat's unanswered inbox items whose body has action.
+func (s *Store) PendingInboxItems(threadID, action string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT id FROM inbox WHERE thread_id=? AND answered=0 AND json_valid(body) AND json_extract(body,'$.action')=?`, threadID, action)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func nonNilRepos(r []Repo) []Repo {
+	if r == nil {
+		return []Repo{}
+	}
+	return r
+}
+
+func nonNilStrings(r []string) []string {
+	if r == nil {
+		return []string{}
+	}
+	return r
+}
+
+func (s *Store) Project(id string) (*Project, error) {
+	p, err := scanProject(s.db.QueryRow(`SELECT `+projectCols+` FROM projects WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return p, err
+}
+
+func (s *Store) Projects() ([]Project, error) {
+	rows, err := s.db.Query(`SELECT ` + projectCols + ` FROM projects ORDER BY created`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Project
+	for rows.Next() {
+		p, err := scanProject(rows)
+		if err != nil {
+			return nil, err
+		}
+		p.BuildLog = ""
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+type Secret struct {
+	Name  string `json:"name"`
+	Scope string `json:"scope"` // chat | start | build
+	Value string `json:"-"`
+}
+
+func (s *Store) PutSecret(projectID, name, value, scope string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`INSERT INTO secrets(project_id,name,value,scope) VALUES(?,?,?,?)
+	  ON CONFLICT(project_id,name) DO UPDATE SET value=excluded.value, scope=excluded.scope`, projectID, name, s.seal("secrets.value", value), scope)
+	return err
+}
+
+func (s *Store) DeleteSecret(projectID, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`DELETE FROM secrets WHERE project_id=? AND name=?`, projectID, name)
+	return err
+}
+
+// SecretNames lists the names of a project's secrets of one scope, sorted (values stay sealed).
+func (s *Store) SecretNames(projectID, scope string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT name FROM secrets WHERE project_id=? AND scope=? ORDER BY name`, projectID, scope)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Secrets(projectID string) ([]Secret, error) {
+	rows, err := s.db.Query(`SELECT name,value,scope FROM secrets WHERE project_id=? ORDER BY name`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Secret
+	for rows.Next() {
+		var x Secret
+		if err := rows.Scan(&x.Name, &x.Value, &x.Scope); err != nil {
+			return nil, err
+		}
+		if x.Value, err = s.unseal("secrets.value", x.Value); err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// ---------- threads ----------
+
+type Thread struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"project_id"`
+	ParentID  string `json:"parent_id"`
+	Kind      string `json:"kind"` // orchestrator | sub | chat
+	Role      string `json:"role"`
+	Title     string `json:"title"`
+	ModelID   string `json:"model_id"`
+	Status    string `json:"status"` // idle | starting | running | done | stopped | error
+	Branch    string `json:"branch"`
+	SessionID string `json:"session_id"`
+	Created   int64  `json:"created"`
+	Updated   int64  `json:"updated"`
+	Archived  bool   `json:"archived"`
+	MachineID string `json:"machine_id"` // where its container runs (or last ran)
+	DoneBy    string `json:"done_by"`    // marked done (and its disk freed) by "user" or an agent's chat id; "" when not
+	Disk      string `json:"disk"`       // an archived chat's disk: "", "done:<by>"/"discard:<by>" (Done waits for its turn), "kept", "freed"
+	Pending   int    `json:"pending"`    // undelivered mailbox messages (filled by the API, not stored)
+	// Queued: the user_message events of the user's messages the agent hasn't taken yet, oldest
+	// first (filled by the API, not stored): the apps mark those bubbles "Queued"
+	Queued []int64 `json:"queued,omitempty"`
+	// Automation: the automation that started this chat (automations.go), "" for any other.
+	// Set when it's made, never changed: such a chat never gets the automation tools.
+	Automation string `json:"automation,omitempty"`
+	// Repos: the only repositories its workspace checks out (an automation's choice); nil: all.
+	Repos []string `json:"repos,omitempty"`
+	// Effort: the reasoning effort chosen for this chat ("": none; the project's default
+	// applies). Always a level its model takes.
+	Effort string `json:"effort"`
+	// Consult: a consult agent's state ("" for any other chat): "handover" (waiting for the
+	// summary of the chat that asked it), "working" (its runner was started in that chat's
+	// container) or "ended" (freed; the chat is a read-only archive). core/consult.go
+	Consult string `json:"consult,omitempty"`
+}
+
+const threadCols = `id,project_id,parent_id,kind,role,title,model_id,status,branch,session_id,created,updated,archived,machine_id,done_by,disk,automation,repos,effort,consult`
+
+func scanThread(sc interface{ Scan(...any) error }) (*Thread, error) {
+	var t Thread
+	var archived int
+	var repos string
+	err := sc.Scan(&t.ID, &t.ProjectID, &t.ParentID, &t.Kind, &t.Role, &t.Title, &t.ModelID, &t.Status, &t.Branch, &t.SessionID, &t.Created, &t.Updated, &archived, &t.MachineID, &t.DoneBy, &t.Disk, &t.Automation, &repos, &t.Effort, &t.Consult)
+	t.Role = CleanRole(t.Role) // (stored as an agent wrote it, before roles were cleaned)
+	t.Archived = archived == 1
+	if repos != "" {
+		_ = json.Unmarshal([]byte(repos), &t.Repos)
+		if t.Repos == nil { // a subset recorded empty still means none of the others
+			t.Repos = []string{}
+		}
+	}
+	return &t, err
+}
+
+func (s *Store) CreateThread(t *Thread) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t.ID == "" {
+		t.ID = NewID("t")
+	}
+	t.Created, t.Updated = now(), now()
+	if t.Status == "" {
+		t.Status = "idle"
+	}
+	repos := ""
+	if t.Repos != nil {
+		b, _ := json.Marshal(t.Repos)
+		repos = string(b)
+	}
+	_, err := s.db.Exec(`INSERT INTO threads(`+threadCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.ID, t.ProjectID, t.ParentID, t.Kind, t.Role, t.Title, t.ModelID, t.Status, t.Branch, t.SessionID, t.Created, t.Updated, b2i(t.Archived), t.MachineID, t.DoneBy, t.Disk, t.Automation, repos, t.Effort, t.Consult)
+	return err
+}
+
+func (s *Store) Thread(id string) (*Thread, error) {
+	t, err := scanThread(s.db.QueryRow(`SELECT `+threadCols+` FROM threads WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return t, err
+}
+
+func (s *Store) Threads(projectID string) ([]Thread, error) {
+	q := `SELECT ` + threadCols + ` FROM threads`
+	var args []any
+	if projectID != "" {
+		q += ` WHERE project_id=?`
+		args = append(args, projectID)
+	}
+	rows, err := s.db.Query(q+` ORDER BY created`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Thread
+	for rows.Next() {
+		t, err := scanThread(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Children(parentID string) ([]Thread, error) {
+	rows, err := s.db.Query(`SELECT `+threadCols+` FROM threads WHERE parent_id=? ORDER BY created`, parentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Thread
+	for rows.Next() {
+		t, err := scanThread(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetThreadStatus(id, status string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE threads SET status=?, updated=? WHERE id=?`, status, now(), id)
+	return err
+}
+
+// SetArchived moves a chat into (or out of) its project's archive. Either way, what was
+// known of its disk (and a done mark) no longer holds.
+func (s *Store) SetArchived(id string, archived bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE threads SET archived=?, disk='', done_by='', updated=? WHERE id=?`, b2i(archived), now(), id)
+	return err
+}
+
+// SetThreadDisk records an archived chat's disk state; false if it isn't archived (any more).
+func (s *Store) SetThreadDisk(id, disk string) (bool, error) {
+	return s.updateArchived(`UPDATE threads SET disk=? WHERE id=? AND archived=1`, disk, id)
+}
+
+// SetThreadDone records that a chat was marked done and freed; false if it isn't archived.
+func (s *Store) SetThreadDone(id, by string) (bool, error) {
+	return s.updateArchived(`UPDATE threads SET disk='freed', done_by=?, updated=? WHERE id=? AND archived=1`, by, now(), id)
+}
+
+// ResetThreadDisk forgets a chat's disk state and done mark (its container started: its
+// workspace is in use again), except a Done request waiting for the turn to end.
+func (s *Store) ResetThreadDisk(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE threads SET done_by='', disk=CASE WHEN disk LIKE 'done:%' OR disk LIKE 'discard:%' THEN disk ELSE '' END
+		WHERE id=? AND (done_by!='' OR disk IN ('kept','freed'))`, id)
+	return err
+}
+
+// ForgetDiskOnTurn: a turn started, so neither unsaved work found earlier ("kept") nor the
+// user's choice to discard what was there ("discard:") still holds.
+func (s *Store) ForgetDiskOnTurn(id string) (bool, error) {
+	return s.updateArchived(`UPDATE threads SET disk='' WHERE id=? AND (disk='kept' OR disk LIKE 'discard:%')`, id)
+}
+
+func (s *Store) updateArchived(q string, args ...any) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(q, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func (s *Store) SetThreadField(id, field, value string) error {
+	switch field {
+	case "model_id", "title", "session_id", "branch", "effort", "consult":
+	default:
+		return fmt.Errorf("bad field %q", field)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE threads SET `+field+`=?, updated=? WHERE id=?`, value, now(), id)
+	return err
+}
+
+// ---------- usage ----------
+
+// Usage is tokens and cost, per model request when stored and summed per project and model
+// when reported. Input excludes cache reads (Cached); CacheWrite is input written to cache.
+// Cost is fixed when recorded, from the model's prices then.
+type Usage struct {
+	ProjectID  string  `json:"project_id"`
+	ThreadID   string  `json:"-"`
+	ModelID    string  `json:"model_id"`
+	Input      int64   `json:"input"`
+	Output     int64   `json:"output"`
+	Cached     int64   `json:"cached"`
+	CacheWrite int64   `json:"cache_write"`
+	Cost       float64 `json:"cost"`
+	Requests   int64   `json:"requests"`
+}
+
+func (s *Store) AddUsage(u Usage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`INSERT INTO usage(project_id,thread_id,model_id,input,output,cached,cache_write,cost,ts) VALUES(?,?,?,?,?,?,?,?,?)`,
+		u.ProjectID, u.ThreadID, u.ModelID, u.Input, u.Output, u.Cached, u.CacheWrite, u.Cost, now())
+	return err
+}
+
+// RequestUsage is one model request's usage (a chat's, as the gateway metered it).
+type RequestUsage struct {
+	TS         int64   `json:"ts"`
+	ModelID    string  `json:"model_id"`
+	Input      int64   `json:"input"`
+	Output     int64   `json:"output"`
+	Cached     int64   `json:"cached"`
+	CacheWrite int64   `json:"cache_write"`
+	Cost       float64 `json:"cost"`
+}
+
+// ThreadUsage is a chat's requests, oldest first (the newest limit of them).
+func (s *Store) ThreadUsage(threadID string, limit int) ([]RequestUsage, error) {
+	rows, err := s.db.Query(`SELECT ts, model_id, input, output, cached, cache_write, cost FROM
+		(SELECT rowid, ts, model_id, input, output, cached, cache_write, cost FROM usage WHERE thread_id=? ORDER BY rowid DESC LIMIT ?)
+		ORDER BY rowid`, threadID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RequestUsage{}
+	for rows.Next() {
+		var u RequestUsage
+		if err := rows.Scan(&u.TS, &u.ModelID, &u.Input, &u.Output, &u.Cached, &u.CacheWrite, &u.Cost); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// UsageSince sums usage per project and model since a time (unix ms).
+func (s *Store) UsageSince(since int64) ([]Usage, error) {
+	rows, err := s.db.Query(`SELECT project_id, model_id, SUM(input), SUM(output), SUM(cached), SUM(cache_write), SUM(cost), COUNT(*)
+		FROM usage WHERE ts >= ? GROUP BY project_id, model_id ORDER BY SUM(input)+SUM(output)+SUM(cached) DESC`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Usage
+	for rows.Next() {
+		var u Usage
+		if err := rows.Scan(&u.ProjectID, &u.ModelID, &u.Input, &u.Output, &u.Cached, &u.CacheWrite, &u.Cost, &u.Requests); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// ---------- events ----------
+
+type Event struct {
+	ID        int64           `json:"id"`
+	ProjectID string          `json:"project_id"`
+	ThreadID  string          `json:"thread_id"`
+	Type      string          `json:"type"`
+	Payload   json.RawMessage `json:"payload"`
+	TS        int64           `json:"ts"`
+	Ephemeral bool            `json:"ephemeral,omitempty"`
+}
+
+func (s *Store) AppendEvent(e *Event) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e.TS == 0 {
+		e.TS = now()
+	}
+	if len(e.Payload) == 0 {
+		e.Payload = json.RawMessage("{}")
+	}
+	res, err := s.db.Exec(`INSERT INTO events(project_id,thread_id,type,payload,ts) VALUES(?,?,?,?,?)`, e.ProjectID, e.ThreadID, e.Type, string(e.Payload), e.TS)
+	if err != nil {
+		return err
+	}
+	e.ID, err = res.LastInsertId()
+	return err
+}
+
+// ToolCallIDs returns the ids of a thread's newest n tool calls, oldest first (without their
+// payloads: a replayed call is told by its id).
+func (s *Store) ToolCallIDs(threadID string, n int) ([]string, error) {
+	rows, err := s.db.Query(`SELECT COALESCE(id_,'') FROM (SELECT id, json_extract(payload,'$.id') AS id_ FROM events WHERE thread_id=? AND type='tool_call'
+		AND json_valid(payload) ORDER BY id DESC LIMIT ?) ORDER BY id`, threadID, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id != "" {
+			out = append(out, id)
+		}
+	}
+	return out, rows.Err()
+}
+
+// RecentEvents returns the newest n events of the given types for a thread, oldest first.
+func (s *Store) RecentEvents(threadID string, types []string, n int) ([]Event, error) {
+	q := `SELECT id,project_id,thread_id,type,payload,ts FROM events WHERE thread_id=? AND type IN (` +
+		strings.TrimSuffix(strings.Repeat("?,", len(types)), ",") + `) ORDER BY id DESC LIMIT ?`
+	args := []any{threadID}
+	for _, t := range types {
+		args = append(args, t)
+	}
+	args = append(args, n)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var e Event
+		var p string
+		if err := rows.Scan(&e.ID, &e.ProjectID, &e.ThreadID, &e.Type, &p, &e.TS); err != nil {
+			return nil, err
+		}
+		e.Payload = json.RawMessage(p)
+		out = append(out, e)
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 { // (oldest first)
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, rows.Err()
+}
+
+// LatestEventWith is a chat's newest event of a type whose payload has these top-level string
+// fields (nil: none). For what a bounded RecentEvents scan may miss: an agent's report from
+// long ago.
+func (s *Store) LatestEventWith(threadID, typ string, fields map[string]string) (*Event, error) {
+	q := `SELECT id,project_id,thread_id,type,payload,ts FROM events WHERE thread_id=? AND type=?`
+	args := []any{threadID, typ}
+	keys := make([]string, 0, len(fields))
+	for k := range fields {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		q += ` AND json_extract(payload, ?)=?`
+		args = append(args, "$."+k, fields[k])
+	}
+	var e Event
+	var p string
+	err := s.db.QueryRow(q+` ORDER BY id DESC LIMIT 1`, args...).Scan(&e.ID, &e.ProjectID, &e.ThreadID, &e.Type, &p, &e.TS)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	e.Payload = json.RawMessage(p)
+	return &e, nil
+}
+
+// LastEventID is the newest event id of a project, or of everything when projectID is "".
+func (s *Store) LastEventID(projectID string) (int64, error) {
+	var id sql.NullInt64
+	var err error
+	if projectID == "" {
+		err = s.db.QueryRow(`SELECT MAX(id) FROM events`).Scan(&id)
+	} else {
+		err = s.db.QueryRow(`SELECT MAX(id) FROM events WHERE project_id=?`, projectID).Scan(&id)
+	}
+	return id.Int64, err
+}
+
+// Events returns events after `since`, filtered by project or thread (one must be set).
+func (s *Store) Events(projectID, threadID string, since int64, limit int) ([]Event, error) {
+	return s.events(projectID, threadID, since, limit, false)
+}
+
+// StreamEvents is Events for a stream of one project: with the events that belong to no
+// project (a project_deleted), as the live stream sends them.
+func (s *Store) StreamEvents(projectID string, since int64, limit int) ([]Event, error) {
+	return s.events(projectID, "", since, limit, true)
+}
+
+func (s *Store) events(projectID, threadID string, since int64, limit int, global bool) ([]Event, error) {
+	if limit <= 0 || limit > 5000 {
+		limit = 5000
+	}
+	q := `SELECT id,project_id,thread_id,type,payload,ts FROM events WHERE id>?`
+	args := []any{since}
+	if threadID != "" {
+		q += ` AND thread_id=?`
+		args = append(args, threadID)
+	} else if projectID != "" && global { // (two index-ordered reads, merged: an OR would sort all that's left of the project)
+		q = `SELECT * FROM (SELECT id,project_id,thread_id,type,payload,ts FROM events WHERE id>? AND project_id=? ORDER BY id LIMIT ?)
+			UNION ALL SELECT * FROM (SELECT id,project_id,thread_id,type,payload,ts FROM events WHERE id>? AND project_id='' ORDER BY id LIMIT ?)`
+		args = append(args, projectID, limit, since, limit)
+	} else if projectID != "" {
+		q += ` AND project_id=?`
+		args = append(args, projectID)
+	}
+	q += ` ORDER BY id LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var e Event
+		var p string
+		if err := rows.Scan(&e.ID, &e.ProjectID, &e.ThreadID, &e.Type, &p, &e.TS); err != nil {
+			return nil, err
+		}
+		e.Payload = json.RawMessage(p)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// LastEvents is a chat's newest n stored events with an id below before (0: no bound), oldest
+// first: a long transcript is opened at its end and read back page by page.
+func (s *Store) LastEvents(threadID string, before int64, n int) ([]Event, error) {
+	if n <= 0 || n > 5000 {
+		n = 5000
+	}
+	if before <= 0 {
+		before = math.MaxInt64
+	}
+	rows, err := s.db.Query(`SELECT id,project_id,thread_id,type,payload,ts FROM events WHERE thread_id=? AND id<? ORDER BY id DESC LIMIT ?`,
+		threadID, before, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var e Event
+		var p string
+		if err := rows.Scan(&e.ID, &e.ProjectID, &e.ThreadID, &e.Type, &p, &e.TS); err != nil {
+			return nil, err
+		}
+		e.Payload = json.RawMessage(p)
+		out = append(out, e)
+	}
+	slices.Reverse(out) // (oldest first)
+	return out, rows.Err()
+}
+
+// ---------- mailbox ----------
+
+type Mail struct {
+	ID         int64  `json:"id"`
+	ThreadID   string `json:"thread_id"`
+	FromThread string `json:"from_thread"`
+	Kind       string `json:"kind"` // user | agent | report | answer | system
+	Body       string `json:"body"`
+	Created    int64  `json:"created"`
+	Grant      Grant  `json:"-"` // permission the user's message carries (user mail only)
+	// PassedOn: Grant is the user's, passed on by the coordinator to a helper it starts or
+	// messages during the turn the user's message gave it (the engine checks that)
+	PassedOn bool `json:"-"`
+	// Files the user sent with the message (user mail only).
+	Attachments []Attachment `json:"attachments,omitempty"`
+	// RunLine: on a report, Switchboard's line on what its agent ran after its last file
+	// change, kept apart from the agent's words (Body)
+	RunLine string `json:"run_line,omitempty"`
+	// EventID: the user_message event the user's message made (0: none), so the apps can tell
+	// which bubble the agent took (QueuedEvents, and the interjected event)
+	EventID int64 `json:"-"`
+}
+
+// Attachment is a file the user sent with a message: a blob, under the name they gave it.
+type Attachment struct {
+	SHA  string `json:"sha"`
+	Name string `json:"name"`
+	Mime string `json:"mime"`
+	Size int64  `json:"size"`
+	W    int    `json:"w,omitempty"` // an image's size in pixels, for the apps to make room before it loads
+	H    int    `json:"h,omitempty"`
+}
+
+func attachmentsJSON(a []Attachment) string {
+	if len(a) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(a)
+	return string(b)
+}
+
+func parseAttachments(s string) []Attachment {
+	var a []Attachment
+	if s != "" {
+		_ = json.Unmarshal([]byte(s), &a)
+	}
+	return a
+}
+
+func (s *Store) PutMail(m *Mail) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m.Created = now()
+	if m.Kind != "user" {
+		// an agent's mail carries only files granted to its recipient (GrantUpload): the
+		// user's, passed on
+		var keep []Attachment
+		for _, a := range m.Attachments {
+			var one int
+			if s.db.QueryRow(`SELECT 1 FROM uploads WHERE thread_id=? AND sha=? AND sent=1`, m.ThreadID, a.SHA).Scan(&one) == nil {
+				keep = append(keep, a)
+			}
+		}
+		m.Attachments = keep
+		if !m.PassedOn {
+			m.Grant = Grant{Ask: m.Grant.Ask} // only the user's own words grant anything
+		}
+		m.Grant.User = false // (not stored: a turn is the user's by who wrote its messages)
+	}
+	// An answer permission belongs to the user's answer alone: never to an agent's message,
+	// and never to what a coordinator passes on (it is one agent's question, answered).
+	if !fromUser(m.FromThread, m.Kind) || m.PassedOn {
+		m.Grant.Ask = nil
+	}
+	res, err := s.db.Exec(`INSERT INTO mailbox(thread_id,from_thread,kind,body,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		m.ThreadID, m.FromThread, m.Kind, m.Body, m.Created, b2i(m.Grant.Push), b2i(m.Grant.PR), attachmentsJSON(m.Attachments), askJSON(m.Grant.Ask), m.RunLine, m.EventID)
+	if err != nil {
+		return err
+	}
+	m.ID, _ = res.LastInsertId()
+	return nil
+}
+
+// Mailbox states: 0 pending, -2 in flight (handed to the runner, not yet confirmed),
+// -1 dropped, >0 delivered (timestamp).
+const mailInFlight = -2
+
+// MailInFlight is MailState's in-flight state.
+const MailInFlight = mailInFlight
+
+// MailState is a message's state: 0 pending, MailInFlight, -1 dropped, >0 delivered (when).
+func (s *Store) MailState(id int64) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var d int64
+	err := s.db.QueryRow(`SELECT delivered FROM mailbox WHERE id=?`, id).Scan(&d)
+	if errors.Is(err, sql.ErrNoRows) {
+		return -1, nil // (gone with its chat)
+	}
+	return d, err
+}
+
+// takeOrder: of more waiting messages than one take holds, those that start a turn go first
+// (a backlog of notes and relays never crowds out the message the turn is for); a take is
+// then put back in the order the messages came (sortMail).
+const takeOrder = ` ORDER BY kind IN ('` + NoteMail + `', '` + RelayMail + `', '` + HeldMail + `'), id LIMIT ?`
+
+func sortMail(ms []Mail) { slices.SortFunc(ms, func(a, b Mail) int { return cmp.Compare(a.ID, b.ID) }) }
+
+// TakeMail returns up to n pending messages. With inFlight, they stay recoverable
+// until ConfirmMail (the runner started a turn with them) or RequeueMail.
+func (s *Store) TakeMail(threadID string, n int, inFlight bool) ([]Mail, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`SELECT id,thread_id,from_thread,kind,body,created,attachments,run_line,event_id FROM mailbox WHERE thread_id=? AND delivered=0`+takeOrder, threadID, n)
+	if err != nil {
+		return nil, err
+	}
+	var out []Mail
+	for rows.Next() {
+		var m Mail
+		var atts string
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Body, &m.Created, &atts, &m.RunLine, &m.EventID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		m.Attachments = parseAttachments(atts)
+		out = append(out, m)
+	}
+	rows.Close()
+	sortMail(out)
+	state := now()
+	if inFlight {
+		state = mailInFlight
+	}
+	for _, m := range out {
+		if _, err := s.db.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, state, m.ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// ConfirmMail marks in-flight messages as delivered: a turn started with them. The turn's
+// permission becomes exactly what those messages granted (nothing carries over).
+func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var g Grant
+	level := 0 // userTurnOf, the largest
+	asked := 0 // answers about a request among these messages: two different ones cancel out
+	for _, id := range ids {
+		var p, r int
+		var created int64
+		var from, kind, ask string
+		err := s.db.QueryRow(`SELECT grant_push, grant_pr, from_thread, kind, created, grant_ask FROM mailbox WHERE id=? AND thread_id=? AND delivered=?`, id, threadID, mailInFlight).Scan(&p, &r, &from, &kind, &created, &ask)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		} else if err != nil {
+			return g, err
+		}
+		if stale(created) {
+			p, r, ask = 0, 0, ""
+		}
+		if a := parseAsked(ask); a != nil {
+			if asked == 0 || sameAsked(g.Ask, a) {
+				g.Ask, asked = a, asked+1
+			} else {
+				g.Ask = nil // two different requests: the user's Yes is no longer unambiguous
+			}
+		}
+		g.Push, g.PR = g.Push || p == 1, g.PR || r == 1
+		level = max(level, userTurnOf(from, kind))
+		if _, err := s.db.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, now(), id); err != nil {
+			return g, err
+		}
+	}
+	if _, err := s.db.Exec(`DELETE FROM grants WHERE thread_id=?`, threadID); err != nil {
+		return g, err
+	}
+	g.User, g.Wrote = level > 0, level > 1
+	if g.Push || g.PR || g.User || g.Ask != nil {
+		if _, err := s.db.Exec(`INSERT INTO grants(thread_id,push,pr,user_turn,active,created,ask) VALUES(?,?,?,?,1,?,?)`, threadID, b2i(g.Push), b2i(g.PR), level, now(), askJSON(g.Ask)); err != nil {
+			return g, err
+		}
+	}
+	return g, nil
+}
+
+// UndeliverMail puts messages InterjectMail handed over back to waiting: the answer that
+// carried them never reached the agent (its caller gave up). (A permission one gave stays
+// with the turn: the user gave it.)
+func (s *Store) UndeliverMail(threadID string, ids []int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range ids {
+		if _, err := s.db.Exec(`UPDATE mailbox SET delivered=0 WHERE thread_id=? AND id=? AND delivered>0`, threadID, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RequeueMail returns in-flight messages to pending (the runner restarted or died).
+// InterjectMail takes the messages waiting for a chat in the middle of its turn: they're
+// delivered now (handed over with a tool's result). Permission one of them gives is added to
+// the turn's, not put in its place.
+func (s *Store) InterjectMail(threadID string, n int) ([]Mail, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`SELECT id,thread_id,from_thread,kind,body,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id FROM mailbox WHERE thread_id=? AND delivered=0`+takeOrder, threadID, n)
+	if err != nil {
+		return nil, err
+	}
+	var out []Mail
+	var push, pr bool
+	user := 0 // userTurnOf, the largest
+	var asked *AskedPR
+	askConflict := false
+	for rows.Next() {
+		var m Mail
+		var p, r int
+		var atts, ask string
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Body, &m.Created, &p, &r, &atts, &ask, &m.RunLine, &m.EventID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if stale(m.Created) {
+			p, r, ask = 0, 0, ""
+		}
+		if a := parseAsked(ask); a != nil {
+			if asked != nil && !sameAsked(asked, a) { // two different requests: neither is granted
+				askConflict = true
+			}
+			asked = a
+		}
+		m.Attachments = parseAttachments(atts)
+		push, pr, user = push || p == 1, pr || r == 1, max(user, userTurnOf(m.FromThread, m.Kind))
+		out = append(out, m)
+	}
+	rows.Close()
+	if len(out) == 0 {
+		return nil, nil
+	}
+	sortMail(out)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	t := now()
+	for _, m := range out {
+		if _, err := tx.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, t, m.ID); err != nil {
+			return nil, err
+		}
+	}
+	// The permission a message gives joins the turn's, if that's still in force: an expired
+	// one stays expired.
+	newAsk := askJSON(asked)
+	if push || pr || user > 0 || newAsk != "" {
+		if _, err := tx.Exec(`INSERT INTO grants(thread_id,push,pr,user_turn,active,created,ask) VALUES(?,?,?,?,1,?,?)
+			ON CONFLICT(thread_id) DO UPDATE SET
+				push = CASE WHEN active=1 AND created>? THEN MAX(push,excluded.push) ELSE excluded.push END,
+				pr = CASE WHEN active=1 AND created>? THEN MAX(pr,excluded.pr) ELSE excluded.pr END,
+				user_turn = CASE WHEN active=1 AND created>? THEN MAX(user_turn,excluded.user_turn) ELSE excluded.user_turn END,
+				ask = CASE WHEN active=1 AND created>?
+					THEN CASE WHEN excluded.ask='' THEN ask WHEN ask='' OR ask=excluded.ask THEN excluded.ask ELSE '' END
+					ELSE excluded.ask END,
+				active=1, created=excluded.created`,
+			threadID, b2i(push), b2i(pr), user, t, newAsk,
+			t-grantTTL.Milliseconds(), t-grantTTL.Milliseconds(), t-grantTTL.Milliseconds(), t-grantTTL.Milliseconds()); err != nil {
+			return nil, err
+		}
+	}
+	if askConflict { // the user said Yes about two different requests: neither is granted
+		if _, err := tx.Exec(`UPDATE grants SET ask='' WHERE thread_id=?`, threadID); err != nil {
+			return nil, err
+		}
+	}
+	return out, tx.Commit()
+}
+
+func (s *Store) RequeueMail(threadID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE mailbox SET delivered=0 WHERE thread_id=? AND delivered=?`, threadID, mailInFlight)
+	return err
+}
+
+// QueuedEvents: the user_message events of each chat's messages from the user still waiting
+// for its agent (not handed over or in flight), oldest first; threadID "" for every chat.
+func (s *Store) QueuedEvents(threadID string) (map[string][]int64, error) {
+	q := `SELECT thread_id, event_id FROM mailbox WHERE delivered=0 AND kind='user' AND from_thread='user' AND event_id>0`
+	args := []any{}
+	if threadID != "" {
+		q += ` AND thread_id=?`
+		args = append(args, threadID)
+	}
+	rows, err := s.db.Query(q+` ORDER BY id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]int64{}
+	for rows.Next() {
+		var id string
+		var ev int64
+		if err := rows.Scan(&id, &ev); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], ev)
+	}
+	return out, rows.Err()
+}
+
+// PendingMailCounts is PendingMail for every chat that has any, in one query.
+func (s *Store) PendingMailCounts() (map[string]int, error) {
+	rows, err := s.db.Query(`SELECT thread_id, COUNT(*) FROM mailbox WHERE `+pendingWhere+` GROUP BY thread_id`, mailInFlight, NoteMail, RelayMail, HeldMail)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
+// SetTitleIf renames a chat only if its title is still old (a generated title never
+// replaces one set meanwhile).
+func (s *Store) SetTitleIf(id, old, title string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`UPDATE threads SET title=?, updated=? WHERE id=? AND title=?`, title, now(), id, old)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// NoteMail is mail that doesn't start a turn by itself (news nothing needs doing about): it
+// goes with the next turn's messages, or a tool result in the middle of one. RelayMail (the
+// user's words in a helper's chat, passed to the chat that runs its work) waits the same way:
+// the helper acts on them, and messages that chat itself when it needs something from it.
+// HeldMail is an agent's message to its coordinator sent in the middle of its turn (progress,
+// news): it waits the same way, and becomes an "agent" message that starts a turn once the
+// agent asks for an answer, its turn ends, or it has waited too long (ReleaseHeldMail).
+const (
+	NoteMail  = "note"
+	RelayMail = "relay"
+	HeldMail  = "held"
+)
+
+// StartingMail counts a chat's waiting mail that starts a turn (all but notes, relays and held).
+func (s *Store) StartingMail(threadID string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM mailbox WHERE thread_id=? AND delivered=0 AND kind NOT IN (?, ?, ?)`, threadID, NoteMail, RelayMail, HeldMail).Scan(&n)
+	return n, err
+}
+
+// ReleaseHeldMail turns waiting held messages into "agent" messages, which start a turn:
+// those from the chat from (any chat when ""); with before (ms), all those of a sender whose
+// oldest was sent at or before it (they go together). It returns the chats they wait in.
+func (s *Store) ReleaseHeldMail(from string, before int64) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	where, args := `kind=? AND delivered=0`, []any{HeldMail}
+	if from != "" {
+		where, args = where+` AND from_thread=?`, append(args, from)
+	}
+	if before > 0 {
+		where, args = where+` AND from_thread IN (SELECT from_thread FROM mailbox WHERE kind=? AND delivered=0 AND created<=?)`, append(args, HeldMail, before)
+	}
+	rows, err := s.db.Query(`SELECT DISTINCT thread_id FROM mailbox WHERE `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	_, err = s.db.Exec(`UPDATE mailbox SET kind='agent' WHERE `+where, args...)
+	return ids, err
+}
+
+// WaitingMailFrom counts a chat's mail of a kind from a sender not taken yet.
+func (s *Store) WaitingMailFrom(threadID, from, kind string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM mailbox WHERE thread_id=? AND from_thread=? AND kind=? AND delivered=0`, threadID, from, kind).Scan(&n)
+	return n, err
+}
+
+// KeepNewestWaiting drops a chat's waiting mail of a kind past the newest keep: news that only
+// waits for a turn (relays) mustn't pile up without end while that turn doesn't come.
+func (s *Store) KeepNewestWaiting(threadID, kind string, keep int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE mailbox SET delivered=-1 WHERE thread_id=? AND kind=? AND delivered=0 AND id NOT IN
+		(SELECT id FROM mailbox WHERE thread_id=? AND kind=? AND delivered=0 ORDER BY id DESC LIMIT ?)`, threadID, kind, threadID, kind, keep)
+	return err
+}
+
+// WaitEndingMail counts a chat's waiting mail that ends a wait for messages: all but relays
+// (a note can matter to a waiting chat: "don't wait for that answer").
+func (s *Store) WaitEndingMail(threadID string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM mailbox WHERE thread_id=? AND delivered=0 AND kind!=?`, threadID, RelayMail).Scan(&n)
+	return n, err
+}
+
+// pendingWhere: mail in flight, or waiting to start a turn (notes, relays and held mail waiting for one
+// are no work under way: they keep no container up and start none).
+const pendingWhere = `(delivered=? OR (delivered=0 AND kind NOT IN (?, ?, ?)))`
+
+// PendingMail counts messages not yet confirmed: in flight, or waiting to start a turn.
+func (s *Store) PendingMail(threadID string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM mailbox WHERE thread_id=? AND `+pendingWhere, threadID, mailInFlight, NoteMail, RelayMail, HeldMail).Scan(&n)
+	return n, err
+}
+
+func (s *Store) DropMail(threadID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE mailbox SET delivered=-1 WHERE thread_id=? AND delivered IN (0, ?)`, threadID, mailInFlight)
+	return err
+}
+
+// WaitingMail: the thread's messages not delivered yet (waiting, or handed over and in flight),
+// oldest first.
+func (s *Store) WaitingMail(threadID string) ([]Mail, error) {
+	rows, err := s.db.Query(`SELECT id,thread_id,from_thread,kind,body,created,attachments,run_line,event_id FROM mailbox WHERE thread_id=? AND delivered IN (0, ?) ORDER BY id`, threadID, mailInFlight)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Mail
+	for rows.Next() {
+		var m Mail
+		var atts string
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Body, &m.Created, &atts, &m.RunLine, &m.EventID); err != nil {
+			return nil, err
+		}
+		m.Attachments = parseAttachments(atts)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// StopMail is a Stop's share of the mailbox, for the messages up to id upTo (what the engine
+// read with WaitingMail: one that comes after the Stop stays as it is). Those in keep become
+// notes with the text given (the engine frames an agent's words as before, so a note doesn't
+// pass them off as Switchboard's), waiting for the next turn; notes stay, and one handed over
+// with the stopped turn waits again; the rest (what the user queued, Switchboard's nudges to
+// carry on) is dropped.
+func (s *Store) StopMail(threadID string, keep map[int64]string, upTo int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for id, body := range keep {
+		if _, err := tx.Exec(`UPDATE mailbox SET kind=?, body=?, delivered=0 WHERE id=? AND thread_id=? AND delivered IN (0, ?)`,
+			NoteMail, body, id, threadID, mailInFlight); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE mailbox SET delivered=0 WHERE thread_id=? AND delivered=? AND kind=? AND id<=?`, threadID, mailInFlight, NoteMail, upTo); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE mailbox SET delivered=-1 WHERE thread_id=? AND delivered IN (0, ?) AND kind!=? AND id<=?`, threadID, mailInFlight, NoteMail, upTo); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DropSystemMail drops the thread's pending messages from Switchboard itself whose text
+// starts with prefix (a handoff brief that a cleared context must not carry on), whether
+// they'd start a turn or wait for one (a note: setModel, StopMail).
+func (s *Store) DropSystemMail(threadID, prefix string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE mailbox SET delivered=-1 WHERE thread_id=? AND delivered=0 AND kind IN ('system', ?) AND from_thread='system' AND substr(body,1,?)=?`,
+		threadID, NoteMail, len(prefix), prefix)
+	return err
+}
+
+// ---------- todos ----------
+
+func (s *Store) SetTodos(threadID string, items json.RawMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`INSERT INTO todos(thread_id,items,updated) VALUES(?,?,?) ON CONFLICT(thread_id) DO UPDATE SET items=excluded.items, updated=excluded.updated`, threadID, string(items), now())
+	return err
+}
+
+func (s *Store) Todos(threadID string) (json.RawMessage, error) {
+	var items string
+	err := s.db.QueryRow(`SELECT items FROM todos WHERE thread_id=?`, threadID).Scan(&items)
+	if errors.Is(err, sql.ErrNoRows) {
+		return json.RawMessage("[]"), nil
+	}
+	return json.RawMessage(items), err
+}
+
+// ---------- artifacts ----------
+
+type Artifact struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"project_id"`
+	ThreadID  string `json:"thread_id"`
+	Kind      string `json:"kind"` // markdown | plan | mermaid | html | code
+	Title     string `json:"title"`
+	Version   int    `json:"version"`
+	Content   string `json:"content,omitempty"`
+	Author    string `json:"author,omitempty"` // of this version: a chat id or "user"
+	// Canvas: 2 when the server built this version's page as a design canvas (from the agent's
+	// source, or rebuilt from the user's edit), 0 otherwise. The apps host the comment bridge
+	// only for 2: a page can't claim it, whatever its markup says. Always sent.
+	Canvas  int   `json:"canvas"`
+	Created int64 `json:"created"`
+	Updated int64 `json:"updated"`
+	// in lists (ListArtifacts): the latest version's size in bytes, how many versions
+	// there are, and a line of its text (where a search matched)
+	Size     int64  `json:"size,omitempty"`
+	Versions int    `json:"versions,omitempty"`
+	Snippet  string `json:"snippet,omitempty"`
+}
+
+func (s *Store) CreateArtifact(a *Artifact) error {
+	if len(a.Content) > MaxArtifactSize {
+		return errTooBig
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a.ID = NewID("ar_")
+	a.Version = 1
+	a.Created, a.Updated = now(), now()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO artifacts(id,project_id,thread_id,kind,title,version,created,updated) VALUES(?,?,?,?,?,?,?,?)`,
+		a.ID, a.ProjectID, a.ThreadID, a.Kind, a.Title, a.Version, a.Created, a.Updated); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO artifact_versions(artifact_id,version,content,author,ts,canvas) VALUES(?,?,?,?,?,?)`, a.ID, 1, a.Content, a.Author, a.Created, a.Canvas); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// UpdateArtifact stores a new version. baseVersion must equal the current version.
+func (s *Store) UpdateArtifact(id string, baseVersion int, content, author, title string) (*Artifact, error) {
+	return s.UpdateArtifactPage(id, baseVersion, content, author, title, 0)
+}
+
+// UpdateArtifactPage is UpdateArtifact with the version's Artifact.Canvas (2: a canvas page
+// the server built).
+func (s *Store) UpdateArtifactPage(id string, baseVersion int, content, author, title string, canvas int) (*Artifact, error) {
+	if len(content) > MaxArtifactSize {
+		return nil, errTooBig
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var a Artifact
+	err = tx.QueryRow(`SELECT id,project_id,thread_id,kind,title,version,created,updated FROM artifacts WHERE id=?`, id).
+		Scan(&a.ID, &a.ProjectID, &a.ThreadID, &a.Kind, &a.Title, &a.Version, &a.Created, &a.Updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	if baseVersion != a.Version {
+		return &a, ErrConflict
+	}
+	a.Version++
+	a.Updated = now()
+	if title != "" {
+		a.Title = title
+	}
+	if _, err := tx.Exec(`UPDATE artifacts SET version=?, updated=?, title=? WHERE id=?`, a.Version, a.Updated, a.Title, a.ID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`INSERT INTO artifact_versions(artifact_id,version,content,author,ts,canvas) VALUES(?,?,?,?,?,?)`, a.ID, a.Version, content, author, a.Updated, canvas); err != nil {
+		return nil, err
+	}
+	a.Content, a.Author, a.Canvas = content, author, canvas
+	return &a, tx.Commit()
+}
+
+func (s *Store) Artifact(id string, version int) (*Artifact, error) {
+	var a Artifact
+	err := s.db.QueryRow(`SELECT id,project_id,thread_id,kind,title,version,created,updated FROM artifacts WHERE id=?`, id).
+		Scan(&a.ID, &a.ProjectID, &a.ThreadID, &a.Kind, &a.Title, &a.Version, &a.Created, &a.Updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	v := a.Version
+	if version > 0 {
+		v = version
+	}
+	err = s.db.QueryRow(`SELECT content,author,canvas FROM artifact_versions WHERE artifact_id=? AND version=?`, id, v).Scan(&a.Content, &a.Author, &a.Canvas)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	a.Version = v
+	return &a, err
+}
+
+// ---------- blobs ----------
+
+type Blob struct {
+	SHA       string `json:"sha"`
+	Mime      string `json:"mime"`
+	Size      int64  `json:"size"`
+	Name      string `json:"name"`
+	ProjectID string `json:"project_id"`
+}
+
+func (s *Store) PutBlob(b *Blob) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO blobs(sha,mime,size,name,project_id,created) VALUES(?,?,?,?,?,?)`, b.SHA, b.Mime, b.Size, b.Name, b.ProjectID, now())
+	return err
+}
+
+// ThreadBlobs lists the files a chat keeps while it exists: those shown in it ("media"
+// events: files its agent attached) and those the user sent to it.
+func (s *Store) ThreadBlobs(threadID string) (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT json_extract(payload,'$.sha') FROM events WHERE thread_id=? AND type='media' AND json_valid(payload)
+		UNION SELECT sha FROM uploads WHERE thread_id=? AND sent=1`, threadID, threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var sha sql.NullString
+		if err := rows.Scan(&sha); err != nil {
+			return nil, err
+		}
+		if sha.Valid {
+			out[sha.String] = true
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Blob(sha string) (*Blob, error) {
+	var b Blob
+	err := s.db.QueryRow(`SELECT sha,mime,size,name,project_id FROM blobs WHERE sha=?`, sha).Scan(&b.SHA, &b.Mime, &b.Size, &b.Name, &b.ProjectID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &b, err
+}
+
+// ---------- grants ----------
+
+// Grant is permission the user gave in their own message ("push it", "open a PR"). It
+// holds only for the turn that message started.
+type Grant struct {
+	Push bool `json:"push"`
+	PR   bool `json:"pr"`
+	// User: the user spoke in this turn (their message started it or arrived during it, or
+	// they answered a question). Never sent by clients; set from the mail itself.
+	User bool `json:"-"`
+	// Wrote: the user wrote to the chat in this turn (User, but not only an answer to its
+	// question): they're working with it, and its coordinator needn't hear how the turn ended.
+	Wrote bool `json:"-"`
+	// Ask: the user's Yes to a question an agent asked about one pull request (ask_user with
+	// pull_request). It permits that one action on that one request, in that one chat, and
+	// nothing else — never a push, never another request. Never sent by clients: it is made
+	// from the answer itself (core.AnswerInboxAlways).
+	Ask *AskedPR `json:"-"`
+}
+
+// AskedPR is what the user said Yes to: one pull request of one repository, and the action
+// the question named. Merge implies taking it out of draft, since a draft cannot be merged.
+type AskedPR struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Action string `json:"action"` // ready | merge
+}
+
+// Covers tells whether this permission reaches an action on a request: the same repository
+// and number, and an action the user's Yes named.
+func (a *AskedPR) Covers(repo string, num int, action string) bool {
+	if a == nil || a.Number <= 0 || a.Number != num || a.Repo == "" || a.Repo != repo {
+		return false
+	}
+	switch action {
+	case "ready":
+		return a.Action == "ready" || a.Action == "merge"
+	case "merge":
+		return a.Action == "merge"
+	}
+	return false
+}
+
+func askJSON(a *AskedPR) string {
+	if a == nil || a.Number <= 0 || a.Repo == "" || (a.Action != "ready" && a.Action != "merge") {
+		return ""
+	}
+	b, _ := json.Marshal(a)
+	return string(b)
+}
+
+func parseAsked(s string) *AskedPR {
+	if s == "" {
+		return nil
+	}
+	var a AskedPR
+	if json.Unmarshal([]byte(s), &a) != nil || a.Number <= 0 || a.Repo == "" {
+		return nil
+	}
+	return &a
+}
+
+// sameAsked: two answers about different requests cancel out (neither is granted).
+func sameAsked(a, b *AskedPR) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+// fromUser tells whether a message is the user's own words: a message or an answer, not an
+// approval's notice or anything an agent or the system sent.
+func fromUser(from, kind string) bool { return userTurnOf(from, kind) > 0 }
+
+// userTurnOf: how the user spoke in a message, as the grants table keeps it (the larger wins
+// within a turn): 2 they wrote to the chat, 1 they only answered its question, 0 not them.
+func userTurnOf(from, kind string) int {
+	switch {
+	case from != "user":
+		return 0
+	case kind == "user":
+		return 2
+	case kind == "answer":
+		return 1
+	}
+	return 0
+}
+
+// Grant returns the permission of the thread's current turn.
+// A grant lasts its turn, and two hours at most: the turn's end is reported from inside
+// the container, which a hijacked agent could hold back.
+const grantTTL = 2 * time.Hour
+
+// stale: a message too old for the permission it carries to count (it waited past grantTTL).
+func stale(created int64) bool { return created <= now()-grantTTL.Milliseconds() }
+
+func (s *Store) Grant(threadID string) Grant {
+	var p, r, u int
+	var ask string
+	_ = s.db.QueryRow(`SELECT push,pr,user_turn,ask FROM grants WHERE thread_id=? AND active=1 AND created>?`, threadID, now()-grantTTL.Milliseconds()).Scan(&p, &r, &u, &ask)
+	return Grant{Push: p == 1, PR: r == 1, User: u >= 1, Wrote: u >= 2, Ask: parseAsked(ask)}
+}
+
+// UseAskGrant spends the turn's answer permission on one action: it reports whether the
+// user's Yes covered it, and the permission is gone once it has (one Yes, one action).
+// An action it doesn't cover leaves it untouched.
+func (s *Store) UseAskGrant(threadID, repo string, num int, action string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ask string
+	if err := s.db.QueryRow(`SELECT ask FROM grants WHERE thread_id=? AND active=1 AND created>?`, threadID, now()-grantTTL.Milliseconds()).Scan(&ask); err != nil {
+		return false
+	}
+	if !parseAsked(ask).Covers(repo, num, action) {
+		return false
+	}
+	_, _ = s.db.Exec(`UPDATE grants SET ask='' WHERE thread_id=?`, threadID)
+	return true
+}
+
+// EndGrant drops the thread's turn permission (turn finished, stopped, or runner restarted).
+func (s *Store) EndGrant(threadID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = s.db.Exec(`DELETE FROM grants WHERE thread_id=?`, threadID)
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// ---------- connections (GitHub / GitLab) ----------
+
+// Connection is a git host account. Secret is kind-specific JSON (GitHub App credentials and
+// installations, or a GitLab token); it never leaves the control plane.
+type Connection struct {
+	ID      string          `json:"id"`
+	Kind    string          `json:"kind"` // github | gitlab
+	Name    string          `json:"name"`
+	BaseURL string          `json:"base_url"`
+	Account string          `json:"account"`
+	Secret  json.RawMessage `json:"-"`
+	Created int64           `json:"created"`
+}
+
+func (s *Store) PutConnection(c *Connection) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.ID == "" {
+		c.ID = NewID("cn_")
+		c.Created = now()
+	}
+	_, err := s.db.Exec(`INSERT INTO connections(id,kind,name,base_url,account,secret,created) VALUES(?,?,?,?,?,?,?)
+	  ON CONFLICT(id) DO UPDATE SET name=excluded.name, account=excluded.account, secret=excluded.secret`,
+		c.ID, c.Kind, c.Name, c.BaseURL, c.Account, s.seal("connections.secret", string(c.Secret)), c.Created)
+	return err
+}
+
+// UpdateConnection changes an existing connection's name, account and secret; ErrNotFound when
+// it's gone (unlike PutConnection, it never brings a deleted one back).
+func (s *Store) UpdateConnection(c *Connection) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`UPDATE connections SET name=?, account=?, secret=? WHERE id=?`,
+		c.Name, c.Account, s.seal("connections.secret", string(c.Secret)), c.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) Connection(id string) (*Connection, error) {
+	var c Connection
+	var sec string
+	err := s.db.QueryRow(`SELECT id,kind,name,base_url,account,secret,created FROM connections WHERE id=?`, id).
+		Scan(&c.ID, &c.Kind, &c.Name, &c.BaseURL, &c.Account, &sec, &c.Created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err == nil {
+		sec, err = s.unseal("connections.secret", sec)
+	}
+	c.Secret = json.RawMessage(sec)
+	return &c, err
+}
+
+func (s *Store) Connections() ([]Connection, error) {
+	rows, err := s.db.Query(`SELECT id,kind,name,base_url,account,secret,created FROM connections ORDER BY created`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Connection
+	for rows.Next() {
+		var c Connection
+		var sec string
+		if err := rows.Scan(&c.ID, &c.Kind, &c.Name, &c.BaseURL, &c.Account, &sec, &c.Created); err != nil {
+			return nil, err
+		}
+		if sec, err = s.unseal("connections.secret", sec); err != nil {
+			return nil, err
+		}
+		c.Secret = json.RawMessage(sec)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteConnection(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`DELETE FROM connections WHERE id=?`, id)
+	return err
+}
+
+// ---------- inbox ----------
+
+type InboxItem struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"project_id"`
+	ThreadID  string `json:"thread_id"`
+	Kind      string `json:"kind"` // question | approval
+	Body      string `json:"body"`
+	// Ask: how a question is answered (Ask as JSON; empty: free text)
+	Ask      json.RawMessage `json:"ask,omitempty"`
+	Answer   string          `json:"answer"`
+	Created  int64           `json:"created"`
+	Answered int64           `json:"answered"`
+}
+
+func (s *Store) PutInbox(it *InboxItem) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it.ID = NewID("ib_")
+	it.Created = now()
+	_, err := s.db.Exec(`INSERT INTO inbox(id,project_id,thread_id,kind,body,created,ask) VALUES(?,?,?,?,?,?,?)`, it.ID, it.ProjectID, it.ThreadID, it.Kind, it.Body, it.Created, string(it.Ask))
+	return err
+}
+
+// AnswerInbox records the answer to a pending item. check, if given, may refuse or reword
+// the answer before it's recorded.
+func (s *Store) AnswerInbox(id, answer string, check ...func(*InboxItem, string) (string, error)) (*InboxItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var it InboxItem
+	var ask string
+	err := s.db.QueryRow(`SELECT id,project_id,thread_id,kind,body,answer,created,answered,ask FROM inbox WHERE id=?`, id).
+		Scan(&it.ID, &it.ProjectID, &it.ThreadID, &it.Kind, &it.Body, &it.Answer, &it.Created, &it.Answered, &ask)
+	if ask != "" {
+		it.Ask = json.RawMessage(ask)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	if it.Answered != 0 {
+		return &it, ErrConflict
+	}
+	for _, c := range check {
+		if answer, err = c(&it, answer); err != nil {
+			return &it, err
+		}
+	}
+	it.Answer, it.Answered = answer, now()
+	_, err = s.db.Exec(`UPDATE inbox SET answer=?, answered=? WHERE id=?`, it.Answer, it.Answered, id)
+	return &it, err
+}
+
+// CloseQuestion closes an open question without an answer (the agent withdrew it, or its
+// chat ended): answered is set, answer stays empty, so clients show it's no longer waiting.
+// Conditional on it still being open, so a card click at the same moment can't race it:
+// when the click won, it returns the item as answered with ErrConflict.
+func (s *Store) CloseQuestion(id string) (*InboxItem, error) {
+	s.mu.Lock() // (AnswerInbox reads, then writes, under it)
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`UPDATE inbox SET answer='', answered=? WHERE id=? AND kind='question' AND answered=0`, now(), id)
+	if err != nil {
+		return nil, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	it, err := s.InboxItem(id)
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		if it.Kind != "question" {
+			return it, ErrNotFound
+		}
+		return it, ErrConflict
+	}
+	return it, nil
+}
+
+// WaitingForUser: the chat has a question or an approval the user hasn't answered yet.
+func (s *Store) WaitingForUser(threadID string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM inbox WHERE thread_id=? AND answered=0`, threadID).Scan(&n)
+	return n > 0, err
+}
+
+// OpenQuestions are the questions still waiting for an answer in the given chats, oldest first.
+func (s *Store) OpenQuestions(threadIDs ...string) ([]InboxItem, error) {
+	if len(threadIDs) == 0 {
+		return nil, nil
+	}
+	args := make([]any, len(threadIDs))
+	for i, id := range threadIDs {
+		args[i] = id
+	}
+	q := `SELECT id,project_id,thread_id,kind,body,answer,created,answered,ask FROM inbox WHERE kind='question' AND answered=0 AND thread_id IN (?` +
+		strings.Repeat(",?", len(threadIDs)-1) + `) ORDER BY created, id`
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InboxItem
+	for rows.Next() {
+		var it InboxItem
+		var ask string
+		if err := rows.Scan(&it.ID, &it.ProjectID, &it.ThreadID, &it.Kind, &it.Body, &it.Answer, &it.Created, &it.Answered, &ask); err != nil {
+			return nil, err
+		}
+		if ask != "" {
+			it.Ask = json.RawMessage(ask)
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// InboxItem is one item, answered or not.
+func (s *Store) InboxItem(id string) (*InboxItem, error) {
+	var it InboxItem
+	var ask string
+	err := s.db.QueryRow(`SELECT id,project_id,thread_id,kind,body,answer,created,answered,ask FROM inbox WHERE id=?`, id).
+		Scan(&it.ID, &it.ProjectID, &it.ThreadID, &it.Kind, &it.Body, &it.Answer, &it.Created, &it.Answered, &ask)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	if ask != "" {
+		it.Ask = json.RawMessage(ask)
+	}
+	return &it, nil
+}
+
+func (s *Store) Inbox(pendingOnly bool) ([]InboxItem, error) {
+	q := `SELECT id,project_id,thread_id,kind,body,answer,created,answered,ask FROM inbox`
+	if pendingOnly {
+		q += ` WHERE answered=0`
+	}
+	rows, err := s.db.Query(q + ` ORDER BY created DESC LIMIT 200`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InboxItem
+	for rows.Next() {
+		var it InboxItem
+		var ask string
+		if err := rows.Scan(&it.ID, &it.ProjectID, &it.ThreadID, &it.Kind, &it.Body, &it.Answer, &it.Created, &it.Answered, &ask); err != nil {
+			return nil, err
+		}
+		if ask != "" {
+			it.Ask = json.RawMessage(ask)
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}

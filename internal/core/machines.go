@@ -1,0 +1,631 @@
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"switchboard/internal/store"
+)
+
+// Machines: chats run on this machine ("local") or on others in the pool. A machine runs
+// `switchboardd machine`, dials this control plane over HTTPS with its token, and long-polls
+// for commands (start a chat, stop it, refresh its config…). Everything a chat talks to stays
+// here: its control and model APIs are forwarded by the machine, which only runs the
+// container and the egress proxy (with the policy sent to it). Repositories live here too:
+// a machine syncs a project's branches before each turn and sends the chat's branch back
+// after it (machinesync.go).
+
+const (
+	machineOffline = 45 * time.Second // no poll for this long: offline
+	pollWait       = 20 * time.Second // a held poll or call returns by then; the machine asks again
+	tailscaleFresh = 5 * time.Minute  // this computer's Tailscale version is read at most this often
+)
+
+// The version read's bounds, as variables so a test can shorten them: the bound test must
+// not add seconds to the suite, or leave long-lived stub children behind.
+var (
+	tailscaleReadTimeout = 5 * time.Second // the read gives up after this
+	tailscaleReadWait    = 2 * time.Second // pipes a child leaves open are closed this long after
+)
+
+// TailscaleVersion is the version of the Tailscale installed on this computer, or "" when
+// there is none or it can't be read. The client half of `tailscale version` (the binary's own
+// version) prints without the daemon's socket, so it works as any user; a machine not on
+// Tailscale simply reports nothing. The agent sends it with every hello, and the control
+// plane reads its own for "This machine" (Machines).
+func TailscaleVersion() string {
+	bin, err := exec.LookPath("tailscale")
+	if err != nil {
+		bin = ""
+		for _, p := range []string{"/usr/bin/tailscale", "/usr/local/bin/tailscale"} { // a service's PATH may be minimal
+			if _, err := os.Stat(p); err == nil {
+				bin = p
+				break
+			}
+		}
+		if bin == "" {
+			return ""
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), tailscaleReadTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "version")
+	// A tailscale that leaves its stdout open through a child (a wrapper script, a stuck
+	// child) must not hold the caller past the timeout: WaitDelay bounds the wait on a
+	// child that outlives the cancellation and on pipes left open after it exits.
+	cmd.WaitDelay = tailscaleReadWait
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	v, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	v = strings.TrimPrefix(v, "tailscale version ")
+	if v == "" || len(v) > 64 {
+		return ""
+	}
+	return v
+}
+
+// localTailscaleVersion is this computer's own Tailscale version (Machines shows it for
+// "This machine", which never says hello), read at most every few minutes: the app reloads
+// the pool on every machine's sign of life.
+func (e *Engine) localTailscaleVersion() string {
+	e.tsMu.Lock()
+	defer e.tsMu.Unlock()
+	if time.Since(e.tsAt) < tailscaleFresh {
+		return e.tsVersion
+	}
+	e.tsVersion, e.tsAt = TailscaleVersion(), time.Now()
+	return e.tsVersion
+}
+
+// MachineCommand is work for a machine. Type: start | stop | forget | config | workspace |
+// memory | skills | policy | gc | usage | load | storage (what Switchboard takes on its disk:
+// storage.go) | clean (one of its clean-ups). A machine from before a type answers
+// `unknown command "<type>"`.
+type MachineCommand struct {
+	ID      string          `json:"id"`
+	Type    string          `json:"type"`
+	Payload json.RawMessage `json:"payload"`
+	expires time.Time       // not delivered by then: dropped
+	seq     int64           // order of sending
+}
+
+var commandSeq atomic.Int64
+
+type commandResult struct {
+	OK    bool            `json:"ok"`
+	Error string          `json:"error,omitempty"`
+	Data  json.RawMessage `json:"data,omitempty"` // what the command answers, if anything (usage, a workspace check)
+}
+
+// machineConn is what the control plane knows of a connected machine.
+type machineConn struct {
+	mu       sync.Mutex
+	queue    []MachineCommand
+	inflight map[string]MachineCommand // handed to a poll, not yet acknowledged by the next
+	notify   chan struct{}
+	waiters  map[string]chan commandResult
+	running  map[string]bool // chat containers it reported running
+	lastPoll time.Time
+	boot     string // the agent process (a new one has lost what the old one was doing)
+	shown    bool   // online as the apps last heard
+}
+
+func (e *Engine) conn(machineID string) *machineConn {
+	v, _ := e.machineConns.LoadOrStore(machineID, &machineConn{notify: make(chan struct{}, 1), inflight: map[string]MachineCommand{},
+		waiters: map[string]chan commandResult{}, running: map[string]bool{}})
+	return v.(*machineConn)
+}
+
+// booted records the agent process saying hello. A different one fails the waiters of
+// the commands the old one had taken.
+func (c *machineConn) booted(boot string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.boot != "" && c.boot != boot {
+		for id := range c.inflight {
+			if ch := c.waiters[id]; ch != nil {
+				select {
+				case ch <- commandResult{Error: "the machine restarted"}:
+				default:
+				}
+			}
+		}
+		c.inflight = map[string]MachineCommand{}
+	}
+	c.boot = boot
+}
+
+// polledSince: the machine has reported in after t (so its running list includes a
+// container started before t).
+func (c *machineConn) polledSince(t time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastPoll.After(t)
+}
+
+func (c *machineConn) online() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Since(c.lastPoll) < machineOffline
+}
+
+// isRunning: the machine is online and reported the chat's container running.
+func (c *machineConn) isRunning(threadID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Since(c.lastPoll) < machineOffline && c.running[threadID]
+}
+
+// ack drops the commands the machine confirms it received.
+func (c *machineConn) ack(ids []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, id := range ids {
+		delete(c.inflight, id)
+	}
+}
+
+// take hands a poll the unexpired commands: any the last poll's answer may have lost, then
+// the queue, in order. The machine skips ones it has seen.
+func (c *machineConn) take() []MachineCommand {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []MachineCommand
+	now := time.Now()
+	for id, cmd := range c.inflight {
+		if now.Before(cmd.expires) {
+			out = append(out, cmd)
+		} else {
+			delete(c.inflight, id)
+		}
+	}
+	slices.SortFunc(out, func(a, b MachineCommand) int { return int(a.seq - b.seq) })
+	for _, cmd := range c.queue {
+		if now.Before(cmd.expires) {
+			out = append(out, cmd)
+			c.inflight[cmd.ID] = cmd
+		}
+	}
+	c.queue = nil
+	return out
+}
+
+// command sends work to a machine and, unless ctx is nil, waits for its result. A command
+// not picked up in time (by ctx's end, or two minutes without one) is withdrawn, and a
+// machine that goes offline fails its waiters. A command lost on the way heals with the
+// machine's next poll (reconcileMachine).
+func (e *Engine) command(ctx context.Context, machineID, typ string, payload any) error {
+	_, err := e.commandData(ctx, machineID, typ, payload)
+	return err
+}
+
+// commandData is command, returning what the machine answered.
+func (e *Engine) commandData(ctx context.Context, machineID, typ string, payload any) (json.RawMessage, error) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	id := make([]byte, 8)
+	_, _ = rand.Read(id)
+	cmd := MachineCommand{ID: hex.EncodeToString(id), Type: typ, Payload: b, expires: time.Now().Add(2 * time.Minute), seq: commandSeq.Add(1)}
+	if ctx != nil {
+		if d, ok := ctx.Deadline(); ok {
+			cmd.expires = d
+		}
+	}
+	c := e.conn(machineID)
+	wait := make(chan commandResult, 1)
+	c.mu.Lock()
+	c.queue = append(c.queue, cmd)
+	if ctx != nil {
+		c.waiters[cmd.ID] = wait
+	}
+	c.mu.Unlock()
+	select {
+	case c.notify <- struct{}{}:
+	default:
+	}
+	if ctx == nil {
+		return nil, nil
+	}
+	defer func() {
+		c.mu.Lock()
+		delete(c.waiters, cmd.ID)
+		delete(c.inflight, cmd.ID)
+		c.queue = slices.DeleteFunc(c.queue, func(q MachineCommand) bool { return q.ID == cmd.ID })
+		c.mu.Unlock()
+	}()
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case r := <-wait:
+			if !r.OK {
+				return nil, errors.New(r.Error)
+			}
+			return r.Data, nil
+		case <-tick.C:
+			if !c.online() {
+				return nil, fmt.Errorf("the machine went offline")
+			}
+		case <-ctx.Done():
+			return nil, fmt.Errorf("the machine didn't answer: %w", ctx.Err())
+		}
+	}
+}
+
+// reconcileMachine squares what a machine says it runs with what this control plane knows:
+// a chat placed there that has no runtime here (either side restarted) is taken back, and
+// anything else is stopped (a late start, a chat that moved on).
+func (e *Engine) reconcileMachine(m *store.Machine, running []string) {
+	for _, id := range running {
+		if rt := e.liveRuntime(id); rt != nil {
+			if rt.machine != m.ID {
+				_ = e.command(nil, m.ID, "stop", map[string]string{"thread_id": id})
+			}
+			continue
+		}
+		t, err := e.st.Thread(id)
+		if err != nil || t.MachineID != m.ID {
+			_ = e.command(nil, m.ID, "stop", map[string]string{"thread_id": id})
+			continue
+		}
+		rt, err := e.runtimeOn(id, m.ID)
+		if err != nil {
+			continue
+		}
+		rt.mu.Lock()
+		rt.started = time.Now()
+		rt.mu.Unlock()
+		if t.Status == "stopped" {
+			e.setStatus(t, "idle")
+		}
+		_ = e.st.SetSetting("fresh:"+id, "")                 // it started there, even if the answer got lost
+		if p, err := e.st.Project(t.ProjectID); err == nil { // its policy may have changed meanwhile
+			_ = e.command(nil, m.ID, "policy", policyPayload(p))
+		}
+		log.Printf("machine %s: chat %s carries on", m.Name, id)
+	}
+}
+
+func policyPayload(p *store.Project) map[string]any {
+	return map[string]any{"project_id": p.ID, "policy": NetPolicy{Network: p.Network, Allow: p.Allow}}
+}
+
+// ---------- the pool ----------
+
+// MachineView is a machine as the app shows it.
+type MachineView struct {
+	store.Machine
+	Online   bool `json:"online"`
+	Running  int  `json:"running"`  // chat containers running there
+	Removing bool `json:"removing"` // drained, then removed once its chats are done
+	// Disk is the disk its images and chats go on, from a recent reading (absent until one)
+	Disk *MachineDisk `json:"disk,omitempty"`
+}
+
+// ensureLocalMachine makes this computer a member of the pool (New calls it), so it can be
+// given a capacity and labels, or drained, like the others.
+func (e *Engine) ensureLocalMachine() error {
+	if _, err := e.st.Machine(store.LocalMachine); err == nil {
+		return nil
+	}
+	return e.st.CreateLocalMachine(max(4, e.cfg.MaxActive))
+}
+
+func (e *Engine) Machines() ([]MachineView, error) {
+	ms, err := e.st.Machines()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MachineView, 0, len(ms))
+	for _, m := range ms {
+		if m.ID == store.LocalMachine {
+			m.Info.TailscaleVersion = e.localTailscaleVersion() // read here: it never says hello
+		}
+		out = append(out, MachineView{Machine: m, Online: e.machineOnline(m.ID), Running: e.machineLoad(m.ID),
+			Removing: e.st.Setting("remove_machine:"+m.ID) == "1", Disk: e.machineDisk(m.ID)})
+	}
+	return out, nil
+}
+
+func (e *Engine) machineOnline(id string) bool {
+	return id == store.LocalMachine || e.conn(id).online()
+}
+
+// machineLoad counts the chats live on a machine (running or starting).
+func (e *Engine) machineLoad(id string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for _, rt := range e.rts {
+		if rt.machine == id {
+			n++
+		}
+	}
+	return n
+}
+
+// homeMachine is where a chat's workspace and agent session are: where it last ran (chats
+// from before machines existed ran here).
+func (e *Engine) homeMachine(t *store.Thread) string {
+	if t.MachineID == "" && exists(filepath.Join(e.threadDir(t.ID), "work")) {
+		return store.LocalMachine
+	}
+	return t.MachineID
+}
+
+// placeChat picks the machine a chat's container starts on. A chat stays on its home
+// machine (its uncommitted work and agent session are there) unless that machine is
+// draining or gone, or no longer has the project's labels; it waits for an offline home
+// machine rather than leave its work behind. Otherwise: the best scored of the active,
+// online machines with the project's labels (placement.go).
+func (e *Engine) placeChat(ctx context.Context, t *store.Thread, p *store.Project) (string, error) {
+	// Machines that fit but are offline may be reconnecting (after either side restarted):
+	// a new chat waits a minute for one rather than fail.
+	for end := time.Now().Add(time.Minute); ; {
+		m, waiting, err := e.pickMachine(ctx, t, p)
+		if err == nil || !waiting || time.Now().After(end) {
+			return m, err
+		}
+		ReportPhase(ctx, PhaseMachine, nil) // (once, then only when it changes)
+		select {
+		case <-ctx.Done(): // (a delete, a Stop or a Done gave the start up)
+			return "", context.Cause(ctx)
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// pickMachine is one placement attempt; waiting: no machine is free, but some that fit are
+// offline.
+func (e *Engine) pickMachine(ctx context.Context, t *store.Thread, p *store.Project) (string, bool, error) {
+	ms, err := e.st.Machines()
+	if err != nil {
+		return "", false, err
+	}
+	fits := func(m store.Machine) bool {
+		if m.State != "active" {
+			return false
+		}
+		for _, l := range p.MachineLabels {
+			if !slices.Contains(m.Labels, l) {
+				return false
+			}
+		}
+		return true
+	}
+	home := e.homeMachine(t)
+	var candidates []store.Machine
+	offline := false
+	for _, m := range ms {
+		if !fits(m) {
+			continue
+		}
+		if m.ID == home {
+			if !e.machineOnline(m.ID) {
+				ReportPhase(ctx, PhaseMachine, nil)
+			}
+			if !e.machineOnline(m.ID) && !e.awaitMachine(ctx, m.ID, time.Minute) {
+				return "", false, fmt.Errorf("its machine (%s) is offline: the chat continues when it's back, or drain that machine in Settings → Machines to move the chat (its uncommitted work stays behind)", m.Name)
+			}
+			return m.ID, false, nil
+		}
+		if !e.machineOnline(m.ID) {
+			offline = true
+			continue
+		}
+		candidates = append(candidates, m)
+	}
+	if len(candidates) == 0 {
+		if len(p.MachineLabels) > 0 {
+			return "", offline, fmt.Errorf("no online machine has the labels this project needs (%v)", p.MachineLabels)
+		}
+		return "", offline, fmt.Errorf("no machine is available to run this chat")
+	}
+	return e.placeNew(t, p, candidates), false, nil
+}
+
+// awaitMachine waits a while for a machine to come online (it reconnects within seconds
+// after either side restarts).
+func (e *Engine) awaitMachine(ctx context.Context, id string, d time.Duration) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); {
+		if e.machineOnline(id) {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(time.Second):
+		}
+	}
+	return false
+}
+
+// CreateMachine adds a machine to the pool and returns the token it connects with.
+func (e *Engine) CreateMachine(name string, labels []string, capacity int) (*store.Machine, string, error) {
+	if capacity <= 0 {
+		capacity = 4
+	}
+	return e.st.CreateMachine(name, CleanLabels(labels), capacity)
+}
+
+// CleanLabels normalises machine labels: lower case, trimmed, no duplicates, at most 20
+// of up to 40 characters each.
+func CleanLabels(labels []string) []string {
+	out := []string{}
+	for _, l := range labels {
+		l = strings.ToLower(strings.TrimSpace(l))
+		if l != "" && len(l) <= 40 && !slices.Contains(out, l) && len(out) < 20 {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// UpdateMachine changes a machine's name, labels, capacity, price or state (active | draining).
+func (e *Engine) UpdateMachine(m *store.Machine) error {
+	if m.State != "active" && m.State != "draining" {
+		return fmt.Errorf("state is active or draining")
+	}
+	if m.Capacity < 1 || m.Capacity > 256 {
+		return fmt.Errorf("capacity is 1 to 256 chats")
+	}
+	if !(m.Price >= 0 && m.Price <= maxPrice) { // (NaN fails both)
+		return fmt.Errorf("the price per hour is 0 to %d", maxPrice)
+	}
+	m.Labels = CleanLabels(m.Labels)
+	if err := e.st.UpdateMachine(m); err != nil {
+		return err
+	}
+	if m.State == "active" { // taking it back cancels a removal
+		return e.st.SetSetting("remove_machine:"+m.ID, "")
+	}
+	return nil
+}
+
+// RemoveMachine drains a machine: it takes no new chats, its running turns finish (its idle
+// chats stop at once), and it leaves the pool once nothing runs there (reapMachines). Its
+// chats continue elsewhere with their next message, from their branches. force removes it
+// now: its token stops working and its chats stop here at once.
+func (e *Engine) RemoveMachine(id string, force bool) (removed bool, err error) {
+	if id == store.LocalMachine {
+		return false, fmt.Errorf("this machine can be drained but not removed")
+	}
+	m, err := e.st.Machine(id)
+	if err != nil {
+		return false, err
+	}
+	m.State = "draining"
+	if err := e.st.UpdateMachine(m); err != nil {
+		return false, err
+	}
+	if err := e.st.SetSetting("remove_machine:"+id, "1"); err != nil {
+		return false, err
+	}
+	if force {
+		e.mu.Lock()
+		var ids []string
+		for tid, rt := range e.rts {
+			if rt.machine == id {
+				ids = append(ids, tid)
+			}
+		}
+		e.mu.Unlock()
+		for _, tid := range ids {
+			e.StopContainer(tid)
+			_ = e.st.RequeueMail(tid)
+			if t, err := e.st.Thread(tid); err == nil && t.Status != "done" {
+				midTurn := working(t)
+				e.setStatus(t, "stopped")
+				if midTurn {
+					e.diedMidTurn(t, true) // (its coordinator hears: nothing else notices a chat whose runtime went with its machine)
+				}
+			}
+		}
+	}
+	e.reapMachines()
+	_, err = e.st.Machine(id)
+	return errors.Is(err, store.ErrNotFound), nil
+}
+
+// removing: the machine leaves the pool once its chats are done.
+func (e *Engine) removing(id string) bool { return e.st.Setting("remove_machine:"+id) == "1" }
+
+// reapMachines removes drained machines marked for removal once nothing runs on them.
+func (e *Engine) reapMachines() {
+	ms, err := e.st.Machines()
+	if err != nil {
+		return
+	}
+	for _, m := range ms {
+		if m.State == "draining" && e.removing(m.ID) && e.machineLoad(m.ID) == 0 {
+			_ = e.st.DeleteMachine(m.ID)
+			_ = e.st.SetSetting("remove_machine:"+m.ID, "")
+			e.machineConns.Delete(m.ID)
+			e.forgetMachine(m.ID)
+			log.Printf("machine %s (%s) removed from the pool", m.ID, m.Name)
+			e.machinesChanged()
+		}
+	}
+}
+
+// ---------- chats on machines ----------
+
+// startRemote starts a chat on another machine: it builds the image there if needed,
+// syncs the repositories and memory from here, and runs the container.
+func (e *Engine) startRemote(ctx context.Context, t *store.Thread, p *store.Project, spec *ChatSpec) error {
+	if !e.machineOnline(t.MachineID) {
+		return fmt.Errorf("its machine is offline")
+	}
+	rt, err := e.runtimeOn(t.ID, t.MachineID)
+	if err != nil {
+		return err
+	}
+	ReportPhase(ctx, PhaseRepos, nil)
+	if err := e.prepareProject(ctx, t, p); err != nil { // the source of truth the machine syncs from
+		return err
+	}
+	// (the machine reports its own steps from here: the image's download, then the workspace;
+	// machineapi.go)
+	_ = e.st.RequeueMail(t.ID)
+	if err := e.command(ctx, t.MachineID, "start", spec); err != nil {
+		e.dropRuntime(t.ID)
+		return err
+	}
+	rt.mu.Lock()
+	rt.started = time.Now() // the machine reports it with its next poll
+	rt.mu.Unlock()
+	c := e.conn(t.MachineID)
+	c.mu.Lock()
+	c.running[t.ID] = true
+	c.mu.Unlock()
+	e.markWarm(t.MachineID, p) // it built the image and fetched the repositories
+	e.Emit(p.ID, t.ID, "container", map[string]string{"state": "started", "machine": t.MachineID}, false)
+	return nil
+}
+
+// pushToMachines sends a project's command once to each machine running its chats.
+func (e *Engine) pushToMachines(projectID, typ string, payload any) {
+	e.mu.Lock()
+	targets := map[string][]string{} // machine -> its chats
+	for id, rt := range e.rts {
+		if rt.machine != store.LocalMachine {
+			targets[rt.machine] = append(targets[rt.machine], id)
+		}
+	}
+	e.mu.Unlock()
+	for machine, ids := range targets {
+		for _, id := range ids {
+			if t, err := e.st.Thread(id); err == nil && t.ProjectID == projectID {
+				_ = e.command(nil, machine, typ, payload)
+				break
+			}
+		}
+	}
+}
+
+// memoryChanged refreshes the memory copy of machines running the project's chats.
+func (e *Engine) memoryChanged(projectID string) {
+	e.pushToMachines(projectID, "memory", map[string]string{"project_id": projectID})
+}
+
+// ProjectUpdated passes a project's new network policy to machines running its chats.
+func (e *Engine) ProjectUpdated(p *store.Project) {
+	e.pushToMachines(p.ID, "policy", policyPayload(p))
+}

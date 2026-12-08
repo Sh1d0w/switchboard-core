@@ -1,0 +1,182 @@
+package api
+
+import (
+	_ "embed"
+	"errors"
+	"net/http"
+	"os"
+	"strings"
+
+	"switchboard/internal/core"
+)
+
+//go:embed assets/install-machine.sh
+var installScript []byte
+
+// machineRoutes: the pool as the app manages it (adding and removing machines mints and
+// revokes access, so only the owner can), and what a new machine downloads.
+func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter, r *http.Request) error), root *http.ServeMux) {
+	h("GET /api/v1/machines", func(w http.ResponseWriter, r *http.Request) error {
+		ms, err := a.e.Machines()
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, ms)
+		return nil
+	})
+	h("POST /api/v1/machines", func(w http.ResponseWriter, r *http.Request) error {
+		var req struct {
+			Name     string   `json:"name"`
+			Labels   []string `json:"labels"`
+			Capacity int      `json:"capacity"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		req.Name = strings.TrimSpace(req.Name)
+		if req.Name == "" || len(req.Name) > 60 {
+			return errMachineName
+		}
+		m, token, err := a.e.CreateMachine(req.Name, req.Labels, req.Capacity)
+		if err != nil {
+			return err
+		}
+		// the token is shown once; only its hash is kept
+		writeJSON(w, 201, machineCreated(a, m, token))
+		return nil
+	})
+	h("PATCH /api/v1/machines/{id}", func(w http.ResponseWriter, r *http.Request) error {
+		m, err := a.st.Machine(r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		var req struct {
+			Name     *string   `json:"name"`
+			Labels   *[]string `json:"labels"`
+			Capacity *int      `json:"capacity"`
+			State    *string   `json:"state"`
+			Price    *float64  `json:"price"` // per hour; 0: costs nothing extra
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		if req.Name != nil {
+			if n := strings.TrimSpace(*req.Name); n != "" && len(n) <= 60 {
+				m.Name = n
+			}
+		}
+		if req.Labels != nil {
+			m.Labels = *req.Labels
+		}
+		if req.Capacity != nil {
+			m.Capacity = *req.Capacity
+		}
+		if req.State != nil {
+			m.State = *req.State
+		}
+		if req.Price != nil {
+			m.Price = *req.Price
+		}
+		if err := a.e.UpdateMachine(m); err != nil {
+			return err
+		}
+		a.e.Emit("", "", "machines", nil, true)
+		writeJSON(w, 200, m)
+		return nil
+	})
+	// a live snapshot: CPU, memory, disks, Docker and host facts (the app polls it while open)
+	h("GET /api/v1/machines/{id}/usage", func(w http.ResponseWriter, r *http.Request) error {
+		u, err := a.e.MachineUsage(r.Context(), r.PathValue("id"))
+		if errors.Is(err, core.ErrUsageUnavailable) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, u)
+		return nil
+	})
+	// what Switchboard takes on a machine's disk, item by item, with the clean-ups each offers
+	// (scanned at most once a minute, or now with ?refresh=1; a clean-up scans again)
+	h("GET /api/v1/machines/{id}/storage", func(w http.ResponseWriter, r *http.Request) error {
+		rep, err := a.e.MachineStorage(r.Context(), r.PathValue("id"), r.URL.Query().Get("refresh") == "1")
+		if err != nil {
+			return storageError(w, err)
+		}
+		writeJSON(w, 200, rep)
+		return nil
+	})
+	// one clean-up: {"kind": "image|project|project_cache|chat_cache|build_cache|tidy", "id": "…"}
+	h("POST /api/v1/machines/{id}/storage/clean", func(w http.ResponseWriter, r *http.Request) error {
+		var req struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		res, err := a.e.CleanStorage(r.Context(), r.PathValue("id"), req.Kind, req.ID)
+		if err != nil {
+			return storageError(w, err)
+		}
+		writeJSON(w, 200, map[string]any{"freed": res.Freed, "done": res.Done})
+		return nil
+	})
+	h("DELETE /api/v1/machines/{id}", func(w http.ResponseWriter, r *http.Request) error {
+		// ?force=1: now, without waiting for its chats (its token stops working at once)
+		removed, err := a.e.RemoveMachine(r.PathValue("id"), r.URL.Query().Get("force") == "1")
+		if err != nil {
+			return err
+		}
+		a.e.Emit("", "", "machines", nil, true)
+		writeJSON(w, 200, map[string]bool{"removed": removed})
+		return nil
+	})
+
+	// what a new machine fetches: the script (public; it asks for the token) and this binary
+	root.HandleFunc("GET /machine/install.sh", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+		_, _ = w.Write(installScript)
+	})
+	root.HandleFunc("GET /machine/v1/binary", func(w http.ResponseWriter, r *http.Request) {
+		tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if _, err := a.st.MachineByToken(tok); tok == "" || err != nil {
+			if err != nil && strings.HasPrefix(tok, "sbm_") && a.e.Empty() { // a new server, perhaps about to be restored
+				http.Error(w, "this control plane is new and doesn't know any machines yet", http.StatusServiceUnavailable)
+				return
+			}
+			http.Error(w, "unknown machine", http.StatusUnauthorized)
+			return
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		http.ServeFile(w, r, exe)
+	})
+	root.Handle("/machine/v1/", a.e.MachineAPI())
+}
+
+var errMachineName = &apiError{"give the machine a name (up to 60 characters)"}
+
+// storageError answers a storage read or clean-up that didn't happen: 503 when the machine
+// can't be asked now, 409 when it's too old to know, or the clean-up was refused (and why).
+func storageError(w http.ResponseWriter, err error) error {
+	var refused *core.CleanRefused
+	switch {
+	case errors.Is(err, core.ErrUsageUnavailable):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+	case errors.Is(err, core.ErrMachineOutdated), errors.As(err, &refused):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	default:
+		return err
+	}
+	return nil
+}
+
+type apiError struct{ msg string }
+
+func (e *apiError) Error() string { return e.msg }

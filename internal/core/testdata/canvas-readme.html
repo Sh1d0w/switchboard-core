@@ -1,0 +1,170 @@
+<!doctype html>
+<html>
+<head>
+<meta name="switchboard-canvas" content="1">
+<title>Fernwood: autumn storefront</title>
+</head>
+<body>
+<section class="artboard" data-artboard="A" data-title="A · Landing" data-width="1440" data-group="Storefront, autumn">
+  <style>
+    .ab { width: 1440px; background: #f6f1ea; color: #2b2420; font: 16px/1.55 "Helvetica Neue", Arial, sans-serif; }
+    .ab .nav { display: flex; align-items: center; gap: 36px; padding: 26px 72px; border-bottom: 1px solid #e4dbcf; }
+    .ab .logo { font: 700 26px/1 Georgia, serif; letter-spacing: -.5px; }
+    .ab .logo i { color: #c2603a; font-style: normal; }
+    .ab .nav nav { display: flex; gap: 30px; color: #6b5d52; font-size: 15px; }
+    .ab .nav .cart { margin-left: auto; padding: 9px 18px; border: 1px solid #2b2420; border-radius: 999px; font-size: 14px; }
+    .ab .hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 56px; padding: 72px 72px 64px; align-items: center; }
+    .ab .eyebrow { text-transform: uppercase; letter-spacing: 3px; font-size: 12px; color: #c2603a; font-weight: 700; }
+    .ab h1 { font: 400 76px/1.02 Georgia, serif; letter-spacing: -2px; margin: 18px 0 22px; }
+    .ab h1 em { color: #c2603a; }
+    .ab .lede { font-size: 19px; color: #6b5d52; max-width: 30em; }
+    .ab .ctas { display: flex; gap: 14px; margin-top: 34px; }
+    .ab .btn { padding: 16px 30px; border-radius: 999px; background: #2b2420; color: #f6f1ea; font-weight: 600; }
+    .ab .btn.ghost { background: transparent; color: #2b2420; border: 1px solid #2b2420; }
+    .ab .scene { position: relative; height: 470px; border-radius: 28px; overflow: hidden;
+  background: radial-gradient(circle at 70% 30%, #f3c9a4 0, transparent 46%), linear-gradient(160deg, #e9b48f, #b9573a 75%); }
+    .ab .mug { position: absolute; left: 140px; bottom: 70px; width: 200px; height: 190px; border-radius: 18px 18px 70px 70px;
+  background: linear-gradient(90deg, #efe6da, #fffaf3 40%, #d9cbbb); box-shadow: 0 30px 50px rgba(60,25,10,.35); }
+    .ab .mug::after { content: ""; position: absolute; right: -58px; top: 40px; width: 70px; height: 86px; border: 18px solid #e6dccf; border-left: 0; border-radius: 0 50px 50px 0; }
+    .ab .steam { position: absolute; left: 205px; bottom: 285px; width: 70px; height: 110px; border-left: 4px solid rgba(255,255,255,.5); border-radius: 50%; }
+    .ab .beans { position: absolute; right: 60px; bottom: 60px; width: 150px; height: 210px; border-radius: 16px; background: linear-gradient(#3d2b22, #241811); box-shadow: 0 24px 40px rgba(40,15,5,.4); }
+    .ab .beans b { position: absolute; left: 18px; right: 18px; top: 70px; padding: 14px 0; text-align: center; background: #f6f1ea; color: #2b2420; font: 700 15px Georgia, serif; border-radius: 6px; }
+    .ab .tag { position: absolute; left: 28px; top: 28px; padding: 8px 14px; border-radius: 999px; background: rgba(255,255,255,.85); font-size: 13px; font-weight: 600; }
+    .ab .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; padding: 8px 72px 72px; }
+    .ab .card .img { height: 210px; border-radius: 18px; margin-bottom: 14px; }
+    .ab .card h3 { margin: 0; font: 400 21px Georgia, serif; }
+    .ab .card p { margin: 4px 0 0; color: #8a7a6d; font-size: 14px; }
+    .ab .strip { display: flex; justify-content: space-between; padding: 22px 72px; background: #2b2420; color: #e9dccd; font-size: 14px; letter-spacing: .5px; }
+  </style>
+  <div class="ab">
+    <div class="nav" data-region="A1" data-label="Navigation">
+      <span class="logo">fernwood<i>.</i></span>
+      <nav><span>Coffee</span><span>Brewing</span><span>Ceramics</span><span>Journal</span></nav>
+      <span class="cart">Cart · 2</span>
+    </div>
+    <div class="hero">
+      <div>
+        <div data-region="A2" data-label="Hero headline">
+          <span class="eyebrow">Autumn roast · small batch</span>
+          <h1>Slow mornings,<br><em>well</em> made.</h1>
+          <p class="lede">Single-origin beans roasted on Tuesdays, hand-thrown cups to drink them from, delivered before the weekend.</p>
+        </div>
+        <div class="ctas" data-region="A3" data-label="Hero buttons"><span class="btn">Shop the roast</span><span class="btn ghost">Find your grind</span></div>
+      </div>
+      <div class="scene" data-region="A4" data-label="Hero picture"><span class="tag">New · Ember mug</span><div class="steam"></div><div class="mug"></div><div class="beans"><b>Huila</b></div></div>
+    </div>
+    <div class="grid" data-region="A5" data-label="Product grid">
+      <div class="card"><div class="img" style="background:linear-gradient(150deg,#d9a273,#8c4a2f)"></div><h3>Huila, Colombia</h3><p>Cocoa, red apple · €16</p></div>
+      <div class="card"><div class="img" style="background:linear-gradient(150deg,#b9c4b0,#5d6e5a)"></div><h3>Sage pour-over set</h3><p>Stoneware · €48</p></div>
+      <div class="card"><div class="img" style="background:linear-gradient(150deg,#ead9c2,#b59a7c)"></div><h3>Oat linen apron</h3><p>Washed linen · €34</p></div>
+      <div class="card"><div class="img" style="background:linear-gradient(150deg,#e7b8a3,#a75a45)"></div><h3>Ember mug</h3><p>Hand-thrown · €22</p></div>
+    </div>
+    <div class="strip"><span>Free delivery over €40</span><span>Roasted this week, always</span><span>30-day returns</span></div>
+  </div>
+</section>
+
+<section class="artboard" data-artboard="B" data-title="B · Product" data-width="1440" data-group="Storefront, autumn">
+  <style>
+    .ab { width: 1440px; background: #fffdf9; color: #2b2420; font: 16px/1.55 "Helvetica Neue", Arial, sans-serif; }
+    .ab .crumbs { padding: 26px 72px; color: #9a8b7f; font-size: 14px; border-bottom: 1px solid #efe7dc; }
+    .ab .main { display: grid; grid-template-columns: 1.1fr 1fr; gap: 64px; padding: 48px 72px; }
+    .ab .hero-img { height: 520px; border-radius: 24px; position: relative; background: radial-gradient(circle at 50% 40%, #f6d6bd, #d58d66 70%); }
+    .ab .hero-img::after { content: ""; position: absolute; left: 50%; top: 50%; width: 230px; height: 300px; margin: -150px 0 0 -115px; border-radius: 22px; background: linear-gradient(#3d2b22, #1f140e); box-shadow: 0 30px 60px rgba(60,20,5,.4); }
+    .ab .thumbs { display: flex; gap: 14px; margin-top: 14px; }
+    .ab .thumbs i { flex: 1; height: 100px; border-radius: 14px; background: #f1e6d8; }
+    .ab .thumbs i:first-child { outline: 2px solid #2b2420; }
+    .ab h1 { font: 400 52px/1.05 Georgia, serif; letter-spacing: -1px; margin: 6px 0 10px; }
+    .ab .stars { color: #c2603a; letter-spacing: 2px; }
+    .ab .stars span { color: #9a8b7f; letter-spacing: 0; margin-left: 8px; font-size: 14px; }
+    .ab .price { font: 400 34px Georgia, serif; margin: 22px 0; }
+    .ab .notes { display: flex; gap: 10px; margin-bottom: 26px; }
+    .ab .notes span { padding: 8px 14px; border-radius: 999px; background: #f6ece0; font-size: 14px; }
+    .ab .label { font-size: 13px; text-transform: uppercase; letter-spacing: 2px; color: #9a8b7f; margin-bottom: 10px; }
+    .ab .chips { display: flex; gap: 10px; margin-bottom: 22px; }
+    .ab .chips b { padding: 12px 20px; border: 1px solid #d9cdbf; border-radius: 12px; font-weight: 500; }
+    .ab .chips b.on { border-color: #2b2420; background: #2b2420; color: #fffdf9; }
+    .ab .buy { display: flex; gap: 12px; margin-top: 8px; }
+    .ab .qty { padding: 16px 22px; border: 1px solid #d9cdbf; border-radius: 14px; }
+    .ab .add { flex: 1; text-align: center; padding: 16px; border-radius: 14px; background: #c2603a; color: #fff; font-weight: 700; }
+    .ab .deliver { margin-top: 18px; padding: 16px 18px; border-radius: 14px; background: #eef3ea; color: #3e5a3a; font-size: 15px; }
+    .ab .reviews { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; padding: 8px 72px 72px; }
+    .ab .rv { padding: 24px; border-radius: 18px; background: #f8f2ea; }
+    .ab .rv p { margin: 10px 0 12px; font: 400 18px/1.45 Georgia, serif; }
+    .ab .rv small { color: #9a8b7f; }
+  </style>
+  <div class="ab">
+    <div class="crumbs">Coffee / Single origin / Huila</div>
+    <div class="main">
+      <div data-region="B1" data-label="Product photos"><div class="hero-img"></div><div class="thumbs"><i></i><i></i><i></i><i></i></div></div>
+      <div>
+        <div data-region="B2" data-label="Title and price">
+          <div class="stars">★★★★★<span>4.9 · 312 reviews</span></div>
+          <h1>Huila, Colombia</h1>
+          <div class="notes"><span>Cocoa</span><span>Red apple</span><span>Panela</span></div>
+          <div class="price">€16.00 <small style="font-size:16px;color:#9a8b7f">/ 250 g</small></div>
+        </div>
+        <div data-region="B3" data-label="Grind and add to cart">
+          <div class="label">Grind</div>
+          <div class="chips"><b>Whole bean</b><b class="on">Filter</b><b>Espresso</b><b>French press</b></div>
+          <div class="buy"><span class="qty">− 1 +</span><span class="add">Add to cart · €16.00</span></div>
+        </div>
+        <div class="deliver" data-region="B4" data-label="Delivery date">Order in the next 3 h 20 min: <b>arrives Friday, Dec 11</b></div>
+      </div>
+    </div>
+    <div class="reviews" data-region="B5" data-label="Reviews">
+      <div class="rv"><span class="stars">★★★★★</span><p>“Sweet like brown sugar, and it stays bright as a filter.”</p><small>Mira · Lisbon</small></div>
+      <div class="rv"><span class="stars">★★★★★</span><p>“The only bag I re-order without thinking.”</p><small>Jonas · Berlin</small></div>
+      <div class="rv"><span class="stars">★★★★☆</span><p>“Lovely in a V60. Grind a touch finer than usual.”</p><small>Aiko · Osaka</small></div>
+    </div>
+  </div>
+</section>
+
+<section class="artboard" data-artboard="C" data-title="C · Checkout (phone)" data-width="390" data-group="Storefront, autumn">
+  <style>
+    .ab { width: 390px; background: #f6f1ea; color: #2b2420; font: 15px/1.5 "Helvetica Neue", Arial, sans-serif; padding: 20px 20px 28px; }
+    .ab .top { display: flex; align-items: center; justify-content: space-between; font-weight: 600; }
+    .ab .logo { font: 700 22px Georgia, serif; }
+    .ab .logo i { color: #c2603a; font-style: normal; }
+    .ab .steps { display: flex; gap: 6px; margin: 18px 0 20px; }
+    .ab .steps i { flex: 1; height: 4px; border-radius: 4px; background: #e1d6c8; }
+    .ab .steps i.on { background: #c2603a; }
+    .ab h2 { font: 400 28px Georgia, serif; margin: 0 0 14px; }
+    .ab .item { display: flex; gap: 12px; align-items: center; padding: 12px; margin-bottom: 10px; border-radius: 16px; background: #fffdf9; }
+    .ab .item i { width: 54px; height: 54px; border-radius: 12px; flex: none; }
+    .ab .item b { display: block; font-weight: 600; }
+    .ab .item small { color: #9a8b7f; }
+    .ab .item span { margin-left: auto; font-weight: 600; }
+    .ab .coupon { display: flex; gap: 8px; margin: 16px 0 6px; }
+    .ab .coupon span { flex: 1; padding: 13px 14px; border-radius: 12px; border: 1.5px solid #c2603a; background: #fffdf9; letter-spacing: 1px; }
+    .ab .coupon b { padding: 13px 16px; border-radius: 12px; background: #2b2420; color: #f6f1ea; }
+    .ab .ok { color: #3e7a45; font-size: 13px; margin-bottom: 14px; }
+    .ab .sum { padding: 14px 16px; border-radius: 16px; background: #fffdf9; }
+    .ab .sum div { display: flex; justify-content: space-between; padding: 4px 0; color: #6b5d52; }
+    .ab .sum div.t { color: #2b2420; font-weight: 700; font-size: 18px; border-top: 1px solid #efe7dc; margin-top: 6px; padding-top: 10px; }
+    .ab .pay { display: block; text-align: center; margin-top: 18px; padding: 16px; border-radius: 16px; background: #2b2420; color: #f6f1ea; font-weight: 700; }
+    .ab .safe { text-align: center; color: #9a8b7f; font-size: 12px; margin-top: 10px; }
+  </style>
+  <div class="ab">
+    <div class="top"><span class="logo">fernwood<i>.</i></span><span>Step 2 of 3</span></div>
+    <div class="steps"><i class="on"></i><i class="on"></i><i></i></div>
+    <div data-region="C1" data-label="Order summary">
+      <h2>Your order</h2>
+      <div class="item"><i style="background:linear-gradient(150deg,#d9a273,#8c4a2f)"></i><div><b>Huila, Colombia</b><small>Filter · 250 g</small></div><span>€16</span></div>
+      <div class="item"><i style="background:linear-gradient(150deg,#e7b8a3,#a75a45)"></i><div><b>Ember mug</b><small>Terracotta</small></div><span>€22</span></div>
+    </div>
+    <div data-region="C2" data-label="Coupon field">
+      <div class="coupon"><span>AUTUMN10</span><b>Apply</b></div>
+      <div class="ok">✓ 10% off applied</div>
+    </div>
+    <div class="sum" data-region="C3" data-label="Totals">
+      <div><span>Subtotal</span><span>€38.00</span></div>
+      <div><span>AUTUMN10</span><span>−€3.80</span></div>
+      <div><span>Delivery · Fri, Dec 11</span><span>Free</span></div>
+      <div class="t"><span>Total</span><span>€34.20</span></div>
+    </div>
+    <span class="pay" data-region="C4" data-label="Pay button">Pay €34.20</span>
+    <div class="safe">Secure checkout · Apple Pay · Google Pay · cards</div>
+  </div>
+</section>
+</body>
+</html>

@@ -1,0 +1,222 @@
+# SearXNG settings for Switchboard's built-in web search.
+#
+# Switchboard renders this template (Go text/template) into <data>/searxng/settings.yml when
+# it starts the container, and mounts it read-only. Edits to the rendered file are
+# overwritten. To change the settings, copy this file to <data>/searxng/settings.template.yml
+# and edit the copy: Switchboard uses it instead of this one (keep the template fields, such
+# as .SecretKey). Settings → Web search → Restart applies it.
+#
+# Everything not set here comes from SearXNG's own defaults (use_default_settings), and only
+# the engines listed under keep_only are loaded at all: no image, video, music, map or
+# torrent engines. Checked against SearXNG {{.Version}}.
+#
+# Only Switchboard calls this instance, over a unix socket; it publishes no port.
+
+use_default_settings:
+  engines:
+    keep_only:
+      # general web
+      - duckduckgo
+      - yahoo
+      - mojeek
+      - google
+      - bing
+      - brave
+      - startpage
+      - qwant
+      # code and docs ("it")
+      - github
+      - gitlab
+      - stackoverflow
+      - superuser
+      - askubuntu
+      - mdn
+      - pkg.go.dev
+      - pypi
+      - npm
+      - crates.io
+      - docker hub
+      - arch linux wiki
+      - hackernews
+      # science
+      - arxiv
+      - semantic scholar
+      # news
+      - bing news
+      - brave.news
+      - yahoo news
+      - mojeek news
+      - duckduckgo news
+      - google news
+      - qwant news
+      - startpage news
+      # Left out: wikipedia and wikidata (they need general.contact_url, which SearXNG also
+      # puts in the User-Agent it sends other engines: an identity), wikinews (returned its
+      # main pages, not articles), reddit (SearXNG {{.Version}} has no reddit engine).
+      # "arch linux packages" and "aur" are defined below: SearXNG has no engine for them.
+
+general:
+  instance_name: "Switchboard search"
+  enable_metrics: false # only Switchboard reads it; no stats page
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "auto"
+  formats:
+    - html
+    - json # what Switchboard reads
+
+server:
+  secret_key: "{{.SecretKey}}" # generated once, kept encrypted in Switchboard's vault
+  limiter: false # only Switchboard calls it
+  public_instance: false
+  image_proxy: false
+  method: "GET"
+
+valkey:
+  url: false
+
+ui:
+  query_in_title: false
+
+outgoing:
+  request_timeout: 3.0 # seconds an engine gets by default
+  max_request_timeout: 6.0 # never more, whatever an engine asks for
+  pool_connections: 100
+  pool_maxsize: 20 # keep-alive connections per engine: several agents search at once
+  enable_http2: true
+  useragent_suffix: "" # nothing that identifies you or this computer
+{{- if .Proxies}}
+  proxies: # from Settings → Web search
+    all://:
+{{- range .Proxies}}
+      - "{{.}}"
+{{- end}}
+{{- else}}
+  # To send engine requests through a proxy (or Tor), set one in Settings → Web search, or:
+  # proxies:
+  #   all://:
+  #     - socks5h://127.0.0.1:9050
+{{- end}}
+
+# The engines. "disabled: true" keeps an engine loaded but out of searches: flip it to try
+# it again. weight > 1 ranks an engine's results higher; code and docs sources are favoured
+# slightly. Notes say what a live check from Switchboard's network found.
+engines:
+  # ---- general web ----
+  - name: duckduckgo
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: mojeek
+    inactive: false
+    disabled: false
+  - name: google
+    disabled: true # answered "access denied" (Google blocks this kind of client)
+  - name: bing
+    disabled: true # returned pages unrelated to the query
+  - name: brave
+    disabled: true # returned broken links (http:///go/v1/…); brave.news works
+  - name: startpage
+    inactive: false
+    disabled: true # answered with a CAPTCHA
+  - name: qwant
+    disabled: true # answered "access denied"
+
+  # ---- code and docs ("it") ----
+  - name: github
+    disabled: false
+    weight: 1.3
+  - name: gitlab
+    disabled: false
+  - name: stackoverflow
+    disabled: false
+    weight: 1.3
+  - name: superuser
+    disabled: false
+  - name: askubuntu
+    disabled: false
+  - name: mdn
+    disabled: true # matched a word of any query in Web API names and filled "it" searches with
+    # them (a query on updating Tailscale: eight browser-extension "update()" pages); the
+    # general engines find MDN's pages when they're what was asked
+  - name: pkg.go.dev
+    disabled: false
+    weight: 1.2
+  - name: pypi
+    disabled: false
+  - name: npm
+    disabled: false
+  - name: crates.io
+    disabled: false
+  - name: docker hub
+    disabled: false
+  - name: arch linux wiki
+    disabled: false
+    weight: 1.2
+  - name: hackernews
+    disabled: false
+  # Arch Linux's official package search (its JSON API)
+  - name: arch linux packages
+    engine: json_engine
+    shortcut: archpkg
+    categories: [it, packages]
+    paging: false
+    timeout: 4.0
+    search_url: https://archlinux.org/packages/search/json/?q={query}
+    results_query: results
+    url_query: pkgname
+    url_prefix: https://archlinux.org/packages/?q=
+    title_query: pkgname
+    content_query: pkgdesc
+    about:
+      website: https://archlinux.org/packages/
+      use_official_api: true
+      require_api_key: false
+      results: JSON
+  # the Arch User Repository (its RPC API)
+  - name: aur
+    engine: json_engine
+    shortcut: aur
+    categories: [it, packages]
+    paging: false
+    timeout: 4.0
+    search_url: https://aur.archlinux.org/rpc/v5/search/{query}?by=name-desc
+    results_query: results
+    url_query: Name
+    url_prefix: https://aur.archlinux.org/packages/
+    title_query: Name
+    content_query: Description
+    about:
+      website: https://aur.archlinux.org/
+      use_official_api: true
+      require_api_key: false
+      results: JSON
+
+  # ---- science ----
+  - name: arxiv
+    disabled: false
+  - name: semantic scholar
+    disabled: false
+
+  # ---- news ----
+  - name: bing news
+    disabled: false
+  - name: brave.news
+    disabled: false
+  - name: yahoo news
+    inactive: false
+    disabled: false
+  - name: mojeek news
+    inactive: false
+    disabled: false
+  - name: duckduckgo news
+    disabled: true # answered "access denied"
+  - name: google news
+    disabled: true # answered with a CAPTCHA
+  - name: qwant news
+    disabled: true # answered "access denied"
+  - name: startpage news
+    inactive: false
+    disabled: true # answered with a CAPTCHA

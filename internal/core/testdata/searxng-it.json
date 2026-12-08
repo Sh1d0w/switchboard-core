@@ -1,0 +1,178 @@
+{
+ "query": "ripgrep",
+ "results": [
+  {
+   "url": "https://stackoverflow.com/q/67713798",
+   "title": "ripgrep to find files which contain multiple words, possibly on different lines?",
+   "content": "[search, grep, ripgrep] Pete // is answered // score: 9",
+   "engine": "stackoverflow",
+   "engines": [
+    "stackoverflow"
+   ],
+   "publishedDate": null,
+   "score": 1.3,
+   "category": "it"
+  },
+  {
+   "url": "https://aur.archlinux.org/packages/fuzzy",
+   "title": "fuzzy",
+   "content": "Dynamic live fuzzy finder in C# using ripgrep",
+   "engine": "aur",
+   "engines": [
+    "aur"
+   ],
+   "publishedDate": null,
+   "score": 1.0,
+   "category": "it"
+  },
+  {
+   "url": "https://askubuntu.com/q/1570703",
+   "title": "workshop and pi coding agent harness",
+   "content": "[26.04] Strntium // is answered // score: 0",
+   "engine": "askubuntu",
+   "engines": [
+    "askubuntu"
+   ],
+   "publishedDate": null,
+   "score": 1.0,
+   "category": "it"
+  },
+  {
+   "url": "https://superuser.com/q/1934364",
+   "title": "How can I search a specific list of files with ripgrep?",
+   "content": "[command-line, file-search, ripgrep] idbrii // is answered // score: 1",
+   "engine": "superuser",
+   "engines": [
+    "superuser"
+   ],
+   "publishedDate": null,
+   "score": 1.0,
+   "category": "it"
+  },
+  {
+   "url": "https://archlinux.org/packages/?q=repgrep",
+   "title": "repgrep",
+   "content": "An interactive command line replacer for ripgrep",
+   "engine": "arch linux packages",
+   "engines": [
+    "arch linux packages"
+   ],
+   "publishedDate": null,
+   "score": 1.0,
+   "category": "it"
+  },
+  {
+   "url": "https://news.ycombinator.com/item?id=12564442",
+   "title": "Ripgrep – A new command line search tool",
+   "content": "http://blog.burntsushi.net/ripgrep/",
+   "engine": "hackernews",
+   "engines": [
+    "hackernews"
+   ],
+   "publishedDate": "2016-09-23T13:33:34",
+   "score": 1.0,
+   "category": "it"
+  },
+  {
+   "url": "https://stackoverflow.com/q/59052703",
+   "title": "grep or ripgrep: How to find only files that match multiple patterns (not only on the same line)?",
+   "content": "[grep, ripgrep] maikelmeyers // is answered // score: 23",
+   "engine": "stackoverflow",
+   "engines": [
+    "stackoverflow"
+   ],
+   "publishedDate": null,
+   "score": 0.65,
+   "category": "it"
+  },
+  {
+   "url": "https://aur.archlinux.org/packages/greeg-bin",
+   "title": "greeg-bin",
+   "content": "Indexed, ripgrep-compatible code search for AI agents",
+   "engine": "aur",
+   "engines": [
+    "aur"
+   ],
+   "publishedDate": null,
+   "score": 0.5,
+   "category": "it"
+  },
+  {
+   "url": "https://askubuntu.com/q/1261242",
+   "title": "How to list packages manually installed by snap?",
+   "content": "[package-management, snap] serghei // is answered // score: 55",
+   "engine": "askubuntu",
+   "engines": [
+    "askubuntu"
+   ],
+   "publishedDate": null,
+   "score": 0.5,
+   "category": "it"
+  },
+  {
+   "url": "https://github.com/BurntSushi/ripgrep",
+   "title": "BurntSushi/ripgrep",
+   "content": "Rust / ripgrep recursively searches directories for a regex pattern while respecting your gitignore",
+   "engine": "github",
+   "engines": [
+    "github"
+   ],
+   "publishedDate": "2026-11-28T15:53:25+00:00",
+   "score": 1.3,
+   "category": "it"
+  },
+  {
+   "url": "https://github.com/dandavison/delta",
+   "title": "dandavison/delta",
+   "content": "Rust / A syntax-highlighting interface for git, diff, blame, and grep/ripgrep",
+   "engine": "github",
+   "engines": [
+    "github"
+   ],
+   "publishedDate": "2026-11-28T15:39:28+00:00",
+   "score": 0.65,
+   "category": "it"
+  },
+  {
+   "url": "https://github.com/phiresky/ripgrep-all",
+   "title": "phiresky/ripgrep-all",
+   "content": "Rust / rga: ripgrep, but also search in PDFs, E-Books, Office documents, zip, tar.gz, etc.",
+   "engine": "github",
+   "engines": [
+    "github"
+   ],
+   "publishedDate": "2026-11-28T13:52:30+00:00",
+   "score": 0.43333333333333335,
+   "category": "it"
+  },
+  {
+   "url": "https://pkg.go.dev/github.com/v0lka/sp4rk/tools/builtins",
+   "title": "github.com/v0lka/sp4rk/tools/builtins",
+   "content": "Package builtins provides built-in tool implementations for the agent, including file operations, glob, ripgrep, and workspace utilities.",
+   "engine": "pkg.go.dev",
+   "engines": [
+    "pkg.go.dev"
+   ],
+   "publishedDate": null,
+   "score": 1.2,
+   "category": "packages"
+  },
+  {
+   "url": "https://pkg.go.dev/github.com/startvibecoding/go-ripgrep",
+   "title": "github.com/startvibecoding/go-ripgrep",
+   "content": "Package goriggrep provides a Go SDK for recursively searching files with ripgrep-like matching, ignore handling, context lines, and streaming results.",
+   "engine": "pkg.go.dev",
+   "engines": [
+    "pkg.go.dev"
+   ],
+   "publishedDate": null,
+   "score": 0.6,
+   "category": "packages"
+  }
+ ],
+ "answers": [],
+ "corrections": [],
+ "infoboxes": [],
+ "suggestions": [],
+ "unresponsive_engines": []
+}

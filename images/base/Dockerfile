@@ -1,0 +1,99 @@
+# Switchboard base image: every project image is built FROM this.
+# The runner is NOT baked in; it is mounted read-only from the Switchboard checkout.
+# It's built once, on the control plane; machines pull it from there (imageshare.go).
+#
+# Pinned by digest, so a rebuild starts from the same Node and Debian. To move on, change the
+# tag and the digest together (docker buildx imagetools inspect node:<tag>), to a release at
+# least 7 days old.
+ARG NODE=node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+
+# OpenCode, the agent harness, from its GitHub release (2.x isn't published to npm: npm's
+# opencode-ai stops at 1.19.6), in a stage of its own: only its binary is kept. On x64 it's
+# the baseline build, which runs on every x64 CPU: the image is built on one computer and run
+# on others. Pinned to a release at least 7 days old, each CPU's archive checked against the
+# release's SHA256SUMS. (The slim image has no curl: Node's fetch downloads it.) To move on,
+# change OPENCODE and both sums together.
+FROM ${NODE} AS opencode
+ARG OPENCODE=2.4.3
+RUN case "$(uname -m)" in \
+      x86_64) v=x64-baseline sum=1bf509e8055b00693bf14d1623fd74712a7c6c107565e2acf38044944e7535d7 ;; \
+      aarch64) v=arm64 sum=6c7390a391917b0c241a1530b2efb40ac7255d9a2c49dd363f5c7dc8178adaeb ;; \
+      *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac \
+ && node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/opencode.tgz", Buffer.from(b)))' \
+      "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE}/opencode-linux-$v.tar.gz" \
+ && echo "$sum  /tmp/opencode.tgz" | sha256sum -c - \
+ && mkdir -p /out && tar -xzf /tmp/opencode.tgz -C /out opencode && chmod 0755 /out/opencode && rm /tmp/opencode.tgz \
+ && /out/opencode --version
+
+FROM ${NODE}
+LABEL org.opencontainers.image.title="switchboard-base" \
+      org.opencontainers.image.description="The image every Switchboard chat starts from" \
+      org.opencontainers.image.base.name="docker.io/library/node:24.22.3-trixie-slim"
+
+# Two layers, the big and rarely changed one first (browser, media, X for screenshots), then
+# the everyday tools: a pull fetches them side by side, and a change to the tools leaves the
+# big one as it was built. With them, what drives and inspects any app on a virtual screen
+# (switchboard_record): xdotool (clicks, scrolls, typing, keys, windows), xwininfo/xprop,
+# xsetroot, a window manager (a Qt app takes no keys until a window manager activates its
+# window; this one fills the screen with it, without a title bar), and the Liberation fonts web
+# pages expect (Arial, Times, Courier metrics).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      chromium ffmpeg imagemagick scrot xvfb xauth x11-apps dbus-x11 fonts-dejavu \
+ && rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      git ca-certificates curl ripgrep procps less jq unzip xz-utils python3 make g++ iproute2 net-tools \
+      xdotool x11-utils x11-xserver-utils matchbox-window-manager fonts-liberation \
+ && rm -rf /var/lib/apt/lists/*
+# (Sora's and Courier Prime's files give wrong weights, which fontconfig takes as they are: every
+# Sora under Regular but ExtraBold, so 400, 700 and 800 all get ExtraBold with bold made up on top;
+# every Courier Prime file Light, its Bold and Italic too. Set as their styles and names say, for
+# Chromium and anything else that asks fontconfig.)
+COPY <<'EOF' /etc/fonts/conf.d/60-switchboard-weights.conf
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <match target="scan"><test name="family" compare="eq"><string>Sora</string></test><test qual="first" name="style" compare="eq"><string>Thin</string></test><edit name="weight" mode="assign"><const>thin</const></edit></match>
+  <match target="scan"><test name="family" compare="eq"><string>Sora</string></test><test qual="first" name="style" compare="eq"><string>ExtraLight</string></test><edit name="weight" mode="assign"><const>extralight</const></edit></match>
+  <match target="scan"><test name="family" compare="eq"><string>Sora</string></test><test qual="first" name="style" compare="eq"><string>Light</string></test><edit name="weight" mode="assign"><const>light</const></edit></match>
+  <match target="scan"><test name="family" compare="eq"><string>Sora</string></test><test qual="first" name="style" compare="eq"><string>Regular</string></test><edit name="weight" mode="assign"><const>regular</const></edit></match>
+  <match target="scan"><test name="family" compare="eq"><string>Sora</string></test><test qual="first" name="style" compare="eq"><string>Medium</string></test><edit name="weight" mode="assign"><const>medium</const></edit></match>
+  <match target="scan"><test name="family" compare="eq"><string>Sora</string></test><test qual="first" name="style" compare="eq"><string>SemiBold</string></test><edit name="weight" mode="assign"><const>semibold</const></edit></match>
+  <match target="scan"><test name="family" compare="eq"><string>Sora</string></test><test qual="first" name="style" compare="eq"><string>Bold</string></test><edit name="weight" mode="assign"><const>bold</const></edit></match>
+  <match target="scan"><test name="family" compare="eq"><string>Sora</string></test><test qual="first" name="style" compare="eq"><string>ExtraBold</string></test><edit name="weight" mode="assign"><const>extrabold</const></edit></match>
+  <match target="scan"><test name="file" compare="contains"><string>/courier-prime/Courier Prime</string></test><test name="file" compare="not_contains"><string>Code</string></test><test name="file" compare="not_contains"><string>Bold</string></test><test name="file" compare="not_contains"><string>Italic</string></test><edit name="weight" mode="assign"><const>regular</const></edit><edit name="slant" mode="assign"><const>roman</const></edit><edit name="style" mode="assign"><string>Regular</string></edit></match>
+  <match target="scan"><test name="file" compare="contains"><string>/courier-prime/Courier Prime</string></test><test name="file" compare="not_contains"><string>Code</string></test><test name="file" compare="not_contains"><string>Bold</string></test><test name="file" compare="contains"><string>Italic</string></test><edit name="weight" mode="assign"><const>regular</const></edit><edit name="slant" mode="assign"><const>italic</const></edit><edit name="style" mode="assign"><string>Italic</string></edit></match>
+  <match target="scan"><test name="file" compare="contains"><string>/courier-prime/Courier Prime</string></test><test name="file" compare="not_contains"><string>Code</string></test><test name="file" compare="contains"><string>Bold</string></test><test name="file" compare="not_contains"><string>Italic</string></test><edit name="weight" mode="assign"><const>bold</const></edit><edit name="slant" mode="assign"><const>roman</const></edit><edit name="style" mode="assign"><string>Bold</string></edit></match>
+  <match target="scan"><test name="file" compare="contains"><string>/courier-prime/Courier Prime</string></test><test name="file" compare="not_contains"><string>Code</string></test><test name="file" compare="contains"><string>Bold</string></test><test name="file" compare="contains"><string>Italic</string></test><edit name="weight" mode="assign"><const>bold</const></edit><edit name="slant" mode="assign"><const>italic</const></edit><edit name="style" mode="assign"><string>Bold Italic</string></edit></match>
+</fontconfig>
+EOF
+# Fonts for what agents design and render (motion videos, HTML pages, canvases, screenshots), in
+# a layer of their own: Inter (UI and titles), Montserrat, Lato, Open Sans, Manrope and Sora
+# (geometric and humanist sans), Bebas Neue and League Spartan (display), Comfortaa (rounded),
+# JetBrains Mono and Courier Prime (code, typewriter), and colour emoji. About 85 MB.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      fonts-inter fonts-montserrat fonts-lato fonts-open-sans fonts-manrope fonts-sora fonts-bebas-neue \
+      fonts-league-spartan fonts-comfortaa fonts-jetbrains-mono fonts-courier-prime fonts-noto-color-emoji \
+ && fc-cache -f \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY --from=opencode /out/opencode /usr/local/bin/opencode
+
+# apt in a chat: an agent that runs as root (uid 0: a machine whose server runs as root) has no
+# capabilities, so apt can neither drop to its _apt user for downloads (setgroups) nor write the
+# folder that user owns. Root does both. (Agents found this out again and again, and worked around it.)
+RUN printf '%s\n' 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/00switchboard \
+ && chown root:root /var/cache/apt/archives/partial
+
+# Agents run as the host user's uid with HOME=/home/sb (bind-mounted per chat).
+RUN mkdir -p /home/sb /sb && chmod 1777 /home/sb \
+ && git config --system safe.directory '*' \
+ && git config --system init.defaultBranch main \
+ && opencode --version
+
+ENV OPENCODE_DISABLE_AUTOUPDATE=1 \
+    NPM_CONFIG_UPDATE_NOTIFIER=false
+
+WORKDIR /work

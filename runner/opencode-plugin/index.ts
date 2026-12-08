@@ -1,0 +1,235 @@
+// An OpenCode plugin (loaded from the agent config): after each tool call, the messages
+// that arrived for this chat while it works (from the user, or other agents) are handed over
+// with the tool's result, so a busy agent hears them now rather than when its turn ends.
+// Shell commands are fixed up before they run (shellfix.ts), and a failed one says so.
+//
+// OpenCode 2.x's plugin API: setup(ctx), each hook given one mutable event (OpenCode loads
+// plugins from directories only, so this is opencode-plugin/index.ts).
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+
+// The environment only a consult agent's runner and its OpenCode need (runner/main.ts).
+const GUEST_ONLY = ["XDG_DATA_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG_DIR", "SB_RUNNER_FLUSH"];
+
+// workspace: the advisor (asked by the loop guard) waits for the workspace's changes
+type Interjection = { text: string; files: unknown[]; workspace: boolean };
+
+// The server marks the messages delivered when it answers: once it has, the answer is
+// read to the end (no timeout cuts it short), so a message is never lost on the way.
+function interject(): Promise<Interjection> {
+  const none = { text: "", files: [], workspace: false };
+  return new Promise((resolve) => {
+    // (a consult agent's runner reaches its own through its host's socket: runner/ctl.ts)
+    const guest = /^[A-Za-z0-9_-]{1,64}$/.test(process.env.SB_GUEST ?? "") ? `/consult/${process.env.SB_GUEST}` : "";
+    const req = http.request({ socketPath: "/sb/sock/ctl.sock", path: guest + "/interject", method: "POST", timeout: 5000 }, (res) => {
+      req.setTimeout(0);
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () => {
+        try {
+          const r = res.statusCode === 200 ? JSON.parse(Buffer.concat(chunks).toString()) : null;
+          resolve({
+            text: r?.text ? String(r.text) : "",
+            files: r?.text && Array.isArray(r.files) ? r.files : [],
+            workspace: r?.workspace === true,
+          });
+        } catch {
+          resolve(none);
+        }
+      });
+      res.on("error", () => resolve(none));
+    });
+    req.on("error", () => resolve(none));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(none);
+    });
+    req.end();
+  });
+}
+
+// The workspace's uncommitted changes, for the advisor (sent in the background: the agent
+// isn't held up, and the advisor goes without them if this fails).
+async function sendWorkspace(): Promise<void> {
+  try {
+    const { workspaceChanges } = await import("../git.ts");
+    const { ctl } = await import("../ctl.ts");
+    const text = await workspaceChanges().catch((e: any) => `(couldn't read: ${e?.message ?? e})`);
+    await ctl("POST", "/workspace", { text });
+  } catch {}
+}
+
+// The user's attachments land in /work before the agent reads about them. Saving them can
+// fail; the messages still go through, with a note.
+async function save(files: unknown[]): Promise<string> {
+  if (files.length === 0) return "";
+  try {
+    const { saveFiles } = await import("../ctl.ts");
+    return await saveFiles(files as any);
+  } catch (e: any) {
+    return `\n\n[The attached files could not be saved: ${e?.message ?? e}]`;
+  }
+}
+
+// What the shell fixes changed (shellfix.ts), by call, said with that call's result.
+const fixed = new Map<string, string[]>();
+
+// beforeShell fixes a shell command before it runs; it returns the command to run instead,
+// or undefined to leave it as written.
+async function beforeShell(callID: unknown, command: string): Promise<string | undefined> {
+  // (without a call id the note couldn't be said: then nothing is changed)
+  if (typeof callID !== "string" || !callID) return;
+  try {
+    const { fixShell, checkSyntax } = await import("../shellfix.ts");
+    const r = fixShell(command);
+    if (r.command === command || !(await checkSyntax(r.command))) return; // (a rewrite bash doesn't read: the command as written)
+    if (fixed.size > 200) fixed.clear(); // (calls whose result never came: denied, aborted)
+    if (r.notes.length) fixed.set(callID, r.notes);
+    return r.command;
+  } catch {} // (a fix that fails leaves the command as the agent wrote it)
+}
+
+// afterTool is what follows a tool's result for the model: the shell fixes' notes, a note
+// (the timeout), and the messages waiting for the agent.
+// Messages are taken (and marked delivered) only when the result can carry them; otherwise
+// they wait for the next step, or the next turn.
+async function afterTool(callID: unknown, note: string): Promise<string> {
+  const notes = typeof callID === "string" ? fixed.get(callID) : undefined;
+  if (typeof callID === "string") fixed.delete(callID);
+  let add = (notes ? "\n\n" + notes.join("\n") : "") + note;
+  const { text, files, workspace } = await interject();
+  if (workspace) void sendWorkspace();
+  if (text) add += text + (await save(files));
+  return add;
+}
+
+// OpenCode 2.x moves a shell command still running at its timeout to the background, and
+// when a background command ends it starts the agent's next turn by itself, outside
+// Switchboard: no Stop, no status, no turn accounting, and a stopped chat could wake. So no
+// command goes there. It runs in the foreground under coreutils' timeout at the model's own
+// timeout (stopped then, as OpenCode 1.x did), with OpenCode's own timeout later than that; a
+// call asking for the background is refused with what to do instead. (Should one get there
+// anyway, the runner stops the turn it starts: main.ts.)
+const SHELL_TIMEOUT = 120_000; // ms: OpenCode's default
+const SHELL_GRACE = 30_000; // OpenCode's timeout is this much later: ours ends the command first
+// A call's run, from execute.before (by call) to the shell's create.before (by command: it
+// isn't told the call; the same command twice in a row takes its runs in order) to execute.after
+type Run = { timeout: number; started: number; file?: string }; // (file: the command's script, wrapCommand)
+const runs = new Map<string, Run>();
+const waiting = new Map<string, Run[]>();
+const NO_BACKGROUND =
+  "Background shell commands aren't available here (nothing would wake you when one ends). Start it in the background yourself, " +
+  "writing to a log in /work/.scratch (`cmd > /work/.scratch/x.log 2>&1 &`), then switchboard_wait_for its log line, port or pid.";
+const SHELL_DESCRIPTION =
+  "Execute a shell command and return its output. Commands run on Linux using bash. Quote file paths containing spaces or special characters. " +
+  "Prefer dedicated tools over shell commands when possible. When output is large, the full result is saved to a file and a truncated preview is returned. " +
+  "A command still running at its timeout (default 120000 ms) is stopped: for a long build, test run or server, start it in the background writing to a log " +
+  "in /work/.scratch and wait for it with switchboard_wait_for.";
+const SHELL_TIMEOUT_DESCRIPTION = "Optional timeout in milliseconds (default 120000). When it expires, the command is stopped.";
+
+function shQuote(s: string): string {
+  return "'" + s.replace(/'/g, "'\\''") + "'";
+}
+
+// wrapCommand is the line a shell call runs: timeout (so a Stop that ends the shell's process
+// group ends it, and the timeout holds) running the command from a script file. Not
+// `bash -c COMMAND`: that puts the command on the shell's (and timeout's) command line, so
+// `pkill -f server` in it matched and killed the agent's own shell, and `pgrep -f x` found it
+// (on 2026-12-07 still, after shellfix.ts's rewrite, which couldn't read every command:
+// here-documents, redirects, the pattern used again later, $(pgrep …) in a loop). The file is
+// opened as fd 9 and removed before anything runs, and bash reads it as /dev/fd/9: nothing is
+// left behind (a syntax error, a Stop), no command line holds the command or a random name, and
+// bash's own error lines are the same from call to call ("/dev/fd/9: line 1: …", which the loop
+// guard compares). Without a file (none can be written): as before.
+export function wrapCommand(command: string, shell: string, timeoutSecs: number, dir = "/tmp", made?: (file: string) => void): string {
+  const run = `exec timeout --kill-after=10 ${timeoutSecs} ${shQuote(shell)}`;
+  const file = path.join(dir, `.sb-shell-${crypto.randomBytes(6).toString("hex")}`);
+  try {
+    fs.writeFileSync(file, command + "\n", { mode: 0o600, flag: "wx" });
+  } catch {
+    try {
+      fs.rmSync(file, { force: true }); // (a partial write: the disk full)
+    } catch {}
+    return `${run} -c ${shQuote(command)}`;
+  }
+  made?.(file); // (removed after the call too, should it never start)
+  const f = shQuote(file);
+  // (only a failed open keeps the command from running: a failed rm leaves the file, no more)
+  return `exec 9< ${f} && { rm -f -- ${f}; ${run} /dev/fd/9; }`;
+}
+
+// v2Append adds text to a tool result's content (a string, or text and other parts).
+function v2Append(result: any, add: string): any {
+  if (typeof result?.content === "string") return { ...result, content: result.content + add };
+  if (Array.isArray(result?.content)) return { ...result, content: [...result.content, { type: "text", text: add }] };
+  return undefined;
+}
+
+export default {
+  id: "switchboard",
+  async setup(ctx: any) {
+    await ctx.tool.transform((editor: any) => {
+      editor.update("shell", (tool: any) => {
+        tool.description = SHELL_DESCRIPTION;
+        // no background in its input, and a timeout that says what it does here (an Effect
+        // schema; should that change, a call's background is still refused)
+        try {
+          tool.input = tool.input.mapFields(({ background, timeout, ...rest }: any) => ({
+            ...rest,
+            ...(timeout ? { timeout: timeout.annotate({ description: SHELL_TIMEOUT_DESCRIPTION }) } : {}),
+          }));
+        } catch {}
+      });
+    });
+    await ctx.tool.hook("execute.before", async (event: any) => {
+      if (event.tool !== "shell" || typeof event.input?.command !== "string") return;
+      if (event.input.background === true) throw new Error(NO_BACKGROUND);
+      const cmd = (await beforeShell(event.id, event.input.command)) ?? event.input.command;
+      const run: Run = { timeout: event.input.timeout > 0 ? event.input.timeout : SHELL_TIMEOUT, started: 0 };
+      if (runs.size > 200) runs.clear(); // (calls that never ran: denied, aborted)
+      if (waiting.size > 200) waiting.clear();
+      if (typeof event.id === "string") runs.set(event.id, run);
+      waiting.set(cmd, [...(waiting.get(cmd) ?? []), run]);
+      event.input = { ...event.input, command: cmd, timeout: run.timeout + SHELL_GRACE };
+    });
+    await ctx.shell.hook("create.before", (event: any) => {
+      // A consult agent's shells get the chat's usual environment: what moves its own runner and
+      // OpenCode store goes (SB_GUEST stays: what its leftovers are found by when it ends)
+      if (process.env.SB_GUEST && event.env) for (const k of GUEST_ONLY) delete event.env[k];
+      const queue = waiting.get(event.command);
+      const run = queue?.shift();
+      if (!run) return; // (not a call of the shell tool's)
+      if (queue!.length === 0) waiting.delete(event.command);
+      run.started = Date.now();
+      // exec: timeout takes the shell's place, so a Stop that ends the shell's process group ends it
+      event.command = wrapCommand(event.command, event.shell || "bash", Math.ceil(run.timeout / 1000), "/tmp", (f) => (run.file = f));
+    });
+    await ctx.tool.hook("execute.after", async (event: any) => {
+      const run = typeof event.id === "string" ? runs.get(event.id) : undefined;
+      if (typeof event.id === "string") runs.delete(event.id);
+      if (run?.file) {
+        try {
+          fs.rmSync(run.file, { force: true }); // (gone already, unless the call never started)
+        } catch {}
+      }
+      if (event.status !== "completed" || v2Append(event.result, "") === undefined) {
+        if (typeof event.id === "string") fixed.delete(event.id);
+        return;
+      }
+      let note = "";
+      const code = event.result?.output?.exitCode;
+      // timeout's exit (124, or 137 when it had to kill) from a command that ran its whole time
+      // (not one that exits 124 itself, or was killed for its memory)
+      if (run?.started && (code === 124 || code === 137) && Date.now() - run.started >= run.timeout - 1000) {
+        note =
+          `\n(It ran past its timeout of ${Math.round(run.timeout / 1000)} s and was stopped. For a long build, test run or server, ` +
+          "start it in the background writing to a log in /work/.scratch, then switchboard_wait_for it.)";
+        event.result = { ...event.result, metadata: { ...(event.result.metadata ?? {}), timed_out: true } };
+      }
+      const add = await afterTool(event.id, note);
+      if (add) event.result = v2Append(event.result, add);
+    });
+  },
+};

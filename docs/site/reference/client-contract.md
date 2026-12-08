@@ -1,0 +1,1352 @@
+---
+title: Client Contract
+description: Everything a Switchboard client must implement to match the desktop app, from connecting and the event stream to the transcript rules worth copying exactly.
+sidebar_position: 10
+tags: [reference, clients, api, android]
+---
+
+This page is the contract for any Switchboard client: the desktop app, `swbctl`, and the coming Android app. It says how to reach the server safely, how to follow the live event stream, which REST calls each feature uses, and the client-side behaviour the desktop app has, described closely enough that you can build it again. The desktop client (`clients/desktop/src`) is the reference implementation and every rule below points at its source. Where the desktop does something only a desktop can (SSH, `systemctl`, keyboard shortcuts), the page says so. Section 4 describes the chat, sidebar, inbox, artifact, changes, memory and skills behaviour in detail; the settings screens (models and providers, usage, Git connections, machines, project settings, memory search) are covered by their REST calls in section 3, with their behaviour left to the desktop source. The page matches the desktop at commit `789d29a`; section 5 covers code blocks, written from their branch before it merged (re-check it against the merged source).
+
+In prose this page says "chat"; the API and its fields say "thread" (`thread_id`, `/threads/...`).
+
+## 1. Connecting
+
+### Choosing the server
+
+The first time it runs, the desktop shows **Where should Switchboard run?** and nothing else until a choice is made. There are two choices, **On a server** (in two ways) and **On this computer**:
+
+| Option | What it does | Desktop only? |
+|---|---|---|
+| **On a server** → **Set it up** | Picks the **network** (Tailscale, Headscale + its login server, Other mesh + the interface, SSH tunnel), sets up a control plane over SSH with your own keys (`hostSetup.setupServer("user@host", network, arg)`), then connects to the URL it reports (for an SSH tunnel it shows the `ssh -N -L 7778:127.0.0.1:7777 <target>` command and fills `http://127.0.0.1:7778` instead). | Yes (needs `ssh`) |
+| **On a server** → **I already have one running** | Asks for the server's address and connects (`connectTo`). | No: this is what a mobile client needs |
+| **On this computer** → **Start it here** | Probes `http://127.0.0.1:7777/api/v1/health`; if nothing answers, runs `systemctl --user enable --now switchboardd.service` and polls health every 0.5 s, 20 times. | Yes |
+
+<!-- source: clients/desktop/src/Welcome.qml; clients/desktop/src/hostsetup.cpp (setupServer, networkArgs); clients/desktop/src/backend.cpp (runHere, startLocalThen) -->
+
+When you enter an address, the client normalises and checks it before saving anything. The
+server has no accounts, and the client sends it everything, so **plain `http` never goes to an
+address a network in between could read**: only to this computer or a mesh (WireGuard and the
+like encrypt it). A mobile client must apply the same rules.
+
+1. Trim spaces and remove trailing slashes.
+2. With no `://`: add `http://` when the host is an IP address, `localhost` or a name with no
+   dot; otherwise (a dotted name) `https://`. (Before the network modes, every name but a
+   `.ts.net` one got `http://`; now dotted names default to `https`.)
+3. The URL must be valid, `http` or `https`, have a host, and no path, user info, query or
+   fragment. Otherwise: "Enter the server's address, e.g. https://box.your-tailnet.ts.net or http://10.8.0.1:7777".
+4. **Plain `http`** is allowed only to:
+   - `localhost`, or an IP address that is loopback, private (`10/8`, `172.16/12`,
+     `192.168/16`), CGNAT (`100.64.0.0/10`) or unique-local (`fc00::/7`), IPv4-mapped forms
+     included. Link-local addresses are **not** allowed any more;
+   - a **name** only when **every** address it resolves to is one of those (and at least one
+     resolves). Resolve it (asynchronously) before connecting; one public address refuses it.
+     The first time, ask: "&lt;name&gt; is reached over plain http. That's safe only on a mesh that
+     encrypts it (WireGuard, Tailscale, NetBird, ZeroTier, Nebula), never on a LAN. Connect
+     anyway?" and go on only when the user confirms (the desktop shows it under the address
+     with **Connect anyway**). The name suffixes `.local`, `.lan`, `.home.arpa` and `.ts.net`
+     no longer pass on their own.
+
+   Anything else: "Use https for &lt;host&gt;: plain http goes only to this computer or a mesh
+   (WireGuard, Tailscale, NetBird, ZeroTier, Nebula), and that isn't one of its addresses."
+   A name that doesn't resolve: "Couldn't find &lt;host&gt;: &lt;error&gt;".
+5. **Resolve once, dial the checked address.** For an `http` name, pick one of the checked
+   addresses (IPv4 first) and send every request of that connection to it (`http://<ip>:<port>`),
+   with the typed name and port in the `Host` header. Never let the HTTP stack resolve the name
+   again: a second lookup (TTL 0, or a LAN DNS spoofer) could lead to a public or LAN address.
+6. **The route must be a mesh.** Plain `http` to any address but loopback (a typed mesh IP, or
+   the checked address of a name) is sent only while the device's route to that address goes
+   through a mesh (VPN) interface. Check it **before every request** (cache the answer for about
+   a second). Desktop (Linux): the kernel's route to the address (netlink `RTM_GETROUTE`, as
+   `ip route get`) must leave through a WireGuard or tun/tap device (`/sys/class/net/<if>`:
+   `DEVTYPE=wireguard` or `tun_flags`; not `device`, `bridge` or `brport`) that has no public
+   address and no unicast route, in any routing table, to anything outside the private, CGNAT
+   and unique-local ranges (no default route: a full-tunnel VPN would carry the traffic to its
+   provider; a route whose interface can't be told refuses). **Android:** the address must be
+   covered by a route (`LinkProperties.getRoutes()`, not a default route) of a network whose
+   `NetworkCapabilities` has `TRANSPORT_VPN`, and the request must be bound to that network
+   (`Network.openConnection`, or OkHttp's `socketFactory(network.socketFactory)`); without such a
+   VPN network, refuse. When the check fails: "Not sending anything to &lt;host&gt; over plain
+   http: &lt;why&gt;. Is the mesh up on this computer?" (Android: "…on this phone?"); treat it as disconnected, stop the stream,
+   and check the address again (resolve, route) before the next reconnect. This is what stops a
+   LAN that uses the same range from receiving the requests while the mesh is down.
+   **While connected** over plain http, check the route **every second** too: on failure abort
+   every open request (the event stream, uploads) and drop kept-alive connections (desktop:
+   `QNetworkAccessManager::clearConnectionCache` on its own and QML's managers), so the kernel
+   can't move an open connection onto another route in the clear. (Android: requests bound to
+   the VPN `Network` can't be rerouted; still cancel them when it's lost.)
+   **Never through a proxy:** requests to the server ignore the system or environment proxy
+   (desktop: `QNetworkProxy::NoProxy` on every manager that talks to the server; Android:
+   `Proxy.NO_PROXY`), or plain http would reach the proxy in the clear.
+7. `GET <dial>/api/v1/health` with a 10 s timeout. HTTP 401 means an older, token-based server ("That server runs an older Switchboard: set it up again from here"). Any other error or a status other than 200: "Couldn't reach …".
+8. On success the typed URL (not the IP) is saved and the app restarts on it. An address the
+   setup itself reported is used without the plain-http question (rules 4 to 6 still apply).
+9. **At every start and every reconnect**, a saved `http://` name is resolved and checked again
+   (rules 4 to 6), and a saved mesh IP's route checked, before anything is sent; while it
+   fails, the client shows the error as its connection error and tries again 1.5 s later.
+   Image and file requests for the server's blobs go to the same checked address, under the
+   same route check.
+
+The same checks guard the restore flow's calls to a server not chosen yet (`requestAt`): they
+carry storage credentials and the backup key.
+
+<!-- source: clients/desktop/src/serveraddress.h (normalize, check, meshIp, allMesh); clients/desktop/src/meshroute.h (viaMesh, meshDevice, routeOif); clients/desktop/src/backend.cpp (checkPlain, serverOk, serverRequest, connectTo, probeAndSave, requestAt, refresh, setConnected); clients/desktop/src/netguard.h -->
+
+Where the choice is stored: the desktop keeps it in files, not in its settings store. `$XDG_CONFIG_HOME/switchboard/server` (default `~/.config/switchboard/server`) holds the URL; an empty file named `local` in the same folder means "this computer" (`http://127.0.0.1:7777`). A legacy `server-token` file is deleted whenever the choice changes. The environment variable `SB_ADDR` overrides both (development). **Settings → Server → Change server** (asks once more) deletes all three files and restarts into the first-run screen. A mobile client keeps the same single value in its own preferences.
+
+<!-- source: clients/desktop/src/backend.cpp:140-148, 218-228, 269-290; clients/desktop/src/main.cpp:44-47; clients/desktop/src/ServerPane.qml:116-150 -->
+
+### Startup and connection state
+
+After a server is chosen, the desktop loads, in parallel: `GET /projects` (then opens the project with the latest created if none is open; a kept selection is never changed), `GET /models`, `GET /providers`, `GET /machines`, `GET /inbox`, `GET /connections` and `GET /whoami`, then starts the event stream (section 2).
+
+The client is **connected** after any successful REST call or the stream's `ready` frame. A refused connection or unknown host sets it to disconnected, shows "Can't reach Switchboard at URL. Is switchboardd running?", and retries the whole load 1.5 s later, again and again. The sidebar shows a green or red dot with the error as its tooltip.
+
+Until the client is connected and has at least one provider and one project, the main window is covered by a first-run card: "Connecting to Switchboard…" (with the error and a **Connect to a server…** button), then "Add your first model" (opens Settings → Models), then "Create your first project".
+
+<!-- source: clients/desktop/src/backend.cpp:292-347, 495-512; clients/desktop/src/Main.qml:58-59, 152-200; clients/desktop/src/Sidebar.qml:38-45 -->
+
+### Health, whoami and versions
+
+| Call | Answer |
+|---|---|
+| `GET /api/v1/health` | `{"ok": true, "mode": "local", "version": "<build>", "api": <n>, "time": "<RFC 3339>"}` |
+| `GET /api/v1/whoami` | `{"version", "api", "arch", "updatable", "restartable", "url", "network"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, and how it's reached (below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it) |
+
+`network` is read-only (the network changes only from the server's shell, never through the
+API). Show it in the client's server screen (desktop: **Settings → Server → Network**):
+
+```json
+"network": {
+  "kind": "wireguard",
+  "primary": "http://10.8.0.1:7777",
+  "urls": ["http://10.8.0.1:7777"],
+  "machines": true,
+  "listeners": [
+    {"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true},
+    {"kind": "interface", "interface": "wg0", "port": 7777, "addresses": ["10.8.0.1:7777"],
+     "sources": ["10.8.0.0/24"], "up": true, "error": ""}
+  ]
+}
+```
+
+- `kind`: the `-network` label the setup gave (`local`, `tailscale`, `headscale`, `wireguard`,
+  `netbird`, `zerotier`, `nebula`, …; show an unknown one as it is), or inferred: `tailscale`
+  (main URL on `*.ts.net`), `local` (no public URL, or a loopback one), `mesh` (a mesh
+  listener, no label), `proxy` (anything else: a reverse proxy bound to the mesh). Desktop
+  names: Local only, Tailscale, Headscale, WireGuard, NetBird, ZeroTier, Nebula, Mesh, Reverse
+  proxy.
+- `urls`: every public URL, the main one (`primary`) first.
+- `machines`: `false` when the main URL is a loopback address, so other computers can't
+  join: say so where machines are added ("This server is reachable on its own computer only,
+  so other computers can't join it…").
+- `listeners`: the loopback one, then each mesh listener with its current addresses, the
+  networks it accepts connections from, whether it's up, and why not (`error`, for example
+  "waiting for the interface (it isn't there or has no address)" or "wg0 carries the default
+  route: …"). Show the error in red.
+
+Servers older than the network modes answer without `network`: hide the section.
+
+<!-- source: internal/api/api.go (whoami); internal/api/network.go (Network.Summary); internal/listen/status.go; internal/api/update.go:70-73; clients/desktop/src/ServerPane.qml -->
+
+Versions look like `0.1.0.r<commits>.g<commit>` (plus `.dirty`); the commit is always 7 characters. A higher `r` number is newer, within one repository. The desktop (built from the same repository as the server it carries) compares its own version with the server's:
+
+- Either one empty or `dev`: no comparison.
+- Equal: `same`.
+- Otherwise read the number after `r` in each. If either has none, or they are equal: `differs`. Else `app-older` or `server-older`.
+
+What the desktop offers (`serverUpdate`):
+
+| Comparison | Server | Offer | What the user sees |
+|---|---|---|---|
+| unknown or `same` | any | nothing | |
+| `app-older` | any | `app-older` | "This app is older than the server. Update it…" (no button) |
+| other | this computer, `restartable` | `restart` | "A newer version is installed on this computer. Restart the server…" + **Restart server** |
+| other | this computer, not restartable | nothing | |
+| other | remote, `updatable` | `update` | "The server runs an older version. Update it to this app's…" + **Update server** |
+| other | remote, not updatable | `package` | "…installed there by a package: update the package on the server." (no button) |
+
+`update`, `restart` and `app-older` also show a banner at the foot of the sidebar that opens Settings → Server.
+
+- **Update server** uploads the server binaries the desktop carries for the server's `arch` (`PUT /server/update/switchboardd`, then the CLI `swbctl` as `PUT /server/update/sbctl`, its old name, which servers from before the rename require and newer ones install as `swbctl`; raw bytes, 10 min timeout), sends `POST /server/update {"version": "<app version>"}`, then polls `/health` once a second, up to 90 times, until it reports that version. A client that doesn't carry server binaries has nothing to upload.
+- **Restart server** sends `POST /server/restart`, waits 1.5 s, then polls `/health` once a second, up to 60 times.
+
+The Android app is built from its own repository, so its `r` number says nothing about the server's. It compares the client API level instead: its own (`SERVER_API` in `core`) with the server's `api`. Either missing (an older server): no comparison. Equal: `same` ("Compatible with this server"). The app's lower: `app-older` (the same "This app is older than the server" notice, in the sidebar and Settings → Server). The app's higher: `server-older`.
+
+The API levels so far:
+
+| `api` | Since | What a client must handle |
+|---|---|---|
+| 1 | 2026-11-30 | (the first level) |
+| 2 | 2026-12-08 | `@model` in a chat other than the coordinator asks a **consult agent** instead of switching the chat's model (no `handoff` for it): threads carry `consult` (`handover`, `working`, `ended`); the events `consult`, `consult_ack`, `consult_changes`, `consult_freed`; `POST /threads/{id}/end-consult`; an ended consult refuses messages and un-archiving. See [Consult agents](#consult-agents). |
+
+<!-- source: clients/desktop/src/backend.cpp:358-491; clients/desktop/src/backend.h:103-115; clients/desktop/src/ServerPane.qml:81-114; clients/desktop/src/Sidebar.qml:95-115; scripts/version.sh; internal/api/update.go:217-243 -->
+
+### No tokens, on purpose
+
+The API has no accounts, passwords or tokens. The server listens on `127.0.0.1:7777` by default; other devices reach it only over the user's private mesh: through `tailscale serve` (HTTPS, tailnet only), or a listener bound to a mesh interface (Headscale without certificates, WireGuard, NetBird, ZeroTier, Nebula: plain `http` to the server's mesh address, which the mesh encrypts), or an SSH tunnel to its loopback port. Everything that can reach it is one of your own devices, so everything that reaches it may use and manage it. Agents can't reach it: their containers have no network, and their egress proxy refuses local, tailnet and mesh addresses. A mobile client doesn't open SSH tunnels.
+
+So a client sends no `Authorization` header. The one exception is not a client concern: pool machines use an `sbm_` token on `/machine/v1/`.
+
+<!-- source: internal/api/api.go (API.guard); cmd/switchboardd/network.go (netFlags.network); internal/api/machines.go (GET /machine/v1/binary); internal/core/machineapi.go -->
+
+### The cross-site guard
+
+Two checks protect the API from web pages open in a browser on the same device or tailnet:
+
+1. **Host allowlist** (`HostGuard`). The `Host` header (port removed, brackets removed, lower-cased) must be `localhost`, the host of one of the server's public URLs, or, on a server started with today's flags only, any IP address literal or a name ending in `.ts.net`. On a server with the newer network flags (`-listen-iface`, `-allow-cidr`, `-network`, more than one `-public-url`) the list is strict instead: `localhost`, loopback addresses, the public URLs' hosts and the mesh listeners' current addresses; no `*.ts.net`, no other IP. Anything else gets HTTP 421 "unknown host". This stops DNS rebinding. `X-Forwarded-*` headers are ignored.
+2. **Requests from web pages** (`guard`). A request that changes something (any method other than `GET` and `HEAD`) is refused with HTTP 403 `{"error": "requests from web pages aren't accepted"}` when it carries an `Origin` header that isn't one of the server's own public URLs (or, with the newer flags, a mesh listener's `http://<address>:<port>`; compared case-insensitively, trailing `/` ignored; `Origin: null` is refused), or `Sec-Fetch-Site: cross-site` or `same-site`.
+
+What this means for a mobile client:
+
+- **Must:** connect with the server's real name or IP, as one of its URLs in `whoami.network.urls` gives it, so the `Host` header passes (your HTTP library does this when you use the URL as given). A mesh name the server doesn't list gets 421 on a server with the newer flags: use its mesh IP address.
+- **Must not:** send an `Origin` header on writes, unless it is exactly the server's public URL. Must not send `Sec-Fetch-Site: cross-site` or `same-site`. A native HTTP stack (OkHttp, `HttpURLConnection`) sends neither. A WebView calling the API from page JavaScript would, and its writes would be refused: call the API from native code.
+- `Sec-Fetch-Site: same-origin` or `none` is accepted.
+
+<!-- source: internal/api/network.go (Network.HostGuard, hostAllowed, ownOrigin); internal/api/api.go (API.guard); cmd/switchboardd/main.go (http.Server) -->
+
+### Protections the client must keep
+
+Agent-written content (markdown, file names, links, HTML artifacts, media) is untrusted: an agent may be steered by a prompt injection. The desktop enforces the following, and a client must keep the same protections.
+
+| Protection | Desktop rule |
+|---|---|
+| Only the daemon's blobs are fetched | Every network request the UI layer makes (images, markdown resources) goes through a guarded network manager. It allows only `GET` to the same scheme, host and port as the server, with no user info, no query, a path starting `/api/v1/blobs/` and no `..`. Anything else is answered with an empty `data:,` URL. Without this, a remote image in agent markdown would be fetched with no click (an exfiltration channel around the project's network policy), and agent text could call the daemon's other routes. |
+| No redirects | Both the API client and the guarded manager use a manual redirect policy: a 3xx is never followed. |
+| Agent markdown loads nothing | Markdown is parsed GitHub-flavoured with raw HTML off. Every image, in any markdown form, is replaced by a link `▣ <file name>` (or `▣ image`) to its source. |
+| Links leave the app only if safe | `artifact:` links open an artifact (section 4). Otherwise only `http`, `https` and `mailto` open, and only with no user info (`user:pass@host`) in the URL: such links are refused with "Not opening this link from agent content: URL" (they disguise where a link goes). A `mailto` link loses its query, so no prefilled mail. |
+| Agent text is plain text | Titles, file names, tool output, questions, approval details and errors are always shown as plain text, never markup. |
+| Opening files is limited | A file opens in the system's default app only if its extension is inert: `png jpg jpeg gif webp bmp pdf txt md csv log json`. Anything else (an `.html`, `.desktop`, `.jar`) is saved to the cache and its folder shown, so the user decides. |
+| SVG is a file (mostly) | In messages the user sent and in the composer, only `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/bmp` are shown as pictures; SVG is markup and is shown as a file chip. An agent's `media` event is different: any `image/*` type, SVG included, is drawn inline (SVG at its own size). |
+| Video waits for a tap | Nothing is fetched or decoded until the user taps play; then the blob is downloaded to the cache and played from there (the media player fetches outside the network guard). |
+| HTML and diagrams run sandboxed | HTML and mermaid artifacts render in an off-the-record web view with all traffic sent to a proxy that doesn't exist, a request interceptor allowing only `data:`, `about:` and the internal page scheme, and a content security policy (`default-src 'none'`, inline scripts only and no `eval`, `img-src data:`, no connections, workers, objects, forms, frames or base URL). No WebGL, storage, popups, clipboard, permissions, file or JS dialogs. A page with `<meta name="switchboard-theme">` in its head gets the theme as `--sb-*` CSS variables (and `data-sb-theme` on `<html>`) and the theme's background; a theme change is pushed into the open page without a reload (one way: there is no bridge back). Other pages show on white. A link the page tries to open is only offered: "The page wants to open: URL" with **Open in browser**, which goes through the link rules above; an `artifact:` link opens that artifact, on a click only (a script's own navigation to one is dropped). |
+| GitHub setup link | The URL from `POST /connections/github` is opened only if it is `https` or on the server's own host. |
+
+The server adds its own layer: blobs are served with `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`.
+
+<!-- source: clients/desktop/src/netguard.h:7-31; clients/desktop/src/main.cpp:56-62; clients/desktop/src/backend.cpp:29, 1116-1128, 1271-1317; clients/desktop/src/markdown.cpp:19-26, 101-112; clients/desktop/src/Ui.qml:44-48; clients/desktop/src/MessageDelegate.qml:723-758; clients/desktop/src/previewsandbox.cpp:13-103; clients/desktop/src/SandboxView.qml:1-73; clients/desktop/src/ArtifactPanel.qml:107-127; internal/api/api.go:586-602 -->
+
+## 2. The event stream
+
+### Opening it
+
+```
+GET /api/v1/stream?since=<last event id>
+Accept: text/event-stream
+```
+
+| Parameter | Meaning |
+|---|---|
+| `since` | Replay stored events with an id greater than this first. `0` replays everything. |
+| `Last-Event-ID` header | Same as `since`, and wins over it when both are sent. The desktop doesn't send it. |
+| `project` | Only events of this project. The desktop doesn't use it: it streams every project, because the sidebar shows all of them. |
+
+The server replays stored events in pages of 1000, then sends a `ready` frame, then live events as they happen. A `: ping` comment comes every 20 s. If the subscriber fell behind, the server replays from the database before sending more, so no stored event is lost.
+
+<!-- source: internal/api/api.go:1009-1078 -->
+
+### Frame format
+
+A stored event:
+
+```
+id: 1234
+data: {"id":1234,"project_id":"pj_0a1b2c3d4e","thread_id":"t5f6a7b8c9d","type":"status","payload":{"status":"running"},"ts":1764331200000}
+
+```
+
+An ephemeral event (streamed text, tool progress, stats, build output) has no `id:` line, `"id": 0`, `"ts": 0`, and `"ephemeral": true`. It is never stored and never replayed.
+
+After the replay:
+
+```
+event: ready
+data: {"last":1234}
+
+```
+
+The event envelope:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | integer | Increasing event id; `0` for ephemeral events |
+| `project_id` | string | The project, or `""` for server-wide events |
+| `thread_id` | string | The chat, or `""` for project-level events |
+| `type` | string | See the table below |
+| `payload` | object | Depends on `type` (may be `null` for `machines`) |
+| `ts` | integer | Unix milliseconds; `0` for ephemeral events |
+| `ephemeral` | boolean | Present and `true` only for ephemeral events |
+
+Secret values of the project are masked in every payload before it is stored or sent.
+
+<!-- source: internal/api/api.go:1027-1033, 1053; internal/store/store.go:910-932; internal/core/engine.go:135-163 -->
+
+The desktop's parser buffers bytes, splits on a blank line (`\n\n`), and reads `event:` and `data:` lines in each block (several `data:` lines are joined). A `ready` block marks the client connected. Every other block with data is parsed as JSON and handled. The request has a 45 s transfer timeout: with a ping every 20 s, 45 s of silence means the connection is dead.
+
+<!-- source: clients/desktop/src/backend.cpp:1346-1408 -->
+
+### Starting and resuming
+
+The first time:
+
+1. `GET /api/v1/last_event` → `{"id": N}`: the newest stored event.
+2. `GET /api/v1/threads`: every chat of every project, each with `pending` (undelivered messages).
+3. Open the stream with `since=N`, so the replay applies on top of the snapshot, in order.
+
+Merging the chat list with what the stream already said: a chat whose local `updated` is newer than the snapshot's keeps the local copy, and the local `unread` flag is kept.
+
+The client remembers the highest `id` it has seen. When the stream ends for any reason it reopens 1.5 s later with `since=<highest id>`, so no stored event is missed. Ephemeral events sent while it was disconnected are gone, but each streamed message ends with a stored `assistant_text` or `reasoning`, and each tool with a stored `tool_call`.
+
+<!-- source: clients/desktop/src/backend.cpp:27-38, 514-540, 643-665, 1361-1371, 1410-1413; internal/api/api.go:330-364 -->
+
+### Loading a chat's history
+
+When the user opens a chat:
+
+1. `GET /threads/{id}` → `{"thread", "todos", "stats", "placement", "start"}`: the chat, its todo list, its context stats (when known), why it runs where it does (when placed), and the step of a start under way (only while it starts: section 4, "Start steps").
+2. `GET /threads/{id}/events?last=500`: the chat's newest 500 stored events, oldest first. The chat opens at its end with them; when the transcript is scrolled to within a screen of its top, `GET /threads/{id}/events?last=500&before=<oldest id held>` reads the 500 before, and so on until a page has fewer than 500. A view the pages so far don't fill (a stopped agent's status events make no rows) reads the next one at once, and a coordinator's chat is read back to the user's last message, since its plan is the helpers started after it. Each page joins the held events and the transcript is built again from all of them (rows join across a page's edge: a run of steps, a card and its later status), and the view keeps its place: it notes the rows in sight before (`historyExtending`) and finds them again by the event that made each row (`ChatModel.rowOf`). Small dots at the top (`historyOlderLoading`) show a page on its way; `historyOlder` says there's more. The tidy view adds `lean=1`: `tool_call` events come without `output` and `reasoning` events without `text`, which it never shows (for a long coordinator chat, about a fifth of the bytes). JSON answers are gzip-compressed when the request accepts gzip (Qt's network access does, and unpacks them). For the Switchboard project's coordinator (7,154 events), opening it read 3.6 MB (950 KB compressed) in two calls, 2.2 to 3 s over the tailnet; its newest page is 240 KB (65 KB compressed, 0.2 s). A server from before `last=` answers with the chat's first 5000 events: the app then reads the rest with `since=<last id of the page>` while pages have 5000, as before, and holds the whole history.
+3. While the history loads, live events for this chat are buffered and applied after it. Events are de-duplicated by id: an event whose id isn't greater than the newest one shown is dropped.
+4. **Copies of opened chats.** The desktop keeps what it read of the last 16 chats opened (the pages so far; lean in the tidy view). Every stored event the stream brings for one of them joins its copy, made lean the same way (the stream brings every stored event in order, resuming after a reconnect from the last id seen, so a copy has no gaps). Opening such a chat again shows its copy at once, then asks `GET /threads/{id}/events?since=<newest id of the copy>` (with `lean=1` in the tidy view) and merges anything the copy lacked by id. A deleted chat's copy goes with it, a deleted project's chats' copies go, and every copy goes when the view is switched. `historyLoading` is true only while a chat with no copy loads: the empty-chat welcome waits for it, and once it has lasted 150 ms the transcript shows a skeleton (a few message shapes, breathing; it fades in and out), so a quick load shows nothing in between.
+5. After loading, nothing is marked streaming any more. If the chat isn't `running` or `starting`, any open work row is closed.
+6. If loading fails and rows are already on screen, they stay.
+
+The desktop also fetches `GET /threads/{child}` for each agent of the opened chat that isn't archived and whose todos it doesn't have yet, so agent cards show progress at once.
+
+Switching **Show every tool call and thought** reloads the open chat's history in the other view (in full: the debug view isn't cached).
+
+<!-- source: clients/desktop/src/backend.cpp:59-71, 124-138, 904-968; clients/desktop/src/chatmodel.cpp:69-87, 320-326; internal/api/api.go:391-403, 436-444 -->
+
+### Project-level and server-wide events
+
+Some events have no chat: `project`, `build`, `build_log`, `project_mcp`, `mcp_auth`, `pulls`, a user's `artifacts_deleted`, and a user's `memory_write` (an edit or delete in the memory view) carry only `project_id`. `machines`, `connection`, `mcp_servers`, `inbox_resolved` and `project_deleted` carry neither. The desktop ignores `build`, `build_log`, `artifact`, `artifacts_deleted`, `pulls` and `pr_status` of a project that isn't open (for `pr_status`, only its project-level reload: the chat's own transcript still takes it).
+
+The server also offers `GET /projects/{id}/events?since=` (5000 at a time) and `GET /projects/{id}/last_event`. The desktop doesn't use them.
+
+<!-- source: clients/desktop/src/backend.cpp:1521-1522; internal/api/api.go:365-381 -->
+
+### Event types
+
+There are 60 event types: 49 from the control plane (48 emitted now, and `relayed` from older servers only) and 11 more relayed from the chat's runner. (The runner also sends `session`, which the server stores on the chat and doesn't emit.) "Stored: no" means ephemeral.
+
+In the last column, **state** is what the desktop updates, **tidy** is the default transcript and **debug** is the transcript with **Show every tool call and thought** on. Where only one transcript is named, both views show the same.
+
+<!-- source: internal/core/ctl.go:152-208, 297-301; runner/main.ts:170-226, 260-379 -->
+
+#### From the runner (the agent's turn)
+
+| Type | Stored | Payload | What the desktop does |
+|---|---|---|---|
+| `run_started` | yes | `mail_ids`, `compact` (true: a compaction the user asked for, `/compact`), `queued` (newer servers: the `user_message` events still Queued after the turn took its messages) | Server sets status `running`. Transcript: closes the open work row; live, sets the Queued bubbles (section 4, "Queued messages"). Clears the chat's agent stage. |
+| `run_finished` | yes | `stop_reason`, `usage`, `compact` | Server sets status `idle` (after a compaction: the status the chat had). Transcript: closes the open work row. Clears the activity line. |
+| `assistant_delta` | no | `message_id`, `text` | Appends `text` to the assistant row with that `message_id` (creating it), marked streaming. Clears the activity line and agent stage. |
+| `assistant_text` | yes | `message_id`, `text` | Final text of that row; streaming ends. Dropped (and its row removed) if it equals a compaction summary. Tidy: a short line whose next stored row in the turn is the agent's own tool call becomes narration in the work row (section 4, "Narration"); a row is found by `message_id` until it folds. In another chat: marks it unread. |
+| `reasoning_delta` | no | `message_id`, `text` | Activity: "Thinking". Tidy: the work row shows "Thinking" (the text is never shown). Debug: appends to a reasoning row. |
+| `reasoning` | yes | `message_id`, `text` | Tidy: widens the work row's time span. Debug: final text of the reasoning row. |
+| `tool_progress` | no | `id`, `title`, `kind`, `status`, `input` | Activity and agent stage from `kind` and `title`. Tidy: a step in the work row. Debug: a tool row, status `running`. |
+| `tool_call` | yes | `id`, `title`, `kind`, `status` (`completed` or `failed`), `input`, `output`; for a shell command (`kind` `execute`) also `exit` (integer, or `null` when stopped) and `timed_out` (optional); `stopped` (optional); `tree`, `head`, `tree_changed`, `tree_more`, `tree_skipped` (the work tree's fingerprint: the server's, clients ignore them) | Tidy: a step in the work row. Debug: the tool row's final status and output. |
+| `todo_update` | yes | `items`: `[{content, status, priority}]` (at most 200 items, 500 bytes each) | Replaces the chat's todo list (plan panel, agent card progress). No transcript row. |
+| `start_hook` | yes | `ok`, `code`, `output` | When `ok` is false: an error row "Start hook failed:" with the output. Otherwise nothing. |
+| `runner` | yes | `state`: `agent_exited`, `resumed`, `fresh_session` or `ready` (`cleared` never reaches clients: it becomes `context_cleared`); `ready` carries `repos`, `server_ms`, `prepare_ms`, `workspace_ms`, `hook_ms`, `agent_ms`, `runner_ms` (each may be missing) | `fresh_session`: a system line "The agent's session couldn't be restored; it continues from a summary of this chat." `ready`: a system line with a clock icon, "Ready in 4.0 s: repositories 1.2 s, checkout 0.6 s, start script 1.1 s, agent 0.9 s": the total is `server_ms + runner_ms`; repositories (`prepare_ms`) and checkout (`workspace_ms`) only when `repos` > 0, start script only with `hook_ms`, agent with `agent_ms`; a time is "N.N s" under 10 s (at least 0.1 s), whole seconds under a minute, else "M min S s" ("M min" on the minute). A warm start's (ahead of any message) isn't sent. Others: no rendering. |
+| `error` | yes | `message` (also sent by the server, below) | An error row with the message. |
+
+<!-- source: runner/main.ts:174-274, 309, 343-372, 396, 427-433, 570-631; internal/core/ctl.go:227-362, 663-688; clients/desktop/src/backend.cpp:3029-3061; clients/desktop/src/chatmodel.cpp:1151-1302, 1699-1712 -->
+
+#### From the control plane
+
+| Type | Stored | Payload | What the desktop does |
+|---|---|---|---|
+| `agent_message` | yes | `from`, `to`, `text`, `kind` (`task` on an agent's first message; absent on older ones), `run_line` (a report's, optional), `files` (names of the user's files passed on with it, optional), `run_brief` (the server's, clients ignore it) | Emitted to both chats. State: if `to` is this chat and it isn't working, its `pending` count goes up. Default (tidy) view: unless `kind` is `task` or it is the chat's **own report** (`kind` `report` and `from` equal to the event's `thread_id`), no card: it's a step of the current work row (`message` count +1, `steps` +1; stage "Hearing back from an agent" for a report, else "Messaging between agents"), and a `switchboard_send_message` tool call adds no step of its own; the summary says "N message(s) between agents" after fetched pages. A `switchboard_report` tool call (tidy) makes no row and joins none (live it comes before the report's card, from history after it). Debug view, a task, and the chat's own report (both views; a dim line may follow it, see "Narration"): a message card "sender → recipient" (by agent title), plus " · report" when `kind` is `report`; under it, when the event has `run_line`, that line (markdown, small, muted, with the `square-terminal` icon), also while folded; when it has `files`, "With a.docx, b.png" (small, muted, `paperclip` icon), also while folded; markdown body, folded to 4 lines when 400 characters or more, tap to unfold. |
+| `answer` | yes | `id`, `question`, `text` | Reloads the inbox. The question's card shows the answer; with no card, a system line "You answered: …". |
+| `approval` | yes | Push or PR: `id`, `action` (`push_branch`, `open_pull_request`), `repo`, `branch`, `title`, `chat_branch`, `commit`. Ask mode: `id`, `action: "tool"`, `title`, `kind` (`edit`, `execute`), `detail`. Skill: `id`, `action: "skill_save"`, `name`, `description`, `arguments`, `body`, `exists`, `overrides`. Connected tool: `id`, `action: "mcp_call"`, `server_id`, `server_name`, `server` (slug), `tool`, `title`, `args` (an object), `destructive` (a boolean), `automation` (`{id, name, allow_mcp_ask}` or `null`); the inbox item's body has `args` and `destructive` as strings instead | Reloads the inbox. An approval card, a skill approval card for `skill_save`, or a connected tool approval card for `mcp_call` (section 4). |
+| `approval_resolved` | yes | `id`, `approved`, `action`; for `mcp_call` also `outcome` (`done`, `failed`, `stale`, `declined`), `server_name`, `tool` | Reloads the inbox. The card shows Approved/Allowed or Denied; a connected tool call's card shows its outcome (section 4). |
+| `archive_deleted` | no | `deleted` (how many chats), `skipped`: `[{id, reason}]` | Sent when a bulk delete of archived chats has run. When some weren't deleted after all, a toast: "An archived chat wasn't deleted: reason" or "N archived chats weren't deleted: they changed meanwhile, or failed". |
+| `artifact` | yes | `id`, `title`, `kind`, `version`, `action` (`created`, `updated`), `by` (a chat id or `user`) | Reloads the project's artifact list. If that artifact is open and `by` isn't `user`, reloads it. Transcript: one card per artifact, updated in place. |
+| `artifacts_deleted` | yes, unless the user deleted them (then no chat and not stored) | `ids`, `titles`, `count`, `reason`, `by` | Reloads the list; closes the open artifact if it was deleted. Transcript: "Deleted an artifact" or "Deleted N artifacts", plus ": reason"; the titles as detail; their cards stay, marked deleted. |
+| `build` | yes | `status`: `building`, `ready` (`hash`, `image`, `seconds`) or `failed` (`error`) | Reloads the open project (its build status and log). |
+| `build_log` | no | `text`: one line | Appended to the open project's build log (kept to the last 30,000 characters once over 40,000), published at most every 150 ms. |
+| `chat_done` | yes | `chat`, `by` (`user` or an agent's chat id) | Emitted to the chat and to its parent. In the parent: the agent card shows "Done · container and files freed". In the chat itself: "Marked done by you: the container and its files were freed" or "Marked done: …". |
+| `chat_stats` | no | `model`, `context`, `limit`, `known`, `output`, `tps`, `ttft_ms`, `compactions`, `breakdown` (object: ≈ per-category tokens + the cache split, omitted when unavailable), `compact_at`, `compact_kind` | For the open chat: the context gauge and its hover panel (see [Context gauge](#context-gauge)). |
+| `connection` | no | `kind`, `id` (when known) | Reloads Git connections. |
+| `container` | yes | `state` (`started`, `exited`, `paused`), `image`, `machine`, `reason` | No rendering on desktop (deliberately: the status pill and the start's steps already say it, `start_phase`). |
+| `context_cleared` | yes | none | A centred system line with the eraser icon: "Context cleared: the agent starts afresh from here" (section 4, "The `/` picker: actions"). Every row before it is removed (live) or never built (history): the chat shows from its newest clear on, and the history client stops reading older pages at it. An event from before it that arrives again (same or lower id) isn't shown. |
+| `context_refreshed` | yes | `from`, `limit` | A centred system line with the `refresh-cw` icon: "Context refreshed at Nk tokens: the coordinator continues from the project's current state and your recent messages" (N is `from` / 1000; without `from`: "Context refreshed: the coordinator continues…"). |
+| `context_compacted` | yes | `from`, `limit`, `summary` | A compaction line (section 4). |
+| `egress_blocked` | yes | `host`, `reason` | An error row "Network blocked: host (reason)". |
+| `error` | yes | `message`, `kind` (`retention` for archive clean-up notices) | An error row. |
+| `handoff` | yes | `from`, `to`, `reason` (`rate_limited` or empty) | Reloads all chats. A system line "Switched model: a → b" or "Rate limited: switched model a → b" (the part after the last `/` of each model id). |
+| `interrupted` | yes | `by` (`user`), `events` (the `user_message` events waiting) | The user's Send now stopped the agent's step: a system line "Interrupted: the agent reads your message now" (icon `zap`). The bubbles stay Queued until the next turn starts. |
+| `interjected` | no | `mail_ids`, `kinds` (each message's mail kind: `user`, `agent`, `report`, …), `events` (newer servers: the `user_message` event ids of the user's messages among them) | With `events`: those bubbles lose "Queued" and get the mark below. Without (older servers): for each `user` in `kinds`, the newest of your bubbles not marked yet gets a small muted "✓ Reached the agent mid-task" under it (a check icon), in both views; no row of its own, so a run of steps stays one line. Other agents' messages have rows of their own. Live only (not stored), so the mark is gone after a reload. |
+| `inbox_resolved` | no | `id` | The server closed an inbox item itself (a sign-in item when its server signs in again; a question its agent closed with `close_question`, or still open when its chat was stopped or marked done: answered, with an empty `answer`). Reloads the inbox and the connected tool servers. |
+| `machines` | no | none | Reloads the machine list (one load at a time, one more after). |
+| `models` | no | `provider_id` | A model's capability test began or ended (often the server's own, in the background): reload the models (`GET /models`), whose `untested` and `testing` flags change. |
+| `mcp_auth` | yes | `id` (inbox item), `server_id`, `server_name`, `reason` | Project-level. Reloads the inbox and the connected tool servers (section 4, "Needs you"). |
+| `mcp_call` | yes | `server` (slug), `server_id`, `server_name`, `tool`, `policy` (`allow`, `ask`, `automation`, `off`), `outcome` (`ok`, `tool_error`, `refused`, `declined`, `failed`, `unknown`, `stale`), `ms`, `approval_id` | Debug: a system line with the plug icon, "Jira · getJiraIssue · 412 ms", plus " · " and the outcome when it isn't `ok` ("the tool reported an error", "refused", "declined", "not run: the tool changed", "no answer in time", "failed"). With `policy` `automation` the line also shows in the tidy view, ending " · ran without asking: this automation may". |
+| `mcp_servers` | no | none | Reloads `GET /mcp/servers` (Settings → Connections → Connected tools, and the names the transcript uses for "Using Jira"); an open project's Connected tools reloads `GET /projects/{id}/mcp` too (a server's Everywhere switch changes what it gets). |
+| `advice` | yes | `situation` (`plan`, `stuck`, `asked`), `question`, `advice`, `model`, `ms` | An advisor card, in both views (never folded into the steps): a sparkles avatar; "Consulted the advisor on its plan" / "…: stuck" / "…, as asked"; the advisor model's label and the seconds it took; the question in italics (two lines folded); the advice as rendered markdown, selectable, folded to about 96 px with **Show all advice** / **Show less** when longer. |
+| `media` | yes | `sha`, `mime`, `name`, `size`, `caption`; an agent's file forwarded to the main chat also has `from` (the agent's chat id), `role`, `title` | A media row: picture, video or file chip, with the caption under it. With `from`: one row per run of consecutive files from that agent (the row must be the last one: live, a streamed step between two files splits them, while a reload, which has no streamed steps, may merge them), headed by the agent's avatar and "Screenshot from TITLE" / "Screenshots from TITLE" (every file a picture) or "File from …" / "Files from …" (TITLE: the agent's current title, else `title`, else `role`); tapping the heading opens the agent's chat. Below it, the files as the attachment grid, aligned left, at most 520 px wide, then each caption (prefixed with the file name when there are several). |
+| `memory_write` | yes | `path`, `reason` (`deleted` for a user's delete), `by` | Refreshes the memory view if it's open and not being edited. In a chat: a system line "Saved to memory: path" with the reason. |
+| `permission` | yes | `request`, `decision: "allow"`, `mode: "auto"` | A record of a tool request allowed automatically. No rendering on desktop (deliberately: nothing happened that needs you). |
+| `project` | yes | the project | Adds or renames it in the list. If it's the open project: refreshes its settings, retries opening its main chat if that had failed. |
+| `project_deleted` | yes (newer servers; older ones: no) | `id` | Drops its chats; reloads everything (another project opens). Stored, so an app that reconnects hears it in the replay. |
+| `project_mcp` | no | `server_id` | Project-level. If that project's settings are open, reloads `GET /projects/{id}/mcp` (its switches, policies, or its own servers changed). |
+| `pr_status` | yes | the request: `thread_id` (the agent's chat), `repo`, `number`, `url`, `title`, `kind`, `branch`, `base`, `state` (`open`, `merged`, `closed`), `draft`, `checks` (`passing`, `failing`, `pending`, `none`, `unknown`), `conflict`, `reviews`, `changes_requested`, `head_sha`, `checked` (Unix ms) | Emitted to the agent's chat and its coordinator's. State: reloads the project's requests (the Pull requests panel), once for a burst. Transcript: updates that request's Git cards in place (section 4, "Pull request cards and the Pull requests panel"); never a row of its own, and nothing when there's no card. |
+| `pull_request` | yes | `repo`, `number`, `title`, `url`, `kind` (`pull_request`, `merge_request`), `base`, `branch`, `exists`, `draft`; in the coordinator's chat also `from` (the agent's chat) | A Git card "Opened pull request #N" or "Updated merge request #N" with the repository and title, the request's status chips, and in the coordinator's chat "by" and the agent's title; **Open** goes to `url` (section 4). |
+| `pulls` | no | `project` | Project-level: the project's list of requests changed. If it's the open project, reloads `GET /projects/{id}/pulls` (once for a burst). |
+| `pushed` | yes | `repo`, `branch`, `commit`, `url` | A Git card "Pushed branch to repo"; **Open** goes to `url`. |
+| `question` | yes | `id`, `text`, `ask`: `{kind, options, allow_other}` | Reloads the inbox. A question card (section 4). In another chat: marks it unread. |
+| `rate_limited` | yes | `provider`, `retry_after` (seconds) | A warning line "provider is limiting requests; retrying in N s". |
+| `relayed` | yes | `to` | Not emitted any more (older servers only). Show nothing. |
+| `schedule_ran` | yes | `schedule`, `child` | (Older transcripts.) In the main chat: "Scheduled run started: name"; tap opens the new chat. |
+| `automation_ran` | yes | `automation`, `name`, `child`, `run` | In the main chat: a calendar-clock row "<name> started" + **Open chat**; the name opens the automation. |
+| `automation` | yes | `action`, `automation`, `by`, `reason`, `run`, `notify` | Updates the automations list. `notify: true`: a toast with the name and the run's outcome. In an agent's chat, `paused` shows "Paused <name>" + **Resume** and `deleted` "Deleted <name>" + **Restore** (`POST /automations/restore` with the event's `automation`). All text plain. |
+| `automation_notice` | yes | `id`, `automation`, `name`, `error` | Reloads the inbox ("Automation couldn't start: <name>", opening the automation). |
+| `skill_deleted` | yes | `name` | Project-level. Reloads the skill list (picker, Skills tab) if it's the open project. |
+| `skill_saved` | yes | `name`, `description`, `by`, `action` (`created`, `updated`), `overrides` | Reloads the skill list if it's the open project. In the chat that saved it (an agent's approved save): a system line "Skill added: /name" or "Skill updated: /name" with the description. A user's save has no chat. |
+| `start_phase` | no | `phase` (`machine`, `image`, `sending`, `repos`, `pulling`, `workspace`, `agent`; empty: the start ended), `since` and `began` (Unix ms: this step's start and the start's), `remote`, `machine` (its name), `built` (the image step is a build), `done` and `total` (`pulling`: layers), `image_built` (this start built the image), `took` (ms each finished step took, by step) | The open chat's start, step by step (section 4, "Start steps"): kept on the chat as `start` (removed when `phase` is empty, and on any `status` but `starting`). |
+| `status` | yes | `status`: `idle`, `starting`, `running`, `done`, `stopped`, `error`; `pending` (any status but `running`/`starting`; newer servers only): the chat's messages still waiting; `queued` (newer servers): the `user_message` events still Queued ("Queued messages") | Updates the chat's status and `updated` (from `ts`). `running` resets `pending` to 0; any other status with `pending` sets it to that (the app's own count misses a turn that ends before it runs, which would leave the chat queued for good; an older server sends none, and the app's count stays). Any status other than `running`/`starting` ends streaming, closes the work row and clears the activity line. |
+| `pending_spawn` | yes | `action` (`added`, `started`, `dropped`), `id`, `role`; `model`, `task` (added), `child` (started), `reason`, `by` (`user` or the coordinator's chat id) (dropped) | State: reads `GET /api/v1/pending-spawns` again (once for a burst) and rebuilds the sidebar's pending rows (section 4, "The sidebar"). Nothing in the transcript. |
+| `timer` | yes | `action` (`set`, `fired`, `cancelled`, `moved`, `ended`), `timer` (`id`, `note`, `due` Unix ms, `every_s` (0: once), `fires`, `max_fires`, `expires`), `by` (`cancelled`: `agent`, `user` or `stop`) | A system line with the alarm-clock icon: `set` "Timer set: in 30m — «note»" (repeating: "in 30m, then every 10m"); `fired` "Timer fired — «note»"; `cancelled` "Timer cancelled" (`by` `user`: "You cancelled a timer"; `stop`: "Timer cancelled: chat stopped"); `moved` and `ended` nothing (nor an action the app doesn't know). The note is shown in the « » quotes, on one line (whitespace collapsed), as plain text (the agent's words: never markdown, never a link). The `set` line's "in 30m" is `due` minus the event's `ts` (to the nearest minute, the words of the timers chip, section 4), so the line from history reads as it did live; "every" is `every_s`. State: reads `GET /threads/{id}/timers` again when the event is for the open chat (once for a burst; the header's timers chip, section 4). |
+| `subagent_finished` | yes | `child`, `role`, `title` | The agent's card shows "Reported back"; with no card, a line "Agent reported back: title". In another chat: marks it unread. |
+| `subagent_started` | yes | `child`, `role`, `title`, `model`, `task`, `grant`: `{push, pr}` (the user's permission passed on with the task), `price` (may be empty) | An agent card (section 4). |
+| `thread` | yes | the chat (`id`, `project_id`, `parent_id`, `kind`, `role`, `title`, `model_id`, `status`, `branch`, `session_id`, `created`, `updated`, `archived`, `machine_id`, `done_by`, `disk`) | Replaces the chat, keeping the local `unread` and `pending`; if the local copy has a newer `updated`, keeps its `status` too. Rebuilds the sidebar. Sent after every change to a chat's fields, a rename (`PATCH` `title`) and a model switch (the user's, an @mention's or a fallback) included. |
+| `thread_deleted` | yes (newer servers; older ones: no) | `id` | Drops the chat. If it was open, opens the project's main chat. Reloads the inbox. Stored, so an app that reconnects hears it in the replay. |
+| `review_changed` | no | any of `comment`, `state`, `deleted`, `discarded`, `reanchored` | If it's the open chat: reload `GET /threads/{id}/review`. |
+| `review_reply` | yes | `comment`, `reply`, `repo`, `path`, `side`, `line_start`, `line_end`, `text`, `resolved`, `about` | Transcript: a "Replied on [file:line chip]" row (agent side) with "Resolved" when `resolved`, the comment's first line quoted, and the reply as markdown. If it's the open chat: reload its review comments. |
+| `user_message` | yes | `text`, `grant`: `{push, pr}`, `attachments`: `[{sha, name, mime, size}]`, `skill` (the skill's name when the message started with `/name`), `review` (a code review), `reply_to` (a reply in a review thread), `queued` (true: the chat was in a turn, so the message waits for its current step) | State: if the chat isn't working, `pending` goes up. Live with `queued`: the bubble is **Queued** (below, "Queued messages"); from history the flag is ignored (the chat record's `queued` says which still wait). Transcript: the user's bubble, with its files above it and a skill chip when it ran a skill. With `review`: a "Code review · N comments" card instead of the bubble (section 4). With `reply_to`: "Reply on [chip]" above the bubble. With either, reload the open chat's review comments. |
+| `warning` | yes | `message` | A notice on a chat, for example: a repository couldn't be updated from upstream when the chat started or began a turn (it may work from older commits; once per chat until the remote answers again), or OpenRouter refused a request for lack of credits (at most once a minute). A system line with the `warning` icon (yellow triangle) and the message. |
+
+**After a reconnect** (every `ready` after the first: a timeout, a sleep, the server restarted) both apps read `GET /threads`, `GET /inbox` and `GET /projects` again. The chat list is merged as at start (a chat the stream told a newer `updated` of keeps its `status`, `updated` and `pending`; the rest is the list's), and a chat the app knew before asking that the list no longer has is dropped as on `thread_deleted` (one created while the list was on its way stays). Opening a chat whose `GET /threads/{id}` answers 404 drops it too. This covers an older server's unstored `thread_deleted` and a replay that started after it. The inbox is read one load at a time, one more after, so two answers can't land out of order.
+
+<!-- source: internal/core/tools.go:222, 278, 291, 319, 342, 390, 483, 526-545, 579, 606, 632; internal/core/permissions.go:27, 45, 82, 88; internal/core/artifacts.go:49-51; internal/core/cleanup.go:295, 371; internal/core/net.go:241; internal/core/env.go:170-193, 580, 614; internal/core/retention.go:115-139, 342-345; internal/core/skills.go:520-521, 553, 685-686, 694; internal/core/titles.go:88, 115; internal/core/done.go:137, 153, 161, 306, 329-333; internal/core/runtime.go:215, 285, 317, 663, 900, 916, 950, 995, 1070; internal/core/stats.go:13-22, 96, 112; internal/core/upstream.go:81, 138-143, 312, 365-374, 429; internal/core/machineapi.go:220, 264; internal/core/machines.go:506; internal/core/usage.go:73; internal/core/schedules.go:63-66; internal/core/ctl.go:40, 238; internal/api/api.go:563, 697, 704, 886, 923, 999; internal/api/machines.go:82, 105; internal/store/store.go:602-620; clients/desktop/src/backend.cpp:1418-1600; clients/desktop/src/chatmodel.cpp:404-588; timer: clients/desktop/src/chatmodel.cpp:247-267, 743-763; clients/desktop/src/backend.cpp:84-96, 2846-2848; clients/desktop/src/MessageDelegate.qml:801-803 -->
+
+A thread's `status` can be `idle`, `starting`, `running`, `done`, `stopped` or `error`.
+
+## 3. REST calls
+
+All calls are under `/api/v1`, take and return JSON (`Content-Type: application/json`), and answer errors as `{"error": "message"}`: HTTP 404 for "not found", 409 for "version conflict", 400 for anything else, unless noted. Successful commands without data answer `{"ok": true}`. The desktop gives each call a 60 s timeout (10 min for `/models/test`).
+
+<!-- source: internal/api/api.go:36-50, 1082-1109; clients/desktop/src/backend.cpp:317-347 -->
+
+### Trying it with curl
+
+curl sends no `Origin` or `Sec-Fetch-Site` header, so it passes the cross-site guard just as a native mobile client does. Ids look like `pj_0a1b2c3d4e` (project), `t5f6a7b8c9d` (chat), `ib_…` (inbox item), `ar_…` (artifact).
+
+```bash
+S=https://box.your-tailnet.ts.net
+
+# Is it there, and which version?
+curl -s $S/api/v1/health
+curl -s $S/api/v1/whoami
+
+# Follow every event from the start (-N: don't buffer)
+curl -N "$S/api/v1/stream?since=0"
+
+# Upload a file to a chat, then send a message with it and a push/PR grant
+curl -s -X POST "$S/api/v1/threads/t5f6a7b8c9d/attachments?name=screenshot.png" \
+  -H 'Content-Type: application/octet-stream' --data-binary @screenshot.png
+# → {"sha":"9f86d0…","name":"screenshot.png","mime":"image/png","size":48213}
+curl -s -X POST $S/api/v1/threads/t5f6a7b8c9d/messages -H 'Content-Type: application/json' \
+  -d '{"text":"Fix the layout bug in this screenshot, then push and open a PR",
+       "grant":{"push":true,"pr":true},
+       "attachments":[{"sha":"9f86d0…","name":"screenshot.png"}]}'
+
+# What's waiting for you, and approve one item
+curl -s $S/api/v1/inbox
+curl -s -X POST $S/api/v1/inbox/ib_1a2b3c4d5e/answer -H 'Content-Type: application/json' -d '{"text":"approve"}'
+```
+
+### Calls per feature
+
+| Feature | Calls | Notes |
+|---|---|---|
+| Health and version | `GET /health`, `GET /whoami` | Section 1 |
+| Update the server | `PUT /server/update/{file}` (`switchboardd`, `swbctl`, or `sbctl` for the CLI under its old name; raw bytes, 512 MB max), `POST /server/update` `{version}` (202), `POST /server/restart` (202) | Desktop only in practice: it carries the binaries |
+| Live events | `GET /stream`, `GET /last_event` | Section 2 |
+| Project events (unused by desktop) | `GET /projects/{id}/events?since=`, `GET /projects/{id}/last_event` | |
+| Sidebar | `GET /projects`, `GET /threads` (all chats, with `pending`), `GET /inbox`, `GET /pending-spawns`, `DELETE /pending-spawns/{id}` | Pending spawns: section 4, "The sidebar" |
+| Open a project | `GET /projects/{id}` → `{project, secrets}`, `GET /projects/{id}/artifacts?limit=1000`, `GET /projects/{id}/pulls`, `POST /projects/{id}/main` | `main` returns the project's main chat, creating it on first use, and warms it up. A main chat the app already knows opens at once, `main` going out beside it. Its error is shown as "This project can't start its agent yet: …" with **Open project settings**. |
+| Open a chat | `GET /threads/{id}` → `{thread, todos, stats, placement, start}`, `GET /threads/{id}/events?since=` | Section 2 |
+| Send a message | `POST /threads/{id}/messages` `{text, grant: {push, pr}, attachments: [{sha, name, mime, size}], now, client_id}` | Empty text and no files: 400 "empty message". On failure the desktop toasts "Not sent: …" and gives the text and files back. `now: true` (Ctrl+Enter while the agent works) is Send now: the message is stored, then the chat is interrupted as below. `client_id` (optional, at most 64 characters, else 400): the app's own id for the message. The same one again in the same chat within 10 minutes, with the same text, isn't posted twice: it answers `{"ok": true, "duplicate": true}` (a send still under way is waited for; one that failed is forgotten, so its retry is posted). With another text it is 409 and nothing is posted: a new message needs a new id. Kept in the server's memory (at most 4,096): a restart between the two posts the retry. Both apps send one with each canvas comment and keep it for that comment's retries. |
+| Send now | `POST /threads/{id}/interrupt` → `{interrupted}` | The chat's current turn is cancelled (as Stop's cancel: a running command ends, the work stays) and its waiting messages start the next turn at once. `false`: the chat isn't in a turn, or none of the user's messages wait (the agent took them meanwhile). |
+| Attach files | `POST /threads/{id}/attachments?name=` (raw bytes) → 201 `{sha, name, mime, size}`, `DELETE /threads/{id}/attachments/{sha}` | Below |
+| Stop | `POST /threads/{id}/stop`, `POST /threads/{id}/stop?tree=1` (with its agents) | |
+| Switch model | `PATCH /threads/{id}` `{model_id}` → the chat | Unknown model: 400 |
+| Rename a chat (unused by desktop) | `PATCH /threads/{id}` `{title}` | |
+| Archive, restore | `PATCH /threads/{id}` `{archived: true \| false}` | Restoring also clears a done mark |
+| Delete a chat | `DELETE /threads/{id}` | Runs in the background; the apps hear `thread_deleted`. The project's main chat can't be deleted on its own (400 "the project's main chat can't be deleted on its own: delete the project instead"). |
+| Delete archived chats | `POST /projects/{id}/archive/delete` `{older_than_days}` (0 to 36500) or `{ids}` → `{deleted, skipped: [{id, reason}]}` | The answer is the plan; the deleting runs on and ends with `archive_deleted`. Section 4. |
+| Mark done | `POST /threads/{id}/done`, `?discard=1` → 200 `{done, later}` or 409 `{error, uncommitted}` | Section 4 |
+| Code review | `GET /threads/{id}/review`, `POST /threads/{id}/review/comments`, `PATCH`/`DELETE /threads/{id}/review/comments/{cid}`, `DELETE /threads/{id}/review/comments`, `POST /threads/{id}/review/comments/{cid}/replies`, `POST /threads/{id}/review` | Section 4, "Code review on the diff". |
+| Changes on the branch | `GET /threads/{id}/changes` → per repository, its `head` and its files with `path` and `patch` | Read from the branch as last published, so it lags a running agent by one turn. The desktop reloads it when the chat changes, when the tab shows, and when a turn ends. Each read runs a check container per repository; the server keeps a chat's last answer while nothing it came from moved (a publish, a push to the chat's branch, a new base, a review comment's commit; at most 10 minutes), so reading it again costs nothing. |
+| Needs you | `GET /inbox` (pending; `?all=1` for all), `POST /inbox/{id}/answer` `{text}` | Section 4 |
+| An approval's staged diff | `GET /inbox/{id}/diff` → one repository's changes, shaped like an entry of `GET /threads/{id}/changes` (`{repo, branch, head, base, commits, files, truncated, error}`) | Push and PR approvals only (400 for any other; 404 for no such item). The server takes the repository and the staged commit from the stored item, never from the request, and reads the diff from its host-only stage copy: what approving publishes, not the branch in the agent's mirror. `head` is the staged commit; `base` the branch it's compared with (the PR's base when the agent named one, else the remote's default branch), from their merge-base. A non-empty `error` (the approval was answered and its staged copy dropped, say) is shown instead of a diff. Section 4. |
+| Pull requests | `GET /projects/{id}/pulls` (`?chat=` for every one of a chat's) → a bare array of requests, newest first: every open one, and the 20 closed or merged ones that changed last within the last 7 days (not the project's whole history): `{thread_id, repo, project_id, kind, number, url, title, branch, base, state, draft, checks, conflict, reviews, changes_requested, head_sha, checked, created, updated}` | Loaded when a project opens and on reconnecting; reloaded on `pulls` and `pr_status`. One request at a time: a newer answer is never overwritten by an older one. Section 4, "Pull request cards and the Pull requests panel". |
+| Artifacts list and search | `GET /projects/{id}/artifacts?q=&kind=&chat=&updated_after=&updated_before=&sort=&order=&limit=&offset=` | A bare array, newest first, 200 by default, 1000 at most; the total is in `X-Total-Count`. `kind` may repeat or be comma-separated; times are Unix ms. `sort`: `updated`, `created`, `title`, `size`. |
+| Read an artifact | `GET /artifacts/{id}`, `GET /artifacts/{id}?version=N` | A `plan` also carries `page`: the HTML page the server builds from its markdown (sections, tables, flows). Show it in the sandbox like an `html` artifact (it asks for the theme), with the markdown as its source view and what an edit changes. An older server sends no `page`: render the markdown. A design canvas comes with this server's canvas bar and script, whichever server saved it. Every artifact carries `canvas`: `2` when the server built that version's page as a design canvas (an agent's canvas source, or the user's edit of a canvas, built again), `0` otherwise (absent from older servers: treat as 0). Only a `2` is hosted (below). A canvas page carries its own Content-Security-Policy meta, first in its head: only its own script (by hash) runs; inline styles, `data:` images and fonts load. An app's own scripts (injected or run by the WebView) and its theme `<style>` aren't affected. |
+| Edit an artifact | `PUT /artifacts/{id}` `{content, base_version, title}` | 409 when `base_version` isn't the latest (section 4). Answers with the artifact as saved; a `plan` with its new `page`, so the view shows the page again (an older server sends none: read it again, or show the markdown). An edit of a design canvas that the server's check refuses is saved as a plain page (`canvas: 0`) and the answer carries `canvas_refused`, why: say "Saved as a plain page: <why>" (both apps do, as a toast). |
+| Delete artifacts | `POST /projects/{id}/artifacts/delete` `{ids}` → `{deleted}`, `DELETE /artifacts/{id}` | All or nothing. The desktop uses the first. |
+| Project memory | `GET /projects/{id}/memory` (file names), `GET`, `PUT` `{content}` and `DELETE /projects/{id}/memory/{path}`, `GET /projects/{id}/memory-search?q=` (20 hits) | The desktop encodes each path segment; new files must look like `notes/testing.md`. |
+| Project skills | `GET /projects/{id}/skills`, `GET /projects/{id}/skills/{name}?source=`, `PUT /projects/{id}/skills/{name}` `{description, arguments, body, base_version}` or `{content}` → `{ok, created}`, `DELETE /projects/{id}/skills/{name}` | Section 4. A `base_version` that isn't the current one: 409. |
+| Memory search settings | `GET /memory-search`, `PUT /memory-search` `{embedding_model}` | Settings → Models |
+| Files | `GET /blobs/{sha}` | Below |
+| Create, edit, delete a project | `POST /projects`, `PATCH /projects/{id}`, `DELETE /projects/{id}` | Fields: `name`, `repos`, `bootstrap`, `start_hook`, `env`, `default_model`, `network` (`open`, `restricted`, `none`), `allow`, `permission` (`auto`, `ask`), `machine_labels`, `fallback_model`, `default_agent_model` |
+| Project image | `POST /projects/{id}/build`, `?force=1` (Rebuild) → 200 `{status: "ready"}` or 202 `{status: "building"}` | Progress arrives as `build` and `build_log` |
+| Project secrets | `PUT /projects/{id}/secrets/{name}` `{value, scope}` (`chat`, `start`, `build`), `DELETE /projects/{id}/secrets/{name}` | Values never come back: `GET /projects/{id}` lists names |
+| Network presets | `GET /presets` → `{"@name": [hosts]}` | Project settings loads it each time it opens: a chip per preset, sorted by name, its hosts as the tooltip. If the call fails no chips show, and the project's saved `@` entries are kept on save. |
+| A project's chats (desktop: create unused) | `GET /projects/{id}/threads`, `POST /projects/{id}/threads` `{title, model_id, kind, text, grant}` | The desktop doesn't create top-level chats, but shows the ones made here (by `swbctl chat new`, say) in the sidebar, after the main chat's agents. |
+| Automations | `GET /automations?project=`, `GET`/`POST /automations`, `PATCH /automations/{id}` (`if_rev`, `resolves`, `allow_mcp_ask`), `DELETE /automations/{id}`, `POST /automations/{id}/run`, `GET /automations/{id}/runs`, `POST /automations/preview`, `POST /automations/restore` | See [AUTO-001…010](features.md#auto-automations). The schedules routes remain as aliases. The editor shows **May use 'Ask' tools without asking** when `GET /projects/{id}/mcp` has a server with `enabled` and `network` isn't `none` (or the switch is already on). |
+| Connected tools: servers | `GET /mcp/catalog`, `GET`/`POST /mcp/servers` (`scope`, `global_on`), `PATCH /mcp/servers/{id}` (`global_on`, …), `DELETE /mcp/servers/{id}`, `POST /mcp/servers/{id}/disconnect`, `POST /mcp/servers/{id}/refresh-tools` | Settings → Connections → Connected tools: the servers with `project_id` empty, each with its **Everywhere** switch (`global_on`); then **Projects' own tools**, the others grouped by `project_id`, read only, each group linking to that project's settings. See [MCP-001…004, MCP-014, MCP-015](features.md#mcp-connected-tools). Never shows a key: `has_key` only. |
+| Connected tools: sign-in | `POST /mcp/servers/{id}/auth` `{callback_url}` → `{url, state, callback_url, scopes, issuer}`, `POST /mcp/auth/complete` `{state, code, iss?, error?}` or `{redirect}`, `DELETE /mcp/auth/{state}` | Section 4, "Connected tool sign-in". |
+| Connected tools: a project | `GET /projects/{id}/mcp` (`servers` with `enabled`, `choice`, `project_id`, `global_on`; `context`), `PUT /projects/{id}/mcp/{server}` `{enabled?, tools?}` (send `tools` alone to leave the switch), `DELETE /projects/{id}/mcp/{server}`, `POST /mcp/servers` with `scope: "project:<id>"`, `DELETE /mcp/servers/{id}` (its own), `GET /projects/{id}/mcp/calls?limit=&before=`; `GET /projects/{id}` (`mcp_reach`) | Project settings → Network & tools → Connected tools: Everywhere (`global_on`), This project's own (`project_id`), Off everywhere; the line from `context`; the Network line. Changes apply at once (no Save). See [MCP-005, MCP-015, MCP-016](features.md#mcp-connected-tools). |
+| Providers and models | `GET /providers`, `POST /providers` `{name, kind, base_url, api_key}`, `DELETE /providers/{id}`, `POST /providers/{id}/refresh`, `GET /models`, `PATCH /models/{id...}` `{price_in, price_out, price_cached, context}`, `POST /models/test` `{id}` | Model ids contain `/` (`provider/model`): the PATCH route takes the rest of the path as the id, and the desktop sends it unencoded. `/models/test` can take minutes. |
+| Usage | `GET /usage?days=` (1 to 366, default 30) | Settings → Usage |
+| Archive retention | `GET /settings/retention` → `{days}`, `PUT /settings/retention` `{days}` | Section 4 |
+| Git connections | `GET /connections`, `POST /connections/github` `{name}` → `{url}`, `POST /connections/github/token` `{name, token}`, `POST /connections/gitlab` `{base_url, token}`, `PATCH /connections/{id}` `{name}` and/or `{token}`, `GET /connections/{id}/repos?q=`, `DELETE /connections/{id}` | GitHub App setup finishes in the browser; several named accounts; a token connection shows its expiry (`expires` absent: never) and offers Replace token |
+| Machines | `GET /machines`, `POST /machines` `{name, labels, capacity}` → `{machine, token, install, server, plain_ok}`, `PATCH /machines/{id}` `{name, labels, capacity, state}`, `DELETE /machines/{id}`, `?force=1`, `GET /machines/{id}/usage` (503 when not available), `GET /machines/{id}/storage[?refresh=1]` (503 not available, 409 machine too old: "update this machine"), `POST /machines/{id}/storage/clean` `{kind, id}` → `{freed, done}` (409 `{error}`: not offered now, with the reason); see the REST reference. Read the storage on opening its tab, after a clean-up and on the user's refresh, never on a timer (a scan walks the machine's files); show a disabled button's `why_not` on hover, a clean-up's cost in its confirmation (the desktop words it from `kind`, `current` and `pulled`; the `note` on hover). An image with `current_unknown` shows as unknown, not earlier. A clean-up answer whose `done` says it is still running on the machine isn't an error; with `freed` 0 show `done` alone. Wait about 11 minutes for a clean-up (a tidy may take 10 before the server answers); past that, say it is still running on the machine. A new reading disarms an armed clean-up (rows move), and buttons wait while one is read. When the storage can't be read, still offer Tidy now (it needs no reading), except for the 409 "update this machine". A machine's `disk` `{free, total, low}` shows in the list | Settings → Machines → ⓘ → Usage / Storage |
+
+<!-- source: internal/api/api.go:51-658; internal/api/artifacts.go:15-104; internal/api/machines.go:20-108; internal/api/update.go:217-243; clients/desktop/src/backend.cpp:610-641, 826-861, 972-982, 1080-1154; clients/desktop/src/ChangesView.qml:5-46; clients/desktop/src/MemoryView.qml:23-83; clients/desktop/src/ProjectDialog.qml; clients/desktop/src/ModelsPane.qml:36-45, 99-225; clients/desktop/src/UsagePane.qml:16-18; clients/desktop/src/GitConnections.qml:23, 210, 257, 379; clients/desktop/src/MachinesPane.qml:23-59, 159-166; internal/api/skills.go:10-79; internal/core/cleanup.go:205 -->
+
+### Uploads
+
+A file is uploaded as soon as it is added to the message being written, then the message is sent with references to the uploads.
+
+```
+POST /api/v1/threads/{id}/attachments?name=<percent-encoded file name>
+Content-Type: application/octet-stream
+
+<raw bytes>
+```
+
+Answer: 201 `{"sha", "name", "mime", "size"}`. The server sniffs the type from the bytes and cleans the name (one path element, no control or format characters, no leading dots, at most 200 bytes, `file` if nothing is left).
+
+| Limit | Server answer |
+|---|---|
+| 20 MB per file | 413 `file too large (max 20 MB)` |
+| Empty file | 400 `the file is empty` |
+| 10 files per message | 400 `too many attachments (max 10)` |
+| 50 MB per message | 400 `attachments too large together (max 50 MB)` |
+| A ref not uploaded to this chat | 400 `attachment NAME was not uploaded to this chat` |
+
+When sending, the server takes only `sha` and `name` from each ref; type and size come from the stored file. An upload never sent is forgotten after 24 hours. `DELETE /threads/{id}/attachments/{sha}` removes an unsent upload at once (`sha` is 64 lower-case hex digits).
+
+The desktop uploads with a 10 min timeout and reports progress from the upload's sent/total bytes.
+
+<!-- source: internal/api/api.go:445-476; internal/core/attachments.go:25-154; clients/desktop/src/backend.cpp:986-1042 -->
+
+### Blobs
+
+`GET /api/v1/blobs/{sha}` serves any stored file (attachments, agent media). The answer has the file's `Content-Type`, `Content-Security-Policy: default-src 'none'; sandbox`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, max-age=31536000, immutable`, and supports `Range` (for seeking in video).
+
+| What | How the desktop shows it |
+|---|---|
+| Pictures (`png`, `jpeg`, `gif`, `webp`, `bmp`) in a user message | A grid above the bubble, no names under the tiles: one picture is a thumbnail 240 px on its long side (its shape kept, height/width clamped to 0.4–3, the rest cropped); 2 or 4 pictures in 2 columns of 160 px; otherwise 3 columns of 124 px. Tap opens the viewer. |
+| Pictures in a `media` event | The same grid with one picture (a 240 px thumbnail) and the event's `caption` under it, up to 3 lines; tap opens the viewer. SVG is a file chip. |
+| The viewer | Opens on the pictures of the row tapped (not every picture in the chat), at the one tapped: "2 / 5" at the top, prev/next buttons and Left/Right (they stop at the ends), the name and full caption at the bottom (the name only for a user's upload). Wheel or pinch zooms (1–6×), double-click toggles 2.5×, drag pans when zoomed; stepping resets the zoom. Only a click on the dark background, the close button or Esc closes it. |
+| Video in a `media` event | A 16:9 box with a play button; nothing is fetched until the user taps it (section 1). |
+| An agent's files in the main chat (`media` with `from`) | The user-message grid (pictures `png`, `jpeg`, `gif`, `webp`, `bmp`; tap for the viewer), at most 2 columns, each picture with its `caption` under it (up to 3 lines); file chips for everything else, SVG and video included, with `name: caption` lines under them: in the main chat they open as files. The agent's own chat shows each file as its own row, as above. |
+| Any other file (and SVG in a user message) | A file chip (type badge, name, size). Tap: download once to the cache and open it if inert, else save it and show its folder with "Saved as NAME". |
+
+The download cache is `<cache dir>/attachments` (owner-only permissions). Files are named `<sha>-<name>` with the name reduced to `A-Z a-z 0-9 . _ -` and its last 80 characters. A file used again is touched; files neither modified nor read for 14 days are deleted at start-up.
+
+<!-- source: internal/api/api.go:586-602; clients/desktop/src/AttachmentGrid.qml:1-93; clients/desktop/src/MessageDelegate.qml:691-786; clients/desktop/src/backend.cpp:1225-1294; clients/desktop/src/Lightbox.qml:8-21 -->
+
+## 4. Client-side behaviour to copy exactly
+
+### Tidy transcript and the debug view
+
+The transcript has two views. The default, tidy, folds the agent's steps; **Settings → Chat → Show every tool call and thought** (stored as `chat/showDetails`, off by default) shows every tool call and the reasoning text, for debugging agents.
+
+**Tidy folding rules** (`ChatModel::applyWork`):
+
+1. `tool_progress`, `tool_call`, `reasoning_delta` and `reasoning` go to a **work row** and never get rows of their own.
+2. If the last row is a work row that isn't done, it is used; otherwise a new work row is appended.
+3. A **step** is a tool call id seen for the first time. Each step adds 1 to `steps` and 1 to its category: `read`, `search`, `execute`, `fetch` and `edit` count as themselves, `delete` and `move` count as `edit`, anything else as `other`. Reasoning is not a step.
+4. Appending any row that isn't a work row closes the work row (it becomes a summary). So do `run_started`, `run_finished`, and a `status` other than `running` or `starting`.
+5. While the row is the last one and open, it shows the newest step: its **stage** and **subject** (below). A `reasoning_delta` sets the stage to "Thinking" with no subject.
+6. The row has a time span, `start` to `end`. Live events are timed by the client's own clock (ephemeral events carry no time, and the server's clock can't skew it); history uses each event's `ts`.
+
+**Stage** (what it's doing), from the tool's `kind` and `title`. Titles come from the agent, so a title only names a Switchboard tool when the kind is not one of `read`, `edit`, `delete`, `move`, `search`, `execute`, `fetch`:
+
+| Title starts with `switchboard_` then | Stage |
+|---|---|
+| `spawn_agent` | Starting an agent |
+| `wait_for_messages` | Waiting for agents |
+| `send_message` | Messaging an agent |
+| `team_status` | Checking on agents |
+| `report` | Reporting back |
+| `ask_user` | Asking you |
+| `attach` | Attaching a file |
+| `web_search` | Searching the web |
+| `mcp_tools` | Checking connected tools |
+| `mcp_call` | "Using " and the server's name, looked up from the `server` field of the event's `input` JSON (found in the text when the JSON was clipped) in `GET /mcp/servers` (`slug` → `name`); "Using a connected tool" when it isn't known |
+| `push_branch` | Pushing the branch |
+| `open_pull_request` | Opening a pull request |
+| `memory_…` | Using project memory |
+| `artifact_delete` | Deleting artifacts |
+| `artifact_search`, `artifact_list`, `artifact_read` | Looking through artifacts |
+| other `artifact_…` | Writing an artifact |
+| anything else | Working |
+
+(The tool name is the lower-case letters and underscores after `switchboard_`.) Otherwise, with the same guard (the kind is none of the seven above), a title containing `todo` (any case) → "Updating the plan". Then by kind: `read` → Reading, `edit` → Editing, `delete` → Deleting, `move` → Moving files, `search` → Searching the code, `execute` → Running, `fetch` → Browsing the web, `think` → Thinking; anything else → Working.
+
+**Subject** (what it's working on): empty for an empty title, a bare tool name (`bash`, `read`, `write`, `edit`, `multiedit`, `patch`, `grep`, `glob`, `list`, `ls`, `webfetch`, `fetch`, `websearch`, `task`, `todowrite`, `todoread`), a Switchboard tool (except `web_search` and `mcp_call`) or a todo tool. A `switchboard_web_search` step's subject is the `query` from the event's `input` JSON (found in the text when the JSON was clipped), followed by " · " and the `site` when there is one. A `switchboard_mcp_call` step's subject is the `tool` from its `input` the same way. A connected tool step counts as `other`. For `read`, `edit` and `delete` with a title without spaces, it is the last path segment. Otherwise the first line of the title with spaces collapsed. Cut at 90 characters plus "…".
+
+<!-- source: clients/desktop/src/chatmodel.cpp:155-336; clients/desktop/src/backend.cpp:51-52, 59-71; clients/desktop/src/ChatSettingsPane.qml:37-53 -->
+
+**How the work row looks** (`MessageDelegate.qml`, `workC`):
+
+- **Live** (not done, the last row, and the chat is `running` or `starting`): a spinner, the stage (pulsing), the subject in monospace (elided), then "N steps · elapsed", with an indeterminate accent sweep under it. Elapsed is "Ns" under a minute, else "Nm Ns", updated every second.
+- **Done**: a small dot and one quiet summary line. The parts, in this order, joined with " · ": "read N file(s)", "N search(es)", "ran N command(s)", "edited N file(s)", "fetched N page(s)", then "N more step(s)" (or "N step(s)" when there are no other parts). The first letter is capitalised. If the span is at least 1 s, "  ·  elapsed" follows. With no steps at all: "Thought for elapsed", or "Thought".
+- **With narration** (below): live, the caption replaces the stage and subject (in the foreground colour, normal weight, elided, pulsing like the stage), and the stage moves to the right part: "Running  ·  4 steps  ·  12s". Done, the caption follows the summary in the muted colour, italic, at 85% opacity, elided to the row, with a chevron at the right (live too, with the caption cut 64 px short of the steps and time); hovering tints the row and a tap opens it. Opened (done or live; live, the list grows as steps arrive): under the line, in order, each step as a 20 px line (its kind's icon, the stage in muted, the subject in monospace, elided; a message between agents has the `messages-square` icon and no subject) and each line of narration as its markdown, rendered at body size minus one, selectable, behind a thin muted bar, with **Copy message** (the line's exact text) on hover. The done caption is hidden while the row is open. A new caption fades in (320 ms), live and done. The chat's own report is not a step: it is a card (see `agent_message`).
+
+**Narration** (`ChatModel::decideText`, `foldText`, `unfoldNote`, `settleTurn`; tidy view only, the debug view is unchanged). Small models write a line before almost every tool call; those lines join the work row instead of being messages. Every decision rests on **stored** events, so a chat built from its history and the same chat watched live end with the same rows; live-only events (`tool_progress`, `assistant_delta`, `reasoning_delta`, the client ending streaming) only make changes that a stored event later confirms or undoes. Order facts this relies on: the runner stores an `assistant_text` before any update of a tool call (so before that call's `tool_progress`) and before thinking, and the turn's last text before its `run_finished`; a `tool_call` is stored only when the call completed or failed; the server stamps its own events (`agent_message`, `user_message`, `egress_blocked`, approvals, media, timers, `status`) between the runner's.
+
+1. **Narration** is a text that, trimmed (white space at both ends removed), is non-empty, at most 280 characters (UTF-16 code units, as Qt and Kotlin count them), does not end in `?`, and has no match for this pattern (as Qt's `QRegularExpression` and Kotlin's `Regex` read it, no flags; `$` is the text's end):
+
+   ```
+   (?:^|\n)[ \t]*(?:[-*+][ \t]|\d{1,3}[.)][ \t]|#{1,6}(?:[ \t\n]|$)|>|\||```|~~~)|:?-{3,}:?[ \t]*\||\|[ \t]*:?-{3,}
+   ```
+
+   In words: no line that starts, after spaces or tabs, with `-`, `*` or `+` then a space or tab; 1 to 3 digits, `.` or `)`, then a space or tab; 1 to 6 `#` then a space, a tab, a line break or the text's end; `>`; `|`; three backticks; or `~~~`. And nowhere an optional `:`, three or more `-`, an optional `:`, optional spaces or tabs and `|`; nor `|`, optional spaces or tabs, an optional `:` and three or more `-` (a table's rule). The cases (the desktop's test has this same table):
+
+   | Text | Narration |
+   |---|---|
+   | `pytest installed. Running the tests now.` | yes |
+   | ``Now `calc.py`: **two** functions.⏎Then the tests.`` | yes |
+   | `Costs 5 - 3 = 2, see #12 and 1.5x faster.` | yes |
+   | `#tag and a\|b are fine` | yes |
+   | `Is it fine? Yes, going on.` | yes |
+   | `Found:⏎- a bug in a.go` | no |
+   | `Found:⏎* a bug` | no |
+   | `Then:⏎⇥+ more` | no |
+   | `Steps:⏎1. build⏎2. test` | no |
+   | `1)⇥build` | no |
+   | `## Status` | no |
+   | `#⏎Status` | no |
+   | ``Run:⏎```⏎make⏎``` `` | no |
+   | `~~~⏎make⏎~~~` | no |
+   | `> quoted` | no |
+   | `\| a \| b \|` | no |
+   | `a \| b⏎---\|---⏎1 \| 2` | no |
+   | `a \| b⏎:--- \| ---:` | no |
+   | `a\|b⏎x \|  :---` | no |
+   | `Shall I also update the docs?` | no |
+   | three spaces | no |
+   | 280 × `a` | yes |
+   | 281 × `a` | no |
+
+   (⏎ is a line break, ⇥ a tab.)
+2. The agent's newest text row (an `assistant` row) is **undecided** until a stored event decides it. Note whether the last row was an open work row just before the text's row was appended (the text "joins" that run). `assistant_delta` makes no row while its text so far is only white space (both views: the runner stores no blank text, so history never has one); the white space is held for that `message_id`, put before the text when the text says something, and dropped when the runner moves on (below) or the turn ends. A row made by `assistant_delta` is **unstored** until its `assistant_text` arrives; an unstored text is never folded or settled. It **died** unstored when the runner shows it moved on: `run_started` or `run_finished`; or a `tool_progress`, `tool_call`, `reasoning_delta`, `reasoning`, or an `assistant_delta` or `assistant_text` with another `message_id` (the runner stores its text before any of these). A dead text stays a message, decided (tidy; live only, as history has no unstored text).
+3. **Stored events decide:**
+   - The agent's own stored **`tool_call`** (any id, also one whose progress came) **folds** the text if it is narration, unless the call **may make a row**: a Switchboard tool (the title, trimmed, starts with `switchboard_` and the kind isn't a concrete one; the name is the lower-case letters (Unicode) and `_` right after `switchboard_`, up to the first other character) other than `wait_for`, `wait_for_messages`, `send_message`, `team_status`, `list_agents`, `web_search`, `mcp_tools`, `memory_read`, `memory_search`, `memory_list`, `artifact_list`, `artifact_read`, `artifact_search`, `project_bootstrap`, `project_pull_requests`, `list_pull_requests`, `read_issue`, `automation_list`, `skill`, `drop_pending`. Such a call decides nothing (its card, approval or line decides).
+   - `reasoning`, and an `agent_message` folded into the run (tidy, `kind` not `task`, not the chat's own report: another agent's message, or the chat's own to another), decide nothing.
+   - **Any other row** stored (a question, the chat's own report, an agent card, an advice card, media, an error, a user's message, another text, a compaction) keeps it. A `question` whose `ask` has no `rule` (the agent's own `ask_user`; a memory tidy's question about a rule has one) and the chat's **own report** (`kind` `report` and `from` equal to the event's own `thread_id`; its card's key is `report<event id>`) become the turn's **said card**.
+   - The **turn's end** (`run_started`, `run_finished`, a `status` other than `running` or `starting`) settles it (4).
+4. **Settling** at the turn's end: first a provisional fold (6) is undone. If the text is unstored, it is left for the next end (it is stored after this one) and no `said_after` is set; the last-line check below still runs. Else the text stays a message, except when it is narration and comes **right after** the turn's said card (every row between them is a work row whose log holds only steps whose `tool` starts with `switchboard_ask_user`, or nothing: thinking): its row goes and the card gets `said_after` (the text), shown under the card as a dim line (muted, italic, small, plain text without `` ` ``, `**` and `__`, selectable, wrapped, with **Copy message**, the exact text, on hover). Then the turn's **last line of narration** (the last one folded since the turn began), if no stored message (`assistant` row) and not the turn's said card comes after its work row, is the turn's answer: it **unfolds** (5) back into a message. Then the said card is forgotten. So "Done: merged, 6 tests pass." followed by a `todowrite` and the turn's end is a message; "Committing." followed by the commit and the chat's own report stays a line.
+5. **Folding** a text: when it joins, its line goes at the end of the run's row, which opens again (not done); a work row right after the text (thinking, or calls that decided nothing) merges into it (counts, time span, log), and the text's row goes. Else, if a work row follows the text, its line goes first in that row and the text's row goes. Else the text's row becomes the work row in place (no steps yet, start 0), keeping its event (`rowOf` finds it). The folded text's `message_id` no longer finds it: a later text with the same id is a new row. A line that joined a run records it (`joined`, and that run's `end` as `joinedEnd`). **Unfolding** a line: its work row splits into the run before it (a done row: when the line joined a run, always, even with no steps, as thinking alone makes "Thought"; its end is `joinedEnd`; else only if steps come before it), the text as a message again (its `message_id`, time and event), and the steps after it (the rest of the run, if there are steps or thinking); each part's counts come from its log, and a part with steps stays open if the row was. The text is undecided again and joins a run exactly when it had (`joined`).
+6. **Live, provisionally:** a **new** call's `tool_progress` (an id not seen yet) that would fold the text (3) folds it at once, so the line shows in the running row. Its stored `tool_call`, or any other plain stored `tool_call`, confirms the fold. A stored row (3) before it, a new text row made by `assistant_delta` (its stored version comes before the call's), a turn's end (4), or the client ending streaming undoes it first: the line unfolds (5) and is undecided again, then that event decides as in history.
+7. **A stored event while the agent's text is unstored** (live: the text still streaming; once the client ended streaming, a text not yet stored is no longer waited for) is stored before that text, so it goes before it: a row is inserted before the text (and the text no longer joins a run); a step (an `agent_message`) goes into the run the text closed, or a done work row inserted before it (which the text then joins). It decides nothing about the text. When a text that was no longer waited for is stored after rows stored meanwhile (the chat was stopped mid-line, then the user wrote, then the runner stored the line), its row moves after them, undecided, as history has it.
+8. The row's **log** lists its steps (`{id, cat, stage, subject, tool, ts}`, `tool` the call's title, trimmed, for a Switchboard tool (title `switchboard_…`, kind not a concrete one), else empty; a message between agents `{cat: "message", stage, ts}`) and lines (`{note, key, n, ts, origin}`, plus `joined` and `joinedEnd` when it joined a run: `n` numbers it, the rest makes it a message again) in order; a later update of a step's title updates its stage and subject, and its stored `tool_call` moves its step to the end of its row's log (where history has it). **notes** counts the lines; **caption** is the newest line with `` ` ``, `**` and `__` removed, spaces collapsed, cut at 300 characters plus "…" (both absent with no line).
+9. **Opened** rows: the model keeps which work rows are open (`meta.open`, `ChatModel::setWorkOpen`), by its **key**: the first log entry that has an id (`step:<id>`) or is a line (`note:<origin>:<message_id>`, `origin` the id of the line's stored `assistant_text`), so a rebuilt transcript keeps them open. When an open row's key changes live (a line put first, a step moving to its stored place, two runs merging), the new key is kept; when it splits (5), each part with steps stays open under its own key. The row is a button for screen readers and the keyboard (Tab, Space or Enter opens it; named by its summary or stage and its caption, expanded while open); each line, step and line under a card is named by its text.
+
+Live and replayed history build the same rows, with one known difference (below): where a step that was running sits relative to a row stored while it ran. Measured on 2026-12-06: of 305 texts in the 40 latest chats, 168 ended a turn; the rest mostly came straight before a plain tool call, some before a Switchboard call or a card (an ask, a spawn, advice, media, an approval), once before thinking.
+
+Under the transcript, while the chat works and the last row isn't an open work row, a footer shows three bouncing dots and the **activity**: the stage of the open chat's latest `tool_progress`, "Thinking" on `reasoning_delta`, cleared by `assistant_delta`, `run_finished` or a status other than `running`; "Working" when empty.
+
+A known difference: a step whose call was running when a stored row arrived (the user's message during a long command, an agent card of `spawn_agent`, an error) shows before that row live, but after it when replayed, because progress isn't stored; a call stopped before it completed has its step live only. What the agent said and where it went is the same either way.
+
+<!-- source: clients/desktop/src/MessageDelegate.qml:275-397; clients/desktop/src/ChatPane.qml:256-260; clients/desktop/src/WorkingIndicator.qml:1-55; clients/desktop/src/backend.cpp:1580-1588; clients/desktop/src/chatmodel.cpp:113-127 -->
+
+**Debug view**: each tool call is a one-line row keyed by its id: a spinner while `running`, `pending` or `in_progress`, else a check (or a red x for `failed`); an icon by kind; the title in monospace, with `switchboard_` shown as "switchboard · " and line breaks as " ⏎ ". Tap expands the output (at most 320 px tall, scrollable). Reasoning is a collapsed row, "Thinking…" while streaming then "Thought", with the first 140 characters as a preview; tap shows the full text.
+
+**Streaming answers**: deltas are appended to the row and repainted at most every 33 ms; the markdown is re-rendered at most every 120 ms while streaming and once more when it ends. A blinking accent caret sits after the last character. Rows that arrive live fade and rise in (for 1.5 s after arrival); history appears at rest.
+
+<!-- source: clients/desktop/src/MessageDelegate.qml:101-273; clients/desktop/src/chatmodel.cpp:5-29, 37-54, 343-362 -->
+
+### Other transcript rows
+
+| Row | Looks |
+|---|---|
+| User | Right-aligned bubble (82% of the column at most), selectable text, files above it |
+| Assistant | Markdown (rules in section 1), links through the link rules |
+| Agent message | Tinted card, "from → to" header by agent title |
+| System line | Centred, small, muted: an icon by meta (`spawn` plus, `done` check in green, `memory` pencil, `handoff` arrows, `answer` return arrow, `warning` triangle in yellow, `delete` trash, `relay` split), otherwise a dot; " — detail" after the title; tappable when it names a chat |
+| Error | Red-tinted box with the message |
+| Git | Card with the push icon (a pushed branch) or the request's state icon, the title, the repository and PR title or the URL, **Open** when there's a URL; a request's card also shows its status chips and, in the coordinator's chat, "by" the agent (below) |
+| Artifact | Card: kind icon, title, "kind · version N · new / updated / deleted"; tap opens it; dimmed when deleted |
+
+<!-- source: clients/desktop/src/MessageDelegate.qml:43-99, 569-646, 788-828, 948-1008 -->
+
+### Agent cards
+
+A `subagent_started` event adds a card keyed by the agent's chat id: title (or role), the task on one line (400 characters at most), and meta `thread`, `role`, `model`, `price`, and `grant` (`push`, `PR` or `push, PR`, only when one was passed on).
+
+What the card shows, from `Backend::helper(id)`:
+
+| Field | Source |
+|---|---|
+| `state` | The agent's sidebar state (below), so "needs you" counts its inbox items |
+| `title` | The agent chat's current title |
+| `done`, `total` | Its todo list: `completed` and `cancelled` items are done |
+| `current` | The first `in_progress` item |
+| `stage`, `subject` | Only while working: from its latest `tool_progress` (or "Thinking" on `reasoning_delta`), cleared by `assistant_delta`, `run_started`, `run_finished` and `status` |
+
+Layout: a bot avatar, the title, "Agent · role · model label · $in/$out/M" ("Agent" alone when the role is the default: `agent`, or `helper` from older chats; the price, muted, when `price` isn't empty: "$4/$20 per M tokens" shown as "$4/$20/M"), a yellow chip "push allowed", "PR allowed" or "push, PR allowed" when `subagent_started` carried a grant (tooltip: "Your message allowed this, so it happens without asking (on this agent's own branch only)"), its state on the right; the task (2 lines); when it has todos, a progress bar (green at 100%) and "done / total › current" or "All steps done"; while working, a spinner with "stage  subject"; when its status is `reported` or `done` and it isn't working, "Reported back" or "Done · container and files freed" in green. The border is red when it needs you, accent while working. On hover: **Mark done** (when not working and not done) and **Open**. Tapping the card opens the agent's chat.
+
+Card status changes: `subagent_finished` → `reported`; `chat_done` for that chat → `done`.
+
+Todos come from `todo_update` events for any chat, and from `GET /threads/{child}` when the parent is opened. Updates are coalesced: cards repaint at most every 200 ms.
+
+<!-- source: clients/desktop/src/chatmodel.cpp:419-444; clients/desktop/src/backend.cpp:53-56, 73-95, 124-138, 1552-1576; clients/desktop/src/MessageDelegate.qml:399-567 -->
+
+### The plan panel and the team plan
+
+The plan floats at the top right of the transcript. It shows the open chat's own todo list. **When the chat has no todos, its agents stand in as the plan** (the "team plan"); this applies to any chat, and in practice to a coordinator that delegates instead of keeping a list.
+
+Team plan items (`Backend::teamPlan`): the agent cards after the last user message (scan back from the end until a user row), oldest first. For each:
+
+| Agent | Item status |
+|---|---|
+| Card `reported` or `done` | `completed` |
+| Else state `error` or `stopped` | `cancelled` |
+| Else state `idle` (waiting, not reported back) | `pending` |
+| Else | `in_progress` |
+
+The item's text is the agent's title, or its role. Items carry a stable `id` (the agent's thread id) so the panel can key rows by it.
+
+Panel rules:
+
+- Hidden (fades out) when there are no items. Header "Plan", or "Agents" for the team plan.
+- Done = `completed` + `cancelled`. Current = the first `in_progress`. A ring and a bar show done / total (green when all done); "N of M done" or "All N done".
+- Collapsed it's a pill: ring, "done / total", and the current item (220 px at most) or "All done".
+- **Roomy** when the space beside the 760 px text column is at least 334 px: the panel sits beside the text (300 px wide) and its open/collapsed state is remembered (`ui/todoPanel/open`, default open). Not roomy: it starts as the pill and opens floating over the transcript; that isn't remembered, and it closes when the window becomes roomy again.
+- Items: pending is a hollow circle; cancelled a hollow circle with a slash and struck-through text; in progress a ring with a pulsing core and a highlighted row in bold; completed a green check that pops in. Text wraps to 3 lines.
+- The list is updated in place by id (falling back to content when an item has no id) (removed, inserted, moved, status changed) so changes animate; opening another chat replaces it outright.
+
+<!-- source: clients/desktop/src/TodoPanel.qml:1-323; clients/desktop/src/backend.cpp:105-122; clients/desktop/src/chatmodel.cpp:241-247; clients/desktop/src/ChatPane.qml:538-548 -->
+
+### Status pill, sidebar glyphs and counts
+
+**The agent state** (`Backend::stateOf`), in order of what matters to the user:
+
+1. `needs`: the chat has at least one inbox item.
+2. `working`: status `running` or `starting`.
+3. `queued`: `pending` above 0 and status `idle` or `stopped`.
+4. Otherwise the status (`idle` when empty).
+
+**`pending`** comes from `GET /threads`. The client raises it by 1 on a `user_message`, or an `agent_message` addressed to the chat, while the chat isn't working; a `running` status resets it to 0.
+
+**Glyphs** (`AgentState.qml`):
+
+| State | Glyph | Colour | Word |
+|---|---|---|---|
+| `working`, `starting` | a lamp with a pulsing halo | accent | working, starting |
+| `needs` | circle with "!", blinking (opacity 0.35 to 1, 700 ms each way) | red | needs you (bold) |
+| `queued` | clock | yellow | queued |
+| `idle` | small circle | muted | idle |
+| `done` | circle with a check | green | done |
+| `stopped` | small square | muted | stopped |
+| `error` | circle with an x | red | error |
+
+**The header's status pill** shows the open chat's agent state, as the sidebar does (so "needs you" wins over working): the start's step in a few words (status `starting`: "Building image", "Downloading image 3/7"…, section 4 "Start steps"; "Starting" before the first), what it's doing now (the activity line, or "Working"), "Needs you" (red, a circle with "!"), "Queued" (yellow), "Idle", "Done" (green), "Stopped", "Error" (red). It follows the chat, the chat list (for `pending`) and the inbox. Queued shows a clock, as in the sidebar. The header's title is the project name for the main chat, the role for an agent, and the chat's title for another top-level chat; every chat but the main one has the project name and a chevron before it, which opens the main chat. Next to the pill: the branch in monospace; for the main chat, which has no checkout, "plans and delegates · base sb/main" instead (the server keeps an old `branch` on it for its hand-over, which isn't shown), "on MACHINE" when the chat runs on a pool machine, and the context gauge.
+
+<!-- source: clients/desktop/src/backend.cpp:687-698, 1474-1493; clients/desktop/src/AgentState.qml:1-50; clients/desktop/src/StatusPill.qml; clients/desktop/src/StatusLamp.qml:1-48; clients/desktop/src/ChatPane.qml:88-100 -->
+
+**The sidebar** is one list built from all projects and chats (`Backend::rebuildTree`): projects are **listed A to Z by name, case-insensitively, in a stable order** (the server may answer in creation order — the client sorts a copy at render time and keeps `m_projects` in server order). A project added by an event is appended to the list and renders in its alphabetical slot.
+
+- A **project row** for each project; it is also the project's **main chat**: the earliest-created top-level `orchestrator` of the project. It shows a monogram, the name (bold when current or unread), then a red "needs" badge with the count, or an accent "working" badge with the count, or, with neither, the main chat's glyph. Counts: working = the main chat (if working) plus the active rows working; needs = inbox items of the main chat and the active rows. Tap: the current project opens its main chat, another project opens (and finds its main chat).
+- A chevron collapses the project. Collapsed projects are remembered (`sidebar/collapsed`); the open project is always expanded.
+- Under it, **active agents**: the main chat's descendants, oldest first, indented 14 px per level below the first. A row shows its glyph, title (or role; bold when unread) and state word.
+- Then the main chat's **pending spawns** (`GET /pending-spawns`, the project's, oldest first): agents the coordinator asked for that the agent limit refused, not started yet. Those another top-level chat asked for follow that chat's agents instead, one level in (depth 2); those whose chat isn't listed (archived) follow the main chat's. Each is a muted two-line row keyed `w:<id>`, indented as an agent row of its depth: a dashed circle where an agent's glyph sits, the role and, at the right end, "waiting" (under a minute) or "waiting · 12m" (`Schedule::ago`: m, h, d), refreshed every 30 s; under it, smaller and fainter, the task's first line (trimmed). It has no chat to open. The rest (desktop: hover tooltip; Android: tap or long-press opens its menu): "Waiting for a free slot for 12 min" (`Schedule::duration`), the task's first line, and that the coordinator starts it when an agent finishes or drops it. **Drop** (desktop: an x over the row's end on hover, as an agent's actions; Android: the menu's "Drop: don't start this agent") asks once more: the first click arms it ("Drop?" pill, red tint / "Drop? Tap again"), a second within 3 s drops it, one within 500 ms is ignored. Dropping removes the row at once, sends `DELETE /pending-spawns/{id}` (no reason), then reads the list again; a 404 (started or dropped meanwhile) isn't an error, other errors are toasted. The list is read after the stream's `ready` (every connect and reconnect) and on each `pending_spawn` event (once for a burst); an older server's 404 means none. They don't count towards the project row's badges or count.
+- Then the project's **other top-level chats** (made through the API, such as `swbctl chat new`), oldest first, each followed by its own agents one level in. Their own rows (not their agents') have a muted title, unless selected: they're outside the main chat's team. They count towards the project row's badges and count, and archive like any other chat.
+- An agent is **archived** when it or an ancestor is archived, **unless it is working or needs you**: then it shows with the active ones.
+- Then **"Archived · N"** (collapsed by default, not remembered). Open, it shows a search field ("Search archived", matching title and role, case-insensitive) and up to 50 matches, newest first by creation.
+- **Unread**: `assistant_text`, `question` or `subagent_finished` in a chat that isn't open marks it unread (bold). Opening it clears that. Unread is kept only in memory.
+- The footer: **New project**, a "1 needs you" / "N need you" chip when the inbox isn't empty (opens it), Settings.
+
+<!-- source: clients/desktop/src/backend.cpp:672-824, 1593-1600; clients/desktop/src/Sidebar.qml:1-527; clients/desktop/src/threadmodel.cpp:1-66 -->
+
+### Start steps
+
+A chat's start can take minutes: its project image built again after it changed (a Switchboard update or a new bootstrap script), sent to the registry and downloaded by the chat's machine. "Starting" alone looks stuck, so the server reports each step: live as `start_phase` events (not stored), and the current one as `start` in `GET /threads/{id}`, so a chat opened mid-start shows it too. The record ends when the chat leaves `starting`. A chat whose machine is offline is `starting` from the moment it waits for it (the `machine` step); if its machine comes back with its container still running, the chat returns to its status before.
+
+Each record carries `now`, the server's clock when it was sent (ms). The apps keep `now` minus their own clock on arrival as an offset and add it to their clock for every time on the card, so a phone or computer whose clock is off still shows the right times. A `GET` answer whose `now` is older than the step a `start_phase` event already gave is ignored (it was asked first); a `GET` with no `start` clears the app's only once the chat isn't `starting` (a start's end always comes with its status). Steps aren't replayed after the stream reconnects: the apps ask `GET /threads/{id}` again for the open chat if it is still starting, and when the open chat turns `starting` with no step 1.5 s later (a start that began while the stream was away).
+
+The steps, in order (`remote` false: no `sending`, `pulling` or `building`):
+
+| `phase` | Pill | Card line |
+|---|---|---|
+| `machine` (only when it waits) | Waiting for MACHINE; no `machine` (a new chat, waiting for any): Waiting for a machine | Waiting for MACHINE to come online; Waiting for a machine to come online |
+| `image` | Checking image; with `built`: Building image | Project image; Building the project's image; after a build (`image_built`): Built the project's image |
+| `sending` | Sending image | Sending the image to MACHINE |
+| `repos` | Fetching repositories | Fetching the repositories |
+| `pulling` | Downloading image; with `total`: Downloading image 3/7 | Downloading the image |
+| `building` (in `pulling`'s place, and no `sending`) | Building image | Building the image on MACHINE |
+| `workspace` | Preparing workspace | Preparing the workspace |
+| `agent` | Starting agent | Starting the agent |
+
+- **The pill** (header) names the step while the status is `starting`.
+- **The working line** under the transcript says the same while the card isn't shown.
+- **The card** replaces it once the start has lasted over 4 s (from `began`), or at once for a slow step (`image` with `built`, `sending`, `pulling`, `building`, `machine`). It is centred in the transcript column, with a surface background, a line border and a 12 px radius (Android: 14 dp):
+  - Header: a spinner, "Starting on MACHINE" ("Starting" on the server itself), and the time since `began` (m:ss, monospace) at the right.
+  - A muted note when one applies: a build ("The project's image changed (a Switchboard update or a new bootstrap script), so it is built again. This happens once; later starts reuse it."), `sending` or `pulling` ("MACHINE gets the new image once; its later starts reuse it."), `building` ("MACHINE can't run this computer's images (another kind of CPU), so it builds its own. This happens once; later starts reuse it."), `machine` ("MACHINE is offline. The chat starts as soon as it is back."; none named: "No machine that can run this chat is online. It starts as soon as one is.").
+  - `building` takes `pulling`'s place in the list, and `sending` goes, when it is the step or in `took` (a machine with another kind of CPU than the server builds its own image). `machine` heads the list when it is the step or in `took`.
+  - One row per step: green `circle-check` before the current one, a spinner on it, a faint `circle` after it. The current row is in the text colour with the time since `since`; for `pulling` with a `total`, "3 of 7 layers · 0:37" (Android: "3/7 · 0:37"). A finished row shows `took` for it when 1 s or more.
+  - While pulling with a `total`: a 4 px bar, accent on a faint track, `done`/`total` wide. The count covers the start's downloads together (the base image's, then the project's, whose shared layers count once), and is full when a download ends.
+- The times tick every second. The card and pill go when the status leaves `starting`.
+
+<!-- source: internal/core/startphase.go; internal/machine/startprogress.go; clients/desktop/src/StartProgress.qml; clients/desktop/src/Ui.qml (startLabel); switchboard-android app/…/chat/StartCard.kt, core/…/model/StartPhase.kt -->
+
+### "Needs you"
+
+`GET /inbox` lists what waits for the user, across all projects: `{id, project_id, thread_id, kind, body, ask, answer, created, answered}`. `kind` is `question`, `approval`, `automation` (a notice) or `mcp_auth` (a connected tool server needs a new sign-in). For an approval, `body` is JSON with `action`:
+
+| `action` | Meaning | Other fields |
+|---|---|---|
+| `push_branch` | The agent wants to push without the user's go-ahead | `repo`, `branch` (the target; empty for the chat's own), `chat_branch`, `commit`, `key`, and the unused `title`, `body`, `base` |
+| `open_pull_request` | The agent wants to open a PR/MR | the same, with `title` (required), `body` and `base` |
+| `tool` | A permission request: in a project with `permission: "ask"`, a command or file edit waits for the user (30 min at most) | `title`, `kind` (`edit` or `execute`), `detail` |
+| `mcp_call` | An agent called a connected tool set to Ask (or any connected tool in an ask-mode project). At most 3 wait per chat; stopping the chat declines them. | All strings: `server_id`, `server_name`, `server` (slug), `tool`, `title`, `args` (the exact arguments as canonical JSON: parse it), `def_hash`, `destructive` (`"1"` or `""`) |
+
+An `mcp_auth` item has no chat (`thread_id` is empty) and its `body` is JSON `{action: "mcp_auth", server_id, server_name, reason}`. There is at most one per project and server, and the server closes it (with `inbox_resolved`) once the server is signed in again. Its **Sign in** opens Settings → Connections → Connected tools, or, when the server (from `GET /mcp/servers`) has a `project_id`, that project's settings on Network & tools.
+
+The desktop reloads the inbox on `question`, `answer`, `approval`, `approval_resolved`, `thread_deleted`, `mcp_auth`, `inbox_resolved`, and after each answer.
+
+A connected tool call shows in the sheet as "Approve Jira: Create an issue" (server name, then the tool's title, or its name) above the same approval card as in the chat. A sign-in item shows "Jira needs you to sign in again", then the reason and ". Its tools fail until then; chats carry on without them.", with **Sign in** (opens Settings → Connections) and **Dismiss** (answers `dismiss`). Tapping a sign-in item also opens Settings → Connections.
+
+The **Needs you** sheet lists every item: "Approval" or "Question", the chat's label (its title, plus ", project" unless it's the main chat; tap opens it), then for an approval its text ("Push chat_branch of repo as branch", "Open a pull request "title" from chat_branch in repo", or the command or file in monospace) with **Approve** and **Deny**, and for a question an ask card. A push or PR approval also shows "Commit abc123def456 — exactly this commit is published if you approve" and the same **Show changes** fold as its card in the chat (below).
+
+Answering: `POST /inbox/{id}/answer` with `{"text": "approve"}` or `{"text": "deny"}` for approvals (only `approve` approves; for `mcp_call`, `{"text": "approve", "always": true}` also sets the tool to Allow in the project), `{"text": "dismiss"}` for a sign-in item, the answer text for questions. A 409 "version conflict" or 404 "not found" means it was answered elsewhere (another device) or is gone: don't show it as an error, just reload.
+
+**Approval cards in the transcript**: "The agent wants to push", "…to open a pull request", "…to edit a file", "…to run a command" or "…to use a tool"; the details; for push/PR "Commit abc123def456 — exactly this commit is published if you approve"; while pending, **Approve** (or **Allow** for tools) and **Deny**, with the tip to tick "Allow push / open PR/MR" next time. A card is pending only while its status is pending *and* its id is in the inbox. Resolved: "Approved"/"Allowed", "Denied", or "Answered".
+
+**Connected tool approval cards** (`action` `mcp_call`, in the chat and the inbox; the screenshot is in [Grants and approvals](../concepts/grants-and-approvals.md#connected-tool-calls)):
+
+- A plug icon, "Jira wants to: Create an issue" (the server's name, then the tool's title, else its name), the tool's name in monospace under it, and a **destructive** chip when `destructive`. The card is tinted red when destructive, yellow otherwise, with a slow pulse on its border while pending.
+- Each argument on its own row: the name in monospace, the value as plain text (a string as is, anything else as indented JSON). A value over 3 lines or 240 characters folds to its first 2 lines (200 characters) and "…", with "N lines, Show all" / "Show less". No arguments: "No arguments.".
+- "This runs with your Jira sign-in, with exactly these arguments." (with the server's name).
+- When the event's `automation` is set: "From the automation "Nightly triage". Its runs wait for you on 'Ask' tools unless "May use 'Ask' tools without asking" is on in its settings."
+- Pending: **Decline** (`deny`), **Approve** (red when destructive), **Approve and always allow this tool** (`approve` with `always`).
+- Resolved, from `approval_resolved`: "Declined", "Approved, but it failed" (`failed`), "Not run: the tool or its server changed since" (`stale`), "Approved · done" (`done`), "Approved · running…" (approved, outcome not known yet).
+- Every string on the card is the agent's or the server's: render it as plain text.
+
+<!-- source: internal/store/store.go:1519-1530; internal/core/tools.go:328-330, 360-393, 563-606; internal/core/permissions.go:15-50; internal/core/mcp.go (askMcp, resolveMcpApproval); clients/desktop/src/InboxPopup.qml:1-200; clients/desktop/src/McpApprovalCard.qml; clients/desktop/src/MessageDelegate.qml:830-1010; clients/desktop/src/backend.cpp:562-575, 601-608, 1156-1165, 1826-1837; clients/desktop/src/Sidebar.qml:132-154 -->
+
+### Connected tool sign-in
+
+The browser sign-in for a connected tool server (Settings → Connections → Connected tools):
+
+1. Listen on `127.0.0.1`, port **33418** first, else a random free port, on the fixed path `/callback`. (A server with a client id you entered needs 33418: if it's busy, the server answers "Port 33418 is in use: close what uses it and try again".)
+2. `POST /mcp/servers/{id}/auth` with `{callback_url: "http://127.0.0.1:<port>/callback"}`. Check the answer's `callback_url` is the one you sent.
+3. Show "It will ask for:" and the `scopes` (or "It asks for no particular access."), with **Continue in browser** and **Cancel**. Only then open `url`.
+4. While waiting ("Waiting for the browser…"), offer **Paste the address instead** and **Cancel**. Cancel calls `DELETE /mcp/auth/{state}`.
+5. When the browser arrives at the callback with the `state` you were given, send its whole query to `POST /mcp/auth/complete`: `state`, `code`, and `iss` and `error` when present (an absent `iss` isn't an empty one). A pasted address goes as `{state, redirect}`.
+6. The answer is the server, `connected`; reload `GET /mcp/servers`.
+
+A device that can't listen on loopback (Android in phase 1, `swbctl`, a browser on another computer) skips step 1's listener and uses only the paste path: the user copies the address the browser ended on (`http://127.0.0.1:33418/callback?code=…`; the page may fail to load, which is fine).
+
+<!-- source: clients/desktop/src/loopbackauth.cpp; clients/desktop/src/backend.cpp (mcp sign-in, 1402-1500); clients/desktop/src/McpConnect.qml; internal/core/mcpoauth.go (StartMcpAuth, CompleteMcpAuth) -->
+
+**The staged diff on a push or PR card** (while it's pending, and in **Needs you**): a fold, "Show changes" / "Hide changes" with a chevron. The first unfold loads `GET /inbox/{id}/diff`; a refresh button reloads it. It shows "N files, +A −R · compared with BASE" (binary files add nothing to the counts; no files: "No changes compared with BASE."), the commits it publishes (one per line, monospace, at most 12 lines), then the Changes view's file list and patch view, read only (no comment "+", no comment boxes, its scroll not kept). Everything in it is agent-written and shown as plain text. The diff is shown only when its `head` is the commit the card names: any other head (or none, or a card with no commit) is an error, "The server's staged copy is at X, not at the commit this approval names (Y). Deny it and ask the agent to push again.", with nothing else; a request error or the answer's own `error` is shown the same way, in red.
+
+<!-- source: internal/core/tools.go (gitAction, resolveApproval); clients/desktop/src/StagedDiff.qml; clients/desktop/src/ChangedFileList.qml; clients/desktop/src/DiffView.qml (reviewable); clients/desktop/src/backend.cpp (approvalDiff, checkStagedDiff) -->
+
+
+### Ask cards
+
+A question's `ask` is `{kind, options, allow_other}`:
+
+| `kind` | Control | Sent answer |
+|---|---|---|
+| `choice` | One row per option (radio): label, a "Recommended" chip, description. One tap sends. | The label |
+| `multi` | Rows with check boxes; **Send** or **Send N choices** (disabled until one is ticked) | The labels, one per line |
+| `confirm` | **Yes** and **No** | `Yes` or `No` |
+| `text` | A text field and **Answer** | The text |
+
+Unless `allow_other` is false (always true for `text`), **Something else…** opens a field to answer in your own words; for `multi`, the typed answer is sent after the ticked labels. A missing `ask` means `text`.
+
+Behaviour to copy:
+
+- One answer per question: after sending, the card is disabled. If it is still pending 6 s later, it becomes usable again (the answer didn't go through).
+- What was ticked or typed survives the card being rebuilt, kept in memory per inbox id (not saved), and is dropped once answered.
+- A card is pending while its event status is pending and its id is in the inbox. Not pending and no answer: "No longer waiting for an answer." Answered: chosen options stay highlighted, other options are dimmed, and "You answered: …" shows for `text`, `confirm`, or an answer that isn't one of the options.
+- The server checks the answer: empty → 400; `choice`/`confirm` not an option and no `allow_other` → "pick one of the options"; `multi` lines are joined with "; " for the agent. Labels can't contain `;`.
+- Keyboard: Tab to an option, Space or Enter to pick it.
+
+<!-- source: internal/core/ask.go:16-133; clients/desktop/src/AskCard.qml:1-211; clients/desktop/src/MessageDelegate.qml:830-857 -->
+
+### Mark done
+
+Marking an agent done archives it with its agents and frees their containers and files. Its transcript, artifacts and committed branch stay.
+
+- Offered in the chat header for an agent (it has a `parent_id`) that isn't working and has no `done_by`, and on an agent card on hover. The project's main chat can't be marked done (400).
+- The first click sends `POST /threads/{id}/done` with **no confirmation**.
+- 200 `{"done": [...], "later": [...]}`: done now, or once a turn ends. The apps then receive `thread` (with `done_by`, `disk: "freed"`), `status: done` and `chat_done`.
+- 409 with `uncommitted` (`[{chat, repo, files}]`, files as git status lines, unpublished commits or stashes): a yellow banner "TITLE has work that isn't committed. Marking it done deletes its workspace, so this would be lost:", one line per entry ("agent title · " when it's another chat's, then "repo:  files"), "Ask the agent to commit it, or discard it.", **Keep it** (closes the banner) and **Discard and mark done** (asks "Discard for good?", then `POST /threads/{id}/done?discard=1`). Like every two-step confirm button in the app, it ignores a second click within 500 ms.
+- 409 without `uncommitted` (an agent still working, finishing a turn, or its workspace can't be checked): the banner shows the error with **Dismiss**.
+- The banner is cleared when another chat opens.
+- `done_by` is `user` or the id of the agent's chat that marked it; the chat's own line says "Marked done by you…" only for `user`.
+
+<!-- source: internal/api/api.go:527-539; internal/core/done.go:20-70, 170-235, 325-334; clients/desktop/src/ChatPane.qml:30-43, 132-141, 160-222; clients/desktop/src/MessageDelegate.qml:537-557; clients/desktop/src/chatmodel.cpp:438-448 -->
+
+### Archive, restore and delete in the sidebar
+
+On hover, an agent row shows its actions over its right end:
+
+- **Archive** / **Restore from archive** (hidden while it works or needs you): `PATCH /threads/{id}` `{archived}`. Errors are toasted.
+- **Delete chat**: the first click arms it (the row tints red, the trash becomes a red pill); a second click within 3 s deletes (`DELETE /threads/{id}`, toast "Chat deleted"). A second click within 500 ms of the first (a double click) is ignored. The main chat is the project row and has no delete; another coordinator's row (`kind` `orchestrator`) has none either, since the server refuses to delete one (it goes with its project). The pill says what goes: "Delete?", "Delete with 1 agent?", "Delete with N agents?", or, when it may hold unsaved work, "Delete, unsaved work too?", "Delete both, unsaved work too?", "Delete all N, unsaved work too?" (N = agents + 1). Its tooltip: "Deletes this chat (and its agents): transcripts, branches, workspaces and the attachments only they used." plus a warning about unsaved work.
+- The agent count includes all descendants. **Unsaved** is `disk == "kept"`, or a `machine_id` is set and `disk` isn't `freed`.
+
+**Delete archived…** (trash icon on the "Archived · N" row): a dialog with **All archived chats (N)**, **Archived more than 7 / 30 / 90 days ago** (90 days is preselected: the least it can take), the explanation (agents, branches, transcripts, workspaces and their own attachments go; pushed branches, PRs and memory stay; working chats are left alone), and **Delete** that must be clicked twice. It sends `POST /projects/{id}/archive/delete` `{"older_than_days": 0 | 7 | 30 | 90}` and toasts "No archived chats to delete", "Deleting 1 archived chat" or "Deleting N archived chats", plus " · 1 kept: reason" or " · N kept (working, or not archived)" from `skipped`. Chats that change before their turn come are checked again; those not deleted after all arrive in `archive_deleted` (see the event table).
+
+**Automatic clean-up** (Settings → Chat → **Delete archived chats after**): Never, 7, 14, 30, 90 days, or Custom (a field for 1 to 365 days, saved with Enter or **Set**) → `PUT /settings/retention` `{days}` (0 is never). After saving: a toast "Archived chats stay until you delete them" or "Archived chats are deleted after N days"; on an error the selector goes back to what's saved. A chat holding unsaved work, or work that isn't in the project base or upstream yet, is never deleted.
+
+Deleting a project (Project settings, confirmed) sends `DELETE /projects/{id}` and toasts "Project deleted".
+
+<!-- source: clients/desktop/src/Sidebar.qml:249-484; clients/desktop/src/backend.cpp:752-772, 826-861; clients/desktop/src/ChatSettingsPane.qml:12-34, 55-99; clients/desktop/src/ProjectDialog.qml; internal/api/api.go:480-526; internal/core/titles.go:102-117 -->
+
+### Code review on the diff
+
+The Changes diff takes comments (see [Review an agent's changes](../how-to/code-review.md)).
+
+- **Rows.** Parse each file's patch from its first hunk: `@@ -a,b +c,d @@` starts the old and new numbers at `a` and `c` (`0` counts as `1`); a space line is on both sides, `-` old only, `+` new only, `\` (no newline at end of file) neither. The fixture `internal/core/testdata/diff-lines.json` lists the numbers a client must give; the server re-anchors by the same ones.
+- **Anchors.** A range keeps to the side of the row it ends on (`del` → `old`, else `new`); rows only on the other side are left out, and it starts after the last gap in that side's numbers (a range across hunks keeps its last hunk's part). `snippet` is the code on those lines, joined with `\n`, cut to whole lines under 8 KB. `commit` is the repository's `head` from `GET …/changes`.
+- **Gutter.** Hovering a code line shows the comment button; pressing a line number (or the button) and dragging selects a range; release opens the box under the range's last line. The gutter takes no hover over threads or boxes.
+- **Keys** act only while the diff itself has the focus, never with Ctrl/Alt/Meta held: ↑/↓ (or J/K) line cursor, Shift+↑/↓ select, C or Enter comment, N/P next/previous thread, Esc clear.
+- **The box.** One per file, kept (with its text) while the app runs, per chat. Ctrl+Enter adds a draft, Ctrl+Shift+Enter sends at once, Esc cancels (twice when there is text). After a reload, if the tip moved and the box's lines no longer hold its snippet, it moves to the end of the file with "The code moved; this comment will attach to the old lines."; pressing the button on a line moves it, keeping the text.
+- **Threads** sit under the row of their `line_end` on their side; comments that are `outdated`, or whose line the diff doesn't show, go in a folded "N outdated comments" section at the end of the file, with their snippet. Resolved and outdated threads start folded. A thread shows its state (Draft amber, Open accent, Replied cyan, Resolved green), the comment and replies as markdown, Resolve/Reopen for sent comments, Edit and two-click Delete for drafts, and a reply box (Ctrl+Enter).
+- **Review bar** while there are drafts: the count (click: next draft), Discard (confirm), Send review; an optional overall message (Ctrl+Enter sends). If a box anywhere still has text, or a draft edit isn't saved, the first press says "Send without …?" and a second sends.
+- **Grant chips** (the same expressions as the composer's) belong to each box: the review, each comment box (for Send now), each reply.
+- **Transcript.** `user_message` with `review`: a right-aligned "Code review · N comments" card with the overall message and, per comment, a file:line chip (with a dot in its current state) and its text; a chip opens Changes on that repository, file and line (the comment's current line), or the outdated section. `review_reply`: "Replied on [chip]", "Resolved", the comment quoted, the reply.
+- **Reloads.** Reload the comments on `review_changed`, `review_reply`, and `user_message` with `review`/`reply_to`, for the open chat. Keep threads by comment id so a reload doesn't rebuild a thread being typed in; keep the diff at the same code (the top row's text, nearest its old place) across reloads.
+
+<!-- source: clients/desktop/src/diffmodel.cpp; clients/desktop/src/DiffView.qml; clients/desktop/src/Review.qml; clients/desktop/src/ReviewComposer.qml; clients/desktop/src/ReviewThread.qml; clients/desktop/src/ReviewBar.qml; clients/desktop/src/ReviewCard.qml; clients/desktop/src/ReviewReplyCard.qml; clients/desktop/src/backend.cpp (reviewEvent) -->
+
+### Push and PR grant chips
+
+A message can carry permission to push and open a PR/MR. Words alone never grant anything ("don't push yet" mentions push too), so the user must tick it.
+
+- The chips appear when the composer text matches either expression below, or while a grant is on:
+
+  ```
+  /\b(push|publish|pull request|merge request)\b/i
+  /\b(PR|MR)s?\b/          (case-sensitive)
+  ```
+
+- "Allow:" then **push** and **open PR/MR**. Both start off. Ticking **open PR/MR** also ticks **push** (a PR needs a push); unticking it leaves push on.
+- Sent as `grant: {push, pr}` with the message. Both are reset after sending and when another chat opens.
+- The grant lasts for the turn the message starts (two hours at most). On the server a PR grant also allows the push. Without a grant, the agent asks through an approval.
+
+<!-- source: clients/desktop/src/ChatPane.qml:22-28, 43, 458-482, 562-583; internal/store/store.go:1406-1420 -->
+
+### Composer attachments
+
+Each chat keeps its own list of files waiting to go with the next message. Files come from the attach button, drag and drop onto the chat, or paste: files copied in a file manager, or a picture alone on the clipboard (not one that comes with text, as office apps do), saved as `Pasted image HH.mm.ss.png`.
+
+| Check (before uploading) | Result |
+|---|---|
+| 10 files already | Toast "Up to 10 files a message", not added |
+| The same local file twice | Ignored |
+| A folder | Added in error: "Folders can't be attached" |
+| Over 20 MB | Added in error: "Too large (max 20 MB)" |
+| 0 bytes | Added in error: "The file is empty" |
+
+States of a file:
+
+- **Uploading**: a picture shows a dark veil with a white ring filling with progress; another file shows a card with a thin bar and "Uploading… N%".
+- **Uploaded**: has a `sha`.
+- **Failed**: a red border and alert icon (picture) or red card with the error (client check or the server's message, or "The upload timed out."). The remove button stays visible.
+
+Rules:
+
+- **Remove** (×, on hover or always when failed): aborts an upload in flight (its result is ignored) and, if uploaded, deletes it on the server at once. An upload that finishes after its file was removed is deleted then.
+- **Send waits for uploads**: Enter while files upload queues the send: the text becomes read-only and the hint reads "Sending once the files are uploaded…"; it sends when the last one finishes. Opening another chat cancels the queued send (the files stay with their chat).
+- **Failed files block sending**: the send button is disabled, the hint reads "Remove the files that couldn't be attached to send" in red, and Enter toasts "Remove the files that couldn't be attached first".
+- **Sending** sends the refs of uploaded files, then clears the text, files and grants.
+- **A failed send** gives everything back: the text if the composer is empty, the files (already uploaded) if the list is empty.
+
+<!-- source: clients/desktop/src/AttachmentStrip.qml:1-277; clients/desktop/src/FileChip.qml:1-30; clients/desktop/src/ChatPane.qml:390-405, 483-523, 550-591; clients/desktop/src/backend.cpp:1044-1078 -->
+
+### Artifact links
+
+Agents cite artifacts as markdown links: `[Title](artifact:ar_0123456789)`. A link matches `^artifact:(?://)?(ar_[0-9a-f]{10})/?$`, case-insensitive (the id is lower-cased). Anything else starting with `artifact:` toasts "Not an artifact link: …". A valid link opens the artifact (`GET /artifacts/{id}`):
+
+- 404: "This artifact was deleted." (and it closes if it showed).
+- Another project's artifact (from a link): "That artifact belongs to another project.", not opened.
+
+On the desktop an artifact opens in the **Artifacts view**, over the window in two columns: the project's artifacts on the left (newest first; a title filter once there are more than six; a search button opening the browser), the one picked on the right. The dock's Artifacts pill and Ctrl+Shift+A open it with none picked ("Pick an artifact on the left to read it here."); a link, a card or the browser open it on theirs. Picking another row, or opening or deleting it from the browser, while an edit or a canvas comment is unsaved toasts "Save or cancel the edit (or send the comment) first." and stays. The title filter only filters while it shows. Full window hides the list. Closing the view closes the artifact; the artifact closing or being deleted leaves the view on the list. (Desktop only: Android keeps its Artifacts screen.)
+
+**A design canvas** (an `html` artifact whose page calls `window.sbCanvas`) talks to the app over console lines `sb-canvas {json}` of at most 20,000 characters, and the app calls back only `window.sbCanvas.<fn>(…)` with ids, a level or a tool name (see [Comments on a design canvas](../concepts/artifacts.md#comments-on-a-design-canvas)):
+
+| Page → app | Meaning |
+|---|---|
+| `{"t":"ready","v":2,"boards":[{"id":"A","title":"A · Home"}]}` | A canvas the app can host, if the server says it built the version shown (the artifact's `canvas` is `2`): any other page saying so is ignored, whatever its markup carries. No fallback to the page's marks for a server without the field: such a server is older than v2 canvases, so a v2 `ready` from one of its pages can only be a page's own claim. Answer `hosted(2)`, then `mark(ids)` with the parts already commented on and `pick(id)` for an open pop-up (its answer `false`: the version shown hasn't the part; say so, keep the draft). `v` missing or 1 is a v1 canvas (the skill's old template, or any canvas an older server built): don't host it (it keeps its own panel and copyable text). |
+| `{"t":"pick","id":"A3","board":"A","label":"Hero buttons","r":[l,t,w,h],"vp":[l,t,w,h]}` | The user clicked a part with the comment tool, or a pin: open the pop-up. `id` is `A3` or a whole artboard `A`; `label` is the region's `data-label` (empty when it has none: never its text), and for an artboard the app takes the title from `ready`'s list instead; `r` is the part's box and `vp` the canvas area, in CSS px of the page's viewport. Once the user put the pop-up away (Esc, Back, its close button) or the app took the comment tool off, drop every `pick` (calling `unpick()`) until the app itself sees the user press on the canvas (a mouse press or a touch on the web view, not a line from the page): a page can't bring the pop-up back, however long it waits. A `pick` while a comment is being sent re-picks the part being sent, or calls `unpick()` when no pop-up is open. |
+| `{"t":"at","id":"A3","r":[…],"vp":[…]}` | Where the picked part is now (pan, zoom, resize), at most once a frame: move the pop-up. |
+| `{"t":"dismiss"}` | A click outside the artboards (with Move: anywhere but a pin), or Esc on the page: put the pop-up away. |
+| `{"t":"tool","tool":"comment"}` | The tool changed (`pan` or `comment`). |
+
+Check every line: ids like `^[A-Z]([0-9]{1,3})?$`, a label as one line cut to 80 characters, a box as four finite numbers (else none), at most 26 boards with titles cut to 60. App → page: `hosted(2)`, `focus(id)`, `pick(id)`, `unpick()`, `mark([ids])` (the pins, numbered in that order), `tool("pan"|"comment")`. The message for one comment is `Feedback on [Title](artifact:<id>) vN, A3 "Label":` (`artboard B "Title"` for a whole artboard; the label left out when empty; `"`, `[`, `]` and backticks taken out of it; the title with `[`/`]` as `(`/`)`, on one line, at most 120 characters with `…`, the id when empty; white space as JavaScript's `\s`), a blank line, then the comment trimmed, posted with `POST /threads/{id}/messages` and `grant: {push: false, pr: false}` to the chat that made the artifact (else the open chat). `vN` and the label are the ones the part was picked with, even if a new version arrived since. When the version shown isn't that one but has the part, the pop-up says "On v3, where it was picked."; when it hasn't the part, "A3 isn't in v4: …". Each comment is sent with a `client_id` of its own, kept for its retries until it is through. A send that fails after the pop-up was put away opens it again on its part with the error; one that fails after the user left the canvas (closed the view, opened another artifact, left the screen) says "Comment on A3 not sent: …" where the user is (a toast), and the comment waits on its part for when they come back. The desktop's close button is off while a comment is on its way. Esc (Back) is the user's way out: after the app took the comment tool off (it calls `tool("pan")` and treats the tool as Move whatever the page answers), the next Esc (Back) leaves the view, until the user clicks, taps or types in it again. That is counted by the app, never by the page: on the desktop a key press reaches the app through a script in its own world (not the page's), main frame only, that takes only trusted events and signs its lines with a token made for each load, so a page can neither fake one nor hold Esc; Android counts the touches and the pop-up's keys it gets itself. Android saves the drafts and pins with the screen within a Bundle's means: 8 KB a comment, 64 KB in all. An app that calls `hosted()` with no level gets the earlier bridge (`sel` lines with the picked regions, and `select`, `deselect`, `clear`).
+
+<!-- source: clients/desktop/src/backend.cpp:1167-1201, 1296-1324; clients/desktop/src/Main.qml (onArtifactChanged); clients/desktop/src/ArtifactViewer.qml -->
+
+### Reading and editing artifacts
+
+Kinds: `markdown`, `plan` (rendered as markdown), `code` (monospace source), `html`, `mermaid` (rendered in the sandbox, with a **source** toggle).
+
+- The header: title, "kind · edited by you / CHAT", **older** and **newer** version arrows, "vN" or "vN / latest".
+- **latest** never goes backwards: it is the highest version seen from opens, list reloads and saves (lists and opens can arrive in any order). Viewing an older version shows a bar "Viewing an older version — newest is vN"; tap returns to the latest.
+- **Edit** works on the latest only (from an older version it first opens the latest). Editing remembers `baseVersion`, the version the edit started from.
+- **Save** (or Ctrl+S): with no change and the same base, just leaves edit mode. Else `PUT /artifacts/{id}` `{content, base_version}`; edit mode stays until the server confirms.
+- **Conflict**: the server answers 409 "version conflict" when `base_version` isn't the latest. The desktop then reads the latest version; if it is newer than the base, it sets the base to it, keeps the user's text, and says "The agent saved vN while you were editing. Your text is kept: save again to keep yours." (so a second save overwrites on purpose). Other errors: "Not saved: …".
+- An agent's update of the open artifact (`artifact` event, `by` not `user`) reloads it, but the editor's text is never replaced while editing. Opening another artifact leaves edit mode, so text can't be saved into the wrong one.
+
+**The Artifacts browser** (search and manage): search (title and content, highlighted words in snippets), kind filters (Plans, Docs, Code, Pages, Diagrams) with counts, sort (Last updated, Created, Title, Size; ascending or descending), 500 rows per load, live reload on artifact changes. Select with click while selecting, Ctrl/Shift-click ranges, Space, Ctrl+A; delete one (arm, then click again within 3.5 s) or the selection ("Delete for good? Click again") with `POST /projects/{id}/artifacts/delete`.
+
+<!-- source: clients/desktop/src/ArtifactPanel.qml:1-202; clients/desktop/src/backend.cpp:610-627, 1167-1223, 1533-1540; internal/store/store.go:1275-1339; clients/desktop/src/ArtifactsBrowser.qml:24-212, 385-423, 569-608 -->
+
+### Model picker
+
+- Opens from the model chip in the chat header ("Provider · Model"; Ctrl+K).
+- Filter field: matches `provider_id`, the model's name and its label, case-insensitive. ↑/↓ move, Enter picks; the list starts on the current model (marked with a check).
+- Grouped by provider name.
+- Chips per model: **tools** when `caps.tools` is `true`; **chat only** (yellow) when `caps.tools` is `false`; **vision**, **reasoning**; the context size: `caps.context` ≥ 1,000,000 → `context / 1048576` with "M", else `context / 1024` rounded with "k".
+- **untested** (yellow, `circle-alert` icon) when the model has `untested`: a self-hosted model whose capability test hasn't run, so its chats can't see images; **testing** (`loader` icon) while `testing` is set.
+- A chat-only model is dimmed but can still be picked.
+- Picking another model sends `PATCH /threads/{id}` `{model_id}`. The note says: "Switching writes a handoff summary and starts a new session on the new model. Files and branch stay as they are."
+
+<!-- source: clients/desktop/src/ModelPicker.qml:1-100; clients/desktop/src/ChatPane.qml:111-131; clients/desktop/src/backend.cpp:1139-1154, 1326-1342 -->
+
+### Untested models
+
+- A model with `untested` is self-hosted and its capability test hasn't run. Its chats are text-only (images reach the agent as file paths), and the server tests it in the background.
+- **Chat header** (desktop; Android next to the composer's model chip): when the chat's model is untested, a yellow chip says **model untested**. Its tip: "This model hasn't been tested yet, so this chat can't see images. Switchboard tests it on its own; click to test it now." A click sends `POST /models/test` `{id}` and the chip reads **testing model** until the answer arrives; an error is a toast. The chip goes once the model is tested; the chat reloads by itself, with no restart.
+- **Settings → Models:** an **untested** chip on the model's row, whose tip (Android: a line under the row) says chats on it can't see images and that Test runs it now, followed by `caps.note` (why a background test failed). While `testing` is set, the chip reads **testing** and the Test button is busy.
+- **Model pickers** (chat, project agent model): an **untested** / **testing** chip.
+- The `models` event reloads the models, so all of these follow a test run anywhere.
+
+<!-- source: clients/desktop/src/ChatPane.qml (chatUntestedChip); clients/desktop/src/ModelsPane.qml (untestedChip); clients/desktop/src/ModelPicker.qml; internal/core/modeltest.go -->
+
+### Reasoning effort, service tier and provider names
+
+- **The effort chip.** Beside the model chip, when the chat's model has `caps.efforts`: a gauge and the level in effect (the chat's own when the model takes it, else the project's `default_effort` when the model takes that, else "Default"). A tap opens a menu: a "Reasoning effort" heading, **Default** (with "project's: high" or "the model's own"), each level, the chat's own level checked (Default when it has none), and "Changing it re-reads the conversation once." Picking one sends `PATCH /threads/{id}` `{effort}`. Hidden for a model without levels. The model chip shows only the model.
+- **Effort in the model picker.** For the selected or highlighted model with `caps.efforts` (low to high; absent: no row), an effort row shows **Default** plus each level. Picking one sends `PATCH /threads/{id}` `{effort}` (`""` for Default); picking a model and a level together sends both in one request (the server checks the level against the new model). The note says: "Changing it re-reads the conversation once." The server keeps the effort across a model switch when the new model takes it, and clears it otherwise (a `thread` event says so).
+- **The `effort` event** adds a one-line notice: "Effort set to high", or "Effort set to the default" when `to` is empty.
+- **Project settings:** a **Default effort** select near the default model: Default (`""`) and the six levels (`PATCH /projects/{id}` `{default_effort}`); it applies to chats without their own effort whose model takes that level.
+- **Settings → Models, an OpenRouter provider's card:** **Service tier**: OpenRouter default (`""`), Standard (`default`), Flex ("cheaper, may be slower or refused when busy", `flex`), Priority ("faster, costs more", `priority`), sent as `PATCH /providers/{id}` `{service_tier}`. Agents can't choose it.
+- **Every provider card: Rename** in place (`PATCH /providers/{id}` `{name}`): 1 to 60 characters, unique whatever the case; a `409` keeps the field open with the server's error. Other clients hear the transient `provider` event and reload names (model picker groups, mention rows, tokens' account part).
+
+<!-- source: internal/api/api.go (PATCH /providers/{id}, PATCH /threads/{id}); internal/core/effort.go; internal/core/providers.go -->
+
+### Context gauge
+
+Shown in the chat header when the open chat's stats have a `limit`. Stats come from `GET /threads/{id}` (`stats`) and live `chat_stats` events for the open chat.
+
+- `used = min(1, context / limit)`. Colour: red above 0.85, yellow above 0.6, else accent. A 46 × 6 px bar.
+- Text: `k(context) / k(limit)`, then `?` when `known` is false, then "  ·  N tok/s" when `tps` is above 0. `k(n)`: from 999,500, millions with one decimal (none from 9,950,000) and "M"; from 1000, rounded thousands and "k"; else the number; the decimal is a dot in every locale, as on the panel's rows (a German desktop reads "1.0M", never "1,0M"). (Each step starts where the one below would round up into it, so 999,600 reads "1.0M", never "1000k".)
+
+**The hover panel** (desktop: hovering the gauge; Android: tapping it opens the same content as a bottom sheet) is a 440 px panel (wide enough for the longest name, "Instructions (AGENTS.md, memory)", whole), not the old five-line text tip. It opens below the gauge, centred on it (above it when the window has no room below), kept 8 px inside the window and never over the gauge, whose hover holds it open. It shows, top to bottom:
+
+- **Headline:** `context` / `limit` tokens in full (locale-grouped), and the percentage `round(used × 100)` in the accent colour. When `known` is false, a muted line says the model's context size isn't known (set it in Settings → Models).
+- **Usage bar:** a 6 px bar filled to `used` in the gauge's tint (at least as wide as it is tall), with a threshold tick (2 px, yellow) at `compact_at / limit` when `compact_at` is above 0. Below it, a muted line when `compact_at` is above 0: "summarises at ≈`k(compact_at)`", or, when `compact_kind` is `refresh` (the coordinator), "starts afresh at ≈`k(compact_at)`". The gauge itself never clamps: `limit` stays the model's window and the tick shows where the context restarts.
+- **Category breakdown** (only when `breakdown` is present):
+  - a 7 px stacked bar of the categories with tokens, in prompt order — **System prompt**, **Instructions (AGENTS.md, memory)**, **Agent tools**, **Switchboard & MCP tools**, **Conversation**, **Tool results**, **Last answer** — filling the width (100% is what they add up to), its two outer ends rounded;
+  - under the stacked bar, the **cache split**, only when `breakdown.cached` is above 0: a muted line "≈`k(cached)` of the input came from cache", then " · ≈`k(new)` new" when `breakdown.new` is above 0 — the vendor's exact cache split of the input (`cached + new` equals the six categories' sum);
+  - one 26 px row per category (44 dp on Android, a touch target), **biggest first** (a tie keeps the prompt order): a colour swatch, the name, a 60 px share bar, the tokens, and the share percentage. A category at 0 keeps its row, with an empty share bar, and stays out of the stacked bar. Each row's share is its tokens over `context`.
+  - The tokens: the six categories are estimates and read "≈n"; **Last answer** is the vendor's exact `output` and has no "≈". `n` is the number below 1,000, one decimal of thousands below 100,000 ("54.2k"), whole thousands below a million ("150k"), then millions ("1.2M", from 10 million "12M"), always with a dot. Each step starts where the one below would round up into it: 99,950–99,999 read "100k" (not "100.0k"), 999,500–999,999 "1.0M" (not "1000k"), from 9,950,000 whole millions ("10M").
+  - The colours are theme colours only (never the accent, red or yellow, which belong to the gauge's states): the cyan for Agent tools and a lighter cyan for Switchboard & MCP tools, the green for Tool results, the magenta for Last answer, and three greys stepped from the strong ink toward the panel's surface (30%, 55%, 75% of the way) for Conversation, Instructions and System prompt, so they stay apart in a dark and a light theme alike.
+- **Meta line:** decoding speed, time to first token (seconds with one decimal, a dot in every locale), and "summarised N×", as today.
+
+Every category figure is an approximation ("≈"): the server classifies each agent step's request into categories, estimates them with the len/4 estimator OpenCode uses, and scales them to the vendor's reported input, so the six categories sum to `context - output` exactly. The last answer is the vendor's exact `output`. The request is read as it goes to the vendor, so images the gateway leaves out (a model's image limit) don't count. An inline attachment (an image, document or sound sent as data) is counted once, at a fixed estimate, in the bucket it sits in, never by its base64 length. It is recognised by where it sits, never by what a string looks like: a typed image, file or document part, Google's `inlineData`/`fileData`, anything under `inline_data` or `input_audio`, a `source` of type `base64`, an `image_url`'s data URL (chat completions and the Responses API's `input_image`), a `file_data` that is a base64 data URL. A data URL anywhere else (a string content, a text part, a tool's string result, a call's arguments) is text, counted by its length, as vendors tokenise it; so is text that only mentions such things.
+
+When `breakdown` is absent (an older server, or a step whose usage reported no input), the panel shows the headline, usage bar and meta line, and hides the category section; without `compact_at` the threshold line hides too — the gauge keeps today's behaviour.
+
+`stats` fields added for this (all additive; the client API level is unchanged): `breakdown` (object, omitted when unavailable) with `system`, `instructions`, `agent_tools`, `mcp_tools`, `conversation`, `tool_results` (each an approximate token count) and `cached`, `new` (the vendor's exact cache split of the input); `compact_at` (int: the context at which the conversation restarts; omitted when unknown, which is when the step ran on a model other than the chat's own (the coordinator's refresh threshold is still sent)); and `compact_kind`, sent with `compact_at`: `summary` (the agent summarises its conversation there: `limit` less the compaction reserve) or `refresh` (the project's coordinator starts a fresh session there: its refresh threshold, `min(150,000, 60% of limit)`, which comes before compaction on any window of 125,000 tokens or more). A client that doesn't know the kind reads it as `summary`.
+
+<!-- source: clients/desktop/src/ContextGauge.qml; internal/core/stats.go; internal/core/contextbreakdown.go -->
+
+### The compaction line
+
+`context_compacted` adds a centred line with a fold icon: "Context compacted at N tokens: the conversation so far was summarised" (N in the locale's format) or, with no `from`, "Context compacted: the conversation so far was summarised". When there is a summary, tap expands it, rendered as markdown.
+
+The summary also arrives as the agent's answer text; it must not show twice. On `context_compacted`, the most recent assistant row (within the last 200 rows) whose text equals the summary is removed; later `assistant_text` events equal to a known summary are dropped.
+
+<!-- source: clients/desktop/src/chatmodel.cpp:363-371, 523-538; clients/desktop/src/MessageDelegate.qml:648-689 -->
+
+### Composer and chat pane
+
+- **Enter** sends, **Shift+Enter** adds a line. While the agent works, **Ctrl+Enter** sends with `now` (Send now); the key hints read "Enter queue · Ctrl+Enter send now · Shift+Enter new line".
+- Placeholder: "Queued until the agent's current step ends" while working, "Message this agent" in an agent, else "What should we work on?".
+
+**Queued messages** (`ChatModel::setQueued`; CHAT-014). The chat record (`GET /threads`, `GET /threads/{id}`) carries `queued`: the `user_message` event ids of the user's messages the agent hasn't taken yet, oldest first. A user bubble whose event is listed, or that arrived live with `queued`, is dimmed (opacity 0.6) with a muted clock icon and "Queued" under it, and while the chat works a **Send now** pill (`zap` icon, accent) that posts `/interrupt`. Newer servers put the full list (`queued`, event ids, possibly empty) on every `status` and on `run_started`: live, replace the set with it (that also sets right a bubble whose `interjected` the app missed, or that Stop dropped). The mark also goes on `interjected` naming its event, and, from an older server without the list, on a live `run_started` with `mail_ids` (a compaction's turn takes no mail). Keep the set across rebuilds of the rows (older history loaded); take it from the chat list when a chat opens, then from `GET /threads/{id}`, and fetch the record again after a catch-up and when `/interrupt` answers `{"interrupted": false}`.
+- The send button turns into a red **stop** (whole tree) while the agent works and the composer is empty.
+- **Stop** in the header: an agent stops itself (`stop`), the main chat stops with its agents (`stop?tree=1`).
+- An empty main chat offers four suggestions that fill the composer: "Explain how this codebase is organised", "Find and fix failing tests", "Plan a new feature as a plan artifact", "Review recent changes for bugs".
+- The transcript sticks to the bottom while the user is within 40 px of it, and stays put when they scroll up; a **Latest** pill jumps back. Opening a chat jumps to the end.
+- An agent's header shows "project › role" (role `helper` from older chats reads `agent`; tap opens the main chat); the main chat's header has project settings.
+- **Timers chip** (header, desktop; Android: the chat's top bar). The chat's agent may have set timers ([Timers](../concepts/timers.md)). With one or more, a chip shows the alarm-clock icon and "in 12m" (the first timer's `due`, the next to fire, from now: "in under a minute" below a minute and for a `due` just past, else to the nearest minute, "in 12m", "in 1h", "in 2h 5m"), followed by "· 2", the number of timers, when there is more than one; with none, nothing. On the desktop it sits right of the model chip (with the "model untested" chip), in the accent colour. Its tip (long-press on Android) lists each timer as two lines, "«note»" and "in 12m" ("in 2h 5m, then every 10m · fired 2 of 12" for a repeating one: `every_s`, `fires`, `max_fires`), a blank line between timers; no tip while the list is open. Clicking it opens a small list under it: a muted line "When a timer fires, the agent's next turn starts with its note.", then each timer with the alarm-clock icon, its note (up to 4 lines), when next (as in the tip) and a **Cancel** button (`DELETE /threads/{id}/timers/{tid}`; no confirm: the agent can set it again; then reads the list again, an error shows as a toast). The list closes when another chat opens and when the last timer goes. State: `GET /threads/{id}/timers` when the chat opens, on reconnecting, and on every `timer` event for it (once for a burst of them); the relative times are redrawn every 30 seconds. The note is the agent's plain text: never markdown, never a link.
+
+<!-- source: clients/desktop/src/ChatPane.qml:45-158, 225-353, 416-448, 519-524; clients/desktop/src/SendButton.qml:1-47; timers chip: clients/desktop/src/TimersChip.qml:1-136, clients/desktop/src/ChatPane.qml:251, clients/desktop/src/backend.cpp:84-96, 928, 1110-1123, 2846-2848, clients/desktop/src/chatmodel.cpp:247-267 -->
+
+### Pull request cards and the Pull requests panel
+
+An agent's request shows in two places, from the same data: its cards in the chat (from `pull_request` and `pr_status` events) and the **Pull requests** view (from `GET /projects/{id}/pulls`; desktop: over the window, from the dock's pill or Ctrl+Shift+P; Android: its screen). On the desktop the coordinator's view is titled "Open pull requests" and lists only open requests (its summary, empty state and "Show the project's N open requests" count those); an agent's lists every state.
+
+**The card's key.** A `pull_request` card is keyed by whose request it is, its repository and its number: whose is `from` when the event has it (the coordinator's chat), else the chat the event is in (the event's `thread_id`). A repeated `pull_request` for the same request (`exists`: new commits) adds an "Updated … #N" card that starts from the status the earlier one showed.
+
+**`pr_status` on the cards.** Find the request's cards by the payload's `thread_id`, `repo` and `number`. On every card of that request, set `state`, `draft`, `checks`, `conflict`, `reviews`, `changes_requested`, `checked`, `title` and `url`, and mark it watched. A `pr_status` never adds a row and never closes a run of steps (a work row); with no card it changes nothing. Applied in the same order, a replayed history (`load`) and live events (`apply`) give the same cards.
+
+**The status chips** (the card, and each panel row):
+
+| Chip | Shows | Look |
+|---|---|---|
+| State | always | filled: **Draft** (draft and open; neutral text colour, draft icon), **Open** (green, pull-request icon), **Merged** (magenta, merge icon), **Closed** (red, closed icon) |
+| Checks | open, and watched (a `pr_status` arrived, or `checked` > 0) | passing: "Checks passing", green check; failing: "Checks failing", red x; pending: "Checks running", yellow loader; none: "No checks", muted dashed circle; unknown: "Checks unknown", muted question mark, with the tooltip "Switchboard can't read this request's checks: the GitHub App needs the Checks and Commit statuses read permissions (GitHub → Settings → Developer settings → GitHub Apps → Permissions & events)." (a merge request: "Switchboard can't read this request's pipeline.") |
+| Conflicts | open and `conflict` | red, warning triangle; tooltip "The branch conflicts with <base>: the agent is asked to merge it in." (the request's `base`, or "its target") |
+| Changes requested | open and `changes_requested` | yellow |
+| Reviews | `reviews` > 0 | muted, "1 review" / "N reviews"; tooltip "Reviews and review comments so far" |
+| Checked | panel rows only, open | a clock and "checked just now" / "checked N min ago" / "checked N h ago" / "checked" and the date; "not checked yet" while `checked` is 0 |
+
+Before the watcher's first look a request's `checks` is `unknown` by default: that's why checks show only once it's watched. On a light background (the theme's background lightness above 0.5) chip text is drawn a shade darker than its tint.
+
+**The card.** Its icon tile and border take the state's colour (a push card stays green). The title, then (in the coordinator's chat) "by" and the agent's title (its role when it has none, "an agent" when unknown), muted; tapping it opens the agent's chat. Under it, "repo · PR title"; then the chips. Tapping the card opens `url`.
+
+**The view.** **Pull requests** (the dock's pill or Ctrl+Shift+P; desktop: over the window, see [The chat dock](#the-chat-dock); its summary counts the open requests in the open chat's tree).
+- **Scope.** **This chat** (the default) shows the requests of the open chat's tree: the open chat and every chat under it (its agents, theirs, and so on by `parent_id`). An agent's tree is its own subtree, not its coordinator's. **Project** shows them all. A summary line counts them: "N open · N merged · N closed". A reload button calls the list again.
+- **Groups.** One per agent chat (the request's `thread_id`), titled with that chat's title (its role when untitled; "An agent" when unknown) and a bot icon; "this chat" after it when it's the open chat. Order: the open chat's own group, then the rest of its tree, then the others, each in the list's order (newest request first). In **Project**, the first group outside the tree has "Elsewhere in the project" above it. Tapping a group's title opens that chat.
+- **Rows.** A card per group, a row per request: the state's icon tile; the title (or "Untitled request"); "repo #N · branch → base"; the chips; a chat button ("Open the agent's chat") on the right, shown when the app knows that chat (it and the group title's tap are off otherwise). Tapping the row opens `url` in the browser.
+- **Window.** Under the list, when it holds merged or closed requests: "Merged and closed requests stay here for a week (the latest 20)." (what the server lists of them).
+- **Empty.** No requests: a pull-request icon, "No pull requests yet", "Agents open a draft when their work is ready, and Switchboard follows it until it's merged." Requests, but none in this chat's tree: "None from this chat lately", "This chat's agents have no open or recently closed request. Others in the project have." and **Show the project's N requests** (switches to Project).
+- **The tab's count** is the open requests in the open chat's tree, as the dock's pill (below): the project's number is the **Project** scope's summary and the pill's tooltip.
+- **The dock's pill** replaces the header's pull-request button: see [The chat dock](#the-chat-dock).
+
+<!-- source: clients/desktop/src/chatmodel.cpp (pull_request, pr_status), clients/desktop/src/PrStatusChips.qml, clients/desktop/src/PullsPanel.qml, clients/desktop/src/MessageDelegate.qml (gitC), clients/desktop/src/ChatDock.qml, clients/desktop/src/Main.qml (pullsDialog), clients/desktop/src/backend.cpp (loadPulls, rootChat, chatTitle) -->
+
+### The chat dock
+
+A row of pills directly under the chat header, shown whenever a chat is open: one per view of the chat and project, each with its live state. On the desktop a pill opens its view large over the window (there is no side panel): Changes, Pull requests, Artifacts, Memory, Skills (see "The dock's views" below); the pill of the view showing is active. It replaces the header's pull-request button (with its badge). Order in the chat's column: header, dock, the uncommitted-work banner, transcript; the header's scroll hairline sits at the dock's bottom edge, and the plan panel sits under the dock.
+
+**Which pills.** One rule, on every client: the chat is **lean** (the coordinator) when its `kind` is `orchestrator` and it has no `parent_id`.
+
+| Chat | Pills, in order |
+|---|---|
+| Coordinator (lean) | Pull requests, a divider, Artifacts, Memory, Skills |
+| Agent, plain or any other chat | Changes, Pull request, a divider, Artifacts, Memory, Skills |
+
+The left group is the chat's own work, the right the project's. All of a kind's pills are always there (the row never jumps); an empty one is dimmed, not hidden.
+
+**Changes** (icon `git-compare`; not for a lean chat). From `GET /threads/{id}/changes`, summed over the repositories:
+- With files: "3 files" ("1 file"), then "+42" (green) and "−7" (red, U+2212), monospace. Binary files (`added` -1) count as files and add no lines; all binary: no +/−.
+- Not read yet: plain "Changes", not dimmed, no spinner.
+- A read failed: the pill keeps the last numbers it had ("3 files +42 −7") and adds a 13 px `triangle-alert` in yellow; the tooltip starts "Couldn't read the changes again: ERROR. As read at HH:MM:", then the numbers' lines. Only with no earlier answer does it show plain "Changes" with the alert, the tooltip "Changes: couldn't read them. ERROR". (The panel keeps the earlier files too, under a yellow line "Couldn't read them again: ERROR. Shown as read at HH:MM.")
+- No files: dimmed "Changes"; the tooltip says why: "This project has no repositories, or the chat hasn't started yet." (no repositories), "Nothing committed yet. Changes show here once the agent commits on its branch." (every repository's `error` is "Nothing committed yet."), else "No changes compared with BASE."
+- A repository with another `error` (e.g. not a plain commit): the numbers of the rest and a 13 px `triangle-alert` in yellow, the error in the tooltip; no files at all: "Changes" and the glyph, not dimmed.
+- Unsent review comments (drafts in `GET /threads/{id}/review`): `message-square-diff` and the count, in yellow; tooltip "2 comments in your review, not sent yet".
+- Tooltip: "Changes: 3 files +42 −7", a line per repository when there are several ("portal: 2 files +42 −7"), the drafts line, "Updated after each turn." while the agent works, then "(Ctrl+Shift+D)".
+- **When it's read.** One store per client holds each chat's last answer (in memory, the 24 chats read last; older ones are dropped, never the open chat's) and makes the request for the pill and the Changes view together, one at a time per chat (asked again meanwhile, it goes again once the answer is back). It reads:
+  - when a non-lean chat opens, after 250 ms (cycling through chats reads only the one stopped at; the kept answer shows at once). An archived chat isn't read on opening, only while its Changes view shows;
+  - when its status leaves `running`/`starting` (a turn ended). When the numbers change then and the view is closed, the pill's border lights up once in the accent; only the answer to a request sent after the turn ended does that, compared with the numbers shown before the turn ended (an answer to a request already on its way shows its numbers without the light);
+  - on the view's **Refresh**;
+  - when the view comes into sight and nothing is read yet, the last read failed, or the answer is more than 15 s old (a base that moved, a request merged meanwhile);
+  - when the connection comes back and the open chat's read failed or never came.
+
+  Each request gets the next generation number for its chat, and only the latest generation's answer is taken. A request still out after 65 s (the server gives up at 60 s) no longer blocks a new one, and its late answer is dropped. A failed read keeps the repositories read before and sets only the error. The patches are fetched with it and ignored by the pill; a Changes view out of sight doesn't take the answers (it takes the latest when it shows, or when a file:line reveal for this chat waits for it). A reveal is stamped with its chat: one left from another chat is dropped.
+
+**Pull request(s)**: the requests whose `thread_id` is in the open chat's tree (as the Pull requests view's **This chat**), from `GET /projects/{id}/pulls`.
+- One open: the state's icon in its colour (`git-pull-request` green; a draft: `git-pull-request-draft`, and the word "Draft"), "#42" in DemiBold, and one 13 px status glyph, the first that applies: conflict `triangle-alert` red; changes requested `message-square-diff` yellow; checks failing `circle-x` red; checks running `loader` yellow; checks passing `circle-check` green; otherwise none.
+- Several open: `git-pull-request`, "2 open" and the worst glyph across them (that order is the severity).
+- Lean: `git-pull-request`, "Pull requests", the open count in DemiBold, and `triangle-alert` in red when one of them has a conflict, changes requested or failing checks.
+- Trouble elsewhere: when an open request outside the tree has a conflict, changes requested or failing checks and the tree's own open requests have none of those, the pill adds the worst such request's glyph (lean: `triangle-alert` in red) without counting it; a pill that would be dimmed isn't. The tooltip adds "Needs attention elsewhere in the project:" and a line per such request (up to 3, then "and N more").
+- None open, some merged: `git-merge` in magenta, "Merged #44" (one), "2 merged" (several); not dimmed. Only closed: dimmed, `git-pull-request-closed`, "Closed #38" / "2 closed". Nothing in the tree: dimmed "No PR" (lean: "Pull requests"). Desktop, lean: what's merged or closed is done with, so with none open the pill is "Pull requests" (dimmed unless there's trouble elsewhere) and its tooltip says "None open from this chat's agents. N open elsewhere in the project." / "None open. Agents open a draft when their work is ready." (Android keeps the merged and closed forms for now.)
+- Tooltip: "Pull requests from this chat" (lean: "… from this chat's agents"), a line per open request ("portal #42 · Draft · Checks failing · Conflicts"; with none open, the merged or closed ones), "N open elsewhere in the project" when the project has more, or with none in the tree "None from this chat. N open elsewhere in the project." / "No pull request yet. Agents open a draft when their work is ready.", then "(Ctrl+Shift+P)".
+
+**Artifacts** (`layers`): "Artifacts" and the project's count in DemiBold; none: dimmed, no number. Tooltip "Artifacts: 12 in the project (Ctrl+Shift+A). Search and delete: Ctrl+Shift+F". **Memory** (`book-open`) and **Skills** (`wand-sparkles`): the word only, never dimmed; tooltips "Project memory: rules, facts and notes agents read (Ctrl+Shift+M)" and "Skills: run one with /name (Ctrl+Shift+K)".
+
+**Look** (desktop). 26 px pills, 10 px side padding, 6 px between their parts and between pills; corner radius min(13, max(theme radius, 4)); 1 px border; a 14 px icon, 12 px label, numbers DemiBold, +/− monospace 11 px; a 1 × 14 px divider in the line colour. The row's left edge is the header's (24 px, 52 with the sidebar hidden). States: rest (surface fill, line border, text ink, numbers strong); hover (selection fill, strong ink); active, its tab showing (the accent's soft fill, the accent at 0.55 for the border, accent ink, made darker on a light theme until it reads); dimmed (no fill, muted ink). Status tints stay in every state; on a light theme (background lightness above 0.5) they are drawn a shade darker. Tooltips after 400 ms, plain text, wrapped at 440 px; each is the pill's accessible name. No animation on a chat switch; a pill widens smoothly when its numbers arrive.
+
+**Narrow.** The form is chosen by measuring the text (translations and right-to-left included), the first that fits: 0 everything; 1 Artifacts, Memory and Skills drop their words (icon and count, icon, icon); 2 Changes drops "files" ("12 +1204 −380"), the pull-request pill its state word ("#142" and the glyph; the icon says draft), the lean pill "Pull requests"; 3 Changes drops the +/− (the tooltip keeps them), and a "Changes" with no numbers its word. The file count, the request's number and the trouble glyph never go. Narrower than form 3 (a chat pane under about 400 px; on the desktop, with no side panel, the chat is at least 636 px, so this is for other layouts): the row scrolls sideways (a wheel too), with a fade at the end that has more. It goes back to its start when the chat or the form changes, and stays where it was scrolled when numbers change. Right to left the row is mirrored, but "+42 −7" keeps its order. Measured on the desktop (its test fonts) with the widest content ("12 files +1204 −380", "Draft #142" and a glyph): form 1 below 600 px of chat, form 2 below 460, form 3 below 400; at the smallest window (900 px, the sidebar open: 636 px of chat) it shows form 0.
+
+**The dock's views (desktop).** Each pill (and its shortcut: Ctrl+Shift+D Changes, P pull requests, A artifacts, M memory, K skills) opens its view over the window, modal, at most 1600 (Changes, Artifacts), 960 (Pull requests), 900 (Memory) or 1000 (Skills) px wide and the window's height less 80, Pull requests, Memory and Skills with a header (icon, title, close button) over the content. The key of the view showing closes it; another view's key switches to that one, unless an edit holds it (an unsaved artifact edit, a skill being edited or saved: the toast "Save or cancel the edit first."); nothing changes under another dialog, over the Dashboard or with no chat open, and Ctrl+Up/Down don't switch chats while a view or dialog shows. An artifact opened from a link or the browser takes the place of the view that shows (it stacks over Skills only while a skill is edited). Opening a chat from Pull requests closes the view; switching to the coordinator closes Changes. A click on an artifact whose answer arrives after the Artifacts view hid doesn't bring the view back. Esc and a click outside close the view on top only (a memory file over Memory, a skill file over Skills), and a click on a view never reaches what lies under it (the browser's rows over the Artifacts view included). Memory and Skills open their files over the view; Skills stays open while a skill is edited or saved. In a lean chat Ctrl+Shift+D shows the toast "The coordinator doesn't change code itself. Open one of its agents to see what it changed." and opens nothing, and a file:line chip's reveal is dropped; elsewhere the chip opens Changes on that line. No resizable panel, no Ctrl+B. (Android keeps its screens.)
+
+**Android** (Material 3): the dock is a third row in the chat's top bar, after the status row (16 dp side padding, 8 dp between pills), 32 dp pills with an 8 dp corner on `surface2`, 16 dp icons and 14 dp glyphs, `labelMedium` text, 48 dp touch targets, `Role.Button` and the tooltip's text (without the shortcut) as the content description. The same pills, order, states and lean rule; a tap opens the existing screens (Changes, Pull requests, the Artifacts browser, Memory, Skills), with no active state. It replaces the top bar's pull-request and Changes buttons; the overflow menu keeps all its items. Compact forms, measured when laid out (words, numbers, font size and language count; no breakpoints), the first that fits: full labels; Artifacts, Memory and Skills icon only (Artifacts with its count); the pull-request pill drops its words ("Draft #42" → "#42", "2 open" → "2", "Pull requests 3" → "3"; the glyph stays); Changes drops the unsent-comment count (the glyph stays), then "files" ("3 +42 −7"), then the +/− ("3"; a "Changes" with no numbers shows its icon). Past the tightest form the row scrolls. (Phones need the extra steps; the desktop drops "files" before the request's words.) No active state and no border flash; the tooltip is a long-press. The same changes store and triggers. No `SERVER_API` change.
+
+<!-- source: clients/desktop/src/ChatDock.qml, clients/desktop/src/DockChip.qml, clients/desktop/src/Changes.qml, clients/desktop/src/DockDialog.qml, clients/desktop/src/Main.qml (inspect, openView, lean), clients/desktop/src/ChatPane.qml (dock) -->
+
+### The Changes and Memory panels
+
+**Changes** shows what the open chat committed on its branch, from `GET /threads/{id}/changes`: one entry per repository, `{repo, branch, base, commits, files, truncated, error}`, each file `{path, added, removed, patch}` (`added` and `removed` are -1 for a binary file).
+
+- Repositories are chips; the line under them reads "branch → base · N commits" ("start" when there's no base).
+- Files list with "+added" in green and "−removed" in red, or "binary". Selecting one shows its patch line by line: `+` lines green, `-` lines red, `@` lines accent, all monospace plain text. A file with no patch: "(no text changes: binary file or mode change)". `truncated`: "The diff is long; it was cut short here."
+- Empty states: "This project has no repositories, or the chat hasn't started yet."; for `error` "Nothing committed yet.", "Nothing committed yet. Changes show here once the agent commits on its branch."; any other `error` alone (e.g. "This branch isn't a plain commit; Switchboard won't show or push it.", "Couldn't read the changes."); "No changes compared with BASE."
+- The file list and the patch view are the same pieces as the approval card's staged diff (`ChangedFileList.qml`, `DiffView.qml`); only here do they take review comments.
+- It reads from the same store as the dock's Changes pill ([The chat dock](#the-chat-dock), "When it's read"): when the chat opens, when a turn ends (the status leaves `running`/`starting` and the branch was published), on **Refresh**, after a reconnect when the read failed, and when the tab shows with nothing read yet, a failed read or an answer older than 15 s. A failed read with files read before shows those, under "Couldn't read them again: ERROR. Shown as read at HH:MM." in yellow. An unchanged answer leaves the view alone, and the selected repository and file are kept. The coordinator has no Changes tab.
+
+**Memory** is the project's markdown files: the user's rules (in every agent's instructions), facts, notes, the work log and the archive.
+
+- The list (`GET /projects/{id}/memory`) is ordered `RULES.md`, `MEMORY.md`, other files and notes by name, `work/` newest first, `archive/`; each kind has its icon (shield-check, book-open, file-text, history, archive), `RULES.md` in the accent colour. The lede: "Every agent follows RULES.md. Facts, notes and past work come up when a message is about them. Ask an agent to "remember …" or edit here."
+- **Search memory** queries `GET /projects/{id}/memory-search?q=` 250 ms after typing stops; each hit shows "path · heading" and up to 3 lines of text, and a tap opens the file. "Nothing found" when a search returns nothing.
+- A file opens rendered as markdown (through the usual link rules). **Edit** / **Save** (Ctrl+S) with `PUT` `{content}`; **Delete** asks once more, and isn't offered for `RULES.md` or `MEMORY.md` (the server refuses it). **New note** asks for a file name, which must look like `notes/testing.md` (letters, digits, `.`, `_`, `/`, `-`, ending in `.md`, no `..`).
+- On `memory_write`, the list (and any search) reloads unless the user is editing. Opening another project resets the view.
+
+<!-- source: internal/core/changes.go:14-38; clients/desktop/src/ChangesView.qml; clients/desktop/src/Changes.qml; clients/desktop/src/MemoryView.qml:1-288 -->
+
+### Skills and the `/` picker
+
+A project has **skills**: named instructions an agent loads when a task matches one, or that the user runs by starting a message with `/name`. Built-in (system) skills ship with Switchboard and are read-only; a project skill of the same name replaces one (the built-in is then `shadowed`).
+
+| Call | Meaning |
+|---|---|
+| `GET /projects/{id}/skills` | Skills in effect: `{name, description, arguments, source (system, project), overrides, shadowed, updated_by, updated, version, files, origin}`, without instructions. `files` (omitted when none): the skill's files besides `SKILL.md`, `{path, size, exec, text}` (`exec`: a script; `text`: readable as UTF-8 text). `origin` (omitted when none): where an import came from, `github.com/<owner>/<repo>/<dir>@<40-hex commit>` |
+| `GET /projects/{id}/skills/{name}?source=` | One skill with its `body` |
+| `PUT /projects/{id}/skills/{name}` | `{description, arguments, body, base_version}` or `{content}` (the whole `SKILL.md`, kept as written) → `{ok, created}`. The skill's other files stay. `base_version` is the `version` the edit started from (`""` for a new skill); a skill changed meanwhile answers 409 "/name was changed meanwhile; reload it and apply your edit again". A skill containing a secret's value is refused. |
+| `DELETE /projects/{id}/skills/{name}` | Deletes the project's skill and its files (a built-in it replaced comes back) |
+| `GET /projects/{id}/skills/{name}/files/{path}` | One file's bytes (`application/octet-stream`, `X-Skill-File-Exec: 1` for a script). Path segments are URL-escaped one by one |
+| `PUT /projects/{id}/skills/{name}/files/{path}[?exec=1]` | Adds or replaces one file (raw body, 4 MB at most) → `{ok, version}`. Text files are checked like `SKILL.md` (no hidden or control characters, no secret's value) |
+| `DELETE /projects/{id}/skills/{name}/files/{path}` | Removes one file |
+| `POST /projects/{id}/skill-imports` | `{url}`: a GitHub link to a skill's folder, its `SKILL.md`, or a repository holding one skill → `201` with the fetched import: `{id, name, description, arguments, body, raw, origin, url, files, skipped, size, scripts, exists, overrides, findings, findings_more}` (`findings`: the automatic checks, at most 40 listed, each flagged file's first before any second; `findings_more`: how many more were found, left out when 0, shown as "…and N more, not listed here: open the files to read them." and counted in the title; `[{file, line, kind, text, why}]`, `kind` one of `injection`, `hidden`, `download-run`, `obfuscated`, `credentials`, `system`, `network`, `binary`; `line` 0 or left out for a whole file; an agent's import also has `thread`, `read`, `proposed`, `review`, `changed`, `removed`) (`raw`, omitted when the fields say it all: the whole `SKILL.md` when it holds more, such as other keys; show it instead of `body`) (`url`: the folder at the commit; `skipped`: hidden files left out; `exists`: replaces the project's skill; `overrides`: replaces a built-in). `400` with a readable error (not a skill, several skills: "link one of their folders: …", too big, a link or submodule, a refused file, GitHub's rate limit) |
+| `GET /projects/{id}/skill-imports/{import}` | The same import again; `GET …/{import}/files/{path}` one of its files |
+| `POST /projects/{id}/skill-imports/{import}/install` | Installs it (replacing the project's skill of that name) → `{ok, name, version}`; the import is gone afterwards. An agent's import (`thread` set) is refused here (`400`): it installs only by approving its card |
+| `DELETE /projects/{id}/skill-imports/{import}` | Drops it (`204`). Imports not installed go after 7 days |
+
+**Running a skill.** A message that starts with `/name` (lower-case letters, digits and `-`, 40 at most) of a skill in effect runs it: the server gives the agent a note, the message and the skill's instructions, and the `user_message` event carries `skill`. The transcript keeps the message as typed, and its bubble shows a small accent "skill name" chip above the text. An unknown `/word` is sent as an ordinary message.
+
+**The picker** (above the composer):
+
+- Shown while the whole composer text is `/` followed by lower-case letters, digits or `-` (no space yet), the composer has focus, Esc hasn't closed it for this text, and no send is waiting for uploads. It loads the project's skills (hiding shadowed ones, and any named like an action) each time it opens, when the project changes, and on `skill_saved` / `skill_deleted`.
+- Two sections, in this order, each under a heading drawn above its first row (a muted icon, the word, a hairline): **Actions** (icon `zap`), the built-in actions below, then **Skills** (icon `wand-sparkles`). A section with no match has no heading. The headings aren't rows: the keys and the highlight skip them.
+- Filtering by the typed word: names that start with it first, then names containing it, then (from 2 characters, skills only) skills whose description contains it. Actions match by name only, so an action never comes before the skill whose name is being typed (`/re` highlights `/release`). A skill named exactly what's typed is highlighted first (`/comp` with a skill `comp` highlights it, not `/compact`); Enter acts on the highlighted row.
+- **↑/↓** move across both sections (wrapping). **Tab** completes the highlighted skill to `/name` plus a space, an action to `/name` (no space). **Enter** on a skill completes it too, except that Enter sends the message as usual when nothing matches, when the highlighted name is exactly the typed word, or when the highlighted skill matched only by its description. **Enter** on an action completes it while the text isn't `/name` yet, and runs it once it is. **Shift+Enter** is a new line. **Esc** closes the list for the text as it is (and nothing else: the app's other Esc actions wait); any edit may open it again.
+- Each skill row: an icon (project or built-in), `/name` with the typed part in the accent colour, the arguments hint in italics, a "project" or "project · replaces built-in" chip, and the description. Each action row: its icon, `/name` and its description. Hover highlights; a tap completes a skill and runs an action.
+- Empty states: "This project has no skills yet. Add them in the Skills panel (Ctrl+Shift+K)." under the actions when the project has no skills and nothing is typed, or "No action or skill "/word": sent like this, it's an ordinary message."
+- While the message starts with a known `/name` followed by a space and the list is closed, a pill above the composer says "Runs the skill /name · description"; while the message is exactly an action, "Runs the action /name · description".
+
+**The `/` picker: actions.** Built in, the same in every project, never sent as a message (no `user_message`):
+
+| Action | Icon | Description | Call |
+|---|---|---|---|
+| `/compact` | `fold-vertical` | "Summarise the conversation so far to free the agent's context" | `POST /threads/{id}/compact` |
+| `/clear` | `eraser` | "Start the agent afresh: only its instructions and memory. The transcript stays" | `POST /threads/{id}/clear` |
+
+- A message whose whole text (trimmed) is `/compact` or `/clear` runs the action when sent (Enter or the send button), whether or not the list is open; the composer empties. Attachments waiting in the composer stay. Anything after the name makes it an ordinary message.
+- `/clear` asks first, with no dialog: the first run arms it. Armed, its row's description reads "Press Enter again (or click) to clear the agent's context" in the warning colour (the icon tile too), and with the list closed the pill reads "Press Enter again to clear the agent's context · Esc cancels" in the warning colour. The second Enter or tap clears. Esc, or any edit that changes the text from `/clear`, disarms it.
+- The answer is `202 {"after_turn": bool}`. A toast: `/compact` "Compacting the context…", or "The context is compacted when the agent's current turn ends" when `after_turn`; `/clear` with `after_turn`: "The context is cleared when the agent's current turn ends" (else no toast: the line shows). An error (`409` "Nothing to compact yet: the agent has no conversation.", "Nothing to compact: the context was just cleared.") is shown as a toast with the server's text. With no chat open, nothing is sent and the toast says "Open a chat first: /name acts on the open chat".
+- `/compact` then shows as a turn: `run_started` / `run_finished` with `compact: true`, the summary as `assistant_text`, and `context_compacted` (folded as in "The compaction line"). `/clear` shows the `context_cleared` line when it happened, with the transcript above it gone from the view; the plan panel empties with the `todo_update` (`items: []`) just before it, and the context gauge drops with the `chat_stats` that follows.
+
+**Starting a message with a skill** (the Skills tab's **Use in the chat**, or **Ask the agent** for the bootstrap script in project settings): the text `/name ` is put before what the user had already written (a `/word` already at the start gives way), with the cursor at the end. **Ask the agent** sends it to the project's main chat, opening it first if an agent (or nothing) is open. Nothing is added while a send waits for uploads.
+
+**Skill approval card.** An agent changes skills only with the user's approval: an `approval` with `action` `skill_save`, `skill_import` or `skill_delete`. All three use the one card (the icon `wand-sparkles`, `download` or `trash-2`).
+
+- `skill_save` events carry `{name, description, arguments, body, exists, overrides, files, scripts, reason, findings}`, `files` as `{path, size, exec, text, removed}`; the inbox item's body carries `files` as a JSON string `{path: content}` (`""` removes it), `exec` as `{path: true}`, `findings` as a JSON string of the list and `findings_more` as a number in a string. The card shows the findings as for an import (the automatic checks on its instructions and the files it adds). A text file's row opens its content.
+- `skill_import` events carry the import (as from `GET …/skill-imports/{import}`) plus `import_id` and `reason`; the inbox item's body only `{name, import_id, origin, reason}`, so the card fetches the import for the rest **from the inbox item's own project** (`project_id`: the inbox spans projects), only while it's pending (an event always has `files`, `[]` for a skill that is only a `SKILL.md`: an event card never fetches). Until it has loaded, "Loading what it would install…" (an error: "Couldn't load what it would install: …" with **Retry**) and **Install skill** stays off. Title "The agent wants to install a skill from GitHub" ("…to replace a skill with one from GitHub" when `exists`), the origin as a link chip (`owner/repo/dir @ 7-hex`, then " · adapted by the agent" when `changed` or `removed` has anything), "Why: …", **the agent's review** in its own box headed with the `bot` icon and "The agent's review (its own words)", then **the findings** (below), the scripts warning, the instructions, and the file list (rows of `changed` paths get a "changed by the agent" chip; `removed` paths are listed struck through with "removed"), the button **Install skill**; resolved: "Installed".
+- **Findings** (the import page and the card): a `shield` icon and "Automatic checks found N things to look at (patterns: a match can be harmless)", then a row per finding: `file:line` in monospace, the `why` in the warning colour, the matched `text` in muted monospace under it; a row opens its file (not for `binary`). None: `shield-check` and "Automatic checks found nothing. They look for known patterns (hidden instructions, scripts that download and run code or reach for credentials), so read it anyway." Never word a clean result as safe.
+- Once answered, file rows and findings no longer open (the copy they'd open is gone).
+- `skill_delete` events carry `{name, description, files (a count), restores (a built-in comes back), reason}`; the inbox body `{name, base, reason, description, files, restores}` as strings (`files` a number in text, `restores` `"1"` or empty). "The agent wants to delete a skill", "Its N files go too." and "The built-in skill of that name comes back." or "Git on the server keeps its history.", no instructions box, **Delete skill**; resolved: "Deleted". Approving deletes nothing if the skill changed after the agent asked.
+- A `reason` shows as "Why: …". When the skill has or adds scripts, a warning box: "It has scripts. Agents can run them in their containers when the skill says to; read them first."
+- The file list: a folder icon and "N files · size · M scripts", then a row per file (an icon by kind: `square-terminal` script, `database` binary, `file-text` .md/.txt, `file-code` other; the path in monospace, middle-elided; a "script", "data" or "removed" chip; the size), 8 rows then "Show all N". A text file opens in a read-only viewer with a Copy button.
+
+For `skill_save`: The card says "The agent wants to add a skill", "…to change a skill" or "…to replace a built-in skill", then shows the name chip, the description, "Arguments: …", and the instructions in monospace, folded to 168 px with **Read all** / **Fold** when longer. While pending: **Save skill** (`approve`), enabled only once all of the instructions have been shown (opened with **Read all** at least once, or short enough to fit), and **Decline** (`deny`); the hint reads "Read it all first (Read all): agents follow skills like your own instructions." until then. Resolved: "Saved", "Declined" or "Answered". In **Needs you**, the same card replaces the plain approval text and buttons. After an approved save the chat shows "Skill added: /name" or "Skill updated: /name"; after a delete, "Skill deleted: /name" (`skill_deleted`, which now carries `by`: `user` or the agent's chat id).
+
+**The Skills view** (the dock's pill, Ctrl+Shift+K; desktop: over the window) lists the project's skills and the built-ins (a skill with files has a "N files" chip). A skill opens to read its instructions, its source as a link chip "from owner/repo/dir @ 7-hex" (opens the folder at that commit on GitHub), and its file list above the instructions (both scroll together), with **Use in the chat**, **Delete** for a project skill (asks "Delete?", or "Delete? The built-in returns" when it replaces one), and **Copy to project** for a built-in (or **Edit the project's copy** when one exists). **New skill** and editing show fields for the name (1 to 40 lower-case letters, digits and dashes; not one the project already has), the description (1024 characters at most), arguments and instructions; Ctrl+S saves with the `base_version` it started from.
+
+**Import from GitHub** (beside **New skill**): a page with a link field ("https://github.com/owner/repo/tree/main/skills/name") and **Fetch** (`POST …/skill-imports`; "Fetching…" while it runs, the server's error under the field). What was fetched shows in a box: the name chip, "replaces the project's" / "replaces the built-in" chips, the description, the origin chip, the scripts warning, the file list (`SKILL.md` first) and "Left out (hidden files): …", then **Install** (or "Replace /name") and **Cancel**. The findings show between the origin chip and the scripts warning. Install opens the installed skill; Cancel and the back arrow drop the import (`DELETE`), and are off while installing. Fetching again drops the import shown first, and a fetch's reply that arrives after back, Cancel or another fetch is dropped (`DELETE`) rather than shown. An installed skill with `adapted` shows "from … · adapted".
+
+<!-- source: internal/api/skills.go:10-79; internal/core/skills.go:52-61, 440-490, 520-521, 553, 604-625, 676-694; clients/desktop/src/SkillPicker.qml:1-303; clients/desktop/src/SkillChip.qml:1-40; clients/desktop/src/SkillApproval.qml:1-153; clients/desktop/src/SkillsEditor.qml:1-428; clients/desktop/src/ChatPane.qml:17, 436, 529-537; clients/desktop/src/Main.qml:28-45, 83, 93, 101-104; clients/desktop/src/MessageDelegate.qml:50, 59-86, 859-868; clients/desktop/src/InboxPopup.qml:42-71; clients/desktop/src/ProjectDialog.qml; clients/desktop/src/chatmodel.cpp:411-412, 458-462; clients/desktop/src/backend.cpp:1543-1544 -->
+
+### @model mentions in the composer
+
+A message can name the exact model (and so the account) with `@`. In the coordinator a mention means "start an agent on exactly this model and account" for the work the sentence names; in any other chat (a plain chat, an agent's chat) it switches that chat to the model before the message is delivered, like the model picker.
+
+**When the picker opens.** Only for an `@` typed in this editing session (not when returning to a draft, after a failed send is restored, or for text set by code), at the start of the text, after whitespace, or after `(`, `[`, `{`, `"`, `'` (also `“`, `‘`, `«`). Not after a letter, digit or `_` (so `me@example.com` doesn't), not inside a backtick code span on the current line, not inside a code fence (an odd number of ```` ``` ```` before the cursor), and not during IME composition.
+
+**Query and closing.** The query is the text from `@` to the cursor: at most 40 characters, no newline, not starting with a space; it may contain spaces. The picker closes on a newline, when the cursor leaves the token, on Esc (dismissed for that `@`: it stays closed while that `@` is edited), or when nothing matches and the query contains a space. The highlighted row is kept by model id when the model list reloads; it goes back to the first row only when the query changes.
+
+**The list.** Models grouped by account (provider name and its kind's icon), filtered on the model's label, name and the account's words; models that can't run an agent (`caps.tools` false, embedding models: the same check as `spawn_agent`) are dimmed with the reason and can't be picked; at most about 50 rows. Styled like the skill picker.
+
+**Keys.** ↑/↓ move, Enter or Tab insert the highlighted model, Esc closes. While the list is open and has matches, Enter inserts instead of sending; with nothing to choose, ↑/↓/Tab keep their usual meaning.
+
+**The token.** Inserting writes, in this order: `@` + the label (`caps.label` with any `Vendor: ` prefix removed, everything up to the last `": "`, whitespace collapsed; else the model's name); then ` (<model name>)` when another model on the same account has the same label (ignoring case; the model name is the id's part after `provider_id/`); then ` · <account>` when a model on another account has the same label (ignoring case); then a space. For example `@Claude Haiku 5`, `@Claude Opus 5.5 · Work`, `@Claude Opus 5.5 (amazon/claude-opus-5.5) · OpenRouter`. A token counts as intact only where its exact text sits with no letter, digit or `_` right before or after it, and no `.` or `,` followed by a digit after it (so `@Opus 5` isn't found inside `@Opus 5.5`). Tokens are shown styled (an accent, chip-like highlight) while the text stays plain text.
+
+**Tokens are atomic.** Backspace or Delete touching a token removes all of it, and a selection overlapping a token grows to cover it. Any other edit that breaks a token turns it into plain text and drops it from the message's mentions; an undo or redo that puts its exact text back at its place makes it a token again (the client remembers the last few broken tokens). The draft (text and mentions) is kept per chat, sent with the message (`mentions: [{model_id, text}]`, each token's `text` once, exactly as in the message), and restored when a send fails: into the chat that sent it (only if its draft is empty), never into whichever chat is open by then. A token whose model has disappeared (refresh, removed account) is underlined red and blocks sending, with the note "A mentioned model is gone: replace it to send". Drafts of deleted chats are dropped.
+
+**No overlap with `/`.** The skill picker fires only on `^/word$`, so `/skill @model …` works.
+
+**In the transcript.** The user's bubble styles the tokens from the event's `mentions` snapshot (`text`, `label`, `provider`); a token whose model is gone is muted.
+
+**Server side** (for reference): at most 10 mentions, tokens up to 120 characters; a chat other than the coordinator takes one model at most (`400` "mention one model: outside the coordinator, @ asks one model at a time"); a mention whose token isn't in the text is dropped. See [the REST API](rest-api.md#chats-and-messages).
+
+**The picker's footer** says what sending does: in the coordinator "The coordinator starts an agent on each model you mention, on exactly that account."; elsewhere "Sending asks the model you mention as a consult agent: it works in this chat's workspace, alongside it, and reports back." (API level 2; before it, a mention switched the chat.)
+
+### Consult agents
+
+API level 2. `@model` in an agent's chat or a plain chat asks that model as a consult agent ([Consult agents](../concepts/consult-agents.md)): a chat with `kind` `sub`, `role` `consult`, `parent_id` the asking chat, and `consult` `handover` → `working` → `ended`. An ended one is archived and read-only. Clients:
+
+- **The card in the asking chat.** One card per `consult` event's `child`, updated in place by later `consult` events (and `consult_ack`): its title and model ("Consult agent · <model>"); while `handover` "Waiting for this chat to hand it over" with a spinner; `handover: record` "Started on Switchboard's record of this chat: <why>"; while working, the child's live state (as an agent card); `edited` + `ran` as "Changed: a, b" (at most 6, then "and N more"); `reported` "Reported back"; `ended` "Reported back · ended, everything of it freed" (`outcome` `finished`) or "Ended: <why> · everything of it freed", with "not confirmed it all stopped yet" in place of "everything of it freed" while `left` is below 0 (a later `consult` event with `left` 0 or more confirms it); after `consult_ack` "Adopted / Partly adopted / Declined: <note>". A tap opens the consult's chat; a tap on End or Open is that button's alone (desktop: the card's tap handler skips its button row). While it isn't ended the card shows **End** (`POST /threads/{id}/end-consult`) and **Open**, always (not only on hover), in both apps. Icon: `messages-square`.
+- **The consult's own chat.** A chip "Consult agent" (`messages-square`), or "Consult agent · ended" (`lock`) once ended; a way back to the chat that asked it (desktop: a breadcrumb with that chat's title after the project's; Android: the top bar's back goes to it); **End** while it isn't ended (`POST /threads/{id}/end-consult`; Stop ends it too) and no Mark done; approvals and questions as in any agent's chat. Ended: no composer, but the note "This consult agent has ended: its chat is a read-only record. Its report and changes are with the chat that asked it." with "Open that chat". `consult_freed` is a line: "Consult ended (<why>): its runner, processes and files were freed. This chat is read-only now." (after its report: "Consult ended after its report: …"). With `left` below 0: "Consult ended (<why>). Switchboard couldn't confirm yet that its runner and processes stopped, and keeps trying. This chat is read-only now." (icon `warning`); with `confirmed`: "Confirmed: the consult's runner, processes and files were freed."
+- **Lists.** It sits under the asking chat like an agent, marked with `messages-square`; ended, in the archive, with no Restore.
+- `consult_changes` adds no row.
+
+<!-- source: internal/core/consult.go; clients/desktop/src/chatmodel.cpp (consult); clients/desktop/src/MessageDelegate.qml (consultC); clients/desktop/src/ChatPane.qml (isConsult) -->
+
+<!-- source: internal/core/mentions.go; internal/core/runtime.go (PostUserMessageWith); .claude/specs/model-mentions-effort-tier.md -->
+
+### Preferences kept on the device
+
+| Key | Where | Type | Meaning |
+|---|---|---|---|
+| `sidebar/collapsed` | QSettings | list of project ids | Collapsed projects |
+| `chat/showDetails` | QSettings | bool, default false | **Show every tool call and thought** |
+| `ui/todoPanel/open` | QSettings (`ui/` prefix via `pref`) | bool, default true | Plan panel open when roomy |
+| server URL | file `$XDG_CONFIG_HOME/switchboard/server` | text | The chosen server |
+| this computer | file `$XDG_CONFIG_HOME/switchboard/local` | empty | Use the local server |
+| attachment cache | `<cache dir>/attachments` | files | Downloads and pasted pictures, 14 days |
+
+Kept in memory only (lost on restart): unread marks, ask-card drafts, open archives and their searches, each chat's waiting files and the composer's grants. Everything else (projects, chats, memory, settings) lives on the server, so every device shows the same.
+
+<!-- source: clients/desktop/src/backend.cpp:49-51, 63, 97-103, 140-154, 269-290, 807, 1069-1072, 1228-1235; clients/desktop/src/TodoPanel.qml:23-28; clients/desktop/src/backend.h:268, 284-288 -->
+
+### Desktop-only parts
+
+These are part of the desktop app, not of the contract:
+
+- Setting up a server or a pool machine over SSH (`HostSetup`, `SetupProgress.qml`), and starting a local server with `systemctl`.
+- Uploading the server binaries it carries (**Update server**).
+- Keyboard shortcuts: F1 or Ctrl+/ help, Ctrl+K model, Ctrl+N new project, Ctrl+. stop, Ctrl+Shift+. stop with agents, Ctrl+I needs you, Ctrl+Up/Down previous/next chat, Ctrl+Shift+D/A/M/K/P changes/artifacts/memory/skills/pull requests (the dock's views; the key again closes, another's switches; D in the coordinator: a toast), Ctrl+Shift+F artifacts browser, Ctrl+, project settings, Ctrl+Shift+S settings, Esc close, Ctrl+Q quit.
+
+<!-- source: clients/desktop/src/hostsetup.h:9-64; clients/desktop/src/Welcome.qml:131-157, 221-239; clients/desktop/src/Main.qml:61-95; clients/desktop/src/HelpOverlay.qml:32-40 -->
+
+## 5. Code blocks
+
+:::note Merged
+Code blocks were merged into `master` after this section was written from the branch
+(commit `0f9e33e`). Master has later fixes (`8340c06`: a linear highlighter, touchpad
+scrolling, fold and wrap state kept per message). Re-check the details below against
+`clients/desktop/src/CodeBlock.qml`, `CodeState.qml`, `RichMessage.qml` and `CopyButton.qml`.
+:::
+
+### Code blocks in answers
+
+<!-- source: branch worktree-agent-aae02617777400e07, commit 0f9e33e (0f9e33edbb5bfea7847693e38e9b31c1058464a4): clients/desktop/src/markdown.h, markdown.cpp (Markdown::split, Markdown::segments, Markdown::highlight, Markdown::cached, Markdown::themeChanged), RichMessage.qml:1-123, CodeBlock.qml:1-190, CopyButton.qml, clipboard.h, highlighter.h, highlighter.cpp (aliases, languageId, Palette::make, toHtml), MessageDelegate.qml -->
+
+An assistant answer is split into **prose** and **code** segments; prose is rendered as markdown, each code block as its own block with an in-house highlighter.
+
+**Splitting** (`Markdown::split`):
+
+- Fenced blocks: ```` ``` ```` or `~~~`, three or more, indented at most three spaces. A backtick fence's info string can't contain a backtick. It closes with the same character, at least as many, and nothing after but spaces. The body is de-indented by the fence's indent. An unclosed fence runs to the end (`closed` false).
+- Indented blocks: four columns or more, after a blank line, outside a list; trailing blank lines go back to prose.
+- While streaming, a last unfinished line that may still open or close a fence is held back, so prose doesn't flip to code and back.
+- Tables: a header row, then a delimiter row with as many cells (an escaped `\|` or a pipe in inline code stays in its cell); its rows run to a blank line or a line with no pipe. A table in a list item stays at the item's depth (its `indent`, 40 px per level). While streaming, a header row that is the last line so far, or one whose delimiter row is still arriving, is held back, so it doesn't show as text first.
+- `segments()` returns `[{kind: "md", md, keep}, {kind: "code", lang, code, closed, lines}, {kind: "table", md, keep, indent}]`. Rendered prose, tables and highlighted code are cached (all caches cleared together past 8 million characters, and on a theme change).
+
+**The highlighter**: one linear pass, no regular expressions; per-language keywords plus generic rules for strings, comments, numbers, calls, types and constants. Unknown languages get the generic rules. Language ids from the fence's first word (`{.python}`, `python{…}`, `js:app.js` all work), with aliases: `bash` (sh, shell, zsh, fish…), `console`, `go`, `javascript` (js, jsx, node…), `typescript` (ts, tsx…), `json` (jsonc, jsonl…), `python` (py…), `yaml`, `toml`, `dockerfile`, `sql` (postgres, mysql, sqlite…), `c`, `cpp` (c++, hpp, cuda…), `qml`, `markdown`, `diff` (patch), `ini` (env, conf, systemd…), `html` (xml, svg, vue, svelte…), `rust`, `java`, `kotlin`. Diff lines get green/red backgrounds. At most 100,000 characters are highlighted per block; the rest is plain.
+
+**Minified lines**: a line longer than 2000 characters is shown only up to 2000, followed by "  … N more characters" in the comment colour, so layout doesn't stall. Copying still copies the exact code.
+
+**Theme recolouring**: the palette is built from the theme (keyword magenta, type cyan, function blue, string green, number and constant orange, comment muted italic, …). Each colour is blended toward the foreground until it has enough contrast on the code background (4.0, or 3.2 for comments and prompts). On a theme change the caches are dropped, a `revision` counter is bumped, and every answer re-renders with the new colours.
+
+**The block** (`CodeBlock.qml`): a surface a shade darker than the chat; a header with the language in small caps ("text" when none, "c++" for cpp), a **wrap** toggle (shown when a line is wider than the block, or wrapping is on), and a labelled **Copy** button. Code scrolls sideways (or wraps). Blocks over 20 lines fold to 20 with a fade and "Show all N lines" / "Show less". While an answer streams, an open block shows its newest 20 lines and "N lines", and the caret follows the end, inside the block too.
+
+**Tables** (`TableBlock.qml`; `Markdown::tableDocument`, `tableLayout`): one selectable text holding the table alone (no grid in it), in an outlined box with the theme's corner radius, as wide as the table needs. The box draws a header band (top corners rounded with the box), a slightly stronger line under the header, thin lines between rows and a faint highlight on the row under the pointer, from the rows' positions in the laid-out text. Cells are padded 12 px across and 7 px down; the header is semibold in the strong colour; numbers in right-aligned columns use tabular figures. Text is the body size less one. Columns get fixed widths, worked out for the width available: each as wide as its widest line when they all fit; otherwise, when columns at least 10 em wide (or their longest word, or their whole text if shorter) fit, the long ones wrap and share out what is left; otherwise each takes its text's width up to 22 em (long text wraps there, a long word keeps its width) and the table scrolls sideways, with the same scroll bar and wheel rules as code blocks (Shift + wheel, or a mostly sideways gesture). The columns are worked out again when the chat's width changes (in 8 px steps). Tables drawn in rendered text instead (cards, advice, artifacts, memory, a table in a quote) get a 1 px single grid in the theme's line colour at half strength, cells padded 10 × 5 px, a semibold strong header and 12 px after. Android sizes columns with the same rules (`tableColumnWidths`; 140 dp and 260 dp) in a box with its usual 12 dp corners, without the hover row.
+
+**Copy buttons**: copy exactly the given text to the clipboard; the icon turns into a check and says "Copied" for 1.5 s (beside the icon on code headers; in a small rising pill elsewhere). Every user message has a hover **Copy message** button beside its bubble, and every finished assistant answer has one beside its last line (in the margin when there's room); it copies the message's markdown.
+
+Streaming: the answer is re-split at most every 120 ms; segments update in place, so a block keeps its scroll, selection and copy state.

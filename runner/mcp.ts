@@ -1,0 +1,206 @@
+// Switchboard MCP server (stdio), started by the agent harness for each session.
+// Tool definitions and execution live in switchboardd; this only bridges them, plus
+// reads files for `attach` (the daemon cannot see inside the container).
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+import { ctl, saveFiles } from "./ctl.ts";
+import { branchRepos, changedFiles, publishBranches, uncommitted, uncommittedFiles, workspaceChanges } from "./git.ts";
+import { flushRunner } from "./outbox.ts";
+import { GUEST } from "./ctl.ts";
+
+// A consult agent's (runner/main.ts): what its tools start (a recording, a browser, a video)
+// gets the chat's usual environment; this process keeps where its runner's flush is.
+const FLUSH = process.env.SB_RUNNER_FLUSH;
+if (process.env.SB_GUEST) for (const k of ["XDG_DATA_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG_DIR", "SB_RUNNER_FLUSH"]) delete process.env[k];
+
+// Tools on the chat's own work in a repository (pull requests, pushes): see branch_repos below.
+const REPO_TOOLS = new Set([
+  "push_branch", "open_pull_request", "update_pull_request", "upload_image", "set_pull_request_state",
+  "read_pull_request", "list_pull_requests", "comment_pull_request", "merge_pull_request",
+]);
+
+const READS_CALLS = new Set(["report", "advise"]);
+
+const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + "\n");
+const reply = (id: unknown, result: unknown) => send({ jsonrpc: "2.0", id, result });
+const fail = (id: unknown, code: number, message: string) => send({ jsonrpc: "2.0", id, error: { code, message } });
+
+const MAX_ATTACH = 50 * 1024 * 1024;
+
+function attachable(p: string): string {
+  const real = fs.realpathSync(path.resolve("/work", p));
+  if (real !== "/work" && !real.startsWith("/work/")) throw new Error("attach only works for files under /work");
+  const st = fs.statSync(real);
+  if (!st.isFile()) throw new Error(`${p} is not a file`);
+  if (st.size > MAX_ATTACH) throw new Error("file too large (max 50 MB)");
+  return real;
+}
+
+// A tool's answer, with a picture the model sees when there is one (OpenCode hands it over).
+function withImage(id: unknown, r: { text: string; isError: boolean; image?: string }) {
+  const content: any[] = [{ type: "text", text: r.text }];
+  if (r.image) {
+    try {
+      content.push({ type: "image", data: fs.readFileSync(r.image).toString("base64"), mimeType: "image/png" });
+    } catch {}
+  }
+  return reply(id, { content, isError: r.isError });
+}
+
+async function handle(msg: any) {
+  const { id, method, params } = msg;
+  if (id === undefined) return; // notification
+  try {
+    switch (method) {
+      case "initialize":
+        return reply(id, {
+          protocolVersion: params?.protocolVersion ?? "2025-06-18",
+          capabilities: { tools: {} },
+          serverInfo: { name: "switchboard", version: "0.1.0" },
+        });
+      case "ping":
+        return reply(id, {});
+      case "tools/list": {
+        const r = await ctl("GET", "/tools");
+        return reply(id, { tools: r.json ?? [] });
+      }
+      case "tools/call": {
+        const name: string = params?.name;
+        const args: Record<string, unknown> = { ...(params?.arguments ?? {}) };
+        // Helpers start from, pushes/PRs carry, a report points to and marking done checks, our latest commits.
+        const refuse = (text: string) => reply(id, { content: [{ type: "text", text: `Error: ${text}` }], isError: true });
+        if (name === "wait_for") {
+          // answered here, in the container (waitfor.ts); a message for the agent ends the wait
+          const { waitFor } = await import("./waitfor.ts");
+          const r = await waitFor(args, async () => Number((await ctl("GET", "/pending", undefined, AbortSignal.timeout(3000))).json?.n ?? 0) > 0);
+          return reply(id, { content: [{ type: "text", text: r.text }], isError: r.isError });
+        }
+        if (name === "design_kit") {
+          // answered here, in the container (designkit.ts): it reads the repository
+          const { designKit } = await import("./designkit.ts");
+          const r = await designKit(args).catch((e: any) => ({ text: `design_kit failed: ${e?.message ?? e}`, isError: true }));
+          return reply(id, { content: [{ type: "text", text: r.text }], isError: r.isError });
+        }
+        if (name === "record") {
+          // answered here, in the container (record.ts); a message for the agent ends the recording
+          const { record } = await import("./record.ts");
+          const r = await record(args, async () => Number((await ctl("GET", "/pending", undefined, AbortSignal.timeout(3000))).json?.n ?? 0) > 0);
+          return withImage(id, r);
+        }
+        if (name === "motion") {
+          // answered here, in the container (motion/tool.ts); a message for the agent ends the wait for a render (it goes on)
+          const { motion } = await import("./motion/tool.ts");
+          const r = await motion(args, async () => Number((await ctl("GET", "/pending", undefined, AbortSignal.timeout(3000))).json?.n ?? 0) > 0);
+          return withImage(id, r);
+        }
+        let fromFile = ""; // (the file an artifact was saved from)
+        if ((name === "artifact_create" || name === "artifact_update") && typeof args.file === "string" && args.file.trim()) {
+          // a long page from a file: its text is the content (a model need not copy it into the call)
+          fromFile = args.file.trim();
+          const work = process.env.SB_WORK_DIR || "/work"; // (tests point it elsewhere)
+          const f = path.resolve(work, args.file.trim().replace(/^\/work(\/|$)/, ""));
+          if (!f.startsWith(work + "/")) return refuse(`file must be in your workspace (under /work): ${args.file}`);
+          try {
+            // (a regular file under the workspace once links are resolved: a link can't lead out,
+            // and a pipe would block the read)
+            // (the workspace, or a repository linked into it)
+            const real = fs.realpathSync(f);
+            const { linkedRepos } = await import("./designkit.ts");
+            const bases = [work, ...linkedRepos(work)].flatMap((d) => {
+              try {
+                return [fs.realpathSync(d)];
+              } catch {
+                return [];
+              }
+            });
+            if (!bases.some((b) => real.startsWith(b + path.sep))) return refuse(`file must be in your workspace (under /work): ${args.file}`);
+            const st = fs.statSync(real);
+            if (!st.isFile()) return refuse(`${f} isn't a file`);
+            if (st.size > 4 << 20) return refuse(`${f} is over 4 MB`);
+            args.content = fs.readFileSync(real, "utf8");
+          } catch {
+            return refuse(`can't read ${f}`);
+          }
+          delete args.file;
+        }
+        if (name === "report" && GUEST) {
+          // a consult agent leaves its changes uncommitted, always (the chat that asked it keeps
+          // them): no commit check, nothing published; the server lists what it changed
+          delete args.workspace_changes, delete args.uncommitted, delete args.changed_files;
+        } else if (name === "report") {
+          // what's merged is what's committed: work left uncommitted would be lost
+          const dirty = await uncommitted();
+          delete args.workspace_changes; // (only the runner fills it in)
+          if (typeof args.uncommitted !== "string") delete args.uncommitted; // (a reason, in words)
+          if (dirty.length && !String(args.uncommitted ?? "").trim())
+            return refuse(
+              `uncommitted changes in ${dirty.join(", ")}. Commit them (your branch is what gets merged), or delete or ignore files that shouldn't be kept, then report. ` +
+                `If your task says not to commit, don't: call report again with uncommitted saying so, and your changes go to the agent that started you with your report.`,
+            );
+          // left uncommitted on purpose (a task that says not to commit): the changes go with the report
+          if (dirty.length) args.workspace_changes = await workspaceChanges(12_000).catch((e: any) => `(couldn't read: ${e?.message ?? e})`);
+          else delete args.uncommitted;
+          args.changed_files = await changedFiles().catch(() => []); // (the server checks a UI change was shown)
+          if (dirty.length) (args.changed_files as string[]).push(...(await uncommittedFiles().catch(() => []))); // (and those left uncommitted)
+        }
+        // marking a request ready: an agent's own goes to review as committed and checked (the
+        // server reads the tool calls, refuses uncommitted work and pushes the branch)
+        const ready = name === "set_pull_request_state" && String(args.state ?? "").trim() === "ready"; // (as the server reads it)
+        if (name === "set_pull_request_state") delete args.changed_files, delete args.uncommitted_files; // (only the runner fills them in)
+        if (ready) {
+          args.changed_files = await changedFiles().catch(() => []);
+          args.uncommitted_files = await uncommitted().catch(() => []);
+        }
+        if (!GUEST && (ready || ["spawn_agent", "push_branch", "open_pull_request", "report", "mark_done"].includes(name))) {
+          const problems = await publishBranches();
+          // (a helper started now just doesn't see the unpublished commits)
+          if (problems.length && name !== "spawn_agent") return refuse(`your branch couldn't be published: ${problems.join("; ")}`);
+        }
+        // no repository named: the server takes the one the branch has commits in (prRepoTools)
+        if (REPO_TOOLS.has(name) && !String(args.repo ?? "").trim()) args.branch_repos = await branchRepos().catch(() => []);
+        if (name === "advise") args.workspace = await workspaceChanges().catch((e) => `(couldn't read: ${e?.message ?? e})`);
+        if (name === "attach" || name === "upload_image") {
+          try {
+            const real = attachable(String(args.path ?? ""));
+            // a picture or video is looked at before it's sent (into the chat or a pull request:
+            // both count as proof), and a broken one isn't sent (record.ts)
+            const { beforeAttach } = await import("./record.ts");
+            const look = await beforeAttach(real);
+            if (look) return withImage(id, look);
+            args.data_b64 = fs.readFileSync(real).toString("base64");
+          } catch (e: any) {
+            return reply(id, { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true });
+          }
+        }
+        // the server reads the agent's tool calls for these (report: its run line and check;
+        // advise: the work so far): the runner sends the latest first (outbox.ts)
+        if (ready || READS_CALLS.has(name)) await flushRunner(FLUSH || undefined);
+        const r = await ctl("POST", "/tool", { name, args });
+        let text = r.status === 200 ? String(r.json?.text ?? "") : `Error: HTTP ${r.status}`;
+        if (r.status === 200) text += await saveFiles(r.json?.files); // files in messages it hands over
+        const ok = r.status === 200 && !r.json?.is_error;
+        // two copies now: agents edited the file (a PLAN.md) and the artifact the user reads went stale
+        if (ok && fromFile) text += ` The user sees the artifact, not ${fromFile}: a later change reaches them only through artifact_update on this artifact.`;
+        return reply(id, { content: [{ type: "text", text }], isError: !ok });
+      }
+      default:
+        return fail(id, -32601, `method not found: ${method}`);
+    }
+  } catch (e: any) {
+    return fail(id, -32603, e?.message ?? String(e));
+  }
+}
+
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  let msg: any;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    return;
+  }
+  void handle(msg);
+});
+rl.on("close", () => process.exit(0));

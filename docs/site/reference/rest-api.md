@@ -1,0 +1,998 @@
+---
+title: REST API
+description: Every HTTP endpoint the Switchboard control plane serves, with request bodies, responses, errors and the live event stream.
+sidebar_position: 3
+tags: [reference, api]
+---
+
+The control plane (`switchboardd`) serves one HTTP API that the desktop app and `swbctl` both use: plain JSON over REST for commands, and one Server-Sent Events (SSE) stream for everything that happens. You can call it yourself with `curl` or any HTTP client. This page lists every route the server registers, grouped by area, with the fields exactly as the code encodes them. In the API a chat is called a "thread", so paths and fields say `thread` where this page says chat.
+
+## Basics
+
+### Base URL
+
+The server listens on `127.0.0.1:7777` by default and refuses any other listen address: other devices reach it through `tailscale serve`, a listener bound to a mesh interface (`-listen-iface`), or an SSH tunnel (see [Choose the server's network](../how-to/networks.md)). All client routes live under `/api/v1/`. The examples below use:
+
+```sh
+SB=http://127.0.0.1:7777
+```
+
+The server's own idea of its address (the first `-public-url` flag, or `http://` plus the listen address) is what it returns in `whoami`, uses in GitHub redirects and machines' install command; every `-public-url` is an accepted `Origin`.
+
+<!-- source: cmd/switchboardd/network.go; internal/api/network.go -->
+
+### No tokens, and the two guards
+
+There are no accounts, sessions or tokens on `/api/v1/`. Anything that can reach the server may use and manage it. That's safe only because the server is reachable from this computer or your tailnet or mesh alone, and agents can't reach it (their containers have no network, and their proxy refuses local, tailnet and mesh addresses).
+
+A web page open in your browser could still try to send the server requests. Two checks stop that:
+
+| Check | Applies to | Refuses | Answer |
+| --- | --- | --- | --- |
+| Host check (`HostGuard`) | Every request, on every path | A `Host` header that isn't `localhost` or a public URL's host name; with today's flags only, also any IP address or a name ending in `.ts.net` pass; with the newer network flags only loopback addresses and the mesh listeners' current addresses do. `X-Forwarded-*` never counts | `421 Misdirected Request`, plain text `unknown host` |
+| Web page check (`guard`) | Requests under `/api/v1/` that change something (any method but `GET` and `HEAD`) | An `Origin` header that isn't one of the server's own public URLs (with the newer flags, or a mesh listener's `http://` address; `null` never is), or `Sec-Fetch-Site: cross-site` / `same-site` | `403`, JSON `{"error": "requests from web pages aren't accepted"}` |
+
+Why both:
+
+- **DNS rebinding.** A malicious site can point its own domain name at `127.0.0.1` (or the server's mesh address) and then talk to your server "as itself". The host check answers nothing to a name it doesn't know. IP addresses pass because a name can't be rebound to one.
+- **Cross-site requests.** A page on another site can send a `POST` (it just can't read the answer). Browsers mark such requests with `Origin` or `Sec-Fetch-Site`, so the server refuses changes that carry those marks. Reads (`GET`) stay open, so a browser can follow a redirect back to the server, for example after connecting GitHub.
+
+Tools like `curl` and `swbctl` send neither header, so they pass. The GitHub connect pages (`/connect/github/...`) and the machine routes (`/machine/...`) sit outside the web page check but inside the host check.
+
+<!-- source: internal/api/api.go:659-664, internal/api/api.go:709-726, internal/api/machines.go:138-160 -->
+
+### Requests and errors
+
+- Request bodies are JSON, read up to 4 MB. An empty body counts as `{}`. A body that isn't valid JSON gets `400` with `invalid JSON: ...`.
+- Responses are JSON (`Content-Type: application/json`), except blobs, the stream, and the GitHub connect pages.
+- JSON responses under `/api/v1/` are gzip-compressed (`Content-Encoding: gzip`, `Vary: Accept-Encoding`) when the request's `Accept-Encoding` allows gzip. The stream, blobs and pages never are. `curl --compressed`, Go's and Qt's HTTP clients unpack it themselves.
+- Lists come back as `[]` rather than `null` for most routes.
+- Routes that just do something answer `{"ok": true}`.
+- Times are Unix milliseconds unless a field says otherwise.
+
+Every error is a JSON object with one `error` string:
+
+```json
+{"error": "kind must be chat or orchestrator"}
+```
+
+The status code is:
+
+| Status | When |
+| --- | --- |
+| `404` | The thing named in the path doesn't exist |
+| `409` | A version conflict (an artifact edited from an older version, an inbox item already answered) |
+| `400` | Any other error, including validation failures and errors from Docker, git or a provider |
+
+A few routes use other codes; they're listed with the route. A path that doesn't exist, or a method a path doesn't take, gets Go's standard plain-text `404` or `405`.
+
+<!-- source: internal/api/api.go:37-50, internal/api/api.go:1082-1109, internal/store/store.go:22-23 -->
+
+## Server and health
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/whoami` | The server's build, whether it can update itself, and its network (read-only) |
+| `GET` | `/api/v1/health` | A liveness check |
+
+`GET /api/v1/whoami` answers:
+
+```json
+{"version": "<build>", "arch": "amd64", "updatable": true, "restartable": true, "url": "http://127.0.0.1:7777",
+ "network": {"kind": "local", "primary": "http://127.0.0.1:7777", "urls": ["http://127.0.0.1:7777"], "machines": false,
+             "listeners": [{"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true}]}}
+```
+
+`network` says how the server is reached: its kind (the `-network` label, or inferred), its public URLs (the main one first), whether other computers can join as machines, and each listener (a mesh one with `interface`, `port`, `addresses`, the `sources` it accepts, `up` and an `error` when it's down). It's read-only: the network changes only from the server's shell. See the [client contract](client-contract.md#health-whoami-and-versions).
+
+`updatable` is true when the server can restart itself and may write the folder its binary is in. A server installed by a package can't replace its own binary, so it reports `false`. `restartable` is true when it can restart itself at all.
+
+`GET /api/v1/health` answers `{"ok": true, "mode": "local", "version": "...", "time": "<RFC 3339 time, UTC>"}`.
+
+<!-- source: internal/api/api.go (whoami), internal/api/network.go (Summary), internal/api/update.go:55-73 -->
+
+## Providers and models
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/providers` | List providers |
+| `POST` | `/api/v1/providers` | Add a provider and list its models |
+| `DELETE` | `/api/v1/providers/{id}` | Remove a provider |
+| `POST` | `/api/v1/providers/{id}/refresh` | List the provider's models again; answers the models |
+| `PATCH` | `/api/v1/providers/{id}` | Rename it, set its service tier (OpenRouter) or replace its key: any of `{"name", "service_tier", "api_key"}` |
+| `GET` | `/api/v1/providers/{id}/catalog` | OpenRouter: its whole catalog (`?fresh=1` reloads it) |
+| `PUT` | `/api/v1/providers/{id}/models` | OpenRouter: the catalog models to use, `{"enabled": [ids]}` |
+| `GET` | `/api/v1/providers/{id}/account` | OpenRouter: the key's label, spend and limit |
+| `POST` | `/api/v1/openrouter/auth` | Start connecting an OpenRouter account |
+| `DELETE` | `/api/v1/openrouter/auth/{state}` | Forget a sign-in the user gave up on |
+| `POST` | `/api/v1/openrouter/connect` | Finish it: exchange the code for the key |
+| `GET` | `/api/v1/models/resolve` | What a model name resolves to (`?q=`, optional `prefer=` provider id) |
+| `GET` | `/api/v1/models` | All known models |
+| `PATCH` | `/api/v1/models/{id...}` | Set a model's prices and context size |
+| `POST` | `/api/v1/models/test` | Check that a model answers |
+
+A **provider** is `{id, name, kind, base_url, has_key, created, service_tier}`. The API key is never returned; `has_key` says whether one is set. `name` is unique among providers, whatever the case (a server that had two with the same name renamed the later ones "Name (2)", "Name (3)"… once, by creation order). `service_tier` is OpenRouter's tier sent with every request of the provider (`""` for the others, and for OpenRouter's own default).
+
+`POST /api/v1/providers` takes `{"name", "kind", "base_url", "api_key"}`:
+
+- `name` is required: 1 to 60 characters after trimming, one line, no backticks, and not the name of another provider in any case (`409` "a connection named "X" already exists").
+- `kind` is `openai-compatible` (the default), `anthropic`, `openai`, `google` or `openrouter`.
+- `base_url` must be `http` or `https`. You can leave it out for the vendor kinds, which then use the vendor's own URL. For those kinds it must end in `/v1` (`/v1beta` for Google), and `api_key` is required. OpenRouter's address is fixed: any other `base_url` is refused, and its key is checked with OpenRouter (`GET /key`) before it's saved. An OpenRouter provider starts with no models: choose them with `PUT …/models`.
+
+It answers `201` with `{"provider": {...}, "models": [...]}`. If the provider was saved but its models couldn't be listed, the answer also has a `warning`.
+
+A **model** is `{id, provider_id, name, caps, tested, untested, testing}` (the last two only when true). Its `id` is `<provider id>/<model name>`, which contains a slash: that's why the `PATCH` path ends in `{id...}`. `caps` may hold `tools`, `vision`, `context`, `reasoning`, `note`, `price_in`, `price_out`, `price_cached`, `context_user`, `label`, `priced` and `efforts` (each left out when unset), and always has `default_effort` (`""` when unknown). `efforts` are the reasoning effort levels the model takes, low to high (a subset of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; absent: no effort choice), from Anthropic's model list (`capabilities.effort`) and OpenRouter's catalog (`reasoning.supported_efforts`), and `low`, `medium`, `high` for a self-hosted (`openai-compatible`) model whose capability test saw reasoning (`reasoning` true); `default_effort` is the vendor's default (OpenRouter says it; Anthropic's list doesn't, so it's `""` there).
+
+`PATCH /api/v1/models/{id...}` takes any of `price_in`, `price_out`, `price_cached` (USD per million tokens, 0 to 10000) and `context` (4096 to 10,000,000 tokens, or 0 to use what the endpoint reports). Everything is checked before anything is saved. Changing the context size reloads running chats on that provider.
+
+`POST /api/v1/models/test` takes `{"id": "<model id>"}` and answers the updated model, with the result in `caps.note`. A test of the model already running (the server's own) is joined, not run twice. A failed call (a timeout, a 5xx, an unreachable endpoint) is an error that saves nothing. When the result changes what chats are told, the provider's running chats reload.
+
+A model also carries `untested` (`true` for a self-hosted model whose capability test hasn't run: its chats are text-only until it has; left out otherwise) and `testing` (`true` while its test runs; left out otherwise). The server tests untested models in the background. A test beginning or ending sends the transient `models` event, `{provider_id}`.
+
+`PATCH /api/v1/providers/{id}` takes any of `{"name", "service_tier", "api_key"}`, at least one; all are checked before any is applied:
+
+- `name`: as for a new provider (`400` for an empty, too long or multi-line name, `409` for a taken one).
+- `service_tier`: OpenRouter providers only (`400` for any other kind): `""` (OpenRouter's own or the workspace's default: nothing is sent), `"default"`, `"flex"` (cheaper, may be slower or refused when OpenRouter is busy) or `"priority"` (faster, costs more; falls back to the default endpoints). Anything else is `400`. The gateway adds it to each of the provider's chat completions; agents can't choose it (a request that names `service_tier` itself is refused). A request OpenRouter refuses with `403` while a tier was sent puts a `warning` in the chat (naming the tier as the cause only when OpenRouter's error mentions it). Anthropic requests that name `service_tier` or `speed` are refused too: those are not the agent's to set.
+- `api_key`: for a vendor kind the provider must be at the vendor's own address (the key goes nowhere else); an OpenRouter key is checked first; the models are listed again.
+
+It answers `{"provider", "models"}` and sends the transient `provider` event.
+
+**OpenRouter.** `GET …/catalog` answers `[{id, name, description, context, price_in, price_out, price_cached, variable_price, tools, vision, reasoning, efforts, default_effort, created, usable, reason, enabled}]` (`efforts` low to high, `[]` when OpenRouter lists none; `default_effort` left out when unknown) (prices in USD per million tokens; `usable` is false, with a `reason`, for models without tool calling, batch-only ones and ones that don't write text). `PUT …/models` refuses unknown or unusable ids and turning off a model still in use (a project's default or fallback, a chat that isn't archived), and answers the provider's models; `caps.label` is OpenRouter's name and `caps.priced` marks prices that follow OpenRouter. `GET …/account` answers `{label, usage, limit, limit_remaining, free_tier}`.
+
+Connecting an account (OAuth with PKCE): the client listens on `http://localhost:<port>` (loopback only) and calls `POST /api/v1/openrouter/auth` with `{"callback_url": "http://localhost:<port>/callback"}` (or `127.0.0.1`, port 1024 or above). The server keeps a verifier under a one-time nonce (10 minutes; the oldest of 16 is dropped) and answers `{"url", "state", "callback_url"}`: `state` is the nonce and `callback_url` is `…/callback/<nonce>`. The client opens `url` (only if it's on `openrouter.ai`) and waits for a `GET` on that exact path; its `code` goes to `POST /api/v1/openrouter/connect` with `{"state", "code", "provider_id"?, "name"?}`, which answers `201 {"provider", "models"}` (with `provider_id`, it replaces that OpenRouter provider's key). A sign-in the user gives up on is dropped with `DELETE /api/v1/openrouter/auth/{state}`.
+
+`GET /api/v1/models/resolve?q=opus%205.5` answers the model a name resolves to by the rules of `spawn_agent` (see [Choose a model for an agent](../how-to/helper-model.md)), or `400` with the candidates.
+
+```sh
+curl -s -X POST $SB/api/v1/providers \
+  -d '{"name": "Anthropic", "kind": "anthropic", "api_key": "sk-ant-..."}'
+```
+
+<!-- source: internal/api/api.go:62-260, internal/api/api.go:855-890, internal/core/openrouter.go:245-600, internal/core/modelres.go:128-345, internal/core/kinds.go:35-58, internal/core/kinds.go:102-125, internal/store/store.go:210-256 -->
+
+## Projects
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/projects` | List projects |
+| `POST` | `/api/v1/projects` | Create a project (and its main chat) |
+| `GET` | `/api/v1/projects/{id}` | A project and the names of its secrets |
+| `PATCH` | `/api/v1/projects/{id}` | Change a project's settings |
+| `DELETE` | `/api/v1/projects/{id}` | Delete a project and everything it made |
+| `POST` | `/api/v1/projects/{id}/build` | Build the project's container image |
+| `POST` | `/api/v1/projects/{id}/main` | The project's main chat (its coordinator), created if missing |
+
+A **project** has these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `name`, `created` | Identity. `name` is required. |
+| `repos` | A list of `{name, url, branch, conn}`. `conn` is the git connection that grants access. |
+| `bootstrap` | Script that builds the project's image |
+| `start_hook` | Script run when a chat's container starts |
+| `env` | Plain environment variables (names: letters, digits and `_`, not starting with a digit) |
+| `default_model` | Model id for new chats |
+| `default_agent_model` | Model agents start on unless one is named (`""`: the model of the chat that starts them); a model that can't use tools is refused |
+| `fallback_model` | Model chats switch to when their provider keeps limiting requests (`""`: wait) |
+| `advisor` | The model its agents and plain chats consult (`""`: the server's default, `"off"`: none, or a model id) |
+| `default_effort` | The reasoning effort its chats use when they set none, for models that take that level (`""`: the model's default). Any of `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
+| `network` | `open`, `restricted` or `none` |
+| `allow` | For `restricted`: domains, `*.` wildcards or `@presets` |
+| `permission` | `auto` (the container is the sandbox) or `ask` (commands and edits wait for you) |
+| `machine_labels` | Chats run only on machines with all of these labels |
+| `image`, `image_hash`, `build_status`, `build_log` | The built image (read only) |
+
+`POST /api/v1/projects` takes any of the settable fields above and answers `201` with the project. `network` defaults to `open`. Without `default_model`, the first model that can use tools is picked. Once there is a default model, the project's main chat is created too.
+
+`PATCH /api/v1/projects/{id}` takes the same fields; only the ones you send change. It answers the updated project. Changing `bootstrap` rebuilds the image in the background (running chats keep their container; an idle one is restarted on the new image when it's next given work). Changing `permission` makes running chats switch after their current turn.
+
+Both refuse repository URLs that carry credentials (connect GitHub or GitLab instead), invalid or duplicate repository names, unknown models, and repository URLs the [repository policy](#repository-policy) doesn't allow. `PATCH` checks only repositories that are new or whose URL changed, so a project with a flagged repository can still change its other settings.
+
+`GET /api/v1/projects/{id}` answers `{"project": {...}, "secrets": [{"name", "scope"}], "repo_problems": {"<repo name>": "<message>"}, "mcp_hosts": [...], "mcp_reach": [{"host", "name"}]}`. Secret values are never returned. `repo_problems` lists the repositories the repository policy doesn't allow (empty `{}` when all pass); the project's chats won't start until each passes or changes. `mcp_hosts` and `mcp_reach` are the hosts of the [connected tool servers](#connected-tools-mcp-servers) the project's agents get (its own, those it switched on, and those on everywhere it didn't switch off; none for a project with no network), `mcp_reach` with each server's name, for the Network section's line "Also reachable through Switchboard: mcp.atlassian.com (Jira)".
+
+### Repository policy
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/settings/repositories` | `{"local_folders": [...], "private_hosts": [...]}` |
+| `PUT` | `/api/v1/settings/repositories` | Replace the lists given (one left out stays); answers both as saved |
+
+`local_folders` are full paths to existing folders (not `/`, not the server's data directory); `private_hosts` are host names, IP addresses or `*.suffix` entries, lower-cased, with no scheme, port or path. `PUT` answers `400` with `error` for an entry that isn't, and saves nothing.
+
+A repository URL passes when it is:
+
+- a local path (`/path` or `file:///path`, no `..`) that resolves, symlinks followed, to inside a local folder;
+- `https://host/...`, `ssh://[user@]host[:port]/...` or `[user@]host:path`, without `#`, `?`, `%` or `\`, where `host` is in `private_hosts`, or is a public host: not a loopback, private, link-local, CGNAT/tailnet or reserved address, nor `localhost`, a single-label name, a name whose last label is a number (`127.1`, `0x7f.0.0.1`) or a name under `.local`, `.localhost`, `.localdomain`, `.internal`, `.lan`, `.home`, `.home.arpa`, `.intranet`, `.corp` or `.private`, and every address it resolves to is public.
+
+Errors read `repository <name>: <reason>`; when allowing a folder or host would let it in, they end with `This repository is outside the allowed folders / hosts: add it in Settings or change it.` A name that can't be resolved is accepted when saving (the clone checks it again and fails then).
+
+<!-- source: internal/core/repopolicy.go, internal/api/api.go -->
+
+`DELETE /api/v1/projects/{id}` answers `{"ok": true}` at once and deletes in the background: all chats, containers, repositories, memory, secrets, schedules and the image, here and on every machine. Apps hear of it through the `project_deleted` event.
+
+`POST /api/v1/projects/{id}/build` answers `200` `{"status": "ready"}` when the image is already up to date, or `202` `{"status": "building"}` when a build started. Add `?force=1` to rebuild anyway. Build output arrives as `build_log` events.
+
+`POST /api/v1/projects/{id}/main` answers the main chat (a thread object) and warms it up, so the next message doesn't wait for a container. It fails if the project has no default model.
+
+```sh
+curl -s -X POST $SB/api/v1/projects -d '{
+  "name": "website",
+  "repos": [{"name": "site", "url": "https://github.com/you/site.git", "conn": "<connection id>"}],
+  "network": "restricted",
+  "allow": ["@npm", "@github"]
+}'
+```
+
+<!-- source: internal/api/api.go:147-197, internal/api/api.go:649-658, internal/api/api.go:769-937, internal/store/store.go:427-455, internal/core/env.go:252-272 -->
+
+## Secrets
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `PUT` | `/api/v1/projects/{id}/secrets/{name}` | Set a secret |
+| `DELETE` | `/api/v1/projects/{id}/secrets/{name}` | Remove a secret |
+
+`PUT` takes `{"value": "...", "scope": "chat"}`. `scope` is `chat` (the default), `start` or `build`. The name follows the same rules as environment variable names. Both answer `{"ok": true}`.
+
+```sh
+curl -s -X PUT $SB/api/v1/projects/<project id>/secrets/NPM_TOKEN \
+  -d '{"value": "npm_...", "scope": "build"}'
+```
+
+<!-- source: internal/api/api.go:198-202, internal/api/api.go:939-963, internal/store/store.go:559-563 -->
+
+## Chats and messages
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/threads` | All chats of all projects, with their undelivered-message counts |
+| `GET` | `/api/v1/projects/{id}/threads` | One project's chats |
+| `POST` | `/api/v1/projects/{id}/threads` | Start a chat, optionally with a first message |
+| `GET` | `/api/v1/threads/{id}` | A chat, its to-do list and its live stats; `placement` (why it runs where it does) and, while it starts, `start` (the start's step, as the `start_phase` event) |
+| `PATCH` | `/api/v1/threads/{id}` | Rename, switch model, set the reasoning effort, archive or bring back |
+| `DELETE` | `/api/v1/threads/{id}` | Delete a chat and everything it made |
+| `POST` | `/api/v1/threads/{id}/messages` | Send a message |
+| `POST` | `/api/v1/threads/{id}/stop` | Stop a chat (`?tree=1`: and all its agents) |
+| `POST` | `/api/v1/threads/{id}/end-consult` | End a consult agent: its runner and everything of it freed, its chat kept read-only ([Consult agents](../concepts/consult-agents.md)) |
+| `POST` | `/api/v1/threads/{id}/compact` | Compact the agent's context now (the composer's `/compact`) |
+| `POST` | `/api/v1/threads/{id}/clear` | Clear the agent's context: its next turn starts afresh (the composer's `/clear`) |
+| `GET` | `/api/v1/threads/{id}/changes` | What the chat committed on its branch (review comments: see [Code review](#code-review)) |
+
+A **thread** (chat) object:
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `project_id`, `parent_id` | `parent_id` is set for agents |
+| `kind` | `orchestrator` (the main chat), `sub` (an agent) or `chat` |
+| `role`, `title`, `model_id` | |
+| `status` | `idle`, `starting`, `running`, `done`, `stopped` or `error` |
+| `branch` | The chat's git branch |
+| `session_id` | The agent's session |
+| `created`, `updated` | |
+| `archived` | Filed away |
+| `machine_id` | Where its container runs (or last ran) |
+| `done_by` | Who marked it done: `user` or an agent's chat id; empty when not done |
+| `disk` | For an archived chat: `""`, `done:...`/`discard:...` (waiting for a turn to end), `kept` or `freed` |
+| `pending` | Messages not yet delivered (filled in by the API) |
+| `effort` | The chat's reasoning effort, `""` when none is set (the project's `default_effort` then applies to models that take it, else the model's own default) |
+
+`POST /api/v1/projects/{id}/threads` takes `{"title", "model_id", "kind", "text", "grant", "mentions"}`. `kind` is `chat` (the default) or `orchestrator`; agents (`sub`) are started by other chats, not through this route. `model_id` defaults to the project's default model. With `text`, the first message is sent at once, with `grant` and `mentions` (as for a message, below; checked before the chat is made, so a refused mention makes no chat; a plain chat whose first message mentions a model starts on it). It answers `201` with the thread.
+
+`GET /api/v1/threads/{id}` answers `{"thread": {...}, "todos": [...], "stats": {...}}`. `stats` is there only while the server has live numbers for the chat: `{model, context, limit, known, output, tps, ttft_ms, compactions, breakdown, compact_at, compact_kind}`. `breakdown` (omitted when the vendor reported no input) is where the context went, `{system, instructions, agent_tools, mcp_tools, conversation, tool_results, cached, new}`: the six categories are estimates scaled to add up to the step's input exactly (`context - output`), `cached` and `new` the vendor's exact cache split of that input. `compact_at` is the context at which the conversation restarts, and `compact_kind` how: `summary` (the agent summarises it) or `refresh` (the project's coordinator starts a fresh session, at `min(150,000, 60% of limit)`); both omitted when unknown. See the [client contract](client-contract.md#context-gauge).
+
+`PATCH /api/v1/threads/{id}` takes any of `{"title": "...", "model_id": "...", "effort": "...", "archived": true}` and answers the updated thread. Switching model keeps the workspace; the agent restarts with a short handoff from the recent transcript. The chat's effort stays when the new model takes it and is cleared otherwise (the rate-limit fallback too). `effort` is a level of the chat's model's `caps.efforts`, or `""` to clear it; with `model_id` in the same request it's checked against the new model, before either changes, and applied after the switch. A change emits `effort` and `thread`, and takes effect with the next model request (it re-reads the conversation once: the vendor's prompt cache doesn't carry over). The gateway sets it on the agent's own steps (requests with tools: Anthropic `output_config.effort`, OpenRouter `reasoning.effort`, a self-hosted endpoint's chat completions the top-level `reasoning_effort`); with none chosen it takes out an effort the agent sent, so the model's default holds. Requests without tools (titles, summaries) are left as they are. Existing installs list Anthropic and OpenRouter models once at the first start with this version, so stored models get their `efforts`; stored self-hosted models that reason get theirs at the next start, from what is stored. Bringing a chat back (`"archived": false`) also clears its done mark.
+
+`POST /api/v1/threads/{id}/messages` takes:
+
+```json
+{
+  "text": "Fix the login bug and open a PR",
+  "grant": {"push": true, "pr": true},
+  "attachments": [{"sha": "<sha from the upload>", "name": "screenshot.png"}],
+  "mentions": [{"model_id": "pv_1a2b/claude-opus-5-5", "text": "@Claude Opus 5.5 · Work"}],
+  "client_id": "cv-lq2x9a-7f3k"
+}
+```
+
+- `grant` gives the agent permission to push its branch (`push`) and open a pull request (`pr`). It lasts for the turn your message starts, and two hours at most; a message that waited longer than two hours before a turn took it carries no grant. A message sent to the main chat passes its grant on to agents the main chat starts or messages during that turn.
+- `attachments` are files you uploaded to this chat first (see [Attachments](#attachments)).
+- `mentions` are models picked with `@` in the composer: `model_id` and `text`, the token exactly as it is in `text`, starting with `@`. At most 10, `text` at most 120 characters; a model that's gone (or can't run an agent) is `400` "the mentioned model … is no longer available"; the same `text` for two models is `400`; a mention whose `text` isn't in the message any more is dropped. A mention without `text` (swbctl) has the server write the token, `@<label>` plus ` · <account>` when another account has a model with that label (the label cut to keep the token within 120 characters), and append it to the message. A token counts only where it ends as a word: not followed by a letter, digit or `_`, nor by `.`, `-`, `/` or `:` joined to one (`@Opus 5` isn't found in `@Opus 5.5`). Model ids must look like ids (`400` otherwise). In the **coordinator** (the project's main chat) each mention names the exact model and account to run that work on: the agent reads each token as `[model "<label>" on account "<account>", id "<model id>"]` and is told to pass the id as `spawn_agent`'s `model`. In **any other chat** a mention asks that model as a **consult agent** ([Consult agents](../concepts/consult-agents.md)): the chat keeps its model, a consult chat is made under it (`consult` event), and the agent reads `[consult agent on model "<label>", account "<account>"]` with Switchboard's note to hand it over; the chat's own model is only named (`[model "<label>" on account "<account>"]`); more than one model is `400` "mention one model: outside the coordinator, @ asks one model at a time"; in a consult that is already the third level (coordinator, agent, consult) it is `400` "… at most 3 levels …"; a chat on an offline machine is `400`. A message to an ended consult is `400`. (A new chat whose first message mentions a model still starts on it.) The transcript keeps the text as typed: `user_message` carries a `mentions` snapshot (see [Events](events.md)).
+- A message with no text and no attachments is refused.
+- `client_id` (optional, at most 64 characters, else `400`) is your own id for the message, so a retry after an answer that never came isn't posted twice: the same `client_id` in the same chat within 10 minutes of the first, with the same `text`, answers `{"ok": true, "duplicate": true}` and posts nothing; with another text it is `409` ("client_id was already used for another message") and posts nothing: an id names one message. A send with it still under way is waited for (as long as your request lasts); one that failed is forgotten, so its retry is posted. The server keeps these in memory, at most 4,096 (the oldest dropped first): after a restart the same id is posted again.
+- Text that starts with `/name` runs the project's skill of that name (see [Skills](#skills)): the agent gets your message plus the skill's instructions, while the transcript keeps what you typed, and the `user_message` event carries `"skill": "name"`. A `/word` that names no skill is sent as typed.
+- Sending a message brings an archived chat back and wakes a stopped one. If the chat is an agent, the main chat also gets a copy of your words (never the grant).
+
+It answers `{"ok": true}`. The agent's reply arrives on the event stream.
+
+`POST /api/v1/threads/{id}/stop` interrupts the chat, drops its queued messages, ends its grant and denies its waiting permission requests. With `?tree=1` it stops all its agents too.
+
+`POST /api/v1/threads/{id}/compact` summarises the conversation now, the same compaction the agent does on its own as its context fills: the runner sends the agent (OpenCode) its built-in `/compact` command. It runs as a turn of its own: `run_started` and `run_finished` carry `"compact": true`, the chat is `running` meanwhile and goes back to the status it had (one Stop marks the chat `stopped` and drops waiting messages but doesn't cut it short, since OpenCode would finish a cancelled compaction at the start of the next turn, in place of the answer to that turn's message; a model switch waits for it too), and nothing else a turn does happens (no messages taken, no grant). A compaction that takes more than 10 minutes, or a **second Stop**, gives it up: `run_finished` has `stop_reason: "cancelled"`, an `error` says so, and the agent continues in a fresh session from a summary of the chat (as when a session can't be restored). The summary arrives as `assistant_text` and as `context_compacted`. A chat whose agent isn't running is started for it. It answers `202 {"after_turn": false}`, or `{"after_turn": true}` when the chat is at work: it compacts when the turn ends; asked twice, it compacts once. `409` when there's nothing to compact: the agent has no conversation yet, its context was just cleared or is being cleared, or the chat is done or archived.
+
+`POST /api/v1/threads/{id}/clear` frees the agent's context: its next turn starts a fresh session with only its system prompt (role, project memory, skills index). The stored session and any handoff brief still waiting are dropped; the transcript stays, with a `context_cleared` event where the agent's context begins again (the apps show the chat from it on), and a later handoff brief (a model switch, a session that can't be restored) starts there. The chat's to-do list is emptied when the line is written: a `todo_update` with `items: []` comes just before `context_cleared` (none when the list was empty already), `GET /threads/{id}` then has `todos: []`, and the agent's instructions stop listing them. The branch, workspace, artifacts and memory don't change. The line is written when the agent's session was actually started afresh: when its runner says so (a chat at work clears when its turn ends: `after_turn`, as above), when a runner starts with no session to resume, or at once for a chat with no runtime at all. Until then the clear is pending, kept across a restart of the server: handoff briefs are empty (a model switch meanwhile hands nothing of the old conversation over), `/compact` is refused, and an adopted runner gets the clear again. A clear drops a `/compact` not run yet (it would summarise what's thrown away); asked twice, it clears once and writes one line. It answers `202 {"after_turn": ...}`. Neither is a message: nothing is sent to the agent, and a skill can't be named `compact` or `clear`.
+
+`GET /api/v1/threads/{id}/changes` answers one entry per repository, compared with where the branch left the default branch: `{repo, branch, head, base, commits, files, truncated, error}`. Each file is `{path, added, removed, patch}` (`added` and `removed` are `-1` for binary files). A chat without a checkout answers `[]`.
+
+`DELETE /api/v1/threads/{id}` answers `{"ok": true}` at once and deletes in the background: the chat and its agents, containers, workspaces, branches, transcripts, the artifacts they made and the attachments nothing else uses. Apps hear `thread_deleted`. The project's main chat can't be deleted on its own (`400`); it goes with its project.
+
+```sh
+# Send a message that may push and open a pull request
+curl -s -X POST $SB/api/v1/threads/<thread id>/messages \
+  -d '{"text": "Ship the fix: push your branch and open a PR.", "grant": {"push": true, "pr": true}}'
+```
+
+<!-- source: internal/api/api.go:169-179, internal/api/api.go:203-214, internal/api/api.go:329-344, internal/api/api.go:382-455, internal/api/api.go:477-479, internal/api/api.go:965-1007, internal/store/store.go:602-620, internal/store/store.go:1406-1430, internal/core/runtime.go:928-1030, internal/core/skills.go:598-625, internal/core/cleanup.go:194-205, internal/core/changes.go:13-30, internal/core/stats.go:13-21, internal/core/titles.go:101-118 -->
+
+## Code review
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/threads/{id}/review` | The chat's review comments, drafts too, oldest first, each with its replies; `?limit=` (default and max 1000), `?offset=` |
+| `POST` | `/api/v1/threads/{id}/review/comments` | Save a draft comment; answers `201` with it |
+| `PATCH` | `/api/v1/threads/{id}/review/comments/{cid}` | `{body}`: edit a draft; or `{state}`: `resolved` / `open` a sent comment (one or the other) |
+| `DELETE` | `/api/v1/threads/{id}/review/comments/{cid}` | Delete a draft (a sent comment can't be) |
+| `DELETE` | `/api/v1/threads/{id}/review/comments` | Discard every draft; answers `{deleted}` |
+| `POST` | `/api/v1/threads/{id}/review/comments/{cid}/replies` | Reply in a sent comment's thread, `{body, grant}`; sent to the agent; answers `201` with the reply |
+| `POST` | `/api/v1/threads/{id}/review` | Send a review: `{body, grant, comments, drafts}`; answers `201` `{review_id, comments}` |
+
+A **comment** is `{id, thread_id, review_id, repo, path, side, line_start, line_end, commit, snippet, body, state, outdated, created, updated, replies}`. `side` is `new` (the branch's lines) or `old` (the base's, for removed lines); lines are numbered in that side's file. `commit` is the branch tip the lines are numbered at (`head` in `GET …/changes`), `snippet` the code on those lines. `state` is `draft`, `open`, `replied` or `resolved`; `outdated` is set, for good, when the code changed or left the diff. A **reply** is `{id, comment_id, author, body, created}` with `author` `user` or `agent`. `GET` answers `{comments, total}`.
+
+A new comment (`POST …/comments`, or each of `comments` in `POST …/review`) is `{repo, path, side, line_start, line_end, commit, snippet, body}`:
+
+- `repo` must be one of the project's; `path` at most 512 bytes, no control characters, no leading `/`;
+- `1 ≤ line_start ≤ line_end`, fewer than 500 lines; `commit` a full SHA;
+- `snippet` at most 8 KB and required unless the comment is on one (blank) line; `body` required, at most 16 KB.
+
+`POST …/review` sends the `comments` given at once, and with `drafts: true` every draft too, as one user message with `grant` (`{push, pr}`). `body` is the optional overall message (16 KB). At most 50 comments per review; at least one. Drafts are capped at 50 per chat, the agent's replies at 20 per comment. A chat without a branch of its own (no checkout yet, or a coordinator) answers `400` "this chat has no branch to review". A comment id from another chat is `404`.
+
+`GET /api/v1/threads/{id}/changes` also gives each repository's `head` (the branch tip's full SHA), and re-anchors the chat's comments to it as it reads the diff (see [Review an agent's changes](../how-to/code-review.md)).
+
+<!-- source: internal/api/review.go; internal/core/review.go:24-33, 61-305; internal/store/review.go; internal/core/changes.go:13-35 -->
+
+## Attachments
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `POST` | `/api/v1/threads/{id}/attachments` | Upload a file to send with a message |
+| `DELETE` | `/api/v1/threads/{id}/attachments/{sha}` | Remove an uploaded file you didn't send |
+
+Upload the raw bytes as the request body, with the file's name in `?name=`. The type is sniffed from the bytes. It answers `201` with `{sha, name, mime, size}`: put that in the message's `attachments`. Then send the message.
+
+Limits: 20 MB per file (a bigger upload gets `413`), 10 files and 50 MB per message. Files uploaded and never sent are removed later on their own.
+
+```sh
+curl -s -X POST "$SB/api/v1/threads/<thread id>/attachments?name=error.png" \
+  --data-binary @error.png
+```
+
+<!-- source: internal/api/api.go:456-476, internal/core/attachments.go:25-35, internal/core/attachments.go:79-155 -->
+
+## Done, archive and retention
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `POST` | `/api/v1/threads/{id}/done` | Mark a chat done: archive it and its agents, free their disk |
+| `POST` | `/api/v1/projects/{id}/archive/delete` | Delete archived chats |
+| `GET` | `/api/v1/settings/advisor` | The server's default advisor: `{"model"}` (`""`: none) |
+| `PUT` | `/api/v1/settings/advisor` | Set it (`{"model"}`; an unknown model is `400`) |
+| `GET` | `/api/v1/settings/retention` | How long archived chats are kept |
+| `PUT` | `/api/v1/settings/retention` | Change it |
+
+`POST /api/v1/threads/{id}/done` answers `{"done": [...], "later": [...]}`: chat ids freed now, and ids freed once their current turn ends. It answers `409` when it can't be done now, for example while an agent is still working, or when a workspace holds unsaved work:
+
+```json
+{"error": "...", "uncommitted": [{"chat": "<id>", "repo": "app", "files": ["M app.go", "?? notes.txt"]}]}
+```
+
+Add `?discard=1` to free workspaces with unsaved work anyway (that work is lost). The main chat can't be marked done.
+
+`POST /api/v1/projects/{id}/archive/delete` takes `{"ids": [...]}` or `{"older_than_days": 30}` (`0`: every archived chat; at most 36500). It answers at once with what goes and what stays (with the reason, such as an agent that is working or isn't archived), then deletes in the background:
+
+```json
+{"deleted": ["<id>"], "skipped": [{"id": "<id>", "reason": "..."}]}
+```
+
+Each chat is checked once more just before it's deleted. When the background work ends, an `archive_deleted` event reports how many chats went and which planned ones didn't, and why: `{"deleted": 3, "skipped": [{"id": "<id>", "reason": "..."}]}`.
+
+The retention setting is `{"days": 30}`: archived chats are deleted this many days after they were archived or last active. `0` means never (the default); otherwise 1 to 365. Retention never deletes a chat whose workspace holds unsaved work, or whose committed work (or an agent's) isn't yet in the project's base, its parent's branch or upstream. It keeps such a chat and says why once, as an `error` event in the chat.
+
+<!-- source: internal/api/api.go:480-539, internal/core/done.go:37-60, internal/core/retention.go:25-37, internal/core/retention.go:117-157 -->
+
+## Memory and memory search
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/projects/{id}/memory` | List the project's memory files |
+| `GET` | `/api/v1/projects/{id}/memory/{path...}` | Read one |
+| `PUT` | `/api/v1/projects/{id}/memory/{path...}` | Write one |
+| `DELETE` | `/api/v1/projects/{id}/memory/{path...}` | Delete one |
+| `GET` | `/api/v1/projects/{id}/memory-search` | Search the project's memory (`?q=`) |
+| `GET` | `/api/v1/memory-search` | How memory is searched |
+| `PUT` | `/api/v1/memory-search` | Choose the embedding model |
+| `GET` | `/api/v1/projects/{id}/memory-tidy` | The memory tidy's settings and state |
+| `PUT` | `/api/v1/projects/{id}/memory-tidy` | Set its timetable and model |
+| `POST` | `/api/v1/projects/{id}/memory-tidy` | Start a memory tidy now |
+| `POST` | `/api/v1/projects/{id}/memory/revert` | Undo memory commits (a tidy's) |
+
+Memory files are Markdown: paths must end in `.md`. The list is an array of paths. Reading answers `{"path", "content"}`; writing takes `{"content": "..."}`.
+
+`GET /api/v1/projects/{id}/memory-search?q=...` answers up to 20 hits, each `{path, line, heading, text}`. An empty `q` answers `[]`.
+
+Search always uses keywords, plus an embedding model if you choose one. `GET /api/v1/memory-search` answers `{"embedding_model", "chunks", "embedded"}`. `PUT /api/v1/memory-search` takes `{"embedding_model": "<model id>"}` (or `""` for keywords only). The model is checked with a test call before it's saved; every project's memory is then embedded in the background.
+
+<!-- source: internal/api/api.go:215-283, internal/core/memsearch.go:160-171, internal/core/memsearch.go:514-560, internal/core/env.go:485-491 -->
+
+The memory tidy ([Memory hygiene](../concepts/memory-hygiene.md)): `GET .../memory-tidy`
+answers `{"schedule", "model", "last_run", "next_run", "running"}`: `schedule` is `weekly`
+(the default), `monthly` or `off`; `model` is `""` for the project's model; times are Unix
+milliseconds; `running` is the tidy's chat id while one works. `PUT` takes `{"schedule"}`,
+`{"model"}` or both (a field left out stays). `POST` starts one and answers `201` with its
+chat; it answers `400` when one is already running or the project has no usable model.
+
+`POST .../memory/revert` takes `{"commit": "<sha>"}` or `{"commits": ["<sha>", ...]}`
+(full ids, in any order). It undoes them with one new commit by the user, keeps later
+changes, and answers `{"commit": "<the new one>"}`. It answers `400` when a later change
+touched the same lines (nothing is reverted), when a commit isn't in the memory's history,
+or when memory has changes that aren't committed.
+
+<!-- source: internal/api/memtidy.go, internal/core/memtidy.go:280-327, internal/core/memtidy.go:353-415, internal/core/memtidy.go:722-810 -->
+
+## Skills
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/projects/{id}/skills` | The project's skills and the system ones, without instructions |
+| `GET` | `/api/v1/projects/{id}/skills/{name}` | One skill with its instructions |
+| `PUT` | `/api/v1/projects/{id}/skills/{name}` | Create or replace one of the project's skills |
+| `DELETE` | `/api/v1/projects/{id}/skills/{name}` | Delete one of the project's skills |
+
+A skill is reusable instructions for a kind of task. Any agent of the project can load it, and you can run one by starting a message with `/name`. A skill is text only: it runs nothing and grants nothing. System skills ship with Switchboard and are read-only. A project skill with the same name replaces the system one.
+
+A **skill** is `{name, description, arguments, body, source, overrides, shadowed, updated_by, updated, version}`:
+
+| Field | Meaning |
+| --- | --- |
+| `name` | 1 to 40 lowercase letters, digits and dashes, starting with a letter or digit |
+| `description` | One line, up to 200 characters (required) |
+| `arguments` | Optional one-line hint for what may follow `/name`, up to 100 characters |
+| `body` | The instructions, up to 32 KB (left out of the list) |
+| `source` | `system` or `project` |
+| `overrides` | A project skill that replaces a system one |
+| `shadowed` | A system skill that a project skill replaces |
+| `updated_by`, `updated` | Who changed a project skill last (`user` or an agent's chat id) and when |
+| `version` | A project skill's content hash, to send back as `base_version` |
+
+The list is sorted by name, the skill in effect first when two share a name. `GET .../skills/{name}` answers the skill in effect; `?source=system` or `?source=project` asks for that one only.
+
+`PUT .../skills/{name}` takes either the fields or a whole skill file:
+
+```json
+{"description": "Cut a release", "arguments": "version number", "body": "1. Update CHANGELOG.md ...", "base_version": "<version you loaded>"}
+```
+
+```json
+{"content": "---\nname: release\ndescription: Cut a release\n---\nThe instructions..."}
+```
+
+With `content`, the file's `name` must match the path. With `base_version` (`""` for a new skill), the save is refused with `409` if the skill changed since you loaded it; without it, the save replaces whatever is there. It answers `{"ok": true, "created": true}` (`created` is false when an existing skill was replaced). A skill that contains the value of one of the project's secrets is refused, as are tabs, control or invisible characters in the one-line fields. A project has at most 100 skills.
+
+`DELETE .../skills/{name}` deletes a project skill; a system skill it replaced comes back. Deleting a system skill is refused. Project skills are kept in git, so their history stays. Saves and deletes emit `skill_saved` and `skill_deleted` events.
+
+```sh
+curl -s -X PUT $SB/api/v1/projects/<project id>/skills/release \
+  -d '{"description": "Cut a release", "body": "Bump the version, update CHANGELOG.md, tag and push."}'
+```
+
+<!-- source: internal/api/skills.go:10-79, internal/core/skills.go:23-75, internal/core/skills.go:96-156, internal/core/skills.go:286-356, internal/core/skills.go:446-557 -->
+
+## Artifacts
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/projects/{id}/artifacts` | List and search a project's artifacts |
+| `GET` | `/api/v1/artifacts/{id}` | One artifact with its content (`?version=` for an older one) |
+| `PUT` | `/api/v1/artifacts/{id}` | Save a new version |
+| `DELETE` | `/api/v1/artifacts/{id}` | Delete one, for good |
+| `POST` | `/api/v1/projects/{id}/artifacts/delete` | Delete several, all or nothing |
+
+An **artifact** is `{id, project_id, thread_id, kind, title, version, content, author, canvas, created, updated}`. `kind` is `markdown`, `plan`, `mermaid`, `html` or `code`; `author` is a chat id or `user`. `canvas` is `2` when the server built this version's page as a design canvas and can serve it with its own start (the policy first) and script, and `0` otherwise: the apps host the canvas's comments only for a `2` (see [the client contract](client-contract.md)). The list carries it too.
+
+The list answers a bare array, newest first, without `content`. Each item has `size` (bytes), `versions` and a `snippet` (where the search matched, or the first line) instead. The total number matching, before paging, is in the `X-Total-Count` header. Query parameters:
+
+| Parameter | Meaning |
+| --- | --- |
+| `q` | Words that must all appear in the title or content (any case) |
+| `kind` | One or more kinds; repeat it or separate with commas |
+| `chat` | Made by this chat |
+| `updated_after`, `updated_before` | Unix milliseconds, exclusive |
+| `sort` | `updated` (default), `created`, `title` or `size` |
+| `order` | `asc` or `desc` (default `desc`, `asc` for `title`) |
+| `limit`, `offset` | Paging. `limit` defaults to 200, at most 1000. |
+
+`PUT /api/v1/artifacts/{id}` takes `{"content", "base_version", "title"}`. `base_version` must be the version you edited: if someone saved a newer one meanwhile, you get `409`. `title` is optional. It answers the new version (a `plan` with its `page`, as `GET` gives it). Content is limited to 2 MB.
+
+Saving an `html` artifact that is a design canvas (its source, or a canvas page read back and edited) builds the page again, as an agent's save does, and gives `canvas: 2`; anything else, or a canvas whose artboards the check refuses (a script, an `on…` handler, an `iframe`, `object`, `embed`, `meta` or `base`, a `javascript:` link), is stored as it is with `canvas: 0`, and the answer then also carries `canvas_refused`: why the check refused it ("artboard A has an onerror= handler"; the apps say "Saved as a plain page: …"). Versions saved before the field existed got it once, from the marks the server's build leaves in the page; on the first start after that, each of them is checked once as a save is now, and one the check refuses as active (a script, a handler, a frame, object or embed, a `javascript:` link: the refusals above, not its later style rules) is set to `canvas: 0` (logged, one line each), and so is one with any of them outside its artboards, in what the server serves as stored (its head, its design, the wrappers around the artboards), and one the server can't serve with its own start and script (a page written by hand with the marks, or with more after its end). A single read never says `canvas: 2` for such a page, whatever is stored. If a demotion can't be written, the check runs again at the next start.
+
+A design canvas (an `html` artifact the server built from a canvas source, `canvas: 2`) is read with this server's canvas chrome: its bar, styles and script are this build's, whatever build saved it, so a fix to the canvas reaches the canvases already saved. The artboards and the design are as stored, and nothing stored changes. The page starts with its own Content-Security-Policy (`<meta http-equiv>`, first in its head): only the canvas's own script runs (by its hash), with no plug-ins, frames, forms, base or network (images, fonts and media from `data:` only, inline styles allowed), so markup the check missed in an artboard does nothing; whatever a stored page has before its `<head>` isn't served (the server writes the page's start itself, the policy next).
+
+Both deletes answer `{"deleted": ["<id>", ...]}`. Deleting is permanent and also removes attachments only those artifacts used. The bulk delete takes `{"ids": [...]}` (at most 1000); an id from another project deletes nothing. Apps hear `artifacts_deleted`.
+
+```sh
+curl -s "$SB/api/v1/projects/<project id>/artifacts?q=release&kind=plan,markdown&limit=20" -D -
+```
+
+<!-- source: internal/api/artifacts.go:12-104, internal/api/api.go:540-566, internal/store/store.go:1275-1292, internal/store/store.go:1318-1376, internal/store/artifacts.go:15-35, internal/core/artifacts.go:17-53 -->
+
+## Automations
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/automations?project=<id>` | Automations of one project (or all, without `project`): `{automations, server_tz}` |
+| `GET` | `/api/v1/automations/{id}` | One automation |
+| `POST` | `/api/v1/automations` | Create one (`201`) |
+| `PATCH` | `/api/v1/automations/{id}` | Change the fields given; optional `if_rev` (`409` when it changed since) |
+| `DELETE` | `/api/v1/automations/{id}` | Delete it and its run history |
+| `POST` | `/api/v1/automations/{id}/run` | Start a run now: `{thread, run}` |
+| `GET` | `/api/v1/automations/{id}/runs?limit=50` | Its runs, newest first (50 kept) |
+| `POST` | `/api/v1/automations/preview` | `{cron` or `once_at, tz}` → `{next: [ms…], describe}` or `{error}` (always `200`) |
+| `POST` | `/api/v1/automations/restore` | `{definition}` → the automation again, paused, without history (`201`) |
+
+An **automation** is `{id, project_id, name, task, cron, once_at, tz, repos, model, mode, notify, after, allow_push, allow_pr, allow_mcp_ask, enabled, created_by, approved_at, rev, created, updated, legacy, describe, next, running_thread, last, failing}`:
+
+- `cron` (five fields, read in `tz`) or `once_at` (ms) says when; `tz` is an IANA zone, `""` the server's time (rows from before).
+- `repos`: the only repositories its runs check out; empty for all (including ones added later).
+- `model` (`""` the project's default), `mode` (`helper` or `chat`), `notify` (`never`, `attention`, `always`), `after` (`archive`, `keep`).
+- `allow_push`, `allow_pr`: its runs may push their own branch / open a PR.
+- `allow_mcp_ask`: its runs may call [connected tools](#connected-tools-mcp-servers) set to Ask without waiting for approval, only while a run is going. Only a client sets it: an agent's proposal never does.
+- `created_by`: `user`, or the agent's chat whose proposal you approved (`approved_at`). `rev` goes up with every change: what it does, when, and switching it on or off. `legacy`: made as a schedule.
+- Filled in by the server: `describe` (in words), `next` (up to three, when on), `running_thread`, `last` (its newest run) and `failing` (that run failed, couldn't start or was stopped).
+
+A **run** is `{id, automation_id, project_id, thread_id, trigger, started, ended, status, error, attempts, answered, repeats, thread_gone}`: `trigger` is `schedule` or `manual`; `status` is `starting`, `running`, `done`, `needs_you`, `error`, `stopped`, `skipped` or `start_failed`; `attempts` counts tries to start; `repeats` is how many skips in a row a `skipped` row stands for; `answered` marks a run that needed you and then finished.
+
+A `PATCH` with only `enabled` is the switch: it's never refused because of the rest of the automation (a broken one can always be paused). Restoring gives the automation a newer `rev` and makes it the user's (`created_by` is `user`).
+
+`POST` and `PATCH` also take `resolves`: the inbox id of an agent's `automation_save` proposal this replaces (it's answered as declined and the agent told). The server refuses timetables more often than every 15 minutes, unknown zones, a one-off in the past, and repositories or models the project doesn't have.
+
+```sh
+curl -s -X POST $SB/api/v1/automations -d '{"project_id": "<project id>", "name": "Nightly deps",
+  "task": "Update dependencies and run the tests.", "cron": "0 3 * * *", "tz": "Europe/Berlin", "enabled": true}'
+```
+
+The routes from before, `GET`/`POST /api/v1/projects/{id}/schedules`, `PUT`/`DELETE /api/v1/schedules/{id}` and `POST /api/v1/schedules/{id}/run`, still work on the same automations, in the old shape (`{id, project_id, name, cron, task, enabled, last_run, last_thread, last_error, created, next}`).
+
+<!-- source: internal/api/automations.go, internal/core/automations.go, internal/core/timetable.go, internal/store/automations.go -->
+
+## Inbox: questions and approvals
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/inbox` | Unanswered questions and approvals (`?all=1`: answered ones too) |
+| `GET` | `/api/v1/inbox/{id}/diff` | A push or pull request approval's staged commit as approving publishes it: one `changes` entry (`repo`, `branch`, `head`, `base`, `commits`, `files`, `truncated`, `error`), read on the server from its stage copy; `error` once the approval was answered; 400 for any other item |
+| `POST` | `/api/v1/inbox/{id}/answer` | Answer one |
+
+An **inbox item** is `{id, project_id, thread_id, kind, body, ask, answer, created, answered}`. `kind` is `question`, `approval`, `automation` (a notice about an automation) or `mcp_auth` (a connected tool server needs you to sign in again; `thread_id` is empty). The list is newest first, at most 200.
+
+Answer with `{"text": "..."}`:
+
+- For an **approval** (a push, a pull request, a command or edit in `ask` mode, an agent saving a skill, or a connected tool call), `approve` approves; anything else denies.
+- For a **connected tool call** (`body.action` is `mcp_call`), add `"always": true` to an approval to also set that tool to Allow in the project: `{"text": "approve", "always": true}`.
+- An **`mcp_auth`** item is answered `dismiss`. It also closes by itself when the server is signed in again.
+- For a **question** with an `ask` (`{kind, options, allow_other}`), the answer must fit it: `Yes` or `No` for `confirm`, an option's label for `choice`, one label per line for `multi`, unless `allow_other` is true. A question without `ask` takes free text.
+
+An item that was already answered gets `409`.
+
+<!-- source: internal/api/api.go:567-584, internal/store/store.go:1519-1585, internal/core/tools.go:562-600, internal/core/ask.go:22-26, internal/core/ask.go:96-130 -->
+
+## Usage
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/usage` | Tokens and cost per project and model |
+
+`?days=` is the number of days, counted from local midnight (1 is today). The default is 30, at most 366. It answers rows of `{project_id, model_id, input, output, cached, cache_write, cost, requests}`. `cost` is in USD, from the prices you set on the model.
+
+Per-chat stats (context used, tokens per second, time to first token) are in `GET /api/v1/threads/{id}` and the `chat_stats` event.
+
+<!-- source: internal/api/api.go:345-356, internal/core/usage.go:27-37, internal/store/store.go:869-879 -->
+
+## Export
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/export/preview` | What an export with these filters holds, and what there is to filter by |
+| `GET` | `/api/v1/export` | The chats as a zip of JSON Lines files (one per chat), streamed |
+
+Both take `?from=` and `?to=` (unix milliseconds, both required; `400` when `from` is after `to`), and the repeatable `?project=` (project ids) and `?model=` (model ids). With none of a kind, all count. A chat is in the export when it was made before `to` and was last active (its newest event, or its own last change) after `from`. A model matches when it's the chat's model now or the chat made a request with it.
+
+The preview answers `{chats, events, requests, projects: [{id, chats}], models: [{id, chats}]}`. `chats`, `events` and `requests` (metered model requests) count what the export holds. `projects` and `models` list everything active in the range, whatever the filters, so a client can offer them as choices.
+
+The export answers `application/zip` (`Content-Disposition: attachment; filename="switchboard-export-<from>-<to>.zip"`):
+
+```
+manifest.json                                         # format (2), server build, filter, chats (id, project, title, models, created, last_active, events, requests, path)
+chats/<project>/<yyyy-mm-dd>-<title>-<chat-id>/events.jsonl
+```
+
+`events.jsonl` is [JSON Lines](https://jsonlines.org/): one JSON object per line, whose `record` says what it is.
+
+| `record` | Fields |
+| --- | --- |
+| `chat` | The first line: `id`, `project_id`, `project`, `parent_id`, `kind`, `role`, `title`, `model_id`, `models` (every model it used), `effort`, `status`, `archived`, `created`, `last_active`, `events`, `requests` |
+| `event` | One stored event, as [`GET /threads/{id}/events`](#events-and-the-stream) gives it: `id`, `ts`, `type`, `payload`. Every type the chat has, in id order: messages, assistant text, `reasoning`, `tool_call` (input, output, status), `agent_message`, `handoff` (model changes), `context_compacted` (with its summary), `context_cleared`, `run_started` / `run_finished` (stop reason, usage), `error`, `warning`, `rate_limited`, `egress_blocked`, `advice`, todos, status changes and the rest. A payload that isn't valid JSON is given as a string in `payload_raw` instead |
+| `usage` | One model request as the gateway metered it: `id`, `ts`, `model_id`, `input`, `output`, `cached`, `cache_write`, `cost` (as in [usage](#usage)) |
+
+Lines are in time order: the `usage` lines are merged into the events by `ts`, after the events of the same millisecond. Times are unix milliseconds. Only stored events are there (streaming deltas the server never stores aren't). The events are written as stored: secret values were masked when they were recorded, and nothing else is removed. Chat titles (in the `chat` line, the manifest and paths) are masked with the project's current secrets. If the export fails after the answer has begun, the connection is cut, so a client never takes a short zip for a whole one. Tool input and output are as clipped as the chat shows them.
+
+<!-- source: internal/api/export.go, internal/core/export.go, internal/store/export.go -->
+
+## Events and the stream
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/stream` | The live event stream (SSE) |
+| `GET` | `/api/v1/last_event` | The newest stored event's id, across all projects |
+| `GET` | `/api/v1/projects/{id}/last_event` | The newest stored event's id in one project |
+| `GET` | `/api/v1/projects/{id}/events` | Stored events of a project after `?since=` |
+| `GET` | `/api/v1/projects/{id}/pending-spawns` | The coordinator's spawns refused at the agent limit and still pending, oldest first: `id`, `project_id`, `thread_id` (the chat that asked), `role`, `model`, `effort`, `task`, `refusals`, `created`, `updated` (Unix ms). The coordinator starts or drops them; the user may drop one (below) |
+| `GET` | `/api/v1/pending-spawns` | The same, for every project, oldest first (the apps' sidebars read this on connecting and on each `pending_spawn` event) |
+| `DELETE` | `/api/v1/pending-spawns/{id}` | The user drops a pending spawn: it's deleted, a `pending_spawn` event (`action` `dropped`, `by` `user`) goes to the coordinator's chat, and its next state note no longer lists it. Optional `?reason=` (kept in the event, 500 characters at most). `{"ok":true}`; 404 when it was started or dropped already. Refused (403) when a web page sends it, like every request that changes something |
+| `GET` | `/api/v1/threads/{id}/timers` | The chat's timers (its agent set them to be woken later), the next due first: `[{id, project_id, thread_id, note, due, every_s, fires, max_fires, expires, created}]` (Unix ms; `every_s` 0 for once); `[]` with none, 404 for no such chat |
+| `DELETE` | `/api/v1/threads/{id}/timers/{tid}` | The user cancels one of the chat's timers: it's deleted, a `timer` event (`action` `cancelled`, `by` `user`) goes to the chat, and its agent hears of it with its next turn (when it was the chat's last timer, that news starts the turn). 404 when the chat has no such timer |
+| `GET` | `/api/v1/projects/{id}/pulls` | The pull/merge requests its chats opened and how they stand, newest first: every open one and the 20 closed or merged ones that changed last within 7 days (`?chat=`: every one of a chat's) |
+| `GET` | `/api/v1/threads/{id}/events` | Stored events of a chat after `?since=` (its transcript), or its newest `?last=N` (before `&before=<id>`), oldest first; `&lean=1` leaves out `tool_call` output and `reasoning` text |
+| `GET` | `/api/v1/threads/{id}/usage` | The chat's model requests one by one, oldest first: `ts`, `model_id`, `input` (uncached), `cached`, `cache_write`, `output`, `cost` (`?limit=`, default 500, at most 5000) |
+
+An **event** is:
+
+```json
+{"id": 1234, "project_id": "...", "thread_id": "...", "type": "assistant_text", "payload": {}, "ts": 1764300000000}
+```
+
+Most events are stored and have an increasing `id`. Some are **ephemeral**: sent live only, never stored, with `"ephemeral": true` and no `id` (for example `assistant_delta`, `reasoning_delta`, `tool_progress`, `chat_stats`, `build_log` and `archive_deleted`).
+
+The two `events` routes answer up to 5000 stored events with an id above `since` (default 0), oldest first. `last_event` answers `{"id": 1234}`.
+
+### Connecting to the stream
+
+`GET /api/v1/stream` takes:
+
+- `?project=<id>`: only that project's events. Events that belong to no project (connections, machines, deleted projects) still come through. This is the only filter.
+- `?since=<id>`: replay stored events after this id first.
+- A `Last-Event-ID` header, which overrides `since`. Browsers' `EventSource` sends it on reconnect.
+
+:::warning
+Without `since` or `Last-Event-ID`, the stream first replays every stored event from the beginning. To follow only what's new, read `GET /api/v1/last_event` first and pass its id as `since`.
+:::
+
+The stream works like this:
+
+1. Stored events after `since` are sent, in pages, oldest first.
+2. One `ready` event marks the end of the replay. Its data is the last id sent: `{"last": 1234}`.
+3. Live events follow, stored and ephemeral.
+4. A `: ping` comment comes every 20 seconds, to keep connections open.
+
+Each event is one SSE frame. Stored events carry an `id:` line; the event's `type` is inside the JSON, not in an `event:` line:
+
+```text
+id: 1234
+data: {"id":1234,"project_id":"p1","thread_id":"t1","type":"assistant_text","payload":{"message_id":"m1","text":"Done."},"ts":1764300000000}
+
+event: ready
+data: {"last":1234}
+
+data: {"id":0,"project_id":"p1","thread_id":"t1","type":"assistant_delta","payload":{"message_id":"m2","text":"Look"},"ts":0,"ephemeral":true}
+
+: ping
+```
+
+If a client reads too slowly and falls behind, the server replays the stored events it missed; ephemeral ones in between are dropped. Reconnecting with the last `id` you saw never loses a stored event.
+
+```sh
+LAST=$(curl -s $SB/api/v1/last_event | jq .id)
+curl -N "$SB/api/v1/stream?since=$LAST&project=<project id>"
+```
+
+### Event types
+
+From the agent's runner inside the container: `run_started`, `run_finished`, `assistant_delta`, `assistant_text`, `reasoning_delta`, `reasoning`, `tool_call`, `tool_progress`, `todo_update`, `start_hook`, `runner`, `error`.
+
+From the server: `agent_message`, `answer`, `approval`, `approval_resolved`, `archive_deleted`, `artifact`, `artifacts_deleted`, `build`, `build_log`, `chat_done`, `chat_stats`, `connection`, `container`, `context_cleared`, `context_compacted`, `egress_blocked`, `error`, `handoff`, `inbox_resolved`, `interjected`, `machines`, `mcp_auth`, `mcp_call`, `mcp_servers`, `media`, `memory_write`, `permission`, `project`, `project_mcp`, `project_deleted`, `pull_request`, `pushed`, `question`, `rate_limited`, `relayed` (older servers only), `schedule_ran`, `skill_deleted`, `skill_saved`, `status`, `subagent_finished`, `subagent_started`, `thread`, `thread_deleted`, `tool_call`, `user_message`, `warning`.
+
+Payloads vary by type and aren't a stable contract yet; read them from the stream.
+
+<!-- source: internal/api/api.go:357-381, internal/api/api.go:436-444, internal/api/api.go:1009-1078, internal/store/store.go:910-918, internal/store/store.go:965-1009, internal/core/engine.go:137-162, internal/core/engine.go:264-303, internal/core/ctl.go:137-208, internal/core/ctl.go:297-301, internal/core/retention.go:117-142, runner/main.ts:173-440 -->
+
+## Git connections and connecting GitHub
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/connections` | Connected GitHub and GitLab accounts |
+| `POST` | `/api/v1/connections/gitlab` | Connect GitLab with a personal access token |
+| `POST` | `/api/v1/connections/github` | Start connecting GitHub with a new GitHub App (`{name}`); answers a URL to open in a browser |
+| `POST` | `/api/v1/connections/github/token` | Connect a GitHub account with a personal access token (`{name, token}`) |
+| `PATCH` | `/api/v1/connections/{id}` | Rename a connection (`{name}`) and/or replace its token (`{token}`) |
+| `GET` | `/api/v1/connections/{id}/repos` | Repositories a connection can reach (`?q=` filters) |
+| `DELETE` | `/api/v1/connections/{id}` | Forget a connection |
+| `GET` | `/connect/github/start` | Browser page: sends you to GitHub to create the app |
+| `GET` | `/connect/github/callback` | Browser page: GitHub returns here; the app is saved |
+| `GET` | `/connect/github/installed` | Browser page: GitHub returns here after you install the app |
+
+A **connection** is `{id, kind, name, base_url, account, created, ready, detail, settings, auth, expires, expiry, error}`. `kind` is `github` or `gitlab`. Tokens and keys are never returned.
+
+- `name` is unique among connections (case-insensitive, at most 60 characters); a taken one is refused with `409`. Several GitHub accounts can be connected, each by its name.
+- `auth` (GitHub): `app` (a GitHub App: `detail` links to choosing its repositories, `settings` to the app's page) or `pat` (a personal access token: `detail` links to GitHub's token settings).
+- `expires` (a token): unix seconds when it expires; absent when it never does. `expiry`: `soon` (within 7 days), `expired`, or absent.
+- `ready` is false, with `error` saying why, when a GitHub App isn't installed anywhere, or when GitHub rejects a token (revoked, expired, or a classic token without the `repo` scope). A token is checked with GitHub at most once a minute (at most 5 seconds each; a rate limit or an unreachable GitHub doesn't count against it).
+
+`POST /api/v1/connections/github/token` takes `{"name": "Work", "token": "github_pat_..."}`. The token is checked with GitHub (its account and expiry; a classic token needs the `repo` scope) and answers `201` with the connection. A fine-grained token needs, on the repositories it's for: Contents read and write, Pull requests read and write, Issues read and write, Commit statuses read.
+
+`PATCH /api/v1/connections/{id}` takes `{"name": "Personal"}`, `{"token": "..."}` or both, and answers `200` with the connection. A new token is checked first and must be the same account's (GitHub or GitLab); a GitHub App connection has no token to replace. The name and the token change together or not at all.
+
+`POST /api/v1/connections/gitlab` takes `{"base_url": "https://gitlab.com", "token": "glpat-..."}`. `base_url` defaults to `https://gitlab.com` and must be `https`. The token is checked against GitLab before it's saved. It answers `201` with the connection.
+
+`GET /api/v1/connections/{id}/repos` answers `{name, full_name, url, private, description}` for each repository. `url` is the HTTPS clone URL to put in a project's `repos`.
+
+### The GitHub flow
+
+GitHub connects through a private GitHub App created in your account. The browser does the GitHub part, so those pages can't carry anything secret; each step is authorised by a random, single-use `state` instead, valid for 20 minutes.
+
+1. Your client calls `POST /api/v1/connections/github` and gets `{"url": "<server>/connect/github/start?state=..."}`.
+2. It opens that URL in your browser. The page posts the app's manifest to GitHub, which asks you to confirm.
+3. GitHub sends the browser to `/connect/github/callback`. The server saves the app, emits a `connection` event, and sends you on to install the app on your repositories.
+4. After you install it (or change its repositories later), GitHub sends the browser to `/connect/github/installed`, which refreshes the connection and emits `connection` again.
+
+An expired or reused `state` shows "Link expired".
+
+<!-- source: internal/api/api.go:608-648, internal/api/api.go:667-707, internal/core/connections.go:46-52, internal/core/connections.go:118-151, internal/core/connections.go:351-368, internal/core/connections.go:548-553, internal/store/store.go:1450-1458 -->
+
+## Machines
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/machines` | The machine pool |
+| `POST` | `/api/v1/machines` | Add a machine; answers its token and install command |
+| `PATCH` | `/api/v1/machines/{id}` | Change name, labels, capacity or state |
+| `GET` | `/api/v1/machines/{id}/usage` | A live snapshot: CPU, memory, disks, Docker |
+| `GET` | `/api/v1/machines/{id}/storage` | What Switchboard keeps on the machine's disk, item by item, with the clean-ups each allows |
+| `POST` | `/api/v1/machines/{id}/storage/clean` | Run one of those clean-ups |
+| `DELETE` | `/api/v1/machines/{id}` | Remove a machine |
+| `GET` | `/machine/install.sh` | The installer script a new machine runs (public) |
+
+A **machine** in the list is `{id, name, labels, capacity, state, info, created, last_seen, online, running, removing}`. `state` is `active` or `draining`; `disk` (absent until there is one) is `{free, total, low}` in bytes from a reading in the last half hour, of the disk its images and chats go on, `low` below 5 GiB free; `info` is what the machine reported (`hostname`, `os`, `arch`, `cpus`, `memory_mb`, `version`, `build`, `tailscale_version` — the Tailscale installed there, empty when there is none or it can't be read). This computer is always in the pool, as `local`: it never says hello, so the server fills its `tailscale_version` in when it answers (reading this computer's own Tailscale); that value is not stored.
+
+`POST /api/v1/machines` takes `{"name", "labels", "capacity"}`. `name` is required, up to 60 characters; `capacity` defaults to 4. It answers `201`:
+
+```json
+{"machine": {...}, "token": "sbm_...", "install": "curl -fsSL <server>/machine/install.sh | sh -s -- <server>", "server": "<server>", "plain_ok": false}
+```
+
+The token is shown this once; the server keeps only its hash. Run the install command on the new machine and give it the token. `plain_ok` is `true` when the server's main address is one of its mesh listeners' IP addresses: the install command then runs the installer with `SB_PLAIN_OK=1` (`… | SB_PLAIN_OK=1 sh -s -- <server>`), which lets the machine reach it over plain http on the mesh; a client that sets a machine up itself passes it on.
+
+`PATCH /api/v1/machines/{id}` takes any of `{"name", "labels", "capacity", "state"}`. `capacity` is 1 to 256; labels are lower-cased and de-duplicated. Setting `state` back to `active` cancels a pending removal.
+
+`GET /api/v1/machines/{id}/usage` answers `{taken, hostname, os, kernel, arch, uptime_s, cpu, memory, disks, docker}`. It answers `503` when the machine can't be read now (offline, restarting, out of date, or not Linux).
+
+### A machine's storage
+
+`GET /api/v1/machines/{id}/storage` answers what Switchboard keeps on that machine's disk. The machine measures it (a walk of its data directory, Docker's image and build cache figures; up to two minutes on a big machine); the server keeps the answer a minute, adds the chats' and projects' states and decides which clean-ups each item allows. `?refresh=1` measures again now. Every size is in bytes.
+
+```json
+{
+  "taken": "2026-12-08T08:35:32Z",
+  "partial": false,
+  "disk": {"path": "/var/lib/docker", "total": 509943480320, "used": 346139385856, "free": 145273102336},
+  "totals": {"images": 4261820914, "build_cache": 0, "projects": 16781312, "chats": 6291456, "other": 450560, "reclaimable": 99977040},
+  "images": [{"id": "sha256:…", "names": ["127.0.0.1:45497/sb/p-pj_e5ff009473:0123456789ab", "127.0.0.1:45497/sb/p-pj_e5ff009473@sha256:…"],
+              "project": "pj_e5ff009473", "project_name": "Kings Rift", "kind": "project", "current": false, "in_use": false,
+              "size": 4100000000, "unique": 30020000, "created": "2026-12-08T08:30:11Z",
+              "clean": {"ok": true, "note": "an earlier build: no chat starts from it now"}}],
+  "build_cache": {"size": 0, "reclaimable": 0, "clean": {"ok": false, "why_not": "nothing to clear"}},
+  "projects": [{"id": "pj_807ab23ae8", "name": "Inactive", "size": 13635584,
+                "parts": {"repos": 5242880, "upstream": 0, "cache": 8388608, "build": 4096, "other": 0},
+                "chats_here": {"running": 0, "held": 0, "freed": 2}, "last_active": "2026-12-01T10:00:00Z",
+                "clean": {"ok": true, "note": "its copy and image here go; …"}, "clean_cache": {"ok": true, "note": "…"}}],
+  "chats": [{"id": "t_mach1", "title": "", "project": "", "state": "unknown", "size": 6291456,
+             "parts": {"work": 0, "scratch_cache": 6291456, "renders": 0, "home": 0},
+             "clean_cache": {"ok": true, "note": "motion and recording caches and stills: …"}}],
+  "other": [{"name": "assets", "size": 450560}, {"name": "tmp", "size": 0}],
+  "foreign_images": [{"names": ["moby/buildkit:buildx-stable-1"], "size": 220000000}]
+}
+```
+
+- `disk` is the filesystem Docker keeps its images on. `partial` is true when part of the walk ran out of time or couldn't read a folder (it then measures it as root in a throwaway container); a project or chat with `"partial": true` is at least that big.
+- `images` are Switchboard's: labelled `switchboard=1` and named as Switchboard names them (`switchboard/base:<hash>`, `switchboard/p-<project>:<hash>`, or a pull's registry name), or untagged leftovers of its builds (`names` empty). One per image id with all its names. `unique` is what removing it frees (the layers no other image shares), `size` the whole image. `kind` is `base` or `project`; `current` means chats starting here use it; `current_unknown` (only when true) means that can't be told now (the server can't read its base image: no clean-up then); `pulled` means it came from the server's registry rather than being built there; `in_use` means a container uses it. `totals.images` counts each shared layer once, so it is about, not exactly, the sum.
+- An image is offered for clean-up only when it is this server's or machine's own: every name of it is one its pulls gave (under its own registry proxy) or its builds gave, labelled with its host (`switchboard.host`). On the server itself an earlier base image is never offered: another Switchboard on the same Docker (a test server, another version) may build on it.
+- `projects[].parts`: `repos` (mirrors), `upstream`, `cache` (package caches), `build` (image build files), `other` (memory, skills). `chats_here` counts the project's chats on this machine: `running`, `held` (finished or not, still holding a workspace) and `freed`; `last_active` is the newest of them (empty when none).
+- `chats[].state` is `running`, `idle`, `done`, `archived`, or `unknown` (a folder no chat of this server owns). `parts`: `work`, `scratch_cache` (motion and recording caches and stills: made again when needed), `renders` (videos and recordings in `/work/.scratch`: listed, never cleaned), `home`.
+- Each `clean`, `clean_cache` is `{ok, note}` (what the clean-up costs later) or `{ok: false, why_not}`.
+- `totals.reclaimable` is what the offered clean-ups would free together.
+
+It answers `503` `{"error"}` when the machine can't be measured now (offline, restarting), and `409` `{"error": "update this machine …"}` when the machine runs a Switchboard from before storage reports.
+
+`POST /api/v1/machines/{id}/storage/clean` takes `{"kind", "id"}` and answers `{"freed": <bytes>, "done": "<what it did>"}`:
+
+| `kind` | `id` | What goes |
+|---|---|---|
+| `image` | the image's `id` | that image, all its names (never forced: a container using it keeps it) |
+| `project` | project id | the project's copy, package cache, image build files and images on that machine; refused on the server itself (`local`: it holds the project's repositories and memory) and while one of its chats runs or keeps its workspace there |
+| `project_cache` | project id | the project's package cache there |
+| `chat_cache` | chat id | the chat's motion and recording caches and stills (videos, recordings and compositions stay); refused while it runs |
+| `build_cache` | — | Switchboard's own Docker build cache there |
+| `tidy` | — | the regular tidy-up, now: chats and projects the machine no longer needs, earlier images, oversized package caches, the build cache |
+
+A clean-up the current report doesn't offer is refused with `409` `{"error": "<why_not>"}`; the machine checks again when it runs it (a chat that started meanwhile refuses it). `build_cache` and `tidy` need no report: they work while measuring is slow or failing. An unknown `kind` answers `400`. A clean-up measures again on the next `GET`. `freed` for images is the size the report gave of the images it did remove (Docker frees them lazily); for files, what was removed. When a machine's clean-up outlasts the server's wait (3 minutes; a tidy 10), it goes on there: the answer is `200` with `freed` `0` and a `done` saying so; measure again later to see what it freed.
+
+`DELETE /api/v1/machines/{id}` drains the machine: it takes no new chats, and leaves the pool once its chats are done. With `?force=1` it goes now: its chats stop and its token stops working at once. It answers `{"removed": true}` when the machine is already gone, `false` while it drains. This computer (`local`) can be drained but not removed.
+
+<!-- source: internal/api/machines.go:18-140, internal/core/machines.go:249-276, internal/core/machines.go:380-460, internal/store/machines.go:18-38, internal/core/hostusage.go:27-77, internal/core/storage.go, internal/core/storagereport.go, internal/machine/storage.go -->
+
+## Server update and restart
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `PUT` | `/api/v1/server/update/{file}` | Upload a new binary (`switchboardd` or `swbctl`; `sbctl`, the CLI's old name, is installed as `swbctl`) |
+| `POST` | `/api/v1/server/update` | Install the uploaded server and restart into it |
+| `POST` | `/api/v1/server/restart` | Restart into what's installed now |
+
+This is how the desktop app updates a server it carries a newer build for. Upload the raw binary as the body of `PUT /api/v1/server/update/switchboardd` (and optionally `.../swbctl`), at most 512 MB each. Then `POST /api/v1/server/update` with `{"version": "<the build you uploaded>"}`.
+
+The server runs the upload's `version` command to check that it runs on this CPU and is the version you named. It then swaps each file in atomically (`swbctl` first), keeps the old server beside it as `switchboardd.old`, and restarts. It answers `202` `{"version": "..."}` just before restarting. Running chats keep running; machines take the new build when they reconnect. A server installed by a package refuses: update the package, then call `POST /api/v1/server/restart` (which answers `202` `{}`).
+
+The CLI was called `sbctl` until it clashed with Arch's Secure Boot `sbctl` (`/usr/bin/sbctl`). `{file}` `sbctl` is still accepted and installed as `swbctl`: servers from before the rename take only that name, so the desktop uploads the CLI as `sbctl`. A server from before the rename that takes this update installs the new CLI as `sbctl`; the new server renames it to `swbctl` when it starts (and after each update; with both there, it keeps the newer one as `swbctl`), but only when the file is Switchboard's own CLI (Go build path `switchboard/cmd/sbctl` or `.../swbctl`).
+
+<!-- source: internal/api/update.go:20-243 -->
+
+## Web search
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/websearch` | The web search settings and the backend's status |
+| `PUT` | `/api/v1/websearch` | Change the settings |
+| `POST` | `/api/v1/websearch/test` | Run a search (no chat: no rate limit, no cache) |
+| `POST` | `/api/v1/websearch/restart` | Recreate the built-in SearXNG; `{"update": true}` downloads the pinned image again first |
+
+`GET` answers `{mode, url, auth_kind, auth_user, proxy, has_secret, state, healthy, version,
+pinned_version, image, up_to_date, container, engines, last_error, last_error_at}`. `state`
+is `off`, `not_started` (it starts with the first search), `starting`, `running`,
+`unhealthy`, `stopped`, `error` or `external` (your own instance). The password or token is
+never returned, only `has_secret`.
+
+`PUT` takes `{mode, url, auth_kind, auth_user, auth_secret, proxy}` (see
+[Settings → Web search](settings.md#web-search)) and answers the new status. Switching to
+`builtin` starts the instance in the background; switching away removes it.
+
+`POST /websearch/test` takes the tool's parameters (`query`, and optionally `category`,
+`time_range`, `site`, `limit`, `page`) and answers `{results: [{title, url, snippet, engines,
+published}], unresponsive, took_ms, text}`, where `text` is what an agent would read. A
+first search can take a minute while the image downloads.
+
+`POST /websearch/restart` waits until the instance answers (or fails) and answers the status.
+
+<!-- source: internal/api/websearch.go; internal/core/websearch.go (WebSearchStatus, SetWebSearch, TryWebSearch, RestartWebSearch) -->
+
+## Connected tools (MCP servers)
+
+[Connected tools](../concepts/connected-tools.md) are remote MCP servers the control plane calls for agents. A server is **global** (`project_id` empty: for every project when its `global_on` switch is on, else only for projects that switch it on) or **one project's own** (`project_id`: that project only, deleted with it). Each project can switch a global server on or off for itself and sets a policy per tool. The rule is in [Which projects get a server](../concepts/connected-tools.md#which-projects-get-a-server).
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/mcp/catalog` | The built-in presets and the preferred callback port |
+| `GET` | `/api/v1/mcp/servers` | Every server (global, and each project's own), with its status and who uses it |
+| `POST` | `/api/v1/mcp/servers` | Add a server, global or a project's own (`201`) |
+| `PATCH` | `/api/v1/mcp/servers/{id}` | Switch a global one on or off for every project; rename it, replace its key or client id, change its address or timeout |
+| `DELETE` | `/api/v1/mcp/servers/{id}` | Sign out (best effort) and remove it, with every project's choices and tool policies for it |
+| `POST` | `/api/v1/mcp/servers/{id}/auth` | Start a browser sign-in |
+| `DELETE` | `/api/v1/mcp/auth/{state}` | Cancel a sign-in |
+| `POST` | `/api/v1/mcp/auth/complete` | Finish a sign-in |
+| `POST` | `/api/v1/mcp/servers/{id}/disconnect` | Sign out and drop the sign-in; the server stays (status `new`) |
+| `POST` | `/api/v1/mcp/servers/{id}/refresh-tools` | Read its tool list again: `{added, removed, changed}` |
+| `GET` | `/api/v1/projects/{id}/mcp` | The servers a project sees (every global one, and its own), whether each is on for it, each tool's policy, and what they cost its agents' instructions |
+| `PUT` | `/api/v1/projects/{id}/mcp/{server}` | Switch a server on or off for the project, set tools' policies |
+| `DELETE` | `/api/v1/projects/{id}/mcp/{server}` | Forget the project's choices for a global server: its switch (it follows `global_on` again) and its tool policies |
+| `GET` | `/api/v1/projects/{id}/mcp/calls?limit=&before=` | The project's call log, newest first |
+
+**The catalog.** `GET /mcp/catalog` answers `{presets: [{id, name, url, auth, notes, alternatives?, header?, scheme?, key_help?}], callback_port: 33418}`. `auth` lists the ways to sign in, the preferred first (`oauth`, `header`). The presets are `atlassian` ("Jira and Confluence", `https://mcp.atlassian.com/v1/mcp/authv2`, with `https://mcp.atlassian.com/v2/mcp` as an alternative: Atlassian's own documents disagree on the endpoint), `linear` (`https://mcp.linear.app/mcp`, browser or key) and `github` (`https://api.githubcopilot.com/mcp/`, a key first, or a client id you registered).
+
+**A server** is `{id, name, slug, url, preset, auth, status, status_detail, account, era, issuer, scope, project_id, global_on, tools_fetched, last_refresh, timeout_s, created, updated, tool_count, listed, projects, off_in, host, has_key, header?, scheme?, client_id?, client_how?}`:
+
+- `slug` is the name agents type (`jira`), made from `name`, unique among all servers (a second project's own "Jira" is `jira-2`).
+- `project_id` is empty for a global server and the owning project's id for a project's own; `global_on` is a global server's switch for every project (always `false` for a project's own).
+- `auth` is `oauth` (a browser sign-in), `header` (a key or token) or `none`.
+- `status` is `new` (not signed in), `connected`, `needs_auth` (sign in again; `status_detail` says why) or `error`.
+- `era` is the protocol generation the server speaks (`modern`, `legacy`, or `""` before the first call); `issuer` and `scope` are the sign-in's authorization server and granted scopes.
+- `projects` lists the ids of the projects whose agents get it (with network access); `off_in`, for a global server, the projects that switched it off for themselves; `listed` is how many of its tool names agents' instructions list at most (40).
+- `scope` is the OAuth scopes the sign-in was granted, not where the server is used.
+- `has_key`, `header` and `scheme` describe a key (never its value); `client_id` and `client_how` describe the client Switchboard signs in as (never a client secret).
+
+No token, key or client secret is ever returned.
+
+**Add.** `POST /mcp/servers` takes `{name, url, preset?, auth, header?: {name, scheme, value}, client?: {id, secret?}, scope?, global_on?}`:
+
+- `scope` is `global` (the default) or `project:<id>`, that project's own (`no project "…"` when it doesn't exist; checked before the address). `global_on` switches a global server on for every project at once; it defaults to `false`, so a client that doesn't send it adds a server no project gets until one switches it on, as before scopes existed. A project's own server starts on in its project.
+- `url` must be `https://`, carry no user name or password, and resolve to a public address (checked when saved and again at every connection). Otherwise: `this address isn't public: connected tool servers must be on the public internet`.
+- With `auth: "header"`, `header.scheme` is `bearer`, `basic` (the value as `user:token`) or `raw`, and `header.name` defaults to `Authorization` (letters, digits and `-`, at most 64; not `Host`, `Cookie`, `Accept`, `Content-*`, `Mcp-*`, `Connection`, `Transfer-Encoding` or `User-Agent`). The key is tested at once by listing the server's tools; a refused key means nothing is saved (`the server refused the key: check it and try again`).
+- With `auth: "oauth"`, `client` is a client id (and secret, if the service gave one) you registered with the service: needed when it offers no automatic registration, such as GitHub.
+
+**Change.** `PATCH /mcp/servers/{id}` takes any of `{global_on, name, url, header, client, timeout_s}`. `global_on` is refused for a project's own server ("this server is one project's own: switch it on or off in that project"). `timeout_s` is 10 to 300. Changing `url` drops the sign-in, the client registration, the tool list and every project's tool choices for it (they were made for the old server's tools): the server goes back to `new`, or for a key to `needs_auth` with "Enter the key again for the new address". `client` can be set only on a server that signs in in the browser; a new client id means signing in again.
+
+**Sign in.**
+
+1. `POST /mcp/servers/{id}/auth` with `{callback_url}` answers `{url, state, callback_url, scopes, issuer}`. `callback_url` must be exactly `http://127.0.0.1:<port>/callback` or `http://localhost:<port>/callback`, with a port of 1024 or more. The server finds out how the service signs in, registers Switchboard with it if needed, and prepares the request (PKCE). Show `scopes` before you open `url` in a browser.
+2. The browser comes back to the callback with `code`, `state` and maybe `iss` or `error`. Send them all: `POST /mcp/auth/complete` with `{state, code, iss?, error?}`. Pass `iss` only when the browser got one: an absent `iss` and an empty one aren't the same. Or, when the browser can't come back (another device, `swbctl`), send the address it ended on: `{redirect: "http://127.0.0.1:33418/callback?code=…&state=…"}`.
+3. It answers the server, now `connected`, with its tools read.
+
+A `state` works once, for 10 minutes; at most 16 sign-ins wait at a time. `DELETE /mcp/auth/{state}` cancels one. A client id you entered works only with the callback port 33418.
+
+**Projects.** `GET /projects/{id}/mcp` answers `{servers, network, permission, context}`. `servers` are every global server and the project's own (never another project's), each the server above plus `{enabled, choice, tools, allowed, asked, off}`: `enabled` is whether the project's agents get it (network aside), `choice` the project's own switch (`on`, `off`, or `""` when it made none and follows `global_on`; a project's own server without a choice is on). `context` is `{servers, tools, chars}`: how many servers and tool names the index in its agents' instructions lists, and its length (all `0` with no network). Each tool is `{name, title, description, read_only, destructive, too_large, policy, new, changed}`. `policy` is `allow`, `ask` or `off`; `new` marks a tool that appeared after you chose, `changed` one whose definition changed since you chose (an Allow falls back to Ask until you choose again), `too_large` one whose schema is over 16 KB (it stays Off).
+
+`PUT /projects/{id}/mcp/{server}` takes `{enabled?, tools?: {"<tool>": "allow" | "ask" | "off"}}`. `enabled` switches the server on or off for the project; left out, the switch stays as it is (so setting a tool's policy never switches a server on). Switching it to what the project would get anyway (on for its own server, `global_on` for a global one) forgets the project's choice; anything else is kept as the project's choice, which the global switch doesn't change. The first time the project gets the server, its tools get the default policies (for a catalog server, read-only tools Allow and the rest Ask; for any other server, every tool Ask), stored then; the tools you name are applied after. Another project's own server answers `404`. It answers `{"ok": true}`; chats see the change at their next call.
+
+`DELETE /projects/{id}/mcp/{server}` forgets the project's switch and tool policies for a global server; for the project's own server it's refused (`… is this project's own: remove it instead`: `DELETE /mcp/servers/{id}`).
+
+**The call log.** `GET /projects/{id}/mcp/calls` answers `[{id, ts, project_id, thread_id, server_id, tool, policy, approval_id, outcome, ms, req_bytes, resp_bytes, args_sha}]`, newest first. `limit` is 100 by default (at most 500); `before` is an `id` to page back from. `policy` is how the call was let through (`allow`, `ask`, `automation`, `off`); `outcome` is `ok`, `tool_error`, `refused`, `declined`, `failed`, `unknown` (timed out: whether it ran is unknown) or `stale` (approved, but the tool changed, or the server was switched off for the project, since). Rows hold a hash of the arguments, never the arguments or the result, and go when their chat is deleted.
+
+Approving a call goes through the [inbox](#inbox-questions-and-approvals).
+
+```sh
+# add Linear with a personal API key for every project, then switch it off in one
+curl -s -X POST $SB/api/v1/mcp/servers -d '{"name": "Linear", "url": "https://mcp.linear.app/mcp",
+  "preset": "linear", "auth": "header", "header": {"scheme": "bearer", "value": "lin_api_…"}, "global_on": true}'
+curl -s -X PUT $SB/api/v1/projects/<project id>/mcp/<server id> -d '{"enabled": false}'
+# a project's own Sentry
+curl -s -X POST $SB/api/v1/mcp/servers -d '{"name": "Sentry", "url": "https://mcp.sentry.dev/mcp",
+  "auth": "oauth", "scope": "project:<project id>"}'
+```
+
+<!-- source: internal/api/mcp.go; internal/core/mcp.go (McpCatalog, McpServerView, mcpUses, AddMcpServer, PatchMcpServer, ProjectMcp, SetProjectMcpChoice, DetachProjectMcp, McpContext, applyMcpDefaults); internal/core/mcpoauth.go (StartMcpAuth, CompleteMcpAuth); internal/store/mcp.go (McpCalls) -->
+
+## Blobs and presets
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/blobs/{sha}` | A stored file (an attachment, image or media) by its SHA |
+| `GET` | `/api/v1/presets` | The `@preset` names for restricted networks and the domains each allows |
+
+Blobs come back with their own `Content-Type`, `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`, so a stored HTML or SVG file can't run as a page. They support `Range` requests (for video seeking) and are cached as immutable.
+
+`GET /api/v1/presets` answers an object from preset name to domain list, for example `"@npm": ["registry.npmjs.org", "*.npmjs.org", "registry.yarnpkg.com"]`. The presets are `@npm`, `@pypi`, `@docker`, `@github`, `@gitlab`, `@go`, `@crates`, `@pub`, `@debian` and `@unity`.
+
+<!-- source: internal/api/api.go:585-606, internal/core/net.go:27-39 -->
+
+## Machine agent API (internal)
+
+:::note
+These routes are for the `switchboardd machine` agent running on pool machines. They aren't meant for your own clients and may change between builds. They're listed here so you know what's exposed.
+:::
+
+### How `sbm_` tokens work
+
+Each machine gets one token when you add it (`POST /api/v1/machines`): `sbm_` plus 64 hex characters. The server stores only a hash. The machine sends it as `Authorization: Bearer sbm_...` on every request.
+
+- A token works only under `/machine/v1/`, never on `/api/v1/`.
+- A token not starting with `sbm_`, or one that matches no machine (for example, a removed one), gets `401`.
+- Routes under `/machine/v1/t/<chat id>/` answer only for chats currently placed on that machine, and `/machine/v1/p/<project id>/` only for projects with a chat there; anything else gets `403`.
+- Errors here are plain text, not JSON, except under `/machine/v1/registry/`, which answers registry errors as JSON (`{"errors": [{"code", "message"}]}`), as Docker expects.
+- On `hello`, a machine running a different build gets `409`; it then downloads this server's binary and restarts. The machine protocol is version 2 (images come from the control plane's registry); it's part of the build, so a machine and its control plane always match.
+- `/machine/v1/registry/` serves the base image (`sb/base`) to every machine, and a project's image (`sb/p-<project id>`) only to a machine where a chat of that project lives; another project's image gets `403` (`no chat of this project runs on this machine`). It's read-only: nothing can be pushed through it. The control plane pushes through its own loopback listener, which isn't under `/machine/v1/`.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/machine/v1/binary` | Download the control plane's own binary |
+| `POST` | `/machine/v1/hello` | Register on connect: report host facts and build |
+| `POST` | `/machine/v1/poll` | Long poll: report running chats (`running`; `old_runner`: those whose container runs an older runner; `images`: chat id → its container's image label, `switchboard.image`), receive commands |
+| `POST` | `/machine/v1/results/{id}` | Return a command's result |
+| `POST` | `/machine/v1/start-progress` | A start's progress on the machine, for the apps: `thread_id`, `phase` (`pulling` with `done`/`total` layers, `building`, or `workspace`). Counted only for a start under way on that machine, and not after its container is up; `204` |
+| `GET` | `/machine/v1/base` | The base image to pull (`repo`, `digest`, `id`, `tag`) for the machine's git work and clean-ups; `204` for a machine that builds its own (another kind of CPU than the server); `202` while the control plane builds or pushes it: ask again |
+| `GET`, `HEAD` | `/machine/v1/registry/v2/…` | The image registry, read-only (the machine's loopback proxy forwards its Docker's pulls here) |
+| `POST` | `/machine/v1/t/{tid}/call` | Forward a chat runner's control call |
+| `GET` | `/machine/v1/t/{tid}/attachments/{sha}` | Stream a file the user sent the chat |
+| any | `/machine/v1/t/{tid}/gw/` | The chat's model gateway, streamed through |
+| `POST` | `/machine/v1/t/{tid}/egress` | Report a blocked network request |
+| `POST` | `/machine/v1/t/{tid}/repos/{repo}/branch` | Send the chat's branch back after a turn |
+| `GET` | `/machine/v1/p/{pid}/repos/{repo}/bundle` | Fetch project branches the machine lacks |
+| `GET` | `/machine/v1/p/{pid}/repos/{repo}/upstream` | Fetch the upstream copy's branches |
+| `GET` | `/machine/v1/p/{pid}/memory` | Read the project's memory files |
+| `POST` | `/machine/v1/p/{pid}/log` | Send image build log lines (a machine that builds its own images) |
+
+`GET /machine/install.sh` (listed under [Machines](#machines)) needs no token: the script asks for one.
+
+<!-- source: internal/api/machines.go:110-129, internal/core/machineapi.go:21-225 (poll, /machine/v1/registry/, /machine/v1/base), internal/core/registry.go (Handler, regFail), internal/core/imageshare.go (SharedBase), internal/core/assets.go (ProtocolVersion), internal/store/machines.go:55-80 -->

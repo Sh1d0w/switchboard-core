@@ -1,0 +1,63 @@
+package api
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"switchboard/internal/core"
+	"switchboard/internal/store"
+)
+
+// default_agent_model: created and patched through the API, stored and read back; an unknown
+// model, or one that can't call tools, is refused; "" clears it; a PATCH without it keeps it.
+func TestProjectAgentModel(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // (no Docker to reach)
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	e, err := core.New(core.Config{DataDir: dir, RunDir: filepath.Join(dir, "run"), UID: os.Getuid(), GID: os.Getgid()}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	h := New(e, "http://127.0.0.1:7777", nil)
+	no := false
+	pv, _ := st.CreateProvider("Work", core.KindAnthropic, "http://127.0.0.1:1/v1", "k")
+	_ = st.SyncModels(pv.ID, []string{"opus", "haiku", "chatty", "text-embed-3"}, map[string]store.Caps{"chatty": {Tools: &no}})
+	opus, haiku := pv.ID+"/opus", pv.ID+"/haiku"
+
+	code, out := do(t, h, "POST", "/api/v1/projects", "", `{"name":"p","default_model":"`+opus+`","default_agent_model":"`+haiku+`"}`)
+	if code != 201 && code != 200 || out["default_agent_model"] != haiku {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	id, _ := out["id"].(string)
+	pp := "/api/v1/projects/" + id
+	if p, _ := st.Project(id); p == nil || p.DefaultAgentModel != haiku {
+		t.Errorf("stored: %+v", p)
+	}
+	if code, out := do(t, h, "PATCH", pp, "", `{"default_agent_model":"`+pv.ID+`/gone"}`); code != 400 {
+		t.Errorf("unknown model: %d %v", code, out)
+	}
+	if code, out := do(t, h, "PATCH", pp, "", `{"default_agent_model":"`+pv.ID+`/chatty"}`); code != 400 {
+		t.Errorf("a model without tools: %d %v", code, out)
+	}
+	if code, out := do(t, h, "PATCH", pp, "", `{"default_agent_model":"`+pv.ID+`/text-embed-3"}`); code != 400 {
+		t.Errorf("an embedding model: %d %v", code, out)
+	}
+	if code, out := do(t, h, "PATCH", pp, "", `{"name":"q"}`); code != 200 || out["default_agent_model"] != haiku {
+		t.Errorf("kept when left out: %d %v", code, out)
+	}
+	if code, out := do(t, h, "GET", pp, "", ""); code != 200 || out["project"].(map[string]any)["default_agent_model"] != haiku {
+		t.Errorf("read: %d %v", code, out)
+	}
+	if code, out := do(t, h, "PATCH", pp, "", `{"default_agent_model":""}`); code != 200 || out["default_agent_model"] != "" {
+		t.Errorf("clear: %d %v", code, out)
+	}
+	if p, _ := st.Project(id); p.DefaultAgentModel != "" {
+		t.Errorf("not cleared: %q", p.DefaultAgentModel)
+	}
+}
