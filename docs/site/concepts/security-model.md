@@ -18,7 +18,7 @@ flowchart LR
     app[Apps and swbctl]
   end
   subgraph host[Control plane host]
-    ts[tailscale serve, or a listener<br/>bound to the mesh interface] --> d[switchboardd<br/>127.0.0.1:7777]
+    ts[tailscale serve, or a listener<br/>bound to the mesh interface] --> d[swbctl serve<br/>127.0.0.1:7777]
     d --- keys[(vault.key + encrypted secrets)]
     gw[Model gateway<br/>adds the key]
     eg[Egress proxy<br/>policy + no private ranges]
@@ -35,7 +35,7 @@ flowchart LR
   a -. no route .-> lan[LAN / mesh / host]
 ```
 
-<!-- source: cmd/switchboardd/main.go:47-60; internal/core/net.go; internal/core/runtime.go:444-452 -->
+<!-- source: internal/daemon/serve.go; internal/core/net.go; internal/core/runtime.go:444-452 -->
 
 ## Who can reach the server
 
@@ -78,7 +78,7 @@ flowchart LR
 - **Machines and containers listen on nothing** but private unix sockets. Containers
   publish no ports. Machines dial the control plane; nothing dials them.
 
-<!-- source: cmd/switchboardd/network.go (netFlags.network); internal/listen/check.go (Check, ParseAllow, CheckAllow); internal/listen/mesh.go (Mesh, filtered); internal/listen/sys_linux.go (ReadSystem, bindToDevice); internal/api/network.go (Network.HostGuard, ownOrigin); internal/api/api.go (API.guard); scripts/setup-host.sh (Funnel check) -->
+<!-- source: internal/daemon/network.go (netFlags.network); internal/listen/check.go (Check, ParseAllow, CheckAllow); internal/listen/mesh.go (Mesh, filtered); internal/listen/sys_linux.go (ReadSystem, bindToDevice); internal/api/network.go (Network.HostGuard, ownOrigin); internal/api/api.go (API.guard); internal/setup/setup-host.sh (Funnel check) -->
 
 ## Containing an agent
 
@@ -219,7 +219,7 @@ talk to them.
   layers). Images are built on the control plane, so build secrets stay there, except for a
   machine with another kind of CPU than the server, which builds its own images.
 
-<!-- source: internal/store/vault.go; cmd/switchboardd/main.go:91-98; internal/core/env.go:36-45; internal/core/images.go:126-140; internal/core/imageshare.go (shareChatImage); runner/main.ts:231-266 -->
+<!-- source: internal/store/vault.go; internal/daemon/serve.go; internal/core/env.go:36-45; internal/core/images.go:126-140; internal/core/imageshare.go (shareChatImage); runner/main.ts:231-266 -->
 
 **Containers on Docker's bridge can reach the mesh.** SearXNG and image builds run on the
 server's Docker bridge; Docker masquerades them, so they can connect to other devices on the
@@ -248,7 +248,7 @@ so (`SB_PLAIN_OK=1`, never to a name), and everything exchanged is validated on 
 ### The image registry
 
 Images are built on the control plane only. Machines pull them from its image registry,
-which `switchboardd` serves itself (data in `<data>/registry`), so no machine can change the
+which the server serves itself (data in `<data>/registry`), so no machine can change the
 image another machine runs, and build secrets never leave the control plane.
 
 - **Reading:** machines read it at `/machine/v1/registry/v2/…` with their machine token: the

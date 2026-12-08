@@ -112,7 +112,7 @@ them) and `:online` models need a project with full internet.
 ## From the terminal
 
 ```sh
-swbctl provider add openrouter --kind openrouter --key "$OPENROUTER_API_KEY"
+printenv OPENROUTER_API_KEY | swbctl provider add openrouter --kind openrouter --key-stdin
 swbctl provider enable <provider id> anthropic/claude-opus-5.5 anthropic/claude-fable-5.2
 ```
 

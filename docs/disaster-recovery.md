@@ -119,7 +119,7 @@ backup was made and by which version, without downloading it.
 - Every connected app shows a notice when backups are set up, turned on or off, or sent to a
   new destination.
 - **Lost the key?** Old backups can't be opened without it. On the server, run
-  `switchboardd backup-reset` (it needs shell access to the server, which proves it's
+  `swbctl backup-reset` (it needs shell access to the server, which proves it's
   you). Then set backups up again to get a new key.
 - **Restoring never runs anything from the archive.**
   - Only known paths are accepted, as plain files: no links, devices or `..`.
@@ -129,7 +129,7 @@ backup was made and by which version, without downloading it.
     rewritten, keeping only the object and ref formats.
 - A restore through the API is accepted only by an empty server: no projects, chats,
   providers, connections or machines. A server in use can only be replaced from its own
-  shell with `switchboardd restore --force`.
+  shell with `swbctl restore --force`.
 
 ## Restoring
 
@@ -154,14 +154,15 @@ move to another machine. Have two things ready:
 ### From the command line
 
 ```sh
-systemctl --user stop switchboardd          # if one is running on this data directory
+systemctl --user stop switchboard           # if one is running on this data directory
+                                            # (the desktop package's service is still switchboardd)
 export SB_BACKUP_ENDPOINT=https://s3.eu-central-1.amazonaws.com SB_BACKUP_REGION=eu-central-1 \
        SB_BACKUP_BUCKET=my-switchboard-backups SB_BACKUP_PREFIX=switchboard \
        SB_BACKUP_ACCESS_KEY=… SB_BACKUP_SECRET_KEY=…    # SB_BACKUP_PATH_STYLE=1 for MinIO
 read -rs SB_BACKUP_KEY && export SB_BACKUP_KEY        # paste the key; it isn't echoed
-switchboardd restore -list                            # what's there
-switchboardd restore                                  # the latest, into ~/.local/share/switchboard
-systemctl --user start switchboardd
+swbctl restore -list                                  # what's there
+swbctl restore                                        # the latest, into ~/.local/share/switchboard
+systemctl --user start switchboard
 ```
 
 - **Choosing what and where:**

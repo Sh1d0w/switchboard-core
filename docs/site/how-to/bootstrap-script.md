@@ -89,7 +89,7 @@ How it runs:
   until a later sweep. Docker's build cache from these builds is removed right after each
   build (builds don't use it).
 
-<!-- source: internal/core/images.go (Project, aptError), internal/core/env.go (pruneImages, pruneDangling, sweepImages, PruneBuildCache); internal/core/imageshare.go (shareChatImage, staleImage, sweepRegistry); internal/machine/images.go (tidyPulled); clients/desktop/src/ProjectDialog.qml; cmd/swbctl/main.go -->
+<!-- source: internal/core/images.go (Project, aptError), internal/core/env.go (pruneImages, pruneDangling, sweepImages, PruneBuildCache); internal/core/imageshare.go (shareChatImage, staleImage, sweepRegistry); internal/machine/images.go (tidyPulled); clients/desktop/src/ProjectDialog.qml; internal/cli -->
 
 From the terminal:
 

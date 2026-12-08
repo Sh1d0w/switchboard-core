@@ -28,8 +28,8 @@ The pages follow [Diátaxis](https://diataxis.fr/): each page answers one kind o
 | `getting-started/` | Tutorials | Install the server and app, first project, first chat |
 | `concepts/` | Explanation | How Switchboard works and why: projects, agents, branches, containers, memory, security… |
 | `how-to/` | How-to guides | Task recipes: providers, Git hosts, bootstrap scripts, machines, backups, updates… |
-| `reference/` | Reference | Shortcuts, `swbctl`, REST API, agent tools, events, settings, data directory, environment, feature inventory, client contract |
-| `contributing/` | Contributor guide | How to keep these docs and the inventory current |
+| `reference/` | Reference | Shortcuts, `swbctl`, REST API, agent tools, events, settings, data directory, environment, feature inventory, client contract, versions, the setup protocol |
+| `contributing/` | Contributor guide | How to keep these docs and the inventory current; the dependencies and their cost |
 | `troubleshooting.md`, `faq.md`, `glossary.md` | Reference | Fixes for common problems, short answers, terms |
 | `assets/` | Images | Screenshots used by the pages |
 

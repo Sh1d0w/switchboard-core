@@ -10,16 +10,17 @@ tags: [troubleshooting]
 Start with the server's log. It says what went wrong in plain words.
 
 ```sh
-journalctl --user -u switchboardd -f       # a server set up from the app, or the package's service
+journalctl --user -u switchboard -f        # a server set up from the app
+journalctl --user -u switchboardd -f       # the desktop package's service (until the app moves onto swbctl)
 make logs                                  # a development server started with make start
 make status                                # running? which chat containers are up?
 ```
 
-<!-- source: scripts/setup-host.sh:162-166; Makefile logs/status -->
+<!-- source: internal/setup/setup-host.sh; Makefile logs/status -->
 
 ## The server
 
-- **`switchboardd listens on loopback only`**: You passed `-addr` with a non-loopback address. That's refused on purpose. Keep
+- **`the server listens on loopback only`**: You passed `-addr` with a non-loopback address. That's refused on purpose. Keep
   `127.0.0.1:7777`, and for other devices put `tailscale serve --bg 7777` in front or add a mesh listener
   (`-listen-iface wg0`). See [Choose the server's network](how-to/networks.md).
 
@@ -63,7 +64,7 @@ make status                                # running? which chat containers are 
 - **`Docker doesn't answer`**: `sudo systemctl status docker`. After the setup adds you to the `docker` group, a new
   login may be needed; the setup works around it for the service.
 
-<!-- source: cmd/switchboardd/network.go; internal/listen/check.go; internal/listen/mesh.go; scripts/setup-host.sh -->
+<!-- source: internal/daemon/network.go; internal/listen/check.go; internal/listen/mesh.go; internal/setup/setup-host.sh -->
 
 ## The app
 
@@ -246,7 +247,7 @@ See [Connect Jira, Linear, GitHub and other tools](how-to/connect-tools.md).
 - **`the route to 10.8.0.1 goes through eth0, not a mesh this computer can trust`** / **`The route to … isn't through a mesh
   interface`** (a machine, its installer or the install command): plain http to the server's mesh address would leave
   through the LAN (the mesh is down, or the LAN uses the same range). Bring the mesh up on the machine (`ip route get <address>`
-  must show the mesh's interface) and try again. `switchboardd machine check` shows what the agent sees.
+  must show the mesh's interface) and try again. `swbctl machine check` shows what the machine service sees.
 
 - **`Not sending anything to … over plain http: … Is the mesh up on this computer?`** (the app): the same, on this computer.
   The app reconnects by itself once the route goes through the mesh again. With a Tailscale or Headscale **exit node** on,
@@ -280,6 +281,6 @@ See [Connect Jira, Linear, GitHub and other tools](how-to/connect-tools.md).
   what changed travels (a new bootstrap script moves just the project's layer; the base image comes once per Switchboard
   version), and the next chat of the project there starts with no transfer.
 
-<!-- source: scripts/setup-host.sh:72; internal/core/machines.go:29-32; internal/machine/images.go (pullImage); internal/core/machineapi.go (/machine/v1/registry/) -->
+<!-- source: internal/setup/setup-host.sh; internal/core/machines.go:29-32; internal/machine/images.go (pullImage); internal/core/machineapi.go (/machine/v1/registry/) -->
 
-Still stuck? Check the [FAQ](faq.md), or the server log with `journalctl --user -u switchboardd`.
+Still stuck? Check the [FAQ](faq.md), or the server log with `journalctl --user -u switchboard`.

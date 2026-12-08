@@ -1,0 +1,18 @@
+{
+  "api": 2,
+  "api_min": 1,
+  "protocol": 3,
+  "setup_schema": 1,
+  "levels": [
+    {"api": 1, "since": "0.1.0", "what": "the first level"},
+    {"api": 2, "since": "0.1.0.r976", "what": "@model in a chat other than the coordinator asks a consult agent (threads' consult, the consult events, end-consult). 0.2.0 adds api_min and the Switchboard-Api headers, additively"}
+  ],
+  "clients": {
+    "desktop": {"released_api": 2, "range_since": null},
+    "android": {"released_api": 2, "range_since": null}
+  },
+  "keys": {
+    "health": ["api", "api_min", "mode", "ok", "time", "version"],
+    "whoami": ["api", "api_min", "arch", "network", "restartable", "updatable", "url", "version"]
+  }
+}

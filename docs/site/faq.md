@@ -138,7 +138,7 @@ The control plane runs on Linux amd64 or arm64. Pool machines are Linux x86-64 f
 
 Turn on encrypted backups to S3-compatible storage in **Settings → Backups**: they're off
 until you set them up. A new server is restored from the app's first screen or with
-`switchboardd restore`. See [Back up and restore](how-to/backup-restore.md).
+`swbctl restore`. See [Back up and restore](how-to/backup-restore.md).
 
 ### Is there a phone app?
 
@@ -150,4 +150,4 @@ Not yet. An Android app is planned; these docs are its specification. See the
 Yes: `swbctl` and the REST API. See the [swbctl reference](reference/swbctl.md) and the
 [REST API](reference/rest-api.md).
 
-<!-- source: pages linked above; internal/core/engine.go:78-83; scripts/setup-host.sh:71-72 -->
+<!-- source: pages linked above; internal/core/engine.go:78-83; internal/setup/setup-host.sh -->

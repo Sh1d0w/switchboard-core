@@ -43,7 +43,7 @@ tags: [reference, glossary]
   only where a project switches it on) or one project's own (added in its settings). Each tool
   is Allow, Ask or Off per project. See [Connected tools](concepts/connected-tools.md).
 
-- **Control plane**: `switchboardd`, the server that holds all state and runs the agents. Also "the server".
+- **Control plane**: `swbctl serve`, the server that holds all state and runs the agents. Also "the server".
 
 - **Coordinator**: A project's main chat (API kind `orchestrator`). It plans and delegates and has no
   checkout of its own. Also "orchestrator" or "lead".
@@ -68,7 +68,7 @@ tags: [reference, glossary]
 
 - **Hand-off brief**: The recent conversation given to an agent when its chat switches model or machine.
 
-- **Image registry**: The store of built images that `switchboardd` serves itself (in `<data>/registry`). Images are built
+- **Image registry**: The store of built images that the server serves itself (in `<data>/registry`). Images are built
   once, on the control plane, and machines pull them from it by digest; only the layers a machine lacks travel. See
   [Containers](concepts/containers.md#built-once-on-the-server).
 

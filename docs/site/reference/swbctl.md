@@ -5,15 +5,18 @@ sidebar_position: 2
 tags: [reference, cli]
 ---
 
-`swbctl` is Switchboard's command-line client. It does what the desktop app does, from a terminal:
-it adds providers, sets up projects, starts chats, sends messages, follows agents live and answers
-the inbox. It is a thin client. Each command makes one or a few calls to the server's REST API
-under `/api/v1` and prints the answer as text. This page covers every command the program
-accepts, built from `cmd/swbctl/main.go`.
+`swbctl` is Switchboard in one binary. It is the server (`swbctl serve`), a machine of a
+server's pool (`swbctl machine serve`), the server's own maintenance (`restore`, `backup-reset`,
+`network check`), and the command-line client for all of it. As a client it does what the desktop
+app does, from a terminal: it adds providers, sets up projects, starts chats, sends messages,
+follows agents live and answers the inbox. Each client command makes one or a few calls to the
+server's REST API under `/api/v1` and prints the answer as text. This page covers every command
+the program accepts, built from `internal/cli` (one file per noun, one registry) and
+`internal/daemon` (the serving and on-this-computer verbs).
 
 ## Connecting to the server
 
-<!-- source: cmd/swbctl/main.go:1-29, cmd/swbctl/main.go:964-992 -->
+<!-- source: internal/cli -->
 
 `swbctl` reads one setting, the `SB_ADDR` environment variable. It is the server's base URL, and
 the default is `http://127.0.0.1:7777`, which is a server on this computer. Every request goes to
@@ -30,7 +33,28 @@ SB_ADDR=https://box.example.ts.net swbctl project list
 There is no flag for the address, no config file and no token. The server has no accounts. It
 trusts anything that can reach it, so it is meant to be reached only from this computer or your
 tailnet.
-If the server can't be reached, you get `error: cannot reach switchboardd at ...`.
+If the server can't be reached, you get `error: cannot reach the Switchboard server at ...`.
+
+### Versions
+
+<!-- source: internal/cli/client.go; internal/api/compat.go -->
+
+Every request says which client API level this swbctl speaks (`Switchboard-Client-Api`, its
+build's `api`). swbctl reads the server's levels from the first answer's `Switchboard-Api`
+header (from `/health` for a server older than the header). Before a first request that
+changes something, it asks `/health` first, so nothing changes on a server it can't work with.
+
+- **swbctl too old for the server**: the server answers 426. swbctl prints the server's text,
+  then `run: swbctl self-update` (see [Releases and updates](#releases-and-updates)), and exits 1.
+- **The server too old for swbctl**: `this server (0.2.0, level 2) is older than swbctl needs (3):
+  swbctl server update`, exit 1.
+- **Both fit, but the levels differ**: nothing is said on success. On a 404 or 400 swbctl adds one
+  stderr line, `(the server is newer than this swbctl: it speaks level 3, this swbctl 2; swbctl self-update
+  brings them together)` (or older, naming `swbctl server update`), since the command may be one
+  the other side doesn't know. If the server couldn't be asked for its levels (it was away),
+  the next request asks again.
+
+See [Versions and compatibility](versions.md).
 
 <!-- source: internal/api/api.go:712-726 -->
 
@@ -39,7 +63,7 @@ from `GET /api/v1/stream` and have no timeout.
 
 ## How arguments are parsed
 
-<!-- source: cmd/swbctl/main.go:80-105 -->
+<!-- source: internal/cli -->
 
 - **Flags can go anywhere** on commands that take flags. `swbctl send c1 --wait "hi"` and
   `swbctl send c1 "hi" --wait` do the same thing. Go's `flag` package does the parsing, so `-wait`
@@ -58,10 +82,10 @@ from `GET /api/v1/stream` and have no timeout.
 
 ## Output
 
-<!-- source: cmd/swbctl/main.go:645-808, cmd/swbctl/main.go:994-997 -->
+<!-- source: internal/cli -->
 
-- Most commands print plain text: one line per item, columns separated by spaces. There is no
-  `--json` flag.
+- Most commands print plain text: one line per item, columns separated by spaces. Only
+  `version` has a `--json` flag.
 - `project show` and `models --test` print the server's answer as indented JSON.
 - Commands that only change something (`rm`, `stop`, `model`, `project set`... see each command)
   print nothing, or a short confirmation, on success.
@@ -71,13 +95,19 @@ from `GET /api/v1/stream` and have no timeout.
 
 ## Exit codes
 
-<!-- source: cmd/swbctl/main.go:69-78 -->
+<!-- source: internal/cli -->
+
+One table for every command:
 
 | Code | When |
 | --- | --- |
-| `0` | The command succeeded. Also for `swbctl`, `swbctl help`, `-h` and `--help`, and for `-h` after a command with flags. That prints Go's flag list, which has no descriptions. |
-| `1` | Anything went wrong: a missing argument, an unknown command, an error from the server, or the server couldn't be reached. The message goes to stderr as `error: ...`. |
-| `2` | A flag the command doesn't know (Go's `flag` package exits with 2). |
+| `0` | The command succeeded. Also for `swbctl help`, `-h` and `--help` (and `swbctl` alone without a terminal), and for `-h` after a command with flags. That prints Go's flag list, which has no descriptions. |
+| `1` | Something failed: an error from the server, the server couldn't be reached, or a server or swbctl too old for the other. The message goes to stderr as `error: ...`. |
+| `2` | Usage: an unknown command, a missing or extra argument, or a flag the command doesn't know. The message (usually `usage: swbctl ...`) goes to stderr. Also a missing answer: `swbctl setup` with no terminal to ask on, naming the flag that answers it. |
+| `3` | `swbctl machine serve` only: the server removed this machine from its pool. Its service doesn't restart on it. |
+| `10` | `swbctl setup` only: the computer being set up needs the sudo password and none was given (pass `--sudo-stdin`). |
+| `130` | Interrupted: Ctrl+C or SIGTERM (`swbctl setup` says where it stopped; the same command continues), or nothing chosen on the home menu. |
+| `131` | Stopped by SIGQUIT (`swbctl setup` leaves at once, the terminal given back; also while a secret is typed). |
 
 Server errors come through as the server's own `error` text, or as `HTTP <code>: <body>` when the
 answer isn't JSON.
@@ -87,30 +117,46 @@ answer isn't JSON.
 error or the image build failed. Check the printed lines, or `project show` for `build_status`.
 :::
 
-<!-- source: cmd/swbctl/main.go:851-859, cmd/swbctl/main.go:921-927 -->
+<!-- source: internal/cli -->
 
 ## Built-in help
 
-<!-- source: cmd/swbctl/main.go:31-73 -->
+<!-- source: internal/cli -->
 
-`swbctl`, `swbctl help`, `swbctl -h` and `swbctl --help` print this text, exactly:
+`swbctl help`, `swbctl -h` and `swbctl --help` print this text, exactly, and so does `swbctl`
+alone without a terminal (on a terminal it opens [the setup wizard or the home menu](#swbctl-alone)).
+It is generated from the registry of commands, so a command can't be missing from it.
 
 ```text
-swbctl — Switchboard from the terminal
+swbctl — Switchboard from the terminal: the server, its machines and the client
 
-  swbctl machine add <name> [--label L]... [--capacity N]   another computer to run chats on
-  swbctl machine list | drain <id> | resume <id> | rm <id> [--now]  (rm drains first; --now doesn't wait)
-  swbctl automation add <project> --name N (--cron "0 9 * * 1-5" | --once "2026-12-01 09:00") "instructions"
-                     [--tz Z] [--repo R]... [--model ID] [--mode helper|chat] [--notify never|attention|always]
-                     [--after archive|keep] [--allow-push] [--allow-pr] [--paused]   an agent on a timetable
-  swbctl automation list [project] | set <id> [flags] | pause|resume|run|rm|runs <id>
-  swbctl automation preview (--cron C | --once T) [--tz Z]       next runs of a timetable
-  swbctl schedule add|list|run|rm …                   (older form of automation)
-  swbctl provider add <name> <base-url> [--key KEY]   add an OpenAI-compatible endpoint
-  swbctl provider add <name> --kind anthropic|openai|google|openrouter --key KEY   add a vendor's API
-  swbctl provider enable <id> <model>...               the OpenRouter models to offer (others stay in its catalog)
-  swbctl provider list | rm <id>
-  swbctl models [--test <model-id>] [--resolve NAME]   list models / run the capability test / resolve a name
+Chats and agents
+  swbctl chat new <project-id> [--orchestrator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]
+  swbctl send <chat-id> <message> [--wait] [--allow push,pr] [--mention MODEL-ID]...
+                                                     --wait: follow until it and its agents finish
+                                                     (chat new: only with a message)
+                                                     --allow: your message permits pushing (push),
+                                                     opening a PR (pr), or both (push,pr)
+                                                     --mention: @mention that model (repeatable): the
+                                                     coordinator runs the work on it, any other chat
+                                                     asks it as a consult agent; the server adds the @token
+  swbctl chats <project-id>                           tree of chats and agents
+  swbctl log <chat-id>                                transcript
+  swbctl watch <project-id>                           live activity of the whole project
+  swbctl stop <chat-id> [--tree]
+  swbctl end-consult <chat-id>                        end a consult agent: everything of it freed, its
+                                                       chat kept read only
+  swbctl compact <chat-id>                            summarise the chat's context now (after its turn)
+  swbctl clear <chat-id>                              clear the chat's context: its agent's next turn
+                                                       starts afresh (the transcript stays)
+  swbctl rm <chat-id>                                 delete a chat and its agents, with all they made
+  swbctl model <chat-id> <model-id>                   switch a chat to another model
+  swbctl effort <chat-id> <level|default>             a chat's reasoning effort (low, medium, high,
+                                                       xhigh, max… as its model takes; default: none)
+  swbctl inbox | answer <inbox-id> <text> | approve <inbox-id> [--always] | deny <inbox-id>
+                                                     --always: a connected tool's call, and allow that tool from now on
+
+Projects
   swbctl project create <name> [project flags]
   swbctl project set <id> [project flags]             change only the settings you name
       project flags: [--repo name=url]... [--model ID] [--bootstrap-file F] [--start-hook-file F]
@@ -122,61 +168,126 @@ swbctl — Switchboard from the terminal
                       model of the chat that starts them;
                       --advisor: the model its agents and plain chats consult, none, or the server's)
   swbctl project list | show <id>
-  swbctl project secret <id> <NAME> <value> [--scope chat|start|build]
+  swbctl project secret <id> <NAME> [--value-stdin] [--scope chat|start|build]
+                                                       the value: asked for without echo on a terminal,
+                                                       or all of stdin with --value-stdin
   swbctl project build <id> [--force]
-  swbctl chat new <project-id> [--orchestrator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]
-  swbctl send <chat-id> <message> [--wait] [--allow push,pr] [--mention MODEL-ID]...
-                                                     --wait: follow until it and its agents finish
-                                                       (chat new: only with a message)
-                                                     --allow: your message permits pushing (push),
-                                                       opening a PR (pr), or both (push,pr)
-                                                     --mention: @mention that model (repeatable): the
-                                                       coordinator runs the work on it, any other chat
-                                                       asks it as a consult agent; the server adds the @token
-  swbctl chats <project-id>                           tree of chats and agents
-  swbctl log <chat-id>                                transcript
-  swbctl watch <project-id>                           live activity of the whole project
-  swbctl stop <chat-id> [--tree]
-  swbctl end-consult <chat-id>                        end a consult agent: everything of it freed, its
-                                                       chat kept read only
-  swbctl compact <chat-id>                            summarise the chat's context now (after its turn)
-  swbctl clear <chat-id>                              clear the chat's context: its agent's next turn
-                                                       starts afresh (the transcript stays)
-  swbctl rm <chat-id>                                 delete a chat and its agents, with all they made
+  swbctl project cache-clear <id>                     empty the project's shared package caches on this server (Go, npm, pip…)
   swbctl project rm <id>                              delete a project with everything in it
-  swbctl model <chat-id> <model-id>                   switch a chat to another model
-  swbctl effort <chat-id> <level|default>             a chat's reasoning effort (low, medium, high,
-                                                       xhigh, max… as its model takes; default: none)
+  swbctl project mcp list|attach|detach|policy|calls <project> …   a project's connected tools
+
+Models and providers
+  swbctl provider add <name> <base-url> [--key-stdin]   add an OpenAI-compatible endpoint
+  swbctl provider add <name> --kind anthropic|openai|google|openrouter [--key-stdin]   add a vendor's API
+                                                       the key: asked for without echo on a terminal, or
+                                                       one line on stdin with --key-stdin (--key KEY
+                                                       still works, but lands in your shell history)
+  swbctl provider enable <id> <model>...              the OpenRouter models to offer (others stay in its catalog)
+  swbctl provider list | rm <id>
+  swbctl models [--test <model-id>] [--resolve NAME]   list models / run the capability test / resolve a name
+  swbctl advisor [set <model-id> | off]               the server's default advisor (projects may choose their own)
+
+Memory, skills and artifacts
   swbctl memory <project-id> [path]
   swbctl memory tidy <project-id> [--wait]            tidy memory now: merge duplicates, drop stale facts
   swbctl memory revert <project-id> <commit>...       undo memory commits (newest first) with a new one
   swbctl skills <project-id> [name]                   list a project's skills (as /name), or show one
-  swbctl skill save <project-id> <name> <file.md>      add or replace a project skill (frontmatter + text)
+  swbctl skill save <project-id> <name> <file.md>     add or replace a project skill (frontmatter + text)
   swbctl skill rm <project-id> <name>                 (a skill name may start with / or not)
   swbctl skill import <project-id> <github-url> [--yes]  fetch a skill's folder from GitHub, show it, install it
   swbctl skill file <project-id> <name> <path>        print one of a skill's files
   swbctl artifacts <project-id> [words]               list (or search) a project's artifacts
   swbctl artifact <id> | artifact rm <id>...          show one, or delete some for good
-  swbctl inbox | answer <inbox-id> <text> | approve <inbox-id> [--always] | deny <inbox-id>
-                                                     --always: a connected tool's call, and allow that tool from now on
-  swbctl mcp list | catalog | add <name> <url> (--oauth | --key KEY | --none) | connect <id>
-  swbctl mcp on <id> | off <id> | disconnect <id> | rm <id> | tools <id>   connected tools (remote MCP servers)
-  swbctl project mcp list|on|off|attach|detach|policy|calls <project> …   a project's connected tools
+
+Automations
+  swbctl automation add <project> --name N (--cron "0 9 * * 1-5" | --once "2026-12-01 09:00") "instructions"
+                     [--tz Z] [--repo R]... [--model ID] [--mode helper|chat] [--notify never|attention|always]
+                     [--after archive|keep] [--allow-push] [--allow-pr] [--paused]   an agent on a timetable
+  swbctl automation list [project] | set <id> [flags] | pause|resume|run|rm|runs <id>
+  swbctl automation preview (--cron C | --once T) [--tz Z]       next runs of a timetable
+  swbctl schedule add|list|run|rm …                   (older form of automation)
+
+Connected tools
+  swbctl mcp list | catalog | add <name> <url> (--oauth [--client-id ID [--client-secret-stdin]] | --key-stdin | --none) | connect <id>
+                                                       (no choice on a terminal: the key is asked for
+                                                       without echo; --key KEY still works, but lands
+                                                       in your shell history)
+  swbctl mcp disconnect <id> | rm <id> | tools <id>   connected tools (remote MCP servers)
+
+Setting up
+  swbctl setup                                        the wizard (on a terminal): this computer, another
+                                                       over SSH, or a machine for your server
+  swbctl setup server <ssh-target> [--network tailscale|headscale|mesh|local] [--login-server URL]
+                      [--iface IF] [--cidr CIDR] [--binary PATH]   a server on another computer, over SSH
+  swbctl setup server --here [--network local|tailscale|headscale|mesh]   a server on this computer
+  swbctl setup machine <ssh-target> [--network tailscale|none] [--server URL] [--name N | --token-stdin]
+                       [--plain-ok]                    a machine for the server at SB_ADDR (or --server)
+      answers: --yes --sudo-stdin --token-stdin --sign-here --no-open   (a missing one: exit 2, naming it)
+      output:  --json [--schema 1] | --plain | --no-input | --no-color   (swbctl setup -h)
+
+Machines
+  the pool, through the server's API:
+  swbctl machine add <name> [--label L]... [--capacity N]   another computer to run chats on
+  swbctl machine list | drain <id> | resume <id> | rm <id> [--now]  (drain pauses it; rm drains, then uninstalls it from the machine; --now doesn't wait)
+  this computer, as one of a server's machines:
+  swbctl machine serve [-data DIR] [-run DIR]         the machine service (SB_SERVER, SB_TOKEN, SB_PLAIN_OK
+                                                       from the environment; exit 3: removed from the pool)
+  swbctl machine check                                can this computer reach SB_SERVER as the service would
+  swbctl machine uninstall [-data DIR] [-run DIR]     remove what Switchboard put here as a machine
+                                                       (for a machine whose server is gone)
+
+The server (on its own computer)
+  swbctl serve [-addr 127.0.0.1:7777] [-public-url URL]... [-listen-iface IF]... [-allow-cidr CIDR]...
+               [-allow-tap] [-network KIND] [-data DIR] [-run DIR] [-repo DIR] [-idle-stop 30m]
+                                                     the control plane (swbctl serve -h: every flag)
+  swbctl restore [-data DIR] [-backup NAME|latest] [-force] | -list | -file F.sbbk
+                                                     bring a server back from a backup (swbctl restore -h)
+  swbctl backup-reset [-data DIR]                     turn backups off and forget their key (a lost key)
+  swbctl network                                      how the server at SB_ADDR is reached
+  swbctl network check [serve's network flags]        whether serve would start with them (url=, sources= lines)
+
+Releases and updates
+  swbctl server update [--to VERSION|latest] [--from DIR] [--binary FILE] [--json]
+                                                     put a signed release on the server at SB_ADDR
+                                                       (default: this swbctl's version) and restart it;
+                                                       --binary: a build of your own (development
+                                                       servers only)
+  swbctl self-update [--to VERSION|latest] [--from DIR] [--restart]
+                                                     replace this swbctl with a signed release (default:
+                                                       the latest), keeping the old one as <file>.old;
+                                                       --restart: also restart the server on this
+                                                       computer that runs this file
+  swbctl release fetch [--arch A] [--version V|latest] [--from DIR] [--json]
+                                                     download a signed release's swbctl into the cache
+                                                       (~/.cache/switchboard/releases) and check it
+  swbctl release verify <manifest.json | file> [--all]  check a release's signature and files
+  swbctl release sign <manifest.json>                 the release job's signing step (key in SB_RELEASE_KEY)
+
+swbctl
+  swbctl version [--json | --compare A B]             this build; its levels (--json); or how version A
+                                                       compares with B: older, same, newer or unknown
+  swbctl help                                         this text (SB_ADDR: the server, default http://127.0.0.1:7777)
+
+With no command, on a terminal: the setup wizard, or a menu once a server is known.
+Exit codes: 0 done, 1 failed, 2 usage or a missing answer, 3 removed from the pool (machine serve),
+10 needs sudo and none was given (setup), 130 interrupted.
 ```
 
 ### What the help text leaves out
 
 - **`--repo` doesn't need `name=`.** Given a bare URL, the name is the URL's last path part
   without `.git`.
-  <!-- source: cmd/swbctl/main.go:590-600 -->
+  <!-- source: internal/cli -->
 - **`provider add --kind` also accepts `openai-compatible`** (the default). A vendor kind
   (`anthropic`, `openai` or `google`) can take a base URL too; `openrouter` can't.
-  <!-- source: cmd/swbctl/main.go:473, internal/core/kinds.go:103-125 -->
-- The help text doesn't mention `SB_ADDR` or `help` itself.
+  <!-- source: internal/cli, internal/core/kinds.go:103-125 -->
+- An unknown command prints `swbctl: unknown command "X" (swbctl help lists them)` and exits 2.
+- `swbctl --version` is `swbctl version`.
 - **`automation add` and `automation set` also take `--allow-mcp-ask`** (its runs may use
   connected tools set to Ask without asking). See [Automations](#automations).
 - **`mcp add` has more flags** than the help line shows: `--preset`, `--scope`, `--on`,
-  `--client-id`, `--client-secret`, `--header`, `--scheme`, and `mcp connect` takes `--port`. See
+  `--client-id`, `--client-secret-stdin`, `--header`, `--scheme`, and `mcp connect` takes `--port`.
+  `mcp on <id>` and `mcp off <id>` aren't listed, and `project mcp` also takes `on` and `off`. See
   [Connected tools](#connected-tools).
 - The "usage:" error of `project build` doesn't list `--force`.
 
@@ -187,10 +298,10 @@ become the models your chats can use.
 
 ### swbctl provider add
 
-<!-- source: cmd/swbctl/main.go:432-456, internal/api/api.go:739-766, internal/core/kinds.go:30-60, internal/core/kinds.go:103-125 -->
+<!-- source: internal/cli, internal/api/api.go:739-766, internal/core/kinds.go:30-60, internal/core/kinds.go:103-125 -->
 
 ```text
-swbctl provider add <name> [<base-url>] [--kind KIND] [--key KEY]
+swbctl provider add <name> [<base-url>] [--kind KIND] [--key-stdin]
 ```
 
 This adds a provider and lists its models right away. It calls `POST /api/v1/providers` with
@@ -200,15 +311,25 @@ This adds a provider and lists its models right away. It calls `POST /api/v1/pro
   OpenRouter's address is fixed, its key is checked first, and it starts with no models:
   choose them with `provider enable` (or in the app).
 - An OpenAI-compatible endpoint needs a base URL. A vendor kind fills in the vendor's own URL when
-  you leave it out, and needs `--key`.
+  you leave it out, and needs a key.
+- **The key never needs to be on the command line.** On a terminal, swbctl asks for it without
+  echo (`API key for NAME (empty: none):`; press Enter for none, as a self-hosted endpoint may
+  need). `--key-stdin` reads it as one line from stdin instead (typed without echo when stdin is
+  a terminal); an empty line is an error, since a provider without a key needs no flag. `--key
+  KEY` still works, for scripts, but prints `warning: --key puts the secret in your shell
+  history and the process list; …` to stderr. With stdin not a terminal and no flag, no key is
+  sent (as before). swbctl asks only when stdin and stderr are both terminals: with stderr
+  redirected or captured (`$(swbctl …)`) the question wouldn't show, so it stops with exit 2
+  and names `--key-stdin` (give stdin from `/dev/null` for no key).
 - A vendor's base URL must end in `/v1` (`/v1beta` for Google).
 
 It prints `provider ID added`, then one `  model ID` line per model. If the provider was saved
 but its models couldn't be listed, it also prints `warning: ...`.
 
 ```sh
-swbctl provider add rtx5090 http://localhost:8000/v1
-swbctl provider add claude --kind anthropic --key "$ANTHROPIC_API_KEY"
+swbctl provider add rtx5090 http://localhost:8000/v1                 # asks for a key: Enter for none
+swbctl provider add claude --kind anthropic                         # asks for the key
+printenv ANTHROPIC_API_KEY | swbctl provider add claude --kind anthropic --key-stdin
 ```
 
 The key is stored on the server. Chat containers never see it: the server's gateway adds it to
@@ -216,7 +337,7 @@ each request.
 
 ### swbctl provider enable
 
-<!-- source: cmd/swbctl/main.go:481-492, internal/core/openrouter.go:277-333 -->
+<!-- source: internal/cli, internal/core/openrouter.go:277-333 -->
 
 ```text
 swbctl provider enable <provider id> <model>...
@@ -228,7 +349,7 @@ and ones still in use (to turn off) are refused.
 
 ### swbctl models --resolve
 
-<!-- source: cmd/swbctl/main.go:119-128, internal/core/modelres.go:128-345 -->
+<!-- source: internal/cli, internal/core/modelres.go:128-345 -->
 
 ```text
 swbctl models --resolve "opus 5.5"
@@ -241,7 +362,7 @@ the candidates.
 
 ### swbctl provider list
 
-<!-- source: cmd/swbctl/main.go:457-465 -->
+<!-- source: internal/cli -->
 
 ```text
 swbctl provider list
@@ -252,7 +373,7 @@ This calls `GET /api/v1/providers`. It prints one line per provider: the id, nam
 
 ### swbctl provider rm
 
-<!-- source: cmd/swbctl/main.go:466-470, internal/api/api.go:65-67 -->
+<!-- source: internal/cli, internal/api/api.go:65-67 -->
 
 ```text
 swbctl provider rm <id>
@@ -266,7 +387,7 @@ swbctl provider rm "$PROVIDER"
 
 ### swbctl models
 
-<!-- source: cmd/swbctl/main.go:115-136, internal/api/api.go:76-83, internal/api/api.go:133-145 -->
+<!-- source: internal/cli, internal/api/api.go:76-83, internal/api/api.go:133-145 -->
 
 ```text
 swbctl models [--test <model-id>]
@@ -291,7 +412,7 @@ secrets and chats.
 
 ### swbctl project create
 
-<!-- source: cmd/swbctl/main.go:475-592, internal/api/api.go:769-891, internal/core/agentcfg.go:139-143 -->
+<!-- source: internal/cli, internal/api/api.go:769-891, internal/core/agentcfg.go:139-143 -->
 
 ```text
 swbctl project create <name> [--repo name=url]... [--model ID] [--bootstrap-file F]
@@ -325,7 +446,7 @@ swbctl project create smoke-calc --bootstrap-file bootstrap.sh --env SMOKE_VAR=h
 
 ### swbctl project list
 
-<!-- source: cmd/swbctl/main.go:593-601 -->
+<!-- source: internal/cli -->
 
 ```text
 swbctl project list
@@ -336,7 +457,7 @@ This calls `GET /api/v1/projects`. It prints one line per project: the id, name,
 
 ### swbctl project show
 
-<!-- source: cmd/swbctl/main.go:602-611, internal/api/api.go:894-902 -->
+<!-- source: internal/cli, internal/api/api.go:894-902 -->
 
 ```text
 swbctl project show <id>
@@ -351,7 +472,7 @@ swbctl project show "$PROJ" | jq -r .project.image
 
 ### swbctl project set
 
-<!-- source: cmd/swbctl/main.go:568-592, internal/api/api.go:784-860, internal/api/api.go:904-937 -->
+<!-- source: internal/cli, internal/api/api.go:784-860, internal/api/api.go:904-937 -->
 
 ```text
 swbctl project set <id> [--bootstrap-file F] [--start-hook-file F] [--env K=V]... [--model ID]
@@ -383,11 +504,11 @@ swbctl can't empty a list. `--allow ""` sends `"allow": null`, which the server 
 given", so the old allowlist stays. The same goes
 for variables and repositories.
 
-<!-- source: cmd/swbctl/main.go:523-553 -->
+<!-- source: internal/cli -->
 
 ### swbctl project build
 
-<!-- source: cmd/swbctl/main.go:620-640, cmd/swbctl/main.go:892-930, internal/api/api.go:180-197 -->
+<!-- source: internal/cli, internal/api/api.go:180-197 -->
 
 ```text
 swbctl project build <id> [--force]
@@ -407,7 +528,7 @@ swbctl project build "$PROJ"
 
 ### swbctl project rm
 
-<!-- source: cmd/swbctl/main.go:563-567, internal/api/api.go:159-168, internal/core/cleanup.go:317-373, internal/store/cleanup.go:89-154 -->
+<!-- source: internal/cli, internal/api/api.go:159-168, internal/core/cleanup.go:317-373, internal/store/cleanup.go:89-154 -->
 
 ```text
 swbctl project rm <id>
@@ -428,10 +549,10 @@ A project has two kinds of settings for its environment:
 
 ### swbctl project secret
 
-<!-- source: cmd/swbctl/main.go:612-619, internal/api/api.go:939-963, internal/core/runtime.go:365-382 -->
+<!-- source: internal/cli/project.go, internal/cli/secret.go, internal/api/api.go:939-963, internal/core/runtime.go:365-382 -->
 
 ```text
-swbctl project secret <id> <NAME> <value> [--scope chat|start|build]
+swbctl project secret <id> <NAME> [--value-stdin] [--scope chat|start|build]
 ```
 
 This sets (adds or replaces) a secret with `PUT /api/v1/projects/{id}/secrets/{name}`. The name
@@ -446,13 +567,20 @@ follows the same rule as variable names.
 Scope keeps a value out of places that don't need it. For example, a deploy key a build needs
 doesn't have to be readable by the agent.
 
+The value never needs to be on the command line. On a terminal, swbctl asks for it without echo
+(`Value of NAME:`). `--value-stdin` reads all of stdin, so a value of several lines (a licence
+file, a key) goes through it: `swbctl project secret "$PROJ" UNITY_LICENSE --value-stdin < Unity_lic.ulf`
+(up to 1 MB: more is an error, never cut short; on a terminal it reads one line without echo).
+One trailing newline is dropped. A value given as a third argument still works, for scripts, with
+a warning on stderr (it lands in your shell history and the process list). With no value, no terminal and no `--value-stdin`, it stops with a usage error
+(exit 2).
+
 ```sh
-swbctl project secret "$PROJ" NPM_TOKEN "$NPM_TOKEN" --scope build
-swbctl project secret "$PROJ" API_KEY s3cr3t --scope chat
+swbctl project secret "$PROJ" API_KEY --scope chat                        # asks for the value
+printenv NPM_TOKEN | swbctl project secret "$PROJ" NPM_TOKEN --value-stdin --scope build
 ```
 
-The value is a command-line argument, so it can land in your shell history. Pass it from a
-variable as shown. swbctl has no command to delete a secret. The API has
+swbctl has no command to delete a secret. The API has
 `DELETE /api/v1/projects/{id}/secrets/{name}`.
 
 <!-- source: internal/api/api.go:199-202 -->
@@ -495,7 +623,7 @@ A chat runs in its own container on its own branch, `sb/` followed by the chat i
 
 ### swbctl chat new
 
-<!-- source: cmd/swbctl/main.go:173-206, internal/api/api.go:965-1008 -->
+<!-- source: internal/cli, internal/api/api.go:965-1008 -->
 
 ```text
 swbctl chat new <project-id> [--orchestrator] [--model ID] [--title T] [--allow push,pr] [--wait] [message]
@@ -521,7 +649,7 @@ CHAT=$(swbctl chat new "$PROJ" "Write a README for calc")
 
 ### swbctl send
 
-<!-- source: cmd/swbctl/main.go:207-232, cmd/swbctl/main.go:879-959, cmd/swbctl/main.go:999-1006, internal/api/api.go:445-455, internal/core/tools.go:365-375 -->
+<!-- source: internal/cli, internal/api/api.go:445-455, internal/core/tools.go:365-375 -->
 
 ```text
 swbctl send <chat-id> <message> [--wait] [--allow push,pr] [--mention MODEL-ID]...
@@ -539,7 +667,7 @@ with `GET /api/v1/threads/{id}` to find its project, and notes the project's lat
   lets the chat push its own branch. `pr` lets it open a pull request, and push too. Only
   these two words count (any case, comma-separated, or `--allow` given twice); anything else is an error and nothing is
   sent, so a typo can't send your message without the permission you meant.
-  <!-- source: cmd/swbctl/main.go:106-120 -->
+  <!-- source: internal/cli -->
 - `--mention <model-id>` (repeatable) @mentions that model, as picking it with `@` in the
   app does. The server writes the token (`@<label>`, plus ` · <account>` when another account
   has a model with that label) and appends it to your message. In the project's main chat it
@@ -564,7 +692,7 @@ swbctl send "$MAIN" "Review the PR with" --mention "$WORK_OPUS"   # "… with @C
 
 ### swbctl chats
 
-<!-- source: cmd/swbctl/main.go:233-242, cmd/swbctl/main.go:1007-1021, internal/api/api.go:203-213 -->
+<!-- source: internal/cli, internal/api/api.go:203-213 -->
 
 ```text
 swbctl chats <project-id>
@@ -582,7 +710,7 @@ swbctl chats "$PROJ"
 
 ### swbctl log
 
-<!-- source: cmd/swbctl/main.go:201-212, internal/api/api.go:436-444 -->
+<!-- source: internal/cli, internal/api/api.go:436-444 -->
 
 ```text
 swbctl log <chat-id>
@@ -598,7 +726,7 @@ swbctl log "$CHAT" | sed 's/\x1b\[[0-9;]*m//g' | less
 
 ### swbctl watch
 
-<!-- source: cmd/swbctl/main.go:213-217, cmd/swbctl/main.go:810-860 -->
+<!-- source: internal/cli -->
 
 ```text
 swbctl watch <project-id>
@@ -615,7 +743,7 @@ swbctl watch "$PROJ"
 
 ### swbctl stop
 
-<!-- source: cmd/swbctl/main.go:223-234, internal/api/api.go:477-479, internal/core/runtime.go:1013-1033 -->
+<!-- source: internal/cli, internal/api/api.go:477-479, internal/core/runtime.go:1013-1033 -->
 
 ```text
 swbctl stop <chat-id> [--tree]
@@ -632,7 +760,7 @@ swbctl stop "$ORCH" --tree
 
 ### swbctl end-consult
 
-<!-- source: cmd/swbctl/main.go (end-consult), internal/api/api.go (end-consult), internal/core/consult.go (EndConsult) -->
+<!-- source: internal/cli (end-consult), internal/api/api.go (end-consult), internal/core/consult.go (EndConsult) -->
 
 ```text
 swbctl end-consult <chat-id>
@@ -645,7 +773,7 @@ chat that isn't a consult agent is refused; one that has ended already is left a
 
 ### swbctl compact and swbctl clear
 
-<!-- source: cmd/swbctl/main.go, internal/api/api.go, internal/core/contextactions.go -->
+<!-- source: internal/cli, internal/api/api.go, internal/core/contextactions.go -->
 
 ```text
 swbctl compact <chat-id>
@@ -668,7 +796,7 @@ swbctl compact "$ORCH"
 
 ### swbctl model
 
-<!-- source: cmd/swbctl/main.go:235-239, internal/api/api.go:404-435 -->
+<!-- source: internal/cli, internal/api/api.go:404-435 -->
 
 ```text
 swbctl model <chat-id> <model-id>
@@ -682,7 +810,7 @@ swbctl model "$CHAT" "$OTHER_MODEL"
 
 ### swbctl effort
 
-<!-- source: cmd/swbctl/main.go (case "effort"), internal/api/api.go (PATCH /threads/{id}), internal/core/effort.go -->
+<!-- source: internal/cli (case "effort"), internal/api/api.go (PATCH /threads/{id}), internal/core/effort.go -->
 
 ```text
 swbctl effort <chat-id> <level|default>
@@ -700,7 +828,7 @@ swbctl effort "$CHAT" default
 
 ### swbctl rm
 
-<!-- source: cmd/swbctl/main.go:218-222, internal/api/api.go:169-179, internal/core/cleanup.go:196-205, internal/core/cleanup.go:224-298, internal/store/cleanup.go:18-70 -->
+<!-- source: internal/cli, internal/api/api.go:169-179, internal/core/cleanup.go:196-205, internal/core/cleanup.go:224-298, internal/store/cleanup.go:18-70 -->
 
 ```text
 swbctl rm <chat-id>
@@ -728,7 +856,7 @@ tool, through the inbox.
 
 ### swbctl inbox
 
-<!-- source: cmd/swbctl/main.go:338-363, internal/api/api.go:568-575 -->
+<!-- source: internal/cli, internal/api/api.go:568-575 -->
 
 ```text
 swbctl inbox
@@ -746,7 +874,7 @@ the server, the tool, its title and the exact arguments as JSON. A sign-in item
 
 ### swbctl answer
 
-<!-- source: cmd/swbctl/main.go:369-373, internal/core/ask.go:96-133 -->
+<!-- source: internal/cli, internal/core/ask.go:96-133 -->
 
 ```text
 swbctl answer <inbox-id> <text>
@@ -769,7 +897,7 @@ swbctl answer "$ITEM" "$(printf 'Linux\nmacOS')"
 
 ### swbctl approve and swbctl deny
 
-<!-- source: cmd/swbctl/main.go:364-368, internal/core/tools.go:563-610, internal/core/skills.go:658-712 -->
+<!-- source: internal/cli, internal/core/tools.go:563-610, internal/core/skills.go:658-712 -->
 
 ```text
 swbctl approve <inbox-id> [--always]
@@ -806,7 +934,7 @@ swbctl approve "$APPROVAL"
 
 ### swbctl memory
 
-<!-- source: cmd/swbctl/main.go:240-257, internal/api/api.go:215-236 -->
+<!-- source: internal/cli, internal/api/api.go:215-236 -->
 
 ```text
 swbctl memory <project-id> [path]
@@ -823,7 +951,7 @@ swbctl memory "$PROJ" "$FILE"   # a path from the list above
 
 ### swbctl memory tidy, swbctl memory revert
 
-<!-- source: cmd/swbctl/main.go:1094-1160, internal/api/memtidy.go -->
+<!-- source: internal/cli, internal/api/memtidy.go -->
 
 ```text
 swbctl memory tidy <project-id> [--wait]
@@ -855,7 +983,7 @@ script. Every agent in the project can use it, whatever its model.
 
 ### swbctl skills
 
-<!-- source: cmd/swbctl/main.go:303-330, internal/api/skills.go:17-38, internal/core/skills.go:290-354 -->
+<!-- source: internal/cli, internal/api/skills.go:17-38, internal/core/skills.go:290-354 -->
 
 ```text
 swbctl skills <project-id> [name]
@@ -871,7 +999,7 @@ With a name, it shows the skill in effect under that name, using
 if the skill has one, a `from:` line for an imported one (its GitHub folder at a commit), its
 files (path, size, `(script)` or `(data)`), then the instructions. The name works with or without the `/`, here and
 in `skill save` and `skill rm`, so you can paste it as the list shows it.
-<!-- source: cmd/swbctl/main.go:122-123 -->
+<!-- source: internal/cli -->
 
 ```sh
 swbctl skills "$PROJ"
@@ -880,7 +1008,7 @@ swbctl skills "$PROJ" bootstrap
 
 ### swbctl skill save
 
-<!-- source: cmd/swbctl/main.go:331-343, internal/api/skills.go:39-71, internal/core/skills.go:38-46, internal/core/skills.go:63-142, internal/core/skills.go:156-203, internal/core/skills.go:454-523 -->
+<!-- source: internal/cli, internal/api/skills.go:39-71, internal/core/skills.go:38-46, internal/core/skills.go:63-142, internal/core/skills.go:156-203, internal/core/skills.go:454-523 -->
 
 ```text
 swbctl skill save <project-id> <name> <file.md>
@@ -925,7 +1053,7 @@ swbctl skill save "$PROJ" release release.md
 
 ### swbctl skill rm
 
-<!-- source: cmd/swbctl/main.go:331-334, internal/api/skills.go:73-78, internal/core/skills.go:525-555 -->
+<!-- source: internal/cli, internal/api/skills.go:73-78, internal/core/skills.go:525-555 -->
 
 ```text
 swbctl skill rm <project-id> <name>
@@ -980,7 +1108,7 @@ versioned.
 
 ### swbctl artifacts
 
-<!-- source: cmd/swbctl/main.go:299-315, internal/api/artifacts.go:18-30, internal/store/artifacts.go:110-142 -->
+<!-- source: internal/cli, internal/api/artifacts.go:18-30, internal/store/artifacts.go:110-142 -->
 
 ```text
 swbctl artifacts <project-id> [words]
@@ -998,7 +1126,7 @@ swbctl artifacts "$PROJ" rate limiting
 
 ### swbctl artifact
 
-<!-- source: cmd/swbctl/main.go:316-337, internal/api/api.go:541-549 -->
+<!-- source: internal/cli, internal/api/api.go:541-549 -->
 
 ```text
 swbctl artifact <id>
@@ -1009,7 +1137,7 @@ title, version, kind and author, then the content.
 
 ### swbctl artifact rm
 
-<!-- source: cmd/swbctl/main.go:320-331, internal/api/artifacts.go:31-43 -->
+<!-- source: internal/cli, internal/api/artifacts.go:31-43 -->
 
 ```text
 swbctl artifact rm <id>...
@@ -1058,11 +1186,11 @@ Switch it off or on, start a run now (prints the run's chat), or delete it with 
 A schedule starts an agent under the project's main chat at set times. The agent does the task,
 reports back and is archived like any agent.
 
-<!-- source: internal/core/schedules.go:13-75 -->
+<!-- source: internal/core/automations.go, internal/core/cron.go -->
 
 ### swbctl schedule add
 
-<!-- source: cmd/swbctl/main.go:384-397, internal/api/api.go:293-304 -->
+<!-- source: internal/cli, internal/api/api.go:293-304 -->
 
 ```text
 swbctl schedule add <project> --name N --cron "0 3 * * *" "task"
@@ -1079,7 +1207,7 @@ swbctl schedule add "$PROJ" --name nightly-deps --cron "0 3 * * *" "Update depen
 
 ### swbctl schedule list
 
-<!-- source: cmd/swbctl/main.go:398-413, internal/api/api.go:285-292 -->
+<!-- source: internal/cli, internal/api/api.go:285-292 -->
 
 ```text
 swbctl schedule list <project>
@@ -1091,7 +1219,7 @@ line gives the reason.
 
 ### swbctl schedule run
 
-<!-- source: cmd/swbctl/main.go:414-420, internal/api/api.go:320-327 -->
+<!-- source: internal/cli, internal/api/api.go:320-327 -->
 
 ```text
 swbctl schedule run <id>
@@ -1102,7 +1230,7 @@ This runs a schedule now with `POST /api/v1/schedules/{id}/run` and prints
 
 ### swbctl schedule rm
 
-<!-- source: cmd/swbctl/main.go:421-422, internal/api/api.go:317-319 -->
+<!-- source: internal/cli, internal/api/api.go:317-319 -->
 
 ```text
 swbctl schedule rm <id>
@@ -1113,7 +1241,7 @@ without deleting it. The API's `PUT /api/v1/schedules/{id}` takes `enabled`.
 
 ## Connected tools
 
-<!-- source: cmd/swbctl/mcp.go, cmd/swbctl/main.go (approve --always) -->
+<!-- source: internal/cli/mcp.go, internal/cli (approve --always) -->
 
 [Connected tools](../concepts/connected-tools.md) are remote MCP servers (Jira, Linear,
 GitHub…) that agents use through the control plane. Add and sign in to a server once, for
@@ -1136,8 +1264,8 @@ address and notes.
 ### swbctl mcp add
 
 ```text
-swbctl mcp add <name> <url> [--preset ID] [--scope global|project:<id>] [--on] --oauth [--client-id ID [--client-secret S]]
-swbctl mcp add <name> <url> [--preset ID] [--scope …] [--on] --key KEY [--header H] [--scheme bearer|basic|raw]
+swbctl mcp add <name> <url> [--preset ID] [--scope global|project:<id>] [--on] --oauth [--client-id ID [--client-secret-stdin]]
+swbctl mcp add <name> <url> [--preset ID] [--scope …] [--on] [--key-stdin] [--header H] [--scheme bearer|basic|raw]
 swbctl mcp add <name> <url> [--preset ID] [--scope …] [--on] --none
 ```
 
@@ -1147,16 +1275,22 @@ the project); the default, `global`, is for every project. `--on` switches a glo
 every project at once; without it, no project gets it until one switches it on
 (`swbctl project mcp on`). Choose one way to sign in:
 
-- `--oauth`: in the browser, afterwards with `swbctl mcp connect`. `--client-id` (and
-  `--client-secret`) give a client you registered with the service, for one without automatic
-  registration such as GitHub; register the callback `http://127.0.0.1:33418/callback` there.
-- `--key KEY`: a key or token, sent in `--header` (default `Authorization`) as a Bearer
-  token (default), `basic` (write the key as `user:token`) or `raw`. It's tested at once: a
-  refused key isn't saved.
+- `--oauth`: in the browser, afterwards with `swbctl mcp connect`. `--client-id` gives a client
+  you registered with the service, for one without automatic registration such as GitHub;
+  register the callback `http://127.0.0.1:33418/callback` there. Its secret, if it has one, is
+  asked for without echo on a terminal (`Client secret for ID (empty: none):`), or read as one
+  line from stdin with `--client-secret-stdin` (not with `--key-stdin`).
+- A key or token, sent in `--header` (default `Authorization`) as a Bearer token (default),
+  `basic` (write the key as `user:token`) or `raw`. It's tested at once: a refused key isn't
+  saved. With none of `--oauth`, `--none` or `--client-id` on a terminal, swbctl asks for it
+  without echo (empty cancels). `--key-stdin` reads it as one line from stdin. `--key KEY` still
+  works, for scripts, with a warning on stderr; so does `--client-secret S`. With no choice and
+  no terminal, it stops with `choose --oauth, --key-stdin or --none` (exit 2); with stdin a
+  terminal but stderr not, it stops naming `--key-stdin` (exit 2) rather than ask unseen.
 - `--none`: the server needs no sign-in.
 
 ```sh
-swbctl mcp add Linear https://mcp.linear.app/mcp --preset linear --key "$LINEAR_API_KEY"
+printenv LINEAR_API_KEY | swbctl mcp add Linear https://mcp.linear.app/mcp --preset linear --key-stdin
 swbctl mcp add Jira https://mcp.atlassian.com/v1/mcp/authv2 --preset atlassian --oauth --scope project:pj_…
 ```
 
@@ -1226,14 +1360,111 @@ swbctl project mcp calls <project> [--limit N]
 - `calls` prints the call log, newest first (50 by default): time, chat, server, tool, how it
   was let through, outcome and duration.
 
+## Setting up
+
+<!-- source: internal/cli/setupcmd.go, internal/cli/home.go, internal/setup, internal/ui -->
+
+```text
+swbctl setup
+swbctl setup server <ssh-target> [--network tailscale|headscale|mesh|local] [--login-server URL]
+                    [--iface IF] [--cidr CIDR] [--binary PATH]
+swbctl setup server --here [--network local|tailscale|headscale|mesh]
+swbctl setup machine <ssh-target> [--network tailscale|none] [--server URL] [--name N | --token-stdin] [--plain-ok]
+answers:  --yes --sudo-stdin --token-stdin --sign-here --no-open
+output:   --json [--schema 1] | --plain | --no-input | --no-color
+```
+
+Sets Switchboard up: a server on this computer, a server on another computer over SSH, or a
+machine for your server. It replaces running `setup-host.sh` by hand (the script is still what
+runs on the other computer: swbctl copies it there with itself and shows its progress).
+
+- **`setup server <ssh-target>`** connects with the system `ssh` (your `~/.ssh/config`, keys,
+  agent and `known_hosts`), copies the script and swbctl, and runs the script: git, Docker,
+  Docker access, the network, staying up after logout, then `switchboard.service`. The
+  computer's CPU decides which swbctl goes: this one when it matches; else this very version
+  from the release cache (`~/.cache/switchboard/releases`), checked again against its signed
+  manifest, or downloaded and checked; a development build has none to download, so pass
+  `--binary` with a swbctl built for that CPU. A computer seen for the first time has its host
+  key remembered (`StrictHostKeyChecking=accept-new`), and the connect step says so, with
+  `ssh-keygen -F <target>` to check it. An older server there (`switchboardd.service`, running
+  or only enabled) stops the setup at its first step, before anything is installed.
+- **The release's signature goes with it.** A release swbctl installed as the server gets that
+  release's `swbctl.sig` (its manifest and signature) beside it, `~/.local/bin/swbctl.sig`: the
+  server serves it to its machines, and a machine that isn't a development build follows only a
+  signed release. It comes from a `swbctl.sig` already beside this swbctl (or beside
+  `~/.local/bin/swbctl` here), the release cache, or a download of the release's manifest,
+  and is checked against the binary's SHA-256 before it goes; with `--binary PATH`, only
+  `PATH.sig` is taken, checked the same way. When none is found for a build that may be a
+  release (say a local build stamped with a release version), the server is installed anyway
+  with a warning that its release machines won't follow it, and what to run: `swbctl release
+  fetch --version V`, then copy `~/.cache/switchboard/releases/V/swbctl.sig` to
+  `~/.local/bin/swbctl.sig` on the server (no restart needed). A development build needs none
+  (a stale one beside the binary is removed); a newer install that is kept keeps its own.
+- **`setup server --here`** (no network, or `--network local`) installs swbctl in
+  `~/.local/bin`, writes `~/.config/systemd/user/switchboard.service`, runs `systemctl --user
+  enable --now` and waits for `/health` to report the version installed (it restarts the unit
+  when another build still runs, or one started before the binary there was put in place:
+  development builds all say `dev`), and for the unit to be active; then it warns, with the
+  command to run, when Docker or git is missing. No sudo, no installs. With another network it runs the script here instead.
+  An older server set up before the single binary (`switchboardd.service`, running or only
+  enabled) stops it: "stop it first (`systemctl --user disable --now switchboardd`), then run
+  this again. Its data stays."
+- **`setup machine <ssh-target>`** prepares the computer the same way and runs the server's
+  machine installer on it. The machine token comes from `--name N` (swbctl adds the machine on
+  the server at `SB_ADDR` and takes its one-time token), or one line on stdin
+  (`--token-stdin`), or a masked question. With `--name`, the summary shows the server's own
+  address for its machines, and the machine is added only once the summary is confirmed; if the
+  setup then fails or is stopped before the machine joined, it is removed again (or the error
+  names the machine left over and the `swbctl machine rm <id> --now` that removes it); one that
+  joined stays. Running the same command again adds
+  a new one.
+- **Missing answers** are asked for on a terminal (the wizard: what to set up, the computer, the
+  network, a summary with the equivalent command line). Without one, a missing answer is exit 2
+  naming its flag, never a wait.
+- **Secrets** (the sudo password, a machine token) are never flags: a masked question, or one
+  line each on stdin with `--sudo-stdin` then `--token-stdin` (read without echo when stdin is
+  a terminal). They never reach a command line, the environment, the output or a log.
+- **The approval link** (Tailscale or Headscale) is shown with a QR code; `o` opens it, `c` copies
+  it (`--no-open`: never opened by itself). **Tailnet Lock**: the sign command, and "sign it from
+  this computer" when this computer is a signing device (`--sign-here` answers yes up front).
+- **Ctrl+C** stops it and says where: the SSH child is killed, and the script there (its own
+  process group, under `setsid -w` where it has `-w`) is sent SIGTERM over a second
+  connection, with what it started, so it doesn't run on after the connection is gone (the
+  script's own trap also passes the signal on to its group, and the pid it saved is only
+  used when it is a plain number other than 0 or 1). (A
+  command it runs as root through sudo, a package install say, may not take a signal from
+  your user: it ends on its own.) Running the same command again
+  continues, because every step checks before it acts. A second Ctrl+C leaves at once. Exit 130.
+- **The view:** `--json` gives the [setup protocol](setup-protocol.md) (what the apps read);
+  without a terminal, or with `--no-input`, `--yes`, `CI` or `TERM=dumb`, plain lines; with
+  `--plain` or `SWBCTL_ACCESSIBLE=1`, plain lines with line questions (numbered choices); else
+  the terminal UI, which falls back to line questions under 40×10. `NO_COLOR` or `--no-color`:
+  no colour anywhere.
+
+### swbctl alone
+
+On a terminal, `swbctl` with no command opens:
+
+- **the setup wizard** when no server is known here: `SB_ADDR` isn't set and nothing answers on
+  `127.0.0.1:7777`;
+- **the home menu** otherwise, under a line about the server (its address, version and machines
+  online): *Chats* (your projects, then `swbctl chats <project-id>`), *Set up a server*, *Add a
+  machine*, *Update the server* (`swbctl server update`), *Help*. Ctrl+C leaves (exit 130).
+
+Without a terminal (or with `CI` or `TERM=dumb`) it prints the [built-in help](#built-in-help).
+swbctl keeps no saved address: the server is `SB_ADDR`, or the one on `127.0.0.1:7777`. There
+is no `swbctl doctor`.
+
 ## Machines
 
 Machines are the computers that run chats. The server's own computer is one, and you can add
-more Linux machines with Docker.
+more Linux machines with Docker. The `machine` noun has two sets of verbs that don't overlap:
+`add`, `list`, `drain`, `resume` and `rm` manage the pool through the server's API; `serve`,
+`check` and `uninstall` run on a machine itself ([below](#this-computer-as-a-machine)).
 
 ### swbctl machine add
 
-<!-- source: cmd/swbctl/main.go:1006-1027, internal/api/machines.go:29-50 -->
+<!-- source: internal/cli, internal/api/machines.go:29-50 -->
 
 ```text
 swbctl machine add <name> [--label L]... [--capacity N]
@@ -1256,18 +1487,25 @@ swbctl machine add gpu-box --label gpu --capacity 8
 
 ### swbctl machine list
 
-<!-- source: cmd/swbctl/main.go:1028-1046, internal/api/machines.go:21-28 -->
+<!-- source: internal/cli, internal/api/machines.go:21-28 -->
 
 ```text
 swbctl machine list
 ```
 
-This calls `GET /api/v1/machines`. It prints one line per machine: the id, name, `online` or
-`offline`, its state (`active` or `draining`), running chats out of its capacity, and its labels.
+This calls `GET /api/v1/machines`. It prints one line per machine: the id, name, `online`,
+`offline` or `outdated`, its state (`active` or `draining`), running chats out of its capacity,
+its labels and `build VERSION` (the build it runs).
+
+A machine is `outdated` when it runs another build or runner than the server's and was told to
+update itself. Instead of the build, the line then says either `runs VERSION: updating itself to
+the server's` (same CPU: it downloads the server's swbctl and restarts) or `runs VERSION on ARCH:
+update it by hand (it can't take this server's binary)` (another CPU: set it up again, or put a
+swbctl built for it in its `~/.local/bin`).
 
 ### swbctl machine drain and swbctl machine resume
 
-<!-- source: cmd/swbctl/main.go:1047-1052, internal/api/machines.go:51-85 -->
+<!-- source: internal/cli, internal/api/machines.go:51-85 -->
 
 ```text
 swbctl machine drain <id>
@@ -1279,7 +1517,7 @@ it takes no new chats. `resume` sets it back to `active`, which also cancels a p
 
 ### swbctl machine rm
 
-<!-- source: cmd/swbctl/main.go:1120-1148, internal/api/machines.go:99-108, internal/core/machines.go:418-425 -->
+<!-- source: internal/cli, internal/api/machines.go:99-108, internal/core/machines.go:418-425 -->
 
 ```text
 swbctl machine rm <id> [--now]
@@ -1295,6 +1533,33 @@ swbctl machine rm "$MACHINE"
 swbctl machine rm "$MACHINE" --now
 ```
 
+### This computer as a machine
+
+<!-- source: internal/daemon/machine.go, internal/machine/agent.go, internal/machine/route.go, internal/machine/uninstall.go -->
+
+```text
+swbctl machine serve [-data DIR] [-run DIR]
+swbctl machine check
+swbctl machine uninstall [-data DIR] [-run DIR]
+```
+
+These run on a pool machine, not through the API. The machine's installer writes a user unit,
+`switchboard-machine.service`, that runs `~/.local/bin/swbctl machine serve` with `SB_SERVER`
+(the server's address), `SB_TOKEN` (the machine's token) and `SB_PLAIN_OK=1` (plain http over a
+mesh is fine) from `~/.config/switchboard-machine/env`.
+
+- `machine serve` is the machine service. `-data` defaults to `~/.local/share/switchboard-machine`
+  (`$XDG_DATA_HOME/switchboard-machine`), `-run` to `$XDG_RUNTIME_DIR/sbm` (`/tmp/sbm-<uid>`). When
+  the server runs another build it downloads the server's swbctl (`GET /machine/v1/binary`),
+  checks it runs, renames it over its own and restarts with the same command line, so the CLI on
+  that computer moves with it. It exits 3 when the server removed it from the pool (the unit
+  doesn't restart on 3), after uninstalling itself.
+- `machine check` says whether this computer can reach `SB_SERVER` the way the service would.
+- `machine uninstall` stops the service and removes what Switchboard put here as a machine: its
+  containers, images, data, token, unit and binary (the binary stays when this computer's own
+  server, `switchboard.service`, runs it too). Docker and the network stay. It's for a machine
+  whose server is gone; removing a machine in the app does the same by itself.
+
 ## Usage
 
 swbctl has no usage command. Token usage and cost are in the desktop app and at
@@ -1304,23 +1569,156 @@ swbctl has no usage command. Token usage and cost are in the desktop app and at
 
 ## Server
 
-swbctl has no server commands. The server's health, version, updates and restart are in the
-desktop app and at these endpoints:
+The server is swbctl too. These run on the server's own computer.
+
+### swbctl serve
+
+<!-- source: internal/daemon/serve.go, internal/daemon/network.go -->
+
+```text
+swbctl serve [-addr 127.0.0.1:7777] [-public-url URL]... [-listen-iface IF]... [-allow-cidr CIDR]...
+             [-allow-tap] [-network KIND] [-data DIR] [-run DIR] [-repo DIR] [-idle-stop 30m]
+```
+
+The control plane, which also runs chats on this computer. A server set up over SSH runs it from
+the user unit `switchboard.service` (`ExecStart=%h/.local/bin/swbctl serve -addr 127.0.0.1:7777
+…`); `make start` runs `bin/swbctl serve` in the background. Every flag is in
+[Environment and flags](environment.md#swbctl-serve). It takes flags only: anything else is a
+usage error (exit 2). An update restarts it with the same command line.
+
+### swbctl restore and swbctl backup-reset
+
+<!-- source: internal/daemon/restore.go -->
+
+```text
+swbctl restore [-data DIR] [-backup NAME|latest] [-force] | -list | -file F.sbbk
+swbctl backup-reset [-data DIR]
+```
+
+`restore` brings a server back from a backup, into an empty data directory (`-force` moves what's
+there aside). Stop the server first (`systemctl --user stop switchboard`). `backup-reset` turns
+backups off and forgets their settings and key, for a lost key. See
+[Back up and restore](../how-to/backup-restore.md).
+
+### swbctl network
+
+<!-- source: internal/cli/server.go, internal/daemon/network.go -->
+
+```text
+swbctl network
+swbctl network check [serve's network flags]
+```
+
+`network` asks the server at `SB_ADDR` (`GET /api/v1/whoami`) how it's reached and prints its
+address and version, the kind of network, each public address and each listener (up or down,
+with the reason), and whether machines can join on that address.
+
+`network check` runs on the server's computer and reaches no server: it says whether `swbctl
+serve` would start with these network flags, and, for each mesh listener, prints `url=…` and
+`sources=…` lines (the setup script reads them). Anything wrong exits 1 with the reason.
+
+### swbctl version
+
+<!-- source: internal/cli/version.go, internal/release/semver.go -->
+
+```text
+swbctl version
+swbctl version --json
+swbctl version --compare A B
+```
+
+- `version` prints this build's version alone on one line, and asks no server. The server's
+  updater, a machine's self-update and the setup script compare that line.
+- `--json` prints the build, the levels it speaks and the release keys it trusts:
+  `{"version":"0.2.0","api":2,"api_min":1,"protocol":3,"setup_schema":1,"go":"…","os":"linux","arch":"amd64","keys":[{"id":"1a2b3c4d5e6f7a8b","status":"current"},…]}`.
+  A key's `id` is the first 16 hex characters of the SHA-256 of its raw public key; its
+  `status` is `current`, `next`, `retired`, or `test` (a dry-run build). `keys` is `[]` in a
+  build that holds only the placeholder, which verifies nothing.
+- `--compare A B` prints `older`, `same` or `newer` (A against B), or `unknown` when either can't
+  be ordered (`dev`, `none`, anything else), and exits 0. Anything but two versions exits 2.
+
+See [Versions and compatibility](versions.md).
+
+### Releases and updates
+
+<!-- source: internal/cli/release.go, internal/cli/update.go, internal/cli/events.go, internal/ui/jsonui, internal/release -->
+
+```text
+swbctl release fetch [--arch amd64|arm64] [--version V|latest] [--from DIR] [--json [--schema 1]]
+swbctl release verify <manifest.json | file> [--all] [--manifest PATH]
+swbctl release verify --update-sig SWBCTL.SIG <swbctl>
+swbctl release sign <manifest.json>
+swbctl self-update [--to V|latest] [--from DIR] [--restart] [--force]
+swbctl server update [--to V|latest] [--from DIR] [--binary FILE] [--json [--schema 1]]
+```
+
+A release is `swbctl-linux-amd64`, `swbctl-linux-arm64`, `contract-fixtures.tar.gz`, and
+`manifest.json` (the version, the commit, the levels, every file's SHA-256 and size) signed by
+`manifest.json.sig` (Ed25519). swbctl trusts the release keys built into it (`version --json`
+lists them) and checks every download against the signed manifest; nothing it downloads is
+used otherwise.
+
+- **`release fetch`** puts release `V` (default: this swbctl's own version; `latest`: the
+  newest) for `--arch` (default: this computer's) into the cache,
+  `~/.cache/switchboard/releases/<V>/linux-<arch>/swbctl`, with `manifest.json`,
+  `manifest.json.sig` and `swbctl.sig` (the two in one file, what a server update uploads) in
+  `<V>/`. It prints those paths. A file already in the cache is checked again, not trusted; this
+  very build is copied rather than downloaded when it is the release asked for. `--from DIR`
+  reads the release's files from a folder (a download you made yourself).
+- **`release verify`** checks `manifest.json`'s signature (`manifest.json.sig` beside it) and
+  every file it lists that lies beside it (`--all`: each must be there). Given any other file,
+  it says which file of which release it is, by its hash (the manifest beside it, or one folder
+  up, or `--manifest`). With `--update-sig`, it checks a swbctl against a `swbctl.sig` (the
+  release's manifest and signature in one file, as a server keeps and serves it): the signature
+  must verify and the file must be that release's binary for this computer's CPU. The machine
+  installer runs it on its first download.
+- **`release sign`** is the release workflow's step: it reads the private key from
+  `SB_RELEASE_KEY` only (PEM, or the base64 of the raw seed), refuses a key this build doesn't
+  trust, and prints one line, the signature in base64. It never prints the key.
+- **`self-update`** and **`server update`**: see [Update the server and app](../how-to/update.md).
+
+**Downloads** come from GitHub's releases of `Sh1d0w/switchboard-core`: first the public
+address without a token, then, while the repository is private, the GitHub API with a token:
+`SB_GITHUB_TOKEN`, else `GH_TOKEN`, else `gh auth token` when `gh` is installed. The token is
+sent to the GitHub API only (the download it redirects to is fetched without it), and never to
+a server or a log. Redirects must stay on https, and a download that sends nothing for 60
+seconds is given up. A download is kept private (`0600`) until it matches the signed manifest;
+what an interrupted one leaves in the cache is removed after an hour.
+
+**`--json`** prints NDJSON on stdout, one event a line, in the shapes of the setup protocol
+(schema 1): `{"type":"hello","schema":1,"swbctl":"0.2.0","command":"release fetch"}`, then
+`{"type":"progress","id":"download"|"upload","done":…,"total":…}`, one `result`
+(`release fetch`: `version`, `arch`, `binary`, `manifest`, `signature`, `update_sig`, `sha256`,
+`size`, `key`, `from`, `levels`; `server update`: `version`, `previous`, `server`, `changed`),
+then `{"type":"done"}`, or `{"type":"error","message":…,"code":1}`. Messages for people go to
+stderr. `--schema N` other than 1 exits 2.
+
+| Error | Meaning |
+|---|---|
+| `this swbctl has no release key built in …` | a build from before the release keys exist (the placeholder): it can't verify anything, so it refuses |
+| `… has no public manifest.json (the repository is private …)` | no token: set `SB_GITHUB_TOKEN` or `GH_TOKEN`, run `gh auth login`, or use `--from DIR` |
+| `the release's signature doesn't verify …` | changed files, or another key |
+| `… doesn't match the signed manifest …` | a download that isn't the release's file: not kept |
+| `this swbctl is a development build (…), which has no release` | pass `--version`/`--to` |
+
+### The server's health and updates
+
+Updates and restarts are in the desktop app and at these endpoints:
 
 - `GET /api/v1/health`
 - `GET /api/v1/whoami`
-- `POST /api/v1/server/update`
+- `PUT /api/v1/server/update/swbctl` (and `/swbctl.sig`), then `POST /api/v1/server/update`
 - `POST /api/v1/server/restart`
 
 ```sh
 curl -s "${SB_ADDR:-http://127.0.0.1:7777}/api/v1/health"
 ```
 
-<!-- source: internal/api/api.go:51-61, internal/api/update.go:217-240 -->
+<!-- source: internal/api/api.go:51-61, internal/api/update.go -->
 
 ## What the live views show
 
-<!-- source: cmd/swbctl/main.go:669-786, cmd/swbctl/main.go:796-806 -->
+<!-- source: internal/cli -->
 
 `log`, `watch`, `--wait` and `project build` print each event as one line, starting with the chat
 id. `warning` and `build` lines start with `project` instead, and build output lines have no
@@ -1355,13 +1753,25 @@ prefix. Events not listed here aren't printed.
 
 ## Command index
 
-<!-- source: cmd/swbctl/main.go:107-376, cmd/swbctl/main.go:378-643, cmd/swbctl/main.go:1001-1078 -->
+<!-- source: internal/cli -->
 
 Every command the program dispatches, with the REST call it makes:
 
 | Command | REST call |
 | --- | --- |
 | `help`, `-h`, `--help` | none |
+| `swbctl` alone, on a terminal | `GET /api/v1/health` (and `GET /api/v1/machines` for the menu's status line), then what the chosen entry runs |
+| `setup server`, `setup server --here` | none (SSH to the target; `--here`: this computer's `/api/v1/health` until it answers) |
+| `setup machine` | none; with `--name N`, on `SB_ADDR`: `GET /api/v1/whoami` (the address for the review), `POST /api/v1/machines` once confirmed, `DELETE /api/v1/machines/{id}?force=1` if the setup then fails |
+| `version` | none |
+| `serve` | none (it is the server) |
+| `machine serve` | the machine protocol under `/machine/v1/` |
+| `machine check` | `GET /api/v1/health` on `SB_SERVER`, the way the machine service connects |
+| `machine uninstall` | none |
+| `restore` | none (the backup storage) |
+| `backup-reset` | none |
+| `network` | `GET /api/v1/whoami` |
+| `network check` | none |
 | `provider add` | `POST /api/v1/providers` |
 | `provider list` | `GET /api/v1/providers` |
 | `provider rm` | `DELETE /api/v1/providers/{id}` |
@@ -1427,4 +1837,4 @@ swbctl advisor off             # none (projects can still choose their own)
 
 A project chooses its own with `swbctl project set <id> --advisor <model-id>|off|default`. See [The advisor](../concepts/advisor.md).
 
-<!-- source: cmd/swbctl/main.go (advisorCmd, projectBody) -->
+<!-- source: internal/cli (advisorCmd, projectBody) -->

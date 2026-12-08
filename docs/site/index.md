@@ -20,7 +20,7 @@ flowchart LR
     app[Desktop app]
     cli[swbctl]
   end
-  subgraph plane[switchboardd: the control plane]
+  subgraph plane[swbctl serve: the control plane]
     db[(SQLite: projects, chats, events, artifacts)]
     mem[Project memory: markdown + git]
     gw[Model gateway: adds API keys]
@@ -35,7 +35,7 @@ flowchart LR
   plane --> c1 & c2 & c3
   gw --> models[Your model server / Anthropic / OpenAI / Google]
 ```
-<!-- source: README.md "How it fits together"; cmd/switchboardd/main.go; internal/core/runtime.go -->
+<!-- source: README.md "How it fits together"; internal/daemon/serve.go; internal/core/runtime.go -->
 
 ## What you get
 

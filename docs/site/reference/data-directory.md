@@ -13,14 +13,14 @@ This page maps every file and folder Switchboard keeps on disk. For each path yo
 |---|---|---|---|
 | Control plane data | `$XDG_DATA_HOME/switchboard` | `~/.local/share/switchboard` | `-data` |
 | Control plane runtime | `$XDG_RUNTIME_DIR/switchboard` | `/tmp/switchboard-<uid>` (from Go's `os.TempDir`, so `$TMPDIR` if set) | `-run` |
-| Machine agent data | `$XDG_DATA_HOME/switchboard-machine` | `~/.local/share/switchboard-machine` | `switchboardd machine -data` |
-| Machine agent runtime | `$XDG_RUNTIME_DIR/sbm` | `/tmp/sbm-<uid>` | `switchboardd machine -run` |
+| Machine agent data | `$XDG_DATA_HOME/switchboard-machine` | `~/.local/share/switchboard-machine` | `swbctl machine serve -data` |
+| Machine agent runtime | `$XDG_RUNTIME_DIR/sbm` | `/tmp/sbm-<uid>` | `swbctl machine serve -run` |
 
 The runtime directory must be short: a socket path like `<run>/t/<chat id>/egress.sock` has to fit in 100 characters, or the server refuses to start ("pass a shorter --run"). Keep it on a tmpfs such as `/run/user/<uid>`, so start secrets never reach a disk.
 
 On start, both directories must be real directories owned by the user running Switchboard. Switchboard refuses one that is a symlink or belongs to someone else (for example a folder another user made in `/tmp` first), and sets both to mode `0700`.
 
-<!-- source: cmd/switchboardd/main.go:38-53, cmd/switchboardd/main.go:81-83, cmd/switchboardd/main.go:164-178, internal/core/engine.go:66-76, internal/core/engine.go:97-110 -->
+<!-- source: internal/daemon/serve.go, internal/core/engine.go:66-76, internal/core/engine.go:97-110 -->
 
 ## Control plane data directory
 
@@ -68,10 +68,10 @@ On start, both directories must be real directories owned by the user running Sw
 ├── git-home/                          empty home for git reaching repositories (none of yours)
 ├── known_hosts                        SSH host keys of repository hosts, trusted on first use
 ├── tmp/                               scratch space for git bundles, emptied on start
-└── update/                            uploaded binaries during a server update
+└── update/                            the uploaded swbctl during a server update
 ```
 
-<!-- source: internal/core/engine.go:66-93, internal/core/engine.go:244-252, internal/core/env.go:334-339, internal/core/skills.go:229-232, internal/core/shadow.go:25-31, internal/core/upstream.go:29-34, internal/core/upstream.go:145-147, internal/core/agentcfg.go:29, internal/core/runtime.go:417-439, internal/core/runtime.go:545, internal/core/assets.go:46-123, internal/core/machinesync.go:93, internal/api/api.go:35, cmd/switchboardd/main.go:71-97 -->
+<!-- source: internal/core/engine.go:66-93, internal/core/engine.go:244-252, internal/core/env.go:334-339, internal/core/skills.go:229-232, internal/core/shadow.go:25-31, internal/core/upstream.go:29-34, internal/core/upstream.go:145-147, internal/core/agentcfg.go:29, internal/core/runtime.go:417-439, internal/core/runtime.go:545, internal/core/assets.go:46-123, internal/core/machinesync.go:93, internal/api/api.go:35, internal/daemon/serve.go -->
 
 ### What each path holds
 
@@ -99,7 +99,7 @@ On start, both directories must be real directories owned by the user running Sw
 | `build/<id>/` | The generated `bootstrap.sh` and `Dockerfile` of the project's last image build. | Control plane | No | No |
 | `registry/` | The image registry: the base image (`sb/base`) and each project's image (`sb/p-<project id>`), compressed, which machines pull. It keeps each repository's current image, and the previous one for an hour after it's replaced; the hourly sweep removes the rest (older builds, deleted projects). About 0.7 GB for the base plus each project's own layer. | Control plane (pushed from its own Docker) | No (never mounted) | No, pushed again when a machine next needs an image |
 | `tmp/` | Bundles and staging folders while repositories are synced, imported or mirrored. Emptied when the server starts. | Control plane | No | No |
-| `update/` | Binaries the app uploads for a server update. Removed when the update finishes. | Control plane | No | No |
+| `update/` | The `swbctl` a client uploads for a server update. Removed when the update finishes, installed or not. | Control plane | No | No |
 | `searxng/settings.yml` | The built-in SearXNG's settings, rendered from the template (with its secret key) when the container starts. Mode `0600`. | Control plane | No (read-only mount in the SearXNG container, never in chats) | No, written again |
 | `searxng/settings.template.yml` | Optional: your copy of `internal/core/searxng/settings.yml`, used instead of the built-in template. | You | No | Yes, if you made one |
 
@@ -107,7 +107,7 @@ A `token` file left by older versions is deleted when the server starts.
 
 A chat's `threads/<id>/` folder goes when its disk is freed: when the chat is archived and checked, or deleted. A project's `projects/<id>/` and `build/<id>/` go when you delete the project.
 
-<!-- source: internal/store/store.go:20-97, internal/store/store.go:134-146, internal/store/vault.go:16-60, internal/core/engine.go:112-123, internal/core/runtime.go:411-440, internal/core/runtime.go:445-466, internal/core/env.go:341-390, internal/core/env.go:460-478, internal/core/upstream.go:1-35, internal/core/upstream.go:145-160, internal/core/runtime.go:538-561, internal/core/agentcfg.go:26-60, internal/core/shadow.go:11-86, internal/core/skills.go:229-260, internal/core/skills.go:356-420, internal/core/base.go:19-24, internal/core/cleanup.go:69-76, internal/core/cleanup.go:352-362, internal/api/update.go:45-150, cmd/switchboardd/main.go:84 -->
+<!-- source: internal/store/store.go:20-97, internal/store/store.go:134-146, internal/store/vault.go:16-60, internal/core/engine.go:112-123, internal/core/runtime.go:411-440, internal/core/runtime.go:445-466, internal/core/env.go:341-390, internal/core/env.go:460-478, internal/core/upstream.go:1-35, internal/core/upstream.go:145-160, internal/core/runtime.go:538-561, internal/core/agentcfg.go:26-60, internal/core/shadow.go:11-86, internal/core/skills.go:229-260, internal/core/skills.go:356-420, internal/core/base.go:19-24, internal/core/cleanup.go:69-76, internal/core/cleanup.go:352-362, internal/api/update.go:45-150, internal/daemon/serve.go -->
 
 ### Keep vault.key with the database
 
@@ -132,17 +132,17 @@ That also means **a database without its key is no use for those credentials**. 
 vault.key doesn't open the stored credentials (was it replaced or lost? restore it from a backup)
 ```
 
-So back up `vault.key` every time you back up `switchboard.db`, and store the two copies apart if you can: anyone who has both can read your keys. Switchboard's own [backups](../how-to/backup-restore.md) include both, inside their own encryption. By hand, stop the server (`make stop`, or `systemctl --user stop switchboardd`) and copy the whole data directory.
+So back up `vault.key` every time you back up `switchboard.db`, and store the two copies apart if you can: anyone who has both can read your keys. Switchboard's own [backups](../how-to/backup-restore.md) include both, inside their own encryption. By hand, stop the server (`make stop`, or `systemctl --user stop switchboard`) and copy the whole data directory.
 
 ### Beside the data directory
 
 | Path | What |
 |---|---|
-| `<data>.lock` | Held while a server or `switchboardd restore` uses the directory: a restore never swaps out a running server's data. |
+| `<data>.lock` | Held while a server or `swbctl restore` uses the directory: a restore never swaps out a running server's data. |
 | `<data>.restoring/` | A restore being prepared: it's checked, then swapped in. An unfinished one is removed when the server next starts. |
 | `<data>.before-restore-<time>/` | What was there before a restore. It's never deleted: remove it when you're sure. |
 
-<!-- source: internal/store/vault.go:16-60, internal/store/vault.go:62-91, cmd/switchboardd/main.go:90-97 -->
+<!-- source: internal/store/vault.go:16-60, internal/store/vault.go:62-91, internal/daemon/serve.go -->
 
 ### What agents can write
 
@@ -190,7 +190,7 @@ Nothing here needs a backup. Chats that keep running while the server is stopped
 
 ## Machine agent directories
 
-A pool machine (`switchboardd machine`) keeps the same kind of layout for the chats it runs. Repositories, upstream copies and memory are copies the control plane syncs to it.
+A pool machine (`swbctl machine serve`) keeps the same kind of layout for the chats it runs. Repositories, upstream copies and memory are copies the control plane syncs to it.
 
 ```text
 ~/.local/share/switchboard-machine/    machine -data
@@ -230,7 +230,7 @@ The machine's installer also writes:
 
 | Path | Holds |
 |---|---|
-| `~/.local/bin/switchboardd` | The agent binary, downloaded from the control plane. Updates are written beside it as `switchboardd.new`, then renamed over it. |
+| `~/.local/bin/swbctl` | The machine's binary (the machine service and the CLI), downloaded from the control plane. Updates are written beside it as `swbctl.new`, then renamed over it. |
 | `~/.config/switchboard-machine/env` | `SB_SERVER` and `SB_TOKEN`, mode `0600`, in a `0700` folder. **Keep it private**: the token lets this machine take chats. |
 | `~/.config/systemd/user/switchboard-machine.service` | The user service (see the [environment page](./environment.md#systemd-services)). |
 
@@ -244,8 +244,8 @@ Back up nothing on a machine: what matters is on the control plane, which syncs 
 
 | File | Holds |
 |---|---|
-| `switchboardd.pid` | The running server's process id. `make stop` and `make status` read it. |
-| `switchboardd.log` | The server's output. `make logs` follows it. |
+| `switchboard.pid` | The running server's process id. `make stop` and `make status` read it. |
+| `switchboard.log` | The server's output. `make logs` follows it. |
 
 <!-- source: Makefile:3-5, Makefile:24-55 -->
 
@@ -263,9 +263,9 @@ With neither `server` nor `local` (and no `SB_ADDR`), the app shows the welcome 
 
 When the app sets up a server or machine over SSH, it copies the server bundle to `~/.cache/switchboard-setup` on that computer and the setup script removes the folder when it's done.
 
-The packaged app installs the server as `/usr/bin/switchboardd` and `/usr/bin/swbctl`. Setting up a server over SSH installs both in `~/.local/bin` there instead. A server update leaves the previous server next to the new one as `switchboardd.old`, so you can go back by hand.
+Setting up a server over SSH installs one binary, `~/.local/bin/swbctl`, there. Beside it: `swbctl.sig` (the release's signed manifest, served to machines), and after an update the previous build as `swbctl.prev` until the new one answers its `/health`, then as `swbctl.old` (each with its `.sig`; `swbctl.trial` marks an update on trial; `swbctl.lock` is held while an update of it runs, so two can't run at once), so you can go back by hand. The packaged app still installs the older pair, `/usr/bin/switchboardd` and `/usr/bin/swbctl`, until the app moves onto the single binary.
 
-<!-- source: clients/desktop/src/main.cpp:31-33, clients/desktop/src/prefs.cpp, clients/desktop/src/backend.cpp:49-63, clients/desktop/src/backend.cpp:97-103, clients/desktop/src/backend.cpp:140-155, clients/desktop/src/backend.cpp:217-300, clients/desktop/src/backend.cpp:1069-1072, clients/desktop/src/backend.cpp:1228-1250, clients/desktop/src/hostsetup.cpp:10, scripts/setup-host.sh:131-142, scripts/setup-host.sh:188, clients/desktop/pkgbuild/PKGBUILD:24-33, internal/api/update.go:153-162 -->
+<!-- source: clients/desktop/src/main.cpp:31-33, clients/desktop/src/prefs.cpp, clients/desktop/src/backend.cpp:49-63, clients/desktop/src/backend.cpp:97-103, clients/desktop/src/backend.cpp:140-155, clients/desktop/src/backend.cpp:217-300, clients/desktop/src/backend.cpp:1069-1072, clients/desktop/src/backend.cpp:1228-1250, clients/desktop/src/hostsetup.cpp:10, internal/setup/setup-host.sh, internal/setup/setup-host.sh, clients/desktop/pkgbuild/PKGBUILD:24-33, internal/api/update.go (apply) -->
 
 ## Outside the file system: Docker
 

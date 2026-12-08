@@ -110,6 +110,6 @@ swbctl watch <project-id>        # live activity
 swbctl stop <chat-id> --tree
 ```
 
-<!-- source: cmd/swbctl/main.go:50-59 -->
+<!-- source: internal/cli -->
 
 Next, learn how it all fits: [Projects, the coordinator and agents](../concepts/projects-and-agents.md).

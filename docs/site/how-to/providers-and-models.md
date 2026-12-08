@@ -54,15 +54,15 @@ agents' model list). A server that had two providers with the same name renamed 
 ## Add one from the terminal
 
 ```sh
-swbctl provider add box http://box:8000/v1 --key "$BOX_KEY"
-swbctl provider add claude --kind anthropic --key "$ANTHROPIC_API_KEY"
-swbctl provider add gpt --kind openai --key "$OPENAI_API_KEY"
-swbctl provider add gemini --kind google --key "$GEMINI_API_KEY"
+swbctl provider add box http://box:8000/v1          # asks for the key (Enter: none)
+swbctl provider add claude --kind anthropic         # asks for the key, without echo
+printenv OPENAI_API_KEY | swbctl provider add gpt --kind openai --key-stdin
+printenv GEMINI_API_KEY | swbctl provider add gemini --kind google --key-stdin
 swbctl provider list
 swbctl models
 ```
 
-<!-- source: cmd/swbctl/main.go:37-40,430-470 -->
+<!-- source: internal/cli -->
 
 **The server makes the calls**, not your laptop. Give an address the control plane can reach,
 for example a model server on another tailnet machine served on its tailnet address, ideally
@@ -158,7 +158,7 @@ without one, nothing is sent and the vendor's or the server's default holds.
 
 From the terminal: `swbctl effort <chat-id> <level|default>`.
 
-<!-- source: internal/core/runtime.go:1033-1105 (setModel, handoffBrief); internal/core/effort.go (effortFor, selfHostedEfforts); internal/core/shape.go (shapeBody); internal/core/kinds.go (selfHostedEfforts); cmd/swbctl/main.go:235-239 -->
+<!-- source: internal/core/runtime.go:1033-1105 (setModel, handoffBrief); internal/core/effort.go (effortFor, selfHostedEfforts); internal/core/shape.go (shapeBody); internal/core/kinds.go (selfHostedEfforts); internal/cli -->
 
 ## The model agents start on
 

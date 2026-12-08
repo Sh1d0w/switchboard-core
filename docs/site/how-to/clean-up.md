@@ -40,7 +40,7 @@ Deleting removes branches, transcripts, the artifacts those chats made and attac
 nothing else uses. It can't be undone. Anything already pushed to GitHub or GitLab stays
 there.
 
-<!-- source: clients/desktop/src/Sidebar.qml:340-460; cmd/swbctl/main.go ("rm") -->
+<!-- source: clients/desktop/src/Sidebar.qml:340-460; internal/cli ("rm") -->
 
 ## Delete old chats automatically
 

@@ -211,7 +211,7 @@ Ctrl+K picks a model, Ctrl+Shift+H opens the Dashboard, `/` runs a skill, and F1
 
 ## Install
 
-Switchboard has two parts: the **desktop app** on your computer, and the **server** (`switchboardd`) wherever your projects should live. The app can set the server up for you.
+Switchboard has two parts: the **desktop app** on your computer, and the **server** (`swbctl serve`) wherever your projects should live. The app can set the server up for you.
 
 **You need:** Arch Linux or [Omarchy](https://omarchy.org) for the app · a Linux box with systemd for the server (x86-64 or arm64; the setup installs Docker and the rest) · a model: your own OpenAI-compatible endpoint, or an Anthropic, OpenAI, Google or OpenRouter key.
 
@@ -229,7 +229,7 @@ Switchboard is now in your app launcher. On first launch it asks **where it shou
 The quickest way to try it. Your projects live on this machine; only this machine can use it.
 
 1. Install Docker if you don't have it: `sudo pacman -S docker && sudo systemctl enable --now docker`, and add yourself to the `docker` group.
-2. In the app choose **On this computer → Start it here**. It runs `switchboardd` as a systemd user service on `127.0.0.1:7777`, starting with every login.
+2. In the app choose **On this computer → Start it here**. It runs the packaged server (still `switchboardd` in the desktop package) as a systemd user service on `127.0.0.1:7777`, starting with every login.
 3. Add a model, create a project from your repositories, and send your first message.
 
 Want your phone in later? Put the same machine on a mesh (below) and tell the server its address:
@@ -252,7 +252,7 @@ An always-on box, so agents keep working while your laptop sleeps, reachable fro
    | **Other mesh**: WireGuard, NetBird, ZeroTier, Nebula | the mesh interface on the server (`wg0`, `wt0`, `zt…`, `nebula1`) | `http://<mesh address>:7777` |
    | **SSH tunnel** | nothing more | `http://127.0.0.1:7778` through `ssh -L` |
 
-2. Press **Set it up**. Over SSH, with your own keys, the app installs what's missing (Docker, Tailscale), installs `switchboardd` as a systemd user service, and makes it reachable on that network only. It asks for your sudo password if it needs one (not kept), and opens the browser if the server must join your tailnet.
+2. Press **Set it up**. Over SSH, with your own keys, the app installs what's missing (Docker, Tailscale), installs `swbctl` and runs `swbctl serve` as the systemd user service `switchboard`, and makes it reachable on that network only. It asks for your sudo password if it needs one (not kept), and opens the browser if the server must join your tailnet.
 3. When it says **All set**, the app connects. Add a model and a project, and you're running.
 
 <details>
@@ -288,7 +288,7 @@ Check the server from anywhere on the mesh with `curl https://<server>.<tailnet>
 Requirements: Go 1.26+, Docker with buildx, and a model endpoint.
 
 ```sh
-make start      # build and start switchboardd in the background (127.0.0.1:7777)
+make start      # build bin/swbctl and run `swbctl serve` in the background (127.0.0.1:7777)
 make app        # run the desktop app
 make stop       # stop the daemon (chat containers keep running and reconnect)
 ```
@@ -316,7 +316,7 @@ flowchart LR
         A["Android app"]
         C["swbctl"]
     end
-    subgraph server["switchboardd · your server"]
+    subgraph server["swbctl serve · your server"]
         API["REST + live events"]
         GW["Model gateway<br/>(adds the keys)"]
         EG["Egress proxy<br/>(network policy)"]
@@ -334,7 +334,7 @@ flowchart LR
     GW --> M
 ```
 
-- **`switchboardd`** (Go) holds projects, chats, memory, keys and the image registry. It's the only thing your devices talk to.
+- **The server, `swbctl serve`** (Go), holds projects, chats, memory, keys and the image registry. It's the only thing your devices talk to.
 - **Every chat is a container** started with `--network none`, on its own git branch, running [OpenCode](https://opencode.ai) under Switchboard's runner. It reaches the model, the web and its tools only through the server's sockets.
 - **Machines** pull the project's image from the server and run chats. The server decides where each chat runs and keeps it there.
 - **Clients** use one REST + SSE API: the Qt 6 desktop app, the [Android app](https://github.com/Sh1d0w/switchboard-android) and `swbctl`.
@@ -346,7 +346,8 @@ flowchart LR
 
 | Path | What's there |
 |---|---|
-| `cmd/switchboardd`, `internal/core`, `internal/store`, `internal/api` | the Go control plane |
+| `cmd/swbctl`, `internal/cli`, `internal/daemon` | the one binary: the server (`swbctl serve`), a pool machine (`swbctl machine serve`) and the CLI |
+| `internal/core`, `internal/store`, `internal/api` | the Go control plane |
 | `internal/core/prompts/` | the instructions every coordinator and agent gets |
 | `runner/` | what runs inside every chat container (no npm dependencies) |
 | `images/base/` | the base image; each project adds its own bootstrap layer |

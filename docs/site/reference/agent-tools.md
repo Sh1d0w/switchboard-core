@@ -9,7 +9,7 @@ Every agent in Switchboard runs OpenCode inside its chat's container. Next to Op
 
 ## How the tools reach an agent
 
-The tools are defined and run by the control plane (`switchboardd`). Inside the container, a small stdio MCP server (`runner/mcp.ts`) only bridges them:
+The tools are defined and run by the control plane (`swbctl serve`). Inside the container, a small stdio MCP server (`runner/mcp.ts`) only bridges them:
 
 - On `tools/list` it asks the control plane, over the chat's control socket (`/sb/sock/ctl.sock`), for the tools this chat may use (`GET /tools`). Each chat gets its own list, so a tool that isn't allowed is simply missing.
 - On `tools/call` it forwards the name and arguments (`POST /tool`). The control plane checks again that the tool is allowed for this chat, runs it, and returns text. A failure comes back as text starting with `Error:` and is flagged as an error to the agent.

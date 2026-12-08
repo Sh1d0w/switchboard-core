@@ -16,13 +16,13 @@ conversation, the project's memory, documents the agents write, and what they ch
 
 | Piece | What it is | Where it runs |
 |---|---|---|
-| **`switchboardd`**, the control plane (also "the server") | A Go program that holds your projects, chats, API keys, memory and settings, and starts the agents. One binary with two modes. | An always-on Linux box, or your own computer |
+| **The control plane** (also "the server"), `swbctl serve` | A Go program that holds your projects, chats, API keys, memory and settings, and starts the agents. Switchboard is one binary, `swbctl`: the server, a pool machine (`swbctl machine serve`) and the command-line client. | An always-on Linux box, or your own computer |
 | **Machines** | Linux computers with Docker that run chat containers. The control plane's own computer is the first ("This machine"). | Your tailnet or mesh |
 | **Chat containers** | One Docker container per chat, with the agent harness (OpenCode) and Switchboard's runner inside. | On a machine |
 | **The desktop app** | A Qt/QML app for Omarchy/Arch. A client only: it shows what the server holds. | Your computer |
-| **`swbctl`** | A command-line client for the same API. | Anywhere that reaches the server |
+| **`swbctl`** | The same binary as a command-line client for the same API. | Anywhere that reaches the server |
 
-<!-- source: cmd/switchboardd/main.go:1-3,29-37; README.md "How it fits together"; images/base/Dockerfile -->
+<!-- source: internal/daemon/serve.go; README.md "How it fits together"; images/base/Dockerfile -->
 
 ```mermaid
 flowchart TB
@@ -30,7 +30,7 @@ flowchart TB
     app[Desktop app]
     cli[swbctl]
   end
-  subgraph cp[Control plane: switchboardd on 127.0.0.1:7777]
+  subgraph cp[Control plane: swbctl serve on 127.0.0.1:7777]
     api[REST API + SSE event stream]
     store[(SQLite: projects, chats, events, mailbox, artifacts)]
     mem[projects/ID/memory: markdown + git]
@@ -84,7 +84,7 @@ that can reach it may use it, so reaching it is the security boundary. See
 [Choose the server's network](../how-to/networks.md) and
 [Security model](../concepts/security-model.md).
 
-<!-- source: cmd/switchboardd/main.go:47-60; docs/plan.html summary; internal/api (HostGuard) -->
+<!-- source: internal/daemon/serve.go; docs/plan.html summary; internal/api (HostGuard) -->
 
 ## How work flows
 

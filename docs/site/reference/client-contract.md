@@ -109,8 +109,27 @@ Until the client is connected and has at least one provider and one project, the
 
 | Call | Answer |
 |---|---|
-| `GET /api/v1/health` | `{"ok": true, "mode": "local", "version": "<build>", "api": <n>, "time": "<RFC 3339>"}` |
-| `GET /api/v1/whoami` | `{"version", "api", "arch", "updatable", "restartable", "url", "network"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, and how it's reached (below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it) |
+| `GET /api/v1/health` | `{"ok": true, "mode": "local", "version": "<build>", "api": <n>, "api_min": <n>, "time": "<RFC 3339>"}` |
+| `GET /api/v1/whoami` | `{"version", "api", "api_min", "arch", "updatable", "restartable", "url", "network"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, and how it's reached (below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it). `api_min` is the oldest client level the server still serves (`core.APIMin`; missing from servers older than it: treat it as equal to `api`) |
+
+Every API response also carries `Switchboard-Api: <api_min>-<api>` (today `1-2`), the host
+guard's `421 unknown host` included. A client may send `Switchboard-Client-Api: <its level>` on
+every request, streams included. When it does and its level is below `api_min`, the server
+answers `426 Upgrade Required` with
+`{"error": "this app is too old for this server (it speaks level N; the server needs M or newer): update the app"}`.
+`GET` and `HEAD` on `/health` and `/whoami` still answer such a client, so it can show both
+versions (other methods on them don't). `/machine/…` never answers 426: machines are matched by
+`protocol` and build. Without the header (or with a value that isn't a whole number) the request
+is served as before. The desktop and Android apps don't send it yet. See
+[Versions and compatibility](versions.md).
+
+`version` is SemVer from 0.2.0 on: `0.2.0`, `0.2.1-dev.5+g1a2b3c4[.dirty]`,
+`0.3.0-rc.1.dev.2+g…`; servers from before the split say `0.1.0.r976.g97a78e4`. A client must not
+order versions across repositories: compare `api`/`api_min` ([versions.md](versions.md)).
+`swbctl setup --json` starts with `{"type":"hello","schema":1,…}`; an app sends `--schema` with
+the schema it reads and swbctl refuses another (exit 2): see the
+[setup protocol](setup-protocol.md). `swbctl version --json` lists the release keys it trusts
+(`keys`: id and status), and a key may carry `"dry_run": true` (a test key, never in a release).
 
 `network` is read-only (the network changes only from the server's shell, never through the
 API). Show it in the client's server screen (desktop: **Settings → Server → Network**):
@@ -167,7 +186,7 @@ What the desktop offers (`serverUpdate`):
 
 `update`, `restart` and `app-older` also show a banner at the foot of the sidebar that opens Settings → Server.
 
-- **Update server** uploads the server binaries the desktop carries for the server's `arch` (`PUT /server/update/switchboardd`, then the CLI `swbctl` as `PUT /server/update/sbctl`, its old name, which servers from before the rename require and newer ones install as `swbctl`; raw bytes, 10 min timeout), sends `POST /server/update {"version": "<app version>"}`, then polls `/health` once a second, up to 90 times, until it reports that version. A client that doesn't carry server binaries has nothing to upload.
+- **Update server** uploads the server binaries the desktop carries for the server's `arch` (`PUT /server/update/switchboardd`, then the CLI `swbctl` as `PUT /server/update/sbctl`, its old name; raw bytes, 10 min timeout), sends `POST /server/update {"version": "<app version>"}`, then polls `/health` once a second, up to 90 times, until it reports that version. A client that doesn't carry server binaries has nothing to upload. A server on the single binary (`swbctl`) takes one upload, `PUT /server/update/swbctl`, and refuses `switchboardd` and `sbctl` with "this app is older than the server: update the app"; the desktop moves to that in M5 of the split. A release-build server (its version is SemVer with no `dev` pre-release identifier) installs only a signed release: upload the release's `swbctl.sig` too (`PUT /server/update/swbctl.sig`, at most 1 MB): JSON `{"manifest": "<base64 of the release's manifest.json bytes>", "signature": "<the release's manifest.json.sig line>"}`. `POST /server/update` checks it **before it runs the upload**: Ed25519 by a key this server trusts, the manifest names `{version}`, and the upload's SHA-256 and size are the manifest's `linux/<arch>` asset. Otherwise 400 with `{"error": "this server is a release build (…), so it installs only a signed release: …"}`, `"the signed manifest is release X, not Y"` or `"the uploaded swbctl isn't release Y's for linux/<arch> (…)"`. Such a server also refuses a signed release older than itself, and any update when its own version can't be ordered (the error contains "older than this server": an update never goes back through the API). A development build (`dev`, or SemVer with a `dev` pre-release identifier) takes any upload, as before. The desktop's bundled swbctl comes with its `swbctl.sig` from M5 on; `swbctl server update` uploads both today.
 - **Restart server** sends `POST /server/restart`, waits 1.5 s, then polls `/health` once a second, up to 60 times.
 
 The Android app is built from its own repository, so its `r` number says nothing about the server's. It compares the client API level instead: its own (`SERVER_API` in `core`) with the server's `api`. Either missing (an older server): no comparison. Equal: `same` ("Compatible with this server"). The app's lower: `app-older` (the same "This app is older than the server" notice, in the sidebar and Settings → Server). The app's higher: `server-older`.
@@ -179,15 +198,15 @@ The API levels so far:
 | 1 | 2026-11-30 | (the first level) |
 | 2 | 2026-12-08 | `@model` in a chat other than the coordinator asks a **consult agent** instead of switching the chat's model (no `handoff` for it): threads carry `consult` (`handover`, `working`, `ended`); the events `consult`, `consult_ack`, `consult_changes`, `consult_freed`; `POST /threads/{id}/end-consult`; an ended consult refuses messages and un-archiving. See [Consult agents](#consult-agents). |
 
-<!-- source: clients/desktop/src/backend.cpp:358-491; clients/desktop/src/backend.h:103-115; clients/desktop/src/ServerPane.qml:81-114; clients/desktop/src/Sidebar.qml:95-115; scripts/version.sh; internal/api/update.go:217-243 -->
+<!-- source: clients/desktop/src/backend.cpp:358-491; clients/desktop/src/backend.h:103-115; clients/desktop/src/ServerPane.qml:81-114; clients/desktop/src/Sidebar.qml:95-115; scripts/version.sh; internal/api/update.go; internal/api/compat.go; docs/site/reference/versions.md -->
 
 ### No tokens, on purpose
 
 The API has no accounts, passwords or tokens. The server listens on `127.0.0.1:7777` by default; other devices reach it only over the user's private mesh: through `tailscale serve` (HTTPS, tailnet only), or a listener bound to a mesh interface (Headscale without certificates, WireGuard, NetBird, ZeroTier, Nebula: plain `http` to the server's mesh address, which the mesh encrypts), or an SSH tunnel to its loopback port. Everything that can reach it is one of your own devices, so everything that reaches it may use and manage it. Agents can't reach it: their containers have no network, and their egress proxy refuses local, tailnet and mesh addresses. A mobile client doesn't open SSH tunnels.
 
-So a client sends no `Authorization` header. The one exception is not a client concern: pool machines use an `sbm_` token on `/machine/v1/`.
+So a client sends no `Authorization` header. The one exception is not a client concern: pool machines use an `sbm_` token on `/machine/v1/`. There, `GET /machine/v1/binary` serves the program the server **runs** (`/proc/self/exe`), even after the file at its path was replaced without a restart, and `GET /machine/v1/binary.sig` the release's `{"manifest": "<base64>", "signature": "<line>"}` for it (`404` when it has none). A machine that isn't a development build takes that binary only when it verifies against the signature (no version floor for machines); the machine installer checks its first download the same way (hash and size, then `swbctl release verify --update-sig`), keeps `swbctl.sig`, and warns when a non-development build comes unsigned. A machine's build matches the control plane's exactly (`core.SameBuild`), unless the control plane is a development build.
 
-<!-- source: internal/api/api.go (API.guard); cmd/switchboardd/network.go (netFlags.network); internal/api/machines.go (GET /machine/v1/binary); internal/core/machineapi.go -->
+<!-- source: internal/api/api.go (API.guard); internal/daemon/network.go (netFlags.network); internal/api/machines.go (GET /machine/v1/binary); internal/core/machineapi.go -->
 
 ### The cross-site guard
 
@@ -202,7 +221,7 @@ What this means for a mobile client:
 - **Must not:** send an `Origin` header on writes, unless it is exactly the server's public URL. Must not send `Sec-Fetch-Site: cross-site` or `same-site`. A native HTTP stack (OkHttp, `HttpURLConnection`) sends neither. A WebView calling the API from page JavaScript would, and its writes would be refused: call the API from native code.
 - `Sec-Fetch-Site: same-origin` or `none` is accepted.
 
-<!-- source: internal/api/network.go (Network.HostGuard, hostAllowed, ownOrigin); internal/api/api.go (API.guard); cmd/switchboardd/main.go (http.Server) -->
+<!-- source: internal/api/network.go (Network.HostGuard, hostAllowed, ownOrigin); internal/api/api.go (API.guard); internal/daemon/serve.go (http.Server) -->
 
 ### Protections the client must keep
 
@@ -459,7 +478,7 @@ curl -s -X POST $S/api/v1/inbox/ib_1a2b3c4d5e/answer -H 'Content-Type: applicati
 | Feature | Calls | Notes |
 |---|---|---|
 | Health and version | `GET /health`, `GET /whoami` | Section 1 |
-| Update the server | `PUT /server/update/{file}` (`switchboardd`, `swbctl`, or `sbctl` for the CLI under its old name; raw bytes, 512 MB max), `POST /server/update` `{version}` (202), `POST /server/restart` (202) | Desktop only in practice: it carries the binaries |
+| Update the server | `PUT /server/update/swbctl`, and `PUT /server/update/swbctl.sig` for a release-build server (raw bytes, 512 MB max, 1 MB for the signature; `switchboardd` and `sbctl`, an older app's uploads, are refused with "this app is older than the server: update the app"; any other name with 400 "an update carries swbctl (and its release's swbctl.sig) only"), `POST /server/update` `{version}` (202; 400 when the signature doesn't fit, or for a release older than a release-build server), `POST /server/restart` (202) | The desktop (until M5 it still uploads `switchboardd` and `sbctl`) and `swbctl server update` |
 | Live events | `GET /stream`, `GET /last_event` | Section 2 |
 | Project events (unused by desktop) | `GET /projects/{id}/events?since=`, `GET /projects/{id}/last_event` | |
 | Sidebar | `GET /projects`, `GET /threads` (all chats, with `pending`), `GET /inbox`, `GET /pending-spawns`, `DELETE /pending-spawns/{id}` | Pending spawns: section 4, "The sidebar" |
@@ -501,7 +520,7 @@ curl -s -X POST $S/api/v1/inbox/ib_1a2b3c4d5e/answer -H 'Content-Type: applicati
 | Usage | `GET /usage?days=` (1 to 366, default 30) | Settings → Usage |
 | Archive retention | `GET /settings/retention` → `{days}`, `PUT /settings/retention` `{days}` | Section 4 |
 | Git connections | `GET /connections`, `POST /connections/github` `{name}` → `{url}`, `POST /connections/github/token` `{name, token}`, `POST /connections/gitlab` `{base_url, token}`, `PATCH /connections/{id}` `{name}` and/or `{token}`, `GET /connections/{id}/repos?q=`, `DELETE /connections/{id}` | GitHub App setup finishes in the browser; several named accounts; a token connection shows its expiry (`expires` absent: never) and offers Replace token |
-| Machines | `GET /machines`, `POST /machines` `{name, labels, capacity}` → `{machine, token, install, server, plain_ok}`, `PATCH /machines/{id}` `{name, labels, capacity, state}`, `DELETE /machines/{id}`, `?force=1`, `GET /machines/{id}/usage` (503 when not available), `GET /machines/{id}/storage[?refresh=1]` (503 not available, 409 machine too old: "update this machine"), `POST /machines/{id}/storage/clean` `{kind, id}` → `{freed, done}` (409 `{error}`: not offered now, with the reason); see the REST reference. Read the storage on opening its tab, after a clean-up and on the user's refresh, never on a timer (a scan walks the machine's files); show a disabled button's `why_not` on hover, a clean-up's cost in its confirmation (the desktop words it from `kind`, `current` and `pulled`; the `note` on hover). An image with `current_unknown` shows as unknown, not earlier. A clean-up answer whose `done` says it is still running on the machine isn't an error; with `freed` 0 show `done` alone. Wait about 11 minutes for a clean-up (a tidy may take 10 before the server answers); past that, say it is still running on the machine. A new reading disarms an armed clean-up (rows move), and buttons wait while one is read. When the storage can't be read, still offer Tidy now (it needs no reading), except for the 409 "update this machine". A machine's `disk` `{free, total, low}` shows in the list | Settings → Machines → ⓘ → Usage / Storage |
+| Machines | `GET /machines`, `POST /machines` `{name, labels, capacity}` → `{machine, token, install, server, plain_ok}`, `PATCH /machines/{id}` `{name, labels, capacity, state}`, `DELETE /machines/{id}`, `?force=1`, `GET /machines/{id}/usage` (503 when not available), `GET /machines/{id}/storage[?refresh=1]` (503 not available, 409 machine too old: "update this machine"), `POST /machines/{id}/storage/clean` `{kind, id}` → `{freed, done}` (409 `{error}`: not offered now, with the reason); see the REST reference. Read the storage on opening its tab, after a clean-up and on the user's refresh, never on a timer (a scan walks the machine's files); show a disabled button's `why_not` on hover, a clean-up's cost in its confirmation (the desktop words it from `kind`, `current` and `pulled`; the `note` on hover). An image with `current_unknown` shows as unknown, not earlier. A clean-up answer whose `done` says it is still running on the machine isn't an error; with `freed` 0 show `done` alone. Wait about 11 minutes for a clean-up (a tidy may take 10 before the server answers); past that, say it is still running on the machine. A new reading disarms an armed clean-up (rows move), and buttons wait while one is read. When the storage can't be read, still offer Tidy now (it needs no reading), except for the 409 "update this machine". A machine's `outdated` `{build, arch, self_update, since}` (absent while it fits) means its hello is refused for another build or runner: show it as outdated, with "updating itself" when `self_update` is true and "update it by hand" (another CPU) when false. `outdated` is kept in memory: it clears on a fitting hello, 15 minutes after the machine's last refused hello (it then shows `online: false`), and is absent after a server restart until the machine's next hello. A machine's `disk` `{free, total, low}` shows in the list | Settings → Machines → ⓘ → Usage / Storage |
 
 <!-- source: internal/api/api.go:51-658; internal/api/artifacts.go:15-104; internal/api/machines.go:20-108; internal/api/update.go:217-243; clients/desktop/src/backend.cpp:610-641, 826-861, 972-982, 1080-1154; clients/desktop/src/ChangesView.qml:5-46; clients/desktop/src/MemoryView.qml:23-83; clients/desktop/src/ProjectDialog.qml; clients/desktop/src/ModelsPane.qml:36-45, 99-225; clients/desktop/src/UsagePane.qml:16-18; clients/desktop/src/GitConnections.qml:23, 210, 257, 379; clients/desktop/src/MachinesPane.qml:23-59, 159-166; internal/api/skills.go:10-79; internal/core/cleanup.go:205 -->
 

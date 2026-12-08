@@ -66,7 +66,7 @@ swbctl inbox
 swbctl approve <inbox-id>      # or: swbctl deny <inbox-id>
 ```
 
-<!-- source: internal/core/tools.go:376-393; cmd/swbctl/main.go:338-368 -->
+<!-- source: internal/core/tools.go:376-393; internal/cli -->
 
 ## What gets pushed, and how
 

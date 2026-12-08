@@ -39,7 +39,7 @@ swbctl models --test <model-id>
 The server makes the calls, so give an address the **server** can reach, not one that only
 works from your laptop. More in [Add providers and models](../how-to/providers-and-models.md).
 
-<!-- source: clients/desktop/src/ModelsPane.qml:17-24,47-157; internal/core/providers.go:78-82; cmd/swbctl/main.go:37-40 -->
+<!-- source: clients/desktop/src/ModelsPane.qml:17-24,47-157; internal/core/providers.go:78-82; internal/cli -->
 
 ## 2. Create the project
 
@@ -81,10 +81,10 @@ swbctl project create calc \
   --repo api=https://github.com/you/api.git \
   --bootstrap-file bootstrap.sh \
   --network restricted --allow @go,@github
-swbctl project secret <project-id> DATABASE_URL 'postgres://…' --scope chat
+swbctl project secret <project-id> DATABASE_URL --scope chat   # asks for the value
 ```
 
-<!-- source: cmd/swbctl/main.go:41-49 -->
+<!-- source: internal/cli -->
 
 ## What happens behind the scenes
 

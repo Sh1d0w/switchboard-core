@@ -30,7 +30,7 @@ what leaves it is guarded.
 The runner (Switchboard's code inside the container) is mounted read-only, not baked in, so
 it updates without rebuilding images.
 
-<!-- source: images/base/Dockerfile; internal/core/images.go:15-159; internal/core/env.go:97-123; cmd/switchboardd/main.go:104-111 -->
+<!-- source: images/base/Dockerfile; internal/core/images.go:15-159; internal/core/env.go:97-123; internal/daemon/serve.go -->
 
 ### Built once, on the server
 
@@ -56,7 +56,7 @@ names both by digest. The machine pulls them, and Docker fetches only the layers
   an x86-64 machine) can't run the server's images. It builds its own, as before, and
   receives the project's build secrets for that.
 
-The registry is part of `switchboardd` itself; its data is in `<data>/registry`. Machines
+The registry is part of the server (`swbctl serve`) itself; its data is in `<data>/registry`. Machines
 read it with their machine token: the base image, and a project's image only while a chat of
 that project lives on that machine. Only the control plane pushes to it. See
 [Security model → Pool machines](security-model.md#pool-machines).
@@ -202,7 +202,7 @@ stateDiagram-v2
 
 | Rule | Value |
 |---|---|
-| A chat container stops after being idle | 30 minutes (`switchboardd -idle-stop`) |
+| A chat container stops after being idle | 30 minutes (`swbctl serve -idle-stop`) |
 | An agent that has reported stops after being idle | 2 minutes |
 | Lean coordinators kept warm | the 3 most recently used, for up to 2 hours idle (on a machine that takes chats) |
 | An idle coordinator holds about | 600 MB |
@@ -234,4 +234,4 @@ its own data directory path.
 
 <!-- source: internal/core/containers.go (owns, legacyHost, hostChats); internal/core/cleanup.go (removeStrayContainers); internal/machine/agent.go (hostLabel, pairingInstance) -->
 
-<!-- source: cmd/switchboardd/main.go:53,147; internal/core/runtime.go:781-922 (Reconcile, warmChats, reconcileOne) -->
+<!-- source: internal/daemon/serve.go; internal/core/runtime.go:781-922 (Reconcile, warmChats, reconcileOne) -->

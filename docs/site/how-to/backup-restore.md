@@ -55,7 +55,7 @@ restore.
   export SB_BACKUP_ENDPOINT=… SB_BACKUP_BUCKET=… SB_BACKUP_PREFIX=… \
          SB_BACKUP_ACCESS_KEY=… SB_BACKUP_SECRET_KEY=…
   read -rs SB_BACKUP_KEY && export SB_BACKUP_KEY
-  switchboardd restore            # the latest backup, into the default data directory
+  swbctl restore                  # the latest backup, into the default data directory
   ```
 
 - **After a restore:**
@@ -85,7 +85,7 @@ flowchart LR
 ## Without the backup feature
 
 You can also copy the data directory by hand, with the server stopped
-(`systemctl --user stop switchboardd`). Always include `vault.key`: without it, the
+(`systemctl --user stop switchboard`). Always include `vault.key`: without it, the
 database's secrets can't be read. Keep such a copy as private as the server: together, the
 two files reveal every secret.
 

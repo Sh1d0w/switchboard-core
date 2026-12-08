@@ -19,7 +19,7 @@ swbctl project set <project-id> --env GOFLAGS=-mod=mod --env NODE_ENV=test
 
 `--env` replaces the whole list, so pass every variable each time.
 
-<!-- source: internal/core/runtime.go:364-368,396-401; cmd/swbctl/main.go (set flags) -->
+<!-- source: internal/core/runtime.go:364-368,396-401; internal/cli (set flags) -->
 
 ## Secrets
 
@@ -34,10 +34,14 @@ secret has a **scope** that decides who can read it:
 | **Build** | Only the [bootstrap script](bootstrap-script.md#secrets-in-the-build), as a BuildKit secret at `/run/secrets/NAME`, on the control plane where images are built (never sent to machines, except one with another kind of CPU than the server, which builds its own) | Private registry tokens |
 
 ```sh
-swbctl project secret <project-id> STRIPE_TEST_KEY 'sk_test_…' --scope chat
-swbctl project secret <project-id> UNITY_LICENSE "$(cat Unity_lic.ulf)" --scope start
-swbctl project secret <project-id> NPM_TOKEN 'npm_…' --scope build
+swbctl project secret <project-id> STRIPE_TEST_KEY --scope chat               # asks for the value, without echo
+swbctl project secret <project-id> UNITY_LICENSE --value-stdin --scope start < Unity_lic.ulf   # all of the file
+printenv NPM_TOKEN | swbctl project secret <project-id> NPM_TOKEN --value-stdin --scope build
 ```
+
+The prompt reads one line; `--value-stdin` reads all of stdin (one trailing newline dropped), so
+a value of several lines, like a licence file, goes that way. A value given on the command line
+still works, with a warning (it lands in your shell history and the process list).
 
 Delete one in the app (trash icon) or with `DELETE /api/v1/projects/{id}/secrets/{name}`
 (there's no `swbctl` command for it).

@@ -32,7 +32,7 @@ request needs a push. Words alone never grant anything ("don't push yet" mention
 From the terminal: `swbctl send <chat> --allow push,pr "Push it and open a PR"`. Over the API:
 `"grant": {"push": true, "pr": true}` on `POST /api/v1/threads/{id}/messages`.
 
-<!-- source: clients/desktop/src/ChatPane.qml:22-28,461-478; cmd/swbctl/main.go:160,183; internal/api/api.go:445-454 -->
+<!-- source: clients/desktop/src/ChatPane.qml:22-28,461-478; internal/cli; internal/api/api.go:445-454 -->
 
 A grant:
 
@@ -88,7 +88,7 @@ its own branch; today an agent does both.*
 
 From the terminal: `swbctl inbox`, then `swbctl approve <inbox-id>` or `swbctl deny <inbox-id>`.
 
-<!-- source: internal/core/tools.go:376-393 (stage and inbox), 404-420 (approved: publish the staged commit); cmd/swbctl/main.go:338-368 -->
+<!-- source: internal/core/tools.go:376-393 (stage and inbox), 404-420 (approved: publish the staged commit); internal/cli -->
 
 ```mermaid
 flowchart TD
@@ -134,7 +134,7 @@ switch.
 From the terminal: `swbctl approve <inbox-id>` (add `--always` to also allow the tool) or
 `swbctl deny <inbox-id>`.
 
-<!-- source: internal/core/mcp.go (approval binding, resolve); clients/desktop/src/McpApprovalCard.qml; cmd/swbctl/main.go (approve --always) -->
+<!-- source: internal/core/mcp.go (approval binding, resolve); clients/desktop/src/McpApprovalCard.qml; internal/cli (approve --always) -->
 
 ## Ask mode: approving commands and edits
 

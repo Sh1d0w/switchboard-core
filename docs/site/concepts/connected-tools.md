@@ -22,7 +22,7 @@ To set one up, see [Connect Jira, Linear, GitHub and other tools](../how-to/conn
 
 ## How it fits together
 
-The control plane (`switchboardd`) is the MCP client. Agents never talk to an MCP server
+The control plane (`swbctl serve`) is the MCP client. Agents never talk to an MCP server
 themselves: they ask the control plane, which checks the call, adds your sign-in and makes
 the request.
 

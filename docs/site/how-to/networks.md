@@ -11,7 +11,7 @@ Switchboard has no accounts or tokens: **whoever reaches the server controls it*
 network you put it on is the lock. Every supported way is a private mesh of your own devices
 (or this computer only), and nothing else can reach the server.
 
-<!-- source: cmd/switchboardd/network.go; internal/listen/check.go; internal/listen/mesh.go; internal/api/network.go; scripts/setup-host.sh -->
+<!-- source: internal/daemon/network.go; internal/listen/check.go; internal/listen/mesh.go; internal/api/network.go; internal/setup/setup-host.sh -->
 
 | Network | Setup does | How other devices connect | Machines join |
 |---|---|---|---|
@@ -23,7 +23,9 @@ network you put it on is the lock. Every supported way is a private mesh of your
 | [Reverse proxy bound to the mesh](#reverse-proxy-on-the-mesh) | you set it up | `https://<proxy name>` with a real certificate | yes, over HTTPS |
 
 In the app: **On a server → Network** picks one of the first five (Local only is **On this
-computer**). By hand: `setup-host.sh server [network]`. Settings → Server shows which network
+computer**). From a terminal: `swbctl setup server <ssh-target> --network tailscale|headscale|mesh|local`
+(or `swbctl setup` for the wizard; see [swbctl](../reference/swbctl.md#setting-up)). By hand, on
+the server: `setup-host.sh server [network]`. Settings → Server shows which network
 the server is on, its addresses and its listeners; it's **read-only**, because the network
 changes only from the server's own shell (the setup script or the service's flags), never
 through the API.
@@ -53,7 +55,7 @@ on, it waits after the sign-in until the computer is approved or signed (the app
 ./setup-host.sh server            # or: ./setup-host.sh server tailscale
 ```
 
-The service runs `switchboardd -addr 127.0.0.1:7777 -public-url https://<server>.<tailnet>.ts.net`.
+The service runs `swbctl serve -addr 127.0.0.1:7777 -public-url https://<server>.<tailnet>.ts.net`.
 Keep your tailnet to your own devices, or limit who reaches the server with Tailscale ACLs.
 
 ## Keeping Tailscale up to date
@@ -200,7 +202,7 @@ sudo ip6tables -I DOCKER-USER -d fd00:8::/64 -j DROP
 **By hand** (or to change the network later), the service's flags are:
 
 ```sh
-switchboardd -addr 127.0.0.1:7777 -listen-iface wg0 -public-url http://10.8.0.1:7777 -network wireguard
+swbctl serve -addr 127.0.0.1:7777 -listen-iface wg0 -public-url http://10.8.0.1:7777 -network wireguard
 ```
 
 | Flag | What it does |
@@ -211,7 +213,7 @@ switchboardd -addr 127.0.0.1:7777 -listen-iface wg0 -public-url http://10.8.0.1:
 | `-public-url <url>` | An address devices use (repeatable; the first is the main one, used for machines and GitHub). |
 | `-network <kind>` | Only a label for Settings → Server: `wireguard`, `netbird`, `zerotier`, `nebula`, `headscale`, `local`… |
 
-`switchboardd check-network <flags>` checks them without starting anything and prints the
+`swbctl network check <flags>` checks them without starting anything and prints the
 address to use.
 
 ## SSH tunnel
@@ -236,7 +238,7 @@ name that points at a mesh address), put a reverse proxy **bound to the mesh int
 in front of the loopback port, and tell the server its address:
 
 ```sh
-switchboardd -addr 127.0.0.1:7777 -public-url https://switchboard.mesh.example.com
+swbctl serve -addr 127.0.0.1:7777 -public-url https://switchboard.mesh.example.com
 ```
 
 The proxy must listen on the mesh address only (never `0.0.0.0`), forward to

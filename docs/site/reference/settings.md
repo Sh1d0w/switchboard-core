@@ -5,7 +5,7 @@ sidebar_position: 6
 tags: [reference, settings]
 ---
 
-This page lists every setting you can change in Switchboard: for the whole server, for a project, a model, a machine and a single chat, plus the few that live only in the desktop app. For each one you get its default, where to change it in the app, and the API field or `swbctl` flag. The last section lists the built-in values (timeouts, limits, sizes) that you can't change but that shape how Switchboard behaves. The `switchboardd` command-line flags, such as `-idle-stop`, are on the [environment page](./environment.md).
+This page lists every setting you can change in Switchboard: for the whole server, for a project, a model, a machine and a single chat, plus the few that live only in the desktop app. For each one you get its default, where to change it in the app, and the API field or `swbctl` flag. The last section lists the built-in values (timeouts, limits, sizes) that you can't change but that shape how Switchboard behaves. The `swbctl serve` command-line flags, such as `-idle-stop`, are on the [environment page](./environment.md).
 
 In the app, **Settings** (Ctrl+Shift+S) is a panel with its sections listed on the left, in two groups: **Agents** (Models, Connections, Web search, Chat) and **Server** (Server, Machines, Backups, Usage, Export). The open section is on the right, with its own scroll; Esc or the close button in its corner closes the panel. **Connections** has three parts, picked at its top: Git hosts, Connected tools and Repositories. **Project settings** opens from the gear in a project chat's header (Ctrl+,) and is laid out the same way; see [Project settings](#project-settings).
 
@@ -30,7 +30,7 @@ These apply to every project on the server. They are stored in the server's data
 **The server's network is not a setting you can change here.** How other devices reach the
 server (Tailscale, Headscale, a mesh listener, local only) is set only from the server's shell:
 `setup-host.sh server [network]` or the service's flags (`-public-url`, `-listen-iface`,
-`-allow-cidr`, `-network`; see [environment](./environment.md#switchboardd)). **Settings →
+`-allow-cidr`, `-network`; see [environment](./environment.md#swbctl-serve)). **Settings →
 Server → Network** shows it read-only from `GET /api/v1/whoami` (`network`): the kind, the
 addresses (the first is the main one) and each listener with its addresses, the networks it
 accepts connections from, and why it's down when it is. See
@@ -204,7 +204,7 @@ Open **Project settings** from the gear in the project chat's header (Ctrl+,); *
 | Skills | separate route | the built-in `bootstrap`, `code-review`, `html-artifact`, `plan-format`, `design-canvas`, `record-flows`, `motion-video` and `skill-creator` skills | the chat's Skills pill → Skills view (Ctrl+Shift+K) | `swbctl skill save`, `swbctl skill rm` |
 | Memory tidy: how often (`weekly`, `monthly`, `off` = only by hand) and housekeeping model | separate route (`PUT /api/v1/projects/{id}/memory-tidy`: `schedule`, `model`) | `weekly`, the project's model | Memory view → Housekeeping card | none (`swbctl memory tidy` starts one) |
 
-<!-- source: internal/api/api.go:768-848, internal/api/api.go:862-892, internal/store/store.go:434-454, internal/store/store.go:481-495, clients/desktop/src/ProjectDialog.qml, cmd/swbctl/main.go:31-51 -->
+<!-- source: internal/api/api.go:768-848, internal/api/api.go:862-892, internal/store/store.go:434-454, internal/store/store.go:481-495, clients/desktop/src/ProjectDialog.qml, internal/cli -->
 
 ### Repositories
 
@@ -247,7 +247,7 @@ Secrets are write-only: the API lists their names and scopes, never their values
 | `build` | Only the bootstrap script, as a Docker BuildKit secret mount with the secret's name as its id. |
 
 ```bash
-swbctl project secret pj_abc NPM_TOKEN npm_xxx --scope start
+printenv NPM_TOKEN | swbctl project secret pj_abc NPM_TOKEN --value-stdin --scope start
 curl -X PUT http://127.0.0.1:7777/api/v1/projects/pj_abc/secrets/NPM_TOKEN \
   -H 'Content-Type: application/json' -d '{"value": "npm_xxx", "scope": "start"}'
 ```
@@ -344,7 +344,7 @@ A project with **No network** shows "Turned off: this project has no network acc
 
 <!-- source: internal/core/mcp.go (applyMcpDefaults, toolPolicy, SetProjectMcp); clients/desktop/src/McpProjectSection.qml, McpTools.qml -->
 
-<!-- source: internal/core/automations.go, internal/store/automations.go, internal/api/automations.go, cmd/swbctl/automation.go -->
+<!-- source: internal/core/automations.go, internal/store/automations.go, internal/api/automations.go, internal/cli/automation.go -->
 
 ### Skills
 
@@ -371,7 +371,7 @@ An agent can propose a skill, but it is saved only when you approve it. A skill 
 swbctl skill save pj_abc release release.md
 ```
 
-<!-- source: internal/core/skills.go:23-72, internal/core/skills.go:229-232, internal/core/skills.go:427-470, internal/core/skills.go:525-579, internal/core/skills.go:598-623, internal/core/skills.go:658-690, internal/api/skills.go:17-79, cmd/swbctl/main.go:61-63, clients/desktop/src/Main.qml (skillsDialog), clients/desktop/src/Main.qml:83 -->
+<!-- source: internal/core/skills.go:23-72, internal/core/skills.go:229-232, internal/core/skills.go:427-470, internal/core/skills.go:525-579, internal/core/skills.go:598-623, internal/core/skills.go:658-690, internal/api/skills.go:17-79, internal/cli, clients/desktop/src/Main.qml (skillsDialog), clients/desktop/src/Main.qml:83 -->
 
 ## Model settings
 
@@ -436,17 +436,17 @@ swbctl machine drain mc_abc
 
 Send these to `PATCH /api/v1/threads/{id}`. Switching models keeps the workspace. The agent session restarts with a handoff brief made from the recent transcript. The effort must be a level of the chat's model (checked against the new model when both come in one request); a switch to a model that doesn't take it clears it. A new effort applies from the next model request and re-reads the conversation once.
 
-<!-- source: internal/api/api.go:404-435, internal/api/api.go:964-998, internal/core/titles.go:57-59, internal/core/runtime.go:1034-1053, cmd/swbctl/main.go:49, clients/desktop/src/backend.cpp:827, clients/desktop/src/backend.cpp:1138-1142, clients/desktop/src/ChatPane.qml:129-139, clients/desktop/src/Sidebar.qml:322 -->
+<!-- source: internal/api/api.go:404-435, internal/api/api.go:964-998, internal/core/titles.go:57-59, internal/core/runtime.go:1034-1053, internal/cli, clients/desktop/src/backend.cpp:827, clients/desktop/src/backend.cpp:1138-1142, clients/desktop/src/ChatPane.qml:129-139, clients/desktop/src/Sidebar.qml:322 -->
 
 ## Built-in values
 
-Apart from the idle stop, which has a `switchboardd` flag, you can't change these without changing the code. They are listed here because they explain behaviour you'll notice.
+Apart from the idle stop, which has a `swbctl serve` flag, you can't change these without changing the code. They are listed here because they explain behaviour you'll notice.
 
 ### Chats and containers
 
 | What | Value | Source |
 |---|---|---|
-| Idle chat containers stop after | 30 minutes (the `-idle-stop` flag) | `cmd/switchboardd/main.go:53` |
+| Idle chat containers stop after | 30 minutes (the `-idle-stop` flag) | `internal/daemon/serve.go` |
 | Lean coordinators kept warm | the 3 most recently used, for 2 hours idle | `internal/core/runtime.go:852-857` |
 | A chat marked done stops after | 2 minutes idle | `internal/core/runtime.go:914` |
 | Server checks containers every | 15 seconds | `internal/core/runtime.go:784` |

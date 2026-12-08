@@ -57,23 +57,30 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 
 ### SRV-001 · Choose where the server runs
 
-- **Behaviour:** On first launch the client asks where the control plane runs: on a server (connect to an address on the user's tailnet or mesh) or on this computer. The address is stored locally and can be changed later. The address rules (SRV-009) apply.
+- **Behaviour:** On first launch the client asks where the control plane runs: on a server (connect to an address on the user's tailnet or mesh) or on this computer. The address is stored locally and can be changed later. The address rules (SRV-009) apply. From a terminal, `swbctl setup server --here` does the same as the app's first run: swbctl in `~/.local/bin`, `switchboard.service`, `enable --now`, a wait for `/health`, and warnings (with the command) when Docker or git is missing. It refuses beside an older `switchboardd.service` (running or only enabled) with setup-host.sh's words.
 - **Acceptance:** a first run without a stored address shows the choice; entering a reachable address connects and shows that server's projects; the choice survives restarts; "Change server" returns to the choice.
 - **API / events / tools:** API: `GET /whoami`, `GET /health`.
 - **Desktop:** first-run screen; Settings → Server → Change server.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`SB_ADDR`)
+- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`SB_ADDR`; `swbctl setup server --here`)
 
 ### SRV-002 · Set up a server or machine over SSH
 
 - **Behaviour:** From an SSH address and a chosen network (SRV-007), install what's missing, install the control plane (or a machine agent) as a user service, make it reachable on that network only, and connect, asking only for a sudo password or a Tailscale/Headscale approval in the browser (opened only from `login.tailscale.com` or the Headscale server given). On a Tailscale or Headscale computer it also turns on Tailscale's own auto-update (`tailscale set --auto-update`, so tailscaled keeps itself current): a best-effort step — where it can't be enabled the row says so and the setup goes on. Refuses while Tailscale Funnel is on. On a tailnet with device approval or Tailnet Lock, a computer that signed in but isn't on the tailnet yet is waited for (up to 30 minutes, checked every 3 s) instead of failing at its first request: under Tailnet Lock the app shows the `tailscale lock sign nodekey:… tlpub:…` command for a signing device (with Copy) and, when this computer is a signing device, names the device as its own Tailscale sees it held back ("box (100.64.0.7)") and offers **Sign from this computer** (checked again on the click: still held back, still that device); once it's signed (or approved) the setup goes on by itself.
-- **Acceptance:** progress shows step by step with clear failures and **Try again**; a sudo prompt and a browser approval are handled; a computer held back by Tailnet Lock waits with the sign command shown, and goes on once signed; at the end the client is connected.
-- **API / events / tools:** API: none (SSH + `scripts/setup-host.sh`).
+- **From a terminal (`swbctl setup`):**
+  - `swbctl setup server <ssh-target>` and `setup machine <ssh-target>` run the same script (`internal/setup/setup-host.sh`, embedded in swbctl): the wizard on a terminal, flags and stdin without one, `--json` for the apps ([setup protocol](setup-protocol.md)). `--binary PATH` is taken as given (checked only for the CPU), even by a release build; the release cache and a download apply only without it.
+  - `setup server --here` run again restarts the unit whenever what answers /health isn't the installed swbctl's version, or the unit became active before that binary was put in place (systemd's `ActiveEnterTimestamp`, wall-clock, whole seconds: unstamped `dev` builds all say `dev`), not only when this run replaced the binary; it waits for that version, then checks `systemctl --user is-active switchboard.service` (something else on 127.0.0.1:7777 is an error that says so). Ctrl+C during daemon-reload, enable or restart: 130.
+  - Over SSH, Ctrl+C or SIGTERM also sends SIGTERM to the script there and what it started (it runs under `setsid -w` where there is one; a second connection sends the stop; the script's own trap passes it on to its group; a command run as root through sudo may not take it). A host key seen for the first time is a warning on the connect step (`ssh-keygen -F <target>`); an older server (`switchboardd.service`) stops the setup at its `os` step, before anything is installed.
+  - `--name` with `--token-stdin`, or for a server: usage error (2). `--binary` must be a regular file and a Linux program (not a shared library): else 2; a failed download is 1. SIGQUIT leaves at once, terminal given back, exit 131.
+  - Plain prompts (`--plain` / `SWBCTL_ACCESSIBLE=1`): one reader of stdin; the Tailnet Lock question and the sudo password never both read a line, and a line typed for a question withdrawn meanwhile is dropped, never taken as the next answer.
+  - `--json`: stdin lines over 64 KiB are ignored; a stdout that can't be written stops the setup (a `--name` machine is removed again); a missing secret names its stdin line, not `--…-stdin`. Text from the other computer reaches no view with control characters, escape sequences, bidi controls or zero-width characters.
+- **Acceptance:** progress shows step by step with clear failures and **Try again**; a sudo prompt and a browser approval are handled; a computer held back by Tailnet Lock waits with the sign command shown, and goes on once signed; at the end the client is connected. Tests: `TestHereRestartsAnOldBuildStillRunning`, `TestHereRestartsAnOlderDevBuild`, `TestOSHostUnitStarted`, `TestHereSameSecondIsntOlder`, `TestHereSomethingElseAnswersAfterTheStart`, `TestStopEndsTheRemoteRun`, `TestStopEndsTheRealScript`, `TestStopCommandGuardsThePid`, `TestScriptTrapEndsItsChildren`, `TestLateLineIsntTheSudoPassword`, `TestCleanBidiAndZeroWidth`, `TestNewHostKeyIsSaid`, `TestStaleCopiedSigRemoved`, `TestMachineNameMisused`, `TestBinaryFlagRefusesWhatIsntAProgram`, `TestBinaryFlagTakesAStaticPIE`, `TestPlainPromptsSignThenSudo` (-race), `TestSetupSIGQUIT`, `TestPanicElsewhereRestoresTheTerminal`, `TestLongLineSkipped`, `TestWriteErrorCancels`; the protocol goldens `server-download`, `machine-sign`, `server-asked`.
+- **API / events / tools:** API: none (SSH + `internal/setup/setup-host.sh`, run by `swbctl setup`; `--json`: the [setup protocol](setup-protocol.md)).
 - **Desktop:** first run → On a server → Set it up; Settings → Machines → Set it up.
-- **Parity:** Desktop ✅ · Android n/a (needs SSH and the server bundle; a phone connects to an existing server) · swbctl n/a
+- **Parity:** Desktop ✅ · Android n/a (needs SSH and the server bundle; a phone connects to an existing server) · swbctl ✅ (`swbctl setup server <ssh-target>`, `setup machine <ssh-target>`: the wizard on a terminal, flags and stdin without one, `--json`)
 
 ### SRV-003 · Run the server on this computer
 
-- **Behaviour:** Start `switchboardd` as a user service on the same computer and connect to `127.0.0.1:7777`.
+- **Behaviour:** Start the packaged server as a user service on the same computer and connect to `127.0.0.1:7777`. Today the package ships `switchboardd.service` (`/usr/bin/switchboardd`); with M5 it becomes `switchboard.service` running `swbctl serve`.
 - **Acceptance:** "Start it here" starts the service and connects.
 - **Desktop:** first run → On this computer.
 - **Parity:** Desktop ✅ · Android n/a · swbctl n/a
@@ -88,17 +95,17 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 
 ### SRV-005 · Update or restart the server
 
-- **Behaviour:** Compare the client's version with the server's and offer: update the server (upload the bundled server), restart (a newer one is installed), update the package, or update the app. Chats keep running; one whose container runs an older runner (labelled `switchboard.runner`) or an older image (labelled `switchboard.image`, e.g. a new base image) is restarted with the new runner and current image the next time it's given work while idle, before the message reaches it (MACH-006).
+- **Behaviour:** Compare the client's version with the server's and offer: update the server (upload the bundled server), restart (a newer one is installed), update the package, or update the app. Chats keep running; one whose container runs an older runner (labelled `switchboard.runner`) or an older image (labelled `switchboard.image`, e.g. a new base image) is restarted with the new runner and current image the next time it's given work while idle, before the message reaches it (MACH-006). A release-build server installs only a signed release (`swbctl.sig`), refuses a release older than itself (an update never goes back through the API; `server update --to <older>` is refused too), and keeps the running binary as `swbctl.prev` (a known-good one as `swbctl.old`, with a `.trial` marker until the new one has started), so going back is by hand ([Update](../how-to/update.md)). A server on the single binary refuses the older uploads (`switchboardd`, `sbctl`) with "this app is older than the server: update the app".
 - **Acceptance:** each of the four states shows its own message and action, and after an update the versions match; a chat adopted after the update answers its next message from a container with the new runner.
-- **API / events / tools:** API: `GET /whoami`, `PUT /server/update/{file}`, `POST /server/update`, `POST /server/restart`.
+- **API / events / tools:** API: `GET /whoami` (`version`, `api`, `api_min`, `arch`, `updatable`), `PUT /server/update/swbctl`, `PUT /server/update/swbctl.sig`, `POST /server/update`, `POST /server/restart`.
 - **Desktop:** sidebar banner; Settings → Server.
-- **Parity:** Desktop ✅ · Android ◐ (show the state and offer restart; a phone carries no server binary) · swbctl n/a
+- **Parity:** Desktop ◐ (uploads `switchboardd` and `sbctl`, without a signature: can't update a server on the single binary until M5) · Android ◐ (show the state and offer restart, and the server's update error text as it is; a phone carries no server binary) · swbctl ✅ (`swbctl server update [--to V|latest] [--from DIR] [--binary FILE] [--json]`)
 
 ### SRV-007 · Choose the server's network
 
 - **Behaviour:** Setting a server up, pick how other devices reach it: **Tailscale** (default; `tailscale serve`), **Headscale** (its login server; HTTPS with serve when it has certificates, else a listener on `tailscale0`), **Other mesh** (WireGuard, NetBird, ZeroTier, Nebula: the interface, checked by the server before installing), or **SSH tunnel** (loopback only; ends with the `ssh -N -L 7778:127.0.0.1:7777 <target>` command and `http://127.0.0.1:7778` filled in). Plain LAN and public proxies aren't offered. Existing servers keep their network unchanged.
 - **Acceptance:** each choice runs `setup-host.sh server <network> [arg]` with arguments from a closed set (an `https://` host, an interface name; nothing else reaches the remote command line); an interface that is a LAN card, a bridge, a container network, has a public address or carries the default route fails the setup with the server's reason; Headscale's sign-in link opens only from that server; at the end the client connects to the address the setup reported (no plain-http question for it), or shows the tunnel command.
-- **API / events / tools:** API: none (SSH + `scripts/setup-host.sh` + `switchboardd check-network`).
+- **API / events / tools:** API: none (SSH + `internal/setup/setup-host.sh` + `swbctl network check`).
 - **Desktop:** first run → On a server → Network.
 - **Parity:** Desktop ✅ · Android n/a (no SSH setup; Welcome shows the network-kind hints of SRV-009) · swbctl n/a
 
@@ -125,6 +132,38 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **API / events / tools:** API: `GET /providers`, `GET /projects`.
 - **Desktop:** main window (Main.qml:58-59,152-200).
 - **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+
+### SRV-010 · Client API levels and too-old clients
+
+- **Behaviour:** Every response carries `Switchboard-Api: <api_min>-<api>`; `/health` and `/whoami` carry `api` and `api_min`. A client sends `Switchboard-Client-Api: <its level>`; one below `api_min` gets `426` "this app is too old for this server (it speaks level N; the server needs M or newer): update the app", except on `GET`/`HEAD` `/health` and `/whoami`. No header: served as before. swbctl sends its level, checks the range before its first change, and says which side is too old (`run: swbctl self-update`, or `swbctl server update`); on a 404 or 400 from a server of another level it adds one line naming both levels and the command that brings them together (`swbctl self-update` for a newer server, `swbctl server update` for an older one). A `/health` that couldn't be reached is asked again on the next request.
+- **Acceptance:** a client at level `api_min - 1` gets 426 on any route but `/health` and `/whoami`, and shows "update the app"; `HEAD /health` answers a too-old client; `/machine/…` never answers 426; the host guard's 421 carries the header; a client without the header is unaffected; swbctl against an older server prints the too-old line and exits 1 without changing anything.
+- **API / events / tools:** API: every route (headers), `GET /health`, `GET /whoami`. See [Versions and compatibility](versions.md).
+- **Desktop:** — (M5: send the header, show the 426 text, compare `api`/`api_min`).
+- **Parity:** Desktop ☐ (M5) · Android ☐ (sends no header yet; compares `api` only) · swbctl ✅
+
+### SRV-011 · Update swbctl itself
+
+- **Behaviour:** `swbctl self-update [--to V|latest] [--from DIR] [--restart] [--force]` downloads the release (public assets first; a private repository with SB_GITHUB_TOKEN, GH_TOKEN or `gh auth token`), checks its Ed25519 signature and the binary's SHA-256 and size against the signed manifest, and replaces the running swbctl atomically, keeping the previous one as `swbctl.old` (with its `swbctl.old.sig`). It refuses on a machine of a pool (the machine follows its server), and on this computer's running server unless `--restart` (replace and restart `switchboard.service`). When systemd can't be asked which services run the file, it refuses unless `--force`. A release build with only the placeholder key verifies nothing and refuses.
+- **Acceptance:** a tampered, unsigned or other-key download is refused and nothing is replaced; `--to` an older version installs it; "already" when it is that version.
+- **API / events / tools:** none (GitHub Releases; `SB_RELEASE_TEST_URL` for a local test source).
+- **Desktop:** — (the app downloads its pinned swbctl in M5).
+- **Parity:** Desktop n/a · Android n/a · swbctl ✅
+
+### SRV-012 · Fetch, verify and sign releases
+
+- **Behaviour:** `swbctl release fetch [--version V|latest] [--arch A] [--json]` downloads and checks a release into the cache (`$XDG_CACHE_HOME/switchboard/releases/<V>/linux-<arch>/swbctl`); `swbctl release verify [--all] [--update-sig SWBCTL.SIG] <manifest.json|swbctl>` checks a signature and the files a manifest lists; `swbctl release sign <manifest.json>` signs with `SB_RELEASE_KEY` (CI). `swbctl version --json` lists the trusted key ids (`keys`: id, status). Key statuses: `current` signs and verifies; `next` verifies any release and never signs (a leaked current key is replaced in one release every copy accepts); `retired` verifies releases up to its max version; test keys (`dry_run: true`, built in with `-X …testKey`/`testNextKey`) only in dry runs, never in a release. `release fetch --json` and `server update --json` write through the setup's NDJSON writer (`jsonui.Stream`): the same lines as before, with `<`, `>` and `&` no longer escaped. A release swbctl installed as a server (over SSH or `--here`) gets that release's `swbctl.sig` beside it (`~/.local/bin/swbctl.sig`), from beside this swbctl, the release cache or a download of the manifest (with `--binary PATH`: `PATH.sig` only), checked against the binary; none for a build that may be a release: installed with a warning (on the `install` step, or `check` here) saying release machines won't follow it and how to fix it. A development build needs none; a kept newer install keeps its own.
+- **Acceptance:** each refuses a manifest signed by an untrusted key, a binary whose hash differs, and a release build with no real key; `--json` emits NDJSON events (`hello`, `progress`, `result`, `done`|`error`); `internal/setup/sig_test.go`.
+- **API / events / tools:** none.
+- **Desktop:** — (M5 uses `release fetch --json` to get its pinned swbctl).
+- **Parity:** Desktop n/a · Android n/a · swbctl ✅
+
+### SRV-013 · swbctl alone: the setup wizard or the home menu
+
+- **Behaviour:** `swbctl` with no command, on a terminal (stdin and stdout; not `CI`, not `TERM=dumb`): when no server is known here (`SB_ADDR` unset and nothing answering on 127.0.0.1:7777), the setup wizard (what to set up, the computer, the network, a summary with the equivalent command line, the live checklist); otherwise a menu under a line about the server (address, version, machines online): Chats, Set up a server, Add a machine, Update the server, Help. Without a terminal it prints the usage, as before.
+- **Acceptance:** on a pty with SB_ADDR set, the menu shows the server line; Help prints the usage and exits 0; Ctrl+C exits 130 with the terminal restored; with stdin `/dev/null`, the usage.
+- **API / events / tools:** `GET /health`, `GET /machines`.
+- **Desktop:** n/a.
+- **Parity:** Desktop n/a · Android n/a · swbctl ✅ (no Doctor entry: there is no `swbctl doctor`, and swbctl keeps no saved address)
 
 
 ---
@@ -949,7 +988,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** a value is never displayed after saving and deleting removes it.
 - **API / events / tools:** API: `PUT`/`DELETE /projects/{id}/secrets/{name}`.
 - **Desktop:** Project settings → Environment → Secrets.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ◐ (`project secret`; no delete)
+- **Parity:** Desktop ✅ · Android ☐ · swbctl ◐ (`project secret`: asked without echo when stdin and stderr are terminals, else `--value-stdin` (exit 2 naming it when only stdin is a terminal; over 1 MB is an error); no delete)
 
 ### PROJ-003 · Build the project image
 
@@ -1026,7 +1065,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** both connection paths end with a working provider; the browser's return is accepted only on its own nonce path (others get a 404); a cancelled sign-in leaves nothing behind on the server; a wrong pasted key is refused; a provider can't point OpenRouter anywhere else, and a replaced key for any vendor provider goes only to the vendor; only chosen models appear in the model picker; Settings → Usage shows OpenRouter's reported cost.
 - **API / events / tools:** API: `POST /api/v1/openrouter/auth`, `DELETE /api/v1/openrouter/auth/{state}`, `POST /api/v1/openrouter/connect`, `GET /api/v1/providers/{id}/catalog`, `PUT /api/v1/providers/{id}/models`, `GET /api/v1/providers/{id}/account`, `PATCH /api/v1/providers/{id}`; events: `warning` (credits), `rate_limited`.
 - **Desktop:** Settings → Models → Add a provider → OpenRouter (Connect, Paste a key, Choose models, Reconnect, Replace key); the provider card's **Choose models**.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`provider add --kind openrouter`, `provider enable`; no browser sign-in)
+- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`provider add --kind openrouter`, the key asked without echo on a terminal or `--key-stdin`, an empty one an error; `provider enable`; no browser sign-in)
 
 ### MODEL-006 · Reasoning effort
 
@@ -1209,23 +1248,23 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### MACH-001 · Machine list
 
-- **Behaviour:** Each machine with online state, labels, its facts under the name (hostname, CPUs, memory, its disk's free space from the last reading — "120 GB of 475 GB disk free", "low on disk: 3.4 GB free" below 5 GiB — and the Tailscale version it runs when it has one — reported by its agent, read by the server for "This machine"), load (N of capacity chats, with a bar), its live usage, an edit (pencil) button and the Runs chats switch, in columns that line up from row to row.
+- **Behaviour:** Each machine with online state, labels, its facts under the name (hostname, CPUs, memory, its disk's free space from the last reading — "120 GB of 475 GB disk free", "low on disk: 3.4 GB free" below 5 GiB — and the Tailscale version it runs when it has one — reported by its agent, read by the server for "This machine"), load (N of capacity chats, with a bar), its live usage, an edit (pencil) button and the Runs chats switch, in columns that line up from row to row. A machine whose hello is refused for another build or runner carries `outdated` `{build, arch, self_update, since}`: "updating itself to the server's", or on another CPU "update it by hand" (it can't take the server's binary); shown offline again 15 minutes after its last refused hello; memory-only (after a server restart it is outdated again from its next hello). A machine takes the server's binary only when it verifies against the release's signature (`GET /machine/v1/binary.sig`), and keeps `swbctl.sig` and the replaced build as `swbctl.old` (+ `.old.sig`), like a server. A machine from before the single binary (`switchboardd machine` in `switchboard-machine.service`) takes the new binary over `~/.local/bin/switchboardd` and keeps running: started as `switchboardd`, swbctl reads `machine [flags]` as `machine serve` and bare flags as `serve`; `switchboardd machine uninstall` removes the old unit and file.
 - **Acceptance:** online state and load update while the screen is open.
 - **API / events / tools:** API: `GET /machines`; events: `machines`.
 - **Desktop:** Settings → Machines.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`machine list`)
+- **Parity:** Desktop ◐ (doesn't show the outdated state; M5) · Android ☐ · swbctl ✅ (`machine list`: `build`, `outdated`)
 
 ### MACH-002 · Add a machine
 
-- **Behaviour:** Name, labels, then set up over SSH (SRV-002) or show the one-time token and install command. On a server that isn't on Tailscale the SSH setup expects the machine on the mesh already (`setup-host.sh machine none`) and passes `plain_ok`; the install command carries `SB_PLAIN_OK=1` when the server's main address is a mesh listener's IP. On a Local only or SSH-tunnel server (`whoami.network.machines` false) the section says other computers can't join (and how an SSH tunnel would do it).
+- **Behaviour:** Name, labels, then set up over SSH (SRV-002) or show the one-time token and install command. On a server that isn't on Tailscale the SSH setup expects the machine on the mesh already (`setup-host.sh machine none`) and passes `plain_ok`; the install command carries `SB_PLAIN_OK=1` when the server's main address is a mesh listener's IP. On a Local only or SSH-tunnel server (`whoami.network.machines` false) the section says other computers can't join (and how an SSH tunnel would do it). The binary a machine downloads (`GET /machine/v1/binary`) is the server's running program; the installer checks it against `GET /machine/v1/binary.sig` (hash and size, then `swbctl release verify --update-sig`), keeps `swbctl.sig`, and warns when a non-development build comes unsigned. `swbctl setup machine <ssh-target> [--network tailscale|none] [--name N | --token-stdin]` does it from a terminal; `--name N` adds the machine on the server at SB_ADDR and takes its one-time token (never on argv), only once the summary is confirmed (the summary shows the server's address for its machines, from `GET /whoami`); if the setup then fails or is stopped, the machine is removed again (`DELETE /machines/{id}?force=1`), or the error names the one left over and `swbctl machine rm <id> --now`.
 - **Acceptance:** the token is shown exactly once and the new machine appears online after install.
 - **API / events / tools:** API: `POST /machines`.
 - **Desktop:** Settings → Machines → Add a machine.
-- **Parity:** Desktop ✅ · Android ◐ (by hand only: show token and command) · swbctl ✅ (`machine add`)
+- **Parity:** Desktop ✅ · Android ◐ (by hand only: show token and command) · swbctl ✅ (`machine add`; `setup machine <ssh-target>`)
 
 ### MACH-003 · Edit, drain, resume, remove
 
-- **Behaviour:** Rename a machine, change its labels or capacity (1–256), turn Runs chats off (drain, the pause) or on (resume), and remove it when idle or at once. A removed machine uninstalls itself: the server keeps its token's hash, answers it with 401 and `X-Switchboard-Machine-Removed: 1`, and the agent then removes its chat containers, the images it pulled or built, the base image and build cache (unless the Docker serves another Switchboard), its data, runtime files, token, service and binary (unless a control plane run by the same user uses it). Docker, Tailscale or the mesh, git, the docker group and lingering stay. A token the server never knew gets a bare 401: the agent stops and removes nothing. `switchboardd machine uninstall` on the machine does the same by hand.
+- **Behaviour:** Rename a machine, change its labels or capacity (1–256), turn Runs chats off (drain, the pause) or on (resume), and remove it when idle or at once. A removed machine uninstalls itself: the server keeps its token's hash, answers it with 401 and `X-Switchboard-Machine-Removed: 1`, and the agent then removes its chat containers, the images it pulled or built, the base image and build cache (unless the Docker serves another Switchboard), its data, runtime files, token, service and binary (unless a control plane run by the same user uses it). Docker, Tailscale or the mesh, git, the docker group and lingering stay. A token the server never knew gets a bare 401: the agent stops and removes nothing. `swbctl machine uninstall` on the machine does the same by hand (`switchboardd machine uninstall` on a machine from before the single binary).
 - **Acceptance:** draining stops new chats there, and removal shows removing when idle until it's gone. Within a minute of the removal the machine has no Switchboard containers, images, files or service left, and its Docker's other images are untouched.
 - **API / events / tools:** API: `PATCH /machines/{id}` (name, labels, capacity, state), `DELETE /machines/{id}[?force=1]`.
 - **Desktop:** Settings → Machines: a machine's pencil button (labels, chats at once, price, **Remove machine**, whose tooltip lists what the machine removes), the **Runs chats** switch; a machine being removed shows **Keep** and **Remove now** under its row.
@@ -1247,7 +1286,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 ### MACH-006 · Images are built on the server and pulled by machines
 
 - **Behaviour:**
-  - Images are built once, on the control plane, never on the machines. When a chat starts on another machine, the control plane builds the project's image if needed (as for a chat on the server), puts it and the base image in its own image registry (served by `switchboardd`, in `<data>/registry`), and the start names both by digest. The machine pulls them through a read-only, password-protected proxy on its loopback; Docker fetches only the layers it lacks.
+  - Images are built once, on the control plane, never on the machines. When a chat starts on another machine, the control plane builds the project's image if needed (as for a chat on the server), puts it and the base image in its own image registry (served by the server itself, in `<data>/registry`), and the start names both by digest. The machine pulls them through a read-only, password-protected proxy on its loopback; Docker fetches only the layers it lacks.
   - A machine that already has that exact image (digest) fetches nothing: a second chat of the same project on the same machine starts in seconds, with no transfer. A start is slow only after a new image was built, and only the new layers travel (a bootstrap change moves just the project's layer; the base comes once per Switchboard version).
   - Build secrets never leave the control plane. Start and Chat secrets still go to the machine that runs the chat.
   - A machine with another kind of CPU than the server can't run its images: it builds its own, as before, and receives the build secrets for that.
@@ -1422,10 +1461,10 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### BACK-002 · Restore
 
-- **Behaviour:** From the CLI (`switchboardd restore`), or from the app's first-run screen, into a new, empty server. Chats come back stopped; a backup from a newer version is refused. The restored server has a new instance id: on a Docker it shares with the original (a test restore), it never stops, removes or reuses the original's containers, and prunes only project images it built itself; its own container of a chat is named `sb-<chat>-<suffix>` when the original's has `sb-<chat>` (and the other way round when the original starts a chat second). The two may run on the same project image tag when their bootstrap is the same (same contents); if the original prunes it, the restored server builds it again when it next needs it.
+- **Behaviour:** From the CLI (`swbctl restore`), or from the app's first-run screen, into a new, empty server. Chats come back stopped; a backup from a newer version is refused. The restored server has a new instance id: on a Docker it shares with the original (a test restore), it never stops, removes or reuses the original's containers, and prunes only project images it built itself; its own container of a chat is named `sb-<chat>-<suffix>` when the original's has `sb-<chat>` (and the other way round when the original starts a chat second). The two may run on the same project image tag when their bootstrap is the same (same contents); if the original prunes it, the restored server builds it again when it next needs it.
 - **Acceptance:** a restored server shows the same projects, chats and secrets; started beside the original on one Docker, the original's containers keep running.
 - **Desktop:** first-run screen → Restore from a backup; Settings → Backups on an empty server.
-- **Parity:** Desktop ✅ · Android n/a · swbctl n/a (switchboardd restore)
+- **Parity:** Desktop ✅ · Android n/a · swbctl ✅ (`swbctl restore`, on the server's own computer)
 
 
 ---
@@ -1815,7 +1854,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - changing the address asks for the key again ("Enter the key again for the new address").
 - **API / events / tools:** API: `POST /mcp/servers` (`auth: "header"`, `header: {name, scheme, value}`), `PATCH /mcp/servers/{id}` (`header`).
 - **Desktop:** Add a tool server → With a key or token.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`mcp add --key`, `--header`, `--scheme`)
+- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`mcp add`: the key asked without echo when stdin and stderr are terminals, else `--key-stdin`; `--header`, `--scheme`; `--client-id ID [--client-secret-stdin]`, the client's secret asked for on a terminal; `--client-secret S` still works, warned)
 
 ### MCP-004 · Sign-ins renew themselves
 
@@ -2028,7 +2067,7 @@ See [The advisor](../concepts/advisor.md).
 - **Desktop:** chat transcript.
 - **Parity:** Desktop ✅ · Android ☐ · swbctl ✅
 
-<!-- source: internal/core/advisor.go, internal/core/ctl.go, internal/api/api.go, runner/git.ts, runner/mcp.ts, cmd/swbctl/main.go, clients/desktop/src (chatmodel.cpp, MessageDelegate.qml, ProjectDialog.qml) -->
+<!-- source: internal/core/advisor.go, internal/core/ctl.go, internal/api/api.go, runner/git.ts, runner/mcp.ts, internal/cli, clients/desktop/src (chatmodel.cpp, MessageDelegate.qml, ProjectDialog.qml) -->
 
-<!-- source: clients/desktop/src (Main.qml, Sidebar.qml, ChatPane.qml, MessageDelegate.qml, TodoPanel.qml, Settings.qml, ProjectDialog.qml, ArtifactsBrowser.qml, SkillPicker.qml, SkillsEditor.qml, MemoryView.qml, MachinesPane.qml, Welcome.qml), cmd/swbctl/main.go, internal/api/*.go, internal/core/tools.go; see each linked page for line-level sources -->
+<!-- source: clients/desktop/src (Main.qml, Sidebar.qml, ChatPane.qml, MessageDelegate.qml, TodoPanel.qml, Settings.qml, ProjectDialog.qml, ArtifactsBrowser.qml, SkillPicker.qml, SkillsEditor.qml, MemoryView.qml, MachinesPane.qml, Welcome.qml), internal/cli, internal/api/*.go, internal/core/tools.go; see each linked page for line-level sources -->
 

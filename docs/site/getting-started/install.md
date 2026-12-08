@@ -8,7 +8,7 @@ tags: [getting-started, install, operations]
 # Install the server and app
 
 You install two things: the **desktop app** on your computer, and the **control plane**
-(`switchboardd`) wherever your projects should live. The app can set the control plane up
+(`swbctl serve`) wherever your projects should live. The app can set the control plane up
 for you, on a server over SSH or on this computer.
 
 ## What you need
@@ -28,14 +28,14 @@ for you, on a server over SSH or on this computer.
 - **A model.** Your own OpenAI-compatible endpoint, or an API key from Anthropic, OpenAI or
   Google. The server must be able to reach it.
 
-<!-- source: clients/desktop/pkgbuild/PKGBUILD:8-10; scripts/setup-host.sh; Makefile server-bundle; internal/machine/images.go -->
+<!-- source: clients/desktop/pkgbuild/PKGBUILD:8-10; internal/setup/setup-host.sh; Makefile server-bundle; internal/machine/images.go -->
 
 ## 1. Install the app
 
 From a Switchboard checkout:
 
 ```sh
-make install     # builds the Arch package switchboard-agents (the app, plus switchboardd and swbctl) and installs it with pacman
+make install     # builds the Arch package switchboard-agents (the app, plus the server) and installs it with pacman
 ```
 
 Switchboard now shows up in your app launcher. The package also carries the server, so the
@@ -67,9 +67,9 @@ Pick this for an always-on box, so agents keep working while your laptop sleeps.
    interface on the server, like `wg0`, `wt0`, `zt…` or `nebula1`) or **SSH tunnel**. Enter
    the server's SSH address (`user@host`, or a name from your SSH config) and press **Set it
    up**.
-2. Over SSH, with your own keys, the app installs what's missing, installs `switchboardd`
-   and `swbctl` into `~/.local/bin`, writes a systemd **user** service `switchboardd`,
-   starts it, and makes it reachable on that network only: `tailscale serve --bg 7777` for
+2. Over SSH, with your own keys, the app installs what's missing, installs `swbctl` (the
+   server, the machines' binary and the CLI in one) into `~/.local/bin`, writes a systemd
+   **user** service `switchboard` (`swbctl serve`), starts it, and makes it reachable on that network only: `tailscale serve --bg 7777` for
    Tailscale (and Headscale with certificates), a listener on the mesh's interface otherwise.
 3. It asks you only for what it can't do itself:
    - your **sudo password**, if the server needs one (used for this setup only, not kept);
@@ -85,7 +85,7 @@ Switchboard on the public internet; turn it off first with `tailscale funnel res
 refuses a mesh interface that isn't one: a LAN card, Docker's bridge, an interface with a
 public address or one that carries the default route.
 
-<!-- source: scripts/setup-host.sh; clients/desktop/src/Welcome.qml; clients/desktop/src/SetupProgress.qml; clients/desktop/src/hostsetup.cpp -->
+<!-- source: internal/setup/setup-host.sh; clients/desktop/src/Welcome.qml; clients/desktop/src/SetupProgress.qml; clients/desktop/src/hostsetup.cpp -->
 
 > **Why a mesh?** The control plane has no accounts or passwords. It listens on
 > `127.0.0.1:7777`, and is reachable from other devices only over your private mesh
@@ -101,8 +101,9 @@ app asks once.
 
 ### On this computer
 
-Choose **On this computer → Start it here**. The app starts `switchboardd` as a systemd user
-service (it starts with every login). It needs Docker. Your work then lives in
+Choose **On this computer → Start it here**. The app starts the packaged server as a systemd
+user service (it starts with every login). The package still ships it as `switchboardd` and
+`switchboardd.service`; that changes when the app moves onto the single `swbctl` binary. It needs Docker. Your work then lives in
 `~/.local/share/switchboard` on this computer.
 
 To let other devices use it later, make it reachable on your mesh and tell it its address,
@@ -110,7 +111,7 @@ for example with Tailscale:
 
 ```sh
 tailscale serve --bg 7777
-systemctl --user edit switchboardd    # add a new ExecStart line with:
+systemctl --user edit switchboardd    # the packaged service; add a new ExecStart line with:
 #   -public-url https://<this machine>.<tailnet>.ts.net
 ```
 
@@ -119,12 +120,18 @@ or on another mesh: `-listen-iface wg0 -public-url http://10.8.0.1:7777` (see
 
 <!-- source: clients/desktop/pkgbuild/switchboardd.service; clients/desktop/src/Welcome.qml -->
 
+### From a terminal
+
+`swbctl setup` asks what to set up and does it, with your SSH keys, showing each step;
+`swbctl setup server box --network tailscale` does the same without questions (see
+[swbctl](../reference/swbctl.md#setting-up)). On this computer: `swbctl setup server --here`.
+
 ### By hand
 
 Build a server bundle and run the same setup script yourself:
 
 ```sh
-make server-bundle ARCH=amd64          # or ARCH=arm64
+make server-bundle ARCH=amd64          # dist/server/linux-amd64/: swbctl and setup-host.sh (or ARCH=arm64)
 scp dist/switchboard-server-linux-amd64.tar.gz box:
 ssh box 'tar xzf switchboard-server-linux-amd64.tar.gz && cd linux-amd64 && ./setup-host.sh server'
 # or: ./setup-host.sh server headscale https://headscale.example.com
@@ -134,7 +141,7 @@ ssh box 'tar xzf switchboard-server-linux-amd64.tar.gz && cd linux-amd64 && ./se
 
 Then in the app choose **On a server → I already have one running**.
 
-<!-- source: Makefile server-bundle; scripts/setup-host.sh:1-13 -->
+<!-- source: Makefile server-bundle; internal/setup/setup-host.sh -->
 
 ## 3. For development: run it from the checkout
 
@@ -142,7 +149,7 @@ Requirements: Go (the version in `go.mod`, currently 1.26), Docker with buildx, 
 endpoint.
 
 ```sh
-make start      # build and start switchboardd in the background on 127.0.0.1:7777
+make start      # build bin/swbctl and run `swbctl serve` in the background on 127.0.0.1:7777
 make app        # build and run the desktop app
 make status     # is it running, and which chat containers are up
 make logs       # follow the daemon log
@@ -152,10 +159,10 @@ make help       # everything else
 
 The first start builds the base image, which takes about a minute. To let other devices
 reach a development server: `tailscale serve --bg 7777`, then
-`make restart PUBLIC_URL=https://<machine>.<tailnet>.ts.net` (or run `bin/switchboardd` with
+`make restart PUBLIC_URL=https://<machine>.<tailnet>.ts.net` (or run `bin/swbctl serve` with
 `-listen-iface` for another mesh).
 
-<!-- source: Makefile; go.mod:3; cmd/switchboardd/main.go:104-111 -->
+<!-- source: Makefile; go.mod:3; internal/daemon/serve.go -->
 
 ## Check that it works
 

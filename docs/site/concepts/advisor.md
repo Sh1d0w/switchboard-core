@@ -113,4 +113,4 @@ Changing the setting takes effect at once for consultations (turning it off refu
 call), and running chats it affects reload their tools and instructions after their current turn. A model in use as an advisor can't be switched off in OpenRouter's model list. If its
 provider is removed, chats simply have no advisor until you pick another.
 
-<!-- source: internal/core/advisor.go (advisorFor, SetAdvisorModel), internal/api/api.go (settings/advisor, projectReq.Advisor), internal/core/openrouter.go (modelInUse), cmd/swbctl/main.go, clients/desktop/src/ProjectDialog.qml -->
+<!-- source: internal/core/advisor.go (advisorFor, SetAdvisorModel), internal/api/api.go (settings/advisor, projectReq.Advisor), internal/core/openrouter.go (modelInUse), internal/cli, clients/desktop/src/ProjectDialog.qml -->

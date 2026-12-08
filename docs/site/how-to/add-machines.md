@@ -36,7 +36,7 @@ run more chats at once, or to give some projects bigger hardware.
     agent (before every connection) check that the route to that address goes out of a mesh
     interface (WireGuard or tun/tap, no default route) and bind to it: while the mesh is down,
     or if the machine's LAN uses the same range, nothing is sent. Check it by hand with
-    `SB_SERVER=http://10.8.0.1:7777 SB_PLAIN_OK=1 switchboardd machine check`.
+    `SB_SERVER=http://10.8.0.1:7777 SB_PLAIN_OK=1 swbctl machine check`.
   - **Local only / SSH tunnel:** the server can't be reached from other computers, and
     Settings → Machines says so. A machine can still join over its own tunnel: run
     `ssh -N -L 7777:127.0.0.1:7777 you@server` on it (kept up by a service) and use
@@ -44,14 +44,15 @@ run more chats at once, or to give some projects bigger hardware.
 
 See [Choose the server's network](networks.md).
 
-<!-- source: scripts/setup-host.sh; internal/api/network.go (machineCreated, plainOK); internal/machine/agent.go (secureServer); internal/api/assets/install-machine.sh -->
+<!-- source: internal/setup/setup-host.sh; internal/api/network.go (machineCreated, plainOK); internal/machine/agent.go (secureServer); internal/api/assets/install-machine.sh -->
 
 ## Add a machine from the app
 
 1. **Settings → Machines → Add a machine**: a name, optional labels (for example `gpu`), and
    its SSH address (`user@host`).
 2. **Set it up.** Over SSH, with your keys, the app installs what's missing there, installs
-   the machine agent (`switchboardd machine`) as a systemd user service, and joins the pool.
+   `swbctl` and the machine service (`swbctl machine serve`, the systemd user unit
+   `switchboard-machine`), and joins the pool.
    It asks for a sudo password or a Tailscale approval only if it needs one. On a server
    that isn't on Tailscale, the machine must already be on its mesh: the setup only checks it
    can reach the server.
@@ -85,14 +86,14 @@ sbmesh() { …the interface check… }; { d=$(sbmesh 10.8.0.1) || { echo "…" >
 to the server goes out of a mesh interface that can carry nothing else, the same check the
 server applies to its own listeners, and binds the download to it, never through a proxy.)
 
-The installer asks for the token, downloads this control plane's own binary, and runs
-`switchboardd machine` as a user service.
+The installer asks for the token, downloads this control plane's own binary (`swbctl`, into
+`~/.local/bin`), and runs `swbctl machine serve` as a user service.
 
 On a tailnet with Tailnet Lock, sign the machine before you run the command: until then it
 can't reach the server. `tailscale lock status` on the machine prints the `tailscale lock sign`
 command to run on a signing device.
 
-<!-- source: internal/api/machines.go (POST /machines); internal/api/network.go (machineCreated); cmd/swbctl/main.go (machine add); scripts/setup-host.sh (machine) -->
+<!-- source: internal/api/machines.go (POST /machines); internal/api/network.go (machineCreated); internal/cli (machine add); internal/setup/setup-host.sh (machine) -->
 
 ## How the pool works
 
@@ -105,7 +106,16 @@ command to run on a signing device.
   update the server's own Tailscale last in a tailnet-wide round:
   [Keeping Tailscale up to date](networks.md#keeping-tailscale-up-to-date).
 - **Versions must match.** A machine whose build differs replaces itself with the control
-  plane's binary and restarts, when it has the server's kind of CPU.
+  plane's binary (`swbctl`, so the CLI there moves too) and restarts, when it has the server's
+  kind of CPU. Until it's back, `swbctl machine list` shows it as **outdated** (the desktop
+  app doesn't show this state yet). A machine on **another kind of CPU** can't run the server's binary. It only
+  needs the same runner and machine protocol, not the same build. When an update changes
+  those, it stays outdated (`swbctl machine list`: "update it by hand") and runs no chats:
+  set it up again, or copy a `swbctl` of the server's version built for its CPU into its
+  `~/.local/bin` and restart `switchboard-machine`. The server keeps this state in memory, from
+  the machine's refused hellos (one every 5 minutes): after 15 minutes without one (switched
+  off, gone) it shows **offline** again, and after a restart of the server it is outdated again
+  from its next hello.
 - **Keys never leave the control plane.** A machine forwards each chat's model calls to the
   control plane's gateway. It does receive the **Start and Chat secrets of the chats it
   runs** (never provider keys, Git credentials or build secrets).
@@ -119,7 +129,7 @@ command to run on a signing device.
   the branches it lacks before a prompt and sends its chat's branch back after each turn.
 - **The network policy** is enforced on the machine and pushed to it when it changes.
 
-<!-- source: internal/core/machines.go:31-34; internal/core/machineapi.go:75-95; internal/core/imageshare.go (shareChatImage, machineSharesImages); internal/machine/images.go; internal/machine/agent.go (reconnects); scripts/setup-host.sh (Tailscale auto-update); docs/STATUS.md "Machines (a pool to run chats on)" -->
+<!-- source: internal/core/machines.go:31-34; internal/core/machineapi.go:75-95; internal/core/imageshare.go (shareChatImage, machineSharesImages); internal/machine/images.go; internal/machine/agent.go (reconnects); internal/setup/setup-host.sh (Tailscale auto-update); docs/STATUS.md "Machines (a pool to run chats on)" -->
 
 ## Where chats go
 
@@ -243,7 +253,7 @@ with room. The price only breaks near-ties.
 | Undo | **Runs chats** on / **Keep** | `swbctl machine resume <id>` | Takes chats again. |
 | Remove when idle | pencil → **Remove machine** | `swbctl machine rm <id>` | Drains it (idle chats stop at once), then deletes it and revokes its token once its chats are done. The machine then uninstalls itself. |
 | Remove now | **Remove now** (under a machine being removed) | `swbctl machine rm <id> --now` | Stops its chats and deletes it at once. The machine then uninstalls itself. |
-| Uninstall by hand | — | on the machine: `~/.local/bin/switchboardd machine uninstall` | For a machine whose server is gone. It stops the service and does the same clean-up. |
+| Uninstall by hand | — | on the machine: `~/.local/bin/swbctl machine uninstall` | For a machine whose server is gone. It stops the service and does the same clean-up. |
 
 A chat whose machine is drained or removed moves on its next start: it starts from its
 branch on another machine with a hand-off brief. **Uncommitted work stays behind**, and the
@@ -261,13 +271,13 @@ uninstalls itself:
 - its data: project copies, chat workspaces and memory (`~/.local/share/switchboard-machine`),
   and its runtime files (`$XDG_RUNTIME_DIR/sbm`). **Uncommitted work there is lost**;
 - its token (`~/.config/switchboard-machine`) and the setup files (`~/.cache/switchboard-setup`);
-- its service (`switchboard-machine`) and its binary (`~/.local/bin/switchboardd`).
+- its service (`switchboard-machine`) and its binary (`~/.local/bin/swbctl`).
 
 It leaves Docker, Tailscale (or your mesh), git and curl, the docker group membership and
 lingering alone. When the same Docker also serves a control plane or another machine agent
 (or a control plane is enabled there for the same user), only this agent's containers and images go.
-The base image, the build cache and (if the control plane runs as the same user) the binary
-stay. The agent logs what it removed (`journalctl --user -u switchboard-machine`) and exits.
+The base image, the build cache and (if the control plane runs as the same user, from
+`switchboard.service`) the binary stay. The agent logs what it removed (`journalctl --user -u switchboard-machine`) and exits.
 
 Docker goes first and the token, service and binary last. If Docker doesn't answer, nothing is
 removed. If a step fails, the agent keeps what it needs to try again, and does so every five
@@ -279,13 +289,14 @@ is deleted.
 
 Turn **Runs chats** off on **This machine** to keep the server's CPU and memory for itself.
 
-<!-- source: internal/core/machines.go:380-460; cmd/swbctl/main.go:1045-1059; docs/STATUS.md "Machines" -->
+<!-- source: internal/core/machines.go:380-460; internal/cli; docs/STATUS.md "Machines" -->
 
 ## Known limits
 
 - Pool machines are Linux x86-64 only (no macOS or arm64 machines yet).
 - Branch deletions don't propagate between copies.
 - A machine removed before this release (its agent stopped) doesn't uninstall itself: run
-  `~/.local/bin/switchboardd machine uninstall` on it.
+  `~/.local/bin/switchboardd machine uninstall` on it (a machine from before the single
+  binary), or `~/.local/bin/swbctl machine uninstall`.
 
-<!-- source: scripts/setup-host.sh:72; docs/STATUS.md "Not yet" -->
+<!-- source: internal/setup/setup-host.sh; docs/STATUS.md "Not yet" -->

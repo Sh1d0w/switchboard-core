@@ -280,9 +280,9 @@ the skill's other files stay). A skill's files: `GET`, `PUT` (raw bytes; `?exec=
 script) or `DELETE` on `/api/v1/projects/{id}/skills/{name}/files/{path}`. Importing:
 `POST /api/v1/projects/{id}/skill-imports` with `{"url": "…"}` fetches and returns what was
 found; `GET …/skill-imports/{import}` and `…/files/{path}` read it, `POST …/install`
-installs it and `DELETE` drops it. See the [client contract](../reference/client-contract.md#skills).
+installs it and `DELETE` drops it. See the [client contract](../reference/client-contract.md#skills-and-the--picker).
 
-<!-- source: internal/api/skills.go:17-75; cmd/swbctl/main.go; clients/desktop/src/SkillsEditor.qml, SkillPicker.qml, SkillApproval.qml; cmd/swbctl/main.go:61-63,258-298,697-752 -->
+<!-- source: internal/api/skills.go:17-75; internal/cli; clients/desktop/src/SkillsEditor.qml, SkillPicker.qml, SkillApproval.qml -->
 
 ## Safety
 
