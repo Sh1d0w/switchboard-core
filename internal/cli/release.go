@@ -231,7 +231,11 @@ func releaseVerify(env *Env, args []string) error {
 // (PEM or raw base64), never from argv or a file; one line on stdout, the signature in base64,
 // for manifest.json.sig. Nothing of the key is ever printed.
 func releaseSign(env *Env, args []string) error {
-	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+	args, err := noFlags("release sign", args)
+	if err != nil {
+		return err
+	}
+	if len(args) != 1 {
 		return usagef("usage: swbctl release sign <manifest.json>   (the key in SB_RELEASE_KEY; the release job's step)")
 	}
 	raw := env.Getenv("SB_RELEASE_KEY")

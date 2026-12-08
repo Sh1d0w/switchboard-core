@@ -49,7 +49,8 @@ func commandPaths() [][]string {
 				continue // (a continuation: explanation, not a command)
 			}
 			line, _, _ = strings.Cut(line, "  ") // (the command, without its description)
-			for _, alt := range strings.Split(line, " | ") {
+			var first []string
+			for i, alt := range strings.Split(line, " | ") {
 				f := strings.Fields(alt)
 				if len(f) > 0 && f[0] == "swbctl" {
 					f = f[1:]
@@ -64,6 +65,11 @@ func commandPaths() [][]string {
 				}
 				if len(p) == 0 {
 					continue
+				}
+				if i == 0 {
+					first = p
+				} else if len(first) > 1 && p[0] != first[0] { // "machine add … | list": machine list
+					p = append(append([]string{}, first[:len(first)-1]...), p...)
 				}
 				add(p)
 				if p[0] != c.name {
@@ -127,13 +133,26 @@ func TestHelpAndBogusFlagsRunNothing(t *testing.T) {
 			mu.Lock()
 			got := hits
 			mu.Unlock()
-			if code != ExitOK && code != ExitUsage {
-				t.Errorf("swbctl %s: exit %d (want 0 or 2): %s", strings.Join(args, " "), code, strings.TrimSpace(errs))
+			help := tail[len(tail)-1] == "-h" || tail[len(tail)-1] == "--help"
+			// -h right after a command's words: its help (0). A flag it doesn't take: a usage
+			// error (2). -h after other words is 0 or 2: those words may be an unknown subcommand.
+			switch {
+			case help && len(tail) == 1 && lookup(p[0]) != nil:
+				if code != ExitOK {
+					t.Errorf("swbctl %s: exit %d (want 0, the help): %s", strings.Join(args, " "), code, strings.TrimSpace(errs))
+				}
+			case !help:
+				if code != ExitUsage {
+					t.Errorf("swbctl %s: exit %d (want 2): %s", strings.Join(args, " "), code, strings.TrimSpace(errs))
+				}
+			default:
+				if code != ExitOK && code != ExitUsage {
+					t.Errorf("swbctl %s: exit %d (want 0 or 2): %s", strings.Join(args, " "), code, strings.TrimSpace(errs))
+				}
 			}
 			if len(got) > 0 {
 				t.Errorf("swbctl %s reached the server: %v", strings.Join(args, " "), got)
 			}
-			help := tail[len(tail)-1] == "-h" || tail[len(tail)-1] == "--help"
 			if help && code == ExitOK && !strings.Contains(out, "usage") && !strings.Contains(out, "swbctl") && !strings.Contains(out, "-") {
 				t.Errorf("swbctl %s: exit 0 but no help: %q", strings.Join(args, " "), out)
 			}

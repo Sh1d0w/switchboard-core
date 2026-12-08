@@ -78,9 +78,11 @@ from `GET /api/v1/stream` and have no timeout.
   commands without flags (`chats`, `log`, `rm`, `model`, `inbox`, `provider rm`, …) refuse any
   word that starts with a dash too, so `swbctl rm --tree` never deletes a chat called
   `--tree`. An id or text that starts with a dash goes after `--`.
-- **`-h` or `--help`** after any command prints that command's lines of the help and exits 0,
-  without doing anything. `setup`, `serve`, `restore`, `backup-reset`, `network check` and
-  `machine serve|uninstall` print their own help, with every flag.
+- **`-h` or `--help`** after a command's words (`swbctl rm -h`, `swbctl project mcp -h`) prints
+  that command's lines of the help and exits 0, without doing anything; after an id or other
+  words too, unless those words are an unknown subcommand (exit 2). `setup`, `serve`,
+  `restore`, `backup-reset`, `network check` and `machine serve|check|uninstall` print their
+  own help, with every flag.
 
 ## Output
 

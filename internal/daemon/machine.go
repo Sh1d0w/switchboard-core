@@ -63,7 +63,14 @@ func MachineServe(args []string) error {
 // MachineCheck is `swbctl machine check`: can this computer reach SB_SERVER as the machine
 // service would.
 func MachineCheck(args []string) error {
-	if len(args) > 0 {
+	fs := flag.NewFlagSet("machine check", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: swbctl machine check   (no arguments: it reads SB_SERVER and SB_PLAIN_OK, and checks this computer can reach that server)")
+	}
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if len(fs.Args()) > 0 {
 		return usageErr("swbctl machine check takes no arguments (it reads SB_SERVER and SB_PLAIN_OK)")
 	}
 	msg, err := machine.CheckServer(strings.TrimRight(os.Getenv("SB_SERVER"), "/"), os.Getenv("SB_PLAIN_OK") == "1")

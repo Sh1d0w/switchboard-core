@@ -287,7 +287,7 @@ Chats then spread to whichever machine has room. Point the [desktop app](https:/
 
 ## Commands
 
-`swbctl` talks to the server at `SB_ADDR` (default `http://127.0.0.1:7777`). With no command, on a terminal, it opens the setup wizard, or a menu once a server is known. `swbctl help` lists every command with its main flags, and `swbctl <command> -h` prints that command's part of it (`setup`, `serve`, `restore`, `backup-reset`, `network check` and `machine serve` print all of their flags); the [swbctl reference](docs/site/reference/swbctl.md) explains them.
+`swbctl` talks to the server at `SB_ADDR` (default `http://127.0.0.1:7777`). With no command, on a terminal, it opens the setup wizard, or a menu once a server is known. `swbctl help` lists every command with its main flags, and `swbctl <command> -h` prints that command's part of it (`setup`, `serve`, `restore`, `backup-reset`, `network check` and `machine serve|check|uninstall` print all of their flags); the [swbctl reference](docs/site/reference/swbctl.md) explains them.
 
 | | |
 |---|---|

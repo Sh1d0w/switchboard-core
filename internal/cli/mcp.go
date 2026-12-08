@@ -224,6 +224,9 @@ func projectMcpCmd(args []string) error {
 		return err
 	}
 	usage := usagef("%s", projectMcpUsage)
+	if len(args) > 0 && isHelpFlag(args[0]) {
+		return errHelp
+	}
 	if len(args) < 2 {
 		return usage
 	}

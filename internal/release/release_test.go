@@ -967,3 +967,30 @@ func TestFetcherUpdateSig(t *testing.T) {
 		}
 	}
 }
+
+// A release candidate is fetched by its version: by its tag, never through "latest" (which on
+// GitHub skips pre-releases). README: `swbctl self-update --to 0.2.0-rc.2`.
+func TestFetchReleaseCandidate(t *testing.T) {
+	priv := newKey(t)
+	trust(t, priv)
+	rc := makeRelease(t, priv, "0.2.0-rc.2")
+	gh := newFakeGitHub(t, "", rc)
+	f := &Fetcher{Source: gh.source(t, map[string]string{}), Cache: t.TempDir()}
+	r, err := f.Get(context.Background(), "0.2.0-rc.2", "amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Version != "0.2.0-rc.2" {
+		t.Errorf("%+v", r)
+	}
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+	if gh.hits["/"+Repo+"/releases/download/v0.2.0-rc.2/"+ManifestName] != 1 {
+		t.Errorf("not fetched by its tag: %v", gh.hits)
+	}
+	for p := range gh.hits {
+		if strings.Contains(p, "latest") {
+			t.Errorf("asked for latest: %s", p)
+		}
+	}
+}

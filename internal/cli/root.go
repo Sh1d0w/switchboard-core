@@ -271,6 +271,9 @@ func Usage() string {
 }
 
 func helpEntry(_ context.Context, env *Env, args []string) error {
+	if _, err := noFlags("help", args); err != nil {
+		return err
+	}
 	_, err := io.WriteString(env.Stdout, Usage())
 	return err
 }
