@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // How long wait_for_messages may wait, and how long the agent's MCP client waits for any

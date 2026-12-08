@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // doneTree: the project's main chat, a helper with its own helper, and a sibling helper;

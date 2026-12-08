@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A self-hosted model says nothing about itself but its context size, so what it can do

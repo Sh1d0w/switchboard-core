@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // An agent can write the shared mirrors. One that deletes HEAD and plants hooks must not get

@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 var closeQuestionTool = ToolDef{"close_question", "Close one of your open questions to the user (the ib_… id ask_user returned) without an answer: when the user answered it in a plain message, or it no longer matters. " +

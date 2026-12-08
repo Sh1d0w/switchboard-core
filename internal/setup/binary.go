@@ -7,7 +7,7 @@ import (
 	"os"
 	"syscall"
 
-	"switchboard/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
 )
 
 // elfArch is the CPU a Linux program is built for (amd64, arm64), "" when it isn't a program

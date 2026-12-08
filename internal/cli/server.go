@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"switchboard/internal/daemon"
+	"github.com/Sh1d0w/switchboard-core/internal/daemon"
 )
 
 // serveEntry is `swbctl serve`: the control plane (internal/daemon).

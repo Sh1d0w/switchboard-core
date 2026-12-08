@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"strings"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 const replyWaitCalls = 3 // tool calls after the user's message with no text from the chat (the first carried it)

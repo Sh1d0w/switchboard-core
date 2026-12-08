@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // newRepoProject makes a project whose one repo is a local bare repository standing in for

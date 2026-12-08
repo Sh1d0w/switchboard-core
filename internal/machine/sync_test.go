@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 func gitT(t *testing.T, dir string, args ...string) string {

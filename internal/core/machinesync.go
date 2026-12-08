@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Repositories with chats on machines: this control plane's copies stay the source of

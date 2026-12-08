@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // RepoChanges is what a chat committed on its branch in one repository, compared with the

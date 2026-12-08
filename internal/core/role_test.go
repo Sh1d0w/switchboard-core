@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A helper's role is the parent agent's words, and it lands in the helper's instructions, in

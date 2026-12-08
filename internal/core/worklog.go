@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // The work log: what agents did, kept in memory apart from the rules and the facts. When an

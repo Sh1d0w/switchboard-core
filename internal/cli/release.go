@@ -12,9 +12,9 @@ import (
 	"sort"
 	"strings"
 
-	"switchboard/internal/core"
-	"switchboard/internal/release"
-	"switchboard/internal/ui/jsonui"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/ui/jsonui"
 )
 
 // `swbctl release fetch|verify|sign`: the signed releases (docs/RELEASING.md, internal/release).

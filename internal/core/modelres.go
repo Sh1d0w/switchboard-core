@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Resolving a model the way people and agents name it: an exact id

@@ -18,7 +18,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Skill folders. A project skill is a folder, skills/<name>/, with its SKILL.md (front matter

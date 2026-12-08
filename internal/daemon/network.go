@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"switchboard/internal/api"
-	"switchboard/internal/listen"
+	"github.com/Sh1d0w/switchboard-core/internal/api"
+	"github.com/Sh1d0w/switchboard-core/internal/listen"
 )
 
 // listFlag is a flag that may be given more than once.

@@ -21,8 +21,8 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/core"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 type API struct {

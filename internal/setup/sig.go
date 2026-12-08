@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"switchboard/internal/hostsvc"
-	"switchboard/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/hostsvc"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
 )
 
 // The signature beside a server's binary. A server that is a signed release serves its

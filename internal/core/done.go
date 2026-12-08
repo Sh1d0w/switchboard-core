@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Done: the user (or the agent that ran a job, once the user confirmed it was delivered)

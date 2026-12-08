@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // docker runs the docker CLI and returns trimmed stdout.

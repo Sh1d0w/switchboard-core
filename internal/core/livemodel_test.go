@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // TestLiveModel checks a real model endpoint for what a coordinator relies on, with the request

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Reasoning effort: how hard a model thinks. A chat may set its own level (one its model

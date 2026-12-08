@@ -28,7 +28,7 @@ import (
 	"regexp"
 	"strings"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // denialRE: a sentence that says something isn't there to use ("I don't have a tool…", "isn't

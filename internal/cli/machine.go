@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strings"
 
-	"switchboard/internal/daemon"
+	"github.com/Sh1d0w/switchboard-core/internal/daemon"
 )
 
 const machineUsage = "usage: swbctl machine add <name> [--label L]... [--capacity N] | list | drain <id> | resume <id> | rm <id> [--now]\n" +

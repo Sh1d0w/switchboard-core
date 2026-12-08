@@ -13,7 +13,7 @@ package core
 import (
 	"encoding/json"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 const (

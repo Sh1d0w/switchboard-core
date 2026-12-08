@@ -3,7 +3,7 @@ package core
 import (
 	"fmt"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // tellOutcome tells an agent the outcome of something it asked for and was told to expect

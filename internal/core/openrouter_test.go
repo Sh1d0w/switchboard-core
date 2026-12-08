@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A slice of OpenRouter's GET /models, as it answers (prices are USD per token, as strings;

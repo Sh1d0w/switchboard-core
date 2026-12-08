@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Upstream: for every repository with a URL, Switchboard keeps a host-only bare copy of

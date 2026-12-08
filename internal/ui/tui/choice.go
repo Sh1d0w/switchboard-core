@@ -3,7 +3,7 @@ package tui
 import (
 	"strconv"
 
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // choiceList is a select with one line of help under each choice (who can reach it…):

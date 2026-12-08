@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // TestDumpLeanContext is a measurement harness, not an assertion. With SB_CTX_DUMP=<dir>

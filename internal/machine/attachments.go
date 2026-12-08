@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // attachment streams a file the user sent the chat from the control plane to its runner

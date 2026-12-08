@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 // What Switchboard takes on this machine's disk (core/storage.go), and the clean-ups the app

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/tzname"
+	"github.com/Sh1d0w/switchboard-core/internal/tzname"
 )
 
 // An automation's timetable: a five-field cron expression read in its time zone, or one

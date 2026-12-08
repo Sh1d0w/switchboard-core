@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/backup"
-	"switchboard/internal/backup/s3test"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/backup"
+	"github.com/Sh1d0w/switchboard-core/internal/backup/s3test"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // plane is a control plane as swbctl serve sets one up: a data dir with switchboard.db and

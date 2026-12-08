@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // GitHub's list of pull requests has no "merged" field (only merged_at), and no state=merged:

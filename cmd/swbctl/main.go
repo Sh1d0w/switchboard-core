@@ -7,7 +7,7 @@ package main
 import (
 	"os"
 
-	"switchboard/internal/cli"
+	"github.com/Sh1d0w/switchboard-core/internal/cli"
 )
 
 func main() {

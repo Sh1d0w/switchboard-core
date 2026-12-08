@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A chat left stopped with a message waiting (a restart between the message and its turn, a

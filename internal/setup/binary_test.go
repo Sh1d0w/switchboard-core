@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/release"
-	"switchboard/internal/setup"
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // fakeReleases is the release download: it records what was asked and hands out a file, and

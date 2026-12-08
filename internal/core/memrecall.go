@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Recall: the memory a message is about comes with it, so no agent has to think of

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 // mcpRoutes: connected tools (remote MCP servers). A server is signed in once, and is global

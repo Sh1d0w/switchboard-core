@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // ---------- a chat with two repositories on a fake GitHub ----------

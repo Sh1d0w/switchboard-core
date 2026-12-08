@@ -3,7 +3,7 @@ package setup
 import (
 	"fmt"
 
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // Every question the setup can ask, each with the flag (or stdin line) that answers it.

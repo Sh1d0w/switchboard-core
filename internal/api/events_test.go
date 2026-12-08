@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"testing"
 
-	"switchboard/internal/core"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A chat's history read from its end (?last=, then &before= the oldest id read), lean when

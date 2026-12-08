@@ -11,7 +11,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/exp/teatest/v2"
 
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // The model in a real program (teatest) at 80×24, 60×20 and 40×12, with and without colour:

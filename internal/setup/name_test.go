@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"switchboard/internal/setup"
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // fakeTokens is the server's API for --name; log is shared with the harness's answers, so the

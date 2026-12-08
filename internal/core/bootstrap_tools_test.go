@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 func bootstrapInbox(t *testing.T, e *Engine) []store.InboxItem {

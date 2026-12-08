@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 // A start may name the base image (its own image, for a lean chat or a project without a

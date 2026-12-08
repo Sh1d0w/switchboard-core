@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // contextChat is a chat whose agent had a conversation: a session, and a transcript.

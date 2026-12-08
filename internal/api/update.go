@@ -16,8 +16,8 @@ import (
 	"syscall"
 	"time"
 
-	"switchboard/internal/core"
-	"switchboard/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
 )
 
 // Updating the server from the app (or swbctl): the client uploads its copy of swbctl, the

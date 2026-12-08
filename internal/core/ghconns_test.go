@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // fakeGitHubPAT answers /user and /user/repos for the tokens it knows.

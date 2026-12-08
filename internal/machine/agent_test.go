@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 // The agent's containers carry its data directory's instance: the same on every start, and

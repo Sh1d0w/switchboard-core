@@ -13,8 +13,8 @@ import (
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 
-	"switchboard/internal/setup"
-	"switchboard/internal/setup/setuptest"
+	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/setup/setuptest"
 )
 
 // A bug in the engine (a panic) while the terminal UI is up: said on the screen, exit 1, and

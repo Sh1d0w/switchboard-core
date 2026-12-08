@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"switchboard/internal/core"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // PATCH /threads/{id} effort: checked against the model the chat will have (model_id first

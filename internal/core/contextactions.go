@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // The composer's actions on a chat's context (the apps' /compact and /clear):

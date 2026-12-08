@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/core"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // The export: a zip of events.jsonl files and a manifest, for the chats active in the range, in the

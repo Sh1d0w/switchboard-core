@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strings"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A chat's container is found by its labels, never by its name alone: another control plane

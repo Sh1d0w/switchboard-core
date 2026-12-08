@@ -11,7 +11,7 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 func TestAnthropicEfforts(t *testing.T) {

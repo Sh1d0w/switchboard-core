@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 // webSearchRoutes: Settings → Web search. The token of the user's own instance is

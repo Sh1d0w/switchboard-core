@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Timers: an agent waiting on something Switchboard can't see (an external deploy, a job on

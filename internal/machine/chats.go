@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 // chat is a chat running here: its sockets and what's needed to serve them again.

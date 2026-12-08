@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A coverage report's HTML (or any tool output) isn't a user-interface change to show.

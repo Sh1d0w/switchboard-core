@@ -15,9 +15,9 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
-	"switchboard/internal/setup"
-	"switchboard/internal/ui"
-	"switchboard/internal/ui/tui/tuitest"
+	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui/tui/tuitest"
 )
 
 // -update rewrites the golden files (the flag is teatest's, which this package links)

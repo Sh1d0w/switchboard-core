@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A delete doesn't wait for a workspace check that holds the chat's start lock (Done

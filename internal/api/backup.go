@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
-	"switchboard/internal/backup"
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/backup"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 // Backups (Settings → Backups) and restoring into a new server (the app's first screen).

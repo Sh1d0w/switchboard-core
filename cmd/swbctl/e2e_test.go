@@ -14,8 +14,8 @@ import (
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 
-	"switchboard/internal/setup/setuptest"
-	"switchboard/internal/ui/tui/tuitest"
+	"github.com/Sh1d0w/switchboard-core/internal/setup/setuptest"
+	"github.com/Sh1d0w/switchboard-core/internal/ui/tui/tuitest"
 )
 
 // The wizard end to end: the real swbctl on a pseudo-terminal, with the fake ssh/scp

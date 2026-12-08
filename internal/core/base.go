@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // The project's base: with a lean orchestrator there's no coordinator's branch to build on,

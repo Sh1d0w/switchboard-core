@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 // startProgress tells the control plane where a chat's start is on this machine (the image

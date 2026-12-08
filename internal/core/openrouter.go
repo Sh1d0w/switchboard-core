@@ -24,7 +24,7 @@ import (
 	"time"
 	"unicode"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // OpenRouter: one account, hundreds of models from many vendors, behind an OpenAI-style

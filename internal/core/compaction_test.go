@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Compaction itself is OpenCode's, configured by agentFiles: this test drives the real

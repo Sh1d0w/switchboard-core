@@ -4,7 +4,7 @@ import (
 	"log"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // heldMailMax: an agent's mid-turn messages to its coordinator (store.HeldMail) start the

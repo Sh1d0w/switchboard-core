@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // chatLimits is what a chat's opencode.json says about its model: the window it works

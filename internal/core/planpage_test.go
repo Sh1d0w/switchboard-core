@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // SB_PLAN_RENDER=in.md:out.html writes the page for a plan (for looking at it in a browser).

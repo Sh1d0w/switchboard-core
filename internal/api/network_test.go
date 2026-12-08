@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/listen"
+	"github.com/Sh1d0w/switchboard-core/internal/listen"
 )
 
 // Golden: with today's flags (no listener flags, one -public-url or none) HostGuard and guard

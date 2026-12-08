@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/core"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A PNG's first bytes: enough for the server to sniff it as one.

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A repository's GitHub App installation is asked once in repoInstTTL, not before every fetch;

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 func TestParseImageLimit(t *testing.T) {

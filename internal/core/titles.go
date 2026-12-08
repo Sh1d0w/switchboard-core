@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // roleTag is " (role)" after an agent's id or name, or "" for the default role ("agent",

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/backup"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/backup"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // runAs starts a chat container as a host would (its labels and mounts), on the fake Docker.

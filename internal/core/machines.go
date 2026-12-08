@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Machines: chats run on this machine ("local") or on others in the pool. A machine runs

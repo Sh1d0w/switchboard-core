@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Command is something the runner should do (delivered by long-poll on ctl.sock).

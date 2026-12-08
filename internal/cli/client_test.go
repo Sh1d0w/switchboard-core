@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"switchboard/internal/api"
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/api"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 // fakeServer answers /api/v1/* with handler, after recording the client level it was sent.

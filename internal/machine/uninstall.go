@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/core"
-	"switchboard/internal/hostsvc"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/hostsvc"
 )
 
 // ErrDockerDown: Docker doesn't answer, so nothing was removed (what it holds would be left

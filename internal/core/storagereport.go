@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // The control plane's side of a machine's storage (storage.go): it asks the machine for its

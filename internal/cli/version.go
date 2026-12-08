@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"runtime"
 
-	"switchboard/internal/core"
-	"switchboard/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
 )
 
 // VersionInfo is `swbctl version --json`: this build and the levels it speaks

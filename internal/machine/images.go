@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 // A machine runs the images its control plane built (core/imageshare.go): its Docker pulls

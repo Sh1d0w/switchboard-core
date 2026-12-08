@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // seedRunningChat counts the chat's container as running in the fake Docker, as a started

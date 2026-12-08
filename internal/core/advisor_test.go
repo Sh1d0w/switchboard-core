@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // advisorSetup: a project with a lead, a helper (with a task) and a plain chat, on a

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // "Rules never change without asking": any agent adds, rewords or removes one of the user's

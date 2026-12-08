@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // TestRecallEval prints what recall would add to real messages, to judge by reading: set

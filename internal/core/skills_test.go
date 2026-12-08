@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 func skillProject(t *testing.T, e *Engine) (*store.Project, *store.Thread) {

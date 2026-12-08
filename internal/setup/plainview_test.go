@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/core"
-	"switchboard/internal/setup"
-	"switchboard/internal/setup/setuptest"
-	"switchboard/internal/ui"
-	plainui "switchboard/internal/ui/plain"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/setup/setuptest"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
+	plainui "github.com/Sh1d0w/switchboard-core/internal/ui/plain"
 )
 
 // The plain view's line prompts with the engine: Tailnet Lock's question waits on its own

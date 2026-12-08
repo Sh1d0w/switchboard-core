@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Automations: each starts an agent with the user's instructions on a timetable. A run is an

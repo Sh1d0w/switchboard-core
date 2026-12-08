@@ -1,10 +1,10 @@
 package core
 
-import "switchboard/internal/release"
+import "github.com/Sh1d0w/switchboard-core/internal/release"
 
 // Build is this build's version (scripts/version.sh), set at build time with
-// -ldflags "-X switchboard/internal/core.Build=...": the same for swbctl, the control plane
-// and its machines (one binary). "dev" when built without it.
+// -ldflags "-X github.com/Sh1d0w/switchboard-core/internal/core.Build=...": the same for swbctl,
+// the control plane and its machines (one binary). "dev" when built without it.
 var Build = "dev"
 
 // SameBuild says whether a machine runs this control plane's build. A control plane that isn't

@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 //go:embed pages/plan.css

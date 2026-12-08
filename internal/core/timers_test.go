@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 func timerChat(t *testing.T, e *Engine, p *store.Project, kind, parent string) *store.Thread {

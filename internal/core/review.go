@@ -12,7 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Code review on a chat's diff: the user comments on lines in the Changes panel, collects

@@ -21,7 +21,7 @@ import (
 	"charm.land/huh/v2"
 	"github.com/charmbracelet/colorprofile"
 
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // Renderer runs the terminal UI on In/Out.

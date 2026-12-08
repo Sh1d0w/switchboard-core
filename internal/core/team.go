@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // finishedListed: how many older finished agents team status names (the rest are counted);

@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"switchboard/internal/core"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // default_agent_model: created and patched through the API, stored and read back; an unknown

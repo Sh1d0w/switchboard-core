@@ -10,8 +10,8 @@ import (
 
 	"github.com/creack/pty"
 
-	"switchboard/internal/setup/setuptest"
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/setup/setuptest"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // `swbctl setup` is in the registry: its usage, and with no terminal a missing answer is exit

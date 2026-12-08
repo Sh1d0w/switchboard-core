@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"switchboard/internal/core"
-	"switchboard/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
 )
 
 // update replaces this binary with the control plane's (they must match) and restarts. Both

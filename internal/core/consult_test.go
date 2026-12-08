@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // consultSetup: mentionSetup's accounts, a coordinator and an agent of it (on Sonnet).

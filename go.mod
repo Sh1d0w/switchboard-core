@@ -1,4 +1,4 @@
-module switchboard
+module github.com/Sh1d0w/switchboard-core
 
 go 1.26.0
 

@@ -14,9 +14,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"switchboard/internal/daemon"
-	"switchboard/internal/machine"
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/daemon"
+	"github.com/Sh1d0w/switchboard-core/internal/machine"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // cmdOut is where the API commands write (Main sets it to its env's Stdout, as it sets their

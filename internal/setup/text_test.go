@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/setup"
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // What the other computer prints never puts an escape sequence on this terminal: an OSC 52

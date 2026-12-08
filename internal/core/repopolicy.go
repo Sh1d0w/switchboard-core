@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Repository URL policy. The server clones and fetches a project's repositories as its own

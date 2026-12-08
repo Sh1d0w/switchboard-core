@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // Every transcript decodes and is written back byte for byte.

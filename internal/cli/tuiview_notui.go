@@ -3,8 +3,8 @@
 package cli
 
 import (
-	"switchboard/internal/ui"
-	plainui "switchboard/internal/ui/plain"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
+	plainui "github.com/Sh1d0w/switchboard-core/internal/ui/plain"
 )
 
 // Built without the terminal UI (-tags notui: no Charm in the binary, to measure what it adds):

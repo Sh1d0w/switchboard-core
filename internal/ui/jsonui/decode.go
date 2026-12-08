@@ -7,7 +7,7 @@ import (
 	"io"
 	"sort"
 
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // Decode reads a stream this view wrote back into events: for replaying the protocol's golden

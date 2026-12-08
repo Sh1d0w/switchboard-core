@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Signing in to a connected tool server (the MCP authorization spec, 2026-07-28): protected

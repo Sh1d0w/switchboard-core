@@ -58,7 +58,7 @@ log_has() { local out; out=$("$SB" log "$1" 2>/dev/null | sed 's/\x1b\[[0-9;]*m/
 
 # stamped like `make build` (scripts/version.sh): this writes bin/, so an unstamped "dev" build
 # would replace the one `make build` left there
-( cd "$ROOT" && v="$(scripts/version.sh)" && go build -ldflags "-X switchboard/internal/core.Build=$v" -o bin/swbctl ./cmd/swbctl ) || { echo "build failed"; exit 1; }
+( cd "$ROOT" && v="$(scripts/version.sh)" && m="$(go list -m)" && go build -ldflags "-X $m/internal/core.Build=$v" -o bin/swbctl ./cmd/swbctl ) || { echo "build failed"; exit 1; }
 # (after the build, which keeps Go's own cache: nothing below reads your config or cache)
 export XDG_CONFIG_HOME="$WORK/config" XDG_CACHE_HOME="$WORK/cache"
 # the daemon runs its built-in runner and base image (as an installed one does)

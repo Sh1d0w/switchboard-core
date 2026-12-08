@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Artifacts: deleting them (the user from the app, or an agent the user asked), and the

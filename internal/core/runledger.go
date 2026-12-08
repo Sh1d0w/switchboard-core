@@ -10,7 +10,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // The run ledger: what a helper ran after it last changed a file, read from its tool calls

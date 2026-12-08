@@ -17,8 +17,8 @@ import (
 	"time"
 	"unicode"
 
-	"switchboard/internal/release"
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // Script is setup-host.sh, copied to the computer being set up and run there.

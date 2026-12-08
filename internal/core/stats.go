@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // ChatStats is what the chat shows about its model: how full the context is, and how fast

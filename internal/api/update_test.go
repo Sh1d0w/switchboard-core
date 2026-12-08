@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/core"
-	"switchboard/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
 )
 
 // A release-build server installs only a signed release: an upload without swbctl.sig, with

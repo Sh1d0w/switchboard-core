@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"switchboard/internal/core"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // The user answers an agent's question over the API, as the apps do. A plain Yes to a

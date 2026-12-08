@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // shadowAttack is what an agent would do to swap OpenCode's read-only config for its own:

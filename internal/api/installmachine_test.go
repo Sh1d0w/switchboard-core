@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
 )
 
 // The machine installer checks its first download against the release's signature the control

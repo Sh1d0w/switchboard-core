@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A delete, or the user's Done, doesn't wait for a start under way (here: placing the chat on

@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Memory search is hybrid: BM25 over the memory's chunks (SQLite FTS5, always on) and, when

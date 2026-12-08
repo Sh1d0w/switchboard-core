@@ -6,7 +6,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 func isTerminal(f *os.File) bool { return ui.IsTerminal(f) }

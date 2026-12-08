@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Placement: the machine a new chat starts on (or one whose home machine is gone: draining,

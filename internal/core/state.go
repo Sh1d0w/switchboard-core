@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // The coordinator's state note. A small model keeps the project's state in its own narrative,

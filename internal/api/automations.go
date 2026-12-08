@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"switchboard/internal/core"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 func (a *API) automationRoutes(h func(string, func(http.ResponseWriter, *http.Request) error)) {

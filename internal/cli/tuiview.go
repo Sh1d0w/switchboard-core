@@ -3,8 +3,8 @@
 package cli
 
 import (
-	"switchboard/internal/ui"
-	"switchboard/internal/ui/tui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui/tui"
 )
 
 // terminalUI is the setup's and the home menu's terminal UI (Charm, in internal/ui/tui only).

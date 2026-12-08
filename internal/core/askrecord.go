@@ -16,7 +16,7 @@ import (
 	"fmt"
 	"strings"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // prRecord is the block added to a question about one of the project's requests ("" when it

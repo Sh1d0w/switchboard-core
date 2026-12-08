@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"time"
 
-	"switchboard/internal/listen"
+	"github.com/Sh1d0w/switchboard-core/internal/listen"
 )
 
 // serverTransport carries everything to the control plane. Plain http to anything but

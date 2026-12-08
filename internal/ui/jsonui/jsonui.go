@@ -15,7 +15,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // Renderer writes events to Out and reads answers from In.

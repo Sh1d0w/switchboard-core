@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Ask mode: in a project set to "ask", OpenCode asks before every command and file edit,

@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/api"
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/api"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 // The client side of the API: every request goes to SB_ADDR's /api/v1, says which client

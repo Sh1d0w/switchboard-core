@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // OpenCode's history sent again: a tool call with an id the chat has had is dropped, and so

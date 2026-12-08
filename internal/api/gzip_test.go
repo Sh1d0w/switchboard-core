@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // JSON answers are compressed for clients that accept gzip; others get them as they are,

@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // The agents' bootstrap tools. Any working chat of the project may read the bootstrap script

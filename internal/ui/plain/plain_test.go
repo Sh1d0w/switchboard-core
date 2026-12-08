@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/ui"
-	"switchboard/internal/ui/jsonui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui/jsonui"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files")

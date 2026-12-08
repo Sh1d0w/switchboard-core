@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Importing a skill from GitHub. Only the skill's own folder is fetched (the one holding its

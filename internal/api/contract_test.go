@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 // The version and compatibility contract (docs/site/reference/versions.md): the levels in the

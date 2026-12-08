@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 // The control plane's copies of a project's repositories are the source of truth. This

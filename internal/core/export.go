@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // An export: every chat's full record as JSON Lines in a zip, for looking into what a model

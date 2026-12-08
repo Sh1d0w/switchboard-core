@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A chat's start, step by step, for the apps: a start can take minutes (the project's image

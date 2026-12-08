@@ -25,9 +25,9 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/core"
-	"switchboard/internal/hostsvc"
-	"switchboard/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/hostsvc"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
 )
 
 // A throwaway release in a temp dir: shell-script "binaries" that print their version, a

@@ -8,8 +8,8 @@ import (
 	"syscall"
 	"testing"
 
-	"switchboard/internal/setup"
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // The release's swbctl.sig goes beside every release swbctl the setup installs as a server

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // Renderer writes to Out (progress, results) and Err (the failure), and asks on In.

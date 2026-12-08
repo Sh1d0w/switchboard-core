@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // mentionSetup: two Anthropic accounts that both have Claude Opus 5.5, Sonnet on one, an

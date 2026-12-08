@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Redirects aren't followed: the next host would get the provider's key.

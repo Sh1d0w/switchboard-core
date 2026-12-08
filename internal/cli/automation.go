@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/tzname"
+	"github.com/Sh1d0w/switchboard-core/internal/tzname"
 )
 
 const automationUsage = `usage:

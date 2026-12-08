@@ -14,7 +14,7 @@ import (
 	"strings"
 	"syscall"
 
-	"switchboard/internal/machine"
+	"github.com/Sh1d0w/switchboard-core/internal/machine"
 )
 
 // machineFlags are `swbctl machine serve|uninstall`'s -data and -run.

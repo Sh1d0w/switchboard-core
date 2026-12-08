@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 func TestCPUPercent(t *testing.T) {

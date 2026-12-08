@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"switchboard/internal/core"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // POST /threads/{id}/compact and /clear: 202 with after_turn, 409 when there's nothing to

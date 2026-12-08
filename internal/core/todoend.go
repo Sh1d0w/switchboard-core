@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // todoEndSettle: how long a user message newer than the turn gets for its mail to be queued

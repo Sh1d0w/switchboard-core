@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/setup"
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // The embedded setup-host.sh itself, run by the fake ssh in a sandboxed "remote" home with fake

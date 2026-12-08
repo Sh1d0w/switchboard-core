@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Disk space follows the chat. Everything a chat makes while it works (its container, its

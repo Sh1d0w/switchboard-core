@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Messages that start a turn and nothing to take them. A wake is fire-and-forget: a start that

@@ -74,7 +74,7 @@ together, with no terminal I/O (`GODEBUG=inittrace=1 swbctl version`).
 ```sh
 v=0.2.0
 for t in "" notui; do
-  CGO_ENABLED=0 go build -trimpath -tags "$t" -ldflags "-s -w -X switchboard/internal/core.Build=$v" \
+  CGO_ENABLED=0 go build -trimpath -tags "$t" -ldflags "-s -w -X github.com/Sh1d0w/switchboard-core/internal/core.Build=$v" \
     -o /tmp/swbctl-${t:-tui} ./cmd/swbctl
 done
 ls -l /tmp/swbctl-*

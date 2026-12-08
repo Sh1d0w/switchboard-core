@@ -18,11 +18,11 @@ import (
 	"syscall"
 	"time"
 
-	"switchboard/internal/api"
-	"switchboard/internal/core"
-	"switchboard/internal/hostsvc"
-	"switchboard/internal/release"
-	"switchboard/internal/ui/jsonui"
+	"github.com/Sh1d0w/switchboard-core/internal/api"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/hostsvc"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/ui/jsonui"
 )
 
 // `swbctl self-update` and `swbctl server update`: a verified release in place of this swbctl,

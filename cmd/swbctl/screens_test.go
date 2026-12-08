@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/setup/setuptest"
-	"switchboard/internal/ui/tui/tuitest"
+	"github.com/Sh1d0w/switchboard-core/internal/setup/setuptest"
+	"github.com/Sh1d0w/switchboard-core/internal/ui/tui/tuitest"
 )
 
 // Screenshots of the terminal UI, from the real swbctl on a pseudo-terminal with the fake ssh:

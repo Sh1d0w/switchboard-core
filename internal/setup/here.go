@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/hostsvc"
-	"switchboard/internal/release"
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/hostsvc"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // The light path of `setup server --here` (no network flag, or --network local): what the

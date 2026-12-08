@@ -15,11 +15,11 @@ import (
 	"syscall"
 	"time"
 
-	"switchboard/internal/core"
-	"switchboard/internal/setup"
-	"switchboard/internal/ui"
-	"switchboard/internal/ui/jsonui"
-	plainui "switchboard/internal/ui/plain"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui/jsonui"
+	plainui "github.com/Sh1d0w/switchboard-core/internal/ui/plain"
 )
 
 // `swbctl setup …`: the setup engine (internal/setup) seen through one of three views

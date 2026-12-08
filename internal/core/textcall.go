@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"strings"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // textToolCall is the tool a reply names when the whole reply is a tool call written as JSON

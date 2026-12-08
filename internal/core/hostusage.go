@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A machine's live usage, for Settings → Machines: CPU, memory, the disks that matter,

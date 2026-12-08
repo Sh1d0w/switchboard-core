@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // Tailnet Lock, as this computer sees it: under the lock a new computer waits until one of

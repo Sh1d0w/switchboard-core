@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A design canvas an agent writes is only its designs: artboards (sections with numbered

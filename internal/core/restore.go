@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"switchboard/internal/backup"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/backup"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Restoring a backup. Whatever starts it (`swbctl restore`, or the app on a new,

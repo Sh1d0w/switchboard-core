@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // An agent bringing in a skill reads it before proposing it, can't touch another chat's or

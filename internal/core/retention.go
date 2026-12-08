@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Deleting archived chats in bulk (the user's "Delete archived…"), and on their own after a

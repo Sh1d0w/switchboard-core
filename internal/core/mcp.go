@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Connected tools: remote MCP servers the user signs in to once, with a policy per tool and

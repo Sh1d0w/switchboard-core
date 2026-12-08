@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"switchboard/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 //go:embed assets/install-machine.sh

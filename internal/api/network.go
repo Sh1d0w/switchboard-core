@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strings"
 
-	"switchboard/internal/listen"
+	"github.com/Sh1d0w/switchboard-core/internal/listen"
 )
 
 // Network is how the server is reached, from its flags: the loopback address, its public URLs

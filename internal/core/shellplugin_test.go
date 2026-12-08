@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // The agent's shell commands, run by OpenCode with Switchboard's plugin (as in a chat), come

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A draft goes to GitHub as draft, and to GitLab with its title's "Draft:" mark.

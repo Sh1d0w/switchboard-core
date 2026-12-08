@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/backup/s3test"
+	"github.com/Sh1d0w/switchboard-core/internal/backup/s3test"
 )
 
 func testClient(t *testing.T, f *s3test.Server) *Client {

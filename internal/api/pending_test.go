@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"switchboard/internal/core"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // GET /projects/{id}/pending-spawns lists the project's spawns refused at the agent limit.

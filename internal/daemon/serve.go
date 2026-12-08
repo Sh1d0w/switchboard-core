@@ -22,11 +22,11 @@ import (
 	"syscall"
 	"time"
 
-	"switchboard/internal/api"
-	"switchboard/internal/core"
-	"switchboard/internal/listen"
-	"switchboard/internal/release"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/api"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/listen"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Serve is `swbctl serve [flags]`: the control plane, which also runs chats on this computer.

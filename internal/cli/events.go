@@ -3,8 +3,8 @@ package cli
 import (
 	"strconv"
 
-	"switchboard/internal/core"
-	"switchboard/internal/ui/jsonui"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/ui/jsonui"
 )
 
 // events is the --json view of the release commands (`release fetch`, `server update`): NDJSON

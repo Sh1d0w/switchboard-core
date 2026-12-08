@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Context refresh: a project's coordinator lives for days, and its agents' reports, status

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/images"
-	"switchboard/runner"
+	"github.com/Sh1d0w/switchboard-core/images"
+	"github.com/Sh1d0w/switchboard-core/runner"
 )
 
 // The runner and the base image's build context are compiled into the binary and written

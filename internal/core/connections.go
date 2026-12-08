@@ -25,7 +25,7 @@ import (
 	"time"
 	"unicode"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Git host connections. GitHub uses a private GitHub App created from the user's account

@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/core"
-	"switchboard/internal/release"
-	"switchboard/internal/setup"
-	"switchboard/internal/setup/setuptest"
-	"switchboard/internal/ui"
-	"switchboard/internal/ui/jsonui"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/setup/setuptest"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui/jsonui"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files")

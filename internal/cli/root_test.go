@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/core"
-	"switchboard/internal/daemon"
-	"switchboard/internal/machine"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/daemon"
+	"github.com/Sh1d0w/switchboard-core/internal/machine"
 )
 
 // run runs swbctl with args and returns its exit code, stdout and stderr.

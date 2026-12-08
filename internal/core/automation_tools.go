@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // The agents' automation tools. An automation runs on its own, later, with nobody watching,

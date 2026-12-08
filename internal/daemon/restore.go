@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/backup"
-	"switchboard/internal/core"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/backup"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 const restoreUsage = `swbctl restore: bring a control plane back from a backup.

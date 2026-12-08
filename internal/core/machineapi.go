@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // MachineRemovedHeader is set on the 401 a removed machine's token gets: its agent then

@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/backup"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/backup"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Backups of the control plane (docs/disaster-recovery.md). Off until the user sets them

@@ -16,8 +16,8 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/core"
-	"switchboard/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
 )
 
 // Review M3: a machine that isn't a development build runs its control plane's binary only as

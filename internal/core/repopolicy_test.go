@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // stubDNS answers lookups from a table for the test (an unknown name fails to resolve).

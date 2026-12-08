@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // recordUsage stores one model response's tokens (measured by the gateway) with its cost at

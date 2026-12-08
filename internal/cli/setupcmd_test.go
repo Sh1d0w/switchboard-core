@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/setup"
-	"switchboard/internal/setup/setuptest"
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/setup/setuptest"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 type run struct {

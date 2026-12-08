@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/core"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // A key goes to a vendor's own address only: OpenRouter's address can't be chosen, and a

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/setup"
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // A host key remembered for the first time (accept-new) is said on the connect step.

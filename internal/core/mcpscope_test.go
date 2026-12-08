@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Connected tools by scope: global servers (on for every project, or only where a project

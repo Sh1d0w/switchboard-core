@@ -6,7 +6,7 @@ import (
 	"os"
 	"sync"
 
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // input is the one reader of In: its lines go to the question asked last that still waits

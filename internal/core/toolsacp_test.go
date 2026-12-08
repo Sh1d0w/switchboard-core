@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // stdioMCPStub is a stdio MCP server that serves the tool list in $SB_FAKE_TOOLS, as

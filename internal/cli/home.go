@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // `swbctl` with no arguments on a terminal (DESIGN section 12): with no server known here (no

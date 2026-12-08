@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"switchboard/internal/setup"
-	"switchboard/internal/ui"
+	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // fakeHost is this computer for the light --here path: a home in a temp folder, a systemctl

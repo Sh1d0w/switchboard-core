@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // pullWatchEvery: how often the open requests are read (from Reconcile's 15 s tick).

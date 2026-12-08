@@ -14,7 +14,7 @@ package core
 import (
 	"fmt"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // askYes is the answer that permits: exactly what the apps' Yes button sends for a confirm

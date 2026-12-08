@@ -14,7 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // An agent brings a skill in from GitHub in three steps, so that what the user approves has

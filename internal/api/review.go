@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"switchboard/internal/core"
-	"switchboard/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Code review on a chat's diff (the Changes panel): comments on lines, saved as drafts or
