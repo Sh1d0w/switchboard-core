@@ -498,7 +498,7 @@ func TestStorageReportGuards(t *testing.T) {
 		}
 		return p
 	}
-	pRun, pHeld, pFree := mk("Running"), mk("Held"), mk("Kings Rift")
+	pRun, pHeld, pFree := mk("Running"), mk("Held"), mk("Harbor Lights")
 	chat := func(p *store.Project, finishedFreed bool) *store.Thread {
 		th := &store.Thread{ProjectID: p.ID, Kind: "chat", Title: "chat of " + p.Name}
 		if err := e.st.CreateThread(th); err != nil {
@@ -543,7 +543,7 @@ func TestStorageReportGuards(t *testing.T) {
 	if c := img2["pj_zz/project"].Clean; c.OK || !strings.Contains(c.WhyNot, "another Switchboard") {
 		t.Errorf("another's image: %+v", c)
 	}
-	if img2[pFree.ID+"/project"].ProjectName != "Kings Rift" {
+	if img2[pFree.ID+"/project"].ProjectName != "Harbor Lights" {
 		t.Error("project names come from the control plane")
 	}
 	proj := map[string]StorageProject{}

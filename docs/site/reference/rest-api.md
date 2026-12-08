@@ -794,7 +794,7 @@ The token is shown this once; the server keeps only its hash. Run the install co
   "disk": {"path": "/var/lib/docker", "total": 509943480320, "used": 346139385856, "free": 145273102336},
   "totals": {"images": 4261820914, "build_cache": 0, "projects": 16781312, "chats": 6291456, "other": 450560, "reclaimable": 99977040},
   "images": [{"id": "sha256:…", "names": ["127.0.0.1:45497/sb/p-pj_e5ff009473:0123456789ab", "127.0.0.1:45497/sb/p-pj_e5ff009473@sha256:…"],
-              "project": "pj_e5ff009473", "project_name": "Kings Rift", "kind": "project", "current": false, "in_use": false,
+              "project": "pj_e5ff009473", "project_name": "Harbor Lights", "kind": "project", "current": false, "in_use": false,
               "size": 4100000000, "unique": 30020000, "created": "2026-12-08T08:30:11Z",
               "clean": {"ok": true, "note": "an earlier build: no chat starts from it now"}}],
   "build_cache": {"size": 0, "reclaimable": 0, "clean": {"ok": false, "why_not": "nothing to clear"}},

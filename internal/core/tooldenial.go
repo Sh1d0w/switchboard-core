@@ -12,11 +12,10 @@ package core
 // its list if the user asked for that. The turn that note starts never gets another (no loop),
 // and a message waiting starts the next turn anyway.
 //
-// The cause, found later that day: an update of the engine serving the model (basalt v0.7.0,
-// its issue #1599) left a model that didn't read past the first few thousand tokens of a
-// prompt, so it saw the first tools of the list and little else (TestLiveModel checks a model
-// server with a coordinator's request). This note stays for a model that reads its prompt and
-// still says it lacks a tool.
+// The cause, found later that day: an update of the self-hosted model server left a model
+// that didn't read past the first few thousand tokens of a prompt, so it saw the first tools
+// of the list and little else (TestLiveModel checks a model server with a coordinator's
+// request). This note stays for a model that reads its prompt and still says it lacks a tool.
 //
 // Only todowrite: a sentence such as "the report isn't available yet; I'll check with
 // switchboard_wait_for_messages" reads like a denial of a Switchboard tool, and a note telling
