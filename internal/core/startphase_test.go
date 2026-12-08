@@ -15,7 +15,7 @@ import (
 func TestStartPhases(t *testing.T) {
 	e := newTestEngine(t)
 	a, _ := twoChats(t, e)
-	m, tok, err := e.st.CreateMachine("KingsRift", nil, 4)
+	m, tok, err := e.st.CreateMachine("build-box", nil, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestStartPhases(t *testing.T) {
 	e.setStatus(th, "starting")
 	ctx := WithStartPhase(context.Background(), func(p string, edit func(*StartPhase)) { e.setStartPhase(a.ID, p, edit) })
 	ReportPhase(ctx, PhaseImage, nil)
-	if s := next(); s.Phase != PhaseImage || !s.Remote || s.Machine != "KingsRift" || s.Built || s.Began == 0 {
+	if s := next(); s.Phase != PhaseImage || !s.Remote || s.Machine != "build-box" || s.Built || s.Began == 0 {
 		t.Fatalf("image step: %+v", s)
 	}
 	ReportPhase(ctx, PhaseImage, building) // the cached image missed: a build
@@ -118,7 +118,7 @@ func TestStartPhases(t *testing.T) {
 func TestStartWaitsForItsMachine(t *testing.T) {
 	e := newTestEngine(t)
 	a, _ := twoChats(t, e)
-	m, tok, err := e.st.CreateMachine("KingsRift", nil, 4)
+	m, tok, err := e.st.CreateMachine("build-box", nil, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestStartWaitsForItsMachine(t *testing.T) {
 	for {
 		th, _ := e.st.Thread(a.ID)
 		s := e.StartPhaseOf(a.ID)
-		if th.Status == "starting" && s != nil && s.Phase == PhaseMachine && s.Machine == "KingsRift" && s.Remote {
+		if th.Status == "starting" && s != nil && s.Phase == PhaseMachine && s.Machine == "build-box" && s.Remote {
 			break
 		}
 		if time.Now().After(deadline) {
