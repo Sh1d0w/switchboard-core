@@ -296,7 +296,8 @@ jobs:
             echo "::notice::Reusing the draft of $TAG left by an earlier run"
             gh release edit "$TAG" --draft --target "$SHA" --title "swbctl $VERSION" --notes-file "$notes"
           fi
-          cd dist && gh release upload "$TAG" --clobber $ASSETS
+          read -ra assets <<< "$ASSETS" # (a list of plain names: no globbing, one word each)
+          cd dist && gh release upload "$TAG" --clobber "${assets[@]}"
 
       # What users will download, byte for byte, before anyone can.
       - name: Verify the draft's assets
@@ -304,10 +305,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          read -ra assets <<< "$ASSETS"
           check="$RUNNER_TEMP/check"; rm -rf "$check"; mkdir "$check"
           gh release download "$TAG" -D "$check"
-          [ "$(ls "$check" | sort)" = "$(printf '%s\n' $ASSETS | sort)" ] || { echo "::error::The draft has other assets than $ASSETS"; ls "$check"; exit 1; }
-          for f in $ASSETS; do cmp "dist/$f" "$check/$f"; done
+          got=$(find "$check" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)
+          [ "$got" = "$(printf '%s\n' "${assets[@]}" | sort)" ] || { echo "::error::The draft has other assets than $ASSETS"; echo "$got"; exit 1; }
+          for f in "${assets[@]}"; do cmp "dist/$f" "$check/$f"; done
           base64 -d "$check/manifest.json.sig" > "$RUNNER_TEMP/sig2.bin"
           openssl pkeyutl -verify -pubin -inkey docs/release.pub -rawin -in "$check/manifest.json" -sigfile "$RUNNER_TEMP/sig2.bin"
           dist/swbctl-linux-amd64 release verify --all "$check/manifest.json"
