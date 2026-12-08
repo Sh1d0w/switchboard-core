@@ -19,7 +19,7 @@ import (
 
 // machineFlags are `swbctl machine serve|uninstall`'s -data and -run.
 func machineFlags(name string) (*flag.FlagSet, *string, *string) {
-	fs := flag.NewFlagSet("machine "+name, flag.ExitOnError)
+	fs := flag.NewFlagSet("machine "+name, flag.ContinueOnError)
 	home, _ := os.UserHomeDir()
 	dataDefault := filepath.Join(home, ".local", "share", "switchboard-machine")
 	if x := os.Getenv("XDG_DATA_HOME"); x != "" {
@@ -41,7 +41,9 @@ func machineFlags(name string) (*flag.FlagSet, *string, *string) {
 // restart on it). A self-update re-execs the new binary with os.Args and doesn't return.
 func MachineServe(args []string) error {
 	fs, data, run := machineFlags("serve")
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 	if fs.NArg() > 0 {
 		return usageErr("swbctl machine serve takes -data and -run only, not %q", fs.Arg(0))
 	}
@@ -77,7 +79,9 @@ func MachineCheck(args []string) error {
 // plane is gone. Removing it in the app does the same by itself.
 func MachineUninstall(args []string) error {
 	fs, data, run := machineFlags("uninstall")
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 	if fs.NArg() > 0 {
 		return usageErr("swbctl machine uninstall takes -data and -run only, not %q", fs.Arg(0))
 	}

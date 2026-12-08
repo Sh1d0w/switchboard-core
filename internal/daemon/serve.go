@@ -38,7 +38,7 @@ func Serve(args []string) error {
 		runDefault = filepath.Join(x, "switchboard")
 	}
 
-	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	var nf netFlags
 	nf.register(fs)
 	addr := &nf.addr
@@ -46,7 +46,9 @@ func Serve(args []string) error {
 	run := fs.String("run", runDefault, "runtime directory for sockets (tmpfs, short path)")
 	repo := fs.String("repo", "", "use runner/ and images/ from this Switchboard checkout instead of the built-in ones (development)")
 	idle := fs.Duration("idle-stop", 30*time.Minute, "stop chat containers idle this long")
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 	if fs.NArg() > 0 {
 		return usageErr("swbctl serve takes flags only (swbctl serve -h), not %q", fs.Arg(0))
 	}

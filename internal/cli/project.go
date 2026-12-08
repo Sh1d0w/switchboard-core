@@ -106,6 +106,9 @@ func projectBody(fs *flag.FlagSet, bootstrap, hook, model, network, allow *strin
 }
 
 func projectCmd(args []string) error {
+	if err := flaglessSub("project", &args, "rm", "list", "show", "cache-clear"); err != nil {
+		return err
+	}
 	if len(args) == 0 {
 		return usagef("usage: swbctl project create|list|show|set|secret|build|rm")
 	}
@@ -119,9 +122,12 @@ func projectCmd(args []string) error {
 		}
 		return call("DELETE", "/projects/"+args[0], nil, nil)
 	case "create", "set":
-		fs := flag.NewFlagSet("project", flag.ExitOnError)
+		fs := flag.NewFlagSet("project", flag.ContinueOnError)
 		b, h, m, n, a, env, repos := projectFlags(fs)
-		pos := parse(fs, args)
+		pos, err := parse(fs, args)
+		if err != nil {
+			return err
+		}
 		if err := need(pos, 1, "project "+sub+" <name|id> [flags]"); err != nil {
 			return err
 		}
@@ -163,10 +169,13 @@ func projectCmd(args []string) error {
 		printJSON(r)
 		return nil
 	case "secret":
-		fs := flag.NewFlagSet("secret", flag.ExitOnError)
+		fs := flag.NewFlagSet("secret", flag.ContinueOnError)
 		scope := fs.String("scope", "chat", "")
 		valueStdin := fs.Bool("value-stdin", false, "read the value from all of stdin (several lines are fine)")
-		pos := parse(fs, args)
+		pos, err := parse(fs, args)
+		if err != nil {
+			return err
+		}
 		if err := need(pos, 2, "project secret <id> <NAME> [--value-stdin] [--scope chat|start|build]"); err != nil {
 			return err
 		}
@@ -195,9 +204,12 @@ func projectCmd(args []string) error {
 		fmt.Fprintln(cmdOut, "package caches emptied")
 		return nil
 	case "build":
-		fs := flag.NewFlagSet("build", flag.ExitOnError)
+		fs := flag.NewFlagSet("build", flag.ContinueOnError)
 		force := fs.Bool("force", false, "")
-		pos := parse(fs, args)
+		pos, err := parse(fs, args)
+		if err != nil {
+			return err
+		}
 		if err := need(pos, 1, "project build <id>"); err != nil {
 			return err
 		}

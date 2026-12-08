@@ -44,8 +44,8 @@ DIR.before-restore-<time>, never deleted. Stop the server first (systemctl --use
 
 // Restore is `swbctl restore`, on the server's own computer.
 func Restore(args []string) error {
-	fs := flag.NewFlagSet("restore", flag.ExitOnError)
-	fs.Usage = func() { fmt.Fprint(Stderr, restoreUsage); fs.PrintDefaults() }
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	fs.Usage = func() { fmt.Fprint(fs.Output(), restoreUsage); fs.PrintDefaults() }
 	data := fs.String("data", dataDefault(), "data directory to restore into")
 	force := fs.Bool("force", false, "restore over a data directory that isn't empty (it's moved aside)")
 	list := fs.Bool("list", false, "list the backups and exit")
@@ -53,7 +53,12 @@ func Restore(args []string) error {
 	file := fs.String("file", "", "restore from this downloaded backup file instead of the storage")
 	cfgFile := fs.String("config", "", "JSON file with the storage settings and key")
 	keyFile := fs.String("key-file", "", "file holding the backup key")
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return usageErr("swbctl restore takes flags only (swbctl restore -h), not %q", fs.Arg(0))
+	}
 
 	cfg, keyText, err := restoreSettings(*cfgFile, *keyFile)
 	if err != nil {
@@ -237,9 +242,14 @@ func (p *progressReader) done() {
 // BackupReset is `swbctl backup-reset`: it removes the backup settings and key
 // (for a lost key), from the server itself, which is what proves it's the owner.
 func BackupReset(args []string) error {
-	fs := flag.NewFlagSet("backup-reset", flag.ExitOnError)
+	fs := flag.NewFlagSet("backup-reset", flag.ContinueOnError)
 	data := fs.String("data", dataDefault(), "data directory")
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return usageErr("swbctl backup-reset takes -data only, not %q", fs.Arg(0))
+	}
 	st, err := store.Open(filepath.Join(*data, "switchboard.db"))
 	if err != nil {
 		return err

@@ -16,14 +16,17 @@ func chatCmd(args []string) error {
 	if len(args) == 0 || args[0] != "new" {
 		return usagef("usage: swbctl chat new <project-id> [--orchestrator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]")
 	}
-	fs := flag.NewFlagSet("chat", flag.ExitOnError)
+	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
 	orch := fs.Bool("orchestrator", false, "")
 	model := fs.String("model", "", "")
 	title := fs.String("title", "", "")
 	wait := fs.Bool("wait", false, "")
 	var allow multi // (repeatable: --allow push --allow pr)
 	fs.Var(&allow, "allow", "")
-	pos := parse(fs, args[1:])
+	pos, err := parse(fs, args[1:])
+	if err != nil {
+		return err
+	}
 	if err := need(pos, 1, "chat new <project-id> [--orchestrator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]"); err != nil {
 		return err
 	}
@@ -49,13 +52,16 @@ func chatCmd(args []string) error {
 }
 
 func sendCmd(args []string) error {
-	fs := flag.NewFlagSet("send", flag.ExitOnError)
+	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	wait := fs.Bool("wait", false, "")
 	var allow multi
 	fs.Var(&allow, "allow", "")
 	var mention multi
 	fs.Var(&mention, "mention", "")
-	pos := parse(fs, args)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
 	if err := need(pos, 2, "send <chat-id> <message> [--wait] [--allow push,pr] [--mention MODEL-ID]..."); err != nil {
 		return err
 	}
@@ -84,6 +90,9 @@ func sendCmd(args []string) error {
 }
 
 func chatsCmd(args []string) error {
+	if err := noFlagsIn("chats", &args); err != nil {
+		return err
+	}
 	if err := need(args, 1, "chats <project-id>"); err != nil {
 		return err
 	}
@@ -107,6 +116,9 @@ func chatsCmd(args []string) error {
 }
 
 func logCmd(args []string) error {
+	if err := noFlagsIn("log", &args); err != nil {
+		return err
+	}
 	if err := need(args, 1, "log <chat-id>"); err != nil {
 		return err
 	}
@@ -121,6 +133,9 @@ func logCmd(args []string) error {
 }
 
 func watchCmd(args []string) error {
+	if err := noFlagsIn("watch", &args); err != nil {
+		return err
+	}
 	if err := need(args, 1, "watch <project-id>"); err != nil {
 		return err
 	}
@@ -128,6 +143,9 @@ func watchCmd(args []string) error {
 }
 
 func rmCmd(args []string) error {
+	if err := noFlagsIn("rm", &args); err != nil {
+		return err
+	}
 	if err := need(args, 1, "rm <chat-id>   (deletes it and its agents, with all they made)"); err != nil {
 		return err
 	}
@@ -135,9 +153,12 @@ func rmCmd(args []string) error {
 }
 
 func stopCmd(args []string) error {
-	fs := flag.NewFlagSet("stop", flag.ExitOnError)
+	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
 	tree := fs.Bool("tree", false, "")
-	pos := parse(fs, args)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
 	if err := need(pos, 1, "stop <chat-id> [--tree]"); err != nil {
 		return err
 	}
@@ -150,6 +171,9 @@ func stopCmd(args []string) error {
 
 // a consult agent (consult.go): the apps' End
 func endConsultCmd(args []string) error {
+	if err := noFlagsIn("end-consult", &args); err != nil {
+		return err
+	}
 	if err := need(args, 1, "end-consult <chat-id>"); err != nil {
 		return err
 	}
@@ -158,6 +182,9 @@ func endConsultCmd(args []string) error {
 
 // the composer's /compact and /clear
 func compactCmd(cmd string, args []string) error {
+	if err := noFlagsIn(cmd, &args); err != nil {
+		return err
+	}
 	if err := need(args, 1, cmd+" <chat-id>"); err != nil {
 		return err
 	}
@@ -179,6 +206,9 @@ func compactCmd(cmd string, args []string) error {
 }
 
 func modelCmd(args []string) error {
+	if err := noFlagsIn("model", &args); err != nil {
+		return err
+	}
 	if err := need(args, 2, "model <chat-id> <model-id>"); err != nil {
 		return err
 	}
@@ -186,6 +216,9 @@ func modelCmd(args []string) error {
 }
 
 func effortCmd(args []string) error {
+	if err := noFlagsIn("effort", &args); err != nil {
+		return err
+	}
 	if err := need(args, 2, "effort <chat-id> <level|default>"); err != nil {
 		return err
 	}
@@ -197,6 +230,9 @@ func effortCmd(args []string) error {
 }
 
 func inboxCmd(args []string) error {
+	if err := noFlagsIn("inbox", &args); err != nil {
+		return err
+	}
 	var items []map[string]any
 	if err := call("GET", "/inbox", nil, &items); err != nil {
 		return err
@@ -225,9 +261,12 @@ func inboxCmd(args []string) error {
 }
 
 func approveCmd(cmd string, args []string) error {
-	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	always := fs.Bool("always", false, "a connected tool's call: also always allow that tool in the project")
-	pos := parse(fs, args)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
 	if err := need(pos, 1, cmd+" <inbox-id> [--always]"); err != nil {
 		return err
 	}
@@ -235,6 +274,9 @@ func approveCmd(cmd string, args []string) error {
 }
 
 func answerCmd(args []string) error {
+	if err := noFlagsIn("answer", &args); err != nil {
+		return err
+	}
 	if err := need(args, 2, "answer <inbox-id> <text>"); err != nil {
 		return err
 	}

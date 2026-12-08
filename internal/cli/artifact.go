@@ -7,6 +7,9 @@ import (
 )
 
 func artifactsCmd(args []string) error {
+	if err := noFlagsIn("artifacts", &args); err != nil {
+		return err
+	}
 	if err := need(args, 1, "artifacts <project-id> [words]"); err != nil {
 		return err
 	}
@@ -26,6 +29,9 @@ func artifactsCmd(args []string) error {
 }
 
 func artifactCmd(args []string) error {
+	if err := noFlagsIn("artifact", &args); err != nil {
+		return err
+	}
 	if err := need(args, 1, "artifact <id>"); err != nil {
 		return err
 	}

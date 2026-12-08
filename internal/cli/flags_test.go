@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -37,8 +39,33 @@ func TestParseFlagsAnywhere(t *testing.T) {
 	for _, args := range [][]string{{"mc_1", "--now"}, {"--now", "mc_1"}} {
 		fs := flag.NewFlagSet("machine rm", flag.ContinueOnError)
 		now := fs.Bool("now", false, "")
-		if pos := parse(fs, args); !*now || !reflect.DeepEqual(pos, []string{"mc_1"}) {
-			t.Errorf("%v: now=%v pos=%v", args, *now, pos)
+		if pos, err := parse(fs, args); err != nil || !*now || !reflect.DeepEqual(pos, []string{"mc_1"}) {
+			t.Errorf("%v: now=%v pos=%v err=%v", args, *now, pos, err)
 		}
+	}
+}
+
+// -h is errHelp and an unknown flag a usage error, wherever it stands; `--` keeps the one word
+// after it positional.
+func TestParseErrors(t *testing.T) {
+	for _, args := range [][]string{{"-h"}, {"mc_1", "--help"}, {"-help", "mc_1"}} {
+		fs := flag.NewFlagSet("machine rm", flag.ContinueOnError)
+		fs.Bool("now", false, "")
+		if _, err := parse(fs, args); !errors.Is(err, errHelp) {
+			t.Errorf("%v: %v, want errHelp", args, err)
+		}
+	}
+	for _, args := range [][]string{{"--bogus"}, {"mc_1", "--bogus"}, {"mc_1", "-x=1"}} {
+		fs := flag.NewFlagSet("machine rm", flag.ContinueOnError)
+		var ue *usageError
+		if _, err := parse(fs, args); !errors.As(err, &ue) || !strings.Contains(err.Error(), "swbctl machine rm: flag provided but not defined") {
+			t.Errorf("%v: %v, want a usage error", args, err)
+		}
+	}
+	if pos, err := noFlags("rm", []string{"c1", "--", "--force"}); err != nil || !reflect.DeepEqual(pos, []string{"c1", "--force"}) {
+		t.Errorf("-- : %v %v", pos, err)
+	}
+	if _, err := noFlags("rm", []string{"--bogus"}); err == nil {
+		t.Error("noFlags took --bogus as an argument")
 	}
 }

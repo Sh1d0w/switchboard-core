@@ -63,7 +63,7 @@ from `GET /api/v1/stream` and have no timeout.
 
 ## How arguments are parsed
 
-<!-- source: internal/cli -->
+<!-- source: internal/cli (flags.go parse, noFlags; root.go Main); internal/daemon/usage.go parseFlags; internal/cli/helpflags_test.go -->
 
 - **Flags can go anywhere** on commands that take flags. `swbctl send c1 --wait "hi"` and
   `swbctl send c1 "hi" --wait` do the same thing. Go's `flag` package does the parsing, so `-wait`
@@ -74,11 +74,13 @@ from `GET /api/v1/stream` and have no timeout.
   spaces. Quote it anyway, so the shell leaves it alone.
 - **Text that starts with a dash** reads as a flag. Put `--` in front of it:
   `swbctl send c1 -- "--force is wrong here"`. `--` protects only the one argument that follows it.
-- **Commands without flags** (`chats`, `log`, `watch`, `rm`, `model`, `memory`, `skills`,
-  `skill save`, `skill rm`, `skill import`, `skill file`, `artifacts`, `artifact`, `inbox`, `approve`, `deny`, `answer`,
-  `provider rm`, `project rm`, `project list`,
-  `project show`, `schedule list|run|rm`, `machine list|drain|resume|rm`) read their arguments by
-  position. A word like `-h` there is taken as an id.
+- **A flag a command doesn't take** is a usage error (exit 2), and the command does nothing:
+  commands without flags (`chats`, `log`, `rm`, `model`, `inbox`, `provider rm`, …) refuse any
+  word that starts with a dash too, so `swbctl rm --tree` never deletes a chat called
+  `--tree`. An id or text that starts with a dash goes after `--`.
+- **`-h` or `--help`** after any command prints that command's lines of the help and exits 0,
+  without doing anything. `setup`, `serve`, `restore`, `backup-reset`, `network check` and
+  `machine serve|uninstall` print their own help, with every flag.
 
 ## Output
 

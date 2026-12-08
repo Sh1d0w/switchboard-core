@@ -29,7 +29,7 @@ type automationFlags struct {
 }
 
 func newAutomationFlags(name string) *automationFlags {
-	f := &automationFlags{fs: flag.NewFlagSet(name, flag.ExitOnError)}
+	f := &automationFlags{fs: flag.NewFlagSet(name, flag.ContinueOnError)}
 	f.name = f.fs.String("name", "", "name")
 	f.cron = f.fs.String("cron", "", "minute hour day month weekday, in its time zone")
 	f.once = f.fs.String("once", "", "a one-off: \"YYYY-MM-DD HH:MM\" in its time zone")
@@ -111,6 +111,9 @@ func onceAt(s, tz string) (int64, error) {
 }
 
 func automationCmd(args []string) error {
+	if err := flaglessSub("automation", &args, "list", "pause", "resume", "rm", "run", "runs"); err != nil {
+		return err
+	}
 	usage := usagef("%s", automationUsage)
 	if len(args) == 0 {
 		return usage
@@ -154,7 +157,10 @@ func automationCmd(args []string) error {
 		return nil
 	case "add":
 		f := newAutomationFlags("automation add")
-		pos := parse(f.fs, args[1:])
+		pos, err := parse(f.fs, args[1:])
+		if err != nil {
+			return err
+		}
 		if err := need(pos, 2, `automation add <project> --name N --cron "0 9 * * 1-5" "instructions"`); err != nil {
 			return err
 		}
@@ -171,7 +177,10 @@ func automationCmd(args []string) error {
 		return nil
 	case "set":
 		f := newAutomationFlags("automation set")
-		pos := parse(f.fs, args[1:])
+		pos, err := parse(f.fs, args[1:])
+		if err != nil {
+			return err
+		}
 		if err := need(pos, 1, "automation set <id> [flags]"); err != nil {
 			return err
 		}
@@ -187,7 +196,9 @@ func automationCmd(args []string) error {
 		return nil
 	case "preview":
 		f := newAutomationFlags("automation preview")
-		parse(f.fs, args[1:])
+		if _, err := parse(f.fs, args[1:]); err != nil {
+			return err
+		}
 		b, err := f.body(false)
 		if err != nil {
 			return err
@@ -242,16 +253,22 @@ func automationCmd(args []string) error {
 }
 
 func scheduleCmd(args []string) error {
-	usage := fmt.Errorf(`usage: swbctl schedule add <project> --name N --cron "0 3 * * *" "task" | list <project> | run <id> | rm <id>`)
+	if err := flaglessSub("schedule", &args, "list", "run", "rm"); err != nil {
+		return err
+	}
+	usage := usagef(`usage: swbctl schedule add <project> --name N --cron "0 3 * * *" "task" | list <project> | run <id> | rm <id>`)
 	if len(args) < 2 {
 		return usage
 	}
 	switch args[0] {
 	case "add":
-		fs := flag.NewFlagSet("schedule", flag.ExitOnError)
+		fs := flag.NewFlagSet("schedule", flag.ContinueOnError)
 		name := fs.String("name", "", "schedule name")
 		cron := fs.String("cron", "", "minute hour day month weekday, e.g. \"0 3 * * *\"")
-		pos := parse(fs, args[1:])
+		pos, err := parse(fs, args[1:])
+		if err != nil {
+			return err
+		}
 		if err := need(pos, 2, `schedule add <project> --name N --cron "0 3 * * *" "task"`); err != nil {
 			return err
 		}

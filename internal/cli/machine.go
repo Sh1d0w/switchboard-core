@@ -31,16 +31,22 @@ func machineEntry(_ context.Context, _ *Env, args []string) error {
 }
 
 func machineCmd(args []string) error {
+	if err := flaglessSub("machine", &args, "list", "drain", "resume"); err != nil {
+		return err
+	}
 	if len(args) == 0 {
 		return usagef("%s", machineUsage)
 	}
 	switch args[0] {
 	case "add":
-		fs := flag.NewFlagSet("machine add", flag.ExitOnError)
+		fs := flag.NewFlagSet("machine add", flag.ContinueOnError)
 		var labels multi
 		fs.Var(&labels, "label", "a label projects can ask for (repeatable)")
 		capacity := fs.Int("capacity", 4, "how many chats it runs at once")
-		pos := parse(fs, args[1:])
+		pos, err := parse(fs, args[1:])
+		if err != nil {
+			return err
+		}
 		if err := need(pos, 1, "machine add <name>"); err != nil {
 			return err
 		}
@@ -95,9 +101,12 @@ func machineCmd(args []string) error {
 		state := map[string]string{"drain": "draining", "resume": "active"}[args[0]]
 		return call("PATCH", "/machines/"+args[1], map[string]string{"state": state}, nil)
 	case "rm":
-		fs := flag.NewFlagSet("machine rm", flag.ExitOnError)
+		fs := flag.NewFlagSet("machine rm", flag.ContinueOnError)
 		nowFlag := fs.Bool("now", false, "stop its chats instead of waiting for them")
-		pos := parse(fs, args[1:]) // (--now before or after the id)
+		pos, err := parse(fs, args[1:]) // (--now before or after the id)
+		if err != nil {
+			return err
+		}
 		if err := need(pos, 1, "machine rm <id> [--now]"); err != nil {
 			return err
 		}

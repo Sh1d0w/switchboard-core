@@ -8,6 +8,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -330,9 +331,52 @@ func Main(args []string, stdin, stdout, stderr *os.File) int {
 		fmt.Fprintf(stderr, "swbctl: unknown command %q (swbctl help lists them)\n", args[0])
 		return ExitUsage
 	}
+	// `swbctl <command> -h`: its usage, before it can do anything. Commands with help of their
+	// own (setup's, the serving verbs' list of every flag) answer it themselves.
+	if len(args) > 1 && isHelpFlag(args[1]) && !ownHelp[c.Name] {
+		fmt.Fprint(stdout, commandUsage(c))
+		return ExitOK
+	}
 	// (no signal handling here: Ctrl+C ends a client command at once, as it always has; the
 	// serving verbs catch SIGINT and SIGTERM themselves, to stop cleanly)
-	return exitCode(c.Run(context.Background(), env, args[1:]), stderr)
+	err := c.Run(context.Background(), env, args[1:])
+	if errors.Is(err, errHelp) { // -h further on: parse stopped the command before it did anything
+		fmt.Fprint(stdout, commandUsage(c))
+		return ExitOK
+	}
+	return exitCode(err, stderr)
+}
+
+// ownHelp are the commands that print their own help for -h (with every flag).
+var ownHelp = map[string]bool{"setup": true, "serve": true, "restore": true, "backup-reset": true}
+
+func isHelpFlag(a string) bool { return a == "-h" || a == "-help" || a == "--help" }
+
+// commandUsage is a command's lines of `swbctl help`; for a hidden alias (answer, approve,
+// deny, automations), the entry that names it, else the whole help.
+func commandUsage(c *Command) string {
+	u := c.Usage
+	if u == "" {
+		for _, o := range commands {
+			if o.Usage != "" && (strings.Contains(o.Usage, " "+c.Name+" ") || strings.HasPrefix(c.Name, o.Name)) {
+				u = o.Usage
+				break
+			}
+		}
+	}
+	if u == "" {
+		return Usage()
+	}
+	var b strings.Builder
+	b.WriteString("usage:\n")
+	for _, line := range strings.Split(u, "\n") {
+		if !strings.HasPrefix(line, " ") {
+			line = "  " + line
+		}
+		b.WriteString(line + "\n")
+	}
+	b.WriteString("(swbctl help: every command; SB_ADDR: the server, default http://127.0.0.1:7777)\n")
+	return b.String()
 }
 
 // exitCode prints err (if any) and maps it to the exit-code table.
@@ -346,6 +390,9 @@ func exitCode(err error, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error:", ee.Err)
 		}
 		return ee.Code
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		return ExitOK // (a serving verb printed its flags for -h)
 	}
 	if errors.Is(err, machine.ErrRemoved) {
 		return ExitRemoved // (machine serve logged it)

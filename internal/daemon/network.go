@@ -102,10 +102,8 @@ func NetworkCheck(args []string) error {
 	var nf netFlags
 	fs := flag.NewFlagSet("network check", flag.ContinueOnError)
 	nf.register(fs)
-	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
-		return nil
-	} else if err != nil {
-		return usageErr("swbctl network check: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return err
 	}
 	if fs.NArg() > 0 {
 		return usageErr("swbctl network check takes the server's network flags only, not %q", fs.Arg(0))

@@ -100,7 +100,11 @@ func selfUpdateEntry(ctx context.Context, env *Env, args []string) error {
 	from := fs.String("from", "", "")
 	restart := fs.Bool("restart", false, "")
 	force := fs.Bool("force", false, "")
-	if pos := parse(fs, args); len(pos) > 0 {
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
 		return usagef("usage: swbctl self-update [--to VERSION|latest] [--from DIR] [--restart] [--force]")
 	}
 	explicit := *to != "" && *to != "latest"
@@ -214,7 +218,11 @@ func serverUpdate(ctx context.Context, env *Env, args []string) (err error) {
 	to := fs.String("to", "", "")
 	from := fs.String("from", "", "")
 	binary := fs.String("binary", "", "")
-	if pos := parse(fs, args); len(pos) > 0 || (*binary != "" && *from != "") {
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 || (*binary != "" && *from != "") {
 		return usagef("usage: swbctl server update [--to VERSION|latest] [--from DIR] [--binary FILE] [--json]")
 	}
 	var w struct {

@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 )
 
@@ -13,18 +16,36 @@ func (m *multi) String() string { return strings.Join(*m, ",") }
 
 func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 
-// parse lets flags appear anywhere among positional args.
-func parse(fs *flag.FlagSet, args []string) []string {
+// errHelp is -h, -help or --help on a command: Main prints the command's usage and exits 0,
+// and the command does nothing.
+var errHelp = errors.New("help asked for")
+
+// parse lets flags appear anywhere among positional args. A flag the command doesn't take is a
+// usage error (exit 2), and -h or --help is errHelp: either way the command must return the
+// error before it does anything. (`--` makes the one argument after it positional.)
+func parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	fs.Init(fs.Name(), flag.ContinueOnError) // never os.Exit from inside a command
+	fs.SetOutput(io.Discard)                 // (Main prints the usage, from the registry)
 	var pos []string
 	for len(args) > 0 {
-		_ = fs.Parse(args)
+		if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+			return nil, errHelp
+		} else if err != nil {
+			return nil, usagef("swbctl %s: %v", fs.Name(), err)
+		}
 		args = fs.Args()
 		if len(args) > 0 {
 			pos = append(pos, args[0])
 			args = args[1:]
 		}
 	}
-	return pos
+	return pos, nil
+}
+
+// noFlags is parse for a command that takes no flags: its arguments, or the usage error for a
+// word that looks like a flag (so `swbctl rm --bogus` never deletes a chat called --bogus).
+func noFlags(name string, args []string) ([]string, error) {
+	return parse(flag.NewFlagSet(name, flag.ContinueOnError), args)
 }
 
 // grantOf reads --allow: a comma-separated list of exactly "push" and "pr".
@@ -48,4 +69,26 @@ func need(pos []string, n int, what string) error {
 		return usagef("usage: swbctl %s", what)
 	}
 	return nil
+}
+
+// noFlagsIn is noFlags in place: *args becomes the arguments, `--` taken out.
+func noFlagsIn(name string, args *[]string) error {
+	pos, err := noFlags(name, *args)
+	if err == nil {
+		*args = pos
+	}
+	return err
+}
+
+// flaglessSub is noFlagsIn for a dispatcher's subcommands that take no flags: when (*args)[0]
+// is one of subs, the rest of *args is read by noFlags.
+func flaglessSub(cmd string, args *[]string, subs ...string) error {
+	if len(*args) == 0 || !slices.Contains(subs, (*args)[0]) {
+		return nil
+	}
+	rest, err := noFlags(cmd+" "+(*args)[0], (*args)[1:])
+	if err == nil {
+		*args = append([]string{(*args)[0]}, rest...)
+	}
+	return err
 }

@@ -3,16 +3,20 @@ package cli
 import (
 	"bufio"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"strings"
 )
 
 func memoryCmd(args []string) error {
-	if err := need(args, 1, "memory <project-id> [path]"); err != nil {
+	if len(args) > 0 && (args[0] == "tidy" || args[0] == "revert") {
+		return memoryCommand(args[0], args[1:])
+	}
+	if err := noFlagsIn("memory", &args); err != nil {
 		return err
 	}
-	if args[0] == "tidy" || args[0] == "revert" {
-		return memoryCommand(args[0], args[1:])
+	if err := need(args, 1, "memory <project-id> [path]"); err != nil {
+		return err
 	}
 	if len(args) == 1 {
 		var files []string
@@ -33,14 +37,15 @@ func memoryCmd(args []string) error {
 // memoryCommand is `swbctl memory tidy <project> [--wait]` and
 // `swbctl memory revert <project> <commit>...`.
 func memoryCommand(sub string, args []string) error {
-	wait := false
-	var pos []string
-	for _, a := range args {
-		if a == "--wait" {
-			wait = true
-		} else {
-			pos = append(pos, a)
-		}
+	fs := flag.NewFlagSet("memory "+sub, flag.ContinueOnError)
+	waitFlag := fs.Bool("wait", false, "follow the tidy until it reports (tidy)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	wait := *waitFlag
+	if wait && sub == "revert" {
+		return usagef("usage: swbctl memory revert <project-id> <commit>...   (--wait is for tidy)")
 	}
 	if sub == "revert" {
 		if err := need(pos, 2, "memory revert <project-id> <commit>..."); err != nil {

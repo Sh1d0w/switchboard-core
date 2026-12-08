@@ -85,7 +85,11 @@ func releaseFetch(ctx context.Context, env *Env, args []string) (err error) {
 	arch := fs.String("arch", runtime.GOARCH, "")
 	version := fs.String("version", "", "")
 	from := fs.String("from", "", "")
-	if pos := parse(fs, args); len(pos) > 0 {
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
 		return usagef("usage: swbctl release fetch [--arch amd64|arm64] [--version V|latest] [--from DIR] [--json]")
 	}
 	if !release.ValidArch(*arch) {
@@ -125,7 +129,10 @@ func releaseVerify(env *Env, args []string) error {
 	all := fs.Bool("all", false, "")
 	manifestPath := fs.String("manifest", "", "")
 	updateSig := fs.String("update-sig", "", "")
-	pos := parse(fs, args)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
 	if len(pos) != 1 {
 		return usagef("usage: swbctl release verify <manifest.json | a release file> [--all] [--manifest PATH]\n" +
 			"       swbctl release verify --update-sig SWBCTL.SIG <swbctl>")

@@ -8,10 +8,12 @@ import (
 )
 
 func modelsCmd(args []string) error {
-	fs := flag.NewFlagSet("models", flag.ExitOnError)
+	fs := flag.NewFlagSet("models", flag.ContinueOnError)
 	test := fs.String("test", "", "model id to test")
 	resolve := fs.String("resolve", "", "a model name, resolved as spawn_agent does")
-	parse(fs, args)
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
 	if *resolve != "" {
 		var m map[string]any
 		if err := call("GET", "/models/resolve?q="+url.QueryEscape(*resolve), nil, &m); err != nil {
@@ -47,16 +49,22 @@ func modelsCmd(args []string) error {
 }
 
 func providerCmd(args []string) error {
+	if err := flaglessSub("provider", &args, "list", "rm", "enable"); err != nil {
+		return err
+	}
 	if len(args) == 0 {
 		return usagef("usage: swbctl provider add|list|rm")
 	}
 	switch args[0] {
 	case "add":
-		fs := flag.NewFlagSet("provider", flag.ExitOnError)
+		fs := flag.NewFlagSet("provider", flag.ContinueOnError)
 		key := fs.String("key", "", "the API key (lands in your shell history: leave it out to be asked, or use --key-stdin)")
 		keyStdin := fs.Bool("key-stdin", false, "read the API key as one line from stdin")
 		kind := fs.String("kind", "", "openai-compatible (default), anthropic, openai, google or openrouter")
-		pos := parse(fs, args[1:])
+		pos, err := parse(fs, args[1:])
+		if err != nil {
+			return err
+		}
 		if err := need(pos, 1, "provider add <name> [<base-url>] [--kind KIND] [--key-stdin]"); err != nil {
 			return err
 		}
@@ -117,6 +125,9 @@ func providerCmd(args []string) error {
 
 // advisorCmd shows or sets the server's default advisor model.
 func advisorCmd(args []string) error {
+	if err := noFlagsIn("advisor", &args); err != nil {
+		return err
+	}
 	var out map[string]string
 	switch {
 	case len(args) == 0:

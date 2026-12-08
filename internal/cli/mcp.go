@@ -32,6 +32,9 @@ const projectMcpUsage = `usage:
   swbctl project mcp calls <project> [--limit N]`
 
 func mcpCmd(args []string) error {
+	if err := flaglessSub("mcp", &args, "list", "on", "off", "catalog", "disconnect", "rm", "tools"); err != nil {
+		return err
+	}
 	usage := usagef("%s", mcpUsage)
 	if len(args) == 0 {
 		return usage
@@ -68,7 +71,7 @@ func mcpCmd(args []string) error {
 		}
 		return nil
 	case "add":
-		fs := flag.NewFlagSet("mcp add", flag.ExitOnError)
+		fs := flag.NewFlagSet("mcp add", flag.ContinueOnError)
 		preset := fs.String("preset", "", "a catalog id")
 		oauth := fs.Bool("oauth", false, "sign in in the browser (swbctl mcp connect)")
 		none := fs.Bool("none", false, "the server needs no sign-in")
@@ -81,7 +84,10 @@ func mcpCmd(args []string) error {
 		clientSecretStdin := fs.Bool("client-secret-stdin", false, "read the client's secret as one line from stdin")
 		scope := fs.String("scope", "global", "global, or project:<id> (that project's own)")
 		on := fs.Bool("on", false, "a global server: on for every project now")
-		pos := parse(fs, args)
+		pos, err := parse(fs, args)
+		if err != nil {
+			return err
+		}
 		if err := need(pos, 2, "mcp add <name> <url> (--oauth | --key-stdin | --none)"); err != nil {
 			return err
 		}
@@ -138,9 +144,12 @@ func mcpCmd(args []string) error {
 		fmt.Fprintln(cmdOut)
 		return nil
 	case "connect":
-		fs := flag.NewFlagSet("mcp connect", flag.ExitOnError)
+		fs := flag.NewFlagSet("mcp connect", flag.ContinueOnError)
 		port := fs.Int("port", 33418, "the loopback port the service sends the browser back to")
-		pos := parse(fs, args)
+		pos, err := parse(fs, args)
+		if err != nil {
+			return err
+		}
 		if err := need(pos, 1, "mcp connect <id>"); err != nil {
 			return err
 		}
@@ -211,8 +220,17 @@ func asList(v any) []any {
 }
 
 func projectMcpCmd(args []string) error {
+	if err := flaglessSub("project mcp", &args, "list", "on", "off", "detach", "policy"); err != nil {
+		return err
+	}
 	usage := usagef("%s", projectMcpUsage)
 	if len(args) < 2 {
+		return usage
+	}
+	if isHelpFlag(args[1]) {
+		return errHelp
+	}
+	if strings.HasPrefix(args[1], "-") { // (a flag where the project goes: attach's and calls' flags come after it)
 		return usage
 	}
 	sub, project, args := args[0], args[1], args[2:]
@@ -265,9 +283,12 @@ func projectMcpCmd(args []string) error {
 		}
 		return nil
 	case "attach":
-		fs := flag.NewFlagSet("project mcp attach", flag.ExitOnError)
+		fs := flag.NewFlagSet("project mcp attach", flag.ContinueOnError)
 		off := fs.Bool("off", false, "switch it off for this project")
-		pos := parse(fs, args)
+		pos, err := parse(fs, args)
+		if err != nil {
+			return err
+		}
 		if err := need(pos, 1, "project mcp attach <project> <server>"); err != nil {
 			return err
 		}
@@ -296,9 +317,11 @@ func projectMcpCmd(args []string) error {
 		}
 		return call("PUT", "/projects/"+project+"/mcp/"+args[0], map[string]any{"tools": tools}, nil)
 	case "calls":
-		fs := flag.NewFlagSet("project mcp calls", flag.ExitOnError)
+		fs := flag.NewFlagSet("project mcp calls", flag.ContinueOnError)
 		limit := fs.Int("limit", 50, "how many")
-		parse(fs, args)
+		if _, err := parse(fs, args); err != nil {
+			return err
+		}
 		var xs []map[string]any
 		if err := call("GET", fmt.Sprintf("/projects/%s/mcp/calls?limit=%d", project, *limit), nil, &xs); err != nil {
 			return err

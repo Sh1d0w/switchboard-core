@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"flag"
 	"fmt"
 	"net/url"
 	"os"
@@ -11,6 +12,9 @@ import (
 func skillName(s string) string { return url.PathEscape(strings.TrimPrefix(s, "/")) }
 
 func skillsCmd(args []string) error {
+	if err := noFlagsIn("skills", &args); err != nil {
+		return err
+	}
 	if err := need(args, 1, "skills <project-id> [name]"); err != nil {
 		return err
 	}
@@ -45,6 +49,22 @@ func skillsCmd(args []string) error {
 }
 
 func skillCmd(args []string) error {
+	name := "skill"
+	if len(args) > 0 {
+		name += " " + args[0]
+	}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	yes := fs.Bool("yes", false, "import: install without asking")
+	args, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if *yes && (len(args) == 0 || args[0] != "import") {
+		return usagef("usage: swbctl skill import <project-id> <github-url> [--yes]   (--yes is for import)")
+	}
+	if *yes {
+		args = append(args, "--yes") // (import's form below)
+	}
 	if len(args) == 3 && args[0] == "rm" {
 		return call("DELETE", "/projects/"+args[1]+"/skills/"+skillName(args[2]), nil, nil)
 	}
