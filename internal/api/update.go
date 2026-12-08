@@ -39,6 +39,18 @@ var legacyUploads = map[string]bool{"switchboardd": true, "sbctl": true}
 // errAppOlder answers an upload from an app older than this server.
 const errAppOlder = "this app is older than the server: update the app"
 
+// The refusal codes of this file (release.Code* are CheckUpdate's and the trial's): stable,
+// machine-readable, beside the error's text (docs/site/reference/rest-api.md, "Refusal codes").
+const (
+	codeAppOlder       = "app_older"       // an upload by an app from before the single binary
+	codeUnknownFile    = "unknown_file"    // an upload by a name an update doesn't carry
+	codeTooBig         = "too_big"         // the upload is over the limit
+	codeNoUpload       = "no_upload"       // POST before any swbctl was uploaded
+	codeNotRestartable = "not_restartable" // this server can't restart itself
+	codePackage        = "package"         // a package installed this server: update the package
+	codeDoesntRun      = "doesnt_run"      // the upload doesn't run here, or says another version
+)
+
 const maxUpdateFile = release.MaxBinary
 
 // verifyUpdate checks the staged binary (its SHA-256 and size, as written) against the release
@@ -151,10 +163,10 @@ func (u *updater) info() map[string]any {
 func (u *updater) put(name string, body io.Reader) error {
 	as, known := updateFiles[name]
 	if legacyUploads[name] {
-		return errors.New(errAppOlder)
+		return release.Refuse(codeAppOlder, errors.New(errAppOlder))
 	}
 	if !known {
-		return fmt.Errorf("an update carries swbctl (and its release's swbctl.sig) only")
+		return release.Refuse(codeUnknownFile, fmt.Errorf("an update carries swbctl (and its release's swbctl.sig) only"))
 	}
 	if err := os.MkdirAll(u.dir, 0o700); err != nil {
 		return err
@@ -165,7 +177,7 @@ func (u *updater) put(name string, body io.Reader) error {
 			return err
 		}
 		if len(b) > release.MaxUpdateSig {
-			return fmt.Errorf("swbctl.sig is over %d KB: not a release's manifest and signature", release.MaxUpdateSig>>10)
+			return release.Refuse(codeTooBig, fmt.Errorf("swbctl.sig is over %d KB: not a release's manifest and signature", release.MaxUpdateSig>>10))
 		}
 		u.mu.Lock()
 		defer u.mu.Unlock()
@@ -173,7 +185,7 @@ func (u *updater) put(name string, body io.Reader) error {
 	}
 	st, err := release.Stage(u.dir, ".upload-*", body, maxUpdateFile)
 	if errors.Is(err, release.ErrTooBig) {
-		return fmt.Errorf("the file is over %d MB", maxUpdateFile>>20)
+		return release.Refuse(codeTooBig, fmt.Errorf("the file is over %d MB", maxUpdateFile>>20))
 	}
 	if err != nil {
 		return err
@@ -197,15 +209,15 @@ func (u *updater) apply(version string) error {
 	exe, can := u.target()
 	if !can {
 		if u.restart == nil {
-			return fmt.Errorf("this server can't restart itself into an update")
+			return release.Refuse(codeNotRestartable, fmt.Errorf("this server can't restart itself into an update"))
 		}
-		return fmt.Errorf("this server was installed by a package (%s): update the package there, then restart it", exe)
+		return release.Refuse(codePackage, fmt.Errorf("this server was installed by a package (%s): update the package there, then restart it", exe))
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	st := u.staged
 	if st == nil {
-		return fmt.Errorf("upload swbctl first")
+		return release.Refuse(codeNoUpload, fmt.Errorf("upload swbctl first"))
 	}
 	defer func() { u.staged = nil; os.RemoveAll(u.dir) }() // installed or not, the upload goes
 	runningSig := u.runningSig()                           // (only with an upload to install: review N3)
@@ -221,17 +233,19 @@ func (u *updater) apply(version string) error {
 		defer cancel()
 		out, err := exec.CommandContext(ctx, bin, "version").Output()
 		if err != nil {
-			return fmt.Errorf("the uploaded swbctl doesn't run here (is it for %s?): %v", runtime.GOARCH, err)
+			return release.Refuse(codeDoesntRun, fmt.Errorf("the uploaded swbctl doesn't run here (is it for %s?): %v", runtime.GOARCH, err))
 		}
 		if got := strings.TrimSpace(string(out)); got != version {
-			return fmt.Errorf("the uploaded swbctl is %s, not %s", got, version)
+			return release.Refuse(codeDoesntRun, fmt.Errorf("the uploaded swbctl is %s, not %s", got, version))
 		}
 		return nil
 	}
 	// copied beside the target while hashed (the checked bytes, not the file read again), run,
 	// renamed over it; its signature beside it, for machines (none for an unsigned upload)
 	r := release.Replace{Exe: exe, Running: u.runningFile(), RunningSig: runningSig, Trial: version, Probe: probe}
-	if err := r.Do(st.Path, st.SHA256, st.Size, sig); err != nil {
+	if err := r.Do(st.Path, st.SHA256, st.Size, sig); errors.Is(err, release.ErrTrialOpen) {
+		return release.Refuse(release.CodeTrialOpen, err)
+	} else if err != nil {
 		return err
 	}
 	log.Printf("updated to %s; restarting", version)
@@ -254,11 +268,25 @@ func (s stallBody) Read(b []byte) (int, error) {
 	return s.r.Read(b)
 }
 
+// refused answers an update's refusal: 400 {"error", "code"} when it has a code (additive: the
+// error's text and the status are as before); any other error goes back to h as it is.
+func refused(w http.ResponseWriter, err error) error {
+	var ue *release.UpdateError
+	if errors.As(err, &ue) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error(), "code": ue.Code})
+		return nil
+	}
+	return err
+}
+
 func (a *API) updateRoutes(h func(string, func(http.ResponseWriter, *http.Request) error)) {
 	h("PUT /api/v1/server/update/{file}", func(w http.ResponseWriter, r *http.Request) error {
 		rc := http.NewResponseController(w)
 		defer rc.SetReadDeadline(time.Time{})
-		return ok(w, a.up.put(r.PathValue("file"), stallBody{r.Body, rc}))
+		if err := a.up.put(r.PathValue("file"), stallBody{r.Body, rc}); err != nil {
+			return refused(w, err)
+		}
+		return ok(w, nil)
 	})
 	h("POST /api/v1/server/update", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
@@ -268,7 +296,7 @@ func (a *API) updateRoutes(h func(string, func(http.ResponseWriter, *http.Reques
 			return err
 		}
 		if err := a.up.apply(req.Version); err != nil {
-			return err
+			return refused(w, err)
 		}
 		writeJSON(w, 202, map[string]string{"version": req.Version})
 		return nil

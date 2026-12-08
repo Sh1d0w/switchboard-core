@@ -860,6 +860,27 @@ Any other file name is refused with `an update carries swbctl (and its release's
 
 The server then runs the upload's `version` command to check that it runs on this CPU and is the version you named. It then keeps the running binary beside itself as `swbctl.prev` (and its `swbctl.sig` as `swbctl.prev.sig`) until the new build answers its own `/health`, when they become `swbctl.old` and `swbctl.old.sig` (the last known-good build, to go back to by hand), puts the upload in its place atomically with the uploaded `swbctl.sig` beside it as `swbctl.sig` (served to machines as `GET /machine/v1/binary.sig`), and restarts into it (`swbctl serve` with the same arguments). It answers `202` `{"version": "..."}` just before restarting. Running chats keep running; machines take the new build when they reconnect. A server installed by a package refuses: update the package, then call `POST /api/v1/server/restart` (which answers `202` `{}`).
 
+**Refusal codes.** Every refusal above answers `400` with `{"error": "<the reason, in words>", "code": "<a code>"}`. The words may change between releases; a code never changes its meaning, and new ones may be added, so a client maps the codes it knows to its own words and shows something general for one it doesn't (and, for a server from before the codes, falls back to the words). Other failures (bad JSON, a disk error) answer `{"error"}` without a code, as before.
+
+| `code` | Meaning |
+| --- | --- |
+| `app_older` | The upload is `switchboardd` or `sbctl`: an app from before the single binary. Update the app. |
+| `unknown_file` | Any other upload name. |
+| `too_big` | The upload is over 512 MB, or `swbctl.sig` over 1 MB. |
+| `no_upload` | `POST` before `swbctl` was uploaded. |
+| `unsigned` | A release server got no `swbctl.sig`. |
+| `bad_sig` | `swbctl.sig` isn't a manifest and an Ed25519 signature. |
+| `untrusted_key` | The signature isn't by a release key this server trusts, or the key may not vouch for that version (a retired key). |
+| `bad_manifest` | The signed manifest doesn't read. |
+| `manifest_mismatch` | The upload isn't the manifest's binary for the server's CPU (its SHA-256 or size differs, or the release has none for it). |
+| `version_mismatch` | The signed manifest is another release than the `version` asked for. |
+| `older_than_server` | A downgrade: a server never goes back through the API. |
+| `unordered_version` | The server's own version can't be ordered, so it takes no update through the API. |
+| `trial_open` | The last update hasn't answered its own `/health` yet. |
+| `doesnt_run` | The upload doesn't run on this CPU, or says another version. |
+| `not_restartable` | This server can't restart itself. |
+| `package` | A package installed this server: update the package. |
+
 <!-- source: internal/api/update.go -->
 
 ## Web search

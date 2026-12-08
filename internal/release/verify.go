@@ -27,7 +27,7 @@ var errBadSignature = errors.New("the release's signature doesn't verify with an
 
 // verifySignature checks sigFile (manifest.json.sig's content) over manifest with the known
 // keys, and says which key made it. Not exported: whether that key may vouch for the release
-// depends on the manifest's version (Key.allows), so every caller goes through Verify.
+// depends on the manifest's version (Key.allows), which every caller checks (Verify, CheckSigned).
 func verifySignature(manifest, sigFile []byte) (Key, error) {
 	keys := *trusted.Load()
 	if len(keys) == 0 {
@@ -133,24 +133,67 @@ func UnmarshalUpdateSig(b []byte) (manifest, sigFile []byte, err error) {
 // by the swbctl.sig upload sigUpload (the release's manifest and its signature): the signature
 // is by a key that may vouch for that release (Verify), and the binary's hash and size are the
 // manifest's. It returns the manifest.
+// Its errors are UpdateErrors (bad_sig, untrusted_key, bad_manifest, manifest_mismatch).
 func CheckSigned(sum string, size int64, arch string, sigUpload []byte) (*Manifest, error) {
 	manifest, sig, err := UnmarshalUpdateSig(sigUpload)
 	if err != nil {
-		return nil, err
+		return nil, Refuse(CodeBadSig, err)
 	}
-	m, _, err := Verify(manifest, sig)
+	k, err := verifySignature(manifest, sig)
+	if errors.Is(err, errBadSignature) || errors.Is(err, ErrNoKeys) {
+		return nil, Refuse(CodeUntrustedKey, err)
+	} else if err != nil {
+		return nil, Refuse(CodeBadSig, err)
+	}
+	m, err := ParseManifest(manifest)
 	if err != nil {
-		return nil, err
+		return nil, Refuse(CodeBadManifest, err)
+	}
+	if err := k.allows(m.Version); err != nil {
+		return nil, Refuse(CodeUntrustedKey, err)
 	}
 	a, err := m.Binary(arch)
 	if err != nil {
-		return nil, err
+		return nil, Refuse(CodeManifestMismatch, err)
 	}
 	if a.SHA256 != sum || a.Size != size {
-		return nil, fmt.Errorf("the swbctl isn't release %s's for linux/%s (its SHA-256 or size differs from the signed manifest)", m.Version, arch)
+		return nil, Refuse(CodeManifestMismatch, fmt.Errorf("the swbctl isn't release %s's for linux/%s (its SHA-256 or size differs from the signed manifest)", m.Version, arch))
 	}
 	return m, nil
 }
+
+// UpdateError is an update's refusal with a stable, machine-readable Code beside its text:
+// clients map the code to their own words (the text may change; a code never changes meaning).
+// POST and PUT /api/v1/server/update answer it as {"error": <text>, "code": <code>}
+// (docs/site/reference/rest-api.md, "Refusal codes").
+type UpdateError struct {
+	Code string
+	Err  error
+}
+
+func (e *UpdateError) Error() string { return e.Err.Error() }
+func (e *UpdateError) Unwrap() error { return e.Err }
+
+// Refuse gives err a refusal code (err nil: nil).
+func Refuse(code string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &UpdateError{Code: code, Err: err}
+}
+
+// The refusal codes (stable: add new ones, never change one's meaning).
+const (
+	CodeUnsigned         = "unsigned"          // a release server got no swbctl.sig
+	CodeBadSig           = "bad_sig"           // swbctl.sig isn't a manifest and signature
+	CodeUntrustedKey     = "untrusted_key"     // not signed by a key this server trusts for that version
+	CodeBadManifest      = "bad_manifest"      // the signed manifest doesn't read
+	CodeManifestMismatch = "manifest_mismatch" // the upload isn't the manifest's binary for this CPU
+	CodeVersionMismatch  = "version_mismatch"  // the release isn't the version asked for
+	CodeUnorderedVersion = "unordered_version" // the server's own version can't be ordered
+	CodeOlderThanServer  = "older_than_server" // a downgrade
+	CodeTrialOpen        = "trial_open"        // the last update hasn't answered its /health yet
+)
 
 // CheckUpdate is the server's check of an uploaded update (internal/api/update.go), before the
 // upload is run; sum and size are the staged binary's, sigUpload the swbctl.sig upload (nil:
@@ -167,24 +210,24 @@ func CheckUpdate(serverBuild, sum string, size int64, version, arch string, sigU
 		return nil
 	}
 	if sigUpload == nil {
-		return fmt.Errorf("this server (%s) isn't a development build, so it installs only a signed release: upload the release's "+
+		return Refuse(CodeUnsigned, fmt.Errorf("this server (%s) isn't a development build, so it installs only a signed release: upload the release's "+
 			"manifest and signature too (PUT /server/update/swbctl.sig, which `swbctl release fetch` writes); "+
-			"`swbctl server update` does it all", serverBuild)
+			"`swbctl server update` does it all", serverBuild))
 	}
 	m, err := CheckSigned(sum, size, arch, sigUpload)
 	if err != nil {
 		return err
 	}
 	if m.Version != version {
-		return fmt.Errorf("the signed manifest is release %s, not %s", m.Version, version)
+		return Refuse(CodeVersionMismatch, fmt.Errorf("the signed manifest is release %s, not %s", m.Version, version))
 	}
 	c, ok := Compare(version, serverBuild)
 	switch {
 	case !ok:
-		return fmt.Errorf("this server's version (%s) can't be ordered against %s, so it takes no update through the API: "+
-			"install the release on its computer", serverBuild, version)
+		return Refuse(CodeUnorderedVersion, fmt.Errorf("this server's version (%s) can't be ordered against %s, so it takes no update through the API: "+
+			"install the release on its computer", serverBuild, version))
 	case c < 0:
-		return fmt.Errorf("release %s is older than this server (%s): %s", version, serverBuild, ErrDowngrade)
+		return Refuse(CodeOlderThanServer, fmt.Errorf("release %s is older than this server (%s): %s", version, serverBuild, ErrDowngrade))
 	}
 	return nil
 }

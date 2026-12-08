@@ -235,3 +235,105 @@ func TestRunningSigCached(t *testing.T) {
 		t.Errorf("hashed %d times", hashes)
 	}
 }
+
+// Every refusal of an update carries a stable code beside its text ({"error", "code"}), which
+// clients map to their own words: each one is pinned here (docs: rest-api.md "Refusal codes").
+func TestServerUpdateRefusalCodes(t *testing.T) {
+	dir := t.TempDir()
+	old := core.Build
+	core.Build = "0.1.9"
+	t.Cleanup(func() { core.Build = old })
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	t.Cleanup(release.SetKeysForTest(priv.Public().(ed25519.PublicKey)))
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+
+	script := func(says string) string { return "#!/bin/sh\necho " + says + "\n" }
+	manifestFor := func(bin, version string) []byte {
+		sum := sha256.Sum256([]byte(bin))
+		return []byte(fmt.Sprintf(`{"version":%q,"commit":"abc","api":2,"api_min":1,"protocol":3,"setup_schema":1,"assets":{%q:{"sha256":%q,"size":%d}}}`,
+			version, release.BinaryAsset(runtime.GOARCH), hex.EncodeToString(sum[:]), len(bin)))
+	}
+	sign := func(k ed25519.PrivateKey, manifest []byte) string {
+		return string(release.MarshalUpdateSig(manifest, []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(k, manifest)))))
+	}
+	good := script("0.2.0")
+
+	exe := filepath.Join(dir, "bin", "swbctl")
+	_ = os.MkdirAll(filepath.Join(dir, "bin"), 0o755)
+	_ = os.WriteFile(exe, []byte("old"), 0o755)
+	up := &updater{dir: filepath.Join(dir, "update"), restart: func() {}, exe: exe, running: exe}
+	mux := http.NewServeMux()
+	(&API{up: up}).updateRoutes(func(p string, fn func(http.ResponseWriter, *http.Request) error) {
+		mux.HandleFunc(p, func(w http.ResponseWriter, r *http.Request) {
+			if err := fn(w, r); err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+			}
+		})
+	})
+	expect := func(name string, status int, r map[string]any, code string) {
+		t.Helper()
+		if status != 400 || r["code"] != code || fmt.Sprint(r["error"]) == "" {
+			t.Errorf("%s: %d %v (want 400 with code %q)", name, status, r, code)
+		}
+	}
+	apply := func(name, bin, sig, version, code string) {
+		t.Helper()
+		if bin != "" {
+			if status, r := do(t, mux, "PUT", "/api/v1/server/update/swbctl", "", bin); status != 200 {
+				t.Fatalf("%s: upload: %d %v", name, status, r)
+			}
+		}
+		if sig != "" {
+			if status, r := do(t, mux, "PUT", "/api/v1/server/update/swbctl.sig", "", sig); status != 200 {
+				t.Fatalf("%s: upload swbctl.sig: %d %v", name, status, r)
+			}
+		}
+		status, r := do(t, mux, "POST", "/api/v1/server/update", "", `{"version":"`+version+`"}`)
+		expect(name, status, r, code)
+	}
+
+	// the uploads
+	status, r := do(t, mux, "PUT", "/api/v1/server/update/switchboardd", "", "x")
+	expect("a legacy upload", status, r, "app_older")
+	status, r = do(t, mux, "PUT", "/api/v1/server/update/other", "", "x")
+	expect("an unknown name", status, r, "unknown_file")
+	status, r = do(t, mux, "PUT", "/api/v1/server/update/swbctl.sig", "", strings.Repeat("x", release.MaxUpdateSig+1))
+	expect("a huge swbctl.sig", status, r, "too_big")
+
+	// the install
+	apply("nothing uploaded", "", "", "0.2.0", "no_upload")
+	apply("unsigned", good, "", "0.2.0", release.CodeUnsigned)
+	apply("not a signature file", good, "nonsense", "0.2.0", release.CodeBadSig)
+	apply("another key", good, sign(other, manifestFor(good, "0.2.0")), "0.2.0", release.CodeUntrustedKey)
+	apply("a manifest that doesn't read", good, sign(priv, []byte(`{"version":"0.2.0","version":"0.2.1"}`)), "0.2.0", release.CodeBadManifest)
+	apply("not the manifest's binary", script("0.2.0 "), sign(priv, manifestFor(good, "0.2.0")), "0.2.0", release.CodeManifestMismatch)
+	apply("another version than asked", good, sign(priv, manifestFor(good, "0.2.0")), "0.2.1", release.CodeVersionMismatch)
+	apply("runs as another version", script("0.1.5"), sign(priv, manifestFor(script("0.1.5"), "0.2.0")), "0.2.0", "doesnt_run")
+	core.Build = "0.3.0"
+	apply("a downgrade", good, sign(priv, manifestFor(good, "0.2.0")), "0.2.0", release.CodeOlderThanServer)
+	core.Build = "nightly"
+	apply("a server's version that can't be ordered", good, sign(priv, manifestFor(good, "0.2.0")), "0.2.0", release.CodeUnorderedVersion)
+	core.Build = "0.1.9"
+	_ = os.WriteFile(exe+".trial", []byte(`{"version":"0.1.9"}`), 0o600)
+	apply("the last update on trial", good, sign(priv, manifestFor(good, "0.2.0")), "0.2.0", release.CodeTrialOpen)
+	_ = os.Remove(exe + ".trial")
+	if b, _ := os.ReadFile(exe); string(b) != "old" {
+		t.Fatalf("a refused update replaced swbctl: %q", b)
+	}
+
+	// a server that can't take one
+	up.restart = nil
+	apply("can't restart", good, sign(priv, manifestFor(good, "0.2.0")), "0.2.0", "not_restartable")
+	up.restart = func() {}
+	if os.Getuid() != 0 { // (root writes anywhere)
+		_ = os.Chmod(filepath.Join(dir, "bin"), 0o555)
+		t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "bin"), 0o755) })
+		apply("installed by a package", good, sign(priv, manifestFor(good, "0.2.0")), "0.2.0", "package")
+	}
+
+	// any other failure has no code, as before
+	_ = os.Chmod(filepath.Join(dir, "bin"), 0o755)
+	if status, r := do(t, mux, "POST", "/api/v1/server/update", "", `not json`); status != 400 || r["code"] != nil {
+		t.Errorf("bad JSON: %d %v", status, r)
+	}
+}
