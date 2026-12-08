@@ -164,7 +164,7 @@ Use it only for instructions you trust to run unattended: a run that reads somet
 (an issue's text, say) could be steered into a write you'd have declined. See
 [Security model → Worth knowing](security-model.md#worth-knowing).
 
-<!-- source: internal/core/mcp.go (mcpAutomationMay); internal/core/automation_tools.go (allow_mcp_ask ignored in proposals); clients/desktop/src/AutomationEditor.qml -->
+<!-- source: internal/core/mcp.go (mcpAutomationMay); internal/core/automation_tools.go (allow_mcp_ask ignored in proposals); Sh1d0w/switchboard:src/AutomationEditor.qml -->
 
 ## Asking an agent
 

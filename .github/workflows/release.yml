@@ -224,12 +224,16 @@ jobs:
           name: release-notes
           path: ${{ runner.temp }}
 
-      # The files the app's tests vendor (bin/bump-swbctl): compat.json lands in M2, the setup
-      # goldens in M4. Byte-for-byte reproducible from the commit (sorted, fixed owner and times).
+      # The files the app's tests vendor (bin/bump-swbctl in the app repo): the levels, the setup
+      # protocol goldens, the diff rows, and the canvas pages the server builds (kept current by
+      # internal/core's TestDesktopCanvasFixture). Byte-for-byte reproducible from the commit
+      # (sorted, fixed owner and times).
       - name: contract-fixtures.tar.gz
         if: steps.state.outputs.state != 'published'
         run: |
-          files=(docs/site/reference/compat.json internal/core/testdata/diff-lines.json internal/setup/testdata/protocol)
+          files=(docs/site/reference/compat.json internal/core/testdata/diff-lines.json
+                 internal/core/testdata/server-canvas.html internal/core/testdata/readme-canvas-v2.html
+                 internal/setup/testdata/protocol)
           for f in "${files[@]}"; do [ -e "$f" ] || { echo "::error::$f is missing"; exit 1; }; done
           t=$(git log -1 --format=%ct "$SHA")
           tar --sort=name --mtime="@$t" --owner=0 --group=0 --numeric-owner --format=gnu -cf - "${files[@]}" \

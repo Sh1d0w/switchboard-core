@@ -282,7 +282,7 @@ script) or `DELETE` on `/api/v1/projects/{id}/skills/{name}/files/{path}`. Impor
 found; `GET …/skill-imports/{import}` and `…/files/{path}` read it, `POST …/install`
 installs it and `DELETE` drops it. See the [client contract](../reference/client-contract.md#skills-and-the--picker).
 
-<!-- source: internal/api/skills.go:17-75; internal/cli; clients/desktop/src/SkillsEditor.qml, SkillPicker.qml, SkillApproval.qml -->
+<!-- source: internal/api/skills.go:17-75; internal/cli; Sh1d0w/switchboard:src/SkillsEditor.qml, SkillPicker.qml, SkillApproval.qml -->
 
 ## Safety
 

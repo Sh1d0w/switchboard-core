@@ -170,7 +170,7 @@ doesn't hear back.
 
 ## What you see
 
-<!-- source: internal/core/memtidy.go:538-610, internal/core/memtidy.go:673-718, clients/desktop/src/chatmodel.cpp:157-183, clients/desktop/src/chatmodel.cpp:484-500, clients/desktop/src/MessageDelegate.qml:650-760, clients/desktop/src/MemoryTidyCard.qml -->
+<!-- source: internal/core/memtidy.go:538-610, internal/core/memtidy.go:673-718, Sh1d0w/switchboard:src/chatmodel.cpp:157-183, Sh1d0w/switchboard:src/chatmodel.cpp:484-500, Sh1d0w/switchboard:src/MessageDelegate.qml:650-760, Sh1d0w/switchboard:src/MemoryTidyCard.qml -->
 
 When a tidy finishes, the project's chat gets one line, for example
 *Memory tidied: 3 lines removed, 1 added, 1 note added, 1 question for you*. The counts are

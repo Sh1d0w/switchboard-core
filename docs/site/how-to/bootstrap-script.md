@@ -89,7 +89,7 @@ How it runs:
   until a later sweep. Docker's build cache from these builds is removed right after each
   build (builds don't use it).
 
-<!-- source: internal/core/images.go (Project, aptError), internal/core/env.go (pruneImages, pruneDangling, sweepImages, PruneBuildCache); internal/core/imageshare.go (shareChatImage, staleImage, sweepRegistry); internal/machine/images.go (tidyPulled); clients/desktop/src/ProjectDialog.qml; internal/cli -->
+<!-- source: internal/core/images.go (Project, aptError), internal/core/env.go (pruneImages, pruneDangling, sweepImages, PruneBuildCache); internal/core/imageshare.go (shareChatImage, staleImage, sweepRegistry); internal/machine/images.go (tidyPulled); Sh1d0w/switchboard:src/ProjectDialog.qml; internal/cli -->
 
 From the terminal:
 
@@ -156,7 +156,7 @@ activation in the hook), see the Unity recipe in `docs/recipes/unity.md`.
 
 > The `bootstrap` skill ships with Switchboard. See [Skills](../concepts/skills.md).
 
-<!-- source: internal/core/skills/bootstrap.md; internal/core/bootstrap_tools.go; clients/desktop/src/ProjectDialog.qml, clients/desktop/src/BootstrapApproval.qml; docs/STATUS.md "Skills" -->
+<!-- source: internal/core/skills/bootstrap.md; internal/core/bootstrap_tools.go; Sh1d0w/switchboard:src/ProjectDialog.qml, Sh1d0w/switchboard:src/BootstrapApproval.qml; docs/STATUS.md "Skills" -->
 
 Send `/bootstrap` in the project's chat, optionally with notes (`/bootstrap only the api repo`
 or `/bootstrap tests need Postgres 16`), or press **Ask the agent** next to the bootstrap

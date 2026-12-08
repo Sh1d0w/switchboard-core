@@ -1,26 +1,31 @@
 # Testing Switchboard end to end
 
 A walk through everything the app does, in the order you'd use it. Each step says what you
-should see. Automated coverage: `go test ./...`, `clients/desktop/bin/test`, and
-`scripts/smoke.sh` (32 checks against a real model, including real pushes; 36 with
-`SMOKE_MACHINE=1`, which adds a second machine).
+should see. It drives the server in this repo through the desktop app, which lives in its own
+repo, [Sh1d0w/switchboard](https://github.com/Sh1d0w/switchboard). Automated coverage here:
+`go test ./...` and `scripts/smoke.sh` (32 checks against a real model, including real pushes;
+36 with `SMOKE_MACHINE=1`, which adds a second machine). The app's own tests (`bin/test`, the
+transcript benchmark, [pictures of the settings panels](#pictures-of-the-settings-panels)) run
+from its checkout.
 
-Transcript performance: save a long chat's history (`curl -s <server>/api/v1/threads/<id>/events > chat.json`)
-and run `SB_BENCH_HISTORY=$PWD/chat.json QT_QPA_PLATFORM=offscreen clients/desktop/build/tests/switchboard_tests chatPaneBenchmark`
-after `clients/desktop/bin/test` has built it. It prints the model load, the first frame of opening the chat, and per-frame
-times scrolling it through (300 px a frame), in the tidy and the details view. It runs with software rendering, so read it
-for comparisons, not absolute times.
+Transcript performance, in the app's checkout: save a long chat's history
+(`curl -s <server>/api/v1/threads/<id>/events > chat.json`) and run
+`SB_BENCH_HISTORY=$PWD/chat.json QT_QPA_PLATFORM=offscreen build/tests/switchboard_tests chatPaneBenchmark`
+after `bin/test` has built it. It prints the model load, the first frame of opening the chat,
+and per-frame times scrolling it through (300 px a frame), in the tidy and the details view. It
+runs with software rendering, so read it for comparisons, not absolute times.
 
 ## 0. Start
 
+In a checkout of this repo:
+
 ```sh
-cd ~/Work/tries/2026-11-28-switchboard
 make start      # the daemon, in the background
-make app        # the desktop app
 ```
 
-`make stop` / `make restart` / `make status` / `make logs` manage the daemon. Optional:
-`make install` puts Switchboard in the app launcher (Super+Space).
+then start the desktop app (from its repo, or the installed package) with
+`SB_ADDR=http://127.0.0.1:7777`. `make stop` / `make restart` / `make status` / `make logs`
+manage the daemon.
 
 ## 1. Models (Settings → Models, or Ctrl+Shift+S)
 
@@ -342,11 +347,12 @@ Use any S3-compatible storage: a bucket on R2 or B2, or MinIO on another machine
 
 ## Pictures of the settings panels
 
-Opt-in client tests save PNGs of Settings and Project settings, to look at a change in both
-themes and at several sizes. They only read from the server (no save, build or delete).
+The desktop app's opt-in tests save PNGs of Settings and Project settings, to look at a change in both
+themes and at several sizes. They only read from the server (no save, build or delete). They are in the app's repo,
+[Sh1d0w/switchboard](https://github.com/Sh1d0w/switchboard); run them from its checkout.
 
 ```sh
-cd clients/desktop/build/tests   # after ./bin/test has built it
+cd build/tests   # in the app's checkout, after its bin/test has built them
 # every Settings section, and every Project settings section of a project, plus New project
 SB_SETTINGS_SERVER=https://<server> SB_SHOTS=/tmp/shots ./switchboard_tests settingsShots
 SB_SETTINGS_SERVER=https://<server> SB_SHOTS=/tmp/shots SB_SHOT_PROJECT=<name or id> ./switchboard_tests projectShots

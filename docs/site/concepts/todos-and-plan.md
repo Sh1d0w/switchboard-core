@@ -65,7 +65,7 @@ The open chat's plan floats beside the transcript, at the top right.
   the transcript when opened.
 - Items animate in, out and into place as the agent edits its list.
 
-<!-- source: clients/desktop/src/TodoPanel.qml:5-30 -->
+<!-- source: Sh1d0w/switchboard:src/TodoPanel.qml:5-30 -->
 
 ### The team plan fallback
 
@@ -80,7 +80,7 @@ coordinator) still has a plan: its **agents** stand in for it, under the heading
 | Idle (waiting, not reported back) | pending |
 | Anything else (working, starting…) | in progress |
 
-<!-- source: clients/desktop/src/TodoPanel.qml:11-13,182; clients/desktop/src/backend.cpp:105-122 (teamPlan) -->
+<!-- source: Sh1d0w/switchboard:src/TodoPanel.qml:11-13,182; Sh1d0w/switchboard:src/backend.cpp:105-122 (teamPlan) -->
 
 ## Agents' progress
 
@@ -90,7 +90,7 @@ coordinator reads the same lists with `switchboard_team_status` to answer "how's
 
 ![Agent cards with their progress](../assets/helpers-working.png)
 
-<!-- source: clients/desktop/src/backend.cpp:124-140 (loadHelperTodos); internal/core/team.go -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp:124-140 (loadHelperTodos); internal/core/team.go -->
 
 ## Over the API
 

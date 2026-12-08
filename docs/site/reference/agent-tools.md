@@ -18,7 +18,7 @@ The runner registers the server under the name `switchboard`, and OpenCode prefi
 
 The socket is the only credential. It exists only in that chat's socket directory, so a tool call always acts as the chat that made it, inside that chat's project.
 
-<!-- source: runner/mcp.ts:1-71, runner/main.ts:270, internal/core/ctl.go:22-24, internal/core/ctl.go:249-280, internal/core/tools.go:122-139, internal/core/prompts/common.md:16, clients/desktop/src/chatmodel.cpp:175 -->
+<!-- source: runner/mcp.ts:1-71, runner/main.ts:270, internal/core/ctl.go:22-24, internal/core/ctl.go:249-280, internal/core/tools.go:122-139, internal/core/prompts/common.md:16, Sh1d0w/switchboard:src/chatmodel.cpp:175 -->
 
 ### Checks the runner makes first
 

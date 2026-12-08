@@ -250,14 +250,15 @@ func TestShapeCLI(t *testing.T) {
 	}
 }
 
-// The desktop's canvas tests drive pages the server built: clients/desktop/tests/
-// server-canvas.html from testdata/canvas-fernwood.html, and the README's picture
-// readme-canvas-v2.html from testdata/canvas-readme.html. Each must be what expandCanvas makes
-// today. SB_UPDATE_FIXTURES=1 writes them again.
+// The desktop app's canvas tests drive pages the server built: testdata/server-canvas.html from
+// testdata/canvas-fernwood.html, and the README's picture testdata/readme-canvas-v2.html from
+// testdata/canvas-readme.html. Each must be what expandCanvas makes today.
+// SB_UPDATE_FIXTURES=1 writes them again. They are contract fixtures: a release ships them in
+// contract-fixtures.tar.gz, and the app vendors them (docs/RELEASING.md).
 func TestDesktopCanvasFixture(t *testing.T) {
 	for _, f := range [][2]string{
-		{"testdata/canvas-fernwood.html", "../../clients/desktop/tests/server-canvas.html"},
-		{"testdata/canvas-readme.html", "../../clients/desktop/tests/readme-canvas-v2.html"},
+		{"testdata/canvas-fernwood.html", "testdata/server-canvas.html"},
+		{"testdata/canvas-readme.html", "testdata/readme-canvas-v2.html"},
 	} {
 		src, err := os.ReadFile(f[0])
 		if err != nil {

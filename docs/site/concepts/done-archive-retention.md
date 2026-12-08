@@ -93,7 +93,7 @@ follow-up reuse the workspace. If the workspace holds unsaved work, it's **kept*
 and the chat says so once, in its own transcript (housekeeping, not news for its coordinator's
 chat; a Done that keeps a workspace tells the coordinator too).
 
-<!-- source: internal/core/cleanup.go:50,96-187; internal/core/runtime.go:791-803; clients/desktop/src/Sidebar.qml:381-421 -->
+<!-- source: internal/core/cleanup.go:50,96-187; internal/core/runtime.go:791-803; Sh1d0w/switchboard:src/Sidebar.qml:381-421 -->
 
 ## Done
 
@@ -119,7 +119,7 @@ and its branch is published.
 The project's main chat can't be marked done: it runs the project. Mark its agents done
 instead.
 
-<!-- source: internal/core/done.go (ErrMainChat, DoneRefusal, MarkDone, markDoneTool); internal/api/api.go:527-539; clients/desktop/src/ChatPane.qml:29-41,131-141,206-221; clients/desktop/src/MessageDelegate.qml:541-556 -->
+<!-- source: internal/core/done.go (ErrMainChat, DoneRefusal, MarkDone, markDoneTool); internal/api/api.go:527-539; Sh1d0w/switchboard:src/ChatPane.qml:29-41,131-141,206-221; Sh1d0w/switchboard:src/MessageDelegate.qml:541-556 -->
 
 ```mermaid
 sequenceDiagram
@@ -168,7 +168,7 @@ sweep of finished chats): that check can take minutes on a machine, so the delet
 and the chat goes at once (Done on a chat being deleted is refused). If a bulk delete skips the
 chat after all, its Done request stays and the sweep of finished chats completes it later.
 
-<!-- source: internal/core/cleanup.go (DeleteChat, ErrDeleteMain, deleteTree, deleteLocked, lockForDelete, DeleteProject); internal/core/done.go (workspaceChecks); internal/core/retention.go (PlanArchiveDelete, DeleteArchived); internal/api/api.go:162-179,486-512; clients/desktop/src/Sidebar.qml:340-370,420-460 -->
+<!-- source: internal/core/cleanup.go (DeleteChat, ErrDeleteMain, deleteTree, deleteLocked, lockForDelete, DeleteProject); internal/core/done.go (workspaceChecks); internal/core/retention.go (PlanArchiveDelete, DeleteArchived); internal/api/api.go:162-179,486-512; Sh1d0w/switchboard:src/Sidebar.qml:340-370,420-460 -->
 
 ## Retention
 
@@ -189,7 +189,7 @@ once in the chat (and its parent's). Your own delete doesn't ask: you decide.
 
 API: `GET/PUT /api/v1/settings/retention` with `{"days": N}` (0 = never).
 
-<!-- source: internal/core/retention.go (applyRetention, holdsUnaccepted, retentionNotice); internal/api/api.go:514-526; clients/desktop/src/ChatSettingsPane.qml:12-34,55-99 -->
+<!-- source: internal/core/retention.go (applyRetention, holdsUnaccepted, retentionNotice); internal/api/api.go:514-526; Sh1d0w/switchboard:src/ChatSettingsPane.qml:12-34,55-99 -->
 
 ## Machines catch up
 

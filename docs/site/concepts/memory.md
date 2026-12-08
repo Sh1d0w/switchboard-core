@@ -187,7 +187,7 @@ authored by "user". The Android app's Memory screen lists and opens files the sa
 From the terminal: `swbctl memory <project-id> [path]`. Over the API:
 `GET/PUT/DELETE /api/v1/projects/{id}/memory/{path}`.
 
-<!-- source: clients/desktop/src/MemoryView.qml; clients/desktop/src/Ui.qml (memoryOrder); internal/core/env.go (MemoryDelete); internal/cli -->
+<!-- source: Sh1d0w/switchboard:src/MemoryView.qml; Sh1d0w/switchboard:src/Ui.qml (memoryOrder); internal/core/env.go (MemoryDelete); internal/cli -->
 
 ## Memory from before RULES.md
 

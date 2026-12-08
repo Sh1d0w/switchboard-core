@@ -35,7 +35,7 @@ To have an agent review a change instead, ask it ("review PR #42") or run
 From the keyboard, with the diff focused: ↑/↓ move a line cursor, Shift+↑/↓ select lines,
 **C** or **Enter** comments, **N**/**P** jump between comments.
 
-<!-- source: clients/desktop/src/DiffView.qml; clients/desktop/src/ReviewComposer.qml; clients/desktop/src/diffmodel.cpp -->
+<!-- source: Sh1d0w/switchboard:src/DiffView.qml; Sh1d0w/switchboard:src/ReviewComposer.qml; Sh1d0w/switchboard:src/diffmodel.cpp -->
 
 ## Send the review
 
@@ -59,7 +59,7 @@ goes with it, as with any message.
 In an agent's chat, the coordinator hears one line with its next turn (it isn't woken for it) ("The user sent 2 review comments to
 your agent … on `greet.py`"), not the code.
 
-<!-- source: clients/desktop/src/ReviewBar.qml; internal/core/review.go:235-305, 440-470 -->
+<!-- source: Sh1d0w/switchboard:src/ReviewBar.qml; internal/core/review.go:235-305, 440-470 -->
 
 ## Follow the answers
 
@@ -74,7 +74,7 @@ your agent … on `greet.py`"), not the code.
 
 ![A thread with the agent's answer, your reply and its answer](../assets/review-outdated.png)
 
-<!-- source: clients/desktop/src/ReviewThread.qml; clients/desktop/src/ReviewCard.qml; clients/desktop/src/ReviewReplyCard.qml -->
+<!-- source: Sh1d0w/switchboard:src/ReviewThread.qml; Sh1d0w/switchboard:src/ReviewCard.qml; Sh1d0w/switchboard:src/ReviewReplyCard.qml -->
 
 ## When the code moves
 
@@ -89,7 +89,7 @@ A comment box you're writing when the branch moves stays on its lines if their c
 unchanged; otherwise it waits at the end of the file with your text ("The code moved…"):
 cancel it, or press + on a line to move it there.
 
-<!-- source: internal/core/review.go (parseLineMap, mapLines, reanchor, reanchorReviews); internal/core/changes.go (changesScript, parseChanges); clients/desktop/src/DiffView.qml (placeComposer, restoreScroll) -->
+<!-- source: internal/core/review.go (parseLineMap, mapLines, reanchor, reanchorReviews); internal/core/changes.go (changesScript, parseChanges); Sh1d0w/switchboard:src/DiffView.qml (placeComposer, restoreScroll) -->
 
 ## Limits
 

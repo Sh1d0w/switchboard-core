@@ -32,7 +32,7 @@ request needs a push. Words alone never grant anything ("don't push yet" mention
 From the terminal: `swbctl send <chat> --allow push,pr "Push it and open a PR"`. Over the API:
 `"grant": {"push": true, "pr": true}` on `POST /api/v1/threads/{id}/messages`.
 
-<!-- source: clients/desktop/src/ChatPane.qml:22-28,461-478; internal/cli; internal/api/api.go:445-454 -->
+<!-- source: Sh1d0w/switchboard:src/ChatPane.qml:22-28,461-478; internal/cli; internal/api/api.go:445-454 -->
 
 A grant:
 
@@ -59,7 +59,7 @@ result.
 
 Copies of what you tell an agent directly, relayed to the coordinator, never carry a grant.
 
-<!-- source: internal/core/base.go:37-46 (passOn); internal/core/tools.go (deliver, resolveApproval); internal/core/runtime.go (relayToCoordinator); clients/desktop/src/MessageDelegate.qml:450-456 -->
+<!-- source: internal/core/base.go:37-46 (passOn); internal/core/tools.go (deliver, resolveApproval); internal/core/runtime.go (relayToCoordinator); Sh1d0w/switchboard:src/MessageDelegate.qml:450-456 -->
 
 ## Approvals
 
@@ -134,7 +134,7 @@ switch.
 From the terminal: `swbctl approve <inbox-id>` (add `--always` to also allow the tool) or
 `swbctl deny <inbox-id>`.
 
-<!-- source: internal/core/mcp.go (approval binding, resolve); clients/desktop/src/McpApprovalCard.qml; internal/cli (approve --always) -->
+<!-- source: internal/core/mcp.go (approval binding, resolve); Sh1d0w/switchboard:src/McpApprovalCard.qml; internal/cli (approve --always) -->
 
 ## Ask mode: approving commands and edits
 
@@ -152,7 +152,7 @@ and under **Needs you**) showing the exact command or file: **Allow** or **Deny*
   after each edit, without asking. The agent can still format by running the command, which
   asks. (In the default mode they stay on: the agent runs anything anyway.)
 
-<!-- source: internal/core/permissions.go:11-40; clients/desktop/src/ProjectDialog.qml ("Commands and edits") -->
+<!-- source: internal/core/permissions.go:11-40; Sh1d0w/switchboard:src/ProjectDialog.qml ("Commands and edits") -->
 
 ## Other things that need you
 

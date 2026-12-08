@@ -38,7 +38,7 @@ swbctl send <chat-id> --allow push,pr "Push your branch and open a PR against ma
 The permission lasts for this turn only (two hours at most) and covers only the chat's own
 branch.
 
-<!-- source: clients/desktop/src/ChatPane.qml:461-478; internal/store/store.go:1418-1429 -->
+<!-- source: Sh1d0w/switchboard:src/ChatPane.qml:461-478; internal/store/store.go:1418-1429 -->
 
 ## Through the coordinator
 

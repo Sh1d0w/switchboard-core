@@ -34,7 +34,7 @@ full size: the viewer steps through that message's pictures (arrows or Left/Righ
 
 If you press Enter while uploads are still running, the message is sent when they finish.
 
-<!-- source: clients/desktop/src/AttachmentStrip.qml; clients/desktop/src/DropOverlay.qml; clients/desktop/src/AttachmentGrid.qml; docs/TESTING.md section 8 -->
+<!-- source: Sh1d0w/switchboard:src/AttachmentStrip.qml; Sh1d0w/switchboard:src/DropOverlay.qml; Sh1d0w/switchboard:src/AttachmentGrid.qml; docs/TESTING.md section 8 -->
 
 ### Limits
 

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Ported from clients/desktop/tests/switchboard_tests.cpp: hostSetupParsesProgress,
+// Ported from the desktop app's Sh1d0w/switchboard:tests/switchboard_tests.cpp: hostSetupParsesProgress,
 // hostSetupParsesSign and hostSetupNetworks, table for table.
 
 func TestParsesProgress(t *testing.T) {

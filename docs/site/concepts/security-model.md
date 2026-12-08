@@ -236,7 +236,7 @@ points elsewhere is shown as a link, and nothing is fetched. Agent attachments o
 only when inert (images, PDF, text); anything else is saved and its folder shown. Videos load
 on click. Links that carry credentials are refused, and redirects aren't followed.
 
-<!-- source: clients/desktop/src/netguard.h; clients/desktop/src/previewsandbox.cpp; clients/desktop/src/markdown.cpp -->
+<!-- source: Sh1d0w/switchboard:src/netguard.h; Sh1d0w/switchboard:src/previewsandbox.cpp; Sh1d0w/switchboard:src/markdown.cpp -->
 
 ## Pool machines
 

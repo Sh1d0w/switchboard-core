@@ -127,7 +127,7 @@ data: {"id":0,"project_id":"pj_8c1e2a9b40","thread_id":"t3f9a1c2b7d","type":"ass
 swbctl watch pj_8c1e2a9b40
 ```
 
-<!-- source: internal/api/api.go:607, internal/api/api.go:1009-1078, internal/core/engine.go:258-302, clients/desktop/src/backend.cpp:515-530, clients/desktop/src/backend.cpp:1346-1372, internal/cli -->
+<!-- source: internal/api/api.go:607, internal/api/api.go:1009-1078, internal/core/engine.go:258-302, Sh1d0w/switchboard:src/backend.cpp:515-530, Sh1d0w/switchboard:src/backend.cpp:1346-1372, internal/cli -->
 
 ## Where events come from
 
@@ -169,7 +169,7 @@ There are 51 event types. Clients see 50 of them, because `session` stays inside
 
 The runner also sends `error` events (see [Problems and notices](#problems-and-notices)): when the agent fails, a branch couldn't be published after a turn, the workspace couldn't be set up, or the runner itself crashed.
 
-<!-- source: runner/main.ts:164-229, runner/main.ts:233-266, runner/main.ts:275-312, runner/main.ts:329-383, internal/core/ctl.go:156-208, internal/core/ctl.go:343-368, clients/desktop/src/chatmodel.cpp:270-405, clients/desktop/src/backend.cpp:48-65, clients/desktop/src/chatmodel.cpp:578-588, clients/desktop/src/backend.cpp:1549-1600, internal/cli -->
+<!-- source: runner/main.ts:164-229, runner/main.ts:233-266, runner/main.ts:275-312, runner/main.ts:329-383, internal/core/ctl.go:156-208, internal/core/ctl.go:343-368, Sh1d0w/switchboard:src/chatmodel.cpp:270-405, Sh1d0w/switchboard:src/backend.cpp:48-65, Sh1d0w/switchboard:src/chatmodel.cpp:578-588, Sh1d0w/switchboard:src/backend.cpp:1549-1600, internal/cli -->
 
 ### Chats
 
@@ -190,7 +190,7 @@ The runner also sends `error` events (see [Problems and notices](#problems-and-n
 | `thread_deleted` | A chat was deleted. | `id`. | yes (older servers: no) | app |
 | `interjected` | Messages reached a busy chat in the middle of its turn, with a tool result. | `mail_ids`, and `kinds`: each message's kind (`user` for yours, `agent`, `report`, `answer`, `relay`, `system`, `task`), in the same order. | no | chat (only yours: a "Reached the agent mid-task" mark under your message) |
 
-<!-- source: internal/core/runtime.go:209-215, internal/core/runtime.go:655-665, internal/core/runtime.go:892-919, internal/core/machines.go:498-507, internal/core/stats.go:13-23, internal/core/stats.go:78-113, internal/core/usage.go:60-74, internal/core/runtime.go:1041-1070, internal/core/done.go:322-335, internal/core/cleanup.go:293-296, internal/core/ctl.go:170-177, internal/core/ctl.go:228-239, internal/store/store.go:602-620, clients/desktop/src/backend.cpp:1418-1486, clients/desktop/src/chatmodel.cpp:438-555 -->
+<!-- source: internal/core/runtime.go:209-215, internal/core/runtime.go:655-665, internal/core/runtime.go:892-919, internal/core/machines.go:498-507, internal/core/stats.go:13-23, internal/core/stats.go:78-113, internal/core/usage.go:60-74, internal/core/runtime.go:1041-1070, internal/core/done.go:322-335, internal/core/cleanup.go:293-296, internal/core/ctl.go:170-177, internal/core/ctl.go:228-239, internal/store/store.go:602-620, Sh1d0w/switchboard:src/backend.cpp:1418-1486, Sh1d0w/switchboard:src/chatmodel.cpp:438-555 -->
 
 ### Messages and agents
 
@@ -214,7 +214,7 @@ The runner also sends `error` events (see [Problems and notices](#problems-and-n
 | `automation` | An automation was created, changed, switched on or off, deleted, restored, or one of its runs changed. On an agent's chat when an agent paused or deleted it; otherwise with no chat. | `action` (`created`, `updated`, `enabled`, `paused`, `deleted`, `restored`, `run`), `automation` (the automation; for `deleted`, its definition as it was), `by` (`user` or the agent's chat), `reason` (an agent's), `run` (for `run`), `notify` (`true` when the user should be told). | yes | app (Automations, toast, sidebar badge), chat (pause/delete rows) |
 | `automation_notice` | An automation's run couldn't start; an inbox item was made (once per failure streak). | `id` (inbox item), `automation`, `name`, `error`. | yes | app (inbox) |
 
-<!-- source: internal/core/runtime.go:925-1000, internal/core/tools.go:211-223, internal/core/tools.go:521-559, internal/core/automations.go, internal/core/cron.go, clients/desktop/src/chatmodel.cpp:406-452, clients/desktop/src/backend.cpp:1487-1493, internal/cli -->
+<!-- source: internal/core/runtime.go:925-1000, internal/core/tools.go:211-223, internal/core/tools.go:521-559, internal/core/automations.go, internal/core/cron.go, Sh1d0w/switchboard:src/chatmodel.cpp:406-452, Sh1d0w/switchboard:src/backend.cpp:1487-1493, internal/cli -->
 
 ### Questions and approvals
 
@@ -230,7 +230,7 @@ These also update the inbox.
 | `inbox_resolved` | The server closed an inbox item by itself (sign-in items when their server signs in again; a question the agent closed with `close_question`, or that was open when its chat was stopped or marked done). | `id`. | no | app (inbox) |
 | `permission` | The agent asked for permission in a project in auto mode, and Switchboard allowed it (kept as a record). | `request` (what the agent asked), `decision` (`allow`), `mode` (`auto`). | yes | none |
 
-<!-- source: internal/core/tools.go:332-343, internal/core/tools.go:348-393, internal/core/tools.go:561-639, internal/core/permissions.go:15-90, internal/core/skills.go:660-712, internal/core/ask.go:16-26, internal/core/mcp.go (askMcp, resolveMcpApproval, declineMcpApprovals, mcpConnected), internal/core/mcpoauth.go (mcpNeedsAuth), clients/desktop/src/chatmodel.cpp:500-566, clients/desktop/src/backend.cpp:1531-1532 -->
+<!-- source: internal/core/tools.go:332-343, internal/core/tools.go:348-393, internal/core/tools.go:561-639, internal/core/permissions.go:15-90, internal/core/skills.go:660-712, internal/core/ask.go:16-26, internal/core/mcp.go (askMcp, resolveMcpApproval, declineMcpApprovals, mcpConnected), internal/core/mcpoauth.go (mcpNeedsAuth), Sh1d0w/switchboard:src/chatmodel.cpp:500-566, Sh1d0w/switchboard:src/backend.cpp:1531-1532 -->
 
 ### Connected tools
 
@@ -259,7 +259,7 @@ These also update the inbox.
 | `pr_status` | Switchboard's watcher saw an open request change (in the agent's chat and its coordinator's). | The request: `thread_id`, `repo`, `number`, `url`, `title`, `kind`, `branch`, `base`, `state` (`open`, `merged`, `closed`), `draft`, `checks` (`passing`, `failing`, `pending`, `none`, `unknown`), `conflict`, `reviews`, `changes_requested`, `head_sha`, `checked`. | yes | chat, app (pull requests panel) |
 | `pulls` | A project's list of requests changed: read `GET /projects/{id}/pulls`. | `project`. | no | app |
 
-<!-- source: internal/core/tools.go:269-320, internal/api/api.go:553-565, internal/core/artifacts.go:31-53, internal/api/artifacts.go:36-51, internal/core/env.go:560-614, internal/core/skills.go:445-525, internal/core/skills.go:527-555, internal/api/skills.go:39-79, internal/core/upstream.go:138-143, internal/core/upstream.go:310-313, internal/core/upstream.go:365-374, internal/core/upstream.go:427-430, clients/desktop/src/chatmodel.cpp:453-500, clients/desktop/src/chatmodel.cpp:567-577, clients/desktop/src/backend.cpp:1533-1544, internal/cli -->
+<!-- source: internal/core/tools.go:269-320, internal/api/api.go:553-565, internal/core/artifacts.go:31-53, internal/api/artifacts.go:36-51, internal/core/env.go:560-614, internal/core/skills.go:445-525, internal/core/skills.go:527-555, internal/api/skills.go:39-79, internal/core/upstream.go:138-143, internal/core/upstream.go:310-313, internal/core/upstream.go:365-374, internal/core/upstream.go:427-430, Sh1d0w/switchboard:src/chatmodel.cpp:453-500, Sh1d0w/switchboard:src/chatmodel.cpp:567-577, Sh1d0w/switchboard:src/backend.cpp:1533-1544, internal/cli -->
 
 ### Projects, builds and machines
 
@@ -273,7 +273,7 @@ These also update the inbox.
 | `machines` | A machine was added, changed or removed, came online, or its load changed (a chat's container started or stopped on it). | `null`. | no | app (reloads the machine list) |
 | `connection` | A GitHub connection was set up or its installation changed. | `kind` (`github`), and `id` once a connection was made. | no | app (reloads connections) |
 
-<!-- source: internal/api/api.go:878-886, internal/api/api.go:913-924, internal/core/cleanup.go:371, internal/api/api.go:480-511, internal/core/retention.go:33-36, internal/core/retention.go:119-139, clients/desktop/src/backend.cpp:1422-1429, internal/core/env.go:160-195, internal/core/machineapi.go:214-222, internal/core/machineapi.go:100, internal/core/machineapi.go:239-241, internal/core/machineapi.go:264, internal/core/runtime.go:145, internal/core/runtime.go:177, internal/core/runtime.go:194, internal/api/machines.go:82, internal/api/machines.go:105, internal/api/api.go:687-705, internal/store/store.go:434-455, clients/desktop/src/backend.cpp:1418-1548 -->
+<!-- source: internal/api/api.go:878-886, internal/api/api.go:913-924, internal/core/cleanup.go:371, internal/api/api.go:480-511, internal/core/retention.go:33-36, internal/core/retention.go:119-139, Sh1d0w/switchboard:src/backend.cpp:1422-1429, internal/core/env.go:160-195, internal/core/machineapi.go:214-222, internal/core/machineapi.go:100, internal/core/machineapi.go:239-241, internal/core/machineapi.go:264, internal/core/runtime.go:145, internal/core/runtime.go:177, internal/core/runtime.go:194, internal/api/machines.go:82, internal/api/machines.go:105, internal/api/api.go:687-705, internal/store/store.go:434-455, Sh1d0w/switchboard:src/backend.cpp:1418-1548 -->
 
 ### Problems and notices
 
@@ -286,4 +286,4 @@ These also update the inbox.
 | `provider` | A provider (model account) was changed with `PATCH /providers/{id}`: renamed, its service tier or key changed. Not sent per project. | The provider record: `id`, `name`, `kind`, `base_url`, `has_key`, `created`, `service_tier`. | no | app (model lists, mention picker and settings show the new name) |
 | `warning` | A notice on a chat: a repository couldn't be updated from its remote when the chat started or began a turn, so it may work from older commits (once per chat until the remote answers again; the main chat has no checkout, so it's an agent's or another chat's); or OpenRouter refused a request for lack of credits (at most once a minute); or OpenRouter refused (HTTP 403) a request sent with the provider's service tier (at most once a minute): when OpenRouter's error mentions the tier, the notice says the workspace doesn't allow it; otherwise it quotes OpenRouter's error and names the tier only as a possible cause. | `message`. | yes | chat, swbctl |
 
-<!-- source: internal/core/runtime.go:311-318, internal/core/done.go:146-165, internal/core/done.go:300-310, internal/core/tools.go:626-635, internal/core/skills.go:697-706, internal/core/retention.go:205-247, internal/core/retention.go:333-348, internal/core/base.go:194-213, internal/core/net.go:237-243, internal/core/upstream.go:76-83, runner/main.ts:372-378, runner/main.ts:397-410, runner/main.ts:427-441, clients/desktop/src/chatmodel.cpp:517-522, internal/cli -->
+<!-- source: internal/core/runtime.go:311-318, internal/core/done.go:146-165, internal/core/done.go:300-310, internal/core/tools.go:626-635, internal/core/skills.go:697-706, internal/core/retention.go:205-247, internal/core/retention.go:333-348, internal/core/base.go:194-213, internal/core/net.go:237-243, internal/core/upstream.go:76-83, runner/main.ts:372-378, runner/main.ts:397-410, runner/main.ts:427-441, Sh1d0w/switchboard:src/chatmodel.cpp:517-522, internal/cli -->

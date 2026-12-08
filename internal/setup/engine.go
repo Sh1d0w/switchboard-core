@@ -1,6 +1,6 @@
 // Package setup is the setup engine: it sets up Switchboard on this computer or another one
 // over SSH (the control plane, or a machine for a control plane's pool). It is a port of the
-// desktop's HostSetup (clients/desktop/src/hostsetup.cpp), function for function, and it
+// desktop app's HostSetup (Sh1d0w/switchboard:src/hostsetup.cpp), function for function, and it
 // prints nothing: everything it has to say is a ui.Event, everything it lacks a ui.Prompt
 // (a `need`), answered on the answers channel. The views (internal/ui/…) show the stream.
 package setup

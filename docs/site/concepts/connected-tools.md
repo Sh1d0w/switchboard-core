@@ -18,7 +18,7 @@ project picks which of its tools its agents may use.
 
 To set one up, see [Connect Jira, Linear, GitHub and other tools](../how-to/connect-tools.md).
 
-<!-- source: internal/core/mcp.go, internal/core/mcpclient.go, internal/core/mcpoauth.go, internal/api/mcp.go, clients/desktop/src/McpConnections.qml -->
+<!-- source: internal/core/mcp.go, internal/core/mcpclient.go, internal/core/mcpoauth.go, internal/api/mcp.go, Sh1d0w/switchboard:src/McpConnections.qml -->
 
 ## How it fits together
 
@@ -212,7 +212,7 @@ lists every call in the project: time, chat, tool, how it was allowed (allowed, 
 automation) and the outcome. The log never holds the arguments or results, and a call's
 entry goes when its chat is deleted.
 
-<!-- source: clients/desktop/src/chatmodel.cpp (stage, mcp_call); clients/desktop/src/McpTools.qml (Activity) -->
+<!-- source: Sh1d0w/switchboard:src/chatmodel.cpp (stage, mcp_call); Sh1d0w/switchboard:src/McpTools.qml (Activity) -->
 
 ## No accounts: who can use them
 

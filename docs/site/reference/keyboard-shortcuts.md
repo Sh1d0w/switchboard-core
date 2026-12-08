@@ -40,7 +40,7 @@ them, including the ones that work only in a panel or dialog.
 | **Esc** | Close the help, the image viewer, the open artifact or the Dashboard (when no dialog is open); dialogs close with Esc too |
 | **Ctrl+Q** | Quit |
 
-<!-- source: clients/desktop/src/Main.qml:69-95; clients/desktop/src/HelpOverlay.qml:31-41 -->
+<!-- source: Sh1d0w/switchboard:src/Main.qml:69-95; Sh1d0w/switchboard:src/HelpOverlay.qml:31-41 -->
 
 ## In the Changes diff
 
@@ -59,7 +59,7 @@ In a comment box: **Ctrl+Enter** adds it to your review, **Ctrl+Shift+Enter** se
 **Ctrl+Enter** sends or saves, **Esc** closes. In the review's overall message:
 **Ctrl+Enter** sends the review.
 
-<!-- source: clients/desktop/src/DiffView.qml (Keys.onPressed); clients/desktop/src/ReviewComposer.qml; clients/desktop/src/ReviewThread.qml; clients/desktop/src/ReviewBar.qml; clients/desktop/src/HelpOverlay.qml -->
+<!-- source: Sh1d0w/switchboard:src/DiffView.qml (Keys.onPressed); Sh1d0w/switchboard:src/ReviewComposer.qml; Sh1d0w/switchboard:src/ReviewThread.qml; Sh1d0w/switchboard:src/ReviewBar.qml; Sh1d0w/switchboard:src/HelpOverlay.qml -->
 
 ## In the composer
 
@@ -79,7 +79,7 @@ In a comment box: **Ctrl+Enter** adds it to your review, **Ctrl+Shift+Enter** se
 | **Tab** or **Enter** | Complete the name (**Enter** on a complete action runs it; `/clear` needs a second **Enter**) |
 | **Esc** | Close the list (or take back an armed `/clear`) |
 
-<!-- source: clients/desktop/src/ChatPane.qml:435-445; clients/desktop/src/SkillPicker.qml:75-105 -->
+<!-- source: Sh1d0w/switchboard:src/ChatPane.qml:435-445; Sh1d0w/switchboard:src/SkillPicker.qml:75-105 -->
 
 ## In editors
 
@@ -90,7 +90,7 @@ In a comment box: **Ctrl+Enter** adds it to your review, **Ctrl+Shift+Enter** se
 | **Ctrl+S** | A skill being edited | Save |
 | **Ctrl+S** | Project settings, New project | Save, or create the project (editors behind it leave the key alone) |
 
-<!-- source: clients/desktop/src/ArtifactPanel.qml:178; clients/desktop/src/MemoryView.qml:296; clients/desktop/src/SkillsEditor.qml:427; clients/desktop/src/ProjectDialog.qml (Shortcut Ctrl+S); clients/desktop/src/Main.qml (saveKeyTaken) -->
+<!-- source: Sh1d0w/switchboard:src/ArtifactPanel.qml:178; Sh1d0w/switchboard:src/MemoryView.qml:296; Sh1d0w/switchboard:src/SkillsEditor.qml:427; Sh1d0w/switchboard:src/ProjectDialog.qml (Shortcut Ctrl+S); Sh1d0w/switchboard:src/Main.qml (saveKeyTaken) -->
 
 ## In the Artifacts browser (Ctrl+Shift+F)
 
@@ -104,7 +104,7 @@ In a comment box: **Ctrl+Enter** adds it to your review, **Ctrl+Shift+Enter** se
 | **Delete** | Delete the selection (click again to confirm; a held key doesn't repeat) |
 | **Esc** | Close |
 
-<!-- source: clients/desktop/src/ArtifactsBrowser.qml:265-268,419-424 -->
+<!-- source: Sh1d0w/switchboard:src/ArtifactsBrowser.qml:265-268,419-424 -->
 
 ## In question cards
 
@@ -112,7 +112,7 @@ In a comment box: **Ctrl+Enter** adds it to your review, **Ctrl+Shift+Enter** se
 |---|---|
 | **Space** or **Enter** | Choose the focused option |
 
-<!-- source: clients/desktop/src/AskCard.qml:82-83,169-170 -->
+<!-- source: Sh1d0w/switchboard:src/AskCard.qml:82-83,169-170 -->
 
 ## In Automations (Ctrl+Shift+T)
 
@@ -129,4 +129,4 @@ In a comment box: **Ctrl+Enter** adds it to your review, **Ctrl+Shift+Enter** se
 | **Esc** | Close the ⋯ menu; else close (with unsaved changes, the first Esc asks to discard) |
 | **↑** / **↓**, mouse wheel | In the time field: minutes by 1 / by 5 |
 
-<!-- source: clients/desktop/src/AutomationsBrowser.qml, clients/desktop/src/TimeField.qml -->
+<!-- source: Sh1d0w/switchboard:src/AutomationsBrowser.qml, Sh1d0w/switchboard:src/TimeField.qml -->

@@ -9,7 +9,7 @@ This page lists every setting you can change in Switchboard: for the whole serve
 
 In the app, **Settings** (Ctrl+Shift+S) is a panel with its sections listed on the left, in two groups: **Agents** (Models, Connections, Web search, Chat) and **Server** (Server, Machines, Backups, Usage, Export). The open section is on the right, with its own scroll; Esc or the close button in its corner closes the panel. **Connections** has three parts, picked at its top: Git hosts, Connected tools and Repositories. **Project settings** opens from the gear in a project chat's header (Ctrl+,) and is laid out the same way; see [Project settings](#project-settings).
 
-<!-- source: clients/desktop/src/Settings.qml:15-43, clients/desktop/src/ChatPane.qml:155 -->
+<!-- source: Sh1d0w/switchboard:src/Settings.qml:15-43, Sh1d0w/switchboard:src/ChatPane.qml:155 -->
 
 ## Server-wide settings
 
@@ -36,7 +36,7 @@ addresses (the first is the main one) and each listener with its addresses, the 
 accepts connections from, and why it's down when it is. See
 [Choose the server's network](../how-to/networks.md).
 
-<!-- source: internal/api/api.go:63-75, internal/api/api.go:249-277, internal/api/api.go:512-526, internal/api/api.go:609-649, clients/desktop/src/ModelsPane.qml:47-225, clients/desktop/src/ModelsPane.qml:228-287, clients/desktop/src/ChatSettingsPane.qml:55-99 -->
+<!-- source: internal/api/api.go:63-75, internal/api/api.go:249-277, internal/api/api.go:512-526, internal/api/api.go:609-649, Sh1d0w/switchboard:src/ModelsPane.qml:47-225, Sh1d0w/switchboard:src/ModelsPane.qml:228-287, Sh1d0w/switchboard:src/ChatSettingsPane.qml:55-99 -->
 
 ### Model providers
 
@@ -47,7 +47,7 @@ swbctl provider add local http://localhost:8000/v1
 swbctl provider add claude --kind anthropic --key sk-ant-...
 ```
 
-<!-- source: internal/core/kinds.go:34-39, internal/store/vault.go:16-19, clients/desktop/src/ModelsPane.qml:17-24 -->
+<!-- source: internal/core/kinds.go:34-39, internal/store/vault.go:16-19, Sh1d0w/switchboard:src/ModelsPane.qml:17-24 -->
 
 Per provider (Settings → Models, on its card; `PATCH /api/v1/providers/{id}`):
 
@@ -93,7 +93,7 @@ curl -X PUT http://127.0.0.1:7777/api/v1/settings/retention \
   -H 'Content-Type: application/json' -d '{"days": 30}'
 ```
 
-<!-- source: internal/core/retention.go:141-345, internal/core/cleanup.go:133, clients/desktop/src/ChatSettingsPane.qml:12-34, clients/desktop/src/ChatSettingsPane.qml:55-99 -->
+<!-- source: internal/core/retention.go:141-345, internal/core/cleanup.go:133, Sh1d0w/switchboard:src/ChatSettingsPane.qml:12-34, Sh1d0w/switchboard:src/ChatSettingsPane.qml:55-99 -->
 
 ### Repository policy
 
@@ -119,7 +119,7 @@ curl -X PUT http://127.0.0.1:7777/api/v1/settings/repositories \
   -H 'Content-Type: application/json' -d '{"local_folders": ["/home/you/code"], "private_hosts": ["git.example.lan", "*.corp.example"]}'
 ```
 
-<!-- source: internal/core/repopolicy.go, internal/api/api.go, clients/desktop/src/RepoPolicy.qml -->
+<!-- source: internal/core/repopolicy.go, internal/api/api.go, Sh1d0w/switchboard:src/RepoPolicy.qml -->
 
 ### Web search
 
@@ -142,7 +142,7 @@ curl -X PUT http://127.0.0.1:7777/api/v1/websearch \
   -H 'Content-Type: application/json' -d '{"mode": "custom", "url": "https://search.example.org", "auth_kind": "header", "auth_user": "X-Api-Key", "auth_secret": "…"}'
 ```
 
-<!-- source: internal/core/websearch.go (WebSearchSettings, SetWebSearch); clients/desktop/src/WebSearchPane.qml -->
+<!-- source: internal/core/websearch.go (WebSearchSettings, SetWebSearch); Sh1d0w/switchboard:src/WebSearchPane.qml -->
 
 ### Connected tools
 
@@ -159,7 +159,7 @@ Each server is one entry, with one account; a second account on the same service
 
 See [Connected tools](../concepts/connected-tools.md) and [Connect Jira, Linear, GitHub and other tools](../how-to/connect-tools.md).
 
-<!-- source: internal/core/mcp.go (McpServerReq, McpServerPatch, AddMcpServer, PatchMcpServer); clients/desktop/src/McpConnect.qml -->
+<!-- source: internal/core/mcp.go (McpServerReq, McpServerPatch, AddMcpServer, PatchMcpServer); Sh1d0w/switchboard:src/McpConnect.qml -->
 
 ## Desktop app settings
 
@@ -176,7 +176,7 @@ The debug view is for debugging agents. When it's off, a chat shows what the age
 
 The app has no theme or language setting of its own. It follows Omarchy: colours come from `~/.local/state/omarchy/current/theme/colors.toml`, the language from the first line of `~/.config/omarchy/language` (English when there is none), and window corners from Hyprland's rounding.
 
-<!-- source: clients/desktop/src/main.cpp:31-33, clients/desktop/src/prefs.cpp, clients/desktop/src/backend.cpp:49-63, clients/desktop/src/backend.cpp:97-103, clients/desktop/src/backend.cpp:140-148, clients/desktop/src/backend.cpp:807, clients/desktop/src/TodoPanel.qml:24-26, clients/desktop/src/ChatSettingsPane.qml:37-53, clients/desktop/src/theme.cpp:14-28, clients/desktop/src/translator.cpp:12-31 -->
+<!-- source: Sh1d0w/switchboard:src/main.cpp:31-33, Sh1d0w/switchboard:src/prefs.cpp, Sh1d0w/switchboard:src/backend.cpp:49-63, Sh1d0w/switchboard:src/backend.cpp:97-103, Sh1d0w/switchboard:src/backend.cpp:140-148, Sh1d0w/switchboard:src/backend.cpp:807, Sh1d0w/switchboard:src/TodoPanel.qml:24-26, Sh1d0w/switchboard:src/ChatSettingsPane.qml:37-53, Sh1d0w/switchboard:src/theme.cpp:14-28, Sh1d0w/switchboard:src/translator.cpp:12-31 -->
 
 ## Project settings
 
@@ -204,7 +204,7 @@ Open **Project settings** from the gear in the project chat's header (Ctrl+,); *
 | Skills | separate route | the built-in `bootstrap`, `code-review`, `html-artifact`, `plan-format`, `design-canvas`, `record-flows`, `motion-video` and `skill-creator` skills | the chat's Skills pill → Skills view (Ctrl+Shift+K) | `swbctl skill save`, `swbctl skill rm` |
 | Memory tidy: how often (`weekly`, `monthly`, `off` = only by hand) and housekeeping model | separate route (`PUT /api/v1/projects/{id}/memory-tidy`: `schedule`, `model`) | `weekly`, the project's model | Memory view → Housekeeping card | none (`swbctl memory tidy` starts one) |
 
-<!-- source: internal/api/api.go:768-848, internal/api/api.go:862-892, internal/store/store.go:434-454, internal/store/store.go:481-495, clients/desktop/src/ProjectDialog.qml, internal/cli -->
+<!-- source: internal/api/api.go:768-848, internal/api/api.go:862-892, internal/store/store.go:434-454, internal/store/store.go:481-495, Sh1d0w/switchboard:src/ProjectDialog.qml, internal/cli -->
 
 ### Repositories
 
@@ -214,7 +214,7 @@ A URL must pass the server's [repository policy](#repository-policy): `https://`
 
 A repository name may use letters, digits, `.`, `_` and `-`, up to 64 characters, and can't start with a dot (names like `.opencode` or `.claude` would be read as agent configuration). `.attachments` is reserved.
 
-<!-- source: clients/desktop/src/ProjectDialog.qml, internal/store/store.go:427-432, internal/core/runtime.go:348-353, internal/core/env.go:239-240, internal/core/env.go:255-266 -->
+<!-- source: Sh1d0w/switchboard:src/ProjectDialog.qml, internal/store/store.go:427-432, internal/core/runtime.go:348-353, internal/core/env.go:239-240, internal/core/env.go:255-266 -->
 
 ### Bootstrap script
 
@@ -222,13 +222,13 @@ Runs once, as root, to build the project's Docker image on top of Switchboard's 
 
 For a project with repositories, Project settings → Image also offers **Ask the agent**. It starts a message with `/bootstrap` in the project's chat: the built-in `bootstrap` skill has an agent read the repositories and write a pinned, checked script and propose it: you approve it from a card that shows what changes, and then the image is built from it and the script is saved only if the build succeeds. You can also just ask an agent in any chat to set or fix the script. Agents can read the script, the image's state and the end of the last build log, see the build secrets' names but not their values, and the log they read has secrets masked as a safety net, not a guarantee.
 
-<!-- source: internal/core/images.go:90-150, internal/core/imageshare.go (staleImage), internal/core/runnerrenew.go (renewRunner), internal/api/api.go:928-934, clients/desktop/src/ProjectDialog.qml, internal/core/skills/bootstrap.md, internal/core/bootstrap_tools.go -->
+<!-- source: internal/core/images.go:90-150, internal/core/imageshare.go (staleImage), internal/core/runnerrenew.go (renewRunner), internal/api/api.go:928-934, Sh1d0w/switchboard:src/ProjectDialog.qml, internal/core/skills/bootstrap.md, internal/core/bootstrap_tools.go -->
 
 ### Start hook
 
 A short script that runs in `/work` each time a chat's container starts, before the agent does. It sees the start-scope secrets as variables and gets a fresh, empty home. Files meant for the agent go in `$SB_HOME`. Programs it runs come only from the image, not from directories the agent can write. A project's main chat (the lean coordinator) has no checkout and runs no start hook.
 
-<!-- source: runner/main.ts:231-264, internal/core/runtime.go:361-364, clients/desktop/src/ProjectDialog.qml -->
+<!-- source: runner/main.ts:231-264, internal/core/runtime.go:361-364, Sh1d0w/switchboard:src/ProjectDialog.qml -->
 
 ### Environment variables
 
@@ -252,7 +252,7 @@ curl -X PUT http://127.0.0.1:7777/api/v1/projects/pj_abc/secrets/NPM_TOKEN \
   -H 'Content-Type: application/json' -d '{"value": "npm_xxx", "scope": "start"}'
 ```
 
-<!-- source: internal/api/api.go:939-962, internal/store/store.go:559-563, internal/core/runtime.go:362-379, internal/core/images.go:125-140, runner/main.ts:262-264, clients/desktop/src/ProjectDialog.qml -->
+<!-- source: internal/api/api.go:939-962, internal/store/store.go:559-563, internal/core/runtime.go:362-379, internal/core/images.go:125-140, runner/main.ts:262-264, Sh1d0w/switchboard:src/ProjectDialog.qml -->
 
 ### Commands and edits (ask mode)
 
@@ -261,13 +261,13 @@ curl -X PUT http://127.0.0.1:7777/api/v1/projects/pj_abc/secrets/NPM_TOKEN \
 
 Running chats switch modes after their current turn. `swbctl` has no flag for this; use the app or `PATCH /api/v1/projects/{id}` with `{"permission": "ask"}`.
 
-<!-- source: internal/core/permissions.go:12-16, internal/api/api.go:824-829, internal/api/api.go:925-927, clients/desktop/src/ProjectDialog.qml -->
+<!-- source: internal/core/permissions.go:12-16, internal/api/api.go:824-829, internal/api/api.go:925-927, Sh1d0w/switchboard:src/ProjectDialog.qml -->
 
 ### Runs on (machine labels)
 
 Chats of the project run only on machines that have all of these labels. With no labels, any machine will do. Labels are lowercased and trimmed, with at most 20 labels of up to 40 characters each. If no machine has the labels, chats don't start until one does.
 
-<!-- source: internal/store/store.go:444-445, internal/core/machines.go:387-398, clients/desktop/src/ProjectDialog.qml -->
+<!-- source: internal/store/store.go:444-445, internal/core/machines.go:387-398, Sh1d0w/switchboard:src/ProjectDialog.qml -->
 
 ### Network
 
@@ -300,7 +300,7 @@ swbctl project set pj_abc --network restricted --allow @npm,@github,api.example.
 
 [Connected tools](../concepts/connected-tools.md) don't go through this policy: the control plane calls them. With **No network** a project has none; with **Allowlist** or **Full internet**, a server being on for the project is its allowance. The Network section lists them: "Also reachable through Switchboard: mcp.atlassian.com (Jira)".
 
-<!-- source: internal/core/net.go:21-38, internal/core/net.go:40-80, internal/api/api.go:816-823, clients/desktop/src/ProjectDialog.qml -->
+<!-- source: internal/core/net.go:21-38, internal/core/net.go:40-80, internal/api/api.go:816-823, Sh1d0w/switchboard:src/ProjectDialog.qml -->
 
 ### Default model, agent model and fallback model
 
@@ -310,7 +310,7 @@ The agent model is the one agents start on: every agent the coordinator (or anot
 
 The fallback model is used when a chat's provider keeps limiting requests: a wait of a minute or more, or rate limits in three separate 20-second spells within two minutes. The chat then switches to the fallback model and carries on. With no fallback model, the chat waits and retries.
 
-<!-- source: internal/api/api.go:874-881, internal/core/usage.go:39-70, clients/desktop/src/ProjectDialog.qml -->
+<!-- source: internal/api/api.go:874-881, internal/core/usage.go:39-70, Sh1d0w/switchboard:src/ProjectDialog.qml -->
 
 ### Default effort
 
@@ -342,7 +342,7 @@ Project settings → Network & tools → **Connected tools** lists the servers o
 
 A project with **No network** shows "Turned off: this project has no network access." See [Connect Jira, Linear, GitHub and other tools](../how-to/connect-tools.md).
 
-<!-- source: internal/core/mcp.go (applyMcpDefaults, toolPolicy, SetProjectMcp); clients/desktop/src/McpProjectSection.qml, McpTools.qml -->
+<!-- source: internal/core/mcp.go (applyMcpDefaults, toolPolicy, SetProjectMcp); Sh1d0w/switchboard:src/McpProjectSection.qml, McpTools.qml -->
 
 <!-- source: internal/core/automations.go, internal/store/automations.go, internal/api/automations.go, internal/cli/automation.go -->
 
@@ -371,7 +371,7 @@ An agent can propose a skill, but it is saved only when you approve it. A skill 
 swbctl skill save pj_abc release release.md
 ```
 
-<!-- source: internal/core/skills.go:23-72, internal/core/skills.go:229-232, internal/core/skills.go:427-470, internal/core/skills.go:525-579, internal/core/skills.go:598-623, internal/core/skills.go:658-690, internal/api/skills.go:17-79, internal/cli, clients/desktop/src/Main.qml (skillsDialog), clients/desktop/src/Main.qml:83 -->
+<!-- source: internal/core/skills.go:23-72, internal/core/skills.go:229-232, internal/core/skills.go:427-470, internal/core/skills.go:525-579, internal/core/skills.go:598-623, internal/core/skills.go:658-690, internal/api/skills.go:17-79, internal/cli, Sh1d0w/switchboard:src/Main.qml (skillsDialog), Sh1d0w/switchboard:src/Main.qml:83 -->
 
 ## Model settings
 
@@ -403,7 +403,7 @@ curl -X PATCH http://127.0.0.1:7777/api/v1/models/pv_abc/qwen3-coder \
   -H 'Content-Type: application/json' -d '{"context": 131072, "price_in": 0.3, "price_out": 1.2}'
 ```
 
-<!-- source: internal/api/api.go:84-132, internal/store/store.go:220-249, internal/core/providers.go:78-180, clients/desktop/src/ModelsPane.qml:99-225 -->
+<!-- source: internal/api/api.go:84-132, internal/store/store.go:220-249, internal/core/providers.go:78-180, Sh1d0w/switchboard:src/ModelsPane.qml:99-225 -->
 
 ## Machine settings
 
@@ -423,7 +423,7 @@ swbctl machine add gpu-box --label gpu --capacity 2
 swbctl machine drain mc_abc
 ```
 
-<!-- source: internal/api/machines.go:29-85, internal/core/machines.go:258-263, internal/core/machines.go:380-415, internal/store/store.go:94-97, clients/desktop/src/MachinesPane.qml:74-77, clients/desktop/src/MachinesPane.qml:92-265 -->
+<!-- source: internal/api/machines.go:29-85, internal/core/machines.go:258-263, internal/core/machines.go:380-415, internal/store/store.go:94-97, Sh1d0w/switchboard:src/MachinesPane.qml:74-77, Sh1d0w/switchboard:src/MachinesPane.qml:92-265 -->
 
 ## Chat settings
 
@@ -436,7 +436,7 @@ swbctl machine drain mc_abc
 
 Send these to `PATCH /api/v1/threads/{id}`. Switching models keeps the workspace. The agent session restarts with a handoff brief made from the recent transcript. The effort must be a level of the chat's model (checked against the new model when both come in one request); a switch to a model that doesn't take it clears it. A new effort applies from the next model request and re-reads the conversation once.
 
-<!-- source: internal/api/api.go:404-435, internal/api/api.go:964-998, internal/core/titles.go:57-59, internal/core/runtime.go:1034-1053, internal/cli, clients/desktop/src/backend.cpp:827, clients/desktop/src/backend.cpp:1138-1142, clients/desktop/src/ChatPane.qml:129-139, clients/desktop/src/Sidebar.qml:322 -->
+<!-- source: internal/api/api.go:404-435, internal/api/api.go:964-998, internal/core/titles.go:57-59, internal/core/runtime.go:1034-1053, internal/cli, Sh1d0w/switchboard:src/backend.cpp:827, Sh1d0w/switchboard:src/backend.cpp:1138-1142, Sh1d0w/switchboard:src/ChatPane.qml:129-139, Sh1d0w/switchboard:src/Sidebar.qml:322 -->
 
 ## Built-in values
 
@@ -488,7 +488,7 @@ Apart from the idle stop, which has a `swbctl serve` flag, you can't change thes
 | Images shown to a vision model | 4 in each batch of messages the agent receives, each up to 3,500 KB and 8,000 pixels a side; the rest are files to read | `internal/core/attachments.go:37-41`, `internal/core/attachments.go:245-254` |
 | File name length | 200 bytes | `internal/core/attachments.go:43` |
 | Where agents find attachments | `/work/.attachments` | `internal/core/attachments.go:35` |
-| The app's cache of opened attachments | kept two weeks after last use | `clients/desktop/src/backend.cpp:1228-1235` |
+| The app's cache of opened attachments | kept two weeks after last use | `Sh1d0w/switchboard:src/backend.cpp:1228-1235` |
 
 <!-- source: see the Source column -->
 

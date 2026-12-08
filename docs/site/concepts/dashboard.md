@@ -16,7 +16,7 @@ opens its chat instead.
 
 ![The Dashboard](../assets/dashboard.png)
 
-<!-- source: clients/desktop/src/DashboardPage.qml; clients/desktop/src/DashboardEntry.qml; clients/desktop/src/Main.qml (dashboardOpen) -->
+<!-- source: Sh1d0w/switchboard:src/DashboardPage.qml; Sh1d0w/switchboard:src/DashboardEntry.qml; Sh1d0w/switchboard:src/Main.qml (dashboardOpen) -->
 
 ## What it shows
 

@@ -13,7 +13,7 @@ Anthropic, OpenAI and Google. You pay OpenRouter; Switchboard records what each 
 
 ## Connect your account
 
-<!-- source: clients/desktop/src/OpenRouterConnect.qml, clients/desktop/src/loopbackauth.cpp, clients/desktop/src/backend.cpp (connectOpenRouter), internal/core/openrouter.go:380-506, internal/api/api.go:138-178 -->
+<!-- source: Sh1d0w/switchboard:src/OpenRouterConnect.qml, Sh1d0w/switchboard:src/loopbackauth.cpp, Sh1d0w/switchboard:src/backend.cpp (connectOpenRouter), internal/core/openrouter.go:380-506, internal/api/api.go:138-178 -->
 
 1. **Settings → Models** (Ctrl+Shift+S), and under **Add a provider** pick **OpenRouter**.
 2. Press **Connect with OpenRouter**. Your browser opens openrouter.ai; sign in and approve.
@@ -42,7 +42,7 @@ doesn't accept. Once connected, the last step has **Reconnect** and **Replace ke
 
 ## Choose models
 
-<!-- source: clients/desktop/src/OpenRouterModels.qml, internal/core/openrouter.go:131-333 -->
+<!-- source: Sh1d0w/switchboard:src/OpenRouterModels.qml, internal/core/openrouter.go:131-333 -->
 
 OpenRouter lists hundreds of models, so you pick the ones you want; only those become
 models in Switchboard (the model picker, Ctrl+K, project defaults, and the list agents

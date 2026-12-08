@@ -27,7 +27,7 @@ curl -s -X POST http://127.0.0.1:7777/api/v1/threads/$CHAT/done
 curl -s -X POST "http://127.0.0.1:7777/api/v1/threads/$CHAT/done?discard=1"   # lose unsaved work
 ```
 
-<!-- source: internal/api/api.go:527-539; clients/desktop/src/ChatPane.qml:131-141,206-221 -->
+<!-- source: internal/api/api.go:527-539; Sh1d0w/switchboard:src/ChatPane.qml:131-141,206-221 -->
 
 ## Delete chats
 
@@ -40,7 +40,7 @@ Deleting removes branches, transcripts, the artifacts those chats made and attac
 nothing else uses. It can't be undone. Anything already pushed to GitHub or GitLab stays
 there.
 
-<!-- source: clients/desktop/src/Sidebar.qml:340-460; internal/cli ("rm") -->
+<!-- source: Sh1d0w/switchboard:src/Sidebar.qml:340-460; internal/cli ("rm") -->
 
 ## Delete old chats automatically
 
@@ -56,7 +56,7 @@ Retention never deletes the main chat, a working chat, a chat with unsaved work,
 whose commits aren't yet in `sb/main`, its parent's branch or upstream. Such a chat says so
 once.
 
-<!-- source: internal/core/retention.go; clients/desktop/src/ChatSettingsPane.qml:12-34,55-99 -->
+<!-- source: internal/core/retention.go; Sh1d0w/switchboard:src/ChatSettingsPane.qml:12-34,55-99 -->
 
 ## Tidy artifacts
 
@@ -71,7 +71,7 @@ swbctl artifacts <project-id> plan       # find
 swbctl artifact rm <id> <id>             # delete for good
 ```
 
-<!-- source: clients/desktop/src/ArtifactsBrowser.qml; internal/core/prompts/orchestrator.md item 9 -->
+<!-- source: Sh1d0w/switchboard:src/ArtifactsBrowser.qml; internal/core/prompts/orchestrator.md item 9 -->
 
 ## Reclaim Docker space
 

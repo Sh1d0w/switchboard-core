@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// The same expressions as clients/desktop/src/hostsetup.cpp and setup-host.sh's valid_net:
+// The same expressions as Sh1d0w/switchboard:src/hostsetup.cpp and setup-host.sh's valid_net:
 // what reaches the remote command line is a closed set.
 var (
 	targetRe = regexp.MustCompile(`^[A-Za-z0-9._@-]+$`) // never an option or shell text

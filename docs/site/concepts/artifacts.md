@@ -108,7 +108,7 @@ full-window button hides the list.
   had it. If the page's renderer stops (it crashed or was killed), the page's background shows
   "The page stopped working" with **Reload**.
 
-<!-- source: clients/desktop/src/ArtifactPanel.qml (remove, dismissRequested); clients/desktop/src/ArtifactViewer.qml; clients/desktop/src/Main.qml (artifactViewer); clients/desktop/src/previewsandbox.cpp; docs/TESTING.md 4b -->
+<!-- source: Sh1d0w/switchboard:src/ArtifactPanel.qml (remove, dismissRequested); Sh1d0w/switchboard:src/ArtifactViewer.qml; Sh1d0w/switchboard:src/Main.qml (artifactViewer); Sh1d0w/switchboard:src/previewsandbox.cpp; docs/TESTING.md 4b -->
 
 ### Download
 
@@ -153,7 +153,7 @@ diagram's picture uses text labels instead of the preview's HTML labels, so othe
 hold the artifact's text (and a plan's page) already, so there is no download endpoint on the
 server: whoever can open an artifact can save it.
 
-<!-- source: clients/desktop/src/ArtifactPanel.qml (remove, dismissRequested, downloadAs, saveAsDialog, saveAs, exportSvg); clients/desktop/src/backend.cpp (artifactFileName, downloadPath); clients/desktop/src/previewsandbox.cpp (exportPage); clients/desktop/src/SandboxView.qml (cover, parked, longest, stopped); internal/core/pages/canvas.css (sb-ready); switchboard-android feature/artifacts ArtifactDownload.kt, Sandbox.kt -->
+<!-- source: Sh1d0w/switchboard:src/ArtifactPanel.qml (remove, dismissRequested, downloadAs, saveAsDialog, saveAs, exportSvg); Sh1d0w/switchboard:src/backend.cpp (artifactFileName, downloadPath); Sh1d0w/switchboard:src/previewsandbox.cpp (exportPage); Sh1d0w/switchboard:src/SandboxView.qml (cover, parked, longest, stopped); internal/core/pages/canvas.css (sb-ready); switchboard-android feature/artifacts ArtifactDownload.kt, Sandbox.kt -->
 
 ### Themed HTML pages
 
@@ -210,7 +210,7 @@ a screenshot of it, and a proposal like the product rather than a wireframe.
 
 ![A design canvas built with the website's own CSS, fonts and logo: today's pricing page above, the proposal below](../assets/canvas-real.png)
 
-<!-- source: clients/desktop/src/previewsandbox.cpp (optsIn, themed, themeScript); clients/desktop/src/SandboxView.qml; switchboard-android feature/artifacts/Sandbox.kt (PageTheme, SandboxPages); internal/core/skills/html-artifact.md; internal/core/planpage.go, pages/plan.js, skills/plan-format.md; internal/core/canvaspage.go, pages/canvas.js, skills/design-canvas.md; runner/designkit.ts; clients/desktop/src/ArtifactPanel.qml (planPage); switchboard-android feature/artifacts/ArtifactKit.kt (planPage) -->
+<!-- source: Sh1d0w/switchboard:src/previewsandbox.cpp (optsIn, themed, themeScript); Sh1d0w/switchboard:src/SandboxView.qml; switchboard-android feature/artifacts/Sandbox.kt (PageTheme, SandboxPages); internal/core/skills/html-artifact.md; internal/core/planpage.go, pages/plan.js, skills/plan-format.md; internal/core/canvaspage.go, pages/canvas.js, skills/design-canvas.md; runner/designkit.ts; Sh1d0w/switchboard:src/ArtifactPanel.qml (planPage); switchboard-android feature/artifacts/ArtifactKit.kt (planPage) -->
 
 ## Comments on a design canvas
 
@@ -283,7 +283,7 @@ A canvas made before this (the skill's old template, or any canvas an older serv
 opened somewhere without the app, keeps its own Feedback panel: notes per region, and a block of
 text to copy into the chat.
 
-<!-- source: clients/desktop/src/ArtifactPanel.qml (bridge, partLabel, pageGone, page, target, openComposer, sendComment); clients/desktop/src/CanvasComposer.qml; internal/core/pages/canvas.js, canvas-bar.html, canvas.css; internal/core/skills/design-canvas.md; switchboard-android feature/artifacts/CanvasBridge.kt, CanvasComposer.kt, ArtifactViewer.kt -->
+<!-- source: Sh1d0w/switchboard:src/ArtifactPanel.qml (bridge, partLabel, pageGone, page, target, openComposer, sendComment); Sh1d0w/switchboard:src/CanvasComposer.qml; internal/core/pages/canvas.js, canvas-bar.html, canvas.css; internal/core/skills/design-canvas.md; switchboard-android feature/artifacts/CanvasBridge.kt, CanvasComposer.kt, ArtifactViewer.kt -->
 
 ## The Artifacts browser
 
@@ -303,7 +303,7 @@ the whole project:
 
 You can delete up to 1,000 at once from the app.
 
-<!-- source: clients/desktop/src/ArtifactsBrowser.qml:265-424; internal/store/artifacts.go:16-31; internal/core/artifacts.go:17-20 -->
+<!-- source: Sh1d0w/switchboard:src/ArtifactsBrowser.qml:265-424; internal/store/artifacts.go:16-31; internal/core/artifacts.go:17-20 -->
 
 ## Agents and artifacts
 

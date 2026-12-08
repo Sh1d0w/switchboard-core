@@ -8,7 +8,7 @@ A release is a tag `vX.Y.Z` with these assets, built and signed by `.github/work
 | `manifest.json` | `version`, `commit`, the levels (`api`, `api_min`, `protocol`, `setup_schema`, from `docs/site/reference/compat.json`) and every other asset's SHA-256 and size |
 | `manifest.json.sig` | one line: the base64 of the Ed25519 signature of `manifest.json` |
 | `checksums.txt` | for `sha256sum -c` (a convenience: the signed manifest is what counts) |
-| `contract-fixtures.tar.gz` | `compat.json`, the setup protocol goldens and `diff-lines.json`, for the app's tests |
+| `contract-fixtures.tar.gz` | `compat.json`, the setup protocol goldens, `diff-lines.json` and the canvas pages the server builds (`server-canvas.html`, `readme-canvas-v2.html`), for the app's tests |
 
 ## Versions
 
@@ -83,7 +83,8 @@ openssl pkey -in release-key-2.pem -pubout -out release-2.pub
 gh secret set SB_RELEASE_KEY -R Sh1d0w/switchboard-core < release-key-1.pem
 
 # public keys for the repo: docs/release.pub, and the raw form + id for internal/release/keys.go
-cp release-1.pub ~/Work/tries/switchboard-core/docs/release.pub
+REPO=~/src/switchboard-core   # your checkout
+cp release-1.pub "$REPO/docs/release.pub"
 # (the raw key is the last 32 bytes of the DER; the id is the start of its SHA-256)
 for k in release-1.pub release-2.pub; do
   echo "$k key: $(openssl pkey -pubin -in "$k" -outform DER | tail -c 32 | base64)"
@@ -107,11 +108,11 @@ Then `go test ./internal/release` checks they parse, and `swbctl version --json`
 Use a `docs/release.pub` you trust: the one in your own checkout, at a commit you have reviewed. A copy downloaded beside the release is no proof.
 
 ```sh
-V=0.2.0
+V=0.2.0 REPO=~/src/switchboard-core   # your reviewed checkout
 gh release download v$V -R Sh1d0w/switchboard-core -D ~/swb-$V -p 'swbctl-linux-amd64' -p 'manifest.json*'
 cd ~/swb-$V
 base64 -d manifest.json.sig > sig.bin
-openssl pkeyutl -verify -pubin -inkey ~/Work/tries/switchboard-core/docs/release.pub -rawin -in manifest.json -sigfile sig.bin
+openssl pkeyutl -verify -pubin -inkey "$REPO/docs/release.pub" -rawin -in manifest.json -sigfile sig.bin
 #   → Signature Verified Successfully
 sha256sum swbctl-linux-amd64; jq -r '.assets["swbctl-linux-amd64"].sha256' manifest.json   # the same hash twice
 jq -r .version manifest.json                                                               # → 0.2.0
@@ -176,12 +177,13 @@ The release steps can be run end to end without GitHub and without the real key,
 - `SB_RELEASE_TEST_URL=http://127.0.0.1:PORT` makes `release fetch`, `self-update` and `server update` download from a local server instead of GitHub. That server must use GitHub's paths: `/<owner>/<repo>/releases/download/v<V>/<file>`, `/<owner>/<repo>/releases/latest/download/<file>`, and the API under `/api` (`/api/repos/<owner>/<repo>/releases/tags/v<V>`, `…/releases/latest`, and the asset URLs those name). It must be on this computer (`127.0.0.1`, `::1` or `localhost`; anything else is refused), it gets no token at all (so it serves the public paths, as for a public repository), may answer over plain http, and swbctl says on stderr that a test setting is in use. Signatures are checked as always.
 
 ```sh
+REPO=~/src/switchboard-core   # your checkout
 T=$(mktemp -d) && cd "$T" && umask 077
 openssl genpkey -algorithm ed25519 -out test-key.pem
 pub=$(openssl pkey -in test-key.pem -pubout -outform DER | tail -c 32 | base64)
-m=$(cd ~/Work/tries/switchboard-core && go list -m)
+m=$(cd "$REPO" && go list -m)
 for a in amd64 arm64; do
-  (cd ~/Work/tries/switchboard-core && CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath \
+  (cd "$REPO" && CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath \
     -ldflags "-X $m/internal/core.Build=0.9.0 -X $m/internal/release.testKey=$pub" -o "$T/swbctl-linux-$a" ./cmd/swbctl)
 done
 # manifest.json and checksums.txt: the release job's "manifest.json and checksums.txt" step, run in $T
@@ -196,5 +198,5 @@ Point `XDG_CACHE_HOME` at a temporary folder too, so test releases never land in
 
 ## Before the repo goes public
 
-- Run gitleaks over the whole repo: CI runs it on every push. Run a privacy grep for the tailnet name, the servers' IPs and home paths: `git grep -nE '\.ts\.net|([0-9]{1,3}\.){3}[0-9]{1,3}|/home/[a-z]|/root/'`. Findings are fixed, or the user decides.
+- Run gitleaks over the whole repo: `ci.yml`'s "Secret scan" job runs it on every CI run, with the known fake test secrets in `.gitleaksignore`. Run a privacy grep for the tailnet name, the servers' IPs and home paths: `git grep -nE '\.ts\.net|([0-9]{1,3}\.){3}[0-9]{1,3}|/home/[a-z]|/root/'`. Findings are fixed, or the user decides.
 - Move `SB_RELEASE_KEY` into a protected environment, and add `actions/attest-build-provenance` to the release job.

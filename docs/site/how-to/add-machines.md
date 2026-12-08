@@ -13,7 +13,7 @@ run more chats at once, or to give some projects bigger hardware.
 
 ![Settings → Machines with three machines, one offline](../assets/machines-pane.png)
 
-<!-- source: internal/core/machines.go; clients/desktop/src/MachinesPane.qml -->
+<!-- source: internal/core/machines.go; Sh1d0w/switchboard:src/MachinesPane.qml -->
 
 ## Before you start
 
@@ -158,7 +158,7 @@ Use labels for trust too: a machine receives the Start and Chat secrets of the c
 (and the build secrets, if it has another kind of CPU than the server), so give sensitive
 projects a label only trusted machines have.
 
-<!-- source: internal/core/machines.go:320-365; clients/desktop/src/ProjectDialog.qml ("Runs on") -->
+<!-- source: internal/core/machines.go:320-365; Sh1d0w/switchboard:src/ProjectDialog.qml ("Runs on") -->
 
 ## Watch a machine
 
@@ -234,7 +234,7 @@ What can't be cleaned, and why:
 API: `GET /api/v1/machines/{id}/storage`, `POST /api/v1/machines/{id}/storage/clean`. A machine
 running an older Switchboard can't report its storage: the tab says to update it.
 
-<!-- source: internal/core/storage.go; internal/core/storagereport.go; internal/machine/storage.go; internal/api/machines.go (storage routes); clients/desktop/src/MachineStorage.qml -->
+<!-- source: internal/core/storage.go; internal/core/storagereport.go; internal/machine/storage.go; internal/api/machines.go (storage routes); Sh1d0w/switchboard:src/MachineStorage.qml -->
 
 ## Change capacity and labels
 

@@ -1,4 +1,4 @@
-# Switchboard development commands (local mode). `make help` lists them.
+# switchboard-core development commands (local mode). `make help` lists them.
 
 STATE   := $(or $(XDG_STATE_HOME),$(HOME)/.local/state)/switchboard
 PIDFILE := $(STATE)/switchboard.pid
@@ -19,14 +19,13 @@ STAMP   = v="$$(scripts/version.sh)" && m="$$(go list -m)" &&
 GOBUILD = go build -ldflags "-X $$m/internal/core.Build=$$v"
 
 .DEFAULT_GOAL := help
-.PHONY: help build start stop restart status logs app install test smoke server-bundle version
+.PHONY: help build start stop restart status logs test smoke dist version
 
 help: ## List commands
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
 
-build: ## Build swbctl (server, machine and CLI in one) and the desktop app
+build: ## Build bin/swbctl (the server, a pool machine and the CLI in one)
 	$(STAMP) $(GOBUILD) -o bin/swbctl ./cmd/swbctl
-	clients/desktop/bin/build
 
 start: ## Start the server (swbctl serve) in the background (builds it first)
 	@$(STAMP) $(GOBUILD) -o bin/swbctl ./cmd/swbctl
@@ -62,28 +61,20 @@ status: ## Show whether the server runs, and its chat containers
 logs: ## Follow the server log
 	@tail -f $(LOGFILE)
 
-app: ## Run the desktop app (builds it first)
-	@clients/desktop/bin/build >/dev/null
-	@clients/desktop/build/switchboard
-
-install: ## Install the desktop app (and the server it carries) as a package
-	clients/desktop/bin/install
-
 version: ## Print this build's version
 	@scripts/version.sh
 
-test: ## Unit tests (Go and desktop)
+test: ## go vet (also -tags notui), go test, and the scripts' tests
 	go vet ./...
+	go vet -tags notui ./...
 	go test ./...
-	clients/desktop/bin/test
+	for t in scripts/*_test.sh; do sh "$$t" || exit 1; done
 
 smoke: ## End-to-end checks against a real model (ENDPOINT=http://localhost:8000/v1)
 	scripts/smoke.sh $(ENDPOINT)
 
 ARCH ?= amd64
-server-bundle: ## Build swbctl for a server: make server-bundle ARCH=amd64|arm64
-	@rm -rf dist/server/linux-$(ARCH)
-	$(STAMP) CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) $(GOBUILD) -trimpath -o dist/server/linux-$(ARCH)/swbctl ./cmd/swbctl
-	@cp internal/setup/setup-host.sh dist/server/linux-$(ARCH)/
-	@tar -C dist/server -czf dist/switchboard-server-linux-$(ARCH).tar.gz linux-$(ARCH)
-	@echo "dist/switchboard-server-linux-$(ARCH).tar.gz (the app sets servers up with it over SSH; by hand: unpack, ./setup-host.sh server)"
+dist: ## Build a static swbctl for a Linux server, as a release does: make dist ARCH=amd64|arm64
+	@mkdir -p dist
+	$(STAMP) CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) $(GOBUILD) -trimpath -o dist/swbctl-linux-$(ARCH) ./cmd/swbctl
+	@echo "dist/swbctl-linux-$(ARCH) (for another CPU: swbctl setup server <ssh-target> --binary dist/swbctl-linux-$(ARCH))"

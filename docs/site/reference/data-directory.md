@@ -265,7 +265,7 @@ When the app sets up a server or machine over SSH, it copies the server bundle t
 
 Setting up a server over SSH installs one binary, `~/.local/bin/swbctl`, there. Beside it: `swbctl.sig` (the release's signed manifest, served to machines), and after an update the previous build as `swbctl.prev` until the new one answers its `/health`, then as `swbctl.old` (each with its `.sig`; `swbctl.trial` marks an update on trial; `swbctl.lock` is held while an update of it runs, so two can't run at once), so you can go back by hand. The packaged app still installs the older pair, `/usr/bin/switchboardd` and `/usr/bin/swbctl`, until the app moves onto the single binary.
 
-<!-- source: clients/desktop/src/main.cpp:31-33, clients/desktop/src/prefs.cpp, clients/desktop/src/backend.cpp:49-63, clients/desktop/src/backend.cpp:97-103, clients/desktop/src/backend.cpp:140-155, clients/desktop/src/backend.cpp:217-300, clients/desktop/src/backend.cpp:1069-1072, clients/desktop/src/backend.cpp:1228-1250, clients/desktop/src/hostsetup.cpp:10, internal/setup/setup-host.sh, internal/setup/setup-host.sh, clients/desktop/pkgbuild/PKGBUILD:24-33, internal/api/update.go (apply) -->
+<!-- source: Sh1d0w/switchboard:src/main.cpp:31-33, Sh1d0w/switchboard:src/prefs.cpp, Sh1d0w/switchboard:src/backend.cpp:49-63, Sh1d0w/switchboard:src/backend.cpp:97-103, Sh1d0w/switchboard:src/backend.cpp:140-155, Sh1d0w/switchboard:src/backend.cpp:217-300, Sh1d0w/switchboard:src/backend.cpp:1069-1072, Sh1d0w/switchboard:src/backend.cpp:1228-1250, Sh1d0w/switchboard:src/hostsetup.cpp:10, internal/setup/setup-host.sh, internal/setup/setup-host.sh, Sh1d0w/switchboard:pkgbuild/PKGBUILD:24-33, internal/api/update.go (apply) -->
 
 ## Outside the file system: Docker
 

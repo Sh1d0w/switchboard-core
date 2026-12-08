@@ -12,7 +12,7 @@ machine") and any others you added in **Settings → Machines**. When a chat sta
 nowhere to run yet, Switchboard picks the machine with the most room for it. Once a chat
 has started somewhere, that machine is its *home*.
 
-<!-- source: internal/core/placement.go; internal/core/imageshare.go (machineSharesImages); internal/core/machines.go (placeChat, pickMachine); clients/desktop/src/ChatPane.qml (on <machine> tooltip); clients/desktop/src/MachinesPane.qml (price) -->
+<!-- source: internal/core/placement.go; internal/core/imageshare.go (machineSharesImages); internal/core/machines.go (placeChat, pickMachine); Sh1d0w/switchboard:src/ChatPane.qml (on <machine> tooltip); Sh1d0w/switchboard:src/MachinesPane.qml (price) -->
 
 ## A chat stays on its home machine
 

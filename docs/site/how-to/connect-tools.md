@@ -16,7 +16,7 @@ and why it's safe: [Connected tools](../concepts/connected-tools.md).
 What you need: the desktop app (or `swbctl`), an account on the service, and a project whose
 network policy isn't **No network**.
 
-<!-- source: clients/desktop/src/McpConnections.qml, McpConnect.qml, McpProjectSection.qml, McpTools.qml; internal/core/mcp.go (McpCatalog); internal/core/mcpoauth.go -->
+<!-- source: Sh1d0w/switchboard:src/McpConnections.qml, McpConnect.qml, McpProjectSection.qml, McpTools.qml; internal/core/mcp.go (McpCatalog); internal/core/mcpoauth.go -->
 
 ## Connect Jira (and Confluence)
 

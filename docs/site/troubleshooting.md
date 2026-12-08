@@ -85,14 +85,15 @@ make status                                # running? which chat containers are 
 - **The sidebar says "Update the server to this version"**: The server is older than the app. Press it; chats keep running. See
   [Update the server and app](how-to/update.md).
 
-- **"This app is older than the server"**: `git pull && make install` on this computer.
+- **"This app is older than the server"**: update the desktop app: `git pull` in its checkout and install it again
+  ([Sh1d0w/switchboard](https://github.com/Sh1d0w/switchboard), its README).
 
 - **An image in an agent's answer shows as a link**: On purpose: the app only loads images from the Switchboard server, so agent text can't
   make it fetch anything else.
 
 - **A file from an agent was saved instead of opened**: On purpose: only inert files (images, PDF, text) open directly.
 
-<!-- source: clients/desktop/src/ServerPane.qml:81-114; docs/STATUS.md "The desktop app" -->
+<!-- source: Sh1d0w/switchboard:src/ServerPane.qml:81-114; docs/STATUS.md "The desktop app" -->
 
 ## Models
 
@@ -227,7 +228,7 @@ See [Connect Jira, Linear, GitHub and other tools](how-to/connect-tools.md).
 
 - **`… didn't answer within …: whether the call ran is unknown (it was not sent again)`**: The call timed out. Check on the service whether it happened before asking the agent to try again. A slow server can get a longer timeout (up to 300 seconds) with `PATCH /api/v1/mcp/servers/{id}` and `timeout_s`.
 
-<!-- source: internal/core/mcp.go; internal/core/mcpoauth.go; internal/core/mcpclient.go; clients/desktop/src/McpConnect.qml, McpConnections.qml -->
+<!-- source: internal/core/mcp.go; internal/core/mcpoauth.go; internal/core/mcpclient.go; Sh1d0w/switchboard:src/McpConnect.qml, McpConnections.qml -->
 
 ## Machines
 

@@ -160,7 +160,7 @@ The start hook runs with the container's environment, changed like this:
 |---|---|
 | `SB_ADDR` | Development: connect to this server instead of the saved choice, and skip the welcome screen. |
 | `XDG_CONFIG_HOME` | Where the app saves which server it uses (`$XDG_CONFIG_HOME/switchboard`, else `~/.config/switchboard`). |
-| `SB_SERVER_BUNDLES` | A folder of server bundles for setting up servers and machines over SSH. It must hold `linux-amd64/setup-host.sh`. Without it the app looks in `../lib/switchboard/server` next to its binary (the package), then `../../../dist/server` (a checkout after `make server-bundle`). |
+| `SB_SERVER_BUNDLES` | A folder of server bundles for setting up servers and machines over SSH. It must hold `linux-amd64/setup-host.sh`. Without it the app looks in `../lib/switchboard/server` next to its binary (the package). Goes away when the app sets servers up through `swbctl setup`. |
 | `OMARCHY_PATH` | Where Omarchy is installed. The app reads `default/i18n/locales.json` there to format numbers and dates like the desktop. |
 | `HYPRLAND_INSTANCE_SIGNATURE` | When set, the app asks `hyprctl` for Hyprland's corner rounding every second. Without it the corners stay square. |
 | `QTWEBENGINE_CHROMIUM_FLAGS` | Kept, and the app adds its own: previews of HTML and diagrams get a proxy that goes nowhere, so nothing a preview does leaves the app. |
@@ -168,10 +168,10 @@ The start hook runs with the container's environment, changed like this:
 Qt also follows `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` for the app's settings file and attachment cache.
 
 ```bash
-SB_ADDR=http://127.0.0.1:7788 clients/desktop/build/switchboard
+SB_ADDR=http://127.0.0.1:7788 build/switchboard   # in the app's checkout (Sh1d0w/switchboard)
 ```
 
-<!-- source: clients/desktop/src/main.cpp:44-47, clients/desktop/src/backend.cpp:140-148, clients/desktop/src/hostsetup.cpp:16-23, clients/desktop/src/translator.cpp:68-79, clients/desktop/src/theme.cpp:23-28, clients/desktop/src/theme.cpp:43-45, clients/desktop/src/previewsandbox.cpp:56-68 -->
+<!-- source: Sh1d0w/switchboard:src/main.cpp:44-47, Sh1d0w/switchboard:src/backend.cpp:140-148, Sh1d0w/switchboard:src/hostsetup.cpp:16-23, Sh1d0w/switchboard:src/translator.cpp:68-79, Sh1d0w/switchboard:src/theme.cpp:23-28, Sh1d0w/switchboard:src/theme.cpp:43-45, Sh1d0w/switchboard:src/previewsandbox.cpp:56-68 -->
 
 ## Makefile variables
 
@@ -182,14 +182,14 @@ Run `make help` to list the targets.
 | `ADDR` | `127.0.0.1:7777` | `start`, `status` | The server's `-addr`. Set with `:=`, so change it on the command line (`make start ADDR=127.0.0.1:7788`), not from the environment. |
 | `PUBLIC_URL` | empty | `start` | Passed as `-public-url` when set: `make start PUBLIC_URL=https://box.your-tailnet.ts.net`. Can come from the environment. |
 | `ENDPOINT` | empty | `smoke` | The model endpoint for `scripts/smoke.sh`, which then uses `http://localhost:8000/v1`. |
-| `ARCH` | `amd64` | `server-bundle` | `amd64` or `arm64`: `make server-bundle ARCH=arm64`. |
+| `ARCH` | `amd64` | `dist` | `amd64` or `arm64`: `make dist ARCH=arm64` builds `dist/swbctl-linux-arm64`. |
 | `XDG_STATE_HOME` | `~/.local/state` | `start`, `stop`, `status`, `logs` | Where the PID file and log go (`$XDG_STATE_HOME/switchboard`). |
 
-`make app` doesn't pass `ADDR` on. If you run the server on another address, start the app with `SB_ADDR`.
+If you run the server on another address, start the desktop app with `SB_ADDR`.
 
 Every binary gets its version from `scripts/version.sh`, SemVer from the nearest release tag `vX.Y.Z`: `0.2.0` on a clean checkout of that tag, otherwise `0.2.1-dev.<commits since the tag>+g<commit>` (the commit's first 7 characters, and `.dirty` with uncommitted changes or untracked files that git doesn't ignore). The Makefile stamps it into `<module>/internal/core.Build`, the module read from `go.mod`. It fails without the full git history or a tag (a shallow clone, a tarball, a clone without tags); `SB_VERSION` set in the environment is used as the version instead, for builds without git; it must be one line of lower-case SemVer (like `0.2.1-dev.5+g1e276b0`).
 
-<!-- source: Makefile:1-19, Makefile:24-37, Makefile:58-60, Makefile:65-66, Makefile:77-79, scripts/version.sh:1-35 -->
+<!-- source: Makefile (STATE, ADDR, PUBLIC_URL, STAMP, start, status, smoke, dist); scripts/version.sh -->
 
 ### scripts/smoke.sh
 
@@ -241,7 +241,7 @@ Switchboard runs as **user** services (`systemctl --user`), never as root. There
 | `switchboardd.service` | the desktop package (until the app moves onto `swbctl`) | `/usr/lib/systemd/user/` | `/usr/bin/switchboardd -addr 127.0.0.1:7777` |
 | `switchboard-machine.service` | the machine installer (`/machine/install.sh`) | `$XDG_CONFIG_HOME/systemd/user/` | `~/.local/bin/swbctl machine serve` |
 
-<!-- source: internal/setup/setup-host.sh, clients/desktop/pkgbuild/switchboardd.service:1-13, clients/desktop/pkgbuild/PKGBUILD:33, internal/api/assets/install-machine.sh:27-57 -->
+<!-- source: internal/setup/setup-host.sh, Sh1d0w/switchboard:pkgbuild/switchboardd.service:1-13, Sh1d0w/switchboard:pkgbuild/PKGBUILD:33, internal/api/assets/install-machine.sh:27-57 -->
 
 ### The server (setup-host.sh server)
 
@@ -282,7 +282,7 @@ systemctl --user edit switchboardd
 #   ExecStart=/usr/bin/switchboardd -addr 127.0.0.1:7777 -public-url https://box.your-tailnet.ts.net
 ```
 
-<!-- source: clients/desktop/pkgbuild/switchboardd.service:5-8, clients/desktop/src/backend.cpp:158-205 -->
+<!-- source: Sh1d0w/switchboard:pkgbuild/switchboardd.service:5-8, Sh1d0w/switchboard:src/backend.cpp:158-205 -->
 
 ### A machine (setup-host.sh machine, or install.sh)
 

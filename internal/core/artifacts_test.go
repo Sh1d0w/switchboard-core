@@ -396,9 +396,9 @@ func TestRecheckCanvases(t *testing.T) {
 			t.Errorf("forged %s: still hosted", name)
 		}
 	}
-	// the server's own pages (the apps' test pages) pass both
+	// the server's own pages (the app's test pages, contract fixtures) pass both
 	for _, f := range []string{"server-canvas.html", "readme-canvas-v2.html"} {
-		b, err := os.ReadFile(filepath.Join("..", "..", "clients", "desktop", "tests", f))
+		b, err := os.ReadFile(filepath.Join("testdata", f))
 		if err != nil {
 			t.Fatal(err)
 		}

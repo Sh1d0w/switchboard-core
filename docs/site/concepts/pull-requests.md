@@ -131,4 +131,4 @@ A new app gets both from the start.
   lists every one of a chat's. The `pulls` event says the list changed, and
   `pr_status` carries one request's new status to its agent's chat and its coordinator's.
 
-<!-- source: clients/desktop/src/PullsPanel.qml, PrStatusChips.qml, MessageDelegate.qml (gitC), chatmodel.cpp (pull_request, pr_status), backend.cpp (loadPulls) -->
+<!-- source: Sh1d0w/switchboard:src/PullsPanel.qml, PrStatusChips.qml, MessageDelegate.qml (gitC), chatmodel.cpp (pull_request, pr_status), backend.cpp (loadPulls) -->

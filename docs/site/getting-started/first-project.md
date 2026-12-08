@@ -39,7 +39,7 @@ swbctl models --test <model-id>
 The server makes the calls, so give an address the **server** can reach, not one that only
 works from your laptop. More in [Add providers and models](../how-to/providers-and-models.md).
 
-<!-- source: clients/desktop/src/ModelsPane.qml:17-24,47-157; internal/core/providers.go:78-82; internal/cli -->
+<!-- source: Sh1d0w/switchboard:src/ModelsPane.qml:17-24,47-157; internal/core/providers.go:78-82; internal/cli -->
 
 ## 2. Create the project
 
@@ -72,7 +72,7 @@ the same panel for an existing project).
 
 Press **Create project** (or Enter in the name). The project's main chat, its **coordinator**, opens.
 
-<!-- source: clients/desktop/src/ProjectDialog.qml; internal/store/store.go:433-449; internal/core/env.go:242-272 -->
+<!-- source: Sh1d0w/switchboard:src/ProjectDialog.qml; internal/store/store.go:433-449; internal/core/env.go:242-272 -->
 
 The same from the terminal:
 

@@ -33,7 +33,7 @@ You start a plain chat (or a second coordinator) through the API, for example wi
 after the main chat's agents, with a muted title, since they're outside the coordinator's
 team.
 
-<!-- source: internal/core/tools.go:446 (leanChat); internal/api/api.go:965-995; internal/core/prompts/*.md; clients/desktop/src/backend.cpp (rebuildTree) -->
+<!-- source: internal/core/tools.go:446 (leanChat); internal/api/api.go:965-995; internal/core/prompts/*.md; Sh1d0w/switchboard:src/backend.cpp (rebuildTree) -->
 
 ## The coordinator
 
@@ -368,7 +368,7 @@ check right after each, don't count.
 
 <!-- source: internal/core/loopguard.go; internal/core/progress.go -->
 
-<!-- source: clients/desktop/src/Main.qml:75-76; internal/core/permissions.go; internal/store/store.go:1432 (EndGrant); internal/store/store.go (StopMail); internal/core/stranded.go; internal/core/runtime.go (startChat, Restore); internal/core/ctl.go (run_started, GET /next); internal/core/helperwork.go (proofGate); internal/core/team.go (endedSilently, tellParent) -->
+<!-- source: Sh1d0w/switchboard:src/Main.qml:75-76; internal/core/permissions.go; internal/store/store.go:1432 (EndGrant); internal/store/store.go (StopMail); internal/core/stranded.go; internal/core/runtime.go (startChat, Restore); internal/core/ctl.go (run_started, GET /next); internal/core/helperwork.go (proofGate); internal/core/team.go (endedSilently, tellParent) -->
 
 ## Related
 

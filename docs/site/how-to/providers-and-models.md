@@ -11,7 +11,7 @@ A **provider** is a model endpoint plus an optional API key. Switchboard reads i
 list, and every model becomes something a chat can use. Keys stay on the control plane:
 containers reach models only through the gateway, which adds the key.
 
-<!-- source: internal/core/providers.go; internal/core/kinds.go:18-63; clients/desktop/src/ModelsPane.qml:47 -->
+<!-- source: internal/core/providers.go; internal/core/kinds.go:18-63; Sh1d0w/switchboard:src/ModelsPane.qml:47 -->
 
 ## Kinds of provider
 
@@ -49,7 +49,7 @@ in place; the name shows wherever a model's account does (the model picker, @men
 agents' model list). A server that had two providers with the same name renamed the later ones
 "Name (2)", "Name (3)" once, by creation order. API: `PATCH /api/v1/providers/{id}` `{"name"}`.
 
-<!-- source: clients/desktop/src/ModelsPane.qml:47-375 -->
+<!-- source: Sh1d0w/switchboard:src/ModelsPane.qml:47-375 -->
 
 ## Add one from the terminal
 
@@ -96,7 +96,7 @@ clear its todo list, it must call `todowrite`. Worth running after updating the 
 serves a self-hosted model: a broken server can still pass the capability test, which only
 sends short requests.
 
-<!-- source: internal/core/providers.go:78-186; clients/desktop/src/ModelsPane.qml:99-157; clients/desktop/src/ModelPicker.qml -->
+<!-- source: internal/core/providers.go:78-186; Sh1d0w/switchboard:src/ModelsPane.qml:99-157; Sh1d0w/switchboard:src/ModelPicker.qml -->
 
 ## Context size and compaction
 
@@ -124,7 +124,7 @@ was used. The gateway reads usage from every response, streamed or not.
 API: `PATCH /api/v1/models/{id}` with `price_in`, `price_cached`, `price_out` and/or
 `context`; `GET /api/v1/usage`.
 
-<!-- source: internal/api/api.go:85-131,345-356; clients/desktop/src/ModelsPane.qml:158-225; clients/desktop/src/UsagePane.qml; internal/core/meter.go -->
+<!-- source: internal/api/api.go:85-131,345-356; Sh1d0w/switchboard:src/ModelsPane.qml:158-225; Sh1d0w/switchboard:src/UsagePane.qml; internal/core/meter.go -->
 
 ## Switch a chat's model
 
@@ -171,7 +171,7 @@ fall back to that.
 
 `swbctl project set <id> --agent-model <model-id>` (`--agent-model ""` clears it)
 
-<!-- source: internal/core/modelres.go (spawnModel, agentModel); clients/desktop/src/ProjectDialog.qml -->
+<!-- source: internal/core/modelres.go (spawnModel, agentModel); Sh1d0w/switchboard:src/ProjectDialog.qml -->
 
 ## A fallback when a provider keeps limiting you
 
@@ -183,7 +183,7 @@ Without a fallback, OpenCode keeps retrying and the chat shows that it's being r
 
 `swbctl project set <id> --fallback-model <model-id>`
 
-<!-- source: internal/core/usage.go:39-110; clients/desktop/src/ProjectDialog.qml -->
+<!-- source: internal/core/usage.go:39-110; Sh1d0w/switchboard:src/ProjectDialog.qml -->
 
 ## Memory search by meaning
 

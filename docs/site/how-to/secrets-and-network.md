@@ -46,7 +46,7 @@ still works, with a warning (it lands in your shell history and the process list
 Delete one in the app (trash icon) or with `DELETE /api/v1/projects/{id}/secrets/{name}`
 (there's no `swbctl` command for it).
 
-<!-- source: clients/desktop/src/ProjectDialog.qml ("Secrets"); internal/api/api.go:198-202,938-963; internal/core/engine.go:135-163; internal/core/runtime.go:369-386; internal/core/imageshare.go (shareChatImage) -->
+<!-- source: Sh1d0w/switchboard:src/ProjectDialog.qml ("Secrets"); internal/api/api.go:198-202,938-963; internal/core/engine.go:135-163; internal/core/runtime.go:369-386; internal/core/imageshare.go (shareChatImage) -->
 
 Things to know:
 
@@ -75,7 +75,7 @@ In **every** mode, these are refused: loopback, private and link-local addresses
 resolves the name first and checks the answers before it dials, so a DNS name pointing at
 your LAN doesn't get through. A refused connection shows in the chat as a blocked-host line.
 
-<!-- source: internal/core/net.go:21-128,230-245; internal/store/store.go:442,490-492; clients/desktop/src/ProjectDialog.qml ("Network") -->
+<!-- source: internal/core/net.go:21-128,230-245; internal/store/store.go:442,490-492; Sh1d0w/switchboard:src/ProjectDialog.qml ("Network") -->
 
 ### Allowlist entries
 
@@ -128,7 +128,7 @@ server's host under the policy: "Also reachable through Switchboard: mcp.atlassi
 
 <!-- screenshot needed: Project settings → Network & tools → Network with an Allowlist and the line "Also reachable through Switchboard: mcp.atlassian.com (Jira)" -->
 
-<!-- source: internal/core/mcp.go (mcpAllowed, network check); internal/api/api.go (mcp_reach on GET /projects/{id}); clients/desktop/src/ProjectDialog.qml ("Also reachable through Switchboard") -->
+<!-- source: internal/core/mcp.go (mcpAllowed, network check); internal/api/api.go (mcp_reach on GET /projects/{id}); Sh1d0w/switchboard:src/ProjectDialog.qml ("Also reachable through Switchboard") -->
 
 ### What a policy doesn't cover
 

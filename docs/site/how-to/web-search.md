@@ -28,7 +28,7 @@ The password or token is stored encrypted and is never shown again. Switchboard 
 again when you change the address or the sign-in, so a saved token never goes to another
 server.
 
-<!-- source: internal/core/websearch.go (SetWebSearch, WebSearchSettings); internal/api/websearch.go; clients/desktop/src/WebSearchPane.qml -->
+<!-- source: internal/core/websearch.go (SetWebSearch, WebSearchSettings); internal/api/websearch.go; Sh1d0w/switchboard:src/WebSearchPane.qml -->
 
 ## Which projects get it
 

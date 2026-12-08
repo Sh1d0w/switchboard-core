@@ -39,10 +39,8 @@ levels, and an app or `swbctl` older than that range is refused with "update the
 
 ## 1. Update the app
 
-```sh
-git pull
-make install
-```
+In the desktop app's checkout ([Sh1d0w/switchboard](https://github.com/Sh1d0w/switchboard)),
+`git pull`, then install it again as its README says.
 
 This rebuilds the package (the app, plus the server for this computer and for servers) and
 installs it.
@@ -57,9 +55,9 @@ and offers what fits, in the sidebar and in **Settings → Server**:
 | **Update the server to this version** | The server is older | The app uploads the server it carries for the server's CPU; the server checks the upload runs there and is that version, swaps it in atomically, and restarts into it. |
 | **Restart the server to update it** | A newer version is already installed on this computer (the package updated it) | The server restarts into the installed binary. |
 | "installed there by a package" | The server's binary is where only root can write | Update the package on the server. |
-| **This app is older than the server** | — | Update the app (`make install`). |
+| **This app is older than the server** | — | Update the app (its README: pull, install again). |
 
-<!-- source: clients/desktop/src/ServerPane.qml:81-114; clients/desktop/src/Sidebar.qml:108; internal/api/update.go:21-243 -->
+<!-- source: Sh1d0w/switchboard:src/ServerPane.qml:81-114; Sh1d0w/switchboard:src/Sidebar.qml:108; internal/api/update.go:21-243 -->
 
 **Chats keep running** across the restart and reconnect.
 
@@ -181,25 +179,27 @@ lacks travel.
 
 ## By hand
 
-On a server you set up from the app (or with `setup-host.sh`), the binary is
-`~/.local/bin/swbctl` and the service is the systemd user unit `switchboard`:
+On a server you set up from the app (or with `swbctl setup`), the binary is
+`~/.local/bin/swbctl` and the service is the systemd user unit `switchboard`. Set it up again
+with the new swbctl, from your computer or on the server itself:
 
 ```sh
-make server-bundle ARCH=amd64
-scp dist/switchboard-server-linux-amd64.tar.gz box:
-ssh box 'tar xzf switchboard-server-linux-amd64.tar.gz && cd linux-amd64 && ./setup-host.sh server'
+swbctl setup server box                                  # over SSH; --binary dist/swbctl-linux-arm64 for another CPU
+swbctl setup server --here                               # on the server, with the new swbctl
 ```
 
 The setup script keeps an installed server that's newer than the one you're installing
-(`swbctl version --compare`).
+(`swbctl version --compare`). `make dist ARCH=amd64|arm64` in a checkout of switchboard-core builds
+`dist/swbctl-linux-<arch>`.
 
 A server set up before the single binary runs `~/.local/bin/switchboardd` from
-`switchboardd.service`. Setting it up again with a new bundle writes `switchboard.service`
-beside it; stop and disable the old one first, so both don't try to listen on port 7777:
+`switchboardd.service`. The setup stops at its first step while that one is running or
+enabled; stop and disable it first, so both don't try to listen on port 7777, then set it up
+again:
 
 ```sh
 systemctl --user disable --now switchboardd
-./setup-host.sh server
+swbctl setup server --here
 ```
 
 For a development server: `git pull && make restart` (it runs `bin/swbctl serve`).
@@ -212,7 +212,7 @@ the release's `swbctl.sig` beside it too (`swbctl release fetch --version V` wri
 `~/.cache/switchboard/releases/V/swbctl.sig`), or machines that aren't development builds won't
 take it.
 
-<!-- source: internal/setup/setup-host.sh; Makefile -->
+<!-- source: internal/setup/setup-host.sh; internal/setup/engine.go; Makefile dist -->
 
 ## Going back
 

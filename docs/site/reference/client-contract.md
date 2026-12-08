@@ -5,7 +5,7 @@ sidebar_position: 10
 tags: [reference, clients, api, android]
 ---
 
-This page is the contract for any Switchboard client: the desktop app, `swbctl`, and the coming Android app. It says how to reach the server safely, how to follow the live event stream, which REST calls each feature uses, and the client-side behaviour the desktop app has, described closely enough that you can build it again. The desktop client (`clients/desktop/src`) is the reference implementation and every rule below points at its source. Where the desktop does something only a desktop can (SSH, `systemctl`, keyboard shortcuts), the page says so. Section 4 describes the chat, sidebar, inbox, artifact, changes, memory and skills behaviour in detail; the settings screens (models and providers, usage, Git connections, machines, project settings, memory search) are covered by their REST calls in section 3, with their behaviour left to the desktop source. The page matches the desktop at commit `789d29a`; section 5 covers code blocks, written from their branch before it merged (re-check it against the merged source).
+This page is the contract for any Switchboard client: the desktop app, `swbctl`, and the coming Android app. It says how to reach the server safely, how to follow the live event stream, which REST calls each feature uses, and the client-side behaviour the desktop app has, described closely enough that you can build it again. The desktop client (`Sh1d0w/switchboard:src`) is the reference implementation and every rule below points at its source. Where the desktop does something only a desktop can (SSH, `systemctl`, keyboard shortcuts), the page says so. Section 4 describes the chat, sidebar, inbox, artifact, changes, memory and skills behaviour in detail; the settings screens (models and providers, usage, Git connections, machines, project settings, memory search) are covered by their REST calls in section 3, with their behaviour left to the desktop source. The page matches the desktop at commit `789d29a`; section 5 covers code blocks, written from their branch before it merged (re-check it against the merged source).
 
 In prose this page says "chat"; the API and its fields say "thread" (`thread_id`, `/threads/...`).
 
@@ -21,7 +21,7 @@ The first time it runs, the desktop shows **Where should Switchboard run?** and 
 | **On a server** → **I already have one running** | Asks for the server's address and connects (`connectTo`). | No: this is what a mobile client needs |
 | **On this computer** → **Start it here** | Probes `http://127.0.0.1:7777/api/v1/health`; if nothing answers, runs `systemctl --user enable --now switchboardd.service` and polls health every 0.5 s, 20 times. | Yes |
 
-<!-- source: clients/desktop/src/Welcome.qml; clients/desktop/src/hostsetup.cpp (setupServer, networkArgs); clients/desktop/src/backend.cpp (runHere, startLocalThen) -->
+<!-- source: Sh1d0w/switchboard:src/Welcome.qml; Sh1d0w/switchboard:src/hostsetup.cpp (setupServer, networkArgs); Sh1d0w/switchboard:src/backend.cpp (runHere, startLocalThen) -->
 
 When you enter an address, the client normalises and checks it before saving anything. The
 server has no accounts, and the client sends it everything, so **plain `http` never goes to an
@@ -89,11 +89,11 @@ like encrypt it). A mobile client must apply the same rules.
 The same checks guard the restore flow's calls to a server not chosen yet (`requestAt`): they
 carry storage credentials and the backup key.
 
-<!-- source: clients/desktop/src/serveraddress.h (normalize, check, meshIp, allMesh); clients/desktop/src/meshroute.h (viaMesh, meshDevice, routeOif); clients/desktop/src/backend.cpp (checkPlain, serverOk, serverRequest, connectTo, probeAndSave, requestAt, refresh, setConnected); clients/desktop/src/netguard.h -->
+<!-- source: Sh1d0w/switchboard:src/serveraddress.h (normalize, check, meshIp, allMesh); Sh1d0w/switchboard:src/meshroute.h (viaMesh, meshDevice, routeOif); Sh1d0w/switchboard:src/backend.cpp (checkPlain, serverOk, serverRequest, connectTo, probeAndSave, requestAt, refresh, setConnected); Sh1d0w/switchboard:src/netguard.h -->
 
 Where the choice is stored: the desktop keeps it in files, not in its settings store. `$XDG_CONFIG_HOME/switchboard/server` (default `~/.config/switchboard/server`) holds the URL; an empty file named `local` in the same folder means "this computer" (`http://127.0.0.1:7777`). A legacy `server-token` file is deleted whenever the choice changes. The environment variable `SB_ADDR` overrides both (development). **Settings → Server → Change server** (asks once more) deletes all three files and restarts into the first-run screen. A mobile client keeps the same single value in its own preferences.
 
-<!-- source: clients/desktop/src/backend.cpp:140-148, 218-228, 269-290; clients/desktop/src/main.cpp:44-47; clients/desktop/src/ServerPane.qml:116-150 -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp:140-148, 218-228, 269-290; Sh1d0w/switchboard:src/main.cpp:44-47; Sh1d0w/switchboard:src/ServerPane.qml:116-150 -->
 
 ### Startup and connection state
 
@@ -103,7 +103,7 @@ The client is **connected** after any successful REST call or the stream's `read
 
 Until the client is connected and has at least one provider and one project, the main window is covered by a first-run card: "Connecting to Switchboard…" (with the error and a **Connect to a server…** button), then "Add your first model" (opens Settings → Models), then "Create your first project".
 
-<!-- source: clients/desktop/src/backend.cpp:292-347, 495-512; clients/desktop/src/Main.qml:58-59, 152-200; clients/desktop/src/Sidebar.qml:38-45 -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp:292-347, 495-512; Sh1d0w/switchboard:src/Main.qml:58-59, 152-200; Sh1d0w/switchboard:src/Sidebar.qml:38-45 -->
 
 ### Health, whoami and versions
 
@@ -165,7 +165,7 @@ API). Show it in the client's server screen (desktop: **Settings → Server → 
 
 Servers older than the network modes answer without `network`: hide the section.
 
-<!-- source: internal/api/api.go (whoami); internal/api/network.go (Network.Summary); internal/listen/status.go; internal/api/update.go:70-73; clients/desktop/src/ServerPane.qml -->
+<!-- source: internal/api/api.go (whoami); internal/api/network.go (Network.Summary); internal/listen/status.go; internal/api/update.go:70-73; Sh1d0w/switchboard:src/ServerPane.qml -->
 
 Versions look like `0.1.0.r<commits>.g<commit>` (plus `.dirty`); the commit is always 7 characters. A higher `r` number is newer, within one repository. The desktop (built from the same repository as the server it carries) compares its own version with the server's:
 
@@ -198,7 +198,7 @@ The API levels so far:
 | 1 | 2026-11-30 | (the first level) |
 | 2 | 2026-12-08 | `@model` in a chat other than the coordinator asks a **consult agent** instead of switching the chat's model (no `handoff` for it): threads carry `consult` (`handover`, `working`, `ended`); the events `consult`, `consult_ack`, `consult_changes`, `consult_freed`; `POST /threads/{id}/end-consult`; an ended consult refuses messages and un-archiving. See [Consult agents](#consult-agents). |
 
-<!-- source: clients/desktop/src/backend.cpp:358-491; clients/desktop/src/backend.h:103-115; clients/desktop/src/ServerPane.qml:81-114; clients/desktop/src/Sidebar.qml:95-115; scripts/version.sh; internal/api/update.go; internal/api/compat.go; docs/site/reference/versions.md -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp:358-491; Sh1d0w/switchboard:src/backend.h:103-115; Sh1d0w/switchboard:src/ServerPane.qml:81-114; Sh1d0w/switchboard:src/Sidebar.qml:95-115; scripts/version.sh; internal/api/update.go; internal/api/compat.go; docs/site/reference/versions.md -->
 
 ### No tokens, on purpose
 
@@ -242,7 +242,7 @@ Agent-written content (markdown, file names, links, HTML artifacts, media) is un
 
 The server adds its own layer: blobs are served with `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`.
 
-<!-- source: clients/desktop/src/netguard.h:7-31; clients/desktop/src/main.cpp:56-62; clients/desktop/src/backend.cpp:29, 1116-1128, 1271-1317; clients/desktop/src/markdown.cpp:19-26, 101-112; clients/desktop/src/Ui.qml:44-48; clients/desktop/src/MessageDelegate.qml:723-758; clients/desktop/src/previewsandbox.cpp:13-103; clients/desktop/src/SandboxView.qml:1-73; clients/desktop/src/ArtifactPanel.qml:107-127; internal/api/api.go:586-602 -->
+<!-- source: Sh1d0w/switchboard:src/netguard.h:7-31; Sh1d0w/switchboard:src/main.cpp:56-62; Sh1d0w/switchboard:src/backend.cpp:29, 1116-1128, 1271-1317; Sh1d0w/switchboard:src/markdown.cpp:19-26, 101-112; Sh1d0w/switchboard:src/Ui.qml:44-48; Sh1d0w/switchboard:src/MessageDelegate.qml:723-758; Sh1d0w/switchboard:src/previewsandbox.cpp:13-103; Sh1d0w/switchboard:src/SandboxView.qml:1-73; Sh1d0w/switchboard:src/ArtifactPanel.qml:107-127; internal/api/api.go:586-602 -->
 
 ## 2. The event stream
 
@@ -301,7 +301,7 @@ Secret values of the project are masked in every payload before it is stored or 
 
 The desktop's parser buffers bytes, splits on a blank line (`\n\n`), and reads `event:` and `data:` lines in each block (several `data:` lines are joined). A `ready` block marks the client connected. Every other block with data is parsed as JSON and handled. The request has a 45 s transfer timeout: with a ping every 20 s, 45 s of silence means the connection is dead.
 
-<!-- source: clients/desktop/src/backend.cpp:1346-1408 -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp:1346-1408 -->
 
 ### Starting and resuming
 
@@ -315,7 +315,7 @@ Merging the chat list with what the stream already said: a chat whose local `upd
 
 The client remembers the highest `id` it has seen. When the stream ends for any reason it reopens 1.5 s later with `since=<highest id>`, so no stored event is missed. Ephemeral events sent while it was disconnected are gone, but each streamed message ends with a stored `assistant_text` or `reasoning`, and each tool with a stored `tool_call`.
 
-<!-- source: clients/desktop/src/backend.cpp:27-38, 514-540, 643-665, 1361-1371, 1410-1413; internal/api/api.go:330-364 -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp:27-38, 514-540, 643-665, 1361-1371, 1410-1413; internal/api/api.go:330-364 -->
 
 ### Loading a chat's history
 
@@ -332,7 +332,7 @@ The desktop also fetches `GET /threads/{child}` for each agent of the opened cha
 
 Switching **Show every tool call and thought** reloads the open chat's history in the other view (in full: the debug view isn't cached).
 
-<!-- source: clients/desktop/src/backend.cpp:59-71, 124-138, 904-968; clients/desktop/src/chatmodel.cpp:69-87, 320-326; internal/api/api.go:391-403, 436-444 -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp:59-71, 124-138, 904-968; Sh1d0w/switchboard:src/chatmodel.cpp:69-87, 320-326; internal/api/api.go:391-403, 436-444 -->
 
 ### Project-level and server-wide events
 
@@ -340,7 +340,7 @@ Some events have no chat: `project`, `build`, `build_log`, `project_mcp`, `mcp_a
 
 The server also offers `GET /projects/{id}/events?since=` (5000 at a time) and `GET /projects/{id}/last_event`. The desktop doesn't use them.
 
-<!-- source: clients/desktop/src/backend.cpp:1521-1522; internal/api/api.go:365-381 -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp:1521-1522; internal/api/api.go:365-381 -->
 
 ### Event types
 
@@ -367,7 +367,7 @@ In the last column, **state** is what the desktop updates, **tidy** is the defau
 | `runner` | yes | `state`: `agent_exited`, `resumed`, `fresh_session` or `ready` (`cleared` never reaches clients: it becomes `context_cleared`); `ready` carries `repos`, `server_ms`, `prepare_ms`, `workspace_ms`, `hook_ms`, `agent_ms`, `runner_ms` (each may be missing) | `fresh_session`: a system line "The agent's session couldn't be restored; it continues from a summary of this chat." `ready`: a system line with a clock icon, "Ready in 4.0 s: repositories 1.2 s, checkout 0.6 s, start script 1.1 s, agent 0.9 s": the total is `server_ms + runner_ms`; repositories (`prepare_ms`) and checkout (`workspace_ms`) only when `repos` > 0, start script only with `hook_ms`, agent with `agent_ms`; a time is "N.N s" under 10 s (at least 0.1 s), whole seconds under a minute, else "M min S s" ("M min" on the minute). A warm start's (ahead of any message) isn't sent. Others: no rendering. |
 | `error` | yes | `message` (also sent by the server, below) | An error row with the message. |
 
-<!-- source: runner/main.ts:174-274, 309, 343-372, 396, 427-433, 570-631; internal/core/ctl.go:227-362, 663-688; clients/desktop/src/backend.cpp:3029-3061; clients/desktop/src/chatmodel.cpp:1151-1302, 1699-1712 -->
+<!-- source: runner/main.ts:174-274, 309, 343-372, 396, 427-433, 570-631; internal/core/ctl.go:227-362, 663-688; Sh1d0w/switchboard:src/backend.cpp:3029-3061; Sh1d0w/switchboard:src/chatmodel.cpp:1151-1302, 1699-1712 -->
 
 #### From the control plane
 
@@ -435,7 +435,7 @@ In the last column, **state** is what the desktop updates, **tidy** is the defau
 
 **After a reconnect** (every `ready` after the first: a timeout, a sleep, the server restarted) both apps read `GET /threads`, `GET /inbox` and `GET /projects` again. The chat list is merged as at start (a chat the stream told a newer `updated` of keeps its `status`, `updated` and `pending`; the rest is the list's), and a chat the app knew before asking that the list no longer has is dropped as on `thread_deleted` (one created while the list was on its way stays). Opening a chat whose `GET /threads/{id}` answers 404 drops it too. This covers an older server's unstored `thread_deleted` and a replay that started after it. The inbox is read one load at a time, one more after, so two answers can't land out of order.
 
-<!-- source: internal/core/tools.go:222, 278, 291, 319, 342, 390, 483, 526-545, 579, 606, 632; internal/core/permissions.go:27, 45, 82, 88; internal/core/artifacts.go:49-51; internal/core/cleanup.go:295, 371; internal/core/net.go:241; internal/core/env.go:170-193, 580, 614; internal/core/retention.go:115-139, 342-345; internal/core/skills.go:520-521, 553, 685-686, 694; internal/core/titles.go:88, 115; internal/core/done.go:137, 153, 161, 306, 329-333; internal/core/runtime.go:215, 285, 317, 663, 900, 916, 950, 995, 1070; internal/core/stats.go:13-22, 96, 112; internal/core/upstream.go:81, 138-143, 312, 365-374, 429; internal/core/machineapi.go:220, 264; internal/core/machines.go:506; internal/core/usage.go:73; internal/core/schedules.go:63-66; internal/core/ctl.go:40, 238; internal/api/api.go:563, 697, 704, 886, 923, 999; internal/api/machines.go:82, 105; internal/store/store.go:602-620; clients/desktop/src/backend.cpp:1418-1600; clients/desktop/src/chatmodel.cpp:404-588; timer: clients/desktop/src/chatmodel.cpp:247-267, 743-763; clients/desktop/src/backend.cpp:84-96, 2846-2848; clients/desktop/src/MessageDelegate.qml:801-803 -->
+<!-- source: internal/core/tools.go:222, 278, 291, 319, 342, 390, 483, 526-545, 579, 606, 632; internal/core/permissions.go:27, 45, 82, 88; internal/core/artifacts.go:49-51; internal/core/cleanup.go:295, 371; internal/core/net.go:241; internal/core/env.go:170-193, 580, 614; internal/core/retention.go:115-139, 342-345; internal/core/skills.go:520-521, 553, 685-686, 694; internal/core/titles.go:88, 115; internal/core/done.go:137, 153, 161, 306, 329-333; internal/core/runtime.go:215, 285, 317, 663, 900, 916, 950, 995, 1070; internal/core/stats.go:13-22, 96, 112; internal/core/upstream.go:81, 138-143, 312, 365-374, 429; internal/core/machineapi.go:220, 264; internal/core/machines.go:506; internal/core/usage.go:73; internal/core/schedules.go:63-66; internal/core/ctl.go:40, 238; internal/api/api.go:563, 697, 704, 886, 923, 999; internal/api/machines.go:82, 105; internal/store/store.go:602-620; Sh1d0w/switchboard:src/backend.cpp:1418-1600; Sh1d0w/switchboard:src/chatmodel.cpp:404-588; timer: Sh1d0w/switchboard:src/chatmodel.cpp:247-267, 743-763; Sh1d0w/switchboard:src/backend.cpp:84-96, 2846-2848; Sh1d0w/switchboard:src/MessageDelegate.qml:801-803 -->
 
 A thread's `status` can be `idle`, `starting`, `running`, `done`, `stopped` or `error`.
 
@@ -443,7 +443,7 @@ A thread's `status` can be `idle`, `starting`, `running`, `done`, `stopped` or `
 
 All calls are under `/api/v1`, take and return JSON (`Content-Type: application/json`), and answer errors as `{"error": "message"}`: HTTP 404 for "not found", 409 for "version conflict", 400 for anything else, unless noted. Successful commands without data answer `{"ok": true}`. The desktop gives each call a 60 s timeout (10 min for `/models/test`).
 
-<!-- source: internal/api/api.go:36-50, 1082-1109; clients/desktop/src/backend.cpp:317-347 -->
+<!-- source: internal/api/api.go:36-50, 1082-1109; Sh1d0w/switchboard:src/backend.cpp:317-347 -->
 
 ### Trying it with curl
 
@@ -522,7 +522,7 @@ curl -s -X POST $S/api/v1/inbox/ib_1a2b3c4d5e/answer -H 'Content-Type: applicati
 | Git connections | `GET /connections`, `POST /connections/github` `{name}` → `{url}`, `POST /connections/github/token` `{name, token}`, `POST /connections/gitlab` `{base_url, token}`, `PATCH /connections/{id}` `{name}` and/or `{token}`, `GET /connections/{id}/repos?q=`, `DELETE /connections/{id}` | GitHub App setup finishes in the browser; several named accounts; a token connection shows its expiry (`expires` absent: never) and offers Replace token |
 | Machines | `GET /machines`, `POST /machines` `{name, labels, capacity}` → `{machine, token, install, server, plain_ok}`, `PATCH /machines/{id}` `{name, labels, capacity, state}`, `DELETE /machines/{id}`, `?force=1`, `GET /machines/{id}/usage` (503 when not available), `GET /machines/{id}/storage[?refresh=1]` (503 not available, 409 machine too old: "update this machine"), `POST /machines/{id}/storage/clean` `{kind, id}` → `{freed, done}` (409 `{error}`: not offered now, with the reason); see the REST reference. Read the storage on opening its tab, after a clean-up and on the user's refresh, never on a timer (a scan walks the machine's files); show a disabled button's `why_not` on hover, a clean-up's cost in its confirmation (the desktop words it from `kind`, `current` and `pulled`; the `note` on hover). An image with `current_unknown` shows as unknown, not earlier. A clean-up answer whose `done` says it is still running on the machine isn't an error; with `freed` 0 show `done` alone. Wait about 11 minutes for a clean-up (a tidy may take 10 before the server answers); past that, say it is still running on the machine. A new reading disarms an armed clean-up (rows move), and buttons wait while one is read. When the storage can't be read, still offer Tidy now (it needs no reading), except for the 409 "update this machine". A machine's `outdated` `{build, arch, self_update, since}` (absent while it fits) means its hello is refused for another build or runner: show it as outdated, with "updating itself" when `self_update` is true and "update it by hand" (another CPU) when false. `outdated` is kept in memory: it clears on a fitting hello, 15 minutes after the machine's last refused hello (it then shows `online: false`), and is absent after a server restart until the machine's next hello. A machine's `disk` `{free, total, low}` shows in the list | Settings → Machines → ⓘ → Usage / Storage |
 
-<!-- source: internal/api/api.go:51-658; internal/api/artifacts.go:15-104; internal/api/machines.go:20-108; internal/api/update.go:217-243; clients/desktop/src/backend.cpp:610-641, 826-861, 972-982, 1080-1154; clients/desktop/src/ChangesView.qml:5-46; clients/desktop/src/MemoryView.qml:23-83; clients/desktop/src/ProjectDialog.qml; clients/desktop/src/ModelsPane.qml:36-45, 99-225; clients/desktop/src/UsagePane.qml:16-18; clients/desktop/src/GitConnections.qml:23, 210, 257, 379; clients/desktop/src/MachinesPane.qml:23-59, 159-166; internal/api/skills.go:10-79; internal/core/cleanup.go:205 -->
+<!-- source: internal/api/api.go:51-658; internal/api/artifacts.go:15-104; internal/api/machines.go:20-108; internal/api/update.go:217-243; Sh1d0w/switchboard:src/backend.cpp:610-641, 826-861, 972-982, 1080-1154; Sh1d0w/switchboard:src/ChangesView.qml:5-46; Sh1d0w/switchboard:src/MemoryView.qml:23-83; Sh1d0w/switchboard:src/ProjectDialog.qml; Sh1d0w/switchboard:src/ModelsPane.qml:36-45, 99-225; Sh1d0w/switchboard:src/UsagePane.qml:16-18; Sh1d0w/switchboard:src/GitConnections.qml:23, 210, 257, 379; Sh1d0w/switchboard:src/MachinesPane.qml:23-59, 159-166; internal/api/skills.go:10-79; internal/core/cleanup.go:205 -->
 
 ### Uploads
 
@@ -549,7 +549,7 @@ When sending, the server takes only `sha` and `name` from each ref; type and siz
 
 The desktop uploads with a 10 min timeout and reports progress from the upload's sent/total bytes.
 
-<!-- source: internal/api/api.go:445-476; internal/core/attachments.go:25-154; clients/desktop/src/backend.cpp:986-1042 -->
+<!-- source: internal/api/api.go:445-476; internal/core/attachments.go:25-154; Sh1d0w/switchboard:src/backend.cpp:986-1042 -->
 
 ### Blobs
 
@@ -566,7 +566,7 @@ The desktop uploads with a 10 min timeout and reports progress from the upload's
 
 The download cache is `<cache dir>/attachments` (owner-only permissions). Files are named `<sha>-<name>` with the name reduced to `A-Z a-z 0-9 . _ -` and its last 80 characters. A file used again is touched; files neither modified nor read for 14 days are deleted at start-up.
 
-<!-- source: internal/api/api.go:586-602; clients/desktop/src/AttachmentGrid.qml:1-93; clients/desktop/src/MessageDelegate.qml:691-786; clients/desktop/src/backend.cpp:1225-1294; clients/desktop/src/Lightbox.qml:8-21 -->
+<!-- source: internal/api/api.go:586-602; Sh1d0w/switchboard:src/AttachmentGrid.qml:1-93; Sh1d0w/switchboard:src/MessageDelegate.qml:691-786; Sh1d0w/switchboard:src/backend.cpp:1225-1294; Sh1d0w/switchboard:src/Lightbox.qml:8-21 -->
 
 ## 4. Client-side behaviour to copy exactly
 
@@ -609,7 +609,7 @@ The transcript has two views. The default, tidy, folds the agent's steps; **Sett
 
 **Subject** (what it's working on): empty for an empty title, a bare tool name (`bash`, `read`, `write`, `edit`, `multiedit`, `patch`, `grep`, `glob`, `list`, `ls`, `webfetch`, `fetch`, `websearch`, `task`, `todowrite`, `todoread`), a Switchboard tool (except `web_search` and `mcp_call`) or a todo tool. A `switchboard_web_search` step's subject is the `query` from the event's `input` JSON (found in the text when the JSON was clipped), followed by " · " and the `site` when there is one. A `switchboard_mcp_call` step's subject is the `tool` from its `input` the same way. A connected tool step counts as `other`. For `read`, `edit` and `delete` with a title without spaces, it is the last path segment. Otherwise the first line of the title with spaces collapsed. Cut at 90 characters plus "…".
 
-<!-- source: clients/desktop/src/chatmodel.cpp:155-336; clients/desktop/src/backend.cpp:51-52, 59-71; clients/desktop/src/ChatSettingsPane.qml:37-53 -->
+<!-- source: Sh1d0w/switchboard:src/chatmodel.cpp:155-336; Sh1d0w/switchboard:src/backend.cpp:51-52, 59-71; Sh1d0w/switchboard:src/ChatSettingsPane.qml:37-53 -->
 
 **How the work row looks** (`MessageDelegate.qml`, `workC`):
 
@@ -673,13 +673,13 @@ Under the transcript, while the chat works and the last row isn't an open work r
 
 A known difference: a step whose call was running when a stored row arrived (the user's message during a long command, an agent card of `spawn_agent`, an error) shows before that row live, but after it when replayed, because progress isn't stored; a call stopped before it completed has its step live only. What the agent said and where it went is the same either way.
 
-<!-- source: clients/desktop/src/MessageDelegate.qml:275-397; clients/desktop/src/ChatPane.qml:256-260; clients/desktop/src/WorkingIndicator.qml:1-55; clients/desktop/src/backend.cpp:1580-1588; clients/desktop/src/chatmodel.cpp:113-127 -->
+<!-- source: Sh1d0w/switchboard:src/MessageDelegate.qml:275-397; Sh1d0w/switchboard:src/ChatPane.qml:256-260; Sh1d0w/switchboard:src/WorkingIndicator.qml:1-55; Sh1d0w/switchboard:src/backend.cpp:1580-1588; Sh1d0w/switchboard:src/chatmodel.cpp:113-127 -->
 
 **Debug view**: each tool call is a one-line row keyed by its id: a spinner while `running`, `pending` or `in_progress`, else a check (or a red x for `failed`); an icon by kind; the title in monospace, with `switchboard_` shown as "switchboard · " and line breaks as " ⏎ ". Tap expands the output (at most 320 px tall, scrollable). Reasoning is a collapsed row, "Thinking…" while streaming then "Thought", with the first 140 characters as a preview; tap shows the full text.
 
 **Streaming answers**: deltas are appended to the row and repainted at most every 33 ms; the markdown is re-rendered at most every 120 ms while streaming and once more when it ends. A blinking accent caret sits after the last character. Rows that arrive live fade and rise in (for 1.5 s after arrival); history appears at rest.
 
-<!-- source: clients/desktop/src/MessageDelegate.qml:101-273; clients/desktop/src/chatmodel.cpp:5-29, 37-54, 343-362 -->
+<!-- source: Sh1d0w/switchboard:src/MessageDelegate.qml:101-273; Sh1d0w/switchboard:src/chatmodel.cpp:5-29, 37-54, 343-362 -->
 
 ### Other transcript rows
 
@@ -693,7 +693,7 @@ A known difference: a step whose call was running when a stored row arrived (the
 | Git | Card with the push icon (a pushed branch) or the request's state icon, the title, the repository and PR title or the URL, **Open** when there's a URL; a request's card also shows its status chips and, in the coordinator's chat, "by" the agent (below) |
 | Artifact | Card: kind icon, title, "kind · version N · new / updated / deleted"; tap opens it; dimmed when deleted |
 
-<!-- source: clients/desktop/src/MessageDelegate.qml:43-99, 569-646, 788-828, 948-1008 -->
+<!-- source: Sh1d0w/switchboard:src/MessageDelegate.qml:43-99, 569-646, 788-828, 948-1008 -->
 
 ### Agent cards
 
@@ -715,7 +715,7 @@ Card status changes: `subagent_finished` → `reported`; `chat_done` for that ch
 
 Todos come from `todo_update` events for any chat, and from `GET /threads/{child}` when the parent is opened. Updates are coalesced: cards repaint at most every 200 ms.
 
-<!-- source: clients/desktop/src/chatmodel.cpp:419-444; clients/desktop/src/backend.cpp:53-56, 73-95, 124-138, 1552-1576; clients/desktop/src/MessageDelegate.qml:399-567 -->
+<!-- source: Sh1d0w/switchboard:src/chatmodel.cpp:419-444; Sh1d0w/switchboard:src/backend.cpp:53-56, 73-95, 124-138, 1552-1576; Sh1d0w/switchboard:src/MessageDelegate.qml:399-567 -->
 
 ### The plan panel and the team plan
 
@@ -741,7 +741,7 @@ Panel rules:
 - Items: pending is a hollow circle; cancelled a hollow circle with a slash and struck-through text; in progress a ring with a pulsing core and a highlighted row in bold; completed a green check that pops in. Text wraps to 3 lines.
 - The list is updated in place by id (falling back to content when an item has no id) (removed, inserted, moved, status changed) so changes animate; opening another chat replaces it outright.
 
-<!-- source: clients/desktop/src/TodoPanel.qml:1-323; clients/desktop/src/backend.cpp:105-122; clients/desktop/src/chatmodel.cpp:241-247; clients/desktop/src/ChatPane.qml:538-548 -->
+<!-- source: Sh1d0w/switchboard:src/TodoPanel.qml:1-323; Sh1d0w/switchboard:src/backend.cpp:105-122; Sh1d0w/switchboard:src/chatmodel.cpp:241-247; Sh1d0w/switchboard:src/ChatPane.qml:538-548 -->
 
 ### Status pill, sidebar glyphs and counts
 
@@ -768,7 +768,7 @@ Panel rules:
 
 **The header's status pill** shows the open chat's agent state, as the sidebar does (so "needs you" wins over working): the start's step in a few words (status `starting`: "Building image", "Downloading image 3/7"…, section 4 "Start steps"; "Starting" before the first), what it's doing now (the activity line, or "Working"), "Needs you" (red, a circle with "!"), "Queued" (yellow), "Idle", "Done" (green), "Stopped", "Error" (red). It follows the chat, the chat list (for `pending`) and the inbox. Queued shows a clock, as in the sidebar. The header's title is the project name for the main chat, the role for an agent, and the chat's title for another top-level chat; every chat but the main one has the project name and a chevron before it, which opens the main chat. Next to the pill: the branch in monospace; for the main chat, which has no checkout, "plans and delegates · base sb/main" instead (the server keeps an old `branch` on it for its hand-over, which isn't shown), "on MACHINE" when the chat runs on a pool machine, and the context gauge.
 
-<!-- source: clients/desktop/src/backend.cpp:687-698, 1474-1493; clients/desktop/src/AgentState.qml:1-50; clients/desktop/src/StatusPill.qml; clients/desktop/src/StatusLamp.qml:1-48; clients/desktop/src/ChatPane.qml:88-100 -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp:687-698, 1474-1493; Sh1d0w/switchboard:src/AgentState.qml:1-50; Sh1d0w/switchboard:src/StatusPill.qml; Sh1d0w/switchboard:src/StatusLamp.qml:1-48; Sh1d0w/switchboard:src/ChatPane.qml:88-100 -->
 
 **The sidebar** is one list built from all projects and chats (`Backend::rebuildTree`): projects are **listed A to Z by name, case-insensitively, in a stable order** (the server may answer in creation order — the client sorts a copy at render time and keeps `m_projects` in server order). A project added by an event is appended to the list and renders in its alphabetical slot.
 
@@ -782,7 +782,7 @@ Panel rules:
 - **Unread**: `assistant_text`, `question` or `subagent_finished` in a chat that isn't open marks it unread (bold). Opening it clears that. Unread is kept only in memory.
 - The footer: **New project**, a "1 needs you" / "N need you" chip when the inbox isn't empty (opens it), Settings.
 
-<!-- source: clients/desktop/src/backend.cpp:672-824, 1593-1600; clients/desktop/src/Sidebar.qml:1-527; clients/desktop/src/threadmodel.cpp:1-66 -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp:672-824, 1593-1600; Sh1d0w/switchboard:src/Sidebar.qml:1-527; Sh1d0w/switchboard:src/threadmodel.cpp:1-66 -->
 
 ### Start steps
 
@@ -813,7 +813,7 @@ The steps, in order (`remote` false: no `sending`, `pulling` or `building`):
   - While pulling with a `total`: a 4 px bar, accent on a faint track, `done`/`total` wide. The count covers the start's downloads together (the base image's, then the project's, whose shared layers count once), and is full when a download ends.
 - The times tick every second. The card and pill go when the status leaves `starting`.
 
-<!-- source: internal/core/startphase.go; internal/machine/startprogress.go; clients/desktop/src/StartProgress.qml; clients/desktop/src/Ui.qml (startLabel); switchboard-android app/…/chat/StartCard.kt, core/…/model/StartPhase.kt -->
+<!-- source: internal/core/startphase.go; internal/machine/startprogress.go; Sh1d0w/switchboard:src/StartProgress.qml; Sh1d0w/switchboard:src/Ui.qml (startLabel); switchboard-android app/…/chat/StartCard.kt, core/…/model/StartPhase.kt -->
 
 ### "Needs you"
 
@@ -848,7 +848,7 @@ Answering: `POST /inbox/{id}/answer` with `{"text": "approve"}` or `{"text": "de
 - Resolved, from `approval_resolved`: "Declined", "Approved, but it failed" (`failed`), "Not run: the tool or its server changed since" (`stale`), "Approved · done" (`done`), "Approved · running…" (approved, outcome not known yet).
 - Every string on the card is the agent's or the server's: render it as plain text.
 
-<!-- source: internal/store/store.go:1519-1530; internal/core/tools.go:328-330, 360-393, 563-606; internal/core/permissions.go:15-50; internal/core/mcp.go (askMcp, resolveMcpApproval); clients/desktop/src/InboxPopup.qml:1-200; clients/desktop/src/McpApprovalCard.qml; clients/desktop/src/MessageDelegate.qml:830-1010; clients/desktop/src/backend.cpp:562-575, 601-608, 1156-1165, 1826-1837; clients/desktop/src/Sidebar.qml:132-154 -->
+<!-- source: internal/store/store.go:1519-1530; internal/core/tools.go:328-330, 360-393, 563-606; internal/core/permissions.go:15-50; internal/core/mcp.go (askMcp, resolveMcpApproval); Sh1d0w/switchboard:src/InboxPopup.qml:1-200; Sh1d0w/switchboard:src/McpApprovalCard.qml; Sh1d0w/switchboard:src/MessageDelegate.qml:830-1010; Sh1d0w/switchboard:src/backend.cpp:562-575, 601-608, 1156-1165, 1826-1837; Sh1d0w/switchboard:src/Sidebar.qml:132-154 -->
 
 ### Connected tool sign-in
 
@@ -863,11 +863,11 @@ The browser sign-in for a connected tool server (Settings → Connections → Co
 
 A device that can't listen on loopback (Android in phase 1, `swbctl`, a browser on another computer) skips step 1's listener and uses only the paste path: the user copies the address the browser ended on (`http://127.0.0.1:33418/callback?code=…`; the page may fail to load, which is fine).
 
-<!-- source: clients/desktop/src/loopbackauth.cpp; clients/desktop/src/backend.cpp (mcp sign-in, 1402-1500); clients/desktop/src/McpConnect.qml; internal/core/mcpoauth.go (StartMcpAuth, CompleteMcpAuth) -->
+<!-- source: Sh1d0w/switchboard:src/loopbackauth.cpp; Sh1d0w/switchboard:src/backend.cpp (mcp sign-in, 1402-1500); Sh1d0w/switchboard:src/McpConnect.qml; internal/core/mcpoauth.go (StartMcpAuth, CompleteMcpAuth) -->
 
 **The staged diff on a push or PR card** (while it's pending, and in **Needs you**): a fold, "Show changes" / "Hide changes" with a chevron. The first unfold loads `GET /inbox/{id}/diff`; a refresh button reloads it. It shows "N files, +A −R · compared with BASE" (binary files add nothing to the counts; no files: "No changes compared with BASE."), the commits it publishes (one per line, monospace, at most 12 lines), then the Changes view's file list and patch view, read only (no comment "+", no comment boxes, its scroll not kept). Everything in it is agent-written and shown as plain text. The diff is shown only when its `head` is the commit the card names: any other head (or none, or a card with no commit) is an error, "The server's staged copy is at X, not at the commit this approval names (Y). Deny it and ask the agent to push again.", with nothing else; a request error or the answer's own `error` is shown the same way, in red.
 
-<!-- source: internal/core/tools.go (gitAction, resolveApproval); clients/desktop/src/StagedDiff.qml; clients/desktop/src/ChangedFileList.qml; clients/desktop/src/DiffView.qml (reviewable); clients/desktop/src/backend.cpp (approvalDiff, checkStagedDiff) -->
+<!-- source: internal/core/tools.go (gitAction, resolveApproval); Sh1d0w/switchboard:src/StagedDiff.qml; Sh1d0w/switchboard:src/ChangedFileList.qml; Sh1d0w/switchboard:src/DiffView.qml (reviewable); Sh1d0w/switchboard:src/backend.cpp (approvalDiff, checkStagedDiff) -->
 
 
 ### Ask cards
@@ -891,7 +891,7 @@ Behaviour to copy:
 - The server checks the answer: empty → 400; `choice`/`confirm` not an option and no `allow_other` → "pick one of the options"; `multi` lines are joined with "; " for the agent. Labels can't contain `;`.
 - Keyboard: Tab to an option, Space or Enter to pick it.
 
-<!-- source: internal/core/ask.go:16-133; clients/desktop/src/AskCard.qml:1-211; clients/desktop/src/MessageDelegate.qml:830-857 -->
+<!-- source: internal/core/ask.go:16-133; Sh1d0w/switchboard:src/AskCard.qml:1-211; Sh1d0w/switchboard:src/MessageDelegate.qml:830-857 -->
 
 ### Mark done
 
@@ -905,7 +905,7 @@ Marking an agent done archives it with its agents and frees their containers and
 - The banner is cleared when another chat opens.
 - `done_by` is `user` or the id of the agent's chat that marked it; the chat's own line says "Marked done by you…" only for `user`.
 
-<!-- source: internal/api/api.go:527-539; internal/core/done.go:20-70, 170-235, 325-334; clients/desktop/src/ChatPane.qml:30-43, 132-141, 160-222; clients/desktop/src/MessageDelegate.qml:537-557; clients/desktop/src/chatmodel.cpp:438-448 -->
+<!-- source: internal/api/api.go:527-539; internal/core/done.go:20-70, 170-235, 325-334; Sh1d0w/switchboard:src/ChatPane.qml:30-43, 132-141, 160-222; Sh1d0w/switchboard:src/MessageDelegate.qml:537-557; Sh1d0w/switchboard:src/chatmodel.cpp:438-448 -->
 
 ### Archive, restore and delete in the sidebar
 
@@ -921,7 +921,7 @@ On hover, an agent row shows its actions over its right end:
 
 Deleting a project (Project settings, confirmed) sends `DELETE /projects/{id}` and toasts "Project deleted".
 
-<!-- source: clients/desktop/src/Sidebar.qml:249-484; clients/desktop/src/backend.cpp:752-772, 826-861; clients/desktop/src/ChatSettingsPane.qml:12-34, 55-99; clients/desktop/src/ProjectDialog.qml; internal/api/api.go:480-526; internal/core/titles.go:102-117 -->
+<!-- source: Sh1d0w/switchboard:src/Sidebar.qml:249-484; Sh1d0w/switchboard:src/backend.cpp:752-772, 826-861; Sh1d0w/switchboard:src/ChatSettingsPane.qml:12-34, 55-99; Sh1d0w/switchboard:src/ProjectDialog.qml; internal/api/api.go:480-526; internal/core/titles.go:102-117 -->
 
 ### Code review on the diff
 
@@ -938,7 +938,7 @@ The Changes diff takes comments (see [Review an agent's changes](../how-to/code-
 - **Transcript.** `user_message` with `review`: a right-aligned "Code review · N comments" card with the overall message and, per comment, a file:line chip (with a dot in its current state) and its text; a chip opens Changes on that repository, file and line (the comment's current line), or the outdated section. `review_reply`: "Replied on [chip]", "Resolved", the comment quoted, the reply.
 - **Reloads.** Reload the comments on `review_changed`, `review_reply`, and `user_message` with `review`/`reply_to`, for the open chat. Keep threads by comment id so a reload doesn't rebuild a thread being typed in; keep the diff at the same code (the top row's text, nearest its old place) across reloads.
 
-<!-- source: clients/desktop/src/diffmodel.cpp; clients/desktop/src/DiffView.qml; clients/desktop/src/Review.qml; clients/desktop/src/ReviewComposer.qml; clients/desktop/src/ReviewThread.qml; clients/desktop/src/ReviewBar.qml; clients/desktop/src/ReviewCard.qml; clients/desktop/src/ReviewReplyCard.qml; clients/desktop/src/backend.cpp (reviewEvent) -->
+<!-- source: Sh1d0w/switchboard:src/diffmodel.cpp; Sh1d0w/switchboard:src/DiffView.qml; Sh1d0w/switchboard:src/Review.qml; Sh1d0w/switchboard:src/ReviewComposer.qml; Sh1d0w/switchboard:src/ReviewThread.qml; Sh1d0w/switchboard:src/ReviewBar.qml; Sh1d0w/switchboard:src/ReviewCard.qml; Sh1d0w/switchboard:src/ReviewReplyCard.qml; Sh1d0w/switchboard:src/backend.cpp (reviewEvent) -->
 
 ### Push and PR grant chips
 
@@ -955,7 +955,7 @@ A message can carry permission to push and open a PR/MR. Words alone never grant
 - Sent as `grant: {push, pr}` with the message. Both are reset after sending and when another chat opens.
 - The grant lasts for the turn the message starts (two hours at most). On the server a PR grant also allows the push. Without a grant, the agent asks through an approval.
 
-<!-- source: clients/desktop/src/ChatPane.qml:22-28, 43, 458-482, 562-583; internal/store/store.go:1406-1420 -->
+<!-- source: Sh1d0w/switchboard:src/ChatPane.qml:22-28, 43, 458-482, 562-583; internal/store/store.go:1406-1420 -->
 
 ### Composer attachments
 
@@ -983,7 +983,7 @@ Rules:
 - **Sending** sends the refs of uploaded files, then clears the text, files and grants.
 - **A failed send** gives everything back: the text if the composer is empty, the files (already uploaded) if the list is empty.
 
-<!-- source: clients/desktop/src/AttachmentStrip.qml:1-277; clients/desktop/src/FileChip.qml:1-30; clients/desktop/src/ChatPane.qml:390-405, 483-523, 550-591; clients/desktop/src/backend.cpp:1044-1078 -->
+<!-- source: Sh1d0w/switchboard:src/AttachmentStrip.qml:1-277; Sh1d0w/switchboard:src/FileChip.qml:1-30; Sh1d0w/switchboard:src/ChatPane.qml:390-405, 483-523, 550-591; Sh1d0w/switchboard:src/backend.cpp:1044-1078 -->
 
 ### Artifact links
 
@@ -1006,7 +1006,7 @@ On the desktop an artifact opens in the **Artifacts view**, over the window in t
 
 Check every line: ids like `^[A-Z]([0-9]{1,3})?$`, a label as one line cut to 80 characters, a box as four finite numbers (else none), at most 26 boards with titles cut to 60. App → page: `hosted(2)`, `focus(id)`, `pick(id)`, `unpick()`, `mark([ids])` (the pins, numbered in that order), `tool("pan"|"comment")`. The message for one comment is `Feedback on [Title](artifact:<id>) vN, A3 "Label":` (`artboard B "Title"` for a whole artboard; the label left out when empty; `"`, `[`, `]` and backticks taken out of it; the title with `[`/`]` as `(`/`)`, on one line, at most 120 characters with `…`, the id when empty; white space as JavaScript's `\s`), a blank line, then the comment trimmed, posted with `POST /threads/{id}/messages` and `grant: {push: false, pr: false}` to the chat that made the artifact (else the open chat). `vN` and the label are the ones the part was picked with, even if a new version arrived since. When the version shown isn't that one but has the part, the pop-up says "On v3, where it was picked."; when it hasn't the part, "A3 isn't in v4: …". Each comment is sent with a `client_id` of its own, kept for its retries until it is through. A send that fails after the pop-up was put away opens it again on its part with the error; one that fails after the user left the canvas (closed the view, opened another artifact, left the screen) says "Comment on A3 not sent: …" where the user is (a toast), and the comment waits on its part for when they come back. The desktop's close button is off while a comment is on its way. Esc (Back) is the user's way out: after the app took the comment tool off (it calls `tool("pan")` and treats the tool as Move whatever the page answers), the next Esc (Back) leaves the view, until the user clicks, taps or types in it again. That is counted by the app, never by the page: on the desktop a key press reaches the app through a script in its own world (not the page's), main frame only, that takes only trusted events and signs its lines with a token made for each load, so a page can neither fake one nor hold Esc; Android counts the touches and the pop-up's keys it gets itself. Android saves the drafts and pins with the screen within a Bundle's means: 8 KB a comment, 64 KB in all. An app that calls `hosted()` with no level gets the earlier bridge (`sel` lines with the picked regions, and `select`, `deselect`, `clear`).
 
-<!-- source: clients/desktop/src/backend.cpp:1167-1201, 1296-1324; clients/desktop/src/Main.qml (onArtifactChanged); clients/desktop/src/ArtifactViewer.qml -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp:1167-1201, 1296-1324; Sh1d0w/switchboard:src/Main.qml (onArtifactChanged); Sh1d0w/switchboard:src/ArtifactViewer.qml -->
 
 ### Reading and editing artifacts
 
@@ -1021,7 +1021,7 @@ Kinds: `markdown`, `plan` (rendered as markdown), `code` (monospace source), `ht
 
 **The Artifacts browser** (search and manage): search (title and content, highlighted words in snippets), kind filters (Plans, Docs, Code, Pages, Diagrams) with counts, sort (Last updated, Created, Title, Size; ascending or descending), 500 rows per load, live reload on artifact changes. Select with click while selecting, Ctrl/Shift-click ranges, Space, Ctrl+A; delete one (arm, then click again within 3.5 s) or the selection ("Delete for good? Click again") with `POST /projects/{id}/artifacts/delete`.
 
-<!-- source: clients/desktop/src/ArtifactPanel.qml:1-202; clients/desktop/src/backend.cpp:610-627, 1167-1223, 1533-1540; internal/store/store.go:1275-1339; clients/desktop/src/ArtifactsBrowser.qml:24-212, 385-423, 569-608 -->
+<!-- source: Sh1d0w/switchboard:src/ArtifactPanel.qml:1-202; Sh1d0w/switchboard:src/backend.cpp:610-627, 1167-1223, 1533-1540; internal/store/store.go:1275-1339; Sh1d0w/switchboard:src/ArtifactsBrowser.qml:24-212, 385-423, 569-608 -->
 
 ### Model picker
 
@@ -1033,7 +1033,7 @@ Kinds: `markdown`, `plan` (rendered as markdown), `code` (monospace source), `ht
 - A chat-only model is dimmed but can still be picked.
 - Picking another model sends `PATCH /threads/{id}` `{model_id}`. The note says: "Switching writes a handoff summary and starts a new session on the new model. Files and branch stay as they are."
 
-<!-- source: clients/desktop/src/ModelPicker.qml:1-100; clients/desktop/src/ChatPane.qml:111-131; clients/desktop/src/backend.cpp:1139-1154, 1326-1342 -->
+<!-- source: Sh1d0w/switchboard:src/ModelPicker.qml:1-100; Sh1d0w/switchboard:src/ChatPane.qml:111-131; Sh1d0w/switchboard:src/backend.cpp:1139-1154, 1326-1342 -->
 
 ### Untested models
 
@@ -1043,7 +1043,7 @@ Kinds: `markdown`, `plan` (rendered as markdown), `code` (monospace source), `ht
 - **Model pickers** (chat, project agent model): an **untested** / **testing** chip.
 - The `models` event reloads the models, so all of these follow a test run anywhere.
 
-<!-- source: clients/desktop/src/ChatPane.qml (chatUntestedChip); clients/desktop/src/ModelsPane.qml (untestedChip); clients/desktop/src/ModelPicker.qml; internal/core/modeltest.go -->
+<!-- source: Sh1d0w/switchboard:src/ChatPane.qml (chatUntestedChip); Sh1d0w/switchboard:src/ModelsPane.qml (untestedChip); Sh1d0w/switchboard:src/ModelPicker.qml; internal/core/modeltest.go -->
 
 ### Reasoning effort, service tier and provider names
 
@@ -1081,7 +1081,7 @@ When `breakdown` is absent (an older server, or a step whose usage reported no i
 
 `stats` fields added for this (all additive; the client API level is unchanged): `breakdown` (object, omitted when unavailable) with `system`, `instructions`, `agent_tools`, `mcp_tools`, `conversation`, `tool_results` (each an approximate token count) and `cached`, `new` (the vendor's exact cache split of the input); `compact_at` (int: the context at which the conversation restarts; omitted when unknown, which is when the step ran on a model other than the chat's own (the coordinator's refresh threshold is still sent)); and `compact_kind`, sent with `compact_at`: `summary` (the agent summarises its conversation there: `limit` less the compaction reserve) or `refresh` (the project's coordinator starts a fresh session there: its refresh threshold, `min(150,000, 60% of limit)`, which comes before compaction on any window of 125,000 tokens or more). A client that doesn't know the kind reads it as `summary`.
 
-<!-- source: clients/desktop/src/ContextGauge.qml; internal/core/stats.go; internal/core/contextbreakdown.go -->
+<!-- source: Sh1d0w/switchboard:src/ContextGauge.qml; internal/core/stats.go; internal/core/contextbreakdown.go -->
 
 ### The compaction line
 
@@ -1089,7 +1089,7 @@ When `breakdown` is absent (an older server, or a step whose usage reported no i
 
 The summary also arrives as the agent's answer text; it must not show twice. On `context_compacted`, the most recent assistant row (within the last 200 rows) whose text equals the summary is removed; later `assistant_text` events equal to a known summary are dropped.
 
-<!-- source: clients/desktop/src/chatmodel.cpp:363-371, 523-538; clients/desktop/src/MessageDelegate.qml:648-689 -->
+<!-- source: Sh1d0w/switchboard:src/chatmodel.cpp:363-371, 523-538; Sh1d0w/switchboard:src/MessageDelegate.qml:648-689 -->
 
 ### Composer and chat pane
 
@@ -1104,7 +1104,7 @@ The summary also arrives as the agent's answer text; it must not show twice. On 
 - An agent's header shows "project › role" (role `helper` from older chats reads `agent`; tap opens the main chat); the main chat's header has project settings.
 - **Timers chip** (header, desktop; Android: the chat's top bar). The chat's agent may have set timers ([Timers](../concepts/timers.md)). With one or more, a chip shows the alarm-clock icon and "in 12m" (the first timer's `due`, the next to fire, from now: "in under a minute" below a minute and for a `due` just past, else to the nearest minute, "in 12m", "in 1h", "in 2h 5m"), followed by "· 2", the number of timers, when there is more than one; with none, nothing. On the desktop it sits right of the model chip (with the "model untested" chip), in the accent colour. Its tip (long-press on Android) lists each timer as two lines, "«note»" and "in 12m" ("in 2h 5m, then every 10m · fired 2 of 12" for a repeating one: `every_s`, `fires`, `max_fires`), a blank line between timers; no tip while the list is open. Clicking it opens a small list under it: a muted line "When a timer fires, the agent's next turn starts with its note.", then each timer with the alarm-clock icon, its note (up to 4 lines), when next (as in the tip) and a **Cancel** button (`DELETE /threads/{id}/timers/{tid}`; no confirm: the agent can set it again; then reads the list again, an error shows as a toast). The list closes when another chat opens and when the last timer goes. State: `GET /threads/{id}/timers` when the chat opens, on reconnecting, and on every `timer` event for it (once for a burst of them); the relative times are redrawn every 30 seconds. The note is the agent's plain text: never markdown, never a link.
 
-<!-- source: clients/desktop/src/ChatPane.qml:45-158, 225-353, 416-448, 519-524; clients/desktop/src/SendButton.qml:1-47; timers chip: clients/desktop/src/TimersChip.qml:1-136, clients/desktop/src/ChatPane.qml:251, clients/desktop/src/backend.cpp:84-96, 928, 1110-1123, 2846-2848, clients/desktop/src/chatmodel.cpp:247-267 -->
+<!-- source: Sh1d0w/switchboard:src/ChatPane.qml:45-158, 225-353, 416-448, 519-524; Sh1d0w/switchboard:src/SendButton.qml:1-47; timers chip: Sh1d0w/switchboard:src/TimersChip.qml:1-136, Sh1d0w/switchboard:src/ChatPane.qml:251, Sh1d0w/switchboard:src/backend.cpp:84-96, 928, 1110-1123, 2846-2848, Sh1d0w/switchboard:src/chatmodel.cpp:247-267 -->
 
 ### Pull request cards and the Pull requests panel
 
@@ -1138,7 +1138,7 @@ Before the watcher's first look a request's `checks` is `unknown` by default: th
 - **The tab's count** is the open requests in the open chat's tree, as the dock's pill (below): the project's number is the **Project** scope's summary and the pill's tooltip.
 - **The dock's pill** replaces the header's pull-request button: see [The chat dock](#the-chat-dock).
 
-<!-- source: clients/desktop/src/chatmodel.cpp (pull_request, pr_status), clients/desktop/src/PrStatusChips.qml, clients/desktop/src/PullsPanel.qml, clients/desktop/src/MessageDelegate.qml (gitC), clients/desktop/src/ChatDock.qml, clients/desktop/src/Main.qml (pullsDialog), clients/desktop/src/backend.cpp (loadPulls, rootChat, chatTitle) -->
+<!-- source: Sh1d0w/switchboard:src/chatmodel.cpp (pull_request, pr_status), Sh1d0w/switchboard:src/PrStatusChips.qml, Sh1d0w/switchboard:src/PullsPanel.qml, Sh1d0w/switchboard:src/MessageDelegate.qml (gitC), Sh1d0w/switchboard:src/ChatDock.qml, Sh1d0w/switchboard:src/Main.qml (pullsDialog), Sh1d0w/switchboard:src/backend.cpp (loadPulls, rootChat, chatTitle) -->
 
 ### The chat dock
 
@@ -1188,7 +1188,7 @@ The left group is the chat's own work, the right the project's. All of a kind's 
 
 **Android** (Material 3): the dock is a third row in the chat's top bar, after the status row (16 dp side padding, 8 dp between pills), 32 dp pills with an 8 dp corner on `surface2`, 16 dp icons and 14 dp glyphs, `labelMedium` text, 48 dp touch targets, `Role.Button` and the tooltip's text (without the shortcut) as the content description. The same pills, order, states and lean rule; a tap opens the existing screens (Changes, Pull requests, the Artifacts browser, Memory, Skills), with no active state. It replaces the top bar's pull-request and Changes buttons; the overflow menu keeps all its items. Compact forms, measured when laid out (words, numbers, font size and language count; no breakpoints), the first that fits: full labels; Artifacts, Memory and Skills icon only (Artifacts with its count); the pull-request pill drops its words ("Draft #42" → "#42", "2 open" → "2", "Pull requests 3" → "3"; the glyph stays); Changes drops the unsent-comment count (the glyph stays), then "files" ("3 +42 −7"), then the +/− ("3"; a "Changes" with no numbers shows its icon). Past the tightest form the row scrolls. (Phones need the extra steps; the desktop drops "files" before the request's words.) No active state and no border flash; the tooltip is a long-press. The same changes store and triggers. No `SERVER_API` change.
 
-<!-- source: clients/desktop/src/ChatDock.qml, clients/desktop/src/DockChip.qml, clients/desktop/src/Changes.qml, clients/desktop/src/DockDialog.qml, clients/desktop/src/Main.qml (inspect, openView, lean), clients/desktop/src/ChatPane.qml (dock) -->
+<!-- source: Sh1d0w/switchboard:src/ChatDock.qml, Sh1d0w/switchboard:src/DockChip.qml, Sh1d0w/switchboard:src/Changes.qml, Sh1d0w/switchboard:src/DockDialog.qml, Sh1d0w/switchboard:src/Main.qml (inspect, openView, lean), Sh1d0w/switchboard:src/ChatPane.qml (dock) -->
 
 ### The Changes and Memory panels
 
@@ -1207,7 +1207,7 @@ The left group is the chat's own work, the right the project's. All of a kind's 
 - A file opens rendered as markdown (through the usual link rules). **Edit** / **Save** (Ctrl+S) with `PUT` `{content}`; **Delete** asks once more, and isn't offered for `RULES.md` or `MEMORY.md` (the server refuses it). **New note** asks for a file name, which must look like `notes/testing.md` (letters, digits, `.`, `_`, `/`, `-`, ending in `.md`, no `..`).
 - On `memory_write`, the list (and any search) reloads unless the user is editing. Opening another project resets the view.
 
-<!-- source: internal/core/changes.go:14-38; clients/desktop/src/ChangesView.qml; clients/desktop/src/Changes.qml; clients/desktop/src/MemoryView.qml:1-288 -->
+<!-- source: internal/core/changes.go:14-38; Sh1d0w/switchboard:src/ChangesView.qml; Sh1d0w/switchboard:src/Changes.qml; Sh1d0w/switchboard:src/MemoryView.qml:1-288 -->
 
 ### Skills and the `/` picker
 
@@ -1269,7 +1269,7 @@ For `skill_save`: The card says "The agent wants to add a skill", "…to change 
 
 **Import from GitHub** (beside **New skill**): a page with a link field ("https://github.com/owner/repo/tree/main/skills/name") and **Fetch** (`POST …/skill-imports`; "Fetching…" while it runs, the server's error under the field). What was fetched shows in a box: the name chip, "replaces the project's" / "replaces the built-in" chips, the description, the origin chip, the scripts warning, the file list (`SKILL.md` first) and "Left out (hidden files): …", then **Install** (or "Replace /name") and **Cancel**. The findings show between the origin chip and the scripts warning. Install opens the installed skill; Cancel and the back arrow drop the import (`DELETE`), and are off while installing. Fetching again drops the import shown first, and a fetch's reply that arrives after back, Cancel or another fetch is dropped (`DELETE`) rather than shown. An installed skill with `adapted` shows "from … · adapted".
 
-<!-- source: internal/api/skills.go:10-79; internal/core/skills.go:52-61, 440-490, 520-521, 553, 604-625, 676-694; clients/desktop/src/SkillPicker.qml:1-303; clients/desktop/src/SkillChip.qml:1-40; clients/desktop/src/SkillApproval.qml:1-153; clients/desktop/src/SkillsEditor.qml:1-428; clients/desktop/src/ChatPane.qml:17, 436, 529-537; clients/desktop/src/Main.qml:28-45, 83, 93, 101-104; clients/desktop/src/MessageDelegate.qml:50, 59-86, 859-868; clients/desktop/src/InboxPopup.qml:42-71; clients/desktop/src/ProjectDialog.qml; clients/desktop/src/chatmodel.cpp:411-412, 458-462; clients/desktop/src/backend.cpp:1543-1544 -->
+<!-- source: internal/api/skills.go:10-79; internal/core/skills.go:52-61, 440-490, 520-521, 553, 604-625, 676-694; Sh1d0w/switchboard:src/SkillPicker.qml:1-303; Sh1d0w/switchboard:src/SkillChip.qml:1-40; Sh1d0w/switchboard:src/SkillApproval.qml:1-153; Sh1d0w/switchboard:src/SkillsEditor.qml:1-428; Sh1d0w/switchboard:src/ChatPane.qml:17, 436, 529-537; Sh1d0w/switchboard:src/Main.qml:28-45, 83, 93, 101-104; Sh1d0w/switchboard:src/MessageDelegate.qml:50, 59-86, 859-868; Sh1d0w/switchboard:src/InboxPopup.qml:42-71; Sh1d0w/switchboard:src/ProjectDialog.qml; Sh1d0w/switchboard:src/chatmodel.cpp:411-412, 458-462; Sh1d0w/switchboard:src/backend.cpp:1543-1544 -->
 
 ### @model mentions in the composer
 
@@ -1304,7 +1304,7 @@ API level 2. `@model` in an agent's chat or a plain chat asks that model as a co
 - **Lists.** It sits under the asking chat like an agent, marked with `messages-square`; ended, in the archive, with no Restore.
 - `consult_changes` adds no row.
 
-<!-- source: internal/core/consult.go; clients/desktop/src/chatmodel.cpp (consult); clients/desktop/src/MessageDelegate.qml (consultC); clients/desktop/src/ChatPane.qml (isConsult) -->
+<!-- source: internal/core/consult.go; Sh1d0w/switchboard:src/chatmodel.cpp (consult); Sh1d0w/switchboard:src/MessageDelegate.qml (consultC); Sh1d0w/switchboard:src/ChatPane.qml (isConsult) -->
 
 <!-- source: internal/core/mentions.go; internal/core/runtime.go (PostUserMessageWith); .claude/specs/model-mentions-effort-tier.md -->
 
@@ -1321,7 +1321,7 @@ API level 2. `@model` in an agent's chat or a plain chat asks that model as a co
 
 Kept in memory only (lost on restart): unread marks, ask-card drafts, open archives and their searches, each chat's waiting files and the composer's grants. Everything else (projects, chats, memory, settings) lives on the server, so every device shows the same.
 
-<!-- source: clients/desktop/src/backend.cpp:49-51, 63, 97-103, 140-154, 269-290, 807, 1069-1072, 1228-1235; clients/desktop/src/TodoPanel.qml:23-28; clients/desktop/src/backend.h:268, 284-288 -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp:49-51, 63, 97-103, 140-154, 269-290, 807, 1069-1072, 1228-1235; Sh1d0w/switchboard:src/TodoPanel.qml:23-28; Sh1d0w/switchboard:src/backend.h:268, 284-288 -->
 
 ### Desktop-only parts
 
@@ -1331,7 +1331,7 @@ These are part of the desktop app, not of the contract:
 - Uploading the server binaries it carries (**Update server**).
 - Keyboard shortcuts: F1 or Ctrl+/ help, Ctrl+K model, Ctrl+N new project, Ctrl+. stop, Ctrl+Shift+. stop with agents, Ctrl+I needs you, Ctrl+Up/Down previous/next chat, Ctrl+Shift+D/A/M/K/P changes/artifacts/memory/skills/pull requests (the dock's views; the key again closes, another's switches; D in the coordinator: a toast), Ctrl+Shift+F artifacts browser, Ctrl+, project settings, Ctrl+Shift+S settings, Esc close, Ctrl+Q quit.
 
-<!-- source: clients/desktop/src/hostsetup.h:9-64; clients/desktop/src/Welcome.qml:131-157, 221-239; clients/desktop/src/Main.qml:61-95; clients/desktop/src/HelpOverlay.qml:32-40 -->
+<!-- source: Sh1d0w/switchboard:src/hostsetup.h:9-64; Sh1d0w/switchboard:src/Welcome.qml:131-157, 221-239; Sh1d0w/switchboard:src/Main.qml:61-95; Sh1d0w/switchboard:src/HelpOverlay.qml:32-40 -->
 
 ## 5. Code blocks
 
@@ -1339,12 +1339,12 @@ These are part of the desktop app, not of the contract:
 Code blocks were merged into `master` after this section was written from the branch
 (commit `0f9e33e`). Master has later fixes (`8340c06`: a linear highlighter, touchpad
 scrolling, fold and wrap state kept per message). Re-check the details below against
-`clients/desktop/src/CodeBlock.qml`, `CodeState.qml`, `RichMessage.qml` and `CopyButton.qml`.
+`Sh1d0w/switchboard:src/CodeBlock.qml`, `CodeState.qml`, `RichMessage.qml` and `CopyButton.qml`.
 :::
 
 ### Code blocks in answers
 
-<!-- source: branch worktree-agent-aae02617777400e07, commit 0f9e33e (0f9e33edbb5bfea7847693e38e9b31c1058464a4): clients/desktop/src/markdown.h, markdown.cpp (Markdown::split, Markdown::segments, Markdown::highlight, Markdown::cached, Markdown::themeChanged), RichMessage.qml:1-123, CodeBlock.qml:1-190, CopyButton.qml, clipboard.h, highlighter.h, highlighter.cpp (aliases, languageId, Palette::make, toHtml), MessageDelegate.qml -->
+<!-- source: branch worktree-agent-aae02617777400e07, commit 0f9e33e (0f9e33edbb5bfea7847693e38e9b31c1058464a4): Sh1d0w/switchboard:src/markdown.h, markdown.cpp (Markdown::split, Markdown::segments, Markdown::highlight, Markdown::cached, Markdown::themeChanged), RichMessage.qml:1-123, CodeBlock.qml:1-190, CopyButton.qml, clipboard.h, highlighter.h, highlighter.cpp (aliases, languageId, Palette::make, toHtml), MessageDelegate.qml -->
 
 An assistant answer is split into **prose** and **code** segments; prose is rendered as markdown, each code block as its own block with an in-house highlighter.
 

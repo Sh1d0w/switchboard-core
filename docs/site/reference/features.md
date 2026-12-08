@@ -356,14 +356,14 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 
 - **Behaviour:** every message, yours and the agent's, has a copy button on hover; it copies the text exactly, and the icon turns into a check with "Copied" for a moment.
 - **Acceptance:** the clipboard holds the message's exact text; the confirmation shows and fades.
-- **Desktop:** hover a message (clients/desktop/src/CopyButton.qml).
+- **Desktop:** hover a message (Sh1d0w/switchboard:src/CopyButton.qml).
 - **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
 
 ### TRANS-007 · Code blocks
 
 - **Behaviour:** an answer is split into prose and code blocks, re-split a few times a second while it streams so blocks keep their scroll, selection and copy state. Each block has a header with the language and a copy button, in-house syntax highlighting that follows the theme, sideways scrolling (or wrapping, from the header), and folds to its first 20 lines with **Show all**. Folding and wrapping are kept per message and block for the session. Very long minified lines don't stall the view.
 - **Acceptance:** code renders in its own block with highlighting and a working copy button; a long block folds at 20 lines while streaming and after; fold and wrap state survive scrolling the message away and back; a touchpad scrolling the chat isn't captured by a wide block.
-- **Desktop:** transcript (clients/desktop/src/RichMessage.qml, CodeBlock.qml, CodeState.qml). Details in the [client contract](client-contract.md).
+- **Desktop:** transcript (Sh1d0w/switchboard:src/RichMessage.qml, CodeBlock.qml, CodeState.qml). Details in the [client contract](client-contract.md).
 - **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
 
 ### TRANS-008 · Working indicator and activity
@@ -409,7 +409,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 
 - **Behaviour:** a markdown table in an answer shows as its own block: an outlined box (the theme's corner radius) as wide as the table needs, a tinted header row in semibold, thin lines between rows and a faint highlight on the row under the pointer, no grid. Columns are as wide as their text when the table fits; when it is a little too wide the long columns wrap; a table too wide for the chat keeps readable columns (long text wraps at a set width) and scrolls sideways instead of squashing them. Columns align as the delimiter row says (`:---`, `:---:`, `---:`); numbers in right-aligned columns use tabular figures. The table's text selects and copies like prose, across cells. A table in a list item keeps the item's indent. Tables in cards and panels (agents' messages, advice, artifacts) are drawn in the text with a thin grid in the theme's line colour, padded cells and a strong header.
 - **Acceptance:** every row's cells line up in columns; alignment markers are honoured; a wide table in a narrow pane scrolls sideways with its columns readable; a touchpad scrolling the chat isn't captured by a wide table; nothing prints QML warnings.
-- **Desktop:** transcript (clients/desktop/src/TableBlock.qml, RichMessage.qml; markdown.cpp `Markdown::split`, `tableDocument`, `tableLayout`). Details in the [client contract](client-contract.md).
+- **Desktop:** transcript (Sh1d0w/switchboard:src/TableBlock.qml, RichMessage.qml; markdown.cpp `Markdown::split`, `tableDocument`, `tableLayout`). Details in the [client contract](client-contract.md).
 - **Parity:** Desktop ✅ · Android ◐ (Robolectric, not on a device; no hover row) · swbctl n/a
 
 ---
@@ -2013,7 +2013,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
 - **Desktop:** Project settings → Network & tools → Connected tools (the line at the top); Settings → Connections → Connected tools.
 - **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`project mcp list` prints it)
 
-<!-- source: internal/core/mcp.go (mcpUses, McpContext), internal/core/mcpclient.go, internal/core/mcpoauth.go, internal/core/cleanup.go (DeleteProject), internal/api/mcp.go, internal/store/mcp.go, internal/store/cleanup.go, cmd/swbctl/mcp.go, clients/desktop/src (McpConnections.qml, McpConnect.qml, McpProjectSection.qml, McpTools.qml, McpApprovalCard.qml, AutomationEditor.qml, InboxPopup.qml, chatmodel.cpp) -->
+<!-- source: internal/core/mcp.go (mcpUses, McpContext), internal/core/mcpclient.go, internal/core/mcpoauth.go, internal/core/cleanup.go (DeleteProject), internal/api/mcp.go, internal/store/mcp.go, internal/store/cleanup.go, cmd/swbctl/mcp.go, Sh1d0w/switchboard:src (McpConnections.qml, McpConnect.qml, McpProjectSection.qml, McpTools.qml, McpApprovalCard.qml, AutomationEditor.qml, InboxPopup.qml, chatmodel.cpp) -->
 
 ## ADV: the advisor
 
@@ -2067,7 +2067,7 @@ See [The advisor](../concepts/advisor.md).
 - **Desktop:** chat transcript.
 - **Parity:** Desktop ✅ · Android ☐ · swbctl ✅
 
-<!-- source: internal/core/advisor.go, internal/core/ctl.go, internal/api/api.go, runner/git.ts, runner/mcp.ts, internal/cli, clients/desktop/src (chatmodel.cpp, MessageDelegate.qml, ProjectDialog.qml) -->
+<!-- source: internal/core/advisor.go, internal/core/ctl.go, internal/api/api.go, runner/git.ts, runner/mcp.ts, internal/cli, Sh1d0w/switchboard:src (chatmodel.cpp, MessageDelegate.qml, ProjectDialog.qml) -->
 
-<!-- source: clients/desktop/src (Main.qml, Sidebar.qml, ChatPane.qml, MessageDelegate.qml, TodoPanel.qml, Settings.qml, ProjectDialog.qml, ArtifactsBrowser.qml, SkillPicker.qml, SkillsEditor.qml, MemoryView.qml, MachinesPane.qml, Welcome.qml), internal/cli, internal/api/*.go, internal/core/tools.go; see each linked page for line-level sources -->
+<!-- source: Sh1d0w/switchboard:src (Main.qml, Sidebar.qml, ChatPane.qml, MessageDelegate.qml, TodoPanel.qml, Settings.qml, ProjectDialog.qml, ArtifactsBrowser.qml, SkillPicker.qml, SkillsEditor.qml, MemoryView.qml, MachinesPane.qml, Welcome.qml), internal/cli, internal/api/*.go, internal/core/tools.go; see each linked page for line-level sources -->
 

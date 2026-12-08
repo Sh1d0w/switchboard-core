@@ -47,7 +47,7 @@ view** when you want to see everything.
 
 ![The tidy transcript: one line of steps, then agent cards and results](../assets/transcript-tidy.png)
 
-<!-- source: clients/desktop/src/MessageDelegate.qml (workC: caption, opened log); clients/desktop/src/chatmodel.cpp (narration, decideText, foldText, settleTurn); clients/desktop/src/ChatSettingsPane.qml:37-53; clients/desktop/src/chatmodel.cpp (interjected, warning); internal/core/ctl.go (POST /interject); internal/core/upstream.go (refreshUpstream) -->
+<!-- source: Sh1d0w/switchboard:src/MessageDelegate.qml (workC: caption, opened log); Sh1d0w/switchboard:src/chatmodel.cpp (narration, decideText, foldText, settleTurn); Sh1d0w/switchboard:src/ChatSettingsPane.qml:37-53; Sh1d0w/switchboard:src/chatmodel.cpp (interjected, warning); internal/core/ctl.go (POST /interject); internal/core/upstream.go (refreshUpstream) -->
 
 ## The debug view
 
@@ -67,7 +67,7 @@ its own branch; today an agent does both.*
 The setting is kept by the app on this computer, not on the server: another device can
 show the tidy view of the same chat.
 
-<!-- source: clients/desktop/src/ChatSettingsPane.qml:37-53; clients/desktop/src/backend.cpp:59-71 (QSettings chat/showDetails) -->
+<!-- source: Sh1d0w/switchboard:src/ChatSettingsPane.qml:37-53; Sh1d0w/switchboard:src/backend.cpp:59-71 (QSettings chat/showDetails) -->
 
 ## Code and copying
 
@@ -77,7 +77,7 @@ header) and folds to its first 20 lines with **Show all**, also while it's still
 Folding and wrapping stay as you left them while you scroll. Every message, yours and the
 agent's, has a copy button on hover.
 
-<!-- source: clients/desktop/src/RichMessage.qml; clients/desktop/src/CodeBlock.qml:4-30; clients/desktop/src/CodeState.qml:4-6; clients/desktop/src/CopyButton.qml:4-6 -->
+<!-- source: Sh1d0w/switchboard:src/RichMessage.qml; Sh1d0w/switchboard:src/CodeBlock.qml:4-30; Sh1d0w/switchboard:src/CodeState.qml:4-6; Sh1d0w/switchboard:src/CopyButton.qml:4-6 -->
 <!-- screenshot needed: an answer with a folded code block, its language label, copy button and "Show all" -->
 
 ## Other things in the chat
@@ -93,7 +93,7 @@ agent's, has a copy button on hover.
 | A dimmed bubble with "Queued" | You wrote while the agent works: it reads your message when its current step ends. **Send now** (or Ctrl+Enter as you send) stops that step so it reads it at once |
 | "Interrupted: the agent reads your message now" | You used Send now: the agent's step was stopped and your message starts its next turn |
 
-<!-- source: clients/desktop/src/ContextGauge.qml; clients/desktop/src/ChatPane.qml; docs/STATUS.md "Context and compaction" -->
+<!-- source: Sh1d0w/switchboard:src/ContextGauge.qml; Sh1d0w/switchboard:src/ChatPane.qml; docs/STATUS.md "Context and compaction" -->
 
 The exact folding rules, for anyone building another client, are in the
 [client contract](../reference/client-contract.md).

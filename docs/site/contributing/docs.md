@@ -32,7 +32,10 @@ same branch:**
    - client-side behaviour another client must copy (folding rules, card states, local
      preferences) → [`reference/client-contract.md`](../reference/client-contract.md).
 3. **`<!-- source: … -->` comments** next to what you wrote, naming the files and lines you
-   checked.
+   checked. A path in this repository (switchboard-core) is written as it is. The clients
+   live in their own repositories, so their paths carry the repository's name: the desktop
+   app's as `Sh1d0w/switchboard:src/Main.qml` (from that repository's root), Android's as
+   `switchboard-android feature/artifacts/Sandbox.kt`.
 
 A reviewer should be able to say "this PR has no docs change" only for changes nobody can
 observe (refactors, tests).

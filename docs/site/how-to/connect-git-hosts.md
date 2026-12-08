@@ -15,7 +15,7 @@ repository files, and their branches are pushed by Switchboard.
 
 ![Settings → Connections](../assets/settings-connections.png)
 
-<!-- source: clients/desktop/src/GitConnections.qml; internal/core/connections.go -->
+<!-- source: Sh1d0w/switchboard:src/GitConnections.qml; internal/core/connections.go -->
 
 ## GitHub: one or more named accounts
 
@@ -88,7 +88,7 @@ to the installation on GitHub show up without reconnecting.
 If the name was taken meanwhile, the form goes back to the name and keeps the token you
 pasted.
 
-<!-- source: clients/desktop/src/GitConnections.qml; internal/core/connections.go (ConnectGitHubToken) -->
+<!-- source: Sh1d0w/switchboard:src/GitConnections.qml; internal/core/connections.go (ConnectGitHubToken) -->
 
 ### Rename an account, replace its token
 
@@ -105,7 +105,7 @@ Each account's row has:
 Over the API, both are `PATCH /api/v1/connections/{id}` with `{"name": "…"}` and/or
 `{"token": "…"}`; a taken name answers 409.
 
-<!-- source: clients/desktop/src/GitConnections.qml (rename, replaceToken); internal/core/connections.go (RenameConnection, ReplaceToken); internal/api/api.go -->
+<!-- source: Sh1d0w/switchboard:src/GitConnections.qml (rename, replaceToken); internal/core/connections.go (RenameConnection, ReplaceToken); internal/api/api.go -->
 
 ## GitLab: a personal access token
 
@@ -124,7 +124,7 @@ curl -s -H 'Content-Type: application/json' \
   http://127.0.0.1:7777/api/v1/connections/gitlab
 ```
 
-<!-- source: clients/desktop/src/GitConnections.qml:330-341; internal/core/connections.go:350-365; internal/api/api.go:617-630 -->
+<!-- source: Sh1d0w/switchboard:src/GitConnections.qml:330-341; internal/core/connections.go:350-365; internal/api/api.go:617-630 -->
 
 ## Use it in a project
 

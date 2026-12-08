@@ -28,15 +28,13 @@ for you, on a server over SSH or on this computer.
 - **A model.** Your own OpenAI-compatible endpoint, or an API key from Anthropic, OpenAI or
   Google. The server must be able to reach it.
 
-<!-- source: clients/desktop/pkgbuild/PKGBUILD:8-10; internal/setup/setup-host.sh; Makefile server-bundle; internal/machine/images.go -->
+<!-- source: Sh1d0w/switchboard:pkgbuild/PKGBUILD:8-10; internal/setup/setup-host.sh; internal/machine/images.go -->
 
 ## 1. Install the app
 
-From a Switchboard checkout:
-
-```sh
-make install     # builds the Arch package switchboard-agents (the app, plus the server) and installs it with pacman
-```
+The app has its own repository, [Sh1d0w/switchboard](https://github.com/Sh1d0w/switchboard):
+clone it and follow its README to build the Arch package `switchboard-agents` (the app, plus
+the server) and install it with pacman.
 
 Switchboard now shows up in your app launcher. The package also carries the server, so the
 app can run it on this computer or upload it to a server.
@@ -44,9 +42,9 @@ app can run it on this computer or upload it to a server.
 The package was called `switchboard` before; that name belongs to elementary's Pantheon
 Control Center in Arch. If you installed the old package, pacman refuses the new one over
 `/usr/bin/switchboard`: check that `pacman -Qi switchboard` says Switchboard, not "The
-Pantheon Control Center", then `sudo pacman -R switchboard` and run `make install` again.
+Pantheon Control Center", then `sudo pacman -R switchboard` and install again.
 
-<!-- source: Makefile install; clients/desktop/bin/install -->
+<!-- source: Sh1d0w/switchboard:bin/install -->
 
 ## 2. Choose where the control plane runs
 
@@ -56,7 +54,7 @@ On first launch the app asks **Where should Switchboard run?**
 
 You can change this later in **Settings → Server → Change server**.
 
-<!-- source: clients/desktop/src/Welcome.qml -->
+<!-- source: Sh1d0w/switchboard:src/Welcome.qml -->
 
 ### On a server (recommended)
 
@@ -85,7 +83,7 @@ Switchboard on the public internet; turn it off first with `tailscale funnel res
 refuses a mesh interface that isn't one: a LAN card, Docker's bridge, an interface with a
 public address or one that carries the default route.
 
-<!-- source: internal/setup/setup-host.sh; clients/desktop/src/Welcome.qml; clients/desktop/src/SetupProgress.qml; clients/desktop/src/hostsetup.cpp -->
+<!-- source: internal/setup/setup-host.sh; Sh1d0w/switchboard:src/Welcome.qml; Sh1d0w/switchboard:src/SetupProgress.qml; Sh1d0w/switchboard:src/hostsetup.cpp -->
 
 > **Why a mesh?** The control plane has no accounts or passwords. It listens on
 > `127.0.0.1:7777`, and is reachable from other devices only over your private mesh
@@ -118,7 +116,7 @@ systemctl --user edit switchboardd    # the packaged service; add a new ExecStar
 or on another mesh: `-listen-iface wg0 -public-url http://10.8.0.1:7777` (see
 [Choose the server's network](../how-to/networks.md)).
 
-<!-- source: clients/desktop/pkgbuild/switchboardd.service; clients/desktop/src/Welcome.qml -->
+<!-- source: Sh1d0w/switchboard:pkgbuild/switchboardd.service; Sh1d0w/switchboard:src/Welcome.qml -->
 
 ### From a terminal
 
@@ -126,22 +124,23 @@ or on another mesh: `-listen-iface wg0 -public-url http://10.8.0.1:7777` (see
 `swbctl setup server box --network tailscale` does the same without questions (see
 [swbctl](../reference/swbctl.md#setting-up)). On this computer: `swbctl setup server --here`.
 
-### By hand
+### By hand, on the server
 
-Build a server bundle and run the same setup script yourself:
+Put a `swbctl` on the server, a release's (see [swbctl](../reference/swbctl.md#releases-and-updates))
+or one you built (`make dist ARCH=amd64` in a checkout of switchboard-core gives
+`dist/swbctl-linux-amd64`; `ARCH=arm64` for an arm64 server), then run the same setup there:
 
 ```sh
-make server-bundle ARCH=amd64          # dist/server/linux-amd64/: swbctl and setup-host.sh (or ARCH=arm64)
-scp dist/switchboard-server-linux-amd64.tar.gz box:
-ssh box 'tar xzf switchboard-server-linux-amd64.tar.gz && cd linux-amd64 && ./setup-host.sh server'
-# or: ./setup-host.sh server headscale https://headscale.example.com
-#     ./setup-host.sh server mesh wg0
-#     ./setup-host.sh server local     (SSH tunnel)
+./swbctl-linux-amd64 setup server --here --network tailscale
+# or: --network headscale --login-server https://headscale.example.com
+#     --network mesh --iface wg0
+#     --network local     (SSH tunnel)
 ```
 
+It installs itself into `~/.local/bin/swbctl` and writes the same service as the app does.
 Then in the app choose **On a server → I already have one running**.
 
-<!-- source: Makefile server-bundle; internal/setup/setup-host.sh -->
+<!-- source: internal/cli/setupcmd.go (setupUsage); internal/setup/engine.go; internal/setup/setup-host.sh; Makefile dist -->
 
 ## 3. For development: run it from the checkout
 
@@ -150,7 +149,6 @@ endpoint.
 
 ```sh
 make start      # build bin/swbctl and run `swbctl serve` in the background on 127.0.0.1:7777
-make app        # build and run the desktop app
 make status     # is it running, and which chat containers are up
 make logs       # follow the daemon log
 make stop       # stop it (chat containers keep running and reconnect on next start)

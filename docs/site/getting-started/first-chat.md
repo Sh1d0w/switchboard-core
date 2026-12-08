@@ -35,7 +35,7 @@ What you'll see:
 While the agent works you can keep typing: your message is "delivered after the current
 step", not when the whole turn ends.
 
-<!-- source: internal/core/prompts/orchestrator.md:16-40; runner/opencode-plugin.ts; clients/desktop/src/MessageDelegate.qml -->
+<!-- source: internal/core/prompts/orchestrator.md:16-40; runner/opencode-plugin.ts; Sh1d0w/switchboard:src/MessageDelegate.qml -->
 
 ## 2. Look inside an agent
 
@@ -60,7 +60,7 @@ work, the rest the project's:
 Hover a pill for the details and its shortcut. In a narrow window the pills keep their
 numbers and drop their words.
 
-<!-- source: clients/desktop/src/ChatDock.qml; clients/desktop/src/Main.qml (inspect); internal/core/prompts/orchestrator.md:46-58 -->
+<!-- source: Sh1d0w/switchboard:src/ChatDock.qml; Sh1d0w/switchboard:src/Main.qml (inspect); internal/core/prompts/orchestrator.md:46-58 -->
 
 ## 3. Teach it a rule
 
@@ -86,7 +86,7 @@ Without the chips, you get an **approval card** showing the exact commit, in the
 under **Needs you** (Ctrl+I). **Approve** publishes exactly that commit. See
 [Grants and approvals](../concepts/grants-and-approvals.md).
 
-<!-- source: clients/desktop/src/ChatPane.qml:22-28,461-478; internal/core/tools.go:352-393 -->
+<!-- source: Sh1d0w/switchboard:src/ChatPane.qml:22-28,461-478; internal/core/tools.go:352-393 -->
 
 ## 6. Finish
 
