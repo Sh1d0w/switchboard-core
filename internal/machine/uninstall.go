@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"switchboard/internal/core"
+	"switchboard/internal/hostsvc"
 )
 
 // ErrDockerDown: Docker doesn't answer, so nothing was removed (what it holds would be left
@@ -27,7 +28,7 @@ var identityFiles = []string{"machine-id", "id", "instance", "registry-port", "r
 // workspaces, memory), its runtime files, its token and its user service and binary. Docker,
 // Tailscale (or another mesh), git and curl, docker group membership and lingering stay: they
 // may serve other things here. The agent runs it when its control plane says it was removed
-// (MachineRemovedHeader); `switchboardd machine uninstall` runs it by hand.
+// (MachineRemovedHeader); `swbctl machine uninstall` runs it by hand.
 //
 // A Docker shared with a control plane or another agent keeps what is theirs: containers and
 // images are this agent's by their host label and registry name, and the base image and
@@ -52,10 +53,7 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 	if !filepath.IsAbs(cacheHome) {
 		cacheHome = filepath.Join(home, ".cache")
 	}
-	// a control plane this user runs: set up by setup-host.sh (its unit is here, and it shares
-	// the binary), or the desktop package's, enabled (it shares the Docker)
-	userServer := exists(filepath.Join(confHome, "systemd", "user", "switchboardd.service"))
-	anyServer := userServer || exists(filepath.Join(confHome, "systemd", "user", "default.target.wants", "switchboardd.service"))
+	userServer, anyServer := serverHere(confHome)
 
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
@@ -173,9 +171,9 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 	}
 	removeDir(filepath.Join(confHome, "switchboard-machine"), "its token")
 	removeDir(filepath.Join(cacheHome, "switchboard-setup"), "the setup files")
-	unit := filepath.Join(confHome, "systemd", "user", "switchboard-machine.service")
-	if b, err := os.ReadFile(unit); err == nil && strings.Contains(string(b), "switchboardd machine") {
-		wants := filepath.Join(confHome, "systemd", "user", "default.target.wants", "switchboard-machine.service")
+	unit := filepath.Join(confHome, "systemd", "user", hostsvc.MachineUnit)
+	if b, err := os.ReadFile(unit); err == nil && isMachineUnit(string(b)) {
+		wants := filepath.Join(confHome, "systemd", "user", "default.target.wants", hostsvc.MachineUnit)
 		if fi, err := os.Lstat(wants); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 			_ = os.Remove(wants)
 		}
@@ -191,8 +189,11 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 			note("removed the service switchboard-machine")
 		}
 	}
-	bin := filepath.Join(home, ".local", "bin", "switchboardd")
-	if exe, err := os.Executable(); err == nil && samePath(exe, bin) {
+	if exe, err := os.Executable(); err == nil {
+		bin, ours := ownBinary(exe, home)
+		if !ours {
+			return done, errors.Join(errs...)
+		}
 		if userServer {
 			note("kept %s: this computer's control plane runs it too", bin)
 		} else {
@@ -205,6 +206,47 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 		}
 	}
 	return done, errors.Join(errs...)
+}
+
+// legacyServerUnit and legacyBin are the control plane's unit and the binary from before the
+// single binary (switchboardd); a machine set up then runs ~/.local/bin/switchboardd machine,
+// and still does after it took the single binary over that file (cli's legacyArgs).
+const (
+	legacyServerUnit = "switchboardd.service"
+	legacyBin        = "switchboardd"
+)
+
+// serverHere says whether this user runs a control plane: set up by setup-host.sh or `swbctl
+// setup server` (its unit is here, and it shares the binary), and whether one is enabled from
+// elsewhere too (it shares the Docker). Both units count, the single binary's and switchboardd's.
+func serverHere(confHome string) (user, any bool) {
+	for _, u := range []string{hostsvc.ServerUnit, legacyServerUnit} {
+		if exists(filepath.Join(confHome, "systemd", "user", u)) {
+			user = true
+		}
+		if exists(filepath.Join(confHome, "systemd", "user", "default.target.wants", u)) {
+			any = true
+		}
+	}
+	return user, user || any
+}
+
+// isMachineUnit says whether a switchboard-machine.service is the one Switchboard wrote: it runs
+// `swbctl machine serve`, or (set up before the single binary) `switchboardd machine`.
+func isMachineUnit(content string) bool {
+	return strings.Contains(content, hostsvc.MachineExec) || strings.Contains(content, legacyBin+" machine")
+}
+
+// ownBinary says whether exe, the running program, is the binary Switchboard installed under
+// home: ~/.local/bin/swbctl, or ~/.local/bin/switchboardd for a machine from before the single
+// binary.
+func ownBinary(exe, home string) (string, bool) {
+	for _, b := range []string{hostsvc.BinPath(home), filepath.Join(home, ".local", "bin", legacyBin)} {
+		if samePath(exe, b) {
+			return b, true
+		}
+	}
+	return "", false
 }
 
 func exists(p string) bool {

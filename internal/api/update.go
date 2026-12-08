@@ -2,7 +2,7 @@ package api
 
 import (
 	"context"
-	"debug/buildinfo"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -17,38 +17,52 @@ import (
 	"time"
 
 	"switchboard/internal/core"
+	"switchboard/internal/release"
 )
 
-// Updating the server from the app: the app uploads its own copy of the server
-// (switchboardd, and swbctl beside it) for this server's CPU, then asks for it to be put in
-// place. The server checks the upload runs here and is the version asked for, swaps it in
-// atomically and restarts into it; chats keep running across the restart, and machines
-// follow on their own (they take the control plane's build when they reconnect).
+// Updating the server from the app (or swbctl): the client uploads its copy of swbctl, the
+// whole product in one binary, for this server's CPU, then asks for it to be put in place. The
+// server checks the upload runs here and is the version asked for, swaps it in atomically and
+// restarts into it (`swbctl serve …` again); chats keep running across the restart, and
+// machines follow on their own (they take the control plane's build when they reconnect).
 
-// files an update may carry, by the name each is uploaded as and the name it's installed as.
-// The CLI was called sbctl until it clashed with Arch's Secure Boot sbctl (/usr/bin/sbctl).
-// Servers from before the rename only take an upload named sbctl, so the app still sends
-// the CLI under that name. This server takes either name and installs the CLI as swbctl.
-var updateFiles = map[string]string{"switchboardd": "switchboardd", "swbctl": "swbctl", "sbctl": "swbctl"}
+// updateFiles: the files an update may carry, by the name each is uploaded as and the name it's
+// kept as: swbctl, and swbctl.sig, the release's manifest.json and its signature in one file
+// (internal/release.MarshalUpdateSig), which a release-build server requires. Before the single
+// binary, an update carried switchboardd (the server) and swbctl or sbctl (the CLI): an app from
+// then uploads those names, and is told to update itself.
+var updateFiles = map[string]string{"swbctl": "swbctl", release.UpdateSigName: release.UpdateSigName}
 
-// legacyCLI is the CLI's name from before the rename. A server from before the rename that
-// takes an update installs the new CLI under this name; retireLegacyCLI renames it.
-const legacyCLI = "sbctl"
+// legacyUploads are the names apps from before the single binary upload.
+var legacyUploads = map[string]bool{"switchboardd": true, "sbctl": true}
 
-// ourCLI says whether path is this project's CLI (under either name), so retiring the old
-// name never touches another program called sbctl. Tests replace it.
-var ourCLI = func(path string) bool {
-	bi, err := buildinfo.ReadFile(path)
-	return err == nil && (bi.Path == "switchboard/cmd/swbctl" || bi.Path == "switchboard/cmd/sbctl")
+// errAppOlder answers an upload from an app older than this server.
+const errAppOlder = "this app is older than the server: update the app"
+
+const maxUpdateFile = release.MaxBinary
+
+// verifyUpdate checks the staged binary (its SHA-256 and size, as written) against the release
+// it claims to be, before it is run: only a development build takes any upload; every other
+// server installs only the binary listed for its CPU in a manifest.json signed by a release key
+// that may vouch for it, for the version asked, and never older than itself (sig: the swbctl.sig
+// upload, nil when none came; release.CheckUpdate; docs/site/concepts/access-decisions.md).
+var verifyUpdate = func(sum string, size int64, version string, sig []byte) error {
+	return release.CheckUpdate(core.Build, sum, size, version, runtime.GOARCH, sig)
 }
-
-const maxUpdateFile = 512 << 20
 
 type updater struct {
 	mu      sync.Mutex
 	dir     string // where uploads wait: <data>/update
 	restart func() // nil: this server can't restart itself
 	exe     string // the binary to replace; "" is the running one (tests set it)
+	running string // the program running now, known good; "" is release.RunningBinary() (tests set it)
+	staged  *release.Staged
+	sigMu   sync.Mutex
+	sigKey  string // the stats runningSig's answer was found for
+	sig     []byte // that answer: the running build's swbctl.sig, or nil (none)
+	runKey  string // the running file's stat its hash was taken for
+	runSum  string
+	runSize int64
 }
 
 // target is the running binary's path, and whether it can be replaced in place (a package
@@ -67,65 +81,118 @@ func (u *updater) target() (string, bool) {
 	return exe, u.restart != nil && syscall.Access(filepath.Dir(exe), 2 /* W_OK */) == nil
 }
 
-func (u *updater) info() map[string]any {
-	_, can := u.target()
-	return map[string]any{"version": core.Build, "api": core.APIVersion, "arch": runtime.GOARCH, "updatable": can, "restartable": u.restart != nil}
+func (u *updater) runningFile() string {
+	if u.running != "" {
+		return u.running
+	}
+	return release.RunningBinary()
 }
 
-// put stores one uploaded file.
+// runningSig is the swbctl.sig of the build this server runs, kept beside its binary (nil: it
+// isn't a signed release, or the signature wasn't kept). Machines that aren't development builds
+// take the server's binary only with it (GET /machine/v1/binary.sig).
+//
+// The answer, none included, is kept until one of the files it was read from changes (their
+// size and modification time, and the running file's identity): a request costs a few stats,
+// and the running binary is hashed once, not per request (review N3). A signature put beside
+// the binary later is found at the next request.
+func (u *updater) runningSig() []byte {
+	exe, _ := u.target()
+	if exe == "" {
+		return nil
+	}
+	run := u.runningFile()
+	runKey := statKey(run)
+	key := runKey
+	for _, f := range release.SigFiles(exe) {
+		key += "|" + statKey(f)
+	}
+	u.sigMu.Lock()
+	defer u.sigMu.Unlock()
+	if key == u.sigKey {
+		return u.sig
+	}
+	if runKey != u.runKey {
+		sum, size, err := fileSHA256(run)
+		if err != nil {
+			return nil
+		}
+		u.runKey, u.runSum, u.runSize = runKey, sum, size
+	}
+	u.sig = release.SigMatching(u.runSum, u.runSize, exe, runtime.GOARCH)
+	u.sigKey = key
+	return u.sig
+}
+
+// fileSHA256 hashes a file (tests count the calls).
+var fileSHA256 = release.FileSHA256
+
+// statKey identifies a file's version by its stat: device, inode, size, modification time
+// ("-" when it doesn't exist).
+func statKey(p string) string {
+	fi, err := os.Stat(p)
+	if err != nil {
+		return "-"
+	}
+	k := fmt.Sprintf("%d.%d", fi.Size(), fi.ModTime().UnixNano())
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		k += fmt.Sprintf(".%d.%d", st.Dev, st.Ino)
+	}
+	return k
+}
+
+func (u *updater) info() map[string]any {
+	_, can := u.target()
+	return map[string]any{"version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "arch": runtime.GOARCH, "updatable": can, "restartable": u.restart != nil}
+}
+
+// put stores one uploaded file. The body is streamed to a fresh file of its own without the lock
+// (a slow upload blocks nobody); the lock is taken only to put it in place.
 func (u *updater) put(name string, body io.Reader) error {
 	as, known := updateFiles[name]
-	if !known {
-		return fmt.Errorf("an update carries switchboardd and swbctl only")
+	if legacyUploads[name] {
+		return errors.New(errAppOlder)
 	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
+	if !known {
+		return fmt.Errorf("an update carries swbctl (and its release's swbctl.sig) only")
+	}
 	if err := os.MkdirAll(u.dir, 0o700); err != nil {
 		return err
 	}
-	return writeExecutable(filepath.Join(u.dir, as), io.LimitReader(body, maxUpdateFile+1))
-}
-
-// retireLegacyCLI renames this project's sbctl beside the running server to swbctl. A
-// server from before the rename that took an update has the new CLI under the old name.
-// When a swbctl is there too, the newer of the two is kept: after a rollback to a server
-// from before the rename (switchboardd.old) and another update, sbctl is the fresh one;
-// after this server's own update, swbctl is. It runs at startup and after an update. It
-// does nothing when the server can't replace itself (the package installs only swbctl).
-func (u *updater) retireLegacyCLI() {
-	exe, can := u.target()
-	if !can {
-		return
+	if as == release.UpdateSigName {
+		b, err := io.ReadAll(io.LimitReader(body, release.MaxUpdateSig+1))
+		if err != nil {
+			return err
+		}
+		if len(b) > release.MaxUpdateSig {
+			return fmt.Errorf("swbctl.sig is over %d KB: not a release's manifest and signature", release.MaxUpdateSig>>10)
+		}
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		return os.WriteFile(filepath.Join(u.dir, as), b, 0o600)
 	}
-	dir := filepath.Dir(exe)
-	old, cur := filepath.Join(dir, legacyCLI), filepath.Join(dir, "swbctl")
-	if !ourCLI(old) {
-		return
-	}
-	var err error
-	if o, c := modTime(old), modTime(cur); !c.IsZero() && !o.After(c) {
-		err = os.Remove(old)
-	} else {
-		err = os.Rename(old, cur)
+	st, err := release.Stage(u.dir, ".upload-*", body, maxUpdateFile)
+	if errors.Is(err, release.ErrTooBig) {
+		return fmt.Errorf("the file is over %d MB", maxUpdateFile>>20)
 	}
 	if err != nil {
-		log.Printf("retiring %s: %v", old, err)
-		return
+		return err
 	}
-	log.Printf("the CLI is %s now (it was %s)", cur, old)
+	u.mu.Lock()
+	old := u.staged
+	u.staged = st
+	u.mu.Unlock()
+	if old != nil {
+		old.Remove()
+	}
+	return nil
 }
 
-// modTime is path's modification time, zero when it can't be read.
-func modTime(path string) time.Time {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return time.Time{}
-	}
-	return fi.ModTime()
-}
-
-// apply checks the uploaded server is `version` and runs here, then puts it (and swbctl, when
-// uploaded) in place of the running one and restarts.
+// apply checks the uploaded swbctl is the signed release `version` (verifyUpdate, before it is
+// run at all) and that it runs here and says so, then puts it in place of the running one and
+// restarts. The build running now is kept beside it as swbctl.prev until the new one answers its
+// own /health, then as swbctl.old (release.Replace, PassTrial): the last known-good build, to go
+// back to by hand.
 func (u *updater) apply(version string) error {
 	exe, can := u.target()
 	if !can {
@@ -136,87 +203,62 @@ func (u *updater) apply(version string) error {
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	staged := filepath.Join(u.dir, "switchboardd")
-	if _, err := os.Stat(staged); err != nil {
-		return fmt.Errorf("upload switchboardd first")
+	st := u.staged
+	if st == nil {
+		return fmt.Errorf("upload swbctl first")
 	}
-	defer os.RemoveAll(u.dir) // installed or not, the upload goes
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, staged, "version").Output()
+	defer func() { u.staged = nil; os.RemoveAll(u.dir) }() // installed or not, the upload goes
+	runningSig := u.runningSig()                           // (only with an upload to install: review N3)
+	sig, err := os.ReadFile(filepath.Join(u.dir, release.UpdateSigName))
 	if err != nil {
-		return fmt.Errorf("the uploaded server doesn't run here (is it for %s?): %v", runtime.GOARCH, err)
+		sig = nil // none uploaded
 	}
-	if got := strings.TrimSpace(string(out)); got != version {
-		return fmt.Errorf("the uploaded server is %s, not %s", got, version)
+	if err := verifyUpdate(st.SHA256, st.Size, version, sig); err != nil {
+		return err
 	}
-	// Each is written beside its target and renamed over it, never half-written. swbctl goes
-	// first, so a failure leaves the server as it was; the previous server stays beside the
-	// new one as switchboardd.old, to go back by hand.
-	var moves [][2]string
-	if _, err := os.Stat(filepath.Join(u.dir, "swbctl")); err == nil {
-		moves = append(moves, [2]string{filepath.Join(u.dir, "swbctl"), filepath.Join(filepath.Dir(exe), "swbctl")})
-	}
-	moves = append(moves, [2]string{staged, exe})
-	if err := copyFile(exe, exe+".old"); err != nil {
-		return fmt.Errorf("keeping the current server: %v", err)
-	}
-	for _, m := range moves {
-		f, err := os.Open(m[0])
+	probe := func(bin string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, bin, "version").Output()
 		if err != nil {
-			return err
+			return fmt.Errorf("the uploaded swbctl doesn't run here (is it for %s?): %v", runtime.GOARCH, err)
 		}
-		err = writeExecutable(m[1], f)
-		f.Close()
-		if err != nil {
-			return fmt.Errorf("installing %s: %v", filepath.Base(m[1]), err)
+		if got := strings.TrimSpace(string(out)); got != version {
+			return fmt.Errorf("the uploaded swbctl is %s, not %s", got, version)
 		}
+		return nil
 	}
-	u.retireLegacyCLI()
+	// copied beside the target while hashed (the checked bytes, not the file read again), run,
+	// renamed over it; its signature beside it, for machines (none for an unsigned upload)
+	r := release.Replace{Exe: exe, Running: u.runningFile(), RunningSig: runningSig, Trial: version, Probe: probe}
+	if err := r.Do(st.Path, st.SHA256, st.Size, sig); err != nil {
+		return err
+	}
 	log.Printf("updated to %s; restarting", version)
 	go func() { time.Sleep(300 * time.Millisecond); u.restart() }() // after the reply
 	return nil
 }
 
-// writeExecutable writes r to path through a temporary file beside it. More than
-// maxUpdateFile bytes is refused.
-func writeExecutable(path string, r io.Reader) error {
-	tmp := path + ".new"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
-	if err != nil {
-		return err
-	}
-	n, err := io.Copy(f, r)
-	if err == nil {
-		err = f.Sync() // on disk before it replaces anything
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil && n > maxUpdateFile {
-		err = fmt.Errorf("the file is over %d MB", maxUpdateFile>>20)
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		os.Remove(tmp)
-	}
-	return err
+// uploadStall is how long an update's upload may send nothing before it is dropped.
+var uploadStall = 60 * time.Second
+
+// stallBody reads an upload, extending the connection's read deadline by uploadStall before
+// each read: a client that stops sending is cut off, one that keeps sending isn't.
+type stallBody struct {
+	r  io.Reader
+	rc *http.ResponseController
 }
 
-func copyFile(from, to string) error {
-	f, err := os.Open(from)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return writeExecutable(to, f)
+func (s stallBody) Read(b []byte) (int, error) {
+	_ = s.rc.SetReadDeadline(time.Now().Add(uploadStall))
+	return s.r.Read(b)
 }
 
 func (a *API) updateRoutes(h func(string, func(http.ResponseWriter, *http.Request) error)) {
 	h("PUT /api/v1/server/update/{file}", func(w http.ResponseWriter, r *http.Request) error {
-		return ok(w, a.up.put(r.PathValue("file"), r.Body))
+		rc := http.NewResponseController(w)
+		defer rc.SetReadDeadline(time.Time{})
+		return ok(w, a.up.put(r.PathValue("file"), stallBody{r.Body, rc}))
 	})
 	h("POST /api/v1/server/update", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {

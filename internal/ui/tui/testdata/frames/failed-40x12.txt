@@ -1,0 +1,12 @@
+  ◆ Switchboard setup             0:52
+
+  ✗ Docker
+
+  ✗ It stopped at Docker
+    Docker's installer failed (see:
+    curl -fsSL https://get.docker.com
+    | sudo sh).
+
+  Nothing was removed. When you're
+  ready, run the same command to
+  enter close   c copy the command

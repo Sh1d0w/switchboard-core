@@ -1,0 +1,23 @@
+{"type":"hello","schema":1,"swbctl":"0.2.0","command":"setup server"}
+{"type":"plan","steps":[{"id":"connect","title":"Connecting over SSH"},{"id":"copy","title":"Copying the setup"},{"id":"os","title":"Checking the system"},{"id":"git","title":"git"},{"id":"docker","title":"Docker"},{"id":"docker-access","title":"Docker access"},{"id":"tailscale","title":"Network","network":"local"},{"id":"linger","title":"Staying up after logout"},{"id":"install","title":"Installing Switchboard"},{"id":"publish","title":"This computer only"}]}
+{"type":"step","id":"connect","state":"run","text":""}
+{"type":"step","id":"connect","state":"ok","text":"me@box"}
+{"type":"step","id":"copy","state":"run","text":""}
+{"type":"step","id":"copy","state":"ok","text":""}
+{"type":"step","id":"os","state":"run","text":"Checking the system"}
+{"type":"step","id":"os","state":"ok","text":"Linux, x86_64"}
+{"type":"step","id":"git","state":"run","text":"git"}
+{"type":"step","id":"git","state":"skip","text":"git and curl are there"}
+{"type":"step","id":"docker","state":"run","text":"Docker"}
+{"type":"step","id":"docker","state":"skip","text":"Docker is there"}
+{"type":"step","id":"docker-access","state":"run","text":"Docker access for me"}
+{"type":"step","id":"docker-access","state":"skip","text":"me can use Docker"}
+{"type":"step","id":"tailscale","state":"skip","text":"This computer only: reach it over an SSH tunnel"}
+{"type":"step","id":"linger","state":"run","text":"Staying up after logout"}
+{"type":"step","id":"linger","state":"ok","text":"On"}
+{"type":"step","id":"install","state":"run","text":"Installing Switchboard"}
+{"type":"step","id":"install","state":"ok","text":"Running 0.2.0"}
+{"type":"step","id":"publish","state":"skip","text":"This computer only (127.0.0.1:7777): connect through an SSH tunnel"}
+{"type":"step","id":"install","state":"ok","text":"Running 0.2.0","warnings":["No release signature for the server's swbctl (0.2.0): release 0.2.0 not found. Machines that aren't development builds won't follow this server until its release's swbctl.sig is beside it. If it is a release, run `swbctl release fetch --version 0.2.0`, then copy ~/.cache/switchboard/releases/0.2.0/swbctl.sig to ~/.local/bin/swbctl.sig on me@box (no restart needed)."]}
+{"type":"result","network":"local","url":"http://127.0.0.1:7777","next":[{"title":"Reach it through an SSH tunnel","command":"ssh -N -L 7777:127.0.0.1:7777 me@box"},{"title":"Add an AI provider (it asks for the key)","command":"swbctl provider add <name> --kind anthropic|openai|google|openrouter"},{"title":"Add a machine to run agents' chats","command":"swbctl setup machine <ssh-target>"},{"title":"Or open it in the Switchboard app, on your computer or Android"}]}
+{"type":"done"}

@@ -111,9 +111,13 @@ func (n *Network) ownOrigin(o string) bool {
 // host, or a listener's address (and, with today's flags, any IP or Tailscale name: tailscale
 // serve). A web page that points its own domain at the server (DNS rebinding) gets nothing,
 // not even the routes that need no token. X-Forwarded-* headers never count.
+//
+// Its refusal carries the Switchboard-Api header too (next, inside apiLevels, sets it on every
+// other answer), and stays a 421 whatever level the request says it speaks.
 func (n *Network) HostGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !n.hostAllowed(r.Host) {
+			w.Header().Set(APIRangeHeader, apiRange())
 			http.Error(w, "unknown host", http.StatusMisdirectedRequest)
 			return
 		}

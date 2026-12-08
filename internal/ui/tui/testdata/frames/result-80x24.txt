@@ -1,0 +1,24 @@
+
+  ◆ Switchboard setup                                                took 3:40
+
+  ✓ Switchboard is ready
+
+    Address  https://box.tail1234.ts.net
+    Reach    Your own devices, on your tailnet
+
+  ! A few things to add later
+      Log out and in once for Docker access in your own shell.
+
+  Next steps
+    Use it from this terminal
+    $ export SB_ADDR=https://box.tail1234.ts.net
+    Add an AI provider (it asks for the key)
+    $ swbctl provider add <name> --kind anthropic|openai|google|openrouter
+    Add a machine to run agents' chats
+    $ swbctl setup machine <ssh-target>
+    Or open it in the Switchboard app, on your computer or Android
+
+
+
+
+  enter finish  ·  c copy the address

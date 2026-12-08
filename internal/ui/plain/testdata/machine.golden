@@ -1,0 +1,15 @@
+Setting up: 10 steps.
+[run]  Connecting over SSH
+[ok]   Connecting over SSH: pool-1
+[run]  Copying the setup
+[ok]   Copying the setup
+[ok]   Checking the system: Linux, x86_64
+[ok]   Tailscale: On the tailnet as pool-1
+[run]  Joining your server
+[ok]   Joining your server: Connected to https://box.tail1234.ts.net
+[skip] Keeping Tailscale up to date: Not here (no permission): update it from the tailnet console, or by hand: sudo tailscale update --yes
+It's ready.
+Next:
+  It shows up in your server's Settings > Machines within a few seconds:
+    swbctl machine list
+Done.

@@ -1,0 +1,12 @@
+  ◆ Switchboard setup        took 3:40
+
+  ✓ Switchboard is ready
+
+    Address  https://box.tail1234.ts.net
+    Reach    Your own devices, on your …
+
+  ! A few things to add later
+      Log out and in once for Docker
+      access in your own shell.
+
+  enter finish   c copy the address

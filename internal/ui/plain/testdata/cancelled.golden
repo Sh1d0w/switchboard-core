@@ -1,0 +1,10 @@
+Setting up: 11 steps.
+[run]  Connecting over SSH
+[ok]   Connecting over SSH: me@box
+[run]  Copying the setup
+[ok]   Copying the setup
+[ok]   Checking the system: Linux, x86_64
+[run]  Docker
+Stopped at Docker. Nothing was removed.
+Run the same command again to continue:
+  swbctl setup server me@box --network tailscale

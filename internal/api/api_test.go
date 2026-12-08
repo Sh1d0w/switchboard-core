@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"switchboard/internal/core"
+	"switchboard/internal/release"
 	"switchboard/internal/store"
 )
 
@@ -89,8 +90,9 @@ func TestGitHubManifestRoutes(t *testing.T) {
 	}
 }
 
-// The app uploads a new server; it's checked, put in place and the server restarts. Other
-// files, and an upload of another version, are refused.
+// The app uploads a new swbctl; it's checked, put in place (the previous one kept as
+// swbctl.old) and the server restarts. Other files, the old binaries' names (an app from before
+// the single binary) and an upload of another version are refused.
 func TestServerUpdate(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "db"))
@@ -104,7 +106,7 @@ func TestServerUpdate(t *testing.T) {
 	}
 	t.Cleanup(e.Close) // (before the store closes and the directory goes)
 	restarted := make(chan struct{}, 1)
-	a := &API{e: e, st: st, base: "http://x", up: &updater{dir: filepath.Join(dir, "update"), restart: func() { restarted <- struct{}{} }, exe: filepath.Join(dir, "bin", "switchboardd")}}
+	a := &API{e: e, st: st, base: "http://x", up: &updater{dir: filepath.Join(dir, "update"), restart: func() { restarted <- struct{}{} }, exe: filepath.Join(dir, "bin", "swbctl"), running: filepath.Join(dir, "bin", "swbctl")}}
 	_ = os.MkdirAll(filepath.Join(dir, "bin"), 0o755)
 	_ = os.WriteFile(a.up.exe, []byte("old"), 0o755)
 	mux := http.NewServeMux()
@@ -115,106 +117,58 @@ func TestServerUpdate(t *testing.T) {
 			}
 		})
 	})
-	newServer := "#!/bin/sh\necho 0.1.0.r99.gabcdef0\n"
+	newServer := "#!/bin/sh\necho 0.2.0\n"
 	if code, r := do(t, mux, "PUT", "/api/v1/server/update/evil", "", "x"); code == 200 {
 		t.Errorf("uploaded another file: %v", r)
 	}
-	if code, r := do(t, mux, "PUT", "/api/v1/server/update/switchboardd", "", newServer); code != 200 {
+	for _, old := range []string{"switchboardd", "sbctl"} {
+		code, r := do(t, mux, "PUT", "/api/v1/server/update/"+old, "", newServer)
+		if code == 200 || r["error"] != "this app is older than the server: update the app" {
+			t.Errorf("an upload named %s: %d %v", old, code, r)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "update", "switchboardd")); !os.IsNotExist(err) {
+		t.Errorf("a refused upload was kept: %v", err)
+	}
+	if code, r := do(t, mux, "POST", "/api/v1/server/update", "", `{"version":"0.2.0"}`); code == 202 || !strings.Contains(fmt.Sprint(r["error"]), "upload swbctl first") {
+		t.Fatalf("updated without an upload: %d %v", code, r)
+	}
+	if code, r := do(t, mux, "PUT", "/api/v1/server/update/swbctl", "", newServer); code != 200 {
 		t.Fatalf("upload: %d %v", code, r)
 	}
-	if code, r := do(t, mux, "POST", "/api/v1/server/update", "", `{"version":"0.1.0.r98.g0000000"}`); code == 202 || !strings.Contains(fmt.Sprint(r["error"]), "not 0.1.0.r98") {
+	if code, r := do(t, mux, "POST", "/api/v1/server/update", "", `{"version":"0.1.9"}`); code == 202 || !strings.Contains(fmt.Sprint(r["error"]), "is 0.2.0, not 0.1.9") {
 		t.Fatalf("installed the wrong version: %d %v", code, r)
 	}
 	// a failed update clears the upload
-	if code, _ := do(t, mux, "POST", "/api/v1/server/update", "", `{"version":"0.1.0.r99.gabcdef0"}`); code == 202 {
+	if code, _ := do(t, mux, "POST", "/api/v1/server/update", "", `{"version":"0.2.0"}`); code == 202 {
 		t.Fatal("updated without an upload")
 	}
-	if code, r := do(t, mux, "PUT", "/api/v1/server/update/switchboardd", "", newServer); code != 200 {
+	if code, r := do(t, mux, "PUT", "/api/v1/server/update/swbctl", "", newServer); code != 200 {
 		t.Fatalf("upload: %d %v", code, r)
 	}
-	// the app sends the CLI under its old name (servers from before the rename take only
-	// that one); it's installed as swbctl, and the old sbctl beside the server goes
-	orig := ourCLI
-	ourCLI = func(path string) bool { b, _ := os.ReadFile(path); return strings.HasPrefix(string(b), "our cli") }
-	t.Cleanup(func() { ourCLI = orig })
-	bin := filepath.Dir(a.up.exe)
-	_ = os.WriteFile(filepath.Join(bin, "sbctl"), []byte("our cli, old"), 0o755)
-	if code, r := do(t, mux, "PUT", "/api/v1/server/update/sbctl", "", "our cli, new"); code != 200 {
-		t.Fatalf("upload the CLI under its old name: %d %v", code, r)
-	}
-	if code, r := do(t, mux, "POST", "/api/v1/server/update", "", `{"version":"0.1.0.r99.gabcdef0"}`); code != 202 {
+	if code, r := do(t, mux, "POST", "/api/v1/server/update", "", `{"version":"0.2.0"}`); code != 202 {
 		t.Fatalf("update: %d %v", code, r)
 	}
-	if b, _ := os.ReadFile(filepath.Join(bin, "swbctl")); string(b) != "our cli, new" {
-		t.Errorf("the CLI is %q", b)
-	}
-	if _, err := os.Stat(filepath.Join(bin, "sbctl")); !os.IsNotExist(err) {
-		t.Errorf("the old sbctl is still there: %v", err)
-	}
 	if b, _ := os.ReadFile(a.up.exe); string(b) != newServer {
-		t.Errorf("the server binary is %q", b)
+		t.Errorf("swbctl is %q", b)
+	}
+	// the previous build is kept as .prev until the new one answers its /health, then as .old
+	if b, _ := os.ReadFile(a.up.exe + ".prev"); string(b) != "old" {
+		t.Errorf("the previous swbctl wasn't kept: %q", b)
+	}
+	if passed, err := release.PassTrial(a.up.exe, "0.2.0"); !passed || err != nil {
+		t.Errorf("no trial of 0.2.0: %v %v", passed, err)
 	}
 	if b, _ := os.ReadFile(a.up.exe + ".old"); string(b) != "old" {
-		t.Errorf("the previous server wasn't kept: %q", b)
+		t.Errorf("the previous swbctl isn't .old once the new one passed: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "update")); !os.IsNotExist(err) {
+		t.Errorf("the upload directory is still there: %v", err)
 	}
 	select {
 	case <-restarted:
 	case <-time.After(3 * time.Second):
 		t.Error("it didn't restart")
-	}
-}
-
-// A server updated from before the CLI's rename has the new CLI as sbctl: at startup it
-// becomes swbctl. Another program called sbctl is left alone, and a package's server
-// (where it can't write) touches nothing.
-func TestRetireLegacyCLI(t *testing.T) {
-	orig := ourCLI
-	ourCLI = func(path string) bool { b, _ := os.ReadFile(path); return string(b) == "our cli" }
-	t.Cleanup(func() { ourCLI = orig })
-	setup := func(sbctl string) (*updater, string) {
-		dir := t.TempDir()
-		u := &updater{dir: filepath.Join(dir, "update"), restart: func() {}, exe: filepath.Join(dir, "switchboardd")}
-		_ = os.WriteFile(u.exe, []byte("server"), 0o755)
-		_ = os.WriteFile(filepath.Join(dir, "sbctl"), []byte(sbctl), 0o755)
-		return u, dir
-	}
-	u, dir := setup("our cli")
-	u.retireLegacyCLI()
-	if b, _ := os.ReadFile(filepath.Join(dir, "swbctl")); string(b) != "our cli" {
-		t.Errorf("not renamed: swbctl is %q", b)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "sbctl")); !os.IsNotExist(err) {
-		t.Errorf("sbctl is still there: %v", err)
-	}
-	// both there: the newer one stays as swbctl (after a rollback and another update,
-	// that's sbctl; after this server's own update, swbctl)
-	for _, sbctlNewer := range []bool{true, false} {
-		u, dir = setup("our cli")
-		_ = os.WriteFile(filepath.Join(dir, "swbctl"), []byte("our cli, swbctl"), 0o755)
-		older, newer := filepath.Join(dir, "sbctl"), filepath.Join(dir, "swbctl")
-		if !sbctlNewer {
-			older, newer = newer, older
-		}
-		_ = os.Chtimes(older, time.Now().Add(-time.Hour), time.Now().Add(-time.Hour))
-		want, _ := os.ReadFile(newer)
-		u.retireLegacyCLI()
-		if b, _ := os.ReadFile(filepath.Join(dir, "swbctl")); string(b) != string(want) {
-			t.Errorf("sbctl newer %v: swbctl is %q, want %q", sbctlNewer, b, want)
-		}
-		if _, err := os.Stat(filepath.Join(dir, "sbctl")); !os.IsNotExist(err) {
-			t.Errorf("sbctl newer %v: sbctl is still there: %v", sbctlNewer, err)
-		}
-	}
-	u, dir = setup("secure boot")
-	u.retireLegacyCLI()
-	if b, _ := os.ReadFile(filepath.Join(dir, "sbctl")); string(b) != "secure boot" {
-		t.Errorf("another program's sbctl was touched: %q", b)
-	}
-	u, dir = setup("our cli")
-	u.restart = nil // can't replace itself
-	u.retireLegacyCLI()
-	if _, err := os.Stat(filepath.Join(dir, "sbctl")); err != nil {
-		t.Errorf("a server that can't update itself changed its directory: %v", err)
 	}
 }
 

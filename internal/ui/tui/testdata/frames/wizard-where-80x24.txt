@@ -1,0 +1,24 @@
+
+  ◆ Switchboard setup
+  ● Where   ○ Computer   ○ Network   ○ Review
+
+  What would you like to set up?
+
+  ❯ Switchboard on this computer
+    Runs here; the apps on this computer connect to it.
+
+    Switchboard on another computer
+    A server or a computer at home, reached over SSH with your keys.
+
+    A machine for my server
+    Another computer that runs agents' chats for a server you have.
+
+
+
+
+
+
+
+
+
+  ↑/↓ move  ·  enter choose  ·  ctrl+c quit

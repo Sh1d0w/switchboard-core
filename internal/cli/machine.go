@@ -1,0 +1,125 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"net/url"
+	"strings"
+
+	"switchboard/internal/daemon"
+)
+
+const machineUsage = "usage: swbctl machine add <name> [--label L]... [--capacity N] | list | drain <id> | resume <id> | rm <id> [--now]\n" +
+	"       swbctl machine serve | check | uninstall   (this computer as one of a server's machines)"
+
+// machineEntry is `swbctl machine …`: the pool through the API (add, list, drain, resume, rm),
+// and this computer as a machine (serve, check, uninstall: internal/daemon). The two sets of
+// verbs don't overlap, so they share the noun.
+func machineEntry(_ context.Context, _ *Env, args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "serve":
+			return daemon.MachineServe(args[1:])
+		case "check":
+			return daemon.MachineCheck(args[1:])
+		case "uninstall":
+			return daemon.MachineUninstall(args[1:])
+		}
+	}
+	return machineCmd(args)
+}
+
+func machineCmd(args []string) error {
+	if len(args) == 0 {
+		return usagef("%s", machineUsage)
+	}
+	switch args[0] {
+	case "add":
+		fs := flag.NewFlagSet("machine add", flag.ExitOnError)
+		var labels multi
+		fs.Var(&labels, "label", "a label projects can ask for (repeatable)")
+		capacity := fs.Int("capacity", 4, "how many chats it runs at once")
+		pos := parse(fs, args[1:])
+		if err := need(pos, 1, "machine add <name>"); err != nil {
+			return err
+		}
+		var r struct {
+			Machine map[string]any `json:"machine"`
+			Token   string         `json:"token"`
+			Install string         `json:"install"`
+		}
+		if err := call("POST", "/machines", map[string]any{"name": strings.Join(pos, " "), "labels": []string(labels), "capacity": *capacity}, &r); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmdOut, "machine %v added. On it (Linux with Docker), run:\n\n  %s\n\nand give it this token when asked (shown only now):\n\n  %s\n", r.Machine["id"], r.Install, r.Token)
+		if strings.Contains(r.Install, "127.0.0.1") || strings.Contains(r.Install, "localhost") {
+			fmt.Fprintln(cmdOut, "\nNote: that address only works on this computer. Make the server reachable on your mesh\n(swbctl setup server, or -public-url / -listen-iface: see the docs, Networks) for the right one,\nor forward the port to the machine over SSH (ssh -N -L 7777:127.0.0.1:7777 <server>).")
+		}
+		return nil
+	case "list":
+		var ms []map[string]any
+		if err := call("GET", "/machines", nil, &ms); err != nil {
+			return err
+		}
+		for _, m := range ms {
+			status := "offline"
+			if on, _ := m["online"].(bool); on {
+				status = "online"
+			}
+			labels := []string{}
+			if ls, ok := m["labels"].([]any); ok {
+				for _, l := range ls {
+					labels = append(labels, fmt.Sprint(l))
+				}
+			}
+			build := ""
+			if info, ok := m["info"].(map[string]any); ok && info["build"] != nil {
+				build = fmt.Sprint("  build ", info["build"])
+			}
+			if o, ok := m["outdated"].(map[string]any); ok {
+				status = "outdated"
+				if self, _ := o["self_update"].(bool); self {
+					build = fmt.Sprintf("  runs %v: updating itself to the server's", o["build"])
+				} else {
+					build = fmt.Sprintf("  runs %v on %v: update it by hand (it can't take this server's binary)", o["build"], o["arch"])
+				}
+			}
+			fmt.Fprintf(cmdOut, "%-16v %-20v %-8s %-9v %v/%v chats  %s%s\n", m["id"], m["name"], status, m["state"], m["running"], m["capacity"], strings.Join(labels, ","), build)
+		}
+		return nil
+	case "drain", "resume":
+		if err := need(args[1:], 1, "machine "+args[0]+" <id>"); err != nil {
+			return err
+		}
+		state := map[string]string{"drain": "draining", "resume": "active"}[args[0]]
+		return call("PATCH", "/machines/"+args[1], map[string]string{"state": state}, nil)
+	case "rm":
+		fs := flag.NewFlagSet("machine rm", flag.ExitOnError)
+		nowFlag := fs.Bool("now", false, "stop its chats instead of waiting for them")
+		pos := parse(fs, args[1:]) // (--now before or after the id)
+		if err := need(pos, 1, "machine rm <id> [--now]"); err != nil {
+			return err
+		}
+		now := *nowFlag
+		path := "/machines/" + url.PathEscape(pos[0])
+		if now {
+			path += "?force=1"
+		}
+		var r struct {
+			Removed bool `json:"removed"`
+		}
+		if err := call("DELETE", path, nil, &r); err != nil {
+			return err
+		}
+		if r.Removed {
+			fmt.Fprintln(cmdOut, "removed: its chats stopped; it uninstalls itself when it next connects (Docker and the network stay)")
+		} else if now {
+			fmt.Fprintln(cmdOut, "its chats are stopping; it leaves the pool in a moment")
+		} else {
+			fmt.Fprintln(cmdOut, "draining: it takes no new chats; once its running ones finish it is removed and uninstalls itself")
+		}
+		return nil
+	}
+	return usagef("%s", machineUsage)
+}

@@ -1,0 +1,16 @@
+Setting up: 10 steps.
+[run]  Connecting over SSH
+[ok]   Connecting over SSH: box
+[run]  Copying the setup
+[ok]   Copying the setup
+[run]  Tailscale: Tailnet Lock is on
+Tailnet Lock is on: this computer waits until one of your signing devices signs it.
+On a signing device, run:
+  tailscale lock sign nodekey:abababababababababababababababababababababababababababababababab
+This computer can sign it: run the same command with --sign-here, or sign it on a signing device.
+Signing it from this computer...
+Couldn't sign it from here: This computer no longer sees box (100.64.0.7) waiting to be signed.
+[fail] Tailscale: This computer wasn't signed within 30 minutes.
+Error: This computer wasn't signed within 30 minutes.
+Nothing was removed. Run the same command again to continue:
+  swbctl setup machine box --network tailscale --server https://sb.example.com

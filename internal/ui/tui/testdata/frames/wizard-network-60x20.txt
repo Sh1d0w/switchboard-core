@@ -1,0 +1,20 @@
+
+  ◆ Switchboard setup
+  ✓ Where   ✓ Computer   ● Network   ○ Review
+
+  Who should be able to reach it?
+  Whoever can reach Switchboard can use it, so it is never
+  on a LAN or the internet.
+
+    Tailscale
+    Only your own devices signed in to your tailnet. The
+    easiest choice.
+
+  ❯ Headscale
+    Only devices on your own Headscale server's network.
+
+    A mesh you run
+    Only devices on your WireGuard, NetBird, ZeroTier or
+    Nebula mesh.
+
+  ↑/↓ move  ·  enter choose  ·  ctrl+c quit

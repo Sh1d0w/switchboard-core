@@ -1,0 +1,9 @@
+{"type":"hello","schema":1,"swbctl":"0.2.0","command":"setup server"}
+{"type":"plan","steps":[{"id":"connect","title":"Connecting over SSH"},{"id":"copy","title":"Copying the setup"},{"id":"os","title":"Checking the system"},{"id":"git","title":"git"},{"id":"docker","title":"Docker"},{"id":"docker-access","title":"Docker access"},{"id":"tailscale","title":"Tailscale","network":"tailscale"},{"id":"linger","title":"Staying up after logout"},{"id":"install","title":"Installing Switchboard"},{"id":"publish","title":"Making it reachable"},{"id":"tailscale-autoupdate","title":"Keeping Tailscale up to date"}]}
+{"type":"step","id":"connect","state":"run","text":""}
+{"type":"step","id":"connect","state":"ok","text":"me@box"}
+{"type":"step","id":"copy","state":"run","text":""}
+{"type":"step","id":"copy","state":"ok","text":""}
+{"type":"step","id":"os","state":"ok","text":"Linux, x86_64"}
+{"type":"step","id":"docker","state":"run","text":"Docker"}
+{"type":"error","message":"Stopped at Docker. Nothing was removed.","step":"docker","resumable":true,"command":"swbctl setup server me@box --network tailscale","code":130}

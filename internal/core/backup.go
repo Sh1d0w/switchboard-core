@@ -380,7 +380,7 @@ func (e *Engine) EnableBackups(on bool, keyID string) error {
 
 // ForgetBackups removes the destination and the key (backups already stored stay in the
 // bucket). It needs the key, or anyone could then point backups elsewhere; a lost key is
-// reset on the server itself (switchboardd backup-reset).
+// reset on the server itself (swbctl backup-reset).
 func (e *Engine) ForgetBackups(currentKey string) error {
 	c, err := e.st.BackupConfig()
 	if err != nil || c == nil {

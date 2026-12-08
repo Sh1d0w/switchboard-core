@@ -102,9 +102,15 @@ func (e *Engine) MachineAPI() http.Handler {
 		// protocol have to match there.
 		sameCPU := req.Info.Arch == "" || req.Info.Arch == runtime.GOARCH
 		if req.Info.Version != Version || sameCPU && !SameBuild(req.Info.Build) {
+			// (shown in the Machines pane: a machine on another CPU can't update itself)
+			if e.conn(m.ID).setOutdated(&MachineOutdated{Build: clip(firstNonEmpty(req.Info.Build, req.Info.Version), 80),
+				Arch: clip(req.Info.Arch, 20), SelfUpdate: sameCPU, Since: time.Now().Unix()}) {
+				e.machinesChanged()
+			}
 			http.Error(w, fmt.Sprintf("this machine runs a different Switchboard (%s; the control plane runs %s)", firstNonEmpty(req.Info.Build, req.Info.Version), firstNonEmpty(Build, Version)), http.StatusConflict)
 			return
 		}
+		e.conn(m.ID).setOutdated(nil) // (machinesChanged below)
 		_ = e.st.MachineSeen(m.ID, req.Info)
 		e.conn(m.ID).booted(clip(req.Boot, 64))
 		// The agent (re)started: its chats' network policies may have changed meanwhile.

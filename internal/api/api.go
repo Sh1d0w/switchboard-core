@@ -43,7 +43,6 @@ func New(e *core.Engine, base string, restart func()) http.Handler {
 // installed (an update); nil when it can't.
 func NewWithNetwork(e *core.Engine, n *Network, restart func()) http.Handler {
 	a := &API{e: e, st: e.Store(), base: n.Primary(), net: n, up: &updater{dir: filepath.Join(e.DataDir(), "update"), restart: restart}}
-	a.up.retireLegacyCLI() // (a server updated from before the CLI's rename)
 	mux := http.NewServeMux()
 	h := func(pattern string, fn func(w http.ResponseWriter, r *http.Request) error) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -70,7 +69,7 @@ func NewWithNetwork(e *core.Engine, n *Network, restart func()) http.Handler {
 	a.webSearchRoutes(h)
 	a.backupRoutes(h)
 	h("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) error {
-		writeJSON(w, 200, map[string]any{"ok": true, "mode": "local", "version": core.Build, "api": core.APIVersion, "time": time.Now().UTC()})
+		writeJSON(w, 200, map[string]any{"ok": true, "mode": "local", "version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "time": time.Now().UTC()})
 		return nil
 	})
 	// providers & models
@@ -1119,7 +1118,7 @@ func NewWithNetwork(e *core.Engine, n *Network, restart func()) http.Handler {
 	a.skillRoutes(h)
 	a.mcpRoutes(h) // connected tools (mcp.go)
 	root.Handle("/", a.guard(gzipJSON(mux)))
-	return root
+	return apiLevels(root) // (compat.go: the Switchboard-Api header, and 426 for a too-old client)
 }
 
 // connectRoutes serve the browser side of the GitHub App setup. GitHub sends the browser

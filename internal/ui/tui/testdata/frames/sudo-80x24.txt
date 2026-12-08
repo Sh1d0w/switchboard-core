@@ -1,0 +1,24 @@
+
+  ◆ Switchboard setup                                                     0:52
+
+  ✓ Connecting over SSH           me@box
+  ✓ Copying the setup
+  ✓ Checking the system           Linux, x86_64
+  – git                           git and curl are there
+  · Docker
+  · Docker access
+  · Tailscale
+  · Staying up after logout
+  · Installing Switchboard
+  · Making it reachable
+  · Keeping Tailscale up to date
+
+  Password for sudo on me@box
+  It is sent to that computer over SSH for this setup and not kept.
+
+  ❯ *******                                                               
+
+
+
+
+  enter continue  ·  ctrl+c stop

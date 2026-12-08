@@ -1,0 +1,24 @@
+
+  ◆ Switchboard setup
+  ✓ Where   ✓ Computer   ✓ Network   ● Review
+
+  Ready to set it up?
+  Nothing is removed. If it stops, running the same command again continues.
+
+  Set up         Switchboard on another computer
+  Computer       me@box
+  Reachable by   Your devices on your tailnet
+
+  Next time, without questions:
+  $ swbctl setup server me@box --network tailscale
+
+   ▸ Set it up       Not now                                             
+
+
+
+
+
+
+
+
+  ←/→ choose  ·  enter confirm  ·  ctrl+c quit

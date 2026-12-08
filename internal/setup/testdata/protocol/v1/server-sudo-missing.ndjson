@@ -1,0 +1,9 @@
+{"type":"hello","schema":1,"swbctl":"0.2.0","command":"setup server"}
+{"type":"plan","steps":[{"id":"connect","title":"Connecting over SSH"},{"id":"copy","title":"Copying the setup"},{"id":"os","title":"Checking the system"},{"id":"git","title":"git"},{"id":"docker","title":"Docker"},{"id":"docker-access","title":"Docker access"},{"id":"tailscale","title":"Tailscale","network":"tailscale"},{"id":"linger","title":"Staying up after logout"},{"id":"install","title":"Installing Switchboard"},{"id":"publish","title":"Making it reachable"},{"id":"tailscale-autoupdate","title":"Keeping Tailscale up to date"}]}
+{"type":"step","id":"connect","state":"run","text":""}
+{"type":"step","id":"connect","state":"ok","text":"me@box"}
+{"type":"step","id":"copy","state":"run","text":""}
+{"type":"step","id":"copy","state":"ok","text":""}
+{"type":"step","id":"os","state":"ok","text":"Linux"}
+{"type":"need","what":"sudo","flag":"--sudo-stdin","kind":"secret","title":"Password for sudo on me@box","help":"It is sent to that computer over SSH for this setup and not kept."}
+{"type":"error","message":"swbctl setup server: me@box needs the sudo password and there is no terminal to ask on: pass --sudo-stdin (one line on stdin)","resumable":true,"command":"swbctl setup server me@box --network tailscale","code":10}

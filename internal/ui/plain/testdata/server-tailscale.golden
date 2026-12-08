@@ -1,0 +1,32 @@
+Setting up: 11 steps.
+[run]  Connecting over SSH
+[ok]   Connecting over SSH: me@box
+[run]  Copying the setup
+[ok]   Copying the setup
+[run]  Checking the system
+[ok]   Checking the system: Linux, x86_64
+[skip] git: git and curl are there
+[skip] Docker: Docker is there
+[skip] Docker access: me can use Docker
+[run]  Tailscale
+[run]  Tailscale: Sign this computer into your tailnet (a browser tab opens)
+Approve this computer in your browser:
+  https://login.tailscale.com/a/1a2b3c4d5e6f
+[ok]   Tailscale: On the tailnet as box
+[ok]   Staying up after logout: On
+[run]  Installing Switchboard
+[ok]   Installing Switchboard: Running 0.2.0
+[run]  Making it reachable: Publishing it on your tailnet
+[ok]   Making it reachable: https://box.tail1234.ts.net (tailnet only)
+[run]  Keeping Tailscale up to date
+[ok]   Keeping Tailscale up to date: On: tailscaled keeps itself up to date
+Switchboard is ready: https://box.tail1234.ts.net (tailscale)
+Next:
+  Use it from this terminal:
+    export SB_ADDR=https://box.tail1234.ts.net
+  Add an AI provider (it asks for the key):
+    swbctl provider add <name> --kind anthropic|openai|google|openrouter
+  Add a machine to run agents' chats:
+    swbctl setup machine <ssh-target>
+  Or open it in the Switchboard app, on your computer or Android
+Done.

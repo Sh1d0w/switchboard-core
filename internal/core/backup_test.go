@@ -20,7 +20,7 @@ import (
 	"switchboard/internal/store"
 )
 
-// plane is a control plane as switchboardd sets one up: a data dir with switchboard.db and
+// plane is a control plane as swbctl serve sets one up: a data dir with switchboard.db and
 // vault.key.
 func plane(t *testing.T, dir string) (*Engine, *store.Store) {
 	t.Helper()

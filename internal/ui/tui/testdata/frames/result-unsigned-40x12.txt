@@ -1,0 +1,12 @@
+  ◆ Switchboard setup        took 3:40
+
+  ✓ Switchboard is ready
+
+    Address  https://box.tail1234.ts.net
+    Reach    Your own devices, on your …
+
+  ! A few things to add later
+      No release signature for the
+      server's swbctl (0.2.0): release
+
+  enter finish   c copy the address

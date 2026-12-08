@@ -1,0 +1,12 @@
+  ◆ Switchboard setup
+  Step 2 of 4 · Computer
+
+  Which computer?
+  Its SSH address, like me@box or a
+  name from your SSH config. Your own
+  SSH keys are used.
+
+  ❯ me@box;id                         
+
+  ✗ Enter the computer's SSH address,
+  enter continue   → complete   ctrl+c …

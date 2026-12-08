@@ -63,7 +63,7 @@ func TestRestoredServerLeavesTheOriginalsContainers(t *testing.T) {
 	if b.instance == a.instance || b.hostLabel() == a.hostLabel() {
 		t.Fatalf("the restored server has the original's instance id %s", a.instance)
 	}
-	b.AfterRestore() // as switchboardd does on its first start
+	b.AfterRestore() // as swbctl serve does on its first start
 	b.Restore()
 	fake.update(func(s *fakeState) { // the base image the lean main chat runs on
 		s.Images = append(s.Images, fakeImage{Ref: b.images.BaseTag(), Labels: map[string]string{"switchboard": "1"}})

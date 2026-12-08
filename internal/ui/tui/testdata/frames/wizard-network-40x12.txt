@@ -1,0 +1,12 @@
+  ◆ Switchboard setup
+  Step 3 of 4 · Network
+
+  Who should be able to reach it?
+
+    Tailscale
+  ❯ Headscale
+    A mesh you run
+    This computer only
+
+
+  ↑/↓ move   enter choose   ctrl+c quit

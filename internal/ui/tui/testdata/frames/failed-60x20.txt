@@ -1,0 +1,20 @@
+
+  ◆ Switchboard setup                                 0:52
+
+  ✓ 4 steps done
+  ✗ Docker
+  · Docker access
+  · Tailscale
+  · Staying up after logout
+  · Installing Switchboard
+  · 2 more to go
+
+  ✗ It stopped at Docker
+    Docker's installer failed (see: curl -fsSL
+    https://get.docker.com | sudo sh).
+
+  Nothing was removed. When you're ready, run the same
+  command to continue:
+  $ swbctl setup server me@box --network tailscale
+
+  enter close  ·  c copy the command

@@ -1,0 +1,12 @@
+  ◆ Switchboard setup             0:52
+
+  · Docker access
+
+  Waiting for a signature
+  Tailnet Lock is on: the new computer
+  can't reach anything until one of
+  your signing devices signs it. On a
+  signing device, run:
+  $ tailscale lock s…dcdcdcdcdcdcdcdcd
+
+  s sign   c copy   ctrl+c stop

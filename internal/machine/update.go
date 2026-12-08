@@ -1,9 +1,7 @@
 package machine
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"io"
 	"log"
@@ -11,74 +9,118 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
+
+	"switchboard/internal/core"
+	"switchboard/internal/release"
 )
 
-// update replaces this binary with the control plane's (they must match) and restarts.
+// update replaces this binary with the control plane's (they must match) and restarts. Both
+// are swbctl, the whole product in one file: the control plane serves the program it runs
+// (GET /machine/v1/binary), which is checked, renamed over this one and re-exec'd with the same
+// command line (os.Args: swbctl machine serve …), so the CLI on this computer moves with it.
+//
+// A machine that isn't a development build (release.IsDevBuild) runs it only as a signed
+// release: the control plane serves its release's manifest and signature too
+// (GET /machine/v1/binary.sig), and the binary must be that release's for this CPU
+// (release.CheckFollow), checked before it is run at all. There is no version floor here: the
+// machine follows its control plane's build, older too; the control plane has its own floor.
 func (a *Agent) update(ctx context.Context) error {
-	exe, err := os.Executable()
+	exe, err := selfExe()
 	if err != nil {
 		return err
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
-	req, err := http.NewRequestWithContext(ctx, "GET", a.Server+"/machine/v1/binary", nil)
+	body, err := a.download(ctx, "/machine/v1/binary", true)
 	if err != nil {
 		return err
+	}
+	defer body.Close()
+	// a fresh file of its own beside this one (never a predictable name), hashed as written
+	st, err := release.Stage(filepath.Dir(exe), "."+filepath.Base(exe)+".*.new", body, release.MaxBinary)
+	if err != nil {
+		return fmt.Errorf("can't update %s: %v", exe, err)
+	}
+	defer st.Remove() // (gone once placed)
+	if own, _, err := release.FileSHA256(runningSelf()); err == nil && own == st.SHA256 {
+		// the control plane serves this very binary, yet says the versions differ
+		return fmt.Errorf("the control plane's binary is this one; restart the control plane")
+	}
+	var sig []byte
+	if sb, err := a.download(ctx, "/machine/v1/binary.sig", false); err == nil {
+		sig, err = io.ReadAll(io.LimitReader(sb, release.MaxUpdateSig+1))
+		sb.Close()
+		if err != nil || len(sig) > release.MaxUpdateSig {
+			sig = nil
+		}
+	}
+	signed, err := release.CheckFollow(core.Build, st.SHA256, st.Size, runtime.GOARCH, sig)
+	if err != nil {
+		return fmt.Errorf("not taking the control plane's binary: %v", err)
+	}
+	if signed == "" && sig != nil {
+		// a development machine checks nothing; it keeps the signature only if it is the
+		// binary's
+		if _, err := release.CheckSigned(st.SHA256, st.Size, runtime.GOARCH, sig); err != nil {
+			sig = nil
+		}
+	}
+	// it must run here, and be what was signed, before it replaces this one
+	if err := st.Executable(); err != nil {
+		return err
+	}
+	vctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	out, err := exec.CommandContext(vctx, st.Path, "version").Output()
+	cancel()
+	if err != nil {
+		return fmt.Errorf("the control plane's binary doesn't run here: %v", err)
+	}
+	got := strings.TrimSpace(string(out))
+	if signed != "" && got != signed {
+		return fmt.Errorf("the control plane's binary says it is %s, and its signature is release %s's", got, signed)
+	}
+	log.Printf("updating to %s", got)
+	// placed with the signature just checked beside it (swbctl.sig), and the build running now
+	// kept as swbctl.old with its own (review N5): the same files as on a server, to go back to
+	// by hand
+	self := runningSelf()
+	r := release.Replace{Exe: exe, Running: self, RunningSig: release.SigFor(self, exe, runtime.GOARCH)}
+	if err := r.Do(st.Path, st.SHA256, st.Size, sig); err != nil {
+		return err
+	}
+	log.Printf("updated to the control plane's version; restarting")
+	st.Remove() // (deferred calls don't run across the exec)
+	return execSelf(exe, os.Args, os.Environ())
+}
+
+// This program's file, what it runs, and its re-exec (tests replace them).
+var (
+	selfExe     = os.Executable
+	runningSelf = release.RunningBinary
+	execSelf    = syscall.Exec
+)
+
+// download GETs a machine route of the control plane with this machine's token. A 404 is an
+// error too (required or not: optional only changes the message).
+func (a *Agent) download(ctx context.Context, path string, required bool) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", a.Server+path, nil)
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+a.Token)
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("downloading the control plane's version: HTTP %d", resp.StatusCode)
-	}
-	tmp := exe + ".new"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
-	if err != nil {
-		return fmt.Errorf("can't update %s: %v", exe, err)
-	}
-	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, h), resp.Body)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil && bytes.Equal(h.Sum(nil), fileHash(exe)) {
-		// the control plane serves this very binary, yet says the versions differ
-		err = fmt.Errorf("the control plane's binary is this one; restart the control plane")
-	}
-	if err == nil { // it must run here before it replaces this one
-		vctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		if out, verr := exec.CommandContext(vctx, tmp, "version").Output(); verr != nil {
-			err = fmt.Errorf("the control plane's binary doesn't run here: %v", verr)
-		} else {
-			log.Printf("updating to %s", strings.TrimSpace(string(out)))
+		resp.Body.Close()
+		if !required && resp.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("%s: none", path)
 		}
-		cancel()
+		return nil, fmt.Errorf("downloading the control plane's version (%s): HTTP %d", path, resp.StatusCode)
 	}
-	if err == nil {
-		err = os.Rename(tmp, exe)
-	}
-	if err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	log.Printf("updated to the control plane's version; restarting")
-	return syscall.Exec(exe, os.Args, os.Environ())
-}
-
-func fileHash(path string) []byte {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return nil
-	}
-	return h.Sum(nil)
+	return resp.Body, nil
 }

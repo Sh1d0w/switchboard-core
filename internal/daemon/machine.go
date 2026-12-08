@@ -1,0 +1,99 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"switchboard/internal/machine"
+)
+
+// machineFlags are `swbctl machine serve|uninstall`'s -data and -run.
+func machineFlags(name string) (*flag.FlagSet, *string, *string) {
+	fs := flag.NewFlagSet("machine "+name, flag.ExitOnError)
+	home, _ := os.UserHomeDir()
+	dataDefault := filepath.Join(home, ".local", "share", "switchboard-machine")
+	if x := os.Getenv("XDG_DATA_HOME"); x != "" {
+		dataDefault = filepath.Join(x, "switchboard-machine")
+	}
+	runDefault := filepath.Join(os.TempDir(), "sbm-"+strconv.Itoa(os.Getuid()))
+	if x := os.Getenv("XDG_RUNTIME_DIR"); x != "" {
+		runDefault = filepath.Join(x, "sbm")
+	}
+	data := fs.String("data", dataDefault, "data directory (repositories, chat workspaces)")
+	run := fs.String("run", runDefault, "runtime directory for sockets and secrets (tmpfs, short path)")
+	return fs, data, run
+}
+
+// MachineServe is `swbctl machine serve`: this computer as one of a control plane's machines.
+// SB_SERVER (the control plane's address) and SB_TOKEN (this machine's token) come from the
+// environment, as the installer writes them (SB_PLAIN_OK=1: plain HTTP is fine). It returns
+// machine.ErrRemoved when the control plane removed this machine (exit 3: the service doesn't
+// restart on it). A self-update re-execs the new binary with os.Args and doesn't return.
+func MachineServe(args []string) error {
+	fs, data, run := machineFlags("serve")
+	_ = fs.Parse(args)
+	if fs.NArg() > 0 {
+		return usageErr("swbctl machine serve takes -data and -run only, not %q", fs.Arg(0))
+	}
+	if len(filepath.Join(*run, "t", "t0123456789", "egress.sock")) > 100 {
+		return fmt.Errorf("runtime dir %q is too long for unix sockets; pass a shorter -run", *run)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	a := &machine.Agent{Server: os.Getenv("SB_SERVER"), Token: os.Getenv("SB_TOKEN"), DataDir: *data, RunDir: *run, PlainOK: os.Getenv("SB_PLAIN_OK") == "1"}
+	err := a.Run(ctx)
+	if errors.Is(err, machine.ErrRemoved) {
+		log.Print(err)
+	}
+	return err
+}
+
+// MachineCheck is `swbctl machine check`: can this computer reach SB_SERVER as the machine
+// service would.
+func MachineCheck(args []string) error {
+	if len(args) > 0 {
+		return usageErr("swbctl machine check takes no arguments (it reads SB_SERVER and SB_PLAIN_OK)")
+	}
+	msg, err := machine.CheckServer(strings.TrimRight(os.Getenv("SB_SERVER"), "/"), os.Getenv("SB_PLAIN_OK") == "1")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(Stdout, msg)
+	return nil
+}
+
+// MachineUninstall is `swbctl machine uninstall`: it stops the machine service and removes what
+// Switchboard put on this computer as a machine (machine.Uninstall), for a machine whose control
+// plane is gone. Removing it in the app does the same by itself.
+func MachineUninstall(args []string) error {
+	fs, data, run := machineFlags("uninstall")
+	_ = fs.Parse(args)
+	if fs.NArg() > 0 {
+		return usageErr("swbctl machine uninstall takes -data and -run only, not %q", fs.Arg(0))
+	}
+	if out, err := exec.Command("systemctl", "--user", "stop", "switchboard-machine").CombinedOutput(); err != nil {
+		if s := strings.TrimSpace(string(out)); !strings.Contains(s, "not loaded") && !strings.Contains(s, "not found") {
+			// (uninstalling under a running machine service would race it)
+			return fmt.Errorf("couldn't stop the service switchboard-machine, so nothing was removed: %v: %s", err, s)
+		}
+	}
+	done, err := machine.Uninstall(context.Background(), *data, *run)
+	for _, d := range done {
+		fmt.Fprintln(Stdout, d)
+	}
+	if err != nil {
+		return fmt.Errorf("left behind:\n%v\nRun it again once that's fixed (as a user who can use Docker)", err)
+	}
+	fmt.Fprintln(Stdout, "Done: Switchboard is gone from this computer (Docker and the network were left as they were).")
+	return nil
+}

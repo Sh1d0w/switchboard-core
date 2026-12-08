@@ -1,0 +1,12 @@
+  ◆ Switchboard setup
+  Step 1 of 4 · Where
+
+  What would you like to set up?
+
+  ❯ Switchboard on this computer
+    Switchboard on another computer
+    A machine for my server
+
+
+
+  ↑/↓ move   enter choose   ctrl+c quit

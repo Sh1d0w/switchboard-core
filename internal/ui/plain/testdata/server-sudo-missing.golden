@@ -1,0 +1,9 @@
+Setting up: 11 steps.
+[run]  Connecting over SSH
+[ok]   Connecting over SSH: me@box
+[run]  Copying the setup
+[ok]   Copying the setup
+[ok]   Checking the system: Linux
+Error: swbctl setup server: me@box needs the sudo password and there is no terminal to ask on: pass --sudo-stdin (one line on stdin)
+Nothing was removed. Run the same command again to continue:
+  swbctl setup server me@box --network tailscale

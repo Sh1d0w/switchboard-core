@@ -1,0 +1,264 @@
+// Package daemon is swbctl's long-running and on-this-computer verbs: `swbctl serve` (the
+// control plane, which also runs chats on this computer), `swbctl machine serve|check|uninstall`
+// (this computer as one of a control plane's machines), `swbctl restore`, `swbctl backup-reset`
+// and `swbctl network check`. internal/cli registers them; nothing here imports it.
+package daemon
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"switchboard/internal/api"
+	"switchboard/internal/core"
+	"switchboard/internal/listen"
+	"switchboard/internal/release"
+	"switchboard/internal/store"
+)
+
+// Serve is `swbctl serve [flags]`: the control plane, which also runs chats on this computer.
+// It returns when the server stops; an update's restart re-execs the installed binary with
+// the same command line (os.Args, so `swbctl serve …` again) and doesn't return.
+func Serve(args []string) error {
+	runDefault := filepath.Join(os.TempDir(), "switchboard-"+strconv.Itoa(os.Getuid()))
+	if x := os.Getenv("XDG_RUNTIME_DIR"); x != "" {
+		runDefault = filepath.Join(x, "switchboard")
+	}
+
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	var nf netFlags
+	nf.register(fs)
+	addr := &nf.addr
+	data := fs.String("data", dataDefault(), "data directory")
+	run := fs.String("run", runDefault, "runtime directory for sockets (tmpfs, short path)")
+	repo := fs.String("repo", "", "use runner/ and images/ from this Switchboard checkout instead of the built-in ones (development)")
+	idle := fs.Duration("idle-stop", 30*time.Minute, "stop chat containers idle this long")
+	_ = fs.Parse(args)
+	if fs.NArg() > 0 {
+		return usageErr("swbctl serve takes flags only (swbctl serve -h), not %q", fs.Arg(0))
+	}
+
+	// The control plane and this computer's machine daemon run in one process. It always
+	// listens on loopback; network.go adds the rest.
+	nw, err := nf.network()
+	if err != nil {
+		return err
+	}
+	var srv *http.Server
+	var mesh *listen.Mesh
+	if len(nf.specs) > 0 { // mesh listeners: refused now if unsafe, before anything starts
+		if err := listen.Precheck(nf.specs, nf.allow); err != nil {
+			return err
+		}
+		mesh = listen.NewMesh(nf.specs, nf.allow, func(l net.Listener) { _ = srv.Serve(l) })
+		nw.Mesh = mesh
+		core.DenyNets(mesh.Denied) // agents may not reach the mesh
+	}
+	unlock, err := core.LockDataDir(*data) // (before a restore is put in place)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// a restore the app prepared (on this new, empty server) goes in place before anything opens
+	if done, aside, err := core.FinishPendingRestore(*data); err != nil {
+		return fmt.Errorf("putting the restored backup in place: %v", err)
+	} else if done {
+		log.Printf("restored from a backup (the data from before is in %s)", aside)
+	}
+	if err := os.MkdirAll(*data, 0o700); err != nil {
+		return err
+	}
+	runnerDir, imagesDir, err := core.WriteAssets(filepath.Join(*data, "assets"))
+	if err != nil {
+		return err
+	}
+	if *repo != "" {
+		if _, err := os.Stat(filepath.Join(*repo, "runner", "main.ts")); err != nil {
+			return fmt.Errorf("runner not found under %s", *repo)
+		}
+		runnerDir, imagesDir = filepath.Join(*repo, "runner"), filepath.Join(*repo, "images")
+	}
+	if len(filepath.Join(*run, "t", "t0123456789", "egress.sock")) > 100 {
+		return fmt.Errorf("runtime dir %q is too long for unix sockets; pass a shorter -run", *run)
+	}
+	_ = os.Remove(filepath.Join(*data, "token")) // from when the API took one
+	st, err := store.Open(filepath.Join(*data, "switchboard.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	// Keys and secrets are encrypted with a key kept outside the database file.
+	vaultKey, err := store.LoadVaultKey(filepath.Join(*data, "vault.key"))
+	if err != nil {
+		return err
+	}
+	if err := st.UseVaultKey(vaultKey); err != nil {
+		return err
+	}
+	eng, err := core.New(core.Config{
+		DataDir: *data, RunDir: *run,
+		RunnerDir: runnerDir, ImagesDir: imagesDir,
+		UID: os.Getuid(), GID: os.Getgid(),
+	}, st)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	eng.AfterRestore()
+	eng.Restore()
+	go eng.StartWebSearch() // the built-in SearXNG, when it's in use
+	go eng.Reconcile(ctx, *idle)
+	go eng.RunAutomations(ctx)
+	go eng.RunMemoryTidies(ctx)
+	go eng.RunMcpKeepAlive(ctx) // connected tools' sign-ins, renewed weekly
+	// usage samples for placing new chats, while there's a choice of machines
+	go eng.SampleMachines(ctx)
+	// backups run only once the user turned them on
+	go eng.RunBackups(ctx)
+	go eng.RefreshEffortsOnce(ctx) // models stored before effort levels were read get them
+	eng.TestUntestedModels()       // self-hosted models never tested (in the background)
+	go func() {                    // build the base image early so the first chat starts fast
+		bctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+		defer cancel()
+		if _, _, err := eng.EnsureBaseImage(bctx, func(s string) { log.Print(strings.TrimSpace(tailLines(s, 3))) }); err != nil {
+			log.Printf("base image: %v", err)
+		}
+	}()
+
+	// An update restarts the server: it stops as on SIGTERM (chats keep running), then runs
+	// what's installed now in its place.
+	var restarting atomic.Bool
+	restart := func() { restarting.Store(true); stop() }
+	srv = &http.Server{Handler: nw.HostGuard(api.NewWithNetwork(eng, nw, restart)), ReadHeaderTimeout: 10 * time.Second}
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return err
+	}
+	if mesh != nil {
+		if err := mesh.Start(); err != nil {
+			return err
+		}
+		go mesh.Run(ctx) // checks the interfaces again every 30 seconds
+	}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	log.Printf("switchboard %s listening on http://%s (data %s)", core.Build, *addr, *data)
+	log.Printf("updates: %s", release.UpdateMode(core.Build))
+	go warnUnsigned()
+	go passTrial(ctx, "http://"+ln.Addr().String())
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	<-stopped // requests in flight finish (5 seconds at most)
+	log.Print("stopped (chat containers keep running and reconnect on next start)")
+	// eng.Close (stop background work, wait for it, close the chats' sockets) isn't called
+	// here on purpose: it waits for every background job, and some (a container start, a
+	// workspace check, git on a slow remote) take minutes or don't stop with their context,
+	// so a stop or an update's restart could hang. Exiting ends them as it always has; the
+	// containers reconnect on the next start. Wire it in only with a bound on the wait.
+	if restarting.Load() {
+		exe, err := os.Executable()
+		if err == nil {
+			exe, err = filepath.EvalSymlinks(exe)
+		}
+		if err == nil {
+			st.Close()
+			log.Printf("restarting %s", exe)
+			// the whole command line (swbctl serve -addr …), not only serve's flags
+			err = syscall.Exec(exe, os.Args, os.Environ())
+		}
+		return fmt.Errorf("restart: %v", err)
+	}
+	return nil
+}
+
+func tailLines(s string, n int) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// passTrial: once this server answers its own /health, an update to this build that was on
+// trial has passed (release.PassTrial): the build it replaced becomes swbctl.old, the last
+// known-good one. A server that never answers leaves the trial open, and swbctl.prev in place
+// to go back to by hand (docs/site/how-to/update.md, "Going back").
+func passTrial(ctx context.Context, base string) {
+	exe, err := os.Executable()
+	if err == nil {
+		exe, err = filepath.EvalSymlinks(exe)
+	}
+	if err != nil {
+		return
+	}
+	if _, err := os.Stat(exe + ".trial"); err != nil {
+		return // no update on trial
+	}
+	// until it passes or the server stops (an open trial refuses the next update, so this keeps
+	// trying: every second for a minute, then every 30 seconds), also when ending it failed
+	c := &http.Client{Timeout: 5 * time.Second}
+	for i := 0; ctx.Err() == nil; i++ {
+		if resp, err := c.Get(base + "/api/v1/health"); err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				passed, err := release.PassTrial(exe, core.Build)
+				if err == nil {
+					if passed {
+						log.Printf("update: %s answers /health: the build before it is kept as %s.old", core.Build, filepath.Base(exe))
+					}
+					return
+				}
+				log.Printf("update: ending the trial of %s: %v", core.Build, err)
+			}
+		}
+		wait := time.Second
+		if i >= 60 {
+			wait = 30 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+		}
+	}
+}
+
+// warnUnsigned: a server that isn't a development build serves its machines the release's
+// signature kept beside its binary (GET /machine/v1/binary.sig); without one, machines that
+// aren't development builds won't follow it. Said once at startup (hashing the binary takes a
+// moment, so not in the way of serving).
+func warnUnsigned() {
+	if release.IsDevBuild(core.Build) {
+		return
+	}
+	exe, err := os.Executable()
+	if err == nil {
+		exe, err = filepath.EvalSymlinks(exe)
+	}
+	if err != nil {
+		return
+	}
+	if release.SigFor(release.RunningBinary(), exe, runtime.GOARCH) == nil {
+		log.Printf("updates: no release signature for this build beside %s (%s.sig): machines that aren't development builds won't take it; put release %s's swbctl.sig there (docs: Update the server and app, \"By hand\")", exe, filepath.Base(exe), core.Build)
+	}
+}

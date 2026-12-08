@@ -28,7 +28,7 @@ func between(t *testing.T, script, from, to string) string {
 // run on a signing device, and gives up after its tries. (The machine installer has no wait: a
 // computer held back can't download it.)
 func TestTailnetLockWait(t *testing.T) {
-	b, err := os.ReadFile("../../scripts/setup-host.sh")
+	b, err := os.ReadFile("../setup/setup-host.sh")
 	if err != nil {
 		t.Fatal(err)
 	}

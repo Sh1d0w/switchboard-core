@@ -1,0 +1,259 @@
+package cli
+
+import (
+	"bufio"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func projectFlags(fs *flag.FlagSet) (bootstrap, hook, model, network, allow *string, env, repos *multi) {
+	bootstrap = fs.String("bootstrap-file", "", "")
+	hook = fs.String("start-hook-file", "", "")
+	model = fs.String("model", "", "")
+	network = fs.String("network", "", "")
+	allow = fs.String("allow", "", "")
+	env, repos = &multi{}, &multi{}
+	fs.Var(env, "env", "")
+	fs.Var(repos, "repo", "")
+	fs.Var(&multi{}, "machine-label", "")
+	fs.String("fallback-model", "", "")
+	fs.String("agent-model", "", "")
+	fs.String("advisor", "", "")
+	return
+}
+
+func projectBody(fs *flag.FlagSet, bootstrap, hook, model, network, allow *string, env, repos *multi) (map[string]any, error) {
+	body := map[string]any{}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	readFile := func(p string) (string, error) {
+		b, err := os.ReadFile(p)
+		return string(b), err
+	}
+	if set["bootstrap-file"] {
+		s, err := readFile(*bootstrap)
+		if err != nil {
+			return nil, err
+		}
+		body["bootstrap"] = s
+	}
+	if set["start-hook-file"] {
+		s, err := readFile(*hook)
+		if err != nil {
+			return nil, err
+		}
+		body["start_hook"] = s
+	}
+	if set["model"] {
+		body["default_model"] = *model
+	}
+	if set["network"] {
+		body["network"] = *network
+	}
+	if set["fallback-model"] {
+		body["fallback_model"] = fs.Lookup("fallback-model").Value.String()
+	}
+	if set["agent-model"] {
+		body["default_agent_model"] = fs.Lookup("agent-model").Value.String()
+	}
+	if set["advisor"] { // a model id, off, or default (the server's)
+		v := fs.Lookup("advisor").Value.String()
+		if v == "default" {
+			v = ""
+		}
+		body["advisor"] = v
+	}
+	if set["machine-label"] {
+		body["machine_labels"] = []string(*fs.Lookup("machine-label").Value.(*multi))
+	}
+	if set["allow"] {
+		var list []string
+		for _, a := range strings.Split(*allow, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				list = append(list, a)
+			}
+		}
+		body["allow"] = list
+	}
+	if len(*env) > 0 {
+		m := map[string]string{}
+		for _, kv := range *env {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				return nil, fmt.Errorf("--env wants K=V, got %q", kv)
+			}
+			m[k] = v
+		}
+		body["env"] = m
+	}
+	if len(*repos) > 0 {
+		var list []map[string]string
+		for _, r := range *repos {
+			name, url, ok := strings.Cut(r, "=")
+			if !ok {
+				name, url = strings.TrimSuffix(filepath.Base(r), ".git"), r
+			}
+			list = append(list, map[string]string{"name": name, "url": url})
+		}
+		body["repos"] = list
+	}
+	return body, nil
+}
+
+func projectCmd(args []string) error {
+	if len(args) == 0 {
+		return usagef("usage: swbctl project create|list|show|set|secret|build|rm")
+	}
+	sub, args := args[0], args[1:]
+	switch sub {
+	case "mcp":
+		return projectMcpCmd(args)
+	case "rm":
+		if err := need(args, 1, "project rm <id>   (deletes it with everything in it)"); err != nil {
+			return err
+		}
+		return call("DELETE", "/projects/"+args[0], nil, nil)
+	case "create", "set":
+		fs := flag.NewFlagSet("project", flag.ExitOnError)
+		b, h, m, n, a, env, repos := projectFlags(fs)
+		pos := parse(fs, args)
+		if err := need(pos, 1, "project "+sub+" <name|id> [flags]"); err != nil {
+			return err
+		}
+		body, err := projectBody(fs, b, h, m, n, a, env, repos)
+		if err != nil {
+			return err
+		}
+		var p map[string]any
+		if sub == "create" {
+			body["name"] = strings.Join(pos, " ")
+			if err := call("POST", "/projects", body, &p); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmdOut, p["id"])
+			return nil
+		}
+		if err := call("PATCH", "/projects/"+pos[0], body, &p); err != nil {
+			return err
+		}
+		fmt.Fprintln(cmdOut, "updated", p["id"])
+		return nil
+	case "list":
+		var ps []map[string]any
+		if err := call("GET", "/projects", nil, &ps); err != nil {
+			return err
+		}
+		for _, p := range ps {
+			fmt.Fprintf(cmdOut, "%v  %-24v  model=%v  network=%v  image=%v\n", p["id"], p["name"], p["default_model"], p["network"], p["build_status"])
+		}
+		return nil
+	case "show":
+		if err := need(args, 1, "project show <id>"); err != nil {
+			return err
+		}
+		var r map[string]any
+		if err := call("GET", "/projects/"+args[0], nil, &r); err != nil {
+			return err
+		}
+		printJSON(r)
+		return nil
+	case "secret":
+		fs := flag.NewFlagSet("secret", flag.ExitOnError)
+		scope := fs.String("scope", "chat", "")
+		valueStdin := fs.Bool("value-stdin", false, "read the value from all of stdin (several lines are fine)")
+		pos := parse(fs, args)
+		if err := need(pos, 2, "project secret <id> <NAME> [--value-stdin] [--scope chat|start|build]"); err != nil {
+			return err
+		}
+		if len(pos) > 3 {
+			return usagef("usage: swbctl project secret <id> <NAME> [--value-stdin] [--scope chat|start|build]")
+		}
+		given := ""
+		if len(pos) == 3 { // (the value as an argument: still taken, for scripts)
+			given = pos[2]
+		}
+		value, asked, err := secretArg("--value", given, *valueStdin, "Value of "+pos[1]+": ")
+		if err != nil {
+			return err
+		}
+		if !asked || value == "" {
+			return usagef("no value for %s: run it on a terminal to be asked, or pass it on stdin with --value-stdin", pos[1])
+		}
+		return call("PUT", "/projects/"+pos[0]+"/secrets/"+pos[1], map[string]string{"value": value, "scope": *scope}, nil)
+	case "cache-clear":
+		if err := need(args, 1, "project cache-clear <id>"); err != nil {
+			return err
+		}
+		if err := call("DELETE", "/projects/"+args[0]+"/cache", nil, nil); err != nil {
+			return err
+		}
+		fmt.Fprintln(cmdOut, "package caches emptied")
+		return nil
+	case "build":
+		fs := flag.NewFlagSet("build", flag.ExitOnError)
+		force := fs.Bool("force", false, "")
+		pos := parse(fs, args)
+		if err := need(pos, 1, "project build <id>"); err != nil {
+			return err
+		}
+		q := ""
+		if *force {
+			q = "?force=1"
+		}
+		since := lastEventID(pos[0])
+		var r map[string]string
+		if err := call("POST", "/projects/"+pos[0]+"/build"+q, nil, &r); err != nil {
+			return err
+		}
+		if r["status"] == "ready" {
+			fmt.Fprintln(cmdOut, "image ready (up to date, nothing to build)")
+			return nil
+		}
+		return followBuild(pos[0], since)
+	}
+	return usagef("unknown project command %q", sub)
+}
+
+func followBuild(projectID string, since int64) error {
+	resp, err := stream(projectID, since)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	deadline := time.Now().Add(2 * time.Second)
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			if time.Now().After(deadline) && strings.HasPrefix(line, ": ping") {
+				var r map[string]any
+				if call("GET", "/projects/"+projectID, nil, &r) == nil {
+					if p, _ := r["project"].(map[string]any); p["build_status"] == "ready" {
+						fmt.Fprintln(cmdOut, "image ready:", p["image"])
+						return nil
+					}
+				}
+			}
+			continue
+		}
+		var e event
+		if json.Unmarshal([]byte(line[6:]), &e) != nil {
+			continue
+		}
+		render(e, true)
+		if e.Type == "build" {
+			var p map[string]any
+			_ = json.Unmarshal(e.Payload, &p)
+			if p["status"] == "ready" || p["status"] == "failed" {
+				return nil
+			}
+		}
+	}
+	return sc.Err()
+}

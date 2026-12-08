@@ -1,0 +1,6 @@
+Setting up: 11 steps.
+[run]  Connecting over SSH
+[fail] Connecting over SSH
+Error: Couldn't connect to me@box: ssh: connect to host box port 22: Connection refused.
+Nothing was removed. Run the same command again to continue:
+  swbctl setup server me@box --network tailscale

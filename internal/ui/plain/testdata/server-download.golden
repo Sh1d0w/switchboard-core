@@ -1,0 +1,35 @@
+Setting up: 10 steps.
+[run]  Connecting over SSH
+[ok]   Connecting over SSH: me@box
+[run]  Copying the setup
+Downloading: 0% (0 bytes of 12 MB)
+Downloading: 30% (4 MB of 12 MB)
+Downloading: 70% (9 MB of 12 MB)
+Downloading: 100% (12 MB of 12 MB)
+[ok]   Copying the setup
+[run]  Checking the system
+[ok]   Checking the system: Linux, x86_64
+[run]  git
+[skip] git: git and curl are there
+[run]  Docker
+[skip] Docker: Docker is there
+[run]  Docker access: Docker access for me
+[skip] Docker access: me can use Docker
+[skip] Network: This computer only: reach it over an SSH tunnel
+[run]  Staying up after logout
+[ok]   Staying up after logout: On
+[run]  Installing Switchboard
+[ok]   Installing Switchboard: Running 0.2.0
+[skip] This computer only: This computer only (127.0.0.1:7777): connect through an SSH tunnel
+[ok]   Installing Switchboard: Running 0.2.0
+       note: No release signature for the server's swbctl (0.2.0): release 0.2.0 not found. Machines that aren't development builds won't follow this server until its release's swbctl.sig is beside it. If it is a release, run `swbctl release fetch --version 0.2.0`, then copy ~/.cache/switchboard/releases/0.2.0/swbctl.sig to ~/.local/bin/swbctl.sig on me@box (no restart needed).
+Switchboard is ready: http://127.0.0.1:7777 (local)
+Next:
+  Reach it through an SSH tunnel:
+    ssh -N -L 7777:127.0.0.1:7777 me@box
+  Add an AI provider (it asks for the key):
+    swbctl provider add <name> --kind anthropic|openai|google|openrouter
+  Add a machine to run agents' chats:
+    swbctl setup machine <ssh-target>
+  Or open it in the Switchboard app, on your computer or Android
+Done.

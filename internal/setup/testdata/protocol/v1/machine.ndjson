@@ -1,0 +1,13 @@
+{"type":"hello","schema":1,"swbctl":"0.2.0","command":"setup machine"}
+{"type":"plan","steps":[{"id":"connect","title":"Connecting over SSH"},{"id":"copy","title":"Copying the setup"},{"id":"os","title":"Checking the system"},{"id":"git","title":"git"},{"id":"docker","title":"Docker"},{"id":"docker-access","title":"Docker access"},{"id":"tailscale","title":"Tailscale","network":"tailscale"},{"id":"linger","title":"Staying up after logout"},{"id":"agent","title":"Joining your server"},{"id":"tailscale-autoupdate","title":"Keeping Tailscale up to date"}]}
+{"type":"step","id":"connect","state":"run","text":""}
+{"type":"step","id":"connect","state":"ok","text":"pool-1"}
+{"type":"step","id":"copy","state":"run","text":""}
+{"type":"step","id":"copy","state":"ok","text":""}
+{"type":"step","id":"os","state":"ok","text":"Linux, x86_64"}
+{"type":"step","id":"tailscale","state":"ok","text":"On the tailnet as pool-1"}
+{"type":"step","id":"agent","state":"run","text":"Joining your server"}
+{"type":"step","id":"agent","state":"ok","text":"Connected to https://box.tail1234.ts.net"}
+{"type":"step","id":"tailscale-autoupdate","state":"skip","text":"Not here (no permission): update it from the tailnet console, or by hand: sudo tailscale update --yes"}
+{"type":"result","next":[{"title":"It shows up in your server's Settings > Machines within a few seconds","command":"swbctl machine list"}]}
+{"type":"done"}

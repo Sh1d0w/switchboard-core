@@ -1,0 +1,20 @@
+
+  ◆ Switchboard setup                                 0:52
+
+  ✓ 5 steps done
+  · Docker access
+  ⠋ Tailscale                     Tailnet Lock is on… 0:00
+  · 4 more to go
+
+  Waiting for a signature
+  Tailnet Lock is on: the new computer can't reach
+  anything until one of your signing devices signs it. On
+  a signing device, run:
+  $ tailscale lock sign nodeke…dcdcdcdcdcdcdcdcdcdcdcdcdcd
+
+  This computer is one of your signing devices and sees it
+  waiting as box (100.64.0.7).
+  Press s to sign it from here, only if that's the
+  computer you're setting up.
+
+  s sign from here  ·  c copy command  ·  ctrl+c stop

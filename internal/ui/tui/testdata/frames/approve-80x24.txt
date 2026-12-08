@@ -1,0 +1,24 @@
+
+  ◆ Switchboard setup                                                     0:52
+
+  ⠋ Tailscale                     Sign this computer into your tailnet    0:00
+  · 4 more to go
+
+  █▀▀▀▀▀▀▀███▀█▀█▀███▀▀▀█▀▀▀▀▀▀▀█   Approve this computer                     
+  █ █▀▀▀█ █▄█▄█▀█▄▄▄███▀█ █▀▀▀█ █   Open the link and approve it; this waits  
+  █ █   █ █▄ ▄█▄▄▄▄▀   ▀█ █   █ █   for you.                                  
+  █ ▀▀▀▀▀ █ ▄▀▄ █ ▄ ▄▀█ █ ▀▀▀▀▀ █                                             
+  █▀▀▀▀▀█▀▀▀ ▄ █▀█▀▀▀▄██▀█▀█▀█▀██   https://login.tailscale.com/a/1a2b3c4d5e6f
+  █▀   █▄▀▄▀█ █▄█ ▀█▀ ▄ ▄   ███▄█                                             
+  █ █▀ ▄▀▀▀▄▀▀█ ▀ ▀█▀█▄█ ▄██ ▀▄██   Or scan it with your phone.               
+  ██▄▀▀ █▀▄ ▀▀▀▀█▀▀▄ ▄▄ ▄  ▄▀▀█▄█                                             
+  █ ▀ ▀▄█▀▄██▄ █▀▄▀▀▀█▄▀▄▄▄▄▀▀▄██                                             
+  █ ▄▀ ▀█▀▄ ▄▄█▄▀ ▀▀▄▄▄▄█▄ ▄█ █▄█                                             
+  █ █▀█▄▀▀█ █▄█ ▀▀ █▀▀▀  ▀ ▀█▀ ▀█                                             
+  █▀▀▀▀▀▀▀█ ▀█▀▀▀▀▀  ▄▀ █▀█   ▄▄█                                             
+  █ █▀▀▀█ █▀ █ ███ ▀▀█▄ ▀▀▀ █▀  █                                             
+  █ █   █ █ ▀ █▄ ▀▀▀█ ▄▀▀▀▀▀   ▄█                                             
+  █ ▀▀▀▀▀ █ ▄▀█ ▄▀█▄▀▀▀▄▄█▀▄▄▀▄██                                             
+  ███████████████████████████████                                             
+
+  o open in browser  ·  c copy link  ·  ctrl+c stop

@@ -1,0 +1,12 @@
+  ◆ Switchboard setup
+  Step 4 of 4 · Review
+
+  Ready to set it up?
+  Nothing is removed. If it stops,
+  running the same command again
+  continues.
+
+  Set up         Switchboard on another…
+  Computer       me@box
+  Reachable by   Your devices on your t…
+  ←/→ choose   enter confirm   ctrl+c q…

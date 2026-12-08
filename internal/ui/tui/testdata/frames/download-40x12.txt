@@ -1,0 +1,12 @@
+  ◆ Switchboard setup             0:06
+
+  ✓ Connecting over SSH
+  ⠋ Copying the set…  Downloadin… 0:04
+    ━━━━━━━━━━━━────────────────   43%
+  · Checking the sy…
+  · git
+  · Docker
+  · Docker access
+  · Tailscale
+  · 4 more to go
+  ctrl+c stop

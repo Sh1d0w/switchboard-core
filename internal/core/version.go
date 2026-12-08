@@ -1,19 +1,47 @@
 package core
 
+import "switchboard/internal/release"
+
 // Build is this build's version (scripts/version.sh), set at build time with
-// -ldflags "-X switchboard/internal/core.Build=...": the same for the app, the control plane
-// and its machines. "dev" when built without it.
+// -ldflags "-X switchboard/internal/core.Build=...": the same for swbctl, the control plane
+// and its machines (one binary). "dev" when built without it.
 var Build = "dev"
 
-// SameBuild says whether a machine runs this control plane's build. A "dev" build on either
-// side matches any (only the runner and protocol, Version, must then agree).
+// SameBuild says whether a machine runs this control plane's build. A control plane that isn't
+// a development build (release.IsDevBuild) wants exactly its own build. On a development one, a
+// "dev" build on either side matches any (only the runner and protocol, Version, must then agree).
 func SameBuild(other string) bool {
-	return Build == "dev" || other == "dev" || other == Build
+	if other == Build {
+		return true
+	}
+	if !release.IsDevBuild(Build) {
+		return false
+	}
+	return Build == "dev" || other == "dev"
 }
 
+// The levels below are a public contract: docs/site/reference/versions.md says what each
+// means and when it goes up, docs/site/reference/compat.json records them, and
+// internal/api/contract_test.go keeps the two equal. A level changes only with its compat.json
+// row, in the same change.
+
 // APIVersion is the level of the client API (/api/v1) this server speaks, in /health and
-// /whoami as "api". It goes up when a client must be updated to work with the server. Apps from
-// another repository (Android) compare it instead of Build, whose commit count is this
-// repository's alone. 2: @model in a chat other than the coordinator asks a consult agent
-// instead of switching the chat's model (threads' consult, the consult events, end-consult).
+// /whoami as "api", and the level swbctl speaks as a client (Switchboard-Client-Api). It goes
+// up whenever a client could need to know (a new endpoint, field or event a client gates a
+// feature on, and every breaking change); see versions.md for when an additive raise is
+// allowed yet. Apps from another repository (Android) compare it, never Build.
+// 2: @model in a chat other than the coordinator asks a consult agent instead of switching
+// the chat's model (threads' consult, the consult events, end-consult).
 const APIVersion = 2
+
+// APIMin is the oldest client level this server still serves, in /health and /whoami as
+// "api_min": a client that declares a lower level (Switchboard-Client-Api) gets 426. It is
+// also the oldest server level swbctl works with. It goes up only to a level that removed,
+// renamed or changed the meaning of something, and only once released versions of both apps
+// speak that level.
+const APIMin = 1
+
+// SetupSchema is the schema of `swbctl setup --json`'s NDJSON stream (the hello line's
+// "schema"). It goes up only when an existing event changes meaning; new events and fields
+// are additive.
+const SetupSchema = 1

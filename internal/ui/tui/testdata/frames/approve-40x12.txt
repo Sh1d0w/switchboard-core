@@ -1,0 +1,12 @@
+  ◆ Switchboard setup             0:52
+
+  ⠋ Tailscale         Sign this … 0:00
+  · 4 more to go
+
+  Approve this computer
+  Open the link and approve it; this
+  waits for you.
+
+  https://login.tailscale.com/a/1a2b3c
+  4d5e6f
+  o open   c copy   ctrl+c stop

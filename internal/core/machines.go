@@ -21,7 +21,7 @@ import (
 )
 
 // Machines: chats run on this machine ("local") or on others in the pool. A machine runs
-// `switchboardd machine`, dials this control plane over HTTPS with its token, and long-polls
+// `swbctl machine serve`, dials this control plane over HTTPS with its token, and long-polls
 // for commands (start a chat, stop it, refresh its config…). Everything a chat talks to stays
 // here: its control and model APIs are forwarded by the machine, which only runs the
 // container and the egress proxy (with the policy sent to it). Repositories live here too:
@@ -123,6 +123,75 @@ type machineConn struct {
 	lastPoll time.Time
 	boot     string // the agent process (a new one has lost what the old one was doing)
 	shown    bool   // online as the apps last heard
+	outdated *MachineOutdated
+	refused  time.Time // its last refused hello (outdated expires outdatedFor after it)
+}
+
+// MachineOutdated: the machine said hello with another build or runner than this control
+// plane's, and was told to update itself (409). SelfUpdate is false for a machine on another
+// CPU: it can't run this control plane's binary, so it can't update itself, and someone has to
+// update it by hand (`swbctl setup machine` again, or a matching swbctl copied there). Cleared
+// by its next hello that fits, and outdatedFor after its last refused hello (a machine that
+// can't update itself says hello again every 5 minutes: one silent for longer is gone, and is
+// shown offline again). Kept in memory only: after a restart of the control plane, the next
+// refused hello records it again.
+type MachineOutdated struct {
+	Build      string `json:"build"` // what it runs (core.Build, or core.Version without one)
+	Arch       string `json:"arch"`  // its CPU
+	SelfUpdate bool   `json:"self_update"`
+	Since      int64  `json:"since"` // unix seconds of the first refused hello
+}
+
+// setOutdated records (o) or clears (nil) the machine's outdated state, and says whether it
+// changed in a way the apps should hear.
+func (c *machineConn) setOutdated(o *MachineOutdated) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	prev := c.outdated
+	if c.expired(time.Now()) {
+		prev = nil
+	}
+	switch {
+	case o == nil:
+		c.outdated = nil
+		return prev != nil
+	case prev != nil && prev.Build == o.Build && prev.Arch == o.Arch && prev.SelfUpdate == o.SelfUpdate:
+		c.refused = time.Now()
+		return false // (the same machine asking again: keep since)
+	}
+	c.outdated, c.refused = o, time.Now()
+	return true
+}
+
+// outdatedFor: an outdated record is dropped this long after the machine's last refused hello
+// (three of its 5-minute retries missed).
+const outdatedFor = 15 * time.Minute
+
+// expired says whether the outdated record has outlived outdatedFor (with c.mu held).
+func (c *machineConn) expired(now time.Time) bool {
+	return c.outdated != nil && now.Sub(c.refused) > outdatedFor
+}
+
+// expireOutdated drops an outdated record that has expired, and says whether it did (the
+// apps should hear: the machine shows offline again).
+func (c *machineConn) expireOutdated(now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.expired(now) {
+		return false
+	}
+	c.outdated = nil
+	return true
+}
+
+func (c *machineConn) outdatedState() *MachineOutdated {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.outdated == nil || c.expired(time.Now()) {
+		return nil
+	}
+	o := *c.outdated
+	return &o
 }
 
 func (e *Engine) conn(machineID string) *machineConn {
@@ -317,6 +386,9 @@ type MachineView struct {
 	Removing bool `json:"removing"` // drained, then removed once its chats are done
 	// Disk is the disk its images and chats go on, from a recent reading (absent until one)
 	Disk *MachineDisk `json:"disk,omitempty"`
+	// Outdated: it runs another build and was told to update itself; with self_update false
+	// (another CPU) it can't: "outdated: update it by hand" (absent while it fits)
+	Outdated *MachineOutdated `json:"outdated,omitempty"`
 }
 
 // ensureLocalMachine makes this computer a member of the pool (New calls it), so it can be
@@ -339,7 +411,7 @@ func (e *Engine) Machines() ([]MachineView, error) {
 			m.Info.TailscaleVersion = e.localTailscaleVersion() // read here: it never says hello
 		}
 		out = append(out, MachineView{Machine: m, Online: e.machineOnline(m.ID), Running: e.machineLoad(m.ID),
-			Removing: e.st.Setting("remove_machine:"+m.ID) == "1", Disk: e.machineDisk(m.ID)})
+			Removing: e.st.Setting("remove_machine:"+m.ID) == "1", Disk: e.machineDisk(m.ID), Outdated: e.conn(m.ID).outdatedState()})
 	}
 	return out, nil
 }

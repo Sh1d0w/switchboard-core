@@ -1,0 +1,20 @@
+
+  ◆ Switchboard setup                                 0:52
+
+  ✓ 6 steps done
+  ⠋ Tailscale                     Sign this computer… 0:00
+  · Staying up after logout
+  · Installing Switchboard
+  · Making it reachable
+  · Keeping Tailscale up to date
+
+  Approve this computer
+  Open the link and approve it; this waits for you.
+
+  https://login.tailscale.com/a/1a2b3c4d5e6f
+  (a larger window shows a QR code for your phone)
+
+
+
+
+  o open in browser  ·  c copy link  ·  ctrl+c stop

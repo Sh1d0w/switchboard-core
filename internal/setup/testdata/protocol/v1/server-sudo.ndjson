@@ -1,0 +1,16 @@
+{"type":"hello","schema":1,"swbctl":"0.2.0","command":"setup server"}
+{"type":"plan","steps":[{"id":"connect","title":"Connecting over SSH"},{"id":"copy","title":"Copying the setup"},{"id":"os","title":"Checking the system"},{"id":"git","title":"git"},{"id":"docker","title":"Docker"},{"id":"docker-access","title":"Docker access"},{"id":"tailscale","title":"Network","network":"local"},{"id":"linger","title":"Staying up after logout"},{"id":"install","title":"Installing Switchboard"},{"id":"publish","title":"This computer only"}]}
+{"type":"step","id":"connect","state":"run","text":""}
+{"type":"step","id":"connect","state":"ok","text":"me@box"}
+{"type":"step","id":"copy","state":"run","text":""}
+{"type":"step","id":"copy","state":"ok","text":""}
+{"type":"step","id":"os","state":"ok","text":"Linux, x86_64"}
+{"type":"step","id":"git","state":"run","text":"git"}
+{"type":"need","what":"sudo","flag":"--sudo-stdin","kind":"secret","title":"Password for sudo on me@box","help":"It is sent to that computer over SSH for this setup and not kept."}
+{"type":"step","id":"os","state":"ok","text":"Linux, x86_64"}
+{"type":"step","id":"git","state":"run","text":"git"}
+{"type":"step","id":"git","state":"ok","text":"Installed git and curl"}
+{"type":"step","id":"install","state":"ok","text":"Running 0.2.0"}
+{"type":"step","id":"publish","state":"skip","text":"This computer only (127.0.0.1:7777): connect through an SSH tunnel"}
+{"type":"result","network":"local","url":"http://127.0.0.1:7777","next":[{"title":"Reach it through an SSH tunnel","command":"ssh -N -L 7777:127.0.0.1:7777 me@box"},{"title":"Add an AI provider (it asks for the key)","command":"swbctl provider add <name> --kind anthropic|openai|google|openrouter"},{"title":"Add a machine to run agents' chats","command":"swbctl setup machine <ssh-target>"},{"title":"Or open it in the Switchboard app, on your computer or Android"}]}
+{"type":"done"}

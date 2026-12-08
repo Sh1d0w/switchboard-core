@@ -1,0 +1,16 @@
+Setting up: 3 steps.
+[run]  Installing Switchboard
+[ok]   Installing Switchboard: swbctl 0.2.0 in ~/.local/bin
+[run]  Starting it
+[ok]   Starting it: Running on http://127.0.0.1:7777
+[run]  Checking this computer
+[ok]   Checking this computer: Ready, with one thing to add
+       note: Docker isn't installed: agents' chats need it. Install it: sudo pacman -S docker
+Switchboard is ready: http://127.0.0.1:7777 (local)
+Next:
+  Add an AI provider (it asks for the key):
+    swbctl provider add <name> --kind anthropic|openai|google|openrouter
+  Add a machine to run agents' chats:
+    swbctl setup machine <ssh-target>
+  Or open it in the Switchboard app, on your computer or Android
+Done.

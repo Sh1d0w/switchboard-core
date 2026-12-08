@@ -35,7 +35,7 @@ func TestMCPDesignKitAndFile(t *testing.T) {
 	page := "<!doctype html><html><head><title>A long page</title></head><body>" + strings.Repeat("<p>Hello</p>", 2000) + "</body></html>"
 	_ = os.WriteFile(filepath.Join(work, ".scratch", "page.html"), []byte(page), 0o644)
 
-	// the chat's control socket, as switchboardd serves it: the tools it got, as it got them
+	// the chat's control socket, as the server (swbctl serve) serves it: the tools it got, as it got them
 	got := make(chan map[string]any, 4)
 	ln, err := net.Listen("unix", filepath.Join(sock, "ctl.sock"))
 	if err != nil {

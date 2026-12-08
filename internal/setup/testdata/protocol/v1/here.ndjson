@@ -1,0 +1,10 @@
+{"type":"hello","schema":1,"swbctl":"0.2.0","command":"setup server"}
+{"type":"plan","steps":[{"id":"install","title":"Installing Switchboard"},{"id":"start","title":"Starting it"},{"id":"check","title":"Checking this computer"}]}
+{"type":"step","id":"install","state":"run","text":""}
+{"type":"step","id":"install","state":"ok","text":"swbctl 0.2.0 in ~/.local/bin"}
+{"type":"step","id":"start","state":"run","text":""}
+{"type":"step","id":"start","state":"ok","text":"Running on http://127.0.0.1:7777"}
+{"type":"step","id":"check","state":"run","text":""}
+{"type":"step","id":"check","state":"ok","text":"Ready, with one thing to add","warnings":["Docker isn't installed: agents' chats need it. Install it: sudo pacman -S docker"]}
+{"type":"result","network":"local","url":"http://127.0.0.1:7777","next":[{"title":"Add an AI provider (it asks for the key)","command":"swbctl provider add <name> --kind anthropic|openai|google|openrouter"},{"title":"Add a machine to run agents' chats","command":"swbctl setup machine <ssh-target>"},{"title":"Or open it in the Switchboard app, on your computer or Android"}]}
+{"type":"done"}

@@ -1,0 +1,12 @@
+  ◆ Switchboard setup             0:52
+
+  ✓ 4 steps done
+  · Docker
+  · 6 more to go
+
+  Password for sudo on me@box
+  It is sent to that computer over SSH
+  for this setup and not kept.
+
+  ❯ *******                           
+  enter continue   ctrl+c stop

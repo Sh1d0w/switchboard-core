@@ -254,7 +254,7 @@ func TestMachineInstallPlainOK(t *testing.T) {
 
 // The install command, the machine installer and setup-host.sh carry the same mesh check.
 func TestMeshCheckShared(t *testing.T) {
-	for _, f := range []string{"assets/install-machine.sh", "../../scripts/setup-host.sh"} {
+	for _, f := range []string{"assets/install-machine.sh", "../setup/setup-host.sh"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)

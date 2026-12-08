@@ -1,0 +1,24 @@
+
+  ◆ Switchboard setup                                                     0:06
+
+  ✓ Connecting over SSH           me@box
+  ⠋ Copying the setup             Downloading swbctl 0.2.0 for arm64      0:04
+    ━━━━━━━━━━━━━━━━━───────────────────────   43%  9.0 MB of 21.0 MB
+  · Checking the system
+  · git
+  · Docker
+  · Docker access
+  · Tailscale
+  · Staying up after logout
+  · Installing Switchboard
+  · Making it reachable
+  · Keeping Tailscale up to date
+
+
+
+
+
+
+
+
+  ctrl+c stop

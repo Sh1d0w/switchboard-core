@@ -17,7 +17,7 @@ import (
 	"switchboard/internal/store"
 )
 
-// Restoring a backup. Whatever starts it (`switchboardd restore`, or the app on a new,
+// Restoring a backup. Whatever starts it (`swbctl restore`, or the app on a new,
 // empty control plane), it goes the same way: the archive is restored into a directory
 // beside the data directory (<data>.restoring), checked file by file against its manifest,
 // and its database is migrated and made fit to start (store.PrepareRestored). Only then is
@@ -171,7 +171,7 @@ func LockDataDir(dataDir string) (unlock func(), err error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, fmt.Errorf("switchboardd is running on %s: stop it first", dataDir)
+		return nil, fmt.Errorf("the server is running on %s: stop it first", dataDir)
 	}
 	return func() { f.Close() }, nil
 }
@@ -232,7 +232,7 @@ type RestoreRequest struct {
 // called to restart the server, which swaps it in as it starts.
 func (e *Engine) StartRestore(req RestoreRequest, finish func()) error {
 	if finish == nil {
-		return errors.New("this server can't restart itself: restore with `switchboardd restore` instead")
+		return errors.New("this server can't restart itself: restore with `swbctl restore` instead")
 	}
 	if err := e.requireEmpty(); err != nil {
 		return err
@@ -305,7 +305,7 @@ func (e *Engine) requireEmpty() error {
 		return err
 	}
 	if !c.Empty() {
-		return errors.New("this server is already in use (it has projects, chats, models or machines): a backup is restored only into a new, empty Switchboard. To replace this one, stop it and run `switchboardd restore --force` on it")
+		return errors.New("this server is already in use (it has projects, chats, models or machines): a backup is restored only into a new, empty Switchboard. To replace this one, stop it and run `swbctl restore -force` on it")
 	}
 	return nil
 }

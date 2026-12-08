@@ -1,0 +1,20 @@
+
+  ◆ Switchboard setup
+  ✓ Where   ● Computer   ○ Network   ○ Review
+
+  Which computer?
+  Its SSH address, like me@box or a name from your SSH
+  config. Your own SSH keys are used.
+
+  ❯ me@box                                                
+
+  ✓ Looks right
+
+
+
+
+
+
+
+
+  enter continue  ·  ctrl+c quit

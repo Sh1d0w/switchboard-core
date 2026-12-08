@@ -1,0 +1,15 @@
+{"type":"hello","schema":1,"swbctl":"0.2.0","command":"setup machine"}
+{"type":"plan","steps":[{"id":"connect","title":"Connecting over SSH"},{"id":"copy","title":"Copying the setup"},{"id":"os","title":"Checking the system"},{"id":"git","title":"git"},{"id":"docker","title":"Docker"},{"id":"docker-access","title":"Docker access"},{"id":"tailscale","title":"Tailscale","network":"tailscale"},{"id":"linger","title":"Staying up after logout"},{"id":"agent","title":"Joining your server"},{"id":"tailscale-autoupdate","title":"Keeping Tailscale up to date"}]}
+{"type":"step","id":"connect","state":"run","text":""}
+{"type":"step","id":"connect","state":"ok","text":"box"}
+{"type":"step","id":"copy","state":"run","text":""}
+{"type":"step","id":"copy","state":"ok","text":""}
+{"type":"step","id":"tailscale","state":"run","text":"Tailnet Lock is on"}
+{"type":"sign","nodekey":"nodekey:abababababababababababababababababababababababababababababababab","tlpub":"","peer":"","can_sign_here":false,"signing":false,"error":""}
+{"type":"sign","nodekey":"nodekey:abababababababababababababababababababababababababababababababab","tlpub":"","peer":"box (100.64.0.7)","can_sign_here":true,"signing":false,"error":""}
+{"type":"need","what":"sign","flag":"--sign-here","kind":"confirm","title":"Sign box (100.64.0.7) from this computer?","help":"This computer is one of your tailnet's signing devices and sees it waiting. Sign it only if that's the computer you're setting up.","default":"no","optional":true}
+{"type":"sign","nodekey":"nodekey:abababababababababababababababababababababababababababababababab","tlpub":"","peer":"box (100.64.0.7)","can_sign_here":true,"signing":true,"error":""}
+{"type":"sign","nodekey":"nodekey:abababababababababababababababababababababababababababababababab","tlpub":"","peer":"","can_sign_here":true,"signing":false,"error":"This computer no longer sees box (100.64.0.7) waiting to be signed."}
+{"type":"step","id":"tailscale","state":"fail","text":"This computer wasn't signed within 30 minutes."}
+{"type":"sign","nodekey":"","tlpub":"","peer":"","can_sign_here":false,"signing":false,"error":""}
+{"type":"error","message":"This computer wasn't signed within 30 minutes.","step":"tailscale","resumable":true,"command":"swbctl setup machine box --network tailscale --server https://sb.example.com","code":1}

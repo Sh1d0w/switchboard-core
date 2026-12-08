@@ -1,0 +1,12 @@
+Setting up: 11 steps.
+[run]  Connecting over SSH
+[ok]   Connecting over SSH: me@box
+[run]  Copying the setup
+[ok]   Copying the setup
+[ok]   Checking the system: Linux, x86_64
+[skip] git: git and curl are there
+[run]  Docker
+[fail] Docker: Docker's installer failed (see: curl -fsSL https://get.docker.com | sudo sh).
+Error: Docker's installer failed (see: curl -fsSL https://get.docker.com | sudo sh).
+Nothing was removed. Run the same command again to continue:
+  swbctl setup server me@box --network tailscale

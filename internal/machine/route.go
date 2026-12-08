@@ -49,7 +49,7 @@ func serverTransport(server string) *http.Transport {
 	return tr
 }
 
-// CheckServer (switchboardd machine check): can this computer reach the control plane at
+// CheckServer (swbctl machine check): can this computer reach the control plane at
 // server the way the agent would, and through which interface.
 func CheckServer(server string, plainOK bool) (string, error) {
 	if err := secureServer(server, plainOK); err != nil {

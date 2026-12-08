@@ -1296,6 +1296,9 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 			flipped := on != c.shown
 			c.shown = on
 			c.mu.Unlock()
+			if c.expireOutdated(time.Now()) { // an outdated machine gone quiet: offline again
+				flipped = true
+			}
 			if flipped {
 				e.machinesChanged()
 			}
