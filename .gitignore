@@ -1,4 +1,15 @@
+# Build output: make build (bin/), make dist and the release job (dist/), a plain go build
+# of ./cmd/swbctl at the root, go test -c. Never committed; and ignored, so a build doesn't
+# turn the next version into .dirty (scripts/version.sh counts untracked files).
 /bin/
-*.db
-dist/
+/dist/
 /swbctl
+*.test
+*.out
+*.prof
+
+# SQLite databases of local or scratch servers, with their journals
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
