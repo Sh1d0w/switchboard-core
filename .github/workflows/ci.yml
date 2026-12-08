@@ -4,8 +4,6 @@ name: CI
 # file with the commit it is about to release). No push or pull-request triggers: this repo is
 # private, so every run counts against the plan's Actions minutes.
 on:
-  # Manual and from release.yml only, like Android's CI: a private repo pays
-  # for Actions minutes, and every release runs this anyway.
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -17,12 +15,12 @@ on:
 permissions:
   contents: read
 
-# One run per branch, the newest wins. When release.yml calls this file, github.workflow is the
-# caller's name ("Release"), so the release's tests never share a group with CI on main: a push
-# can't cancel them, and they can't deadlock on the caller's own group.
+# Runs by hand on the same branch queue rather than cancel each other. When release.yml calls this
+# file, github.workflow is the caller's name ("Release"), so the release's tests never wait on a
+# CI run of the branch, nor deadlock on the caller's own group.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -61,8 +59,9 @@ jobs:
         with:
           node-version: 24
 
-      - name: ffmpeg (runner/motion_test.go, record_test.go)
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
+      # No ffmpeg: runner/motion_test.go and record_test.go test the chat image's tools (ffmpeg,
+      # chromium, Xvfb, xdotool) and run inside that image (or with SB_TEST_RECORD=1 on a machine
+      # that has them all). Here they skip, so installing ffmpeg alone would buy nothing.
 
       - name: go vet
         run: go vet ./...
