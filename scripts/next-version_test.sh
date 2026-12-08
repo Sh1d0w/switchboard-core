@@ -133,8 +133,8 @@ expect "after the final tag" "" none
 expect "after the final tag, --prerelease" "" none --prerelease
 
 # --- notes
-imported notes; c "fix: f1"; c "feat: n1"; c "docs: d1"; c "feat!: b1"; c "core: u1"
-expect_notes "groups in order" '^## Breaking$' '^- feat!: b1 \([0-9a-f]+\)$' '^## Features$' '^- feat: n1 ' '^## Fixes$' '^- fix: f1 ' '^- core: u1 '
+imported notes; c "fix: f1"; c "refactor(cli): r1"; c "feat: n1"; c "docs: d1"; c "feat!: b1"; c "core: u1"; c "perf: p1"
+expect_notes "groups in order" '^## Breaking$' '^- feat!: b1 \([0-9a-f]+\)$' '^## Features$' '^- feat: n1 ' '^## Fixes$' '^- fix: f1 ' '^- perf: p1 ' '^## Other$' '^- refactor\(cli\): r1 ' '^- core: u1 '
 runs=$((runs + 1)); ! grep -q d1 "$tmp/notes.md" || { fails=$((fails + 1)); echo "FAIL docs listed in the notes"; }
 imported notes-empty; echo stale > "$tmp/notes.md"
 sh "$script" --notes "$tmp/notes.md" >/dev/null 2>&1

@@ -65,13 +65,15 @@ level=$(git log --no-merges --reverse --format='%x1e%h%x1f%s%x1f%b' "$range" | a
     else l = 1
     if (l > max) max = l
     entry = "- " subj " (" sha ")"
-    if (l == 3) b = b entry "\n"; else if (l == 2) f = f entry "\n"; else if (l == 1) x = x entry "\n"
+    if (l == 3) b = b entry "\n"; else if (l == 2) f = f entry "\n"
+    else if (l == 1 && type ~ /^(fix|perf)$/) x = x entry "\n"; else if (l == 1) o = o entry "\n"
   }
   END {
     sep = ""
     if (b != "") { printf "## Breaking\n\n%s", b > notes; sep = "\n" }
     if (f != "") { printf "%s## Features\n\n%s", sep, f > notes; sep = "\n" }
-    if (x != "") { printf "%s## Fixes\n\n%s", sep, x > notes }
+    if (x != "") { printf "%s## Fixes\n\n%s", sep, x > notes; sep = "\n" }
+    if (o != "") { printf "%s## Other\n\n%s", sep, o > notes }
     print max
   }')
 
