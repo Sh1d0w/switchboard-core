@@ -1,0 +1,128 @@
+name: CI
+
+# By hand (Actions → CI → Run workflow) and as the test stage of a release (release.yml calls this
+# file with the commit it is about to release). No push or pull-request triggers: this repo is
+# private, so every run counts against the plan's Actions minutes.
+on:
+  # Manual and from release.yml only, like Android's CI: a private repo pays
+  # for Actions minutes, and every release runs this anyway.
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to test (release.yml passes the one it releases)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# One run per branch, the newest wins. When release.yml calls this file, github.workflow is the
+# caller's name ("Release"), so the release's tests never share a group with CI on main: a push
+# can't cancel them, and they can't deadlock on the caller's own group.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+
+defaults:
+  run:
+    shell: bash # = bash -eo pipefail: a failing command anywhere in a pipe fails the step
+
+jobs:
+  test:
+    name: Vet, tests, shell tests, cross-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Actions are pinned by commit (a tag can be moved); the comment says which release it is.
+      # Only actions/* are used. Resolve a new pin with:
+      #   gh api repos/actions/<name>/git/ref/tags/<tag>   (an annotated tag: then .../git/tags/<sha>)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }} # empty outside workflow_call: the event's own commit
+          fetch-depth: 0 # scripts/version.sh counts the commits since the last tag
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # runner/*_test.go run the runner under node (they skip without it). 24 = the images' node
+      # (images/base/Dockerfile). v7.1.0, not v7.2.0: v7.2.0 was 6 days old when pinned
+      # (2026-12-08), and this project waits 7 days before taking a new npm release;
+      # the same wait is applied to actions here.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: ffmpeg (runner/motion_test.go, record_test.go)
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
+
+      - name: go vet
+        run: go vet ./...
+
+      # -tags notui builds swbctl without the terminal UI (line prompts instead): kept building,
+      # so Charm stays removable and its size measurable (docs/site/contributing/dependencies.md).
+      - name: go vet -tags notui
+        run: go vet -tags notui ./...
+
+      # Only internal/ui/tui may import Charm (bubbletea, lipgloss, huh, bubbles): the engine, the
+      # daemon and the server paths never load it (DESIGN section 12). go test runs it again below;
+      # this step names the rule when it breaks.
+      - name: Charm stays in internal/ui/tui
+        run: go test -count=1 -run '^TestOnlyTUIImportsCharm$' ./internal/ui
+
+      # Tests that need Docker skip themselves; see docs/TESTING.md.
+      - name: go test
+        run: go test ./...
+
+      - name: Shell tests
+        run: for t in scripts/*_test.sh; do sh "$t"; done
+
+      - name: shellcheck
+        run: |
+          # preinstalled on GitHub's Ubuntu images. setup-host.sh is embedded in the setup engine.
+          shellcheck scripts/*.sh internal/setup/setup-host.sh internal/api/assets/install-machine.sh
+
+      - name: Cross-build linux amd64 and arm64
+        run: |
+          v=$(scripts/version.sh) # needs the v0.1.0 tag on the remote (pushed with the import)
+          # The module path comes from go.mod, so a rename can't leave the -X path behind. A wrong
+          # path stamps nothing, silently, and an unstamped "dev" build equals every build
+          # (core.SameBuild), so every binary is checked: -X adds the symbol <pkg>.Build.str, which
+          # an unstamped build lacks. (Grepping for the version is no proof: dependencies' versions,
+          # like v0.2.0, are in every binary too; and -trimpath keeps -ldflags out of go version -m.)
+          var="$(go list -m)/internal/core.Build"
+          for a in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-X $var=$v" -o "$RUNNER_TEMP/linux-$a/" ./cmd/...
+            for b in "$RUNNER_TEMP/linux-$a"/*; do
+              go tool nm "$b" | awk -v s="$var.str" '$NF == s { f = 1 } END { exit !f }' ||
+                { echo "::error::$b isn't stamped ($var)"; exit 1; }
+            done
+          done
+          ls -l "$RUNNER_TEMP"/linux-*/
+          echo "Built $v for linux amd64 and arm64" >> "$GITHUB_STEP_SUMMARY"
+
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0 # every commit since the import, not only the tip
+          persist-credentials: false
+
+      # gitleaks' official image, pinned by digest (the multi-arch index of v8.30.1), rather than
+      # gitleaks/gitleaks-action: that action is third-party (this repo uses actions/* only) and
+      # needs a licence key for organisations. In a container it runs with no network and sees
+      # only a read-only copy of the checkout: no token, no runner, nowhere to send what it finds.
+      # Update: the tag's digest from `docker buildx imagetools inspect ghcr.io/gitleaks/gitleaks:<tag>`.
+      - name: gitleaks
+        env:
+          IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+        run: |
+          docker pull -q "$IMAGE"
+          # --redact: a finding is reported by file, line and rule, never with the secret itself
+          docker run --rm --network none -v "$PWD:/repo:ro" "$IMAGE" git --redact --no-banner --verbose /repo

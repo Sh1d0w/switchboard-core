@@ -1,0 +1,321 @@
+name: Release
+
+# Cuts vX.Y.Z of swbctl: plan (scripts/next-version.sh) → test (ci.yml) → build (amd64, arm64)
+# → release: manifest, sign, verify, a draft GitHub release, upload, verify the upload, publish.
+# By hand only: Actions → Release → Run workflow, from main. How, and what to do when a run
+# fails half-way: docs/RELEASING.md.
+#
+# The signing key is the repository secret SB_RELEASE_KEY (this plan has no environment
+# protection for private repos: DESIGN.md amendment 3). Only the "Sign" step of the release job
+# reads it, this workflow only runs on workflow_dispatch, and the plan job refuses any branch but
+# main. ci.yml is called without secrets, so the key never reaches the tests. Those checks only
+# prevent accidents: a repository secret is readable by any workflow run on any branch, so anyone
+# (or any agent) who can push a branch to this repo could read the key. docs/RELEASING.md.
+#
+# Re-runs are safe. Nothing is tagged until the last step: the draft release carries the tag name
+# only, and publishing creates the tag at the planned commit. So:
+#   - a run that failed before publishing: run it again; the draft is found, re-uploaded, published;
+#   - a run that published: run again finds the tag at that commit, plans "nothing to release",
+#     and the release job, if reached by "re-run failed jobs", sees the published release and stops.
+run-name: "Release (bump: ${{ inputs.bump }}${{ inputs.prerelease && ', pre-release' || '' }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump (auto: from the commits since the last release)"
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+      prerelease:
+        description: "A release candidate (X.Y.Z-rc.N): marked pre-release, never latest"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# one release at a time, and never cancelled half-way
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash # = bash -eo pipefail
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      tag: ${{ steps.next.outputs.tag }}
+      sha: ${{ steps.next.outputs.sha }}
+    steps:
+      - name: Releases come from main only
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run Release from main, not ${GITHUB_REF#refs/heads/}"
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }} # the commit the run started on, not wherever main is by now
+          fetch-depth: 0 # every tag and commit since the last release
+          persist-credentials: false
+
+      - id: next
+        name: Next version
+        env:
+          BUMP: ${{ inputs.bump }}
+          PRE: ${{ inputs.prerelease }}
+        run: |
+          args=(--bump "$BUMP" --notes "$RUNNER_TEMP/notes.md")
+          [ "$PRE" != true ] || args+=(--prerelease)
+          scripts/next-version.sh "${args[@]}" > "$RUNNER_TEMP/next"
+          cat "$RUNNER_TEMP/next"; cat "$RUNNER_TEMP/next" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          get() { sed -n "s/^$1=//p" "$RUNNER_TEMP/next"; }
+          version=$(get version) previous=$(get previous) bump=$(get bump)
+          {
+            if [ -n "$version" ]; then
+              echo "### Releasing $version ($bump since ${previous:-the first commit})"
+              echo; cat "$RUNNER_TEMP/notes.md"
+            else
+              echo "### Nothing to release since ${previous:-the first commit}"
+              echo "Only docs, test, style, chore or ci commits, or this commit is released already."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Notes travel as a file: commit subjects never pass through an expression or a shell line.
+      - if: steps.next.outputs.version != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    name: Test
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml # no `secrets: inherit`: the tests get no secrets
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+
+  build:
+    name: Build ${{ matrix.arch }}
+    needs: [plan, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build swbctl-linux-${{ matrix.arch }}
+        run: |
+          v=$(SB_VERSION="$VERSION" scripts/version.sh) # refuses a version that isn't SemVer
+          mkdir -p dist
+          var="$(go list -m)/internal/core.Build"
+          CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath -ldflags "-X $var=$v" -o "dist/swbctl-linux-$ARCH" ./cmd/swbctl
+          # stamped (-X adds <pkg>.Build.str; see ci.yml), and for the right CPU
+          go tool nm "dist/swbctl-linux-$ARCH" | awk -v s="$var.str" '$NF == s { f = 1 } END { exit !f }' ||
+            { echo "::error::swbctl-linux-$ARCH isn't stamped ($var)"; exit 1; }
+          grep -qx $'\tbuild\tGOARCH='"$ARCH" <<< "$(go version -m "dist/swbctl-linux-$ARCH")"
+
+      # The runner runs amd64 only; arm64 is checked by its stamp and GOARCH above, from the same
+      # source and flags.
+      - name: The binary reports its version, compat.json's levels and the release keys
+        if: matrix.arch == 'amd64'
+        run: |
+          dist/swbctl-linux-amd64 version --json | tee "$RUNNER_TEMP/version.json"
+          jq -e --arg v "$VERSION" --slurpfile c docs/site/reference/compat.json '
+            .version == $v and .api == $c[0].api and .api_min == $c[0].api_min
+            and .protocol == $c[0].protocol and .setup_schema == $c[0].setup_schema' "$RUNNER_TEMP/version.json"
+          # A release must trust the real keys (internal/release/keys.go), and never a dry run's
+          # test key: a build with only the placeholder couldn't verify anything it downloads.
+          jq -e '(.keys | length) > 0' "$RUNNER_TEMP/version.json" > /dev/null ||
+            { echo "::error::swbctl trusts no release key: internal/release/keys.go still holds the placeholder (docs/RELEASING.md, \"Generating the keys\")"; exit 1; }
+          jq -e 'all(.keys[]; .status != "test" and (.dry_run | not))' "$RUNNER_TEMP/version.json" > /dev/null ||
+            { echo "::error::swbctl trusts a dry run's key (built with -X …/internal/release.testKey or testNextKey): never in a release"; exit 1; }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swbctl-linux-${{ matrix.arch }}
+          path: dist/swbctl-linux-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Sign and publish
+    needs: [plan, build]
+    if: github.ref == 'refs/heads/main' # checked in plan too; this is the job that reads the key
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # the release, its assets, and the tag it creates
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      SHA: ${{ needs.plan.outputs.sha }}
+      PRE: ${{ inputs.prerelease }}
+      GH_REPO: ${{ github.repository }}
+      ASSETS: swbctl-linux-amd64 swbctl-linux-arm64 contract-fixtures.tar.gz manifest.json manifest.json.sig checksums.txt
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A re-run of this job alone reuses the plan's outputs, so it checks for itself.
+      # GH_TOKEN is given to the steps that run gh only, never to the build or signing steps.
+      - id: state
+        name: Is ${{ needs.plan.outputs.tag }} released already?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+                    --jq ".[] | select(.tag_name == \"$TAG\") | if .draft then \"draft\" else \"published\" end" | sed -n 1p)
+          if [ -z "$state" ] && gh api "repos/$GH_REPO/git/ref/tags/$TAG" > /dev/null 2>&1; then
+            echo "::error::The tag $TAG exists without a release: someone tagged by hand? docs/RELEASING.md, \"A run failed\""
+            exit 1
+          fi
+          echo "state=${state:-none}" >> "$GITHUB_OUTPUT"
+          if [ "$state" = published ]; then
+            echo "::notice::$TAG is published already: nothing to do"
+            echo "### $TAG was published already: nothing done" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # The two binaries by their exact names (never a pattern another artifact could match).
+      - if: steps.state.outputs.state != 'published'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: swbctl-linux-amd64
+          path: dist
+
+      - if: steps.state.outputs.state != 'published'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: swbctl-linux-arm64
+          path: dist
+
+      - if: steps.state.outputs.state != 'published'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}
+
+      # The files the app's tests vendor (bin/bump-swbctl): compat.json lands in M2, the setup
+      # goldens in M4. Byte-for-byte reproducible from the commit (sorted, fixed owner and times).
+      - name: contract-fixtures.tar.gz
+        if: steps.state.outputs.state != 'published'
+        run: |
+          files=(docs/site/reference/compat.json internal/core/testdata/diff-lines.json internal/setup/testdata/protocol)
+          for f in "${files[@]}"; do [ -e "$f" ] || { echo "::error::$f is missing"; exit 1; }; done
+          t=$(git log -1 --format=%ct "$SHA")
+          tar --sort=name --mtime="@$t" --owner=0 --group=0 --numeric-owner --format=gnu -cf - "${files[@]}" \
+            | gzip -9n > dist/contract-fixtures.tar.gz
+
+      - name: manifest.json and checksums.txt
+        if: steps.state.outputs.state != 'published'
+        working-directory: dist
+        run: |
+          chmod 755 swbctl-linux-* # artifacts don't keep the mode
+          assets=$(for f in swbctl-linux-amd64 swbctl-linux-arm64 contract-fixtures.tar.gz; do
+            jq -n --arg n "$f" --arg s "$(sha256sum "$f" | cut -d' ' -f1)" --argjson z "$(stat -c %s "$f")" \
+              '{($n): {sha256: $s, size: $z}}'
+          done | jq -s add)
+          jq -n --arg version "$VERSION" --arg commit "$SHA" --argjson assets "$assets" \
+            --slurpfile c ../docs/site/reference/compat.json \
+            '{version: $version, commit: $commit, api: $c[0].api, api_min: $c[0].api_min,
+              protocol: $c[0].protocol, setup_schema: $c[0].setup_schema, assets: $assets}' > manifest.json
+          sha256sum swbctl-linux-amd64 swbctl-linux-arm64 contract-fixtures.tar.gz manifest.json > checksums.txt
+          cat manifest.json
+
+      # `swbctl release sign` reads the key from $SB_RELEASE_KEY only (PEM, PKCS#8; never argv or a
+      # file), refuses a key the binary doesn't trust (keys.go and the secret must agree), signs
+      # manifest.json's bytes with crypto/ed25519 and prints one line: the base64 signature.
+      - name: Sign manifest.json
+        if: steps.state.outputs.state != 'published'
+        env:
+          SB_RELEASE_KEY: ${{ secrets.SB_RELEASE_KEY }}
+        run: |
+          [ -n "$SB_RELEASE_KEY" ] || { echo "::error::The secret SB_RELEASE_KEY is not set (docs/RELEASING.md, \"The signing key\")"; exit 1; }
+          if ! dist/swbctl-linux-amd64 release sign dist/manifest.json > dist/manifest.json.sig 2> "$RUNNER_TEMP/sign.txt"; then
+            cat "$RUNNER_TEMP/sign.txt"; exit 1
+          fi
+          cat "$RUNNER_TEMP/sign.txt"
+          # only the current key signs a release (sign refuses next and retired keys; this says so too)
+          grep -q ' (current)$' "$RUNNER_TEMP/sign.txt" || { echo "::error::manifest.json wasn't signed with the current release key"; exit 1; }
+          [ "$(base64 -d dist/manifest.json.sig | wc -c)" = 64 ] || { echo "::error::manifest.json.sig isn't an Ed25519 signature"; exit 1; }
+
+      # Two independent checks: openssl against the public key in the repo (so a key that doesn't
+      # match docs/release.pub fails here, not on users' computers), then swbctl's own verifier.
+      - name: Verify the signature and checksums
+        if: steps.state.outputs.state != 'published'
+        run: |
+          base64 -d dist/manifest.json.sig > "$RUNNER_TEMP/sig.bin"
+          openssl pkeyutl -verify -pubin -inkey docs/release.pub -rawin -in dist/manifest.json -sigfile "$RUNNER_TEMP/sig.bin"
+          (cd dist && sha256sum -c checksums.txt)
+          dist/swbctl-linux-amd64 release verify --all dist/manifest.json # the built-in keys; every asset's hash and size
+
+      - name: Draft release and upload
+        if: steps.state.outputs.state != 'published'
+        env:
+          STATE: ${{ steps.state.outputs.state }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="$RUNNER_TEMP/notes.md"
+          if [ "$STATE" = none ]; then
+            flags=(); [ "$PRE" != true ] || flags+=(--prerelease)
+            gh release create "$TAG" --draft --target "$SHA" --title "swbctl $VERSION" --notes-file "$notes" "${flags[@]}"
+          else
+            echo "::notice::Reusing the draft of $TAG left by an earlier run"
+            gh release edit "$TAG" --draft --target "$SHA" --title "swbctl $VERSION" --notes-file "$notes"
+          fi
+          cd dist && gh release upload "$TAG" --clobber $ASSETS
+
+      # What users will download, byte for byte, before anyone can.
+      - name: Verify the draft's assets
+        if: steps.state.outputs.state != 'published'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          check="$RUNNER_TEMP/check"; rm -rf "$check"; mkdir "$check"
+          gh release download "$TAG" -D "$check"
+          [ "$(ls "$check" | sort)" = "$(printf '%s\n' $ASSETS | sort)" ] || { echo "::error::The draft has other assets than $ASSETS"; ls "$check"; exit 1; }
+          for f in $ASSETS; do cmp "dist/$f" "$check/$f"; done
+          base64 -d "$check/manifest.json.sig" > "$RUNNER_TEMP/sig2.bin"
+          openssl pkeyutl -verify -pubin -inkey docs/release.pub -rawin -in "$check/manifest.json" -sigfile "$RUNNER_TEMP/sig2.bin"
+          dist/swbctl-linux-amd64 release verify --all "$check/manifest.json"
+
+      - name: Publish
+        if: steps.state.outputs.state != 'published'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=true; [ "$PRE" != true ] || latest=false # a release candidate is never "latest"
+          gh release edit "$TAG" --draft=false --prerelease="$PRE" --latest="$latest"
+          # publishing created the tag: it must be the planned commit
+          got=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          [ "$got" = "$SHA" ] || { echo "::error::$TAG points at $got, not $SHA"; exit 1; }
+          echo "### Published [$TAG]($GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG) at $SHA" >> "$GITHUB_STEP_SUMMARY"
