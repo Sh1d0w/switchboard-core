@@ -31,6 +31,10 @@ func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 		if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 			return nil, errHelp
 		} else if err != nil {
+			if _, bad, ok := strings.Cut(err.Error(), "not defined: "); ok && strings.ContainsAny(bad, " \t\n") {
+				// a message that starts with a dash (a markdown list), not a flag
+				return nil, usagef("swbctl %s: %v (put -- before text that starts with -)", fs.Name(), err)
+			}
 			return nil, usagef("swbctl %s: %v", fs.Name(), err)
 		}
 		args = fs.Args()

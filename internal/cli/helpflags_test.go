@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"flag"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -191,5 +192,22 @@ func TestCommandHelp(t *testing.T) {
 	code, out, errs := runMain(t, "release", "verify", "x", "--bogus")
 	if code != ExitUsage || out != "" || !strings.Contains(errs, "swbctl release verify: flag provided but not defined: -bogus") {
 		t.Errorf("release verify --bogus: %d %q %q", code, out, errs)
+	}
+}
+
+// A message that starts with a dash (a markdown list) is read as a flag; the usage error says
+// how to pass it, and `--` does.
+func TestDashTextHint(t *testing.T) {
+	fs := flag.NewFlagSet("send", flag.ContinueOnError)
+	_, err := parse(fs, []string{"th_1", "- a list item"})
+	if err == nil || !strings.Contains(err.Error(), "put -- before text that starts with -") {
+		t.Fatalf("no hint: %v", err)
+	}
+	if _, err := parse(flag.NewFlagSet("send", flag.ContinueOnError), []string{"th_1", "--bogus"}); err == nil || strings.Contains(err.Error(), "put --") {
+		t.Fatalf("a real bad flag gets the hint: %v", err)
+	}
+	pos, err := parse(flag.NewFlagSet("send", flag.ContinueOnError), []string{"th_1", "--", "- a list item"})
+	if err != nil || len(pos) != 2 || pos[1] != "- a list item" {
+		t.Fatalf("-- didn't pass it: %v %q", err, pos)
 	}
 }

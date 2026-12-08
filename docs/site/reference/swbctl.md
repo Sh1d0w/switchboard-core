@@ -73,7 +73,8 @@ from `GET /api/v1/stream` and have no timeout.
 - **Words are joined.** A message, task or name given as several words is joined with single
   spaces. Quote it anyway, so the shell leaves it alone.
 - **Text that starts with a dash** reads as a flag. Put `--` in front of it:
-  `swbctl send c1 -- "--force is wrong here"`. `--` protects only the one argument that follows it.
+  `swbctl send c1 -- "--force is wrong here"`. `--` protects only the one argument that follows it;
+  the usage error for text with spaces that starts with a dash says so.
 - **A flag a command doesn't take** is a usage error (exit 2), and the command does nothing:
   commands without flags (`chats`, `log`, `rm`, `model`, `inbox`, `provider rm`, …) refuse any
   word that starts with a dash too, so `swbctl rm --tree` never deletes a chat called

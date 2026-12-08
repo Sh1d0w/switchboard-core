@@ -29,10 +29,10 @@ manage the daemon.
 
 ## 1. Models (Settings → Models, or Ctrl+Shift+S)
 
-1. Your RTX 5090 endpoint is already registered as `rtx5090`. To add another, pick
+1. To add a self-hosted model, pick
    **Self-hosted**, enter a name, an OpenAI-compatible URL (e.g. `http://localhost:8000/v1`)
    and an optional key.
-2. Press **Test** on a model. Expect `tools ✓`, `vision ✕` (your model ignores images; the
+2. Press **Test** on a model. Expect `tools ✓`, `vision ✓` or `✕` (a text-only model ignores images; the
    test uses a known-answer image so it can't be fooled) and `reasoning`.
 3. **Anthropic / OpenAI / Google**: pick the card, **Get a key ↗** opens the vendor's key
    page; paste the key, **Add provider**. The model list comes from the vendor; **Test**
