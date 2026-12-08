@@ -28,11 +28,15 @@ It fails without git history or a `vX.Y.Z` tag (no guessing). A build without hi
 | `fix`, `perf`, `refactor`, any other prefix (`core:`, `desktop:`) or none | patch | patch |
 | only `docs`, `test`, `style`, `chore`, `ci` | nothing to release | nothing to release |
 
-Merge commits don't count; the commits they bring in do. The release notes list the counted commits under Breaking, Features and Fixes.
+Merge commits don't count; the commits they bring in do. The release notes list the counted commits under Breaking, Features, Fixes (`fix`, `perf`) and Other (`refactor`, any other prefix, none).
 
 ## Cutting a release
 
-1. Make sure `main` is green in CI.
+1. Run CI on `main` by hand first, and wait for it to go green (CI has no push trigger, so `main` has no standing result):
+   ```sh
+   gh workflow run ci.yml -R Sh1d0w/switchboard-core --ref main
+   gh run watch -R Sh1d0w/switchboard-core
+   ```
 2. On GitHub, open **Actions → Release → Run workflow**, keep the branch on **main**, then pick:
    - **bump:** `auto` (the table above), or force `patch`, `minor` or `major`. `major` before 1.0 gives `1.0.0`, which is the public launch.
    - **prerelease:** a release candidate `X.Y.Z-rc.N`, marked pre-release and never "latest".

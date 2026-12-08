@@ -30,7 +30,7 @@ How to read an item:
 Client-side rules to copy exactly (folding, card states, local preferences) are in the
 [client contract](client-contract.md).
 
-<!-- Verified against master 4256d32 (skills, code blocks and placement merged). Draft items link to their draft pages. PLACE-* items come from the placement branch. -->
+<!-- Verified against the code as of the import (v0.1.0; skills, code blocks and placement included). Draft items link to their draft pages. PLACE-* items come from the placement branch. -->
 
 ## Areas
 

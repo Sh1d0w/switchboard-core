@@ -6,7 +6,7 @@ names the source files it was checked against in HTML comments such as
 `<!-- source: internal/core/done.go:167-265 -->`, so you can re-verify a page when the code
 changes.
 
-The pages were verified against `master` at commit `4256d32` (merged into this branch),
+The pages were verified against the code as of the import into this repository (v0.1.0),
 which includes skills, the guarded project base, retention fixes, code blocks and
 load-aware placement. Features that live on
 unmerged branches or exist only as a design are marked `status: draft` in their front

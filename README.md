@@ -221,13 +221,16 @@ Switchboard has a **server**, which holds your projects and runs the agents, and
 
 ### 1. Get swbctl
 
-Every [release](https://github.com/Sh1d0w/switchboard-core/releases) has `swbctl-linux-amd64` and `swbctl-linux-arm64`, static binaries, and a `manifest.json` signed with the project's release key. Releases start at v0.2.0.
+Every [release](https://github.com/Sh1d0w/switchboard-core/releases) has `swbctl-linux-amd64` and `swbctl-linux-arm64`, static binaries, and a `manifest.json` signed with the project's release key. The first is the release candidate v0.2.0-rc.1, then v0.2.0 (v0.1.0 is only the tag the versions count from: no release is built for it).
 
 While this repository is private, download with the [GitHub CLI](https://cli.github.com) signed in to an account that can read it:
 
 ```sh
 gh release download -R Sh1d0w/switchboard-core -p 'swbctl-linux-amd64' -p 'manifest.json*'   # the latest release
+gh release download v0.2.0-rc.1 -R Sh1d0w/switchboard-core -p 'swbctl-linux-amd64' -p 'manifest.json*'   # a release candidate, by its tag
 ```
+
+"Latest" skips pre-releases, so until v0.2.0 is out, name the release candidate's tag.
 
 (or with a token: `swbctl self-update` and `swbctl release fetch` read `SB_GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`; the token is sent to GitHub's API only). Once the repository is public:
 
@@ -242,10 +245,10 @@ Then check it and put it on your `PATH`:
 ```sh
 chmod +x swbctl-linux-amd64
 ./swbctl-linux-amd64 release verify swbctl-linux-amd64   # the manifest's signature, then the file's SHA-256 in it
-install -m 755 swbctl-linux-amd64 ~/.local/bin/swbctl
+install -Dm755 swbctl-linux-amd64 ~/.local/bin/swbctl
 ```
 
-From then on, `swbctl self-update` replaces it with the latest signed release.
+From then on, `swbctl self-update` replaces it with the latest signed release (`--to 0.2.0-rc.2` for a release candidate).
 
 ### 2. Set up the server
 
@@ -284,7 +287,7 @@ Chats then spread to whichever machine has room. Point the [desktop app](https:/
 
 ## Commands
 
-`swbctl` talks to the server at `SB_ADDR` (default `http://127.0.0.1:7777`). With no command, on a terminal, it opens the setup wizard, or a menu once a server is known. `swbctl help` prints every command and flag; the [swbctl reference](docs/site/reference/swbctl.md) explains them.
+`swbctl` talks to the server at `SB_ADDR` (default `http://127.0.0.1:7777`). With no command, on a terminal, it opens the setup wizard, or a menu once a server is known. `swbctl help` lists every command with its main flags, and `swbctl <command> -h` prints that command's part of it (`setup`, `serve`, `restore`, `backup-reset`, `network check` and `machine serve` print all of their flags); the [swbctl reference](docs/site/reference/swbctl.md) explains them.
 
 | | |
 |---|---|
@@ -413,6 +416,6 @@ flowchart LR
 
 <br>
 
-**If Switchboard saves you a few hours, a ⭐ helps others find it,<br>and [sponsoring](https://github.com/Sponsors/Sh1d0w) keeps it going.**
+**If Switchboard saves you a few hours, a ⭐ helps others find it,<br>and [sponsoring](https://github.com/sponsors/Sh1d0w) keeps it going.**
 
 </div>
