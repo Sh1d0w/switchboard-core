@@ -144,7 +144,7 @@ Then in the app choose **On a server → I already have one running**.
 
 ## 3. For development: run it from the checkout
 
-Requirements: Go (the version in `go.mod`, currently 1.26), Docker with buildx, and a model
+Requirements: Go 1.26 or newer (`go.mod`; its `toolchain` line, 1.27.4, is what CI and releases use, and the `go` command fetches it when yours is older), Docker with buildx, and a model
 endpoint.
 
 ```sh

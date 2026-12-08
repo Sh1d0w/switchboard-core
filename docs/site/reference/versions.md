@@ -39,7 +39,7 @@ Today: `api` 2, `api_min` 1, `protocol` 3, `setup_schema` 1.
 `swbctl version --json` prints them for a binary:
 
 ```json
-{"version":"0.2.0","api":2,"api_min":1,"protocol":3,"setup_schema":1,"go":"go1.26.0","os":"linux","arch":"amd64"}
+{"version":"0.2.0","api":2,"api_min":1,"protocol":3,"setup_schema":1,"go":"go1.27.4","os":"linux","arch":"amd64"}
 ```
 
 `swbctl version` alone prints the build version on one line (the server's updater, a machine's self-update and `setup-host.sh` read it). `swbctl version --compare A B` prints `older`, `same`, `newer` (A against B) or `unknown` (either can't be ordered: `dev`, `none`, anything else) and exits 0; anything but two versions exits 2.

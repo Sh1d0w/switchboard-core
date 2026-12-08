@@ -128,7 +128,13 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: go.mod # its toolchain line (the go line is only the minimum)
+
+      # Tests and releases run on exactly go.mod's toolchain, the one they were checked with.
+      - name: Go is go.mod's toolchain
+        run: |
+          want=$(go mod edit -json | jq -r .Toolchain) got=$(go env GOVERSION)
+          [ "$got" = "$want" ] || { echo "::error::Go is $got, go.mod's toolchain is $want"; exit 1; }
 
       - name: Build swbctl-linux-${{ matrix.arch }}
         run: |

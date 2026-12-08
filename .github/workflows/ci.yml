@@ -45,7 +45,13 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: go.mod # its toolchain line (the go line is only the minimum)
+
+      # Tests and releases run on exactly go.mod's toolchain, the one they were checked with.
+      - name: Go is go.mod's toolchain
+        run: |
+          want=$(go mod edit -json | jq -r .Toolchain) got=$(go env GOVERSION)
+          [ "$got" = "$want" ] || { echo "::error::Go is $got, go.mod's toolchain is $want"; exit 1; }
 
       # runner/*_test.go run the runner under node (they skip without it). 24 = the images' node
       # (images/base/Dockerfile). v7.1.0, not v7.2.0: v7.2.0 was 6 days old when pinned
