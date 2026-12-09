@@ -155,7 +155,7 @@ move to another machine. Have two things ready:
 
 ```sh
 systemctl --user stop switchboard           # if one is running on this data directory
-                                            # (the desktop package's service is still switchboardd)
+                                            # (one set up before the single binary: switchboardd)
 export SB_BACKUP_ENDPOINT=https://s3.eu-central-1.amazonaws.com SB_BACKUP_REGION=eu-central-1 \
        SB_BACKUP_BUCKET=my-switchboard-backups SB_BACKUP_PREFIX=switchboard \
        SB_BACKUP_ACCESS_KEY=… SB_BACKUP_SECRET_KEY=…    # SB_BACKUP_PATH_STYLE=1 for MinIO

@@ -846,7 +846,7 @@ A clean-up the current report doesn't offer is refused with `409` `{"error": "<w
 | `POST` | `/api/v1/server/update` | Install the uploaded server and restart into it |
 | `POST` | `/api/v1/server/restart` | Restart into what's installed now |
 
-This is how a client updates a server it carries a newer build for. An update is one file, `swbctl` (the server, the machines' binary and the CLI). Upload the raw binary as the body of `PUT /api/v1/server/update/swbctl`, at most 512 MB, built for the server's CPU (`arch` in `whoami`). Then `POST /api/v1/server/update` with `{"version": "<the build you uploaded>"}`.
+This is how a client updates a server to a newer release it has (the desktop: the swbctl it pins, from `swbctl release fetch`). An update is one file, `swbctl` (the server, the machines' binary and the CLI). Upload the raw binary as the body of `PUT /api/v1/server/update/swbctl`, at most 512 MB, built for the server's CPU (`arch` in `whoami`). Then `POST /api/v1/server/update` with `{"version": "<the build you uploaded>"}`.
 
 **Signed releases.** A server that isn't a development build (its `version` is anything but `dev` or a version with a `dev` pre-release identifier, like `0.2.1-dev.5+g1a2b3c4`: a release such as `0.2.0`, and any other stamp, such as `0.2.0+local`) installs only a release, and never one older than itself (`release … is older than this server (…): a server never goes back to an older release through the API …`; or, when its own version can't be ordered, it refuses every update): upload, as `PUT /api/v1/server/update/swbctl.sig`, the release's `manifest.json` and `manifest.json.sig` in one JSON body, at most 1 MB:
 

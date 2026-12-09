@@ -42,22 +42,42 @@ levels, and an app or `swbctl` older than that range is refused with "update the
 In the desktop app's checkout ([Sh1d0w/switchboard](https://github.com/Sh1d0w/switchboard)),
 `git pull`, then install it again as its README says.
 
-This rebuilds the package (the app, plus the server for this computer and for servers) and
-installs it.
+This rebuilds the package (the app) and installs it. The app pins one `swbctl` release
+(`Sh1d0w/switchboard:swbctl.lock`); a newer app may pin a newer one, which it downloads the next
+time it needs it ("Getting Switchboard's tools", [Install](../getting-started/install.md#1-install-the-app)).
 
 ## 2. Update the server
 
-When you reconnect, the app compares its version with the server's (`GET /api/v1/whoami`)
-and offers what fits, in the sidebar and in **Settings → Server**:
+When you reconnect, the app reads the server's version and API levels (`GET /api/v1/whoami`)
+and offers what fits, in **Settings → Server** (and, for an update, at the foot of the sidebar).
+It updates a server only to the release it pins, the version shown as **Installs** in
+Settings → Server, and only from an older release: never to an older one, and never from or to
+a development build.
 
 | You see | Meaning | What happens |
 |---|---|---|
-| **Update the server to this version** | The server is older | The app uploads the server it carries for the server's CPU; the server checks the upload runs there and is that version, swaps it in atomically, and restarts into it. |
-| **Restart the server to update it** | A newer version is already installed on this computer (the package updated it) | The server restarts into the installed binary. |
-| "installed there by a package" | The server's binary is where only root can write | Update the package on the server. |
-| **This app is older than the server** | — | Update the app (its README: pull, install again). |
+| **Update server** ("Update it to Switchboard 0.2.0") | The server runs an older release than the one the app pins | The app gets that release for the server's CPU with `swbctl release fetch --arch <its arch> --version <pinned> --json` (checked against the release's signed manifest; downloaded into `~/.cache/switchboard/releases/` when the CPU isn't this computer's), checks that the file is the one the app pins for that CPU and that the signature names it (nothing is uploaded otherwise), uploads `swbctl` and its `swbctl.sig`, asks the server to install it, and waits up to 90 s for that version to answer (a server that comes back as its old version: "the update didn't take"). Until the upload starts, **Stop** ends it. The server checks the signature and the upload, swaps it in atomically and restarts into it. |
+| "installed there by a package" | The server is older, and its binary is where only root can write | Update the package on the server. |
+| "from before Switchboard's releases" | The server runs a build from before the single binary (`0.1.0.r…`) | Update it once on its computer: run `swbctl setup server` for it again (or [By hand](#by-hand)). After that, the app updates it. |
+| "The server is newer than this app: everything works" (a muted line) | The server speaks a newer API level than the app, inside the range it still serves | Nothing to do; an app update brings what's new. |
+| **This app is too old for this server** (covers the window) | The server no longer serves the app's API level (it answers 426) | Update the app (its README: pull, install again). |
+| **This server is too old for this app** (covers the window) | The server is below the oldest level the app works with | **Update server** when it can take one; otherwise update it on its computer. |
 
-<!-- source: Sh1d0w/switchboard:src/ServerPane.qml:81-114; Sh1d0w/switchboard:src/Sidebar.qml:108; internal/api/update.go:21-243 -->
+When the server refuses an update, the app says why in its own words, by the refusal's `code`
+([Refusal codes](../reference/rest-api.md#server-update-and-restart); by its words for a server
+from before the codes): the last
+update "hasn't proven itself yet" (wait a minute and try again, or read `journalctl --user -u
+switchboard` on the server); the server runs a newer release than the one the app installs
+(update the app instead); its version is from before the releases; it doesn't trust the key the
+release is signed with, or the release didn't match its signature; the release doesn't run
+there; or a package installed it. A refusal it has no words for is said plainly, without the
+server's text.
+
+While the app is too old for the server, it stops asking the server for its events (each request
+would be refused) and asks `/whoami` every 30 s instead; once the server serves the app again
+(it was updated, or went back), the app picks up where it was.
+
+<!-- source: Sh1d0w/switchboard:src/backend.cpp (serverUpdate, updateServer, updateRefusal, compareApi); Sh1d0w/switchboard:src/ServerPane.qml; Sh1d0w/switchboard:src/VersionBlock.qml; Sh1d0w/switchboard:src/Sidebar.qml; internal/api/update.go -->
 
 **Chats keep running** across the restart and reconnect.
 
@@ -66,10 +86,8 @@ server keeps the build it ran before beside the new one, as `swbctl.prev` until 
 answers its own `/health`, then as `swbctl.old`: the last build that is known to have come up,
 to go back to by hand ([Going back](#going-back)). Until it has answered, another update is
 refused ("the last update hasn't proven itself yet"): try again in a moment.
-A server on the single binary refuses the two files an older app uploads (`switchboardd` and
-`sbctl`) with "this app is older than the server: update the app". The desktop app still
-uploads those two today, so it can't update a server on the single binary until it moves
-onto `swbctl` too; update such a server by hand (below).
+A server on the single binary refuses the two files an app from before it uploads
+(`switchboardd` and `sbctl`) with "this app is older than the server: update the app".
 
 **From a terminal**, `swbctl server update` updates the server at `SB_ADDR`:
 

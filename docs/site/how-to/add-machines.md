@@ -107,10 +107,12 @@ command to run on a signing device.
   [Keeping Tailscale up to date](networks.md#keeping-tailscale-up-to-date).
 - **Versions must match.** A machine whose build differs replaces itself with the control
   plane's binary (`swbctl`, so the CLI there moves too) and restarts, when it has the server's
-  kind of CPU. Until it's back, `swbctl machine list` shows it as **outdated** (the desktop
-  app doesn't show this state yet). A machine on **another kind of CPU** can't run the server's binary. It only
+  kind of CPU. Until it's back, it shows as **outdated**: "updating itself" in the app
+  (Settings → Machines and the Dashboard, with the build it runs), "outdated" in
+  `swbctl machine list`. A machine on **another kind of CPU** can't run the server's binary. It only
   needs the same runner and machine protocol, not the same build. When an update changes
-  those, it stays outdated (`swbctl machine list`: "update it by hand") and runs no chats:
+  those, it stays outdated (the app: "outdated: update it by hand", with the build and CPU
+  it runs; `swbctl machine list`: "update it by hand") and runs no chats:
   set it up again, or copy a `swbctl` of the server's version built for its CPU into its
   `~/.local/bin` and restart `switchboard-machine`. The server keeps this state in memory, from
   the machine's refused hellos (one every 5 minutes): after 15 minutes without one (switched
@@ -129,7 +131,7 @@ command to run on a signing device.
   the branches it lacks before a prompt and sends its chat's branch back after each turn.
 - **The network policy** is enforced on the machine and pushed to it when it changes.
 
-<!-- source: internal/core/machines.go:31-34; internal/core/machineapi.go:75-95; internal/core/imageshare.go (shareChatImage, machineSharesImages); internal/machine/images.go; internal/machine/agent.go (reconnects); internal/setup/setup-host.sh (Tailscale auto-update); docs/STATUS.md "Machines (a pool to run chats on)" -->
+<!-- source: internal/core/machines.go:31-34; internal/core/machineapi.go:75-95; Sh1d0w/switchboard:src/MachinesPane.qml (outdatedText); Sh1d0w/switchboard:src/DashboardPage.qml (machineOffline); internal/core/imageshare.go (shareChatImage, machineSharesImages); internal/machine/images.go; internal/machine/agent.go (reconnects); internal/setup/setup-host.sh (Tailscale auto-update); docs/STATUS.md "Machines (a pool to run chats on)" -->
 
 ## Where chats go
 

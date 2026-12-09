@@ -70,7 +70,7 @@ GET /api/v1/health
 Switchboard-Api: 1-2
 ```
 
-**A client says which level it speaks** in a request header. Today only `swbctl` sends it; the desktop app sends it from M5 of the split and the Android app from M6, and until then they send none (which the server allows):
+**A client says which level it speaks** in a request header. `swbctl` and the desktop app send it (the desktop on every request and its event stream); the Android app sends it from M6 of the split, and until then sends none (which the server allows):
 
 ```
 Switchboard-Client-Api: 2
@@ -90,7 +90,7 @@ A request whose level is below `api_min` is refused with **426 Upgrade Required*
 
 ## What a client does with it
 
-This is the rule every client follows once it compares ranges: `swbctl` does today; the desktop (M5) and Android (M6) still compare only `api` (Android: by equality) until then. A client declares two numbers: `C`, the level it speaks, and `C_min`, the oldest server level it can work with. Against the server's `api_min`..`api`:
+This is the rule every client follows once it compares ranges: `swbctl` and the desktop do today; Android (M6) still compares only `api`, by equality, until then. A client declares two numbers: `C`, the level it speaks, and `C_min`, the oldest server level it can work with. Against the server's `api_min`..`api`:
 
 | Check | Result | What the user sees |
 |---|---|---|
@@ -102,7 +102,7 @@ This is the rule every client follows once it compares ranges: `swbctl` does tod
 | the server sends `api_min`, 0 included | taken as given: only a missing one means `api_min = api` | |
 | the server sends no `api`, or `api` ≤ 0 | no comparison | nothing: no level is 0 or below |
 
-While the result is `app-too-old` or `server-too-old`, an app (the desktop from M5, Android from M6) asks `/whoami` before anything else, sends nothing but `/whoami`, `/health` and `/server/…` and opens no event stream, asks `/whoami` again every 30 s and when it comes back to the front, and loads everything again once a changed answer fits; an event stream refused with 426 while `/whoami` says the two fit waits for that answer to change ([client contract](client-contract.md#health-whoami-and-versions)).
+While the result is `app-too-old` or `server-too-old`, an app (the desktop, and Android from M6) asks `/whoami` before anything else, sends nothing but `/whoami`, `/health` and `/server/…` and opens no event stream, asks `/whoami` again every 30 s and when it comes back to the front, and loads everything again once a changed answer fits; an event stream refused with 426 while `/whoami` says the two fit waits for that answer to change ([client contract](client-contract.md#health-whoami-and-versions)).
 
 ### swbctl
 
@@ -120,7 +120,7 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop from 
 
 | Pair | Compared | Checked where | Mismatch, each way, and the fix |
 |---|---|---|---|
-| **Desktop ↔ server** | **Today:** the server's build version against the app's own, by their `r` numbers only (`Backend::compareVersions`); it reads neither `api` nor `api_min` and sends no level. **From M5:** the `api` range; for the update offer only, the server's build version against the app's pinned swbctl | the app, on loading the server | today: **Update server** when the server's `r` is lower, "This app is older than the server" when it is higher; nothing for `dev` or a version without an `r` (a SemVer server). From M5: `app-too-old`: blocking, update the app. `server-too-old`: blocking, with **Update server** (or "update the package there"); while blocked, only `/whoami`, `/health` and `/server/…` are sent. `server-older`, or a server below the pin: the banner and **Update server**. `app-older`: a muted line in Settings → Server. A server above the pin with fitting levels: nothing (no downgrade is offered). A `dev` or unorderable version on either side: no offer. |
+| **Desktop ↔ server** | the `api` range (`Backend::compareApi`: the app speaks `C = 2`, works with servers from `C_min = 1`; it sends `Switchboard-Client-Api: 2` on every request and the stream, and a 426 makes it ask `/whoami` again; while blocked only `/whoami`, `/health` and `/server/…` are sent, `/whoami` every 30 s and on focus, and a changed answer reloads everything); for the update offer only, the server's build version against the release of swbctl the app pins (`swbctl.lock`), by SemVer order | the app, on loading the server | `app-too-old`: blocking (the window covered), update the app. `server-too-old`: blocking, with **Update server** when the server is `updatable` (else "update it on its computer"). A server release below the pin: **Update server** in Settings → Server and the sidebar's banner ("installed there by a package" when not `updatable`). A server from before the releases (`0.1.0.r…`): "update it once on its computer" (no button: the app can't upload to it). `app-older`: a muted line in Settings → Server. A server at or above the pin with fitting levels: nothing (no downgrade is offered). A `dev` version on either side, an unorderable one, or a pin without hashes: no offer. |
 | **swbctl ↔ server** | the `api` range | `internal/cli/client.go`, and the server's 426 | the table above |
 | **Android ↔ server** | **Today:** `api` against `SERVER_API`, by equality (a server above it says "This app is older than the server"). **From M6:** the `api` range (`SERVER_API`, `SERVER_API_MIN`) | on connect, from `/whoami` | from M6, the same four results and wording as the desktop, and the same rules while blocked (only `/whoami`, `/health` and `/server/…`); fix: update from Play, or update the server from the desktop or swbctl. Android never reads build versions. |
 | **Server ↔ machines** | `core.Version` (runner, images, `protocol`) and the build, both by **equality** | the machine's hello (`internal/core/machineapi.go`) | any difference, older or newer: 409, and the machine downloads the control plane's `swbctl` (`GET /machine/v1/binary`), checks it runs, renames it over its own and re-execs `swbctl machine serve` (the control plane is the truth, so this may be a downgrade). A machine on another CPU: only `core.Version` must match; when it doesn't, it can't update itself, and `GET /api/v1/machines` marks it `outdated` with `self_update: false`: show "outdated: update it by hand". |

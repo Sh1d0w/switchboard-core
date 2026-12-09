@@ -17,11 +17,13 @@ The first time it runs, the desktop shows **Where should Switchboard run?** and 
 
 | Option | What it does | Desktop only? |
 |---|---|---|
-| **On a server** → **Set it up** | Picks the **network** (Tailscale, Headscale + its login server, Other mesh + the interface, SSH tunnel), sets up a control plane over SSH with your own keys (`hostSetup.setupServer("user@host", network, arg)`), then connects to the URL it reports (for an SSH tunnel it shows the `ssh -N -L 7778:127.0.0.1:7777 <target>` command and fills `http://127.0.0.1:7778` instead). | Yes (needs `ssh`) |
+| **On a server** → **Set it up** | Picks the **network** (Tailscale, Headscale + its login server, Other mesh + the interface, SSH tunnel), sets up a control plane over SSH with your own keys (`swbctl setup server <target> --network … --yes --json --schema 1`, the [setup protocol](setup-protocol.md), run by `hostSetup.setupServer("user@host", network, arg)`), then connects to the URL it reports (for an SSH tunnel it shows the `ssh -N -L 7778:127.0.0.1:7777 <target>` command and fills `http://127.0.0.1:7778` instead). | Yes (needs `ssh`) |
 | **On a server** → **I already have one running** | Asks for the server's address and connects (`connectTo`). | No: this is what a mobile client needs |
-| **On this computer** → **Start it here** | Probes `http://127.0.0.1:7777/api/v1/health`; if nothing answers, runs `systemctl --user enable --now switchboardd.service` and polls health every 0.5 s, 20 times. | Yes |
+| **On this computer** → **Start it here** | Probes `http://127.0.0.1:7777/api/v1/health`; if nothing answers, runs `swbctl setup server --here --yes --json --schema 1` (swbctl in `~/.local/bin`, `switchboard.service`, started) and polls health every 0.5 s, 20 times. Warnings on its steps (Docker or git missing) come back once before the choice is saved; **Continue** goes on. | Yes |
 
-<!-- source: Sh1d0w/switchboard:src/Welcome.qml; Sh1d0w/switchboard:src/hostsetup.cpp (setupServer, networkArgs); Sh1d0w/switchboard:src/backend.cpp (runHere, startLocalThen) -->
+<!-- source: Sh1d0w/switchboard:src/Welcome.qml; Sh1d0w/switchboard:src/hostsetup.cpp (setupServer, networkArgs, run); Sh1d0w/switchboard:src/backend.cpp (runHere, startLocalThen); Sh1d0w/switchboard:src/swbctl.cpp -->
+
+The desktop runs one exact `swbctl` release, pinned in its `swbctl.lock` (version and each CPU's SHA-256, compiled in): downloaded once and checked ("Getting Switchboard's tools", [Install](../getting-started/install.md#1-install-the-app)), never one from `PATH`.
 
 When you enter an address, the client normalises and checks it before saving anything. The
 server has no accounts, and the client sends it everything, so **plain `http` never goes to an
@@ -97,9 +99,9 @@ Where the choice is stored: the desktop keeps it in files, not in its settings s
 
 ### Startup and connection state
 
-After a server is chosen, the desktop loads, in parallel: `GET /projects` (then opens the project with the latest created if none is open; a kept selection is never changed), `GET /models`, `GET /providers`, `GET /machines`, `GET /inbox`, `GET /connections` and `GET /whoami`, then starts the event stream (section 2). From M5 of the split it asks `GET /whoami` first, and the rest only once its levels fit ([Health, whoami and versions](#health-whoami-and-versions)).
+After a server is chosen, the desktop asks `GET /whoami` first (while the app and the server can't work together nothing else is asked: see "Health, whoami and versions"), then loads, in parallel: `GET /projects` (then opens the project with the latest created if none is open; a kept selection is never changed), `GET /models`, `GET /providers`, `GET /machines`, `GET /inbox` and `GET /connections`, then starts the event stream (section 2).
 
-The client is **connected** after any successful REST call or the stream's `ready` frame. A refused connection or unknown host sets it to disconnected, shows "Can't reach Switchboard at URL. Is switchboardd running?", and retries the whole load 1.5 s later, again and again. The sidebar shows a green or red dot with the error as its tooltip.
+The client is **connected** after any successful REST call or the stream's `ready` frame. A refused connection or unknown host sets it to disconnected, shows "Can't reach Switchboard at URL. Is the server running?", and retries the whole load 1.5 s later, again and again. The sidebar shows a green or red dot with the error as its tooltip.
 
 Until the client is connected and has at least one provider and one project, the main window is covered by a first-run card: "Connecting to Switchboard…" (with the error and a **Connect to a server…** button), then "Add your first model" (opens Settings → Models), then "Create your first project".
 
@@ -120,9 +122,9 @@ answers `426 Upgrade Required` with
 `GET` and `HEAD` on `/health` and `/whoami` still answer such a client, so it can show both
 versions (other methods on them don't). `/machine/…` never answers 426: machines are matched by
 `protocol` and build. Without the header (or with a value that isn't a whole number) the request
-is served as before. `swbctl` sends it today; the desktop sends it from M5 of the split and
-Android from M6 (its `SERVER_API`), on every request and the event stream, and until then they
-send none. From then on both apps follow the same rules:
+is served as before. `swbctl` and the desktop send it on every request and the event stream
+(the desktop: `Switchboard-Client-Api: 2`); Android sends it from M6 (its `SERVER_API`), and
+until then sends none. Both apps follow the same rules:
 
 - `GET /whoami` goes first, before anything else is loaded. Its `api` and `api_min` decide the
   rest ([What a client does with it](versions.md#what-a-client-does-with-it)): no `api`, or one
@@ -185,27 +187,29 @@ Servers older than the network modes answer without `network`: hide the section.
 
 <!-- source: internal/api/api.go (whoami); internal/api/network.go (Network.Summary); internal/listen/status.go; internal/api/update.go:70-73; Sh1d0w/switchboard:src/ServerPane.qml -->
 
-Versions look like `0.1.0.r<commits>.g<commit>` (plus `.dirty`); the commit is always 7 characters. A higher `r` number is newer, within one repository. The desktop (built from the same repository as the server it carries) compares its own version with the server's:
+The desktop compares API levels, not versions (`Backend::compareApi`): it speaks `C = 2` and works with servers from `C_min = 1` on, against the server's `api_min`..`api` from `/whoami` (no `api_min`: `api_min = api`, while a present `api_min` of 0 is taken as given; no `api`, or one ≤ 0: no comparison):
 
-- Either one empty or `dev`: no comparison.
-- Equal: `same`.
-- Otherwise read the number after `r` in each. If either has none, or they are equal: `differs`. Else `app-older` or `server-older`.
+- `C < api_min`: `app-too-old`. `api < C_min`: `server-too-old`.
+- `C < api`: `app-older`. `api < C`: `server-older`. Equal: `same`.
+
+For the update offer only, it orders the server's `version` against the swbctl release it pins (SemVer, as `swbctl version --compare`; builds from before the split by their `r` number among themselves and as `0.1.0` against SemVer). It offers an update only up to the pin, never a downgrade, and nothing when either side is a development build (`dev`, or a `dev` pre-release identifier) or can't be ordered, or the app pins no hashes.
 
 What the desktop offers (`serverUpdate`):
 
 | Comparison | Server | Offer | What the user sees |
 |---|---|---|---|
-| unknown or `same` | any | nothing | |
-| `app-older` | any | `app-older` | "This app is older than the server. Update it…" (no button) |
-| other | this computer, `restartable` | `restart` | "A newer version is installed on this computer. Restart the server…" + **Restart server** |
-| other | this computer, not restartable | nothing | |
-| other | remote, `updatable` | `update` | "The server runs an older version. Update it to this app's…" + **Update server** |
-| other | remote, not updatable | `package` | "…installed there by a package: update the package on the server." (no button) |
+| `app-too-old` | any | `app-too-old` | the window covered: "This app is too old for this server" (update the app) |
+| `server-too-old` | any | `server-too-old` | the window covered: "This server is too old for this app", with **Update server** when `updatable` |
+| the server's release older than the pin | version `0.1.0.r…` | `by-hand` | "…a build from before Switchboard's releases. Update it once on its computer…" (no button) |
+| the server's release older than the pin | `updatable` | `update` | "The server runs an older version. Update it to Switchboard <pin>…" + **Update server** |
+| the server's release older than the pin | not updatable | `package` | "…installed there by a package: update the package on the server." (no button) |
+| `app-older` | any | `app-older` | a muted line in Settings → Server: "The server is newer than this app: everything works…" |
+| anything else | any | nothing | |
 
-`update`, `restart` and `app-older` also show a banner at the foot of the sidebar that opens Settings → Server.
+`update` also shows a banner at the foot of the sidebar that opens Settings → Server.
 
-- **Update server** uploads the server binaries the desktop carries for the server's `arch` (`PUT /server/update/switchboardd`, then the CLI `swbctl` as `PUT /server/update/sbctl`, its old name; raw bytes, 10 min timeout), sends `POST /server/update {"version": "<app version>"}`, then polls `/health` once a second, up to 90 times, until it reports that version. A client that doesn't carry server binaries has nothing to upload. A server on the single binary (`swbctl`) takes one upload, `PUT /server/update/swbctl`, and refuses `switchboardd` and `sbctl` with "this app is older than the server: update the app"; the desktop moves to that in M5 of the split. A release-build server (its version is SemVer with no `dev` pre-release identifier) installs only a signed release: upload the release's `swbctl.sig` too (`PUT /server/update/swbctl.sig`, at most 1 MB): JSON `{"manifest": "<base64 of the release's manifest.json bytes>", "signature": "<the release's manifest.json.sig line>"}`. `POST /server/update` checks it **before it runs the upload**: Ed25519 by a key this server trusts, the manifest names `{version}`, and the upload's SHA-256 and size are the manifest's `linux/<arch>` asset. Otherwise 400 with `{"error": "this server is a release build (…), so it installs only a signed release: …"}`, `"the signed manifest is release X, not Y"` or `"the uploaded swbctl isn't release Y's for linux/<arch> (…)"`. Such a server also refuses a signed release older than itself, and any update when its own version can't be ordered (the error contains "older than this server": an update never goes back through the API). A development build (`dev`, or SemVer with a `dev` pre-release identifier) takes any upload, as before. The desktop's bundled swbctl comes with its `swbctl.sig` from M5 on; `swbctl server update` uploads both today.
-- **Restart server** sends `POST /server/restart`, waits 1.5 s, then polls `/health` once a second, up to 60 times.
+- **Update server** runs `swbctl release fetch --arch <whoami.arch> --version <pin> --json` (the pinned release for the server's CPU, checked against its signed manifest; itself when the CPU is this computer's), then uploads its `binary` as `PUT /server/update/swbctl` and its `update_sig` as `PUT /server/update/swbctl.sig` (raw bytes, 10 min timeout), sends `POST /server/update {"version": "<pin>"}`, then polls `/health` once a second, up to 90 times, until it reports that version. Refusals are shown in the app's words: "hasn't proven itself yet" (wait and try again), "older than this server" (the server runs a newer release: update the app), "can't be ordered" (a server from before the releases). A client that has no swbctl has nothing to upload. A server on the single binary (`swbctl`) takes one upload, `PUT /server/update/swbctl`, and refuses `switchboardd` and `sbctl` (an app from before it) with "this app is older than the server: update the app". A release-build server (its version is SemVer with no `dev` pre-release identifier) installs only a signed release: upload the release's `swbctl.sig` too (`PUT /server/update/swbctl.sig`, at most 1 MB): JSON `{"manifest": "<base64 of the release's manifest.json bytes>", "signature": "<the release's manifest.json.sig line>"}`. `POST /server/update` checks it **before it runs the upload**: Ed25519 by a key this server trusts, the manifest names `{version}`, and the upload's SHA-256 and size are the manifest's `linux/<arch>` asset. Otherwise 400 with `{"error": "this server is a release build (…), so it installs only a signed release: …"}`, `"the signed manifest is release X, not Y"` or `"the uploaded swbctl isn't release Y's for linux/<arch> (…)"`. Such a server also refuses a signed release older than itself, and any update when its own version can't be ordered (the error contains "older than this server": an update never goes back through the API). A development build (`dev`, or SemVer with a `dev` pre-release identifier) takes any upload, as before. `swbctl server update` uploads both too.
+- **Restart server** (`POST /server/restart`): the desktop no longer offers it (it had for a server on this computer that its package had updated; the package carries no server now). A client that offers it: wait 1.5 s, then poll `/health` once a second, up to 60 times.
 
 The Android app is built from its own repository, so its `r` number says nothing about the server's. It compares the client API level instead: its own (`SERVER_API` in `core`) with the server's `api`. Either missing (an older server): no comparison. Equal: `same` ("Compatible with this server"). The app's lower: `app-older` (the same "This app is older than the server" notice, in the sidebar and Settings → Server). The app's higher: `server-older`.
 
@@ -216,7 +220,7 @@ The API levels so far:
 | 1 | 2026-11-30 | (the first level) |
 | 2 | 2026-12-08 | `@model` in a chat other than the coordinator asks a **consult agent** instead of switching the chat's model (no `handoff` for it): threads carry `consult` (`handover`, `working`, `ended`); the events `consult`, `consult_ack`, `consult_changes`, `consult_freed`; `POST /threads/{id}/end-consult`; an ended consult refuses messages and un-archiving. See [Consult agents](#consult-agents). |
 
-<!-- source: Sh1d0w/switchboard:src/backend.cpp:358-491; Sh1d0w/switchboard:src/backend.h:103-115; Sh1d0w/switchboard:src/ServerPane.qml:81-114; Sh1d0w/switchboard:src/Sidebar.qml:95-115; scripts/version.sh; internal/api/update.go; internal/api/compat.go; docs/site/reference/versions.md -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp (compareApi, serverUpdate, updateServer, updateRefusal, tooOld); Sh1d0w/switchboard:src/backend.h (clientApi, clientApiMin); Sh1d0w/switchboard:src/semver.cpp; Sh1d0w/switchboard:src/ServerPane.qml; Sh1d0w/switchboard:src/VersionBlock.qml; Sh1d0w/switchboard:src/Sidebar.qml; scripts/version.sh; internal/api/update.go; internal/api/compat.go; docs/site/reference/versions.md -->
 
 ### No tokens, on purpose
 
@@ -496,7 +500,7 @@ curl -s -X POST $S/api/v1/inbox/ib_1a2b3c4d5e/answer -H 'Content-Type: applicati
 | Feature | Calls | Notes |
 |---|---|---|
 | Health and version | `GET /health`, `GET /whoami` | Section 1 |
-| Update the server | `PUT /server/update/swbctl`, and `PUT /server/update/swbctl.sig` for a release-build server (raw bytes, 512 MB max, 1 MB for the signature; `switchboardd` and `sbctl`, an older app's uploads, are refused with "this app is older than the server: update the app"; any other name with 400 "an update carries swbctl (and its release's swbctl.sig) only"), `POST /server/update` `{version}` (202; 400 when the signature doesn't fit, or for a release older than a release-build server), `POST /server/restart` (202). Every refusal carries a stable `code` beside `error` (`trial_open`, `older_than_server`, `unordered_version`, `unsigned`, `manifest_mismatch`, `untrusted_key`, …; the list is in the REST reference, "Refusal codes"): map by `code`, fall back to the text for a server from before the codes, and show a general sentence for a code you don't know | The desktop (until M5 it still uploads `switchboardd` and `sbctl`) and `swbctl server update` |
+| Update the server | `PUT /server/update/swbctl`, and `PUT /server/update/swbctl.sig` for a release-build server (raw bytes, 512 MB max, 1 MB for the signature; `switchboardd` and `sbctl`, an older app's uploads, are refused with "this app is older than the server: update the app"; any other name with 400 "an update carries swbctl (and its release's swbctl.sig) only"), `POST /server/update` `{version}` (202; 400 when the signature doesn't fit, or for a release older than a release-build server), `POST /server/restart` (202). Every refusal carries a stable `code` beside `error` (`trial_open`, `older_than_server`, `unordered_version`, `unsigned`, `manifest_mismatch`, `untrusted_key`, …; the list is in the REST reference, "Refusal codes"): map by `code`, fall back to the text for a server from before the codes, and show a general sentence for a code you don't know | The desktop (**Update server**: `swbctl` and `swbctl.sig` from `swbctl release fetch`) and `swbctl server update` |
 | Live events | `GET /stream`, `GET /last_event` | Section 2 |
 | Project events (unused by desktop) | `GET /projects/{id}/events?since=`, `GET /projects/{id}/last_event` | |
 | Sidebar | `GET /projects`, `GET /threads` (all chats, with `pending`), `GET /inbox`, `GET /pending-spawns`, `DELETE /pending-spawns/{id}` | Pending spawns: section 4, "The sidebar" |
@@ -1345,11 +1349,11 @@ Kept in memory only (lost on restart): unread marks, ask-card drafts, open archi
 
 These are part of the desktop app, not of the contract:
 
-- Setting up a server or a pool machine over SSH (`HostSetup`, `SetupProgress.qml`), and starting a local server with `systemctl`.
-- Uploading the server binaries it carries (**Update server**).
+- Setting up a server or a pool machine over SSH, and starting a server on this computer (`swbctl setup --json`, read by `HostSetup` and `SetupProgress.qml`).
+- Getting and checking the pinned `swbctl` (`Swbctl`), and **Update server** with it (`swbctl release fetch`, then the uploads).
 - Keyboard shortcuts: F1 or Ctrl+/ help, Ctrl+K model, Ctrl+N new project, Ctrl+. stop, Ctrl+Shift+. stop with agents, Ctrl+I needs you, Ctrl+Up/Down previous/next chat, Ctrl+Shift+D/A/M/K/P changes/artifacts/memory/skills/pull requests (the dock's views; the key again closes, another's switches; D in the coordinator: a toast), Ctrl+Shift+F artifacts browser, Ctrl+, project settings, Ctrl+Shift+S settings, Esc close, Ctrl+Q quit.
 
-<!-- source: Sh1d0w/switchboard:src/hostsetup.h:9-64; Sh1d0w/switchboard:src/Welcome.qml:131-157, 221-239; Sh1d0w/switchboard:src/Main.qml:61-95; Sh1d0w/switchboard:src/HelpOverlay.qml:32-40 -->
+<!-- source: Sh1d0w/switchboard:src/hostsetup.h; Sh1d0w/switchboard:src/swbctl.h; Sh1d0w/switchboard:src/Welcome.qml:131-157, 221-239; Sh1d0w/switchboard:src/Main.qml:61-95; Sh1d0w/switchboard:src/HelpOverlay.qml:32-40 -->
 
 ## 5. Code blocks
 

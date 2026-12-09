@@ -336,7 +336,7 @@ mid-task. The user can still open any helper's chat and talk to it directly.
 
 ## Setting up servers and machines
 
-From the app, over SSH with the user's own keys (`HostSetup` and `internal/setup/setup-host.sh`):
+From the app, over SSH with the user's own keys (`HostSetup` reading `swbctl setup … --json`, which runs `internal/setup/setup-host.sh`):
 first launch → On a server → Set it up, and Settings → Machines → Set it up. It installs
 what's missing (git, Docker, Docker access, Tailscale, lingering), turns on Tailscale's own
 auto-update where Tailscale is used (`tailscale set --auto-update`: tailscaled keeps itself
@@ -348,14 +348,14 @@ with a simulated host and stand-in tools; not yet against a real fresh server.
 
 ## Versions and updates
 
-One version for everything, from git (`scripts/version.sh`: `0.1.0.r<commits>.g<commit>`,
-a 7-character commit, `.dirty` with uncommitted changes; it fails on a shallow clone or without
-git unless `SB_VERSION` is set), stamped into the Go binaries (`core.Build`), the app
-(`SB_VERSION`) and the package. The app compares it with the server's (`/whoami`) and offers:
-update (the app uploads the server it carries, `PUT/POST /api/v1/server/update`; the
-server checks the upload runs and is that version, swaps it in atomically and re-executes
-itself), restart (a server on this computer that the package already updated), or says when
-the app is the older one. Machines whose build differs replace themselves with the control
+One version for everything, from git (`scripts/version.sh`: SemVer from the release tags,
+`0.2.1-dev.<n>+g<commit>[.dirty]` between them; it fails on a shallow clone or without git
+unless `SB_VERSION` is set), stamped into the Go binaries (`core.Build`), the app
+(`SB_VERSION`) and the package. The app compares API levels with the server's (`/whoami`),
+and offers an update to the swbctl release it pins (`swbctl release fetch`, then
+`PUT /api/v1/server/update/swbctl` and `swbctl.sig`, `POST /api/v1/server/update`; the server
+checks the signature and the upload, swaps it in atomically and re-executes itself), or says
+which side is too old. Machines whose build differs replace themselves with the control
 plane's on reconnect, when it has the server's kind of CPU. Verified live: a server updated
 from the app and from the API, and an outdated agent followed within a second.
 

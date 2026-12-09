@@ -160,7 +160,11 @@ The start hook runs with the container's environment, changed like this:
 |---|---|
 | `SB_ADDR` | Development: connect to this server instead of the saved choice, and skip the welcome screen. |
 | `XDG_CONFIG_HOME` | Where the app saves which server it uses (`$XDG_CONFIG_HOME/switchboard`, else `~/.config/switchboard`). |
-| `SB_SERVER_BUNDLES` | A folder of server bundles for setting up servers and machines over SSH. It must hold `linux-amd64/setup-host.sh`. Without it the app looks in `../lib/switchboard/server` next to its binary (the package). Goes away when the app sets servers up through `swbctl setup`. |
+| `SB_SWBCTL` | Development and tests: the `swbctl` the app runs, as it is (a full path; any SemVer or `dev` version that speaks setup protocol 1). It skips the pinned release, its hash check and the download. Settings → Server shows a notice naming it while it is set. |
+| `SB_SWBCTL_LOCK` | Development: a `swbctl.lock` file to use instead of the one built into the app (the pinned version and each CPU's SHA-256). Settings → Server shows a notice naming it while it is set. |
+| `SB_RELEASE_TEST_URL` | Tests: download Switchboard's tools from this server instead of GitHub (its `/<repo>/releases/download/v<V>/<asset>`, and the API under `/api`). Only an `http(s)` address on this computer (`127.0.0.1`, `::1`, `localhost`) is taken; plain `http` is allowed there, and no token is ever sent to it. Any other address is refused (as `swbctl` refuses it): the app then downloads nothing and says why. Settings → Server names it while it is in use. |
+| `SB_GITHUB_TOKEN`, `GH_TOKEN` | A GitHub token to download Switchboard's tools while its repository is private, read in that order (then `gh auth token`), and only after the public download answered 404. Sent to `api.github.com` only, over https; never along a redirect to another host. A fine-grained token with Contents: read on the repository is enough. |
+| `XDG_DATA_HOME` | Where the app keeps the `swbctl` it downloaded: `$XDG_DATA_HOME/switchboard-desktop/bin/swbctl-<version>` (else `~/.local/share/…`). |
 | `OMARCHY_PATH` | Where Omarchy is installed. The app reads `default/i18n/locales.json` there to format numbers and dates like the desktop. |
 | `HYPRLAND_INSTANCE_SIGNATURE` | When set, the app asks `hyprctl` for Hyprland's corner rounding every second. Without it the corners stay square. |
 | `QTWEBENGINE_CHROMIUM_FLAGS` | Kept, and the app adds its own: previews of HTML and diagrams get a proxy that goes nowhere, so nothing a preview does leaves the app. |
@@ -171,7 +175,7 @@ Qt also follows `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` for the app's settings fi
 SB_ADDR=http://127.0.0.1:7788 build/switchboard   # in the app's checkout (Sh1d0w/switchboard)
 ```
 
-<!-- source: Sh1d0w/switchboard:src/main.cpp:44-47, Sh1d0w/switchboard:src/backend.cpp:140-148, Sh1d0w/switchboard:src/hostsetup.cpp:16-23, Sh1d0w/switchboard:src/translator.cpp:68-79, Sh1d0w/switchboard:src/theme.cpp:23-28, Sh1d0w/switchboard:src/theme.cpp:43-45, Sh1d0w/switchboard:src/previewsandbox.cpp:56-68 -->
+<!-- source: Sh1d0w/switchboard:src/main.cpp:44-47, Sh1d0w/switchboard:src/backend.cpp:140-148, Sh1d0w/switchboard:src/swbctl.cpp (the constructor, compiledLock, defaultSource, userToken, managedDir), Sh1d0w/switchboard:src/translator.cpp:68-79, Sh1d0w/switchboard:src/theme.cpp:23-28, Sh1d0w/switchboard:src/theme.cpp:43-45, Sh1d0w/switchboard:src/previewsandbox.cpp:56-68 -->
 
 ## Makefile variables
 
@@ -233,19 +237,20 @@ FULL=1 scripts/mesh-smoke.sh
 
 ## Systemd services
 
-Switchboard runs as **user** services (`systemctl --user`), never as root. There are three ways one gets installed.
+Switchboard runs as **user** services (`systemctl --user`), never as root. There are two ways one gets installed.
 
 | Unit | Installed by | Where | Runs |
 |---|---|---|---|
-| `switchboard.service` | `swbctl setup server` (`--here` or over SSH), or `setup-host.sh server [network]` from a server bundle | `$XDG_CONFIG_HOME/systemd/user/` (default `~/.config/systemd/user/`) | `~/.local/bin/swbctl serve -addr 127.0.0.1:7777` plus the network's flags (below) |
-| `switchboardd.service` | the desktop package (until the app moves onto `swbctl`) | `/usr/lib/systemd/user/` | `/usr/bin/switchboardd -addr 127.0.0.1:7777` |
+| `switchboard.service` | `swbctl setup server` (`--here` or over SSH; the desktop app's **On this computer** and **On a server** run it; or by hand on the server, `swbctl setup server --here`) | `$XDG_CONFIG_HOME/systemd/user/` (default `~/.config/systemd/user/`) | `~/.local/bin/swbctl serve -addr 127.0.0.1:7777` plus the network's flags (below) |
 | `switchboard-machine.service` | the machine installer (`/machine/install.sh`) | `$XDG_CONFIG_HOME/systemd/user/` | `~/.local/bin/swbctl machine serve` |
 
-<!-- source: internal/setup/setup-host.sh, Sh1d0w/switchboard:pkgbuild/switchboardd.service:1-13, Sh1d0w/switchboard:pkgbuild/PKGBUILD:33, internal/api/assets/install-machine.sh:27-57 -->
+<!-- source: internal/setup/setup-host.sh, Sh1d0w/switchboard:src/backend.cpp (startLocalThen), Sh1d0w/switchboard:src/hostsetup.cpp, internal/api/assets/install-machine.sh:27-57 -->
+
+The desktop package from before the single binary shipped `switchboardd.service` (`/usr/bin/switchboardd`). The current package ships no unit; an old one still enabled makes `swbctl setup server --here` stop with `systemctl --user disable --now switchboardd` (both would want port 7777).
 
 ### The server (setup-host.sh server)
 
-The desktop app runs `setup-host.sh` over SSH when you choose **On a server**. You can also unpack a server bundle and run `./setup-host.sh server [network]` by hand. It installs git, curl, Docker (and Tailscale, for the Tailscale and Headscale networks) when they're missing, gives your user Docker access, turns on lingering so the service keeps running after you log out, then:
+The desktop app runs `swbctl setup server <target> --network … --yes --json --schema 1` when you choose **On a server**, and swbctl runs `setup-host.sh` over SSH. You can also run it on the server by hand: `swbctl setup server --here [--network …]` ([Install](../getting-started/install.md#by-hand-on-the-server)). It installs git, curl, Docker (and Tailscale, for the Tailscale and Headscale networks) when they're missing, gives your user Docker access, turns on lingering so the service keeps running after you log out, then:
 
 - installs `swbctl` in `~/.local/bin`, keeping an installed version that is newer (`swbctl version --compare`),
 - writes `switchboard.service` (`swbctl serve` with the flags on its `ExecStart` line). No environment file is written. If your user has just been added to the `docker` group, the command runs through `sg docker` until your next login,
@@ -270,19 +275,19 @@ systemctl --user restart switchboard
 
 <!-- source: internal/setup/setup-host.sh (valid_net, auth_url, the control plane) -->
 
-### The packaged server
+### The server on this computer (the desktop's On this computer)
 
-The desktop package still ships `switchboardd.service` (running `/usr/bin/switchboardd`) without a public URL. This changes when the app moves onto `swbctl` (milestone M5 of the split); until then the packaged server is the older two-binary build. Choosing **On this computer** in the app runs `systemctl --user enable --now switchboardd.service`. To give other devices an address, add the flag with an override:
+Choosing **On this computer** in the app first asks `http://127.0.0.1:7777/api/v1/health`; when nothing answers, it runs `swbctl setup server --here --yes --json --schema 1` (the `swbctl` the app pins, [Install](../getting-started/install.md#1-install-the-app)): `swbctl` in `~/.local/bin`, `switchboard.service` with the `local` network (no public URL), enabled and started, then the app polls `/health` every 0.5 s, 20 times. What is missing (Docker, git) comes back as a warning before the choice is saved. To give other devices an address, change the unit's command with an override:
 
 ```bash
-systemctl --user edit switchboardd
+systemctl --user edit switchboard
 # then add:
 #   [Service]
 #   ExecStart=
-#   ExecStart=/usr/bin/switchboardd -addr 127.0.0.1:7777 -public-url https://box.your-tailnet.ts.net
+#   ExecStart=%h/.local/bin/swbctl serve -addr 127.0.0.1:7777 -public-url https://box.your-tailnet.ts.net
 ```
 
-<!-- source: Sh1d0w/switchboard:pkgbuild/switchboardd.service:5-8, Sh1d0w/switchboard:src/backend.cpp:158-205 -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp (runHere, startLocalThen, waitForLocal); internal/setup/setup-host.sh (--here) -->
 
 ### A machine (setup-host.sh machine, or install.sh)
 

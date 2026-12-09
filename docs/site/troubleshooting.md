@@ -10,8 +10,8 @@ tags: [troubleshooting]
 Start with the server's log. It says what went wrong in plain words.
 
 ```sh
-journalctl --user -u switchboard -f        # a server set up from the app
-journalctl --user -u switchboardd -f       # the desktop package's service (until the app moves onto swbctl)
+journalctl --user -u switchboard -f        # a server set up from the app, here or over SSH
+journalctl --user -u switchboardd -f       # a server set up before the single binary (switchboardd.service)
 make logs                                  # a development server started with make start
 make status                                # running? which chat containers are up?
 ```
@@ -82,18 +82,21 @@ make status                                # running? which chat containers are 
 - **`unknown host` (HTTP 421)**: The request named the server by a name it doesn't know (DNS rebinding protection). Use one of its
   addresses from Settings → Server (on a server with mesh flags, `*.ts.net` names other than its own aren't accepted).
 
-- **The sidebar says "Update the server to this version"**: The server is older than the app. Press it; chats keep running. See
+- **The sidebar says "Update the server to Switchboard 0.x.y"**: The server runs an older release than the one the app pins. Press it; chats keep running. See
   [Update the server and app](how-to/update.md).
 
-- **"This app is older than the server"**: update the desktop app: `git pull` in its checkout and install it again
-  ([Sh1d0w/switchboard](https://github.com/Sh1d0w/switchboard), its README).
+- **"This app is too old for this server"** (covers the window): the server no longer serves the app's API level. Update the desktop app: `git pull` in its checkout and install it again ([Sh1d0w/switchboard](https://github.com/Sh1d0w/switchboard), its README). "The server is newer than this app" as a muted line in Settings → Server needs nothing.
+
+- **"Getting Switchboard's tools" fails with "isn't public"**: Switchboard's repository is private, and the app found no GitHub token. Run `gh auth login` (or set `SB_GITHUB_TOKEN`), then **Try again**; or download `swbctl-linux-amd64` from the release yourself and **Choose a file…**. See [Install](getting-started/install.md#1-install-the-app).
+
+- **"Start it here" stops with "An older Switchboard server (switchboardd.service) is set up here"**: the package from before the single binary left its service enabled. `systemctl --user disable --now switchboardd`, then start it again; your data stays.
 
 - **An image in an agent's answer shows as a link**: On purpose: the app only loads images from the Switchboard server, so agent text can't
   make it fetch anything else.
 
 - **A file from an agent was saved instead of opened**: On purpose: only inert files (images, PDF, text) open directly.
 
-<!-- source: Sh1d0w/switchboard:src/ServerPane.qml:81-114; docs/STATUS.md "The desktop app" -->
+<!-- source: Sh1d0w/switchboard:src/ServerPane.qml; Sh1d0w/switchboard:src/VersionBlock.qml; Sh1d0w/switchboard:src/swbctl.cpp (download); internal/setup/setup-host.sh (the switchboardd guard); docs/STATUS.md "The desktop app" -->
 
 ## Models
 
