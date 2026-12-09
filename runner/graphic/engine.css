@@ -26,7 +26,7 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
 .brand img { height: calc(52 * var(--s)); width: calc(52 * var(--s)); object-fit: contain; border-radius: calc(12 * var(--s)); }
 .kicker { display: inline-flex; align-items: center; gap: calc(10 * var(--s)); margin-bottom: calc(26 * var(--s)); padding: calc(9 * var(--s)) calc(20 * var(--s)); border-radius: 999px;
   font: 700 calc(24 * var(--s))/1.2 var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); }
 .gx h1 { margin: 0; font: 800 calc(86 * var(--s))/1.08 var(--font); color: var(--strong); letter-spacing: -.03em; text-wrap: balance; overflow-wrap: break-word; }
 .gx h1 strong, .gx h1 em { font-style: normal; color: transparent; -webkit-background-clip: text; background-clip: text;
   background-image: linear-gradient(100deg, var(--accent), color-mix(in srgb, var(--g2) 80%, var(--accent))); }

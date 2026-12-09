@@ -238,9 +238,10 @@ var SBB = (function () {
     lines.forEach(function (l) {
       var e = l.match(/^\s*(.+?)\s*(<->|<-->|-->|->|→|=>|\.\.>)\s*(.+?)\s*(?::\s+(.*))?$/);
       if (e && e[1].indexOf(':') < 0) { arrows.push(e); return; }
-      var m = l.match(/^\s*([\w-]+)\s*:\s*(.+)$/);
-      if (m) { var parts = m[2].split(/\s*::\s*/); node(parts[0], m[1].toLowerCase(), parts.slice(1).join(' · ')); }
-      else if (l.trim()) node(l.trim(), '');
+      // a thing: "kind: Name :: detail", or ":icon: Name :: detail" (a box with that icon), or a name
+      var m = l.match(/^\s*:([a-z0-9-]+):\s*(.+)$/) || l.match(/^\s*([\w-]+)\s*:\s*(.+)$/);
+      var parts = (m ? m[2] : l.trim()).replace(/^:[a-z0-9-]+:\s*/, '').split(/\s*::\s*/);
+      if (parts[0]) node(parts[0], m ? m[1].toLowerCase() : '', parts.slice(1).join(' · '));
     });
     // the arrows, once every thing is known: an end names a thing, or the one thing of a kind
     // ("browser -> server"), else it's a thing of its own

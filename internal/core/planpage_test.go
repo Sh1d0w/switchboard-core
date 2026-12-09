@@ -441,7 +441,7 @@ func TestPlanJSBlocks(t *testing.T) {
 		"```bars\nItem loads | 1,320 ms | 40 queries\nPricing | 310 ms\n```\n\n" +
 		"```layers\nData | Postgres, Redis <img src=x onerror=alert(1)>\n```\n\n" +
 		"```timeline\nWeek 1 | Loader behind a flag (done) | backend\nWeek 2 | Shadow traffic (now) | backend + QA\n```\n\n" +
-		"```diagram\nuser: Shoppers\nbrowser: Storefront :: shop.example.com\ndatabase: Postgres\nShoppers -> Storefront : browse\nStorefront --> Postgres : one query\n```\n\n" +
+		"```diagram\nuser: Shoppers\nbrowser: Storefront :: shop.example.com\ndatabase: Postgres\n:credit-card: Payments :: card charge\nShoppers -> Storefront : browse\nStorefront --> Postgres : one query\nbrowser -> Payments : pay\n```\n\n" +
 		"```architecture\nCache | Redis\n```\n"
 	page := renderPlanJS(t, md)
 	for _, want := range []string{
@@ -452,8 +452,8 @@ func TestPlanJSBlocks(t *testing.T) {
 		`<div class="ch b">`, `<div class="cx b">One per cart</div>`,
 		`<i style="width:100%">`, `<i style="width:23%">`, // (310 of 1,320)
 		`<div class="layers">`, `&lt;img src=x onerror=alert(1)&gt;`,
-		`<div class="diagram" id="sbd1" data-edges="[[0,1,0,0],[1,2,1,0]]">`, `class="dn k-user pc0"`, `class="dn k-browser pc1"`, // (--> is dashed)
-		`<span class="dl" data-k="1">one query</span>`, `<div class="layers">`, // (architecture without arrows: layers)
+		`<div class="diagram" id="sbd1" data-edges="[[0,1,0,0],[1,2,1,0],[1,3,0,0]]">`, `class="dn k-user pc0"`, `class="dn k-browser pc1"`, // (--> is dashed)
+		`<span class="dl" data-k="1">one query</span>`, `<span class="dl" data-k="2">pay</span>`, `<small>card charge</small>`, // (an icon thing; an arrow by kind) `<div class="layers">`, // (architecture without arrows: layers)
 		`<div class="timeline row" style="--n:2">`, `<div class="tl s-done">`, `<div class="tl s-now">`, `<span class="who pc`,
 	} {
 		if !strings.Contains(page, want) {
