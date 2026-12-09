@@ -195,8 +195,9 @@ func RunCommand(args []string) string {
 // alone where there was no setsid -w: it isn't a group leader then). The stop mark goes first,
 // so a run whose process id isn't there yet ends as it starts (RunCommand); a mark that can't be
 // written doesn't stop the rest (touch, not a redirection, which would end the shell there).
-// (digits only, never 0 or 1: a damaged file can't make it signal something else)
-var StopCommand = fmt.Sprintf(`touch %[1]s/%[3]s 2>/dev/null; p=$(cat %[1]s/%[2]s 2>/dev/null); rm -f %[1]s/%[2]s; case "$p" in ''|*[!0-9]*|0|1|0*) exit 0 ;; esac; kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null; exit 0`, RemoteDir, RunPID, Stopped)
+// (digits only, never 0 or 1: a damaged file can't make it signal something else. No "--"
+// before the group: dash's and busybox's kill take it for a pid and signal nothing.)
+var StopCommand = fmt.Sprintf(`touch %[1]s/%[3]s 2>/dev/null; p=$(cat %[1]s/%[2]s 2>/dev/null); rm -f %[1]s/%[2]s; case "$p" in ''|*[!0-9]*|0|1|0*) exit 0 ;; esac; kill -TERM "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null; exit 0`, RemoteDir, RunPID, Stopped)
 
 // Stop ends what a stopped run left running there (a new connection: the old one is gone).
 func (s *SSH) Stop(ctx context.Context) error {

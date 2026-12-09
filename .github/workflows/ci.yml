@@ -81,6 +81,25 @@ jobs:
       - name: go test
         run: go test ./...
 
+      # setup-host.sh and the commands swbctl sends over SSH (start, stop) run under whatever sh
+      # the server has: dash on Debian and Ubuntu, busybox ash on Alpine, bash elsewhere. Their
+      # kill, trap and exec differ (dash's and busybox's kill take "--" for a pid), so the setup
+      # tests run once per shell, each as the sandbox's `sh`, and no process may outlive them.
+      - name: Setup tests under dash, busybox ash and bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends dash busybox
+          for shell in dash busybox bash; do
+            d="$RUNNER_TEMP/sh-$shell"
+            mkdir -p "$d"
+            ln -sf "$(command -v "$shell")" "$d/sh"
+            got=$(PATH="$d:$PATH" sh -c 'echo "$(readlink /proc/$$/exe)"; :')
+            case "$got" in *"$shell"*) ;; *) echo "::error::sh is $got, not $shell"; exit 1 ;; esac
+            echo "== sh is $got"
+            PATH="$d:$PATH" go test -count=1 ./internal/setup/... ./internal/cli/
+          done
+          if pgrep -af 'setup-host\.sh'; then echo "::error::a setup script outlived the tests"; exit 1; fi
+
       - name: Shell tests
         run: for t in scripts/*_test.sh; do sh "$t"; done
 

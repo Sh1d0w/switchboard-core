@@ -237,7 +237,7 @@ func gone(t *testing.T, pid string) {
 // function here: nothing is signalled).
 func TestStopCommandGuardsThePid(t *testing.T) {
 	for _, c := range [][2]string{
-		{"12345\n", "kill -TERM -- -12345"}, // (first: the function does stand in for kill)
+		{"12345\n", "kill -TERM -12345"}, // (first: the function does stand in for kill)
 		{"", ""}, {"1", ""}, {"0", ""}, {"007", ""}, {"-1", ""}, {"12 34", ""}, {"1;reboot", ""}, {"$(id)", ""},
 	} {
 		pid, want := c[0], c[1]
@@ -279,7 +279,7 @@ func TestStopCommandWithoutItsMark(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	if got, _ := os.ReadFile(log); strings.TrimSpace(string(got)) != "kill -TERM -- -12345" {
+	if got, _ := os.ReadFile(log); strings.TrimSpace(string(got)) != "kill -TERM -12345" {
 		t.Fatalf("killed %q", got)
 	}
 }
