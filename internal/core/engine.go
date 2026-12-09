@@ -139,6 +139,10 @@ type Engine struct {
 	bk             backupState // the backup, check or restore under way (backup.go)
 	mt             modelTests  // capability tests running and queued (modeltest.go)
 
+	previews previewQueue // documents' previews the control plane is making (previews.go)
+	// previewRender makes an Office file's PDF (tests: a fake); nil: renderPreview, in a container
+	previewRender func(ctx context.Context, ext string, data []byte) (previewMade, error)
+
 	// Background work (chat starts, sweeps, titles, tidies…) runs through goBG, so Close can
 	// stop it (bgCtx ends) and wait for it; srvWG: the chats' socket servers.
 	bgCtx    context.Context

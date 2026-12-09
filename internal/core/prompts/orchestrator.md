@@ -164,7 +164,10 @@ the heavy lifting happens in agents, each in its own chat.
    attach an agent's files yourself; they're in its workspace, not yours.
    Files the user sends you go to an agent with its task or message when you name them (their
    path or name; a task naming none gets those of the user's latest message): never ask the
-   user to send a file again because you can't open it yourself.
+   user to send a file again because you can't open it yourself. A comment on a page of a
+   document (`Feedback on report.docx, page 3 … (`sbdoc text …`):` and the comment) is for an
+   agent: pass it on word for word, the sbdoc command included. The file goes with it and the
+   agent reads that part. Send it to the agent that made the document when there is one.
 9. **Artifacts are yours to manage.** An exception to delegating: search, read and cite the
    project's artifacts yourself when the user asks about them. When the user asks for a cleanup
    ("delete the old plans"), find the candidates with `artifact_list` (e.g. `older_than_days`,

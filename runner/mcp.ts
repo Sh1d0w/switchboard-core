@@ -161,6 +161,7 @@ async function handle(msg: any) {
         if (REPO_TOOLS.has(name) && !String(args.repo ?? "").trim()) args.branch_repos = await branchRepos().catch(() => []);
         if (name === "advise") args.workspace = await workspaceChanges().catch((e) => `(couldn't read: ${e?.message ?? e})`);
         if (name === "attach" || name === "upload_image") {
+          delete args.preview_b64, delete args.preview_pages; // (only the runner fills them in)
           try {
             const real = attachable(String(args.path ?? ""));
             // a picture or video is looked at before it's sent (into the chat or a pull request:
@@ -170,6 +171,15 @@ async function handle(msg: any) {
             const look = (await beforeAttach(real)) ?? (name === "attach" ? await (await import("./document.ts")).beforeAttachDocument(real) : null);
             if (look) return withImage(id, look);
             args.data_b64 = fs.readFileSync(real).toString("base64");
+            if (name === "attach") {
+              // where it is (absolute, the name as the agent gave it): the user's comments on a
+              // document's pages name it for the agent's sbdoc
+              args.path = path.resolve("/work", String(args.path ?? ""));
+              // a document's pages, as the look drew them (the apps show them: core/previews.go)
+              const pv = (await import("./document.ts")).previewFor(real);
+              if (pv?.pdf) args.preview_b64 = fs.readFileSync(pv.pdf).toString("base64");
+              if (pv) args.preview_pages = pv.pages;
+            }
           } catch (e: any) {
             return reply(id, { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true });
           }

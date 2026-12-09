@@ -21,9 +21,13 @@ const TIMEOUT = 200_000; // ms (a large deck through LibreOffice, under the agen
 const seen = new Set<string>();
 // Documents refused once for something that may be intended (a blank page, a shape off the slide).
 const warned = new Set<string>();
+// The PDF each look drew a document's pages from (by content): attach sends it with the document,
+// and the apps show its pages (the server's preview; core/previews.go) without making it again.
+const drawn = new Map<string, { pdf: string; pages: number }>();
 
 type Look = {
   ok: boolean;
+  pdf?: string;
   error?: string;
   broken?: boolean;
   missing?: boolean;
@@ -63,6 +67,7 @@ export async function beforeAttachDocument(real: string, sees = modelSees(), loo
     if (l.broken) return { text: `Not sent: ${base} can't be opened (${l.error}). Make it again, then attach the new one.`, isError: true };
     return null; // (a fault of the look itself: the file goes as it is)
   }
+  if (l.pdf && l.pages) drawn.set(id, { pdf: l.pdf, pages: l.pages });
   const said = (l.problems ?? []).map((p) => p[0].toUpperCase() + p.slice(1) + ".").join(" ");
   const notes = (l.notes ?? []).join(" ");
   if (said && !warned.has(id)) {
@@ -88,4 +93,27 @@ export async function beforeAttachDocument(real: string, sees = modelSees(), loo
     isError: false,
     image: l.image,
   };
+}
+
+// The request that sends a document carries the document and its PDF base64-encoded: together
+// under the control socket's 80 MB (the server makes the PDF itself when it can't come along).
+const MAX_WITH_PREVIEW = 58 << 20;
+const MAX_PREVIEW = 50 << 20;
+
+// previewFor: the preview to send with a document being attached: its page count, and the PDF the
+// look drew them from (null for a PDF: it is its own). null when no look drew this content (an
+// image without the document tools, a runner restarted since), or the PDF is gone or too big to
+// come along: then the server makes one.
+export function previewFor(real: string): { pdf: string | null; pages: number } | null {
+  if (!DOCUMENT.test(real)) return null;
+  const d = drawn.get(sha(real));
+  if (!d) return null;
+  if (path.resolve(d.pdf) === path.resolve(real)) return { pdf: null, pages: d.pages };
+  try {
+    const n = fs.statSync(d.pdf).size;
+    if (n > MAX_PREVIEW || n + fs.statSync(real).size > MAX_WITH_PREVIEW) return null;
+    return { pdf: d.pdf, pages: d.pages };
+  } catch {
+    return null;
+  }
 }

@@ -1239,6 +1239,9 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 			return
 		case <-tick.C:
 		}
+		if n == 0 {
+			e.resumePreviews() // (documents' previews a restart stopped: previews.go)
+		}
 		e.sweepStranded() // (before docker is asked: it needs only the database)
 		e.sweepHeld()
 		e.sweepFreeSlots()
@@ -1478,6 +1481,7 @@ func (e *Engine) PostUserMessageWith(threadID, text string, grant store.Grant, a
 		if err := e.st.MarkSent(t.ID, shas); err != nil {
 			return err
 		}
+		e.recheckPreviews(sentPreviews(atts))
 	}
 	e.wakeForUser(t)
 	e.relayToCoordinator(t, said, len(atts))
