@@ -513,6 +513,15 @@ for ref in "$@"; do ` + gitSafe + ` update-ref -d "$ref" 2>/dev/null || true; do
 // removeBlobs removes files whose rows went, unless the same bytes were stored again
 // meanwhile (an upload holds blobMu while its rows and file settle).
 func (e *Engine) removeBlobs(shas []string) {
+	if len(shas) == 0 {
+		return
+	}
+	// their rows' deletion on disk first: a power cut that undid it would leave rows whose
+	// files are gone (nothing removes a file later), where now it leaves only a file to spare
+	if err := e.st.Durable(); err != nil {
+		log.Printf("blobs: not removing %d files: the database's commit isn't on disk: %v", len(shas), err)
+		return
+	}
 	e.blobMu.Lock()
 	defer e.blobMu.Unlock()
 	for _, sha := range shas {

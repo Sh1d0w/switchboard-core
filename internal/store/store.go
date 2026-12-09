@@ -211,16 +211,34 @@ var migrations = []struct{ add, then string }{
 
 type Store struct {
 	db   *sql.DB
+	path string
 	aead cipher.AEAD // credentials encryption (vault.go); nil in tests
 	mu   sync.Mutex  // serialises writes; SQLite has one writer anyway
+}
+
+// Durable makes every commit so far survive a power cut (synchronous NORMAL leaves the last
+// ones to the next checkpoint): before something outside the database is undone for good on
+// their word, such as a blob's file removed once its row is gone. A committed frame is in the
+// WAL, synced here, or already checkpointed into the database, which the checkpoint synced.
+func (s *Store) Durable() error {
+	f, err := os.Open(s.path + "-wal")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
 }
 
 func Open(path string) (*Store, error) {
 	// secure_delete: replaced and deleted values (secrets) are overwritten on disk, on every
 	// pooled connection. synchronous NORMAL: with WAL, a commit is not synced to disk on its
 	// own (the WAL is, at each checkpoint): a process crash loses nothing, a power cut or OS
-	// crash may lose the last commits, never the database's consistency. (SQLite's default,
-	// FULL, synced every event: 1.5 ms each.)
+	// crash may lose the last commits, never the database's consistency; what acts outside
+	// the database on a commit's word calls Durable first. (SQLite's default, FULL, synced
+	// every event: 1.5 ms each.)
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=secure_delete(on)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, err
@@ -284,7 +302,7 @@ func Open(path string) (*Store, error) {
 	if err := uniqueProviderNames(db); err != nil {
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, path: path}, nil
 }
 
 // uniqueProviderNames runs once, in one transaction: provider names became unique (case

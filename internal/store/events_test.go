@@ -2,6 +2,8 @@ package store
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -78,5 +80,30 @@ func TestAppendEventsInOrder(t *testing.T) {
 		if err := s.db.QueryRow(`PRAGMA synchronous`).Scan(&sync); err != nil || sync != 1 {
 			t.Fatalf("synchronous %d (%v), want 1 (NORMAL)", sync, err)
 		}
+	}
+}
+
+// Durable syncs the WAL the commits are in (and finds none to sync once it's gone).
+func TestDurable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendEvent(&Event{ProjectID: "p", ThreadID: "t", Type: "x", Payload: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path + "-wal"); err != nil {
+		t.Fatalf("no WAL beside the database: %v", err)
+	}
+	if err := s.Durable(); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := os.Stat(path + "-wal"); err == nil {
+		t.Skip("the WAL outlived the store")
+	}
+	if err := s.Durable(); err != nil {
+		t.Errorf("without a WAL: %v", err)
 	}
 }
