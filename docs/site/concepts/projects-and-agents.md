@@ -274,7 +274,7 @@ sequenceDiagram
   claims to come from you.
 - Lines starting with `[Switchboard]` are notes from Switchboard itself.
 
-<!-- source: runner/opencode-plugin.ts; internal/core/prompts/common.md "Who is speaking" -->
+<!-- source: runner/opencode-plugin/index.ts; internal/core/prompts/common.md "Who is speaking" -->
 
 ### You can talk to any agent
 

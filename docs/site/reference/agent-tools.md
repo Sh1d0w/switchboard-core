@@ -141,7 +141,7 @@ Sends a message to another agent in the same project: the parent, one of its age
 - The message shows in both chats as an `agent_message` event.
 - When the main chat messages one of its own agents during a turn you started, your push or PR permission travels with it.
 
-<!-- source: internal/core/tools.go:39-40, internal/core/tools.go:148-159, internal/core/tools.go:538-559, runner/opencode-plugin.ts:1-56 -->
+<!-- source: internal/core/tools.go:39-40, internal/core/tools.go:148-159, internal/core/tools.go:538-559, runner/opencode-plugin/index.ts -->
 
 ### `switchboard_wait_for`
 

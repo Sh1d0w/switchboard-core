@@ -2022,7 +2022,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
 - **Desktop:** Project settings → Network & tools → Connected tools (the line at the top); Settings → Connections → Connected tools.
 - **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`project mcp list` prints it)
 
-<!-- source: internal/core/mcp.go (mcpUses, McpContext), internal/core/mcpclient.go, internal/core/mcpoauth.go, internal/core/cleanup.go (DeleteProject), internal/api/mcp.go, internal/store/mcp.go, internal/store/cleanup.go, cmd/swbctl/mcp.go, Sh1d0w/switchboard:src (McpConnections.qml, McpConnect.qml, McpProjectSection.qml, McpTools.qml, McpApprovalCard.qml, AutomationEditor.qml, InboxPopup.qml, chatmodel.cpp) -->
+<!-- source: internal/core/mcp.go (mcpUses, McpContext), internal/core/mcpclient.go, internal/core/mcpoauth.go, internal/core/cleanup.go (DeleteProject), internal/api/mcp.go, internal/store/mcp.go, internal/store/cleanup.go, internal/cli/mcp.go, Sh1d0w/switchboard:src (McpConnections.qml, McpConnect.qml, McpProjectSection.qml, McpTools.qml, McpApprovalCard.qml, AutomationEditor.qml, InboxPopup.qml, chatmodel.cpp) -->
 
 ## ADV: the advisor
 

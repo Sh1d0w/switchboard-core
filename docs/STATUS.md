@@ -328,7 +328,7 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
 ## Talking to agents while they work
 
 Messages reach a busy agent after its current step, not when its turn ends: an OpenCode
-plugin (`runner/opencode-plugin.ts`) asks the control plane after each tool call and appends
+plugin (`runner/opencode-plugin/index.ts`) asks the control plane after each tool call and appends
 what arrived to the tool's result. The coordinator knows its team: `team_status` gives each
 helper's status, todo list and latest steps, so it answers "how's it going?" at once and
 forwards what the user says about a helper's work (`send_message`), which the helper acts on

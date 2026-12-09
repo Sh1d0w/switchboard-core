@@ -562,7 +562,7 @@ var runnerEventTypes = map[string]bool{
 }
 
 // interjection: what a chat's messages look like when they arrive in the middle of its turn
-// (appended to a tool's result by the agent's plugin, runner/opencode-plugin.ts)
+// (appended to a tool's result by the agent's plugin, runner/opencode-plugin/index.ts)
 //
 // The user's own words are marked as theirs: in a tool's result, among Switchboard's notes,
 // unmarked they read as one more note. A small model 360 calls into a turn took "maybe consult

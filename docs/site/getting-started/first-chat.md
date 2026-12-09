@@ -35,7 +35,7 @@ What you'll see:
 While the agent works you can keep typing: your message is "delivered after the current
 step", not when the whole turn ends.
 
-<!-- source: internal/core/prompts/orchestrator.md:16-40; runner/opencode-plugin.ts; Sh1d0w/switchboard:src/MessageDelegate.qml -->
+<!-- source: internal/core/prompts/orchestrator.md:16-40; runner/opencode-plugin/index.ts; Sh1d0w/switchboard:src/MessageDelegate.qml -->
 
 ## 2. Look inside an agent
 
