@@ -120,7 +120,7 @@ func TestCodeReviewAsPlanPasses(t *testing.T) {
 // summary, then tables, lists and quotes): long research notes pass the checks, with or without
 // a table.
 func TestEvidenceAsPlanPasses(t *testing.T) {
-	if !strings.Contains(flatText(systemSkills["plan-format"].Body), "(kind `plan` too: a short summary, then tables, lists and `>` quotes)") {
+	if !strings.Contains(flatText(systemSkills["plan-format"].Body), "(kind `plan` too, titled `Research notes: …`: a short summary, then tables, lists and `>` quotes)") {
 		t.Fatal("the plan-format skill doesn't say how the evidence is written")
 	}
 	var b strings.Builder
