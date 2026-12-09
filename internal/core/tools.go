@@ -896,8 +896,8 @@ func (e *Engine) waitResult(t *store.Thread, mails []store.Mail) string {
 			parts[i] = "[Switchboard] The user wrote to you. Their message comes first: do what it asks now, before going on with anything else.\n" + parts[i]
 		}
 	}
-	// (the reminder of open questions once, after them all)
-	return strings.TrimLeft(e.noteFrame(t.ID, strings.Join(parts, "\n\n---\n\n")+e.questionNoteFor(mails)+e.recallNoteFor(mails)), "\n")
+	// (the reminder of open questions once, after them all, last)
+	return strings.TrimLeft(e.noteFrame(t.ID, strings.Join(parts, "\n\n---\n\n")+e.recallNoteFor(mails)+e.questionNoteFor(mails)), "\n")
 }
 
 // helpersAtWork: a chat's helpers, and whether any of them (or theirs) is at work: in a

@@ -283,8 +283,11 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					}
 				}
 			case "run_finished":
-				userTurn := e.st.Grant(t.ID).Wrote // (before it ends with the turn; an answer to its question alone still tells the coordinator how it ended)
-				e.st.EndGrant(t.ID)                // a message's permission lasts for the turn it started
+				// (before it ends with the turn; an answer to its question alone still tells the
+				// coordinator how it ended; the turn-end note about the user's message counts as
+				// that message's turn: askclose.go)
+				userTurn := e.st.Grant(t.ID).Wrote || e.questionNoteTurn(t.ID)
+				e.st.EndGrant(t.ID) // a message's permission lasts for the turn it started
 				var fin struct {
 					StopReason string `json:"stop_reason"`
 				}
@@ -338,6 +341,11 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				e.goBG(func() { e.tidyTurnEnded(t.ID, fin.StopReason) }) // a memory tidy that ended without reporting
 				e.goBG(func() {                                          // a plain chat that ended with its todo list open (todoend.go)
 					if cur, err := e.st.Thread(t.ID); err == nil && !interrupted {
+						// (first: questions the user's message may have answered, askclose.go; its
+						// note holds the todo reminders back until the turn it starts ends)
+						if e.questionsLeftOpen(cur, fin.StopReason) {
+							return
+						}
 						e.leadTodosLeftOpen(cur, fin.StopReason) // (a coordinator the user's changes woke: leadnote.go; first, so a plain chat isn't reminded twice)
 						e.todosLeftOpen(cur, fin.StopReason)
 					}
@@ -652,7 +660,7 @@ func relayAge(created int64) string {
 // formatMail is what the agent reads of its messages; shown says which attached files it
 // also sees as images.
 func (e *Engine) formatMail(mails []store.Mail, shown map[string]bool) string {
-	return e.formatMailOnly(mails, shown) + e.questionNoteFor(mails) + e.recallNoteFor(mails)
+	return e.formatMailOnly(mails, shown) + e.recallNoteFor(mails) + e.questionNoteFor(mails) // (the reminder last: askclose.go)
 }
 
 // recallNoteFor is what project memory brings to the user's messages: the passages that

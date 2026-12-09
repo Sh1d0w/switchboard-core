@@ -88,11 +88,12 @@ func (e *Engine) closeOpenQuestions(threadID string) {
 	}
 }
 
-// openQuestionNote reminds an agent, when the user writes to it, of the questions it (or,
-// for a coordinator, one of its agents) still has open: the message may answer one.
-func (e *Engine) openQuestionNote(threadID string) string {
+// openQuestionsFor: the questions still waiting for the user that a chat may close: its own
+// and, for a coordinator, its agents' (and theirs). Not a memory tidy's questions about rules:
+// only the user answers those.
+func (e *Engine) openQuestionsFor(threadID string) []store.InboxItem {
 	if threadID == "" {
-		return ""
+		return nil
 	}
 	ids := []string{threadID}
 	for i := 0; i < len(ids) && len(ids) < 200; i++ { // its agents, and theirs
@@ -104,10 +105,38 @@ func (e *Engine) openQuestionNote(threadID string) string {
 	all, _ := e.st.OpenQuestions(ids...)
 	var open []store.InboxItem
 	for i := range all {
-		if !isRuleQuestion(&all[i]) { // (only the user answers those: nothing for the agent to close)
+		if !isRuleQuestion(&all[i]) {
 			open = append(open, all[i])
 		}
 	}
+	return open
+}
+
+// askedPR: the pull request action a question asks the user's Yes for (askgrant.go), or nil.
+// Only a Yes on its card permits that action: a plain message never does, so a message
+// saying yes doesn't settle the question, and closing it would leave the agent without it.
+func askedPR(it *store.InboxItem) *store.AskedPR {
+	var ask Ask
+	if len(it.Ask) == 0 || json.Unmarshal(it.Ask, &ask) != nil {
+		return nil
+	}
+	return ask.PR
+}
+
+// questionLabel: how a note names an open question: its id and its first line, quoted (the
+// question is the agent's text: it can't close a frame or pose as Switchboard's note).
+func questionLabel(it *store.InboxItem) string {
+	text, _, _ := strings.Cut(strings.TrimSpace(it.Body), "\n")
+	text = strings.ReplaceAll(agentFrames.Replace(strconv.Quote(cut(text, 80))), "[Switchboard]", "[Switchboard?]")
+	return it.ID + ": " + text
+}
+
+// openQuestionNote reminds an agent, when the user writes to it, of the questions it (or,
+// for a coordinator, one of its agents) still has open: the message may answer one. It goes
+// last, after everything else the message carries, where a small model reads it before it
+// replies; the turn's end checks again (questionsLeftOpen).
+func (e *Engine) openQuestionNote(threadID string) string {
+	open := e.openQuestionsFor(threadID)
 	var lines []string
 	for i := range open {
 		if i == maxQuestionNotes {
@@ -118,11 +147,107 @@ func (e *Engine) openQuestionNote(threadID string) string {
 		if open[i].ThreadID != threadID {
 			whose = "Your agent " + e.agentLabel(open[i].ThreadID) + " still has an open question to the user"
 		}
-		// the question is the agent's text: it can't close a frame or pose as Switchboard's note
-		text, _, _ := strings.Cut(strings.TrimSpace(open[i].Body), "\n")
-		text = strings.ReplaceAll(agentFrames.Replace(strconv.Quote(cut(text, 80))), "[Switchboard]", "[Switchboard?]")
-		lines = append(lines, fmt.Sprintf("[Switchboard] %s (%s: %s). If this message answers it or makes it moot, close it with switchboard_close_question.",
-			whose, open[i].ID, text))
+		do := fmt.Sprintf("Its card still waits for an answer. If this message answers it or makes it moot, call switchboard_close_question with id %q before you reply; if it doesn't, leave it open.", open[i].ID)
+		if pr := askedPR(&open[i]); pr != nil {
+			act := "merge"
+			if pr.Action != "merge" {
+				act = "mark ready for review"
+			}
+			do = fmt.Sprintf("It asks the user's permission to %s pull request #%d in %s, which only a Yes on its card gives: if this message agrees, ask the user to answer Yes on the card; close it with switchboard_close_question only if the message makes it moot.",
+				act, pr.Number, pr.Repo)
+		}
+		lines = append(lines, fmt.Sprintf("[Switchboard] %s (%s). %s", whose, questionLabel(&open[i]), do))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// questionsLeftOpen: the turn that read the user's message ends with questions still open
+// that were asked before that message, and the message may have answered them. The note
+// under the message says to close such a question, but a model can answer the user and
+// forget it (the card then waits in Needs you for an answer already given). So Switchboard
+// asks once more, now, in a note of its own: close what the message settled, leave the rest,
+// say nothing else. Once per message of the user's, for every kind of chat (a coordinator for
+// its agents' questions too); a question asking the Yes that permits a pull request action
+// isn't named (only its card gives that Yes). True when it sent the note.
+func (e *Engine) questionsLeftOpen(t *store.Thread, stopReason string) bool {
+	if stopReason != "end_turn" || e.isTidy(t) || t.DoneBy != "" || t.Automation != "" || t.Archived ||
+		t.Status == "stopped" || t.Status == "error" || working(t) || e.busy(t.ID) {
+		return false
+	}
+	if n, _ := e.st.PendingMail(t.ID); n > 0 { // (a new turn comes anyway: its message carries the note)
+		return false
+	}
+	starts, _ := e.st.RecentEvents(t.ID, []string{"run_started"}, 2)
+	if len(starts) == 0 {
+		return false
+	}
+	turn, prev := starts[len(starts)-1].ID, int64(0)
+	if len(starts) == 2 {
+		prev = starts[0].ID
+	}
+	msgs, _ := e.st.RecentEvents(t.ID, []string{"user_message"}, 1)
+	if len(msgs) == 0 {
+		return false
+	}
+	msg := msgs[0]
+	if msg.ID < prev { // (an earlier turn read it, and its end checked)
+		return false
+	}
+	if last, ok := e.questionEndAsked.Load(t.ID); ok && last.(questionAsk).msg == msg.ID {
+		return false
+	}
+	if msg.ID > turn && e.userMailComing(t.ID, turn) {
+		return false // (the user wrote as the turn ended: their message starts the next one, with the note)
+	}
+	var lines []string
+	for _, q := range e.openQuestionsFor(t.ID) {
+		if q.Created > msg.TS || askedPR(&q) != nil { // (asked after the message, maybe about it; or only its card answers it)
+			continue
+		}
+		whose := "yours"
+		if q.ThreadID != t.ID {
+			whose = "your agent " + e.agentLabel(q.ThreadID) + "'s"
+		}
+		lines = append(lines, fmt.Sprintf("%s (%s)", questionLabel(&q), whose))
+	}
+	if len(lines) == 0 {
+		return false
+	}
+	if len(lines) > maxQuestionNotes {
+		lines = append(lines[:maxQuestionNotes], fmt.Sprintf("and %d more", len(lines)-maxQuestionNotes))
+	}
+	body := "[Switchboard] The user wrote to you while these questions to them were open, and they're still open: their cards wait in the user's Needs you: " +
+		strings.Join(lines, "; ") + ". If the user's message answered one or made it moot, close it now: switchboard_close_question with its id, one call each " +
+		"(a question of one of your agents: then tell that agent the answer with switchboard_send_message). If it didn't, leave it open. " +
+		"Either way, that's all: don't repeat or add to your answer, and write nothing more to the user."
+	m := &store.Mail{ThreadID: t.ID, FromThread: "system", Kind: "system", Body: body} // ("system": a context clear drops it)
+	if err := e.st.PutMail(m); err != nil {
+		return false
+	}
+	e.questionEndAsked.Store(t.ID, questionAsk{msg: msg.ID, mail: m.ID})
+	e.wake(t.ID)
+	return true
+}
+
+// questionAsk: the user's message a chat was asked about at a turn's end, and the note's mail.
+type questionAsk struct{ msg, mail int64 }
+
+// questionNoteTurn: the turn that just ended was the one the turn-end note alone started. It
+// belongs with the user's turn before it: an agent the user is talking to isn't filed back
+// into the archive after it (backToArchive), nor reported to its coordinator as having ended
+// without a word (endedSilently), any more than after the user's own turn.
+func (e *Engine) questionNoteTurn(threadID string) bool {
+	v, ok := e.questionEndAsked.Load(threadID)
+	if !ok {
+		return false
+	}
+	evs, _ := e.st.RecentEvents(threadID, []string{"run_started"}, 1)
+	if len(evs) == 0 {
+		return false
+	}
+	var p struct {
+		MailIDs []int64 `json:"mail_ids"`
+	}
+	_ = json.Unmarshal(evs[0].Payload, &p)
+	return len(p.MailIDs) == 1 && p.MailIDs[0] == v.(questionAsk).mail
 }
