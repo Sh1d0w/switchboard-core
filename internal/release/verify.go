@@ -259,9 +259,11 @@ var ErrDowngrade = errors.New("a server never goes back to an older release thro
 // CheckFollow is a machine's check of its control plane's binary before it runs it
 // (internal/machine/update.go): a development machine takes any; every other machine takes only
 // a signed release's binary for its arch (sigUpload: what GET /machine/v1/binary.sig served, nil
-// when nothing). There is no floor: a machine runs exactly its control plane's build, older too,
-// because the control plane is the one that decides (and has its own floor). It returns the
-// release's version ("" for a development machine).
+// when nothing), never older than itself (review S6): an older release may trust a key revoked
+// since, and whoever answers for the control plane's address could otherwise serve it one. Its
+// own build is the highest it has run (it never goes back on its own), so it is the floor. When
+// the control plane went back by hand, its machines go back by hand too (ErrFollowDowngrade). It
+// returns the release's version ("" for a development machine).
 func CheckFollow(machineBuild, sum string, size int64, arch string, sigUpload []byte) (string, error) {
 	if IsDevBuild(machineBuild) {
 		return "", nil
@@ -275,8 +277,21 @@ func CheckFollow(machineBuild, sum string, size int64, arch string, sigUpload []
 	if err != nil {
 		return "", err
 	}
+	switch c, ok := Compare(m.Version, machineBuild); {
+	case !ok:
+		return "", fmt.Errorf("this machine's version (%s) can't be ordered against the control plane's release %s, so it doesn't "+
+			"take it on its own: set the machine up again", machineBuild, m.Version)
+	case c < 0:
+		return "", fmt.Errorf("the control plane's release %s is older than this machine (%s): %w", m.Version, machineBuild, ErrFollowDowngrade)
+	}
 	return m.Version, nil
 }
+
+// ErrFollowDowngrade explains a machine's floor (CheckFollow).
+var ErrFollowDowngrade = errors.New("a machine never goes back to an older release on its own (an older release may trust a " +
+	"release key revoked since); if its control plane went back on purpose, go back on the machine's computer too: copy " +
+	"~/.local/bin/swbctl.old (and swbctl.old.sig) over swbctl (and swbctl.sig) and restart switchboard-machine, or set the " +
+	"machine up again")
 
 // ---- signing (the release job only) ----
 

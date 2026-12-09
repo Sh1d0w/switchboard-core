@@ -357,16 +357,30 @@ func TestCheckUpdate(t *testing.T) {
 	ok("another binary", "0.1.9", "0.2.0", "amd64", evil, sig, "isn't release 0.2.0's")
 }
 
-// Review M3: a machine follows its control plane exactly, older too (no floor), but only to a
-// signed release unless it is a development build itself.
+// Review M3: a machine follows its control plane, but only to a signed release unless it is a
+// development build itself; review S6: never to one older than itself.
 func TestCheckFollow(t *testing.T) {
 	priv := newKey(t)
 	trust(t, priv)
 	r := makeRelease(t, priv, "0.2.0")
 	sum, size := sumOf(r.files["swbctl-linux-amd64"])
 	sig := MarshalUpdateSig(r.files[ManifestName], r.files[SignatureName])
-	if v, err := CheckFollow("0.3.0", sum, size, "amd64", sig); err != nil || v != "0.2.0" {
-		t.Errorf("a release machine following its control plane back to 0.2.0: %q %v", v, err)
+	if v, err := CheckFollow("0.1.9", sum, size, "amd64", sig); err != nil || v != "0.2.0" {
+		t.Errorf("a release machine following its control plane to 0.2.0: %q %v", v, err)
+	}
+	if v, err := CheckFollow("0.1.0.r976.g1e276b0", sum, size, "amd64", sig); err != nil || v != "0.2.0" {
+		t.Errorf("a machine from before the split following its control plane to 0.2.0: %q %v", v, err)
+	}
+	// (review S6) never back below itself: an older release may trust a key revoked since
+	for _, newer := range []string{"0.3.0", "0.2.1-rc.1", "0.2.0-rc.1+x"} {
+		if v, err := CheckFollow(newer, sum, size, "amd64", sig); newer != "0.2.0-rc.1+x" && (err == nil || !errors.Is(err, ErrFollowDowngrade)) {
+			t.Errorf("a %s machine followed its control plane back to 0.2.0: %q %v", newer, v, err)
+		} else if newer == "0.2.0-rc.1+x" && err != nil {
+			t.Errorf("an rc machine following to its release: %v", err)
+		}
+	}
+	if _, err := CheckFollow("nightly", sum, size, "amd64", sig); err == nil || !strings.Contains(err.Error(), "can't be ordered") {
+		t.Errorf("a machine whose version can't be ordered: %v", err)
 	}
 	if _, err := CheckFollow("0.3.0", sum, size, "amd64", nil); err == nil || !strings.Contains(err.Error(), "serves no signature") {
 		t.Errorf("unsigned: %v", err)

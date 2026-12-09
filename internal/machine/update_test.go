@@ -120,8 +120,9 @@ func TestMachineUpdateSigned(t *testing.T) {
 	try("release machine, another key", "0.3.0", bin, sigOf(other), "doesn't verify")
 	try("release machine, another binary", "0.3.0", strings.Replace(bin, "0.2.0", "0.2.0 ", 1), sigOf(priv), "isn't release 0.2.0's")
 	try("a stamp of another shape, unsigned", "0.3.0+local", bin, "", "serves no signature")
-	// signed: taken, older than the machine too (it follows its control plane exactly)
-	try("release machine, signed, back to 0.2.0", "0.3.0", bin, sigOf(priv), "")
+	// signed: taken, but never older than the machine (review S6)
+	try("release machine, signed, back to 0.2.0", "0.3.0", bin, sigOf(priv), "never goes back")
+	try("release machine, signed, up to 0.2.0", "0.1.9", bin, sigOf(priv), "")
 	// a development machine takes an unsigned binary, as before
 	try("development machine, unsigned", "0.3.1-dev.4+gabcdef0", bin, "", "")
 }

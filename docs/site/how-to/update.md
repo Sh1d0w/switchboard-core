@@ -179,9 +179,11 @@ release's signed manifest, and verify against the signature, before it is instal
 signature it installs a development build, and warns for any other). A machine keeps what it
 followed the way a server keeps an update: the
 release's signature beside its binary (`swbctl.sig`), and the build it replaced as `swbctl.old`
-(with its `swbctl.old.sig`), to go back to by hand. There is no version floor here: a machine
-follows its control plane's build exactly, an older one too, since the control plane decides (and
-has its own floor). A release
+(with its `swbctl.old.sig`), to go back to by hand. **A release machine never goes back on its
+own:** it refuses a signed release older than itself, as a server does (an older release may
+trust a release key revoked since), logging `not taking the control plane's binary: … older than
+this machine …`. So when you take the server back by hand ([Going back](#going-back)), take its
+machines back by hand too. A release
 control plane has the signature when it was installed by `swbctl server update`, `swbctl
 self-update` or `swbctl setup server` (which says so when it couldn't find one); one put in
 place another way needs its release's `swbctl.sig` beside it
@@ -258,8 +260,20 @@ systemctl --user start switchboard
 ```
 
 If it then refuses the database ("made by a newer Switchboard"), restore the backup taken
-before the update instead ([Back up and restore](backup-restore.md)), or go forward again. Machines follow the
-build the server runs.
+before the update instead ([Back up and restore](backup-restore.md)), or go forward again.
+
+Machines follow a newer build the server runs, never an older one on their own: a release
+machine stays offline (`not taking the control plane's binary: … older than this machine`) until
+it is taken back too. On each machine's computer:
+
+```sh
+systemctl --user stop switchboard-machine
+cd ~/.local/bin
+cp swbctl.old swbctl && cp swbctl.old.sig swbctl.sig   # the build it followed before
+systemctl --user start switchboard-machine
+```
+
+(or set the machine up again). A development machine follows any build.
 
 <!-- source: internal/release/rollout.go; internal/daemon/serve.go (passTrial) -->
 
