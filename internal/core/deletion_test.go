@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,5 +150,49 @@ func TestDeleteProjectKeepsWhatOthersWaitWith(t *testing.T) {
 	}
 	if !exists(c.e.BlobPath(sha)) {
 		t.Error("a file a waiting message in another project carries was removed")
+	}
+}
+
+// What the engine remembers about a chat in memory goes with it, with the chat alone and
+// with its project.
+func TestDeletedChatsAreForgotten(t *testing.T) {
+	c := newChats(t)
+	main := c.add(nil, "orchestrator", false, 0, "")
+	sub := c.add(main, "sub", true, 0, diskFreed)
+	remember := func(id string) {
+		c.e.toolDenialAsked.Store(id, int64(1))
+		c.e.videoAsked.Store(id, int64(1))
+		c.e.reviewAsks.Store(id, 1)
+		c.e.acceptedChecks.Store(id+"/repo", acceptedCheck{"fp", true})
+	}
+	remembered := func(id string) []string {
+		var out []string
+		for name, m := range map[string]*sync.Map{"toolDenialAsked": &c.e.toolDenialAsked, "videoAsked": &c.e.videoAsked, "reviewAsks": &c.e.reviewAsks} {
+			if _, ok := m.Load(id); ok {
+				out = append(out, name)
+			}
+		}
+		if _, ok := c.e.acceptedChecks.Load(id + "/repo"); ok {
+			out = append(out, "acceptedChecks")
+		}
+		return out
+	}
+	remember(sub.ID)
+	remember(main.ID)
+	c.e.acceptedChecks.Store(sub.ID+"x/repo", acceptedCheck{"fp", true}) // (another chat whose id starts the same)
+	if err := c.e.DeleteChat(sub.ID); err != nil {
+		t.Fatal(err)
+	}
+	if left := remembered(sub.ID); len(left) > 0 {
+		t.Errorf("a deleted chat still remembered in %v", left)
+	}
+	if _, ok := c.e.acceptedChecks.Load(sub.ID + "x/repo"); !ok {
+		t.Error("another chat's check went too")
+	}
+	if err := c.e.DeleteProject(c.p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if left := remembered(main.ID); len(left) > 0 {
+		t.Errorf("a deleted project's chat still remembered in %v", left)
 	}
 }

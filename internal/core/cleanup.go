@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -63,6 +65,24 @@ func (e *Engine) reclaim(t *store.Thread) {
 	e.statsMu.Lock()
 	delete(e.stats, t.ID)
 	e.statsMu.Unlock()
+}
+
+// forgetChatMemos drops what the engine remembers about a deleted chat in memory (what it
+// was asked or told once, checks it cached): nothing else clears these maps.
+func (e *Engine) forgetChatMemos(id string) {
+	for _, m := range []*sync.Map{&e.verifyAsked, &e.uncommittedAsked, &e.todoEndAsked, &e.verifyEndAsked, &e.verifyChecked,
+		&e.readyBuildAsked, &e.textCallAsked, &e.leads.noted, &e.proofAsks,
+		&e.toolDenialAsked, &e.videoAsked, &e.reviewAsks} {
+		m.Delete(id)
+	}
+	e.acceptedChecks.Range(func(k, _ any) bool { // (by chat/repository)
+		if strings.HasPrefix(k.(string), id+"/") {
+			e.acceptedChecks.Delete(k)
+		}
+		return true
+	})
+	e.changesMemo.forget(id)
+	forgetNotices(id)
 }
 
 // removeChatFiles removes a chat's files on this computer.
@@ -311,19 +331,9 @@ func (e *Engine) deleteLocked(id string, all []*store.Thread, guard func(all []*
 	e.mu.Unlock()
 	for _, c := range all {
 		e.locks.Delete("fallback:" + c.ID) // (start: and run: stay: lockStarts holds them through the deletion)
-		e.verifyAsked.Delete(c.ID)
-		e.uncommittedAsked.Delete(c.ID)
-		e.todoEndAsked.Delete(c.ID)
-		e.verifyEndAsked.Delete(c.ID)
-		e.verifyChecked.Delete(c.ID)
-		e.readyBuildAsked.Delete(c.ID)
-		e.textCallAsked.Delete(c.ID)
-		e.leads.noted.Delete(c.ID)
+		e.forgetChatMemos(c.ID)
 		_ = e.st.DeleteSettings(userStoppedKey(c.ID))
-		_ = e.st.DeleteSettings(consultKey(c.ID)) // (a consult agent's record: consult.go. An end still being confirmed goes on: retryEnds)
-		e.proofAsks.Delete(c.ID)
-		e.changesMemo.forget(c.ID)
-		forgetNotices(c.ID)
+		_ = e.st.DeleteSettings(consultKey(c.ID))                                       // (a consult agent's record: consult.go. An end still being confirmed goes on: retryEnds)
 		e.Emit(c.ProjectID, "", "thread_deleted", map[string]string{"id": c.ID}, false) // (stored: an app that reconnects hears it in the replay)
 	}
 	return ids, late, "", nil
@@ -385,13 +395,7 @@ func (e *Engine) DeleteProject(id string) error {
 		_ = e.Stop(threads[i].ID, false)
 		e.reclaim(&threads[i])
 		e.denyPermissions(threads[i].ID)
-		e.verifyAsked.Delete(threads[i].ID)
-		e.uncommittedAsked.Delete(threads[i].ID)
-		e.todoEndAsked.Delete(threads[i].ID)
-		e.verifyEndAsked.Delete(threads[i].ID)
-		e.verifyChecked.Delete(threads[i].ID)
-		e.readyBuildAsked.Delete(threads[i].ID)
-		e.textCallAsked.Delete(threads[i].ID)
+		e.forgetChatMemos(threads[i].ID)
 		ids[i] = threads[i].ID
 	}
 	blobs, err := e.st.DeleteThreads(ids)
