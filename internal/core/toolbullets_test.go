@@ -160,6 +160,75 @@ func TestToolBulletsMatchTools(t *testing.T) {
 	}
 }
 
+// The tools a skill teaches describe themselves in a few lines and name the skill, which
+// holds what moved out of their descriptions. Every chat that has one of them can load it.
+func TestSkillBackedToolDescriptions(t *testing.T) {
+	skillOf := map[string]string{"record": "record-flows", "motion": "motion-video", "design_kit": "design-canvas"}
+	moved := map[string][]string{ // what the descriptions said before, now in the skill
+		"record-flows": {"/sb/runner/browser.ts", `click("#menu")`, "text=Settings", "press(\"Escape\")", "drag(from, to)", "wait(1000)",
+			"close()", "zoom: 2.77", "1080x1920", "xdotool search --sync --onlyvisible --name", "timeout 30", "mousemove", "xdotool type", "xdotool key",
+			"click --repeat 5", "(4: up)", "Start what the app needs in the background first", "last frame", "blank screen", "nothing moving",
+			"the command failing", "record again", "attach"},
+		"motion-video": {"`new`", "`template`", "`stills`", "`render`", "call `render` again", "sync check", `quality: "draft"`, "music time",
+			"switchboard_attach"},
+		"design-canvas": {"`repo`", "dependencies first", "framework", "colours, fonts, the logo files", "the icon set and the components to copy from",
+			"canvas.built.html", "classes your artboards use", "data-icon", "data-asset", "switchboard_artifact_create", "kind `html`", "`file`"},
+	}
+	tools := map[string]ToolDef{}
+	for _, d := range allTools {
+		tools[d.Name] = d
+	}
+	for tool, skill := range skillOf {
+		d := tools[tool]
+		if len(d.Description) > 650 {
+			t.Errorf("%s's description is %d bytes: its detail belongs in the %s skill", tool, len(d.Description), skill)
+		}
+		if !strings.Contains(d.Description, "switchboard_skill "+skill) {
+			t.Errorf("%s's description doesn't name its skill (switchboard_skill %s): %s", tool, skill, d.Description)
+		}
+		s, ok := systemSkills[skill]
+		if !ok {
+			t.Fatalf("no system skill %s", skill)
+		}
+		body := strings.Join(strings.Fields(s.Body), " ")
+		for _, want := range moved[skill] {
+			if !strings.Contains(body, strings.Join(strings.Fields(want), " ")) {
+				t.Errorf("the %s skill doesn't say %q, which %s's description no longer does", skill, want, tool)
+			}
+		}
+	}
+	// a chat with one of these tools can load its skill
+	e := newTestEngine(t)
+	pv, _ := e.st.CreateProvider("local", "openai-compatible", "http://127.0.0.1:1/v1", "")
+	_ = e.st.SyncModels(pv.ID, []string{"big"}, map[string]store.Caps{"big": {Context: 262144}})
+	p := &store.Project{Name: "p", Network: "open", DefaultModel: pv.ID + "/big"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	lead := &store.Thread{ProjectID: p.ID, Kind: "orchestrator"}
+	_ = e.st.CreateThread(lead)
+	for _, th := range []*store.Thread{{Kind: "sub", ParentID: lead.ID, Role: "ui"}, {Kind: "chat"}, {Kind: "chat", Automation: "au_1"}} {
+		th.ProjectID = p.ID
+		_ = e.st.CreateThread(th)
+		c := &store.Thread{ProjectID: p.ID, Kind: "sub", ParentID: th.ID, Role: "consult", Consult: consultWorking}
+		_ = e.st.CreateThread(c)
+		for _, x := range []*store.Thread{th, c} {
+			have := map[string]bool{}
+			for _, d := range e.toolsFor(x) {
+				have[d.Name] = true
+			}
+			for tool := range skillOf {
+				if !have[tool] {
+					t.Errorf("a %s %s has no %s", x.Kind, x.Role, tool)
+				}
+			}
+			if !have["skill"] {
+				t.Errorf("a %s %s has the tools but can't load their skills", x.Kind, x.Role)
+			}
+		}
+	}
+}
+
 // ask_user's mechanics are in its schema, the policy (when to ask) in the "Ask the user"
 // bullet: neither repeats the other.
 func TestAskUserSaidOnce(t *testing.T) {

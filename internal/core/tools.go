@@ -84,14 +84,10 @@ var allTools = []ToolDef{
 	{"artifact_update", "Replace an artifact's content: every later change to a document goes here, since the user sees the artifact, not a file you edit. base_version must be the version you last read; a stale version is rejected so you never overwrite the user's edits.",
 		obj(map[string]any{"id": str("Artifact id"), "base_version": map[string]any{"type": "integer"}, "content": str("Full new content"),
 			"file": str("Instead of content: the path of a file in your workspace holding it"), "title": str("Optional new title")}, "id", "base_version")},
-	{"record", "Record a video of a flow in your app: what happens when the user does something (opens or closes a drawer or dialog, clicks through steps, types, " +
-		"navigates, drags, an animation, a bug's steps to reproduce). A still screenshot shows a look; a video shows behaviour. command is a shell command that starts the app on a " +
-		"virtual screen of its own (DISPLAY is set: any app that opens a window shows there, a desktop or Qt app, an emulator, a game) and drives it, then ends: " +
-		"the recording stops when it ends. A web app: a Node script with /sb/runner/browser.ts (open(url) or open(url, {zoom: 2.77}) for its phone layout filling a 1080x1920 screen, click(\"#menu\" or \"text=Settings\"), type(\"input\", \"text\"), press(\"Escape\"), " +
-		"scroll, drag, wait(ms), close()). Any other app: start it in the background, then xdotool (timeout 30 xdotool search --sync --onlyvisible --name, mousemove, click, type, key, " +
-		"click 4/5 to scroll, sleep). Start the app's server in the background first, and load the skill \"record-flows\" for the recipes. " +
-		"Returns the MP4 (in /work/.scratch/recordings), its last frame at full size (the screen's coordinates, for xdotool) and a sheet of its frames for you to look at, with checks (blank screen, nothing moving, the command failing). " +
-		"Look at the frames, fix and record again until it shows the whole flow cleanly, then attach it.",
+	{"record", "Record a video of a flow in your app (a drawer opening, a form, a bug's steps): how it behaves, where a screenshot shows how it looks. " +
+		"command starts the app on a virtual screen of its own (DISPLAY is set: a web page through /sb/runner/browser.ts, any app that opens a window through xdotool), drives it and ends: the recording stops with it. " +
+		"Load the skill \"record-flows\" first (switchboard_skill record-flows): it has the recipes. " +
+		"Returns the MP4, its last frame at full size and a sheet of its frames with checks: look at them, fix and record again until the whole flow shows cleanly, then attach it.",
 		obj(map[string]any{"command": str("Shell command that starts and drives the app, e.g. node /work/.scratch/flow.mjs"),
 			"name":            str("File name for the video, e.g. drawer-open-close (no extension)"),
 			"size":            str("Screen size WIDTHxHEIGHT (default 1280x800; a phone layout: 390x844; footage for a vertical video: 1080x1920, at most 2560 a side)"),
@@ -99,14 +95,13 @@ var allTools = []ToolDef{
 			"timeout_seconds": map[string]any{"type": "integer", "description": "Stop recording after this long even if the command still runs (default 120, at most 200)"},
 			"show_pointer":    map[string]any{"type": "boolean", "description": "Draw the pointer in the video (default true)"},
 			"window_manager":  map[string]any{"type": "boolean", "description": "Run a window manager on the screen (default true: each window fills the screen and has the keyboard focus); false for an app that manages its own windows"}}, "command")},
-	{"motion", "Make a motion graphics video: an animated video cut to music, a lyric or promo video, an animated presentation, an explainer with annotated pictures or clips. " +
-		"You write a composition (video.js: scenes with ready layouts, a theme, the music; times can be music times like \"bar 5\" or \"drop\") and this tool renders it, frame by frame, with the sound, into an MP4. " +
-		"Load the skill \"motion-video\" first: it has the composition's reference and how to make it look good. Actions: " +
-		"analyze (audio: the music's tempo, bars, sections and drops); new (name, template music/presentation/promo, audio, title, lines: starts /work/.scratch/motion/<name>/video.js fitted to the music); " +
-		"stills (name, times: renders moments to look at, in seconds; fast); render (name, quality draft or final: the MP4, a sheet of its frames, and a check that its hits land on the beats; " +
-		"a long render goes on in the background: call render again to wait for it). Look at every sheet, fix video.js and render again until it's right, then attach the MP4.",
-		obj(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"analyze", "new", "stills", "render"}, "description": "What to do"},
-			"name":     str("The video's name: its folder is /work/.scratch/motion/<name>/ (letters, digits, - and _)"),
+	{"motion", "Make a motion graphics video (cut to music, a lyric or promo video, an animated presentation, an explainer with annotated pictures or clips) as an MP4 with its sound. " +
+		"You write a composition (video.js: scenes with ready layouts, a theme, the music; times can be music times like \"bar 5\" or \"drop\") and this renders it, frame by frame. " +
+		"Load the skill \"motion-video\" first (switchboard_skill motion-video): it has the composition's reference and how to make it look good. " +
+		"Look at every sheet, fix video.js and go again until it's right, then attach the MP4.",
+		obj(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"analyze", "new", "stills", "render"}, "description": "analyze: the music's tempo, bars, sections and drops. new: starts video.js from a template, fitted to the music. " +
+			"stills: renders moments to look at (fast). render: the MP4, a sheet of its frames and a beat-sync check (a long one goes on in the background: call render again to wait for it)"},
+			"name":     str("new, stills and render: the video's name: its folder is /work/.scratch/motion/<name>/ (letters, digits, - and _)"),
 			"file":     str("Instead of name: the path of the composition (video.js) when it's elsewhere in /work"),
 			"audio":    str("analyze and new: the music's path, e.g. a file the user attached (/work/.attachments/…/song.mp3)"),
 			"template": map[string]any{"type": "string", "enum": []string{"music", "presentation", "promo"}, "description": "new: music (a video cut to the song: needs audio), presentation (slides), promo (a product)"},
@@ -116,9 +111,10 @@ var allTools = []ToolDef{
 			"lines":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "new: the words the video says, short lines in order (a scene each)"},
 			"times":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "stills: the moments, in seconds or music times (\"drop\", \"bar 9\"); default: each scene and drop"},
 			"quality":  map[string]any{"type": "string", "enum": []string{"draft", "final"}, "description": "render: draft (half size, 15 fps: fast, for the timing) or final (default)"}}, "action")},
-	{"design_kit", "The app's real design, for a design canvas. With repo only: what the app is built with, its colours, fonts, logo files, icon set and the components to copy markup from. " +
-		"With html (the canvas source you wrote: a folder with one file per artboard, or one file): writes a built copy beside it (canvas/ gives canvas.built.html) with the repository's own CSS compiled for the classes your artboards use, its fonts, " +
-		"each <i data-icon=\"name\"> as the real icon and each <img data-asset=\"path/in/repo\"> as the real image. Then save the built copy with artifact_create (kind html, file). Install the repository's dependencies first.",
+	{"design_kit", "The app's real design, for a design canvas (load the skill \"design-canvas\" first: switchboard_skill design-canvas). " +
+		"With repo only: what the app is built with, its colours, fonts, logo files, icon set and the components to copy markup from. " +
+		"With html (your canvas source: a folder of one file per artboard, or one file): writes a built copy beside it (canvas/ gives canvas.built.html) with the repository's own CSS, fonts, icons and images put in; " +
+		"save that copy with artifact_create (kind html, file). Install the repository's dependencies first.",
 		obj(map[string]any{"repo": str("The repository (a folder of /work)"), "html": str("Optional: the canvas source to build, e.g. /work/.scratch/canvas (a folder of A.html, B.html…) or /work/.scratch/canvas.html")}, "repo")},
 	{"artifact_read", "Read an artifact's current content and version.", obj(map[string]any{"id": str("Artifact id")}, "id")},
 	{"artifact_list", "List this project's artifacts (newest first by default), with id, version, kind, title, dates, the chat that made it, versions, size and a link. Filter and page with the optional arguments. When you mention an artifact to the user, write its link, [Title](artifact:<id>): the app opens it.",
