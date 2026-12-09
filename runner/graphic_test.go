@@ -12,7 +12,7 @@ import (
 
 // switchboard_graphic (graphic/): a two-page source with a screen in a phone draws two PNGs at
 // their sizes (a store screenshot and a feature graphic) and a sheet, with no problems; a title
-// too long, a picture that isn't there, a page of too many blocks are reported; a path outside
+// too long, a picture that isn't there, a page of too many blocks and a diagram without arrows are reported; a path outside
 // the workspace, a bad name and an empty source are refused.
 // In the chat image (Chromium); elsewhere it skips.
 func TestGraphic(t *testing.T) {
@@ -63,9 +63,10 @@ func TestGraphic(t *testing.T) {
 		t.Error("the source isn't saved: ", err)
 	}
 	for k, want := range map[string]string{
-		"long":    "the title takes more than",
-		"missing": "nope.png: no such file",
-		"crowded": "the blocks",
+		"long":     "the title takes more than",
+		"missing":  "nope.png: no such file",
+		"crowded":  "the blocks",
+		"noarrows": "the diagram has no arrows",
 	} {
 		if r := out[k]; r.IsError || !strings.Contains(r.Text, want) {
 			t.Errorf("%s: want a problem %q, got %+v", k, want, r)
@@ -108,6 +109,7 @@ out.good = keep(await graphic({ name: "good", content: [
 out.long = keep(await graphic({ name: "long", content: "# " + "A very long headline that goes on and on about everything the product can do ".repeat(4) + "\nimage: /work/screen.png" }));
 out.missing = keep(await graphic({ name: "missing", content: "# Hello\nimage: /work/nope.png" }));
 out.crowded = keep(await graphic({ name: "crowded", content: "size: feature\n# Many\n` + "```" + `steps\n" + Array.from({ length: 14 }, (_, i) => "Step number " + i + " | a detail that is long enough to wrap | you").join("\n") + "\n` + "```" + `" }));
+out.noarrows = keep(await graphic({ name: "noarrows", content: "size: square\n# Parts\n` + "```" + `diagram\nuser: You\nserver: API\n` + "```" + `" }));
 out.outside = keep(await graphic({ name: "outside", file: "/etc/passwd" }));
 out.name = keep(await graphic({ name: "../x", content: "# Hi" }));
 out.empty = keep(await graphic({ name: "empty", content: "size: phone\ntheme: ocean" }));

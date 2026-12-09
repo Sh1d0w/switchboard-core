@@ -175,6 +175,10 @@
     if (f && v && overlap(f.getBoundingClientRect(), v.getBoundingClientRect())) problems.push('the footer runs into the picture');
     var ns = [].slice.call(root.querySelectorAll('.note'));
     ns.forEach(function (a, i) { ns.slice(i + 1).forEach(function (b) { if (overlap(a.getBoundingClientRect(), b.getBoundingClientRect())) problems.push('notes "' + a.textContent + '" and "' + b.textContent + '" overlap: anchor them apart'); }); });
+    // a diagram is things and the arrows between them
+    root.querySelectorAll('.diagram').forEach(function (d) {
+      if ((d.getAttribute('data-edges') || '[]') === '[]') problems.push('the diagram has no arrows: add lines "A -> B : label" between its things (names as written in "kind: Name")');
+    });
     // text cut off inside the blocks (a name that doesn't fit its box)
     root.querySelectorAll('.node, .stat .v, .dt, .cx, .bl, .part, .badge').forEach(function (el) {
       if (el.scrollWidth > el.clientWidth + 2) problems.push(what(el) + ' is cut off: shorten it');

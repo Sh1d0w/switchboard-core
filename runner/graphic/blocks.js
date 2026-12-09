@@ -87,7 +87,7 @@ var SBB = (function () {
     return -1;
   }
   function num(v) { var m = plain(v).replace(/,(?=\d{3}\b)/g, '').match(/-?\d+(?:\.\d+)?/); return m ? parseFloat(m[0]) : NaN; }
-  var LOWER_BETTER = /\b(time|latency|p\d\d|duration|cost|price|spend|errors?|bugs?|crash(es)?|churn|size|wait|delay|ms|seconds?|minutes?|steps?|clicks?|queries)\b/i;
+  var LOWER_BETTER = /\b(time|latency|p\d\d|duration|cost|price|spend|errors?|bugs?|crash(es)?|churn|size|wait|delay|ms|seconds?|minutes?|steps?|clicks?|quer(y|ies)|round ?trips?|calls?|incidents?|failures?|retries|downtime|memory|bounce( rate)?)\b/i;
   var LANE_OLD = /^(current|today|before|as[- ]is|now|old|existing)\b/i, LANE_NEW = /^(proposed|after|to[- ]be|new|future|target|planned)\b/i;
 
   function flowNode(n, no) {
@@ -300,16 +300,20 @@ var SBB = (function () {
       }
       out += '<path d="M' + p + 'C' + c1 + ' ' + c2 + ' ' + q + '"' + (e[2] ? ' stroke-dasharray="6 5"' : '') + ' marker-end="url(#' + mk + ')"' + (e[3] ? ' marker-start="url(#' + mk + ')"' : '') + '/>';
       var l = d.querySelector('.dl[data-k="' + k + '"]');
-      if (l) { // (its label on the curve, at the first place along it that covers no thing and no other label)
-        var lw = l.offsetWidth, lh = l.offsetHeight, at = null;
+      if (l) { // (its label on the curve, or just above or below it: the place that covers the least of the things and the other labels)
+        var lw = l.offsetWidth, lh = l.offsetHeight, at = null, best = Infinity;
+        var area = function (r, o) { return Math.max(0, Math.min(r.x + r.w, o.x + o.w) - Math.max(r.x, o.x)) * Math.max(0, Math.min(r.y + r.h, o.y + o.h) - Math.max(r.y, o.y)); };
         [0.5, 0.38, 0.62, 0.28, 0.72, 0.2, 0.8].some(function (t) {
           var u = 1 - t, x = u * u * u * p[0] + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t * t * t * q[0],
             y = u * u * u * p[1] + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t * t * t * q[1];
-          var r = { x: x - lw / 2 - 4, y: y - lh / 2 - 4, w: lw + 8, h: lh + 8 };
-          at = at || r;
-          var hit = Object.keys(whole).some(function (i) { return overlaps(r, whole[i]); }) || placed.some(function (o) { return overlaps(r, o); });
-          if (!hit) at = r;
-          return !hit;
+          return [0, -1, 1].some(function (side) {
+            var r = { x: x - lw / 2 - 4, y: y - lh / 2 - 4 + side * (lh + 6), w: lw + 8, h: lh + 8 }, cost = side ? 1 : 0; // (on the curve, all else equal)
+            Object.keys(whole).forEach(function (i) { cost += 3 * area(r, whole[i]); });
+            placed.forEach(function (o) { cost += 2 * area(r, o); });
+            if (r.x < 0 || r.y < 0 || r.x + r.w > d.offsetWidth || r.y + r.h > d.offsetHeight) cost += 500;
+            if (cost < best) { best = cost; at = r; }
+            return cost === 0;
+          });
         });
         placed.push(at);
         l.style.left = at.x + at.w / 2 + 'px'; l.style.top = at.y + at.h / 2 + 'px';
