@@ -440,19 +440,69 @@ func TestServerUpdateCommand(t *testing.T) {
 // Review L9: a unit runs exe when its process runs the same file (inode, under any name), or
 // a file that was at exe's path when it started (replaced since); another file is not it.
 func TestRunsFile(t *testing.T) {
-	sleep, err := exec.LookPath("sleep")
-	if err != nil || runtime.GOOS != "linux" {
-		t.Skip("needs sleep and /proc")
+	if runtime.GOOS != "linux" {
+		t.Skip("needs /proc")
 	}
-	dir := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The process runs this test binary (TestRunsFileHelper), copied as swbctl: not a system
+	// program (Ubuntu's coreutils is one multicall binary, which exits at once under another
+	// name). The directory is resolved, as selfPath resolves exe: /proc/<pid>/exe is too.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	exe := filepath.Join(dir, "swbctl")
-	b, _ := os.ReadFile(sleep)
-	os.WriteFile(exe, b, 0o755)
-	cmd := exec.Command(exe, "30")
+	if err := os.WriteFile(exe, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestRunsFileHelper$")
+	cmd.Env = append(os.Environ(), "SWBCTL_TEST_RUNSFILE_HELPER=1")
+	stdin, err := cmd.StdinPipe() // (it runs until this ends)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	ready, _ := bufio.NewReader(stdout).ReadString('\n')
+	var waitErr error
+	done := make(chan struct{})
+	go func() { waitErr = cmd.Wait(); close(done) }()
+	t.Cleanup(func() {
+		stdin.Close()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			cmd.Process.Kill()
+			<-done
+		}
+	})
+	alive := func(when string) {
+		t.Helper()
+		select {
+		case <-done:
+			t.Fatalf("the helper process ended %s (%v, stderr %q): runsFile can't be checked on it", when, waitErr, stderr.String())
+		default:
+		}
+	}
+	if ready != "ready\n" {
+		<-done
+		t.Fatalf("the helper process didn't start: %q (%v, stderr %q)", ready, waitErr, stderr.String())
+	}
+	alive("before the checks")
 	pid := strconv.Itoa(cmd.Process.Pid)
 	stat := func(p string) os.FileInfo { fi, _ := os.Stat(p); return fi }
 	if !runsFile(pid, exe, stat(exe)) {
@@ -463,15 +513,31 @@ func TestRunsFile(t *testing.T) {
 		t.Error("the same file under another name (inode)")
 	}
 	other := filepath.Join(dir, "other")
-	os.WriteFile(other, b, 0o755)
+	if err := os.WriteFile(other, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if runsFile(pid, other, stat(other)) {
 		t.Error("another file with the same bytes")
 	}
 	os.WriteFile(exe+".new", []byte("new"), 0o755)
-	os.Rename(exe+".new", exe) // replaced since it started
+	if err := os.Rename(exe+".new", exe); err != nil { // replaced since it started
+		t.Fatal(err)
+	}
 	if !runsFile(pid, exe, stat(exe)) {
 		t.Error("the path it was started from, replaced since")
 	}
+	alive("during the checks")
+}
+
+// TestRunsFileHelper is TestRunsFile's process (its own test binary, copied): it says it runs,
+// then runs until its stdin ends.
+func TestRunsFileHelper(t *testing.T) {
+	if os.Getenv("SWBCTL_TEST_RUNSFILE_HELPER") != "1" {
+		return
+	}
+	os.Stdout.WriteString("ready\n")
+	io.Copy(io.Discard, os.Stdin)
+	os.Exit(0)
 }
 
 // A swbctl checked against a swbctl.sig (the machine installer's self-check of its first

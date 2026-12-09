@@ -52,7 +52,9 @@ var servicesUsing = func(exe string) ([]string, error) {
 }
 
 // runsFile says whether process pid runs the file exe (want: its stat): the same inode, or the
-// path it was started from (" (deleted)" once replaced).
+// path it was started from (" (deleted)" once replaced). exe is a resolved path, as selfPath
+// gives it: the kernel names the file by its resolved path. A process that has ended runs
+// nothing: false (its /proc/<pid>/exe is gone, a zombie's too).
 func runsFile(pid, exe string, want os.FileInfo) bool {
 	if fi, err := os.Stat("/proc/" + pid + "/exe"); err == nil && want != nil && os.SameFile(fi, want) {
 		return true
