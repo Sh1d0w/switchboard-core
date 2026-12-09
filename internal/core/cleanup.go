@@ -70,7 +70,7 @@ func (e *Engine) reclaim(t *store.Thread) {
 // forgetChatMemos drops what the engine remembers about a deleted chat in memory (what it
 // was asked or told once, checks it cached): nothing else clears these maps.
 func (e *Engine) forgetChatMemos(id string) {
-	for _, m := range []*sync.Map{&e.verifyAsked, &e.uncommittedAsked, &e.todoEndAsked, &e.verifyEndAsked, &e.verifyChecked,
+	for _, m := range []*sync.Map{&e.verifyAsked, &e.uncommittedAsked, &e.todoEndAsked, &e.verifyEndAsked, &e.questionEndAsked, &e.questionClosed, &e.verifyChecked,
 		&e.readyBuildAsked, &e.textCallAsked, &e.leads.noted, &e.proofAsks,
 		&e.toolDenialAsked, &e.videoAsked, &e.reviewAsks} {
 		m.Delete(id)

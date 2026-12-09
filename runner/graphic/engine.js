@@ -147,11 +147,23 @@
       // laid out at a fixed width (portrait 480 px, square 640, landscape 860: the blocks' own breakpoints), then
       // scaled to fill the space: as wide as it is, or as tall, whichever comes first (zoom: measured
       // with getBoundingClientRect, which is the drawn size)
-      var avail = v.clientHeight, width = v.clientWidth, L = g.W > g.H * 1.2 ? 860 : g.H > g.W * 1.2 ? 480 : 640;
-      bz.style.zoom = 1; bz.style.width = L + 'px';
-      var natural = bz.getBoundingClientRect().height || 1, z = Math.min(width / L, avail / natural, 2.6);
-      bz.style.zoom = z;
-      SBB.layout(bz);
+      var avail = v.clientHeight, width = v.clientWidth, L = g.W > g.H * 1.2 ? 860 : g.H > g.W * 1.2 ? 480 : 640, z;
+      var at = function (w) {
+        bz.style.zoom = 1; bz.style.width = w + 'px';
+        SBB.layout(bz); // (a diagram takes the room its labels need: before it's measured)
+        var natural = bz.getBoundingClientRect().height || 1;
+        z = Math.min(width / w, avail / natural, 2.6);
+        bz.style.zoom = z;
+        SBB.layout(bz);
+        var tight = 0;
+        root.querySelectorAll('.diagram').forEach(function (d) { tight += +d.getAttribute('data-tight') || 0; });
+        return labelProblems(root).length * 10 + tight;
+      };
+      // (a diagram whose labels have no room between its things, or not all in one lane over a row, is laid out wider, so a little
+      // smaller, in two steps: not across the width where its columns become rows)
+      var tries = L > 560 ? [L, Math.round(L * 1.15), Math.round(L * 1.3)] : [L], counts = [], pick = 0;
+      for (var ti = 0; ti < tries.length; ti++) { counts.push(at(tries[ti])); if (counts[ti] < counts[pick]) pick = ti; if (!counts[ti]) break; }
+      if (pick !== counts.length - 1) at(tries[pick]);
       var drawn = bz.getBoundingClientRect().height;
       // (blocks shorter than their space, under a header: right under it, the two in the middle of
       // the page together, not the blocks alone in the middle of what the header left)
@@ -192,9 +204,43 @@
     root.querySelectorAll('.diagram').forEach(function (d) {
       if ((d.getAttribute('data-edges') || '[]') === '[]') problems.push('the diagram has no arrows: add lines "A -> B : label" between its things (names as written in "kind: Name")');
     });
+    labelProblems(root).forEach(function (p) { problems.push(p); });
     // text cut off inside the blocks (a name that doesn't fit its box)
     root.querySelectorAll('.node, .stat .v, .dt, .cx, .bl, .part, .badge').forEach(function (el) {
       if (el.scrollWidth > el.clientWidth + 2) problems.push(what(el) + ' is cut off: shorten it');
+    });
+    return problems;
+  }
+  // a diagram's arrow labels, measured as drawn (not as blocks.js placed them): one on a thing (its
+  // picture, its name, its detail), on another label or an arrowhead, cut off at the diagram's edge,
+  // or further from its arrow than a caption sits
+  function labelProblems(root) {
+    var problems = [];
+    root.querySelectorAll('.diagram').forEach(function (d) {
+      var ls = [].slice.call(d.querySelectorAll('.dl')), on = {};
+      var box = d.getBoundingClientRect(), svg = d.querySelector('svg.dw'), sb = svg.getBoundingClientRect(), ds = d.offsetWidth ? box.width / d.offsetWidth : 1;
+      // (every arrow as drawn: points along it, in the page's px)
+      var arrows = [].map.call(svg.querySelectorAll('path[data-k]'), function (p) {
+        var len = p.getTotalLength(), pts = [];
+        for (var j = 0; j <= 40; j++) { var pt = p.getPointAtLength(len * j / 40); pts.push([sb.left + pt.x * ds, sb.top + pt.y * ds]); }
+        return { k: p.getAttribute('data-k'), pts: pts, heads: [pts[40]].concat(p.getAttribute('marker-start') ? [pts[0]] : []) };
+      });
+      ls.forEach(function (l, i) {
+        var r = l.getBoundingClientRect();
+        arrows.forEach(function (a) {
+          if (a.heads.some(function (h) { return h[0] > r.left && h[0] < r.right && h[1] > r.top && h[1] < r.bottom; })) problems.push('the arrow label ' + what(l) + ' covers an arrowhead: shorten the label, or give the diagram fewer things or a larger size');
+          if (a.k !== l.getAttribute('data-k')) return;
+          var far = Infinity;
+          a.pts.forEach(function (pt) { var dx = Math.max(r.left - pt[0], 0, pt[0] - r.right), dy = Math.max(r.top - pt[1], 0, pt[1] - r.bottom); far = Math.min(far, Math.sqrt(dx * dx + dy * dy)); });
+          if (far > 16 * ds) problems.push('the arrow label ' + what(l) + ' is too far from its arrow (' + Math.round(far / ds) + ' px): shorten the label, or give the diagram fewer things or a larger size');
+        });
+        if (r.left < box.left - 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.bottom > box.bottom + 1) problems.push('the arrow label ' + what(l) + ' is cut off at the diagram\'s edge: shorten it, or give the diagram fewer things or a larger size');
+        [].forEach.call(d.querySelectorAll('.dn'), function (n) {
+          var hit = [].some.call(n.querySelectorAll('.dp, .dp .pa i, .dt, small'), function (el) { var o = el.getBoundingClientRect(); return o.width && o.height && overlap(r, o); });
+          if (hit) problems.push('the arrow label ' + what(l) + ' covers ' + what(n.querySelector('.dt') || n) + ': shorten the label, or give the diagram fewer things, a page of its own or a larger size');
+        });
+        ls.slice(i + 1).forEach(function (m) { if (overlap(r, m.getBoundingClientRect())) problems.push('the arrow labels ' + what(l) + ' and ' + what(m) + ' overlap: shorten them, or give the diagram fewer arrows or a larger size'); });
+      });
     });
     return problems;
   }
