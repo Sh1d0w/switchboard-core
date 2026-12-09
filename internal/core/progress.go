@@ -52,7 +52,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
-	"regexp"
 	"strings"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -102,7 +101,7 @@ type stall struct {
 }
 
 // a command that opens a web page
-var fetchCmd = regexp.MustCompile(`\b(curl|wget|lynx|w3m)\b[^|;&]*https?://`)
+var fetchCmd = lazyRegexp(`\b(curl|wget|lynx|w3m)\b[^|;&]*https?://`)
 
 // sedSubs are the substitutions in a sed command ("old\x00new"), for spotting one undone.
 func sedSubs(cmd string) []string {
@@ -289,7 +288,7 @@ func (p *progress) observe(s toolStep) (stall, bool) {
 
 // emptyOutput: a call that printed nothing (a tap, a quiet build, a search that found
 // nothing: its exit line, which the agent's plugin adds, aside).
-var exitTail = regexp.MustCompile(`\s*\[exit \d+\]$`)
+var exitTail = lazyRegexp(`\s*\[exit \d+\]$`)
 
 func emptyOutput(out string) bool {
 	out = strings.TrimSpace(exitTail.ReplaceAllString(out, ""))
@@ -299,7 +298,7 @@ func emptyOutput(out string) bool {
 // gitSwitch: a command that puts the work tree back to contents git has (stash, checkout,
 // restore, reset, switch): comparing with and without a change, or another branch, isn't
 // going back and forth on an edit.
-var gitSwitch = regexp.MustCompile(`\bgit\s+(-C\s+\S+\s+)?(stash|checkout|restore|reset|switch)\b`)
+var gitSwitch = lazyRegexp(`\bgit\s+(-C\s+\S+\s+)?(stash|checkout|restore|reset|switch)\b`)
 
 // newTree records the work tree's contents after a change. moved: contents it hadn't had this
 // turn; revert: back to earlier contents for the second time since the last new ones (made,

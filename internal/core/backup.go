@@ -10,7 +10,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -624,7 +623,7 @@ func (e *Engine) WriteBackup(ctx context.Context, w io.Writer, key []byte, creat
 	return res, aw.Close()
 }
 
-var mirrorNameRe = regexp.MustCompile(`^([A-Za-z0-9._-]{1,64})\.git$`)
+var mirrorNameRe = lazyRegexp(`^([A-Za-z0-9._-]{1,64})\.git$`)
 
 // snapshotProject copies a project's memory and skills (each under its lock) and shared
 // repositories into dst, without running git in them. A shared repository that can't be

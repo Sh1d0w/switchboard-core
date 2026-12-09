@@ -44,7 +44,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -97,7 +96,7 @@ func (t *tunable) setFor(tb interface{ Cleanup(func()) }, d time.Duration) {
 }
 
 var (
-	consultIDRe     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	consultIDRe     = lazyRegexp(`^[A-Za-z0-9_-]{1,64}$`)
 	errConsultEnded = errors.New("this consult agent has ended: its chat is a read-only archive")
 	errHostGone     = errors.New("the chat it works for is gone")
 )

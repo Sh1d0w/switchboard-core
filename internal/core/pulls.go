@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"log"
 	"net/url"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -798,11 +797,11 @@ func reviewText(s string) string {
 // ownCommentLink: a comment's link as a host prints it when it's posted (gh pr comment, gh pr
 // review, glab, comment_pull_request): GitHub's #issuecomment-1, #discussion_r2,
 // #pullrequestreview-3, GitLab's #note_4, or comment_pull_request's "(note 4)" on GitLab.
-var ownCommentLink = regexp.MustCompile(`#(issuecomment-\d+|discussion_r\d+|pullrequestreview-\d+|note_\d+)\b|\(note (\d+)\)`)
+var ownCommentLink = lazyRegexp(`#(issuecomment-\d+|discussion_r\d+|pullrequestreview-\d+|note_\d+)\b|\(note (\d+)\)`)
 
 // postsComment: a tool call that posts a comment or review (the links other calls print, a
 // gh pr view or gh api listing, are anyone's comments).
-var postsComment = regexp.MustCompile(`\b(gh\s+(pr|issue)\s+(comment|review)|glab\s+(mr|issue)\s+(note|comment)|gh\s+api\b.*\b(comments|reviews)\b.*(\s-[fF]\s|--field|--raw-field|--input|POST))`)
+var postsComment = lazyRegexp(`\b(gh\s+(pr|issue)\s+(comment|review)|glab\s+(mr|issue)\s+(note|comment)|gh\s+api\b.*\b(comments|reviews)\b.*(\s-[fF]\s|--field|--raw-field|--input|POST))`)
 
 // ownComments: the comments the chat posted itself, by the links its last 300 tool calls that
 // post one printed. By id, not by words (a reviewer's quote-reply opens with the agent's own line) nor

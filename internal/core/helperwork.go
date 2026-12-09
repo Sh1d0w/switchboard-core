@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -69,7 +68,7 @@ func (e *Engine) unfinishedTodos(t *store.Thread) []string {
 // reportLed: a step that starts as the report ("Report back: findings, blockers, verdict",
 // "Write report with file:line references"); taken for the report itself only as the list's
 // last item with nothing else open, since "Report export: add PDF" mid-list is work.
-var reportLed = regexp.MustCompile(`(?i)^\s*((write|send|give|deliver|submit|post|compose|prepare)\s+(up\s+)?)?(the\s+|a\s+|my\s+|your\s+)?(final\s+)?report\b`)
+var reportLed = lazyRegexp(`(?i)^\s*((write|send|give|deliver|submit|post|compose|prepare)\s+(up\s+)?)?(the\s+|a\s+|my\s+|your\s+)?(final\s+)?report\b`)
 
 // isReportStep: items[i] is the report's own step, which the report itself completes.
 func isReportStep(items []todoItem, i int) bool {
@@ -104,7 +103,7 @@ func (e *Engine) todosOf(t *store.Thread) []todoItem {
 // findings ordered by severity"…). The whole item must be that: "Report export: add PDF
 // option" or "Fix bug and report back" are work, and stay open. A reviewer's "Write review
 // report" once wasn't taken for it, and its finished report was refused and sent again.
-var reportTodo = regexp.MustCompile(`(?i)^\s*(` +
+var reportTodo = lazyRegexp(`(?i)^\s*(` +
 	// a verb, then a kind of report ("Write review report", "Send the final report")
 	`(send|write|give|deliver|submit|call|make|file|final|post|compose|prepare)\s+(up\s+)?(the\s+|a\s+|my\s+|your\s+)?(final\s+)?` +
 	`(((code[- ]?)?review|structured|summary|findings|status|verification)\s+)?` +
@@ -154,8 +153,8 @@ func (e *Engine) reportGate(t *store.Thread) error {
 // reported: QML, web front ends, stylesheets, Android layouts, and Kotlin, Swift or Dart under
 // a ui/screen/view/widget directory. testFile: tests and docs, which aren't.
 var (
-	uiFile   = regexp.MustCompile(`(?i)\.(qml|ui|tsx|jsx|vue|svelte|css|scss|sass|less|html?)$|/res/layout[^/]*/[^/]+\.xml$|/(ui|screens?|views?|widgets?|compose)/.*\.(kt|swift|dart)$`)
-	testFile = regexp.MustCompile(`(?i)(^|/)(docs?|tests?|__tests__|testdata|fixtures?)/|\.(test|spec|stories)\.[a-z]+$`)
+	uiFile   = lazyRegexp(`(?i)\.(qml|ui|tsx|jsx|vue|svelte|css|scss|sass|less|html?)$|/res/layout[^/]*/[^/]+\.xml$|/(ui|screens?|views?|widgets?|compose)/.*\.(kt|swift|dart)$`)
+	testFile = lazyRegexp(`(?i)(^|/)(docs?|tests?|__tests__|testdata|fixtures?)/|\.(test|spec|stories)\.[a-z]+$`)
 )
 
 // proofGate refuses a helper's report on a change to the user interface that it never showed:
@@ -215,7 +214,7 @@ const showHow = "Run the app (with no display: xvfb-run, QT_QPA_PLATFORM=offscre
 // scrolling, a flow, or a bug (its steps, and the fix). Read from the user's own words, not a
 // coordinator's task: tasks name verification steps ("navigate to the screen", "click Add",
 // "the focus ring") for plain style changes too. A hover or a colour is a look.
-var flowRe = regexp.MustCompile(`(?i)` +
+var flowRe = lazyRegexp(`(?i)` +
 	// a part that appears and goes, named with what it does (a "menu text size" is a look)
 	`\b(open|close|show|hide|toggle|expand|collapse|slide|pop)\w*\s+(up\s+|in\s+|out\s+)?(the\s+|a\s+|an\s+|its\s+)?([\w-]+\s+)?(drawer|modal|dialog|menu|pop-?up|popover|dropdown|panel|sidebar|sheet|tooltip|toast|accordion)s?\b|` +
 	`\b(drawer|modal|dialog|menu|pop-?up|popover|dropdown|panel|sidebar|sheet|tooltip|toast|accordion)s?\s+(that\s+|which\s+|to\s+)?([\w-]+\s+){0,2}(opens?|closes?|slides?|appears?|shows?|pops?|toggles?|expands?|collapses?|animates?)\b|` +

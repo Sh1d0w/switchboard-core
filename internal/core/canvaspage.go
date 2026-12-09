@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"html"
 	"log"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -69,22 +68,22 @@ func isCanvasSource(content string) bool {
 const tagAttrs = `(?:"[^"]*"|'[^']*'|[^>"'])*`
 
 var (
-	canvasTitleRe = regexp.MustCompile(`(?is)<title>(.*?)</title>`)
+	canvasTitleRe = lazyRegexp(`(?is)<title>(.*?)</title>`)
 	// (id="design", 'design' or unquoted: never data-id="design" or id=designer)
-	canvasDesignRe = regexp.MustCompile(`(?is)<style\b` + tagAttrs + `\sid\s*=\s*(?:"design"|'design'|design)(?:[\s/]` + tagAttrs + `)?>(.*?)</style>`)
+	canvasDesignRe = lazyRegexp(`(?is)<style\b` + tagAttrs + `\sid\s*=\s*(?:"design"|'design'|design)(?:[\s/]` + tagAttrs + `)?>(.*?)</style>`)
 	// (any name, @click and x-on:click.prevent too, so every attribute takes its own value)
-	canvasAttrRe    = regexp.MustCompile(`(?:^|\s)([^\s"'>=/]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'>]+))`)
-	canvasTagRe     = regexp.MustCompile(`(?i)<([a-z][\w-]*)\b(` + tagAttrs + `)>`)
-	canvasSectionRe = regexp.MustCompile(`(?i)<(/?)section\b(` + tagAttrs + `)>`)
-	canvasStyleRe   = regexp.MustCompile(`(?is)<style\b` + tagAttrs + `>(.*?)</style>`)
-	canvasRemoteRe  = regexp.MustCompile(`(?i)^\s*(https?:)?//`)
-	canvasCSSNetRe  = regexp.MustCompile(`(?i)url\(\s*["']?\s*(https?:)?//[^)]*\)|image-set\([^)]*?["']\s*(https?:)?//[^)]*\)|(?:^|[;{}])\s*@import\b[^;{}]*;?`)
+	canvasAttrRe    = lazyRegexp(`(?:^|\s)([^\s"'>=/]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'>]+))`)
+	canvasTagRe     = lazyRegexp(`(?i)<([a-z][\w-]*)\b(` + tagAttrs + `)>`)
+	canvasSectionRe = lazyRegexp(`(?i)<(/?)section\b(` + tagAttrs + `)>`)
+	canvasStyleRe   = lazyRegexp(`(?is)<style\b` + tagAttrs + `>(.*?)</style>`)
+	canvasRemoteRe  = lazyRegexp(`(?i)^\s*(https?:)?//`)
+	canvasCSSNetRe  = lazyRegexp(`(?i)url\(\s*["']?\s*(https?:)?//[^)]*\)|image-set\([^)]*?["']\s*(https?:)?//[^)]*\)|(?:^|[;{}])\s*@import\b[^;{}]*;?`)
 	// a comment, or a string kept whole (content: "/*" is no comment): cssNoComments
-	cssCommentRe  = regexp.MustCompile(`"(?:[^"\\\n]|\\(?s:.))*"|'(?:[^'\\\n]|\\(?s:.))*'|(?s:/\*.*?\*/)`)
-	canvasLoremRe = regexp.MustCompile(`(?i)\blorem ipsum\b`)
-	canvasBoardRe = regexp.MustCompile(`^[A-Z]$`)
-	canvasRegIDRe = regexp.MustCompile(`^[A-Z][0-9]{1,3}$`)
-	canvasClassRe = regexp.MustCompile(`(?i)(^|\s)artboard(\s|$)`)
+	cssCommentRe  = lazyRegexp(`"(?:[^"\\\n]|\\(?s:.))*"|'(?:[^'\\\n]|\\(?s:.))*'|(?s:/\*.*?\*/)`)
+	canvasLoremRe = lazyRegexp(`(?i)\blorem ipsum\b`)
+	canvasBoardRe = lazyRegexp(`^[A-Z]$`)
+	canvasRegIDRe = lazyRegexp(`^[A-Z][0-9]{1,3}$`)
+	canvasClassRe = lazyRegexp(`(?i)(^|\s)artboard(\s|$)`)
 )
 
 // tagAttr: the value of a tag's attribute (attrs as canvasTagRe captured them), unescaped;
@@ -204,7 +203,7 @@ func canvasBoards(src string) []canvasBoard {
 // checkCanvas: what keeps a canvas source from working, in words an agent acts on ("" when
 // nothing does).
 // an icon or image design_kit hasn't put in: an empty <i data-icon>, an <img data-asset>
-var canvasUnbuiltRe = regexp.MustCompile(`(?i)<i\b` + tagAttrs + `\bdata-icon\s*=\s*["'][^"']*["']` + tagAttrs + `>\s*</i>|<img\b` + tagAttrs + `\bdata-asset\s*=` + tagAttrs + `>`) // (design_kit swaps data-asset for the src)
+var canvasUnbuiltRe = lazyRegexp(`(?i)<i\b` + tagAttrs + `\bdata-icon\s*=\s*["'][^"']*["']` + tagAttrs + `>\s*</i>|<img\b` + tagAttrs + `\bdata-asset\s*=` + tagAttrs + `>`) // (design_kit swaps data-asset for the src)
 
 // canvasHandler: the first inline event handler (onclick=, onerror=…) in a tag of h, "" when
 // there's none. A canvas runs only its own script: the page talks to the app (canvas.js).
@@ -221,14 +220,14 @@ func canvasHandler(h string) string {
 }
 
 var (
-	canvasHandlerRe  = regexp.MustCompile(`(?i)^on[a-z]+$`)
-	canvasTextAttrRe = regexp.MustCompile(`^(data-.*|aria-.*|alt|title|placeholder|value|label|class|id)$`)
-	canvasSMILRe     = regexp.MustCompile(`^(values|to|from|by)$`)
+	canvasHandlerRe  = lazyRegexp(`(?i)^on[a-z]+$`)
+	canvasTextAttrRe = lazyRegexp(`^(data-.*|aria-.*|alt|title|placeholder|value|label|class|id)$`)
+	canvasSMILRe     = lazyRegexp(`^(values|to|from|by)$`)
 	// canvasRawEndRe: the end tag of an element whose content a browser reads as text (a
 	// textarea, a title, an HTML <style>…). The check reads everything as markup (an SVG
 	// <style> holds markup), so a comment or a quoted value it reads past could, in a browser,
 	// hold the text's end and let what follows be markup: `<textarea><!--</textarea><img onerror>-->`.
-	canvasRawEndRe = regexp.MustCompile(`(?i)</(textarea|title|style|xmp|noscript|noembed|noframes|iframe|plaintext|script)`)
+	canvasRawEndRe = lazyRegexp(`(?i)</(textarea|title|style|xmp|noscript|noembed|noframes|iframe|plaintext|script)`)
 )
 
 // canvasActive: what in an artboard's markup would run or load a page of its own, "" when
@@ -543,16 +542,16 @@ func checkCanvas(src string) string {
 // artboards, or another artboard). Elements are matched with their nesting, a self-closing one
 // whole; references are read from tag attributes only (never CSS rules or text).
 var (
-	canvasDefTagRe  = regexp.MustCompile(`(?i)<(/?)(symbol|lineargradient|radialgradient|clippath|mask|pattern|filter|marker|g|path|circle|rect|ellipse|line|polyline|polygon|image|svg|text|use)((?:\s|/)` + tagAttrs + `)?>`)
-	canvasURLRe     = regexp.MustCompile(`(?i)url\(\s*["']?\s*#([^"'\s)]+)`)
-	canvasEndRe     = regexp.MustCompile(`(?i)</section\s*>`)
-	canvasSecOpenRe = regexp.MustCompile(`(?i)<section\b`)
-	canvasRawRe     = []*regexp.Regexp{canvasStyleRe, regexp.MustCompile(`(?is)<script\b` + tagAttrs + `>(.*?)</script>`)}
+	canvasDefTagRe  = lazyRegexp(`(?i)<(/?)(symbol|lineargradient|radialgradient|clippath|mask|pattern|filter|marker|g|path|circle|rect|ellipse|line|polyline|polygon|image|svg|text|use)((?:\s|/)` + tagAttrs + `)?>`)
+	canvasURLRe     = lazyRegexp(`(?i)url\(\s*["']?\s*#([^"'\s)]+)`)
+	canvasEndRe     = lazyRegexp(`(?i)</section\s*>`)
+	canvasSecOpenRe = lazyRegexp(`(?i)<section\b`)
+	canvasRawRe     = []*lazyRE{canvasStyleRe, lazyRegexp(`(?is)<script\b` + tagAttrs + `>(.*?)</script>`)}
 	// the hidden copies in a built artboard, which a read-back gathers into one sprite again, up to
 	// their end marker (a copied <svg> may end in "</defs></svg>" itself); a page built before the
 	// marker has none, and its copies end at the first "</defs></svg>"
-	canvasCopiesRe    = regexp.MustCompile(`(?s)<svg aria-hidden="true" data-sb-defs[^>]*><defs>(.*?)</defs><!--/sb-defs--></svg>`)
-	canvasOldCopiesRe = regexp.MustCompile(`(?s)<svg aria-hidden="true" data-sb-defs[^>]*><defs>(.*?)</defs></svg>`)
+	canvasCopiesRe    = lazyRegexp(`(?s)<svg aria-hidden="true" data-sb-defs[^>]*><defs>(.*?)</defs><!--/sb-defs--></svg>`)
+	canvasOldCopiesRe = lazyRegexp(`(?s)<svg aria-hidden="true" data-sb-defs[^>]*><defs>(.*?)</defs></svg>`)
 )
 
 // the tags whose href="#x" uses x's drawing (an <a>'s only links), and the attributes whose
@@ -869,12 +868,12 @@ func expandCanvas(src string) string {
 const canvasKeepOver = 6 << 10
 
 var (
-	canvasPageDesignRe = regexp.MustCompile(`(?s)<script type="text/css" id="sb-design">(.*?)</script>`)
-	canvasKeptRe       = regexp.MustCompile(`(?is)<style\b(` + tagAttrs + `)>(.*?)</style>`)
-	canvasKeptAttrRe   = regexp.MustCompile(`(?i)(^|\s)data-kept(\s|=|/|$)`)
-	canvasKeptNoteRe   = regexp.MustCompile(`(?s)/\* The design's CSS \(\d+ KB\) is kept as it is:.*?\*/`)
-	canvasDataURLRe    = regexp.MustCompile(`(?i)data:[a-z0-9.+/-]+(?:;[a-z0-9=.+-]+)*,[^"')\s]+`)
-	canvasKeptURLRe    = regexp.MustCompile(`data:kept/([0-9a-f]{12}),`)
+	canvasPageDesignRe = lazyRegexp(`(?s)<script type="text/css" id="sb-design">(.*?)</script>`)
+	canvasKeptRe       = lazyRegexp(`(?is)<style\b(` + tagAttrs + `)>(.*?)</style>`)
+	canvasKeptAttrRe   = lazyRegexp(`(?i)(^|\s)data-kept(\s|=|/|$)`)
+	canvasKeptNoteRe   = lazyRegexp(`(?s)/\* The design's CSS \(\d+ KB\) is kept as it is:.*?\*/`)
+	canvasDataURLRe    = lazyRegexp(`(?i)data:[a-z0-9.+/-]+(?:;[a-z0-9=.+-]+)*,[^"')\s]+`)
+	canvasKeptURLRe    = lazyRegexp(`data:kept/([0-9a-f]{12}),`)
 )
 
 // keptURL is the placeholder an image's data: URL is read back as (a picture or a logo needn't
@@ -1194,10 +1193,10 @@ func canvasClasses(src string, boards []canvasBoard) (bare, used []string, rules
 
 var (
 	// a class in a selector, escapes and all (.md\:flex, .\32 xl\:p-4)
-	canvasCSSClassRe = regexp.MustCompile(`\.((?:[A-Za-z0-9_\-\x{80}-\x{10FFFF}]|\\[0-9A-Fa-f]{1,6}[ \t\n\r\f]?|\\[^\n\r\f0-9A-Fa-f])+)`)
+	canvasCSSClassRe = lazyRegexp(`\.((?:[A-Za-z0-9_\-\x{80}-\x{10FFFF}]|\\[0-9A-Fa-f]{1,6}[ \t\n\r\f]?|\\[^\n\r\f0-9A-Fa-f])+)`)
 	// [class], [class="x"], [class~=x], [class^='btn-' i]…
-	canvasCSSClassAttrRe = regexp.MustCompile(`(?i)\[\s*class\s*(([~|^$*]?)=\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+))\s*([is])?\s*)?\]`)
-	cssEscapeRe          = regexp.MustCompile(`\\(?:([0-9A-Fa-f]{1,6})[ \t\n\r\f]?|([^\n\r\f]))`)
+	canvasCSSClassAttrRe = lazyRegexp(`(?i)\[\s*class\s*(([~|^$*]?)=\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+))\s*([is])?\s*)?\]`)
+	cssEscapeRe          = lazyRegexp(`\\(?:([0-9A-Fa-f]{1,6})[ \t\n\r\f]?|([^\n\r\f]))`)
 )
 
 // cssUnescape: a CSS identifier as written in the markup (\32 xl\:p-4 is 2xl:p-4, \2c a comma)

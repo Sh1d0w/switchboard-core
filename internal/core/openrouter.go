@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -87,7 +86,7 @@ func cleanLabel(s string, n int) string {
 
 // modelIDRe is what a catalog model id may look like ("anthropic/claude-opus-5.5",
 // "~openai/gpt-sol-latest", "acme/tiny-7b:free").
-var modelIDRe = regexp.MustCompile(`^[A-Za-z0-9~][A-Za-z0-9._:/@+-]{0,199}$`)
+var modelIDRe = lazyRegexp(`^[A-Za-z0-9~][A-Za-z0-9._:/@+-]{0,199}$`)
 
 // CatalogModel is one model in a vendor's catalog, with what it can do, its price, and
 // whether it can drive an agent (Usable; Reason says why not).

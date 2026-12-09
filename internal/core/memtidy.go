@@ -9,7 +9,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -698,7 +697,7 @@ func (e *Engine) tidyCommits(projectID, threadID, base string) []string {
 	return strings.Fields(out)
 }
 
-var chatIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+var chatIDRe = lazyRegexp(`^[A-Za-z0-9_-]{1,64}$`)
 
 func validChatID(id string) bool { return chatIDRe.MatchString(id) }
 

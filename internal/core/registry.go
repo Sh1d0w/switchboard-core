@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -47,11 +46,11 @@ type Registry struct {
 func NewRegistry(dir string) *Registry { return &Registry{dir: dir} }
 
 var (
-	regNameRe   = regexp.MustCompile(`^sb/(base|p-[A-Za-z0-9_]{3,40})$`)
-	regTagRe    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
-	regDigestRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	regUploadRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	regPathRe   = regexp.MustCompile(`^/v2/(sb/[^/]+)/(manifests|blobs/uploads|blobs)/(.*)$`)
+	regNameRe   = lazyRegexp(`^sb/(base|p-[A-Za-z0-9_]{3,40})$`)
+	regTagRe    = lazyRegexp(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+	regDigestRe = lazyRegexp(`^sha256:[0-9a-f]{64}$`)
+	regUploadRe = lazyRegexp(`^[0-9a-f]{32}$`)
+	regPathRe   = lazyRegexp(`^/v2/(sb/[^/]+)/(manifests|blobs/uploads|blobs)/(.*)$`)
 )
 
 // ValidRegistryRepo, ValidDigest: names a machine accepts in a start (machine/images.go).

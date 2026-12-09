@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -105,7 +104,7 @@ func (e *Engine) EnsureBaseImage(ctx context.Context, logf func(string)) (tag, i
 	return e.images.Base(ctx, logf)
 }
 
-var generatedTag = regexp.MustCompile(`^[0-9a-f]{12}$`)
+var generatedTag = lazyRegexp(`^[0-9a-f]{12}$`)
 
 // pruneImages removes the older images Switchboard built for one repository (a project's
 // previous bootstraps, previous base images), keeping keep. Only tags Switchboard generates
@@ -435,7 +434,7 @@ func tail(s string, n int) string {
 // workspaces are agent-writable and host git there would run agent-planted hooks/config.
 
 // (never starting with a dot: /work/.opencode, .claude, .agents… are read as configuration)
-var repoNameRe = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$`)
+var repoNameRe = lazyRegexp(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$`)
 
 // ProjectRepos returns the project's repos, or one implicit repo named after the project.
 func ProjectRepos(p *store.Project) []store.Repo {

@@ -3,6 +3,7 @@ package core
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -21,35 +22,35 @@ import (
 const ProtocolVersion = 3 // 2: images come from the control plane's registry; 3: consult agents (consult_config)
 
 // Version identifies this build's runner, base image and protocol: a machine and its control
-// plane must match.
-var Version = assetsHash(true, runner.Files, images.Files)
+// plane must match. RunnerVersion identifies this build's runner alone. Chat containers are
+// labelled with the one they were started with (switchboard.runner): one adopted after an
+// upgrade that runs an older runner is restarted when its chat is next given work (ctl.go).
+// (Both from one read of the embedded files.)
+var Version, RunnerVersion = assetsVersions()
 
-// RunnerVersion identifies this build's runner alone. Chat containers are labelled with the
-// one they were started with (switchboard.runner): one adopted after an upgrade that runs an
-// older runner is restarted when its chat is next given work (ctl.go).
-var RunnerVersion = assetsHash(false, runner.Files)
+func assetsVersions() (version, runnerVersion string) {
+	all, runnerOnly := sha256.New(), sha256.New()
+	all.Write([]byte{ProtocolVersion})
+	hashFiles(io.MultiWriter(all, runnerOnly), runner.Files)
+	hashFiles(all, images.Files)
+	return hex.EncodeToString(all.Sum(nil))[:12], hex.EncodeToString(runnerOnly.Sum(nil))[:12]
+}
 
-func assetsHash(protocol bool, files ...fs.FS) string {
-	h := sha256.New()
-	if protocol {
-		h.Write([]byte{ProtocolVersion})
-	}
-	for _, f := range files {
-		var names []string
-		_ = fs.WalkDir(f, ".", func(p string, d fs.DirEntry, err error) error {
-			if err == nil && !d.IsDir() {
-				names = append(names, p)
-			}
-			return nil
-		})
-		sort.Strings(names)
-		for _, n := range names {
-			b, _ := fs.ReadFile(f, n)
-			h.Write([]byte(n + "\x00"))
-			h.Write(b)
+// hashFiles writes every file's name and bytes, in name order.
+func hashFiles(h io.Writer, f fs.FS) {
+	var names []string
+	_ = fs.WalkDir(f, ".", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			names = append(names, p)
 		}
+		return nil
+	})
+	sort.Strings(names)
+	for _, n := range names {
+		b, _ := fs.ReadFile(f, n)
+		_, _ = h.Write([]byte(n + "\x00"))
+		_, _ = h.Write(b)
 	}
-	return hex.EncodeToString(h.Sum(nil))[:12]
 }
 
 // WriteAssets makes sure this version's runner and images/ are under dir/<Version> and

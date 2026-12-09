@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 )
 
@@ -54,8 +53,8 @@ func (d *DuplicateError) Error() string {
 }
 
 var (
-	isoDate    = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b`)
-	listMarker = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?`)
+	isoDate    = lazyRegexp(`\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b`)
+	listMarker = lazyRegexp(`^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?`)
 )
 
 // common words that say nothing about what an entry is about
@@ -196,7 +195,7 @@ func similarEntries(a, b string) bool {
 	return true
 }
 
-var codeSpan = regexp.MustCompile("`([^`]+)`")
+var codeSpan = lazyRegexp("`([^`]+)`")
 
 // codeSpans are a line's `code` spans, lower case, spaces collapsed.
 func codeSpans(line string) []string {

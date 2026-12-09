@@ -18,7 +18,6 @@ package core
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -147,9 +146,9 @@ func (e *Engine) openTodoLines(t *store.Thread) []string {
 // verb needs its object or the clause's end: "don't run into this again", "no tests exist, add
 // some", "don't build a new abstraction" aren't it; "don't skip running the tests" is the opposite.
 var (
-	noRunAsked = regexp.MustCompile(`(?i)(\b(do\s*n[o']?t|don[’']t|no\s+need\s+to|never)\s+((you|actually|even|bother|bothering|to|please)\s+){0,3}` +
+	noRunAsked = lazyRegexp(`(?i)(\b(do\s*n[o']?t|don[’']t|no\s+need\s+to|never)\s+((you|actually|even|bother|bothering|to|please)\s+){0,3}` +
 		`|\bwithout\s+)(run(ning)?|test(ing)?|execut(e|ing)|verify(ing)?|try(ing)?)\s*(it|this|that|them|anything|the\s+(tests?|app|code|script|server))?\s*([.,;!:)]|\b(and|but|just|yet|for\s+now|i|i'll|i\s+will)\b|$)`)
-	runAskedAnyway = regexp.MustCompile(`(?i)\b(do\s*n[o']?t|don[’']t|never)\s+(skip|forget|omit|stop)\w*`)
+	runAskedAnyway = lazyRegexp(`(?i)\b(do\s*n[o']?t|don[’']t|never)\s+(skip|forget|omit|stop)\w*`)
 )
 
 // noRunWanted: one of the user's messages says not to run the work.

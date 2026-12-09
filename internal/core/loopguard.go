@@ -22,7 +22,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -68,7 +67,7 @@ type loopState struct {
 // waitingCall: a call that waits on purpose (for messages, CI, a server coming up), by its
 // title (a command's title is the command). It doesn't count, and neither does the check
 // right after it (sleep, then gh pr checks): a poll may rightly get the same answer for a while.
-var waitingCall = regexp.MustCompile(`(?i)^(switchboard_)?wait_for(_messages)?$|(^|[;&|(]\s*)sleep\s+\d|--watch\b|(^|[;&|(]\s*)watch\s`)
+var waitingCall = lazyRegexp(`(?i)^(switchboard_)?wait_for(_messages)?$|(^|[;&|(]\s*)sleep\s+\d|--watch\b|(^|[;&|(]\s*)watch\s`)
 
 // distinct is how many different calls a full window holds (0 while it isn't full).
 func distinct(recent []string) int {

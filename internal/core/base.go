@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -26,7 +25,7 @@ import (
 
 const mainBranch = "sb/main"
 
-var commitIDRe = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+var commitIDRe = lazyRegexp(`^[0-9a-f]{7,64}$`)
 
 // leanNow: a lean chat that runs lean already. An orchestrator from before still has its
 // checkout until its container is next started (goLean), and works the old way until then.

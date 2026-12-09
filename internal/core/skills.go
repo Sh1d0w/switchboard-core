@@ -78,7 +78,7 @@ const (
 	maxSkillIndex     = 6000 // bytes of skill index in every agent's instructions
 )
 
-var skillNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+var skillNameRe = lazyRegexp(`^[a-z0-9][a-z0-9-]{0,39}$`)
 
 // ValidSkillName: a lowercase slug, so a name is always a safe file name and a /command.
 func ValidSkillName(name string) bool { return skillNameRe.MatchString(name) }
@@ -712,7 +712,7 @@ func skillBlock(s *Skill) string {
 	return fmt.Sprintf("<skill name=%q source=%q>\n%s\n</skill>", s.Name, s.Source, strings.TrimSpace(skillFrames.Replace(s.Body)))
 }
 
-var slashRe = regexp.MustCompile(`^/([a-z0-9][a-z0-9-]{0,39})(?:\s|$)`)
+var slashRe = lazyRegexp(`^/([a-z0-9][a-z0-9-]{0,39})(?:\s|$)`)
 
 // expandSlash turns a user's "/name rest" into their message plus the skill's instructions,
 // when a skill of that name exists; anything else stays as typed. Leading spaces and blank

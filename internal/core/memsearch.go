@@ -10,7 +10,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -453,7 +452,7 @@ type refusal struct {
 	wait  time.Duration
 }
 
-var httpStatus = regexp.MustCompile(`HTTP (\d{3})`)
+var httpStatus = lazyRegexp(`HTTP (\d{3})`)
 
 // refusedInput tells an error about the input (worth trying chunks singly) from an outage.
 func refusedInput(err error) bool {
