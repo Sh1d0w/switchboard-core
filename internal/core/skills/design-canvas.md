@@ -128,9 +128,9 @@ also the `<head>` lines).
    `Feedback on [Title](artifact:<id>) v3, A3 "Hero buttons":`, a blank line, then the comment.
    `artboard B "Product"` is a comment on the whole artboard (a click outside its regions). Several
    may come in a row: take them all before you revise. "The header in A is too tall" in plain chat
-   is feedback too. A comment can reach you on a canvas another chat made (the user named you in
-   it with @): it's yours; revise that artifact from `switchboard_artifact_read` (no folder) as
-   below, or do the work it asks for.
+   is feedback too. A comment can reach you on a canvas another chat made (its chat is gone,
+   and the comment came to the chat that was open): it's yours; revise that artifact from
+   `switchboard_artifact_read` (no folder) as below, or do the work it asks for.
 2. Revise the artboard's file in your source folder: keep the ids stable, apply the notes region
    by region, run `switchboard_design_kit` again on the folder (it rebuilds the CSS for the
    classes you use now), then `switchboard_artifact_update` with `file` set to the built copy and
