@@ -9,7 +9,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { ctl, GUEST, saveFiles, sleep, SOCK_DIR, type PromptFile } from "./ctl.ts";
 import { agentPath, cleanStale, guestCommand } from "./guests.ts";
-import { fetchUpstream, prepareWorkspace, publishBranches, repoDirs } from "./git.ts";
+import { commitHookEnv, fetchUpstream, prepareWorkspace, publishBranches, repoDirs } from "./git.ts";
 import { checkConfigMounts } from "./mounts.ts";
 import { holdAfterTurn } from "./held.ts";
 import { shellResult } from "./toolcall.ts";
@@ -78,8 +78,8 @@ class Acp {
       throw e;
     }
     // its working directory is the project's (OpenCode 2.x has no --cwd)
-    // (PATH: the runner's git first, guests.ts)
-    this.proc = spawn("opencode", ["acp"], { stdio: ["pipe", "pipe", "pipe"], cwd: "/work", env: { ...process.env, PATH: agentPath() } });
+    // (PATH: the runner's git first, guests.ts; its git runs Switchboard's hooks, git.ts)
+    this.proc = spawn("opencode", ["acp"], { stdio: ["pipe", "pipe", "pipe"], cwd: "/work", env: commitHookEnv({ ...process.env, PATH: agentPath() }) });
     const rl = readline.createInterface({ input: this.proc.stdout! });
     rl.on("line", (line) => this.onLine(line));
     let errTail = "";

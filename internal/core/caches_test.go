@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,7 +25,7 @@ func TestProjectCachesMountedAndPointedAt(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Env = map[string]string{"GOMODCACHE": "/custom/mod"}
-	spec, err := e.chatSpec(th, p)
+	spec, err := e.chatSpec(context.Background(), th, p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +72,7 @@ func TestProjectCachesMountedAndPointedAt(t *testing.T) {
 	// a coordinator: none of it
 	lead := &store.Thread{ProjectID: p.ID, Kind: "orchestrator", ModelID: th.ModelID}
 	_ = e.st.CreateThread(lead)
-	lspec, err := e.chatSpec(lead, p)
+	lspec, err := e.chatSpec(context.Background(), lead, p)
 	if err != nil {
 		t.Fatal(err)
 	}

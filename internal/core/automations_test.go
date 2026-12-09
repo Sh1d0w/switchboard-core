@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -301,7 +302,7 @@ func TestRepoSubset(t *testing.T) {
 	if !slices.Equal(cur.Repos, []string{"web", "docs"}) {
 		t.Fatalf("stored repos %v", cur.Repos)
 	}
-	spec, err := e.chatSpec(cur, p)
+	spec, err := e.chatSpec(context.Background(), cur, p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +337,7 @@ func TestRepoSubset(t *testing.T) {
 		t.Fatal(err)
 	}
 	sub, _ = e.st.Thread(sub.ID)
-	subSpec, err := e.chatSpec(sub, p)
+	subSpec, err := e.chatSpec(context.Background(), sub, p)
 	if err != nil || !subSpec.Only || !slices.Equal(subSpec.Repos, []string{"web", "docs"}) || sub.Automation != "" {
 		t.Errorf("run's helper: %v %v only=%v automation=%q", err, subSpec.Repos, subSpec.Only, sub.Automation)
 	}
@@ -344,7 +345,7 @@ func TestRepoSubset(t *testing.T) {
 	all := newAuto(t, e, store.Automation{ProjectID: p.ID, Name: "All"})
 	c2, _, _ := e.RunAutomation(all.ID)
 	c2, _ = e.st.Thread(c2.ID)
-	spec2, _ := e.chatSpec(c2, p)
+	spec2, _ := e.chatSpec(context.Background(), c2, p)
 	if spec2.Only || len(spec2.Repos) != 3 {
 		t.Errorf("all repos: %v", spec2.Repos)
 	}
@@ -353,7 +354,7 @@ func TestRepoSubset(t *testing.T) {
 	if err := e.st.UpdateProject(p); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.chatSpec(cur, p); err == nil {
+	if _, err := e.chatSpec(context.Background(), cur, p); err == nil {
 		t.Error("a run whose repositories are gone starts with all of them")
 	}
 	if _, _, err := e.RunAutomation(x.ID); err == nil {

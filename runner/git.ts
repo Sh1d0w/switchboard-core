@@ -6,7 +6,9 @@ import path from "node:path";
 import { ctl } from "./ctl.ts";
 
 const BRANCH = process.env.SB_BRANCH ?? "";
-const REPOS: { name: string; base?: string; upstream?: boolean }[] = JSON.parse(process.env.SB_REPOS || "[]");
+// git_name/git_email: who the agent's commits there are by (Switchboard decides: a repository
+// reached through a GitHub App commits as the app's bot; empty, the chat's own identity below)
+const REPOS: { name: string; base?: string; upstream?: boolean; git_name?: string; git_email?: string }[] = JSON.parse(process.env.SB_REPOS || "[]");
 
 function git(args: string[], cwd = "/work"): Promise<string> {
   return new Promise((resolve, reject) =>
@@ -34,6 +36,11 @@ async function verify(ref: string, dir: string): Promise<boolean> {
 export async function prepareWorkspace(): Promise<string[]> {
   const problems: string[] = [];
   const started = Date.now();
+  try {
+    installCommitHooks();
+  } catch (e: any) {
+    problems.push(`the agent's git hooks (the Switchboard-Chat trailer): ${e.message}`);
+  }
   await eachRepo(async (r) => {
     const dir = path.join("/work", r.name);
     const t0 = Date.now();
@@ -48,10 +55,13 @@ export async function prepareWorkspace(): Promise<string[]> {
         else if (r.base && (await verify(`origin/${r.base}`, dir))) start = `origin/${r.base}`;
         else if (r.upstream && (await verify("upstream/HEAD", dir))) start = "upstream/HEAD";
         await git(["checkout", "-q", "-B", BRANCH, start], dir);
-        await git(["config", "user.name", `Switchboard agent ${process.env.SB_THREAD}`], dir);
-        await git(["config", "user.email", `${process.env.SB_THREAD}@switchboard.local`], dir);
         console.error(`runner: ${r.name} checked out in ${Date.now() - t0} ms`);
       }
+      // (every start, not only a new clone's: a workspace from before gets the identity now
+      // decided, e.g. the GitHub App's bot once Switchboard knows its account)
+      const who = commitIdentity(r);
+      await git(["config", "user.name", who.name], dir);
+      await git(["config", "user.email", who.email], dir);
     } catch (e: any) {
       problems.push(`${r.name}: ${e.message}`);
     }
@@ -59,6 +69,88 @@ export async function prepareWorkspace(): Promise<string[]> {
   problems.sort(); // (by name: the same order whichever repository finished first)
   if (REPOS.length) console.error(`runner: workspace ready in ${Date.now() - started} ms (${REPOS.length} repositories)`);
   return problems;
+}
+
+// commitIdentity is who the agent's commits in repository r are by, as author and committer:
+// the one Switchboard sent (the GitHub App's bot, `<slug>[bot]` with its noreply address, so
+// GitHub links the commits to the app and shows its icon), else the chat's own, an address
+// that belongs to no account (a token's or GitLab's repositories, a local one). Which chat
+// made a commit is in its message either way: the Switchboard-Chat trailer (COMMIT_HOOK).
+export function commitIdentity(r: { git_name?: string; git_email?: string }): { name: string; email: string } {
+  if (r.git_name && r.git_email) return { name: r.git_name, email: r.git_email };
+  return { name: `Switchboard agent ${process.env.SB_THREAD}`, email: `${process.env.SB_THREAD}@switchboard.local` };
+}
+
+// The agent's git runs the hooks in HOOKS_DIR (core.hooksPath given in its environment:
+// commitHookEnv), each a copy of COMMIT_HOOK. A setting given that way outranks the
+// repository's own and the global config, so a project's own hooks path (husky's) doesn't
+// replace it; each hook first runs the one git would have run without it (the repository's
+// core.hooksPath, else .git/hooks), with the same arguments and input, and answers as it did.
+// The two that see a commit's message then end it with the chat's trailer,
+// `Switchboard-Chat: <chat id>`, exactly once: any such line already in the message (an
+// amend, a rebase, a squash of the chat's own commits; a commit made by another chat) is
+// taken out first, so the commit names the chat that made it last, as its committer did
+// before. prepare-commit-msg runs for every commit, `--no-verify` and merges, cherry-picks and
+// rebases too; commit-msg, after an editor, adds it to a message written there (an empty one
+// stays empty, and git still refuses it). A trailer that can't be added never stops the
+// commit. Only the agent's processes get it (not the runner's own git, the start hook, or a
+// consult agent, whose git refuses a hooks path: guests.ts), and a git started without the
+// agent's environment doesn't run it. No other trailer is added (no Co-Authored-By).
+export const HOOKS_DIR = process.env.SB_HOOKS_DIR || "/tmp/sb-githooks";
+// (the hooks git runs for the agent's own commands; those of the receiving side run in the
+// repository pushed to, with its own settings, as git gives a local push none of these)
+const HOOK_NAMES = [
+  "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg",
+  "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "reference-transaction", "pre-auto-gc", "post-rewrite",
+  "sendemail-validate", "post-index-change", "p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
+];
+export const COMMIT_HOOK = [
+  "#!/bin/sh",
+  "# Switchboard's git hooks for an agent's commits (runner/git.ts: COMMIT_HOOK)",
+  'name=${0##*/}',
+  "# the hook git would have run: the last core.hooksPath not given for this command (this one), else .git/hooks",
+  "own=$(git config --type=path --show-scope --get-all core.hooksPath 2>/dev/null | grep -v '^command\t' | tail -n 1 | cut -f2-)",
+  '[ -n "$own" ] || own=$(git rev-parse --git-common-dir 2>/dev/null)/hooks',
+  'hook=$own/$name',
+  'if [ -d "$own" ] && [ "$(cd "$own" && pwd -P)" = "$(cd "${0%/*}" && pwd -P)" ]; then hook=; fi',
+  'case $name in',
+  "prepare-commit-msg|commit-msg) ;;",
+  '*) if [ -n "$hook" ] && [ -f "$hook" ] && [ -x "$hook" ]; then exec "$hook" "$@"; fi; exit 0 ;;',
+  "esac",
+  'if [ -n "$hook" ] && [ -f "$hook" ] && [ -x "$hook" ]; then "$hook" "$@" || exit $?; fi',
+  'case $SB_THREAD in ""|*[!A-Za-z0-9_-]*) exit 0 ;; esac',
+  "# (no message yet, an editor's to come: commit-msg adds it after)",
+  "grep -v '^#' \"$1\" | grep -q '[^[:space:]]' || exit 0",
+  'tmp="$1.sb-chat"',
+  "if grep -v '^Switchboard-Chat:' \"$1\" > \"$tmp\" && git interpret-trailers --in-place --if-exists replace --trailer \"Switchboard-Chat: $SB_THREAD\" \"$tmp\" && mv -f \"$tmp\" \"$1\"; then :; else rm -f \"$tmp\"; fi",
+  "exit 0",
+  "",
+].join("\n");
+
+// installCommitHooks writes HOOKS_DIR (each start: the runner's version of the hook).
+export function installCommitHooks(dir = HOOKS_DIR): void {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
+  for (const n of HOOK_NAMES) {
+    const f = path.join(dir, n);
+    const tmp = `${f}.${process.pid}`;
+    fs.writeFileSync(tmp, COMMIT_HOOK, { mode: 0o755 });
+    fs.chmodSync(tmp, 0o755); // (whatever the umask)
+    fs.renameSync(tmp, f);
+  }
+}
+
+// commitHookEnv is env with core.hooksPath = dir given as a command-line setting
+// (GIT_CONFIG_COUNT/KEY/VALUE, after any already there), for the agent's processes. A consult
+// agent's is left as it is: its git refuses a hooks path (bin/git), and it never commits.
+export function commitHookEnv(env: NodeJS.ProcessEnv, dir = HOOKS_DIR): NodeJS.ProcessEnv {
+  if (env.SB_GUEST || !fs.existsSync(path.join(dir, "prepare-commit-msg"))) return env;
+  const out = { ...env };
+  const n = /^\d{1,9}$/.test(out.GIT_CONFIG_COUNT ?? "") ? Number(out.GIT_CONFIG_COUNT) : 0;
+  for (let i = 0; i < n; i++) if (out[`GIT_CONFIG_KEY_${i}`] === "core.hooksPath" && out[`GIT_CONFIG_VALUE_${i}`] === dir) return out;
+  out[`GIT_CONFIG_KEY_${n}`] = "core.hooksPath";
+  out[`GIT_CONFIG_VALUE_${n}`] = dir;
+  out.GIT_CONFIG_COUNT = String(n + 1);
+  return out;
 }
 
 // Adds (or repairs) the read-only `upstream` remote and fetches it, including which branch
@@ -231,8 +323,9 @@ function newFiles(dir: string, status: string): string {
 }
 
 // offBranch: a named branch other than the chat's own that's checked out in dir (null on its
-// own branch, or a detached HEAD), and whether it holds commits this chat made (its committer
-// address, set in prepareWorkspace) that the chat's branch doesn't (ahead). Publishing would
+// own branch, or a detached HEAD), and whether it holds commits this chat made (its
+// Switchboard-Chat trailer: COMMIT_HOOK; or, made before it, its committer address) that the
+// chat's branch doesn't (ahead). Publishing would
 // put them on the chat's branch, and in its pull request. A checkout only to read (another
 // branch, a request checked out to review) has none of its own.
 export async function offBranch(dir: string): Promise<{ branch: string; ahead: boolean } | null> {
@@ -243,9 +336,20 @@ export async function offBranch(dir: string): Promise<{ branch: string; ahead: b
     return null; // detached
   }
   if (!cur || !BRANCH || cur === BRANCH) return null;
-  const mine = `--committer=${process.env.SB_THREAD}@switchboard.local`;
   const range = (await verify(BRANCH, dir)) ? [`${BRANCH}..HEAD`] : ["HEAD"];
-  const ahead = (await git(["rev-list", "--count", mine, ...range], dir)) !== "0";
+  const thread = process.env.SB_THREAD ?? "";
+  let ahead = false;
+  if (/^[A-Za-z0-9_-]+$/.test(thread)) {
+    // (two lookups: git ands --grep with --committer. The trailer, since the chat's commits may
+    // share their author with every other chat's, the GitHub App's bot; the committer address,
+    // for commits made before the trailer)
+    for (const mine of [[`--grep=^Switchboard-Chat: ${thread}$`], [`--committer=<${thread}@switchboard.local>`, "--fixed-strings"]]) {
+      if ((await git(["rev-list", "-n", "1", ...mine, ...range], dir)) !== "") {
+        ahead = true;
+        break;
+      }
+    }
+  }
   return { branch: cur, ahead };
 }
 

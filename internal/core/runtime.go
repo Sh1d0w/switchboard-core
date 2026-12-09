@@ -541,6 +541,10 @@ type repoSpec struct {
 	Name     string `json:"name"`
 	Base     string `json:"base,omitempty"`     // parent's branch to start from (helpers)
 	Upstream bool   `json:"upstream,omitempty"` // a read-only upstream copy is mounted
+	// who the agent's commits are by (commitIdentity: a GitHub App's bot); empty, the runner
+	// uses the chat's own identity
+	GitName  string `json:"git_name,omitempty"`
+	GitEmail string `json:"git_email,omitempty"`
 }
 
 // ChatSpec is everything a machine needs to start a chat's container.
@@ -573,7 +577,7 @@ type ChatSpec struct {
 
 // chatSpec prepares what a chat's container needs: its branch, agent config, environment
 // and secrets. Where it runs (and with which paths) is up to the machine.
-func (e *Engine) chatSpec(t *store.Thread, p *store.Project) (*ChatSpec, error) {
+func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project) (*ChatSpec, error) {
 	if t.Branch == "" {
 		t.Branch = "sb/" + t.ID
 		if err := e.st.SetThreadField(t.ID, "branch", t.Branch); err != nil {
@@ -632,7 +636,8 @@ func (e *Engine) chatSpec(t *store.Thread, p *store.Project) (*ChatSpec, error) 
 					b = "upstream/" + r.Branch // (the branch the project pins)
 				}
 			}
-			repos = append(repos, repoSpec{Name: r.Name, Base: b, Upstream: r.URL != ""})
+			name, email := e.commitIdentity(ctx, r)
+			repos = append(repos, repoSpec{Name: r.Name, Base: b, Upstream: r.URL != "", GitName: name, GitEmail: email})
 		}
 	}
 	reposJSON, _ := json.Marshal(repos)
@@ -996,7 +1001,7 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 	if err := e.CheckProjectRepos(ctx, p); err != nil {
 		return err
 	}
-	spec, err := e.chatSpec(t, p)
+	spec, err := e.chatSpec(ctx, t, p)
 	if err != nil {
 		return err
 	}

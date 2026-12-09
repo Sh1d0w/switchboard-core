@@ -117,6 +117,18 @@ API never returns them, and they never reach a chat's container, a machine, an e
 | **With a key or token** | The key, and the header it goes in | A personal API key or token (a GitHub personal access token, a Linear API key). Write-only: the app never shows it again. |
 | **None** | Nothing | A server that needs no sign-in. |
 
+For a browser sign-in, Switchboard registers itself with the service when the service offers
+that (dynamic client registration) and you gave no client ID. It sends its name, the callback
+address, and its logo and home page, so the service's sign-in or consent page can show them:
+`logo_uri` is the logo's public PNG
+(`https://raw.githubusercontent.com/Sh1d0w/switchboard-core/main/docs/images/logo.png`),
+`client_uri` is `https://github.com/Sh1d0w/switchboard-core`. A service that refuses them (its
+answer is `invalid_client_metadata`, or a refusal that names the logo or `client_uri`) is asked
+once more without them, so a service that checks the logo's address never stops the sign-in.
+Switchboard doesn't use client ID metadata documents (a URL as the client ID).
+
+<!-- source: internal/core/mcpoauth.go (SwitchboardBrand, registerMcpClient, refusedBrand) -->
+
 An access token or key is sent only to its server's exact address. A sign-in renews itself
 shortly before it expires, and Switchboard renews sign-ins of servers in use once a week, so
 a monthly automation doesn't find its sign-in gone. You're asked to sign in again only when

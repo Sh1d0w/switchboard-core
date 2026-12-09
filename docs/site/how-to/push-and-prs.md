@@ -78,6 +78,34 @@ swbctl approve <inbox-id>      # or: swbctl deny <inbox-id>
 
 <!-- source: internal/core/upstream.go; docs/STATUS.md "Pushing" -->
 
+## Who agents' commits are by
+
+| The repository is reached through | Commits are by |
+|---|---|
+| A GitHub App connection | The app's bot, `<app>[bot]` `<bot user id>+<app>[bot]@users.noreply.github.com`: GitHub links them to the app and shows its icon |
+| A GitHub token, GitLab, or no connection | "Switchboard agent `<chat id>`" `<chat id>@switchboard.local`, an address that belongs to no account |
+
+A token acts as the person who made it, so commits aren't given that person's address: an
+agent's commit would pass as theirs. Either way, every commit an agent makes ends with one line
+naming its chat:
+
+```text
+Fix the login redirect
+
+Switchboard-Chat: a1b2c3d4
+```
+
+The line is added by Switchboard's git hooks in the agent's container, so it's there however the
+agent commits (`git commit -m`, `--amend`, `--no-verify`, merges, cherry-picks, reverts,
+rebases), and exactly once: an amend or a rebase replaces it, naming the chat that wrote the
+commit last. The repository's own hooks (husky's, `.git/hooks`) still run first, and can still
+refuse a commit. Nothing else is added: no `Co-Authored-By`. Commits made before this (in
+workspaces of earlier chats) keep their old author and have no such line; Switchboard still tells
+them apart by their committer address. Switchboard itself makes no commits on your branches:
+it only moves them.
+
+<!-- source: internal/core/ghbot.go (commitIdentity); internal/core/runtime.go (repoSpec); runner/git.ts (commitIdentity, COMMIT_HOOK, offBranch) -->
+
 ## Good pull requests
 
 Agents are told to write PR titles and descriptions a reviewer can act on: what changed, why,
