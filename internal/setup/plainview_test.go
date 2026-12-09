@@ -54,8 +54,11 @@ echo "@step agent ok Connected"
 			toView <- ev
 			if ev.Type == ui.EventNeed && ev.Need.ID == setup.PromptSudo {
 				go func() { // (typed once it is asked: the question shows once it waits)
-					for !strings.Contains(out.String(), "(not shown as you type): ") {
-						time.Sleep(5 * time.Millisecond)
+					for deadline := time.Now().Add(10 * time.Second); !strings.Contains(out.String(), "(not shown as you type): "); time.Sleep(5 * time.Millisecond) {
+						if time.Now().After(deadline) {
+							t.Error("the sudo question never showed")
+							break
+						}
 					}
 					pw.Write([]byte("hunter2\n"))
 				}()

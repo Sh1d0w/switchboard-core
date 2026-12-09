@@ -136,9 +136,7 @@ func TestGitHubInstallationIsRemembered(t *testing.T) {
 	e.ForgetConnection(c.ID)
 	done := make(chan string)
 	go func() { done <- token("app") }()
-	for mints.Load() != m+2 {
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitUntil(t, "the second token being made", func() bool { return mints.Load() == m+2 })
 	waitCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	began := time.Now()
 	_, err = e.installationToken(waitCtx, c.ID, githubSecret{AppID: 99, PEM: pemKey}, 8)

@@ -61,11 +61,15 @@ func TestPanicElsewhereRestoresTheTerminal(t *testing.T) {
 		events <- ui.Event{Type: ui.EventPlan, Plan: []ui.PlanStep{{ID: "os", Title: "Checking the system"}}}
 		go func() {
 			defer ui.Recover()
-			for { // (once the screen has the terminal: echo off)
+			// (once the screen has the terminal: echo off. A screen that never takes it panics with
+			// other words, which the parent reports.)
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 				if tio, err := unix.IoctlGetTermios(0, unix.TCGETS); err == nil && tio.Lflag&unix.ECHO == 0 {
 					break
 				}
-				time.Sleep(10 * time.Millisecond)
+				if time.Now().After(deadline) {
+					panic("the screen never took the terminal")
+				}
 			}
 			panic("a bug elsewhere")
 		}()

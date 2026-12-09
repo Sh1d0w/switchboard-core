@@ -56,10 +56,31 @@ func TestEnginePanicRestoresTheTerminal(t *testing.T) {
 	if after.Lflag != before.Lflag || after.Iflag != before.Iflag || after.Oflag != before.Oflag {
 		t.Fatalf("termios %#x/%#x/%#x, was %#x/%#x/%#x", after.Lflag, after.Iflag, after.Oflag, before.Lflag, before.Iflag, before.Oflag)
 	}
-	time.Sleep(100 * time.Millisecond)
+	drainPty(t, tty, out)
 	if s := out.String(); !strings.Contains(s, "internal error: injected") || strings.LastIndex(s, "\x1b[?1049l") < strings.LastIndex(s, "\x1b[?1049h") {
 		t.Fatalf("output %q", s[max(0, len(s)-600):])
 	}
+}
+
+// waitUntil polls cond until it holds, failing the test after 10 s.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+// drainPty waits until everything written to tty so far has been copied into out: a mark
+// written now arrives after it (an OSC, which a terminal ignores).
+func drainPty(t *testing.T, tty *os.File, out *lockedBuf) {
+	t.Helper()
+	const mark = "\x1b]777;sb-drained\x07"
+	if _, err := tty.Write([]byte(mark)); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the terminal's output", func() bool { return strings.Contains(out.String(), mark) })
 }
 
 type lockedBuf struct {

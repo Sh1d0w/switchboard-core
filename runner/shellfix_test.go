@@ -115,7 +115,10 @@ func TestFixShellRuns(t *testing.T) {
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(200 * time.Millisecond)
+		until(t, "sleeper77 running under its name", func() bool { // (pkill -f finds it only then)
+			b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", c.Process.Pid))
+			return strings.HasPrefix(string(b), "sleeper77\x00")
+		})
 		return c
 	}
 	res := fixShellAll(t, []string{bg})
@@ -126,10 +129,10 @@ func TestFixShellRuns(t *testing.T) {
 	if took > time.Second || !strings.Contains(out, "started") {
 		t.Fatalf("fixed: %q in %v", out, took)
 	}
-	time.Sleep(3500 * time.Millisecond)
-	if b, _ := os.ReadFile(filepath.Join(dir, "b.log")); !strings.Contains(string(b), "built") {
-		t.Fatalf("the detached job didn't finish: %q", b)
-	}
+	until(t, "the detached job to finish", func() bool {
+		b, _ := os.ReadFile(filepath.Join(dir, "b.log"))
+		return strings.Contains(string(b), "built")
+	})
 	s1 := sleeper()
 	defer func() { _ = s1.Process.Kill(); _, _ = s1.Process.Wait() }()
 	if out, _ := run(pk); strings.Contains(out, "after") {
@@ -224,6 +227,16 @@ func TestFixShellPipefail(t *testing.T) {
 		}
 		if got := fmt.Sprintf("exit %d:%s", code, strings.TrimSpace(string(out))); got != want {
 			t.Errorf("%q: %s, want %s", cmd, got, want)
+		}
+	}
+}
+
+// until polls cond until it holds, failing the test after 10 s.
+func until(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
 		}
 	}
 }

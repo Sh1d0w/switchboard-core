@@ -144,8 +144,24 @@ func (tm *term) wait() int {
 	case <-time.After(15 * time.Second):
 		tm.t.Fatalf("still running:\n%s", tm.text())
 	}
-	time.Sleep(50 * time.Millisecond) // (the last output)
+	tm.drain()
 	return tm.code
+}
+
+// drain waits until everything the program wrote has been read: a mark written to the
+// terminal after it exited reaches the reader after the program's last output (an OSC, which
+// the screen ignores).
+func (tm *term) drain() {
+	tm.t.Helper()
+	const mark = "\x1b]777;sb-drained\x07"
+	if _, err := tm.tty.Write([]byte(mark)); err != nil {
+		tm.t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(tm.raw(), mark); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			tm.t.Fatal("the program's last output never arrived")
+		}
+	}
 }
 
 // restored: the terminal is as a shell wants it (line editing and echo on), the alternate
@@ -256,11 +272,16 @@ echo "@result network=local"
 	if !strings.Contains(after, "Stopped at Docker") || !strings.Contains(after, "swbctl setup server me@box --network local") {
 		t.Fatalf("no resume hint: %q\nraw: %q", after, tm.raw()[max(0, len(tm.raw())-1500):])
 	}
-	// the script under the fake ssh was killed with it
-	time.Sleep(200 * time.Millisecond)
+	// the script under the fake ssh was killed with it (gone, or a zombie)
 	if pid := strings.TrimSpace(sb.Read("fake/script.pid")); pid != "" {
-		if st, err := os.ReadFile("/proc/" + pid + "/stat"); err == nil && !strings.Contains(string(st), ") Z") {
-			t.Fatalf("the script %s still runs", pid)
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			st, err := os.ReadFile("/proc/" + pid + "/stat")
+			if err != nil || strings.Contains(string(st), ") Z") {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the script %s still runs", pid)
+			}
 		}
 	}
 
