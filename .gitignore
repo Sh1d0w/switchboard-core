@@ -13,3 +13,7 @@
 *.db-journal
 *.db-wal
 *.db-shm
+
+# Python bytecode (a test or a tool importing runner/bin/sbdoc: runner/bin is embedded whole)
+__pycache__/
+*.pyc

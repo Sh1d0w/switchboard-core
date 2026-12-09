@@ -328,6 +328,7 @@ print("slides", ",".join(re.findall(r'<p:sldId id="(\d+)"', x)), "section", ",".
 	// file again as it leaves, without what it doesn't know: the made-up one is the check's check)
 	write("profile.py", `
 import importlib.machinery, importlib.util, os, pathlib, shutil, subprocess, sys
+sys.dont_write_bytecode = True  # (no __pycache__ beside sbdoc: runner/bin is embedded whole)
 loader = importlib.machinery.SourceFileLoader("sbdoc", sys.argv[1])
 sb = importlib.util.module_from_spec(importlib.util.spec_from_loader("sbdoc", loader))
 loader.exec_module(sb)
