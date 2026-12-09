@@ -363,11 +363,11 @@ const root = new Proxy({}, { get: (t, k) => k === "querySelectorAll" ? () => [] 
 globalThis.location = { hash: "" };
 globalThis.document = new Proxy({}, { get: (t, k) => k === "getElementById" ? (id) => id === "sb-plan-src" ? { textContent: process.env.MD } : id === "sb-plan" ? root : any() : any() });
 globalThis.window = globalThis; globalThis.addEventListener = () => {}; globalThis.setTimeout = () => {};
-try { (0, eval)(require("fs").readFileSync(process.env.JS, "utf8")); } catch (e) { if (!html) throw e; }
+try { const fs = require("fs"); (0, eval)(fs.readFileSync(process.env.ICONS, "utf8") + "\n" + fs.readFileSync(process.env.JS, "utf8")); } catch (e) { if (!html) throw e; }
 process.stdout.write(html);
 `
 	cmd := exec.Command(node, "-e", stub)
-	cmd.Env = append(os.Environ(), "MD="+md, "JS=pages/plan.js")
+	cmd.Env = append(os.Environ(), "MD="+md, "JS=pages/plan.js", "ICONS=../../runner/graphic/icons.js") // (as PlanPage puts them)
 	b, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, b)
@@ -428,6 +428,60 @@ func TestCanvasCommentsAndAttrs(t *testing.T) {
 	}
 	if p := checkCanvas(strings.Replace(src, "<button", `<svg><symbol id="icon"><path d="M0 0"/></symbol><use href="#icon"/></svg><button`, 1)); p != "" {
 		t.Errorf("a local <use>: %s", p)
+	}
+}
+
+// The visual blocks: each draws its own markup; a steps block with an arrow in a detail stays
+// numbered steps; icons come from the words or a :name:; nothing in a block runs.
+func TestPlanJSBlocks(t *testing.T) {
+	md := "# P\n\n## Summary\n\n```stats\n240 ms | p95 checkout time | -87%\n3 of 5 | Steps shipped\n```\n\n" +
+		"```flow\nToday: Open cart -> Load each item (removed) -> Pay\nProposed: Open cart -> :rocket: Batch-load (new) -> Pay | Save card (optional)\n```\n\n" +
+		"```steps\nReview PR #214 | The loader | you\nTurn on the flag | Settings → Flags → batch | done\n```\n\n" +
+		"```compare\n| Today | Proposed\nQueries | One per item | One per cart\n```\n\n" +
+		"```bars\nItem loads | 1,320 ms | 40 queries\nPricing | 310 ms\n```\n\n" +
+		"```layers\nData | Postgres, Redis <img src=x onerror=alert(1)>\n```\n\n" +
+		"```timeline\nWeek 1 | Loader behind a flag (done) | backend\nWeek 2 | Shadow traffic (now) | backend + QA\n```\n"
+	page := renderPlanJS(t, md)
+	for _, want := range []string{
+		`<div class="d up">`,                           // (a time going down is good)
+		`class="lane pc0 old"`, `class="lane pc1 new"`, // (today and proposed)
+		`<div class="node t-removed">`, `<div class="grp par">`, `<div class="node t-optional">`,
+		`<ol class="stepper">`, `<li class="st s-done">`, // (the arrows in a detail are text)
+		`<div class="ch b">`, `<div class="cx b">One per cart</div>`,
+		`<i style="width:100%">`, `<i style="width:23%">`, // (310 of 1,320)
+		`<div class="layers">`, `&lt;img src=x onerror=alert(1)&gt;`,
+		`<div class="timeline row" style="--n:2">`, `<div class="tl s-done">`, `<div class="tl s-now">`, `<span class="who pc`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+	if !strings.Contains(page, `<path d="M12 15v5s3.03-.55 4-2`) { // (:rocket:)
+		t.Error("a named icon isn't drawn")
+	}
+	if strings.Contains(page, "<img") {
+		t.Error("the plan's HTML ran")
+	}
+}
+
+// The gate's block checks: a flow line of one step, a diagram fence the page shows as code, and
+// a long plan without a visual.
+func TestPlanBlockProblems(t *testing.T) {
+	if p := planBlockProblems("```flow\nRelease: build -> upload\nRollout: status / halt / resume\n```"); len(p) != 1 || !strings.Contains(p[0], "1 flow line") {
+		t.Errorf("a one-step lane: %v", p)
+	}
+	if p := planBlockProblems("```steps\nReview | the PR | you\nShip | Settings -> Flags | me\n```"); len(p) != 0 {
+		t.Errorf("numbered steps with an arrow in a detail: %v", p)
+	}
+	if p := planBlockProblems("```mermaid\ngraph TD; A-->B\n```"); len(p) != 1 || !strings.Contains(p[0], "```mermaid") {
+		t.Errorf("mermaid: %v", p)
+	}
+	long := "# P\n\n## Summary\n\n- a\n\n" + strings.Repeat("| a | b |\n|---|---|\n| one | two |\n\n", 300)
+	if p := planBlockProblems(long); len(p) != 1 || !strings.Contains(p[0], "no visual block") {
+		t.Errorf("a long plan without a visual: %v", p)
+	}
+	if p := planBlockProblems(long + "```bars\nA | 1\n```\n"); len(p) != 0 {
+		t.Errorf("a long plan with bars: %v", p)
 	}
 }
 

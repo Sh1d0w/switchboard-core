@@ -62,13 +62,27 @@ Week 2 | Quick start screen | Frontend
 - [ ] Pick the quick start's empty state
 ````
 
-Blocks (fenced, one item a line, fields split by `|`):
-- ```` ```stats ````: `value | label | change` — the numbers that matter, 2–6 of them.
-- ```` ```flow ````: `Lane: step -> step -> step`; mark a step `(new)`, `(changed)` or `(removed)`;
-  `step :: detail` adds a small line under it.
-- ```` ```timeline ````: `when | what | who or note`.
+Blocks (fenced, one item a line, fields split by `|`) are drawn as diagrams with icons and
+colours: use one wherever a process, a sequence, numbers, a choice or a structure would otherwise be
+prose. A long plan without any is sent back.
+- ```` ```stats ````: `value | label | change` — the numbers that matter, 2–6 of them. `45%` or
+  `3 of 5` as a value also draws a bar.
+- ```` ```flow ````: `Lane: step -> step -> step`, at least two steps a line; `a | b` between arrows
+  are two steps side by side. Mark a step `(new)`, `(changed)`, `(removed)`, `(done)`, `(now)`,
+  `(blocked)` or `(optional)`; `step :: detail` adds a small line under it. Lanes named
+  `Today:`/`Current:` and `Proposed:` are drawn as before and after.
+- ```` ```steps ````: `title | detail | who or state` — numbered steps for the reader to follow.
+- ```` ```timeline ````: `when | what | who` — six or fewer run across the page; end `what` with
+  `(done)` or `(now)`.
+- ```` ```compare ````: first line `| Today | Proposed`, then `aspect | one | other`.
+- ```` ```bars ````: `label | value | note` — a bar chart (`45%` and `3/7` fill to their whole).
+- ```` ```layers ````: `layer | part, part, part` — an architecture, top to bottom.
 - ```` ```cards ````: `title | one sentence | state` — options, components, screens.
 - ```` ```swatches ````: `#hex | name | where it's used` — colours.
+- An icon is picked from the words; `:name:` first names one (`:rocket: Launch`): rocket, users,
+  server, database, smartphone, globe, shield-check, credit-card, bug, flask-conical, workflow,
+  chart-column, clock, calendar, flag, target, mail, bell, lightbulb, palette, package, code.
+- No mermaid or other diagram code: it shows as code.
 - Callouts: `> [!NOTE]`, `> [!TIP]`, `> [!DECISION]`, `> [!RISK]`, `> [!QUESTION]`, `> [!WARNING]`,
   text on the lines after; one point each.
 - Task lists `- [ ]` become checkboxes with a progress bar.
