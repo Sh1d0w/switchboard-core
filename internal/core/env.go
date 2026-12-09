@@ -203,7 +203,7 @@ const bootstrapSteps = `(/sb/bootstrap\.sh)`
 // needs the room. A build still running keeps its own (Docker doesn't remove what's in use).
 // bootstrapPrunes counts a build's prunes in the background (pruneBootstrapCache, and a
 // project build's pruneImages and pruneDangling): tests wait for them
-// before their Docker goes away).
+// before their Docker goes away.
 var bootstrapPrunes sync.WaitGroup
 
 func pruneBootstrapCache() {
