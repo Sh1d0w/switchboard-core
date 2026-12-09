@@ -72,12 +72,17 @@ show the tidy view of the same chat.
 ## Code and copying
 
 Answers are split into prose and **code blocks**. Each block shows its language and a
-**copy** button, is highlighted to match your theme, scrolls sideways (or wraps, from its
-header) and folds to its first 20 lines with **Show all**, also while it's still streaming.
-Folding and wrapping stay as you left them while you scroll. Every message, yours and the
-agent's, has a copy button on hover.
+**copy** button and is highlighted to match your theme. Long lines wrap inside the block, so
+it never scrolls sideways: between words where they can, and anywhere in a long URL, path or
+token. The code's own lines and indentation stay as written, and **Copy** gives you the code
+exactly, tabs included, without the wrapping (on the desktop a selection does too; on Android a
+selection gives a tab as the spaces it shows). A block that takes more than 20 lines as it
+shows, wrapped lines counted (so one very long line too), folds to its first 20 with
+**Show all**, also while it's still streaming; folding stays as you left it while you scroll.
+A line over 2000 characters shows its first 2000 and how many more there are; **Copy** still
+gives all of it. Every message, yours and the agent's, has a copy button on hover.
 
-<!-- source: Sh1d0w/switchboard:src/RichMessage.qml; Sh1d0w/switchboard:src/CodeBlock.qml:4-30; Sh1d0w/switchboard:src/CodeState.qml:4-6; Sh1d0w/switchboard:src/CopyButton.qml:4-6 -->
+<!-- source: Sh1d0w/switchboard:src/RichMessage.qml; Sh1d0w/switchboard:src/CodeBlock.qml:4-50; Sh1d0w/switchboard:src/CodeState.qml:4-6; Sh1d0w/switchboard:src/CopyButton.qml:4-6 -->
 <!-- screenshot needed: an answer with a folded code block, its language label, copy button and "Show all" -->
 
 ## Other things in the chat
