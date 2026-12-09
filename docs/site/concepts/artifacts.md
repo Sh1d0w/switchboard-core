@@ -139,8 +139,10 @@ file behind (a file you chose to replace is kept) and says "Not saved".
 
 An older version saves as "Title v2" (before the extension: `seed v2.py`). Characters that a
 file system doesn't allow in a name (`/ \ : * ? " < > |`, control characters) and odd spaces
-(no-break, zero-width…) become spaces; a name is at most 200 bytes before the extension, cut
-between characters; Windows' device names (`CON`, `NUL`, `COM1`…) get a `_`.
+(no-break, zero-width…) become spaces; the invisible marks that turn a text's direction around
+are dropped (they can make `gnp.exe` read as `exe.png`); a name is at most 200 bytes before the
+extension, cut between characters; Windows' device names (`CON`, `NUL`, `COM1`…) get a `_`,
+whatever follows a dot.
 
 Why one file and no zip: an artifact can load nothing from outside itself (the sandbox above),
 so its styles, scripts, fonts and pictures are all inside it already. A saved HTML artifact
@@ -203,8 +205,18 @@ numbered regions), plus the design's CSS. Switchboard checks the source and buil
 page around it; each artboard keeps its own CSS in a shadow root, and the app's breakpoints
 follow the artboard's width, so a 390 px artboard shows the phone layout of the same markup.
 An icon sprite beside the artboards, and styles outside them, reach every artboard. You pan a
-canvas as you scroll a page (a finger, the wheel, a trackpad, or a mouse drag), and zoom with two
-fingers or Ctrl+wheel.
+canvas as you scroll a page (a finger, the wheel, a trackpad, or a mouse drag, which glides on
+when you let go), well past the artboards, on a dotted backdrop, and zoom with two fingers or
+Ctrl+wheel, around the pointer, from 5% to 400%. The numbers of the parts you can comment on sit
+above the design, so a part that clips what overflows it (a card, a scrolling list) never cuts
+its number off.
+
+**Copy as image** puts the artboard you're on (the part picked, the artboard fitted, else the one
+most in sight) on the clipboard as a picture, twice its size, without the canvas's numbers and
+pins: on the desktop, the image button in the header, plain or **with the Switchboard mark** (a
+small footer with the mark and the artboard's title); on Android, **Copy artboard as image** or
+**Share artboard as image** in the More menu, with a **Switchboard mark on images** switch
+beside them.
 
 With the repository at hand, the agent's `design_kit` tool puts in the real design: the app's
 Tailwind or stylesheets compiled for the classes the artboards use, its fonts, logo and icons.
