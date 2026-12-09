@@ -30,8 +30,8 @@ func PlainHTTPAddr(a netip.Addr) bool {
 //   - plain http to loopback (an SSH tunnel, this computer): directly; to "localhost": dialled
 //     only on the loopback addresses it resolves to;
 //   - plain http to any other IP address: to that address only, and only out of a mesh
-//     interface that passes Check (MeshRoute; or to this computer's own address, which never
-//     leaves it), the socket bound to it. While the mesh is down, or when a LAN uses the same
+//     interface that passes Check (MeshRoute), the socket bound to it; or to this computer's
+//     own address, which never leaves it, unbound. While the mesh is down, or when a LAN uses the same
 //     range, nothing is sent;
 //   - plain http to any other name: refused (it could resolve anywhere).
 func ServerTransport(tr *http.Transport, server string) *http.Transport {
@@ -100,7 +100,11 @@ func ServerTransport(tr *http.Transport, server string) *http.Transport {
 			return nil, err
 		}
 		bd := d
-		bd.Control = BindToIndex(ifc.Index)
+		if !ifc.Loopback {
+			// (this computer's own address isn't bound to lo: the kernel would send from
+			// 127.0.0.1, which another address drops as a martian; it never leaves anyway)
+			bd.Control = BindToIndex(ifc.Index)
+		}
 		return bd.DialContext(ctx, network, addr)
 	}
 	return tr

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPlainHTTPAddr(t *testing.T) {
@@ -73,6 +74,38 @@ func TestMeshRouteOwnAddress(t *testing.T) {
 		return
 	}
 	t.Skip("no address but loopback here")
+}
+
+// Plain http to this computer's own mesh address (swbctl on the server, SB_ADDR as the setup
+// printed it) reaches it: a socket bound to lo would send from 127.0.0.1 and never be answered.
+// Nothing listens on the port here, so the answer is a refusal, at once, not a timeout.
+func TestServerTransportOwnAddress(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("route lookups need Linux")
+	}
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		p, err := netip.ParsePrefix(a.String())
+		if err != nil || !p.Addr().Is4() || !PlainHTTPAddr(p.Addr()) || p.Addr().IsLoopback() {
+			continue
+		}
+		l, err := net.Listen("tcp", "127.0.0.1:0") // (a port free here, closed again)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		l.Close()
+		server := "http://" + netip.AddrPortFrom(p.Addr(), uint16(port)).String()
+		tr := ServerTransport(nil, server)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_, err = tr.DialContext(ctx, "tcp", strings.TrimPrefix(server, "http://"))
+		if err == nil || !strings.Contains(err.Error(), "connection refused") {
+			t.Fatalf("dialling this computer's own %s: %v", p.Addr(), err)
+		}
+		return
+	}
+	t.Skip("no private address of this computer's own here")
 }
 
 func TestLoopbackIface(t *testing.T) {
