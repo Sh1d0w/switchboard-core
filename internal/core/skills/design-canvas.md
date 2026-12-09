@@ -101,7 +101,8 @@ also the `<head>` lines).
 - **One `<section class="artboard">` per screen**: `data-artboard` is one capital letter (A, B,
   C…), `data-title` its caption, `data-width` its design width in px (1440 desktop, 768 tablet,
   390 phone; default 1440), `data-height` only for a fixed-height screen, `data-theme="dark"` for
-  a dark one.
+  a dark one. An artboard starts from the browser's defaults (black text on white, light form
+  controls; white on dark for a dark one), never the app's theme: set every colour it shows.
 - **Groups** make rows: `data-group="Current"` for how it is today, `"Proposed"` (or the
   direction's name) for the change, with an optional `data-group-note` of one sentence. For a
   change to an existing screen, show **Current next to Proposed**.
