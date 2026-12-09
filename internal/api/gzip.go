@@ -41,7 +41,9 @@ func acceptsGzip(h string) bool {
 	return false
 }
 
-var gzipPool = sync.Pool{New: func() any { w, _ := gzip.NewWriterLevel(nil, gzip.BestSpeed); return w }}
+// (level 5: a design canvas's 685 KB answer packs to 182 KB instead of 205 KB at BestSpeed, for
+// about 8 ms more; over a slow tailnet link the bytes cost more than the time)
+var gzipPool = sync.Pool{New: func() any { w, _ := gzip.NewWriterLevel(nil, 5); return w }}
 
 // gzipWriter decides at the header whether to compress, by the answer's content type.
 type gzipWriter struct {
