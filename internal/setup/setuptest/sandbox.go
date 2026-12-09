@@ -167,7 +167,7 @@ func (s *Sandbox) Logs() string {
 var fakes = map[string]string{
 	// ssh: `uname -m && mkdir …` answers the CPU (SB_FAKE/arch, default x86_64; SB_FAKE/connect-fail
 	// fails like a refused connection; SB_FAKE/new-host: ssh says it remembered the host key),
-	// then runs the rest; the stop command (": > …stopped; …") runs as it is; anything else runs
+	// then runs the rest; the stop command ("touch …stopped; …") runs as it is; anything else runs
 	// SB_FAKE/scenario.sh when there is one, else the command itself, in the remote's HOME
 	"ssh": `#!/bin/sh
 for a; do last=$a; done
@@ -182,7 +182,7 @@ case "$last" in
     if [ -f "$SB_FAKE/new-host" ]; then echo "Warning: Permanently added 'box' (ED25519) to the list of known hosts." >&2; fi
     cat "$SB_FAKE/arch" 2>/dev/null || echo x86_64
     exec sh -c "${last#uname -m && }" ;;
-  ": > "*) exec sh -c "$last" ;;
+  "touch "*) exec sh -c "$last" ;;
 esac
 echo $$ > "$SB_FAKE/ssh.pid"
 if [ -f "$SB_FAKE/scenario.sh" ]; then exec sh "$SB_FAKE/scenario.sh"; fi

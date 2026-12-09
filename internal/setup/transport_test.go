@@ -102,11 +102,14 @@ func TestStopEndsTheRealScript(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	h.ctx = ctx
+	madeTmp := false
 	h.onEvent = func(e ui.Event) {
 		if e.Type == ui.EventStep && e.Step.ID == "docker" && e.Step.State == ui.StateRun {
 			for i := 0; h.sb.Read("fake/pacman.pid") == "" && i < 1000; i++ { // (the install has started)
 				time.Sleep(10 * time.Millisecond)
 			}
+			in, _ := os.ReadDir(tmp)
+			madeTmp = len(in) == 1
 			cancel()
 		}
 	}
@@ -122,6 +125,9 @@ func TestStopEndsTheRealScript(t *testing.T) {
 		t.Fatal("the install never started")
 	}
 	gone(t, pid)
+	if !madeTmp {
+		t.Fatal("the script's temporary folder wasn't in TMPDIR while it ran")
+	}
 	for i := 0; ; i++ {
 		left, _ := os.ReadDir(tmp)
 		if len(left) == 0 {
@@ -252,6 +258,29 @@ func TestStopCommandGuardsThePid(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(d, setup.RunPID)); err == nil {
 			t.Fatalf("run.pid %q left", pid)
 		}
+	}
+}
+
+// A stop mark that can't be written (a read-only folder there) doesn't keep the stop from
+// signalling the run.
+func TestStopCommandWithoutItsMark(t *testing.T) {
+	home := t.TempDir()
+	d := filepath.Join(home, setup.RemoteDir)
+	os.MkdirAll(d, 0o700)
+	os.WriteFile(filepath.Join(d, setup.RunPID), []byte("12345\n"), 0o600)
+	os.Chmod(d, 0o500)
+	t.Cleanup(func() { os.Chmod(d, 0o700) })
+	if os.WriteFile(filepath.Join(d, "probe"), nil, 0o600) == nil {
+		t.Skip("the folder is writable anyway (root?)")
+	}
+	log := filepath.Join(home, "kill.log")
+	cmd := exec.Command("sh", "-c", `kill() { echo "kill $*" >> "$LOG"; return 0; }; `+setup.StopCommand)
+	cmd.Dir, cmd.Env = home, []string{"LOG=" + log, "PATH=" + os.Getenv("PATH")}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if got, _ := os.ReadFile(log); strings.TrimSpace(string(got)) != "kill -TERM -- -12345" {
+		t.Fatalf("killed %q", got)
 	}
 }
 
