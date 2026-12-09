@@ -75,7 +75,7 @@ func TestRenderPreviewForReal(t *testing.T) {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
 	out, err := checkContainer(ctx, time.Minute, "sb-preview-"+hex.EncodeToString(b), "", 1<<20, append(e.previewFlags(sbdoc), tag, "sh", "-c",
-		`cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max; ls /sys/class/net | tr '\n' ' '; echo; touch /x 2>/dev/null && echo writable || echo read-only; touch /tmp/x && echo tmp-ok; id -u; ls /opt`)...)
+		`cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max; ls /sys/class/net | tr '\n' ' '; echo; touch /x 2>/dev/null && echo writable || echo read-only; touch /tmp/x && echo tmp-ok; id -u; test -f /opt/sbdoc && echo sbdoc`)...)
 	if err != nil {
 		t.Fatal(err)
 	}

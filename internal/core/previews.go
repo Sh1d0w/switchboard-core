@@ -381,7 +381,8 @@ printf 'SBPREVIEW %s\n' "${n:-0}"
 cat /tmp/out.pdf
 `
 
-var sbdocSaid = regexp.MustCompile(`(?m)^sbdoc: (.+)$`)
+// (checkContainer puts the exit status before stderr's first line: "exit status 1: sbdoc: …")
+var sbdocSaid = regexp.MustCompile(`(?m)(?:^|^exit status \d+: )sbdoc: (.+)$`)
 
 // renderPreview makes an Office file's PDF in a throwaway container from the chat image.
 func (e *Engine) renderPreview(ctx context.Context, ext string, data []byte) (previewMade, error) {
