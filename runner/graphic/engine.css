@@ -43,7 +43,8 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
 .gx-v { position: relative; z-index: 1; flex: 1; min-height: 0; }
 .stage { position: absolute; inset: 0; display: flex; justify-content: center; align-items: center; }
 .L-card .stage { align-items: flex-start; }
-.blocks { position: absolute; inset: 0; display: flex; align-items: center; }
+/* (blocks scaled down to fit the height are narrower than their space: in its middle, not at its left) */
+.blocks { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .L-center .blocks { align-items: flex-start; }
 .bz { container: page / inline-size; --font: var(--body); font: 14px/1.55 var(--body); color: var(--text); }
 .bz > :first-child { margin-top: 0; } .bz > :last-child { margin-bottom: 0; }
