@@ -877,31 +877,38 @@ func (e *Engine) startTimedOut(r *store.AutomationRun) {
 	}
 }
 
+// followRuns follows the runs' chats by their events until ctx ends: a status change may end
+// a run, a question puts it in front of the user.
+func (e *Engine) followRuns(ctx context.Context, sub *Sub) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev := <-sub.C:
+			if sub.TakeLagged() { // (events were dropped while it was behind: look at every run afresh)
+				e.reconcileRuns(true)
+			}
+			switch ev.Type {
+			case "status":
+				var p struct{ Status string }
+				if json.Unmarshal(ev.Payload, &p) == nil {
+					e.statusChanged(ev.ThreadID, p.Status)
+				}
+			case "question", "approval":
+				// a run asking the user while it works: it needs them (shown at once)
+				if _, ok := e.runChats.Load(ev.ThreadID); ok {
+					e.needsUser(ev.ThreadID)
+				}
+			}
+		}
+	}
+}
+
 // RunAutomations starts due automations and follows their runs until ctx ends.
 func (e *Engine) RunAutomations(ctx context.Context) {
 	sub := e.hub.Subscribe("")
 	defer e.hub.Unsubscribe(sub)
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case ev := <-sub.C:
-				switch ev.Type {
-				case "status":
-					var p struct{ Status string }
-					if json.Unmarshal(ev.Payload, &p) == nil {
-						e.statusChanged(ev.ThreadID, p.Status)
-					}
-				case "question", "approval":
-					// a run asking the user while it works: it needs them (shown at once)
-					if _, ok := e.runChats.Load(ev.ThreadID); ok {
-						e.needsUser(ev.ThreadID)
-					}
-				}
-			}
-		}
-	}()
+	go e.followRuns(ctx, sub)
 	tick := time.NewTicker(20 * time.Second)
 	defer tick.Stop()
 	for first := true; ; first = false {

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -226,5 +227,39 @@ func TestProposalCarriesTheToggles(t *testing.T) {
 	}
 	if !card.Proposal.AllowPR || !card.Before.AllowPR {
 		t.Errorf("card %+v", card)
+	}
+}
+
+// A run whose chat finished while the runs' follower had fallen behind (its events dropped)
+// still ends: the follower looks at every run afresh once it hears it lagged.
+func TestRunEndsAfterTheFollowerLagged(t *testing.T) {
+	e, p, _ := autoProject(t)
+	h := newAuto(t, e, store.Automation{ProjectID: p.ID, Name: "Helper"})
+	th, run, _ := e.RunAutomation(h.ID)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) { // (its background start fails first)
+		if c, err := e.st.Thread(th.ID); err == nil && c.Status == "error" {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the chat's background start never failed")
+		}
+	}
+	e.statusChanged(th.ID, "running")
+	_ = e.st.SetThreadStatus(th.ID, "done") // (its "status" event was among those dropped)
+	sub := e.hub.Subscribe("")
+	defer e.hub.Unsubscribe(sub)
+	sub.lagged.Store(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go e.followRuns(ctx, sub)
+	e.Emit(p.ID, "", "project", map[string]any{}, true) // (anything: it wakes the follower)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if r, _ := e.st.Run(run.ID); r.Status == "done" {
+			return
+		}
+		if time.Now().After(end) {
+			r, _ := e.st.Run(run.ID)
+			t.Fatalf("run %s after the follower lagged", r.Status)
+		}
 	}
 }
