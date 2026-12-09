@@ -310,7 +310,8 @@ func TestLiveModel(t *testing.T) {
 	// the tools a skill teaches, whose descriptions leave the recipes to it, and ask_user, whose
 	// mechanics are in its schema alone: asked for the work, the model reaches the right tool with
 	// arguments it takes. It may load the skill first (answered with the real one), write a
-	// script, start a server or look around (answered as OpenCode would, briefly) on the way.
+	// script, start a server or look around on the way: the file and shell tools answer from a
+	// small web app's workspace (fakeWork, livework_test.go), as OpenCode would, briefly.
 	own := &store.Thread{ProjectID: p.ID, Kind: "chat", ModelID: pv.ID + "/" + name}
 	if err := e.st.CreateThread(own); err != nil {
 		t.Fatal(err)
@@ -341,6 +342,7 @@ func TestLiveModel(t *testing.T) {
 			body := map[string]any{"max_tokens": 8000, "tools": ownTools, "messages": []map[string]any{
 				{"role": "system", "content": ownSystem}, {"role": "user", "content": text}}}
 			var trail []string
+			work := newFakeWork() // (a workspace of its own each try)
 			for step := 0; step < steps; step++ {
 				r, err := call(body)
 				if err != nil {
@@ -376,12 +378,8 @@ func TestLiveModel(t *testing.T) {
 						if out = res; err != nil {
 							out = "error: " + err.Error()
 						}
-					case "read":
-						out = "(the file as it is)"
-					case "write", "edit":
-						out = "Done."
-					case "glob", "grep":
-						out = "No files found"
+					case "shell", "read", "write", "edit", "glob", "grep": // a small web app's workspace
+						out = work.answer(fn, a)
 					case "switchboard_wait_for":
 						out = "Port 8000 accepts connections (after 2s)."
 					default:
@@ -401,7 +399,7 @@ func TestLiveModel(t *testing.T) {
 	}
 	arg := func(a map[string]any, k string) string { s, _ := a[k].(string); return strings.TrimSpace(s) }
 	t.Run("chat records a flow", func(t *testing.T) {
-		reachesWith(t, 3, 14, "The web app in /work/app has a settings drawer that opens from the gear icon. Record a video of it opening and closing "+
+		reachesWith(t, 3, 20, "The web app in /work/app has a settings drawer that opens from the gear icon. Record a video of it opening and closing "+
 			"(the app serves on port 8000 with `npm run dev`).", "switchboard_record", func(a map[string]any) error {
 			if arg(a, "command") == "" {
 				return fmt.Errorf("no command")
@@ -459,7 +457,7 @@ func TestLiveModel(t *testing.T) {
 			})
 	})
 	t.Run("chat surveys the design for a canvas", func(t *testing.T) {
-		reachesWith(t, 3, 12, "Design a new pricing page for the web app in /work/app, in its real look: two directions side by side for me to compare and comment on.",
+		reachesWith(t, 3, 18, "Design a new pricing page for the web app in /work/app, in its real look: two directions side by side for me to compare and comment on.",
 			"switchboard_design_kit", func(a map[string]any) error {
 				if r := strings.Trim(strings.TrimPrefix(arg(a, "repo"), "/work/"), "/"); r != "app" {
 					return fmt.Errorf("repo %q", arg(a, "repo"))
