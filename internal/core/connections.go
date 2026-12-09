@@ -452,9 +452,10 @@ func (e *Engine) CompleteGitHubApp(ctx context.Context, code, name string) (*sto
 	if err := httpJSON(ctx, "POST", githubAPI+"/app-manifests/"+url.PathEscape(code)+"/conversions", nil, nil, &r); err != nil {
 		return nil, "", err
 	}
-	// its bot account, for agents' commits (ghbot.go): looked up again on first need if GitHub
+	// its bot account, for agents' commits (ghbot.go): not installed yet, so asked without
+	// credentials; looked up again on first need, with an installation's token, if GitHub
 	// doesn't answer now
-	bot, _ := githubBotID(ctx, r.Slug)
+	bot, _ := githubBotID(ctx, r.Slug, "")
 	sec, _ := json.Marshal(githubSecret{Auth: "app", AppID: r.ID, Slug: r.Slug, PEM: r.PEM, Owner: r.Owner.Type, BotID: bot})
 	connNames.Lock()
 	defer connNames.Unlock()

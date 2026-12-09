@@ -2,36 +2,58 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // fakeGitHubUsers answers GET /users/<login> from users (login -> the JSON to answer; a
-// missing one is a 404, "500" an outage), and counts the requests per login; it also converts
-// the manifest code "code" into the app sb-new.
+// missing one is a 404, "500" an outage; one in private only to the installation token
+// "tok-7", a 404 to anyone else), and counts the requests per login and those with
+// credentials; it also converts the manifest code "code" into the app sb-new, and "priv" into
+// priv-app with the key pemKey, whose installation 7 serves every repository.
 type fakeGitHubUsers struct {
-	mu    sync.Mutex
-	users map[string]string
-	hits  map[string]int
-	auth  atomic.Int32 // requests that carried credentials
+	mu      sync.Mutex
+	users   map[string]string
+	private map[string]bool
+	hits    map[string]int
+	authed  map[string][]string // login -> the Authorization of each request
+	pemKey  string
+	auth    atomic.Int32 // requests to /users/ that carried credentials
 }
 
 func newFakeGitHubUsers(t *testing.T, users map[string]string) *fakeGitHubUsers {
-	f := &fakeGitHubUsers{users: users, hits: map[string]int{}}
+	f := &fakeGitHubUsers{users: users, private: map[string]bool{}, hits: map[string]int{}, authed: map[string][]string{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "" {
-			f.auth.Add(1)
-		}
-		if r.Method == "POST" && r.URL.Path == "/app-manifests/code/conversions" {
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/app-manifests/code/conversions":
 			w.WriteHeader(201)
 			_, _ = w.Write([]byte(`{"id":21,"slug":"sb-new","name":"sb new","pem":"x","owner":{"login":"octo","type":"User"}}`))
+			return
+		case r.Method == "POST" && r.URL.Path == "/app-manifests/priv/conversions":
+			f.mu.Lock()
+			key, _ := json.Marshal(f.pemKey)
+			f.mu.Unlock()
+			w.WriteHeader(201)
+			_, _ = w.Write([]byte(`{"id":22,"slug":"priv-app","name":"priv app","pem":` + string(key) + `,"owner":{"login":"octo","type":"User"}}`))
+			return
+		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/repos/") && strings.HasSuffix(r.URL.Path, "/installation"):
+			_, _ = w.Write([]byte(`{"id":7}`))
+			return
+		case r.Method == "POST" && r.URL.Path == "/app/installations/7/access_tokens":
+			w.WriteHeader(201)
+			_, _ = w.Write([]byte(`{"token":"tok-7","expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`))
 			return
 		}
 		login, ok := strings.CutPrefix(r.URL.Path, "/users/")
@@ -39,9 +61,17 @@ func newFakeGitHubUsers(t *testing.T, users map[string]string) *fakeGitHubUsers 
 			w.WriteHeader(404)
 			return
 		}
+		authz := r.Header.Get("Authorization")
+		if authz != "" {
+			f.auth.Add(1)
+		}
 		f.mu.Lock()
 		f.hits[login]++
+		f.authed[login] = append(f.authed[login], authz)
 		body, known := f.users[login]
+		if f.private[login] && authz != "Bearer tok-7" {
+			known = false
+		}
 		f.mu.Unlock()
 		switch {
 		case !known:
@@ -62,6 +92,13 @@ func (f *fakeGitHubUsers) count(login string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.hits[login]
+}
+
+// requests is the Authorization header of each request for login ("": none).
+func (f *fakeGitHubUsers) requests(login string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.authed[login]...)
 }
 
 func (f *fakeGitHubUsers) set(login, body string) {
@@ -204,5 +241,65 @@ func TestBotIdentityAtConnectAndInChatSpec(t *testing.T) {
 	}
 	if gh.count("sb-new[bot]") != 1 {
 		t.Errorf("looked up %d times", gh.count("sb-new[bot]"))
+	}
+}
+
+// With an installation token, the bot account is asked with the app's own credentials (a
+// private app's bot may show to nobody else); without one (at connect, before the app is
+// installed) without credentials. A bot GitHub hides from an unauthenticated request (404)
+// is found once the app is installed.
+func TestBotLookupUsesTheAppsToken(t *testing.T) {
+	e := newTestEngine(t)
+	ctx := context.Background()
+	t.Cleanup(func() { e.ForgetConnection("") })
+	e.ForgetConnection("")
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemKey := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	gh := newFakeGitHubUsers(t, map[string]string{
+		"priv-app[bot]": `{"login":"priv-app[bot]","id":61,"type":"Bot"}`,
+		"pub-app[bot]":  `{"login":"pub-app[bot]","id":62,"type":"Bot"}`,
+	})
+	gh.mu.Lock()
+	gh.private["priv-app[bot]"] = true
+	gh.pemKey = pemKey
+	gh.mu.Unlock()
+
+	// connected, not installed yet: asked without credentials, hidden (404), nothing kept
+	conn, _, err := e.CompleteGitHubApp(ctx, "priv", "Private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := storedBotID(t, e, conn.ID); id != 0 {
+		t.Fatalf("bot id kept from a hidden account: %d", id)
+	}
+	if a := gh.requests("priv-app[bot]"); len(a) != 1 || a[0] != "" {
+		t.Fatalf("at connect: %q, want one request without credentials", a)
+	}
+	// a chat starts on one of its repositories: asked with the installation's token, found
+	name, email := e.commitIdentity(ctx, store.Repo{Name: "a", URL: "https://github.com/octo/a.git", Conn: conn.ID})
+	if name != "priv-app[bot]" || email != "61+priv-app[bot]@users.noreply.github.com" {
+		t.Errorf("after the install: %q <%s>", name, email)
+	}
+	if a := gh.requests("priv-app[bot]"); len(a) != 2 || a[1] != "Bearer tok-7" {
+		t.Errorf("requests %q, want the second with the installation token", a)
+	}
+	if id := storedBotID(t, e, conn.ID); id != 61 {
+		t.Errorf("kept bot id %d", id)
+	}
+
+	// a public bot too is asked with the token when there is one
+	sec, _ := json.Marshal(githubSecret{Auth: "app", AppID: 23, Slug: "pub-app", PEM: pemKey})
+	pub := &store.Connection{Kind: "github", Name: "Public", BaseURL: "https://github.com", Account: "octo", Secret: sec}
+	if err := e.st.PutConnection(pub); err != nil {
+		t.Fatal(err)
+	}
+	if _, email := e.commitIdentity(ctx, store.Repo{Name: "b", URL: "https://github.com/octo/b.git", Conn: pub.ID}); email != "62+pub-app[bot]@users.noreply.github.com" {
+		t.Errorf("public bot: %q", email)
+	}
+	if a := gh.requests("pub-app[bot]"); len(a) != 1 || a[0] != "Bearer tok-7" {
+		t.Errorf("public bot asked with %q, want the installation token", a)
 	}
 }
