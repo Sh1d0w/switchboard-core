@@ -306,9 +306,9 @@ var SBB = (function () {
         var dir = bx > ax ? 1 : -1;
         p = [ax + dir * (a.w / 2 + 8), ay]; q = [bx - dir * (b.w / 2 + 10), by];
         var mx = (q[0] - p[0]) / 2; c1 = [p[0] + mx, p[1]]; c2 = [q[0] - mx, q[1]];
-      } else { // (one under the other)
-        var dv = by > ay ? 1 : -1;
-        p = [ax, ay + dv * (a.h / 2 + 8)]; q = [bx, by - dv * (b.h / 2 + 10)];
+      } else { // (one under the other: from under the upper one's name, not through it)
+        var dv = by > ay ? 1 : -1, wa = whole[e[0]], wb = whole[e[1]];
+        p = [ax, dv > 0 ? wa.y + wa.h + 6 : a.y - 8]; q = [bx, dv > 0 ? b.y - 10 : wb.y + wb.h + 8];
         var my = (q[1] - p[1]) / 2; c1 = [p[0], p[1] + my]; c2 = [q[0], q[1] - my];
       }
       out += '<path d="M' + p + 'C' + c1 + ' ' + c2 + ' ' + q + '"' + (e[2] ? ' stroke-dasharray="6 5"' : '') + ' marker-end="url(#' + mk + ')"' + (e[3] ? ' marker-start="url(#' + mk + ')"' : '') + '/>';

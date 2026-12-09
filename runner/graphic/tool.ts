@@ -138,7 +138,7 @@ async function drawPage(file: string, n: number, size: [number, number], out: st
     const report: Report = await timed(
       page,
       page.eval(`new Promise((r) => { const t = () => window.SB_REPORT ? r(window.SB_REPORT) : setTimeout(t, 50); t(); })`),
-      `drawing page ${n} (a picture too large to draw? keep one under 8000 px a side)`,
+      `drawing page ${n} (a picture too large to draw?)`,
     );
     await timed(page, page.screenshot(out, { clip: { x: 0, y: 0, width: report.w, height: report.h } }), `drawing page ${n}`);
     return report;
