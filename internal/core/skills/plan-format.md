@@ -78,6 +78,9 @@ prose. A long plan without any is sent back.
 - ```` ```bars ````: `label | value | note` — a bar chart (`45%` and `3/7` fill to their whole).
 - ```` ```layers ````: `layer | part, part, part` — an architecture, top to bottom.
 - ```` ```cards ````: `title | one sentence | state` — options, components, screens.
+- ```` ```diagram ````: a system: things as `kind: Name :: detail` (kind is `user`, `users`,
+  `browser`, `phone`, `laptop`, `server`, `database`, `cloud` or `agent`; anything else is a box
+  with an icon), then arrows `A -> B : label` (`-->` dashed, `<->` both ways). 3–8 things.
 - ```` ```swatches ````: `#hex | name | where it's used` — colours.
 - An icon is picked from the words; `:name:` first names one (`:rocket: Launch`): rocket, users,
   server, database, smartphone, globe, shield-check, credit-card, bug, flask-conical, workflow,

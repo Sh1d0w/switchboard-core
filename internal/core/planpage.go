@@ -20,15 +20,17 @@ var planCSS string
 //go:embed pages/plan.js
 var planJS string
 
-// planIcons: the Lucide icons plan.js draws with, shared with the runner's graphics
-// (runner/graphic/icons.js)
-var planIcons = func() string {
-	b, err := runner.Files.ReadFile("graphic/icons.js")
+// The visual blocks and the Lucide icons they draw with, shared with the runner's graphics
+// (runner/graphic: icons.js, blocks.js, blocks.css).
+var planIcons, planBlocksJS, planBlocksCSS = runnerFile("graphic/icons.js"), runnerFile("graphic/blocks.js"), runnerFile("graphic/blocks.css")
+
+func runnerFile(name string) string {
+	b, err := runner.Files.ReadFile(name)
 	if err != nil {
-		panic("runner/graphic/icons.js isn't embedded: " + err.Error())
+		panic("runner/" + name + " isn't embedded: " + err.Error())
 	}
 	return string(b)
-}()
+}
 
 // PlanPage is the page the apps show for a plan: its markdown, rendered in the page by
 // Switchboard's own renderer (pages/plan.js) into a structured, interactive document: a
@@ -44,10 +46,13 @@ func PlanPage(title, markdown string) string {
 	b.WriteString(html.EscapeString(title))
 	b.WriteString("</title>\n<style>\n")
 	b.WriteString(planCSS)
+	b.WriteString(planBlocksCSS)
 	b.WriteString("</style>\n</head>\n<body>\n<div class=\"sbp\" id=\"sb-plan\"></div>\n<script type=\"application/json\" id=\"sb-plan-json\">")
 	b.Write(src)
 	b.WriteString("</script>\n<script>\n(function(){var j=document.getElementById('sb-plan-json');var s=document.createElement('script');s.type='text/plain';s.id='sb-plan-src';s.textContent=JSON.parse(j.textContent);document.body.appendChild(s);})();\n")
 	b.WriteString(planIcons)
+	b.WriteString("\n")
+	b.WriteString(planBlocksJS)
 	b.WriteString("\n")
 	b.WriteString(planJS)
 	b.WriteString("</script>\n</body>\n</html>\n")
@@ -82,9 +87,9 @@ var (
 	planRuleRe    = lazyRegexp(`^\s*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$`)
 	planVisuals   = map[string]bool{"stats": true, "metrics": true, "kpis": true, "flow": true, "process": true, "steps": true, "timeline": true,
 		"phases": true, "milestones": true, "roadmap": true, "cards": true, "swatches": true, "colors": true, "colours": true, "compare": true,
-		"versus": true, "bars": true, "chart": true, "layers": true, "stack": true, "architecture": true}
+		"versus": true, "bars": true, "chart": true, "layers": true, "stack": true, "architecture": true, "diagram": true, "system": true}
 	// fences a model writes for a diagram that a plan page doesn't draw (it shows them as code)
-	planUndrawn = map[string]bool{"mermaid": true, "diagram": true, "flowchart": true, "graph": true, "gantt": true, "sequence": true,
+	planUndrawn = map[string]bool{"mermaid": true, "flowchart": true, "graph": true, "gantt": true, "sequence": true,
 		"infographic": true, "plantuml": true, "dot": true}
 	planArrowRe = lazyRegexp(`->|→|=>`)
 	planLaneRe  = lazyRegexp("^\\s*[^:>|`]{1,40}:\\s+")

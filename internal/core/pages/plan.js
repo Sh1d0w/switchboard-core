@@ -6,7 +6,7 @@
   var src = document.getElementById('sb-plan-src');
   var md = src ? src.textContent : '';
 
-  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  var esc = SBB.esc, inline = SBB.inline, plain = SBB.plain, tone = SBB.tone, FENCES = SBB.fences;
   function slug(s, used) {
     var b = s.toLowerCase().replace(/<[^>]+>/g, '').replace(/&[a-z]+;/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'section';
     var id = b, n = 2;
@@ -15,48 +15,6 @@
     return id;
   }
 
-  // ---- inline -------------------------------------------------------------------------
-  function inline(s) {
-    var codes = [], hrefs = [];
-    s = s.replace(/[\u0000\u0001]/g, '').replace(/`([^`]+)`/g, function (_, c) { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
-    s = esc(s);
-    s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, function (_, alt) { return '<span class="pill">' + alt + '</span>'; }) // (no images from a plan)
-      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function (_, t, u) {
-        // (the address is kept aside: emphasis markers in it, __init__, aren't emphasis)
-        var safe = /^(https?:|artifact:|#|mailto:)/i.test(u) ? u : '#';
-        hrefs.push('<a href="' + safe + '"' + (/^https?:/i.test(u) ? ' target="_blank" rel="noopener"' : '') + '>');
-        return '\u0001' + (hrefs.length - 1) + '\u0001' + t + '</a>';
-      })
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/__([^_]+)__/g, '<strong>$1</strong>')
-      .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, '$1<em>$2</em>')
-      .replace(/(^|[^_\w])_([^_\s][^_]*?)_(?!\w)/g, '$1<em>$2</em>')
-      .replace(/~~([^~]+)~~/g, '<del>$1</del>')
-      .replace(/==([^=]+)==/g, '<mark>$1</mark>');
-    s = s.replace(/\u0001(\d+)\u0001/g, function (_, i) { return hrefs[+i]; });
-    return s.replace(/\u0000(\d+)\u0000/g, function (_, i) { return '<code>' + esc(codes[+i]) + '</code>'; });
-  }
-  function plain(s) { return s.replace(/[`*_~=]/g, ''); }
-
-  // ---- pills: words that carry a state get a colour ------------------------------------
-  var TONES = [
-    [/^(done|complete(d)?|shipped|merged|yes|ok|low|easy|ready|approved|green|pass(ed)?|high confidence)$/i, 'good'],
-    [/^(in progress|wip|doing|medium|med|moderate|partial|review|in review|amber|maybe)$/i, 'mid'],
-    [/^(blocked|high|critical|severe|no|hard|failed|fail|red|risky|todo|to do|open|missing)$/i, 'bad'],
-    [/^(new|added|proposed)$/i, 'new'],
-    [/^(changed|updated|existing|current|info|planned|not started)$/i, 'info']
-  ];
-  // (high is bad for a risk or an effort, good for a confidence or a value: col, the column's name)
-  var GOOD_HIGH = /confidence|certainty|quality|coverage|benefit/i; // (not impact: a risk's)
-  function tone(t, col) {
-    var k = plain(t).trim();
-    if (col && GOOD_HIGH.test(col)) {
-      if (/^high$/i.test(k)) return 'good';
-      if (/^low$/i.test(k)) return 'bad';
-    }
-    for (var i = 0; i < TONES.length; i++) if (TONES[i][0].test(k)) return TONES[i][1];
-    return '';
-  }
   var PILL_COL = /(status|state|risk|severity|impact|likelihood|probability|priority|confidence|complexity|difficulty|type|change|level)/i;
   var SIZE_COL = /(size|effort|estimate|t-?shirt|points|days|cost|time)/i;
 
@@ -151,152 +109,7 @@
       '</tr></thead><tbody>' + body + '</tbody>' + foot + '</table></div><div class="rows">' + cards + '</div></div>';
   }
 
-  // fenced components: one item a line, fields split by |
-  function fields(l) { return l.split('|').map(function (x) { return x.trim(); }); }
-  // ":rocket: Deploy" names its icon (SB_ICONS, graphic/icons.js); otherwise the words pick one
-  function takeIcon(s) {
-    var m = s.match(/^\s*:([a-z0-9-]+):\s*/);
-    if (m && SB_ICONS[m[1]]) return [m[1], s.slice(m[0].length)];
-    return [sbIconFor(plain(s)), s.replace(/^\s*:[a-z0-9-]+:\s*/, '')];
-  }
-  function ico(name, cls) { return name ? sbIcon(name, cls) : ''; }
-  // a step's state, from a trailing "(done)" and the like
-  var STATE = /\s*[\(\[](new|changed|removed|done|same|kept|now|current|active|next|blocked|waiting|wait|optional)[\)\]]\s*$/i;
-  var STATE_OF = { current: 'now', active: 'now', wait: 'waiting', kept: 'same' };
-  function takeState(s) {
-    var t = s.match(STATE);
-    if (!t) return ['', s];
-    var k = t[1].toLowerCase();
-    return [STATE_OF[k] || k, s.slice(0, t.index)];
-  }
-  // "you + me", "Backend, QA": people as chips, each with a colour of their own
-  function who(s) {
-    var names = plain(s).split(/\s*(?:\+|&|,|\/|\band\b|·)\s*/).filter(Boolean);
-    if (!names.length || names.some(function (n) { return n.length > 28; })) return '<span class="who-t">' + inline(s) + '</span>';
-    return names.map(function (n) {
-      var h = 0;
-      for (var i = 0; i < n.length; i++) h = (h * 31 + n.toLowerCase().charCodeAt(i)) >>> 0;
-      return '<span class="who pc' + (h % 6) + '"><i>' + esc(n.charAt(0).toUpperCase()) + '</i>' + esc(n) + '</span>';
-    }).join('');
-  }
-  // a value as a share of a whole: "45%", "3/7", "3 of 7"
-  function share(v) {
-    var s = plain(v).trim(), m = s.match(/^~?(\d+(?:[.,]\d+)?)\s*%$/);
-    if (m) return Math.min(1, parseFloat(m[1].replace(',', '.')) / 100);
-    m = s.match(/^(\d+(?:[.,]\d+)?)\s*(?:\/|of)\s*(\d+(?:[.,]\d+)?)$/);
-    if (m && +m[2].replace(',', '.') > 0) return Math.min(1, parseFloat(m[1].replace(',', '.')) / parseFloat(m[2].replace(',', '.')));
-    return -1;
-  }
-  function num(v) { var m = plain(v).replace(/,(?=\d{3}\b)/g, '').match(/-?\d+(?:\.\d+)?/); return m ? parseFloat(m[0]) : NaN; }
-  var LOWER_BETTER = /\b(time|latency|p\d\d|duration|cost|price|spend|errors?|bugs?|crash(es)?|churn|size|wait|delay|ms|seconds?|minutes?|steps?|clicks?|queries)\b/i;
-  var LANE_OLD = /^(current|today|before|as[- ]is|now|old|existing)\b/i, LANE_NEW = /^(proposed|after|to[- ]be|new|future|target|planned)\b/i;
-
-  function flowNode(n, no) {
-    var st = takeState(n), parts = st[1].split(/\s*::\s*|\s+—\s+/), ic = takeIcon(parts[0]), sub = parts.slice(1).join(' — ');
-    var tag = st[0] && st[0] !== 'same' ? '<span class="tag">' + esc(st[0]) + '</span>' : '';
-    return '<div class="node' + (st[0] ? ' t-' + st[0] : '') + '">' + tag +
-      (ic[0] ? '<span class="no">' + no + '</span><span class="ni">' + ico(ic[0]) + '</span>' : '<span class="ni"><b>' + no + '</b></span>') + '<div class="nt">' + inline(ic[1]) +
-      (sub ? '<small>' + inline(sub) + '</small>' : '') + '</div></div>';
-  }
-  var FENCES = {
-    stats: function (lines) {
-      // balanced rows: 6 as 3 + 3, 8 as 4 + 4 (never one alone on a row)
-      var n = lines.length;
-      var cols = n <= 5 ? n : n % 3 === 0 ? 3 : n % 4 === 0 || n === 7 ? 4 : 5;
-      return '<div class="stats" style="--cols:' + Math.max(cols, 1) + '">' + lines.map(function (l, k) {
-        var f = fields(l), d = f[2] || '', dir = /^[+↑▲]/.test(d) ? 'up' : /^[-−↓▼]/.test(d) ? 'down' : '', ic = takeIcon(f[1] || ''), part = share(f[0]);
-        if (dir && LOWER_BETTER.test(plain(f[1] || '') + ' ' + plain(f[0]))) dir = dir === 'up' ? 'down' : 'up'; // (a time or a cost going down is good)
-        return '<div class="stat pc' + (k % 6) + '">' + (ic[0] ? '<span class="si">' + ico(ic[0]) + '</span>' : '') +
-          '<div class="v">' + inline(f[0]) + '</div><div class="l">' + inline(ic[1]) + '</div>' +
-          (part >= 0 ? '<span class="meter"><i style="width:' + Math.round(part * 100) + '%"></i></span>' : '') +
-          (d ? '<div class="d ' + dir + '">' + inline(d) + '</div>' : '') + '</div>';
-      }).join('') + '</div>';
-    },
-    flow: function (lines) {
-      return '<div class="flow">' + lines.map(function (l, k) {
-        var lane = '', m = l.match(/^\s*([^:>|`]{1,40}):\s+(.*)$/);
-        if (m) { lane = m[1].trim(); l = m[2]; }
-        var groups = l.split(/\s*(?:->|→|=>)\s*/).filter(function (g) { return g.trim(); });
-        var html = groups.map(function (g, i) {
-          var alts = g.split(/\s+\|\s+/);
-          return '<div class="grp' + (alts.length > 1 ? ' par' : '') + '">' + alts.map(function (a) { return flowNode(a, i + 1); }).join('') + '</div>';
-        }).join('');
-        var kind = LANE_OLD.test(lane) ? ' old' : LANE_NEW.test(lane) ? ' new' : '';
-        return '<div class="lane pc' + (k % 6) + kind + (lane ? '' : ' bare') + '">' + (lane ? '<div class="lt">' + inline(lane) + '</div>' : '') +
-          '<div class="steps">' + html + '</div></div>';
-      }).join('') + '</div>';
-    },
-    timeline: function (lines) {
-      var row = lines.length <= 6 ? ' row' : '';
-      return '<div class="timeline' + row + '" style="--n:' + lines.length + '">' + lines.map(function (l) {
-        var f = fields(l), st = takeState(f[1] || ''), ic = takeIcon(st[1]), state = st[0];
-        if (!state && f[3]) { var t = tone(f[3]); state = t === 'good' ? 'done' : t === 'mid' ? 'now' : ''; }
-        return '<div class="tl' + (state ? ' s-' + state : '') + '"><span class="dot">' + (state === 'done' ? sbIcon('check') : ico(ic[0] || 'circle-dot')) + '</span>' +
-          '<div class="tc"><div class="w">' + inline(f[0]) + (state && state !== 'done' ? ' <span class="pill ' + (state === 'now' ? 'mid' : state === 'blocked' ? 'bad' : 'info') + '">' + esc(state) + '</span>' : '') + '</div>' +
-          '<div class="x">' + inline(ic[1]) + '</div>' + (f[2] ? '<div class="o">' + who(f[2]) + '</div>' : '') + '</div></div>';
-      }).join('') + '</div>';
-    },
-    cards: function (lines) {
-      return '<div class="cards">' + lines.map(function (l, k) {
-        var f = fields(l), t = f[2] ? tone(f[2]) : '', ic = takeIcon(f[0]);
-        return '<div class="c pc' + (k % 6) + (t ? ' tone-' + t : '') + '"><div class="ct">' + (ic[0] ? '<span class="ci">' + ico(ic[0]) + '</span>' : '') + '<span class="cn">' + inline(ic[1]) + '</span>' +
-          (f[2] ? ' <span class="pill ' + (t || 'info') + '">' + inline(f[2]) + '</span>' : '') + '</div><p>' + inline(f[1] || '') + '</p></div>';
-      }).join('') + '</div>';
-    },
-    // numbered steps: "title | detail | who or state" (a line with -> is a flow)
-    steps: function (lines) {
-      // (written as a flow: arrows and no fields; an arrow in a step's detail is text)
-      if (lines.every(function (l) { return l.indexOf('|') < 0; }) && lines.some(function (l) { return /->|→|=>/.test(l); })) return FENCES.flow(lines);
-      return '<ol class="stepper">' + lines.map(function (l, k) {
-        var f = fields(l), st = takeState(f[0]), ic = takeIcon(st[1]), t = f[2] ? tone(f[2]) : '', state = st[0] || (t === 'good' ? 'done' : '');
-        return '<li class="st' + (state ? ' s-' + state : '') + '"><span class="num">' + (state === 'done' ? sbIcon('check') : k + 1) + '</span><div class="sc">' +
-          '<div class="sh">' + (ic[0] ? ico(ic[0]) : '') + '<b>' + inline(ic[1]) + '</b>' +
-          (f[2] ? (t ? ' <span class="pill ' + t + '">' + inline(f[2]) + '</span>' : '<span class="o">' + who(f[2]) + '</span>') : '') + '</div>' +
-          (f[1] ? '<p>' + inline(f[1]) + '</p>' : '') + '</div></li>';
-      }).join('') + '</ol>';
-    },
-    // side by side: "| Today | Proposed" names the two, then "aspect | one | other"
-    compare: function (lines) {
-      var heads = ['Before', 'After'];
-      if (/^\s*\|/.test(lines[0])) { var h = fields(lines.shift().replace(/^\s*\|/, '')); heads = [h[0] || heads[0], h[1] || heads[1]]; }
-      var rows = lines.map(fields), aspect = rows.some(function (r) { return r.length >= 3; });
-      var head = '<div class="ch"></div><div class="ch a">' + inline(heads[0]) + '</div><div class="ch b">' + sbIcon('sparkles') + inline(heads[1]) + '</div>';
-      return '<div class="compare' + (aspect ? '' : ' two') + '">' + head + rows.map(function (r) {
-        var a = aspect ? r[0] : '', x = aspect ? r[1] : r[0], y = aspect ? r[2] : r[1];
-        return '<div class="ca">' + inline(a || '') + '</div><div class="cx a">' + inline(x || '—') + '</div><div class="cx b">' + inline(y || '—') + '</div>';
-      }).join('') + '</div>';
-    },
-    // bar chart: "label | value | note"; values like 45% or 3/7 fill to their whole
-    bars: function (lines) {
-      var rows = lines.map(fields), max = 0;
-      rows.forEach(function (r) { var v = num(r[1] || ''); if (share(r[1] || '') < 0 && v > max) max = v; });
-      return '<div class="bars">' + rows.map(function (r, k) {
-        var part = share(r[1] || ''), v = num(r[1] || ''), w = part >= 0 ? part : max > 0 && v > 0 ? v / max : 0;
-        var ic = /^\s*:[a-z0-9-]+:/.test(r[0]) ? takeIcon(r[0]) : ['', r[0]]; // (an icon only where named: labels stay in line)
-        return '<div class="br pc' + (k % 6) + '"><div class="bl">' + (ic[0] ? ico(ic[0]) : '') + '<span>' + inline(ic[1]) + (r[2] ? '<small>' + inline(r.slice(2).join(' · ')) + '</small>' : '') + '</span></div>' +
-          '<div class="bt"><i style="width:' + Math.max(2, Math.round(w * 100)) + '%"></i></div><div class="bv">' + inline(r[1] || '') + '</div></div>';
-      }).join('') + '</div>';
-    },
-    // an architecture, top to bottom: "Layer | part, part, part"
-    layers: function (lines) {
-      return '<div class="layers">' + lines.map(function (l, k) {
-        var f = fields(l), ic = takeIcon(f[0]), parts = (f.slice(1).join(',')).split(/\s*,\s*/).filter(Boolean);
-        return '<div class="ly pc' + (k % 6) + '"><div class="ln">' + ico(ic[0] || 'layers') + '<span>' + inline(ic[1]) + '</span></div><div class="lp">' +
-          parts.map(function (p) { var pi = takeIcon(p); return '<span class="part">' + ico(pi[0] || 'box') + inline(pi[1]) + '</span>'; }).join('') + '</div></div>';
-      }).join('') + '</div>';
-    }
-  };
-  FENCES.swatches = function (lines) {
-    return '<div class="swatches">' + lines.map(function (l) {
-      var f = fields(l), m = f[0].match(/#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})\b/i), c = m ? m[0] : '';
-      return '<div class="sw"><span class="chip-c" style="background:' + c + '"></span><div><div class="sn">' + inline(f[1] || c) +
-        '</div><div class="sx"><code>' + esc(c || f[0]) + '</code>' + (f[2] ? ' · ' + inline(f.slice(2).join(' · ')) : '') + '</div></div></div>';
-    }).join('') + '</div>';
-  };
-  FENCES.colors = FENCES.swatches; FENCES.colours = FENCES.swatches;
-  FENCES.metrics = FENCES.stats; FENCES.kpis = FENCES.stats; FENCES.phases = FENCES.timeline; FENCES.milestones = FENCES.timeline;
-  FENCES.roadmap = FENCES.timeline; FENCES.process = FENCES.flow; FENCES.versus = FENCES.compare; FENCES.chart = FENCES.bars;
-  FENCES.stack = FENCES.layers; FENCES.architecture = FENCES.layers;
+  // the visual blocks (fenced: ```flow and the others): graphic/blocks.js
 
   var listN = 0;
   function list(lines) {
@@ -442,16 +255,8 @@
   // ---- interactions ---------------------------------------------------------------------
   var cards = [].slice.call(root.querySelectorAll('section.card'));
   cards.forEach(function (c) { c.querySelector('header').addEventListener('click', function () { c.classList.toggle('shut'); }); });
-  // flows: a step that starts a new row gets no arrow into it (its number keeps the order); a
-  // step below the one before it starts a row (steps are centred, so tops differ within a row)
-  function flowRows() {
-    root.querySelectorAll('.steps').forEach(function (st) {
-      var prev = null;
-      [].forEach.call(st.children, function (g) { g.classList.toggle('rs', !prev || g.offsetTop >= prev.offsetTop + prev.offsetHeight - 1); prev = g; });
-    });
-  }
-  flowRows();
-  if (window.ResizeObserver) new ResizeObserver(flowRows).observe(root); else window.addEventListener('resize', flowRows);
+  SBB.layout(root);
+  if (window.ResizeObserver) new ResizeObserver(function () { SBB.layout(root); }).observe(root); else window.addEventListener('resize', function () { SBB.layout(root); });
   document.getElementById('fold').addEventListener('click', function () {
     var shut = !cards.every(function (c) { return c.classList.contains('shut'); });
     cards.forEach(function (c) { c.classList.toggle('shut', shut); });

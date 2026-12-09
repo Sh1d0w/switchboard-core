@@ -363,11 +363,11 @@ const root = new Proxy({}, { get: (t, k) => k === "querySelectorAll" ? () => [] 
 globalThis.location = { hash: "" };
 globalThis.document = new Proxy({}, { get: (t, k) => k === "getElementById" ? (id) => id === "sb-plan-src" ? { textContent: process.env.MD } : id === "sb-plan" ? root : any() : any() });
 globalThis.window = globalThis; globalThis.addEventListener = () => {}; globalThis.setTimeout = () => {};
-try { const fs = require("fs"); (0, eval)(fs.readFileSync(process.env.ICONS, "utf8") + "\n" + fs.readFileSync(process.env.JS, "utf8")); } catch (e) { if (!html) throw e; }
+try { const fs = require("fs"); (0, eval)(fs.readFileSync(process.env.ICONS, "utf8") + "\n" + fs.readFileSync(process.env.BLOCKS, "utf8") + "\n" + fs.readFileSync(process.env.JS, "utf8")); } catch (e) { if (!html) throw e; }
 process.stdout.write(html);
 `
 	cmd := exec.Command(node, "-e", stub)
-	cmd.Env = append(os.Environ(), "MD="+md, "JS=pages/plan.js", "ICONS=../../runner/graphic/icons.js") // (as PlanPage puts them)
+	cmd.Env = append(os.Environ(), "MD="+md, "JS=pages/plan.js", "ICONS=../../runner/graphic/icons.js", "BLOCKS=../../runner/graphic/blocks.js") // (as PlanPage puts them)
 	b, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, b)
@@ -440,7 +440,9 @@ func TestPlanJSBlocks(t *testing.T) {
 		"```compare\n| Today | Proposed\nQueries | One per item | One per cart\n```\n\n" +
 		"```bars\nItem loads | 1,320 ms | 40 queries\nPricing | 310 ms\n```\n\n" +
 		"```layers\nData | Postgres, Redis <img src=x onerror=alert(1)>\n```\n\n" +
-		"```timeline\nWeek 1 | Loader behind a flag (done) | backend\nWeek 2 | Shadow traffic (now) | backend + QA\n```\n"
+		"```timeline\nWeek 1 | Loader behind a flag (done) | backend\nWeek 2 | Shadow traffic (now) | backend + QA\n```\n\n" +
+		"```diagram\nuser: Shoppers\nbrowser: Storefront :: shop.example.com\ndatabase: Postgres\nShoppers -> Storefront : browse\nStorefront --> Postgres : one query\n```\n\n" +
+		"```architecture\nCache | Redis\n```\n"
 	page := renderPlanJS(t, md)
 	for _, want := range []string{
 		`<div class="d up">`,                           // (a time going down is good)
@@ -450,6 +452,8 @@ func TestPlanJSBlocks(t *testing.T) {
 		`<div class="ch b">`, `<div class="cx b">One per cart</div>`,
 		`<i style="width:100%">`, `<i style="width:23%">`, // (310 of 1,320)
 		`<div class="layers">`, `&lt;img src=x onerror=alert(1)&gt;`,
+		`<div class="diagram" id="sbd1" data-edges="[[0,1,0,0],[1,2,1,0]]">`, `class="dn k-user pc0"`, `class="dn k-browser pc1"`, // (--> is dashed)
+		`<span class="dl" data-k="1">one query</span>`, `<div class="layers">`, // (architecture without arrows: layers)
 		`<div class="timeline row" style="--n:2">`, `<div class="tl s-done">`, `<div class="tl s-now">`, `<span class="who pc`,
 	} {
 		if !strings.Contains(page, want) {
