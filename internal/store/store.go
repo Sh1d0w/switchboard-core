@@ -62,7 +62,9 @@ CREATE TABLE IF NOT EXISTS mailbox(
   id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, from_thread TEXT NOT NULL,
   kind TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS mailbox_thread ON mailbox(thread_id, delivered, id);
-CREATE INDEX IF NOT EXISTS mailbox_waiting ON mailbox(id) WHERE delivered=0; -- (every chat's waiting mail: QueuedEvents, PendingMailCounts)
+CREATE INDEX IF NOT EXISTS mailbox_waiting ON mailbox(id) WHERE delivered=0; -- (every chat's waiting mail: QueuedEvents)
+-- (mail waiting or in flight (-2, mailInFlight), the few rows of all: PendingMailCounts)
+CREATE INDEX IF NOT EXISTS mailbox_open ON mailbox(thread_id, delivered, kind) WHERE delivered IN (0, -2);
 CREATE TABLE IF NOT EXISTS todos(thread_id TEXT PRIMARY KEY, items TEXT NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS artifacts(
   id TEXT PRIMARY KEY, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, kind TEXT NOT NULL,
@@ -1860,9 +1862,11 @@ func (s *Store) QueuedEvents(threadID string) (map[string][]int64, error) {
 	return out, rows.Err()
 }
 
-// PendingMailCounts is PendingMail for every chat that has any, in one query.
+// PendingMailCounts is PendingMail for every chat that has any, in one query. It reads only
+// the index of open mail (mailbox_open: SQLite uses a partial index only for a query whose
+// WHERE has the index's own term, so the states are written out, not bound).
 func (s *Store) PendingMailCounts() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT thread_id, COUNT(*) FROM mailbox WHERE `+pendingWhere+` GROUP BY thread_id`, mailInFlight, NoteMail, RelayMail, HeldMail)
+	rows, err := s.db.Query(`SELECT thread_id, COUNT(*) FROM mailbox WHERE `+openMail+` AND `+pendingWhere+` GROUP BY thread_id`, mailInFlight, NoteMail, RelayMail, HeldMail)
 	if err != nil {
 		return nil, err
 	}
@@ -1975,6 +1979,10 @@ func (s *Store) WaitEndingMail(threadID string) (int, error) {
 // pendingWhere: mail in flight, or waiting to start a turn (notes, relays and held mail waiting for one
 // are no work under way: they keep no container up and start none).
 const pendingWhere = `(delivered=? OR (delivered=0 AND kind NOT IN (?, ?, ?)))`
+
+// openMail is mailbox_open's term: mail waiting (0) or in flight (mailInFlight, written out;
+// TestPendingMailCountsReadsOpenMail checks it).
+const openMail = `delivered IN (0, -2)`
 
 // PendingMail counts messages not yet confirmed: in flight, or waiting to start a turn.
 func (s *Store) PendingMail(threadID string) (int, error) {
