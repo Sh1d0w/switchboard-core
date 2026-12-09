@@ -90,7 +90,7 @@ swbctl artifact rm <id> <id>             # delete for good
   it).
 - On Docker 29 fresh installs (the containerd image store), Docker keeps an image's
   compressed layers as well as its unpacked ones, so an image takes about its compressed
-  size more on disk (the base image: about 680 MB plus 1.8 GB).
+  size more on disk (the base image: about 950 MB plus 2.5 GB).
 - **Inactive projects leave machines.** A machine keeps a project's copy and image only while
   one of its chats there runs, keeps its workspace, or is on its way there, and for 3 days
   after the last of them was active (so tomorrow's chat doesn't fetch a 5 GB image again). After

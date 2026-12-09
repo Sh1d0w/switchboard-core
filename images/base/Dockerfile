@@ -85,8 +85,8 @@ RUN apt-get update \
 # pdfimages), qpdf (merge, split, rotate, decrypt, repair), python-docx, pypdf and lxml from
 # Debian for scripted edits (python-pptx isn't packaged by Debian: sbdoc writes decks itself), and
 # Carlito and Caladea, metric-compatible with Calibri and Cambria (Office's default fonts): without
-# them a document's lines and pages break elsewhere than in Office. About 360 MB on disk,
-# 105 MB to download (the Debian index's sizes).
+# them a document's lines and pages break elsewhere than in Office. This layer is
+# 391 MB unpacked (docker history on GitHub's runner), 105 MB of packages to download.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libreoffice-writer-nogui libreoffice-impress-nogui poppler-utils qpdf \
