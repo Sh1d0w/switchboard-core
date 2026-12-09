@@ -201,6 +201,10 @@ var migrations = []struct{ add, then string }{
 	// the blob ids each text mentions, recorded as it's written (uploads.go): what keeps a blob
 	// is a lookup, not a scan of every transcript. The rows from before are read once.
 	{blobRefsTable, blobRefsSchema},
+	// an artifact's latest version's size in bytes, kept with it (lists sort and show it
+	// without reading the content)
+	{`ALTER TABLE artifacts ADD COLUMN size INTEGER NOT NULL DEFAULT 0`,
+		`UPDATE artifacts SET size = COALESCE((SELECT length(CAST(v.content AS BLOB)) FROM artifact_versions v WHERE v.artifact_id = artifacts.id AND v.version = artifacts.version), 0)`},
 }
 
 type Store struct {
@@ -2113,8 +2117,8 @@ func (s *Store) CreateArtifact(a *Artifact) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO artifacts(id,project_id,thread_id,kind,title,version,created,updated) VALUES(?,?,?,?,?,?,?,?)`,
-		a.ID, a.ProjectID, a.ThreadID, a.Kind, a.Title, a.Version, a.Created, a.Updated); err != nil {
+	if _, err := tx.Exec(`INSERT INTO artifacts(id,project_id,thread_id,kind,title,version,created,updated,size) VALUES(?,?,?,?,?,?,?,?,?)`,
+		a.ID, a.ProjectID, a.ThreadID, a.Kind, a.Title, a.Version, a.Created, a.Updated, len(a.Content)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT INTO artifact_versions(artifact_id,version,content,author,ts,canvas) VALUES(?,?,?,?,?,?)`, a.ID, 1, a.Content, a.Author, a.Created, a.Canvas); err != nil {
@@ -2160,7 +2164,7 @@ func (s *Store) UpdateArtifactPage(id string, baseVersion int, content, author, 
 	if title != "" {
 		a.Title = title
 	}
-	if _, err := tx.Exec(`UPDATE artifacts SET version=?, updated=?, title=? WHERE id=?`, a.Version, a.Updated, a.Title, a.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE artifacts SET version=?, updated=?, title=?, size=? WHERE id=?`, a.Version, a.Updated, a.Title, len(content), a.ID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(`INSERT INTO artifact_versions(artifact_id,version,content,author,ts,canvas) VALUES(?,?,?,?,?,?)`, a.ID, a.Version, content, author, a.Updated, canvas); err != nil {

@@ -282,7 +282,7 @@ func TestDeleteProjectBlobs(t *testing.T) {
 	}
 }
 
-// An existing database gets blob_refs from its rows once, on open;
+// An existing database gets blob_refs and the artifacts' sizes from its rows once, on open;
 // a second open changes nothing.
 func TestBlobRefsBackfill(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db")
@@ -305,8 +305,8 @@ func TestBlobRefsBackfill(t *testing.T) {
 	for _, q := range []string{
 		`DROP TRIGGER blob_refs_events`, `DROP TRIGGER blob_refs_artifacts`, `DROP TRIGGER blob_refs_mailbox`,
 		`DROP TRIGGER blob_refs_inbox`, `DROP TRIGGER blob_unref_uploads`, `DROP INDEX uploads_sha`,
-		`DROP TABLE blob_unref`, `DROP TABLE blob_refs`,
-		fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion()-1),
+		`DROP TABLE blob_unref`, `DROP TABLE blob_refs`, `ALTER TABLE artifacts DROP COLUMN size`,
+		fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion()-2),
 	} {
 		if _, err := s.db.Exec(q); err != nil {
 			t.Fatal(q, err)
@@ -320,6 +320,10 @@ func TestBlobRefsBackfill(t *testing.T) {
 		}
 		if got := refsNow(t, s); fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Fatalf("open %d: refs %v, want %v", i+1, got, want)
+		}
+		var size int64
+		if err := s.db.QueryRow(`SELECT size FROM artifacts WHERE id=?`, ar.ID).Scan(&size); err != nil || size != int64(len(ar.Content)) {
+			t.Fatalf("open %d: size %d (%v), want %d bytes", i+1, size, err, len(ar.Content))
 		}
 		var trig int
 		_ = s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'blob_%'`).Scan(&trig)
