@@ -77,8 +77,8 @@ You refer to one the same way: type `#` in the message box and a list of the pro
 artifacts opens, newest first; type a few words of the title to narrow it, and Enter (or a
 click) puts its link in your message. Backspace removes a link whole, and in the sent message
 a click on it opens the artifact. The agent gets your message with a note naming the
-artifacts it links, and reads them before it acts (`#` followed by anything that matches no
-title, such as `#123`, stays plain text).
+artifacts it links, and reads them before it acts (`#` followed by digits alone, such as `#123`,
+is an issue's number and never opens the list; so is anything that matches no title).
 
 <!-- source: internal/core/artifacts.go artifactRefNote; Sh1d0w/switchboard:src/ArtifactPicker.qml; switchboard-android app/src/main/java/app/switchboard/chat/ArtifactRefPicker.kt -->
 
