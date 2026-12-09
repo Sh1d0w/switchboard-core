@@ -34,8 +34,10 @@ To keep a picture, hover it and click the **download** button in its corner, or 
 **Download** beside the viewer's close button. You get the original file, not the smaller copy
 the chat shows: a save dialog opens in your Downloads folder with the picture's own name, made
 safe for any disk (an agent's `../shot.html` that is really a PNG saves as `shot.html.png`).
+Closing the dialog, saved or not, leaves the viewer open with its keys working.
 On Android, long-press a picture and tap **Download**, or tap Download in the viewer: it goes
 to Downloads/Switchboard, no permission needed, and a message says the name it was saved under.
+The save finishes even if you scroll on or close the viewer meanwhile.
 
 ![A sent message with an image, a pasted screenshot and three files](../assets/attachments-sent.png)
 

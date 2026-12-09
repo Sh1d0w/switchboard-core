@@ -139,8 +139,10 @@ file behind (a file you chose to replace is kept) and says "Not saved".
 
 An older version saves as "Title v2" (before the extension: `seed v2.py`). Characters that a
 file system doesn't allow in a name (`/ \ : * ? " < > |`, control characters) and odd spaces
-(no-break, zero-width…) become spaces; a name is at most 200 bytes before the extension, cut
-between characters; Windows' device names (`CON`, `NUL`, `COM1`…) get a `_`.
+(no-break, zero-width…) become spaces; the invisible marks that turn a text's direction around
+are dropped (they can make `gnp.exe` read as `exe.png`); a name is at most 200 bytes before the
+extension, cut between characters; Windows' device names (`CON`, `NUL`, `COM1`…) get a `_`,
+whatever follows a dot.
 
 Why one file and no zip: an artifact can load nothing from outside itself (the sandbox above),
 so its styles, scripts, fonts and pictures are all inside it already. A saved HTML artifact
