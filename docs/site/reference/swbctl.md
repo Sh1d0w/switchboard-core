@@ -1002,7 +1002,7 @@ it.
 A skill is a written set of instructions for one kind of task, such as writing the bootstrap
 script. Every agent in the project can use it, whatever its model.
 
-- **System skills** ship with Switchboard and are read-only: `bootstrap`, `code-review`, `html-artifact`, `plan-format`, `design-canvas`, `record-flows`, `motion-video` and `skill-creator`.
+- **System skills** ship with Switchboard and are read-only: `bootstrap`, `code-review`, `html-artifact`, `plan-format`, `design-canvas`, `record-flows`, `motion-video`, `graphics` and `skill-creator`.
 - **Project skills** are yours. A project skill replaces the system skill of the same name.
 - **How agents use them:** agents see a list of names and descriptions, and load a skill's text
   when a task matches it.
