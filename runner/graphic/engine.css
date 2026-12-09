@@ -46,6 +46,7 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
 /* (blocks scaled down to fit the height are narrower than their space: in its middle, not at its left) */
 .blocks { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .L-center .blocks { align-items: flex-start; }
+.fit-v .gx-h { margin-top: auto; } .fit-v .gx-v { margin-bottom: auto; }
 .bz { container: page / inline-size; --font: var(--body); font: 14px/1.55 var(--body); color: var(--text); }
 .bz > :first-child { margin-top: 0; } .bz > :last-child { margin-bottom: 0; }
 .bz .stats, .bz .flow, .bz .timeline, .bz .cards, .bz .stepper, .bz .compare, .bz .bars, .bz .layers, .bz .diagram { margin: 0 0 22px; }

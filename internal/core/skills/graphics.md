@@ -59,7 +59,7 @@ note: bottom-left | Ask anything, any model
 | `note:` | A numbered label with an arrow to a place on the picture: `place \| text`; place is `top-left`, `top`, `top-right`, `left`, `center`, `right`, `bottom-left`, `bottom` or `bottom-right` (where on the screen the thing is). 1–3 a page, 2–6 words each. |
 | `badges:` | Short chips under the subtitle: `Self-hosted · No accounts · Open source`. |
 | `theme:` | `midnight`, `aurora`, `sunset`, `carbon` (dark); `ocean`, `paper`, `mint`, `candy`, `mono` (light). |
-| `accent:` | `#hex`: the brand colour (else the theme's). |
+| `accent:` | `#hex`: the brand colour (else the theme's); the glows and the headline's gradient take it too. |
 | `font:` | `sora`, `inter`, `manrope`, `montserrat`, `lato`, `bebas`, `league spartan`, `comfortaa`. |
 | `brand:`, `logo:` | The product's name and logo, on the page. |
 | `layout:` | Usually leave it out. `card` (headline over a device), `banner` (text left, picture right), `poster` (headline over blocks), `center`. |

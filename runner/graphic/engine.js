@@ -89,6 +89,9 @@
   function draw(page, pic) {
     var set = page.set, size = sizeOf(set.size), W = size[0], H = size[1];
     var theme = sbOwn(THEMES, String(set.theme || '').toLowerCase()) || THEMES.midnight, accent = hex(set.accent) || theme.accent;
+    // (a brand's accent colours the glows and the headline's gradient too, in its own hue: a green
+    // brand on midnight isn't green running into the theme's violet; the theme keeps its surfaces)
+    var glow = hex(set.accent) ? [accent, 'color-mix(in oklab, ' + accent + ' 80%, ' + theme.strong + ')', 'color-mix(in oklab, ' + accent + ' 70%, ' + theme.muted + ')'] : theme.glow;
     var font = sbOwn(FONTS, String(set.font || '').toLowerCase()) || theme.font;
     var img = asset(set.image);
     // (no device named: the picture's shape says which: a tall screen is a phone's)
@@ -100,12 +103,13 @@
       // (nothing to show beside or under the text: the text in the middle; a layout named for a
       // picture that isn't there is said in the report)
       if (layout && layout !== 'center' && !shows) page.unused = layout;
-      layout = !shows ? 'center' : landscape && (img || set.image || page.blocks.length <= 1) ? 'banner' : portrait && (img || set.image) ? 'card' : 'poster';
+      // (one block beside the text only on a strip, twice as wide as tall: on a 1200×630 card it would be shrunk to fit beside the headline)
+      layout = !shows ? 'center' : landscape && (img || set.image || (page.blocks.length <= 1 && W > H * 2)) ? 'banner' : portrait && (img || set.image) ? 'card' : 'poster';
     }
     var u = Math.sqrt(W * H) / 1440;
     var root = document.getElementById('gx');
     var vars = ['--bg:' + theme.bg, '--bg2:' + theme.bg2, '--surface:' + theme.surface, '--surface2:' + theme.surface2, '--text:' + theme.text, '--strong:' + theme.strong,
-      '--muted:' + theme.muted, '--line:' + theme.line, '--accent:' + accent, '--on-accent:' + (theme.dark ? '#0b0d14' : '#ffffff'), '--g1:' + theme.glow[0], '--g2:' + theme.glow[1], '--g3:' + theme.glow[2],
+      '--muted:' + theme.muted, '--line:' + theme.line, '--accent:' + accent, '--on-accent:' + (theme.dark ? '#0b0d14' : '#ffffff'), '--g1:' + glow[0], '--g2:' + glow[1], '--g3:' + glow[2],
       '--font:"' + font + '", Inter, "Noto Sans", sans-serif', '--body:Inter, "Noto Sans", sans-serif', '--u:' + u.toFixed(4), 'width:' + W + 'px', 'height:' + H + 'px'];
     var brand = set.brand ? '<div class="brand">' + (asset(set.logo) ? '<img src="' + asset(set.logo) + '" alt="">' : '') + '<span>' + inline(set.brand) + '</span></div>' : '';
     var badges = set.badges ? '<div class="badges">' + set.badges.split(/\s*[·•|,]\s*/).filter(Boolean).map(function (b) { return '<span class="badge">' + sbIcon('check') + inline(b) + '</span>'; }).join('') + '</div>' : '';
@@ -149,6 +153,9 @@
       bz.style.zoom = z;
       SBB.layout(bz);
       var drawn = bz.getBoundingClientRect().height;
+      // (blocks shorter than their space, under a header: right under it, the two in the middle of
+      // the page together, not the blocks alone in the middle of what the header left)
+      if (drawn < avail - 1 && g.layout !== 'banner') { v.style.flex = 'none'; v.style.height = Math.ceil(drawn) + 'px'; root.classList.add('fit-v'); avail = Math.ceil(drawn); }
       if (drawn > avail + 1) problems.push('the blocks don\'t fit (' + Math.round(drawn) + ' of ' + avail + ' px tall): fewer items or shorter words, or a taller size');
       if (z < 1.25 * g.u) problems.push('the blocks are scaled to ' + Math.round(z * 100) + '% to fit, so their text reads small: put fewer items on this page or split it in two');
     }
