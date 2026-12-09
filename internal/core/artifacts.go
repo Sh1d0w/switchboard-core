@@ -32,7 +32,7 @@ func ArtifactLink(a *store.Artifact) string {
 // artifactLinkRe finds the artifact links in a message, [Title](artifact:<id>): what the apps'
 // composer writes for an artifact picked with "#", what a design canvas comment starts with,
 // and what agents write. The apps open the same forms (artifact:<id>, artifact://<id>/).
-var artifactLinkRe = regexp.MustCompile(`\[[^\]\n]{0,300}\]\(artifact:(?://)?(ar_[0-9a-fA-F]{10})/?\)`)
+var artifactLinkRe = regexp.MustCompile(`(?i)\[[^\]\n]{0,300}\]\(artifact:(?://)?(ar_[0-9a-f]{10})/?\)`)
 
 const maxArtifactRefs = 10 // artifacts a message's note names at most
 
@@ -42,7 +42,7 @@ const maxArtifactRefs = 10 // artifacts a message's note names at most
 // them with artifact_read. "" when it links none. Another project's artifact, or one that is
 // gone, isn't named. The transcript keeps the message as typed.
 func (e *Engine) artifactRefNote(projectID, text string) string {
-	if !strings.Contains(text, "](artifact:") {
+	if !strings.Contains(strings.ToLower(text), "](artifact:") {
 		return ""
 	}
 	var lines []string

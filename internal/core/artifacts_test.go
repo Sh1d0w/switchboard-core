@@ -449,7 +449,7 @@ func TestArtifactRefsNoted(t *testing.T) {
 		t.Fatal(err)
 	}
 	// (the second link to the plan, in another form the apps open, is named once)
-	text := "Check [Old title](artifact:" + plan.ID + ") against [Secret](artifact:" + theirs.ID + "), [Gone](artifact:ar_0123456789) and [again](artifact://ar_" + strings.ToUpper(plan.ID[3:]) + "/)"
+	text := "Check [Old title](artifact:" + plan.ID + ") against [Secret](artifact:" + theirs.ID + "), [Gone](artifact:ar_0123456789) and [again](ARTIFACT://AR_" + strings.ToUpper(plan.ID[3:]) + "/)"
 	if err := e.PostUserMessageWith(mine.ID, text, store.Grant{}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
