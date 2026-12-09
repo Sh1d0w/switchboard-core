@@ -190,14 +190,17 @@ turns it into a page you scan rather than read:
 - each section is a numbered card you can fold, listed in a contents column that follows your
   scroll, with a filter box and **Collapse**/**Expand**;
 - tables get pills for status, size and risk, effort totals, sorting and a card view;
-- fenced blocks become visuals: `stats` (headline numbers), `flow` (steps with arrows),
-  `timeline` (milestones), `cards`, `swatches`;
+- fenced blocks become visuals with icons and colours: `stats` (headline numbers with a change),
+  `flow` (steps with arrows, before and after lanes, steps side by side), `steps` (numbered),
+  `timeline` (milestones), `compare` (before and after), `bars`, `layers` (a stack), `cards`,
+  `swatches`, and `diagram`: users, browsers, phones, servers, databases, clouds and agents drawn
+  as pictures with labelled arrows between them;
 - `> [!DECISION]`, `[!RISK]`, `[!QUESTION]`… callouts and task lists with progress.
 
 ![A plan page: header chips, the contents list and the summary's numbers](../assets/plan-page.png)
 
 When an agent saves a plan that's one wall of text (no sections, no summary first, all prose,
-very long paragraphs, list items or table cells, HTML), Switchboard sends it back once with what's wrong and
+very long paragraphs, list items or table cells, HTML, a long plan without any visual, a flow line of one step, a mermaid or other diagram code the page can't draw), Switchboard sends it back once with what's wrong and
 the format; a second try is saved as it is. **Show the source** shows the markdown, and editing a
 plan edits the markdown. An older plan renders the same way, as well as its markdown allows.
 
@@ -219,7 +222,7 @@ a screenshot of it, and a proposal like the product rather than a wireframe.
 
 ![A design canvas built with the website's own CSS, fonts and logo: today's pricing page above, the proposal below](../assets/canvas-real.png)
 
-<!-- source: Sh1d0w/switchboard:src/previewsandbox.cpp (optsIn, themed, themeScript); Sh1d0w/switchboard:src/SandboxView.qml; switchboard-android feature/artifacts/Sandbox.kt (PageTheme, SandboxPages); internal/core/skills/html-artifact.md; internal/core/planpage.go, pages/plan.js, skills/plan-format.md; internal/core/canvaspage.go, pages/canvas.js, skills/design-canvas.md; runner/designkit.ts; Sh1d0w/switchboard:src/ArtifactPanel.qml (planPage); switchboard-android feature/artifacts/ArtifactKit.kt (planPage) -->
+<!-- source: Sh1d0w/switchboard:src/previewsandbox.cpp (optsIn, themed, themeScript); Sh1d0w/switchboard:src/SandboxView.qml; switchboard-android feature/artifacts/Sandbox.kt (PageTheme, SandboxPages); internal/core/skills/html-artifact.md; internal/core/planpage.go, pages/plan.js, runner/graphic/blocks.js, skills/plan-format.md; internal/core/canvaspage.go, pages/canvas.js, skills/design-canvas.md; runner/designkit.ts; Sh1d0w/switchboard:src/ArtifactPanel.qml (planPage); switchboard-android feature/artifacts/ArtifactKit.kt (planPage) -->
 
 ## Comments on a design canvas
 
