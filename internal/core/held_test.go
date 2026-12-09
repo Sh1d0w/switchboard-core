@@ -191,6 +191,10 @@ func TestHeldMessageEventStartsNoTurn(t *testing.T) {
 	_, _ = e.st.TakeMail(lead.ID, 10, false)
 
 	// the user stopped the coordinator: between the agent's turns too, its message waits
+	// (the report and the urgent message above woke the coordinator in the background: with no
+	// model here that start fails, and until it has, it sets the status and clears the user's Stop
+	// under the lines below)
+	drainBackground(t, e)
 	rt.mu.Lock()
 	rt.busy = false
 	rt.mu.Unlock()
