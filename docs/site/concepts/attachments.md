@@ -30,11 +30,20 @@ other files as cards (click to open or save), also after a restart. Click a pict
 full size: the viewer steps through that message's pictures (arrows or Left/Right), shows
 "2 / 5" and each picture's caption, and zooms with the wheel or a double-click.
 
+To keep a picture, hover it and click the **download** button in its corner, or click
+**Download** beside the viewer's close button. You get the original file, not the smaller copy
+the chat shows: a save dialog opens in your Downloads folder with the picture's own name, made
+safe for any disk (an agent's `../shot.html` that is really a PNG saves as `shot.html.png`).
+Closing the dialog, saved or not, leaves the viewer open with its keys working.
+On Android, long-press a picture and tap **Download**, or tap Download in the viewer: it goes
+to Downloads/Switchboard, no permission needed, and a message says the name it was saved under.
+The save finishes even if you scroll on or close the viewer meanwhile.
+
 ![A sent message with an image, a pasted screenshot and three files](../assets/attachments-sent.png)
 
 If you press Enter while uploads are still running, the message is sent when they finish.
 
-<!-- source: Sh1d0w/switchboard:src/AttachmentStrip.qml; Sh1d0w/switchboard:src/DropOverlay.qml; Sh1d0w/switchboard:src/AttachmentGrid.qml; docs/TESTING.md section 8 -->
+<!-- source: Sh1d0w/switchboard:src/AttachmentStrip.qml; Sh1d0w/switchboard:src/DropOverlay.qml; Sh1d0w/switchboard:src/AttachmentGrid.qml; Sh1d0w/switchboard:src/Lightbox.qml; Sh1d0w/switchboard:src/ImageSaver.qml; switchboard-android app/src/main/java/app/switchboard/chat/Rows.kt (PictureTile); docs/TESTING.md section 8 -->
 
 ### Limits
 
@@ -98,8 +107,9 @@ each up to 3.5 MB and 8000 pixels a side. Larger or extra images are still files
 An agent shows you a file it made with `switchboard_attach(path, caption)`; the path must be
 under `/work`. Agents keep such files in `/work/.scratch`, which isn't checked for unsaved work;
 an attached file elsewhere in `/work` doesn't hold the workspace either, since Switchboard
-keeps a copy. Images show as thumbnails with their caption under them (click for the viewer),
-videos play in place (they load when you click), and other files appear as cards.
+keeps a copy. Images show as thumbnails with their caption under them (click for the viewer;
+download them as your own pictures, above), videos play in place (they load when you click),
+and other files appear as cards.
 
 For your safety the app opens only inert files directly (images, PDF, text). Anything else
 is saved and its folder shown, rather than opened.

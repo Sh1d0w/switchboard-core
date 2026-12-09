@@ -86,7 +86,8 @@ Fenced blocks (as in a plan) draw infographics; one item a line, fields split by
   `A -> B : label` (`-->` dashed, `<->` both ways). Kinds draw as pictures: `user`, `users`,
   `browser` (its detail is the address), `phone`, `laptop`, `server`, `database`, `cloud`,
   `agent`; anything else is a box with an icon picked from its name. 3–8 things; the arrows go
-  inside the fence and name things as written after their kind.
+  inside the fence and name things as written after their kind. Keep an arrow's label to one
+  to three words: labels are kept off the things, and one with no room is reported.
 - `:name:` at a line's start picks its icon (`:rocket: Launch`): rocket, users, server,
   database, smartphone, globe, shield-check, credit-card, bug, workflow, chart-column, clock,
   calendar, flag, target, mail, bell, lightbulb, package, code, lock, zap, sparkles, bot.

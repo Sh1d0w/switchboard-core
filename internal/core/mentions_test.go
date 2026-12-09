@@ -296,3 +296,61 @@ func TestMentionConsultThenStoreFails(t *testing.T) {
 		t.Errorf("the consult: %+v", kids)
 	}
 }
+
+// A canvas comment the user sent another agent with @ (the apps route it: the same message,
+// posted to that agent's chat, with no mentions field): the "@Name" in it is plain text here
+// (no model is looked up, no consult agent asked, the agent reads it as typed), and that agent
+// can read and revise the canvas another chat of its project made.
+func TestCanvasCommentToAnotherChatsAgent(t *testing.T) {
+	e, work, _, p := mentionSetup(t)
+	sonnet := work.ID + "/claude-sonnet-5-5"
+	maker := &store.Thread{ProjectID: p.ID, Kind: "chat", ModelID: sonnet, Title: "Design the flow"}
+	other := &store.Thread{ProjectID: p.ID, Kind: "chat", ModelID: sonnet, Title: "Claude Opus 5.5"} // (titled as a model: still no mention)
+	for _, th := range []*store.Thread{maker, other} {
+		if err := e.st.CreateThread(th); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Flow</title><style id="design">.c{color:red}</style></head><body>
+<section class="artboard" data-artboard="A" data-title="A · One"><p class="c" data-region="A1" data-label="Hi">Hi</p></section></body></html>`
+	out, err := tool(t, e, maker, "artifact_create", map[string]any{"title": "Flow", "kind": "html", "content": src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(out, "Created artifact "), " (version 1).")
+
+	text := "Feedback on [Flow](artifact:" + id + ") v1, A1 \"Hi\":\n\n@Claude Opus 5.5 say hello instead"
+	if err := e.PostUserMessageWith(other.ID, text, store.Grant{}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, snaps := lastUserMessage(t, e, other.ID); got != text || len(snaps) != 0 {
+		t.Errorf("the transcript: %q %+v", got, snaps)
+	}
+	if body := userMail(t, e, other.ID); body != text {
+		t.Errorf("what the agent reads:\n%s\nwant:\n%s", body, text)
+	}
+	if kids, _ := e.st.Children(other.ID); len(kids) != 0 {
+		t.Errorf("a bare @Name asked %d agent(s)", len(kids))
+	}
+	if got, _ := lastUserMessage(t, e, maker.ID); got != "" {
+		t.Errorf("the canvas's own chat got it too: %q", got)
+	}
+
+	// the agent it went to revises the other chat's canvas from what artifact_read gives
+	read, err := tool(t, e, other, "artifact_read", map[string]any{"id": id})
+	at := strings.Index(read, "<!doctype")
+	if err != nil || at < 0 || !strings.Contains(read, `data-region="A1"`) {
+		t.Fatalf("artifact_read of another chat's canvas: %v\n%s", err, read)
+	}
+	source := read[at:]
+	if _, err := tool(t, e, other, "artifact_update", map[string]any{"id": id, "base_version": 1, "content": strings.Replace(source, ">Hi</p>", ">Hello</p>", 1)}); err != nil {
+		t.Fatalf("artifact_update of another chat's canvas: %v", err)
+	}
+	ar, err := e.st.Artifact(id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ar.Version != 2 || ar.Canvas != 2 || ar.Author != other.ID || ar.ThreadID != maker.ID || !strings.Contains(ar.Content, ">Hello</p>") {
+		t.Errorf("after the other agent's revision: v%d canvas %d by %s of %s", ar.Version, ar.Canvas, ar.Author, ar.ThreadID)
+	}
+}
