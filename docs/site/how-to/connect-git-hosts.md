@@ -101,11 +101,17 @@ The link goes to the app's settings under your account
 to `https://github.com/organizations/<org>/settings/apps/<app>`; if you moved the app to an
 organization after connecting it, open it from the organization's settings.
 
-The icon doesn't appear on agents' commits. GitHub links a commit to an account by its email
-address, and agents' commits carry "Switchboard agent …" with an address that belongs to no
-GitHub account, so GitHub links them to no one and shows no picture of the app.
+The icon also shows on agents' commits. In a repository the app reaches, agents commit as the
+app's bot account, `<app>[bot]` with the address GitHub gives it
+(`<bot user id>+<app>[bot]@users.noreply.github.com`), so GitHub links each commit to the app
+and shows its picture; which chat made it is in the commit message, a
+`Switchboard-Chat: <chat id>` line at the end. Switchboard looks the bot's id up when you
+connect the app (for an app connected earlier, when a chat first needs it) and keeps it with
+the app's credentials. Until GitHub has answered (it was unreachable, or its rate limit was
+reached; Switchboard asks again after 10 minutes), commits carry the chat's own identity, as
+with a token below. See [Who agents' commits are by](push-and-prs.md#who-agents-commits-are-by).
 
-<!-- source: internal/api/api.go (connectRoutes, iconStep); internal/core/connections.go (githubAppSettings, GitHubApps); docs/images/logo.go; scripts/logo-png.sh; runner/git.ts (the agents' commit author) -->
+<!-- source: internal/api/api.go (connectRoutes, iconStep); internal/core/connections.go (githubAppSettings, GitHubApps); docs/images/logo.go; scripts/logo-png.sh; internal/core/ghbot.go (commitIdentity); runner/git.ts (commitIdentity, COMMIT_HOOK) -->
 
 ### With a fine-grained token
 
