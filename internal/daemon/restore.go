@@ -158,7 +158,7 @@ func Restore(args []string) error {
 	}
 	fmt.Fprint(Stdout, `
 Next:
-  - start the server (systemctl --user restart switchboard, or make start)
+  - start the server (systemctl --user restart switchboard; from a source checkout, make start)
   - chats come back stopped; they start again from their branches when you message them
   - machines reconnect by themselves if this server has the old address; otherwise set
     SB_SERVER in ~/.config/switchboard-machine/env on each machine and restart

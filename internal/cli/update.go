@@ -413,7 +413,7 @@ func waitForVersion(ctx context.Context, version string) error {
 	}
 	if last != "" {
 		return fmt.Errorf("the server at %s still says %s after %s, not %s: see its log (journalctl --user -u %s); "+
-			"the build it ran before is kept beside it as swbctl.prev (docs: Update the server, \"Going back\")", base, last, serverWait, version, hostsvc.ServerUnit)
+			"the build it ran before is kept beside it as swbctl.prev (docs: Update the server and app, \"Going back\")", base, last, serverWait, version, hostsvc.ServerUnit)
 	}
 	return fmt.Errorf("the server at %s didn't come back within %s: see its log (journalctl --user -u %s)", base, serverWait, hostsvc.ServerUnit)
 }
