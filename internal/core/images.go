@@ -197,7 +197,9 @@ func (b *ImageBuilder) Project(ctx context.Context, req ImageRequest, logf func(
 	}
 	if b.owner() != "" { // (a builder without an owner can't tell its images from another server's)
 		owner := b.owner()
+		bootstrapPrunes.Add(1)
 		go func() {
+			defer bootstrapPrunes.Done()
 			pruneImages("switchboard/p-"+req.ProjectID, tag, owner) // its earlier scripts
 			pruneDangling(owner)                                    // what a rebuild under the same tag left untagged
 		}()

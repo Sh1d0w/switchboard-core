@@ -201,7 +201,8 @@ const bootstrapSteps = `(/sb/bootstrap\.sh)`
 // pruneBootstrapCache removes the build cache of bootstrap builds right after one, built or
 // failed: they run without the cache, so it is never used again, and the next build (a retry)
 // needs the room. A build still running keeps its own (Docker doesn't remove what's in use).
-// bootstrapPrunes counts pruneBootstrapCache runs in the background (tests wait for them
+// bootstrapPrunes counts a build's prunes in the background (pruneBootstrapCache, and a
+// project build's pruneImages and pruneDangling): tests wait for them
 // before their Docker goes away).
 var bootstrapPrunes sync.WaitGroup
 
