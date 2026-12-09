@@ -154,8 +154,9 @@ func projectCmd(args []string) error {
 		if err := call("GET", "/projects", nil, &ps); err != nil {
 			return err
 		}
+		nameW := colWidth(24, ps, func(p map[string]any) any { return p["name"] })
 		for _, p := range ps {
-			fmt.Fprintf(cmdOut, "%v  %-24v  model=%v  network=%v  image=%v\n", p["id"], p["name"], p["default_model"], p["network"], p["build_status"])
+			fmt.Fprintf(cmdOut, "%v  %-*v  model=%v  network=%v  image=%v\n", p["id"], nameW, p["name"], p["default_model"], p["network"], p["build_status"])
 		}
 		return nil
 	case "show":

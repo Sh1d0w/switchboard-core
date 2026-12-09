@@ -685,11 +685,7 @@ func lastEventID(projectID string) int64 {
 // status.
 func printTree(ts []map[string]any, parent string, depth int) {
 	sort.SliceStable(ts, func(i, j int) bool { return fmt.Sprint(ts[i]["created"]) < fmt.Sprint(ts[j]["created"]) })
-	w := 14
-	for _, t := range ts {
-		w = max(w, len([]rune(fmt.Sprint(treeLabel(t)))))
-	}
-	printTreeRows(ts, parent, depth, w)
+	printTreeRows(ts, parent, depth, colWidth(14, ts, treeLabel))
 }
 
 func printTreeRows(ts []map[string]any, parent string, depth, w int) {
@@ -700,6 +696,15 @@ func printTreeRows(ts []map[string]any, parent string, depth, w int) {
 		fmt.Fprintf(cmdOut, "%s%v  %-*v %-10v %v\n", strings.Repeat("  ", depth), t["id"], w, treeLabel(t), t["status"], t["model_id"])
 		printTreeRows(ts, fmt.Sprint(t["id"]), depth+1, w)
 	}
+}
+
+// colWidth is a list column's width: at least min, and as wide as its longest cell, so a long
+// value never pushes the rest of its line out of line.
+func colWidth[T any](min int, rows []T, cell func(T) any) int {
+	for _, r := range rows {
+		min = max(min, len([]rune(fmt.Sprint(cell(r)))))
+	}
+	return min
 }
 
 // treeLabel is what a chat is called in the tree: its title, or an agent's role.

@@ -64,3 +64,41 @@ func TestChatNewCoordinatorAndInboxWords(t *testing.T) {
 		t.Errorf("inbox approve: %v", err)
 	}
 }
+
+// `machine list` and `project list`: a name longer than its column widens it for every row, so
+// the columns after it still line up (colWidth, as for `swbctl chats`).
+func TestListColumnsFitTheLongestName(t *testing.T) {
+	fakeServer(t, "", `{"version":"1.0.0","api":2,"api_min":1}`, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/machines":
+			fmt.Fprint(w, `[{"id":"mc_1","name":"gpu","online":true,"state":"active","running":1,"capacity":4,"labels":["gpu"]},
+				{"id":"mc_2","name":"the-big-build-box-in-the-attic","online":false,"state":"draining","running":0,"capacity":2,"labels":[]}]`)
+		case "/api/v1/projects":
+			fmt.Fprint(w, `[{"id":"pj_1","name":"Harbor","default_model":"m","network":"open","build_status":"ready"},
+				{"id":"pj_2","name":"Checkout speed on mobile, take two","default_model":"m","network":"none","build_status":"none"}]`)
+		default:
+			fmt.Fprint(w, `[]`)
+		}
+	})
+	var out bytes.Buffer
+	old := cmdOut
+	cmdOut = &out
+	t.Cleanup(func() { cmdOut = old })
+	if err := machineCmd([]string{"list"}); err != nil {
+		t.Fatal(err)
+	}
+	want := "mc_1             gpu                            online   active    1/4 chats  gpu\n" +
+		"mc_2             the-big-build-box-in-the-attic offline  draining  0/2 chats  \n"
+	if got := out.String(); got != want {
+		t.Errorf("machine list: got\n%s\nwant\n%s", got, want)
+	}
+	out.Reset()
+	if err := projectCmd([]string{"list"}); err != nil {
+		t.Fatal(err)
+	}
+	want = "pj_1  Harbor                              model=m  network=open  image=ready\n" +
+		"pj_2  Checkout speed on mobile, take two  model=m  network=none  image=none\n"
+	if got := out.String(); got != want {
+		t.Errorf("project list: got\n%s\nwant\n%s", got, want)
+	}
+}
