@@ -2,86 +2,149 @@
 
 <img src="docs/images/logo.svg" width="72" alt="Switchboard">
 
-# Switchboard
-
-## Your local models. Your machines. Everywhere.
+# Switchboard: the server and `swbctl`
 
 A team of coding agents that runs on hardware you own.<br>
-Put open models on your own GPUs next to Claude, GPT and Gemini, keep every project's memory and skills in one place,<br>
-and carry on from your desktop, your laptop or your phone.
+This repository is the server that runs them, and `swbctl`, the one binary that sets it up, runs it and talks to it.
 
 [![Self-hosted](https://img.shields.io/badge/self--hosted-your_machines-7aa2f7?style=flat-square)](docs/site/getting-started/what-is-switchboard.md)
 [![Models](https://img.shields.io/badge/models-local_+_cloud-bb9af7?style=flat-square)](docs/site/how-to/providers-and-models.md)
-[![Go](https://img.shields.io/badge/Go-1.27-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
-[![Qt 6](https://img.shields.io/badge/desktop-Qt_6-41CD52?style=flat-square&logo=qt&logoColor=white)](https://github.com/Sh1d0w/switchboard)
-[![Android](https://img.shields.io/badge/Android-app-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/Sh1d0w/switchboard-android)
+[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
+[![Signed releases](https://img.shields.io/badge/releases-signed_Ed25519-9ece6a?style=flat-square)](docs/RELEASING.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-9a9aa6?style=flat-square)](LICENSE)
 [![Sponsor](https://img.shields.io/github/sponsors/Sh1d0w?style=flat-square&logo=githubsponsors&logoColor=white&label=sponsor&color=ea4aaa)](https://github.com/sponsors/Sh1d0w)
 
-[Install](#install) · [Quick start](#quick-start) · [Features](#features) · [Clients](#clients) · [Commands](#commands) · [How it works](#how-it-works) · [Docs](docs/site/index.md)
-
-<br>
-
-<img src="docs/images/hero.webp" width="100%" alt="The Switchboard desktop app with a coordinator chat: the user asks to fix slow checkout and a Safari bug, and three agents start, one on Claude Opus, one on a local Qwen and one on Claude Haiku; two report back with draft pull requests. In front, the Android app's Dashboard shows three agents working and one waiting on the user.">
+[How it fits together](#how-it-fits-together) · [Install](#install) · [Quick start](#quick-start) · [Networks](#networks) · [Machines](#machines) · [Updates](#updates-and-signing) · [API](#the-api-and-the-client-contract) · [Build](#build-and-test) · [Docs](docs/site/index.md)
 
 </div>
 
 <br>
 
-> *"Checkout feels slow on mobile, and the coupon field throws on Safari. Fix both, add regression tests, and open PRs for me to review."*
->
-> The coordinator starts three agents, each in its own container and on its own branch. One of them runs on a local Qwen. A few minutes later there are two draft PRs (checkout p95 down from 1.8 s to 240 ms, and Safari fixed), a reviewer checking one of them, and one question waiting for you on your phone.
+Switchboard runs AI coding agents on your own computers. You tell a project's **coordinator** what you want; it plans the work and starts **agents**, each in its own container, on its own git branch and on the model you picked, from Claude, GPT and Gemini to an open model on your own GPU. They report back, ask you when a decision is yours, and open draft pull requests for you to review.
 
-Switchboard runs AI coding agents on your own computers. It has three parts:
+**This repository is switchboard-core**, and all of it is one Go binary, `swbctl`:
 
-- **The server** (the control plane) runs on a Linux box you own. It holds your projects, chats, memory, skills and API keys, and decides where each agent runs.
-- **Machines** are any Linux boxes with Docker: the server itself, a GPU box, an old laptop. Every chat runs in its own container on one of them.
-- **Clients** talk to the server over your private network: the [desktop app](https://github.com/Sh1d0w/switchboard), the [Android app](https://github.com/Sh1d0w/switchboard-android) and `swbctl` on the command line.
+- `swbctl serve` is the server (the control plane);
+- `swbctl machine serve` makes another computer one of its machines;
+- `swbctl setup` sets both up, on this computer or on another one over SSH;
+- every other command is a client of the server's API.
 
-**This repository is switchboard-core: the server and `swbctl`, in one Go binary.** `swbctl serve` is the server, `swbctl machine serve` a pool machine, `swbctl setup` sets both up over SSH, and every other command is a client. The [documentation](docs/site/index.md) for all the parts lives here too.
+The documentation for every part of Switchboard lives here too, in [docs/site](docs/site/index.md). The desktop app has [its own repository](#clients).
 
-## Why Switchboard
+## How it fits together
 
-<table>
-<tr>
-<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/architecture-dark.svg">
+  <img src="docs/images/readme/architecture-light.svg" width="100%" alt="Switchboard's architecture. Inside your private mesh (Tailscale, Headscale, WireGuard, NetBird, ZeroTier or Nebula, or this computer only through an SSH tunnel), the desktop app, the Android app and swbctl talk REST and live events to swbctl serve, the control plane. Its parts are the API, the engine, the SQLite store with the secrets vault, the model gateway, the image registry, signed updates, web search and connected tools, and backups. Below it, this machine runs chats in the same process and more machines dial in with swbctl machine serve; each chat, the coordinator or an agent, runs in its own container with no network, with OpenCode and the runner. Outside the mesh: GitHub and GitLab, the model providers (Anthropic, OpenAI, Google, OpenRouter and self-hosted OpenAI-compatible servers), S3-compatible storage for backups, and the public internet through the egress proxy.">
+</picture>
 
-### Your local models, doing real work
-Point Switchboard at vLLM, llama.cpp, Ollama or anything else that speaks the OpenAI API. Add Anthropic, OpenAI, Google or OpenRouter next to them, and give each agent the model that suits the job. When a local model gets stuck, it asks a stronger one for help ([the advisor](#small-models-big-help)).
+- **The control plane, `swbctl serve`**, holds your projects, chats, memory, skills, artifacts and API keys, in SQLite with an encrypted vault. It decides where each chat runs, builds the images and serves them from its own registry, and it's the only thing your devices talk to. It listens on `127.0.0.1`, and on a mesh interface if you choose one.
+- **Your private mesh is the lock.** There are no accounts or passwords: whoever reaches the server may use it, so only your tailnet or mesh can reach it, or this computer alone over an SSH tunnel. Never the LAN or the internet.
+- **Machines** are Linux computers with Docker: the server's own (*This machine*), and any others you add with `swbctl machine serve`. They dial the server; nothing dials them. They pull images from its registry and follow its build.
+- **Every chat is a container** started with `--network none`, on its own branch `sb/<agent id>`, running [OpenCode](https://opencode.ai) under Switchboard's runner ([`runner/`](runner)). Its only ways out are three sockets: the model gateway, which adds the API key on the server so no key ever enters a container; the control channel; and an egress proxy that applies the project's network policy and refuses private, LAN and mesh addresses.
+- **Models** come from Anthropic, OpenAI, Google, OpenRouter, or your own OpenAI-compatible server (vLLM, llama.cpp, Ollama, LM Studio), each chat on the model you picked.
 
-</td>
-<td width="50%" valign="top">
+The [security model](docs/site/concepts/security-model.md) has the details: who can reach what, how an agent is contained, and where keys and secrets go.
 
-### Your machines, your rules
-The server runs on a box you own. Add more boxes and the work spreads across them. Your devices reach it over your own private network, so there are no accounts, no cloud and no telemetry. API keys never leave the server.
+### The coordinator and its agents
 
-</td>
-</tr>
-<tr>
-<td valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/coordinator-dark.svg">
+  <img src="docs/images/readme/coordinator-light.svg" width="100%" alt="You ask the coordinator, the project's lean main chat with no checkout. It plans with a todo list (a planner agent writes the plan for bigger work), starts agents, each with its own model, container and branch, up to 4 working at once, accepts verified work by moving the base branch sb/main, and reports to you. Agents report back, open draft pull requests on GitHub or GitLab (pushes only with your OK), and ask you directly through Needs you. @model in an agent's chat asks a consult agent that works in the same container, reports back and ends.">
+</picture>
 
-### Everywhere you are
-Projects, chats, memory and skills live on your server, not on any one device. Start a task at your desk, answer an agent from your phone on the bus, and finish on your laptop at home. Everything is where you left it.
+Each project has one **coordinator**, its main chat. It never reads code or runs commands itself: it checks the project's memory, plans, and starts agents to do the work, each on the model that suits the job (name one with `@` in your message). Agents work in their own checkouts, verify what they did, and report back. The coordinator has an agent integrate the work, **accepts** it into the project's base branch `sb/main`, and tells you what changed. An agent that needs a decision asks you directly: the question lands in **Needs you**, on the desktop and as a phone notification. Pushes and pull requests happen only with your permission, given on your message or by approving the exact commit.
 
-</td>
-<td valign="top">
+In an agent's own chat, `@` and a model asks a **consult agent** instead: a second opinion that works in the same container and workspace, reports back to the agent that asked, and ends. And when an agent gets stuck, it can ask the [advisor](docs/site/concepts/advisor.md), a stronger model of your choice, for a few lines of advice.
 
-### You stay in charge
-Agents work on their own branches and open draft pull requests. You review, comment and merge. Nothing gets pushed without your say-so.
+More: [Projects, the coordinator and agents](docs/site/concepts/projects-and-agents.md) · [Consult agents](docs/site/concepts/consult-agents.md) · [Grants and approvals](docs/site/concepts/grants-and-approvals.md) · [Containers](docs/site/concepts/containers.md) · [Placement](docs/site/concepts/placement.md)
 
-</td>
-</tr>
-</table>
+## What's in this repository
 
-## Features
+| Path | What's there |
+|---|---|
+| `cmd/swbctl` | `main`: the one binary |
+| `internal/cli` | every client command, the home menu, and the `setup` command's front end |
+| `internal/daemon` | `swbctl serve`, `swbctl machine serve`, `restore` and `backup-reset`: starting the server, its network flags and listeners |
+| `internal/api` | the HTTP API: `/api/v1` (REST and the live event stream) and `/machine/v1`, the host and cross-site guards, the contract test |
+| `internal/core` | the engine: chats and their containers, the coordinator and agents, placement, the model gateway and egress proxy, the image registry, memory, skills, automations, web search, connected tools, backups |
+| `internal/core/prompts/` | the instructions every coordinator and agent gets |
+| `internal/store` | the SQLite store and the encrypted vault |
+| `internal/machine` | a pool machine: it runs the chats its control plane places on it and follows its build |
+| `internal/listen` | whether the server may listen on a mesh interface, and those listeners |
+| `internal/setup` | `swbctl setup`'s engine, over SSH or here; `setup-host.sh` runs on the computer being set up |
+| `internal/ui` | the terminal, plain and JSON views of the setup and the home menu |
+| `internal/release` | versions, signed manifests, downloads, self-update and the server's update |
+| `internal/backup` | encrypted snapshots of the server's data, and the S3 client that stores them |
+| `internal/hostsvc` | where Switchboard lives on a computer: the binary's path and its systemd user units |
+| `internal/tzname` | this computer's IANA time zone name, for automations' schedules |
+| `runner/` | what runs inside every chat container beside OpenCode (no npm dependencies) |
+| `images/base/` | the base image; each project adds its own bootstrap layer |
+| `scripts/` | the build version (`version.sh`), the next release (`next-version.sh`), end-to-end smoke tests |
+| `.github/workflows/` | CI and the release workflow |
+| `docs/site/` | the documentation: concepts, how-tos, the API, the client contract and the [feature inventory](docs/site/reference/features.md) for every client |
 
-Everything below lives on the server. The first two parts are `swbctl`, from this repository; the rest is shown in the apps.
+## Install
 
-### Set up from your terminal
+**You need** a Linux computer with systemd for the server (x86-64 or arm64; the setup installs Docker, git and the rest), and a model: your own OpenAI-compatible endpoint, or an Anthropic, OpenAI, Google or OpenRouter key.
+
+**With the desktop app** there is nothing to do here: on first launch it downloads the `swbctl` release it pins and sets the server up for you, on this computer or on another one over SSH. The rest of this section, and the [quick start](#quick-start), do the same from a terminal.
+
+### 1. Download swbctl
+
+Releases are published on the repository's [Releases page](https://github.com/Sh1d0w/switchboard-core/releases). The first is **v1.0.0**, after its release candidate **v1.0.0-rc.1**. Each release has `swbctl-linux-amd64` and `swbctl-linux-arm64` (static binaries), and a `manifest.json` signed with the project's release key (`manifest.json.sig`).
+
+While the repository is private, download with the [GitHub CLI](https://cli.github.com), signed in to an account that can read it:
+
+```sh
+gh release download -R Sh1d0w/switchboard-core -p 'swbctl-linux-amd64' -p 'manifest.json*'               # the latest release
+gh release download v1.0.0-rc.1 -R Sh1d0w/switchboard-core -p 'swbctl-linux-amd64' -p 'manifest.json*'   # a release candidate, by its tag
+```
+
+"Latest" skips pre-releases, so until v1.0.0 is out, name the release candidate's tag. Once the repository is public, `curl` works too:
+
+```sh
+curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/swbctl-linux-amd64
+curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/manifest.json
+curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/manifest.json.sig
+```
+
+### 2. Check its signature
+
+`manifest.json` lists the release's version, commit, client API levels and every file's SHA-256 and size; `manifest.json.sig` is its Ed25519 signature. `swbctl` carries the release public keys (`swbctl version --json` lists them) and checks everything it downloads against them, `self-update` and `server update` included.
+
+```sh
+chmod +x swbctl-linux-amd64
+./swbctl-linux-amd64 release verify swbctl-linux-amd64   # the manifest's signature, then the file's SHA-256 in it
+```
+
+With every file of the release downloaded beside it, `release verify manifest.json --all` checks them all. To check without trusting the binary you're checking, use openssl and [`docs/release.pub`](docs/release.pub) from a checkout you trust ([Verifying a release by hand](docs/RELEASING.md#verifying-a-release-by-hand)):
+
+```sh
+base64 -d manifest.json.sig > sig.bin
+openssl pkeyutl -verify -pubin -inkey docs/release.pub -rawin -in manifest.json -sigfile sig.bin
+sha256sum swbctl-linux-amd64; jq -r '.assets["swbctl-linux-amd64"].sha256' manifest.json   # the same hash twice
+```
+
+### 3. Put it on your PATH
+
+```sh
+install -Dm755 swbctl-linux-amd64 ~/.local/bin/swbctl
+```
+
+From then on, `swbctl self-update` keeps it current ([Updates and signing](#updates-and-signing)).
+
+## Quick start
+
+On any computer with `swbctl`, run the wizard and answer a few questions:
+
+```sh
+swbctl setup
+```
 
 <img src="docs/images/readme/setup-checklist.png" width="100%" alt="swbctl setup in a terminal, part way through setting up a server on the computer atlas: Connecting over SSH, Copying the setup, Checking the system (Linux, x86_64), Docker, Docker access, Tailscale (on the tailnet as atlas) and Staying up after logout are ticked, Installing Switchboard is running, and two steps are still to go">
 
-`swbctl setup` sets a server up on this computer, or on another one over SSH with your own keys. A short wizard asks what to set up, which computer and who should reach it, then shows the same thing as one command line for next time. Then it does the work and ticks each step off: git, Docker, Docker access, your private network, staying up after logout, the `switchboard` service. It asks for your sudo password only when it needs one and never keeps it. If it stops, the same command picks up where it left off.
+It asks what to set up, on which computer and who should reach it, then shows the same thing as one command line for next time. Then it does the work and ticks each step off: git, Docker, Docker access, your private network, staying up after logout, and the `switchboard` service. It asks for your sudo password only when it needs one and never keeps it. If it stops, the same command picks up where it left off.
 
 <details>
 <summary><b>The whole wizard, screen by screen</b></summary>
@@ -101,15 +164,43 @@ Everything below lives on the server. The first two parts are `swbctl`, from thi
 
 </details>
 
-### A home menu, and plain output for scripts
+The same without questions, on the computer that should be the server:
+
+```sh
+swbctl setup server --here                          # this computer only (127.0.0.1:7777)
+swbctl setup server --here --network tailscale      # or on your tailnet
+```
+
+Or from your own computer, over SSH with your own keys (`user@host`, or a name from your SSH config):
+
+```sh
+swbctl setup server atlas --network tailscale
+```
+
+The setup installs what's missing, puts `swbctl` in `~/.local/bin`, runs `swbctl serve` as the systemd user service `switchboard`, and makes it reachable on the network you chose and nothing else. When the server must join your tailnet, it shows the sign-in link and a QR code. Details: [Install](docs/site/getting-started/install.md) · [`swbctl setup`](docs/site/reference/swbctl.md#setting-up).
+
+**A first project** from the terminal:
+
+```sh
+export SB_ADDR=https://atlas.your-tailnet.ts.net             # the address the setup printed
+swbctl provider add myserver http://localhost:8000/v1        # or: provider add <name> --kind anthropic|openai|google|openrouter
+swbctl models --test <model-id>                              # checks tool calling and vision
+swbctl project create myproj --repo api=https://github.com/me/api.git
+swbctl send <main-chat-id> --wait "Add rate limiting to the API, with tests"
+swbctl watch <project-id>                                    # live activity
+```
+
+A key is asked for without echo on a terminal, or read from stdin with `--key-stdin`, so it stays out of your shell history. Then open the same server in the app: [First project](docs/site/getting-started/first-project.md) · [First chat](docs/site/getting-started/first-chat.md).
+
+### In the terminal
 
 <img src="docs/images/readme/home-menu.png" width="100%" alt="swbctl on its own: Switchboard at http://127.0.0.1:7777, running 1.0.0-rc.1, 2 of 3 machines online, and a menu: Chats, Set up a server, Add a machine, Update the server, Help">
 
-Run `swbctl` on its own and it opens the setup wizard on a new computer, or this menu once a server answers. Every other command is plain text, so it pipes and greps:
+Run `swbctl` on its own and it opens the setup wizard on a new computer, or this menu once a server answers. Every other command prints plain text, so it pipes and greps:
 
 <img src="docs/images/readme/cli.png" width="100%" alt="A terminal: swbctl machine list shows this machine and atlas online and orion offline, with their chat slots, atlas's gpu label and its build; swbctl chats lists the Harbor Lights project's chats; swbctl automation preview shows the next three weekday 09:00 runs in Europe/Lisbon">
 
-For scripts and the apps, `--json` on the setup, `server update` and `release fetch` prints one event per line ([setup protocol](docs/site/reference/setup-protocol.md)), and `version --json` the build, its API levels and the release keys it trusts:
+For scripts and the apps, `--json` on `setup`, `server update` and `release fetch` prints one event per line ([setup protocol](docs/site/reference/setup-protocol.md)), and `version --json` prints the build, its API levels and the release keys it trusts:
 
 ```console
 $ swbctl version --json
@@ -124,271 +215,65 @@ $ swbctl setup server atlas --network tailscale --json --yes
 {"type":"done"}
 ```
 
-### Small models, big help
+## Networks
 
-<img src="docs/images/advisor.webp" width="100%" alt="An agent running qwen3-coder-30b on a gpu-box vLLM: two failed WebKit test runs, then a card 'Consulted the advisor: stuck' with Claude Opus's answer about Safari autofill, then the fix and a passing test run">
-
-Local models handle most coding work well. Where they struggle is getting unstuck. That's what the **advisor** is for: when an agent writes a plan, fails the same way twice or starts going in circles, it asks a stronger model of your choice for a second opinion.
-
-The advisor doesn't just take the agent's word for what went wrong. Switchboard writes up what actually happened, with the commands, the errors and the changes so far, and the advisor answers in a few lines. The answer shows up in the chat as a card.
-
-In the picture, a 30B Qwen on a home GPU can't work out why a coupon field breaks only in Safari. One question to Claude Opus, six seconds later it has the answer, and it fixes the bug, adds a test and opens the PR. You pay frontier prices for a few short questions, and your own hardware does the rest.
-
-<table>
-<tr>
-<td width="55%"><img src="docs/images/chat.webp" alt="A coordinator chat with three agent cards on different models, two reported back, and two draft pull request cards"></td>
-<td valign="middle">
-
-### One message, a whole team
-Tell the coordinator what you want. It checks the project's memory, writes a plan and starts agents to do the work, each on the model you picked for that kind of job. Their reports come back to the same chat, and you can open any agent to talk to it directly.
-
-</td>
-</tr>
-<tr>
-<td valign="middle">
-
-### Everything at a glance
-See who's working, who needs you and what finished today. Task progress, machines with live CPU and memory, automations, pull requests with their checks, and what today cost. For all your projects, or just one.
-
-</td>
-<td width="55%"><img src="docs/images/dashboard.webp" alt="The Dashboard: status tiles, agents at work, needs you, tasks in flight, machines, automations, pull requests and today's usage"></td>
-</tr>
-</table>
-
-### Your team in your pocket
-
-<img src="docs/images/android.webp" width="100%" alt="Three Android screens: the project drawer with agents and their states, a coordinator chat with agent cards, and draft pull request cards with the coordinator's summary">
-
-The [Android app](https://github.com/Sh1d0w/switchboard-android) has the same chats, Dashboard, inbox, memory and settings as the desktop app. It talks to the same server, so there's nothing to sync. You get a notification when an agent needs you, and you can answer by voice.
-
-### Design together on a canvas
-
-<img src="docs/images/canvas.webp" width="100%" alt="A design canvas open in the app: a coffee shop's landing page, product page and mobile checkout side by side with numbered regions; the comment tool is on, and a comment pop-up sits right above the hero buttons with the comment being written, while a numbered pin marks a part commented on before">
-
-Ask for a landing page or an app screen, and an agent lays out a few directions side by side at real size. Pick the comment tool, click the part you want changed, and write your comment in the pop-up right above it: Enter sends it to the agent's chat at once, and a numbered pin marks the spot. Comment on as many parts as you like, one message each. The agent updates the same canvas, so every round of feedback stays in one place, with every version kept.
-
-<table>
-<tr>
-<td width="50%" valign="top">
-<img src="docs/images/machines.webp" alt="Settings, Machines: this machine, a GPU box, a laptop being removed once idle, and an offline NAS, each with capacity bars">
-
-#### All your machines, one pool
-Add any Linux box with Docker. New chats go to the machine with the most room. Labels send GPU work to the GPU box, and a machine you take out finishes its chats first.
-
-</td>
-<td width="50%" valign="top">
-<img src="docs/images/models.webp" alt="Settings, Models: providers with their models, capability tags, context and prices, the advisor and memory search">
-
-#### Every model you have
-Add a provider once. Switchboard tests each model for tool calling and vision and keeps track of what it costs. If one hits a rate limit, a fallback model takes over.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-<img src="docs/images/review.webp" alt="The Changes panel: a diff with an inline review comment being written, and a resolved thread">
-
-#### Review like on GitHub
-Every chat's branch has a Changes view with the diff. Comment on lines, send the review, and the agent answers each comment.
-
-</td>
-<td valign="top">
-<img src="docs/images/skills.webp" alt="The skills list: bootstrap, code-review and design-canvas">
-
-#### Skills the whole team shares
-Write down once how something is done (`/code-review`, `/release`) and every agent can use it, on any model. Agents suggest new skills from what they learn, and you approve them.
-
-</td>
-</tr>
-</table>
-
-### And the rest
-
-<table>
-<tr>
-<td width="33%" valign="top">
-
-**🧠 Project memory**<br>
-Rules you write in `RULES.md` reach every agent. Facts and a work log come back when your message is about them. It's all plain markdown, with git history.
-
-</td>
-<td width="33%" valign="top">
-
-**⏰ Automations**<br>
-“Every weekday at 9, triage new issues.” Scheduled runs you approve, each with its own container, the project's memory and its skills.
-
-</td>
-<td width="33%" valign="top">
-
-**🧰 Connected tools**<br>
-Jira, Linear, Sentry or any MCP server, with OAuth sign-in. Turn one on for every project or just one. Sign-ins stay on the server.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-**🔎 Web search**<br>
-A built-in SearXNG, or your own. Each project's network rules apply.
-
-</td>
-<td valign="top">
-
-**🛡️ Sandboxed by default**<br>
-Containers have no network of their own. Model calls, tools and the web all go through the server, which adds the keys and applies the project's rules.
-
-</td>
-<td valign="top">
-
-**📥 Needs you**<br>
-Questions, push approvals and skill suggestions land in one inbox, on the desktop and as phone notifications.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-**🧹 Cleans up after itself**<br>
-Finished chats free their containers and disk. Work that wasn't saved is kept and flagged, never quietly deleted.
-
-</td>
-<td valign="top">
-
-**💾 Backups and export**<br>
-Encrypted backups to any S3 store, and restore. Export any chat as JSON Lines, with secrets masked.
-
-</td>
-<td valign="top">
-
-**⌨️ Keyboard first**<br>
-Ctrl+K picks a model, Ctrl+Shift+H opens the Dashboard, `/` runs a skill, and F1 shows the rest. The app follows your Omarchy theme as it changes.
-
-</td>
-</tr>
-</table>
-
-## Install
-
-**You need:** a Linux box with systemd for the server (x86-64 or arm64; the setup installs Docker, git and the rest) · a model: your own OpenAI-compatible endpoint, or an Anthropic, OpenAI, Google or OpenRouter key.
-
-**With the desktop app** (Arch Linux or [Omarchy](https://omarchy.org)), there is nothing to do here: install the [app](https://github.com/Sh1d0w/switchboard), and on first launch it gets the `swbctl` release it pins and sets the server up for you, on this computer or on another one over SSH. The rest of this section, and the [Quick start](#quick-start), are the same from a terminal.
-
-### 1. Download swbctl
-
-Every [release](https://github.com/Sh1d0w/switchboard-core/releases) has `swbctl-linux-amd64` and `swbctl-linux-arm64`, static binaries, and a `manifest.json` signed with the project's release key (`manifest.json.sig`). The first release is **v1.0.0**, and the release candidate **v1.0.0-rc.1** comes before it (v0.1.0 is only the tag the versions count from: no release is built for it).
-
-While this repository is private, download with the [GitHub CLI](https://cli.github.com) signed in to an account that can read it:
-
-```sh
-gh release download -R Sh1d0w/switchboard-core -p 'swbctl-linux-amd64' -p 'manifest.json*'   # the latest release
-gh release download v1.0.0-rc.1 -R Sh1d0w/switchboard-core -p 'swbctl-linux-amd64' -p 'manifest.json*'   # a release candidate, by its tag
-```
-
-"Latest" skips pre-releases, so until v1.0.0 is out, name the release candidate's tag. Once the repository is public, `curl` works too:
-
-```sh
-curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/swbctl-linux-amd64
-curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/manifest.json
-curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/manifest.json.sig
-```
-
-### 2. Check its signature
-
-`manifest.json` lists the release's version, commit, client API levels and every file's SHA-256 and size; `manifest.json.sig` is its Ed25519 signature. swbctl carries the release public keys (`swbctl version --json` lists them) and checks everything it downloads against them, `self-update` and `server update` included.
-
-```sh
-chmod +x swbctl-linux-amd64
-./swbctl-linux-amd64 release verify swbctl-linux-amd64   # the manifest's signature, then the file's SHA-256 in it
-```
-
-With every file of the release downloaded beside it, `release verify manifest.json --all` checks them all.
-
-To check without trusting the binary you're checking, use openssl and the public key in a checkout you trust, [`docs/release.pub`](docs/RELEASING.md#verifying-a-release-by-hand):
-
-```sh
-base64 -d manifest.json.sig > sig.bin
-openssl pkeyutl -verify -pubin -inkey docs/release.pub -rawin -in manifest.json -sigfile sig.bin
-sha256sum swbctl-linux-amd64; jq -r '.assets["swbctl-linux-amd64"].sha256' manifest.json   # the same hash twice
-```
-
-### 3. Put it on your PATH, and keep it current
-
-```sh
-install -Dm755 swbctl-linux-amd64 ~/.local/bin/swbctl
-swbctl self-update                     # later: the latest signed release, the old one kept as swbctl.old
-swbctl self-update --to 1.0.0-rc.2     # or a release candidate, by its version
-```
-
-`swbctl self-update` and `swbctl release fetch` download with a token while the repository is private: `SB_GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token` (sent to GitHub's API only). `swbctl server update` puts this swbctl's release on a running server and restarts it ([Update the server and app](docs/site/how-to/update.md)).
-
-## Quick start
-
-On any computer with `swbctl`, run the wizard and answer a few questions:
-
-```sh
-swbctl setup
-```
-
-It shows the command line for what you chose, so next time (or in a script) you can skip the questions. On the computer that should be the server:
-
-```sh
-swbctl setup server --here                          # this computer only (127.0.0.1:7777)
-swbctl setup server --here --network tailscale      # or on your tailnet
-```
-
-Or from your own computer, over SSH with your own keys (`user@host`, or a name from your SSH config):
-
-```sh
-swbctl setup server atlas --network tailscale
-```
-
-The setup installs what's missing, puts `swbctl` in `~/.local/bin`, runs `swbctl serve` as the systemd user service `switchboard`, and makes it reachable on the network you chose, and on nothing else. The server has no accounts or passwords: **being on your private mesh is what lets you in**, so it's never exposed to your LAN or the internet.
+The server refuses to listen anywhere but loopback and a private mesh interface. Pick the network with `--network`, or in the wizard:
 
 | Network | `--network` | You connect to |
 |---|---|---|
-| **Tailscale** | `tailscale` | `https://<server>.<tailnet>.ts.net` |
-| **Headscale** | `headscale --login-server https://headscale.example.com` | `https://<server>.<your domain>` |
-| **Other mesh**: WireGuard, NetBird, ZeroTier, Nebula | `mesh --iface wg0` (`wt0`, `zt…`, `nebula1`) | `http://<mesh address>:7777` |
-| **SSH tunnel** | `local` | `http://127.0.0.1:7778` through `ssh -L` |
+| **Tailscale** | `tailscale` | `https://<server>.<tailnet>.ts.net`, through `tailscale serve` |
+| **Headscale** | `headscale --login-server https://headscale.example.com` | `https://<server>.<your domain>`, or `http://<mesh address>:7777` |
+| **Another mesh**: WireGuard, NetBird, ZeroTier, Nebula | `mesh --iface wg0` (`wt0`, `zt…`, `nebula1`) | `http://<mesh address>:7777` |
+| **This computer only** | `local` | `http://127.0.0.1:7777`, or from elsewhere through `ssh -L` |
 
-It asks for your sudo password only if it needs one (never kept, and never a flag: `--sudo-stdin` reads it from stdin), and shows a link and a QR code when the server must join your tailnet. It refuses a Tailscale Funnel and any interface that isn't a private mesh. Details: [Install](docs/site/getting-started/install.md) · [Choose the server's network](docs/site/how-to/networks.md) · [`swbctl setup`](docs/site/reference/swbctl.md#setting-up).
+A mesh listener is allowed only on an interface that can carry nothing but the mesh (a WireGuard or tun/tap device with no public address and no internet routes), and it's checked again every 30 seconds. The setup refuses a Tailscale Funnel. A plain LAN without a VPN, and a proxy facing the LAN or the internet, are not supported, on purpose. Details: [Choose the server's network](docs/site/how-to/networks.md).
 
-**Add machines.** Any other Linux box with Docker can run chats for the server:
+## Machines
 
-```sh
-export SB_ADDR=https://atlas.your-tailnet.ts.net
-swbctl setup machine orion --name orion     # adds it on the server, then sets it up over SSH
-```
-
-Chats then spread to whichever machine has room. Check the server from anywhere on the mesh with `curl https://<server>.<tailnet>.ts.net/api/v1/health`.
-
-**A first project** from the terminal:
+Any other Linux computer with Docker can run chats for the server:
 
 ```sh
-swbctl provider add myserver http://localhost:8000/v1        # or: provider add <name> --kind anthropic|openai|google|openrouter
-swbctl models --test <model-id>                              # checks tool calling and vision
-swbctl project create myproj --repo api=https://github.com/me/api.git
-swbctl send <main-chat-id> --wait "Add rate limiting to the API, with tests"
-swbctl watch <project-id>                                    # live activity
+swbctl setup machine orion --name orion     # adds it on the server at SB_ADDR, then sets it up over SSH
+swbctl machine list                         # every machine, online or not, with its chats and build
 ```
 
-A key is asked for without echo on a terminal, or read from stdin with `--key-stdin`, so it stays out of your shell history. Then open the same server in the apps: [First project](docs/site/getting-started/first-project.md) · [First chat](docs/site/getting-started/first-chat.md).
+New chats go to the machine with the most room, and a chat then stays on its home machine. Labels send the work that needs a GPU to the GPU box, and a machine you drain finishes its chats first. Images are built once, on the server; machines pull them from its registry by digest, so only the layers they lack travel. Details: [Add machines](docs/site/how-to/add-machines.md) · [Placement](docs/site/concepts/placement.md).
+
+## Updates and signing
+
+Releases are built and signed only by the release workflow. `swbctl` checks every release it downloads against the release's signed manifest, with the public keys built into it:
+
+```sh
+swbctl self-update                     # this swbctl to the latest signed release, the old one kept as swbctl.old
+swbctl self-update --to 1.0.0-rc.2     # or a release candidate, by its version
+swbctl server update                   # put this swbctl's release on the running server and restart it
+```
+
+The server checks the signature again before it swaps the new build in, and keeps the build before it to go back to. **Machines follow on their own:** a machine whose build differs from the server's downloads the server's binary, checks its signature and restarts into it. While the repository is private, `self-update` and `release fetch` download with a token: `SB_GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token` (sent to GitHub's API only). Details: [Update the server and app](docs/site/how-to/update.md) · [Releasing, signing and rotating the key](docs/RELEASING.md).
+
+## The API and the client contract
+
+Every client uses the same API: REST under `/api/v1`, plus one live event stream (server-sent events) that carries everything that happens, so a chat started on one device is on all of them. Machines have their own, `/machine/v1`.
+
+- [REST API](docs/site/reference/rest-api.md) and [events](docs/site/reference/events.md): every route and every event type.
+- [Client contract](docs/site/reference/client-contract.md): what every client may rely on, and what it must do.
+- [Versions and compatibility](docs/site/reference/versions.md) and [`compat.json`](docs/site/reference/compat.json): the client API range (`api_min`..`api`, in `/health` and `/whoami`), and how a client and a server tell whether they can talk. A test keeps the code, `compat.json` and the documented keys equal.
 
 ## Clients
 
-All clients use the same REST + live-events API, so a chat started on one is on all of them. Point each at the server's address from the network table (on the phone, with your mesh's VPN app on).
+<img src="docs/images/hero.webp" width="400" align="right" alt="The Switchboard desktop app with a coordinator chat and three agents reporting back with draft pull requests; in front, the Android app's Dashboard">
 
-| | |
-|---|---|
-| **[Desktop app](https://github.com/Sh1d0w/switchboard)** | Qt 6, for Arch Linux and [Omarchy](https://omarchy.org). Chats, the Dashboard, reviews, canvases, memory, skills and settings. On first launch it sets the server up for you, on this computer or over SSH, with the `swbctl` release it pins. |
-| **[Android app](https://github.com/Sh1d0w/switchboard-android)** | The same chats, Dashboard, inbox, memory and settings, with notifications when an agent needs you and answers by voice. |
-| **`swbctl`** | This repository: the setup, the server, pool machines, and every command above. |
+- **[The desktop app](https://github.com/Sh1d0w/switchboard)**, Qt 6, for Arch Linux and [Omarchy](https://omarchy.org): chats, the Dashboard, reviews, canvases, memory, skills and settings. On first launch it sets the server up for you, with the `swbctl` release it pins.
+- **An Android app**, with the same chats, Dashboard, inbox and settings, and a notification when an agent needs you.
+- **`swbctl`**, from this repository.
 
-What every client may rely on is the [client contract](docs/site/reference/client-contract.md); [versions and compatibility](docs/site/reference/versions.md) say how a client and a server tell whether they can talk.
+The apps pair with a server by its client API level, not by its version.
+
+<br clear="right">
 
 ## Commands
 
-`swbctl` talks to the server at `SB_ADDR` (default `http://127.0.0.1:7777`). With no command, on a terminal, it opens the setup wizard, or the home menu once a server is known. `swbctl help` lists every command with its main flags, and `swbctl <command> -h` prints that command's part of it (`setup`, `serve`, `restore`, `backup-reset`, `network check` and `machine serve|check|uninstall` print all of their flags); the [swbctl reference](docs/site/reference/swbctl.md) explains them.
+`swbctl` talks to the server at `SB_ADDR` (default `http://127.0.0.1:7777`). `swbctl help` lists every command with its main flags, and `swbctl <command> -h` prints that command's part; the [swbctl reference](docs/site/reference/swbctl.md) explains them all.
 
 | | |
 |---|---|
@@ -406,85 +291,33 @@ What every client may rely on is the [client contract](docs/site/reference/clien
 
 Exit codes: 0 done, 1 failed, 2 a usage error or a missing answer, 3 removed from the pool (`machine serve`), 10 needs sudo (setup), 130 interrupted.
 
-## How it works
+## Build and test
 
-```mermaid
-flowchart LR
-    subgraph you["Your devices"]
-        D["Desktop app"]
-        A["Android app"]
-        C["swbctl"]
-    end
-    subgraph server["swbctl serve · your server"]
-        API["REST + live events"]
-        GW["Model gateway<br/>(adds the keys)"]
-        EG["Egress proxy<br/>(network policy)"]
-        DB[("SQLite<br/>projects, chats,<br/>memory, artifacts")]
-    end
-    subgraph pool["Machines"]
-        K1["Chat container<br/>coordinator"]
-        K2["Chat container<br/>agent · branch A"]
-        K3["Chat container<br/>agent · branch B"]
-    end
-    M["Models<br/>local or hosted"]
-    you -- "private mesh" --> API
-    API --- DB
-    K1 & K2 & K3 -- "unix sockets only" --> GW & EG
-    GW --> M
-```
-
-- **The server, `swbctl serve`** (Go), holds projects, chats, memory, keys and the image registry. It's the only thing your devices talk to.
-- **Every chat is a container** started with `--network none`, on its own git branch, running [OpenCode](https://opencode.ai) under Switchboard's runner. It reaches the model, the web and its tools only through the server's sockets.
-- **Machines** pull the project's image from the server and run chats. The server decides where each chat runs and keeps it there.
-- **Clients** use one REST + SSE API: the Qt 6 [desktop app](https://github.com/Sh1d0w/switchboard), the [Android app](https://github.com/Sh1d0w/switchboard-android) and `swbctl`.
-
-<details>
-<summary><b>Repository layout</b></summary>
-
-<br>
-
-| Path | What's there |
-|---|---|
-| `cmd/swbctl`, `internal/cli`, `internal/daemon` | the one binary: the server (`swbctl serve`), a pool machine (`swbctl machine serve`) and the CLI |
-| `internal/core`, `internal/store`, `internal/api` | the Go control plane |
-| `internal/core/prompts/` | the instructions every coordinator and agent gets |
-| `internal/machine` | a pool machine: it runs chats for its control plane and follows its build |
-| `internal/setup`, `internal/ui` | `swbctl setup` (the engine, and its terminal, plain and JSON views); `setup-host.sh` runs on the computer being set up |
-| `internal/release` | versions, signed manifests, downloads and self-replacement |
-| `runner/` | what runs inside every chat container (no npm dependencies) |
-| `images/base/` | the base image; each project adds its own bootstrap layer |
-| `scripts/` | the build version (`version.sh`), the next release (`next-version.sh`), end-to-end smoke tests |
-| `.github/workflows/` | CI and the release (by hand: Actions → Release) |
-| `docs/site/` | the documentation: concepts, how-tos, the API, the client contract and the [feature inventory](docs/site/reference/features.md) for every client |
-
-</details>
-
-## Build from source
-
-Requirements: Go (the version in [`go.mod`](go.mod)), git with the full history and tags (the version comes from them), Docker with buildx to run the server.
+You need Go 1.26 or newer (`go.mod` names the toolchain `go1.27.4`, which `go` fetches and builds with unless `GOTOOLCHAIN=local`), git with the full history and tags (the version comes from them), and Docker with buildx to run the server.
 
 ```sh
 git clone https://github.com/Sh1d0w/switchboard-core && cd switchboard-core
 make build       # bin/swbctl, stamped with its version (make version prints it)
-make start       # run `swbctl serve` in the background on 127.0.0.1:7777; make stop, status, logs
+make start       # run swbctl serve in the background on 127.0.0.1:7777; make stop, status, logs
+make test        # go vet (also -tags notui), go test ./... and the scripts' tests
 make dist ARCH=arm64                                       # dist/swbctl-linux-arm64, static, as a release builds it
 swbctl setup server box --binary dist/swbctl-linux-arm64   # a development build sets up another CPU with it
 ```
 
-`make help` lists everything. To reach a development server from other devices: `tailscale serve --bg 7777`, then `make restart PUBLIC_URL=https://<machine>.<tailnet>.ts.net`.
+`make help` lists everything. CI runs the same checks as `make test`, plus shellcheck and the setup tests under dash, busybox ash and bash. `scripts/smoke.sh [endpoint]` checks a whole install end to end against a real model, and [docs/TESTING.md](docs/TESTING.md) walks through it by hand. To reach a development server from your other devices: `tailscale serve --bg 7777`, then `make restart PUBLIC_URL=https://<machine>.<tailnet>.ts.net`.
 
-**Tests.** `make test` runs `go vet` (also with `-tags notui`), `go test ./...` and the scripts' tests; CI runs them too, with shellcheck and the setup tests under dash, busybox ash and bash. `scripts/smoke.sh [endpoint]` checks a whole install end to end against a real model, and [docs/TESTING.md](docs/TESTING.md) walks through it by hand.
+## Releases
 
-**Releases** are cut only by the Release workflow (Actions → Release), which picks the version from the conventional-commit subjects, builds both CPUs, signs the manifest and publishes it. How releases are cut, signed and rotated: [docs/RELEASING.md](docs/RELEASING.md).
+Releases are cut only by the Release workflow (**Actions → Release**), never by tagging by hand. It picks the next SemVer version from the conventional-commit subjects (`feat:`, `fix:`, `feat!:`…), builds both CPUs, writes and signs the manifest, and publishes the release with its notes. A build between releases has a development version, such as `1.0.1-dev.5+g1a2b3c4`. How releases are cut and signed, and how the key is rotated: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Documentation
 
 | | |
 |---|---|
 | **Start here** | [What is Switchboard?](docs/site/getting-started/what-is-switchboard.md) · [Install](docs/site/getting-started/install.md) · [First project](docs/site/getting-started/first-project.md) · [First chat](docs/site/getting-started/first-chat.md) |
-| **Concepts** | [Projects and agents](docs/site/concepts/projects-and-agents.md) · [Memory](docs/site/concepts/memory.md) · [Dashboard](docs/site/concepts/dashboard.md) · [Done, archive and retention](docs/site/concepts/done-archive-retention.md) |
+| **Concepts** | [Projects and agents](docs/site/concepts/projects-and-agents.md) · [Containers](docs/site/concepts/containers.md) · [Security model](docs/site/concepts/security-model.md) · [Memory](docs/site/concepts/memory.md) · [Done, archive and retention](docs/site/concepts/done-archive-retention.md) |
 | **Reference** | [swbctl](docs/site/reference/swbctl.md) · [REST API](docs/site/reference/rest-api.md) · [Client contract](docs/site/reference/client-contract.md) · [Versions and compatibility](docs/site/reference/versions.md) · [Setup protocol](docs/site/reference/setup-protocol.md) · [Feature inventory](docs/site/reference/features.md) · [Agent tools](docs/site/reference/agent-tools.md) |
-| **Operations** | [Networks](docs/site/how-to/networks.md) · [Update](docs/site/how-to/update.md) · [Backups and recovery](docs/disaster-recovery.md) · [Testing by hand](docs/TESTING.md) · [Build notes and known gaps](docs/STATUS.md) |
+| **Operations** | [Networks](docs/site/how-to/networks.md) · [Machines](docs/site/how-to/add-machines.md) · [Update](docs/site/how-to/update.md) · [Backups and restore](docs/site/how-to/backup-restore.md) · [Disaster recovery](docs/disaster-recovery.md) · [Testing by hand](docs/TESTING.md) · [Build notes and known gaps](docs/STATUS.md) |
 | **Contributing** | [Agent and contributor rules](AGENTS.md) · [Keeping the docs current](docs/site/contributing/docs.md) · [Dependencies](docs/site/contributing/dependencies.md) · [Releasing](docs/RELEASING.md) |
 
 ## License
@@ -495,6 +328,6 @@ Switchboard is released under the [MIT License](LICENSE).
 
 <br>
 
-**If Switchboard saves you a few hours, a ⭐ helps others find it,<br>and [sponsoring](https://github.com/sponsors/Sh1d0w) keeps it going.**
+**If Switchboard saves you a few hours, a star helps others find it,<br>and [sponsoring](https://github.com/sponsors/Sh1d0w) keeps it going.**
 
 </div>

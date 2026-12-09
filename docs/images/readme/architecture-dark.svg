@@ -1,0 +1,231 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1000" viewBox="0 0 1200 1000" role="img" aria-labelledby="t d">
+<title id="t">Switchboard architecture</title>
+<desc id="d">Clients (the desktop app, the Android app and swbctl) and machines reach the control plane, swbctl serve, only over your private mesh: Tailscale, Headscale, WireGuard, NetBird, ZeroTier, Nebula, or this computer only through an SSH tunnel. The control plane holds the API, the engine, the SQLite store and vault, the model gateway, the image registry, signed updates, backups, web search and connected tools. Machines run each chat, the coordinator and every agent, in its own Docker container with no network, talking to the server through three sockets. Model providers, git hosts, S3 storage and the public internet sit outside the mesh.</desc>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;fill:#e6edf3}
+.m{font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace}
+.h1{font-size:26px;font-weight:700;letter-spacing:-.2px}
+.kick{font-size:13px;font-weight:700;letter-spacing:1.6px}
+.h2{font-size:18px;font-weight:700}
+.h3{font-size:16px;font-weight:700}
+.b{font-size:14.5px}
+.s{font-size:14px}
+.xs{font-size:13px}
+.mu{fill:#9198a1}
+.fa{fill:#6e7681}
+.panel{fill:#161b22;stroke:#30363d;stroke-width:1}
+.panel2{fill:#1b2130;stroke:#30363d;stroke-width:1}
+.t-blue{fill:#7aa2f7}
+.box-blue{fill:#7aa2f7;fill-opacity:0.1;stroke:#7aa2f7;stroke-opacity:.55;stroke-width:1.2}
+.chip-blue{fill:#7aa2f7;fill-opacity:0.18;stroke:#7aa2f7;stroke-opacity:.45;stroke-width:1}
+.dash-blue{fill:#7aa2f7;fill-opacity:0.045;stroke:#7aa2f7;stroke-opacity:.7;stroke-width:1.5;stroke-dasharray:7 6}
+.ln-blue{fill:none;stroke:#7aa2f7;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.lnd-blue{fill:none;stroke:#7aa2f7;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2 6}
+.dot-blue{fill:#7aa2f7}
+.ic-blue{fill:none;stroke:#7aa2f7;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.t-purple{fill:#bb9af7}
+.box-purple{fill:#bb9af7;fill-opacity:0.1;stroke:#bb9af7;stroke-opacity:.55;stroke-width:1.2}
+.chip-purple{fill:#bb9af7;fill-opacity:0.18;stroke:#bb9af7;stroke-opacity:.45;stroke-width:1}
+.dash-purple{fill:#bb9af7;fill-opacity:0.045;stroke:#bb9af7;stroke-opacity:.7;stroke-width:1.5;stroke-dasharray:7 6}
+.ln-purple{fill:none;stroke:#bb9af7;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.lnd-purple{fill:none;stroke:#bb9af7;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2 6}
+.dot-purple{fill:#bb9af7}
+.ic-purple{fill:none;stroke:#bb9af7;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.t-teal{fill:#4fd1c5}
+.box-teal{fill:#4fd1c5;fill-opacity:0.1;stroke:#4fd1c5;stroke-opacity:.55;stroke-width:1.2}
+.chip-teal{fill:#4fd1c5;fill-opacity:0.18;stroke:#4fd1c5;stroke-opacity:.45;stroke-width:1}
+.dash-teal{fill:#4fd1c5;fill-opacity:0.045;stroke:#4fd1c5;stroke-opacity:.7;stroke-width:1.5;stroke-dasharray:7 6}
+.ln-teal{fill:none;stroke:#4fd1c5;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.lnd-teal{fill:none;stroke:#4fd1c5;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2 6}
+.dot-teal{fill:#4fd1c5}
+.ic-teal{fill:none;stroke:#4fd1c5;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.t-amber{fill:#e0af68}
+.box-amber{fill:#e0af68;fill-opacity:0.1;stroke:#e0af68;stroke-opacity:.55;stroke-width:1.2}
+.chip-amber{fill:#e0af68;fill-opacity:0.18;stroke:#e0af68;stroke-opacity:.45;stroke-width:1}
+.dash-amber{fill:#e0af68;fill-opacity:0.045;stroke:#e0af68;stroke-opacity:.7;stroke-width:1.5;stroke-dasharray:7 6}
+.ln-amber{fill:none;stroke:#e0af68;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.lnd-amber{fill:none;stroke:#e0af68;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2 6}
+.dot-amber{fill:#e0af68}
+.ic-amber{fill:none;stroke:#e0af68;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.t-pink{fill:#f7768e}
+.box-pink{fill:#f7768e;fill-opacity:0.1;stroke:#f7768e;stroke-opacity:.55;stroke-width:1.2}
+.chip-pink{fill:#f7768e;fill-opacity:0.18;stroke:#f7768e;stroke-opacity:.45;stroke-width:1}
+.dash-pink{fill:#f7768e;fill-opacity:0.045;stroke:#f7768e;stroke-opacity:.7;stroke-width:1.5;stroke-dasharray:7 6}
+.ln-pink{fill:none;stroke:#f7768e;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.lnd-pink{fill:none;stroke:#f7768e;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2 6}
+.dot-pink{fill:#f7768e}
+.ic-pink{fill:none;stroke:#f7768e;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.t-green{fill:#9ece6a}
+.box-green{fill:#9ece6a;fill-opacity:0.1;stroke:#9ece6a;stroke-opacity:.55;stroke-width:1.2}
+.chip-green{fill:#9ece6a;fill-opacity:0.18;stroke:#9ece6a;stroke-opacity:.45;stroke-width:1}
+.dash-green{fill:#9ece6a;fill-opacity:0.045;stroke:#9ece6a;stroke-opacity:.7;stroke-width:1.5;stroke-dasharray:7 6}
+.ln-green{fill:none;stroke:#9ece6a;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.lnd-green{fill:none;stroke:#9ece6a;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2 6}
+.dot-green{fill:#9ece6a}
+.ic-green{fill:none;stroke:#9ece6a;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+</style>
+<defs>
+<marker id="ah-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1,1 L9,5 L1,9 z" fill="#7aa2f7"/></marker>
+<marker id="ah-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1,1 L9,5 L1,9 z" fill="#bb9af7"/></marker>
+<marker id="ah-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1,1 L9,5 L1,9 z" fill="#4fd1c5"/></marker>
+<marker id="ah-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1,1 L9,5 L1,9 z" fill="#e0af68"/></marker>
+<marker id="ah-pink" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1,1 L9,5 L1,9 z" fill="#f7768e"/></marker>
+<marker id="ah-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1,1 L9,5 L1,9 z" fill="#9ece6a"/></marker>
+</defs>
+<rect x="0.5" y="0.5" width="1199" height="999" rx="18" fill="#0d1117" stroke="#30363d"/>
+<text class="kick t-purple" x="40" y="48">ARCHITECTURE</text>
+<text class="h1" x="40" y="80">One control plane, your machines, your private mesh</text>
+<rect class="dash-teal" x="24" y="104" width="840" height="872" rx="22"/>
+<g class="ic-teal" transform="translate(44,122)"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></g>
+<text class="h2 t-teal" x="76" y="140">Your private mesh</text>
+<text class="s mu" x="76" y="162">Whoever reaches the server controls it, so only your own mesh (or this computer) can reach it.</text>
+<rect class="chip-teal" x="44" y="178" width="91" height="26" rx="13.0"/>
+<text class="s t-teal" x="89.5" y="195.8" text-anchor="middle">Tailscale</text>
+<rect class="chip-teal" x="143" y="178" width="91" height="26" rx="13.0"/>
+<text class="s t-teal" x="188.5" y="195.8" text-anchor="middle">Headscale</text>
+<rect class="chip-teal" x="242" y="178" width="91" height="26" rx="13.0"/>
+<text class="s t-teal" x="287.5" y="195.8" text-anchor="middle">WireGuard</text>
+<rect class="chip-teal" x="341" y="178" width="76" height="26" rx="13.0"/>
+<text class="s t-teal" x="379.0" y="195.8" text-anchor="middle">NetBird</text>
+<rect class="chip-teal" x="425" y="178" width="83" height="26" rx="13.0"/>
+<text class="s t-teal" x="466.5" y="195.8" text-anchor="middle">ZeroTier</text>
+<rect class="chip-teal" x="516" y="178" width="68" height="26" rx="13.0"/>
+<text class="s t-teal" x="550.0" y="195.8" text-anchor="middle">Nebula</text>
+<text class="s mu" x="598" y="196">or</text>
+<rect class="chip-teal" x="622" y="178" width="98" height="26" rx="13.0"/>
+<text class="s t-teal" x="671.0" y="195.8" text-anchor="middle">SSH tunnel</text>
+<rect class="chip-teal" x="728" y="178" width="98" height="26" rx="13.0"/>
+<text class="s t-teal" x="777.0" y="195.8" text-anchor="middle">Local only</text>
+<rect class="box-blue" x="48.0" y="224" width="253.33333333333334" height="92" rx="14"/>
+<g class="ic-blue" transform="translate(64.0,240)"><rect x="2" y="3" width="20" height="13" rx="2"/><path d="M8 21h8M12 16v5"/></g>
+<text class="h3" x="98.0" y="258">Desktop app</text>
+<text class="s mu" x="64.0" y="284">Qt 6 · Arch Linux, Omarchy</text>
+<text class="s mu" x="64.0" y="303">sets the server up for you</text>
+<rect class="box-blue" x="317.33333333333337" y="224" width="253.33333333333334" height="92" rx="14"/>
+<g class="ic-blue" transform="translate(333.33333333333337,240)"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></g>
+<text class="h3" x="367.33333333333337" y="258">Android app</text>
+<text class="s mu" x="333.33333333333337" y="284">chats, Dashboard, Needs you</text>
+<text class="s mu" x="333.33333333333337" y="303">notifies you when needed</text>
+<rect class="box-blue" x="586.6666666666667" y="224" width="253.33333333333334" height="92" rx="14"/>
+<g class="ic-blue" transform="translate(602.6666666666667,240)"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M6 9l3 3-3 3M12 15h5"/></g>
+<text class="h3 m" x="636.6666666666667" y="258">swbctl</text>
+<text class="s mu" x="602.6666666666667" y="284">CLI, setup wizard, home menu</text>
+<text class="s mu" x="602.6666666666667" y="303">plain text, or --json</text>
+<path class="ln-blue" d="M174.66666666666669,320 L174.66666666666669,378" marker-end="url(#ah-blue)"/>
+<path class="ln-blue" d="M444.00000000000006,320 L444.00000000000006,378" marker-end="url(#ah-blue)"/>
+<path class="ln-blue" d="M713.3333333333334,320 L713.3333333333334,378" marker-end="url(#ah-blue)"/>
+<rect x="311.5" y="337.0" width="265" height="24" rx="12" fill="#0d1117" stroke="#30363d"/>
+<text class="xs mu" x="444.0" y="353.5" text-anchor="middle">REST + live events (SSE) on /api/v1</text>
+<rect class="box-purple" x="48" y="384" width="792" height="292" rx="16"/>
+<g class="ic-purple" transform="translate(66,402)"><rect x="3" y="3" width="18" height="7" rx="1.5"/><rect x="3" y="14" width="18" height="7" rx="1.5"/><path d="M7 6.5h.01M7 17.5h.01"/></g>
+<text class="h2 m t-purple" x="100" y="421">swbctl serve</text>
+<text class="s mu" x="244" y="421">the control plane: one Go binary, on a Linux box you own</text>
+<rect class="panel2" x="64.0" y="444" width="181.0" height="96" rx="11"/>
+<rect x="64.0" y="458" width="3" height="22" rx="1.5" class="dot-purple"/>
+<text class="h3" x="80.0" y="475">API</text>
+<text class="s mu" x="80.0" y="502">REST and SSE events;</text>
+<text class="s mu" x="80.0" y="522">/machine/v1: machines</text>
+<rect class="panel2" x="257.0" y="444" width="181.0" height="96" rx="11"/>
+<rect x="257.0" y="458" width="3" height="22" rx="1.5" class="dot-purple"/>
+<text class="h3" x="273.0" y="475">Engine</text>
+<text class="s mu" x="273.0" y="502">chats, placement,</text>
+<text class="s mu" x="273.0" y="522">tools, agents' mail</text>
+<rect class="panel2" x="450.0" y="444" width="181.0" height="96" rx="11"/>
+<rect x="450.0" y="458" width="3" height="22" rx="1.5" class="dot-purple"/>
+<text class="h3" x="466.0" y="475">Store</text>
+<text class="s mu" x="466.0" y="502">SQLite, secrets vault;</text>
+<text class="s mu" x="466.0" y="522">memory, skills in git</text>
+<rect class="panel2" x="643.0" y="444" width="181.0" height="96" rx="11"/>
+<rect x="643.0" y="458" width="3" height="22" rx="1.5" class="dot-purple"/>
+<text class="h3" x="659.0" y="475">Model gateway</text>
+<text class="s mu" x="659.0" y="502">adds the API keys,</text>
+<text class="s mu" x="659.0" y="522">outside the containers</text>
+<rect class="panel2" x="64.0" y="552" width="181.0" height="96" rx="11"/>
+<rect x="64.0" y="566" width="3" height="22" rx="1.5" class="dot-purple"/>
+<text class="h3" x="80.0" y="583">Image registry</text>
+<text class="s mu" x="80.0" y="610">images built here,</text>
+<text class="s mu" x="80.0" y="630">pulled by digest</text>
+<rect class="panel2" x="257.0" y="552" width="181.0" height="96" rx="11"/>
+<rect x="257.0" y="566" width="3" height="22" rx="1.5" class="dot-purple"/>
+<text class="h3" x="273.0" y="583">Signed updates</text>
+<text class="s mu" x="273.0" y="610">Ed25519 releases;</text>
+<text class="s mu" x="273.0" y="630">machines follow</text>
+<rect class="panel2" x="450.0" y="552" width="181.0" height="96" rx="11"/>
+<rect x="450.0" y="566" width="3" height="22" rx="1.5" class="dot-purple"/>
+<text class="h3" x="466.0" y="583">Search and tools</text>
+<text class="s mu" x="466.0" y="610">SearXNG web search,</text>
+<text class="s mu" x="466.0" y="630">MCP connected tools</text>
+<rect class="panel2" x="643.0" y="552" width="181.0" height="96" rx="11"/>
+<rect x="643.0" y="566" width="3" height="22" rx="1.5" class="dot-purple"/>
+<text class="h3" x="659.0" y="583">Backups</text>
+<text class="s mu" x="659.0" y="610">encrypted, to any S3</text>
+<text class="s mu" x="659.0" y="630">store, and restore</text>
+<path class="ln-amber" d="M242.0,746 L242.0,682" marker-end="url(#ah-amber)"/>
+<path class="ln-amber" d="M646.0,746 L646.0,682" marker-end="url(#ah-amber)"/>
+<rect x="165.5" y="702.0" width="153" height="24" rx="12" fill="#0d1117" stroke="#30363d"/>
+<text class="xs mu" x="242.0" y="718.5" text-anchor="middle">in the same process</text>
+<rect x="487.5" y="702.0" width="317" height="24" rx="12" fill="#0d1117" stroke="#30363d"/>
+<text class="xs mu" x="646.0" y="718.5" text-anchor="middle">dial in: long-poll /machine/v1, pull images</text>
+<rect class="box-amber" x="48.0" y="752" width="388.0" height="200" rx="16"/>
+<g class="ic-amber" transform="translate(64.0,767)"><path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></g>
+<text class="h3" x="98.0" y="786">This machine</text>
+<text class="xs mu" x="64.0" y="810">the server's own computer, run by swbctl serve</text>
+<rect class="panel2" x="64.0" y="826" width="172.0" height="80" rx="10"/>
+<text class="xs fa" x="76.0" y="848">CHAT CONTAINER</text>
+<text class="h3 t-amber" x="76.0" y="870">coordinator</text>
+<text class="xs mu" x="76.0" y="892">lean: no checkout</text>
+<rect class="panel2" x="248.0" y="826" width="172.0" height="80" rx="10"/>
+<text class="xs fa" x="260.0" y="848">CHAT CONTAINER</text>
+<text class="h3 t-amber" x="260.0" y="870">agent</text>
+<text class="xs mu" x="260.0" y="892">branch sb/&lt;agent id&gt;</text>
+<text class="xs mu" x="64.0" y="934">--network none · OpenCode + runner · 3 sockets out</text>
+<rect class="box-amber" x="452.0" y="752" width="388.0" height="200" rx="16"/>
+<g class="ic-amber" transform="translate(468.0,767)"><path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></g>
+<text class="h3" x="502.0" y="786">More machines</text>
+<text class="xs mu" x="468.0" y="810">swbctl machine serve · any Linux box with Docker</text>
+<rect class="panel2" x="468.0" y="826" width="172.0" height="80" rx="10"/>
+<text class="xs fa" x="480.0" y="848">CHAT CONTAINER</text>
+<text class="h3 t-amber" x="480.0" y="870">agent</text>
+<text class="xs mu" x="480.0" y="892">branch sb/&lt;agent id&gt;</text>
+<rect class="panel2" x="652.0" y="826" width="172.0" height="80" rx="10"/>
+<text class="xs fa" x="664.0" y="848">CHAT CONTAINER</text>
+<text class="h3 t-amber" x="664.0" y="870">agent</text>
+<text class="xs mu" x="664.0" y="892">branch sb/&lt;agent id&gt;</text>
+<text class="xs mu" x="468.0" y="934">--network none · OpenCode + runner · 3 sockets out</text>
+<text class="h2 mu" x="892" y="140">Outside the mesh</text>
+<text class="s mu" x="892" y="162">Only the server, and the egress proxy,</text>
+<text class="s mu" x="892" y="180">talk to these.</text>
+<rect class="box-green" x="892" y="224" width="284" height="92" rx="14"/>
+<g class="ic-green" transform="translate(908,240)"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="9" r="2.5"/><path d="M6 8.5v7M18 11.5c0 4-6 3-11 5"/></g>
+<text class="h3" x="942" y="258">GitHub · GitLab</text>
+<text class="s mu" x="908" y="284">clones; pushes and pull requests</text>
+<text class="s mu" x="908" y="303">only with your OK</text>
+<rect class="box-pink" x="892" y="352" width="284" height="212" rx="14"/>
+<g class="ic-pink" transform="translate(908,368)"><path d="M7 18h10a4 4 0 0 0 .5-8 6 6 0 0 0-11.5 1.5A3.3 3.3 0 0 0 7 18z"/></g>
+<text class="h3" x="942" y="386">Model providers</text>
+<rect class="chip-pink" x="908" y="404" width="86" height="26" rx="13.0"/>
+<text class="s t-pink" x="951.0" y="421.8" text-anchor="middle">Anthropic</text>
+<rect class="chip-pink" x="1000" y="404" width="64" height="26" rx="13.0"/>
+<text class="s t-pink" x="1032.0" y="421.8" text-anchor="middle">OpenAI</text>
+<rect class="chip-pink" x="1070" y="404" width="64" height="26" rx="13.0"/>
+<text class="s t-pink" x="1102.0" y="421.8" text-anchor="middle">Google</text>
+<rect class="chip-pink" x="908" y="438" width="93" height="26" rx="13.0"/>
+<text class="s t-pink" x="954.5" y="455.8" text-anchor="middle">OpenRouter</text>
+<text class="s" x="908" y="496">Self-hosted, OpenAI-compatible:</text>
+<text class="s mu" x="908" y="516">vLLM, llama.cpp, Ollama, LM Studio</text>
+<text class="s mu" x="908" y="536">on your own GPUs</text>
+<rect class="box-purple" x="892" y="588" width="284" height="76" rx="14"/>
+<g class="ic-purple" transform="translate(908,602)"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></g>
+<text class="h3" x="942" y="620">S3-compatible storage</text>
+<text class="s mu" x="908" y="646">for the encrypted backups</text>
+<rect class="box-teal" x="892" y="800" width="284" height="112" rx="14"/>
+<g class="ic-teal" transform="translate(908,816)"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></g>
+<text class="h3" x="942" y="834">Public internet</text>
+<text class="s mu" x="908" y="860">through the egress proxy, by the</text>
+<text class="s mu" x="908" y="879">project's network policy; never the</text>
+<text class="s mu" x="908" y="898">LAN, the mesh or the host</text>
+<path class="ln-pink" d="M828.0,492.0 L886,492.0" marker-end="url(#ah-pink)"/>
+<path class="ln-green" d="M844,414 L862,414 Q870,414 870,406 L870,278 Q870,270 878,270 L886,270" marker-end="url(#ah-green)"/>
+<path class="ln-purple" d="M828.0,600.0 L880,600.0 Q888,600.0 888,608.0 L888,618 Q888,626 896,626 L886,626" marker-end="url(#ah-purple)"/>
+<path class="ln-teal" d="M844,856 L886,856" marker-end="url(#ah-teal)"/>
+</svg>
