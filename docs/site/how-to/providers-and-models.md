@@ -142,7 +142,7 @@ From the terminal: `swbctl model <chat-id> <model-id>`.
 
 Typing `@` in the composer and picking a model does the same in any chat but the project's
 main chat (where a mention means "run that work on this model"; see
-[Choose a model for an agent](helper-model.md#pick-the-exact-model-with-)).
+[Choose a model for an agent](agent-model.md#pick-the-exact-model-with-)).
 
 ### Reasoning effort
 

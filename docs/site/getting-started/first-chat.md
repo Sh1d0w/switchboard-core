@@ -30,7 +30,7 @@ What you'll see:
   progress, and under the project in the sidebar.
 - When an agent finishes it **reports back**; the report appears in the coordinator's chat.
 
-![Two agents working, shown as cards in the coordinator's chat](../assets/helpers-working.png)
+![Two agents working, shown as cards in the coordinator's chat](../assets/agents-working.png)
 
 While the agent works you can keep typing: your message is "delivered after the current
 step", not when the whole turn ends.

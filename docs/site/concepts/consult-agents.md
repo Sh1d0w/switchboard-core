@@ -15,7 +15,7 @@ to the chat that asked it, and then it is gone. Its chat stays as a read-only re
 *"The flaky test still fails, @Claude Opus 5.5 have a look"* in an agent's chat asks Opus while
 the agent keeps its own model and keeps working. In the **coordinator** (the project's main
 chat), `@` still names the model for an agent it starts
-([Pick the exact model with @](../how-to/helper-model.md#pick-the-exact-model-with-)).
+([Pick the exact model with @](../how-to/agent-model.md#pick-the-exact-model-with-)).
 
 ## What happens when you ask
 
@@ -145,6 +145,6 @@ ends them (not confirmed until the machine is back).
 ## Related
 
 - [Projects and agents](projects-and-agents.md)
-- [Pick the exact model with @](../how-to/helper-model.md#pick-the-exact-model-with-)
+- [Pick the exact model with @](../how-to/agent-model.md#pick-the-exact-model-with-)
 - [Access decisions](access-decisions.md#consult-agents)
 - [Events](../reference/events.md): `consult`, `consult_changes`, `consult_freed`

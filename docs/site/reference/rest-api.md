@@ -149,7 +149,7 @@ It answers `{"provider", "models"}` and sends the transient `provider` event.
 
 Connecting an account (OAuth with PKCE): the client listens on `http://localhost:<port>` (loopback only) and calls `POST /api/v1/openrouter/auth` with `{"callback_url": "http://localhost:<port>/callback"}` (or `127.0.0.1`, port 1024 or above). The server keeps a verifier under a one-time nonce (10 minutes; the oldest of 16 is dropped) and answers `{"url", "state", "callback_url"}`: `state` is the nonce and `callback_url` is `…/callback/<nonce>`. The client opens `url` (only if it's on `openrouter.ai`) and waits for a `GET` on that exact path; its `code` goes to `POST /api/v1/openrouter/connect` with `{"state", "code", "provider_id"?, "name"?}`, which answers `201 {"provider", "models"}` (with `provider_id`, it replaces that OpenRouter provider's key). A sign-in the user gives up on is dropped with `DELETE /api/v1/openrouter/auth/{state}`.
 
-`GET /api/v1/models/resolve?q=opus%205.5` answers the model a name resolves to by the rules of `spawn_agent` (see [Choose a model for an agent](../how-to/helper-model.md)), or `400` with the candidates.
+`GET /api/v1/models/resolve?q=opus%205.5` answers the model a name resolves to by the rules of `spawn_agent` (see [Choose a model for an agent](../how-to/agent-model.md)), or `400` with the candidates.
 
 ```sh
 curl -s -X POST $SB/api/v1/providers \
