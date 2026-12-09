@@ -64,7 +64,11 @@ level=$(git log --no-merges --reverse --format='%x1e%h%x1f%s%x1f%b' "$range" | a
     else if (type ~ /^(docs|test|style|chore|ci)$/) l = 0
     else l = 1
     if (l > max) max = l
-    entry = "- " subj " (" sha ")"
+    # the notes are a GitHub release body: "@name" would notify that user and "#123" link (and
+    # cross-reference) an issue, so a zero-width space (an entity, invisible) follows each @ and #
+    # (# first: the entity carries one)
+    shown = subj; gsub(/#/, "#\\&#8203;", shown); gsub(/@/, "@\\&#8203;", shown)
+    entry = "- " shown " (" sha ")"
     if (l == 3) b = b entry "\n"; else if (l == 2) f = f entry "\n"
     else if (l == 1 && type ~ /^(fix|perf)$/) x = x entry "\n"; else if (l == 1) o = o entry "\n"
   }
