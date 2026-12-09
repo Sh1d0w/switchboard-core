@@ -1428,7 +1428,9 @@ runs on the other computer: swbctl copies it there with itself and shows its pro
   naming its flag, never a wait.
 - **Secrets** (the sudo password, a machine token) are never flags: a masked question, or one
   line each on stdin with `--sudo-stdin` then `--token-stdin` (read without echo when stdin is
-  a terminal). They never reach a command line, the environment, the output or a log.
+  a terminal). They never reach a command line, the environment, the output or a log. With
+  line questions (`--plain`), a secret's question drops what was typed before it was shown
+  (a line begun for an earlier question isn't the password; type it after the question).
 - **The approval link** (Tailscale or Headscale) is shown with a QR code; `o` opens it, `c` copies
   it (`--no-open`: never opened by itself). **Tailnet Lock**: the sign command, and "sign it from
   this computer" when this computer is a signing device (`--sign-here` answers yes up front).

@@ -15,7 +15,7 @@ import (
 // more of stdin is taken than is asked for); one whose question was withdrawn meanwhile is
 // dropped, never taken as the next question's answer (a late "y" isn't a sudo password). The
 // terminal's echo is off while the question waiting is a secret (and what was typed before it
-// was asked is dropped: ui.NoEcho).
+// was asked is dropped: ui.NoEchoFresh).
 //
 // A line's owner is the question shown last when its first byte was read, exactly: a question
 // is shown in the same step (under mu) as it starts to wait, and when In is a file each byte
@@ -23,7 +23,7 @@ import (
 // other reader, only tests', is read outside mu, the owner picked after: nextFrom.)
 type input struct {
 	in      io.Reader
-	file    *os.File // In, when it is a file (all of swbctl's: its stdin)
+	file    *os.File // In, when it is a file it can poll (all of swbctl's on Linux: its stdin)
 	tty     *os.File // In, when it is a terminal (for the echo)
 	out     io.Writer
 	mu      sync.Mutex
@@ -51,7 +51,9 @@ func newInput(in io.Reader, out io.Writer) *input {
 	i := &input{in: in, out: out}
 	i.wake = sync.NewCond(&i.mu)
 	if f, ok := in.(*os.File); ok && f != nil {
-		i.file = f
+		if ui.CanPoll {
+			i.file = f
+		}
 		if ui.IsTerminal(f) {
 			i.tty = f
 		}
@@ -146,7 +148,7 @@ func (i *input) next() (line []byte, owner *waiter, err error) {
 	for {
 		// Each byte is read under mu, in one step with taking the owner: no question is shown
 		// between the two. Only once the read can't wait (mu isn't held while it does), checked
-		// again under mu: a secret's question drops the input not read yet (ui.NoEcho).
+		// again under mu: a secret's question drops the input not read yet (ui.NoEchoFresh).
 		ui.WaitReadable(i.file)
 		i.mu.Lock()
 		if !ui.Readable(i.file) {
@@ -284,7 +286,7 @@ func (i *input) echo() {
 	secret := len(i.waiting) > 0 && i.waiting[len(i.waiting)-1].secret
 	switch {
 	case secret && i.echoOff == nil && i.tty != nil:
-		if restore, err := ui.NoEcho(i.tty); err == nil {
+		if restore, err := ui.NoEchoFresh(i.tty); err == nil {
 			i.echoOff = restore
 			i.flushes++
 		}

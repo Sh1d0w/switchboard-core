@@ -17,9 +17,13 @@ func NoEcho(*os.File) (restore func(), err error) {
 	return nil, errors.New("can't turn the echo off here")
 }
 
+func NoEchoFresh(f *os.File) (restore func(), err error) { return NoEcho(f) }
+
 func SaveTerminal(*os.File) (restore func(), err error) {
 	return nil, errors.New("not a terminal here")
 }
+
+const CanPoll = false
 
 func WaitReadable(*os.File) {}
 

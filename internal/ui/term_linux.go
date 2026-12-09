@@ -53,9 +53,15 @@ func TermSize(f *os.File) (cols, rows int) {
 }
 
 // NoEcho turns the terminal f's echo off (line editing and Ctrl+C stay on) until restore,
-// which may be called more than once. What was typed and not read yet is dropped (as getpass
-// does): a line begun before the secret was asked, or typed ahead, is never the secret.
-func NoEcho(f *os.File) (restore func(), err error) {
+// which may be called more than once.
+func NoEcho(f *os.File) (restore func(), err error) { return noEcho(f, syscall.TCSETS) }
+
+// NoEchoFresh is NoEcho that drops what was typed and not read yet (TCSAFLUSH, as getpass
+// does): a line begun before the secret was asked, or typed ahead, is never the secret. (Not
+// for a secret that may follow another on stdin, pasted with it.)
+func NoEchoFresh(f *os.File) (restore func(), err error) { return noEcho(f, tcsetsf) }
+
+func noEcho(f *os.File, req uintptr) (restore func(), err error) {
 	fd := f.Fd()
 	old, err := termios(fd)
 	if err != nil {
@@ -64,7 +70,7 @@ func NoEcho(f *os.File) (restore func(), err error) {
 	quiet := old
 	quiet.Lflag &^= syscall.ECHO
 	quiet.Lflag |= syscall.ICANON | syscall.ISIG
-	if err := setTermios(fd, tcsetsf, &quiet); err != nil {
+	if err := setTermios(fd, req, &quiet); err != nil {
 		return nil, err
 	}
 	return func() { _ = setTermios(fd, syscall.TCSETS, &old) }, nil
@@ -79,6 +85,9 @@ func SaveTerminal(f *os.File) (restore func(), err error) {
 	}
 	return func() { _ = setTermios(fd, syscall.TCSETS, &old) }, nil
 }
+
+// CanPoll says whether WaitReadable and Readable work here.
+const CanPoll = true
 
 // WaitReadable waits until a read of f returns without waiting (something to read, its end, or
 // an error to report), while f has no other reader. Signals don't end the wait.
