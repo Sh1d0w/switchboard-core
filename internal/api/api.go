@@ -1783,7 +1783,9 @@ func writeArtifact(w http.ResponseWriter, ar *store.Artifact) {
 		fresh, hosted := core.CanvasServe(ar.Content)
 		c := *ar
 		if hosted {
-			c.Content = fresh
+			// (with the artboards' shared SVG definitions sent once: canvas.js puts the copies
+			// back, and a page sent back, an edit, is put back first: UserCanvasPage)
+			c.Content = core.DeflateCanvasDefs(fresh)
 		} else {
 			c.Canvas = 0
 		}

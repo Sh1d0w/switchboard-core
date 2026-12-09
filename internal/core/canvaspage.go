@@ -1023,6 +1023,10 @@ const (
 // for a page that isn't a canvas at all. prev: the version before, whose kept design CSS and
 // images a page read back refers to.
 func UserCanvasPage(content, prev string) (page string, canvas int, refused string) {
+	// (the page as it was sent: its SVG definitions once, DeflateCanvasDefs)
+	if strings.Contains(content, canvasMeta) {
+		content = InflateCanvasDefs(content)
+	}
 	src := content
 	if !isCanvasSource(src) {
 		if !strings.Contains(content, canvasMeta) || !strings.Contains(content, canvasBoardsOpen) {
