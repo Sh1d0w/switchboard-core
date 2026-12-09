@@ -195,7 +195,7 @@
     var st = takeState(n), parts = st[1].split(/\s*::\s*|\s+—\s+/), ic = takeIcon(parts[0]), sub = parts.slice(1).join(' — ');
     var tag = st[0] && st[0] !== 'same' ? '<span class="tag">' + esc(st[0]) + '</span>' : '';
     return '<div class="node' + (st[0] ? ' t-' + st[0] : '') + '">' + tag +
-      '<span class="ni">' + (ico(ic[0]) || '<b>' + no + '</b>') + '</span><div class="nt"><span class="no">' + no + '</span>' + inline(ic[1]) +
+      (ic[0] ? '<span class="no">' + no + '</span><span class="ni">' + ico(ic[0]) + '</span>' : '<span class="ni"><b>' + no + '</b></span>') + '<div class="nt">' + inline(ic[1]) +
       (sub ? '<small>' + inline(sub) + '</small>' : '') + '</div></div>';
   }
   var FENCES = {

@@ -480,6 +480,9 @@ func TestPlanBlockProblems(t *testing.T) {
 	if p := planBlockProblems(long); len(p) != 1 || !strings.Contains(p[0], "no visual block") {
 		t.Errorf("a long plan without a visual: %v", p)
 	}
+	if p := planBlockProblems(strings.Replace(long, "# P", "# Research notes: checkout", 1)); len(p) != 0 {
+		t.Errorf("evidence notes without a visual: %v", p)
+	}
 	if p := planBlockProblems(long + "```bars\nA | 1\n```\n"); len(p) != 0 {
 		t.Errorf("a long plan with bars: %v", p)
 	}

@@ -98,7 +98,7 @@ Rules:
   knows what, why, how big and what's needed from them.
 - Every estimate has a size and a range in days; every risk has a level.
 - Put long evidence (endpoints, file lists, verbatim quotes) in a separate artifact of its own
-  (kind `plan` too: a short summary, then tables, lists and `>` quotes) and link it
+  (kind `plan` too, titled `Research notes: …`: a short summary, then tables, lists and `>` quotes) and link it
   (`[Research notes](artifact:<id>)`), not in the plan. It holds the evidence, never a second copy
   of the plan.
 - No HTML: it shows as text. Code in backticks or a fenced block is fine.

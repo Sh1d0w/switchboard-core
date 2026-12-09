@@ -88,6 +88,8 @@ var (
 		"infographic": true, "plantuml": true, "dot": true}
 	planArrowRe = lazyRegexp(`->|→|=>`)
 	planLaneRe  = lazyRegexp("^\\s*[^:>|`]{1,40}:\\s+")
+	// the title of a plan that holds evidence (plan-format: "Research notes: …"): tables and quotes, no visual needed
+	planNotesRe = lazyRegexp(`(?im)\A\s*#\s+.*\b(notes|evidence|research|sources|appendix|findings)\b`)
 )
 
 // Past these a run of text is a wall: a paragraph, and one list item with the lines under it.
@@ -246,7 +248,7 @@ const planVisualsFrom = 6000
 
 // planBlockProblems: the fenced blocks pages/plan.js would draw wrong or not at all: a flow line
 // with one step (no arrow: one box), a diagram fence it shows as code (mermaid…), and a long plan
-// with no visual at all.
+// with no visual at all (but one of evidence: planNotesRe).
 func planBlockProblems(md string) []string {
 	var probs []string
 	visuals, single := 0, 0
@@ -298,7 +300,7 @@ func planBlockProblems(md string) []string {
 		sort.Strings(names)
 		probs = append(probs, fmt.Sprintf("%s isn't drawn on a plan page (it shows as code): use the blocks (flow, steps, timeline, compare, bars, layers, cards, stats)", strings.Join(names, ", ")))
 	}
-	if visuals == 0 && utf8.RuneCountInString(md) >= planVisualsFrom {
+	if visuals == 0 && utf8.RuneCountInString(md) >= planVisualsFrom && !planNotesRe.MatchString(md) {
 		probs = append(probs, "no visual block in a long plan: show the process as a flow or steps, the dates as a timeline, the numbers as stats or bars, the choice as compare or cards")
 	}
 	return probs
