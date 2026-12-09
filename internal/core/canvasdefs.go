@@ -47,7 +47,8 @@ func DeflateCanvasDefs(page string) string {
 		return page
 	}
 	// (in the artboards: canvas.js, after them, names these marks itself)
-	for _, mark := range []string{"sb-defs-store", "data-sb-refs", "data-sb-d", "<!--sb-d-->"} {
+	// ("<svg data-sb-d>": every copy's data-sb-defs starts as data-sb-d)
+	for _, mark := range []string{"sb-defs-store", "data-sb-refs", "<svg data-sb-d>", "<!--sb-d-->"} {
 		if strings.Contains(page[i:j], mark) {
 			return page
 		}

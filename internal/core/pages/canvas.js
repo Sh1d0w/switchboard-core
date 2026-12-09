@@ -586,7 +586,9 @@
   // the Switchboard mark and the artboard's title. The page can't reach the clipboard: the app
   // asks for the picture (snapshot), reads it when it's ready (snapshotResult) and copies or
   // shares it itself.
-  var LOGO = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"><rect width="64" height="64" rx="14" fill="#7aa2f7"/><path d="M16 24h28l-6-6M48 40H20l6 6" fill="none" stroke="#13141c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  // (the namespaces as the parser gives them: the page names no address of any kind)
+  function nsOf(markup) { var t = document.createElement('template'); t.innerHTML = markup; return t.content.firstChild.namespaceURI; }
+  var LOGO = '<svg xmlns="{svg}" viewBox="0 0 64 64" width="64" height="64"><rect width="64" height="64" rx="14" fill="#7aa2f7"/><path d="M16 24h28l-6-6M48 40H20l6 6" fill="none" stroke="#13141c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   var snaps = {}, snapN = 0;
   // the artboard the user is on: the one with the part picked, the one fitted, else the one most
   // in sight
@@ -627,13 +629,14 @@
     Array.prototype.forEach.call(clone.querySelectorAll('.sb-sel,.sb-flash'), function (n) { n.classList.remove('sb-sel'); n.classList.remove('sb-flash'); });
     var w = b.frame.offsetWidth, h = b.frame.offsetHeight;
     var defs = b.copies.map(function (d) { return ser.serializeToString(d); }).join('');
-    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '"><foreignObject x="0" y="0" width="' + w + '" height="' + h + '">' +
-      '<div xmlns="http://www.w3.org/1999/xhtml" class="sb-host" style="' + xmlText(vars).replace(/"/g, '&quot;') + '"><style>' + xmlText(css) + '</style>' +
+    var svgNS = nsOf('<svg></svg>'), htmlNS = document.documentElement.namespaceURI;
+    var svg = '<svg xmlns="' + svgNS + '" width="' + w + '" height="' + h + '"><foreignObject x="0" y="0" width="' + w + '" height="' + h + '">' +
+      '<div xmlns="' + htmlNS + '" class="sb-host" style="' + xmlText(vars).replace(/"/g, '&quot;') + '"><style>' + xmlText(css) + '</style>' +
       defs + ser.serializeToString(clone) + '</div></foreignObject></svg>';
     var foot = brand ? 44 : 0;
     // twice the size, less for a large artboard (at most 8,192 px a side and 40 million pixels)
     var k = Math.min(2, 8192 / Math.max(w, h + foot), Math.sqrt(40e6 / (w * (h + foot))));
-    return Promise.all([loadImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)), brand ? loadImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(LOGO)) : null])
+    return Promise.all([loadImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)), brand ? loadImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(LOGO.replace('{svg}', svgNS))) : null])
       .then(function (imgs) {
         var c = document.createElement('canvas');
         c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round((h + foot) * k));
