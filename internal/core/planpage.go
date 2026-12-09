@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
+	"github.com/Sh1d0w/switchboard-core/runner"
 )
 
 //go:embed pages/plan.css
@@ -17,6 +19,18 @@ var planCSS string
 
 //go:embed pages/plan.js
 var planJS string
+
+// The visual blocks and the Lucide icons they draw with, shared with the runner's graphics
+// (runner/graphic: icons.js, blocks.js, blocks.css).
+var planIcons, planBlocksJS, planBlocksCSS = runnerFile("graphic/icons.js"), runnerFile("graphic/blocks.js"), runnerFile("graphic/blocks.css")
+
+func runnerFile(name string) string {
+	b, err := runner.Files.ReadFile(name)
+	if err != nil {
+		panic("runner/" + name + " isn't embedded: " + err.Error())
+	}
+	return string(b)
+}
 
 // PlanPage is the page the apps show for a plan: its markdown, rendered in the page by
 // Switchboard's own renderer (pages/plan.js) into a structured, interactive document: a
@@ -32,9 +46,14 @@ func PlanPage(title, markdown string) string {
 	b.WriteString(html.EscapeString(title))
 	b.WriteString("</title>\n<style>\n")
 	b.WriteString(planCSS)
+	b.WriteString(planBlocksCSS)
 	b.WriteString("</style>\n</head>\n<body>\n<div class=\"sbp\" id=\"sb-plan\"></div>\n<script type=\"application/json\" id=\"sb-plan-json\">")
 	b.Write(src)
 	b.WriteString("</script>\n<script>\n(function(){var j=document.getElementById('sb-plan-json');var s=document.createElement('script');s.type='text/plain';s.id='sb-plan-src';s.textContent=JSON.parse(j.textContent);document.body.appendChild(s);})();\n")
+	b.WriteString(planIcons)
+	b.WriteString("\n")
+	b.WriteString(planBlocksJS)
+	b.WriteString("\n")
 	b.WriteString(planJS)
 	b.WriteString("</script>\n</body>\n</html>\n")
 	return b.String()
@@ -66,8 +85,20 @@ var (
 	planParaEndRe = lazyRegexp("^\\s*(#{1,6}\\s|```|~~~|>|\\|.*\\|\\s*$|(?:[-*+]|\\d+[.)])[ \\t]+)")
 	planFenceRe   = lazyRegexp("^\\s*(```+|~~~+)\\s*([\\w-]*)")
 	planRuleRe    = lazyRegexp(`^\s*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$`)
-	planVisuals   = map[string]bool{"stats": true, "metrics": true, "kpis": true, "flow": true, "steps": true, "timeline": true, "phases": true,
-		"milestones": true, "cards": true, "swatches": true, "colors": true, "colours": true}
+	planVisuals   = map[string]bool{"stats": true, "metrics": true, "kpis": true, "flow": true, "process": true, "steps": true, "timeline": true,
+		"phases": true, "milestones": true, "roadmap": true, "cards": true, "swatches": true, "colors": true, "colours": true, "compare": true,
+		"versus": true, "bars": true, "chart": true, "layers": true, "stack": true, "architecture": true, "diagram": true, "system": true}
+	// fences a model writes for a diagram that a plan page doesn't draw (it shows them as code)
+	planUndrawn = map[string]bool{"mermaid": true, "flowchart": true, "graph": true, "gantt": true, "sequence": true,
+		"infographic": true, "plantuml": true, "dot": true}
+	planArrowRe = lazyRegexp(`->|→|=>`)
+	// a diagram's arrows (blocks.js FENCES.diagram: "..>" too), and the lines that make an
+	// architecture or system block a diagram instead of layers (blocks.js FENCES.architecture)
+	planDiagramArrowRe = lazyRegexp(`->|→|=>|\.\.>`)
+	planDrawnRe        = lazyRegexp(`(?i)->|→|^\s*[a-z]+\s*:`)
+	planLaneRe         = lazyRegexp("^\\s*[^:>|`]{1,40}:\\s+")
+	// the title of a plan that holds evidence (plan-format: "Research notes: …"): tables and quotes, no visual needed
+	planNotesRe = lazyRegexp(`(?im)\A\s*#\s+.*\b(notes|evidence|research|sources|appendix|findings)\b`)
 )
 
 // Past these a run of text is a wall: a paragraph, and one list item with the lines under it.
@@ -119,6 +150,7 @@ func planProblems(md string) []string {
 	if cells > 0 {
 		probs = append(probs, fmt.Sprintf("%d table cell(s) over 40 words: keep a cell to a phrase, details in a callout or the notes", cells))
 	}
+	probs = append(probs, planBlockProblems(md)...)
 	if n := utf8.RuneCountInString(md); n > 30000 {
 		probs = append(probs, fmt.Sprintf("%d characters: keep it under 30,000: split it in two", n))
 	}
@@ -218,6 +250,93 @@ func planWalls(md string) (paras, items int, structured bool) {
 	endPara()
 	endList()
 	return paras, items, structured
+}
+
+// planVisualsFrom: a long plan this many characters long has at least one visual block
+const planVisualsFrom = 6000
+
+// planBlockProblems: the fenced blocks pages/plan.js would draw wrong or not at all: a flow line
+// with one step (no arrow: one box), a diagram fence it shows as code (mermaid…), and a long plan
+// with no visual at all (but one of evidence: planNotesRe).
+func planBlockProblems(md string) []string {
+	var probs []string
+	visuals, single, unlinked := 0, 0, 0
+	undrawn := map[string]bool{}
+	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		f := planFenceRe.FindStringSubmatch(lines[i])
+		if f == nil {
+			continue
+		}
+		lang := strings.ToLower(f[2])
+		var body []string
+		for i++; i < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[i]), f[1]); i++ {
+			if strings.TrimSpace(lines[i]) != "" {
+				body = append(body, lines[i])
+			}
+		}
+		switch {
+		case planUndrawn[lang]:
+			undrawn[lang] = true
+		case planVisuals[lang]:
+			visuals++
+			// (a steps block is a flow only when no line has fields: plan.js)
+			flow := lang == "flow" || lang == "process"
+			if lang == "steps" {
+				flow = true
+				for _, l := range body {
+					if strings.Contains(l, "|") {
+						flow = false
+					}
+				}
+				flow = flow && planArrowRe.MatchString(strings.Join(body, "\n"))
+			}
+			for _, l := range body {
+				if flow && !planArrowRe.MatchString(planLaneRe.ReplaceAllString(l, "")) {
+					single++
+				}
+			}
+			// a diagram is things and arrows between them, inside its fence (blocks.js: an
+			// arrow line has no ":" before its arrow; "kind: Name :: a -> b" is a thing)
+			diagram := lang == "diagram"
+			if lang == "architecture" || lang == "system" {
+				for _, l := range body {
+					if planDrawnRe.MatchString(l) && !strings.Contains(l, "|") {
+						diagram = true
+					}
+				}
+			}
+			if diagram {
+				arrows := false
+				for _, l := range body {
+					if loc := planDiagramArrowRe.FindStringSubmatchIndex(l); loc != nil && !strings.Contains(l[:loc[0]], ":") {
+						arrows = true
+					}
+				}
+				if !arrows {
+					unlinked++
+				}
+			}
+		}
+	}
+	if single > 0 {
+		probs = append(probs, fmt.Sprintf("%d flow line(s) with one step: a flow line is `Lane: step -> step -> step` (a list of things is a `cards` or `steps` block)", single))
+	}
+	if unlinked > 0 {
+		probs = append(probs, fmt.Sprintf("%d diagram block(s) without arrows: put the `A -> B : label` lines inside the fence, after the `kind: Name` lines", unlinked))
+	}
+	if len(undrawn) > 0 {
+		names := make([]string, 0, len(undrawn))
+		for n := range undrawn {
+			names = append(names, "```"+n)
+		}
+		sort.Strings(names)
+		probs = append(probs, fmt.Sprintf("%s isn't drawn on a plan page (it shows as code): use the blocks (flow, steps, timeline, compare, bars, layers, cards, stats, diagram)", strings.Join(names, ", ")))
+	}
+	if visuals == 0 && utf8.RuneCountInString(md) >= planVisualsFrom && !planNotesRe.MatchString(md) {
+		probs = append(probs, "no visual block in a long plan: show the process as a flow or steps, the dates as a timeline, the numbers as stats or bars, the choice as compare or cards")
+	}
+	return probs
 }
 
 // planShortFirst: the first section is short enough to be the summary, whatever its heading

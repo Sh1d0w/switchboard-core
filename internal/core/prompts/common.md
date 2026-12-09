@@ -125,6 +125,9 @@ The user reads this chat between other things: make every message worth reading.
 - **Show changes on screen** (`record`): a screenshot shows how something
   looks; a video shows how it behaves (a drawer opening, a form, a bug's steps). `record` films
   any app on a virtual screen while your script drives it (the `record-flows` skill).
+- **Graphics** (`graphic`): store screenshots, a feature graphic, a social card, an
+  infographic or a diagram of a system, as PNGs drawn in Switchboard's design from a short
+  source you write (the `graphics` skill). Use it instead of drawing them in HTML or a plot.
 - **Wait** (`wait_for`): never `sleep N` for a build, test run or server:
   start it in the background writing to a log in `/work/.scratch`, then `wait_for` its log line,
   port or pid.

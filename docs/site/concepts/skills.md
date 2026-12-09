@@ -71,6 +71,8 @@ A chat started before your server had this needs a restart to get the `/sb/skill
     on a virtual screen (`record`).
   - `motion-video` makes a motion graphics video cut to music; see
     [Motion graphics videos](../how-to/motion-videos.md).
+  - `graphics` draws store screenshots, feature graphics, social cards, infographics and
+    diagrams as PNGs; see [Graphics and diagrams](../how-to/graphics.md).
   - `design-canvas` designs a UI (landing page, app screen, mockup) as an artboard canvas
     artifact: numbered regions you comment on right on the canvas, each comment sent to the agent
     as you go (or to another agent you name with `@`); see [Comments on a design canvas](artifacts.md#comments-on-a-design-canvas).
