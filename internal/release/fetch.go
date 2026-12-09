@@ -88,7 +88,7 @@ func (f *Fetcher) Fetch(ctx context.Context, version, arch string, progress func
 // server, so the server's machines follow it (GET /machine/v1/binary.sig).
 func (f *Fetcher) UpdateSig(ctx context.Context, version string) ([]byte, error) {
 	if !IsRelease(version) {
-		return nil, fmt.Errorf("%q isn't a release version (like 0.2.0 or 0.2.0-rc.1)", version)
+		return nil, fmt.Errorf("%q isn't a release version (like 1.0.0 or 1.0.0-rc.1)", version)
 	}
 	manifest, sig, m, _, err := f.manifest(ctx, version)
 	if err != nil {
@@ -110,7 +110,7 @@ func (f *Fetcher) Get(ctx context.Context, version, arch string) (*Fetched, erro
 		version = "latest"
 	}
 	if version != "latest" && !IsRelease(version) {
-		return nil, fmt.Errorf("%q isn't a release version (like 0.2.0 or 0.2.0-rc.1)", version)
+		return nil, fmt.Errorf("%q isn't a release version (like 1.0.0 or 1.0.0-rc.1)", version)
 	}
 	manifest, sig, m, key, err := f.manifest(ctx, version)
 	if err != nil {

@@ -12,7 +12,7 @@ import (
 // Compare orders two versions: -1 when a is older than b, 0 the same, 1 newer. ok is false
 // when either can't be ordered ("dev", "none", anything else unparsable).
 //
-// Understood: SemVer 2.0 (0.2.0, 0.2.1-dev.5+g1a2b3c4, 0.2.0-rc.1), ordered by its
+// Understood: SemVer 2.0 (1.0.0, 1.0.1-dev.5+g1a2b3c4, 1.0.0-rc.1), ordered by its
 // precedence (build metadata ignored); and the builds before the split, 0.1.0.r142.g1e276b0
 // [.dirty], ordered by their commit count among themselves and as 0.1.0 against SemVer.
 func Compare(a, b string) (cmp int, ok bool) {
@@ -177,8 +177,8 @@ func CompareWord(a, b string) string {
 }
 
 // IsRelease says whether v names a release: SemVer with no build metadata and no "dev"
-// pre-release identifier. 0.2.0 and 0.2.0-rc.1 are; a development build (0.2.1-dev.5+g1a2b3c4,
-// 0.2.0-rc.1.dev.3+g1a2b3c4, anything .dirty), "dev", a build from before the split
+// pre-release identifier. 1.0.0 and 1.0.0-rc.1 are; a development build (1.0.1-dev.5+g1a2b3c4,
+// 1.0.0-rc.1.dev.3+g1a2b3c4, anything .dirty), "dev", a build from before the split
 // (0.1.0.r976.g1e276b0) and anything unparsable are not. Only releases are downloaded, and a
 // release-build server installs only signed releases (CheckUpdate).
 func IsRelease(v string) bool {

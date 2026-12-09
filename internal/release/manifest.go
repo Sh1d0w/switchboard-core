@@ -12,7 +12,7 @@ import (
 
 // Manifest is a release's manifest.json, as .github/workflows/release.yml writes it:
 //
-//	{"version": "0.2.0", "commit": "<sha>", "api": 2, "api_min": 1, "protocol": 3, "setup_schema": 1,
+//	{"version": "1.0.0", "commit": "<sha>", "api": 2, "api_min": 1, "protocol": 3, "setup_schema": 1,
 //	 "assets": {"swbctl-linux-amd64": {"sha256": "<hex>", "size": 41234567}, "swbctl-linux-arm64": …,
 //	            "contract-fixtures.tar.gz": …}}
 //

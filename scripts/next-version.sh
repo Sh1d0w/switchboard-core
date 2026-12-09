@@ -4,7 +4,7 @@
 #   scripts/next-version.sh [--bump auto|patch|minor|major] [--prerelease] [--notes FILE]
 #
 # Prints key=value lines for $GITHUB_OUTPUT:
-#   version=0.2.0  tag=v0.2.0  previous=v0.1.0  bump=minor
+#   version=1.1.0  tag=v1.1.0  previous=v1.0.0  bump=minor
 # and, with --notes, writes the release notes (Breaking / Features / Fixes) to FILE.
 # "Nothing to release" is not an error: version= and tag= are empty, bump=none, exit 0.
 #
