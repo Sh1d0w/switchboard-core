@@ -165,6 +165,17 @@ Then in the app choose **On a server → I already have one running**.
 
 <!-- source: internal/cli/setupcmd.go (setupUsage); internal/setup/engine.go; internal/setup/setup-host.sh; Makefile dist -->
 
+## On your phone
+
+The Android app is [on Google Play](https://play.google.com/store/apps/details?id=com.beyondrealitystudio.switchboard). The phone reaches the server the way your other
+devices do, over your tailnet or mesh, so put it on that network first (the Tailscale app, or
+your mesh's). Then install Switchboard and enter the server's address when it asks: its address
+on your mesh, as the desktop app shows it in **Settings → Server** (like
+`box.your-tailnet.ts.net` or `10.8.0.1:7777`). The Android app doesn't open SSH tunnels.
+**Explore a demo** shows sample projects and agents on the phone alone, with no server.
+
+<!-- source: switchboard-android app/src/main/java/app/switchboard/ui/Welcome.kt -->
+
 ## 3. For development: run it from the checkout
 
 Requirements: Go 1.26 or newer (`go.mod`; its `toolchain` line, 1.27.4, is what CI and releases use, and the `go` command fetches it when yours is older), Docker with buildx, and a model

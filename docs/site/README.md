@@ -12,8 +12,8 @@ load-aware placement. Features that live on
 unmerged branches or exist only as a design are marked `status: draft` in their front
 matter and carry a "Coming soon" note.
 
-These docs are also the specification for other clients (a future Android app must reach
-feature parity with the desktop app). Start with
+These docs are also the specification for other clients (the Android app,
+[on Google Play](https://play.google.com/store/apps/details?id=com.beyondrealitystudio.switchboard), must reach feature parity with the desktop app). Start with
 [`reference/features.md`](reference/features.md) (the feature inventory, with stable IDs)
 and [`reference/client-contract.md`](reference/client-contract.md) (what a client must
 implement). How to keep all of this current: [`contributing/docs.md`](contributing/docs.md).

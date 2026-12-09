@@ -142,8 +142,9 @@ until you set them up. A new server is restored from the app's first screen or w
 
 ### Is there a phone app?
 
-Not yet. An Android app is planned; these docs are its specification. See the
-[feature inventory](reference/features.md).
+Yes: the Android app, [on Google Play](https://play.google.com/store/apps/details?id=com.beyondrealitystudio.switchboard). It connects to your server over your tailnet
+or mesh, like the desktop app; see [Install](getting-started/install.md#on-your-phone). What it
+can do beside the desktop is in the [feature inventory](reference/features.md).
 
 ### Can I use Switchboard from scripts?
 

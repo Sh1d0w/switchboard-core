@@ -266,7 +266,7 @@ Every client uses the same API: REST under `/api/v1`, plus one live event stream
 <img src="docs/images/hero.webp" width="400" align="right" alt="The Switchboard desktop app with a coordinator chat and three agents reporting back with draft pull requests; in front, the Android app's Dashboard">
 
 - **[The desktop app](https://github.com/Sh1d0w/switchboard)**, Qt 6, for Arch Linux and [Omarchy](https://omarchy.org): chats, the Dashboard, reviews, canvases, memory, skills and settings. On first launch it sets the server up for you, with the `swbctl` release it pins.
-- **An Android app**, with the same chats, Dashboard, inbox and settings, and a notification when an agent needs you.
+- **The Android app**, [on Google Play](https://play.google.com/store/apps/details?id=com.beyondrealitystudio.switchboard), with the same chats, Dashboard, inbox and settings, and a notification when an agent needs you. On a phone on your tailnet or mesh, enter the server's address.
 - **`swbctl`**, from this repository.
 
 The apps pair with a server by its client API level, not by its version.
