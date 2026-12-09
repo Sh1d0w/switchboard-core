@@ -150,6 +150,18 @@ func TestGitActionNeedsGrantOrApproval(t *testing.T) {
 	if _, err := git(remote, "rev-parse", "--verify", "refs/heads/sb/t1"); err == nil {
 		t.Fatal("pushed without approval")
 	}
+	// Asked again for the same commit while the card waits (the user wrote "yes" in the chat,
+	// which approves nothing): no second card, the first one's id comes back.
+	again, err := e.gitAction(ctx, th, "push_branch", map[string]string{})
+	if err != nil || !strings.Contains(again, "already asked") || !strings.Contains(again, items[0].ID) || !strings.Contains(again, "never does") {
+		t.Fatalf("want the waiting approval back, got %q %v", again, err)
+	}
+	if now, _ := e.st.Inbox(true); len(now) != 1 || now[0].ID != items[0].ID {
+		t.Fatalf("a second approval card: %+v", now)
+	}
+	if !strings.Contains(out, "Nothing went out yet") || !strings.Contains(out, "shared mirror") {
+		t.Errorf("the first result doesn't say what an approval is: %q", out)
+	}
 	// The user's message said "push it": it happens right away.
 	grantTurn(t, e, th.ID, store.Grant{Push: true})
 	out, err = e.gitAction(ctx, th, "push_branch", map[string]string{})

@@ -217,6 +217,12 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			if e.replayedCall(rt, t, ev.Type, ev.Payload) { // (history OpenCode sent again: replayed.go)
 				continue
 			}
+			if (ev.Type == "assistant_delta" || ev.Type == "assistant_text") && rt.inNoteTurn() {
+				// The turn the note about the user's open questions started (askclose.go) is for
+				// closing them, and the user has their answer already: what the agent writes in
+				// it stays in its own context, and is neither stored nor sent to the apps.
+				continue
+			}
 			var run struct {
 				Compact bool `json:"compact"` // the runner's compaction turn (contextactions.go)
 			}
@@ -261,6 +267,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				rt.interrupting, rt.handed = false, false // (a Send now is over once a turn starts)
 				rt.turn++
 				rt.reportRefused = "" // (a refusal from an earlier turn isn't this one's)
+				rt.noteTurn = e.questionNoteMail(t.ID, p.MailIDs)
 				rt.mu.Unlock()
 				if t.Status == "stopped" && len(p.MailIDs) > 0 && !e.anyInFlight(p.MailIDs) {
 					// Stopped while its messages were being handed over: Stop took them back, so
@@ -283,8 +290,11 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					}
 				}
 			case "run_finished":
-				userTurn := e.st.Grant(t.ID).Wrote // (before it ends with the turn; an answer to its question alone still tells the coordinator how it ended)
-				e.st.EndGrant(t.ID)                // a message's permission lasts for the turn it started
+				// (before it ends with the turn; an answer to its question alone still tells the
+				// coordinator how it ended; the turn-end note about the user's message counts as
+				// that message's turn: askclose.go)
+				userTurn := e.st.Grant(t.ID).Wrote || e.questionNoteTurn(t.ID)
+				e.st.EndGrant(t.ID) // a message's permission lasts for the turn it started
 				var fin struct {
 					StopReason string `json:"stop_reason"`
 				}
@@ -296,7 +306,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					interrupted = false
 				}
 				rt.mu.Lock()
-				rt.busy, rt.lastWork = false, time.Now()
+				rt.busy, rt.lastWork, rt.noteTurn = false, time.Now(), false
 				after := rt.afterTurn
 				rt.afterTurn = ""
 				rt.mu.Unlock()
@@ -338,6 +348,11 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				e.goBG(func() { e.tidyTurnEnded(t.ID, fin.StopReason) }) // a memory tidy that ended without reporting
 				e.goBG(func() {                                          // a plain chat that ended with its todo list open (todoend.go)
 					if cur, err := e.st.Thread(t.ID); err == nil && !interrupted {
+						// (first: questions the user's message may have answered, askclose.go; its
+						// note holds the todo reminders back until the turn it starts ends)
+						if e.questionsLeftOpen(cur, fin.StopReason) {
+							return
+						}
 						e.leadTodosLeftOpen(cur, fin.StopReason) // (a coordinator the user's changes woke: leadnote.go; first, so a plain chat isn't reminded twice)
 						e.todosLeftOpen(cur, fin.StopReason)
 					}
@@ -652,7 +667,7 @@ func relayAge(created int64) string {
 // formatMail is what the agent reads of its messages; shown says which attached files it
 // also sees as images.
 func (e *Engine) formatMail(mails []store.Mail, shown map[string]bool) string {
-	return e.formatMailOnly(mails, shown) + e.questionNoteFor(mails) + e.recallNoteFor(mails)
+	return e.formatMailOnly(mails, shown) + e.recallNoteFor(mails) + e.questionNoteFor(mails) // (the reminder last: askclose.go)
 }
 
 // recallNoteFor is what project memory brings to the user's messages: the passages that
@@ -689,7 +704,11 @@ func (e *Engine) recallNoteFor(mails []store.Mail) string {
 func (e *Engine) questionNoteFor(mails []store.Mail) string {
 	for _, m := range mails {
 		if m.Kind == "user" || m.Kind == store.RelayMail {
-			if note := e.openQuestionNote(m.ThreadID); note != "" {
+			note := e.openQuestionNote(m.ThreadID)
+			if m.Kind == "user" { // (their own words in this chat; a relay is the user writing in an agent's chat)
+				note = joinNotes(note, e.pendingApprovalNote(m.ThreadID))
+			}
+			if note != "" {
 				return "\n\n" + note
 			}
 			break
