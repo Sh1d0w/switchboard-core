@@ -319,10 +319,11 @@ func TestSelfUpdate(t *testing.T) {
 		t.Errorf("newer: %d %q", code, out)
 	}
 	os.Remove(self + ".trial")
+	os.WriteFile(self, []byte("#!/bin/sh\necho 0.3.0\n"), 0o755) // (the 0.3.0 it says it is)
 	if code, out, _ := runMain(t, "self-update", "--from", dir, "--to", "0.2.0"); code != 0 || !strings.Contains(out, "0.3.0 → 0.2.0") {
 		t.Errorf("--to an older one: %d %q", code, out)
 	}
-	if b, _ := os.ReadFile(self + ".old"); !strings.Contains(string(b), "echo 0.2.0") {
+	if b, _ := os.ReadFile(self + ".old"); !strings.Contains(string(b), "echo 0.3.0") {
 		t.Errorf("a CLI's self-update keeps the previous build as .old at once: %q", b)
 	}
 	// (review R1) --restart whose restart fails: the build is in place and on trial, and it says
@@ -627,6 +628,13 @@ func TestInstallSelf(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(dst + ".old.sig"); string(b) != "old sig" {
 		t.Errorf("its signature isn't kept as .old.sig: %q", b)
+	}
+	// run again (a setup run twice): the build before stays in .old
+	if code, _, errs := runMain(t, "install-self", dst, "--sig", sigFile); code != 0 {
+		t.Fatalf("again: %d %q", code, errs)
+	}
+	if b, _ := os.ReadFile(dst + ".old"); string(b) != "old build" {
+		t.Errorf("installed again, the build before left .old: %q", b)
 	}
 	// without --sig, a stale signature goes; a signature that isn't this build's is refused
 	os.WriteFile(dst, []byte("other build"), 0o755)

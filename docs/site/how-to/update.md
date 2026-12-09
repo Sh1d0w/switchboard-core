@@ -217,7 +217,10 @@ swbctl setup server --here                               # on the server, with t
 ```
 
 The setup script keeps an installed server that's newer than the one you're installing
-(`swbctl version --compare`). `make dist ARCH=amd64|arm64` in a checkout of switchboard-core builds
+(`swbctl version --compare`). It puts the new one in place as an update does (`swbctl install-self`):
+the build there before is kept as `~/.local/bin/swbctl.old` (unless it was this very build), and
+it is refused while another update of that file runs. A `--binary` swbctl from before
+`install-self` is refused: use a newer one. `make dist ARCH=amd64|arm64` in a checkout of switchboard-core builds
 `dist/swbctl-linux-<arch>`.
 
 A server set up before the single binary runs `~/.local/bin/switchboardd` from

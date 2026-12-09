@@ -215,7 +215,7 @@ swbctl network check [serve's network flags]        whether serve would start wi
                                                      put a signed release on the server at SB_ADDR
                                                        (default: this swbctl's version) and restart it;
                                                        --binary: a build of your own (development
-                                                       servers only)`, serverEntry},
+                                                       servers started with -allow-unsigned-updates)`, serverEntry},
 		{"self-update", "Releases and updates", `swbctl self-update [--to VERSION|latest] [--from DIR] [--restart] [--force]
                                                      replace this swbctl with a signed release (default:
                                                        the latest), keeping the old one as <file>.old;

@@ -28,7 +28,8 @@ where they can't be read on the way, as the machines do: `https://…` (for exam
 an SSH tunnel there) or to the server's mesh address, an IP address in a private, CGNAT or
 unique-local range (`http://100.101.102.103:7777`, `http://10.8.0.1:7777`), which it reaches
 only out of a mesh interface (WireGuard, `tailscale0`, NetBird, ZeroTier, Nebula) that passes
-the same checks as the server's listener, or on this computer's own address. Plain `http://` to
+the same checks as the server's listener, or, for this computer's own address (`swbctl` on the
+server), sent from that very address, which never leaves the computer. Plain `http://` to
 a name (`http://box:7777`) is refused before anything is sent: use `https://`. It never goes
 through a proxy (`HTTP_PROXY`, `HTTPS_PROXY` are ignored), and doesn't follow a redirect to
 another address. Every address `swbctl setup server` prints (`export SB_ADDR=…`) is one of
@@ -276,7 +277,7 @@ Releases and updates
                                                      put a signed release on the server at SB_ADDR
                                                        (default: this swbctl's version) and restart it;
                                                        --binary: a build of your own (development
-                                                       servers only)
+                                                       servers started with -allow-unsigned-updates)
   swbctl self-update [--to VERSION|latest] [--from DIR] [--restart] [--force]
                                                      replace this swbctl with a signed release (default:
                                                        the latest), keeping the old one as <file>.old;
@@ -1436,7 +1437,8 @@ runs on the other computer: swbctl copies it there with itself and shows its pro
 - **It is installed as an update is.** Over SSH, the copied swbctl installs itself (`swbctl
   install-self ~/.local/bin/swbctl [--sig F]`), as `setup server --here` does: copied beside the
   installed one while hashed, renamed over it with its signature, the build there before kept as
-  `swbctl.old` (with its `swbctl.old.sig`), and refused while another update of that file runs
+  `swbctl.old` (with its `swbctl.old.sig`; this very build there already is left alone, its
+  signature put beside it), and refused while another update of that file runs
   (its lock, `swbctl.lock`). A swbctl from before `install-self` (an old `--binary`) is refused:
   "too old to install itself".
 - **`setup server --here`** (no network, or `--network local`) installs swbctl in
@@ -1713,8 +1715,10 @@ used otherwise.
 - **`install-self <file>`** puts this swbctl at `<file>` the way an update does (what `swbctl
   setup server` runs on the server): copied beside it while hashed, renamed over it, the build
   there kept as `<file>.old` with its `swbctl.sig` as `<file>.old.sig`, one update of the file at
-  a time (refused while another runs). `--sig F` puts the release's `swbctl.sig` beside it,
-  only when it vouches for this very binary; without it a stale one is removed.
+  a time (refused while another runs). When `<file>` is this very build already, only the
+  signature is put beside it (`<file>.old` stays the build before). `--sig F` puts the release's
+  `swbctl.sig` beside it, only when it vouches for this very binary; without it a stale one is
+  removed.
 - **`release verify`** checks `manifest.json`'s signature (`manifest.json.sig` beside it) and
   every file it lists that lies beside it (`--all`: each must be there). Given any other file,
   it says which file of which release it is, by its hash (the manifest beside it, or one folder

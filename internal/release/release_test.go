@@ -461,6 +461,33 @@ func TestInstall(t *testing.T) {
 			t.Errorf("left %s behind", e.Name())
 		}
 	}
+	// the very build there already (a setup run again): only its signature is placed, and the
+	// build before stays in .old
+	sum, size = put("newer")
+	if err := Install(src, dst, sum, size, []byte("sig-newer"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dst + ".old"); string(b) != "new" {
+		t.Errorf("the same build installed again pushed the build before out of .old: %q", b)
+	}
+	if b, _ := os.ReadFile(dst + ".sig"); string(b) != "sig-newer" {
+		t.Errorf("swbctl.sig %q", b)
+	}
+	if err := Install(src, dst, sum, size, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dst + ".sig"); !os.IsNotExist(err) {
+		t.Error("a stale swbctl.sig left beside the same build")
+	}
+	// under the update's lock too
+	unlock, err := lockUpdate(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := Install(src, dst, sum, size, nil, nil); !errors.Is(err, ErrUpdateRunning) {
+		t.Errorf("beside another update: %v", err)
+	}
 }
 
 // fakeGitHub mimics GitHub's release layout: public download URLs (404 when private), the API
