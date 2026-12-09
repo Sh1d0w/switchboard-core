@@ -16,12 +16,13 @@ what leaves it is guarded.
 - **The base image** `switchboard/base:<hash>` is built from `images/base/Dockerfile`:
   `node:24.22.3-trixie-slim` (Debian 13, Node 24.22.3), pinned by digest, with git,
   ca-certificates, curl, ripgrep, procps, less, jq, unzip, xz-utils, Python 3, make and g++,
-  a browser, media and X tools for screenshots, plus a pinned OpenCode (2.4.3, from its GitHub release, checked against
+  a browser, media and X tools for screenshots, fonts, the document tools (LibreOffice without
+  its UI, poppler, qpdf, python-docx, python-pptx, pypdf), plus a pinned OpenCode (2.4.3, from its GitHub release, checked against
   its SHA256SUMS; only its binary: the x64 "baseline" build on x86-64, which runs on every x86-64 CPU, and arm64 on
-  arm64). The apt packages are in two layers: the browser, media and X first, the everyday
-  tools second. It's about 1.8 GB unpacked and about 680 MB compressed. Its tag is a hash of the
-  Dockerfile, so changing it makes a new base. The server builds it in the background when it
-  starts.
+  arm64). The apt packages are in four layers: the browser, media and X first, the everyday
+  tools second, the fonts third, the document tools last (396 MB of the size below, and python-pptx's 3 MB in a layer after them). It's
+  about 2.5 GB unpacked and about 950 MB compressed. Its tag is a hash of the Dockerfile, so
+  changing it makes a new base. The server builds it in the background when it starts.
 - **A project image** `switchboard/p-<project>:<hash>` is the base plus the project's
   bootstrap script, run once as root. Its tag is a hash of the base image, the script and the
   names of the build secrets, so an unchanged project reuses its image. Older images of the

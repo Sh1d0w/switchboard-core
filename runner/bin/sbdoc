@@ -1,0 +1,2603 @@
+#!/usr/bin/python3 -I
+# sbdoc: PDF, Word (.docx) and PowerPoint (.pptx) files for agents (the `documents` skill).
+#
+# One command per job, so that a small model gets it right the first time: read a document's
+# text, look at its pages, convert it, make a Word file or a slide deck from Markdown, change
+# text without losing the formatting, reorder slides, fill a PDF form. LibreOffice (headless)
+# lays out and converts Office files, poppler reads and renders PDFs, python-docx writes Word
+# files. PowerPoint files are written here: python-pptx isn't packaged by Debian, and a deck
+# from an outline needs little of it.
+#
+# It's on every agent's PATH (the runner puts runner/bin first), and the look before `attach`
+# uses it (runner/document.ts: `sbdoc look FILE --json`). Images built before the document tools
+# were added have no LibreOffice or poppler: the commands that need them say so.
+#
+# Output: what an agent needs next, in a few lines; errors start with "sbdoc:" and exit 1.
+
+import argparse
+import fcntl
+import hashlib
+import json
+import math
+import os
+import pathlib
+import re
+import resource
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+import zipfile
+import zlib
+from xml.sax.saxutils import escape as _esc
+
+WORK = os.environ.get("SB_WORK_DIR") or "/work"
+SCRATCH = os.path.join(WORK, ".scratch", "documents")
+ATTACHMENTS = os.path.join(WORK, ".attachments")
+TIMEOUT = 150  # s, one conversion (the look before attach runs under the agent's 300 s per tool)
+LOOK_BUDGET = 170  # s, the whole look for attach (`look --json`): runner/document.ts gives it 200 s
+SHEET_PAGES = 12  # pages on one sheet
+# A document is someone else's file: what it may cost. Its parsers (LibreOffice, poppler,
+# ImageMagick) get 4 GB of address space each (the chat has 8 GB for everything, the agent's own
+# processes included), and a zip that unpacks to more than this is refused before anything reads it.
+MEMORY = 4 << 30
+ZIP_TOTAL = 1 << 30  # bytes, unpacked, all parts together
+ZIP_XML = 256 << 20  # bytes, one XML part
+ZIP_PARTS = 20000
+KEEP = 24  # looks and converted PDFs kept under .scratch/documents (the newest)
+
+DEADLINE = None  # time.monotonic() by which every command must be done (set for `look --json`)
+
+SLIDE_KINDS = ("pptx", "ppt", "odp")
+
+
+class Fail(Exception):
+    """An error the agent can act on."""
+
+
+class Broken(Fail):
+    """The file itself can't be opened: damaged, protected, or not what its name says."""
+
+
+class Unsure(Broken):
+    """A tool couldn't open it (LibreOffice, poppler): most likely damaged, but the tool may be wrong."""
+
+
+class Locked(Broken):
+    """Protected by a password: it opens for whoever has the password, not here."""
+
+
+class Missing(Fail):
+    """A tool this chat's image doesn't have (an image built before the document tools)."""
+
+
+OLD_IMAGE = ("it was built before Switchboard added the document tools. The chat moves to the new image when it next "
+             "gets a message while idle, and new chats have them: tell the user, and don't install them yourself.")
+
+
+def need(cmd, what):
+    if not shutil.which(cmd):
+        raise Missing(f"{what} ({cmd}) isn't installed in this chat's image: {OLD_IMAGE}")
+
+
+def lxml():
+    try:
+        from lxml import etree
+
+        return etree
+    except ImportError:
+        raise Missing(f"python3-lxml isn't installed in this chat's image: {OLD_IMAGE}")
+
+
+def parse(et, data, part=""):
+    """A part of someone's document, parsed for an edit: no entity is expanded (an Office file has none: one that
+    names a file or an address would be read into the document), no DTD loaded, nothing fetched, lxml's limits
+    on depth and size kept."""
+    try:
+        return et.fromstring(data, et.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, dtd_validation=False, huge_tree=False))
+    except et.XMLSyntaxError as e:
+        raise Broken(f"{part or 'a part'} inside the file is damaged ({e})")
+
+
+def q(path):
+    """A path as it's typed in a shell (in the commands sbdoc suggests)."""
+    return shlex.quote(str(path))
+
+
+def _limits():
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def run(args, timeout=TIMEOUT, what=None, limit=True):
+    """Runs a command in its own process group (LibreOffice and Chromium start helpers), killed whole on timeout
+    or when sbdoc itself is stopped; no input, and (limit) a cap on its memory. Chromium takes no such cap: it
+    reserves far more address space than it uses."""
+    if DEADLINE is not None:
+        left = DEADLINE - time.monotonic()
+        if left <= 1:
+            raise Fail(f"looking at the document took over {LOOK_BUDGET} s (a very large or damaged file?)")
+        timeout = min(timeout, left)
+    if shutil.which("timeout"):  # (should sbdoc itself be killed outright, the command still ends: a minute after its time)
+        args = ["timeout", "-k", "5", str(int(timeout) + 60)] + list(args)
+    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                         start_new_session=True, preexec_fn=_limits if limit else None)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except BaseException as e:  # (out of time, or sbdoc stopped: nothing it started stays behind)
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            p.communicate(timeout=10)
+        except Exception:
+            pass
+        if isinstance(e, subprocess.TimeoutExpired):
+            raise Fail(f"{what or 'the conversion'} took over {int(timeout)} s (a very large or damaged file?)")
+        raise
+    finally:
+        try:  # (helpers that outlived the command: LibreOffice's and Chromium's children)
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return p.returncode, out, err
+
+
+def prune(d, keep=KEEP, stale=None):
+    """Keeps the newest `keep` entries of a scratch folder (and drops `stale` ones: leftovers of a run that was
+    killed, older than an hour)."""
+    try:
+        entries = [(e.stat(follow_symlinks=False).st_mtime, e.path, e.is_dir(follow_symlinks=False)) for e in os.scandir(d)
+                   if not e.name.endswith(".lock")]
+    except OSError:
+        return
+    entries.sort(reverse=True)
+    now = time.time()
+    kept = 0
+    for mtime, path, isdir in entries:
+        old = stale and os.path.basename(path).startswith(stale)
+        if old and now - mtime < 3600:
+            continue
+        if not old:
+            kept += 1
+            if kept <= keep:
+                continue
+        try:
+            shutil.rmtree(path) if isdir else os.unlink(path)
+            if os.path.exists(path + ".lock"):
+                os.unlink(path + ".lock")
+        except OSError:
+            pass
+
+
+def sha(path, n=16):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()[:n]
+
+
+def name(path):
+    return os.path.basename(path)
+
+
+def ensure(d):
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def default_out(src, ext, suffix=""):
+    """Next to the source; a file the user attached (/work/.attachments) is left as it was, its copy goes to /work."""
+    src = os.path.abspath(src)
+    d = os.path.dirname(src)
+    if d == ATTACHMENTS or d.startswith(ATTACHMENTS + os.sep):
+        d = WORK
+    stem = os.path.splitext(os.path.basename(src))[0]
+    return os.path.join(d, stem + suffix + ext)
+
+
+def in_place_out(src, out):
+    if out:
+        return out
+    a = os.path.abspath(src)
+    if a.startswith(ATTACHMENTS + os.sep):
+        return default_out(src, os.path.splitext(src)[1])
+    return src
+
+
+# ---- what a file is ----
+
+
+def kind(path):
+    ext = os.path.splitext(path)[1].lower()
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+    except FileNotFoundError:
+        raise Fail(f"no such file: {path}")
+    except OSError as e:
+        raise Fail(f"can't read {path}: {e.strerror}")
+    if not head:
+        raise Broken(f"{name(path)} is empty")
+    if head.startswith(b"%PDF"):
+        return "pdf"
+    if head.startswith(b"PK"):
+        try:
+            with zipfile.ZipFile(path) as z:
+                infos = z.infolist()
+                names = {i.filename for i in infos}
+                bad = z.testzip() if sum(i.file_size for i in infos) <= ZIP_TOTAL and len(infos) <= ZIP_PARTS else None
+        except (zipfile.BadZipFile, zlib.error, EOFError, OSError, NotImplementedError, RuntimeError):
+            raise Broken(f"{name(path)} is damaged: a {ext or 'Office'} file is a zip inside, and this one can't be read")
+        # (a zip bomb, or a file no document is: refused before LibreOffice or Python unpacks it. A part's
+        # size is the one its header declares; zipfile never reads past it.)
+        total = sum(i.file_size for i in infos)
+        if len(infos) > ZIP_PARTS or total > ZIP_TOTAL or any(i.file_size > ZIP_XML for i in infos if i.filename.lower().endswith((".xml", ".rels"))):
+            raise Fail(f"{name(path)} unpacks to {total >> 20} MB in {len(infos)} parts: too large to open here (over {ZIP_TOTAL >> 20} MB, "
+                       f"or an XML part over {ZIP_XML >> 20} MB)")
+        if bad:
+            raise Broken(f"{name(path)} is damaged: {bad} inside it can't be read")
+        if "word/document.xml" in names:
+            return "docx"
+        if "ppt/presentation.xml" in names:
+            return "pptx"
+        if "content.xml" in names and ext in (".odt", ".odp"):
+            return ext[1:]
+        if "xl/workbook.xml" in names:
+            raise Fail(f"{name(path)} is a spreadsheet: sbdoc handles PDF, Word and PowerPoint files (read a spreadsheet with python3's zipfile, or ask the user for a CSV)")
+        raise Broken(f"{name(path)} is a zip, but not a Word or PowerPoint document")
+    if head.startswith(b"\xd0\xcf\x11\xe0"):  # (an old binary Office file)
+        if ext in (".doc", ".ppt"):
+            return ext[1:]
+        raise Fail(f"{name(path)} is an old binary Office file: sbdoc reads .doc and .ppt ones (a spreadsheet: ask the user for a CSV)")
+    if ext in (".rtf", ".odt", ".odp"):
+        return ext[1:]
+    if ext in (".html", ".htm"):
+        return "html"
+    if ext in (".md", ".markdown"):
+        return "md"
+    if ext == ".pdf":
+        raise Broken(f"{name(path)} isn't a PDF inside (it doesn't start with %PDF): damaged, or a web page saved under that name")
+    if ext in (".docx", ".pptx"):
+        raise Broken(f"{name(path)} isn't a {ext} file inside (not a zip): damaged, or something else under that name")
+    raise Fail(f"{name(path)}: sbdoc reads PDF, .docx, .pptx, .doc, .ppt, .odt, .odp, .rtf, .html and .md files")
+
+
+def unit(k):
+    return "slide" if k in SLIDE_KINDS else "page"
+
+
+def plural(n, word):
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+# ---- conversion ----
+
+
+# LibreOffice opens files that came from anywhere, so its profile (a new one per run) turns off what a
+# document could make it do: macros never run, links out of the document aren't followed (a picture
+# or section linked from a web address or another file), and anything it would still fetch over
+# HTTP goes to a proxy that isn't there. Chats usually have no network at all; this holds in a
+# project that has one too.
+LO_SETTINGS = [
+    ("/org.openoffice.Office.Common/Security/Scripting", "MacroSecurityLevel", "3"),
+    ("/org.openoffice.Office.Common/Security/Scripting", "DisableMacrosExecution", "true"),
+    ("/org.openoffice.Office.Common/Security/Scripting", "BlockUntrustedRefererLinks", "true"),
+    ("/org.openoffice.Office.Writer/Content/Update", "Link", "0"),
+    ("/org.openoffice.Inet/Settings", "ooInetProxyType", "1"),
+    ("/org.openoffice.Inet/Settings", "ooInetHTTPProxyName", "127.0.0.1"),
+    ("/org.openoffice.Inet/Settings", "ooInetHTTPProxyPort", "9"),
+    ("/org.openoffice.Inet/Settings", "ooInetHTTPSProxyName", "127.0.0.1"),
+    ("/org.openoffice.Inet/Settings", "ooInetHTTPSProxyPort", "9"),
+    ("/org.openoffice.Inet/Settings", "ooInetNoProxy", ""),
+]
+
+
+def lo_profile():
+    prof = tempfile.mkdtemp(prefix="sbdoc-lo-")
+    os.makedirs(os.path.join(prof, "user"))
+    items = "".join(f'<item oor:path="{p}"><prop oor:name="{n}" oor:op="fuse"><value>{v}</value></prop></item>\n' for p, n, v in LO_SETTINGS)
+    with open(os.path.join(prof, "user", "registrymodifications.xcu"), "w", encoding="utf-8") as f:
+        f.write('<?xml version="1.0" encoding="UTF-8"?>\n<oor:items xmlns:oor="http://openoffice.org/2001/registry" '
+                'xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n' + items + "</oor:items>\n")
+    return prof
+
+
+def soffice(src, fmt, outdir, infilter=None):
+    """LibreOffice, headless, with a profile of its own (two at once with one profile fail silently)."""
+    need("soffice", "LibreOffice")
+    prof = lo_profile()
+    try:
+        args = ["soffice", "-env:UserInstallation=" + pathlib.Path(prof).as_uri(), "--headless", "--invisible", "--norestore",
+                "--nologo", "--nodefault", "--nolockcheck"]
+        if infilter:
+            args.append("--infilter=" + infilter)
+        args += ["--convert-to", fmt, "--outdir", outdir, os.path.abspath(src)]
+        code, out, err = run(args, what="LibreOffice")
+    finally:
+        shutil.rmtree(prof, ignore_errors=True)
+    ext = fmt.split(":")[0]
+    res = os.path.join(outdir, os.path.splitext(name(src))[0] + "." + ext)
+    if code != 0 or not os.path.exists(res) or os.path.getsize(res) == 0:
+        said = " ".join(l.strip() for l in (err or out).strip().splitlines()[-2:])
+        raise Unsure(f"LibreOffice couldn't open {name(src)}" + (f" ({said[-300:]})" if said else "") + ": damaged, or protected by a password?")
+    return res
+
+
+def chromium():
+    for p in ("/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"):
+        if os.path.exists(p):
+            return p
+    need("chromium", "Chromium")
+    return "chromium"
+
+
+def html_pdf(src, out):
+    prof = tempfile.mkdtemp(prefix="sbdoc-chromium-")
+    try:
+        args = [chromium(), "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run",
+                "--disable-extensions", "--user-data-dir=" + prof, "--no-pdf-header-footer", "--run-all-compositor-stages-before-draw",
+                "--virtual-time-budget=10000", "--print-to-pdf=" + out, pathlib.Path(os.path.abspath(src)).as_uri()]
+        code, _, err = run(args, timeout=120, what="Chromium", limit=False)
+    finally:
+        shutil.rmtree(prof, ignore_errors=True)
+    if not os.path.exists(out) or os.path.getsize(out) == 0:
+        raise Unsure(f"Chromium couldn't print {name(src)} to PDF ({err.strip().splitlines()[-1] if err.strip() else code})")
+    return out
+
+
+def to_pdf(path):
+    """The document as a PDF (the file itself when it is one), cached by its content under .scratch/documents/pdf."""
+    k = kind(path)
+    if k == "pdf":
+        return os.path.abspath(path)  # (absolute: a name starting with "-" is no option to poppler)
+    cache = os.path.join(SCRATCH, "pdf", sha(path) + ".pdf")
+    if os.path.exists(cache):
+        os.utime(cache)
+        return cache
+    prune(SCRATCH, keep=1 << 30, stale="convert-")
+    tmp = tempfile.mkdtemp(prefix="convert-", dir=ensure(SCRATCH))
+    try:
+        if k == "html":
+            res = html_pdf(path, os.path.join(tmp, "page.pdf"))
+        elif k == "md":
+            d = os.path.join(tmp, os.path.splitext(name(path))[0] + ".docx")
+            md_to_docx(path, d)
+            res = soffice(d, "pdf", tmp)
+        else:
+            res = soffice(path, "pdf", tmp)
+        ensure(os.path.dirname(cache))
+        os.replace(res, cache)
+        prune(os.path.dirname(cache))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return cache
+
+
+# ---- PDF facts ----
+
+PAGE_NAMES = [((595, 842), "A4"), ((612, 792), "Letter"), ((612, 1008), "Legal"), ((420, 595), "A5"), ((842, 1191), "A3"),
+              ((960, 540), "16:9"), ((720, 540), "4:3"), ((720, 405), "16:9")]
+
+
+def page_name(w, h):
+    a, b = sorted((w, h))
+    for (x, y), n in PAGE_NAMES:
+        p, q = sorted((x, y))
+        if abs(a - p) < 3 and abs(b - q) < 3:
+            if n in ("16:9", "4:3"):
+                return f"{n} slides"
+            return f"{n} {'portrait' if h >= w else 'landscape'}"
+    return f"{w / 72:.1f}×{h / 72:.1f} in"
+
+
+def pdf_info(pdf):
+    need("pdfinfo", "poppler-utils (pdfinfo)")
+    pdf = os.path.abspath(pdf)
+    code, out, err = run(["pdfinfo", pdf], timeout=60)
+    if code != 0:
+        e = err.strip().splitlines()[-1] if err.strip() else "unreadable"
+        if "password" in err.lower():
+            raise Locked(f"{name(pdf)} is protected by a password: qpdf --decrypt --password=PASSWORD in.pdf out.pdf (ask the user for it)")
+        raise Unsure(f"{name(pdf)} isn't a readable PDF ({e[-300:]})")
+    info = {}
+    for line in out.splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            info[k.strip()] = v.strip()
+    m = re.match(r"([\d.]+) x ([\d.]+) pts", info.get("Page size", ""))
+    w, h = (float(m.group(1)), float(m.group(2))) if m else (0, 0)
+    return {
+        "pages": int(info.get("Pages", "0") or 0),
+        "size": page_name(w, h) if w else "",
+        "title": info.get("Title", ""),
+        "author": info.get("Author", ""),
+        "encrypted": info.get("Encrypted", "no").startswith("yes"),
+        "form": info.get("Form", "none").lower() not in ("none", ""),
+    }
+
+
+def pdf_pages_text(pdf, first=None, last=None, layout=True):
+    need("pdftotext", "poppler-utils (pdftotext)")
+    args = ["pdftotext", "-enc", "UTF-8"] + (["-layout"] if layout else [])
+    if first:
+        args += ["-f", str(first)]
+    if last:
+        args += ["-l", str(last)]
+    code, out, err = run(args + [pdf, "-"], timeout=120)
+    if code != 0:
+        raise Unsure(f"pdftotext couldn't read {name(pdf)}: {err.strip()[-300:]}")
+    pages = out.split("\f")
+    if pages and not pages[-1].strip():
+        pages = pages[:-1]
+    return pages
+
+
+def parse_pages(spec, n):
+    """ "3", "2-5", "1,3,7-9", "5-" → page numbers within 1..n."""
+    if not spec:
+        return None
+    out = []
+    for part in str(spec).replace(" ", "").split(","):
+        if not part:
+            continue
+        m = re.fullmatch(r"(\d+)?-(\d+)?|(\d+)", part)
+        if not m:
+            raise Fail(f"pages: {spec!r} isn't a page list (like 3, 2-5 or 1,4,7-9)")
+        if m.group(3):
+            a = b = int(m.group(3))
+        else:
+            a = int(m.group(1) or 1)
+            b = int(m.group(2) or n)
+        if a < 1 or a > n:
+            raise Fail(f"there is no page {a}: the document has {n}")
+        out += range(a, min(b, n) + 1)
+    seen = set()
+    return [p for p in out if not (p in seen or seen.add(p))]
+
+
+def ranges(pages):
+    out = []
+    for p in pages:
+        if out and p == out[-1][1] + 1:
+            out[-1][1] = p
+        else:
+            out.append([p, p])
+    return out
+
+
+# ---- fonts: what the document asks for that this computer lacks ----
+
+# fontconfig maps Office's fonts to metric-compatible clones (Calibri → Carlito, Cambria → Caladea, Arial →
+# Liberation Sans…): the lines break where they break in Office. Any other font it can't find becomes DejaVu.
+METRIC_CLONES = {"carlito", "caladea", "liberation sans", "liberation serif", "liberation mono", "liberation sans narrow",
+                 "nimbus sans", "nimbus sans narrow", "nimbus roman", "nimbus mono ps", "tex gyre heros", "tex gyre termes", "tex gyre cursor"}
+SYMBOL_FONTS = {"symbol", "wingdings", "wingdings 2", "wingdings 3", "webdings", "marlett"}
+
+
+def missing_fonts(families):
+    if not shutil.which("fc-match"):
+        return []
+    out = []
+    for f in sorted({f.strip() for f in families if f and f.strip() and not f.startswith("+")}):
+        if f.lower() in SYMBOL_FONTS:
+            continue
+        _, got, _ = run(["fc-match", "-f", "%{family}", f], timeout=20)
+        fams = [g.strip().lower() for g in got.split(",") if g.strip()]
+        if f.lower() in fams or (fams and fams[0] in METRIC_CLONES):
+            continue
+        out.append(f)
+    return out
+
+
+def office_fonts(path, k):
+    fams = set()
+    try:
+        with zipfile.ZipFile(path) as z:
+            for n in z.namelist():
+                if k == "docx" and (n in ("word/document.xml", "word/styles.xml") or n.startswith("word/theme/")):
+                    x = z.read(n).decode("utf-8", "replace")
+                    fams.update(re.findall(r'w:(?:ascii|hAnsi)="([^"]+)"', x))
+                    fams.update(re.findall(r'<a:latin typeface="([^"]*)"', x))
+                elif k == "pptx" and (n.startswith("ppt/slides/slide") or n.startswith("ppt/theme/")) and n.endswith(".xml"):
+                    fams.update(re.findall(r'<a:latin typeface="([^"]*)"', z.read(n).decode("utf-8", "replace")))
+    except (zipfile.BadZipFile, KeyError):
+        return []
+    return missing_fonts(fams)
+
+
+FONT_NOTE = ("Fonts it asks for that this computer lacks: {}. LibreOffice drew them with others, so lines and pages may "
+             "break differently from Word or PowerPoint: that's this rendering, not the file.")
+
+
+# ---- Word: text (stdlib XML: reading needs no python-docx) ----
+
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+PR = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+
+
+def xml(z, n):
+    try:
+        data = z.read(n)
+    except KeyError:
+        return None
+    except (zipfile.BadZipFile, zlib.error, EOFError) as e:
+        raise Broken(f"{n} inside the file is damaged ({e})")
+    if b"<!DOCTYPE" in data[:4096] or b"<!ENTITY" in data[:4096]:  # (no part of an Office file declares entities)
+        raise Broken(f"{n} inside the file declares its own entities, which no Word or PowerPoint file does")
+    try:
+        return ET.fromstring(data)
+    except ET.ParseError as e:
+        raise Broken(f"{n} inside the file is damaged ({e})")
+
+
+def docx_styles(z):
+    names = {}
+    st = xml(z, "word/styles.xml")
+    if st is not None:
+        for s in st.iter(W + "style"):
+            n = s.find(W + "name")
+            names[s.get(W + "styleId")] = n.get(W + "val") if n is not None else s.get(W + "styleId")
+    return names
+
+
+def docx_numfmts(z):
+    """numId → {level: numFmt}, to tell numbered lists from bullets."""
+    nb = xml(z, "word/numbering.xml")
+    if nb is None:
+        return {}
+    absf = {}
+    for an in nb.iter(W + "abstractNum"):
+        lv = {}
+        for l in an.iter(W + "lvl"):
+            f = l.find(W + "numFmt")
+            lv[l.get(W + "ilvl")] = f.get(W + "val") if f is not None else "bullet"
+        absf[an.get(W + "abstractNumId")] = lv
+    out = {}
+    for num in nb.iter(W + "num"):
+        a = num.find(W + "abstractNumId")
+        if a is not None:
+            out[num.get(W + "numId")] = absf.get(a.get(W + "val"), {})
+    return out
+
+
+class DocxText:
+    def __init__(self, z):
+        self.z = z
+        self.styles = docx_styles(z)
+        self.numfmts = docx_numfmts(z)
+        self.comments_at = {}  # comment id → the text it's on
+        self.open_comments = set()
+        self.changes = 0
+
+    def para(self, p):
+        parts = []
+        for el in p.iter():
+            t = el.tag
+            if t == W + "t":
+                s = el.text or ""
+                parts.append(s)
+                for c in self.open_comments:
+                    self.comments_at[c] = self.comments_at.get(c, "") + s
+            elif t == W + "tab":
+                parts.append("\t")
+            elif t in (W + "br", W + "cr"):
+                parts.append("\n[page break]\n" if el.get(W + "type") == "page" else "\n")
+            elif t == W + "commentRangeStart":
+                self.open_comments.add(el.get(W + "id"))
+            elif t == W + "commentRangeEnd":
+                self.open_comments.discard(el.get(W + "id"))
+            elif t in (W + "ins", W + "del"):
+                self.changes += 1
+        text = "".join(parts)
+        ppr = p.find(W + "pPr")
+        style = ""
+        prefix = ""
+        if ppr is not None:
+            ps = ppr.find(W + "pStyle")
+            if ps is not None:
+                style = self.styles.get(ps.get(W + "val"), ps.get(W + "val") or "")
+            num = ppr.find(W + "numPr")
+            if num is not None and num.find(W + "numId") is not None:
+                nid = num.find(W + "numId").get(W + "val")
+                lvl = num.find(W + "ilvl").get(W + "val") if num.find(W + "ilvl") is not None else "0"
+                if nid != "0":
+                    fmt = self.numfmts.get(nid, {}).get(lvl, "bullet")
+                    prefix = "  " * int(lvl or 0) + ("1. " if fmt not in ("bullet", "none") else "- ")
+        m = re.match(r"(?i)heading (\d)", style)
+        if m and text.strip():
+            return "#" * int(m.group(1)) + " " + text.strip()
+        if style.lower() == "title" and text.strip():
+            return "# " + text.strip()
+        if not prefix and "list" in style.lower() and text.strip():  # (numbered by its style: List Bullet 2…)
+            lv = re.search(r"(\d)$", style)
+            prefix = "  " * (int(lv.group(1)) - 1 if lv else 0) + ("1. " if "number" in style.lower() else "- ")
+        return prefix + text
+
+    def table(self, tbl):
+        rows = []
+        for tr in tbl.findall(W + "tr"):
+            cells = []
+            for tc in tr.findall(W + "tc"):
+                cells.append(" ".join(self.para(p).strip() for p in tc.iter(W + "p")).replace("|", "\\|").replace("\n", " "))
+            rows.append("| " + " | ".join(cells) + " |")
+        if rows:
+            n = rows[0].count(" | ") + 1
+            rows.insert(1, "|" + "---|" * n)
+        return "\n".join(rows)
+
+    def body(self, el):
+        out = []
+        for c in el:
+            if c.tag == W + "p":
+                out.append(self.para(c))
+            elif c.tag == W + "tbl":
+                out.append(self.table(c))
+            elif c.tag == W + "sdt":
+                cont = c.find(W + "sdtContent")
+                if cont is not None:
+                    out += self.body(cont)
+        return out
+
+
+def docx_text(path):
+    with zipfile.ZipFile(path) as z:
+        doc = xml(z, "word/document.xml")
+        if doc is None:
+            raise Broken(f"{name(path)} has no word/document.xml")
+        d = DocxText(z)
+        lines = d.body(doc.find(W + "body"))
+        text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+        extra = []
+        seen = set()
+        for n in sorted(z.namelist()):
+            m = re.match(r"word/(header|footer)\d*\.xml$", n)
+            if m:
+                h = xml(z, n)
+                t = "\n".join(l for l in DocxText(z).body(h) if l.strip()).strip()
+                if t and t not in seen:
+                    seen.add(t)
+                    extra.append(f"--- {m.group(1).capitalize()} ---\n{t}")
+        for part, label in (("word/footnotes.xml", "Footnotes"), ("word/endnotes.xml", "Endnotes")):
+            fn = xml(z, part)
+            if fn is not None:
+                notes = []
+                for f in fn:
+                    if f.get(W + "type") in (None, "normal"):
+                        t = " ".join(DocxText(z).para(p).strip() for p in f.iter(W + "p")).strip()
+                        if t:
+                            notes.append(f"[{f.get(W + 'id')}] {t}")
+                if notes:
+                    extra.append(f"--- {label} ---\n" + "\n".join(notes))
+        cm = xml(z, "word/comments.xml")
+        if cm is not None:
+            cs = []
+            for c in cm.findall(W + "comment"):
+                t = " ".join(DocxText(z).para(p).strip() for p in c.iter(W + "p")).strip()
+                on = d.comments_at.get(c.get(W + "id"), "").strip()
+                cs.append(f"[{c.get(W + 'id')}] {c.get(W + 'author') or 'someone'}" + (f' (on "{on[:80]}")' if on else "") + f": {t}")
+            if cs:
+                extra.append("--- Comments ---\n" + "\n".join(cs))
+        if d.changes:
+            extra.append(f"--- {plural(d.changes, 'tracked change')}: the text above is as if all were accepted (deleted text left out) ---")
+    return text + ("\n\n" + "\n\n".join(extra) if extra else "")
+
+
+def docx_facts(path):
+    with zipfile.ZipFile(path) as z:
+        doc = xml(z, "word/document.xml")
+        d = DocxText(z)
+        body = doc.find(W + "body")
+        heads = []
+        for p in body.iter(W + "p"):
+            line = d.para(p)
+            if line.startswith("#"):
+                heads.append(line)
+        tables = len(list(body.iter(W + "tbl")))
+        images = len([n for n in z.namelist() if n.startswith("word/media/")])
+        sect = body.find(W + "sectPr")
+        size = ""
+        if sect is not None and sect.find(W + "pgSz") is not None:
+            pg = sect.find(W + "pgSz")
+            try:
+                w, h = int(pg.get(W + "w")) / 20, int(pg.get(W + "h")) / 20
+                size = page_name(w, h)
+            except (TypeError, ValueError):
+                pass
+        comments = 0
+        cm = xml(z, "word/comments.xml")
+        if cm is not None:
+            comments = len(cm.findall(W + "comment"))
+        changes = len(list(body.iter(W + "ins"))) + len(list(body.iter(W + "del")))
+    return {"headings": heads, "tables": tables, "images": images, "size": size, "comments": comments, "changes": changes}
+
+
+# ---- PowerPoint: text ----
+
+
+def rels(z, part):
+    d, b = os.path.split(part)
+    r = xml(z, f"{d}/_rels/{b}.rels")
+    out = {}
+    if r is not None:
+        for rel in r.iter(PR + "Relationship"):
+            t = rel.get("Target")
+            if rel.get("TargetMode") != "External":
+                t = os.path.normpath(os.path.join(d, t)).replace(os.sep, "/")
+            out[rel.get("Id")] = (rel.get("Type").rsplit("/", 1)[-1], t)
+    return out
+
+
+def pptx_slide_parts(z):
+    pres = xml(z, "ppt/presentation.xml")
+    if pres is None:
+        raise Broken("no ppt/presentation.xml inside")
+    rs = rels(z, "ppt/presentation.xml")
+    out = []
+    lst = pres.find(P + "sldIdLst")
+    for s in (lst if lst is not None else []):
+        rid = s.get(R + "id")
+        if rid in rs:
+            out.append(rs[rid][1])
+    return out
+
+
+def pptx_size(z):
+    pres = xml(z, "ppt/presentation.xml")
+    s = pres.find(P + "sldSz")
+    if s is None:
+        return 0, 0
+    return int(s.get("cx")), int(s.get("cy"))
+
+
+def a_para(p):
+    parts = []
+    for el in p.iter():
+        if el.tag == A + "t":
+            parts.append(el.text or "")
+        elif el.tag == A + "br":
+            parts.append("\n")
+    return "".join(parts)
+
+
+def shape_pos(sp):
+    off = sp.find(".//" + A + "off")
+    if off is None:
+        off = sp.find(".//" + P + "xfrm/" + A + "off")
+    try:
+        return (int(off.get("y")), int(off.get("x"))) if off is not None else (0, 0)
+    except (TypeError, ValueError):
+        return (0, 0)
+
+
+def shape_lines(sp):
+    """A shape's text as lines: a title as a heading, body paragraphs as bullets."""
+    tag = sp.tag
+    if tag == P + "grpSp":
+        out = []
+        for c in sorted([c for c in sp if c.tag in (P + "sp", P + "grpSp", P + "graphicFrame", P + "pic")], key=shape_pos):
+            out += shape_lines(c)
+        return out
+    if tag == P + "pic":
+        c = sp.find(".//" + P + "cNvPr")
+        d = (c.get("descr") or c.get("name") or "") if c is not None else ""
+        return [f"[picture: {d}]" if d else "[picture]"]
+    if tag == P + "graphicFrame":
+        tbl = sp.find(".//" + A + "tbl")
+        if tbl is None:
+            return ["[chart or other object]"] if sp.find(".//" + A + "graphicData") is not None else []
+        rows = []
+        for tr in tbl.findall(A + "tr"):
+            rows.append("| " + " | ".join(" ".join(a_para(p).strip() for p in tc.iter(A + "p")).replace("|", "\\|") for tc in tr.findall(A + "tc")) + " |")
+        if rows:
+            rows.insert(1, "|" + "---|" * (rows[0].count(" | ") + 1))
+        return rows
+    if tag != P + "sp":
+        return []
+    body = sp.find(P + "txBody")
+    if body is None:
+        return []
+    ph = sp.find(".//" + P + "nvPr/" + P + "ph")
+    pht = ph.get("type", "body") if ph is not None else None
+    paras = [p for p in body.findall(A + "p")]
+    c = sp.find(".//" + P + "cNvPr")
+    if c is not None and c.get("name") == "Slide Number" and "".join(a_para(p) for p in paras).strip().isdigit():
+        return []  # (the number sbdoc pptx puts on a slide)
+    out = []
+    if pht in ("title", "ctrTitle"):
+        t = " ".join(a_para(p).strip() for p in paras).strip()
+        return [f"# {t}"] if t else []
+    for p in paras:
+        t = a_para(p).strip()
+        if not t:
+            continue
+        ppr = p.find(A + "pPr")
+        lvl = int(ppr.get("lvl", "0")) if ppr is not None else 0
+        bullet = pht in ("body", "obj") or (ph is not None and pht not in ("subTitle", "dt", "ftr", "sldNum"))
+        if ppr is not None:
+            if ppr.find(A + "buNone") is not None:
+                bullet = False
+            elif ppr.find(A + "buChar") is not None or ppr.find(A + "buAutoNum") is not None:
+                bullet = True
+        if pht in ("sldNum", "dt", "ftr"):
+            continue
+        out.append(("  " * lvl + "- " if bullet else "") + t)
+    return out
+
+
+def pptx_slides(path):
+    """[(number, layout, hidden, lines, notes)] in the deck's order."""
+    out = []
+    with zipfile.ZipFile(path) as z:
+        for i, part in enumerate(pptx_slide_parts(z), 1):
+            s = xml(z, part)
+            if s is None:
+                continue
+            rs = rels(z, part)
+            layout = ""
+            notes = ""
+            for typ, target in rs.values():
+                if typ == "slideLayout":
+                    l = xml(z, target)
+                    c = l.find(P + "cSld") if l is not None else None
+                    layout = c.get("name", "") if c is not None else ""
+                elif typ == "notesSlide":
+                    n = xml(z, target)
+                    if n is not None:
+                        for sp in n.iter(P + "sp"):
+                            ph = sp.find(".//" + P + "ph")
+                            if ph is not None and ph.get("type") == "body":
+                                b = sp.find(P + "txBody")
+                                notes = "\n".join(a_para(p) for p in b.findall(A + "p")).strip() if b is not None else ""
+            tree = s.find(P + "cSld/" + P + "spTree")
+            lines = []
+            if tree is not None:
+                for sp in sorted([c for c in tree if c.tag in (P + "sp", P + "grpSp", P + "graphicFrame", P + "pic")], key=shape_pos):
+                    lines += shape_lines(sp)
+            out.append((i, layout, s.get("show") == "0", lines, notes))
+    return out
+
+
+def pptx_offslide(path):
+    """Shapes that run off the slide (a common mistake in a deck made by hand)."""
+    out = []
+    with zipfile.ZipFile(path) as z:
+        W_, H_ = pptx_size(z)
+        if not W_:
+            return out
+        for i, part in enumerate(pptx_slide_parts(z), 1):
+            s = xml(z, part)
+            tree = s.find(P + "cSld/" + P + "spTree") if s is not None else None
+            if tree is None:
+                continue
+            for sp in tree:
+                x = sp.find(P + "spPr/" + A + "xfrm")
+                if x is None:
+                    x = sp.find(P + "xfrm")
+                if x is None:
+                    continue
+                o, e = x.find(A + "off"), x.find(A + "ext")
+                try:
+                    x0, y0, w, h = int(o.get("x")), int(o.get("y")), int(e.get("cx")), int(e.get("cy"))
+                except (AttributeError, TypeError, ValueError):
+                    continue
+                if x0 < -W_ * 0.02 or y0 < -H_ * 0.02 or x0 + w > W_ * 1.02 or y0 + h > H_ * 1.02:
+                    c = sp.find(".//" + P + "cNvPr")
+                    out.append(f"slide {i}: \"{c.get('name') if c is not None else 'a shape'}\" runs off the slide")
+    return out
+
+
+# ---- commands: text, info, look ----
+
+
+def box_text(pdf, page, box, word="page"):
+    """The text inside a part of one page: box = "x,y,w,h", fractions of the page's width and height
+    from its top left (what a comment on a part of a page names), e.g. 0.1,0.3,0.5,0.12."""
+    try:
+        bx, by, bw, bh = [float(v.strip().rstrip("%")) for v in box.split(",")]
+    except ValueError:
+        raise Fail(f"--box {box!r}: four numbers x,y,w,h, fractions of the page from its top left (like 0.1,0.3,0.5,0.12)")
+    if max(bx, by, bw, bh) > 1:
+        bx, by, bw, bh = bx / 100, by / 100, bw / 100, bh / 100  # (given in percent)
+    code, out, err = run(["pdfinfo", "-f", str(page), "-l", str(page), pdf], timeout=60)
+    m = re.search(r"Page\s+%d size:\s+([\d.]+) x ([\d.]+)" % page, out)
+    rot = re.search(r"Page\s+%d rot:\s+(\d+)" % page, out)
+    if not m:
+        raise Fail(f"couldn't read the size of page {page}")
+    w, h = float(m.group(1)), float(m.group(2))
+    if rot and int(rot.group(1)) % 180 == 90:
+        w, h = h, w
+    x0, y0 = max(0.0, bx) * w, max(0.0, by) * h
+    ww, hh = min(bw, 1 - max(0.0, bx)) * w, min(bh, 1 - max(0.0, by)) * h
+    code, out, err = run(["pdftotext", "-enc", "UTF-8", "-layout", "-r", "72", "-f", str(page), "-l", str(page), "-x", str(int(x0)),
+                          "-y", str(int(y0)), "-W", str(max(1, int(round(ww)))), "-H", str(max(1, int(round(hh)))), pdf, "-"], timeout=60)
+    if code != 0:
+        raise Fail(f"pdftotext couldn't read the box: {err.strip()}")
+    t = out.replace("\f", "").strip("\n")
+    where = f"{round(bx * 100)}% from the left, {round(by * 100)}% from the top, {round(bw * 100)}% wide, {round(bh * 100)}% high"
+    return f"--- {word.capitalize()} {page}, the part {where} ---\n" + (t if t.strip() else "(no text there: a picture or empty space; look at it: sbdoc look FILE --pages %d)" % page)
+
+
+def cmd_text(a):
+    k = kind(a.file)
+    word = unit(k)
+    if a.box and k in SLIDE_KINDS:
+        k = "pdf-of-slides"  # (a part of a slide: read from the slide as drawn)
+    if k == "docx" and not a.pages and not a.box:
+        print(docx_text(a.file))
+        return
+    if k in SLIDE_KINDS:
+        tmp = None
+        src = a.file
+        if k != "pptx":  # (.ppt, .odp: read through PowerPoint's format)
+            tmp = tempfile.mkdtemp(prefix="convert-", dir=ensure(SCRATCH))
+            src = soffice(a.file, "pptx", tmp)
+        try:
+            slides = pptx_slides(src)
+        finally:
+            if tmp:
+                shutil.rmtree(tmp, ignore_errors=True)
+        sel = parse_pages(a.pages, len(slides)) or [s_[0] for s_ in slides]
+        chunks = []
+        for n, layout, hidden, lines, notes in slides:
+            if n in sel:
+                head = f"--- Slide {n}" + (f" ({layout})" if layout else "") + (" [hidden]" if hidden else "") + " ---"
+                chunks.append(head + "\n" + ("\n".join(lines) if lines else "(no text)") + (f"\nNotes: {notes}" if notes else ""))
+        print("\n\n".join(chunks))
+        return
+    # a PDF, or a page range of a Word file (as LibreOffice lays it out), or .odt/.rtf/.doc/.html/.md
+    pdf = to_pdf(a.file)
+    n = pdf_info(pdf)["pages"]
+    sel = parse_pages(a.pages, n) or list(range(1, n + 1))
+    if a.box:
+        if len(sel) != 1:
+            raise Fail(f"--box is a part of one {word}: give that {word} with --pages")
+        print(box_text(pdf, sel[0], a.box, word))
+        return
+    chunks = []
+    empty = 0
+    for f, l in ranges(sel):
+        for j, t in enumerate(pdf_pages_text(pdf, f, l, layout=not a.raw)):
+            if not t.strip():
+                empty += 1
+            chunks.append(f"--- Page {f + j} ---\n{t.rstrip()}")
+    print("\n\n".join(chunks))
+    if sel and empty == len(sel):
+        print(f"\n(no text on {'these pages' if len(sel) > 1 else 'this page'}: scanned pages or pictures of text. "
+              f"Look at them instead: sbdoc look {q(a.file)} --pages {a.pages or '1'})")
+
+
+def cmd_info(a):
+    k = kind(a.file)
+    lines = []
+    fonts = []
+    if k == "docx":
+        f = docx_facts(a.file)
+        pdf = to_pdf(a.file) if not a.quick else None
+        pages = pdf_info(pdf)["pages"] if pdf else None
+        words = len(re.findall(r"\w+", docx_text(a.file)))
+        lines.append(f"{name(a.file)}: Word document, " + (f"{plural(pages, 'page')} (as LibreOffice lays it out), " if pages else "") +
+                     (f"{f['size']}, " if f["size"] else "") + f"{words} words, {plural(f['tables'], 'table')}, {plural(f['images'], 'picture')}.")
+        if f["headings"]:
+            lines.append("Outline:\n" + "\n".join("  " + h for h in f["headings"][:40]) + ("\n  …" if len(f["headings"]) > 40 else ""))
+        if f["comments"]:
+            lines.append(f"{plural(f['comments'], 'comment')} (sbdoc text lists them).")
+        if f["changes"]:
+            lines.append(f"{plural(f['changes'], 'tracked change')}.")
+        fonts = office_fonts(a.file, "docx")
+    elif k in ("pptx",) or k in SLIDE_KINDS:
+        src = a.file
+        tmp = None
+        if k != "pptx":
+            tmp = tempfile.mkdtemp(prefix="convert-", dir=ensure(SCRATCH))
+            src = soffice(a.file, "pptx", tmp)
+        try:
+            slides = pptx_slides(src)
+            with zipfile.ZipFile(src) as z:
+                w, h = pptx_size(z)
+                images = len([n for n in z.namelist() if n.startswith("ppt/media/")])
+            size = page_name(w / 12700, h / 12700) if w else ""
+            lines.append(f"{name(a.file)}: PowerPoint deck, {plural(len(slides), 'slide')}" + (f", {size}" if size else "") + f", {plural(images, 'picture')}.")
+            for n, layout, hidden, ls, notes in slides:
+                title = next((l[2:] for l in ls if l.startswith("# ")), "(no title)")
+                lines.append(f"  {n}. {title}" + (" [hidden]" if hidden else "") + (" [notes]" if notes else ""))
+            fonts = office_fonts(src, "pptx")
+            off = pptx_offslide(src)
+            if off:
+                lines.append("Off the slide: " + "; ".join(off) + ".")
+        finally:
+            if tmp:
+                shutil.rmtree(tmp, ignore_errors=True)
+    else:
+        pdf = to_pdf(a.file)
+        i = pdf_info(pdf)
+        texts = pdf_pages_text(pdf, layout=False)
+        words = sum(len(re.findall(r"\w+", t)) for t in texts)
+        lines.append(f"{name(a.file)}: {'PDF' if k == 'pdf' else k.upper() + ' (as a PDF)'}, {plural(i['pages'], 'page')}" +
+                     (f", {i['size']}" if i["size"] else "") + f", {words} words." + (f" Title: {i['title']}." if i["title"] else ""))
+        if i["pages"] and words < 5 * i["pages"]:
+            lines.append("Little or no text: scanned pages or pictures of text. Read it by looking at the pages (sbdoc look).")
+        if i["form"]:
+            lines.append("It has a form: sbdoc fields lists its fields, sbdoc fill fills them.")
+        if i["encrypted"]:
+            lines.append("It's encrypted (it opens, but some tools may refuse to change it: qpdf --decrypt in.pdf out.pdf).")
+    if fonts:
+        lines.append(FONT_NOTE.format(", ".join(fonts)))
+    print("\n".join(lines))
+
+
+def magick(tool, *args):
+    if shutil.which("magick"):
+        return ["magick", tool, *args] if tool != "convert" else ["magick", *args]
+    need(tool, "ImageMagick")
+    return [tool, *args]
+
+
+def render(pdf, pages, outdir, scale_to=None, dpi=None):
+    """PNGs of the given pages: outdir/page-N.png."""
+    need("pdftoppm", "poppler-utils (pdftoppm)")
+    files = []
+    for f, l in ranges(pages):
+        tmp = tempfile.mkdtemp(dir=outdir)
+        args = ["pdftoppm", "-png", "-f", str(f), "-l", str(l)] + (["-scale-to", str(scale_to)] if scale_to else ["-r", str(dpi or 100)])
+        code, _, err = run(args + [pdf, os.path.join(tmp, "p")], timeout=120, what="pdftoppm")
+        got = sorted(os.listdir(tmp), key=lambda s: int(re.sub(r"\D", "", s) or 0))
+        if code != 0 or not got:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise Unsure(f"pdftoppm couldn't draw pages {f}-{l} of {name(pdf)}: {err.strip()[-300:]}")
+        for g in got:
+            n = int(re.sub(r"\D", "", g))
+            dst = os.path.join(outdir, f"page-{n}.png")
+            os.replace(os.path.join(tmp, g), dst)
+            files.append((n, dst))
+        shutil.rmtree(tmp, ignore_errors=True)
+    return files
+
+
+def sheet(files, word, out, cols):
+    font = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    args = ["-background", "#d4d7dc", "-fill", "#1f2937", "-pointsize", "15", "-bordercolor", "#8d939b", "-border", "1"]
+    if os.path.exists(font):
+        args += ["-font", font]
+    for n, f in files:
+        args += ["-label", f"{word.capitalize()} {n}", f]
+    args += ["-tile", f"{min(cols, len(files))}x", "-geometry", "+14+10", out]
+    code, _, err = run(magick("montage", *args), timeout=120, what="ImageMagick montage")
+    if code != 0 or not os.path.exists(out):
+        raise Fail(f"couldn't make the sheet of pages: {err.strip()[-200:]}")
+    return out
+
+
+def blank_pages(files, texts):
+    """Pages with no text that are one flat colour."""
+    if not files:
+        return []
+    try:
+        code, out, _ = run(magick("identify", "-format", "%[fx:standard_deviation]\n", *[f for _, f in files]), timeout=60)
+    except Fail:
+        return []
+    if code != 0:
+        return []
+    devs = [float(x) for x in out.split() if re.fullmatch(r"[\d.e-]+", x)]
+    return [n for (n, _), d in zip(files, devs) if d < 0.004 and not texts.get(n, "").strip()]
+
+
+def look(path, pages=None, outdir=None):
+    k = kind(path)
+    pdf = to_pdf(path)
+    i = pdf_info(pdf)
+    n = i["pages"]
+    if n == 0:
+        raise Broken(f"{name(path)} has no pages")
+    word = unit(k)
+    sel = parse_pages(pages, n) or list(range(1, min(n, SHEET_PAGES) + 1))
+    stem = re.sub(r"[^\w.-]+", "-", os.path.splitext(name(path))[0])[:60].lstrip("-.") or "document"
+    outdir = outdir or os.path.join(SCRATCH, "look", f"{stem}-{sha(path, 8)}")
+    ensure(os.path.dirname(outdir))
+    # (one look at a time into a folder: a second one of the same file would clear the pages under the first)
+    with open(outdir + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        shutil.rmtree(outdir, ignore_errors=True)
+        ensure(outdir)
+        r = look_into(path, pages, outdir, k, pdf, i, n, word, sel)
+    prune(os.path.dirname(outdir))
+    return r
+
+
+def look_into(path, pages, outdir, k, pdf, i, n, word, sel):
+    single = len(sel) == 1
+    files = render(pdf, sel, outdir, scale_to=None if single else 560, dpi=110 if single else None)
+    texts = {}
+    all_text = pdf_pages_text(pdf, layout=False)
+    for j, t in enumerate(all_text, 1):
+        texts[j] = t
+    words = sum(len(re.findall(r"\w+", t)) for t in all_text)
+    landscape = "landscape" in i["size"] or "slides" in i["size"]
+    out = files[0][1] if single else sheet(files, word, os.path.join(outdir, "sheet.png"), 3 if landscape else 4)
+    problems, notes = [], []
+    blanks = blank_pages(files, texts)
+    if blanks:
+        problems.append(f"{word} {', '.join(map(str, blanks))} {'is' if len(blanks) == 1 else 'are'} blank")
+    if k in ("docx", "pptx"):
+        f = office_fonts(path, k)
+        if f:
+            notes.append(FONT_NOTE.format(", ".join(f)))
+    if k == "pptx":
+        off = pptx_offslide(path)
+        if off:
+            problems += off
+        hidden = [s[0] for s in pptx_slides(path) if s[2]]
+        if hidden:
+            notes.append(f"Hidden (not shown in a slide show): slide {', '.join(map(str, hidden))}.")
+    if n > len(sel) and not pages:
+        notes.append(f"{word.capitalize()}s {len(sel) + 1}–{n} aren't on the sheet: sbdoc look {q(path)} --pages {len(sel) + 1}-{min(n, len(sel) + SHEET_PAGES)}.")
+    shown = f"{sel[0]}–{sel[-1]}" if len(sel) > 1 and sel == list(range(sel[0], sel[-1] + 1)) else ", ".join(map(str, sel))
+    facts = f"{plural(n, word)}" + (f", {i['size']}" if i["size"] else "") + f", {words} words"
+    return {"ok": True, "file": path, "kind": k, "pages": n, "unit": word, "size": i["size"], "words": words, "shown": shown,
+            "image": out, "pages_png": [f for _, f in files], "pdf": pdf, "facts": facts, "problems": problems, "notes": notes}
+
+
+def cmd_look(a):
+    r = look(a.file, a.pages)
+    if a.json:
+        print(json.dumps(r))
+        return
+    print(f"{name(a.file)}: {r['facts']}.")
+    if len(r["pages_png"]) == 1:
+        print(f"{r['unit'].capitalize()} {r['shown']} at full size: {r['image']} (open it to look)")
+    else:
+        print(f"Sheet of {r['unit']}s {r['shown']}: {r['image']} (open it to look; each {r['unit']} alone: {os.path.dirname(r['image'])}/page-N.png,"
+              f" or sbdoc look {q(a.file)} --pages N for one at full size)")
+    for p in r["problems"]:
+        print("Check: " + p + ".")
+    for n in r["notes"]:
+        print(n)
+
+
+def cmd_pdf(a):
+    k = kind(a.file)
+    out = a.output or default_out(a.file, ".pdf")
+    if k == "pdf":
+        raise Fail(f"{name(a.file)} is a PDF already")
+    res = to_pdf(a.file)
+    ensure(os.path.dirname(os.path.abspath(out)))
+    shutil.copyfile(res, out)
+    i = pdf_info(out)
+    print(f"Wrote {out}: {plural(i['pages'], 'page')}" + (f", {i['size']}" if i["size"] else "") + f". Look at it before you send it: sbdoc look {q(out)}")
+
+
+CONVERT = {"docx": "docx:MS Word 2007 XML", "pptx": "pptx:Impress MS PowerPoint 2007 XML", "odt": "odt", "odp": "odp",
+           "doc": "doc:MS Word 97", "ppt": "ppt:MS PowerPoint 97", "rtf": "rtf", "txt": "txt:Text (encoded):UTF8"}
+
+
+def cmd_convert(a):
+    k = kind(a.file)
+    to = a.to.lower().lstrip(".")
+    out = a.output or default_out(a.file, "." + to)
+    if to == "pdf":
+        a.output = out
+        return cmd_pdf(a)
+    if to in ("md", "text"):
+        raise Fail("for the text, use: sbdoc text FILE > out.md")
+    if to not in CONVERT:
+        raise Fail(f"can't convert to {to}: pdf, docx, pptx, odt, odp, doc, ppt, rtf or txt")
+    if k == "pdf":
+        raise Fail("a PDF can't be turned back into an editable Word or PowerPoint file faithfully: read its text (sbdoc text) "
+                   "and build a new document from it (sbdoc docx / sbdoc pptx)")
+    if k == "md" and to == "docx":
+        md_to_docx(a.file, out)
+        print(f"Wrote {out}")
+        return
+    if k == "md" and to == "pptx":
+        md_to_pptx(a.file, out)
+        print(f"Wrote {out}")
+        return
+    if (to in ("pptx", "odp", "ppt")) != (k in SLIDE_KINDS):
+        raise Fail(f"{name(a.file)} is a {'deck' if k in SLIDE_KINDS else 'text document'}: it converts to "
+                   f"{'pptx, odp, ppt or pdf' if k in SLIDE_KINDS else 'docx, odt, doc, rtf, txt or pdf'}")
+    tmp = tempfile.mkdtemp(prefix="convert-", dir=ensure(SCRATCH))
+    try:
+        src = a.file
+        if k == "md":  # (LibreOffice would take Markdown as plain text: through Word first)
+            src = os.path.join(tmp, "md", os.path.splitext(name(a.file))[0] + ".docx")
+            md_to_docx(a.file, src)
+        res = soffice(src, CONVERT[to], tmp, infilter="HTML (StarWriter)" if k == "html" else None)
+        ensure(os.path.dirname(os.path.abspath(out)))
+        shutil.move(res, out)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"Wrote {out}")
+
+
+# ---- Markdown (the subset sbdoc docx and sbdoc pptx read) ----
+
+LIST_RE = re.compile(r"^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$")
+INLINE = re.compile(
+    r"\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|__(.+?)__|\*(?![\s*])(.+?)(?<![\s*])\*|(?<![\w])_(?![\s_])(.+?)(?<![\s_])_(?![\w])"
+    r"|`([^`]+)`|!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+ESCAPED = re.compile(r"\\([\\`*_{}\[\]()#+\-.!|>~])")
+
+
+class Run:
+    def __init__(self, text, bold=False, italic=False, code=False, link=None):
+        self.text, self.bold, self.italic, self.code, self.link = text, bold, italic, code, link
+
+
+def inline(text, bold=False, italic=False):
+    out, pos = [], 0
+    for m in INLINE.finditer(text):
+        if m.start() > pos:
+            out.append(Run(ESCAPED.sub(r"\1", text[pos:m.start()]), bold, italic))
+        g = m.groups()
+        if g[0]:
+            out += inline(g[0], True, True)
+        elif g[1] or g[2]:
+            out += inline(g[1] or g[2], True, italic)
+        elif g[3] or g[4]:
+            out += inline(g[3] or g[4], bold, True)
+        elif g[5]:
+            out.append(Run(g[5], bold, italic, code=True))
+        elif g[7] is not None and m.group(0).startswith("!"):
+            if g[6]:
+                out.append(Run(g[6], bold, italic))
+        else:
+            for r in inline(g[8], bold, italic):
+                r.link = g[9]
+                out.append(r)
+        pos = m.end()
+    if pos < len(text):
+        out.append(Run(ESCAPED.sub(r"\1", text[pos:]), bold, italic))
+    return out
+
+
+def plain(text):
+    return "".join(r.text for r in inline(text))
+
+
+def cells(line):
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith("\\|"):
+        s = s[:-1]
+    return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", s)]
+
+
+TABLE_SEP = re.compile(r"^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+# ("Notes:" or "Speaker notes:", as the skill writes them; "Note: prices exclude VAT" is the slide's own text)
+NOTES_RE = re.compile(r"^(?:speaker\s+notes?|notes)\s*:\s*(.*)$", re.I)
+
+
+def md_blocks(text, slides=False):
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").expandtabs(4).split("\n")
+    if lines and lines[0].strip() == "---":  # (front matter: skipped)
+        for j in range(1, min(len(lines), 40)):
+            if lines[j].strip() in ("---", "..."):
+                lines = lines[j + 1:]
+                break
+    blocks, para = [], []
+
+    def flush():
+        if para:
+            blocks.append(("para", " ".join(s.strip() for s in para)))
+            para.clear()
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        s = line.strip()
+        if s.startswith("```") or s.startswith("~~~"):
+            flush()
+            fence, lang, body = s[:3], s[3:].strip(), []
+            i += 1
+            while i < len(lines) and not lines[i].strip().startswith(fence):
+                body.append(lines[i])
+                i += 1
+            blocks.append(("code", lang, "\n".join(body)))
+            i += 1
+            continue
+        if not s:
+            flush()
+            i += 1
+            continue
+        m = re.match(r"^(#{1,6})\s+(.*?)\s*#*\s*$", s)
+        if m and not line.startswith("    "):
+            flush()
+            blocks.append(("heading", len(m.group(1)), m.group(2)))
+            i += 1
+            continue
+        if re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", s.replace(" ", "")):
+            flush()
+            blocks.append(("break",))
+            i += 1
+            continue
+        m = re.fullmatch(r"!\[([^\]]*)\]\(<?([^)>]+?)>?(?:\s+\"[^\"]*\")?\)", s)
+        if m:
+            flush()
+            blocks.append(("image", m.group(1), m.group(2).strip()))
+            i += 1
+            continue
+        m = NOTES_RE.match(s) if slides else None
+        if m:
+            flush()
+            notes = [m.group(1)] if m.group(1) else []
+            i += 1
+            while i < len(lines) and not re.match(r"^#{1,2}\s", lines[i].strip()) and lines[i].strip() != "---":
+                notes.append(lines[i].strip())
+                i += 1
+            blocks.append(("notes", "\n".join(notes).strip()))
+            continue
+        if s.startswith("|") and i + 1 < len(lines) and TABLE_SEP.match(lines[i + 1].strip()):
+            flush()
+            header = cells(s)
+            aligns = []
+            for c in cells(lines[i + 1]):
+                aligns.append("ctr" if c.startswith(":") and c.endswith(":") else "r" if c.endswith(":") else "l")
+            rows = []
+            i += 2
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                rows.append(cells(lines[i]))
+                i += 1
+            n = len(header)
+            rows = [(r + [""] * n)[:n] for r in rows]
+            blocks.append(("table", header, rows, (aligns + ["l"] * n)[:n]))
+            continue
+        m = LIST_RE.match(line)
+        if m:
+            flush()
+            items, indents = [], []
+            while i < len(lines):
+                line = lines[i]
+                m = LIST_RE.match(line)
+                if m:
+                    ind = len(m.group(1))
+                    if not indents or ind > indents[-1]:
+                        indents.append(ind)
+                    else:
+                        while len(indents) > 1 and ind < indents[-1]:
+                            indents.pop()
+                    t = m.group(3)
+                    t = re.sub(r"^\[ \]\s+", "☐ ", t)
+                    t = re.sub(r"^\[[xX]\]\s+", "☑ ", t)
+                    items.append([min(len(indents) - 1, 4), m.group(2)[0].isdigit(), t])
+                    i += 1
+                    continue
+                if not line.strip():
+                    j = i + 1
+                    while j < len(lines) and not lines[j].strip():
+                        j += 1
+                    if j < len(lines) and LIST_RE.match(lines[j]):
+                        i = j
+                        continue
+                    break
+                if re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", line.strip().replace(" ", "")):
+                    break  # (a rule: a new page or slide)
+                if line.startswith(" ") or not re.match(r"^(#|>|\||!\[|```|~~~)", line.strip()):
+                    if slides and NOTES_RE.match(line.strip()):
+                        break
+                    items[-1][2] += " " + line.strip()
+                    i += 1
+                    continue
+                break
+            blocks.append(("list", items))
+            continue
+        if s.startswith(">"):
+            flush()
+            q = []
+            while i < len(lines) and lines[i].strip().startswith(">"):
+                q.append(lines[i].strip()[1:].strip())
+                i += 1
+            blocks.append(("quote", " ".join(q)))
+            continue
+        para.append(s)
+        i += 1
+    flush()
+    return blocks
+
+
+def image_ext(path):
+    """png, jpg or gif by what the file is inside (its name may say otherwise, or nothing)."""
+    with open(path, "rb") as f:
+        b = f.read(8)
+    return "png" if b[:8] == b"\x89PNG\r\n\x1a\n" else "gif" if b[:6] in (b"GIF87a", b"GIF89a") else "jpg"
+
+
+def image_size(path):
+    """(width, height) in pixels of a PNG, JPEG or GIF."""
+    with open(path, "rb") as f:
+        b = f.read(64 << 10)
+    w = h = 0
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        w, h = int.from_bytes(b[16:20], "big"), int.from_bytes(b[20:24], "big")
+    elif b[:6] in (b"GIF87a", b"GIF89a"):
+        w, h = int.from_bytes(b[6:8], "little"), int.from_bytes(b[8:10], "little")
+    if w > 0 and h > 0:
+        return w, h
+    if b[:2] == b"\xff\xd8":
+        with open(path, "rb") as f:
+            f.read(2)
+            while True:
+                m = f.read(2)
+                if len(m) < 2 or m[0] != 0xFF:
+                    break
+                if m[1] in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                    d = f.read(7)
+                    w, h = int.from_bytes(d[5:7], "big"), int.from_bytes(d[3:5], "big")
+                    if w > 0 and h > 0:
+                        return w, h
+                    break
+                ln = int.from_bytes(f.read(2), "big")
+                if ln < 2:
+                    break
+                f.seek(ln - 2, 1)
+    raise Fail(f"{name(path)}: pictures in documents must be PNG, JPEG or GIF (convert it first: magick {name(path)} {os.path.splitext(name(path))[0]}.png)")
+
+
+def image_path(base, src):
+    if re.match(r"(?i)^(https?|data):", src):
+        raise Fail(f"{src[:60]}: download the picture into your workspace first and use its path (documents are built offline)")
+    p = src if os.path.isabs(src) else os.path.join(base, src)
+    if not os.path.isfile(p):
+        raise Fail(f"no picture at {p} (paths are relative to the Markdown file)")
+    image_size(p)  # (a kind the formats take)
+    return p
+
+
+# ---- Markdown → Word (python-docx) ----
+
+
+def md_to_docx(src, out, reference=None):
+    try:
+        import docx
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from docx.opc.constants import RELATIONSHIP_TYPE as RT
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        from docx.shared import Pt
+    except ImportError:
+        raise Missing(f"python3-docx isn't installed in this chat's image: {OLD_IMAGE}")
+    with open(src, encoding="utf-8-sig", errors="replace") as f:
+        blocks = md_blocks(f.read())
+    base = os.path.dirname(os.path.abspath(src))
+    d = docx.Document(reference) if reference else docx.Document()
+    if not reference:  # (python-docx's own template sets body text in Cambria, headings in Calibri: all Calibri, as Word does now)
+        d.styles["Normal"].font.name = "Calibri"
+        d.styles["Normal"].font.size = Pt(11)
+    if reference:
+        body = d.element.body
+        for el in list(body):
+            if el.tag != qn("w:sectPr"):
+                body.remove(el)
+    names = {s.name for s in d.styles}
+
+    def style(*options):
+        for o in options:
+            if o in names:
+                return o
+        return None
+
+    sec = d.sections[-1]
+    usable = sec.page_width - sec.left_margin - sec.right_margin
+
+    def hyperlink(p, r):
+        rid = p.part.relate_to(r.link, RT.HYPERLINK, is_external=True)
+        h = OxmlElement("w:hyperlink")
+        h.set(qn("r:id"), rid)
+        wr = OxmlElement("w:r")
+        rpr = OxmlElement("w:rPr")
+        for tag, val in (("w:b", None), ("w:i", None), ("w:color", "0563C1"), ("w:u", "single")):
+            if (tag == "w:b" and not r.bold) or (tag == "w:i" and not r.italic):
+                continue
+            e = OxmlElement(tag)
+            if val:
+                e.set(qn("w:val"), val)
+            rpr.append(e)
+        wr.append(rpr)
+        t = OxmlElement("w:t")
+        t.text = r.text
+        t.set(qn("xml:space"), "preserve")
+        wr.append(t)
+        h.append(wr)
+        p._p.append(h)
+
+    def runs(p, text, bold=False, italic=False):
+        for r in inline(text):
+            if not r.text:
+                continue
+            if r.link and re.match(r"(?i)^(https?://|mailto:)", r.link):
+                hyperlink(p, r)
+                continue
+            x = p.add_run(r.text)
+            if r.bold or bold:
+                x.bold = True
+            if r.italic or italic:
+                x.italic = True
+            if r.code:
+                x.font.name = "Courier New"
+
+    def restart(p, style_name):
+        """A numbered list starts at 1 (Word's List Number continues the last one otherwise)."""
+        try:
+            numpr = d.styles[style_name].element.pPr.numPr
+            numbering = d.part.numbering_part.element
+            abstract = numbering.num_having_numId(numpr.numId.val).abstractNumId.val
+            num = numbering.add_num(abstract)
+            num.add_lvlOverride(ilvl=0).add_startOverride(1)
+            ppr = p._p.get_or_add_pPr()
+            np_ = ppr.get_or_add_numPr()
+            np_.get_or_add_ilvl().val = 0
+            np_.get_or_add_numId().val = num.numId
+        except Exception:
+            pass  # (the numbering goes on from the last list: harmless)
+
+    heads1 = [b for b in blocks if b[0] == "heading" and b[1] == 1]
+    title_first = bool(blocks) and blocks[0][0] == "heading" and blocks[0][1] == 1 and len(heads1) == 1
+    for idx, b in enumerate(blocks):
+        t = b[0]
+        if t == "heading":
+            if idx == 0 and title_first:
+                p = d.add_paragraph(style=style("Title"))
+                d.core_properties.title = plain(b[2])
+            else:
+                lvl = max(1, min(9, b[1] - (1 if title_first else 0)))
+                p = d.add_paragraph(style=style(f"Heading {lvl}"))
+            runs(p, b[2])
+        elif t == "para":
+            runs(d.add_paragraph(), b[1])
+        elif t == "list":
+            started = set()
+            for lvl, ordered, text in b[1]:
+                base_name = "List Number" if ordered else "List Bullet"
+                sname = base_name if lvl == 0 else f"{base_name} {min(lvl + 1, 3)}"
+                p = d.add_paragraph(style=style(sname, base_name, "List Paragraph"))
+                if ordered and lvl == 0 and 0 not in started and style(base_name):
+                    restart(p, base_name)
+                    started.add(0)
+                runs(p, text)
+        elif t == "table":
+            header, rows, aligns = b[1], b[2], b[3]
+            tbl = d.add_table(rows=1 + len(rows), cols=len(header))
+            if style("Table Grid"):
+                tbl.style = "Table Grid"
+            for r, row in enumerate([header] + rows):
+                for c, text in enumerate(row):
+                    p = tbl.cell(r, c).paragraphs[0]
+                    runs(p, text, bold=(r == 0))
+                    p.alignment = {"ctr": WD_ALIGN_PARAGRAPH.CENTER, "r": WD_ALIGN_PARAGRAPH.RIGHT}.get(aligns[c])
+            d.add_paragraph()
+        elif t == "image":
+            path = image_path(base, b[2])
+            d.add_picture(path)
+            shp = d.inline_shapes[-1]
+            if shp.width > usable:
+                shp.height = int(shp.height * usable / shp.width)
+                shp.width = usable
+            d.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+            if b[1]:
+                p = d.add_paragraph(style=style("Caption"))
+                runs(p, b[1], italic=not style("Caption"))
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        elif t == "code":
+            for line in b[2].split("\n") or [""]:
+                p = d.add_paragraph()
+                ppr = p._p.get_or_add_pPr()
+                shd = OxmlElement("w:shd")
+                shd.set(qn("w:val"), "clear")
+                shd.set(qn("w:color"), "auto")
+                shd.set(qn("w:fill"), "F3F4F6")
+                ppr.insert_element_before(shd, "w:tabs", "w:suppressAutoHyphens", "w:kinsoku", "w:wordWrap", "w:overflowPunct",
+                                          "w:topLinePunct", "w:autoSpaceDE", "w:autoSpaceDN", "w:bidi", "w:adjustRightInd",
+                                          "w:snapToGrid", "w:spacing", "w:ind", "w:contextualSpacing", "w:mirrorIndents",
+                                          "w:suppressOverlap", "w:jc", "w:textDirection", "w:textAlignment", "w:textboxTightWrap",
+                                          "w:outlineLvl", "w:divId", "w:cnfStyle", "w:rPr", "w:sectPr", "w:pPrChange")
+                p.paragraph_format.space_after = Pt(0)
+                p.paragraph_format.space_before = Pt(0)
+                x = p.add_run(line)
+                x.font.name = "Courier New"
+                x.font.size = Pt(9.5)
+        elif t == "quote":
+            runs(d.add_paragraph(style=style("Quote", "Intense Quote")), b[1], italic=not style("Quote"))
+        elif t == "break":
+            d.add_page_break()
+    ensure(os.path.dirname(os.path.abspath(out)))
+    d.save(out)
+
+
+def cmd_docx(a):
+    if not a.file.lower().endswith((".md", ".markdown", ".txt")):
+        raise Fail("sbdoc docx makes a Word file from Markdown (a .md file); to convert another document: sbdoc convert FILE --to docx")
+    out = a.output or default_out(a.file, ".docx")
+    md_to_docx(a.file, out, a.reference)
+    print(f"Wrote {out}. Look at it before you send it: sbdoc look {q(out)}")
+
+
+# ---- Markdown → PowerPoint (written here: OOXML by hand) ----
+
+EMU_IN = 914400
+EMU_PT = 12700
+NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+      'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+      'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
+RELNS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+CT = "application/vnd.openxmlformats-officedocument.presentationml."
+XMLDECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+
+THEMES = {
+    "light": {"bg": "FFFFFF", "title": "111827", "text": "374151", "muted": "6B7280", "accent": "2563EB", "band": "F3F4F6", "line": "D1D5DB"},
+    "dark": {"bg": "0F172A", "title": "F8FAFC", "text": "CBD5E1", "muted": "94A3B8", "accent": "60A5FA", "band": "1E293B", "line": "334155"},
+}
+
+
+def esc(s):
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", s)
+    return _esc(s, {'"': "&quot;"})
+
+
+def hexcolor(c):
+    c = (c or "").strip().lstrip("#")
+    if not re.fullmatch(r"[0-9A-Fa-f]{6}", c):
+        raise Fail(f"--accent: {c!r} isn't a colour like #2563EB")
+    return c.upper()
+
+
+def theme_xml(t, font):
+    acc = t["accent"]
+    clr = "".join(f"<a:{k}><a:srgbClr val=\"{v}\"/></a:{k}>" for k, v in (
+        ("dk1", "000000"), ("lt1", "FFFFFF"), ("dk2", "1F2937"), ("lt2", "F3F4F6"),
+        ("accent1", acc), ("accent2", "10B981"), ("accent3", "F59E0B"), ("accent4", "EF4444"), ("accent5", "8B5CF6"),
+        ("accent6", "14B8A6"), ("hlink", "2563EB"), ("folHlink", "7C3AED")))
+    fill = '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'
+    ln = '<a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>'
+    eff = "<a:effectStyle><a:effectLst/></a:effectStyle>"
+    f = f'<a:latin typeface="{esc(font)}"/><a:ea typeface=""/><a:cs typeface=""/>'
+    return (XMLDECL + f'<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Switchboard">'
+            f'<a:themeElements><a:clrScheme name="Switchboard">{clr}</a:clrScheme>'
+            f'<a:fontScheme name="Switchboard"><a:majorFont>{f}</a:majorFont><a:minorFont>{f}</a:minorFont></a:fontScheme>'
+            f'<a:fmtScheme name="Switchboard"><a:fillStyleLst>{fill * 3}</a:fillStyleLst><a:lnStyleLst>{ln * 3}</a:lnStyleLst>'
+            f'<a:effectStyleLst>{eff * 3}</a:effectStyleLst><a:bgFillStyleLst>{fill * 3}</a:bgFillStyleLst></a:fmtScheme>'
+            f'</a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>')
+
+
+GRP = ('<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/>'
+       '<a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>')
+CLRMAP = ('<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" '
+          'accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>')
+
+
+PH_TITLE = '<p:ph type="title"/>'
+PH_BODY = '<p:ph type="body" idx="1"/>'
+PH_NOTES = '<p:ph type="body" sz="quarter" idx="3"/>'
+
+
+def xfrm(x0, y0, w, h):
+    return f'<a:xfrm><a:off x="{int(x0)}" y="{int(y0)}"/><a:ext cx="{max(1, int(w))}" cy="{max(1, int(h))}"/></a:xfrm>'
+
+
+def ph_shape(sid, nm, ph, box, body="", anchor="t"):
+    """A placeholder in a master or layout: position only, the text style is the master's."""
+    paras = body or '<a:p><a:endParaRPr lang="en-US"/></a:p>'
+    return (f'<p:sp><p:nvSpPr><p:cNvPr id="{sid}" name="{nm}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr>{ph}</p:nvPr></p:nvSpPr>'
+            f'<p:spPr>{xfrm(*box)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
+            f'<p:txBody><a:bodyPr anchor="{anchor}"><a:normAutofit/></a:bodyPr><a:lstStyle/>{paras}</p:txBody></p:sp>')
+
+
+class Deck:
+    def __init__(self, theme, accent, font, ratio):
+        if theme not in THEMES:
+            raise Fail(f"--theme: light or dark, not {theme!r}")
+        self.t = dict(THEMES[theme])
+        if accent:
+            self.t["accent"] = hexcolor(accent)
+        self.font = font
+        self.W = 12192000 if ratio == "16:9" else 9144000
+        self.H = 6858000
+        self.M = int(0.6 * EMU_IN)
+        self.media = {}  # path → media name
+        self.slides = []  # (xml, rels, notes)
+        self.warnings = []
+
+    # boxes (x, y, w, h) in EMU
+    def title_box(self):
+        return (self.M, int(0.42 * EMU_IN), self.W - 2 * self.M, int(0.95 * EMU_IN))
+
+    def body_box(self):
+        top = int(1.75 * EMU_IN)
+        return (self.M, top, self.W - 2 * self.M, self.H - top - int(0.6 * EMU_IN))
+
+    def text_run(self, r, size, color, bold=False, italic=False, rels=None):
+        attrs = f' lang="en-US" sz="{int(size * 100)}"' + (' b="1"' if (r.bold or bold) else "") + (' i="1"' if (r.italic or italic) else "")
+        link = ""
+        col = color
+        if r.link and rels is not None and re.match(r"(?i)^(https?://|mailto:)", r.link):
+            rid = f"rId{len(rels) + 1}"
+            rels.append((rid, "hyperlink", r.link, True))
+            link = f'<a:hlinkClick r:id="{rid}"/>'
+            attrs += ' u="sng"'
+            col = self.t["accent"]
+        face = "Courier New" if r.code else self.font
+        return f'<a:r><a:rPr{attrs} dirty="0"><a:solidFill><a:srgbClr val="{col}"/></a:solidFill><a:latin typeface="{esc(face)}"/>{link}</a:rPr><a:t>{esc(r.text)}</a:t></a:r>'
+
+    def para(self, runs, size, color, bullet=None, level=0, bold=False, italic=False, align=None, before=None, rels=None):
+        lvl = max(0, min(level, 4))
+        step = 342900
+        if bullet:
+            ppr = f' marL="{285750 + lvl * step}" indent="-285750"'
+            bu = (f'<a:buClr><a:srgbClr val="{self.t["accent"]}"/></a:buClr>' +
+                  ('<a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod"/>' if bullet == "num" else '<a:buFont typeface="Arial"/><a:buChar char="&#8226;"/>'))
+        else:
+            ppr = f' marL="{lvl * step}" indent="0"'
+            bu = "<a:buNone/>"
+        if lvl:
+            ppr += f' lvl="{lvl}"'
+        if align:
+            ppr += f' algn="{align}"'
+        sb = int((size * 0.45 if before is None else before) * 100)
+        body = "".join(self.text_run(r, size, color, bold, italic, rels) for r in runs if r.text)
+        return (f'<a:p><a:pPr{ppr}><a:lnSpc><a:spcPct val="100000"/></a:lnSpc><a:spcBef><a:spcPts val="{sb}"/></a:spcBef>{bu}</a:pPr>'
+                f'{body}<a:endParaRPr lang="en-US" sz="{int(size * 100)}" dirty="0"/></a:p>')
+
+    def text_shape(self, sid, nm, box, paras, ph=None, anchor="t"):
+        if ph:
+            nv = f'<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr>{ph}</p:nvPr>'
+        else:
+            nv = '<p:cNvSpPr txBox="1"/><p:nvPr/>'
+        return (f'<p:sp><p:nvSpPr><p:cNvPr id="{sid}" name="{esc(nm)}"/>{nv}</p:nvSpPr><p:spPr>{xfrm(*box)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>'
+                f'<a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="{anchor}"><a:normAutofit/></a:bodyPr>'
+                f'<a:lstStyle/>{"".join(paras)}</p:txBody></p:sp>')
+
+    def rect(self, sid, box, color):
+        return (f'<p:sp><p:nvSpPr><p:cNvPr id="{sid}" name="Accent {sid}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{xfrm(*box)}'
+                f'<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>')
+
+    def picture(self, sid, path, box, alt, rels):
+        iw, ih = image_size(path)
+        bx, by, bw, bh = box
+        s = min(bw / iw, bh / ih)
+        w, h = iw * s, ih * s
+        if path not in self.media:
+            self.media[path] = f"image{len(self.media) + 1}.{image_ext(path)}"
+        rid = f"rId{len(rels) + 1}"
+        rels.append((rid, "image", "../media/" + self.media[path], False))
+        return (f'<p:pic><p:nvPicPr><p:cNvPr id="{sid}" name="Picture {sid}" descr="{esc(alt)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>'
+                f'<p:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>'
+                f'<p:spPr>{xfrm(bx + (bw - w) / 2, by + (bh - h) / 2, w, h)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>')
+
+    def fit(self, items, box, start=26, low=12):
+        """The largest size (pt) at which the items fit the box: [(level, chars, extra_lines)]."""
+        w_pt, h_pt = box[2] / EMU_PT, box[3] / EMU_PT
+        for s in range(start, low - 1, -1):
+            lines = 0.0
+            for lvl, chars, extra in items:
+                cpl = max(8, (w_pt - 27 * (lvl + 1)) / (s * 0.52))
+                lines += max(1, math.ceil(chars / cpl)) + extra
+            height = lines * s * 1.2 + len(items) * s * 0.45
+            if height <= h_pt * 0.96:
+                return s, True
+        return low, False
+
+    def table(self, sid, header, rows, aligns, box, rels):
+        n = len(header)
+        allrows = [header] + rows
+        widths = []
+        for c in range(n):
+            longest = max(len(plain(r[c])) for r in allrows)
+            widths.append(min(max(longest, 4), 40))
+        tot = sum(widths)
+        cols = [int(box[2] * w / tot) for w in widths]
+        size = 18
+        for s in range(18, 9, -1):
+            h = 0
+            for r in allrows:
+                lines = max(max(1, math.ceil(len(plain(r[c])) / max(4, (cols[c] / EMU_PT - 14) / (s * 0.52)))) for c in range(n))
+                h += lines * s * 1.25 + 12
+            size = s
+            if h <= box[3] / EMU_PT:
+                break
+        else:
+            self.warnings.append("a table is too long for one slide (shrunk to 10 pt): split it across slides")
+        row_h = int((size * 1.25 + 12) * EMU_PT)
+        grid = "".join(f'<a:gridCol w="{c}"/>' for c in cols)
+        trs = []
+        line = f'<a:solidFill><a:srgbClr val="{self.t["line"]}"/></a:solidFill>'
+        for ri, r in enumerate(allrows):
+            tcs = []
+            for c in range(n):
+                head = ri == 0
+                color = "FFFFFF" if head else self.t["text"]
+                p = self.para(inline(r[c]), size, color, bold=head, align={"ctr": "ctr", "r": "r"}.get(aligns[c]), before=0, rels=rels)
+                fill = self.t["accent"] if head else (self.t["band"] if ri % 2 == 0 else self.t["bg"])
+                tcs.append(f'<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>{p}</a:txBody><a:tcPr marL="91440" marR="91440" marT="45720" marB="45720" anchor="ctr">'
+                           f'<a:lnL w="6350">{line}</a:lnL><a:lnR w="6350">{line}</a:lnR><a:lnT w="6350">{line}</a:lnT><a:lnB w="6350">{line}</a:lnB>'
+                           f'<a:solidFill><a:srgbClr val="{fill}"/></a:solidFill></a:tcPr></a:tc>')
+            trs.append(f'<a:tr h="{row_h}">{"".join(tcs)}</a:tr>')
+        h = min(box[3], row_h * len(allrows))
+        return (f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{sid}" name="Table {sid}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>'
+                f'<p:xfrm><a:off x="{box[0]}" y="{box[1]}"/><a:ext cx="{sum(cols)}" cy="{h}"/></p:xfrm>'
+                f'<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"/>'
+                f'<a:tblGrid>{grid}</a:tblGrid>{"".join(trs)}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>')
+
+    def add(self, slide, number):
+        t = self.t
+        rels = [("rId1", "slideLayout", f"../slideLayouts/slideLayout{1 if slide['kind'] == 'title' else 2}.xml", False)]
+        shapes = []
+        sid = [1]
+
+        def nid():
+            sid[0] += 1
+            return sid[0]
+
+        if slide["kind"] == "title":
+            tb = (self.M, int(self.H * 0.22), self.W - 2 * self.M, int(self.H * 0.36))
+            title = slide["title"]
+            ts = 44 if len(plain(title)) <= 40 else 36 if len(plain(title)) <= 70 else 30
+            shapes.append(self.text_shape(nid(), "Title 1", tb, [self.para(inline(title), ts, t["title"], bold=True, before=0, rels=rels)], '<p:ph type="ctrTitle"/>', anchor="b"))
+            bar_y = tb[1] + tb[3] + int(0.18 * EMU_IN)
+            shapes.append(self.rect(nid(), (self.M, bar_y, int(1.2 * EMU_IN), int(0.08 * EMU_IN)), t["accent"]))
+            if slide["subtitle"]:
+                sb = (self.M, bar_y + int(0.3 * EMU_IN), self.W - 2 * self.M, int(1.4 * EMU_IN))
+                paras = [self.para(inline(s), 22, t["muted"], before=4, rels=rels) for s in slide["subtitle"]]
+                shapes.append(self.text_shape(nid(), "Subtitle 2", sb, paras, '<p:ph type="subTitle" idx="1"/>'))
+        else:
+            body = self.body_box()
+            if slide["title"]:
+                tb = self.title_box()
+                tl = len(plain(slide["title"]))
+                ts = 32 if tl <= 45 else 28 if tl <= 65 else 24
+                shapes.append(self.text_shape(nid(), "Title 1", tb, [self.para(inline(slide["title"]), ts, t["title"], bold=True, before=0, rels=rels)], '<p:ph type="title"/>', anchor="b"))
+                shapes.append(self.rect(nid(), (self.M, tb[1] + tb[3] + int(0.1 * EMU_IN), int(0.9 * EMU_IN), int(0.06 * EMU_IN)), t["accent"]))
+            else:
+                body = (self.M, self.M, self.W - 2 * self.M, self.H - 2 * self.M - int(0.3 * EMU_IN))
+            items = slide["items"]
+            images = slide["images"]
+            table = slide["table"]
+            if table and images:
+                raise Fail(f"slide {number}: one slide takes text with a table or with pictures, not a table and pictures: split it")
+            text_box, pic_box, tab_box = body, None, None
+            if images and items:
+                tw = int(body[2] * 0.5)
+                text_box = (body[0], body[1], tw, body[3])
+                pic_box = (body[0] + tw + int(0.35 * EMU_IN), body[1], body[2] - tw - int(0.35 * EMU_IN), body[3])
+            elif images:
+                pic_box = body
+            if table and items:
+                need_h = sum(1 + len(plain(i["text"])) // 90 for i in items) * 24 * 1.5 * EMU_PT
+                th = int(min(body[3] * 0.4, need_h))
+                text_box = (body[0], body[1], body[2], th)
+                tab_box = (body[0], body[1] + th + int(0.15 * EMU_IN), body[2], body[3] - th - int(0.15 * EMU_IN))
+            elif table:
+                tab_box = body
+            if items:
+                quote_only = all(i["kind"] == "quote" for i in items)
+                start = 32 if quote_only else 26
+                size, ok = self.fit([(max(i["level"], 0), len(plain(i["text"])), i["text"].count("\n")) for i in items], text_box, start=start)
+                if not ok:
+                    self.warnings.append(f"slide {number} has more text than fits (shrunk to {size} pt): split it or cut words")
+                paras = []
+                for i in items:
+                    k = i["kind"]
+                    if k == "bullet":
+                        paras.append(self.para(inline(i["text"]), size, t["text"], bullet="num" if i["ordered"] else "dot", level=i["level"], rels=rels))
+                    elif k == "sub":
+                        paras.append(self.para(inline(i["text"]), size + 2, t["title"], bold=True, rels=rels))
+                    elif k == "quote":
+                        paras.append(self.para(inline(i["text"]), size, t["title"], italic=True, rels=rels))
+                    elif k == "code":
+                        for ln in i["text"].split("\n"):
+                            paras.append(self.para([Run(ln or " ", code=True)], max(10, size - 6), t["text"], before=0, rels=rels))
+                    else:
+                        paras.append(self.para(inline(i["text"]), size, t["text"], rels=rels))
+                ph = '<p:ph idx="1"/>' if slide["title"] else None
+                shapes.append(self.text_shape(nid(), "Content 2", text_box, paras, ph, anchor="ctr" if quote_only else "t"))
+            if images:
+                n = len(images)
+                gap = int(0.25 * EMU_IN)
+                if pic_box[2] >= pic_box[3] or n == 1:
+                    cw = (pic_box[2] - gap * (n - 1)) / n
+                    cells_ = [(pic_box[0] + j * (cw + gap), pic_box[1], cw, pic_box[3]) for j in range(n)]
+                else:
+                    ch = (pic_box[3] - gap * (n - 1)) / n
+                    cells_ = [(pic_box[0], pic_box[1] + j * (ch + gap), pic_box[2], ch) for j in range(n)]
+                for (alt, path), cell in zip(images, cells_):
+                    shapes.append(self.picture(nid(), path, cell, alt, rels))
+            if table:
+                shapes.append(self.table(nid(), table[0], table[1], table[2], tab_box, rels))
+            num = (self.W - self.M - EMU_IN, self.H - int(0.5 * EMU_IN), EMU_IN, int(0.3 * EMU_IN))
+            shapes.append(self.text_shape(nid(), "Slide Number", num, [self.para([Run(str(number))], 12, t["muted"], align="r", before=0)]))
+        notes = slide["notes"].strip()
+        body_xml = (XMLDECL + f'<p:sld {NS}><p:cSld><p:spTree>{GRP}{"".join(shapes)}</p:spTree></p:cSld>'
+                    f'<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>')
+        self.slides.append((body_xml, rels, notes))
+
+    def master(self):
+        t = self.t
+        tb, bb = self.title_box(), self.body_box()
+        def lvl(i, size):
+            return (f'<a:lvl{i}pPr marL="{285750 + (i - 1) * 342900}" indent="-285750"><a:spcBef><a:spcPts val="1000"/></a:spcBef>'
+                    f'<a:buFont typeface="Arial"/><a:buChar char="&#8226;"/><a:defRPr sz="{size * 100}"><a:solidFill><a:srgbClr val="{t["text"]}"/></a:solidFill>'
+                    f'<a:latin typeface="+mn-lt"/></a:defRPr></a:lvl{i}pPr>')
+        body_style = "".join(lvl(i, s) for i, s in ((1, 24), (2, 20), (3, 18), (4, 16), (5, 16)))
+        return (XMLDECL + f'<p:sldMaster {NS}><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="{t["bg"]}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>'
+                f'<p:spTree>{GRP}{ph_shape(2, "Title Placeholder 1", PH_TITLE, tb, anchor="b")}'
+                f'{ph_shape(3, "Text Placeholder 2", PH_BODY, bb)}</p:spTree></p:cSld>'
+                f'{CLRMAP}<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/><p:sldLayoutId id="2147483650" r:id="rId2"/></p:sldLayoutIdLst>'
+                f'<p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="3200" b="1"><a:solidFill><a:srgbClr val="{t["title"]}"/></a:solidFill>'
+                f'<a:latin typeface="+mj-lt"/></a:defRPr></a:lvl1pPr></p:titleStyle><p:bodyStyle>{body_style}</p:bodyStyle>'
+                f'<p:otherStyle><a:lvl1pPr><a:defRPr sz="1800"><a:solidFill><a:srgbClr val="{t["text"]}"/></a:solidFill></a:defRPr></a:lvl1pPr></p:otherStyle>'
+                f'</p:txStyles></p:sldMaster>')
+
+    def layouts(self):
+        tb, bb = self.title_box(), self.body_box()
+        t1 = (self.M, int(self.H * 0.22), self.W - 2 * self.M, int(self.H * 0.36))
+        s1 = (self.M, int(self.H * 0.66), self.W - 2 * self.M, int(1.4 * EMU_IN))
+        title = ph_shape(2, "Title 1", '<p:ph type="ctrTitle"/>', t1, anchor="b") + ph_shape(3, "Subtitle 2", '<p:ph type="subTitle" idx="1"/>', s1)
+        content = ph_shape(2, "Title 1", '<p:ph type="title"/>', tb, anchor="b") + ph_shape(3, "Content Placeholder 2", '<p:ph idx="1"/>', bb)
+        out = []
+        for typ, nm, shapes in (("title", "Title Slide", title), ("obj", "Title and Content", content)):
+            out.append(XMLDECL + f'<p:sldLayout {NS} type="{typ}" preserve="1"><p:cSld name="{nm}"><p:spTree>{GRP}{shapes}</p:spTree></p:cSld>'
+                       f'<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>')
+        return out
+
+    def notes_master(self):
+        img = (int(1.0 * EMU_IN), int(0.75 * EMU_IN), int(5.5 * EMU_IN), int(5.5 * EMU_IN * self.H / self.W))
+        body = (int(0.75 * EMU_IN), int(5.0 * EMU_IN), int(6.0 * EMU_IN), int(4.5 * EMU_IN))
+        return (XMLDECL + f'<p:notesMaster {NS}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree>{GRP}'
+                f'<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr>'
+                f'<p:nvPr><p:ph type="sldImg" idx="2"/></p:nvPr></p:nvSpPr><p:spPr>{xfrm(*img)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/>'
+                f'<a:ln w="12700"><a:solidFill><a:prstClr val="black"/></a:solidFill></a:ln></p:spPr></p:sp>'
+                f'{ph_shape(3, "Notes Placeholder 2", PH_NOTES, body)}'
+                f'</p:spTree></p:cSld>{CLRMAP}<p:notesStyle><a:lvl1pPr marL="0" algn="l"><a:defRPr sz="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill>'
+                f'<a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr></p:notesStyle></p:notesMaster>')
+
+    def notes_slide(self, text):
+        paras = "".join(f'<a:p><a:r><a:rPr lang="en-US" dirty="0"/><a:t>{esc(l)}</a:t></a:r></a:p>' if l.strip() else '<a:p><a:endParaRPr lang="en-US"/></a:p>'
+                        for l in text.split("\n"))
+        return (XMLDECL + f'<p:notes {NS}><p:cSld><p:spTree>{GRP}'
+                f'<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr>'
+                f'<p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>'
+                f'<p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>'
+                f'<p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>{paras}</p:txBody></p:sp></p:spTree></p:cSld>'
+                f'<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>')
+
+    def save(self, out, title, when):
+        def relxml(items):
+            r = "".join(f'<Relationship Id="{i}" Type="{RELNS}/{t}" Target="{esc(tg)}"' + (' TargetMode="External"' if ext else "") + "/>"
+                        for i, t, tg, ext in items)
+            return XMLDECL + f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{r}</Relationships>'
+
+        n = len(self.slides)
+        files = {}
+        over = [("/ppt/presentation.xml", CT + "presentation.main+xml"), ("/ppt/slideMasters/slideMaster1.xml", CT + "slideMaster+xml"),
+                ("/ppt/slideLayouts/slideLayout1.xml", CT + "slideLayout+xml"), ("/ppt/slideLayouts/slideLayout2.xml", CT + "slideLayout+xml"),
+                ("/ppt/notesMasters/notesMaster1.xml", CT + "notesMaster+xml"),
+                ("/ppt/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml"),
+                ("/ppt/theme/theme2.xml", "application/vnd.openxmlformats-officedocument.theme+xml"),
+                ("/ppt/presProps.xml", CT + "presProps+xml"), ("/ppt/viewProps.xml", CT + "viewProps+xml"),
+                ("/ppt/tableStyles.xml", CT + "tableStyles+xml"),
+                ("/docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml"),
+                ("/docProps/app.xml", "application/vnd.openxmlformats-officedocument.extended-properties+xml")]
+        pres_rels = [("rId1", "slideMaster", "slideMasters/slideMaster1.xml", False), ("rId2", "notesMaster", "notesMasters/notesMaster1.xml", False),
+                     ("rId3", "theme", "theme/theme1.xml", False), ("rId4", "presProps", "presProps.xml", False),
+                     ("rId5", "viewProps", "viewProps.xml", False), ("rId6", "tableStyles", "tableStyles.xml", False)]
+        sld_ids = []
+        for i, (sx, rels, notes) in enumerate(self.slides, 1):
+            files[f"ppt/slides/slide{i}.xml"] = sx
+            over.append((f"/ppt/slides/slide{i}.xml", CT + "slide+xml"))
+            rid = f"rId{6 + i}"
+            pres_rels.append((rid, "slide", f"slides/slide{i}.xml", False))
+            sld_ids.append(f'<p:sldId id="{255 + i}" r:id="{rid}"/>')
+            if notes:
+                rels = rels + [(f"rId{len(rels) + 1}", "notesSlide", f"../notesSlides/notesSlide{i}.xml", False)]
+                files[f"ppt/notesSlides/notesSlide{i}.xml"] = self.notes_slide(notes)
+                files[f"ppt/notesSlides/_rels/notesSlide{i}.xml.rels"] = relxml([("rId1", "notesMaster", "../notesMasters/notesMaster1.xml", False),
+                                                                                 ("rId2", "slide", f"../slides/slide{i}.xml", False)])
+                over.append((f"/ppt/notesSlides/notesSlide{i}.xml", CT + "notesSlide+xml"))
+            files[f"ppt/slides/_rels/slide{i}.xml.rels"] = relxml(rels)
+        for path, nm in self.media.items():
+            with open(path, "rb") as f:
+                files["ppt/media/" + nm] = f.read()
+        exts = {os.path.splitext(nm)[1][1:] for nm in self.media.values()}
+        mime = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif"}
+        defaults = ('<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                    '<Default Extension="xml" ContentType="application/xml"/>' +
+                    "".join(f'<Default Extension="{e}" ContentType="{mime[e]}"/>' for e in sorted(exts)))
+        ctypes = (XMLDECL + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' + defaults +
+                  "".join(f'<Override PartName="{p}" ContentType="{c}"/>' for p, c in over) + "</Types>")
+        files["ppt/presentation.xml"] = (XMLDECL + f'<p:presentation {NS} saveSubsetFonts="1"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>'
+                                         f'<p:notesMasterIdLst><p:notesMasterId r:id="rId2"/></p:notesMasterIdLst><p:sldIdLst>{"".join(sld_ids)}</p:sldIdLst>'
+                                         f'<p:sldSz cx="{self.W}" cy="{self.H}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>')
+        files["ppt/_rels/presentation.xml.rels"] = relxml(pres_rels)
+        files["ppt/slideMasters/slideMaster1.xml"] = self.master()
+        files["ppt/slideMasters/_rels/slideMaster1.xml.rels"] = relxml([("rId1", "slideLayout", "../slideLayouts/slideLayout1.xml", False),
+                                                                        ("rId2", "slideLayout", "../slideLayouts/slideLayout2.xml", False),
+                                                                        ("rId3", "theme", "../theme/theme1.xml", False)])
+        for i, lx in enumerate(self.layouts(), 1):
+            files[f"ppt/slideLayouts/slideLayout{i}.xml"] = lx
+            files[f"ppt/slideLayouts/_rels/slideLayout{i}.xml.rels"] = relxml([("rId1", "slideMaster", "../slideMasters/slideMaster1.xml", False)])
+        files["ppt/notesMasters/notesMaster1.xml"] = self.notes_master()
+        files["ppt/notesMasters/_rels/notesMaster1.xml.rels"] = relxml([("rId1", "theme", "../theme/theme2.xml", False)])
+        files["ppt/theme/theme1.xml"] = theme_xml(self.t, self.font)
+        files["ppt/theme/theme2.xml"] = theme_xml(THEMES["light"], self.font)
+        files["ppt/presProps.xml"] = XMLDECL + f'<p:presentationPr {NS}/>'
+        files["ppt/viewProps.xml"] = XMLDECL + f'<p:viewPr {NS}><p:gridSpacing cx="76200" cy="76200"/></p:viewPr>'
+        files["ppt/tableStyles.xml"] = XMLDECL + '<a:tblStyleLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>'
+        # (the source's time, not now: the same Markdown builds the same file, byte for byte, so a deck built
+        # again unchanged is one attach has already shown)
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
+        files["docProps/core.xml"] = (XMLDECL + '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+                                      'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" '
+                                      'xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+                                      f'<dc:title>{esc(title)}</dc:title><dc:creator>Switchboard</dc:creator>'
+                                      f'<dcterms:created xsi:type="dcterms:W3CDTF">{now}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">{now}</dcterms:modified>'
+                                      '</cp:coreProperties>')
+        files["docProps/app.xml"] = (XMLDECL + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">'
+                                     f'<Application>Switchboard</Application><Slides>{n}</Slides></Properties>')
+        files["_rels/.rels"] = relxml([("rId1", "officeDocument", "ppt/presentation.xml", False),
+                                       ("rId2", "metadata/core-properties", "docProps/core.xml", False),
+                                       ("rId3", "extended-properties", "docProps/app.xml", False)]).replace(
+            f"{RELNS}/metadata/core-properties", "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties")
+        write_zip(out, [("[Content_Types].xml", ctypes)] + sorted(files.items()), when)
+
+
+def write_zip(out, entries, when):
+    ensure(os.path.dirname(os.path.abspath(out)))
+    tmp = out + ".sbdoc-tmp"
+    stamp = max(time.gmtime(when)[:6], (1980, 1, 1, 0, 0, 0))
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            for n, data in entries:
+                zi = zipfile.ZipInfo(n, date_time=stamp)
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zi.external_attr = 0o644 << 16
+                z.writestr(zi, data.encode("utf-8") if isinstance(data, str) else data)
+        os.replace(tmp, out)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def md_slides(blocks, base):
+    """Slides from Markdown blocks: each # or ## heading starts one (# a title slide when only text follows it)."""
+    slides = []
+    cur = None
+
+    def new(level, title):
+        nonlocal cur
+        cur = {"level": level, "title": title, "items": [], "images": [], "table": None, "notes": "", "subtitle": []}
+        slides.append(cur)
+
+    for b in blocks:
+        t = b[0]
+        if t == "heading" and b[1] <= 2:
+            new(b[1], b[2])
+            continue
+        if t == "break":
+            if cur is not None and (cur["items"] or cur["images"] or cur["table"] or cur["title"]):
+                cur = None
+            continue
+        if cur is None:
+            new(2, "")
+        if t == "heading":
+            cur["items"].append({"kind": "sub", "text": b[2], "level": 0, "ordered": False})
+        elif t == "para":
+            cur["items"].append({"kind": "para", "text": b[1], "level": 0, "ordered": False})
+        elif t == "list":
+            for lvl, ordered, text in b[1]:
+                cur["items"].append({"kind": "bullet", "text": text, "level": lvl, "ordered": ordered})
+        elif t == "quote":
+            cur["items"].append({"kind": "quote", "text": b[1], "level": 0, "ordered": False})
+        elif t == "code":
+            cur["items"].append({"kind": "code", "text": b[2], "level": 0, "ordered": False})
+        elif t == "image":
+            if len(cur["images"]) >= 4:
+                raise Fail(f"slide \"{plain(cur['title'])}\": at most 4 pictures on one slide")
+            cur["images"].append((b[1], image_path(base, b[2])))
+        elif t == "table":
+            if cur["table"]:
+                raise Fail(f"slide \"{plain(cur['title'])}\": one table per slide (start a new slide with ## for the next)")
+            cur["table"] = (b[1], b[2], b[3])
+        elif t == "notes":
+            cur["notes"] = (cur["notes"] + "\n" + b[1]).strip()
+    for s in slides:
+        only_text = not s["images"] and not s["table"] and all(i["kind"] == "para" for i in s["items"]) and len(s["items"]) <= 3
+        if s["level"] == 1 and only_text:
+            s["kind"] = "title"
+            s["subtitle"] = [i["text"] for i in s["items"]]
+        else:
+            s["kind"] = "content"
+    return slides
+
+
+def md_to_pptx(src, out, theme="light", accent=None, font="Calibri", ratio="16:9"):
+    with open(src, encoding="utf-8-sig", errors="replace") as f:
+        blocks = md_blocks(f.read(), slides=True)
+    slides = md_slides(blocks, os.path.dirname(os.path.abspath(src)))
+    if not slides:
+        raise Fail(f"{name(src)} has no slides: start each slide with a heading (# for a title slide, ## for the others)")
+    if len(slides) > 200:
+        raise Fail("over 200 slides: split the deck")
+    deck = Deck(theme, accent, font, ratio)
+    for i, s in enumerate(slides, 1):
+        deck.add(s, i)
+    title = plain(next((s["title"] for s in slides if s["title"]), os.path.splitext(name(src))[0]))
+    deck.save(out, title, os.path.getmtime(src))
+    return len(slides), deck.warnings
+
+
+def cmd_pptx(a):
+    if not a.file.lower().endswith((".md", ".markdown", ".txt")):
+        raise Fail("sbdoc pptx makes a deck from Markdown (a .md file); to convert another deck: sbdoc convert FILE --to pptx")
+    out = a.output or default_out(a.file, ".pptx")
+    n, warnings = md_to_pptx(a.file, out, a.theme, a.accent, a.font, a.size)
+    print(f"Wrote {out}: {plural(n, 'slide')}. Look at it before you send it: sbdoc look {q(out)}")
+    for w in warnings:
+        print("Check: " + w + ".")
+
+
+# ---- edits that keep the formatting (lxml: keeps every prefix Word and PowerPoint expect) ----
+
+WNS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+ANS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+
+def read_zip(path):
+    with zipfile.ZipFile(path) as z:
+        infos = z.infolist()
+        return [(i, z.read(i.filename)) for i in infos]
+
+
+def save_zip(out, entries):
+    ensure(os.path.dirname(os.path.abspath(out)))
+    tmp = out + ".sbdoc-tmp"
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            for info, data in entries:
+                zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zi.external_attr = info.external_attr
+                z.writestr(zi, data)
+        os.replace(tmp, out)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def replace_in_paragraph(tnodes, find, repl, ns_w):
+    """Replaces every `find` in one paragraph's text, which its runs split anywhere: the replacement takes the
+    formatting of the run the match starts in; the rest of the match leaves the runs it covered."""
+    texts = [t.text or "" for t in tnodes]
+    full = "".join(texts)
+    if find not in full:
+        return 0
+    starts, acc = [], 0
+    for t in texts:
+        starts.append(acc)
+        acc += len(t)
+
+    def at(pos):  # (the run holding the character at pos, and its offset there)
+        for i, t in enumerate(texts):
+            if starts[i] <= pos < starts[i] + len(t):
+                return i, pos - starts[i]
+        raise AssertionError(pos)
+
+    matches = []
+    i = full.find(find)
+    while i >= 0:
+        matches.append(i)
+        i = full.find(find, i + len(find))
+    # right to left: a later match never moves an earlier one's offsets
+    for m in reversed(matches):
+        si, so = at(m)
+        ei, eo = at(m + len(find) - 1)
+        eo += 1
+        if si == ei:
+            t = tnodes[si].text or ""
+            tnodes[si].text = t[:so] + repl + t[eo:]
+        else:
+            tnodes[si].text = (tnodes[si].text or "")[:so] + repl
+            for k in range(si + 1, ei):
+                tnodes[k].text = ""
+            tnodes[ei].text = (tnodes[ei].text or "")[eo:]
+        if ns_w:
+            for k in range(si, ei + 1):
+                tnodes[k].set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    return len(matches)
+
+
+def replace_parts(k, names):
+    if k == "docx":
+        return [n for n in names if re.match(r"word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$", n)]
+    return [n for n in names if re.match(r"ppt/(slides/slide|notesSlides/notesSlide)\d+\.xml$", n)]
+
+
+def cmd_replace(a):
+    k = kind(a.file)
+    if k not in ("docx", "pptx"):
+        raise Fail("sbdoc replace changes .docx and .pptx files (another format: sbdoc convert it first)")
+    if not a.find or len(a.find) != len(a.with_ or []):
+        raise Fail("give each --find its --with (in pairs: --find OLD --with NEW)")
+    if any(not f for f in a.find):
+        raise Fail("--find needs the text to find")
+    et = lxml()
+    entries = read_zip(a.file)
+    names = [i.filename for i, _ in entries]
+    parts = set(replace_parts(k, names))
+    if a.pages:
+        if k != "pptx":
+            raise Fail("--pages limits a replace to some slides of a deck (a Word file has no fixed pages: make the find unique instead)")
+        with zipfile.ZipFile(a.file) as z:
+            slides = pptx_slide_parts(z)
+            keep = set()
+            for n in parse_pages(a.pages, len(slides)):
+                keep.add(slides[n - 1])
+                for typ, target in rels(z, slides[n - 1]).values():
+                    if typ == "notesSlide":
+                        keep.add(target)
+        parts &= keep
+    tag_p, tag_t = (f"{{{WNS}}}p", f"{{{WNS}}}t") if k == "docx" else (f"{{{ANS}}}p", f"{{{ANS}}}t")
+    counts = [0] * len(a.find)
+    out_entries = []
+    for info, data in entries:
+        if info.filename in parts:
+            root = parse(et, data, info.filename)
+            changed = False
+            for p in root.iter(tag_p):
+                tnodes = [t for t in p.iter(tag_t) if next(t.iterancestors(tag_p)) is p]
+                if not tnodes:
+                    continue
+                for j, (f, w) in enumerate(zip(a.find, a.with_)):
+                    c = replace_in_paragraph(tnodes, f, w, k == "docx")
+                    if c:
+                        counts[j] += c
+                        changed = True
+            if changed:
+                data = et.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        out_entries.append((info, data))
+    if not any(counts):
+        raise Fail("none of the text was found (it must match exactly, case and spaces included; sbdoc text shows the document's text)")
+    out = in_place_out(a.file, a.output)
+    save_zip(out, out_entries)
+    for f, c in zip(a.find, counts):
+        print(f"{'Replaced' if c else 'Not found:'} {f!r}" + (f" ({c}×)" if c else ""))
+    print(f"Wrote {out}. Look at it before you send it: sbdoc look {q(out)}")
+    if not all(counts):
+        sys.exit(1)
+
+
+def cmd_slides(a):
+    k = kind(a.file)
+    if k != "pptx":
+        raise Fail("sbdoc slides changes .pptx decks")
+    ops = [o for o in (a.order, a.delete, a.duplicate) if o]
+    if len(ops) != 1:
+        raise Fail("one of --order, --delete or --duplicate per call")
+    et = lxml()
+    entries = read_zip(a.file)
+    data = {i.filename: d for i, d in entries}
+    infos = {i.filename: i for i, _ in entries}
+    try:
+        pres = parse(et, data["ppt/presentation.xml"], "ppt/presentation.xml")
+        prels = parse(et, data["ppt/_rels/presentation.xml.rels"], "ppt/_rels/presentation.xml.rels")
+        ct = parse(et, data["[Content_Types].xml"], "[Content_Types].xml")
+    except KeyError as e:
+        raise Broken(f"{name(a.file)} has no {e.args[0]} inside")
+    pns = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    lst = pres.find(f"{{{pns}}}sldIdLst")
+    ids = list(lst) if lst is not None else []
+    n = len(ids)
+    relmap = {r.get("Id"): r for r in prels}
+
+    def part_of(sid):
+        r = relmap[sid.get(f"{{{RELNS}}}id")]
+        return os.path.normpath(os.path.join("ppt", r.get("Target"))).replace(os.sep, "/")
+
+    def nums(spec):
+        try:
+            v = [int(s) for s in spec.replace(" ", "").split(",") if s]
+        except ValueError:
+            raise Fail(f"{spec!r}: slide numbers, like 3,1,2")
+        for s in v:
+            if s < 1 or s > n:
+                raise Fail(f"there is no slide {s}: the deck has {n}")
+        return v
+
+    removed = set()
+    if a.order:
+        order = nums(a.order)
+        if sorted(order) != list(range(1, n + 1)):
+            raise Fail(f"--order lists every slide once, 1 to {n} (to drop slides, use --delete)")
+        for s in ids:
+            lst.remove(s)
+        for o in order:
+            lst.append(ids[o - 1])
+        what = f"Slides now in the order {','.join(map(str, order))}"
+    elif a.delete:
+        dels = sorted(set(nums(a.delete)))
+        if len(dels) == n:
+            raise Fail("that would delete every slide")
+        for d in dels:
+            sid = ids[d - 1]
+            part = part_of(sid)
+            removed.add(part)
+            srels = os.path.dirname(part) + "/_rels/" + os.path.basename(part) + ".rels"
+            if srels in data:
+                for r in parse(et, data[srels], srels):
+                    if r.get("Type", "").endswith("/notesSlide"):
+                        np_ = os.path.normpath(os.path.join(os.path.dirname(part), r.get("Target"))).replace(os.sep, "/")
+                        removed.add(np_)
+                        removed.add(os.path.dirname(np_) + "/_rels/" + os.path.basename(np_) + ".rels")
+                removed.add(srels)
+            rid = sid.get(f"{{{RELNS}}}id")
+            # (PowerPoint's sections and custom shows list slides too: one that names a slide that's gone makes
+            # PowerPoint offer to repair the file)
+            for el in list(pres.iter()):
+                if not isinstance(el.tag, str) or el is sid:
+                    continue
+                local = et.QName(el).localname
+                if (local == "sldId" and el.get("id") == sid.get("id")) or (local == "sld" and el.get(f"{{{RELNS}}}id") == rid):
+                    el.getparent().remove(el)
+            prels.remove(relmap[rid])
+            lst.remove(sid)
+        what = f"Deleted slide {', '.join(map(str, dels))}"
+    else:
+        dups = sorted(set(nums(a.duplicate)), reverse=True)
+        used = [int(m) for m in re.findall(r"ppt/slides/slide(\d+)\.xml", " ".join(data))]
+        next_n = max(used or [0]) + 1
+        next_id = max(int(s.get("id")) for s in ids) + 1
+        next_rid = max(int(re.sub(r"\D", "", r.get("Id")) or 0) for r in prels) + 1
+        for d in dups:
+            sid = ids[d - 1]
+            part = part_of(sid)
+            new = f"ppt/slides/slide{next_n}.xml"
+            data[new] = data[part]
+            infos[new] = zipfile.ZipInfo(new, date_time=infos[part].date_time)
+            srels = os.path.dirname(part) + "/_rels/" + os.path.basename(part) + ".rels"
+            if srels in data:
+                r = parse(et, data[srels], srels)
+                for rel in list(r):
+                    if rel.get("Type", "").endswith("/notesSlide"):
+                        r.remove(rel)
+                nr = f"ppt/slides/_rels/slide{next_n}.xml.rels"
+                data[nr] = et.tostring(r, xml_declaration=True, encoding="UTF-8", standalone=True)
+                infos[nr] = zipfile.ZipInfo(nr, date_time=infos[srels].date_time)
+            ov = et.SubElement(ct, "{http://schemas.openxmlformats.org/package/2006/content-types}Override")
+            ov.set("PartName", "/" + new)
+            ov.set("ContentType", CT + "slide+xml")
+            rel = et.SubElement(prels, "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship")
+            rel.set("Id", f"rId{next_rid}")
+            rel.set("Type", f"{RELNS}/slide")
+            rel.set("Target", f"slides/slide{next_n}.xml")
+            el = et.Element(f"{{{pns}}}sldId")
+            el.set("id", str(next_id))
+            el.set(f"{{{RELNS}}}id", f"rId{next_rid}")
+            sid.addnext(el)
+            for sec in list(pres.iter()):  # (the copy joins its slide's section)
+                if isinstance(sec.tag, str) and sec is not sid and et.QName(sec).localname == "sldId" and sec.get("id") == sid.get("id"):
+                    twin = et.Element(sec.tag)
+                    twin.set("id", str(next_id))
+                    sec.addnext(twin)
+            next_n, next_id, next_rid = next_n + 1, next_id + 1, next_rid + 1
+        what = f"Duplicated slide {', '.join(map(str, sorted(dups)))} (each copy right after it, without speaker notes)"
+    for ov in list(ct):
+        if ov.get("PartName", "").lstrip("/") in removed:
+            ct.remove(ov)
+    ser = lambda e: et.tostring(e, xml_declaration=True, encoding="UTF-8", standalone=True)
+    data["ppt/presentation.xml"] = ser(pres)
+    data["ppt/_rels/presentation.xml.rels"] = ser(prels)
+    data["[Content_Types].xml"] = ser(ct)
+    order_names = [i.filename for i, _ in entries] + [k_ for k_ in data if k_ not in {i.filename for i, _ in entries}]
+    out = in_place_out(a.file, a.output)
+    save_zip(out, [(infos[k_], data[k_]) for k_ in order_names if k_ not in removed])
+    left = len(pres.find(f"{{{pns}}}sldIdLst"))
+    print(f"{what}: {plural(left, 'slide')}. Wrote {out}. Check it: sbdoc text {q(out)}")
+
+
+# ---- PDF forms (pypdf) ----
+
+
+def pypdf():
+    try:
+        import pypdf as m
+
+        return m
+    except ImportError:
+        raise Missing(f"python3-pypdf isn't installed in this chat's image: {OLD_IMAGE}")
+
+
+def form_fields(path):
+    m = pypdf()
+    try:
+        r = m.PdfReader(path)
+        if r.is_encrypted and not r.decrypt(""):
+            raise Locked(f"{name(path)} is protected by a password: qpdf --decrypt --password=PASSWORD in.pdf out.pdf (ask the user for it)")
+        return r, (r.get_fields() or {})
+    except Fail:
+        raise
+    except Exception as e:
+        raise Unsure(f"{name(path)}'s form can't be read ({e})")
+
+
+def cmd_fields(a):
+    if kind(a.file) != "pdf":
+        raise Fail("sbdoc fields reads a PDF's form")
+    _, fields = form_fields(a.file)
+    if not fields:
+        print(f"{name(a.file)} has no form fields (to write on it anyway: make the text as a new page and overlay it, or rebuild the document)")
+        return
+    for n, f in fields.items():
+        ft = f.get("/FT")
+        kind_ = {"/Tx": "text", "/Btn": "checkbox", "/Ch": "choice", "/Sig": "signature"}.get(ft, str(ft or "field"))
+        v = f.get("/V")
+        line = f"{n} — {kind_}"
+        if ft == "/Btn" and f.get("/_States_"):
+            line += f", states {', '.join(str(s) for s in f['/_States_'])}"
+        if ft == "/Ch" and f.get("/Opt"):
+            line += f", options {', '.join(str(o if not isinstance(o, list) else o[-1]) for o in f['/Opt'])}"
+        if v not in (None, ""):
+            line += f", now {str(v)!r}"
+        print(line)
+    print(f"\nFill them: write {{\"field name\": \"value\", \"a checkbox\": true}} to a .json file, then sbdoc fill {q(a.file)} values.json -o filled.pdf")
+
+
+def cmd_fill(a):
+    if kind(a.file) != "pdf":
+        raise Fail("sbdoc fill fills a PDF's form")
+    try:
+        with open(a.values, encoding="utf-8") as f:
+            values = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        raise Fail(f"{a.values}: a JSON object of field names and values ({e})")
+    if not isinstance(values, dict):
+        raise Fail(f"{a.values}: a JSON object of field names and values")
+    m = pypdf()
+    r, fields = form_fields(a.file)
+    unknown = [k for k in values if k not in fields]
+    if unknown:
+        raise Fail(f"no field named {', '.join(map(repr, unknown))}; the form has: {', '.join(fields)}")
+    vals = {}
+    for k_, v in values.items():
+        f = fields[k_]
+        if f.get("/FT") == "/Btn":
+            states = [str(s) for s in (f.get("/_States_") or []) if str(s) != "/Off"]
+            if v is True or str(v).lower() in ("yes", "true", "on", "1", "x"):
+                v = states[0] if states else "/Yes"
+            elif v is False or str(v).lower() in ("no", "false", "off", "0", ""):
+                v = "/Off"
+        vals[k_] = v if isinstance(v, str) else str(v)
+    w = m.PdfWriter(clone_from=r)
+    w.set_need_appearances_writer(True)
+    for page in w.pages:
+        if "/Annots" not in page:
+            continue
+        try:
+            w.update_page_form_field_values(page, vals, auto_regenerate=False)
+        except TypeError:
+            w.update_page_form_field_values(page, vals)
+    out = a.output or default_out(a.file, ".pdf", "-filled")
+    ensure(os.path.dirname(os.path.abspath(out)))
+    with open(out, "wb") as f:
+        w.write(f)
+    print(f"Filled {plural(len(vals), 'field')}. Wrote {out}. Look at it before you send it: sbdoc look {q(out)}")
+
+
+# ---- the command line ----
+
+USAGE = """sbdoc: PDF, Word (.docx) and PowerPoint (.pptx) files.
+
+  sbdoc text FILE [--pages 2-4]          the text, page by page or slide by slide (notes, comments, tables)
+  sbdoc text FILE --pages 3 --box 0.1,0.3,0.5,0.12   the text in a part of page 3 (x,y,w,h from its top left)
+  sbdoc info FILE                        what it is: pages, size, outline or slide titles, fonts missing here
+  sbdoc look FILE [--pages 3]            draw the pages: a sheet of up to 12 to open and look at, or one page at full size
+  sbdoc pdf FILE [-o OUT.pdf]            a .docx/.pptx/.odt/.html/.md as a PDF
+  sbdoc convert FILE --to docx|pptx|pdf|odt|odp|doc|ppt|rtf|txt [-o OUT]
+  sbdoc docx DOC.md [-o OUT.docx] [--reference STYLES.docx]   a Word document from Markdown
+  sbdoc pptx DECK.md [-o OUT.pptx] [--theme light|dark] [--accent #2563EB] [--font Calibri] [--size 16:9|4:3]
+  sbdoc replace FILE --find OLD --with NEW [--find … --with …] [--pages 3] [-o OUT]   change text in a .docx/.pptx (a deck: only slide 3), formatting kept
+  sbdoc slides DECK.pptx --order 3,1,2 | --delete 4,5 | --duplicate 2 [-o OUT]
+  sbdoc fields FORM.pdf                  a PDF form's fields
+  sbdoc fill FORM.pdf VALUES.json [-o OUT.pdf]
+
+A file under /work/.attachments (the user's) is never changed: what's made from it goes to /work.
+The documents skill has the recipes (switchboard_skill documents)."""
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="sbdoc", usage=USAGE, add_help=True)
+    sub = ap.add_subparsers(dest="cmd")
+    p = sub.add_parser("text")
+    p.add_argument("file")
+    p.add_argument("--pages", "-p")
+    p.add_argument("--raw", action="store_true", help="PDF text in reading order instead of the page's layout")
+    p.add_argument("--box", help="only a part of the page: x,y,w,h as fractions of the page from its top left")
+    p = sub.add_parser("info")
+    p.add_argument("file")
+    p.add_argument("--quick", action="store_true", help="no page count for Word files (it needs a conversion)")
+    p = sub.add_parser("look")
+    p.add_argument("file")
+    p.add_argument("--pages", "-p")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("pdf")
+    p.add_argument("file")
+    p.add_argument("-o", "--output")
+    p = sub.add_parser("convert")
+    p.add_argument("file")
+    p.add_argument("--to", required=True)
+    p.add_argument("-o", "--output")
+    p = sub.add_parser("docx")
+    p.add_argument("file")
+    p.add_argument("-o", "--output")
+    p.add_argument("--reference", help="a .docx whose styles (fonts, headings, margins) the new one takes")
+    p = sub.add_parser("pptx")
+    p.add_argument("file")
+    p.add_argument("-o", "--output")
+    p.add_argument("--theme", default="light")
+    p.add_argument("--accent")
+    p.add_argument("--font", default="Calibri")
+    p.add_argument("--size", default="16:9", choices=["16:9", "4:3"])
+    p = sub.add_parser("replace")
+    p.add_argument("file")
+    p.add_argument("--pages", "-p", help="a deck: only these slides (and their notes)")
+    p.add_argument("--find", action="append")
+    p.add_argument("--with", dest="with_", action="append")
+    p.add_argument("-o", "--output")
+    p = sub.add_parser("slides")
+    p.add_argument("file")
+    p.add_argument("--order")
+    p.add_argument("--delete")
+    p.add_argument("--duplicate")
+    p.add_argument("-o", "--output")
+    p = sub.add_parser("fields")
+    p.add_argument("file")
+    p = sub.add_parser("fill")
+    p.add_argument("file")
+    p.add_argument("values")
+    p.add_argument("-o", "--output")
+    a = ap.parse_args(argv)
+    if not a.cmd:
+        print(USAGE)
+        return 0
+    want_json = getattr(a, "json", False)
+
+    def stopped(sig, _frame):  # (the runner's time limit, or the agent's: leave through the finally blocks, which
+        raise SystemExit(128 + sig)  # kill LibreOffice and remove its profile and the half-made files)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stopped)
+    if a.cmd == "look" and want_json:
+        global DEADLINE
+        DEADLINE = time.monotonic() + LOOK_BUDGET
+    try:
+        {"text": cmd_text, "info": cmd_info, "look": cmd_look, "pdf": cmd_pdf, "convert": cmd_convert, "docx": cmd_docx,
+         "pptx": cmd_pptx, "replace": cmd_replace, "slides": cmd_slides, "fields": cmd_fields, "fill": cmd_fill}[a.cmd](a)
+    except Fail as e:
+        if want_json:
+            print(json.dumps({"ok": False, "error": str(e), "broken": isinstance(e, Broken), "unsure": isinstance(e, Unsure),
+                              "locked": isinstance(e, Locked), "missing": isinstance(e, Missing)}))
+        else:
+            print(f"sbdoc: {e}", file=sys.stderr)
+        return 1
+    except BrokenPipeError:
+        return 0
+    except (zipfile.BadZipFile, zlib.error, EOFError) as e:  # (a part that passed the first check and still can't be read)
+        if want_json:
+            print(json.dumps({"ok": False, "error": f"the file is damaged inside ({e})", "broken": True, "unsure": False, "locked": False, "missing": False}))
+        else:
+            print(f"sbdoc: the file is damaged inside ({e})", file=sys.stderr)
+        return 1
+    except MemoryError:
+        print(json.dumps({"ok": False, "error": "out of memory", "broken": False}) if want_json else "sbdoc: the file is too large to open here (out of memory)",
+              file=sys.stdout if want_json else sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

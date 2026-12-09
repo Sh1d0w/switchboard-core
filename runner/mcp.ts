@@ -169,9 +169,10 @@ async function handle(msg: any) {
           try {
             const real = attachable(String(args.path ?? ""));
             // a picture or video is looked at before it's sent (into the chat or a pull request:
-            // both count as proof), and a broken one isn't sent (record.ts)
+            // both count as proof), and a broken one isn't sent (record.ts); a document into the
+            // chat the same, as a sheet of its pages (document.ts)
             const { beforeAttach } = await import("./record.ts");
-            const look = await beforeAttach(real);
+            const look = (await beforeAttach(real)) ?? (name === "attach" ? await (await import("./document.ts")).beforeAttachDocument(real) : null);
             if (look) return withImage(id, look);
             args.data_b64 = fs.readFileSync(real).toString("base64");
           } catch (e: any) {

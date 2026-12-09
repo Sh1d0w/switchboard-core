@@ -69,16 +69,38 @@ engine with its plain and JSON views 0.44 MiB. The design's limit was 6 MB.
 terminal UI. Charm's package initialisers run in every swbctl process and take about 0.14 ms
 together, with no terminal I/O (`GODEBUG=inittrace=1 swbctl version`).
 
-## Measuring a change
+## The chat image's system packages
 
-```sh
-v=1.0.0
-for t in "" notui; do
-  CGO_ENABLED=0 go build -trimpath -tags "$t" -ldflags "-s -w -X github.com/Sh1d0w/switchboard-core/internal/core.Build=$v" \
-    -o /tmp/swbctl-${t:-tui} ./cmd/swbctl
-done
-ls -l /tmp/swbctl-*
-go version -m /tmp/swbctl-tui | awk '$1 == "dep"' | wc -l
-```
+The chat image (`images/base/Dockerfile`) is Debian's: what agents need is installed from Debian
+with apt, and every layer says what it's for and what it weighs. Debian's packages are reviewed,
+signed and updated by Debian's security team, and the image pins its starting point by digest.
+Nothing comes from a language's package registry (pip, npm) while the image builds, with one
+exception, below: python-pptx.
 
-<!-- source: go.mod; internal/ui/imports_test.go; internal/cli/tuiview.go, tuiview_notui.go; .github/workflows/ci.yml -->
+| Layer | Packages | Why | Size |
+|---|---|---|---|
+| browser, media, X | `chromium`, `ffmpeg`, `imagemagick`, `scrot`, `xvfb`… | screenshots, recordings, motion videos, pages | the larger part of the image |
+| everyday tools | `git`, `curl`, `ripgrep`, `jq`, `python3`, `make`, `g++`, `xdotool`… | an agent's shell | |
+| fonts | Inter, Montserrat, Lato, Open Sans, Manrope, Sora, Bebas Neue, League Spartan, Comfortaa, JetBrains Mono, Courier Prime, Noto Color Emoji | what agents design and render | about 85 MB |
+| documents | `libreoffice-writer-nogui`, `libreoffice-impress-nogui`, `poppler-utils`, `qpdf`, `python3-docx`, `python3-pypdf`, `python3-lxml`, `python3-pil`, `python3-xlsxwriter`, `python3-typing-extensions`, `fonts-crosextra-carlito`, `fonts-crosextra-caladea` | PDF, Word and PowerPoint files ([HELP-029](../reference/features.md#help-029--pdf-word-and-powerpoint-files)): LibreOffice lays out and converts Office files, poppler reads and draws PDFs, qpdf merges and splits them, python-docx and pypdf script edits, Pillow, XlsxWriter and typing_extensions are what python-pptx imports, Carlito and Caladea have Calibri's and Cambria's metrics | 396 MB unpacked (measured) |
+| python-pptx | `python-pptx` 1.0.2, from PyPI | scripted changes to a deck beyond `sbdoc`'s (pictures, tables, charts and their data, text boxes, notes) | 3 MB unpacked (measured) |
+
+The document layers were approved by the user with the feature (2026-12-09). Smaller choices
+made there: Writer and Impress only (no Calc, Base, Java or UI: `-nogui`), no pandoc (190 MB on
+its own), no Tesseract.
+
+**python-pptx is the one package from outside Debian** (MIT; Debian doesn't package it), approved
+by the user (2026-12-09). How it's kept as safe as a Debian package:
+
+- **One exact release, at least 7 days old** (1.0.2, of 2024-08-07), as for npm packages and Actions here.
+- **Checked by hash.** The build downloads the release's wheel (`python_pptx-1.0.2-py3-none-any.whl`,
+  pure Python) and stops unless its SHA-256 is the one in the Dockerfile (`PPTX_SHA256`, PyPI's
+  digest for that file). To move on, change `PPTX` and `PPTX_SHA256` together.
+- **No pip.** A wheel is a zip: it's unpacked into `/usr/local/lib/python3.13/dist-packages`,
+  which Debian's `python3` reads and apt never writes, so Debian's own Python packages stay as
+  apt installed them (this is what `pip install --break-system-packages` would do, without
+  installing pip, and without pip resolving and downloading anything else).
+- **Its dependencies are Debian's**: lxml, Pillow, XlsxWriter and typing_extensions, from the
+  layer above. The build imports all of them and fails if one is missing.
+
+<!-- source: go.mod; internal/ui/imports_test.go; internal/cli/tuiview.go, tuiview_notui.go; .github/workflows/ci.yml; images/base/Dockerfile -->

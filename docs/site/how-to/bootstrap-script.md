@@ -22,8 +22,13 @@ arm64; its packages include Qt 6.8 via apt — not preinstalled — Python 3.13 
 - git, ca-certificates, curl, jq, ripgrep, unzip, xz-utils, procps, less, make, gcc/g++;
 - screenshot/video: ImageMagick (`import`), `scrot`, `ffmpeg`;
 - browser: `chromium`;
+- documents: LibreOffice without its UI (Writer and Impress: `soffice --headless`), poppler-utils
+  (`pdftotext`, `pdftoppm`, `pdfinfo`), `qpdf`, python-docx, pypdf, lxml, Pillow and XlsxWriter
+  (`python3-docx`, `python3-pypdf`, `python3-lxml`, `python3-pil`, `python3-xlsxwriter`),
+  python-pptx 1.0.2 (in `/usr/local/lib/python3.13/dist-packages`; the image has no pip), and the
+  Carlito and Caladea fonts (Calibri and Cambria metrics); agents use them through `sbdoc` ([PDF, Word and PowerPoint files](documents.md));
 - local server/debug: `iproute2`, `net-tools`, `xvfb`/`xauth`/`x11-apps` (`xeyes`, `xwininfo`), `dbus-x11`;
-- fonts: DejaVu, Liberation (Arial, Times and Courier metrics), the URW clones (Helvetica, condensed Helvetica, Avant Garde, Palatino, Century Schoolbook), Inter, Montserrat, Lato, Open Sans, Manrope, Sora, Bebas Neue, League Spartan, Comfortaa, JetBrains Mono, Courier Prime and Noto Color Emoji;
+- fonts: DejaVu, Liberation (Arial, Times and Courier metrics), Carlito and Caladea (Calibri and Cambria metrics), the URW clones (Helvetica, condensed Helvetica, Avant Garde, Palatino, Century Schoolbook), Inter, Montserrat, Lato, Open Sans, Manrope, Sora, Bebas Neue, League Spartan, Comfortaa, JetBrains Mono, Courier Prime and Noto Color Emoji;
 - OpenCode 2.4.3 (the agent harness), only its binary (`/usr/local/bin/opencode`): the x64
   "baseline" build on x86-64, which runs on every x86-64 CPU, and arm64 on arm64.
 
