@@ -33,7 +33,8 @@ import (
 // then uploads those names, and is told to update itself.
 var updateFiles = map[string]string{"swbctl": "swbctl", release.UpdateSigName: release.UpdateSigName}
 
-// legacyUploads are the names apps from before the single binary upload.
+// legacyUploads are the names apps from before the single binary upload. Kept for the
+// migration from pre-1.0 builds.
 var legacyUploads = map[string]bool{"switchboardd": true, "sbctl": true}
 
 // errAppOlder answers an upload from an app older than this server.

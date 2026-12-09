@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 )
 
 // chat is a chat running here: its sockets and what's needed to serve them again.
@@ -196,11 +197,7 @@ func (a *Agent) save(s savedChat) error {
 		return err
 	}
 	b, _ := json.Marshal(s)
-	tmp := a.specPath(s.ThreadID) + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, a.specPath(s.ThreadID))
+	return osutil.WriteFile(a.specPath(s.ThreadID), bytes.NewReader(b), 0o600)
 }
 
 // setPolicy applies a project's network policy to its running chats, now and after a restart.

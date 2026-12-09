@@ -119,5 +119,5 @@ swbctl provider enable <provider id> anthropic/claude-opus-5.5 anthropic/claude-
 ## Related
 
 - [Add providers and models](providers-and-models.md)
-- [Choose a model for an agent](helper-model.md)
+- [Choose a model for an agent](agent-model.md)
 - [REST API: providers and models](../reference/rest-api.md#providers-and-models)

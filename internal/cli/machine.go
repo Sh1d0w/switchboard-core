@@ -11,7 +11,7 @@ import (
 )
 
 const machineUsage = "usage: swbctl machine add <name> [--label L]... [--capacity N] | list | drain <id> | resume <id> | rm <id> [--now]\n" +
-	"       swbctl machine serve | check | uninstall   (this computer as one of a server's machines)"
+	"       swbctl machine serve [-data DIR] [-run DIR] | check | uninstall [-data DIR] [-run DIR]   (this computer as one of a server's machines)"
 
 // machineEntry is `swbctl machine …`: the pool through the API (add, list, drain, resume, rm),
 // and this computer as a machine (serve, check, uninstall: internal/daemon). The two sets of
@@ -68,6 +68,8 @@ func machineCmd(args []string) error {
 		if err := call("GET", "/machines", nil, &ms); err != nil {
 			return err
 		}
+		idW := colWidth(16, ms, func(m map[string]any) any { return m["id"] })
+		nameW := colWidth(20, ms, func(m map[string]any) any { return m["name"] })
 		for _, m := range ms {
 			status := "offline"
 			if on, _ := m["online"].(bool); on {
@@ -91,7 +93,7 @@ func machineCmd(args []string) error {
 					build = fmt.Sprintf("  runs %v on %v: update it by hand (it can't take this server's binary)", o["build"], o["arch"])
 				}
 			}
-			fmt.Fprintf(cmdOut, "%-16v %-20v %-8s %-9v %v/%v chats  %s%s\n", m["id"], m["name"], status, m["state"], m["running"], m["capacity"], strings.Join(labels, ","), build)
+			fmt.Fprintf(cmdOut, "%-*v %-*v %-8s %-9v %v/%v chats  %s%s\n", idW, m["id"], nameW, m["name"], status, m["state"], m["running"], m["capacity"], strings.Join(labels, ","), build)
 		}
 		return nil
 	case "drain", "resume":

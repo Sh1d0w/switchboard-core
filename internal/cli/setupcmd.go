@@ -23,8 +23,8 @@ import (
 )
 
 // `swbctl setup …`: the setup engine (internal/setup) seen through one of three views
-// (internal/ui: --json, plain lines, or the terminal UI). DESIGN sections 3, 4 and 12;
-// docs/site/reference/setup-protocol.md for --json.
+// (internal/ui: --json, plain lines, or the terminal UI): docs/site/reference/swbctl.md,
+// "Setting up"; docs/site/reference/setup-protocol.md for --json.
 
 const setupUsage = `usage:
   swbctl setup                                         the wizard (on a terminal)

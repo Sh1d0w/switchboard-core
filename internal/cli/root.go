@@ -92,7 +92,7 @@ var commands []Command
 
 func init() {
 	commands = []Command{
-		{"chat", "Chats and agents", `swbctl chat new <project-id> [--orchestrator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]`, plain(chatCmd)},
+		{"chat", "Chats and agents", `swbctl chat new <project-id> [--coordinator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]`, plain(chatCmd)},
 		{"send", "Chats and agents", `swbctl send <chat-id> <message> [--wait] [--allow push,pr] [--mention MODEL-ID]...
                                                      --wait: follow until it and its agents finish
                                                      (chat new: only with a message)
@@ -114,7 +114,9 @@ func init() {
 		{"model", "Chats and agents", `swbctl model <chat-id> <model-id>                   switch a chat to another model`, plain(modelCmd)},
 		{"effort", "Chats and agents", `swbctl effort <chat-id> <level|default>             a chat's reasoning effort (low, medium, high,
                                                        xhigh, max… as its model takes; default: none)`, plain(effortCmd)},
-		{"inbox", "Chats and agents", `swbctl inbox | answer <inbox-id> <text> | approve <inbox-id> [--always] | deny <inbox-id>
+		{"inbox", "Chats and agents", `swbctl inbox                                        what waits for you, across all projects
+swbctl answer <inbox-id> <text>
+swbctl approve <inbox-id> [--always] | deny <inbox-id>
                                                      --always: a connected tool's call, and allow that tool from now on`, plain(inboxCmd)},
 		{"answer", "Chats and agents", "", plain(answerCmd)},
 		{"approve", "Chats and agents", "", named("approve", approveCmd)},
@@ -122,7 +124,7 @@ func init() {
 
 		{"project", "Projects", `swbctl project create <name> [project flags]
 swbctl project set <id> [project flags]             change only the settings you name
-      project flags: [--repo name=url]... [--model ID] [--bootstrap-file F] [--start-hook-file F]
+      project flags: [--repo [name=]url]... [--model ID] [--bootstrap-file F] [--start-hook-file F]
                      [--env K=V]... [--network open|restricted|none] [--allow host,*.host,@npm]
                      [--machine-label L]... [--fallback-model ID] [--advisor ID|off|default]
                      [--agent-model ID|""]
@@ -137,7 +139,7 @@ swbctl project secret <id> <NAME> [--value-stdin] [--scope chat|start|build]
 swbctl project build <id> [--force]
 swbctl project cache-clear <id>                     empty the project's shared package caches on this server (Go, npm, pip…)
 swbctl project rm <id>                              delete a project with everything in it
-swbctl project mcp list|attach|detach|policy|calls <project> …   a project's connected tools`, plain(projectCmd)},
+swbctl project mcp list|on|off|attach|detach|policy|calls <project> …   a project's connected tools`, plain(projectCmd)},
 
 		{"provider", "Models and providers", `swbctl provider add <name> <base-url> [--key-stdin]   add an OpenAI-compatible endpoint
 swbctl provider add <name> --kind anthropic|openai|google|openrouter [--key-stdin]   add a vendor's API
@@ -161,18 +163,23 @@ swbctl skill file <project-id> <name> <path>        print one of a skill's files
 		{"artifact", "Memory, skills and artifacts", `swbctl artifact <id> | artifact rm <id>...          show one, or delete some for good`, plain(artifactCmd)},
 
 		{"automation", "Automations", `swbctl automation add <project> --name N (--cron "0 9 * * 1-5" | --once "2026-12-01 09:00") "instructions"
-                     [--tz Z] [--repo R]... [--model ID] [--mode helper|chat] [--notify never|attention|always]
-                     [--after archive|keep] [--allow-push] [--allow-pr] [--paused]   an agent on a timetable
-swbctl automation list [project] | set <id> [flags] | pause|resume|run|rm|runs <id>
+                     [--tz Z] [--repo R]... [--model ID] [--mode agent|chat] [--notify never|attention|always]
+                     [--after archive|keep] [--allow-push] [--allow-pr] [--allow-mcp-ask] [--paused]
+                                                     an agent on a timetable
+swbctl automation list [project] | set <id> [--task "instructions"] [flags] | pause|resume|run|rm|runs <id>
 swbctl automation preview (--cron C | --once T) [--tz Z]       next runs of a timetable`, plain(automationCmd)},
 		{"automations", "Automations", "", plain(automationCmd)},
 		{"schedule", "Automations", `swbctl schedule add|list|run|rm …                   (older form of automation)`, plain(scheduleCmd)},
 
-		{"mcp", "Connected tools", `swbctl mcp list | catalog | add <name> <url> (--oauth [--client-id ID [--client-secret-stdin]] | --key-stdin | --none) | connect <id>
+		{"mcp", "Connected tools", `swbctl mcp list | catalog | connect <id> [--port N] | disconnect <id> | rm <id> | tools <id>
+                                                     connected tools (remote MCP servers)
+swbctl mcp add <name> <url> [--preset ID] [--scope global|project:<id>] [--on]
+               (--oauth [--client-id ID [--client-secret-stdin]] | --key-stdin [--header H]
+                [--scheme bearer|basic|raw] | --none)
                                                        (no choice on a terminal: the key is asked for
                                                        without echo; --key KEY still works, but lands
                                                        in your shell history)
-swbctl mcp disconnect <id> | rm <id> | tools <id>   connected tools (remote MCP servers)`, plain(mcpCmd)},
+swbctl mcp on <id> | off <id>                       a global server's switch for every project`, plain(mcpCmd)},
 
 		{"setup", "Setting up", `swbctl setup                                        the wizard (on a terminal): this computer, another
                                                        over SSH, or a machine for your server
@@ -197,26 +204,33 @@ swbctl machine uninstall [-data DIR] [-run DIR]     remove what Switchboard put 
 		{"serve", "The server (on its own computer)", `swbctl serve [-addr 127.0.0.1:7777] [-public-url URL]... [-listen-iface IF]... [-allow-cidr CIDR]...
                [-allow-tap] [-network KIND] [-data DIR] [-run DIR] [-repo DIR] [-idle-stop 30m]
                                                      the control plane (swbctl serve -h: every flag)`, serveEntry},
-		{"restore", "The server (on its own computer)", `swbctl restore [-data DIR] [-backup NAME|latest] [-force] | -list | -file F.sbbk
+		{"restore", "The server (on its own computer)", `swbctl restore [-data DIR] [-force] [-backup NAME|latest | -file F.sbbk] [-config FILE] [-key-file FILE]
+swbctl restore -list [-config FILE]
                                                      bring a server back from a backup (swbctl restore -h)`, daemonEntry(daemon.Restore)},
 		{"backup-reset", "The server (on its own computer)", `swbctl backup-reset [-data DIR]                     turn backups off and forget their key (a lost key)`, daemonEntry(daemon.BackupReset)},
 		{"network", "The server (on its own computer)", `swbctl network                                      how the server at SB_ADDR is reached
 swbctl network check [serve's network flags]        whether serve would start with them (url=, sources= lines)`, networkEntry},
 
-		{"server", "Releases and updates", `swbctl server update [--to VERSION|latest] [--from DIR] [--binary FILE] [--json]
+		{"server", "Releases and updates", `swbctl server update [--to VERSION|latest] [--from DIR | --binary FILE] [--json]
                                                      put a signed release on the server at SB_ADDR
                                                        (default: this swbctl's version) and restart it;
                                                        --binary: a build of your own (development
                                                        servers only)`, serverEntry},
-		{"self-update", "Releases and updates", `swbctl self-update [--to VERSION|latest] [--from DIR] [--restart]
+		{"self-update", "Releases and updates", `swbctl self-update [--to VERSION|latest] [--from DIR] [--restart] [--force]
                                                      replace this swbctl with a signed release (default:
                                                        the latest), keeping the old one as <file>.old;
                                                        --restart: also restart the server on this
-                                                       computer that runs this file`, selfUpdateEntry},
+                                                       computer that runs this file; --force: replace
+                                                       it even when it can't tell whether a server or
+                                                       machine runs this file`, selfUpdateEntry},
 		{"release", "Releases and updates", `swbctl release fetch [--arch A] [--version V|latest] [--from DIR] [--json]
                                                      download a signed release's swbctl into the cache
                                                        (~/.cache/switchboard/releases) and check it
-swbctl release verify <manifest.json | file> [--all]  check a release's signature and files
+swbctl release verify <manifest.json | file> [--all] [--manifest PATH]
+                                                     check a release's signature and files
+swbctl release verify --update-sig SWBCTL.SIG <swbctl>
+                                                     check a swbctl against its swbctl.sig (as a
+                                                       server keeps it)
 swbctl release sign <manifest.json>                 the release job's signing step (key in SB_RELEASE_KEY)`, releaseEntry},
 
 		{"version", "swbctl", `swbctl version [--json | --compare A B]             this build; its levels (--json); or how version A
@@ -293,6 +307,7 @@ var progName = func() string { return filepath.Base(os.Args[0]) }
 //	switchboardd check-network …   → swbctl network check …
 //
 // Everything else (machine check|uninstall, restore, backup-reset, version) is the same.
+// Kept for the migration from pre-1.0 builds.
 func legacyArgs(name string, args []string) []string {
 	if name != "switchboardd" {
 		return args

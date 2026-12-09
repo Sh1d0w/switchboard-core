@@ -14,10 +14,11 @@ import (
 
 func chatCmd(args []string) error {
 	if len(args) == 0 || args[0] != "new" {
-		return usagef("usage: swbctl chat new <project-id> [--orchestrator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]")
+		return usagef("usage: swbctl chat new <project-id> [--coordinator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]")
 	}
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
-	orch := fs.Bool("orchestrator", false, "")
+	orch := fs.Bool("coordinator", false, "")
+	fs.BoolVar(orch, "orchestrator", false, "") // (the older name, still taken)
 	model := fs.String("model", "", "")
 	title := fs.String("title", "", "")
 	wait := fs.Bool("wait", false, "")
@@ -27,7 +28,7 @@ func chatCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "chat new <project-id> [--orchestrator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]"); err != nil {
+	if err := need(pos, 1, "chat new <project-id> [--coordinator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]"); err != nil {
 		return err
 	}
 	grant, err := grantOf(allow.String())
@@ -233,6 +234,9 @@ func inboxCmd(args []string) error {
 	if err := noFlagsIn("inbox", &args); err != nil {
 		return err
 	}
+	if len(args) > 0 { // (answer, approve and deny are commands of their own, not inbox's)
+		return usagef("usage: swbctl inbox (then swbctl answer <inbox-id> <text>, approve <inbox-id> or deny <inbox-id>)")
+	}
 	var items []map[string]any
 	if err := call("GET", "/inbox", nil, &items); err != nil {
 		return err
@@ -267,8 +271,15 @@ func approveCmd(cmd string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, cmd+" <inbox-id> [--always]"); err != nil {
+	usage := cmd + " <inbox-id>"
+	if cmd == "approve" {
+		usage += " [--always]"
+	}
+	if err := need(pos, 1, usage); err != nil {
 		return err
+	}
+	if *always && cmd != "approve" {
+		return usagef("--always is for approve (a connected tool's call, and that tool from now on)")
 	}
 	return call("POST", "/inbox/"+pos[0]+"/answer", map[string]any{"text": cmd, "always": *always && cmd == "approve"}, nil)
 }
@@ -681,11 +692,7 @@ func lastEventID(projectID string) int64 {
 // status.
 func printTree(ts []map[string]any, parent string, depth int) {
 	sort.SliceStable(ts, func(i, j int) bool { return fmt.Sprint(ts[i]["created"]) < fmt.Sprint(ts[j]["created"]) })
-	w := 14
-	for _, t := range ts {
-		w = max(w, len([]rune(fmt.Sprint(treeLabel(t)))))
-	}
-	printTreeRows(ts, parent, depth, w)
+	printTreeRows(ts, parent, depth, colWidth(14, ts, treeLabel))
 }
 
 func printTreeRows(ts []map[string]any, parent string, depth, w int) {
@@ -696,6 +703,15 @@ func printTreeRows(ts []map[string]any, parent string, depth, w int) {
 		fmt.Fprintf(cmdOut, "%s%v  %-*v %-10v %v\n", strings.Repeat("  ", depth), t["id"], w, treeLabel(t), t["status"], t["model_id"])
 		printTreeRows(ts, fmt.Sprint(t["id"]), depth+1, w)
 	}
+}
+
+// colWidth is a list column's width: at least min, and as wide as its longest cell, so a long
+// value never pushes the rest of its line out of line.
+func colWidth[T any](min int, rows []T, cell func(T) any) int {
+	for _, r := range rows {
+		min = max(min, len([]rune(fmt.Sprint(cell(r)))))
+	}
+	return min
 }
 
 // treeLabel is what a chat is called in the tree: its title, or an agent's role.

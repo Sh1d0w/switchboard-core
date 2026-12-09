@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -634,7 +635,7 @@ func (e *Engine) sshCommandFor(a *repoAccess) string {
 	cmd := "ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o IdentityFile=none" +
 		" -o PubkeyAuthentication=no -o GSSAPIAuthentication=no -o HostbasedAuthentication=no" +
 		" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UpdateHostKeys=no" +
-		" -o UserKnownHostsFile=" + shellQuote(filepath.Join(e.cfg.DataDir, "known_hosts"))
+		" -o UserKnownHostsFile=" + osutil.ShellQuote(filepath.Join(e.cfg.DataDir, "known_hosts"))
 	if a.scheme == "ssh" { // (host and addresses are validated: no quoting needed)
 		to := a.host
 		if len(a.pins) > 0 {
@@ -644,5 +645,3 @@ func (e *Engine) sshCommandFor(a *repoAccess) string {
 	}
 	return cmd
 }
-
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

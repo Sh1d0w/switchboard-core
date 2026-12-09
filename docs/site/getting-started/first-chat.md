@@ -30,12 +30,12 @@ What you'll see:
   progress, and under the project in the sidebar.
 - When an agent finishes it **reports back**; the report appears in the coordinator's chat.
 
-![Two agents working, shown as cards in the coordinator's chat](../assets/helpers-working.png)
+![Two agents working, shown as cards in the coordinator's chat](../assets/agents-working.png)
 
 While the agent works you can keep typing: your message is "delivered after the current
 step", not when the whole turn ends.
 
-<!-- source: internal/core/prompts/orchestrator.md:16-40; runner/opencode-plugin.ts; Sh1d0w/switchboard:src/MessageDelegate.qml -->
+<!-- source: internal/core/prompts/orchestrator.md:16-40; runner/opencode-plugin/index.ts; Sh1d0w/switchboard:src/MessageDelegate.qml -->
 
 ## 2. Look inside an agent
 
@@ -103,7 +103,7 @@ branches stay. You can also mark a chat done yourself, or archive it. See
 ## From the terminal
 
 ```sh
-swbctl chat new <project-id> --orchestrator "Add Div with tests"
+swbctl chat new <project-id> --coordinator "Add Div with tests"
 swbctl send <chat-id> --allow push,pr "Push it and open a PR"
 swbctl chats <project-id>        # the tree of chats and agents
 swbctl watch <project-id>        # live activity

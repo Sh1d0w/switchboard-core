@@ -21,7 +21,7 @@ import (
 
 func releaseEntry(ctx context.Context, env *Env, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: swbctl release fetch [--arch A] [--version V|latest] [--from DIR] [--json] | verify <file> [--all] | sign <manifest.json>")
+		return usagef("usage: swbctl release fetch [--arch A] [--version V|latest] [--from DIR] [--json] | verify <file> [--all] [--manifest PATH] | verify --update-sig SIG <swbctl> | sign <manifest.json>")
 	}
 	switch args[0] {
 	case "fetch":

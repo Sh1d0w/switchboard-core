@@ -72,7 +72,7 @@ jobs:
         run: go vet -tags notui ./...
 
       # Only internal/ui/tui may import Charm (bubbletea, lipgloss, huh, bubbles): the engine, the
-      # daemon and the server paths never load it (DESIGN section 12). go test runs it again below;
+      # daemon and the server paths never load it (docs/site/contributing/dependencies.md). go test runs it again below;
       # this step names the rule when it breaks.
       - name: Charm stays in internal/ui/tui
         run: go test -count=1 -run '^TestOnlyTUIImportsCharm$' ./internal/ui

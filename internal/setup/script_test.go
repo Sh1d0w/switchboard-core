@@ -174,7 +174,8 @@ func TestScriptMachine(t *testing.T) {
 }
 
 // A mesh (WireGuard wg0 with the peers' network): the copied swbctl's `network check` decides
-// where it may listen (DESIGN section 4: "$HERE/swbctl" network check), and the unit runs
+// where it may listen (setup-host.sh runs "$HERE/swbctl" network check, so the server and the
+// script agree on the addresses), and the unit runs
 // `swbctl serve` with the same flags.
 func TestScriptServerMesh(t *testing.T) {
 	h := newHarness(t)

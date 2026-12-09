@@ -30,6 +30,8 @@ swbctl serve -addr 127.0.0.1:7777 -public-url https://box.your-tailnet.ts.net
 | `-repo` | empty | Development: use `runner/` and `images/` from this Switchboard checkout instead of the ones built into the binary. It must contain `runner/main.ts`. |
 | `-idle-stop` | `30m` | Stop a chat's container after it has been idle this long (a Go duration such as `45m` or `2h`). The 3 most recently used lean coordinators stay up for at least 2 hours. |
 
+An `XDG_…` variable counts only when it is an absolute path; a relative one is ignored, as the XDG Base Directory spec says, here and everywhere swbctl reads one (the release cache's `XDG_CACHE_HOME`, the setup's `XDG_CONFIG_HOME`).
+
 The flag package accepts both `-flag` and `--flag`. `swbctl serve` takes flags only: anything else is a usage error (exit 2).
 
 | Variable | Default | What it does |

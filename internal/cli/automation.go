@@ -16,8 +16,8 @@ const automationUsage = `usage:
   swbctl automation pause|resume|run|rm <id>
   swbctl automation runs <id>
   swbctl automation preview (--cron C | --once T) [--tz Z]
-options: --tz Europe/Berlin  --repo NAME (repeat; default all)  --model ID  --mode helper|chat
-         --notify never|attention|always  --after archive|keep  --allow-push  --allow-pr  --paused
+options: --tz Europe/Berlin  --repo NAME (repeat; default all)  --model ID  --mode agent|chat
+         --notify never|attention|always  --after archive|keep  --allow-push  --allow-pr  --paused (add)
          --allow-mcp-ask  (its runs may use connected tools set to Ask without asking, while running)`
 
 // automationFlags are the flags add and set share; set sends only the ones given.
@@ -35,7 +35,7 @@ func newAutomationFlags(name string) *automationFlags {
 	f.once = f.fs.String("once", "", "a one-off: \"YYYY-MM-DD HH:MM\" in its time zone")
 	f.tz = f.fs.String("tz", "", "IANA time zone (default this computer's)")
 	f.model = f.fs.String("model", "", "model id (default the project's)")
-	f.mode = f.fs.String("mode", "", "helper (an agent under the project's main chat) or chat (its own)")
+	f.mode = f.fs.String("mode", "", "agent (default: an agent under the project's main chat) or chat (its own)")
 	f.notify = f.fs.String("notify", "", "never, attention (default) or always")
 	f.after = f.fs.String("after", "", "archive (default) or keep")
 	f.task = f.fs.String("task", "", "instructions (set)")
@@ -45,6 +45,13 @@ func newAutomationFlags(name string) *automationFlags {
 	f.paused = f.fs.Bool("paused", false, "add it switched off")
 	f.mcpAsk = f.fs.Bool("allow-mcp-ask", false, "its runs may use connected tools set to Ask without asking (only while running)")
 	return f
+}
+
+// given says whether the flag was on the command line.
+func (f *automationFlags) given(name string) bool {
+	on := false
+	f.fs.Visit(func(fl *flag.Flag) { on = on || fl.Name == name })
+	return on
 }
 
 // body is the request: every given flag (all of them for add).
@@ -161,8 +168,11 @@ func automationCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := need(pos, 2, `automation add <project> --name N --cron "0 9 * * 1-5" "instructions"`); err != nil {
+		if err := need(pos, 2, `automation add <project> --name N (--cron C | --once T) "instructions"`); err != nil {
 			return err
+		}
+		if f.given("task") { // (it would be overwritten by the instructions after the project)
+			return usagef(`automation add takes its instructions after the project, not --task`)
 		}
 		b, err := f.body(true)
 		if err != nil {
@@ -183,6 +193,9 @@ func automationCmd(args []string) error {
 		}
 		if err := need(pos, 1, "automation set <id> [flags]"); err != nil {
 			return err
+		}
+		if f.given("paused") { // (add's: set would drop it)
+			return usagef("--paused is for automation add; pause one with swbctl automation pause <id>")
 		}
 		b, err := f.body(false)
 		if err != nil {

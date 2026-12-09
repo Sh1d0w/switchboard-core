@@ -13,6 +13,7 @@ import (
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/hostsvc"
+	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 )
 
 // ErrDockerDown: Docker doesn't answer, so nothing was removed (what it holds would be left
@@ -45,14 +46,8 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 	if herr != nil || !filepath.IsAbs(home) {
 		return nil, fmt.Errorf("no home directory: %v", herr)
 	}
-	confHome := os.Getenv("XDG_CONFIG_HOME")
-	if !filepath.IsAbs(confHome) {
-		confHome = filepath.Join(home, ".config")
-	}
-	cacheHome := os.Getenv("XDG_CACHE_HOME")
-	if !filepath.IsAbs(cacheHome) {
-		cacheHome = filepath.Join(home, ".cache")
-	}
+	confHome := osutil.XDGDir(os.Getenv, "XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	cacheHome := osutil.XDGDir(os.Getenv, "XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	userServer, anyServer := serverHere(confHome)
 
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
@@ -210,7 +205,8 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 
 // legacyServerUnit and legacyBin are the control plane's unit and the binary from before the
 // single binary (switchboardd); a machine set up then runs ~/.local/bin/switchboardd machine,
-// and still does after it took the single binary over that file (cli's legacyArgs).
+// and still does after it took the single binary over that file (cli's legacyArgs). Kept for
+// the migration from pre-1.0 builds.
 const (
 	legacyServerUnit = "switchboardd.service"
 	legacyBin        = "switchboardd"

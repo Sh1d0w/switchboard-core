@@ -175,7 +175,7 @@ Re-running is safe. "Re-run all jobs" and "Re-run failed jobs" both build the sa
 
 ## A dry run, on your own computer
 
-The release steps can be run end to end without GitHub and without the real key, with a throwaway key that is created and deleted in a temporary folder. This is how M3 was checked. Two settings exist for it only:
+The release steps can be run end to end without GitHub and without the real key, with a throwaway key that is created and deleted in a temporary folder. This is how the release steps were checked before the first release. Two settings exist for it only:
 
 - `-ldflags "-X <module>/internal/release.testKey=<raw public key, base64>"` builds a swbctl that also trusts that key, listed as `"status": "test"` in `version --json`. `-X <module>/internal/release.testNextKey=<base64>` adds one of status `next`, to rehearse a release signed with the next key. Both are marked `"dry_run": true` there, and `release.yml` refuses a binary that lists either.
 - `SB_RELEASE_TEST_URL=http://127.0.0.1:PORT` makes `release fetch`, `self-update` and `server update` download from a local server instead of GitHub. That server must use GitHub's paths: `/<owner>/<repo>/releases/download/v<V>/<file>`, `/<owner>/<repo>/releases/latest/download/<file>`, and the API under `/api` (`/api/repos/<owner>/<repo>/releases/tags/v<V>`, `…/releases/latest`, and the asset URLs those name). It must be on this computer (`127.0.0.1`, `::1` or `localhost`; anything else is refused), it gets no token at all (so it serves the public paths, as for a public repository), may answer over plain http, and swbctl says on stderr that a test setting is in use. Signatures are checked as always.

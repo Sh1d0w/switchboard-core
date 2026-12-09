@@ -15,18 +15,16 @@ import (
 	"syscall"
 
 	"github.com/Sh1d0w/switchboard-core/internal/machine"
+	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 )
 
 // machineFlags are `swbctl machine serve|uninstall`'s -data and -run.
 func machineFlags(name string) (*flag.FlagSet, *string, *string) {
 	fs := flag.NewFlagSet("machine "+name, flag.ContinueOnError)
 	home, _ := os.UserHomeDir()
-	dataDefault := filepath.Join(home, ".local", "share", "switchboard-machine")
-	if x := os.Getenv("XDG_DATA_HOME"); x != "" {
-		dataDefault = filepath.Join(x, "switchboard-machine")
-	}
+	dataDefault := filepath.Join(osutil.XDGDir(os.Getenv, "XDG_DATA_HOME", filepath.Join(home, ".local", "share")), "switchboard-machine")
 	runDefault := filepath.Join(os.TempDir(), "sbm-"+strconv.Itoa(os.Getuid()))
-	if x := os.Getenv("XDG_RUNTIME_DIR"); x != "" {
+	if x := osutil.XDGDir(os.Getenv, "XDG_RUNTIME_DIR", ""); x != "" {
 		runDefault = filepath.Join(x, "sbm")
 	}
 	data := fs.String("data", dataDefault, "data directory (repositories, chat workspaces)")

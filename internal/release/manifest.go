@@ -12,7 +12,7 @@ import (
 
 // Manifest is a release's manifest.json, as .github/workflows/release.yml writes it:
 //
-//	{"version": "0.2.0", "commit": "<sha>", "api": 2, "api_min": 1, "protocol": 3, "setup_schema": 1,
+//	{"version": "1.0.0", "commit": "<sha>", "api": 2, "api_min": 1, "protocol": 3, "setup_schema": 1,
 //	 "assets": {"swbctl-linux-amd64": {"sha256": "<hex>", "size": 41234567}, "swbctl-linux-arm64": …,
 //	            "contract-fixtures.tar.gz": …}}
 //
@@ -39,10 +39,10 @@ type Asset struct {
 const (
 	ManifestName  = "manifest.json"
 	SignatureName = "manifest.json.sig"
-	FixturesName  = "contract-fixtures.tar.gz"
 )
 
-// Arches are the CPUs a release is built for (Linux only: DESIGN section 7).
+// Arches are the CPUs a release is built for. Linux only: the server and its machines run
+// chats in Linux containers (docs/RELEASING.md lists the files).
 var Arches = []string{"amd64", "arm64"}
 
 // ValidArch says whether arch is one a release has. (An arch read from a server goes into a

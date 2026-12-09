@@ -194,7 +194,7 @@ func selfUpdateEntry(ctx context.Context, env *Env, args []string) error {
 
 func serverEntry(ctx context.Context, env *Env, args []string) error {
 	if len(args) == 0 || args[0] != "update" {
-		return usagef("usage: swbctl server update [--to VERSION|latest] [--from DIR] [--binary FILE] [--json]")
+		return usagef("usage: swbctl server update [--to VERSION|latest] [--from DIR | --binary FILE] [--json]")
 	}
 	return serverUpdate(ctx, env, args[1:])
 }
@@ -225,7 +225,7 @@ func serverUpdate(ctx context.Context, env *Env, args []string) (err error) {
 		return err
 	}
 	if len(pos) > 0 || (*binary != "" && *from != "") {
-		return usagef("usage: swbctl server update [--to VERSION|latest] [--from DIR] [--binary FILE] [--json]")
+		return usagef("usage: swbctl server update [--to VERSION|latest] [--from DIR | --binary FILE] [--json]")
 	}
 	var w struct {
 		Version   string `json:"version"`
@@ -413,7 +413,7 @@ func waitForVersion(ctx context.Context, version string) error {
 	}
 	if last != "" {
 		return fmt.Errorf("the server at %s still says %s after %s, not %s: see its log (journalctl --user -u %s); "+
-			"the build it ran before is kept beside it as swbctl.prev (docs: Update the server, \"Going back\")", base, last, serverWait, version, hostsvc.ServerUnit)
+			"the build it ran before is kept beside it as swbctl.prev (docs: Update the server and app, \"Going back\")", base, last, serverWait, version, hostsvc.ServerUnit)
 	}
 	return fmt.Errorf("the server at %s didn't come back within %s: see its log (journalctl --user -u %s)", base, serverWait, hostsvc.ServerUnit)
 }

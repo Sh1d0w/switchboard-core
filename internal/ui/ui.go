@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// Exit codes, one table for every swbctl command (DESIGN section 12).
+// Exit codes, one table for every swbctl command (docs/site/reference/swbctl.md, "Exit codes").
 const (
 	ExitOK          = 0   // done
 	ExitFailed      = 1   // failed

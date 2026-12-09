@@ -233,14 +233,6 @@ func entryLines(text string) []string {
 	return out
 }
 
-// ruleLines are the entries under a "## Rules" heading in a memory file (MEMORY.md held the
-// user's rules there before RULES.md: memlayout.go moves them); ok is false when there's no
-// such heading.
-func ruleLines(text string) (rules []string, ok bool) {
-	rules, _, ok = indexEntries(text)
-	return rules, ok
-}
-
 // indexEntries splits a file's entries into those under "## Rules" (and any other h1 or h2
 // that reads as one: memrules.go) and the facts (every other entry); ok: there's a Rules
 // heading. MEMORY.md, which has none, is facts only.

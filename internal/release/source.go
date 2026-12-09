@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// Where releases come from: GitHub releases of Sh1d0w/switchboard-core (DESIGN section 8).
+// Where releases come from: GitHub releases of Sh1d0w/switchboard-core (docs/RELEASING.md).
 // While the repository is private an anonymous download answers 404, so each file is tried:
 //
 //  1. at its public URL, without a token: https://github.com/<repo>/releases/download/v<V>/<file>

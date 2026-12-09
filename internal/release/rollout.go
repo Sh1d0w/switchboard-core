@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 )
 
 // Putting a new swbctl in place of an installed one (self-update, a server's update, a machine
@@ -88,7 +90,7 @@ func (s *Staged) Place(dst string) error {
 	if err := os.Rename(s.Path, dst); err != nil {
 		return err
 	}
-	syncDir(filepath.Dir(dst))
+	osutil.SyncDir(filepath.Dir(dst))
 	return nil
 }
 
@@ -189,7 +191,7 @@ func (r Replace) Do(src, sum string, size int64, sig []byte) (err error) {
 			for i := len(undo) - 1; i >= 0; i-- {
 				undo[i]()
 			}
-			syncDir(filepath.Dir(r.Exe))
+			osutil.SyncDir(filepath.Dir(r.Exe))
 			return
 		}
 		for _, f := range done {
@@ -229,7 +231,7 @@ func (r Replace) Do(src, sum string, size int64, sig []byte) (err error) {
 	if r.Trial != "" {
 		undo = append(undo, func() { _ = os.Remove(r.Exe + ".trial") })
 		b, _ := json.Marshal(trial{Version: r.Trial})
-		if err := writeFile(r.Exe+".trial", strings.NewReader(string(b)+"\n"), 0o644); err != nil {
+		if err := osutil.WriteFile(r.Exe+".trial", strings.NewReader(string(b)+"\n"), 0o644); err != nil {
 			return err
 		}
 	}
@@ -283,7 +285,7 @@ func (r Replace) Do(src, sum string, size int64, sig []byte) (err error) {
 	//     old one is in .old.sig).
 	var sigTmp string
 	if sig != nil {
-		t, err := writeTemp(filepath.Dir(r.Exe), "."+filepath.Base(r.Exe)+".sig.*.new", strings.NewReader(string(sig)), 0o644)
+		t, err := osutil.WriteTemp(filepath.Dir(r.Exe), "."+filepath.Base(r.Exe)+".sig.*.new", strings.NewReader(string(sig)), 0o644)
 		if err != nil {
 			return err
 		}
@@ -331,7 +333,7 @@ func (r Replace) Do(src, sum string, size int64, sig []byte) (err error) {
 		if err := placeSig(); err != nil {
 			return err
 		}
-		syncDir(filepath.Dir(r.Exe))
+		osutil.SyncDir(filepath.Dir(r.Exe))
 	}
 	return nil
 }
@@ -452,7 +454,7 @@ func writeSig(bin string, sig []byte) error {
 		}
 		return nil
 	}
-	return writeFile(bin+".sig", strings.NewReader(string(sig)), 0o644)
+	return osutil.WriteFile(bin+".sig", strings.NewReader(string(sig)), 0o644)
 }
 
 // PassTrial is called by a server once it answers its own /health: if exe's update to build was
@@ -487,7 +489,7 @@ func PassTrial(exe, build string) (bool, error) {
 	if err := os.Remove(exe + ".trial"); err != nil {
 		return false, err
 	}
-	syncDir(filepath.Dir(exe))
+	osutil.SyncDir(filepath.Dir(exe))
 	return passed, nil
 }
 

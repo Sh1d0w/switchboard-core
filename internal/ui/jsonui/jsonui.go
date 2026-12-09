@@ -1,5 +1,5 @@
-// Package jsonui is the --json view: the setup's events as NDJSON on stdout (DESIGN section
-// 3), and answers as NDJSON on stdin. It never prompts: a need it can't answer from stdin
+// Package jsonui is the --json view: the setup's events as NDJSON on stdout
+// (docs/site/reference/setup-protocol.md), and answers as NDJSON on stdin. It never prompts: a need it can't answer from stdin
 // fails naming its flag. What the desktop app reads.
 package jsonui
 

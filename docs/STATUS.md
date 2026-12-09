@@ -44,7 +44,7 @@ is built and connects to the same daemon.
 - **Mailbox delivery is confirmed**: messages handed to a runner stay "in flight" until the runner
   starts a turn with them; a crash or restart requeues them.
 - **Multiple repositories per project**, each cloned to `/work/<name>`, one branch `sb/<chat>` each.
-  Switchboard publishes a chat's committed branch to the project mirror after every turn; helpers
+  Switchboard publishes a chat's committed branch to the project mirror after every turn; agents
   start from their parent's published branch (the orchestrator's from the project's base, below).
   A published branch only moves forward: a chat reopened after its workspace was freed continues
   from it, and a rewritten history is refused (the agent is told), never forced over it.
@@ -56,20 +56,20 @@ is built and connects to the same daemon.
   (which then gets its first event in about 2 s, the model's time). An idle one holds about
   600 MB, so the 3 most recently used stay up for 2 hours idle; others, and any on a machine that
   doesn't take chats, stop after the usual 30 minutes.
-  Helpers do all code work, integration (merging helpers' branches, tests, push, PR) included;
-  `push_branch` and `open_pull_request` tell an orchestrator to ask a helper. The user's
-  push/PR permission on a message to the main chat passes to the helpers it starts or messages
-  during that turn (each still only for its own branch), and approvals for those helpers reach
+  Agents do all code work, integration (merging agents' branches, tests, push, PR) included;
+  `push_branch` and `open_pull_request` tell an orchestrator to ask an agent. The user's
+  push/PR permission on a message to the main chat passes to the agents it starts or messages
+  during that turn (each still only for its own branch), and approvals for those agents reach
   the orchestrator too.
 - **The project's base, `sb/main`**: a branch in each repository's mirror that the
-  orchestrator's helpers (and scheduled runs) start from. It's made from the default branch's
+  orchestrator's agents (and scheduled runs) start from. It's made from the default branch's
   head (upstream's) when first needed, and only moves forward: the orchestrator's `accept` tool
-  fast-forwards it to a helper's verified branch, and refuses otherwise (an integrator helper,
-  starting from the base, merges instead). Helpers take newer upstream work with
+  fast-forwards it to an agent's verified branch, and refuses otherwise (an integrator agent,
+  starting from the base, merges instead). Agents take newer upstream work with
   `git merge upstream/<default>`. Deleting chats never touches it. `accept` takes the commits a
-  helper's report was made at (or a named commit on its branch), from the orchestrator's own
-  helpers only, and moves every repository or none. The mirrors are agent-writable, so the
-  base's tip and each chat's last published tip are recorded outside them: before a helper
+  agent's report was made at (or a named commit on its branch), from the orchestrator's own
+  agents only, and moves every repository or none. The mirrors are agent-writable, so the
+  base's tip and each chat's last published tip are recorded outside them: before an agent
   starts, on accept and every 10 minutes, a base that differs or a branch that lost published
   commits is put back, and the orchestrator's chat says so.
 - **Orchestrators from before** come up lean on their next start, keeping their session. Their
@@ -155,7 +155,7 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
   user's own edits are never checked. No model is asked (an embedding comparison was dropped
   until it can be measured).
 - **The memory tidy** (`internal/core/memtidy.go`, instructions in `prompts/memory-tidy.md`,
-  added to its system prompt): a helper (role `memory`) under the main chat, from the
+  added to its system prompt): an agent (role `memory`) under the main chat, from the
   project's base `sb/main`, that merges duplicate facts, checks them against the repositories,
   moves long facts into `notes/`, deletes notes nothing points to and keeps `MEMORY.md` under
   6 KB. Its tools: the memory tools (`memory_delete` is its alone), `report`, and an
@@ -181,7 +181,7 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
 - **Result:** its report becomes one `memory_tidied` line in the main chat (it doesn't wake the
   main chat's agent), with counts worked out by the server from the memory's history (entry
   lines added and removed, notes added, changed and deleted, a "rules changed" flag) and the
-  git diff, shown when the line is opened. The helper is then marked done and freed (workspace
+  git diff, shown when the line is opened. The agent is then marked done and freed (workspace
   leftovers discarded: it changes memory only). A failed or stopped turn isn't counted as a
   tidy and isn't freed.
 - **Revert:** the line's Revert (`POST /projects/{id}/memory/revert {commits}`, `swbctl memory
@@ -229,15 +229,15 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
   a stand-in in front of the local model (the real catalog; no real account or key).
   `SB_OPENROUTER_API` points the daemon at such a stand-in (https, or http on loopback only;
   logged loudly at start).
-- Helper models: `spawn_agent(model=…)` takes an id or a name ("Fable 5.2", "opus 5.5"),
+- Agent models: `spawn_agent(model=…)` takes an id or a name ("Fable 5.2", "opus 5.5"),
   resolved in tiers (exact id; exact name or label; the same words; all words with the fewest
   left over; versions are whole words) among models that call tools and aren't embedding
   models. The last tier only picks when the name says enough (a family and a version, or all
   but one of the name's words): "pro", "o3" or "mini" alone are refused with candidates.
   Ties between providers go to the spawning chat's; otherwise it refuses with the
-  candidates. Without a model a helper inherits its parent's. The result, the
-  `subagent_started` event (`price`) and the helper card give the model's price. Agents that
-  can spawn see a short "Models you can give helpers" list in their instructions.
+  candidates. Without a model an agent inherits its parent's. The result, the
+  `subagent_started` event (`price`) and the agent card give the model's price. Agents that
+  can spawn see a short "Models you can give agents" list in their instructions.
   `swbctl models --resolve` and `GET /models/resolve` resolve a name the same way; switching
   a chat's model (`PATCH /threads/{id}`) takes exact ids.
 - Subscription sign-in (Claude, ChatGPT) is not built: it needs a vendor token inside chat
@@ -285,7 +285,7 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
   optional price per hour; unset is free). Machines under 5 GiB disk or 1 GiB memory are
   skipped, full ones come after ones with room; if every one is short, the least short is
   used and the chat shows a warning. Chats placed moments ago count against a machine (a
-  chat each, one core and 1 GiB until sampled), so a burst of helpers spreads out. A single
+  chat each, one core and 1 GiB until sampled), so a burst of agents spreads out. A single
   candidate is used without reading anything. Each placement's reason is a `placed` event,
   shown as the chat header's "on <machine>" tooltip. Verified live with two machine agents
   on this computer (same /proc, so the spread came from chats, pending placements, locality
@@ -328,11 +328,11 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
 ## Talking to agents while they work
 
 Messages reach a busy agent after its current step, not when its turn ends: an OpenCode
-plugin (`runner/opencode-plugin.ts`) asks the control plane after each tool call and appends
+plugin (`runner/opencode-plugin/index.ts`) asks the control plane after each tool call and appends
 what arrived to the tool's result. The coordinator knows its team: `team_status` gives each
-helper's status, todo list and latest steps, so it answers "how's it going?" at once and
-forwards what the user says about a helper's work (`send_message`), which the helper acts on
-mid-task. The user can still open any helper's chat and talk to it directly.
+agent's status, todo list and latest steps, so it answers "how's it going?" at once and
+forwards what the user says about an agent's work (`send_message`), which the agent acts on
+mid-task. The user can still open any agent's chat and talk to it directly.
 
 ## Setting up servers and machines
 
@@ -419,7 +419,7 @@ Instructions for a kind of task, used by any agent of a project and run by the u
   each download and checksum into a scratch dir and the tool's version, Debian package names
   with a user-level apt), and delivers one bash block plus an artifact. Live run against
   `inkling-2-mini` on a small Go repository: the script built the image in 22 s and the tools
-  ran as the agent user. An orchestrator hands the work to a helper, which loads the skill.
+  ran as the agent user. An orchestrator hands the work to an agent, which loads the skill.
 
 ## Files the user sends
 
@@ -451,7 +451,7 @@ delivery paths and the re-delivery; image blocks and remote machines are covered
 
 Everything a chat makes lives in places tied to it, and goes with it, wherever it ran:
 
-- **Finished** (archived: helpers are archived when done; archive any chat yourself) and
+- **Finished** (archived: agents are archived when done; archive any chat yourself) and
   left alone 10 minutes: its container, workspace and home go (build and tool caches, test
   output, temp files), on this computer and on its machine. Its transcript, artifacts and
   committed branch stay, so it can be reopened; it then starts fresh from its branch.
@@ -459,8 +459,8 @@ Everything a chat makes lives in places tied to it, and goes with it, wherever i
   chat and its parent are told once; an offline machine means it's tried again next time
   (machines keep a finished chat's copy until it was checked and freed).
 - **Done** (`POST /api/v1/threads/{id}/done`, or an agent's `switchboard_mark_done` for
-  itself or its own helpers once the user confirmed the job): the chat and its finished
-  helpers are archived and their disk goes at once, as above. Refused while a helper is
+  itself or its own agents once the user confirmed the job): the chat and its finished
+  agents are archived and their disk goes at once, as above. Refused while an agent is
   working or a workspace holds changed or untracked files (in any worktree), commits that
   no branch of the project's copies has, stashes, or entries in `/work` outside the
   repositories (checked with git in a throwaway, read-only, network-less container where the
@@ -470,7 +470,7 @@ Everything a chat makes lives in places tied to it, and goes with it, wherever i
   checked. The user can choose to discard unsaved work (`?discard=1`). A message brings it
   back.
 - **Deleted** (a chat's trash button, "Delete archived…" for a project's archive with
-  `POST /api/v1/projects/{id}/archive/delete`, or `swbctl rm`): the chat and its helpers with
+  `POST /api/v1/projects/{id}/archive/delete`, or `swbctl rm`): the chat and its agents with
   all of that plus their branches, transcripts, artifacts and the attachments and images
   nothing else uses (in messages, media, artifacts and uploads).
 - **Retention** (Settings → Chat, `GET/PUT /api/v1/settings/retention`, off by default):

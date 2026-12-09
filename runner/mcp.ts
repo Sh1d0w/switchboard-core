@@ -1,6 +1,6 @@
 // Switchboard MCP server (stdio), started by the agent harness for each session.
-// Tool definitions and execution live in switchboardd; this only bridges them, plus
-// reads files for `attach` (the daemon cannot see inside the container).
+// Tool definitions and execution live in the server (swbctl serve); this only bridges them,
+// plus reads files for `attach` (the server cannot see inside the container).
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";

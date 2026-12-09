@@ -38,7 +38,7 @@ var automationTools = []ToolDef{
 			"tz":      str("IANA time zone, e.g. 'Europe/Berlin'; defaults to the server's"),
 			"repos":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Only these of the project's repositories are checked out for a run; leave out (or empty) for all"},
 			"model":   str("Model id for its runs; leave out for the project's default"),
-			"mode":    map[string]any{"type": "string", "enum": automationModes, "description": "helper (default): an agent under the project's coordinator that reports to it; chat: a chat of its own"},
+			"mode":    map[string]any{"type": "string", "enum": automationModeNames, "description": "agent (default): an agent under the project's coordinator that reports to it; chat: a chat of its own"},
 			"notify":  map[string]any{"type": "string", "enum": automationNotify, "description": "When the user is told about a run: attention (default) when it fails or needs them, always, or never"},
 			"after":   map[string]any{"type": "string", "enum": automationAfter, "description": "archive (default): a finished run's chat is archived; keep: it stays open until the user marks it done"},
 			"enabled": map[string]any{"type": "boolean", "description": "On (default for a new one) or paused"},
@@ -136,7 +136,7 @@ func (e *Engine) toolAutomationList(t *store.Thread) (string, error) {
 			model = "project default"
 		}
 		parts = append(parts, fmt.Sprintf("%s %q [%s] %s; next: %s; repos: %s; mode: %s; model: %s; notify: %s; after: %s; last run: %s; rev %d\n  instructions: %s",
-			x.ID, x.Name, state, x.Describe, next, repos, x.Mode, model, x.Notify, x.After, last, x.Rev, clip(strings.Join(strings.Fields(x.Task), " "), 300)))
+			x.ID, x.Name, state, x.Describe, next, repos, modeName(x.Mode), model, x.Notify, x.After, last, x.Rev, clip(strings.Join(strings.Fields(x.Task), " "), 300)))
 	}
 	return strings.Join(parts, "\n"), nil
 }

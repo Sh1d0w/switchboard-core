@@ -146,8 +146,3 @@ func ParseLine(line, loginServer string) Line {
 	}
 	return Line{}
 }
-
-// AllowedAuthURL is ParseLine's allow-list on its own, for a view about to open a link.
-func AllowedAuthURL(url, loginServer string) bool {
-	return ParseLine("@auth "+url, loginServer).Kind == "auth"
-}

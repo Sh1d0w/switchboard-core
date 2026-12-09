@@ -219,7 +219,7 @@ step became the title. A message to an archived agent brings it back.
 |---|---|---|
 | Agents working at once, per project | 4 | Bounds load on your machines and your model. Idle or finished agents don't count. |
 | Nesting depth | 1: only the coordinator (or a plain chat) starts agents; an agent asks the coordinator for another agent | Two levels keep the tree understandable and the coordinator in charge of who works on what. |
-| Model | The parent's, unless `spawn_agent` names another model id | See [Choose a model for an agent](../how-to/helper-model.md). |
+| Model | The parent's, unless `spawn_agent` names another model id | See [Choose a model for an agent](../how-to/agent-model.md). |
 
 <!-- source: internal/core/engine.go:78-83; internal/core/tools.go:493-520 -->
 
@@ -254,7 +254,7 @@ sequenceDiagram
 
 <!-- source: internal/core/prompts/orchestrator.md; internal/core/base.go:252-345 -->
 
-![Agents' reports arriving in the coordinator's chat](../assets/helper-reports.png)
+![Agents' reports arriving in the coordinator's chat](../assets/agent-reports.png)
 
 ### Messages between agents
 
@@ -274,7 +274,7 @@ sequenceDiagram
   claims to come from you.
 - Lines starting with `[Switchboard]` are notes from Switchboard itself.
 
-<!-- source: runner/opencode-plugin.ts; internal/core/prompts/common.md "Who is speaking" -->
+<!-- source: runner/opencode-plugin/index.ts; internal/core/prompts/common.md "Who is speaking" -->
 
 ### You can talk to any agent
 

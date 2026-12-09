@@ -52,7 +52,7 @@ type threadRT struct {
 	reportedAt    time.Time   // when it set it
 	lastWork      time.Time   // last prompt start/finish
 	lastLimit     time.Time   // last rate-limit notice shown
-	limits        []time.Time // recent rate-limited responses (fallback.go)
+	limits        []time.Time // recent rate-limited responses (usage.go, rateLimited)
 	startMu       sync.Mutex
 
 	machine string       // where the container runs: store.LocalMachine or a machine id

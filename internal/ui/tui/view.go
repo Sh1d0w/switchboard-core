@@ -683,18 +683,6 @@ func (m *model) qrStyle(code []string) string {
 	return lipgloss.NewStyle().Foreground(lipgloss.Color("#000000")).Background(lipgloss.Color("#FFFFFF")).Render(s)
 }
 
-func (m *model) wrapAll(lines []string, w int) []string {
-	var out []string
-	for _, l := range lines {
-		if l == "" || lipgloss.Width(l) <= w {
-			out = append(out, l)
-			continue
-		}
-		out = append(out, strings.Split(lipgloss.NewStyle().Width(w).Render(l), "\n")...)
-	}
-	return out
-}
-
 func (m *model) signPanel(w int) []string {
 	s := m.sign
 	out := []string{

@@ -105,19 +105,20 @@ func TestSentOnce(t *testing.T) {
 		t.Errorf("another text with the same id: %v", err)
 	}
 	// a post that panics doesn't leave those waiting stuck, and is forgotten
-	panicked := make(chan struct{})
+	panicked, posting := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer func() { recover(); close(panicked) }()
-		s.do(bg, "t4", "c", "x", func() error { time.Sleep(50 * time.Millisecond); panic("boom") })
+		s.do(bg, "t4", "c", "x", func() error { close(posting); time.Sleep(50 * time.Millisecond); panic("boom") })
 	}()
-	time.Sleep(10 * time.Millisecond)
+	<-posting // (the send is under way: the next one with its id waits for it)
 	if dup, err := s.do(bg, "t4", "c", "x", slow); dup || err != nil {
 		t.Errorf("after a panicking send: dup %v err %v", dup, err)
 	}
 	<-panicked
 	// one waiting gives up with its request
-	go s.do(bg, "t5", "d", "x", func() error { time.Sleep(time.Second); return nil })
-	time.Sleep(10 * time.Millisecond)
+	posting = make(chan struct{})
+	go s.do(bg, "t5", "d", "x", func() error { close(posting); time.Sleep(time.Second); return nil })
+	<-posting
 	ctx, cancel := context.WithTimeout(bg, 20*time.Millisecond)
 	defer cancel()
 	if _, err := s.do(ctx, "t5", "d", "x", slow); !errors.Is(err, context.DeadlineExceeded) {
@@ -125,8 +126,9 @@ func TestSentOnce(t *testing.T) {
 	}
 	// a hard bound: past sentOnceKeep the oldest go, but not a send still under way
 	release := make(chan struct{})
-	go s.do(bg, "t7", "busy", "x", func() error { <-release; return nil })
-	time.Sleep(10 * time.Millisecond)
+	posting = make(chan struct{})
+	go s.do(bg, "t7", "busy", "x", func() error { close(posting); <-release; return nil })
+	<-posting
 	defer close(release)
 	quick := func() error { return nil }
 	for i := 0; i < sentOnceKeep+500; i++ {

@@ -88,7 +88,7 @@ In the coordinator's chat, each agent's card shows a progress bar and the step i
 ("1 / 3 · Return an error on divide by zero"), from the agent's own todo list. The
 coordinator reads the same lists with `switchboard_team_status` to answer "how's it going?".
 
-![Agent cards with their progress](../assets/helpers-working.png)
+![Agent cards with their progress](../assets/agents-working.png)
 
 <!-- source: Sh1d0w/switchboard:src/backend.cpp:124-140 (loadHelperTodos); internal/core/team.go -->
 

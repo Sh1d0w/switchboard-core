@@ -169,6 +169,39 @@ func newAuto(t *testing.T, e *Engine, x store.Automation) *store.Automation {
 	return &x
 }
 
+// TestAutomationModeAgent: "agent" is the mode's name everywhere people and agents read it;
+// the stored and sent value stays "helper", which the released apps compare against (and still
+// send).
+func TestAutomationModeAgent(t *testing.T) {
+	e, p, _ := autoProject(t)
+	x := newAuto(t, e, store.Automation{ProjectID: p.ID, Name: "n", Task: "x", Cron: "0 3 * * *", Mode: "agent"})
+	if x.Mode != "helper" {
+		t.Fatalf("created as agent: %+v", x)
+	}
+	for _, in := range []string{"agent", "helper"} {
+		mode := in
+		if got, err := e.UpdateAutomation(x.ID, AutomationPatch{Mode: &mode}, -1, ""); err != nil || got.Mode != "helper" {
+			t.Errorf("mode %q: %v %+v", in, err, got)
+		}
+	}
+	bad := "solo"
+	if _, err := e.UpdateAutomation(x.ID, AutomationPatch{Mode: &bad}, -1, ""); err == nil || err.Error() != "mode must be agent or chat" {
+		t.Errorf("bad mode: %v", err)
+	}
+	if modeName("helper") != "agent" || modeName("chat") != "chat" {
+		t.Error("modeName")
+	}
+	for _, d := range automationTools {
+		if d.Name != "automation_save" {
+			continue
+		}
+		mode := d.InputSchema["properties"].(map[string]any)["mode"].(map[string]any)
+		if !slices.Equal(mode["enum"].([]string), []string{"agent", "chat"}) || !strings.HasPrefix(mode["description"].(string), "agent (default)") {
+			t.Errorf("the tool's mode: %v", mode)
+		}
+	}
+}
+
 func TestAutomationSaveChecks(t *testing.T) {
 	e, p, _ := autoProject(t)
 	for name, x := range map[string]store.Automation{

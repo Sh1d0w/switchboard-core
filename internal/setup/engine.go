@@ -15,8 +15,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
-	"unicode"
 
+	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
 	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
@@ -535,7 +535,7 @@ func CommandLine(o Options) string {
 	if o.Here {
 		parts = append(parts, "--here")
 	} else if o.Target != "" {
-		parts = append(parts, shellQuote(o.Target))
+		parts = append(parts, osutil.ShellQuote(o.Target))
 	}
 	if o.Network != "" && !(o.Here && o.Network == "local") {
 		parts = append(parts, "--network", o.Network)
@@ -550,16 +550,16 @@ func CommandLine(o Options) string {
 		}
 	}
 	if o.Mode == "machine" && o.ServerURL != "" {
-		parts = append(parts, "--server", shellQuote(o.ServerURL))
+		parts = append(parts, "--server", osutil.ShellQuote(o.ServerURL))
 	}
 	if o.Mode == "machine" && o.PlainOK {
 		parts = append(parts, "--plain-ok")
 	}
 	if o.Mode == "machine" && o.Name != "" {
-		parts = append(parts, "--name", shellQuote(o.Name))
+		parts = append(parts, "--name", osutil.ShellQuote(o.Name))
 	}
 	if o.Binary != "" {
-		parts = append(parts, "--binary", shellQuote(o.Binary))
+		parts = append(parts, "--binary", osutil.ShellQuote(o.Binary))
 	}
 	if o.SignHere {
 		parts = append(parts, "--sign-here")
@@ -572,19 +572,6 @@ func CommandLine(o Options) string {
 		parts = append(parts, "--token-stdin")
 	}
 	return strings.Join(parts, " ")
-}
-
-func shellQuote(s string) string {
-	safe := s != "" && s[0] != '~' // (a leading ~ would be expanded)
-	for _, r := range s {
-		if !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("@%_+=:,./-~", r)) {
-			safe = false
-		}
-	}
-	if safe {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // ---- the checklist ----
@@ -975,12 +962,13 @@ func (e *Engine) handleLine(raw string, sg *signer, ctx context.Context) {
 
 // ---- the binary for the target ----
 
-// binaryFor is the swbctl to install on a computer with arch (DESIGN section 4). --binary, when
+// binaryFor is the swbctl to install on a computer with arch (docs/site/reference/swbctl.md,
+// "Setting up"). --binary, when
 // given, is the user's choice and is taken as it is (checked only for the CPU). Otherwise, in
 // order: this program, when the CPU is the same (no download at all); the release cache's copy
 // of this very version, re-verified (its manifest's signature and the binary's hash, never its
 // name or CPU alone); a verified download of this very version. A build that isn't a release
-// (0.2.1-dev.5+g…, dev) has nothing to download: it needs --binary for another CPU.
+// (1.0.1-dev.5+g…, dev) has nothing to download: it needs --binary for another CPU.
 func (e *Engine) binaryFor(ctx context.Context, arch, where string) (string, error) {
 	if e.opts.Binary != "" {
 		if fi, err := os.Stat(e.opts.Binary); err != nil || !fi.Mode().IsRegular() {

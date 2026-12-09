@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 )
 
 // Registry is the control plane's image store: the OCI distribution API for the images it
@@ -90,20 +93,12 @@ func (r *Registry) TagDigest(name, tag string) string {
 	return ""
 }
 
-// writeAtomic writes atomically (a reader never sees half a file).
+// writeAtomic writes atomically (a reader never sees half a file), making its directory.
 func writeAtomic(p string, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	tmp := p + ".tmp" + randomHex(4)
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	return osutil.WriteFile(p, bytes.NewReader(b), 0o600)
 }
 
 func randomHex(n int) string {

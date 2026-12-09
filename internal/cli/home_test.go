@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 
 	"github.com/Sh1d0w/switchboard-core/internal/setup/setuptest"
 	"github.com/Sh1d0w/switchboard-core/internal/ui"
@@ -129,7 +130,10 @@ func TestSudoStdinOnATerminalIsNotEchoed(t *testing.T) {
 	go io.Copy(seen, ptmx)
 	got := make(chan []byte, 1)
 	go func() { got <- readSecretLine(tty, "sudo password") }()
-	time.Sleep(200 * time.Millisecond)
+	waitUntil(t, "the question, with echo off", func() bool { // (typed only then, as a person would)
+		tio, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
+		return strings.Contains(seen.String(), "(not shown as you type)") && err == nil && tio.Lflag&unix.ECHO == 0
+	})
 	ptmx.Write([]byte("hunter2\r"))
 	select {
 	case b := <-got:
@@ -139,7 +143,7 @@ func TestSudoStdinOnATerminalIsNotEchoed(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no line read")
 	}
-	time.Sleep(100 * time.Millisecond)
+	drainPty(t, tty, seen)
 	if s := seen.String(); strings.Contains(s, "hunter2") || !strings.Contains(s, "Sudo password (not shown as you type)") {
 		t.Fatalf("terminal showed %q", s)
 	}

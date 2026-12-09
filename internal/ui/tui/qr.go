@@ -5,7 +5,8 @@ import (
 	"strings"
 )
 
-// An in-house QR code encoder, for the approval link (DESIGN section 12): byte mode, versions
+// An in-house QR code encoder, for the approval link (not a dependency:
+// docs/site/contributing/dependencies.md): byte mode, versions
 // 1–10, error correction level L. About what a sign-in link needs (a Headscale register link
 // with its node key is ~100 bytes: version 5), and small enough to check by hand against the
 // standard (ISO/IEC 18004) and against a known encoder's output (qr_test.go).

@@ -53,7 +53,7 @@ func providerCmd(args []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return usagef("usage: swbctl provider add|list|rm")
+		return usagef("usage: swbctl provider add|list|rm|enable")
 	}
 	switch args[0] {
 	case "add":

@@ -26,7 +26,6 @@ const opencodeIgnore = "node_modules\npackage.json\npackage-lock.json\nbun.lock\
 
 // the stand-ins, in the chat's cfg dir (host-only; mounted read-only)
 const (
-	shadowDir   = "shadow"
 	shadowEmpty = "shadow/dir"       // an empty config directory (only the ignore file)
 	shadowObj   = "shadow/obj.json"  // {}
 	shadowBlank = "shadow/blank.txt" // an empty file

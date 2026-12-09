@@ -340,7 +340,7 @@ Use any S3-compatible storage: a bucket on R2 or B2, or MinIO on another machine
 ## CLI equivalents
 
 `./bin/swbctl help` — everything above from the terminal: `provider add`, `models --test`,
-`project create --repo name=url --bootstrap-file f`, `chat new <project> --orchestrator --wait
+`project create --repo name=url --bootstrap-file f`, `chat new <project> --coordinator --wait
 "task"`, `send <chat> --allow push,pr "push it"`, `inbox`, `approve`/`deny`, `chats`, `watch`,
 `skills <project> [name]`, `skill save <project> <name> <file.md>`, `skill rm <project> <name>`
 (`send <chat> "/bootstrap"` runs a skill from the terminal too).

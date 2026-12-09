@@ -1,6 +1,6 @@
-// The runner's events on their way to switchboardd: batched (every 60 ms), in order. An event
-// can wait for more of its payload (a tool call for the work tree's fingerprint), and the
-// events after it wait for it, so they keep their order.
+// The runner's events on their way to the server (swbctl serve): batched (every 60 ms), in
+// order. An event can wait for more of its payload (a tool call for the work tree's
+// fingerprint), and the events after it wait for it, so they keep their order.
 //
 // The Switchboard tools that read those events on the server (report: its run line and its
 // check, which read the agent's tool calls) come through the MCP server (mcp.ts), another

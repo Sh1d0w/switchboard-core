@@ -14,6 +14,7 @@ import (
 
 	"github.com/Sh1d0w/switchboard-core/internal/backup"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -157,7 +158,7 @@ func Restore(args []string) error {
 	}
 	fmt.Fprint(Stdout, `
 Next:
-  - start the server (systemctl --user restart switchboard, or make start)
+  - start the server (systemctl --user restart switchboard; from a source checkout, make start)
   - chats come back stopped; they start again from their branches when you message them
   - machines reconnect by themselves if this server has the old address; otherwise set
     SB_SERVER in ~/.config/switchboard-machine/env on each machine and restart
@@ -269,10 +270,9 @@ func BackupReset(args []string) error {
 	return nil
 }
 
+// dataDefault is the server's data directory: $XDG_DATA_HOME/switchboard
+// (~/.local/share/switchboard).
 func dataDefault() string {
 	home, _ := os.UserHomeDir()
-	if x := os.Getenv("XDG_DATA_HOME"); x != "" {
-		return filepath.Join(x, "switchboard")
-	}
-	return filepath.Join(home, ".local", "share", "switchboard")
+	return filepath.Join(osutil.XDGDir(os.Getenv, "XDG_DATA_HOME", filepath.Join(home, ".local", "share")), "switchboard")
 }

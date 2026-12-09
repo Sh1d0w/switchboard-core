@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// DESIGN section 12's "Which view" table, every combination.
+// ChooseView's table (docs/site/reference/swbctl.md, "Setting up"), every combination.
 func TestChooseViewMatrix(t *testing.T) {
 	n := 0
 	for _, tty := range []bool{true, false} {

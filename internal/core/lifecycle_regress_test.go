@@ -25,7 +25,11 @@ func TestDeleteGivesUpAStart(t *testing.T) {
 	}
 	_ = d.e.st.PutMail(&store.Mail{ThreadID: th.ID, FromThread: "user", Kind: "user", Body: "do it"})
 	d.e.wake(th.ID)
-	time.Sleep(300 * time.Millisecond) // (the start waits for the machine)
+	eventually(t, "the start, waiting for the machine", func() bool {
+		d.e.starts.mu.Lock()
+		defer d.e.starts.mu.Unlock()
+		return len(d.e.starts.running[th.ID]) > 0
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	marked := make(chan struct{})

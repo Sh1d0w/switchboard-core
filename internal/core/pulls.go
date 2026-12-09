@@ -24,9 +24,6 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
-// pullWatchEvery: how often the open requests are read (from Reconcile's 15 s tick).
-const pullWatchEvery = 2 * time.Minute
-
 // prMailKind: a message from Switchboard about the chat's own request (formatMail frames it).
 const prMailKind = "pr"
 
