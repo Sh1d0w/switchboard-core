@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1000" viewBox="0 0 1200 1000" role="img" aria-labelledby="t d">
 <title id="t">Switchboard architecture</title>
-<desc id="d">Clients (the desktop app, the Android app and swbctl) and machines reach the control plane, swbctl serve, only over your private mesh: Tailscale, Headscale, WireGuard, NetBird, ZeroTier, Nebula, or this computer only through an SSH tunnel. The control plane holds the API, the engine, the SQLite store and vault, the model gateway, the image registry, signed updates, backups, web search and connected tools. Machines run each chat, the coordinator and every agent, in its own Docker container with no network, talking to the server through three sockets. Model providers, git hosts, S3 storage and the public internet sit outside the mesh.</desc>
+<desc id="d">Clients (the desktop app, the Android app and swbctl) and machines reach the control plane, swbctl serve, only over your private mesh: Tailscale, Headscale, WireGuard, NetBird, ZeroTier, Nebula, or this computer only through an SSH tunnel. The control plane holds the API, the engine, the SQLite store and vault, the model gateway, the image registry, signed updates, backups, web search and connected tools. Machines run each chat, the coordinator and every agent, in its own Docker container with no network, talking to the server through three sockets. The server reaches the model providers (self-hosted ones wherever your GPUs are), git hosts and S3 storage, and the egress proxy the public internet; containers reach them only through these two.</desc>
 <style>
 text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;fill:#e6edf3}
 .m{font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace}
@@ -192,9 +192,9 @@ text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helveti
 <text class="h3 t-amber" x="664.0" y="870">agent</text>
 <text class="xs mu" x="664.0" y="892">branch sb/&lt;agent id&gt;</text>
 <text class="xs mu" x="468.0" y="934">--network none · OpenCode + runner · 3 sockets out</text>
-<text class="h2 mu" x="892" y="140">Outside the mesh</text>
-<text class="s mu" x="892" y="162">Only the server, and the egress proxy,</text>
-<text class="s mu" x="892" y="180">talk to these.</text>
+<text class="h2 mu" x="892" y="140">What the server reaches</text>
+<text class="s mu" x="892" y="162">The server and the egress proxy talk</text>
+<text class="s mu" x="892" y="180">to these; containers only through them.</text>
 <rect class="box-green" x="892" y="224" width="284" height="92" rx="14"/>
 <g class="ic-green" transform="translate(908,240)"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="9" r="2.5"/><path d="M6 8.5v7M18 11.5c0 4-6 3-11 5"/></g>
 <text class="h3" x="942" y="258">GitHub · GitLab</text>
@@ -213,7 +213,7 @@ text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helveti
 <text class="s t-pink" x="954.5" y="455.8" text-anchor="middle">OpenRouter</text>
 <text class="s" x="908" y="496">Self-hosted, OpenAI-compatible:</text>
 <text class="s mu" x="908" y="516">vLLM, llama.cpp, Ollama, LM Studio</text>
-<text class="s mu" x="908" y="536">on your own GPUs</text>
+<text class="s mu" x="908" y="536">wherever your GPUs are</text>
 <rect class="box-purple" x="892" y="588" width="284" height="76" rx="14"/>
 <g class="ic-purple" transform="translate(908,602)"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></g>
 <text class="h3" x="942" y="620">S3-compatible storage</text>
