@@ -76,7 +76,7 @@ artifact of the project you're in.
 You refer to one the same way: type `#` in the message box and a list of the project's
 artifacts opens, newest first; type a few words of the title to narrow it, and Enter (or a
 click) puts its link in your message. Backspace removes a link whole, and in the sent message
-a click on it opens the artifact. The agent gets your message with a note naming the
+it shows as a chip with the artifact's icon and title; a click on it opens the artifact. The agent gets your message with a note naming the
 artifacts it links, and reads them before it acts (`#` followed by digits alone, such as `#123`,
 is an issue's number and never opens the list; so is anything that matches no title).
 
@@ -85,6 +85,12 @@ is an issue's number and never opens the list; so is anything that matches no ti
 ![The Artifacts view: the project's artifacts on the left, none picked yet](../assets/artifacts-panel.png)
 
 ## The Artifacts view
+
+A title is plain text on one line. For a page or a design canvas (kind `html`) agents often
+write the title as the page's `<title>` has it, with entities (`mobile &amp; desktop`): the
+server stores it decoded (`mobile & desktop`).
+
+<!-- source: internal/store/artifacttitle.go ArtifactTitle -->
 
 **Artifacts** (Ctrl+Shift+A, or the **Artifacts** pill in the chat's dock, which shows how
 many the project has) opens over the window in two columns: the project's artifacts on the
