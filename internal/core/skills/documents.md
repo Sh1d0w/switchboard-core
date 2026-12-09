@@ -37,7 +37,8 @@ and try again with a shorter, unique piece.
 
 **Slides**: `sbdoc slides DECK.pptx --order 3,1,2` (every slide once), `--delete 4,5`, or
 `--duplicate 2` (a copy right after slide 2, without its notes). To add a slide in the user's design:
-duplicate a similar slide, then `sbdoc replace` its text (use `--pages` with `sbdoc text` to check).
+duplicate a similar slide, then change the copy's text only: `sbdoc replace DECK.pptx --pages 3 --find "old" --with "new"`
+(`--pages` limits a replace to those slides; check with `sbdoc text DECK.pptx --pages 3`).
 
 **More than text in Word** (a new paragraph after a heading, a table row, a style): python-docx.
 

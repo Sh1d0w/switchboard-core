@@ -155,6 +155,10 @@ func TestDocuments(t *testing.T) {
 	if strings.Count(text, "# Why now") != 2 || !strings.Contains(text, "--- Slide 3 (Title and Content) ---\n# Why now") {
 		t.Errorf("duplicated slide 2: %s", text)
 	}
+	// the copy's text changes, not the slide it was copied from
+	must("replace", "dup.pptx", "--pages", "3", "--find", "Why now", "--with", "Why this year")
+	text = must("text", "dup.pptx")
+	has("replace in one slide", text, "--- Slide 2 (Title and Content) ---\n# Why now", "--- Slide 3 (Title and Content) ---\n# Why this year")
 	has("delete", must("slides", "dup.pptx", "--delete", "1,5", "-o", "del.pptx"), "3 slides")
 	has("deleted", must("text", "del.pptx"), "--- Slide 1 (Title and Content) ---\n# Why now")
 	has("order", must("slides", "deck.pptx", "--order", "4,3,2,1", "-o", "rev.pptx"), "4 slides")

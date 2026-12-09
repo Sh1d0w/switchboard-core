@@ -1228,6 +1228,8 @@ def md_blocks(text, slides=False):
                         i = j
                         continue
                     break
+                if re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", line.strip().replace(" ", "")):
+                    break  # (a rule: a new page or slide)
                 if line.startswith(" ") or not re.match(r"^(#|>|\||!\[|```|~~~)", line.strip()):
                     if slides and NOTES_RE.match(line.strip()):
                         break
@@ -2045,6 +2047,18 @@ def cmd_replace(a):
     entries = read_zip(a.file)
     names = [i.filename for i, _ in entries]
     parts = set(replace_parts(k, names))
+    if a.pages:
+        if k != "pptx":
+            raise Fail("--pages limits a replace to some slides of a deck (a Word file has no fixed pages: make the find unique instead)")
+        with zipfile.ZipFile(a.file) as z:
+            slides = pptx_slide_parts(z)
+            keep = set()
+            for n in parse_pages(a.pages, len(slides)):
+                keep.add(slides[n - 1])
+                for typ, target in rels(z, slides[n - 1]).values():
+                    if typ == "notesSlide":
+                        keep.add(target)
+        parts &= keep
     tag_p, tag_t = (f"{{{WNS}}}p", f"{{{WNS}}}t") if k == "docx" else (f"{{{ANS}}}p", f"{{{ANS}}}t")
     counts = [0] * len(a.find)
     out_entries = []
@@ -2280,7 +2294,7 @@ USAGE = """sbdoc: PDF, Word (.docx) and PowerPoint (.pptx) files.
   sbdoc convert FILE --to docx|pptx|pdf|odt|odp|doc|ppt|rtf|txt [-o OUT]
   sbdoc docx DOC.md [-o OUT.docx] [--reference STYLES.docx]   a Word document from Markdown
   sbdoc pptx DECK.md [-o OUT.pptx] [--theme light|dark] [--accent #2563EB] [--font Calibri] [--size 16:9|4:3]
-  sbdoc replace FILE --find OLD --with NEW [--find … --with …] [-o OUT]   change text in a .docx/.pptx, formatting kept
+  sbdoc replace FILE --find OLD --with NEW [--find … --with …] [--pages 3] [-o OUT]   change text in a .docx/.pptx (a deck: only slide 3), formatting kept
   sbdoc slides DECK.pptx --order 3,1,2 | --delete 4,5 | --duplicate 2 [-o OUT]
   sbdoc fields FORM.pdf                  a PDF form's fields
   sbdoc fill FORM.pdf VALUES.json [-o OUT.pdf]
@@ -2324,6 +2338,7 @@ def main(argv):
     p.add_argument("--size", default="16:9", choices=["16:9", "4:3"])
     p = sub.add_parser("replace")
     p.add_argument("file")
+    p.add_argument("--pages", "-p", help="a deck: only these slides (and their notes)")
     p.add_argument("--find", action="append")
     p.add_argument("--with", dest="with_", action="append")
     p.add_argument("-o", "--output")
