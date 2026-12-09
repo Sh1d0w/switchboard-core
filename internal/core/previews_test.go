@@ -640,6 +640,33 @@ exit 0
 	if got := renderFailure(errors.New("signal: killed"), previewTimeout, ".pptx"); got.Error() != "it took LibreOffice longer than 2 minutes" {
 		t.Errorf("too long: %v", got)
 	}
+	// what the container wrote is shown as one plain line: no escape sequences, no marks that
+	// turn the text around
+	if got := renderFailure(errors.New("exit status 1: sbdoc: bad\x1b[31m part\u202e in\tdocument.docx"), time.Second, ".docx"); got.Error() != "bad[31m part in the file" {
+		t.Errorf("a refusal with control characters: %q", got)
+	}
+}
+
+// The same bytes stored first under a name that is no document's keep that name on their blob:
+// the preview is made as the kind of file it was sent as.
+func TestPreviewOfBytesStoredUnderAnotherName(t *testing.T) {
+	e := newTestEngine(t)
+	lead := chatOn(t, e, KindOpenAI, "https://api.openai.com/v1", "k")
+	f := (&fakeRender{out: pdfOut(fakePDF("renamed"), 1)}).install(e)
+	data := officeZip(t, "renamed")
+	if a, err := e.UploadAttachment(lead.ID, "report.bak", data); err != nil || a.Preview != nil {
+		t.Fatalf("a .bak: %+v %v", a, err)
+	}
+	a, err := e.UploadAttachment(lead.ID, "report.docx", data)
+	if err != nil || a.Preview == nil {
+		t.Fatalf("the .docx: %+v %v", a, err)
+	}
+	waitPreview(t, e, a.SHA, store.PreviewReady)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.calls) != 1 || f.calls[0] != ".docx" {
+		t.Fatalf("renders: %v", f.calls)
+	}
 }
 
 // A comment on a page of the user's document goes to the coordinator, which can't read it: it

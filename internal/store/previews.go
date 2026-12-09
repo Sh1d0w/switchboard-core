@@ -12,7 +12,7 @@ import (
 
 const blobPreviewsTable = `CREATE TABLE blob_previews(sha TEXT PRIMARY KEY, state TEXT NOT NULL,
   preview_sha TEXT NOT NULL DEFAULT '', pages INTEGER NOT NULL DEFAULT 0, unit TEXT NOT NULL DEFAULT 'page',
-  size INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', made INTEGER NOT NULL) WITHOUT ROWID`
+  size INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', ext TEXT NOT NULL DEFAULT '', made INTEGER NOT NULL) WITHOUT ROWID`
 
 const blobPreviewsIndex = `CREATE INDEX IF NOT EXISTS blob_previews_pdf ON blob_previews(preview_sha)`
 
@@ -32,13 +32,16 @@ type Preview struct {
 	Unit  string `json:"unit,omitempty"`  // page or slide
 	Size  int64  `json:"size,omitempty"`  // the PDF's bytes (ready)
 	Error string `json:"error,omitempty"` // (failed) one line for the user
+	// Ext: the extension the document was sent under (".docx"; the server's own, never sent):
+	// what a pending preview is made as. The blob's name is that of whoever stored the bytes first.
+	Ext string `json:"-"`
 }
 
 // BlobPreview is the preview of a document blob (ErrNotFound: none was asked for).
 func (s *Store) BlobPreview(sha string) (*Preview, error) {
 	var p Preview
-	err := s.db.QueryRow(`SELECT state, preview_sha, pages, unit, size, error FROM blob_previews WHERE sha=?`, sha).
-		Scan(&p.State, &p.SHA, &p.Pages, &p.Unit, &p.Size, &p.Error)
+	err := s.db.QueryRow(`SELECT state, preview_sha, pages, unit, size, error, ext FROM blob_previews WHERE sha=?`, sha).
+		Scan(&p.State, &p.SHA, &p.Pages, &p.Unit, &p.Size, &p.Error, &p.Ext)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -69,10 +72,10 @@ func (s *Store) SetPreview(sha string, p Preview, pdf *Blob) error {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_unref(sha) SELECT preview_sha FROM blob_previews WHERE sha=? AND preview_sha NOT IN ('', ?)`, sha, p.SHA); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`INSERT INTO blob_previews(sha,state,preview_sha,pages,unit,size,error,made) VALUES(?,?,?,?,?,?,?,?)
+		_, err := tx.Exec(`INSERT INTO blob_previews(sha,state,preview_sha,pages,unit,size,error,ext,made) VALUES(?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(sha) DO UPDATE SET state=excluded.state, preview_sha=excluded.preview_sha, pages=excluded.pages,
-			unit=excluded.unit, size=excluded.size, error=excluded.error, made=excluded.made`,
-			sha, p.State, p.SHA, p.Pages, p.Unit, p.Size, p.Error, now())
+			unit=excluded.unit, size=excluded.size, error=excluded.error, ext=excluded.ext, made=excluded.made`,
+			sha, p.State, p.SHA, p.Pages, p.Unit, p.Size, p.Error, p.Ext, now())
 		return err
 	})
 }

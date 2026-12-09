@@ -107,12 +107,13 @@ func (e *Engine) previewOf(sha, name string, retry bool) *store.Preview {
 		}
 		return &p
 	}
-	return e.queuePreview(sha, unit)
+	return e.queuePreview(sha, ext, unit)
 }
 
-// queuePreview has the control plane make a document's preview; the preview as it is now.
-func (e *Engine) queuePreview(sha, unit string) *store.Preview {
-	if err := e.st.SetPreview(sha, store.Preview{State: store.PreviewPending, Unit: unit}, nil); err != nil {
+// queuePreview has the control plane make a document's preview, as the kind of file it was sent
+// as (ext); the preview as it is now.
+func (e *Engine) queuePreview(sha, ext, unit string) *store.Preview {
+	if err := e.st.SetPreview(sha, store.Preview{State: store.PreviewPending, Unit: unit, Ext: ext}, nil); err != nil {
 		return nil
 	}
 	e.previews.add(e, sha)
@@ -189,7 +190,13 @@ func (e *Engine) makePreview(ctx context.Context, sha string) {
 	if err != nil {
 		return // (gone meanwhile: its preview row went with it)
 	}
-	ext, unit := documentKind(b.Name, e.blobHead(sha))
+	// (the kind it was queued as: the same bytes stored earlier under another name, "report.bak"
+	// then "report.docx", keep the first name on their blob)
+	name := b.Name
+	if p, err := e.st.BlobPreview(sha); err == nil && p.Ext != "" {
+		name = "document" + p.Ext
+	}
+	ext, unit := documentKind(name, e.blobHead(sha))
 	if ext == "" || ext == ".pdf" { // (never queued: a PDF is its own preview)
 		e.finishPreview(sha, b.Name, "page", nil, 0, previewFailure{"it isn't a document Switchboard makes previews of"})
 		return
@@ -350,7 +357,7 @@ func (e *Engine) agentPreview(doc *store.Blob, head []byte, pdfB64 string, pages
 			return e.finishPreview(doc.SHA, doc.Name, unit, pdf, pages, nil)
 		}
 	}
-	return e.queuePreview(doc.SHA, unit)
+	return e.queuePreview(doc.SHA, ext, unit)
 }
 
 // mediaPath is the path an agent attached, for the apps' comments (the agent reads that part
@@ -420,6 +427,21 @@ func (e *Engine) previewFlags(sbdoc string) []string {
 		"-v", sbdoc + ":/opt/sbdoc:ro"}
 }
 
+// oneLine: text that came out of the render container (what parsed the user's file wrote it), safe
+// to show as one line: no control or format characters (escape sequences, marks that turn the
+// text around), white space as spaces.
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case r == utf8.RuneError || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Co, unicode.Zl, unicode.Zp):
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(s, ""))), " ")
+}
+
 // renderFailure words why a render failed, for the user.
 func renderFailure(err error, took time.Duration, ext string) error {
 	msg := err.Error()
@@ -433,7 +455,7 @@ func renderFailure(err error, took time.Duration, ext string) error {
 	}
 	if m := sbdocSaid.FindStringSubmatch(msg); m != nil {
 		said := strings.ReplaceAll(m[1], "document"+ext, "the file")
-		return previewFailure{clip(strings.TrimSpace(said), 200)}
+		return previewFailure{clip(strings.TrimSpace(oneLine(said)), 200)}
 	}
 	if strings.Contains(msg, "executable file not found") || strings.Contains(msg, "Cannot connect to the Docker daemon") {
 		return previewFailure{"the server can't run Docker"}
