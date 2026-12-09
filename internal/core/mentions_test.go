@@ -297,11 +297,11 @@ func TestMentionConsultThenStoreFails(t *testing.T) {
 	}
 }
 
-// A canvas comment the user sent another agent with @ (the apps route it: the same message,
-// posted to that agent's chat, with no mentions field): the "@Name" in it is plain text here
-// (no model is looked up, no consult agent asked, the agent reads it as typed), and that agent
-// can read and revise the canvas another chat of its project made.
-func TestCanvasCommentToAnotherChatsAgent(t *testing.T) {
+// A canvas comment that reaches a chat other than the one that made the canvas (that chat
+// archived, the apps send it to the open chat of its project): the agent reads it as typed (a
+// bare "@Name" in it is plain text: no model is looked up without a mentions entry, no consult
+// agent asked), and it can read and revise the canvas another chat of its project made.
+func TestCanvasCommentToAnotherChat(t *testing.T) {
 	e, work, _, p := mentionSetup(t)
 	sonnet := work.ID + "/claude-sonnet-5-5"
 	maker := &store.Thread{ProjectID: p.ID, Kind: "chat", ModelID: sonnet, Title: "Design the flow"}
