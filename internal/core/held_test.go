@@ -121,3 +121,89 @@ func TestHeldMailKeptOnStop(t *testing.T) {
 		t.Fatalf("after the Stop: %+v", ms)
 	}
 }
+
+// The live case (2026-12-09): the coordinator idle while its only agent works; the agent's
+// mid-turn message is held, and its event says it starts no turn, so the apps don't show the
+// coordinator "Queued" (their own count of what they saw goes up on any agent_message
+// otherwise); the report that follows starts the coordinator's turn and says nothing. An
+// urgent message, and a message to a coordinator the user stopped (a note: the user's next
+// message starts its turn), likewise.
+func TestHeldMessageEventStartsNoTurn(t *testing.T) {
+	installFakeDocker(t)
+	e := newTestEngine(t)
+	p := &store.Project{Name: "demo"}
+	_ = e.st.CreateProject(p)
+	lead := &store.Thread{ProjectID: p.ID, Kind: "orchestrator", Status: "idle"}
+	_ = e.st.CreateThread(lead)
+	h := &store.Thread{ProjectID: p.ID, ParentID: lead.ID, Kind: "sub", Status: "running", Role: "designer"}
+	_ = e.st.CreateThread(h)
+	rt, err := e.runtime(h.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.mu.Lock()
+	rt.busy = true // (in its turn)
+	rt.mu.Unlock()
+	sub := e.hub.Subscribe("")
+	defer e.hub.Unsubscribe(sub)
+	startsTurn := func(want string) any {
+		t.Helper()
+		for _, m := range eventsOf(sub, "agent_message") {
+			if m["to"] == lead.ID && m["text"] == want {
+				v, ok := m["starts_turn"]
+				if !ok {
+					return nil
+				}
+				return v
+			}
+		}
+		t.Fatalf("no agent_message %q to the coordinator", want)
+		return nil
+	}
+
+	if _, err := call(t, e, h, "send_message", `{"to":"`+lead.ID+`","text":"PR #2 ready for review"}`); err != nil {
+		t.Fatal(err)
+	}
+	if v := startsTurn("PR #2 ready for review"); v != false {
+		t.Errorf("held message: starts_turn = %v, want false", v)
+	}
+	if n, _ := e.st.PendingMail(lead.ID); n != 0 {
+		t.Errorf("held message counts as pending (%d)", n)
+	}
+
+	if err := e.deliverMail(h, lead, "report", "Done: PR #2", runNote{}); err != nil {
+		t.Fatal(err)
+	}
+	if v := startsTurn("Done: PR #2"); v != nil {
+		t.Errorf("report: starts_turn = %v, want none", v)
+	}
+	if n, _ := e.st.StartingMail(lead.ID); n != 1 {
+		t.Errorf("the report doesn't start the coordinator's turn (%d)", n)
+	}
+	_, _ = e.st.TakeMail(lead.ID, 10, false)
+
+	if _, err := call(t, e, h, "send_message", `{"to":"`+lead.ID+`","text":"Blocked: which base?","urgent":true}`); err != nil {
+		t.Fatal(err)
+	}
+	if v := startsTurn("Blocked: which base?"); v != nil {
+		t.Errorf("urgent message: starts_turn = %v, want none", v)
+	}
+	_, _ = e.st.TakeMail(lead.ID, 10, false)
+
+	// the user stopped the coordinator: between the agent's turns too, its message waits
+	rt.mu.Lock()
+	rt.busy = false
+	rt.mu.Unlock()
+	lead.Status = "stopped"
+	_ = e.st.SetThreadStatus(lead.ID, "stopped")
+	_ = e.st.SetSetting(userStoppedKey(lead.ID), "1")
+	if _, err := call(t, e, h, "send_message", `{"to":"`+lead.ID+`","text":"Finished the audit"}`); err != nil {
+		t.Fatal(err)
+	}
+	if v := startsTurn("Finished the audit"); v != false {
+		t.Errorf("message to a stopped coordinator: starts_turn = %v, want false", v)
+	}
+	if n, _ := e.st.PendingMail(lead.ID); n != 0 {
+		t.Errorf("a stopped coordinator's note counts as pending (%d)", n)
+	}
+}
