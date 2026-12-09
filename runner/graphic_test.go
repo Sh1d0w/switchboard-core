@@ -12,8 +12,9 @@ import (
 
 // switchboard_graphic (graphic/): a two-page source with a screen in a phone draws two PNGs at
 // their sizes (a store screenshot and a feature graphic) and a sheet, with no problems; a title
-// too long, a picture that isn't there or is a link out of the workspace, a page of too many blocks and a diagram
-// without arrows are reported; a path outside the workspace, a bad name and an empty source are refused. Names
+// too long, a picture that isn't there or is a link out of the workspace, a page of too many blocks, a diagram
+// without arrows and arrow labels with no room clear of the things and each other are reported (a chain whose labels
+// are wider than its gaps has every label clear: no problem); a path outside the workspace, a bad name and an empty source are refused. Names
 // every object has ("constructor") are no size, theme, block or place; "image:" inside a block is no picture; a
 // run of fewer pages leaves none of the run before.
 // In the chat image (Chromium); elsewhere it skips.
@@ -72,6 +73,8 @@ func TestGraphic(t *testing.T) {
 		"linked":   "/work/link.png isn't in your workspace",
 		"hostile":  "hostile.png (1080×1920, center): \n  - note \"constructor | here\": start it with a place",
 		"fenced":   "fenced.png (1080×1080, poster): no problems found\nLook at the sheet",
+		"chain":    "chain.png (1080×1080, poster): no problems found\nLook at the sheet",
+		"covered":  "overlap: shorten them, or give the diagram fewer arrows or a larger size",
 		"again":    "Drew 1 page",
 	} {
 		if r := out[k]; r.IsError || !strings.Contains(r.Text, want) {
@@ -129,6 +132,10 @@ fs.symlinkSync("/etc/hostname", w + "/link.png");
 out.linked = keep(await graphic({ name: "linked", content: "# Hello\nimage: /work/link.png" }));
 out.hostile = keep(await graphic({ name: "hostile", content: "size: constructor\ntheme: constructor\nfont: constructor\n# Hello\nA line.\nnote: constructor | here\nimage: /work/screen.png\nlayout: center\ndevice: plain" }));
 out.fenced = keep(await graphic({ name: "fenced", content: "size: square\n# Parts\n` + "```" + `diagram\nimage: Thumbnails\nlogo: Brand\nThumbnails -> Brand : made from\n` + "```" + `\n` + "```" + `constructor\n<img src=x>\n` + "```" + `" }));
+// a chain of five with labels wider than the gaps between its things (the 2026-12-09 graphic): each label clear of the things
+out.chain = keep(await graphic({ name: "chain", content: "size: square\n# How an order email gets sent\n` + "```" + `diagram\nserver: Order Service :: publishes order events\ndatabase: Kafka :: event queue\n:bot: Mailer :: renders the template\ncloud: SendGrid :: email delivery\nuser: Customer :: inbox\nOrder Service -> Kafka : publish event\nKafka -> Mailer : consume event\nMailer -> SendGrid : send email\nSendGrid -> Customer : delivered\n` + "```" + `\n` + "```" + `stats\n-97% | failed emails | 3% → 0.1%\n-95% | send time | 40 s → 2 s\n` + "```" + `" }));
+// eight long labels between two things: no room for them all
+out.covered = keep(await graphic({ name: "covered", content: "size: square\n# Crowded\n` + "```" + `diagram\nserver: Alpha\nserver: Beta\n" + ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"].map((n) => "Alpha -> Beta : the " + n + " very long label about what happens here").join("\n") + "\n` + "```" + `" }));
 await graphic({ name: "again", content: "# One\nA line.\n---\n# Two\nA line." });
 out.again = keep(await graphic({ name: "again", content: "# One\nA line." }));
 out.sheet = keep(await graphic({ name: "sheet", content: "# One" }));

@@ -479,6 +479,64 @@ func TestPlanJSBlocks(t *testing.T) {
 	}
 }
 
+// A diagram's arrow labels (blocks.js placeLabels, run in node on boxes as a page measures them):
+// a label wider than the gap between two things isn't put on their pictures or names (it goes
+// above or below its arrow, or wrapped narrower); with room it's on the middle of its arrow as
+// written; labels keep off each other and inside the diagram; and one with no clear place at all
+// is told (the graphic's report says it, TestGraphic).
+func TestDiagramLabelPlacement(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	b, err := exec.Command(node, "-e", diagramLabelScript).CombinedOutput()
+	if err != nil || string(b) != "ok" {
+		t.Fatalf("%v: %s", err, b)
+	}
+}
+
+const diagramLabelScript = `
+const fs = require("fs");
+(0, eval)(fs.readFileSync("../../runner/graphic/icons.js", "utf8") + "\n" + fs.readFileSync("../../runner/graphic/blocks.js", "utf8") + "\nglobalThis.SBB = SBB;");
+const hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+const line = (x1, y1, x2, y2) => [[x1, y1], [(x1 + x2) / 2, y1], [(x1 + x2) / 2, y2], [x2, y2]];
+const out = [];
+const check = (name, o, wantBad) => {
+  const r = SBB.placeLabels(o);
+  if (JSON.stringify(r.bad) !== JSON.stringify(wantBad)) out.push(name + ": bad " + JSON.stringify(r.bad) + ", want " + JSON.stringify(wantBad));
+  const at = o.labels.map((l) => r.at[l.k]);
+  at.forEach((a, i) => {
+    if (!a) return out.push(name + ": label " + i + " has no place");
+    if (wantBad.length) return;
+    if (a.x < 0 || a.y < 0 || a.x + a.w > o.w || a.y + a.h > o.h) out.push(name + ": label " + i + " is outside the diagram");
+    o.things.forEach((t, j) => { if (hit(a, t)) out.push(name + ": label " + i + " covers thing " + j); });
+    at.slice(i + 1).forEach((b, j) => { if (hit(a, b)) out.push(name + ": labels " + i + " and " + (i + 1 + j) + " overlap"); });
+    const sh = o.labels[i].shapes[a.shape];
+    if (!sh || sh.w !== a.w || sh.h !== a.h) out.push(name + ": label " + i + " isn't one of its shapes");
+  });
+  return r;
+};
+// a chain's two things, 56 px apart, and a 90 px label (the 2026-12-09 graphic): not on the pictures
+const chain = { w: 300, h: 200, things: [{ x: 40, y: 60, w: 58, h: 64 }, { x: 29, y: 130, w: 80, h: 36 }, { x: 172, y: 70, w: 54, h: 64 }, { x: 169, y: 140, w: 60, h: 18 }],
+  curves: [line(106, 92, 162, 102)], labels: [{ k: 0, shapes: [{ w: 90, h: 20 }, { w: 62, h: 36 }] }] };
+check("chain", chain, []);
+// with room on the arrow, the label is on it, in the middle, as written
+const roomy = check("roomy", { w: 600, h: 200, things: [{ x: 40, y: 60, w: 58, h: 64 }, { x: 472, y: 60, w: 54, h: 64 }], curves: [line(106, 92, 462, 92)], labels: [{ k: 0, shapes: [{ w: 90, h: 20 }, { w: 62, h: 36 }] }] }, []);
+if (JSON.stringify(roomy.at[0]) !== JSON.stringify({ x: 239, y: 82, w: 90, h: 20, shape: 0 })) out.push("roomy: " + JSON.stringify(roomy.at[0]));
+if (roomy.poor.length) out.push("roomy: poor " + JSON.stringify(roomy.poor));
+// two arrows into one thing, an arrow without a label and one without ends: the labels apart
+check("fan", { w: 400, h: 260, things: [{ x: 20, y: 30, w: 58, h: 58 }, { x: 20, y: 160, w: 58, h: 58 }, { x: 300, y: 95, w: 58, h: 64 }, { x: 5, y: 222, w: 90, h: 18 }],
+  curves: [line(86, 59, 290, 127), null, line(86, 189, 290, 127)], labels: [{ k: 0, shapes: [{ w: 150, h: 36 }, { w: 96, h: 52 }] }, { k: 2, shapes: [{ w: 150, h: 36 }, { w: 96, h: 52 }] }] }, []);
+// no room at all: the least covered place, and told
+const full = check("full", { w: 120, h: 60, things: [{ x: 0, y: 0, w: 120, h: 60 }], curves: [line(10, 30, 110, 30)], labels: [{ k: 0, shapes: [{ w: 90, h: 20 }] }] }, [0]);
+// more labels than fit between two things: the ones without a place are told, the others are clear
+const many = { w: 260, h: 90, things: [{ x: 10, y: 13, w: 58, h: 64 }, { x: 192, y: 13, w: 58, h: 64 }], curves: [], labels: [] };
+for (let k = 0; k < 6; k++) { many.curves.push(line(76, 45, 182, 45)); many.labels.push({ k, shapes: [{ w: 100, h: 36 }] }); }
+const m = SBB.placeLabels(many);
+if (!m.bad.length || m.bad.length === 6) out.push("many: bad " + JSON.stringify(m.bad));
+process.stdout.write(out.length ? out.join("\n") : "ok");
+`
+
 // The gate's block checks: a flow line of one step, a diagram fence the page shows as code, and
 // a long plan without a visual.
 func TestPlanBlockProblems(t *testing.T) {

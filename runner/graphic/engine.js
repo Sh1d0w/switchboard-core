@@ -149,6 +149,7 @@
       // with getBoundingClientRect, which is the drawn size)
       var avail = v.clientHeight, width = v.clientWidth, L = g.W > g.H * 1.2 ? 860 : g.H > g.W * 1.2 ? 480 : 640;
       bz.style.zoom = 1; bz.style.width = L + 'px';
+      SBB.layout(bz); // (a diagram takes the room its labels need: before it's measured)
       var natural = bz.getBoundingClientRect().height || 1, z = Math.min(width / L, avail / natural, 2.6);
       bz.style.zoom = z;
       SBB.layout(bz);
@@ -191,6 +192,19 @@
     // a diagram is things and the arrows between them
     root.querySelectorAll('.diagram').forEach(function (d) {
       if ((d.getAttribute('data-edges') || '[]') === '[]') problems.push('the diagram has no arrows: add lines "A -> B : label" between its things (names as written in "kind: Name")');
+    });
+    // an arrow's label on a thing (its picture, its name, its detail) or on another label: blocks.js
+    // found no clear place for it (measured as drawn, not as placed)
+    root.querySelectorAll('.diagram').forEach(function (d) {
+      var ls = [].slice.call(d.querySelectorAll('.dl')), on = {};
+      ls.forEach(function (l, i) {
+        var r = l.getBoundingClientRect();
+        [].forEach.call(d.querySelectorAll('.dn'), function (n) {
+          var hit = [].some.call(n.querySelectorAll('.dp, .dp .pa i, .dt, small'), function (el) { var o = el.getBoundingClientRect(); return o.width && o.height && overlap(r, o); });
+          if (hit) problems.push('the arrow label ' + what(l) + ' covers ' + what(n.querySelector('.dt') || n) + ': shorten the label, or give the diagram fewer things, a page of its own or a larger size');
+        });
+        ls.slice(i + 1).forEach(function (m) { if (overlap(r, m.getBoundingClientRect())) problems.push('the arrow labels ' + what(l) + ' and ' + what(m) + ' overlap: shorten them, or give the diagram fewer arrows or a larger size'); });
+      });
     });
     // text cut off inside the blocks (a name that doesn't fit its box)
     root.querySelectorAll('.node, .stat .v, .dt, .cx, .bl, .part, .badge').forEach(function (el) {
