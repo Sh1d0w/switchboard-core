@@ -332,6 +332,14 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 	if open, _ := openTodoLines(e.todosOf(t), ""); open != "" {
 		todos = "## Your open todos\n\n" + open
 	}
+	have := map[string]bool{} // the tools this chat gets (toolsFor): its instructions speak of those alone
+	for _, d := range e.toolsFor(t) {
+		have[d.Name] = true
+	}
+	mcp := ""
+	if have[mcpToolsDef.Name] { // (the index of connected tools comes with their tools)
+		mcp = e.mcpPreamble(p)
+	}
 	branch := t.Branch
 	if host, err := e.hostOf(t); err == nil && isConsult(t) { // (a consult has no branch of its own: it works on its host's checkout, consult.go)
 		branch = host.Branch
@@ -341,7 +349,7 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 		"{{BRANCH}}", branch, "{{NETWORK}}", network, "{{VISION}}", vision,
 		"{{MEMORY}}", strings.TrimSpace(mem), "{{OPEN_TODOS}}", todos, "{{SKILLS}}", e.skillIndex(p.ID),
 		"{{MAX_ACTIVE}}", fmt.Sprint(e.cfg.MaxActive), "{{PARENT}}", t.ParentID, "{{ROLE_NAME}}", "agent"+roleTag(t.Role),
-		"{{START}}", start, "{{MCP}}", e.mcpPreamble(p), "{{NOTE_KEY}}", e.noteKey(t.ID),
+		"{{START}}", start, "{{MCP}}", mcp, "{{NOTE_KEY}}", e.noteKey(t.ID),
 	)
 	kind := t.Kind
 	if kind == "" {
@@ -354,6 +362,7 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 		kind = "consult"
 	}
 	common := strings.Replace(prompt("common"), "{{WORKSPACE}}\n", prompt(workspace), 1) // (before r: it has placeholders)
+	common = toolBullets(common, have)
 	out := r.Replace(common + "\n" + prompt(kind))
 	if e.CanSpawn(t) { // an agent that can start helpers knows what it can give them
 		out = strings.TrimRight(out, "\n") + e.helperModelsSection(t) + "\n"
@@ -369,6 +378,88 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 		out += "\n" + tidyInstructions()
 	}
 	return out
+}
+
+// toolBulletHead is a bullet's head in the "Switchboard tools" section: "- **Title** (`a`,
+// `b`…)", the tools it is about in the brackets.
+var toolBulletHead = lazyRegexp(`^- \*\*[^*\n]+\*\* \(([^)]*)\)`)
+
+var backticked = lazyRegexp("`([a-z_]+)`") // (a name in code quotes)
+
+// toolBullets keeps, of common.md's "Switchboard tools", the bullets about tools the chat has
+// (have: its toolsFor), so its instructions don't spend context on tools it lacks: a bullet
+// whose head names Switchboard tools stays, whole, when the chat has one of them; a bullet
+// naming none (writing for reviewers, todos) always does. What a kept bullet names besides
+// must be the chat's too (TestToolBulletsMatchTools).
+func toolBullets(common string, have map[string]bool) string {
+	start := strings.Index(common, "\n## Switchboard tools")
+	if start < 0 {
+		return common
+	}
+	end := strings.Index(common[start+1:], "\n## ")
+	if end < 0 {
+		end = len(common)
+	} else {
+		end += start + 1
+	}
+	var out strings.Builder
+	out.WriteString(common[:start])
+	var block strings.Builder
+	flush := func() {
+		if b := block.String(); b != "" && keepToolBullet(b, have) {
+			out.WriteString(b)
+		}
+		block.Reset()
+	}
+	for _, line := range strings.SplitAfter(common[start:end], "\n") {
+		if strings.HasPrefix(line, "- ") {
+			flush()
+		}
+		block.WriteString(line)
+	}
+	flush()
+	out.WriteString(common[end:])
+	return out.String()
+}
+
+// keepToolBullet: whether a bullet stays for a chat with these tools (a block that isn't a
+// bullet, the section's heading, always does).
+func keepToolBullet(block string, have map[string]bool) bool {
+	tools := bulletTools(block)
+	if len(tools) == 0 {
+		return true
+	}
+	for _, n := range tools {
+		if have[n] {
+			return true
+		}
+	}
+	return false
+}
+
+// bulletTools are the Switchboard tools a bullet's head names.
+func bulletTools(block string) []string {
+	m := toolBulletHead.FindStringSubmatch(block)
+	if m == nil {
+		return nil
+	}
+	var out []string
+	for _, b := range backticked.FindAllStringSubmatch(m[1], -1) {
+		if isToolName(b[1]) {
+			out = append(out, b[1])
+		}
+	}
+	return out
+}
+
+// isToolName: name is one of Switchboard's tools (any chat's).
+func isToolName(name string) bool {
+	for _, d := range allTools {
+		if d.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // repoWithBranch names a repository with its default branch, as the project gives it or the
