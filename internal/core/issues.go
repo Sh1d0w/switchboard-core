@@ -739,7 +739,7 @@ func githubIssuesHint(c *store.Connection) string {
 	if sec.isPAT() {
 		return " (the token needs the Issues read/write permission: edit it at https://github.com/settings/personal-access-tokens)"
 	}
-	return fmt.Sprintf(" (the GitHub App may lack the Issues permission: grant Issues read/write at https://github.com/settings/apps/%s/permissions, then accept the new permission on the installation)", sec.Slug)
+	return fmt.Sprintf(" (the GitHub App may lack the Issues permission: grant Issues read/write at %s/permissions, then accept the new permission on the installation)", githubAppSettings(c.Account, sec))
 }
 
 // prRepoTools work on the chat's own work in one repository; when the agent names none, the

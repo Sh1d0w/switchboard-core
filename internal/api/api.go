@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	logo "github.com/Sh1d0w/switchboard-core/docs/images"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -1121,13 +1122,14 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 }
 
 // connectRoutes serve the browser side of the GitHub App setup. GitHub sends the browser
-// here, so they sit outside the web-page guard; each step is authorised by a single-use
-// random state instead.
+// here, so they sit outside the web-page guard; each step that changes something is
+// authorised by a single-use random state instead. The pages that only show something (the
+// last page, the icon step and the icon itself) show what any request to the server may read.
 func (a *API) connectRoutes(mux *http.ServeMux) {
 	page := func(w http.ResponseWriter, title, body string) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action https://github.com; script-src 'unsafe-inline'")
-		fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>%s</title><body style="font:16px system-ui;background:#1a1b26;color:#c0caf5;display:grid;place-items:center;height:90vh"><div style="max-width:520px;text-align:center"><h2>%s</h2>%s</div>`, html.EscapeString(title), html.EscapeString(title), body)
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action https://github.com; script-src 'unsafe-inline'")
+		fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>%s</title><body style="font:16px system-ui;background:#1a1b26;color:#c0caf5;display:grid;place-items:center;min-height:90vh"><div style="max-width:520px;text-align:center"><h2>%s</h2>%s</div>`, html.EscapeString(title), html.EscapeString(title), body)
 	}
 	mux.HandleFunc("GET /connect/github/start", func(w http.ResponseWriter, r *http.Request) {
 		name, valid := a.e.TakeGitHubState(r.URL.Query().Get("state"))
@@ -1160,8 +1162,47 @@ func (a *API) connectRoutes(mux *http.ServeMux) {
 		// installations are read live from GitHub with the app's key, so this only refreshes.
 		a.e.ForgetConnection("")
 		a.e.Emit("", "", "connection", map[string]string{"kind": "github"}, true)
-		page(w, "GitHub is connected", "<p>You can close this tab. Your repositories are now available in Switchboard.</p>")
+		page(w, "GitHub is connected", "<p>You can close this tab. Your repositories are now available in Switchboard.</p>"+
+			`<section style="margin-top:28px;padding:16px 18px;border:1px solid #3b4261;border-radius:12px;text-align:left"><h3 style="margin:0 0 12px">Give the app Switchboard's icon</h3>`+
+			a.iconStep("")+"</section>")
 	})
+	// The same step for an app connected before (Settings → Git hosts); connection keeps it to one.
+	mux.HandleFunc("GET /connect/github/icon", func(w http.ResponseWriter, r *http.Request) {
+		page(w, "Give the app Switchboard's icon", `<div style="text-align:left">`+a.iconStep(r.URL.Query().Get("connection"))+"</div>")
+	})
+	mux.HandleFunc("GET /connect/github/logo.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(logo.LogoPNG)
+	})
+}
+
+// iconStep is the optional last step of the GitHub App setup: giving the app Switchboard's
+// logo, so what agents post on GitHub shows it instead of GitHub's generated pattern. GitHub
+// has no manifest field or API for an app's logo, only an upload on the app's settings page, so
+// the page offers the PNG and a link to that page for each GitHub App connection (only: one
+// connection's id, or all). It reads the store only, so it can't fail or wait on GitHub.
+func (a *API) iconStep(only string) string {
+	link := func(href, text string) string {
+		return `<a href="` + html.EscapeString(href) + `" target="_blank" rel="noopener" style="color:#7aa2f7">` + html.EscapeString(text) + "</a>"
+	}
+	apps, _ := a.e.GitHubApps(only) // (a store error: the step without a link to the app)
+	var b strings.Builder
+	b.WriteString(`<div style="display:flex;gap:16px;align-items:center"><img src="/connect/github/logo.png" width="64" height="64" alt="Switchboard's icon" style="border-radius:14px;flex:none">`)
+	b.WriteString(`<p style="margin:0">Optional. Until the app has a logo, GitHub shows a generated pattern next to what your agents post there, such as pull requests and comments. Download the icon, open the app's settings on GitHub, and under <b>Display information</b> click <b>Upload a logo</b>.</p></div>`)
+	b.WriteString(`<p style="margin:14px 0 0"><a href="/connect/github/logo.png" download="switchboard-icon.png" style="color:#7aa2f7">Download the icon</a></p>`)
+	switch {
+	case len(apps) == 1:
+		b.WriteString(`<p style="margin:8px 0 0">` + link(apps[0].Settings, "Open the app's settings on GitHub") + "</p>")
+	case len(apps) > 1:
+		for _, app := range apps {
+			b.WriteString(`<p style="margin:8px 0 0">` + link(app.Settings, "Open the settings of “"+app.Name+"” on GitHub") + "</p>")
+		}
+	default:
+		b.WriteString(`<p style="margin:8px 0 0">` + link("https://github.com/settings/apps", "Open your GitHub Apps") + " and click <b>Edit</b> next to the app.</p>")
+	}
+	return b.String()
 }
 
 // guard: there are no accounts or tokens, since the server is reached on the user's mesh (or

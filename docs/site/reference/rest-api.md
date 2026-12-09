@@ -722,7 +722,9 @@ Payloads vary by type and aren't a stable contract yet; read them from the strea
 | `DELETE` | `/api/v1/connections/{id}` | Forget a connection |
 | `GET` | `/connect/github/start` | Browser page: sends you to GitHub to create the app |
 | `GET` | `/connect/github/callback` | Browser page: GitHub returns here; the app is saved |
-| `GET` | `/connect/github/installed` | Browser page: GitHub returns here after you install the app |
+| `GET` | `/connect/github/installed` | Browser page: GitHub returns here after you install the app; offers to give the app Switchboard's icon |
+| `GET` | `/connect/github/icon` | Browser page: how to give the GitHub App Switchboard's icon, with a link to each app's settings on GitHub (`?connection=<id>`: that connection's app only) |
+| `GET` | `/connect/github/logo.png` | Switchboard's icon for the app's logo (PNG, 512 × 512) |
 
 A **connection** is `{id, kind, name, base_url, account, created, ready, detail, settings, auth, expires, expiry, error}`. `kind` is `github` or `gitlab`. Tokens and keys are never returned.
 
@@ -747,6 +749,9 @@ GitHub connects through a private GitHub App created in your account. The browse
 2. It opens that URL in your browser. The page posts the app's manifest to GitHub, which asks you to confirm.
 3. GitHub sends the browser to `/connect/github/callback`. The server saves the app, emits a `connection` event, and sends you on to install the app on your repositories.
 4. After you install it (or change its repositories later), GitHub sends the browser to `/connect/github/installed`, which refreshes the connection and emits `connection` again.
+5. That page also offers an optional step: download `/connect/github/logo.png` and upload it as the app's logo on its settings page on GitHub, which it links to (`https://github.com/settings/apps/<slug>`, or `https://github.com/organizations/<org>/settings/apps/<slug>` for an organization's app). GitHub has no API for an app's logo. `/connect/github/icon` shows the same step for apps connected earlier.
+
+`/connect/github/installed`, `/connect/github/icon` and `/connect/github/logo.png` take no `state`: they only show what `GET /api/v1/connections` already does.
 
 An expired or reused `state` shows "Link expired".
 
