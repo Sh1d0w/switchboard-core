@@ -100,9 +100,10 @@ func (s *SSH) Where() string { return s.Target }
 
 func (s *SSH) Connect(ctx context.Context) (string, error) {
 	// (a swbctl.sig left by an earlier run that stopped goes: one is copied when there is one;
-	// and its run.pid, so a stop before this run's script starts can't signal a reused pid)
-	args := append(append([]string{}, SSHOptions...), s.Target, fmt.Sprintf("uname -m && mkdir -p %[1]s && chmod 700 %[1]s && rm -f %[1]s/%[2]s %[1]s/%[3]s",
-		RemoteDir, SigName, RunPID))
+	// and its run.pid, so a stop before this run's script starts can't signal a reused pid, and
+	// its stop mark, so this run isn't taken for the one stopped)
+	args := append(append([]string{}, SSHOptions...), s.Target, fmt.Sprintf("uname -m && mkdir -p %[1]s && chmod 700 %[1]s && rm -f %[1]s/%[2]s %[1]s/%[3]s %[1]s/%[4]s",
+		RemoteDir, SigName, RunPID, Stopped))
 	cmd := command(ctx, s.Env, "ssh", args...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -170,19 +171,31 @@ func (s *SSH) Copy(ctx context.Context, files []File) error {
 }
 
 func (s *SSH) Run(ctx context.Context, args []string, stdin []byte, lines chan<- string) (int, string, error) {
-	// (each argument passed NetworkArgs: no shell text can get in.) Under setsid, the script
-	// and what it runs are a process group of their own there, which Stop can end: ssh without
-	// a terminal doesn't end them when the connection goes.
-	script := "sh " + RemoteDir + "/setup-host.sh " + strings.Join(args, " ")
-	remote := "if setsid -w true >/dev/null 2>&1; then exec setsid -w " + script + "; else exec " + script + "; fi"
-	sargs := append(append([]string{}, SSHOptions...), s.Target, remote)
+	sargs := append(append([]string{}, SSHOptions...), s.Target, RunCommand(args))
 	return runLines(ctx, command(ctx, s.Env, "ssh", sargs...), stdin, lines)
 }
 
+// Stopped is the mark StopCommand leaves in RemoteDir: a run that starts after it (its
+// connection still on its way when the stop came) ends before the script does anything.
+const Stopped = "stopped"
+
+// RunCommand is the command that runs setup-host.sh there with args (each one has passed
+// NetworkArgs: no shell text can get in). Under setsid -w the script and what it runs are a
+// process group of their own, which Stop can end: ssh without a terminal doesn't end them when
+// the connection goes. Its process id is in RunPID before the script's first line runs (the
+// same process: sh execs the script), so a stop at any point finds it; a run that finds the
+// stop mark there was stopped before it started, and ends.
+func RunCommand(args []string) string {
+	w := fmt.Sprintf(`d=%s; echo $$ > "$d/%s"; if [ -e "$d/%s" ]; then rm -f "$d/%[2]s"; exit 143; fi; exec sh "$d/setup-host.sh" "$@"`, RemoteDir, RunPID, Stopped)
+	a := strings.Join(args, " ")
+	return "w='" + w + "'; if setsid -w true >/dev/null 2>&1; then exec setsid -w sh -c \"$w\" sh " + a + "; else exec sh -c \"$w\" sh " + a + "; fi"
+}
+
 // StopCommand ends the script's process group there (RunPID), if it still runs (the script
-// alone where there was no setsid -w: it isn't a group leader then).
+// alone where there was no setsid -w: it isn't a group leader then). The stop mark goes first,
+// so a run whose process id isn't there yet ends as it starts (RunCommand).
 // (digits only, never 0 or 1: a damaged file can't make it signal something else)
-var StopCommand = fmt.Sprintf(`p=$(cat %[1]s/%[2]s 2>/dev/null); rm -f %[1]s/%[2]s; case "$p" in ''|*[!0-9]*|0|1|0*) exit 0 ;; esac; kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null; exit 0`, RemoteDir, RunPID)
+var StopCommand = fmt.Sprintf(`: > %[1]s/%[3]s 2>/dev/null; p=$(cat %[1]s/%[2]s 2>/dev/null); rm -f %[1]s/%[2]s; case "$p" in ''|*[!0-9]*|0|1|0*) exit 0 ;; esac; kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null; exit 0`, RemoteDir, RunPID, Stopped)
 
 // Stop ends what a stopped run left running there (a new connection: the old one is gone).
 func (s *SSH) Stop(ctx context.Context) error {

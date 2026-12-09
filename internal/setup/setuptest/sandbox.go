@@ -6,12 +6,16 @@
 package setuptest
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // Tools from the system the scripts may use (symlinked into the sandbox's bin).
@@ -33,6 +37,8 @@ type Sandbox struct {
 func New(t testing.TB) *Sandbox {
 	t.Helper()
 	d := t.TempDir()
+	// (registered after TempDir: it runs first, while the sandbox is still there)
+	t.Cleanup(func() { noSurvivors(t, d) })
 	s := &Sandbox{Dir: d, Bin: filepath.Join(d, "bin"), Home: filepath.Join(d, "home"), Remote: filepath.Join(d, "remote"), Fake: filepath.Join(d, "fake")}
 	for _, p := range []string{s.Bin, s.Home, s.Remote, s.Fake, filepath.Join(d, "run-local"), filepath.Join(d, "run-remote")} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
@@ -161,7 +167,7 @@ func (s *Sandbox) Logs() string {
 var fakes = map[string]string{
 	// ssh: `uname -m && mkdir …` answers the CPU (SB_FAKE/arch, default x86_64; SB_FAKE/connect-fail
 	// fails like a refused connection; SB_FAKE/new-host: ssh says it remembered the host key),
-	// then runs the rest; the stop command (…run.pid…) runs as it is; anything else runs
+	// then runs the rest; the stop command (": > …stopped; …") runs as it is; anything else runs
 	// SB_FAKE/scenario.sh when there is one, else the command itself, in the remote's HOME
 	"ssh": `#!/bin/sh
 for a; do last=$a; done
@@ -176,7 +182,7 @@ case "$last" in
     if [ -f "$SB_FAKE/new-host" ]; then echo "Warning: Permanently added 'box' (ED25519) to the list of known hosts." >&2; fi
     cat "$SB_FAKE/arch" 2>/dev/null || echo x86_64
     exec sh -c "${last#uname -m && }" ;;
-  *run.pid*) exec sh -c "$last" ;;
+  ": > "*) exec sh -c "$last" ;;
 esac
 echo $$ > "$SB_FAKE/ssh.pid"
 if [ -f "$SB_FAKE/scenario.sh" ]; then exec sh "$SB_FAKE/scenario.sh"; fi
@@ -322,4 +328,60 @@ case "$1 $2" in
   *) exit 1 ;;
 esac
 `
+}
+
+// noSurvivors fails the test if a process from its sandbox still runs a moment after the test
+// (the setup runs the script under setsid, out of reach of the test's own process group): one
+// whose working directory or command line is in dir, or whose environment is the sandbox's
+// (SB_FAKE). What is found is killed, so a failure leaks nothing.
+func noSurvivors(t testing.TB, dir string) {
+	var left []string
+	for i := 0; ; i++ {
+		left = Survivors(dir)
+		if len(left) == 0 {
+			return
+		}
+		if i >= 100 { // (5 s: a stopped run may take a moment to go)
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Errorf("processes from the test's sandbox still ran after it (killed now):\n%s", strings.Join(left, "\n"))
+	for n := 0; n < 10 && len(left) > 0; n++ { // (again: one may have started another meanwhile)
+		for _, l := range left {
+			pid, _ := strconv.Atoi(strings.Fields(l)[0])
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		time.Sleep(20 * time.Millisecond)
+		left = Survivors(dir)
+	}
+}
+
+// Survivors lists the live processes of the sandbox in dir (not zombies), one line each: the
+// pid, its command line and its working directory.
+func Survivors(dir string) []string {
+	var out []string
+	ents, _ := os.ReadDir("/proc")
+	self := os.Getpid()
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == self {
+			continue
+		}
+		p := filepath.Join("/proc", e.Name())
+		st, err := os.ReadFile(filepath.Join(p, "stat"))
+		i := bytes.LastIndexByte(st, ')')
+		if err != nil || i < 0 || i+2 >= len(st) || st[i+2] == 'Z' || st[i+2] == 'X' { // (gone meanwhile, or a zombie)
+			continue
+		}
+		cwd, _ := os.Readlink(filepath.Join(p, "cwd"))
+		cmd, _ := os.ReadFile(filepath.Join(p, "cmdline"))
+		env, _ := os.ReadFile(filepath.Join(p, "environ"))
+		in := cwd == dir || strings.HasPrefix(cwd, dir+"/") || bytes.Contains(cmd, []byte(dir+"/")) ||
+			bytes.Contains(append([]byte{0}, env...), []byte("\x00SB_FAKE="+filepath.Join(dir, "fake")+"\x00"))
+		if in {
+			out = append(out, fmt.Sprintf("%d %s (in %s)", pid, strings.TrimSpace(string(bytes.ReplaceAll(cmd, []byte{0}, []byte{' '}))), cwd))
+		}
+	}
+	return out
 }

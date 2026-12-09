@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/setup/setuptest"
 	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
@@ -86,23 +87,24 @@ wait
 	}
 }
 
-// The same with the real setup-host.sh: it runs under setsid -w, keeps run.pid, and a stop
-// mid-step (a package install that hangs) ends the script and what it started; its own
-// cleanup runs (the TERM trap: its temporary folder goes, run.pid too).
+// The same with the real setup-host.sh: it runs under setsid -w, its process id is in run.pid,
+// and a stop mid-step (a package install that hangs) ends the script and what it started; its
+// own cleanup runs (the TERM trap: its temporary folder goes, run.pid too). Nothing of it is
+// left (setuptest's check after every test).
 func TestStopEndsTheRealScript(t *testing.T) {
 	h := newHarness(t)
 	h.sb.Switch(t, "nopasswd", "")
 	h.sb.WriteBin(t, "pacman", "#!/bin/sh\necho $$ > \"$SB_FAKE/pacman.pid\"\nexec sleep 60 >/dev/null 2>&1\n")
-	tmp := filepath.Join(h.sb.Fake, "tmp")
+	tmp := filepath.Join(h.sb.Fake, "tmp") // (the script's temporary folder, where the test sees it)
 	os.MkdirAll(tmp, 0o755)
-	if mk, err := os.Readlink(filepath.Join(h.sb.Bin, "mktemp")); err == nil { // (the script's temporary folder, where the test sees it)
-		h.sb.WriteBin(t, "mktemp", "#!/bin/sh\n[ \"$*\" = -d ] && exec "+mk+" -d -p \"$SB_FAKE/tmp\"\nexec "+mk+" \"$@\"\n")
-	}
+	h.sb.Set("TMPDIR", tmp)
+	h.deps.Env = h.sb.Env()
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	h.ctx = ctx
 	h.onEvent = func(e ui.Event) {
-		if e.Type == ui.EventStep && e.Step.ID == "git" && e.Step.State == ui.StateRun {
-			for i := 0; h.sb.Read("fake/pacman.pid") == "" && i < 500; i++ { // (the install has started)
+		if e.Type == ui.EventStep && e.Step.ID == "docker" && e.Step.State == ui.StateRun {
+			for i := 0; h.sb.Read("fake/pacman.pid") == "" && i < 1000; i++ { // (the install has started)
 				time.Sleep(10 * time.Millisecond)
 			}
 			cancel()
@@ -112,26 +114,116 @@ func TestStopEndsTheRealScript(t *testing.T) {
 	if code(err) != ui.ExitInterrupted {
 		t.Fatalf("exit %d\n%s", code(err), h.sb.Logs())
 	}
-	if !strings.Contains(h.sb.Log("ssh"), "exec setsid -w sh") || !strings.Contains(h.sb.Log("ssh"), setup.StopCommand) {
+	if !strings.Contains(h.sb.Log("ssh"), "exec setsid -w sh -c") || !strings.Contains(h.sb.Log("ssh"), setup.StopCommand) {
 		t.Fatalf("not run under setsid, or no stop sent:\n%s", h.sb.Log("ssh"))
 	}
 	pid := strings.TrimSpace(h.sb.Read("fake/pacman.pid"))
 	if pid == "" {
 		t.Fatal("the install never started")
 	}
+	gone(t, pid)
 	for i := 0; ; i++ {
-		st, err := os.ReadFile("/proc/" + pid + "/stat")
 		left, _ := os.ReadDir(tmp)
-		if (err != nil || strings.Contains(string(st), ") Z")) && len(left) == 0 {
+		if len(left) == 0 {
 			break
 		}
-		if i > 200 {
-			t.Fatalf("still there: the install (%s) or the script's temporary folder %v", pid, left)
+		if i > 250 {
+			t.Fatalf("the script's temporary folder is still there: %v", left)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	if _, err := os.Stat(filepath.Join(h.sb.Remote, setup.RemoteDir, setup.RunPID)); err == nil {
 		t.Fatal("run.pid was left")
+	}
+}
+
+// A stop before the script has got anywhere (here its first command, mktemp, hangs: before the
+// script could write its own run.pid or set its traps) still ends it: the command that starts
+// it wrote its process id first.
+func TestStopEndsTheScriptBeforeItsFirstLine(t *testing.T) {
+	h := newHarness(t)
+	h.sb.Switch(t, "nopasswd", "")
+	h.sb.WriteBin(t, "mktemp", "#!/bin/sh\necho $$ > \"$SB_FAKE/mktemp.pid\"\nexec sleep 600\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.ctx = ctx
+	h.onEvent = func(e ui.Event) {
+		if e.Type == ui.EventStep && e.Step.ID == "copy" && e.Step.State == ui.StateOK {
+			go func() {
+				for i := 0; h.sb.Read("fake/mktemp.pid") == "" && i < 1000; i++ {
+					time.Sleep(10 * time.Millisecond)
+				}
+				cancel()
+			}()
+		}
+	}
+	_, err := h.run(setup.Options{Mode: "server", Target: "me@box", Network: "local"}, nil)
+	if code(err) != ui.ExitInterrupted {
+		t.Fatalf("exit %d\n%s", code(err), h.sb.Logs())
+	}
+	pid := strings.TrimSpace(h.sb.Read("fake/mktemp.pid"))
+	if pid == "" {
+		t.Fatal("the script never reached mktemp")
+	}
+	gone(t, pid)
+	for i := 0; len(setuptest.Survivors(h.sb.Dir)) > 0; i++ {
+		if i > 250 {
+			t.Fatalf("the script still runs:\n%s", strings.Join(setuptest.Survivors(h.sb.Dir), "\n"))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A stop that comes before the run has started there (its connection still on its way) leaves
+// the stop mark, and the run ends before the script's first line; without the mark the script
+// runs with its process id already in run.pid.
+func TestStopMarkEndsALateRun(t *testing.T) {
+	for _, stopped := range []bool{true, false} {
+		home := t.TempDir()
+		d := filepath.Join(home, setup.RemoteDir)
+		os.MkdirAll(d, 0o700)
+		os.WriteFile(filepath.Join(d, "setup-host.sh"), []byte("echo $$ > \"$HOME/ran\"; cp .cache/switchboard-setup/run.pid \"$HOME/pid\"; echo \"$*\" > \"$HOME/args\"\n"), 0o644)
+		if stopped {
+			stop := exec.Command("sh", "-c", setup.StopCommand)
+			stop.Dir = home
+			if out, err := stop.CombinedOutput(); err != nil {
+				t.Fatalf("stop: %v %s", err, out)
+			}
+		}
+		cmd := exec.Command("sh", "-c", setup.RunCommand([]string{"server", "local"}))
+		cmd.Dir, cmd.Env = home, []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
+		out, err := cmd.CombinedOutput()
+		read := func(n string) string {
+			b, _ := os.ReadFile(filepath.Join(home, n))
+			return strings.TrimSpace(string(b))
+		}
+		if stopped {
+			if cmd.ProcessState.ExitCode() != 143 || read("ran") != "" {
+				t.Fatalf("a stopped run ran: exit %d %s", cmd.ProcessState.ExitCode(), out)
+			}
+			if _, err := os.Stat(filepath.Join(d, setup.RunPID)); err == nil {
+				t.Fatal("run.pid was left")
+			}
+			continue
+		}
+		if err != nil || read("ran") == "" || read("ran") != read("pid") || read("args") != "server local" {
+			t.Fatalf("%v %s: ran as %q, run.pid %q, args %q", err, out, read("ran"), read("pid"), read("args"))
+		}
+	}
+}
+
+// gone waits for the process pid to end (or be a zombie).
+func gone(t *testing.T, pid string) {
+	t.Helper()
+	for i := 0; ; i++ {
+		st, err := os.ReadFile("/proc/" + pid + "/stat")
+		if err != nil || strings.Contains(string(st), ") Z") {
+			return
+		}
+		if i > 250 {
+			t.Fatalf("%s still runs", pid)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -180,6 +272,7 @@ func TestScriptTrapEndsItsChildren(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Skipf("no setsid: %v", err)
 	}
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }) // (its group: a failure leaves nothing)
 	read := func(n string) string { b, _ := os.ReadFile(filepath.Join(d, n)); return strings.TrimSpace(string(b)) }
 	for i := 0; read("pid") == "" || read("child") == ""; i++ {
 		if i > 500 {

@@ -30,11 +30,12 @@ NET="${2:-tailscale}" NETARG="${3:-}" NETCIDR="${4:-}"
 HERE="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 ME="$(id -un)"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" # systemctl --user over ssh
-TMP="$(mktemp -d)" # downloads: private to this run
+TMP="" # (made below, once its cleanup is in place)
 # this run's process id (its process group under setsid): a stopped `swbctl setup` ends it
-# with a second connection (setup.StopCommand)
+# with a second connection (setup.StopCommand). swbctl's command wrote it already, before this
+# script's first line (setup.RunCommand); this is for a run by hand.
 echo $$ > "$HERE/run.pid" 2>/dev/null || true
-trap 'rm -rf "$TMP"; rm -f "$HERE/run.pid"' EXIT
+trap '[ -z "$TMP" ] || rm -rf "$TMP"; rm -f "$HERE/run.pid"' EXIT
 # stopped (TERM, INT, HUP): what this run started goes too (its process group, when this run
 # leads one: under setsid, as swbctl runs it), then the cleanup above (sh skips EXIT on a
 # signal). The signal is ignored here first, so only the children take it.
@@ -44,6 +45,7 @@ stopped() {
   exit "$1"
 }
 trap 'stopped 143' TERM; trap 'stopped 130' INT; trap 'stopped 129' HUP
+TMP="$(mktemp -d)" # downloads: private to this run
 step() { printf '@step %s %s %s\n' "$1" "$2" "$3"; }
 fail() { step "$1" fail "$2"; exit 1; }
 

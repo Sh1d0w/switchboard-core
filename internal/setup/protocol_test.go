@@ -112,7 +112,13 @@ func (h *harness) run(o setup.Options, sec *setup.Secrets) ([]ui.Event, error) {
 	}()
 	command := "setup " + o.Mode
 	events <- ui.Event{Type: ui.EventHello, Hello: &ui.Hello{Schema: core.SetupSchema, Version: "0.2.0", Command: strings.TrimSpace(command)}}
-	err := setup.Run(h.ctx, o, sec, h.deps, events, answers)
+	ctx := h.ctx
+	if _, ok := ctx.Deadline(); !ok { // (a run that hangs ends here, stopped, not in go test's timeout, which runs no cleanup)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+	}
+	err := setup.Run(ctx, o, sec, h.deps, events, answers)
 	close(events)
 	wg.Wait()
 	return got, err
@@ -184,8 +190,8 @@ func TestServerOverSSH(t *testing.T) {
 	// ssh with exactly today's options, the network on the remote command line, nothing else
 	log := h.sb.Log("ssh")
 	for _, want := range []string{
-		"-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15 me@box uname -m && mkdir -p .cache/switchboard-setup && chmod 700 .cache/switchboard-setup && rm -f .cache/switchboard-setup/swbctl.sig .cache/switchboard-setup/run.pid",
-		"-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15 me@box if setsid -w true >/dev/null 2>&1; then exec setsid -w sh .cache/switchboard-setup/setup-host.sh server tailscale; else exec sh .cache/switchboard-setup/setup-host.sh server tailscale; fi",
+		"-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15 me@box uname -m && mkdir -p .cache/switchboard-setup && chmod 700 .cache/switchboard-setup && rm -f .cache/switchboard-setup/swbctl.sig .cache/switchboard-setup/run.pid .cache/switchboard-setup/stopped",
+		`-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15 me@box w='d=.cache/switchboard-setup; echo $$ > "$d/run.pid"; if [ -e "$d/stopped" ]; then rm -f "$d/run.pid"; exit 143; fi; exec sh "$d/setup-host.sh" "$@"'; if setsid -w true >/dev/null 2>&1; then exec setsid -w sh -c "$w" sh server tailscale; else exec sh -c "$w" sh server tailscale; fi`,
 	} {
 		if !strings.Contains(log, want+"\n") {
 			t.Errorf("ssh wasn't run as %q:\n%s", want, log)
@@ -243,7 +249,7 @@ echo "@result network=local"
 	if strings.Contains(h.sb.Logs(), "hunter2") {
 		t.Fatalf("the password reached a command line:\n%s", h.sb.Logs())
 	}
-	if n := strings.Count(h.sb.Log("ssh"), "then exec setsid -w sh .cache/switchboard-setup/setup-host.sh"); n != 2 {
+	if n := strings.Count(h.sb.Log("ssh"), "then exec setsid -w sh -c \"$w\" sh "); n != 2 {
 		t.Fatalf("the script ran %d times, want 2", n)
 	}
 }

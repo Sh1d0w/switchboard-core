@@ -146,7 +146,7 @@ func TestSudoStdinFlag(t *testing.T) {
 	if !strings.Contains(r.stdout, "Switchboard is ready: http://127.0.0.1:7777") {
 		t.Fatalf("%s", r.stdout)
 	}
-	if n := strings.Count(sb.Log("ssh"), "exec setsid -w sh .cache/switchboard-setup/setup-host.sh"); n != 1 {
+	if n := strings.Count(sb.Log("ssh"), "then exec setsid -w sh -c \"$w\" sh server"); n != 1 {
 		t.Fatalf("ran %d times: with --sudo-stdin the password goes on the first run", n)
 	}
 }

@@ -39,7 +39,7 @@ func TestScriptServerOnArch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, h.sb.Logs())
 	}
-	if n := strings.Count(h.sb.Log("ssh"), "then exec setsid -w sh .cache/switchboard-setup/setup-host.sh server local"); n != 2 {
+	if n := strings.Count(h.sb.Log("ssh"), setup.RunCommand([]string{"server", "local"})); n != 2 {
 		t.Fatalf("the script ran %d times, want 2 (exit 10, then with the password)", n)
 	}
 	if h.sb.Read("fake/sudo-accepted.log") == "" {
