@@ -41,7 +41,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 | `TRANS` | Transcript | | `MODEL` | Providers and models |
 | `HELP` | Coordinator and agents | | `GIT` | Git hosts, pushes and PRs |
 | `PLAN` | Todos and the plan panel | | `MACH` | Machines |
-| `COMP` | Composer and attachments | | `NOTIF` | Needs you: approvals and questions |
+| `COMP` | Composer and attachments | | `NOTIF` | Needs you: approvals, questions and notifications |
 | `SKILL` | Skills | | `LIFE` | Done, archive, retention, deletion |
 | `ART` | Artifacts | | `SET` | App settings and usage |
 | `CHG` | Changes and review | | `BACK` | Backups |
@@ -1437,10 +1437,19 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 ### NOTIF-004 · Push notifications
 
 - **Status:** `planned` (not built)
-- **Behaviour:** Notify the phone when something needs you or a job finishes.
-- **Acceptance:** a phone is notified of a new approval or question.
+- **Behaviour:** Notify the phone when something needs you or a job finishes, also while the app isn't running (a push from the server). While the app runs, NOTIF-005 does this.
+- **Acceptance:** a phone is notified of a new approval or question with the app closed.
 - **Desktop:** n/a.
 - **Parity:** Desktop n/a · Android ☐ · swbctl n/a
+
+### NOTIF-005 · Notifications and a chime while the app runs
+
+- **Status:** `in progress` (Sh1d0w/switchboard#84, Sh1d0w/switchboard-android#40)
+- **Behaviour:** The app tells you when agents need you while you're elsewhere: a desktop (or Android) notification with a chime, the chime alone, or nothing (**Settings → Notifications**: Off / Sound only / Sound and notification, default Sound and notification). Two kinds, each a switch: **Needs you** (every inbox item: approvals, questions, sign-ins, automations that couldn't start; on by default) and **Agent finished** (a chat you started finished its turn; off by default). **Test notification** shows one as the mode says. The words: "Fix login wants to push" / "QualiBooth · Push sb/fix-login of portal", "Fix login asks" / the question, "Jira needs you to sign in again", "Search ideas finished" / the chat's last agent text; a burst is "3 things need you" or "2 chats finished". A click (a tap) brings the app forward on that chat (several: Needs you; a sign-in: its settings; an automation's notice: the automation).
+- **Acceptance:** each inbox item is told once, never again after a reload or a reconnect, and what waited when the app started isn't told; items arriving together make one notification with one chime, and a notification still on screen takes the new ones in; an item answered anywhere leaves its notification, the last one closes it; nothing is told about the chat you're looking at while the app is in front; "Agent finished" skips a chat with an open inbox item, one whose agents still work, a compaction, a replayed event, a turn that ended long ago (the replay after a sleep) and a turn that started again; without a notification service the desktop plays the chime alone and Settings says so. Nothing works while the app isn't running (NOTIF-004).
+- **API / events / tools:** API: `GET /inbox`; events: those that reload the inbox (NOTIF-001), `run_finished` (not `compact`), `run_started`, `assistant_text`, `thread_deleted`. Client-side only, no server setting; the rules are in the [client contract](client-contract.md#notifications).
+- **Desktop:** Settings → Notifications; freedesktop notifications over D-Bus (the Omarchy shell, mako, GNOME, KDE), the chime with Qt Multimedia. See [Get notified](../how-to/notifications.md).
+- **Parity:** Desktop ◐ (built on its branch, tested in CI; not yet tried on a desktop) · Android ◐ (channels "Needs you" and "Agent finished", the phone's notification sound; built and unit-tested, not yet on a device; Android also tells a top-level chat's error under Needs you, and "N chats finished" opens the Dashboard; switchboard-android PARITY.md) · swbctl n/a
 
 
 ---
@@ -1502,7 +1511,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### SET-002 · Local preferences
 
-- **Behaviour:** Kept on the device, not the server: server address, debug view, plan panel open/collapsed, and other UI state listed in the [client contract](client-contract.md). The desktop app keeps them in `~/.config/switchboard/switchboard.conf`, beside its server choice files (see [data directory](data-directory.md#desktop-app-files)).
+- **Behaviour:** Kept on the device, not the server: server address, debug view, plan panel open/collapsed, notifications (NOTIF-005), and other UI state listed in the [client contract](client-contract.md). The desktop app keeps them in `~/.config/switchboard/switchboard.conf`, beside its server choice files (see [data directory](data-directory.md#desktop-app-files)).
 - **Acceptance:** these preferences survive an app restart and never reach the server; a client that moves where it stores them carries every existing preference over once, on the first start with an empty store, and never overwrites a value changed since (desktop: from `~/.config/Unknown Organization/switchboard.conf`, which is kept for now).
 - **Desktop:** various (see the client contract).
 - **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
@@ -1523,7 +1532,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### SET-005 · The Settings panel
 
-- **Behaviour:** One panel for the app's and the server's settings. Its sections are listed on the left with an icon each, in two groups: **Agents** (Models, Connections, Web search, Chat) and **Server** (Server, Machines, Backups, Usage); on a narrow window the list shows only the icons. The open section is on the right with its title, one line on what it's for, and its own scroll. Every section is built from the same parts: titled groups, cards, setting rows (name and a short line on the left, the control in a column on the right; the longer story in an info tooltip), list rows with aligned columns, and a friendly empty state. **Connections** has three parts picked at its top: Git hosts, Connected tools and Repositories.
+- **Behaviour:** One panel for the app's and the server's settings. Its sections are listed on the left with an icon each, in two groups: **Agents** (Models, Connections, Web search, Chat, Notifications) and **Server** (Server, Machines, Backups, Usage); on a narrow window the list shows only the icons. The open section is on the right with its title, one line on what it's for, and its own scroll. Every section is built from the same parts: titled groups, cards, setting rows (name and a short line on the left, the control in a column on the right; the longer story in an info tooltip), list rows with aligned columns, and a friendly empty state. **Connections** has three parts picked at its top: Git hosts, Connected tools and Repositories.
 - **Acceptance:** each section loads what it shows when it's opened, and keeps its number for links from elsewhere (0 Models, 1 Connections, 2 Usage, 3 Server, 4 Machines, 5 Chat, 6 Backups, 7 Web search); Esc and the close button close it; what's typed in one section survives a visit to another.
 - **Desktop:** the gear in the sidebar, or Ctrl+Shift+S. (Settings.qml, SettingsSection.qml, SettingsCard.qml, SettingRow.qml, SettingsListRow.qml, EmptyState.qml)
 - **Parity:** Desktop ✅ · Android ☐ (the same sections and groups; a list that opens each section full screen) · swbctl n/a

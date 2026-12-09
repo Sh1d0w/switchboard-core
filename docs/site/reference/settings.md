@@ -7,9 +7,9 @@ tags: [reference, settings]
 
 This page lists every setting you can change in Switchboard: for the whole server, for a project, a model, a machine and a single chat, plus the few that live only in the desktop app. For each one you get its default, where to change it in the app, and the API field or `swbctl` flag. The last section lists the built-in values (timeouts, limits, sizes) that you can't change but that shape how Switchboard behaves. The `swbctl serve` command-line flags, such as `-idle-stop`, are on the [environment page](./environment.md).
 
-In the app, **Settings** (Ctrl+Shift+S) is a panel with its sections listed on the left, in two groups: **Agents** (Models, Connections, Web search, Chat) and **Server** (Server, Machines, Backups, Usage, Export). The open section is on the right, with its own scroll; Esc or the close button in its corner closes the panel. **Connections** has three parts, picked at its top: Git hosts, Connected tools and Repositories. **Project settings** opens from the gear in a project chat's header (Ctrl+,) and is laid out the same way; see [Project settings](#project-settings).
+In the app, **Settings** (Ctrl+Shift+S) is a panel with its sections listed on the left, in two groups: **Agents** (Models, Connections, Web search, Chat, Notifications) and **Server** (Server, Machines, Backups, Usage, Export). The open section is on the right, with its own scroll; Esc or the close button in its corner closes the panel. **Connections** has three parts, picked at its top: Git hosts, Connected tools and Repositories. **Project settings** opens from the gear in a project chat's header (Ctrl+,) and is laid out the same way; see [Project settings](#project-settings).
 
-<!-- source: Sh1d0w/switchboard:src/Settings.qml:15-43, Sh1d0w/switchboard:src/ChatPane.qml:155 -->
+<!-- source: Sh1d0w/switchboard:src/Settings.qml:15-44, Sh1d0w/switchboard:src/ChatPane.qml:155 -->
 
 ## Server-wide settings
 
@@ -170,13 +170,18 @@ These live on your computer, not on the server, so each app keeps its own. They'
 | Show every tool call and thought (debug view) | off | Settings → Chat | `chat/showDetails` |
 | Collapsed projects in the sidebar | none collapsed | Sidebar, the arrow next to a project | `sidebar/collapsed` |
 | To-do panel open (in a wide window) | open | Chat, the to-do panel's toggle | `ui/todoPanel/open` |
+| Notifications: Off, Sound only, Sound and notification | Sound and notification | Settings → Notifications | `notifications/mode` (`off`, `sound`, `both`) |
+| Notify for Needs you (approvals, questions, sign-ins, automations that couldn't start) | on | Settings → Notifications | `notifications/needsYou` |
+| Notify when a chat you started finishes its turn | off | Settings → Notifications | `notifications/finished` |
 | Which server the app talks to | this computer (`http://127.0.0.1:7777`) | Welcome screen, or Settings → Server → Change server | files in `~/.config/switchboard` (see [data directory](./data-directory.md)); plain `http` only to this computer or a mesh address (see [client contract](./client-contract.md#choosing-the-server)) |
+
+Notifications are told only while the app runs, and never about the chat in front of you while the window is focused. Without a notification service on the desktop, **Sound and notification** plays the chime alone. See [Get notified](../how-to/notifications.md). The Android app keeps the same three choices on the phone.
 
 The debug view is for debugging agents. When it's off, a chat shows what the agent is doing as one live line per run of steps, then a short summary, and agents it started appear as cards with their progress.
 
 The app has no theme or language setting of its own. It follows Omarchy: colours come from `~/.local/state/omarchy/current/theme/colors.toml`, the language from the first line of `~/.config/omarchy/language` (English when there is none), and window corners from Hyprland's rounding.
 
-<!-- source: Sh1d0w/switchboard:src/main.cpp:31-33, Sh1d0w/switchboard:src/prefs.cpp, Sh1d0w/switchboard:src/backend.cpp:49-63, Sh1d0w/switchboard:src/backend.cpp:97-103, Sh1d0w/switchboard:src/backend.cpp:140-148, Sh1d0w/switchboard:src/backend.cpp:807, Sh1d0w/switchboard:src/TodoPanel.qml:24-26, Sh1d0w/switchboard:src/ChatSettingsPane.qml:37-53, Sh1d0w/switchboard:src/theme.cpp:14-28, Sh1d0w/switchboard:src/translator.cpp:12-31 -->
+<!-- source: Sh1d0w/switchboard:src/main.cpp:31-33, Sh1d0w/switchboard:src/prefs.cpp, Sh1d0w/switchboard:src/backend.cpp:49-63, Sh1d0w/switchboard:src/backend.cpp:97-103, Sh1d0w/switchboard:src/backend.cpp:140-148, Sh1d0w/switchboard:src/backend.cpp:807, Sh1d0w/switchboard:src/TodoPanel.qml:24-26, Sh1d0w/switchboard:src/ChatSettingsPane.qml:37-53, Sh1d0w/switchboard:src/notifier.cpp (Notifier::Notifier, setMode, setNeedsYou, setFinished), Sh1d0w/switchboard:src/NotificationsPane.qml, Sh1d0w/switchboard:src/theme.cpp:14-28, Sh1d0w/switchboard:src/translator.cpp:12-31 -->
 
 ## Project settings
 
