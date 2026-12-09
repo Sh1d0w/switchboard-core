@@ -82,14 +82,14 @@ Other limits are checked when the tool runs. They are covered under each tool be
 
 ### What the prompts tell each role
 
-Every agent gets the same shared instructions plus one role section. They decide when an agent reaches for which tool:
+Every agent gets the same shared instructions plus one role section. They decide when an agent reaches for which tool. The shared instructions' part on Switchboard's tools speaks only of the tools that chat has (by the same rule that gives it its tools): a coordinator reads nothing about `record`, `wait_for` or pushing, an agent nothing about automations, and no chat about web search or connected tools while they're off.
 
 - **Everyone** (shared instructions): save your decisions to memory as soon as you make them, without being asked, mostly with `memory_edit`, and search memory first. Use an artifact for anything longer than a chat reply, and update it rather than making near-duplicates. Use `attach` to show you a screenshot, chart, video or other file, looking at each picture or video before it goes. Show a change on screen as a screenshot for how it looks and as a video (`record`) for how it behaves. Use `push_branch` and `open_pull_request` only when you ask, after committing and testing. Use `ask_user` only for decisions that are really yours, with 2 to 6 options when there are clear choices. Keep a todo list for any task with more than one step. When a task matches a skill in the list, load it with `skill` first and follow it. Save, import or delete a skill (`skill_save`, `skill_import`, `skill_delete`) only when you ask, after loading the `skill-creator` skill (never copying a whole repository: an import is read, checked for prompt injection and unsafe scripts, and adapted first); a skill's files are at `/sb/skills/<name>/`. Read the bootstrap script with `project_bootstrap`, and change it with `project_bootstrap_save` only when you ask.
 - **Main chat**: never reads code or runs commands itself. It doesn't choose an agent's model itself: it passes `model` to `spawn_agent` only when one of your messages anywhere in the conversation names a model for that work, when memory holds a rule for that kind of work, or when an agent asks for a model for a reason your instructions allow; otherwise agents run on its model. It answers what it already knows, asks a running agent with `send_message`, and gives everything else to agents with `spawn_agent`, with a planner agent first when the work isn't obvious. It works from Switchboard's state note at the start of each turn (its agents, free slots, the project's other open requests, your open questions, pending spawns), starting or dropping (`drop_pending`) each spawn the agent limit refused. It waits with `wait_for_messages`, answers progress questions with `team_status`, forwards your changes to the agents they affect, accepts verified work with `accept`, manages artifacts itself (including deletes you ask for), and marks agents done with `mark_done` once you confirm the job is finished.
 - **Plain chat**: works with you directly, and may start agents with `spawn_agent` when a task splits into independent parts, then wait with `wait_for_messages`. "Independent" means unrelated work: related work on one feature stays with one agent, which has the project's repositories in its workspace and verifies the feature end to end with every part present.
 - **Agent**: writes its todo list first. It asks its parent with `send_message` when blocked, then waits with `wait_for_messages`, and tells its parent about changes other work depends on. It attaches the screenshots, videos and files you should see with `attach` (they appear in the main chat too) and names them in its report. Before it reports, it reviews its own work with the `code-review` skill (its part "Reviewing your own work"), fixes what that finds and retakes its proof. It ticks off its todo list, finishes with `report`, and calls `mark_done` on itself only once told the job is delivered.
 
-<!-- source: internal/core/prompts/common.md:16-61, internal/core/prompts/common.md:74-92, internal/core/prompts/orchestrator.md:7-70, internal/core/prompts/chat.md:1-7, internal/core/prompts/subagent.md:5-31, internal/core/prompts/workspace-lean.md:1-12, internal/core/agentcfg.go:146-226 -->
+<!-- source: internal/core/prompts/common.md:16-61, internal/core/prompts/common.md:74-92, internal/core/agentcfg.go (toolBullets), internal/core/prompts/orchestrator.md:7-70, internal/core/prompts/chat.md:1-7, internal/core/prompts/subagent.md:5-31, internal/core/prompts/workspace-lean.md:1-12, internal/core/agentcfg.go:146-226 -->
 
 ## Agents and coordination
 
@@ -160,7 +160,7 @@ Wait for something in the chat's own container instead of sleeping. Chats with a
 
 ### `switchboard_record`
 
-Record a video of a flow in the app: a drawer opening and closing, steps through a form, a bug's steps and the fix. Chats with a shell only (not a project's coordinator). Answered by the runner, in the container. The system skill `record-flows` has the recipes.
+Record a video of a flow in the app: a drawer opening and closing, steps through a form, a bug's steps and the fix. Chats with a shell only (not a project's coordinator). Answered by the runner, in the container. The system skill `record-flows` has the recipes: the tool's description names it and leaves `browser.ts`'s and `xdotool`'s calls to it.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -561,7 +561,7 @@ Shaped as on create. A canvas source may keep `<style id="design" data-kept>` an
 
 ### `switchboard_design_kit`
 
-The app's real design, for a design canvas (the `design-canvas` skill). Chats with a shell only. Answered by the runner, in the container.
+The app's real design, for a design canvas (the `design-canvas` skill, which its description names). Chats with a shell only. Answered by the runner, in the container.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

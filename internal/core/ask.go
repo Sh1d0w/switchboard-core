@@ -39,7 +39,7 @@ var askSchema = obj(map[string]any{
 	"kind": map[string]any{"type": "string", "enum": []string{"choice", "multi", "confirm", "text"},
 		"description": "choice: pick one option; multi: pick any number; confirm: yes or no; text: a free answer. Default: choice when options are given, else text."},
 	"options": map[string]any{"type": "array", "minItems": 2, "maxItems": 6,
-		"description": "For choice and multi: 2 to 6 options, each a short label and a one-line description of what it means or costs.",
+		"description": "For choice and multi: 2 to 6 options, each a short label and a one-line description of what it means or costs; mark your recommendation.",
 		"items": obj(map[string]any{
 			"label":       str("A few words, e.g. 'PostgreSQL'"),
 			"description": str("One line: what choosing it means"),
@@ -58,7 +58,7 @@ func prAskSchema() map[string]any {
 			"description": "ready: take it out of draft (ready for review); merge: merge it (taking it out of draft first if it is one)"},
 	}, "number", "action")
 	s["description"] = "Only with kind confirm, to ask the user to let you act on one pull request you may not touch on your own: " +
-		"their Yes then permits exactly this action on exactly this request, once, in this turn (nothing else — no other request, no push). " +
+		"their Yes then permits exactly this action on exactly this request, once, in the turn their answer starts (nothing else — no other request, no push). " +
 		"Say the same thing in the question itself."
 	return s
 }

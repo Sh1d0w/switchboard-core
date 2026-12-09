@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -27,7 +28,10 @@ import (
 // made: its base text and instructions, OpenCode's tools and every Switchboard tool. Asked to
 // have an agent do something, the model must call switchboard_spawn_agent; asked to clear its
 // todo list, todowrite. (On 2026-12-06 a broken model server failed the first while short
-// requests still worked: the coordinator couldn't start agents.)
+// requests still worked: the coordinator couldn't start agents.) A working chat's request
+// follows ("chat …" cases): asked for the work, it must reach record, motion, ask_user (with
+// options) and design_kit with arguments they take, from descriptions that leave the recipes
+// to the skills.
 func TestLiveModel(t *testing.T) {
 	url, name := strings.TrimRight(os.Getenv("SB_LIVE_MODEL"), "/"), os.Getenv("SB_LIVE_MODEL_NAME")
 	if url == "" || name == "" {
@@ -300,5 +304,165 @@ func TestLiveModel(t *testing.T) {
 		if ok, seen := passes(2, withTodos, calls("todowrite")); !ok {
 			t.Errorf("no todowrite call: %v", seen)
 		}
+	})
+
+	// A working chat's request (the user's own chat: it has every tool a working chat gets) for
+	// the tools a skill teaches, whose descriptions leave the recipes to it, and ask_user, whose
+	// mechanics are in its schema alone: asked for the work, the model reaches the right tool with
+	// arguments it takes. It may load the skill first (answered with the real one), write a
+	// script, start a server or look around on the way: the file and shell tools answer from a
+	// small web app's workspace (fakeWork, livework_test.go), as OpenCode would, briefly.
+	own := &store.Thread{ProjectID: p.ID, Kind: "chat", ModelID: pv.ID + "/" + name}
+	if err := e.st.CreateThread(own); err != nil {
+		t.Fatal(err)
+	}
+	ownFiles, err := e.agentFiles(p, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownSystem := basePrompt(own) + "\n\n" + ownFiles["AGENTS.md"]
+	ownTools := []map[string]any{ // OpenCode's that a working chat has (their gist)
+		{"type": "function", "function": map[string]any{"name": "shell", "description": "Runs a shell command in /work and returns its output.", "parameters": param("command")}},
+		{"type": "function", "function": map[string]any{"name": "read", "description": "Reads a file from the local filesystem.", "parameters": param("filePath")}},
+		{"type": "function", "function": map[string]any{"name": "write", "description": "Writes a file to the local filesystem.", "parameters": param("filePath", "content")}},
+		{"type": "function", "function": map[string]any{"name": "edit", "description": "Replaces oldString with newString in a file.", "parameters": param("filePath", "oldString", "newString")}},
+		{"type": "function", "function": map[string]any{"name": "glob", "description": "Fast file pattern matching tool that works with any codebase size.", "parameters": param("pattern")}},
+		{"type": "function", "function": map[string]any{"name": "grep", "description": "Fast content search tool that works with any codebase size.", "parameters": param("pattern")}},
+		tools[3], // todowrite
+		{"type": "function", "function": map[string]any{"name": "webfetch", "description": "Fetches content from a specified URL.", "parameters": param("url")}},
+	}
+	for _, d := range e.toolsFor(own) {
+		ownTools = append(ownTools, map[string]any{"type": "function", "function": map[string]any{"name": "switchboard_" + d.Name, "description": d.Description, "parameters": d.InputSchema}})
+	}
+	// reachesWith: within steps, the chat calls want with arguments check accepts; best of tries
+	reachesWith := func(t *testing.T, tries, steps int, text, want string, check func(a map[string]any) error) {
+		t.Helper()
+		var fails []string
+		for try := 0; try < tries; try++ {
+			body := map[string]any{"max_tokens": 8000, "tools": ownTools, "messages": []map[string]any{
+				{"role": "system", "content": ownSystem}, {"role": "user", "content": text}}}
+			var trail []string
+			work := newFakeWork() // (a workspace of its own each try)
+			for step := 0; step < steps; step++ {
+				r, err := call(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tc, _ := r["tool_calls"].([]any)
+				if len(tc) == 0 {
+					trail = append(trail, "answer: "+tail(fmt.Sprint(r["content"]), 200))
+					break
+				}
+				msgs := append(body["messages"].([]map[string]any), map[string]any{"role": "assistant", "content": r["content"], "tool_calls": r["tool_calls"]})
+				done := false
+				for _, c := range tc {
+					cm := c.(map[string]any)
+					id, _ := cm["id"].(string)
+					f, _ := cm["function"].(map[string]any)
+					fn, _ := f["name"].(string)
+					raw, _ := f["arguments"].(string)
+					var a map[string]any
+					_ = json.Unmarshal([]byte(raw), &a)
+					trail = append(trail, fn+" "+tail(raw, 200))
+					if fn == want {
+						if err := check(a); err != nil {
+							trail = append(trail, "  bad arguments: "+err.Error())
+						} else {
+							done = true
+						}
+					}
+					out := ""
+					switch fn {
+					case "switchboard_skill": // the real skill
+						res, err := e.callTool(context.Background(), &threadRT{id: own.ID}, own, "skill", json.RawMessage(raw))
+						if out = res; err != nil {
+							out = "error: " + err.Error()
+						}
+					case "shell", "read", "write", "edit", "glob", "grep": // a small web app's workspace
+						out = work.answer(fn, a)
+					case "switchboard_wait_for":
+						out = "Port 8000 accepts connections (after 2s)."
+					default:
+						out = "ok"
+					}
+					msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": id, "content": out})
+				}
+				if done {
+					t.Logf("try %d: %s", try+1, strings.Join(trail, "\n  "))
+					return
+				}
+				body["messages"] = msgs
+			}
+			fails = append(fails, fmt.Sprintf("try %d:\n  %s", try+1, strings.Join(trail, "\n  ")))
+		}
+		t.Errorf("no %s call with good arguments in %d tries:\n%s", want, tries, strings.Join(fails, "\n"))
+	}
+	arg := func(a map[string]any, k string) string { s, _ := a[k].(string); return strings.TrimSpace(s) }
+	t.Run("chat records a flow", func(t *testing.T) {
+		reachesWith(t, 3, 20, "The web app in /work/app has a settings drawer that opens from the gear icon. Record a video of it opening and closing "+
+			"(the app serves on port 8000 with `npm run dev`).", "switchboard_record", func(a map[string]any) error {
+			if arg(a, "command") == "" {
+				return fmt.Errorf("no command")
+			}
+			if s := arg(a, "size"); s != "" && !regexp.MustCompile(`^\d+x\d+$`).MatchString(s) {
+				return fmt.Errorf("size %q", s)
+			}
+			return nil
+		})
+	})
+	t.Run("chat makes a motion video", func(t *testing.T) {
+		reachesWith(t, 3, 10, "Make a 30-second vertical music video for the song I attached, /work/.attachments/a1/song.mp3, with the words "+
+			"\"NO SLEEP TONIGHT\" on the drop.", "switchboard_motion", func(a map[string]any) error {
+			switch act := arg(a, "action"); act {
+			case "analyze":
+				if arg(a, "audio") == "" {
+					return fmt.Errorf("analyze without audio")
+				}
+			case "new":
+				if arg(a, "name") == "" {
+					return fmt.Errorf("new without a name")
+				}
+				if tp := arg(a, "template"); tp != "" && !slices.Contains([]string{"music", "presentation", "promo"}, tp) || tp == "music" && arg(a, "audio") == "" {
+					return fmt.Errorf("new with template %q, audio %q", tp, arg(a, "audio"))
+				}
+			case "stills", "render":
+				if arg(a, "name") == "" && arg(a, "file") == "" {
+					return fmt.Errorf("%s without name or file", act)
+				}
+			default:
+				return fmt.Errorf("action %q", act)
+			}
+			return nil
+		})
+	})
+	t.Run("chat asks with options", func(t *testing.T) {
+		reachesWith(t, 3, 6, "Add a database to the app. I haven't decided which one yet: let me pick between PostgreSQL, SQLite and MySQL before you start.",
+			"switchboard_ask_user", func(a map[string]any) error {
+				opts, _ := a["options"].([]any)
+				if len(opts) < 2 || len(opts) > 6 {
+					return fmt.Errorf("%d options", len(opts))
+				}
+				for _, o := range opts {
+					if m, _ := o.(map[string]any); arg(m, "label") == "" {
+						return fmt.Errorf("an option without a label: %v", o)
+					}
+				}
+				if k := arg(a, "kind"); k != "" && k != "choice" && k != "multi" {
+					return fmt.Errorf("kind %q with options", k)
+				}
+				if arg(a, "question") == "" {
+					return fmt.Errorf("no question")
+				}
+				return nil
+			})
+	})
+	t.Run("chat surveys the design for a canvas", func(t *testing.T) {
+		reachesWith(t, 3, 18, "Design a new pricing page for the web app in /work/app, in its real look: two directions side by side for me to compare and comment on.",
+			"switchboard_design_kit", func(a map[string]any) error {
+				if r := strings.Trim(strings.TrimPrefix(arg(a, "repo"), "/work/"), "/"); r != "app" {
+					return fmt.Errorf("repo %q", arg(a, "repo"))
+				}
+				return nil
+			})
 	})
 }

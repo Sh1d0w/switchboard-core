@@ -62,6 +62,8 @@ Also: `hover(t)`, `dblclick(t)`, `click(t, {button: "right"})`, `drag(from, to)`
 `select("#sort", "Newest")`, `visible(t)`, `text(t)`, `eval(js)`,
 `screenshot(path, {fullPage: true})`, `goto(url)`. `open(url, {mobile: true})` gives a phone
 (390×844, touch: record with `size: "390x844"`), `{dark: true}` the dark scheme.
+`open(url, {zoom: 2.77})` with `size: "1080x1920"` fills a vertical screen with the phone layout,
+sharp (footage for a vertical video).
 `page.errors` lists the page's exceptions and failed requests: a flow with errors isn't done.
 
 Record it:
