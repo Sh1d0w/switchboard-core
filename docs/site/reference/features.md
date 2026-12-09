@@ -697,9 +697,9 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 ### PLAN-001 · Live plan panel
 
 - **Behaviour:** The open chat's todo list floats beside the transcript: "N of M done", a bar, items with states, the current one highlighted; collapses to a pill; open/collapsed state kept locally.
-- **Acceptance:** edits animate in place, and a narrow screen shows the pill first.
+- **Acceptance:** edits animate in place, and a narrow screen shows the pill first; on the desktop the pill never lies on a message: with no room beside the text it sits at the end of the dock's row (test `planPillNeverLiesOnAMessage`).
 - **API / events / tools:** API: `GET /threads/{id}` (`todos`); events: `todo_update`.
-- **Desktop:** floating card at the top right of the transcript.
+- **Desktop:** floating card at the top right of the transcript; the pill beside the text or, without room there, at the end of the dock's row.
 - **Parity:** Desktop ✅ · Android ☐ · swbctl ◐ (`watch` prints todo changes)
 
 ### PLAN-002 · Team plan fallback
