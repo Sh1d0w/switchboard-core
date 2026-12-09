@@ -427,10 +427,10 @@ func (e *Engine) previewFlags(sbdoc string) []string {
 		"-v", sbdoc + ":/opt/sbdoc:ro"}
 }
 
-// oneLine: text that came out of the render container (what parsed the user's file wrote it), safe
+// plainLine: text that came out of the render container (what parsed the user's file wrote it), safe
 // to show as one line: no control or format characters (escape sequences, marks that turn the
 // text around), white space as spaces.
-func oneLine(s string) string {
+func plainLine(s string) string {
 	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsSpace(r):
@@ -455,7 +455,7 @@ func renderFailure(err error, took time.Duration, ext string) error {
 	}
 	if m := sbdocSaid.FindStringSubmatch(msg); m != nil {
 		said := strings.ReplaceAll(m[1], "document"+ext, "the file")
-		return previewFailure{clip(strings.TrimSpace(oneLine(said)), 200)}
+		return previewFailure{clip(strings.TrimSpace(plainLine(said)), 200)}
 	}
 	if strings.Contains(msg, "executable file not found") || strings.Contains(msg, "Cannot connect to the Docker daemon") {
 		return previewFailure{"the server can't run Docker"}
