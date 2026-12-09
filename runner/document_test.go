@@ -324,6 +324,39 @@ print("slides", ",".join(re.findall(r'<p:sldId id="(\d+)"', x)), "section", ",".
 	if n := fetched.Load(); n != 0 {
 		t.Errorf("LibreOffice fetched %d addresses a document named", n)
 	}
+	// LibreOffice reads the settings sbdoc gives its profile, and takes every one (it writes the
+	// file again as it leaves, without what it doesn't know: the made-up one is the check's check)
+	write("profile.py", `
+import importlib.machinery, importlib.util, os, pathlib, shutil, subprocess, sys
+loader = importlib.machinery.SourceFileLoader("sbdoc", sys.argv[1])
+sb = importlib.util.module_from_spec(importlib.util.spec_from_loader("sbdoc", loader))
+loader.exec_module(sb)
+sb.LO_SETTINGS.append(("/org.openoffice.Office.Common/Security/Scripting", "NoSuchSetting", "1"))
+prof = sb.lo_profile()
+f = os.path.join(prof, "user", "registrymodifications.xcu")
+before = open(f).read()
+subprocess.run(["soffice", "-env:UserInstallation=" + pathlib.Path(prof).as_uri(), "--headless", "--norestore", "--convert-to", "pdf",
+                "--outdir", os.path.join(prof, "out"), "link.html"], capture_output=True, timeout=120)
+after = open(f).read()
+shutil.rmtree(prof)
+print("rewritten" if after != before and after.count("<item") > before.count("<item") else "NOT REWRITTEN")
+for _, name, _ in sb.LO_SETTINGS:
+    print(("kept " if 'oor:name="%s"' % name in after else "DROPPED ") + name)
+`)
+	settings := pyrun("profile.py", sbdoc)
+	has("LibreOffice's settings", settings, "rewritten", "kept MacroSecurityLevel", "kept DisableMacrosExecution", "kept BlockUntrustedRefererLinks",
+		"kept Link", "kept ooInetProxyType", "kept ooInetHTTPProxyName", "kept ooInetHTTPProxyPort", "kept ooInetHTTPSProxyName", "kept ooInetHTTPSProxyPort",
+		"DROPPED NoSuchSetting")
+	if strings.Count(settings, "DROPPED") != 1 || strings.Contains(settings, "NOT REWRITTEN") {
+		t.Errorf("LibreOffice didn't take sbdoc's settings: %s", settings)
+	}
+	// the same Markdown builds the same deck, byte for byte (attach knows a deck it has shown)
+	must("pptx", "deck.md", "-o", "same1.pptx")
+	time.Sleep(2100 * time.Millisecond) // (a zip's times count in 2 s)
+	must("pptx", "deck.md", "-o", "same2.pptx")
+	if mustRead(t, filepath.Join(work, "same1.pptx")) != mustRead(t, filepath.Join(work, "same2.pptx")) {
+		t.Error("the same Markdown built two different decks")
+	}
 	// (2) unpack without end
 	bomb := filepath.Join(work, "bomb.docx")
 	func() {

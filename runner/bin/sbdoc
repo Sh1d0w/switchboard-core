@@ -122,6 +122,8 @@ def run(args, timeout=TIMEOUT, what=None, limit=True):
         if left <= 1:
             raise Fail(f"looking at the document took over {LOOK_BUDGET} s (a very large or damaged file?)")
         timeout = min(timeout, left)
+    if shutil.which("timeout"):  # (should sbdoc itself be killed outright, the command still ends: a minute after its time)
+        args = ["timeout", "-k", "5", str(int(timeout) + 60)] + list(args)
     p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
                          start_new_session=True, preexec_fn=_limits if limit else None)
     try:
@@ -136,7 +138,7 @@ def run(args, timeout=TIMEOUT, what=None, limit=True):
         except Exception:
             pass
         if isinstance(e, subprocess.TimeoutExpired):
-            raise Fail(f"{what or args[0]} took over {int(timeout)} s (a very large or damaged file?)")
+            raise Fail(f"{what or 'the conversion'} took over {int(timeout)} s (a very large or damaged file?)")
         raise
     finally:
         try:  # (helpers that outlived the command: LibreOffice's and Chromium's children)
@@ -1965,7 +1967,7 @@ class Deck:
                 f'<p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>{paras}</p:txBody></p:sp></p:spTree></p:cSld>'
                 f'<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>')
 
-    def save(self, out, title):
+    def save(self, out, title, when):
         def relxml(items):
             r = "".join(f'<Relationship Id="{i}" Type="{RELNS}/{t}" Target="{esc(tg)}"' + (' TargetMode="External"' if ext else "") + "/>"
                         for i, t, tg, ext in items)
@@ -2027,7 +2029,9 @@ class Deck:
         files["ppt/presProps.xml"] = XMLDECL + f'<p:presentationPr {NS}/>'
         files["ppt/viewProps.xml"] = XMLDECL + f'<p:viewPr {NS}><p:gridSpacing cx="76200" cy="76200"/></p:viewPr>'
         files["ppt/tableStyles.xml"] = XMLDECL + '<a:tblStyleLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>'
-        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        # (the source's time, not now: the same Markdown builds the same file, byte for byte, so a deck built
+        # again unchanged is one attach has already shown)
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
         files["docProps/core.xml"] = (XMLDECL + '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
                                       'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" '
                                       'xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
@@ -2040,16 +2044,20 @@ class Deck:
                                        ("rId2", "metadata/core-properties", "docProps/core.xml", False),
                                        ("rId3", "extended-properties", "docProps/app.xml", False)]).replace(
             f"{RELNS}/metadata/core-properties", "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties")
-        write_zip(out, [("[Content_Types].xml", ctypes)] + sorted(files.items()))
+        write_zip(out, [("[Content_Types].xml", ctypes)] + sorted(files.items()), when)
 
 
-def write_zip(out, entries):
+def write_zip(out, entries, when):
     ensure(os.path.dirname(os.path.abspath(out)))
     tmp = out + ".sbdoc-tmp"
+    stamp = max(time.gmtime(when)[:6], (1980, 1, 1, 0, 0, 0))
     try:
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
             for n, data in entries:
-                z.writestr(n, data.encode("utf-8") if isinstance(data, str) else data)
+                zi = zipfile.ZipInfo(n, date_time=stamp)
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zi.external_attr = 0o644 << 16
+                z.writestr(zi, data.encode("utf-8") if isinstance(data, str) else data)
         os.replace(tmp, out)
     finally:
         if os.path.exists(tmp):
@@ -2120,7 +2128,7 @@ def md_to_pptx(src, out, theme="light", accent=None, font="Calibri", ratio="16:9
     for i, s in enumerate(slides, 1):
         deck.add(s, i)
     title = plain(next((s["title"] for s in slides if s["title"]), os.path.splitext(name(src))[0]))
-    deck.save(out, title)
+    deck.save(out, title, os.path.getmtime(src))
     return len(slides), deck.warnings
 
 
