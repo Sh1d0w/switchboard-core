@@ -177,7 +177,34 @@ func buildStamped(t *testing.T, version string, flags ...string) string {
 	files := map[string]string{
 		"go.mod":                "module example.com/sw\n\ngo 1.22\n",
 		"internal/core/core.go": "package core\n\nvar Build = \"dev\"\n",
-		"main.go":               "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/sw/internal/core\"\n)\n\nfunc main() { fmt.Println(core.Build) }\n",
+		// it prints its version, and installs itself as swbctl install-self does (setup-host.sh)
+		"main.go": `package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"example.com/sw/internal/core"
+)
+
+func main() {
+	if len(os.Args) > 2 && os.Args[1] == "install-self" {
+		self, _ := os.Executable()
+		b, _ := os.ReadFile(self)
+		dst := os.Args[2]
+		os.WriteFile(dst+".new", b, 0o755)
+		os.Rename(dst+".new", dst)
+		os.Remove(dst + ".sig")
+		if len(os.Args) > 3 && strings.HasPrefix(os.Args[3], "--sig=") {
+			sig, _ := os.ReadFile(strings.TrimPrefix(os.Args[3], "--sig="))
+			os.WriteFile(dst+".sig", sig, 0o644)
+		}
+		return
+	}
+	fmt.Println(core.Build)
+}
+`,
 	}
 	for n, b := range files {
 		os.MkdirAll(filepath.Join(src, filepath.Dir(n)), 0o755)

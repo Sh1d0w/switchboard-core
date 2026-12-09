@@ -33,6 +33,10 @@ const fakeSwbctl = `#!/bin/sh
 case "$1 $2" in
   "version --compare") case "$3" in 9.*) echo newer ;; *) echo older ;; esac ;;
   "version ") echo 0.2.0 ;;
+  "install-self "*)
+    printf '%s\n' "$*" >> "$SB_FAKE/install-self.log"
+    cp "$0" "$2.new" && mv "$2.new" "$2" || exit 1
+    case "${3:-}" in --sig=*) cp "${3#--sig=}" "$2.sig" ;; *) rm -f "$2.sig" ;; esac ;;
   *) exit 1 ;;
 esac
 `

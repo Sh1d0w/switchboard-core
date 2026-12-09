@@ -223,6 +223,9 @@ swbctl network check [serve's network flags]        whether serve would start wi
                                                        computer that runs this file; --force: replace
                                                        it even when it can't tell whether a server or
                                                        machine runs this file`, selfUpdateEntry},
+		{"install-self", "Releases and updates", `swbctl install-self <file> [--sig F]               put this swbctl at <file>, the one there kept as
+                                                       <file>.old, with its release signature F beside
+                                                       it (how the setup installs a server's swbctl)`, installSelfEntry},
 		{"release", "Releases and updates", `swbctl release fetch [--arch A] [--version V|latest] [--from DIR] [--json]
                                                      download a signed release's swbctl into the cache
                                                        (~/.cache/switchboard/releases) and check it

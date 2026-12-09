@@ -357,15 +357,18 @@ if [ "$MODE" = server ]; then
   if [ "$HAVE" != none ] && [ "$("$HERE/swbctl" version --compare "$HAVE" "$NEW" 2>/dev/null)" = newer ]; then
     INSTALLED="$HAVE (newer than this swbctl's $NEW, so kept)"
   else
-    install -m 755 "$HERE/swbctl" "$HOME/.local/bin/swbctl.new" || fail install "Couldn't install swbctl."
-    mv "$HOME/.local/bin/swbctl.new" "$HOME/.local/bin/swbctl" || fail install "Couldn't install swbctl."
-    # its release's manifest and signature, which the server serves its machines (a machine
-    # that isn't a development build follows only a signed release); none: a stale one goes
-    if [ -f "$HERE/swbctl.sig" ]; then
-      install -m 644 "$HERE/swbctl.sig" "$HOME/.local/bin/swbctl.sig.new" || fail install "Couldn't install swbctl.sig."
-      mv "$HOME/.local/bin/swbctl.sig.new" "$HOME/.local/bin/swbctl.sig" || fail install "Couldn't install swbctl.sig."
-    else
-      rm -f "$HOME/.local/bin/swbctl.sig"
+    # swbctl installs itself, as every update does: copied beside the installed one while hashed,
+    # renamed over it, the build there before kept as swbctl.old, one update of the file at a
+    # time (its lock), with its release's manifest and signature beside it, which the server
+    # serves its machines (a machine that isn't a development build follows only a signed
+    # release); none: a stale one goes
+    SIGARG=""
+    [ ! -f "$HERE/swbctl.sig" ] || SIGARG="--sig=$HERE/swbctl.sig"
+    if ! OUT="$("$HERE/swbctl" install-self "$HOME/.local/bin/swbctl" ${SIGARG:+"$SIGARG"} 2>&1)"; then
+      case "$OUT" in
+        *'unknown command "install-self"'*) fail install "This swbctl ($NEW) is too old to install itself (swbctl install-self): use a newer one." ;;
+      esac
+      fail install "Couldn't install swbctl: $(printf '%s\n' "$OUT" | tail -n 1)"
     fi
     INSTALLED="$NEW"
   fi

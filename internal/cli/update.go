@@ -423,3 +423,66 @@ func waitForVersion(ctx context.Context, version string) error {
 	}
 	return fmt.Errorf("the server at %s didn't come back within %s: see its log (journalctl --user -u %s)", base, serverWait, hostsvc.ServerUnit)
 }
+
+// installSelfEntry is `swbctl install-self <file> [--sig F]`: this swbctl put in place of the
+// program at file (a server's ~/.local/bin/swbctl) the way every update is (release.Install):
+// copied beside it while hashed, renamed over it, with its release's signature F beside it (none:
+// a stale one goes), and the build there before kept as <file>.old with its own signature; one
+// update of the file at a time (its lock). setup-host.sh installs a server's swbctl this way
+// (review S8), never by copying over it.
+func installSelfEntry(ctx context.Context, env *Env, args []string) error {
+	fs := flag.NewFlagSet("install-self", flag.ContinueOnError)
+	sigPath := fs.String("sig", "", "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || pos[0] == "" {
+		return usagef("usage: swbctl install-self <file> [--sig SWBCTL.SIG]")
+	}
+	self, err := selfPath()
+	if err != nil {
+		return err
+	}
+	dst, err := filepath.Abs(pos[0])
+	if err != nil {
+		return err
+	}
+	if a, err := filepath.EvalSymlinks(dst); err == nil {
+		if a == self {
+			return fmt.Errorf("%s is this swbctl itself", dst)
+		}
+		dst = a
+	}
+	sum, size, err := release.FileSHA256(self)
+	if err != nil {
+		return err
+	}
+	var sig []byte
+	if *sigPath != "" {
+		f, err := os.Open(*sigPath)
+		if err != nil {
+			return err
+		}
+		sig, err = io.ReadAll(io.LimitReader(f, release.MaxUpdateSig+1))
+		f.Close()
+		if err != nil {
+			return err
+		}
+		if len(sig) > release.MaxUpdateSig {
+			return fmt.Errorf("%s is over %d KB: not a release's manifest and signature", *sigPath, release.MaxUpdateSig>>10)
+		}
+		// it must vouch for these very bytes: a server serves it to its machines as this build's
+		if _, err := release.CheckSigned(sum, size, runtime.GOARCH, sig); err != nil {
+			return fmt.Errorf("%s isn't this swbctl's release signature: %v", *sigPath, err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	if err := release.Install(self, dst, sum, size, sig, nil); err != nil {
+		return err
+	}
+	fmt.Fprintf(env.Stdout, "installed swbctl %s as %s\n", core.Build, dst)
+	return nil
+}

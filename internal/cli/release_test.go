@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -586,5 +587,79 @@ func TestReleaseVerifyUpdateSig(t *testing.T) {
 		if code, _, errs := runMain(t, "release", "verify", "--update-sig", us, f); code == 0 {
 			t.Errorf("%s passed: %q", f, errs)
 		}
+	}
+}
+
+// Review S8: `swbctl install-self <file>` (what setup-host.sh runs) puts this swbctl at file as
+// every update does: the build there kept as .old with its signature, the release's signature
+// beside the new one only when it vouches for it, one update of the file at a time.
+func TestInstallSelf(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("flock")
+	}
+	priv := throwawayKey(t)
+	rel := makeReleaseDir(t, priv, "0.2.0")
+	self := filepath.Join(rel, release.BinaryAsset(runtime.GOARCH))
+	oldSelf := selfPath
+	selfPath = func() (string, error) { return self, nil }
+	t.Cleanup(func() { selfPath = oldSelf })
+	mb, _ := os.ReadFile(filepath.Join(rel, "manifest.json"))
+	ms, _ := os.ReadFile(filepath.Join(rel, "manifest.json.sig"))
+	sigFile := filepath.Join(t.TempDir(), "swbctl.sig")
+	os.WriteFile(sigFile, release.MarshalUpdateSig(mb, ms), 0o644)
+	want, _ := os.ReadFile(self)
+
+	dst := filepath.Join(t.TempDir(), "bin", "swbctl")
+	os.MkdirAll(filepath.Dir(dst), 0o755)
+	os.WriteFile(dst, []byte("old build"), 0o755)
+	os.WriteFile(dst+".sig", []byte("old sig"), 0o644)
+	if code, out, errs := runMain(t, "install-self", dst, "--sig", sigFile); code != 0 || !strings.Contains(out, "as "+dst) {
+		t.Fatalf("%d %q %q", code, out, errs)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != string(want) {
+		t.Errorf("installed %q", b)
+	}
+	if b, _ := os.ReadFile(dst + ".sig"); string(b) != string(release.MarshalUpdateSig(mb, ms)) {
+		t.Errorf("swbctl.sig %q", b)
+	}
+	if b, _ := os.ReadFile(dst + ".old"); string(b) != "old build" {
+		t.Errorf("the build before isn't kept as .old: %q", b)
+	}
+	if b, _ := os.ReadFile(dst + ".old.sig"); string(b) != "old sig" {
+		t.Errorf("its signature isn't kept as .old.sig: %q", b)
+	}
+	// without --sig, a stale signature goes; a signature that isn't this build's is refused
+	os.WriteFile(dst, []byte("other build"), 0o755)
+	if code, _, errs := runMain(t, "install-self", dst); code != 0 {
+		t.Fatalf("without --sig: %d %q", code, errs)
+	}
+	if _, err := os.Stat(dst + ".sig"); err == nil {
+		t.Error("a stale swbctl.sig was left beside it")
+	}
+	other := makeReleaseDir(t, priv, "0.2.1")
+	ob, _ := os.ReadFile(filepath.Join(other, "manifest.json"))
+	os2, _ := os.ReadFile(filepath.Join(other, "manifest.json.sig"))
+	os.WriteFile(sigFile, release.MarshalUpdateSig(ob, os2), 0o644)
+	os.WriteFile(dst, []byte("other build"), 0o755)
+	if code, _, errs := runMain(t, "install-self", dst, "--sig="+sigFile); code == 0 || !strings.Contains(errs, "isn't this swbctl's release signature") {
+		t.Errorf("another release's signature: %d %q", code, errs)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "other build" {
+		t.Errorf("replaced with a signature that doesn't vouch for it: %q", b)
+	}
+	// one update of the file at a time: refused while another holds its lock
+	lock, err := os.OpenFile(dst+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := runMain(t, "install-self", dst); code == 0 || !strings.Contains(errs, "another update of this swbctl is running") {
+		t.Errorf("beside another update: %d %q", code, errs)
+	}
+	if code, _, _ := runMain(t, "install-self"); code != ExitUsage {
+		t.Errorf("no file: %d", code)
 	}
 }
