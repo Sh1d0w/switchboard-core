@@ -2310,6 +2310,20 @@ func (s *Store) Artifact(id string, version int) (*Artifact, error) {
 	return &a, err
 }
 
+// ArtifactInfo is an artifact without its content: where it belongs, its kind, title and
+// current version.
+func (s *Store) ArtifactInfo(id string) (*Artifact, error) {
+	var a Artifact
+	err := s.db.QueryRow(`SELECT id,project_id,thread_id,kind,title,version,created,updated FROM artifacts WHERE id=?`, id).
+		Scan(&a.ID, &a.ProjectID, &a.ThreadID, &a.Kind, &a.Title, &a.Version, &a.Created, &a.Updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
 // ---------- blobs ----------
 
 type Blob struct {

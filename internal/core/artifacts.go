@@ -20,9 +20,11 @@ const (
 	maxUserDelete  = 1000 // ids per delete from the app (a page of the browser)
 )
 
-// ArtifactLink is how agents (and their messages) refer to an artifact.
+// ArtifactLink is how agents (and their messages) refer to an artifact: the title on one line,
+// brackets as parentheses, at most 120 characters (the apps' "#" writes the same), so that a
+// link is always one artifactLinkRe finds; the id when it has no title.
 func ArtifactLink(a *store.Artifact) string {
-	title := strings.NewReplacer("[", "(", "]", ")", "\n", " ").Replace(a.Title)
+	title := clip(strings.Join(strings.Fields(strings.NewReplacer("[", "(", "]", ")").Replace(a.Title)), " "), 120)
 	if title == "" {
 		title = a.ID
 	}
@@ -39,7 +41,8 @@ const maxArtifactRefs = 10 // artifacts a message's note names at most
 // artifactRefNote is what the agent reads, under the user's message, about the artifacts it
 // links: each one of this project that exists, once, in the order linked, by the server's own
 // title, kind and version (the title in the link is the one the user saw), and that it reads
-// them with artifact_read. "" when it links none. Another project's artifact, or one that is
+// them with artifact_read. The title and the kind are an agent's words (artifact_create takes
+// any): each is flattened to one quoted line, so neither can pose as Switchboard's. "" when it links none. Another project's artifact, or one that is
 // gone, isn't named. The transcript keeps the message as typed.
 func (e *Engine) artifactRefNote(projectID, text string) string {
 	if !strings.Contains(strings.ToLower(text), "](artifact:") {
@@ -58,7 +61,7 @@ func (e *Engine) artifactRefNote(projectID, text string) string {
 			more = true
 			break
 		}
-		a, err := e.st.Artifact(id, 0)
+		a, err := e.st.ArtifactInfo(id) // (not its content: a message may link many)
 		if err != nil || a.ProjectID != projectID {
 			continue
 		}
@@ -66,7 +69,7 @@ func (e *Engine) artifactRefNote(projectID, text string) string {
 			more = true
 			break
 		}
-		lines = append(lines, fmt.Sprintf("- %q: id %s, kind %s, version %d", stateLine(a.Title, 120), a.ID, a.Kind, a.Version))
+		lines = append(lines, fmt.Sprintf("- %q: id %s, kind %q, version %d", stateLine(a.Title, 120), a.ID, stateLine(a.Kind, 24), a.Version))
 	}
 	if len(lines) == 0 {
 		return ""
