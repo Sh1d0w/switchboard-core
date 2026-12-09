@@ -444,104 +444,126 @@ func TestOpenQuestionReminderPRPermission(t *testing.T) {
 // The turn that read the user's message ends with a question asked before it still open:
 // Switchboard asks once to close what the message settled. Not for a question asked after
 // the message, one only its card can answer (a rule, a pull request permission), a message
-// an earlier turn read, nor while a new turn is coming.
+// an earlier turn read, nor while a new turn is coming. (Each case on a tree of its own,
+// checked before anything wakes a chat: a wake starts it in the background, and that start
+// fails here, which sets its status and tells its coordinator.)
 func TestQuestionsLeftOpenAtTurnEnd(t *testing.T) {
-	defer func(d time.Duration) { todoEndSettle = d }(todoEndSettle)
-	todoEndSettle = 10 * time.Millisecond
-	d := newDoneTree(t)
-	e := d.e
-	mails := func(th *store.Thread) []store.Mail {
+	type env struct {
+		d    *doneTree
+		e    *Engine
+		own  string // the helper's question, asked before the user's message
+		rule *store.InboxItem
+		pr   *store.InboxItem
+	}
+	mails := func(e *Engine, th *store.Thread) []store.Mail {
 		ms, _ := e.st.TakeMail(th.ID, 50, false)
 		return ms
 	}
-	turn := func(th *store.Thread) { e.Emit(th.ProjectID, th.ID, "run_started", map[string]any{}, false) }
-	user := func(th *store.Thread, text string) {
+	turn := func(e *Engine, th *store.Thread) { e.Emit(th.ProjectID, th.ID, "run_started", map[string]any{}, false) }
+	user := func(e *Engine, th *store.Thread, text string) {
 		time.Sleep(2 * time.Millisecond) // (a question asked before it is older by the clock too)
 		e.Emit(th.ProjectID, th.ID, "user_message", map[string]string{"text": text}, false)
 		time.Sleep(2 * time.Millisecond)
 	}
-	th := func(x *store.Thread) *store.Thread { c, _ := e.st.Thread(x.ID); return c }
+	fresh := func(e *Engine, x *store.Thread) *store.Thread { c, _ := e.st.Thread(x.ID); return c }
+	setup := func() *env {
+		d := newDoneTree(t)
+		x := &env{d: d, e: d.e, own: ask(t, d.e, d.helper, "Postgres?")}
+		x.rule = &store.InboxItem{ProjectID: d.p.ID, ThreadID: d.helper.ID, Kind: "question", Body: "Keep this rule?", Ask: json.RawMessage(`{"kind":"choice","rule":"- x"}`)}
+		x.pr = &store.InboxItem{ProjectID: d.p.ID, ThreadID: d.helper.ID, Kind: "question", Body: "Merge app#3?",
+			Ask: json.RawMessage(`{"kind":"confirm","pull_request":{"repo":"app","number":3,"action":"merge"}}`)}
+		_ = x.e.st.PutInbox(x.rule)
+		_ = x.e.st.PutInbox(x.pr)
+		return x
+	}
 
-	// No message of the user's yet: nothing.
-	own := ask(t, e, d.helper, "Postgres?")
-	turn(d.helper)
-	if e.questionsLeftOpen(th(d.helper), "end_turn") {
-		t.Fatal("asked without a message of the user's")
-	}
-	rule := &store.InboxItem{ProjectID: d.p.ID, ThreadID: d.helper.ID, Kind: "question", Body: "Keep this rule?", Ask: json.RawMessage(`{"kind":"choice","rule":"- x"}`)}
-	_ = e.st.PutInbox(rule)
-	pr := &store.InboxItem{ProjectID: d.p.ID, ThreadID: d.helper.ID, Kind: "question", Body: "Merge app#3?",
-		Ask: json.RawMessage(`{"kind":"confirm","pull_request":{"repo":"app","number":3,"action":"merge"}}`)}
-	_ = e.st.PutInbox(pr)
-
-	user(d.helper, "go with Postgres")
-	turn(d.helper)
-	later := ask(t, e, d.helper, "Which port?") // (asked in this turn, after the message)
-	// A turn that didn't end normally: nothing.
-	if e.questionsLeftOpen(th(d.helper), "cancelled") {
-		t.Fatal("asked after a cancelled turn")
-	}
-	if !e.questionsLeftOpen(th(d.helper), "end_turn") {
-		t.Fatal("not asked")
-	}
-	ms := mails(d.helper)
-	if len(ms) != 1 || ms[0].Kind != "system" || !strings.Contains(ms[0].Body, own+`: "Postgres?" (yours)`) || !strings.Contains(ms[0].Body, "switchboard_close_question") ||
-		!strings.Contains(ms[0].Body, "leave it open") {
-		t.Fatalf("mail: %+v", ms)
-	}
-	for _, id := range []string{later, rule.ID, pr.ID} {
-		if strings.Contains(ms[0].Body, id) {
-			t.Errorf("named %s: %q", id, ms[0].Body)
+	t.Run("agent", func(t *testing.T) {
+		x := setup()
+		e, h := x.e, x.d.helper
+		turn(e, h)
+		if e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatal("asked without a message of the user's")
 		}
-	}
-	// Once per message: the turn the note starts, and the next ones, aren't asked again. The
-	// turn the note alone started counts as the user's (an agent isn't archived after it, nor
-	// reported as having ended silently); one that other mail started doesn't.
-	if e.questionNoteTurn(d.helper.ID) {
-		t.Fatal("a turn the note didn't start counts as its")
-	}
-	e.Emit(d.helper.ProjectID, d.helper.ID, "run_started", map[string]any{"mail_ids": []int64{ms[0].ID}}, false)
-	if !e.questionNoteTurn(d.helper.ID) {
-		t.Fatal("the note's turn doesn't count as the user's")
-	}
-	if e.questionsLeftOpen(th(d.helper), "end_turn") {
-		t.Fatal("asked twice for one message")
-	}
-	e.Emit(d.helper.ProjectID, d.helper.ID, "run_started", map[string]any{"mail_ids": []int64{ms[0].ID, ms[0].ID + 1}}, false)
-	if e.questionNoteTurn(d.helper.ID) {
-		t.Fatal("a turn with other mail counts as the note's")
-	}
-	turn(d.helper)
-	if e.questionsLeftOpen(th(d.helper), "end_turn") {
-		t.Fatal("asked for a message an earlier turn read")
-	}
+		user(e, h, "go with Postgres")
+		turn(e, h)
+		later := ask(t, e, h, "Which port?") // (asked in this turn, after the message)
+		if e.questionsLeftOpen(fresh(e, h), "cancelled") {
+			t.Fatal("asked after a cancelled turn")
+		}
+		if !e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatal("not asked")
+		}
+		ms := mails(e, h)
+		if len(ms) != 1 || ms[0].Kind != "system" || !strings.Contains(ms[0].Body, x.own+`: "Postgres?" (yours)`) ||
+			!strings.Contains(ms[0].Body, "switchboard_close_question") || !strings.Contains(ms[0].Body, "leave it open") {
+			t.Fatalf("mail: %+v", ms)
+		}
+		for _, id := range []string{later, x.rule.ID, x.pr.ID} {
+			if strings.Contains(ms[0].Body, id) {
+				t.Errorf("named %s: %q", id, ms[0].Body)
+			}
+		}
+		// The turn the note alone started counts as the user's (an agent isn't archived
+		// after it, nor reported as having ended silently); one other mail started doesn't.
+		if e.questionNoteTurn(h.ID) {
+			t.Fatal("a turn the note didn't start counts as its")
+		}
+		e.Emit(h.ProjectID, h.ID, "run_started", map[string]any{"mail_ids": []int64{ms[0].ID}}, false)
+		if !e.questionNoteTurn(h.ID) {
+			t.Fatal("the note's turn doesn't count as the user's")
+		}
+		e.Emit(h.ProjectID, h.ID, "run_started", map[string]any{"mail_ids": []int64{ms[0].ID, ms[0].ID + 1}}, false)
+		if e.questionNoteTurn(h.ID) {
+			t.Fatal("a turn with other mail counts as the note's")
+		}
+	})
 
-	// The coordinator, for its agents' questions; not while more mail waits.
-	user(d.main, "postgres for the helper")
-	turn(d.main)
-	_ = e.st.PutMail(&store.Mail{ThreadID: d.main.ID, FromThread: d.sibl.ID, Kind: "agent", Body: "done"})
-	if e.questionsLeftOpen(th(d.main), "end_turn") {
-		t.Fatal("asked with a turn coming anyway")
-	}
-	mails(d.main)
-	if !e.questionsLeftOpen(th(d.main), "end_turn") {
-		t.Fatal("coordinator not asked")
-	}
-	ms = mails(d.main)
-	if len(ms) != 1 || !strings.Contains(ms[0].Body, own) || !strings.Contains(ms[0].Body, "your agent "+e.agentLabel(d.helper.ID)+"'s") {
-		t.Fatalf("coordinator mail: %+v", ms)
-	}
+	t.Run("once per message", func(t *testing.T) {
+		x := setup()
+		e, h := x.e, x.d.helper
+		user(e, h, "go with Postgres")
+		turn(e, h)
+		evs, _ := e.st.RecentEvents(h.ID, []string{"user_message"}, 1)
+		e.questionEndAsked.Store(h.ID, questionAsk{msg: evs[0].ID, mail: -1})
+		if e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatal("asked twice for one message")
+		}
+		e.questionEndAsked.Delete(h.ID)
+		turn(e, h) // (a later turn, started by something else)
+		if e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatal("asked for a message an earlier turn read")
+		}
+	})
 
-	// Closed meanwhile: nothing to ask.
-	if _, err := e.closeQuestion(d.helper, own, ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.closeQuestion(d.helper, later, ""); err != nil {
-		t.Fatal(err)
-	}
-	user(d.helper, "thanks")
-	turn(d.helper)
-	if e.questionsLeftOpen(th(d.helper), "end_turn") {
-		t.Fatalf("asked with only card-only questions open: %+v", mails(d.helper))
-	}
+	t.Run("coordinator", func(t *testing.T) {
+		x := setup()
+		e, m := x.e, x.d.main
+		user(e, m, "postgres for the helper")
+		turn(e, m)
+		_ = e.st.PutMail(&store.Mail{ThreadID: m.ID, FromThread: x.d.sibl.ID, Kind: "agent", Body: "done"})
+		if e.questionsLeftOpen(fresh(e, m), "end_turn") {
+			t.Fatal("asked with a turn coming anyway")
+		}
+		mails(e, m)
+		if !e.questionsLeftOpen(fresh(e, m), "end_turn") {
+			t.Fatal("coordinator not asked")
+		}
+		ms := mails(e, m)
+		if len(ms) != 1 || !strings.Contains(ms[0].Body, x.own) || !strings.Contains(ms[0].Body, "your agent "+e.agentLabel(x.d.helper.ID)+"'s") {
+			t.Fatalf("coordinator mail: %+v", ms)
+		}
+	})
+
+	t.Run("only card questions left", func(t *testing.T) {
+		x := setup()
+		e, h := x.e, x.d.helper
+		if _, err := e.closeQuestion(h, x.own, ""); err != nil {
+			t.Fatal(err)
+		}
+		user(e, h, "thanks")
+		turn(e, h)
+		if e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatalf("asked with only card-only questions open: %+v", mails(e, h))
+		}
+	})
 }
