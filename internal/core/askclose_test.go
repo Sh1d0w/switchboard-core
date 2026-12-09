@@ -618,6 +618,24 @@ func TestQuestionsLeftOpenAtTurnEnd(t *testing.T) {
 		}
 	})
 
+	t.Run("closed one in the turn", func(t *testing.T) {
+		x := setup()
+		e, h := x.e, x.d.helper
+		other := ask(t, e, h, "Which port?")
+		user(e, h, "go with Postgres")
+		turn(e, h)
+		if _, err := e.closeQuestion(h, x.own, "answered in chat"); err != nil { // (it read the reminder)
+			t.Fatal(err)
+		}
+		if e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatalf("asked about %s, which it left open on purpose: %+v", other, mails(e, h))
+		}
+		turn(e, h) // (nor at a later turn's end)
+		if e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatal("asked at a later turn's end")
+		}
+	})
+
 	t.Run("only card questions left", func(t *testing.T) {
 		x := setup()
 		e, h := x.e, x.d.helper
@@ -634,7 +652,9 @@ func TestQuestionsLeftOpenAtTurnEnd(t *testing.T) {
 
 // Over the control socket, as a runner's turn ends: the note goes out after the turn that read
 // the user's message, and the turn it starts counts as the user's, so the agent's coordinator
-// isn't told it ended without reporting.
+// isn't told it ended without reporting. What the agent writes in the note's turn never
+// reaches the user: it is neither stored nor sent to the apps (a small model told to write
+// nothing more still repeated itself there).
 func TestTurnEndQuestionNoteOverCtl(t *testing.T) {
 	a, _, post, _ := interruptSetup(t) // (the agent is in a turn)
 	e := a.e
@@ -657,6 +677,7 @@ func TestTurnEndQuestionNoteOverCtl(t *testing.T) {
 		return ms[0]
 	}
 	start("user")
+	post("assistant_text", `{"message_id":"m1","text":"Postgres it is."}`)
 	post("run_finished", `{"stop_reason":"end_turn"}`) // (it answered, and left the question open)
 	eventually(t, "the turn-end note", func() bool {
 		n, _ := e.st.StartingMail(h.ID)
@@ -666,11 +687,40 @@ func TestTurnEndQuestionNoteOverCtl(t *testing.T) {
 	if !strings.Contains(note.Body, q+`: "Postgres?" (yours)`) {
 		t.Fatalf("note: %q", note.Body)
 	}
+	sub := e.hub.Subscribe("")
+	defer e.hub.Unsubscribe(sub)
+	post("assistant_delta", `{"message_id":"m2","text":"The question"}`)
+	post("assistant_text", `{"message_id":"m2","text":"The question stays open."}`)
 	if _, err := e.closeQuestion(h, q, "answered in chat"); err != nil {
 		t.Fatal(err)
 	}
 	post("run_finished", `{"stop_reason":"end_turn"}`)
 	drainBackground(t, e)
+	for more := true; more; {
+		select {
+		case ev := <-sub.C:
+			if ev.Type == "assistant_delta" || ev.Type == "assistant_text" {
+				t.Errorf("the note's turn's words were sent to the apps: %s %s", ev.Type, ev.Payload)
+			}
+		case <-time.After(50 * time.Millisecond):
+			more = false
+		}
+	}
+	texts, _ := e.st.RecentEvents(h.ID, []string{"assistant_text"}, 10)
+	if len(texts) == 0 || !strings.Contains(string(texts[len(texts)-1].Payload), "Postgres it is.") {
+		t.Errorf("the user's turn's answer isn't the chat's last text: %+v", texts)
+	}
+	for _, ev := range texts {
+		if strings.Contains(string(ev.Payload), "stays open") {
+			t.Errorf("the note's turn's words were stored: %s", ev.Payload)
+		}
+	}
+	// the next turn's words are shown again
+	post("run_started", `{"mail_ids":[]}`)
+	post("assistant_text", `{"message_id":"m3","text":"Back at work."}`)
+	if texts, _ := e.st.RecentEvents(h.ID, []string{"assistant_text"}, 1); len(texts) != 1 || !strings.Contains(string(texts[0].Payload), "Back at work.") {
+		t.Errorf("a later turn's words aren't stored: %+v", texts)
+	}
 	if n, _ := e.st.PendingMail(h.ID); n != 0 {
 		t.Errorf("asked again after the note's turn: %d waiting", n)
 	}

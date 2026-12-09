@@ -53,7 +53,8 @@ func (e *Engine) closeQuestion(t *store.Thread, id, reason string) (string, erro
 		return "", err
 	}
 	e.Emit("", "", "inbox_resolved", map[string]string{"id": it.ID}, true)
-	if owner != t { // the agent that asked is told (with its next messages; it doesn't start a turn)
+	e.questionClosed.Store(t.ID, it.Answered) // (it read the reminder: questionsLeftOpen)
+	if owner != t {                           // the agent that asked is told (with its next messages; it doesn't start a turn)
 		why := ""
 		if r := strings.TrimSpace(reason); r != "" {
 			why = " (" + cut(r, 200) + ")"
@@ -212,6 +213,12 @@ func (e *Engine) questionsLeftOpen(t *store.Thread, stopReason string) bool {
 		}
 		t = cur
 	}
+	if v, ok := e.questionClosed.Load(t.ID); ok && v.(int64) >= max(msg.TS, starts[len(starts)-1].TS) {
+		// It closed a question in this turn, after the user's message: it read the reminder,
+		// and what it left open it left on purpose.
+		e.questionEndAsked.Store(t.ID, questionAsk{msg: msg.ID})
+		return false
+	}
 	if n, _ := e.st.PendingMail(t.ID); n > 0 || working(t) || e.busy(t.ID) {
 		// Another turn comes first, or is under way. Its mail isn't the user's (userMailComing
 		// above), so nothing in it reminds of the questions: its end checks for this message.
@@ -241,7 +248,7 @@ func (e *Engine) questionsLeftOpen(t *store.Thread, stopReason string) bool {
 	body := "[Switchboard] The user wrote to you while these questions to them were open, and they're still open: their cards wait in the user's Needs you: " +
 		strings.Join(lines, "; ") + ". If the user's message answered one or made it moot, close it now: switchboard_close_question with its id, one call each " +
 		"(a question of one of your agents: then tell that agent the answer with switchboard_send_message). If it didn't, leave it open. " +
-		"Either way, that's all: don't repeat or add to your answer, and write nothing more to the user."
+		"Either way, that's all: don't repeat or add to your answer, and write nothing more to the user (nothing you write in this turn is shown to them)."
 	m := &store.Mail{ThreadID: t.ID, FromThread: "system", Kind: "system", Body: body} // ("system": a context clear drops it)
 	if err := e.st.PutMail(m); err != nil {
 		return false
@@ -258,15 +265,31 @@ type questionAsk struct {
 	waits     bool
 }
 
+// questionNoteMail: these mails, a turn's own, are the turn-end note alone.
+func (e *Engine) questionNoteMail(threadID string, mailIDs []int64) bool {
+	v, ok := e.questionEndAsked.Load(threadID)
+	if !ok {
+		return false
+	}
+	mail := v.(questionAsk).mail
+	return mail != 0 && len(mailIDs) == 1 && mailIDs[0] == mail
+}
+
+// inNoteTurn: the turn under way is the one the turn-end note about the user's open questions
+// alone started. Its words aren't for the user (ctl.go drops them): a small model told to
+// write nothing more still said again that the question was open, under the answer it had
+// just given.
+func (rt *threadRT) inNoteTurn() bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.noteTurn
+}
+
 // questionNoteTurn: the turn that just ended was the one the turn-end note alone started. It
 // belongs with the user's turn before it: an agent the user is talking to isn't filed back
 // into the archive after it (backToArchive), nor reported to its coordinator as having ended
 // without a word (endedSilently), any more than after the user's own turn.
 func (e *Engine) questionNoteTurn(threadID string) bool {
-	v, ok := e.questionEndAsked.Load(threadID)
-	if !ok {
-		return false
-	}
 	evs, _ := e.st.RecentEvents(threadID, []string{"run_started"}, 1)
 	if len(evs) == 0 {
 		return false
@@ -275,6 +298,5 @@ func (e *Engine) questionNoteTurn(threadID string) bool {
 		MailIDs []int64 `json:"mail_ids"`
 	}
 	_ = json.Unmarshal(evs[0].Payload, &p)
-	mail := v.(questionAsk).mail
-	return mail != 0 && len(p.MailIDs) == 1 && p.MailIDs[0] == mail
+	return e.questionNoteMail(threadID, p.MailIDs)
 }

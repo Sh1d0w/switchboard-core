@@ -217,6 +217,12 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			if e.replayedCall(rt, t, ev.Type, ev.Payload) { // (history OpenCode sent again: replayed.go)
 				continue
 			}
+			if (ev.Type == "assistant_delta" || ev.Type == "assistant_text") && rt.inNoteTurn() {
+				// The turn the note about the user's open questions started (askclose.go) is for
+				// closing them, and the user has their answer already: what the agent writes in
+				// it stays in its own context, and is neither stored nor sent to the apps.
+				continue
+			}
 			var run struct {
 				Compact bool `json:"compact"` // the runner's compaction turn (contextactions.go)
 			}
@@ -261,6 +267,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				rt.interrupting, rt.handed = false, false // (a Send now is over once a turn starts)
 				rt.turn++
 				rt.reportRefused = "" // (a refusal from an earlier turn isn't this one's)
+				rt.noteTurn = e.questionNoteMail(t.ID, p.MailIDs)
 				rt.mu.Unlock()
 				if t.Status == "stopped" && len(p.MailIDs) > 0 && !e.anyInFlight(p.MailIDs) {
 					// Stopped while its messages were being handed over: Stop took them back, so
@@ -299,7 +306,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					interrupted = false
 				}
 				rt.mu.Lock()
-				rt.busy, rt.lastWork = false, time.Now()
+				rt.busy, rt.lastWork, rt.noteTurn = false, time.Now(), false
 				after := rt.afterTurn
 				rt.afterTurn = ""
 				rt.mu.Unlock()
