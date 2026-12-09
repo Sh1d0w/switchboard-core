@@ -1116,7 +1116,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 ### GIT-001 · Connect GitHub
 
 - **Behaviour:** Several GitHub accounts can be connected, each with its own name (required, unique whatever the case, at most 60 characters), e.g. "Work" and "Personal". **Add GitHub account** asks for the name and how the account signs in, then guides through it; every step has **Back** and **Cancel**:
-  - **GitHub App (recommended):** create a private GitHub App in the browser, install it, and see the connection turn ready. It asks for Contents, Pull requests and Issues (read & write) and Metadata, Checks and Commit statuses (read).
+  - **GitHub App (recommended):** create a private GitHub App in the browser, install it, and see the connection turn ready. It asks for Contents, Pull requests and Issues (read & write) and Metadata, Checks and Commit statuses (read). The last page ("GitHub is connected") offers an optional step, **Give the app Switchboard's icon**: the icon, **Download the icon** (a 512 × 512 PNG) and a link to the app's settings page on GitHub (under the user's settings, or the organization's for an organization's app), where it's uploaded under **Display information** (GitHub has no API for an app's logo). The server's `/connect/github/icon` page shows the same step for apps connected earlier.
   - **Fine-grained token:** create a token on GitHub with Contents, Pull requests and Issues (read & write) and Commit statuses (read; Metadata comes by itself), and paste it. Fine-grained tokens have no Checks permission, so results from check runs show as unknown.
 
   Each account's row shows its name, GitHub login, how it signs in and its repository count, with **Rename** (in place), **Replace token** (token accounts only: paste a new token for the same GitHub account; the connection and the projects that use it stay as they are), a link to its page on GitHub, and **Disconnect** (GIT-003). A token that expires within 7 days, has expired or is no longer accepted is flagged on its row, and the GitHub tile says **Needs attention** with the account's name instead of counting it as connected. The name shows wherever a repository's account does (the repository picker, a project's repositories).
@@ -1126,9 +1126,10 @@ Proof taken before the last change to such a file doesn't count ("What you showe
   - the form is emptied, and a pasted token forgotten, only once the server has accepted; a refused token stays in its field with the server's error shown;
   - **Replace token** sends the new token once however often it's submitted; a refusal (a wrong token, another account's token) shows under the field, which keeps what was pasted; on success the list reloads and the field is emptied, as it is on Cancel;
   - what's typed in a rename or a replacement survives the list reloading (coming back from the browser);
-  - an app account has no **Replace token**.
-- **API / events / tools:** API: `POST /connections/github` `{name}` (returns the browser URL), `POST /connections/github/token` `{name, token}`, `PATCH /connections/{id}` `{name}` and/or `{token}` (409 for a taken name), `GET /connections` (each with `name`, `auth` `pat`|`app`, `ready`, `error`, `expires`, `expiry` `""`|`soon`|`expired`), `/connect/github/*`; events: `connection`.
-- **Desktop:** Settings → Connections → GitHub.
+  - an app account has no **Replace token**;
+  - the icon step never blocks the connection: the page shows it whatever is stored, with a link to each GitHub App account's settings by name when there are several, and to GitHub's list of the user's apps when there is none.
+- **API / events / tools:** API: `POST /connections/github` `{name}` (returns the browser URL), `POST /connections/github/token` `{name, token}`, `PATCH /connections/{id}` `{name}` and/or `{token}` (409 for a taken name), `GET /connections` (each with `name`, `auth` `pat`|`app`, `ready`, `error`, `expires`, `expiry` `""`|`soon`|`expired`), `/connect/github/*` (the icon: `/connect/github/icon[?connection=<id>]`, `/connect/github/logo.png`); events: `connection`.
+- **Desktop:** Settings → Connections → GitHub. Not yet in either app: a **Set its icon** link on a GitHub App account's row, opening the server's `/connect/github/icon?connection=<id>` (the icon step for an app connected earlier).
 - **Parity:** Desktop ✅ · Android ☐ · swbctl ☐
 
 ### GIT-002 · Connect GitLab

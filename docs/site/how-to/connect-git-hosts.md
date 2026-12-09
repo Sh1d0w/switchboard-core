@@ -58,16 +58,54 @@ then, checks show as unknown.
    name.
 2. GitHub asks **where to install it**: all repositories or only some.
 3. Come back to Switchboard: the account turns ready by itself.
+4. Optional: the last page, "GitHub is connected", offers to
+   [give the app Switchboard's icon](#give-the-app-switchboards-icon). You can skip it, or do
+   it later.
 
 The browser flow goes through the server's own address
-(`/connect/github/start` → GitHub → `/connect/github/callback`), so the browser on your
-computer must reach the server at its public URL (your tailnet address). Each step is
-authorised by a single-use random `state` that expires.
+(`/connect/github/start` → GitHub → `/connect/github/callback` → GitHub →
+`/connect/github/installed`), so the browser on your computer must reach the server at its
+public URL (your tailnet address). The steps that create or save something are authorised by
+a single-use random `state` that expires.
 
 Switchboard reads the app's installations live with the app's key, so repositories you add
 to the installation on GitHub show up without reconnecting.
 
 <!-- source: internal/api/api.go (connectRoutes) -->
+
+### Give the app Switchboard's icon
+
+A new GitHub App has no logo, so GitHub shows a generated pattern (an identicon) next to
+everything the app does: the pull requests your agents open, their comments and reviews. It
+already carries the name "Switchboard …". To show Switchboard's icon instead, upload it once:
+
+1. On the "GitHub is connected" page, click **Download the icon** (`switchboard-icon.png`, a
+   512 × 512 PNG).
+2. Click **Open the app's settings on GitHub**. With several GitHub App accounts, the page has a
+   link for each, by name.
+3. Under **Display information**, click **Upload a logo**, pick the file, and click
+   **Set new avatar**.
+
+GitHub has no manifest field or API for an app's logo, so Switchboard can't set it for you.
+Skipping it changes nothing else.
+
+**For an app you connected earlier**, open `<server>/connect/github/icon` in your browser
+(e.g. `http://127.0.0.1:7777/connect/github/icon` on the server's computer): it shows the same
+step for each GitHub App account. Or do it on GitHub alone: download the icon from
+`<server>/connect/github/logo.png`, then on
+GitHub open **Settings → Developer settings → GitHub Apps**, click **Edit** next to the
+Switchboard app, and upload it under **Display information**.
+
+The link goes to the app's settings under your account
+(`https://github.com/settings/apps/<app>`). For an app that belongs to an organization it goes
+to `https://github.com/organizations/<org>/settings/apps/<app>`; if you moved the app to an
+organization after connecting it, open it from the organization's settings.
+
+The icon doesn't appear on agents' commits. GitHub links a commit to an account by its email
+address, and agents' commits carry "Switchboard agent …" with an address that belongs to no
+GitHub account, so GitHub links them to no one and shows no picture of the app.
+
+<!-- source: internal/api/api.go (connectRoutes, iconStep); internal/core/connections.go (githubAppSettings, GitHubApps); docs/images/logo.go; scripts/logo-png.sh; runner/git.ts (the agents' commit author) -->
 
 ### With a fine-grained token
 
