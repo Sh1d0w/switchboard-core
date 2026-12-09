@@ -630,6 +630,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		if ar.Kind == "" {
 			ar.Kind = "markdown"
 		}
+		ar.Title = store.ArtifactTitle(ar.Kind, ar.Title) // (plain text on one line; a page's without its entities)
 		if err := fileUnread(t, a, content); err != nil {
 			return "", err
 		}
@@ -668,7 +669,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		if content, err = e.shapeArtifact(t, cur.Kind, content, cur.Content); err != nil {
 			return "", err
 		}
-		ar, err := e.st.UpdateArtifactPage(s("id"), n("base_version"), content, t.ID, s("title"), canvas)
+		ar, err := e.st.UpdateArtifactPage(s("id"), n("base_version"), content, t.ID, store.ArtifactTitle(cur.Kind, s("title")), canvas)
 		if errors.Is(err, store.ErrConflict) {
 			return "", fmt.Errorf("artifact %s is at version %d, not %d (the user may have edited it). Read it again, merge, and retry", ar.ID, ar.Version, n("base_version"))
 		} else if err != nil {

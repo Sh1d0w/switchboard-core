@@ -299,6 +299,12 @@ func Open(path string) (*Store, error) {
 			return nil, err
 		}
 	}
+	// Once: html artifacts' titles stored with their entities ("mobile &amp; desktop") are decoded.
+	if n, err := unescapeArtifactTitles(db); err != nil {
+		return nil, fmt.Errorf("artifact titles: %w", err)
+	} else if n > 0 {
+		log.Printf("store: decoded the entities in %d artifact titles", n)
+	}
 	if err := uniqueProviderNames(db); err != nil {
 		return nil, err
 	}

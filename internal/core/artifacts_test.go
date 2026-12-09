@@ -282,6 +282,50 @@ func TestArtifactUpdateConflictBeforeShaping(t *testing.T) {
 	}
 }
 
+// A page's title is stored as text: agents name an html artifact as its <title> is written
+// ("mobile &amp; desktop"), and the lists, the "#" picker and the API showed the entity. The
+// page itself keeps its title escaped once (built and read back), and other kinds keep theirs.
+func TestArtifactTitleOfAPageIsText(t *testing.T) {
+	e, mine, _ := artifactFixture(t)
+	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Shop login · mobile &amp; desktop</title><style id="design">.c{color:red}</style></head><body>
+<section class="artboard" data-artboard="A" data-title="A · One"><p class="c" data-region="A1" data-label="Hi">Hi</p></section></body></html>`
+	out, err := tool(t, e, mine, "artifact_create", map[string]any{"title": "Shop login · mobile &amp; desktop", "kind": "html", "content": src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(out, "Created artifact "), " (version 1).")
+	ar, err := e.st.Artifact(id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ar.Title != "Shop login · mobile & desktop" {
+		t.Errorf("stored title %q", ar.Title)
+	}
+	if !strings.Contains(ar.Content, "<title>Shop login · mobile &amp; desktop</title>") || strings.Contains(ar.Content, "&amp;amp;") {
+		t.Errorf("the built page's <title> isn't escaped once")
+	}
+	if back := readBack(ar); !strings.Contains(back, "<title>Shop login · mobile &amp; desktop</title>") || strings.Contains(back, "&amp;amp;") {
+		t.Errorf("read back, the <title> isn't escaped once:\n%.300s", back)
+	}
+	if link := ArtifactLink(ar); link != "[Shop login · mobile & desktop](artifact:"+id+")" {
+		t.Errorf("link %s", link)
+	}
+	// a new title with an update: the same; one line
+	if _, err := tool(t, e, mine, "artifact_update", map[string]any{"id": id, "base_version": 1, "content": src, "title": " Login &lt;v2&gt;\n mobile "}); err != nil {
+		t.Fatal(err)
+	}
+	if ar, _ = e.st.Artifact(id, 0); ar.Title != "Login <v2> mobile" {
+		t.Errorf("updated title %q", ar.Title)
+	}
+	// text about markup stays as written
+	if out, err = tool(t, e, mine, "artifact_create", map[string]any{"title": "The &amp; entity", "kind": "markdown", "content": "notes"}); err != nil {
+		t.Fatal(err)
+	}
+	if doc, _ := e.st.Artifact(strings.TrimSuffix(strings.TrimPrefix(out, "Created artifact "), " (version 1)."), 0); doc == nil || doc.Title != "The &amp; entity" {
+		t.Errorf("a markdown artifact's title: %+v", doc)
+	}
+}
+
 // Artifact.Canvas is the server's word that it built the page: set by a save that built it,
 // never by what a page says about itself.
 func TestArtifactCanvasIsTheServersWord(t *testing.T) {
