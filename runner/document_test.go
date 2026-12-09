@@ -265,7 +265,7 @@ console.log(JSON.stringify(out));
 	if got.Broken == nil || !got.Broken.IsError || !strings.Contains(got.Broken.Text, "Not sent: bad.docx can't be opened") {
 		t.Errorf("a damaged document: %+v", got.Broken)
 	}
-	if got.Blank1 == nil || !got.Blank1.IsError || !strings.Contains(got.Blank1.Text, "page 2 is blank") {
+	if got.Blank1 == nil || !got.Blank1.IsError || !strings.Contains(got.Blank1.Text, "Page 2 is blank") {
 		t.Errorf("a blank page: %+v", got.Blank1)
 	}
 }
