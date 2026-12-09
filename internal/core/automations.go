@@ -839,6 +839,8 @@ const startTimeout = 35 * time.Minute
 // move on events (an answer, a status change), so they're looked at here only on the first
 // pass (all: after a restart).
 func (e *Engine) reconcileRuns(all bool) {
+	e.reconcileMu.Lock() // (one pass at a time: the clock's, or the runs' follower's after it lagged)
+	defer e.reconcileMu.Unlock()
 	runs, err := e.st.ActiveRuns()
 	if err != nil {
 		return
@@ -868,6 +870,12 @@ func (e *Engine) reconcileRuns(all bool) {
 
 // startTimedOut ends a run whose chat never began working.
 func (e *Engine) startTimedOut(r *store.AutomationRun) {
+	l := e.lock("run:" + r.ThreadID) // (as statusChanged: the run may have moved on meanwhile)
+	l.Lock()
+	defer l.Unlock()
+	if cur, err := e.st.Run(r.ID); err != nil || cur.Status != "starting" {
+		return
+	}
 	r.Status, r.Ended = "start_failed", time.Now().UnixMilli()
 	r.Error = fmt.Sprintf("its chat didn't start within %d minutes", int(startTimeout.Minutes()))
 	_ = e.st.UpdateRun(r)
@@ -877,31 +885,38 @@ func (e *Engine) startTimedOut(r *store.AutomationRun) {
 	}
 }
 
+// followRuns follows the runs' chats by their events until ctx ends: a status change may end
+// a run, a question puts it in front of the user.
+func (e *Engine) followRuns(ctx context.Context, sub *Sub) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev := <-sub.C:
+			if sub.TakeLagged() { // (events were dropped while it was behind: look at every run afresh)
+				e.reconcileRuns(true)
+			}
+			switch ev.Type {
+			case "status":
+				var p struct{ Status string }
+				if json.Unmarshal(ev.Payload, &p) == nil {
+					e.statusChanged(ev.ThreadID, p.Status)
+				}
+			case "question", "approval":
+				// a run asking the user while it works: it needs them (shown at once)
+				if _, ok := e.runChats.Load(ev.ThreadID); ok {
+					e.needsUser(ev.ThreadID)
+				}
+			}
+		}
+	}
+}
+
 // RunAutomations starts due automations and follows their runs until ctx ends.
 func (e *Engine) RunAutomations(ctx context.Context) {
 	sub := e.hub.Subscribe("")
 	defer e.hub.Unsubscribe(sub)
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case ev := <-sub.C:
-				switch ev.Type {
-				case "status":
-					var p struct{ Status string }
-					if json.Unmarshal(ev.Payload, &p) == nil {
-						e.statusChanged(ev.ThreadID, p.Status)
-					}
-				case "question", "approval":
-					// a run asking the user while it works: it needs them (shown at once)
-					if _, ok := e.runChats.Load(ev.ThreadID); ok {
-						e.needsUser(ev.ThreadID)
-					}
-				}
-			}
-		}
-	}()
+	go e.followRuns(ctx, sub)
 	tick := time.NewTicker(20 * time.Second)
 	defer tick.Stop()
 	for first := true; ; first = false {

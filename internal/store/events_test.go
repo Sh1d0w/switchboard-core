@@ -2,6 +2,8 @@ package store
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -32,19 +34,76 @@ func TestLastEvents(t *testing.T) {
 		}
 		return fmt.Sprint(out)
 	}
-	page, err := s.LastEvents("t1", 0, 5)
+	page, err := lastEvents(s, "t1", 0, 5)
 	if err != nil || ids(page) != fmt.Sprint(mine[7:]) {
 		t.Fatalf("newest 5: %s (%v), want %v", ids(page), err, mine[7:])
 	}
-	page, _ = s.LastEvents("t1", page[0].ID, 5)
+	page, _ = lastEvents(s, "t1", page[0].ID, 5)
 	if ids(page) != fmt.Sprint(mine[2:7]) {
 		t.Errorf("5 before: %s, want %v", ids(page), mine[2:7])
 	}
-	page, _ = s.LastEvents("t1", page[0].ID, 5)
+	page, _ = lastEvents(s, "t1", page[0].ID, 5)
 	if ids(page) != fmt.Sprint(mine[:2]) {
 		t.Errorf("the rest: %s, want %v", ids(page), mine[:2])
 	}
-	if page, _ = s.LastEvents("t1", mine[0], 5); len(page) != 0 {
+	if page, _ = lastEvents(s, "t1", mine[0], 5); len(page) != 0 {
 		t.Errorf("before the first: %s", ids(page))
+	}
+}
+
+func lastEvents(s *Store, threadID string, before int64, n int) ([]Event, error) {
+	var out []Event
+	err := s.ThreadEvents(threadID, EventsQuery{Last: n, Before: before}, func(page []Event) error {
+		out = append(out, page...)
+		return nil
+	})
+	return out, err
+}
+
+// A batch of events is stored in one transaction, in order; every connection syncs as
+// NORMAL (WAL: a commit isn't synced on its own).
+func TestAppendEventsInOrder(t *testing.T) {
+	s := openTest(t)
+	evs := []*Event{{ProjectID: "p", ThreadID: "t", Type: "a"}, {ProjectID: "p", ThreadID: "t", Type: "b"}, {ProjectID: "p", ThreadID: "t", Type: "c"}}
+	if err := s.AppendEvents(evs); err != nil {
+		t.Fatal(err)
+	}
+	if evs[0].ID == 0 || evs[1].ID != evs[0].ID+1 || evs[2].ID != evs[1].ID+1 {
+		t.Fatalf("ids %d %d %d", evs[0].ID, evs[1].ID, evs[2].ID)
+	}
+	got, _ := s.Events("p", "t", 0, 10)
+	if len(got) != 3 || got[0].Type != "a" || got[2].Type != "c" {
+		t.Fatalf("stored %v", got)
+	}
+	for i := 0; i < 5; i++ { // (several pooled connections)
+		var sync int
+		if err := s.db.QueryRow(`PRAGMA synchronous`).Scan(&sync); err != nil || sync != 1 {
+			t.Fatalf("synchronous %d (%v), want 1 (NORMAL)", sync, err)
+		}
+	}
+}
+
+// Durable syncs the WAL the commits are in (and finds none to sync once it's gone).
+func TestDurable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendEvent(&Event{ProjectID: "p", ThreadID: "t", Type: "x", Payload: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path + "-wal"); err != nil {
+		t.Fatalf("no WAL beside the database: %v", err)
+	}
+	if err := s.Durable(); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := os.Stat(path + "-wal"); err == nil {
+		t.Skip("the WAL outlived the store")
+	}
+	if err := s.Durable(); err != nil {
+		t.Errorf("without a WAL: %v", err)
 	}
 }

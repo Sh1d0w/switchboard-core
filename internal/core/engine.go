@@ -5,6 +5,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -21,6 +22,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -36,6 +38,7 @@ type Config struct {
 }
 
 type Engine struct {
+	reconcileMu sync.Mutex // one reconcileRuns pass at a time (automations.go)
 	// repoFlagged: repositories a chat's start refused for what their host resolved to
 	// (project id + "\x00" + repo name → message), shown in project settings (repopolicy.go)
 	repoFlagged sync.Map
@@ -269,6 +272,21 @@ func (e *Engine) lock(key string) *sync.Mutex {
 // Emit records an event (unless ephemeral) and fans it out to subscribers.
 // Secret values of the project are masked before anything is stored or sent.
 func (e *Engine) Emit(projectID, threadID, typ string, payload any, ephemeral bool) *store.Event {
+	ev := e.newEvent(projectID, threadID, typ, payload, ephemeral)
+	if ephemeral {
+		e.hub.Publish(ev)
+		return ev
+	}
+	e.emitMu.Lock() // publish in id order, or SSE clients would skip events
+	defer e.emitMu.Unlock()
+	if err := e.st.AppendEvent(ev); err != nil {
+		log.Printf("emit %s: %v", typ, err)
+	}
+	e.hub.Publish(ev)
+	return ev
+}
+
+func (e *Engine) newEvent(projectID, threadID, typ string, payload any, ephemeral bool) *store.Event {
 	var raw json.RawMessage
 	switch p := payload.(type) {
 	case json.RawMessage:
@@ -282,18 +300,39 @@ func (e *Engine) Emit(projectID, threadID, typ string, payload any, ephemeral bo
 		}
 		raw = b
 	}
-	ev := &store.Event{ProjectID: projectID, ThreadID: threadID, Type: typ, Payload: e.mask(projectID, raw), Ephemeral: ephemeral}
-	if ephemeral {
-		e.hub.Publish(ev)
-		return ev
+	return &store.Event{ProjectID: projectID, ThreadID: threadID, Type: typ, Payload: e.mask(projectID, raw), Ephemeral: ephemeral}
+}
+
+// emitBatch holds events to Emit together (a runner's batch, ctl.go): stored in one
+// transaction and published after it, in the order they were queued, ephemeral ones too (a
+// delta never overtakes the text before it). Whoever queues flushes before anything else may
+// emit or read the chat's events, so nothing reaches the store or the apps out of order.
+type emitBatch struct{ evs []*store.Event }
+
+func (e *Engine) queueEmit(b *emitBatch, projectID, threadID, typ string, payload any, ephemeral bool) {
+	b.evs = append(b.evs, e.newEvent(projectID, threadID, typ, payload, ephemeral))
+}
+
+func (e *Engine) flushEmits(b *emitBatch) {
+	if len(b.evs) == 0 {
+		return
 	}
-	e.emitMu.Lock() // publish in id order, or SSE clients would skip events
+	evs := b.evs
+	b.evs = nil
+	var durable []*store.Event
+	for _, ev := range evs {
+		if !ev.Ephemeral {
+			durable = append(durable, ev)
+		}
+	}
+	e.emitMu.Lock()
 	defer e.emitMu.Unlock()
-	if err := e.st.AppendEvent(ev); err != nil {
-		log.Printf("emit %s: %v", typ, err)
+	if err := e.st.AppendEvents(durable); err != nil {
+		log.Printf("emit %d events: %v", len(durable), err)
 	}
-	e.hub.Publish(ev)
-	return ev
+	for _, ev := range evs {
+		e.hub.Publish(ev)
+	}
 }
 
 // InvalidateSecrets drops the masking cache after a secret changes.
@@ -355,9 +394,42 @@ func (e *Engine) mask(projectID string, raw json.RawMessage) json.RawMessage {
 		return raw
 	}
 	vals := e.secretValues(projectID)
-	if len(vals) == 0 {
+	if len(vals) == 0 || !maskMayMatch(raw, vals) {
 		return raw
 	}
+	return maskJSON(raw, vals)
+}
+
+// maskMayMatch tells whether a string in the JSON can hold one of the values, without
+// decoding it: false only when sure. With no \u or \/ escape in it, a value without '"',
+// '\', control characters or U+FFFD can appear in a decoded string only where it appears in
+// the JSON as it is (every other escape stands for one of those characters).
+func maskMayMatch(raw []byte, vals []string) bool {
+	if bytes.Contains(raw, []byte(`\u`)) || bytes.Contains(raw, []byte(`\/`)) {
+		return true
+	}
+	for _, v := range vals {
+		if !plainInJSON(v) || bytes.Contains(raw, []byte(v)) {
+			return true
+		}
+	}
+	return false
+}
+
+func plainInJSON(v string) bool {
+	if !utf8.ValidString(v) {
+		return false
+	}
+	for _, r := range v {
+		if r < 0x20 || r == '"' || r == '\\' || r == utf8.RuneError {
+			return false
+		}
+	}
+	return true
+}
+
+// maskJSON replaces the values inside the JSON's string values (decoding it).
+func maskJSON(raw json.RawMessage, vals []string) json.RawMessage {
 	var v any
 	if json.Unmarshal(raw, &v) != nil {
 		return raw
@@ -422,6 +494,7 @@ type Sub struct {
 	C       chan *store.Event
 	project string
 	lagged  atomic.Bool
+	wire    bool // (SubscribeWire: it sends the events' JSON on)
 }
 
 func (s *Sub) TakeLagged() bool { return s.lagged.Swap(false) }
@@ -441,6 +514,14 @@ func (h *Hub) Subscribe(projectID string) *Sub {
 	return s
 }
 
+// SubscribeWire is Subscribe for a subscriber that sends the events on as JSON (the event
+// stream): each event is encoded once, into its Wire, for all of them.
+func (h *Hub) SubscribeWire(projectID string) *Sub {
+	s := h.Subscribe(projectID)
+	s.wire = true
+	return s
+}
+
 func (h *Hub) Unsubscribe(s *Sub) {
 	h.mu.Lock()
 	delete(h.subs, s)
@@ -453,6 +534,9 @@ func (h *Hub) Publish(ev *store.Event) {
 	for s := range h.subs {
 		if s.project != "" && ev.ProjectID != "" && s.project != ev.ProjectID {
 			continue // events without a project (connections) go to everyone
+		}
+		if s.wire && ev.Wire == nil { // (set before the event goes to anyone: then only read)
+			ev.Wire, _ = json.Marshal(ev)
 		}
 		select {
 		case s.C <- ev:

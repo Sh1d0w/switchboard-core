@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -140,8 +139,8 @@ type WebSearchStatus struct {
 }
 
 var (
-	headerNameRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
-	proxyRe      = regexp.MustCompile(`^(https?|socks5h?)://[^\s"'\\,@]+$`) // (no user:password@: settings aren't secret)
+	headerNameRe = lazyRegexp(`^[A-Za-z0-9-]{1,64}$`)
+	proxyRe      = lazyRegexp(`^(https?|socks5h?)://[^\s"'\\,@]+$`) // (no user:password@: settings aren't secret)
 )
 
 func (e *Engine) webSettings() WebSearchSettings {
@@ -339,7 +338,7 @@ type webQuery struct {
 	Limit, Page                      int
 }
 
-var siteRe = regexp.MustCompile(`^(?i)[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+$`)
+var siteRe = lazyRegexp(`^(?i)[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+$`)
 
 // parseWebQuery checks the tool's arguments.
 func parseWebQuery(a map[string]any) (webQuery, error) {
@@ -563,7 +562,7 @@ func parseSearx(body []byte, site string) (*webResults, error) {
 	return out, nil
 }
 
-var tracking = regexp.MustCompile(`^(utm_.*|fbclid|gclid|dclid|msclkid|mc_eid|ref_src|igshid)$`)
+var tracking = lazyRegexp(`^(utm_.*|fbclid|gclid|dclid|msclkid|mc_eid|ref_src|igshid)$`)
 
 // normalizeURL is a page's identity for de-duplication: no scheme, www., default port,
 // fragment, tracking parameters or trailing slash; host lower-case.
@@ -616,7 +615,7 @@ func mergeEngines(have, more []string) []string {
 	return have
 }
 
-var tagRe = regexp.MustCompile(`<[^>]*>`)
+var tagRe = lazyRegexp(`<[^>]*>`)
 
 // cleanText makes a title or snippet plain text on one line: no tags, entities decoded, no
 // control characters, whitespace collapsed, at most max characters (cut at a word).

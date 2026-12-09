@@ -16,6 +16,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -61,7 +62,9 @@ CREATE TABLE IF NOT EXISTS mailbox(
   id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, from_thread TEXT NOT NULL,
   kind TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS mailbox_thread ON mailbox(thread_id, delivered, id);
-CREATE INDEX IF NOT EXISTS mailbox_waiting ON mailbox(id) WHERE delivered=0; -- (every chat's waiting mail: QueuedEvents, PendingMailCounts)
+CREATE INDEX IF NOT EXISTS mailbox_waiting ON mailbox(id) WHERE delivered=0; -- (every chat's waiting mail: QueuedEvents)
+-- (mail waiting or in flight (-2, mailInFlight), the few rows of all: PendingMailCounts)
+CREATE INDEX IF NOT EXISTS mailbox_open ON mailbox(thread_id, delivered, kind) WHERE delivered IN (0, -2);
 CREATE TABLE IF NOT EXISTS todos(thread_id TEXT PRIMARY KEY, items TEXT NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS artifacts(
   id TEXT PRIMARY KEY, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, kind TEXT NOT NULL,
@@ -113,7 +116,10 @@ CREATE TABLE IF NOT EXISTS removed_machines(
   token_hash TEXT PRIMARY KEY, id TEXT NOT NULL, name TEXT NOT NULL, removed INTEGER NOT NULL);
 `
 
-// Each migration adds a column; its optional follow-up runs once, when the column is new.
+// Each migration adds a column or a table (add fails once it's applied: a duplicate column, a
+// table that exists); its optional follow-up runs once, when it is new, in the same
+// transaction, and so does its fill (Go), if it has one. SchemaVersion counts them: append
+// only.
 var migrations = []struct{ add, then string }{
 	{`ALTER TABLE mailbox ADD COLUMN grant_push INTEGER NOT NULL DEFAULT 0`, ""},
 	{`ALTER TABLE mailbox ADD COLUMN grant_pr INTEGER NOT NULL DEFAULT 0`, ""},
@@ -194,18 +200,46 @@ var migrations = []struct{ add, then string }{
 	{`ALTER TABLE mailbox ADD COLUMN event_id INTEGER NOT NULL DEFAULT 0`, ""},
 	// a consult agent's state ("" for any other chat): core/consult.go
 	{`ALTER TABLE threads ADD COLUMN consult TEXT NOT NULL DEFAULT ''`, ""},
+	// the blob ids each text mentions, recorded as it's written (uploads.go): what keeps a blob
+	// is a lookup, not a scan of every transcript. The rows from before are read once.
+	{blobRefsTable, blobRefsSchema},
+	// an artifact's latest version's size in bytes, kept with it (lists sort and show it
+	// without reading the content)
+	{`ALTER TABLE artifacts ADD COLUMN size INTEGER NOT NULL DEFAULT 0`,
+		`UPDATE artifacts SET size = COALESCE((SELECT length(CAST(v.content AS BLOB)) FROM artifact_versions v WHERE v.artifact_id = artifacts.id AND v.version = artifacts.version), 0)`},
 }
 
 type Store struct {
 	db   *sql.DB
+	path string
 	aead cipher.AEAD // credentials encryption (vault.go); nil in tests
 	mu   sync.Mutex  // serialises writes; SQLite has one writer anyway
 }
 
+// Durable makes every commit so far survive a power cut (synchronous NORMAL leaves the last
+// ones to the next checkpoint): before something outside the database is undone for good on
+// their word, such as a blob's file removed once its row is gone. A committed frame is in the
+// WAL, synced here, or already checkpointed into the database, which the checkpoint synced.
+func (s *Store) Durable() error {
+	f, err := os.Open(s.path + "-wal")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
 func Open(path string) (*Store, error) {
 	// secure_delete: replaced and deleted values (secrets) are overwritten on disk, on every
-	// pooled connection.
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=secure_delete(on)")
+	// pooled connection. synchronous NORMAL: with WAL, a commit is not synced to disk on its
+	// own (the WAL is, at each checkpoint): a process crash loses nothing, a power cut or OS
+	// crash may lose the last commits, never the database's consistency; what acts outside
+	// the database on a commit's word calls Durable first. (SQLite's default, FULL, synced
+	// every event: 1.5 ms each.)
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=secure_delete(on)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, err
 	}
@@ -268,7 +302,7 @@ func Open(path string) (*Store, error) {
 	if err := uniqueProviderNames(db); err != nil {
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, path: path}, nil
 }
 
 // uniqueProviderNames runs once, in one transaction: provider names became unique (case
@@ -356,7 +390,7 @@ func migrate(db *sql.DB, add, then string) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(add); err != nil {
-		if strings.Contains(err.Error(), "duplicate column") {
+		if msg := err.Error(); strings.Contains(msg, "duplicate column") || strings.Contains(msg, "already exists") {
 			return nil // already applied
 		}
 		return fmt.Errorf("migration %q: %w", add, err)
@@ -369,14 +403,27 @@ func migrate(db *sql.DB, add, then string) error {
 		}
 		rows, _ = r.RowsAffected()
 	}
+	fill := migrationFills[add]
+	if fill != nil {
+		n, err := fill(tx)
+		if err != nil {
+			return fmt.Errorf("migration %.80q: %w", add, err)
+		}
+		rows += n
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	// (applied now, once: what it was, how many rows its follow-up changed and how long it took)
-	if then != "" {
+	// (applied now, once: what it was, how many rows its follow-ups changed and how long it took)
+	if then != "" || fill != nil {
 		log.Printf("store: migrated: %.80s (%d rows, %s)", add, rows, time.Since(start).Round(time.Millisecond))
 	}
 	return nil
+}
+
+// migrationFills: the Go follow-ups of migrations (by their add), for what SQL can't do.
+var migrationFills = map[string]func(*sql.Tx) (int64, error){
+	blobRefsTable: backfillBlobRefs,
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -1276,23 +1323,69 @@ type Event struct {
 	Payload   json.RawMessage `json:"payload"`
 	TS        int64           `json:"ts"`
 	Ephemeral bool            `json:"ephemeral,omitempty"`
+	// Wire: the event as JSON, encoded once by the hub (core.Hub.SubscribeWire) for every
+	// event stream that sends it; nil until then, and for events read from the store.
+	Wire []byte `json:"-"`
 }
 
 func (s *Store) AppendEvent(e *Event) error {
+	return s.AppendEvents([]*Event{e})
+}
+
+// AppendEvents stores events in one transaction, in order, and sets their ids (none is
+// stored if one fails).
+func (s *Store) AppendEvents(evs []*Event) error {
+	if len(evs) == 0 {
+		return nil
+	}
+	tokens := make([][]string, len(evs))
+	for i, e := range evs {
+		tokens[i] = blobTokens(string(e.Payload))
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e.TS == 0 {
-		e.TS = now()
+	var tx execer = s.db
+	if len(evs) > 1 || len(tokens[0]) > 0 { // (one without a blob id: one statement)
+		t, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer t.Rollback()
+		tx = t
 	}
-	if len(e.Payload) == 0 {
-		e.Payload = json.RawMessage("{}")
+	stored := false
+	defer func() {
+		if !stored { // (rolled back: no event has an id)
+			for _, e := range evs {
+				e.ID = 0
+			}
+		}
+	}()
+	for i, e := range evs {
+		if e.TS == 0 {
+			e.TS = now()
+		}
+		if len(e.Payload) == 0 {
+			e.Payload = json.RawMessage("{}")
+		}
+		res, err := tx.Exec(`INSERT INTO events(project_id,thread_id,type,payload,ts) VALUES(?,?,?,?,?)`, e.ProjectID, e.ThreadID, e.Type, string(e.Payload), e.TS)
+		if err != nil {
+			return err
+		}
+		if e.ID, err = res.LastInsertId(); err != nil {
+			return err
+		}
+		if err := addRefs(tx, refEvent, strconv.FormatInt(e.ID, 10), tokens[i]); err != nil {
+			return err
+		}
 	}
-	res, err := s.db.Exec(`INSERT INTO events(project_id,thread_id,type,payload,ts) VALUES(?,?,?,?,?)`, e.ProjectID, e.ThreadID, e.Type, string(e.Payload), e.TS)
-	if err != nil {
-		return err
+	if t, ok := tx.(*sql.Tx); ok {
+		if err := t.Commit(); err != nil {
+			return err
+		}
 	}
-	e.ID, err = res.LastInsertId()
-	return err
+	stored = true
+	return nil
 }
 
 // ToolCallIDs returns the ids of a thread's newest n tool calls, oldest first (without their
@@ -1435,33 +1528,81 @@ func (s *Store) events(projectID, threadID string, since int64, limit int, globa
 	return out, rows.Err()
 }
 
-// LastEvents is a chat's newest n stored events with an id below before (0: no bound), oldest
-// first: a long transcript is opened at its end and read back page by page.
-func (s *Store) LastEvents(threadID string, before int64, n int) ([]Event, error) {
-	if n <= 0 || n > 5000 {
-		n = 5000
+// EventsQuery picks a chat's events for ThreadEvents: those after Since, at most 5000; or,
+// with Last, the newest Last (at most 5000) with an id below Before (0: no bound). Lean drops
+// what the apps' tidy view never shows: tool calls' output and reasoning's text.
+type EventsQuery struct {
+	Since  int64
+	Last   int
+	Before int64
+	Lean   bool
+}
+
+// eventsPage: how many events ThreadEvents reads at a time (a transcript is sent as it's read,
+// not held whole, and no read stays open while a page is written to a slow client).
+const eventsPage = 500
+
+// leanPayload is the payload for EventsQuery.Lean, made by SQLite (keys stay in their order;
+// a payload that isn't JSON is sent as it is).
+const leanPayload = `CASE WHEN type='tool_call' AND json_valid(payload) THEN json_remove(payload, '$.output')
+	WHEN type='reasoning' AND json_valid(payload) THEN json_remove(payload, '$.text') ELSE payload END`
+
+// ThreadEvents calls page with a chat's events, oldest first, a page at a time.
+func (s *Store) ThreadEvents(threadID string, q EventsQuery, page func([]Event) error) error {
+	payload := "payload"
+	if q.Lean {
+		payload = leanPayload
 	}
-	if before <= 0 {
-		before = math.MaxInt64
-	}
-	rows, err := s.db.Query(`SELECT id,project_id,thread_id,type,payload,ts FROM events WHERE thread_id=? AND id<? ORDER BY id DESC LIMIT ?`,
-		threadID, before, n)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Event
-	for rows.Next() {
-		var e Event
-		var p string
-		if err := rows.Scan(&e.ID, &e.ProjectID, &e.ThreadID, &e.Type, &p, &e.TS); err != nil {
-			return nil, err
+	from, to, left := q.Since, int64(math.MaxInt64), 5000
+	if q.Last > 0 {
+		before := q.Before
+		if before <= 0 {
+			before = math.MaxInt64
 		}
-		e.Payload = json.RawMessage(p)
-		out = append(out, e)
+		left = min(q.Last, 5000)
+		// the window: its oldest and newest ids, now (later events aren't in it)
+		var lo, hi sql.NullInt64
+		if err := s.db.QueryRow(`SELECT MIN(id), MAX(id) FROM (SELECT id FROM events WHERE thread_id=? AND id<? ORDER BY id DESC LIMIT ?)`,
+			threadID, before, left).Scan(&lo, &hi); err != nil {
+			return err
+		}
+		if !lo.Valid {
+			return page(nil)
+		}
+		from, to = lo.Int64-1, hi.Int64
 	}
-	slices.Reverse(out) // (oldest first)
-	return out, rows.Err()
+	for first := true; ; first = false {
+		rows, err := s.db.Query(`SELECT id,project_id,thread_id,type,`+payload+`,ts FROM events WHERE thread_id=? AND id>? AND id<=? ORDER BY id LIMIT ?`,
+			threadID, from, to, min(left, eventsPage))
+		if err != nil {
+			return err
+		}
+		var out []Event
+		for rows.Next() {
+			var e Event
+			var p string
+			if err := rows.Scan(&e.ID, &e.ProjectID, &e.ThreadID, &e.Type, &p, &e.TS); err != nil {
+				rows.Close()
+				return err
+			}
+			e.Payload = json.RawMessage(p)
+			out = append(out, e)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(out) > 0 || first {
+			if err := page(out); err != nil {
+				return err
+			}
+		}
+		left -= len(out)
+		if len(out) < eventsPage || left <= 0 {
+			return nil
+		}
+		from = out[len(out)-1].ID
+	}
 }
 
 // ---------- mailbox ----------
@@ -1538,12 +1679,32 @@ func (s *Store) PutMail(m *Mail) error {
 	if !fromUser(m.FromThread, m.Kind) || m.PassedOn {
 		m.Grant.Ask = nil
 	}
-	res, err := s.db.Exec(`INSERT INTO mailbox(thread_id,from_thread,kind,body,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		m.ThreadID, m.FromThread, m.Kind, m.Body, m.Created, b2i(m.Grant.Push), b2i(m.Grant.PR), attachmentsJSON(m.Attachments), askJSON(m.Grant.Ask), m.RunLine, m.EventID)
+	atts := attachmentsJSON(m.Attachments)
+	tokens := blobTokens(m.Body, atts)
+	var tx execer = s.db
+	if len(tokens) > 0 { // (the message and the files it keeps, together)
+		t, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer t.Rollback()
+		tx = t
+	}
+	res, err := tx.Exec(`INSERT INTO mailbox(thread_id,from_thread,kind,body,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		m.ThreadID, m.FromThread, m.Kind, m.Body, m.Created, b2i(m.Grant.Push), b2i(m.Grant.PR), atts, askJSON(m.Grant.Ask), m.RunLine, m.EventID)
 	if err != nil {
 		return err
 	}
-	m.ID, _ = res.LastInsertId()
+	id, _ := res.LastInsertId()
+	if t, ok := tx.(*sql.Tx); ok {
+		if err := addRefs(t, refMail, strconv.FormatInt(id, 10), tokens); err != nil {
+			return err
+		}
+		if err := t.Commit(); err != nil {
+			return err
+		}
+	}
+	m.ID = id
 	return nil
 }
 
@@ -1599,12 +1760,32 @@ func (s *Store) TakeMail(threadID string, n int, inFlight bool) ([]Mail, error) 
 	if inFlight {
 		state = mailInFlight
 	}
-	for _, m := range out {
-		if _, err := s.db.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, state, m.ID); err != nil {
-			return nil, err
+	err = s.inTx(func(tx *sql.Tx) error {
+		for _, m := range out {
+			if _, err := tx.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, state, m.ID); err != nil {
+				return err
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+// inTx runs f in one transaction, committed if f succeeds (the caller holds s.mu): a
+// writer of several statements commits once, and all or nothing.
+func (s *Store) inTx(f func(*sql.Tx) error) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := f(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ConfirmMail marks in-flight messages as delivered: a turn started with them. The turn's
@@ -1613,44 +1794,48 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var g Grant
-	level := 0 // userTurnOf, the largest
-	asked := 0 // answers about a request among these messages: two different ones cancel out
-	for _, id := range ids {
-		var p, r int
-		var created int64
-		var from, kind, ask string
-		err := s.db.QueryRow(`SELECT grant_push, grant_pr, from_thread, kind, created, grant_ask FROM mailbox WHERE id=? AND thread_id=? AND delivered=?`, id, threadID, mailInFlight).Scan(&p, &r, &from, &kind, &created, &ask)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		} else if err != nil {
-			return g, err
-		}
-		if stale(created) {
-			p, r, ask = 0, 0, ""
-		}
-		if a := parseAsked(ask); a != nil {
-			if asked == 0 || sameAsked(g.Ask, a) {
-				g.Ask, asked = a, asked+1
-			} else {
-				g.Ask = nil // two different requests: the user's Yes is no longer unambiguous
+	err := s.inTx(func(tx *sql.Tx) error {
+		g = Grant{}
+		level := 0 // userTurnOf, the largest
+		asked := 0 // answers about a request among these messages: two different ones cancel out
+		for _, id := range ids {
+			var p, r int
+			var created int64
+			var from, kind, ask string
+			err := tx.QueryRow(`SELECT grant_push, grant_pr, from_thread, kind, created, grant_ask FROM mailbox WHERE id=? AND thread_id=? AND delivered=?`, id, threadID, mailInFlight).Scan(&p, &r, &from, &kind, &created, &ask)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			if stale(created) {
+				p, r, ask = 0, 0, ""
+			}
+			if a := parseAsked(ask); a != nil {
+				if asked == 0 || sameAsked(g.Ask, a) {
+					g.Ask, asked = a, asked+1
+				} else {
+					g.Ask = nil // two different requests: the user's Yes is no longer unambiguous
+				}
+			}
+			g.Push, g.PR = g.Push || p == 1, g.PR || r == 1
+			level = max(level, userTurnOf(from, kind))
+			if _, err := tx.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, now(), id); err != nil {
+				return err
 			}
 		}
-		g.Push, g.PR = g.Push || p == 1, g.PR || r == 1
-		level = max(level, userTurnOf(from, kind))
-		if _, err := s.db.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, now(), id); err != nil {
-			return g, err
+		if _, err := tx.Exec(`DELETE FROM grants WHERE thread_id=?`, threadID); err != nil {
+			return err
 		}
-	}
-	if _, err := s.db.Exec(`DELETE FROM grants WHERE thread_id=?`, threadID); err != nil {
-		return g, err
-	}
-	g.User, g.Wrote = level > 0, level > 1
-	if g.Push || g.PR || g.User || g.Ask != nil {
-		if _, err := s.db.Exec(`INSERT INTO grants(thread_id,push,pr,user_turn,active,created,ask) VALUES(?,?,?,?,1,?,?)`, threadID, b2i(g.Push), b2i(g.PR), level, now(), askJSON(g.Ask)); err != nil {
-			return g, err
+		g.User, g.Wrote = level > 0, level > 1
+		if g.Push || g.PR || g.User || g.Ask != nil {
+			if _, err := tx.Exec(`INSERT INTO grants(thread_id,push,pr,user_turn,active,created,ask) VALUES(?,?,?,?,1,?,?)`, threadID, b2i(g.Push), b2i(g.PR), level, now(), askJSON(g.Ask)); err != nil {
+				return err
+			}
 		}
-	}
-	return g, nil
+		return nil
+	})
+	return g, err
 }
 
 // UndeliverMail puts messages InterjectMail handed over back to waiting: the answer that
@@ -1659,12 +1844,14 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 func (s *Store) UndeliverMail(threadID string, ids []int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, id := range ids {
-		if _, err := s.db.Exec(`UPDATE mailbox SET delivered=0 WHERE thread_id=? AND id=? AND delivered>0`, threadID, id); err != nil {
-			return err
+	return s.inTx(func(tx *sql.Tx) error {
+		for _, id := range ids {
+			if _, err := tx.Exec(`UPDATE mailbox SET delivered=0 WHERE thread_id=? AND id=? AND delivered>0`, threadID, id); err != nil {
+				return err
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // RequeueMail returns in-flight messages to pending (the runner restarted or died).
@@ -1779,9 +1966,11 @@ func (s *Store) QueuedEvents(threadID string) (map[string][]int64, error) {
 	return out, rows.Err()
 }
 
-// PendingMailCounts is PendingMail for every chat that has any, in one query.
+// PendingMailCounts is PendingMail for every chat that has any, in one query. It reads only
+// the index of open mail (mailbox_open: SQLite uses a partial index only for a query whose
+// WHERE has the index's own term, so the states are written out, not bound).
 func (s *Store) PendingMailCounts() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT thread_id, COUNT(*) FROM mailbox WHERE `+pendingWhere+` GROUP BY thread_id`, mailInFlight, NoteMail, RelayMail, HeldMail)
+	rows, err := s.db.Query(`SELECT thread_id, COUNT(*) FROM mailbox WHERE `+openMail+` AND `+pendingWhere+` GROUP BY thread_id`, mailInFlight, NoteMail, RelayMail, HeldMail)
 	if err != nil {
 		return nil, err
 	}
@@ -1895,6 +2084,10 @@ func (s *Store) WaitEndingMail(threadID string) (int, error) {
 // are no work under way: they keep no container up and start none).
 const pendingWhere = `(delivered=? OR (delivered=0 AND kind NOT IN (?, ?, ?)))`
 
+// openMail is mailbox_open's term: mail waiting (0) or in flight (mailInFlight, written out;
+// TestPendingMailCountsReadsOpenMail checks it).
+const openMail = `delivered IN (0, -2)`
+
 // PendingMail counts messages not yet confirmed: in flight, or waiting to start a turn.
 func (s *Store) PendingMail(threadID string) (int, error) {
 	var n int
@@ -1945,9 +2138,19 @@ func (s *Store) StopMail(threadID string, keep map[int64]string, upTo int64) err
 	}
 	defer tx.Rollback()
 	for id, body := range keep {
-		if _, err := tx.Exec(`UPDATE mailbox SET kind=?, body=?, delivered=0 WHERE id=? AND thread_id=? AND delivered IN (0, ?)`,
-			NoteMail, body, id, threadID, mailInFlight); err != nil {
+		res, err := tx.Exec(`UPDATE mailbox SET kind=?, body=?, delivered=0 WHERE id=? AND thread_id=? AND delivered IN (0, ?)`,
+			NoteMail, body, id, threadID, mailInFlight)
+		if err != nil {
 			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 { // (its words changed: the blob ids they mention too)
+			var atts string
+			if err := tx.QueryRow(`SELECT attachments FROM mailbox WHERE id=?`, id).Scan(&atts); err != nil {
+				return err
+			}
+			if err := setRefs(tx, refMail, strconv.FormatInt(id, 10), body, atts); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := tx.Exec(`UPDATE mailbox SET delivered=0 WHERE thread_id=? AND delivered=? AND kind=? AND id<=?`, threadID, mailInFlight, NoteMail, upTo); err != nil {
@@ -2026,11 +2229,14 @@ func (s *Store) CreateArtifact(a *Artifact) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO artifacts(id,project_id,thread_id,kind,title,version,created,updated) VALUES(?,?,?,?,?,?,?,?)`,
-		a.ID, a.ProjectID, a.ThreadID, a.Kind, a.Title, a.Version, a.Created, a.Updated); err != nil {
+	if _, err := tx.Exec(`INSERT INTO artifacts(id,project_id,thread_id,kind,title,version,created,updated,size) VALUES(?,?,?,?,?,?,?,?,?)`,
+		a.ID, a.ProjectID, a.ThreadID, a.Kind, a.Title, a.Version, a.Created, a.Updated, len(a.Content)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT INTO artifact_versions(artifact_id,version,content,author,ts,canvas) VALUES(?,?,?,?,?,?)`, a.ID, 1, a.Content, a.Author, a.Created, a.Canvas); err != nil {
+		return err
+	}
+	if err := addRefs(tx, refArtifact, artifactOwner(a.ID, 1), blobTokens(a.Content)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -2070,10 +2276,13 @@ func (s *Store) UpdateArtifactPage(id string, baseVersion int, content, author, 
 	if title != "" {
 		a.Title = title
 	}
-	if _, err := tx.Exec(`UPDATE artifacts SET version=?, updated=?, title=? WHERE id=?`, a.Version, a.Updated, a.Title, a.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE artifacts SET version=?, updated=?, title=?, size=? WHERE id=?`, a.Version, a.Updated, a.Title, len(content), a.ID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(`INSERT INTO artifact_versions(artifact_id,version,content,author,ts,canvas) VALUES(?,?,?,?,?,?)`, a.ID, a.Version, content, author, a.Updated, canvas); err != nil {
+		return nil, err
+	}
+	if err := addRefs(tx, refArtifact, artifactOwner(a.ID, a.Version), blobTokens(content)); err != nil {
 		return nil, err
 	}
 	a.Content, a.Author, a.Canvas = content, author, canvas
@@ -2390,8 +2599,23 @@ func (s *Store) PutInbox(it *InboxItem) error {
 	defer s.mu.Unlock()
 	it.ID = NewID("ib_")
 	it.Created = now()
-	_, err := s.db.Exec(`INSERT INTO inbox(id,project_id,thread_id,kind,body,created,ask) VALUES(?,?,?,?,?,?,?)`, it.ID, it.ProjectID, it.ThreadID, it.Kind, it.Body, it.Created, string(it.Ask))
-	return err
+	tokens := blobTokens(it.Body)
+	if len(tokens) == 0 {
+		_, err := s.db.Exec(`INSERT INTO inbox(id,project_id,thread_id,kind,body,created,ask) VALUES(?,?,?,?,?,?,?)`, it.ID, it.ProjectID, it.ThreadID, it.Kind, it.Body, it.Created, string(it.Ask))
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO inbox(id,project_id,thread_id,kind,body,created,ask) VALUES(?,?,?,?,?,?,?)`, it.ID, it.ProjectID, it.ThreadID, it.Kind, it.Body, it.Created, string(it.Ask)); err != nil {
+		return err
+	}
+	if err := addRefs(tx, refInbox, it.ID, tokens); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // AnswerInbox records the answer to a pending item. check, if given, may refuse or reword

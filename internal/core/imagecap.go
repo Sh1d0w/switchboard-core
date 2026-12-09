@@ -7,7 +7,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"regexp"
 	"strconv"
 	"sync"
 )
@@ -39,7 +38,7 @@ func imageLimit(modelID string) int {
 // imageLimitRE reads a limit from a refusal: "a request may hold at most 4 images
 // (--vision-max-images); it has 5", vLLM's "At most 4 image(s) may be provided in one
 // request", "a maximum of 100 images".
-var imageLimitRE = regexp.MustCompile(`(?i)(?:at most|maximum of|max(?:imum)? is) (\d+) image`)
+var imageLimitRE = lazyRegexp(`(?i)(?:at most|maximum of|max(?:imum)? is) (\d+) image`)
 
 func parseImageLimit(msg []byte) int {
 	m := imageLimitRE.FindSubmatch(msg)

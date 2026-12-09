@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -53,20 +52,20 @@ const planShort = 1500
 const planRetry = 15 * time.Minute
 
 var (
-	planSectionRe = regexp.MustCompile(`(?m)^##\s+(.+)$`)
-	planSummaryRe = regexp.MustCompile(`(?i)^\s*(\d+[.)]?\s*)?(summary|tl;?dr|overview|at a glance|executive summary|zusammenfassung|überblick|résumé|resumen|resumo|sommario|riepilogo|samenvatting|sammanfattning|podsumowanie|shrnutí|резюме|обобщение|обзор|кратко|概要|摘要|要約|요약)`)
+	planSectionRe = lazyRegexp(`(?m)^##\s+(.+)$`)
+	planSummaryRe = lazyRegexp(`(?i)^\s*(\d+[.)]?\s*)?(summary|tl;?dr|overview|at a glance|executive summary|zusammenfassung|überblick|résumé|resumen|resumo|sommario|riepilogo|samenvatting|sammanfattning|podsumowanie|shrnutí|резюме|обобщение|обзор|кратко|概要|摘要|要約|요약)`)
 	// HTML a page would show as text: a lowercase tag as a word of its own (not Promise<Section>),
 	// outside code (planCodeRe)
-	planHTMLRe = regexp.MustCompile(`(^|[^\w])<(div|span|table|section|p|style|script|img|iframe|font|center)(\s|>|/)|(?i:<br\s*/?>)`)
-	planCodeRe = regexp.MustCompile("(?s)```.*?(```|$)|~~~.*?(~~~|$)|`[^`\n]*`")
+	planHTMLRe = lazyRegexp(`(^|[^\w])<(div|span|table|section|p|style|script|img|iframe|font|center)(\s|>|/)|(?i:<br\s*/?>)`)
+	planCodeRe = lazyRegexp("(?s)```.*?(```|$)|~~~.*?(~~~|$)|`[^`\n]*`")
 
 	// One line of a plan, as pages/plan.js reads it: a list item's marker; a line that ends a
 	// paragraph (a heading, a fence, a quote, a table row, a list item); a fence; a rule; a
 	// fenced block it draws as a visual.
-	planMarkerRe  = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])[ \t]+`)
-	planParaEndRe = regexp.MustCompile("^\\s*(#{1,6}\\s|```|~~~|>|\\|.*\\|\\s*$|(?:[-*+]|\\d+[.)])[ \\t]+)")
-	planFenceRe   = regexp.MustCompile("^\\s*(```+|~~~+)\\s*([\\w-]*)")
-	planRuleRe    = regexp.MustCompile(`^\s*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$`)
+	planMarkerRe  = lazyRegexp(`^\s*(?:[-*+]|\d+[.)])[ \t]+`)
+	planParaEndRe = lazyRegexp("^\\s*(#{1,6}\\s|```|~~~|>|\\|.*\\|\\s*$|(?:[-*+]|\\d+[.)])[ \\t]+)")
+	planFenceRe   = lazyRegexp("^\\s*(```+|~~~+)\\s*([\\w-]*)")
+	planRuleRe    = lazyRegexp(`^\s*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$`)
 	planVisuals   = map[string]bool{"stats": true, "metrics": true, "kpis": true, "flow": true, "steps": true, "timeline": true, "phases": true,
 		"milestones": true, "cards": true, "swatches": true, "colors": true, "colours": true}
 )

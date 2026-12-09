@@ -142,7 +142,8 @@ func (s *Store) stopRestored() error {
 		{`DELETE FROM timers`, nil},
 		{`UPDATE inbox SET answer='deny', answered=? WHERE answered=0 AND kind='approval'`, []any{now()}},
 		// automations wait until the user switches them back on (the server the backup came
-		// from may still run them), and the user is told; runs that were going are over
+		// from may still run them), and the user is told; runs that were going are over (the
+		// note's body is Switchboard's own words: no blob ids to record, uploads.go)
 		{`INSERT OR REPLACE INTO inbox(id,project_id,thread_id,kind,body,created) SELECT 'ib_restored_' || project_id, project_id, '', 'automation',
 			json_object('action','automations_paused','name','','count',COUNT(*),
 				'error','Restored from a backup: this project''s automations are paused. Switch them back on when this is the server to keep.'), ?

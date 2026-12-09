@@ -77,7 +77,7 @@ func (s *Store) ListArtifacts(projectID string, f ArtifactFilter) ([]Artifact, i
 	cond := strings.Join(where, " AND ")
 	sel := func(content string) string {
 		return `SELECT a.id,a.project_id,a.thread_id,a.kind,a.title,a.version,a.created,a.updated,
-			v.author, v.canvas, length(CAST(v.content AS BLOB)) AS size, ` + content + `,
+			v.author, v.canvas, a.size, ` + content + `,
 			(SELECT COUNT(*) FROM artifact_versions c WHERE c.artifact_id=a.id)
 			FROM artifacts a JOIN artifact_versions v ON v.artifact_id=a.id AND v.version=a.version
 			WHERE ` + cond
@@ -95,7 +95,7 @@ func (s *Store) ListArtifacts(projectID string, f ArtifactFilter) ([]Artifact, i
 		if err := s.db.QueryRow(`SELECT COUNT(*) FROM artifacts a WHERE `+cond, args...).Scan(&total); err != nil {
 			return nil, 0, err
 		}
-		col := map[string]string{"updated": "a.updated", "created": "a.created", "title": "a.title COLLATE NOCASE", "size": "size"}[f.Sort]
+		col := map[string]string{"updated": "a.updated", "created": "a.created", "title": "a.title COLLATE NOCASE", "size": "a.size"}[f.Sort]
 		dir := "ASC"
 		if desc {
 			dir = "DESC"
@@ -104,23 +104,38 @@ func (s *Store) ListArtifacts(projectID string, f ArtifactFilter) ([]Artifact, i
 		if f.Limit > 0 {
 			limit = f.Limit
 		}
-		// only the start of the content is read, for the snippet
-		rows, err := s.db.Query(sel("substr(v.content,1,2000)")+` ORDER BY `+col+` `+dir+`, a.id LIMIT ? OFFSET ?`,
+		// the page first, from the artifacts alone (what it sorts by is theirs); then only the
+		// page's versions are read, and only the start of their content, for the snippet
+		ids, err := s.artifactIDs(`SELECT a.id FROM artifacts a WHERE `+cond+` ORDER BY `+col+` `+dir+`, a.id LIMIT ? OFFSET ?`,
 			append(args, limit, max(f.Offset, 0))...)
+		if err != nil || len(ids) == 0 {
+			return nil, total, err
+		}
+		in, iargs := inList(ids)
+		rows, err := s.db.Query(sel("substr(v.content,1,2000)")+` AND a.id IN `+in, append(args, iargs...)...)
 		if err != nil {
 			return nil, 0, err
 		}
 		defer rows.Close()
-		var out []Artifact
+		byID := map[string]Artifact{}
 		for rows.Next() {
 			a, body, err := scan(rows)
 			if err != nil {
 				return nil, 0, err
 			}
 			a.Snippet = firstLine(body, a.Kind)
-			out = append(out, a)
+			byID[a.ID] = a
 		}
-		return out, total, rows.Err()
+		if err := rows.Err(); err != nil {
+			return nil, 0, err
+		}
+		out := make([]Artifact, 0, len(ids))
+		for _, id := range ids {
+			if a, ok := byID[id]; ok {
+				out = append(out, a)
+			}
+		}
+		return out, total, nil
 	}
 
 	rows, err := s.db.Query(sel(fmt.Sprintf("substr(v.content,1,%d)", maxScan)), args...)
@@ -270,6 +285,23 @@ func contains(list []string, s string) bool {
 	return false
 }
 
+func (s *Store) artifactIDs(q string, args ...any) ([]string, error) {
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // DeleteArtifacts removes artifacts of one project with all their versions, at once and
 // for good. It is all or nothing: if any id isn't an artifact of this project, nothing is
 // deleted and the result is ErrNotFound. It returns what it deleted (without content) and
@@ -319,32 +351,14 @@ func (s *Store) DeleteArtifacts(projectID string, ids []string) (deleted []Artif
 	if len(missing) > 0 {
 		return nil, nil, fmt.Errorf("%w: no artifact %s in this project", ErrNotFound, strings.Join(missing, ", "))
 	}
-	// blobs these artifacts mention, checked again once they're gone
-	candidates := map[string]bool{}
-	vrows, err := tx.Query(`SELECT content FROM artifact_versions WHERE artifact_id IN `+in, args...)
-	if err != nil {
-		return nil, nil, err
-	}
-	for vrows.Next() {
-		var c string
-		if vrows.Scan(&c) == nil {
-			for _, sha := range shaRefRe.FindAllString(c, -1) {
-				candidates[sha] = true
-			}
-		}
-	}
-	vrows.Close()
 	if _, err := tx.Exec(`DELETE FROM artifact_versions WHERE artifact_id IN `+in, args...); err != nil {
 		return nil, nil, err
 	}
 	if _, err := tx.Exec(`DELETE FROM artifacts WHERE id IN `+in+` AND project_id=?`, scoped...); err != nil {
 		return nil, nil, err
 	}
-	shas := make([]string, 0, len(candidates))
-	for sha := range candidates {
-		shas = append(shas, sha)
-	}
-	if orphanBlobs, err = unreferencedBlobs(tx, shas); err != nil { // (also kept: unsent uploads)
+	// (the blobs the versions mention were queued as they went; also kept: unsent uploads)
+	if orphanBlobs, err = collectOrphans(tx, nil); err != nil {
 		return nil, nil, err
 	}
 	return deleted, orphanBlobs, tx.Commit()

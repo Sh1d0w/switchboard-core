@@ -16,7 +16,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -699,7 +698,7 @@ type mcpHeaderParam struct {
 	Type string   `json:"type"` // string | integer | boolean
 }
 
-var tcharRe = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+var tcharRe = lazyRegexp("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
 // headerParams finds the x-mcp-header annotations in a tool's input schema and checks them as
 // the spec requires: a token, unique (any case), on a string, integer or boolean property

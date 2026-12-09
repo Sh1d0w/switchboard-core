@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"path"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -421,7 +420,7 @@ func excerpt(snippet string, maxLines int) string {
 	return strings.Join(lines, "\n")
 }
 
-var backticksRe = regexp.MustCompile("`+")
+var backticksRe = lazyRegexp("`+")
 
 // fence quotes code in a Markdown block no backticks inside it can close.
 func fence(code, lang string) string {
@@ -561,7 +560,7 @@ func patchSides(patch string) (old, new map[int]string) {
 	return old, new
 }
 
-var hunkRe = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
+var hunkRe = lazyRegexp(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
 // hunkStart is where a hunk's lines start in the old and new file (a hunk of an empty side
 // starts at 0; its lines, if any, count from 1).

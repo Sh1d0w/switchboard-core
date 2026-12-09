@@ -196,12 +196,23 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		for _, ev := range evs {
+		// The batch's events are stored in one transaction and published after it (emitBatch).
+		// An event that needs nothing but its Emit (plainRunnerEvents) is queued as it is; before
+		// any other, what's queued goes first (its handling may emit, write or read the chat's
+		// events), and the chat is read again (an earlier event may have changed it).
+		var out emitBatch
+		defer e.flushEmits(&out)
+		for i, ev := range evs {
 			if !runnerEventTypes[ev.Type] {
 				continue
 			}
-			if cur, err := thread(); err == nil { // (an earlier event in the batch may have changed it)
-				t = cur
+			if !plainRunnerEvents[ev.Type] {
+				e.flushEmits(&out)
+				if i > 0 {
+					if cur, err := thread(); err == nil {
+						t = cur
+					}
+				}
 			}
 			if e.replayedCall(rt, t, ev.Type, ev.Payload) { // (history OpenCode sent again: replayed.go)
 				continue
@@ -386,8 +397,9 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					continue
 				}
 			}
-			e.Emit(t.ProjectID, t.ID, ev.Type, ev.Payload, ev.Ephemeral)
+			e.queueEmit(&out, t.ProjectID, t.ID, ev.Type, ev.Payload, ev.Ephemeral)
 		}
+		e.flushEmits(&out) // (stored before the runner hears it was: a flush waits for this)
 		w.WriteHeader(http.StatusNoContent)
 	})
 
@@ -555,6 +567,14 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 }
 
 // Event types a runner may emit. Anything else is dropped.
+// plainRunnerEvents: the runner's events whose handling is their Emit and in-memory watches
+// alone (no store write, no event of the server's own, no read of the chat's events): they
+// wait in the batch's queue (ctl.go POST /events).
+var plainRunnerEvents = map[string]bool{
+	"assistant_delta": true, "reasoning_delta": true, "tool_progress": true,
+	"assistant_text": true, "reasoning": true, "start_hook": true, "error": true,
+}
+
 var runnerEventTypes = map[string]bool{
 	"run_started": true, "run_finished": true, "assistant_delta": true, "assistant_text": true,
 	"reasoning_delta": true, "reasoning": true, "tool_progress": true, "tool_call": true,

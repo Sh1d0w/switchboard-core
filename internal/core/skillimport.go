@@ -78,7 +78,7 @@ type SkillImport struct {
 	Removed  []string         `json:"removed,omitempty"` // the original's files the agent left out
 }
 
-var ghRepoRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}$`)
+var ghRepoRe = lazyRegexp(`^[A-Za-z0-9_.-]{1,100}$`)
 
 // parseGitHubURL reads github.com/<owner>/<repo>[/tree|blob/<ref and path>].
 func parseGitHubURL(raw string) (owner, repo, rest string, err error) {
@@ -532,7 +532,7 @@ func (e *Engine) skillImportDir(projectID, id string) string {
 	return filepath.Join(e.projectDir(projectID), "skill-imports", id)
 }
 
-var skillImportIDRe = regexp.MustCompile(`^si_[0-9a-f]{12}$`)
+var skillImportIDRe = lazyRegexp(`^si_[0-9a-f]{12}$`)
 
 // SkillImportOf reads a staged import.
 func (e *Engine) SkillImportOf(projectID, id string) (*SkillImport, error) {

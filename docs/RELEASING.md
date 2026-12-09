@@ -188,7 +188,7 @@ pub=$(openssl pkey -in test-key.pem -pubout -outform DER | tail -c 32 | base64)
 m=$(cd "$REPO" && go list -m)
 for a in amd64 arm64; do
   (cd "$REPO" && CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath \
-    -ldflags "-X $m/internal/core.Build=0.9.0 -X $m/internal/release.testKey=$pub" -o "$T/swbctl-linux-$a" ./cmd/swbctl)
+    -ldflags "-w -X $m/internal/core.Build=0.9.0 -X $m/internal/release.testKey=$pub" -o "$T/swbctl-linux-$a" ./cmd/swbctl)
 done
 # manifest.json and checksums.txt: the release job's "manifest.json and checksums.txt" step, run in $T
 SB_RELEASE_KEY="$(cat test-key.pem)" ./swbctl-linux-amd64 release sign manifest.json > manifest.json.sig

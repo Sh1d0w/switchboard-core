@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -25,7 +24,7 @@ import (
 // exports the branch as a git bundle; the host imports it, with object checks, into a
 // host-only staging repository that no container can see, and pushes from there.
 
-var branchNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`)
+var branchNameRe = lazyRegexp(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`)
 
 func (e *Engine) upstreamDir(projectID string) string {
 	return filepath.Join(e.projectDir(projectID), "upstream")
@@ -408,7 +407,7 @@ fi`
 	return git(stage, "rev-parse", ref)
 }
 
-var shaRe = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+var shaRe = lazyRegexp(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 
 // dropStage removes a staged ref once it's no longer needed.
 func (e *Engine) dropStage(projectID, repo, key string) {
@@ -674,7 +673,7 @@ func gitlabMR(ctx context.Context, baseURL, cloneURL, token, source, target, tit
 }
 
 // gitlabDraftTitle: a merge request GitLab treats as a draft ("Draft:", "[Draft]", "(Draft)").
-var gitlabDraftTitle = regexp.MustCompile(`(?i)^\s*(draft:|\[draft\]|\(draft\))`)
+var gitlabDraftTitle = lazyRegexp(`(?i)^\s*(draft:|\[draft\]|\(draft\))`)
 
 // hostToken returns the connection and an API token for a repository.
 func (e *Engine) hostToken(ctx context.Context, r store.Repo) (*store.Connection, string, error) {

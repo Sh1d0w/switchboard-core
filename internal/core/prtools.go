@@ -20,7 +20,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -44,7 +43,7 @@ const maxPRImage = 10 << 20
 
 var imageExts = map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 
-var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+var unsafeName = lazyRegexp(`[^A-Za-z0-9._-]+`)
 
 func (e *Engine) prTool(ctx context.Context, t *store.Thread, name string, a map[string]any) (string, error) {
 	s := func(k string) string { v, _ := a[k].(string); return strings.TrimSpace(v) }

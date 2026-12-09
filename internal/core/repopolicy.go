@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -187,8 +186,8 @@ type repoTarget struct {
 }
 
 var (
-	hostLabelRe   = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$`)
-	transportAddr = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*::`) // git's transport::address (ext:: runs commands)
+	hostLabelRe   = lazyRegexp(`^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$`)
+	transportAddr = lazyRegexp(`^[A-Za-z][A-Za-z0-9+.-]*::`) // git's transport::address (ext:: runs commands)
 )
 
 // validHost: a host name or an IP address (no zone), nothing a shell or URL would read

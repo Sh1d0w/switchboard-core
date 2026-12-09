@@ -3,7 +3,6 @@ package core
 import (
 	"fmt"
 	"net/url"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -24,10 +23,10 @@ type guardLine struct {
 	fence bool   // a code fence line, or inside a fenced block
 }
 
-var setextRe = regexp.MustCompile(`^(=+|-+)[ \t]*$`)
+var setextRe = lazyRegexp(`^(=+|-+)[ \t]*$`)
 
 // listStart: a line that starts a list item (a setext underline under it is no heading).
-var listStart = regexp.MustCompile(`^([-*+]|[0-9]{1,9}[.)])([ \t]|$)`)
+var listStart = lazyRegexp(`^([-*+]|[0-9]{1,9}[.)])([ \t]|$)`)
 
 func guardLines(text string) []guardLine {
 	raw := strings.Split(text, "\n")
@@ -172,7 +171,7 @@ func checkOddCharacters(rel, cur, next string) error {
 	return nil
 }
 
-var noteRef = regexp.MustCompile("notes/[^\\s()\\[\\]<>\"'`,;|]+")
+var noteRef = lazyRegexp("notes/[^\\s()\\[\\]<>\"'`,;|]+")
 
 // ruleNotes are the notes RULES.md's rules point to (paths cleaned, ".md" added where a rule
 // leaves it out).

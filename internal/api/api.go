@@ -7,12 +7,14 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -410,8 +412,12 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if err != nil {
 			return err
 		}
+		pending, err := a.st.PendingMailCounts() // (one read of the open mail's index, not one per chat)
+		if err != nil {
+			return err
+		}
 		for i := range ts {
-			ts[i].Pending, _ = a.st.PendingMail(ts[i].ID)
+			ts[i].Pending = pending[ts[i].ID]
 		}
 		writeJSON(w, 200, nonNil(ts))
 		return nil
@@ -666,23 +672,16 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	// open a chat at its end and read further back as it's scrolled up.
 	h("GET /api/v1/threads/{id}/events", func(w http.ResponseWriter, r *http.Request) error {
 		q := r.URL.Query()
-		var evs []store.Event
-		var err error
+		eq := store.EventsQuery{Lean: q.Get("lean") == "1"}
 		if last, _ := strconv.Atoi(q.Get("last")); last > 0 {
-			before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
-			evs, err = a.st.LastEvents(r.PathValue("id"), before, last)
+			eq.Last = last
+			eq.Before, _ = strconv.ParseInt(q.Get("before"), 10, 64)
 		} else {
-			since, _ := strconv.ParseInt(q.Get("since"), 10, 64)
-			evs, err = a.st.Events("", r.PathValue("id"), since, 5000)
+			eq.Since, _ = strconv.ParseInt(q.Get("since"), 10, 64)
 		}
-		if err != nil {
-			return err
-		}
-		if q.Get("lean") == "1" {
-			leanEvents(evs)
-		}
-		writeJSON(w, 200, nonNil(evs))
-		return nil
+		return writeEvents(w, func(page func([]store.Event) error) error {
+			return a.st.ThreadEvents(r.PathValue("id"), eq, page)
+		})
 	})
 	h("POST /api/v1/threads/{id}/messages", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
@@ -1537,29 +1536,41 @@ func (a *API) createThread(w http.ResponseWriter, r *http.Request) error {
 }
 
 // stream is the SSE event feed: replay stored events after ?since=, then live events
-// (including ephemeral text deltas). Filter with ?project=.
+// (including ephemeral text deltas). Filter with ?project=. Every write has a deadline
+// (streamWriteWait): a client that stops reading ends its stream instead of holding it.
 func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
-	fl, okf := w.(http.Flusher)
-	if !okf {
-		return fmt.Errorf("streaming unsupported")
-	}
+	rc := http.NewResponseController(w)
 	project := r.URL.Query().Get("project")
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
 	if v := r.Header.Get("Last-Event-ID"); v != "" {
 		since, _ = strconv.ParseInt(v, 10, 64)
 	}
-	sub := a.e.Hub().Subscribe(project)
+	sub := a.e.Hub().SubscribeWire(project)
 	defer a.e.Hub().Unsubscribe(sub)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(200)
-	send := func(ev *store.Event) {
-		b, _ := json.Marshal(ev)
-		if ev.ID > 0 {
-			fmt.Fprintf(w, "id: %d\n", ev.ID)
+	var buf bytes.Buffer // what goes with the next flush
+	add := func(ev *store.Event) {
+		b := ev.Wire // (encoded once for every stream: Hub.SubscribeWire)
+		if b == nil {
+			b, _ = json.Marshal(ev)
 		}
-		fmt.Fprintf(w, "data: %s\n\n", b)
+		if ev.ID > 0 {
+			fmt.Fprintf(&buf, "id: %d\n", ev.ID)
+		}
+		buf.WriteString("data: ")
+		buf.Write(b)
+		buf.WriteString("\n\n")
+	}
+	flush := func() bool { // false: the client is gone or stopped reading
+		if err := rc.SetWriteDeadline(time.Now().Add(streamWriteWait)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return false
+		}
+		_, err := w.Write(buf.Bytes())
+		buf.Reset()
+		return err == nil && rc.Flush() == nil
 	}
 	last := since
 	replay := func() bool { // stored events after `last`, in pages
@@ -1569,8 +1580,11 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
 				return false
 			}
 			for i := range evs {
-				send(&evs[i])
+				add(&evs[i])
 				last = evs[i].ID
+			}
+			if len(evs) > 0 && !flush() {
+				return false
 			}
 			if len(evs) < 1000 {
 				return true
@@ -1580,8 +1594,10 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
 	if !replay() {
 		return nil
 	}
-	fmt.Fprintf(w, "event: ready\ndata: {\"last\":%d}\n\n", last)
-	fl.Flush()
+	fmt.Fprintf(&buf, "event: ready\ndata: {\"last\":%d}\n\n", last)
+	if !flush() {
+		return nil
+	}
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	for {
@@ -1589,23 +1605,49 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
 		case <-r.Context().Done():
 			return nil
 		case <-ping.C:
-			io.WriteString(w, ": ping\n\n")
-			fl.Flush()
-		case ev := <-sub.C:
-			if sub.TakeLagged() && !replay() {
+			buf.WriteString(": ping\n\n")
+			if !flush() {
 				return nil
 			}
-			if ev.ID > 0 && ev.ID <= last {
-				continue // already replayed
+		case ev := <-sub.C:
+			// this event and those already waiting (up to 256 KB) go with one flush
+			for {
+				if sub.TakeLagged() && !replay() {
+					return nil
+				}
+				if ev.ID == 0 || ev.ID > last { // (else already replayed)
+					if ev.ID > 0 {
+						last = ev.ID
+					}
+					add(ev)
+				}
+				if buf.Len() >= 256<<10 {
+					break
+				}
+				next, ok := tryRecv(sub.C)
+				if !ok {
+					break
+				}
+				ev = next
 			}
-			if ev.ID > 0 {
-				last = ev.ID
+			if buf.Len() > 0 && !flush() {
+				return nil
 			}
-			send(ev)
-			fl.Flush()
 		}
 	}
 }
+
+func tryRecv(c chan *store.Event) (*store.Event, bool) {
+	select {
+	case ev := <-c:
+		return ev, true
+	default:
+		return nil, false
+	}
+}
+
+// streamWriteWait bounds each write to the event stream (pings come every 20 s).
+var streamWriteWait = 30 * time.Second
 
 // ---------- helpers ----------
 
@@ -1625,32 +1667,48 @@ func ok(w http.ResponseWriter, err error) error {
 	return nil
 }
 
-// leanEvents drops what the app's tidy view never shows from a chat's history: the output
-// of tool calls and the text of reasoning (most of a chat's bytes). Everything else is as
-// stored; the detailed view asks without lean.
-func leanEvents(evs []store.Event) {
-	for i := range evs {
-		var drop string
-		switch evs[i].Type {
-		case "tool_call":
-			drop = "output"
-		case "reasoning":
-			drop = "text"
-		default:
-			continue
+// writeEvents answers with a JSON array of events written as they're read, a page at a time
+// (a long transcript isn't held whole). An error before the first page is the answer; one
+// after it cuts the array short (the status is sent), and the client sees broken JSON.
+func writeEvents(w http.ResponseWriter, read func(page func([]store.Event) error) error) error {
+	started := false
+	var werr error
+	var buf bytes.Buffer // (a page's worth, reused)
+	enc := json.NewEncoder(&buf)
+	err := read(func(evs []store.Event) error {
+		buf.Reset()
+		for i := range evs {
+			if !started {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(200)
+				buf.WriteByte('[')
+				started = true
+			} else {
+				buf.WriteByte(',')
+			}
+			if err := enc.Encode(&evs[i]); err != nil {
+				return err
+			}
+			buf.Truncate(buf.Len() - 1) // (Encode's newline)
 		}
-		var p map[string]json.RawMessage
-		if json.Unmarshal(evs[i].Payload, &p) != nil {
-			continue
+		_, werr = w.Write(buf.Bytes())
+		return werr
+	})
+	if !started {
+		if err != nil {
+			return err
 		}
-		if _, ok := p[drop]; !ok {
-			continue
-		}
-		delete(p, drop)
-		if b, err := json.Marshal(p); err == nil {
-			evs[i].Payload = b
-		}
+		writeJSON(w, 200, []store.Event{})
+		return nil
 	}
+	if err != nil {
+		if err != werr { // (a client that went away isn't news)
+			log.Printf("events: cut short: %v", err)
+		}
+		return nil
+	}
+	_, _ = io.WriteString(w, "]\n")
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

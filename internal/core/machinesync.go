@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -24,7 +23,7 @@ import (
 // bundles are made and applied by git in a network-less container that sees only the
 // project's repositories.
 
-var refNameRe = regexp.MustCompile(`^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`)
+var refNameRe = lazyRegexp(`^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`)
 
 // ValidRef and ValidSHA check names and object ids that cross between machines. A ref is
 // also one git takes (git check-ref-format): a name it refuses would fail every sync.

@@ -11,7 +11,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -140,7 +139,7 @@ type StorageOpts struct {
 }
 
 // storageIDRe: the directory names that are chats and projects (as Switchboard makes ids).
-var storageIDRe = regexp.MustCompile(`^[A-Za-z0-9_]{3,40}$`)
+var storageIDRe = lazyRegexp(`^[A-Za-z0-9_]{3,40}$`)
 
 // CollectStorage measures Switchboard's storage on this host.
 func CollectStorage(ctx context.Context, o StorageOpts) (*StorageScan, error) {
@@ -492,7 +491,7 @@ type dfOut struct {
 
 // buildStepsRe matches Switchboard's own build steps in the build cache (switchboardBuildSteps,
 // where "." stands for a space).
-var buildStepsRe = regexp.MustCompile(switchboardBuildSteps)
+var buildStepsRe = lazyRegexp(switchboardBuildSteps)
 
 // dockerImages lists Docker's images, with what each would free, and Switchboard's share of
 // the build cache.
@@ -850,7 +849,7 @@ func PruneOldBases(o StorageOpts) {
 	}
 }
 
-var imageIDRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+var imageIDRe = lazyRegexp(`^sha256:[0-9a-f]{64}$`)
 
 // ImageCleanRefusal is why an image may not be removed here ("" if it may): never another
 // Switchboard's, the current base, one whose use can't be told, or one a container uses

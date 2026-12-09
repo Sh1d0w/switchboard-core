@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"regexp"
 	"strings"
 	"time"
 
@@ -209,7 +208,7 @@ func (e *Engine) writeEvents(w io.Writer, c ExportEntry) error {
 	}
 }
 
-var slugBad = regexp.MustCompile(`[^a-z0-9]+`)
+var slugBad = lazyRegexp(`[^a-z0-9]+`)
 
 // fileSlug is a file name part made of ASCII letters, digits and dashes, at most n long.
 func fileSlug(s string, n int) string {

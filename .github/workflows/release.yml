@@ -147,7 +147,7 @@ jobs:
           v=$(SB_VERSION="$VERSION" scripts/version.sh) # refuses a version that isn't SemVer
           mkdir -p dist
           var="$(go list -m)/internal/core.Build"
-          CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath -ldflags "-X $var=$v" -o "dist/swbctl-linux-$ARCH" ./cmd/swbctl
+          CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath -ldflags "-w -X $var=$v" -o "dist/swbctl-linux-$ARCH" ./cmd/swbctl
           # stamped (-X adds <pkg>.Build.str; see ci.yml), and for the right CPU
           go tool nm "dist/swbctl-linux-$ARCH" | awk -v s="$var.str" '$NF == s { f = 1 } END { exit !f }' ||
             { echo "::error::swbctl-linux-$ARCH isn't stamped ($var)"; exit 1; }

@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -214,7 +213,7 @@ const aptErrorsHandled = "switchboard: apt errors handled"
 const baseDebian = "13 (trixie)"
 
 // aptBuildLine: a line of `docker build --progress=plain` output from a step: "#7 3.21 text".
-var aptBuildLine = regexp.MustCompile(`^#\d+ [0-9.]+ (E: .+)$`)
+var aptBuildLine = lazyRegexp(`^#\d+ [0-9.]+ (E: .+)$`)
 
 // aptError is the apt error a build output line reports ("E: Unable to locate package x"),
 // or "". apt fails with these, but a bootstrap script that chains it with && (`apt-get

@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -127,7 +126,7 @@ func (e *Engine) closePusher() {
 	}
 }
 
-var pushDigestRe = regexp.MustCompile(`digest: (sha256:[0-9a-f]{64})`)
+var pushDigestRe = lazyRegexp(`digest: (sha256:[0-9a-f]{64})`)
 
 // publishImage puts a local image in the registry (unless it's there already) and returns
 // how machines pull it.

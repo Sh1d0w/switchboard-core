@@ -34,6 +34,20 @@ func (a *Agent) update(ctx context.Context) error {
 		return err
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
+	// the signature first: a release machine whose control plane serves none can't take its
+	// binary, so it isn't downloaded (every check, every 5 minutes) only to be refused
+	var sig []byte
+	if sb, err := a.download(ctx, "/machine/v1/binary.sig", false); err == nil {
+		sig, err = io.ReadAll(io.LimitReader(sb, release.MaxUpdateSig+1))
+		sb.Close()
+		if err != nil || len(sig) > release.MaxUpdateSig {
+			sig = nil
+		}
+	}
+	if sig == nil && !release.IsDevBuild(core.Build) {
+		_, err := release.CheckFollow(core.Build, "", 0, runtime.GOARCH, nil)
+		return fmt.Errorf("not taking the control plane's binary: %v", err)
+	}
 	body, err := a.download(ctx, "/machine/v1/binary", true)
 	if err != nil {
 		return err
@@ -48,14 +62,6 @@ func (a *Agent) update(ctx context.Context) error {
 	if own, _, err := release.FileSHA256(runningSelf()); err == nil && own == st.SHA256 {
 		// the control plane serves this very binary, yet says the versions differ
 		return fmt.Errorf("the control plane's binary is this one; restart the control plane")
-	}
-	var sig []byte
-	if sb, err := a.download(ctx, "/machine/v1/binary.sig", false); err == nil {
-		sig, err = io.ReadAll(io.LimitReader(sb, release.MaxUpdateSig+1))
-		sb.Close()
-		if err != nil || len(sig) > release.MaxUpdateSig {
-			sig = nil
-		}
 	}
 	signed, err := release.CheckFollow(core.Build, st.SHA256, st.Size, runtime.GOARCH, sig)
 	if err != nil {

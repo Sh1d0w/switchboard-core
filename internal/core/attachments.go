@@ -110,10 +110,8 @@ func (e *Engine) DropAttachment(threadID, sha string) error {
 	if !store.ValidBlobSHA(sha) {
 		return fmt.Errorf("bad attachment %q", sha)
 	}
-	orphan, err := e.st.DropUpload(threadID, sha)
-	if err == nil && orphan {
-		e.removeBlobs([]string{sha})
-	}
+	orphans, err := e.st.DropUpload(threadID, sha)
+	e.removeBlobs(orphans)
 	return err
 }
 

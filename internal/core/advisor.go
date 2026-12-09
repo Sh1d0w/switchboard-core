@@ -11,7 +11,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -520,8 +519,8 @@ const fullOutputSteps = 8
 // signalLine is a line of output that says something went wrong; noSignal one that says
 // nothing did ("0 failed", "no errors").
 var (
-	signalLine = regexp.MustCompile(`(?i)\b(fail(s|ed|ing|ures?)?|errors?|panic|fatal|exceptions?|traceback|denied|not found|no such|cannot|can't|undefined|refused|timed out|not ok|segfault|segmentation fault)\b`)
-	noSignal   = regexp.MustCompile(`(?i)\b(0|no|zero) (errors?|failures?|failed|tests? failed)\b`)
+	signalLine = lazyRegexp(`(?i)\b(fail(s|ed|ing|ures?)?|errors?|panic|fatal|exceptions?|traceback|denied|not found|no such|cannot|can't|undefined|refused|timed out|not ok|segfault|segmentation fault)\b`)
+	noSignal   = lazyRegexp(`(?i)\b(0|no|zero) (errors?|failures?|failed|tests? failed)\b`)
 )
 
 // stepOutput is what the advisor reads of a successful call's output: the start and end of

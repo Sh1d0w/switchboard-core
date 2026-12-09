@@ -24,7 +24,6 @@ package core
 
 import (
 	"encoding/json"
-	"regexp"
 	"strings"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -32,20 +31,20 @@ import (
 
 // denialRE: a sentence that says something isn't there to use ("I don't have a tool…", "isn't
 // exposed", "No `todowrite` tool", "can't access").
-var denialRE = regexp.MustCompile(`(?i)\b(?:don't|do not|doesn't|does not|didn't)\s+(?:have|see|get)\b|` +
+var denialRE = lazyRegexp(`(?i)\b(?:don't|do not|doesn't|does not|didn't)\s+(?:have|see|get)\b|` +
 	`\b(?:isn't|is not|aren't|are not|not)\s+(?:been\s+)?(?:exposed|available|provided|given|included|listed|enabled)\b|` +
 	"\\bno\\s+(?:such\\s+)?(?:`?[\\w-]+`?\\s+)?(?:tools?|functions?)\\b|" +
 	`\b(?:lack|lacking|without)\s+(?:a|an|the|any)\s+(?:\w+\s+)?(?:tools?|functions?)\b|` +
 	`\bcan(?:'|no)?t\s+(?:access|call|see)\b`)
 
 // toolnessRE: the sentence is about tools (so "I don't have the PR number" isn't a denial).
-var toolnessRE = regexp.MustCompile(`(?i)\b(?:tools?|functions?|exposed|available|access)\b`)
+var toolnessRE = lazyRegexp(`(?i)\b(?:tools?|functions?|exposed|available|access)\b`)
 
 // todoToolRE: "a tool … todo items" without the tool's name.
-var todoToolRE = regexp.MustCompile(`(?i)\btodos?\b|\bto-dos?\b|\btodo\s+(?:list|items?)\b`)
+var todoToolRE = lazyRegexp(`(?i)\btodos?\b|\bto-dos?\b|\btodo\s+(?:list|items?)\b`)
 
 // sentenceSplit cuts a reply into sentences (and list items, and lines).
-var sentenceSplit = regexp.MustCompile(`[.!?;]+(?:\s|$)|\n+`)
+var sentenceSplit = lazyRegexp(`[.!?;]+(?:\s|$)|\n+`)
 
 // deniedTools are the tools of have that the text says the agent lacks, in the order of have.
 func deniedTools(text string, have []string) []string {

@@ -161,7 +161,7 @@ type workChange struct {
 }
 
 // restoreOut: git checkout said it put files back ("Updated 2 paths from the index").
-var restoreOut = regexp.MustCompile(`Updated \d+ paths? from`)
+var restoreOut = lazyRegexp(`Updated \d+ paths? from`)
 
 // changeOf: what this call did to the work, from what's known before it.
 func changeOf(w workState, s toolStep) workChange {
@@ -580,7 +580,7 @@ var docFile = docPattern{}
 
 type docPattern struct{}
 
-var docLike = regexp.MustCompile(`(?i)\.(md|mdx|markdown|rst|adoc|asciidoc|png|jpe?g|gif|webp)$|(^|/)(CHANGELOG|LICENSE|LICENCE|NOTICE|AUTHORS|CONTRIBUTORS)(\.(md|txt|rst))?$`)
+var docLike = lazyRegexp(`(?i)\.(md|mdx|markdown|rst|adoc|asciidoc|png|jpe?g|gif|webp)$|(^|/)(CHANGELOG|LICENSE|LICENCE|NOTICE|AUTHORS|CONTRIBUTORS)(\.(md|txt|rst))?$`)
 
 // programText: markdown in a source tree's folders (prompts, skills, templates embedded in
 // the program, test data) is the program's input, and its tests check it: a change to it
@@ -588,8 +588,8 @@ var docLike = regexp.MustCompile(`(?i)\.(md|mdx|markdown|rst|adoc|asciidoc|png|j
 // documentation.
 // (Paths start with the repository's name, so a folder name that's also a common
 // repository's, app or lib, doesn't count.)
-var programText = regexp.MustCompile(`(?i)(^|/)(internal|src|pkg|cmd|prompts|skills|templates|testdata|fixtures|resources)/(.*/)?[^/]+\.(md|mdx|markdown)$`)
-var docOnly = regexp.MustCompile(`(?i)(^|/)(README[^/]*|(CHANGELOG|CHANGES|LICENSE|LICENCE|NOTICE|AUTHORS|CONTRIBUTORS|CONTRIBUTING|SECURITY)(\.[a-z]+)?|docs?/.*)$`)
+var programText = lazyRegexp(`(?i)(^|/)(internal|src|pkg|cmd|prompts|skills|templates|testdata|fixtures|resources)/(.*/)?[^/]+\.(md|mdx|markdown)$`)
+var docOnly = lazyRegexp(`(?i)(^|/)(README[^/]*|(CHANGELOG|CHANGES|LICENSE|LICENCE|NOTICE|AUTHORS|CONTRIBUTORS|CONTRIBUTING|SECURITY)(\.[a-z]+)?|docs?/.*)$`)
 
 func (docPattern) MatchString(p string) bool {
 	if !docLike.MatchString(p) {
@@ -844,26 +844,26 @@ var (
 	gitWrites = setOf("apply", "am", "merge", "cherry-pick", "rebase", "pull", "revert", "mv", "rm", "checkout", "restore", "switch", "reset")
 	// git's options that take a value before the subcommand
 	gitValueOpts = setOf("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path")
-	scriptWrite  = regexp.MustCompile(`\.write\(|write_text\(|write_bytes\(|writeFileSync|writeFile\(|appendFileSync|open\([^)]*["'][wax]b?\+?["']|os\.replace|os\.rename|shutil\.(copy|move)|renameSync`)
+	scriptWrite  = lazyRegexp(`\.write\(|write_text\(|write_bytes\(|writeFileSync|writeFile\(|appendFileSync|open\([^)]*["'][wax]b?\+?["']|os\.replace|os\.rename|shutil\.(copy|move)|renameSync`)
 	// writes to the terminal, which aren't files
-	stdWrite    = regexp.MustCompile(`\b(sys\.|process\.)?std(out|err)\.write\(`)
-	inlineFlag  = regexp.MustCompile(`^-[a-zA-Z]*[ceE]$`)
-	perlInPlace = regexp.MustCompile(`^-[a-zA-Z]*i`)
+	stdWrite    = lazyRegexp(`\b(sys\.|process\.)?std(out|err)\.write\(`)
+	inlineFlag  = lazyRegexp(`^-[a-zA-Z]*[ceE]$`)
+	perlInPlace = lazyRegexp(`^-[a-zA-Z]*i`)
 	// not code: build and test output, logs, archives (pictures are docFile); by extension or
 	// file name, or a directory of tools' output wherever it is
-	notCode = regexp.MustCompile(`(?i)\.(ico|bmp|mp4|webm|log|out|o|a|so|class|jar|apk|aab|zip|tar|gz|tgz|pyc|prof|cov|lcov|info|tsbuildinfo)$` +
+	notCode = lazyRegexp(`(?i)\.(ico|bmp|mp4|webm|log|out|o|a|so|class|jar|apk|aab|zip|tar|gz|tgz|pyc|prof|cov|lcov|info|tsbuildinfo)$` +
 		`|(^|/)junit[^/]*\.xml$|(^|/)(\.nyc_output|\.pytest_cache|__pycache__|node_modules)(/|$)`)
 	// ... and a test report's directory: at a repository's top always; deeper, not the source
 	// files in one, as a package can be named so (Go's cmd/internal/coverage). Report tools
 	// write JavaScript and stylesheets for their pages (Istanbul's sorter.js, coverage.py's
 	// htmlcov), never these.
-	reportDir    = regexp.MustCompile(`(?i)(^|/)(coverage|test-results|htmlcov)(/|$)`)
-	topReportDir = regexp.MustCompile(`(?i)^(/work/)?[^/]+/(coverage|test-results|htmlcov)(/|$)`)
-	reportSource = regexp.MustCompile(`(?i)\.(go|py|pyi|ts|tsx|rs|java|kt|kts|swift|c|cc|cpp|cxx|h|hh|hpp|cs|fs|rb|php|scala|` +
+	reportDir    = lazyRegexp(`(?i)(^|/)(coverage|test-results|htmlcov)(/|$)`)
+	topReportDir = lazyRegexp(`(?i)^(/work/)?[^/]+/(coverage|test-results|htmlcov)(/|$)`)
+	reportSource = lazyRegexp(`(?i)\.(go|py|pyi|ts|tsx|rs|java|kt|kts|swift|c|cc|cpp|cxx|h|hh|hpp|cs|fs|rb|php|scala|` +
 		`dart|lua|ex|exs|zig|vue|svelte|qml|sh|bash|sql|m|mm|proto)$`)
 	// ... and a build's output directory at a repository's top (build/, dist/, target/): deeper,
 	// a directory of that name is often code (internal/build)
-	outDir = regexp.MustCompile(`^(/work/)?[^/]+/(build|dist|target)(/|$)`)
+	outDir = lazyRegexp(`^(/work/)?[^/]+/(build|dist|target)(/|$)`)
 )
 
 // notCodePath: a file (a changed path "repo/path", or a path a command writes) that is build
@@ -1118,7 +1118,7 @@ func scriptWrites(script string) bool {
 
 // scriptEdits: an inline script that writes files changes the work, unless the files it names
 // are all documentation or scratch (or it runs in a scratch directory).
-var quotedPath = regexp.MustCompile(`["']([^"'\s{}()<>|;]+\.[A-Za-z][A-Za-z0-9]{0,9})["']`)
+var quotedPath = lazyRegexp(`["']([^"'\s{}()<>|;]+\.[A-Za-z][A-Za-z0-9]{0,9})["']`)
 
 func scriptEdits(script, cwd string) bool {
 	if !scriptWrites(script) || (cwd != "" && scratchDir(cwd)) {
@@ -1185,7 +1185,7 @@ func classifyShell(cmd, cwd string) shellClass {
 
 // shortCmd is a command as the run line quotes it: one line (a script's first), without a
 // leading cd or a trailing comment, no backticks, clipped.
-var leadingCd = regexp.MustCompile(`^(cd\s+\S+\s*(&&|;)\s*)+`)
+var leadingCd = lazyRegexp(`^(cd\s+\S+\s*(&&|;)\s*)+`)
 
 func shortCmd(c string) string {
 	c = strings.TrimSpace(c)
@@ -1392,7 +1392,7 @@ func (led runLedger) unverified() string {
 // here (make, ./check.sh, npm run e2e, node app.js, curl) may exercise the change, and counts.
 // Gradle, CMake and Ninja are read by their arguments (buildTool): their tasks and targets may
 // be tests. The whole command must match (it's anchored at both ends).
-var buildCheck = regexp.MustCompile(`^(go\s+(build|vet)\b.*|staticcheck\b.*|golangci-lint\b.*|tsc(\s.*)?|vue-tsc(\s.*)?|svelte-check(\s.*)?|eslint(\s.*)?|` +
+var buildCheck = lazyRegexp(`^(go\s+(build|vet)\b.*|staticcheck\b.*|golangci-lint\b.*|tsc(\s.*)?|vue-tsc(\s.*)?|svelte-check(\s.*)?|eslint(\s.*)?|` +
 	`(npx|bunx|pnpm\s+exec|pnpm\s+dlx|yarn\s+dlx)\s+(tsc|vue-tsc|svelte-check|eslint)(\s.*)?|` +
 	`(npm|pnpm|yarn|bun)\s+(run\s+)?(build|lint|typecheck|type-check|check-types|tsc)(:[\w:-]+)?(\s.*)?|` +
 	`node\s+(--check|-c)\s.*|deno\s+(check|lint)\b.*|(ba)?sh\s+-n\s.*|shellcheck\s.*|` +
@@ -1402,11 +1402,11 @@ var buildCheck = regexp.MustCompile(`^(go\s+(build|vet)\b.*|staticcheck\b.*|gola
 
 // buildScript: an npm script name that builds or lints, not one that tests or fixes
 // ("build:test", "lint:fix").
-var notBuildScript = regexp.MustCompile(`(?i)test|e2e|spec|fix|watch|serve|dev|start`)
+var notBuildScript = lazyRegexp(`(?i)test|e2e|spec|fix|watch|serve|dev|start`)
 
 var (
-	gradleBuildTask = regexp.MustCompile(`^(assemble|compile|lint|ktlintCheck|detekt|bundle)\w*$`)
-	npmScript       = regexp.MustCompile(`^(npm|pnpm|yarn|bun)\s+(run\s+)?(\S+)`)
+	gradleBuildTask = lazyRegexp(`^(assemble|compile|lint|ktlintCheck|detekt|bundle)\w*$`)
+	npmScript       = lazyRegexp(`^(npm|pnpm|yarn|bun)\s+(run\s+)?(\S+)`)
 )
 
 // buildTool: for gradle, cmake and ninja, whether the arguments only build (known reports the
@@ -1608,7 +1608,7 @@ func verifyNote(a map[string]any) string {
 
 // noCommit: words that tell an agent not to commit ("Do NOT commit", "don't commit or push",
 // "without committing", "no commits", "read-only").
-var noCommit = regexp.MustCompile(`(?i)(\bnot|n't|\bnever|\bno|\bwithout)\s+(to\s+|make\s+|making\s+|create\s+)?(any\s+)?(commit|committing|commits)\b|\bread[- ]only\b|\bno[- ]commit`)
+var noCommit = lazyRegexp(`(?i)(\bnot|n't|\bnever|\bno|\bwithout)\s+(to\s+|make\s+|making\s+|create\s+)?(any\s+)?(commit|committing|commits)\b|\bread[- ]only\b|\bno[- ]commit`)
 
 // uncommittedGate refuses, once per message of its parent's, a report left uncommitted when neither its task nor
 // the messages it was sent say not to commit: a model that forgot to commit shouldn't take the
@@ -1650,12 +1650,12 @@ func uncommittedNote(a map[string]any) string {
 
 // unframed: an agent's text can't pass for Switchboard's own line: "[Switchboard" in any case
 // and spacing ("[switchboard]", "[ Switchboard context refresh]") reads "(Switchboard".
-var switchboardTag = regexp.MustCompile(`(?i)\[\s*switchboard`)
+var switchboardTag = lazyRegexp(`(?i)\[\s*switchboard`)
 
 func unframed(s string) string { return switchboardTag.ReplaceAllString(s, "(Switchboard") }
 
 // pipefailSet: a "set -o pipefail" (or "set -euo pipefail", "set -o errexit -o pipefail").
-var pipefailSet = regexp.MustCompile(`^\s*set\s+(?:-[A-Za-z]+\s+|[A-Za-z]+\s+)*-[A-Za-z]*o\s+pipefail\b`)
+var pipefailSet = lazyRegexp(`^\s*set\s+(?:-[A-Za-z]+\s+|[A-Za-z]+\s+)*-[A-Za-z]*o\s+pipefail\b`)
 
 // pipefailTail: the run at i is piped to the end of the line, after a "set -o pipefail" earlier
 // on it: the line's exit is then the check's own unless what it's piped to fails (tail, grep…).

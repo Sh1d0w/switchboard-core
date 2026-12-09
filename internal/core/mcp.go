@@ -104,7 +104,7 @@ type mcpTool struct {
 	Headers     []mcpHeaderParam `json:"headers,omitempty"`
 }
 
-var mcpToolNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+var mcpToolNameRe = lazyRegexp(`^[A-Za-z0-9_.-]{1,128}$`)
 
 // mcpFrames keep what a server says inside its frame: it can't close it, or open any other
 // frame Switchboard uses.
@@ -261,7 +261,7 @@ func (t mcpTool) oneLiner() string {
 
 // ---------- servers ----------
 
-var mcpHeaderNameRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+var mcpHeaderNameRe = lazyRegexp(`^[A-Za-z0-9-]{1,64}$`)
 
 // McpServerView is a server as the apps see it: never a secret.
 type McpServerView struct {

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -22,7 +21,7 @@ import (
 // validThreadID: a chat id as Switchboard makes them (a label's value names directories).
 func validThreadID(s string) bool { return threadIDRe.MatchString(s) }
 
-var threadIDRe = regexp.MustCompile(`^[A-Za-z0-9_]{3,40}$`)
+var threadIDRe = lazyRegexp(`^[A-Za-z0-9_]{3,40}$`)
 
 // chatBox is one container labelled for a chat.
 type chatBox struct{ ID, Name, Host, State string }

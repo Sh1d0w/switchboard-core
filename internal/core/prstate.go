@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"regexp"
 	"strings"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -255,7 +254,7 @@ func githubGraphQL(repoBase string) string {
 }
 
 // A GitLab merge request is a draft by its title's prefix.
-var gitlabDraftPrefix = regexp.MustCompile(`(?i)^\s*(\[draft\]|\(draft\)|draft:|draft\s+-|wip:|\[wip\])\s*`)
+var gitlabDraftPrefix = lazyRegexp(`(?i)^\s*(\[draft\]|\(draft\)|draft:|draft\s+-|wip:|\[wip\])\s*`)
 
 func gitlabSetMRState(ctx context.Context, base string, h map[string]string, num int, state string) (string, error) {
 	var mr struct {
