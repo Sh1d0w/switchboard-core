@@ -30,7 +30,7 @@ import (
 const UnitName = hostsvc.ServerUnit
 
 // OldUnitName is the server's unit before swbctl (switchboardd): moved over by hand (the
-// update runbook), never by the setup.
+// update runbook), never by the setup. Kept for the migration from pre-1.0 builds.
 const OldUnitName = "switchboardd.service"
 
 // OldServerMessage is the refusal when OldUnitName is active or enabled: word for word

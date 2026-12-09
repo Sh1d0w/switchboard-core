@@ -40,7 +40,8 @@ start: ## Start the server (swbctl serve) in the background (builds it first)
 	echo "the server is running on http://$(ADDR) (pid $$(cat $(PIDFILE)), log $(LOGFILE))"
 
 stop: ## Stop the server (chat containers keep running and reconnect on next start)
-	@# (also one started before the single binary, whose pid file was switchboardd.pid)
+	@# (also one started before the single binary, whose pid file was switchboardd.pid;
+	@# kept for the migration from pre-1.0 builds)
 	@stopped=; for f in $(PIDFILE) $(STATE)/switchboardd.pid; do \
 		if [ -f "$$f" ] && kill -0 "$$(cat "$$f")" 2>/dev/null; then \
 			kill "$$(cat "$$f")"; \

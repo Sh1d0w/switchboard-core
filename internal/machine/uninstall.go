@@ -205,7 +205,8 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 
 // legacyServerUnit and legacyBin are the control plane's unit and the binary from before the
 // single binary (switchboardd); a machine set up then runs ~/.local/bin/switchboardd machine,
-// and still does after it took the single binary over that file (cli's legacyArgs).
+// and still does after it took the single binary over that file (cli's legacyArgs). Kept for
+// the migration from pre-1.0 builds.
 const (
 	legacyServerUnit = "switchboardd.service"
 	legacyBin        = "switchboardd"

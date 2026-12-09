@@ -60,7 +60,8 @@ func parse(s string) (version, bool) {
 	}
 	parts := strings.Split(s, ".")
 	// 0.1.0.r142.g1e276b0[.dirty]: only with MAJOR.MINOR.PATCH plain digits before it (so a
-	// pre-release such as 0.2.0-rc.r5 is never read as one)
+	// pre-release such as 0.2.0-rc.r5 is never read as one). Kept for the migration from
+	// pre-1.0 builds.
 	if len(parts) >= 4 && allDigits(parts[2]) && len(parts[3]) > 1 && parts[3][0] == 'r' && allDigits(parts[3][1:]) {
 		n, err := strconv.Atoi(parts[3][1:])
 		if err != nil {

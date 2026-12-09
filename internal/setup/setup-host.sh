@@ -207,7 +207,7 @@ case "$(uname -m)" in x86_64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; *) fail
 [ "$MODE" = machine ] && [ "$ARCH" != amd64 ] && fail os "Machines in the pool are x86-64 for now (this is $(uname -m))."
 # a server from before the single binary (switchboardd.service) would hold port 7777 and leave
 # the new unit restarting: it is moved over by hand (stop it, keep its data), not here; said
-# before anything is installed
+# before anything is installed. Kept for the migration from pre-1.0 builds.
 if [ "$MODE" = server ] && { systemctl --user is-active --quiet switchboardd 2>/dev/null || systemctl --user is-enabled --quiet switchboardd 2>/dev/null; }; then fail os "An older Switchboard server (switchboardd.service) is set up here: stop it first (systemctl --user disable --now switchboardd), then run this again. Its data stays."; fi
 step os ok "Linux, $(uname -m)"
 

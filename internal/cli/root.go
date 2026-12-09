@@ -307,6 +307,7 @@ var progName = func() string { return filepath.Base(os.Args[0]) }
 //	switchboardd check-network …   → swbctl network check …
 //
 // Everything else (machine check|uninstall, restore, backup-reset, version) is the same.
+// Kept for the migration from pre-1.0 builds.
 func legacyArgs(name string, args []string) []string {
 	if name != "switchboardd" {
 		return args
