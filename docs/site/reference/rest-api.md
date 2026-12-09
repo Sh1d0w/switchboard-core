@@ -703,7 +703,7 @@ curl -N "$SB/api/v1/stream?since=$LAST&project=<project id>"
 
 From the agent's runner inside the container: `run_started`, `run_finished`, `assistant_delta`, `assistant_text`, `reasoning_delta`, `reasoning`, `tool_call`, `tool_progress`, `todo_update`, `start_hook`, `runner`, `error`.
 
-From the server: `agent_message`, `answer`, `approval`, `approval_resolved`, `archive_deleted`, `artifact`, `artifacts_deleted`, `build`, `build_log`, `chat_done`, `chat_stats`, `connection`, `container`, `context_cleared`, `context_compacted`, `egress_blocked`, `error`, `handoff`, `inbox_resolved`, `interjected`, `machines`, `mcp_auth`, `mcp_call`, `mcp_servers`, `media`, `memory_write`, `permission`, `project`, `project_mcp`, `project_deleted`, `pull_request`, `pushed`, `question`, `rate_limited`, `relayed` (older servers only), `schedule_ran`, `skill_deleted`, `skill_saved`, `status`, `subagent_finished`, `subagent_started`, `thread`, `thread_deleted`, `tool_call`, `user_message`, `warning`.
+From the server: `agent_message`, `answer`, `approval`, `approval_resolved`, `archive_deleted`, `artifact`, `artifacts_deleted`, `backup`, `backup_config`, `build`, `build_log`, `chat_done`, `chat_stats`, `connection`, `container`, `context_cleared`, `context_compacted`, `egress_blocked`, `error`, `handoff`, `inbox_resolved`, `interjected`, `machines`, `mcp_auth`, `mcp_call`, `mcp_servers`, `media`, `memory_write`, `permission`, `project`, `project_mcp`, `project_deleted`, `pull_request`, `pushed`, `question`, `rate_limited`, `relayed` (older servers only), `schedule_ran`, `skill_deleted`, `skill_saved`, `status`, `subagent_finished`, `subagent_started`, `thread`, `thread_deleted`, `tool_call`, `user_message`, `warning`.
 
 Payloads vary by type and aren't a stable contract yet; read them from the stream.
 
@@ -836,6 +836,40 @@ A clean-up the current report doesn't offer is refused with `409` `{"error": "<w
 `DELETE /api/v1/machines/{id}` drains the machine: it takes no new chats, and leaves the pool once its chats are done. With `?force=1` it goes now: its chats stop and its token stops working at once. It answers `{"removed": true}` when the machine is already gone, `false` while it drains. This computer (`local`) can be drained but not removed.
 
 <!-- source: internal/api/machines.go:18-140, internal/core/machines.go:249-276, internal/core/machines.go:380-460, internal/store/machines.go:18-38, internal/core/hostusage.go:27-77, internal/core/storage.go, internal/core/storagereport.go, internal/machine/storage.go -->
+
+## Backups and restoring
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/backup` | The backup settings, what happened last, the job under way and a warning |
+| `PUT` | `/api/v1/backup/destination` | Test and save where backups go; the first time, answers the new backup key |
+| `PUT` | `/api/v1/backup/schedule` | Change when backups run and how many are kept |
+| `POST` | `/api/v1/backup/enable` | Turn backups on (finishing the setup, or resuming after a restore) or off |
+| `POST` | `/api/v1/backup/forget` | Forget the backup settings and key |
+| `POST` | `/api/v1/backup/test` | Test a destination without saving it |
+| `POST` | `/api/v1/backup/run` | Back up now (in the background) |
+| `GET` | `/api/v1/backup/list` | The backups at the saved destination |
+| `POST` | `/api/v1/backup/verify` | Check a stored backup (in the background): download, decrypt and check every file, restoring nothing |
+| `POST` | `/api/v1/restore/list` | The backups at a destination, for a server not set up yet |
+| `POST` | `/api/v1/restore` | Restore a backup into this server (only an empty one) and restart into it |
+| `GET` | `/api/v1/restore` | The backup, check or restore under way (or the last one) |
+
+Backups go to S3-compatible storage, encrypted with a key the server makes ([Back up and restore](../how-to/backup-restore.md)). A destination is `{endpoint, region, bucket, prefix, access_key, secret_key, path_style}` (`region` defaults to `us-east-1`, `"auto"` for R2; `path_style` for MinIO and most self-hosted storage). The storage credentials and the key are sent once and stay on the server: no answer carries `secret_key` or the key, except the new key, once, when backups are set up.
+
+**`GET /api/v1/backup`** answers `{settings, status, job, next, warning, empty, schema, build}`:
+
+- `settings`: `configured` (a destination is saved), `enabled`, `endpoint`, `region`, `bucket`, `prefix`, `access_key`, `path_style`, `daily`, `hour` (0–23, the server's time), `keep` (the newest N), `paused` (after a restore, until resumed), `key_id` (a fingerprint of the key, to tell keys apart) and `key_saved` (the setup was finished). Before any setup: `daily: true`, `hour: 3`, `keep: 14`, `region: "us-east-1"`.
+- `status`: `last_success` and `last_failure` (`{at, name, size, files, seconds, error, skipped}`, `skipped` listing shared repositories that couldn't be copied), and `last_attempt` (ms).
+- `job`: as `GET /api/v1/restore` below. `next`: the next scheduled backup (ms), when backups are on, daily and not paused. `warning`: something to show ("The last backup failed: …", "The last backup is 3 days old.", paused after a restore), or missing.
+- `empty`: nothing is set up on this server, so a backup can be restored into it. `schema` and `build`: this server's database schema and build.
+
+**Setting up.** `PUT /api/v1/backup/destination` takes a destination plus `daily`, `hour`, `keep` (each optional), and `key` (a key of the user's own; otherwise one is made). It tests the storage first (`the storage didn't pass the test: …`) and answers `{ok, key, key_id}`. Until the setup is finished, each call makes a new key and answers it (the only time it is shown); backups stay off. Then `POST /api/v1/backup/enable` `{on: true, key_id}` with the `key_id` the user saw finishes it (`the backup settings changed since this key was shown: set backups up again` if another setup came between). After that, `key` is empty, and moving backups to another destination needs `current_key` (`changing where backups go needs the current backup key`): whoever can reach the server mustn't be able to send its backups, all its secrets, somewhere else. An unchanged destination may leave `secret_key` empty to keep the saved one (in `/backup/test` too).
+
+**Running them.** `PUT /api/v1/backup/schedule` `{daily, hour, keep}` (`keep` is held to 1–1000; an `hour` outside 0–23 is ignored) needs no key. `POST /api/v1/backup/enable` `{on: false}` turns them off and keeps the destination; `{on: true}` also resumes backups paused by a restore. `POST /api/v1/backup/forget` `{current_key}` removes the settings (the key is needed once the setup was finished). `POST /api/v1/backup/run` starts a backup and answers `{ok: true}` at once (`backups are off: …`, `backups are paused since this server was restored: …`, or `a backup is already under way`); its end is the `backup` event `{ok, name}` or `{ok: false, error}`. Settings changes send `backup_config` `{change: "destination" | "on" | "off" | "forgotten", where}`. `GET /api/v1/backup/list` answers `[{name, created, schema, build, size}]`, newest first. `POST /api/v1/backup/verify` `{name}` starts a check; follow it in `job`.
+
+**Restoring** works only into a server with nothing set up yet (no projects, chats, models or machines); a server in use answers `this server is already in use …` (replace one with `swbctl restore -force` on it). `POST /api/v1/restore/list` takes a destination and answers its backups as above. `POST /api/v1/restore` `{…destination, key, name}` checks the backup (one made by a newer Switchboard is refused: update this server first), downloads it, and restarts the server into it; a server that can't restart itself answers ``this server can't restart itself: restore with `swbctl restore` instead``. Restored backups stay paused until resumed. `GET /api/v1/restore` answers `{job}`: `{kind: "backup" | "verify" | "restore", phase: "preparing" | "uploading" | "downloading" | "checking" | "finishing" | "restarting" | "done" | "failed", name, done, total, started, finished, error, result}`, or `{job: null}`. One job runs at a time (`a backup is already under way`, `a check …`, `a restore …`).
+
+<!-- source: internal/api/backup.go, internal/core/backup.go, internal/core/restore.go, internal/backup/s3.go, internal/backup/names.go -->
 
 ## Server update and restart
 
