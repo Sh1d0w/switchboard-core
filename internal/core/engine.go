@@ -458,6 +458,7 @@ type Sub struct {
 	C       chan *store.Event
 	project string
 	lagged  atomic.Bool
+	wire    bool // (SubscribeWire: it sends the events' JSON on)
 }
 
 func (s *Sub) TakeLagged() bool { return s.lagged.Swap(false) }
@@ -477,6 +478,14 @@ func (h *Hub) Subscribe(projectID string) *Sub {
 	return s
 }
 
+// SubscribeWire is Subscribe for a subscriber that sends the events on as JSON (the event
+// stream): each event is encoded once, into its Wire, for all of them.
+func (h *Hub) SubscribeWire(projectID string) *Sub {
+	s := h.Subscribe(projectID)
+	s.wire = true
+	return s
+}
+
 func (h *Hub) Unsubscribe(s *Sub) {
 	h.mu.Lock()
 	delete(h.subs, s)
@@ -489,6 +498,9 @@ func (h *Hub) Publish(ev *store.Event) {
 	for s := range h.subs {
 		if s.project != "" && ev.ProjectID != "" && s.project != ev.ProjectID {
 			continue // events without a project (connections) go to everyone
+		}
+		if s.wire && ev.Wire == nil { // (set before the event goes to anyone: then only read)
+			ev.Wire, _ = json.Marshal(ev)
 		}
 		select {
 		case s.C <- ev:

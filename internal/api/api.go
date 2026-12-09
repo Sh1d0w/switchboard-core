@@ -1532,29 +1532,41 @@ func (a *API) createThread(w http.ResponseWriter, r *http.Request) error {
 }
 
 // stream is the SSE event feed: replay stored events after ?since=, then live events
-// (including ephemeral text deltas). Filter with ?project=.
+// (including ephemeral text deltas). Filter with ?project=. Every write has a deadline
+// (streamWriteWait): a client that stops reading ends its stream instead of holding it.
 func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
-	fl, okf := w.(http.Flusher)
-	if !okf {
-		return fmt.Errorf("streaming unsupported")
-	}
+	rc := http.NewResponseController(w)
 	project := r.URL.Query().Get("project")
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
 	if v := r.Header.Get("Last-Event-ID"); v != "" {
 		since, _ = strconv.ParseInt(v, 10, 64)
 	}
-	sub := a.e.Hub().Subscribe(project)
+	sub := a.e.Hub().SubscribeWire(project)
 	defer a.e.Hub().Unsubscribe(sub)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(200)
-	send := func(ev *store.Event) {
-		b, _ := json.Marshal(ev)
-		if ev.ID > 0 {
-			fmt.Fprintf(w, "id: %d\n", ev.ID)
+	var buf bytes.Buffer // what goes with the next flush
+	add := func(ev *store.Event) {
+		b := ev.Wire // (encoded once for every stream: Hub.SubscribeWire)
+		if b == nil {
+			b, _ = json.Marshal(ev)
 		}
-		fmt.Fprintf(w, "data: %s\n\n", b)
+		if ev.ID > 0 {
+			fmt.Fprintf(&buf, "id: %d\n", ev.ID)
+		}
+		buf.WriteString("data: ")
+		buf.Write(b)
+		buf.WriteString("\n\n")
+	}
+	flush := func() bool { // false: the client is gone or stopped reading
+		if err := rc.SetWriteDeadline(time.Now().Add(streamWriteWait)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return false
+		}
+		_, err := w.Write(buf.Bytes())
+		buf.Reset()
+		return err == nil && rc.Flush() == nil
 	}
 	last := since
 	replay := func() bool { // stored events after `last`, in pages
@@ -1564,8 +1576,11 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
 				return false
 			}
 			for i := range evs {
-				send(&evs[i])
+				add(&evs[i])
 				last = evs[i].ID
+			}
+			if len(evs) > 0 && !flush() {
+				return false
 			}
 			if len(evs) < 1000 {
 				return true
@@ -1575,8 +1590,10 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
 	if !replay() {
 		return nil
 	}
-	fmt.Fprintf(w, "event: ready\ndata: {\"last\":%d}\n\n", last)
-	fl.Flush()
+	fmt.Fprintf(&buf, "event: ready\ndata: {\"last\":%d}\n\n", last)
+	if !flush() {
+		return nil
+	}
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	for {
@@ -1584,23 +1601,49 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
 		case <-r.Context().Done():
 			return nil
 		case <-ping.C:
-			io.WriteString(w, ": ping\n\n")
-			fl.Flush()
-		case ev := <-sub.C:
-			if sub.TakeLagged() && !replay() {
+			buf.WriteString(": ping\n\n")
+			if !flush() {
 				return nil
 			}
-			if ev.ID > 0 && ev.ID <= last {
-				continue // already replayed
+		case ev := <-sub.C:
+			// this event and those already waiting (up to 256 KB) go with one flush
+			for {
+				if sub.TakeLagged() && !replay() {
+					return nil
+				}
+				if ev.ID == 0 || ev.ID > last { // (else already replayed)
+					if ev.ID > 0 {
+						last = ev.ID
+					}
+					add(ev)
+				}
+				if buf.Len() >= 256<<10 {
+					break
+				}
+				next, ok := tryRecv(sub.C)
+				if !ok {
+					break
+				}
+				ev = next
 			}
-			if ev.ID > 0 {
-				last = ev.ID
+			if buf.Len() > 0 && !flush() {
+				return nil
 			}
-			send(ev)
-			fl.Flush()
 		}
 	}
 }
+
+func tryRecv(c chan *store.Event) (*store.Event, bool) {
+	select {
+	case ev := <-c:
+		return ev, true
+	default:
+		return nil, false
+	}
+}
+
+// streamWriteWait bounds each write to the event stream (pings come every 20 s).
+var streamWriteWait = 30 * time.Second
 
 // ---------- helpers ----------
 

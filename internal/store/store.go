@@ -1305,6 +1305,9 @@ type Event struct {
 	Payload   json.RawMessage `json:"payload"`
 	TS        int64           `json:"ts"`
 	Ephemeral bool            `json:"ephemeral,omitempty"`
+	// Wire: the event as JSON, encoded once by the hub (core.Hub.SubscribeWire) for every
+	// event stream that sends it; nil until then, and for events read from the store.
+	Wire []byte `json:"-"`
 }
 
 func (s *Store) AppendEvent(e *Event) error {
