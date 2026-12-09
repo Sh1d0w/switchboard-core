@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -490,29 +489,26 @@ func TestInstall(t *testing.T) {
 	}
 }
 
-// fakeGitHub mimics GitHub's release layout: public download URLs (404 when private), the API
-// (with a token), and the asset redirect to a storage host on another port.
+// fakeGitHub mimics GitHub's public release layout: the download URLs, which redirect to a
+// storage host on another port, as GitHub's do.
 type fakeGitHub struct {
 	web, storage *httptest.Server
-	private      atomic.Bool
-	token        string
 	releases     map[string]*testRelease // by version
 	latest       string
 	mu           sync.Mutex
 	hits         map[string]int
-	storageAuth  []string // Authorization headers the storage host saw
-	apiAuth      []string // Authorization headers the web/API host saw
+	auth         []string // Authorization headers the web and storage hosts saw
 }
 
-func newFakeGitHub(t *testing.T, token string, rels ...*testRelease) *fakeGitHub {
-	f := &fakeGitHub{token: token, releases: map[string]*testRelease{}, hits: map[string]int{}}
+func newFakeGitHub(t *testing.T, rels ...*testRelease) *fakeGitHub {
+	f := &fakeGitHub{releases: map[string]*testRelease{}, hits: map[string]int{}}
 	for _, r := range rels {
 		f.releases[r.version] = r
 		f.latest = r.version
 	}
 	f.storage = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		f.storageAuth = append(f.storageAuth, r.Header.Get("Authorization"))
+		f.auth = append(f.auth, r.Header.Get("Authorization"))
 		f.mu.Unlock()
 		v, name, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/blob/"), "/")
 		if rel := f.releases[v]; rel != nil && rel.files[name] != nil {
@@ -530,61 +526,26 @@ func newFakeGitHub(t *testing.T, token string, rels ...*testRelease) *fakeGitHub
 func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.hits[r.URL.Path]++
-	f.apiAuth = append(f.apiAuth, r.Header.Get("Authorization"))
+	f.auth = append(f.auth, r.Header.Get("Authorization"))
 	f.mu.Unlock()
 	p := r.URL.Path
-	const pub, api = "/" + Repo + "/releases/", "/api/repos/" + Repo + "/releases/"
-	switch {
-	case strings.HasPrefix(p, pub):
-		if f.private.Load() || r.Header.Get("Authorization") != "" {
-			http.NotFound(w, r) // (GitHub: a private repo's release is 404 without a session)
-			return
-		}
-		rest := strings.TrimPrefix(p, pub)
-		if name, ok := strings.CutPrefix(rest, "latest/download/"); ok {
-			http.Redirect(w, r, pub+"download/v"+f.latest+"/"+name, http.StatusFound)
-			return
-		}
-		tag, name, _ := strings.Cut(strings.TrimPrefix(rest, "download/"), "/")
-		if rel := f.releases[strings.TrimPrefix(tag, "v")]; rel != nil && rel.files[name] != nil {
-			w.Write(rel.files[name])
-			return
-		}
+	const pub = "/" + Repo + "/releases/"
+	if !strings.HasPrefix(p, pub) {
 		http.NotFound(w, r)
-	case strings.HasPrefix(p, api):
-		if r.Header.Get("Authorization") != "Bearer "+f.token {
-			http.NotFound(w, r) // (GitHub: a private repo is 404 without the right token)
-			return
-		}
-		rest := strings.TrimPrefix(p, api)
-		if a, ok := strings.CutPrefix(rest, "assets/"); ok {
-			if r.Header.Get("Accept") != "application/octet-stream" {
-				http.Error(w, "want octet-stream", 415)
-				return
-			}
-			http.Redirect(w, r, f.storage.URL+"/blob/"+a, http.StatusFound)
-			return
-		}
-		v := f.latest
-		if t, ok := strings.CutPrefix(rest, "tags/v"); ok {
-			v = t
-		} else if rest != "latest" {
-			http.NotFound(w, r)
-			return
-		}
-		rel := f.releases[v]
-		if rel == nil {
-			http.NotFound(w, r)
-			return
-		}
-		var as []string
-		for name := range rel.files {
-			as = append(as, fmt.Sprintf(`{"name":%q,"url":%q,"size":%d}`, name, f.web.URL+api+"assets/"+v+"/"+name, len(rel.files[name])))
-		}
-		fmt.Fprintf(w, `{"tag_name":"v%s","assets":[%s]}`, v, strings.Join(as, ","))
-	default:
-		http.NotFound(w, r)
+		return
 	}
+	rest := strings.TrimPrefix(p, pub)
+	if name, ok := strings.CutPrefix(rest, "latest/download/"); ok {
+		http.Redirect(w, r, pub+"download/v"+f.latest+"/"+name, http.StatusFound)
+		return
+	}
+	tag, name, _ := strings.Cut(strings.TrimPrefix(rest, "download/"), "/")
+	v := strings.TrimPrefix(tag, "v")
+	if rel := f.releases[v]; rel != nil && rel.files[name] != nil {
+		http.Redirect(w, r, f.storage.URL+"/blob/"+v+"/"+name, http.StatusFound)
+		return
+	}
+	http.NotFound(w, r)
 }
 
 func (f *fakeGitHub) source(t *testing.T, env map[string]string) *Source {
@@ -601,7 +562,7 @@ func TestFetchPublic(t *testing.T) {
 	priv := newKey(t)
 	trust(t, priv)
 	old, cur := makeRelease(t, priv, "0.2.0"), makeRelease(t, priv, "0.3.0")
-	gh := newFakeGitHub(t, "tok", old, cur)
+	gh := newFakeGitHub(t, old, cur)
 	cache := t.TempDir()
 	var progress []int64
 	f := &Fetcher{Source: gh.source(t, map[string]string{}), Cache: cache, Progress: func(d, total int64) { progress = append(progress, d) }}
@@ -677,75 +638,13 @@ func TestFetchPublic(t *testing.T) {
 	}
 }
 
-// While the repository is private: a 404 on the public URL, then the API with the token, whose
-// asset redirect is followed without the token.
-func TestFetchPrivate(t *testing.T) {
-	priv := newKey(t)
-	trust(t, priv)
-	rel := makeRelease(t, priv, "0.2.0")
-	gh := newFakeGitHub(t, "s3cret-token", rel)
-	gh.private.Store(true)
-
-	// (review L11) the test source reads no token at all, never the user's real ones
-	f := &Fetcher{Source: gh.source(t, map[string]string{"GH_TOKEN": "s3cret-token", "SB_GITHUB_TOKEN": "s3cret-token"}), Cache: t.TempDir()}
-	_, err := f.Get(context.Background(), "0.2.0", "amd64")
-	if err == nil || !strings.Contains(err.Error(), "gets no token") {
-		t.Fatalf("without a token: %v", err)
-	}
-	gh.mu.Lock()
-	for _, a := range gh.apiAuth {
-		if a != "" {
-			t.Errorf("a token went to the test source: %q", a)
-		}
-	}
-	gh.mu.Unlock()
-	// the API path, with a token given in code (as the real source's would be)
-	withToken := func(tok string) *Source {
-		s := gh.source(t, map[string]string{})
-		s.Token = func() string { return tok }
-		return s
-	}
-	// a wrong token: refused, and the token isn't in the error
-	f = &Fetcher{Source: withToken("wrong-token"), Cache: t.TempDir()}
-	if _, err := f.Get(context.Background(), "0.2.0", "amd64"); err == nil || strings.Contains(err.Error(), "wrong-token") {
-		t.Fatalf("a wrong token: %v", err)
-	}
-	f = &Fetcher{Source: withToken("s3cret-token"), Cache: t.TempDir()}
-	gh.mu.Lock()
-	clear(gh.hits)
-	gh.mu.Unlock()
-	for _, v := range []string{"0.2.0", "latest"} {
-		r, err := f.Get(context.Background(), v, "amd64")
-		if err != nil {
-			t.Fatalf("%s: %v", v, err)
-		}
-		if r.Version != "0.2.0" {
-			t.Errorf("%+v", r)
-		}
-		os.Remove(r.Binary) // (the second round downloads again)
-	}
-	gh.mu.Lock()
-	defer gh.mu.Unlock()
-	if len(gh.storageAuth) == 0 {
-		t.Fatal("the storage host was never asked")
-	}
-	for _, a := range gh.storageAuth {
-		if a != "" {
-			t.Errorf("the token went to the storage host: %q", a)
-		}
-	}
-	if gh.hits["/api/repos/"+Repo+"/releases/tags/v0.2.0"] != 1 {
-		t.Errorf("the release was asked %d times", gh.hits["/api/repos/"+Repo+"/releases/tags/v0.2.0"])
-	}
-}
-
 // A source that serves a changed binary, or another key's manifest, gets nothing into the cache.
 func TestFetchRefusesTampering(t *testing.T) {
 	priv := newKey(t)
 	trust(t, priv)
 	rel := makeRelease(t, priv, "0.2.0")
 	rel.files["swbctl-linux-amd64"] = []byte("#!/bin/sh\necho evil\n")
-	gh := newFakeGitHub(t, "", rel)
+	gh := newFakeGitHub(t, rel)
 	cache := t.TempDir()
 	f := &Fetcher{Source: gh.source(t, map[string]string{}), Cache: cache}
 	if _, err := f.Get(context.Background(), "0.2.0", "amd64"); err == nil || !strings.Contains(err.Error(), "signed manifest") {
@@ -755,14 +654,14 @@ func TestFetchRefusesTampering(t *testing.T) {
 		t.Errorf("left %v in the cache", ents)
 	}
 	forged := makeRelease(t, newKey(t), "0.2.0")
-	gh2 := newFakeGitHub(t, "", forged)
+	gh2 := newFakeGitHub(t, forged)
 	f = &Fetcher{Source: gh2.source(t, map[string]string{}), Cache: t.TempDir()}
 	if _, err := f.Get(context.Background(), "0.2.0", "amd64"); err == nil || !strings.Contains(err.Error(), "doesn't verify") {
 		t.Fatalf("another key: %v", err)
 	}
 	// a manifest of another version under this version's tag
 	other := makeRelease(t, priv, "0.1.9")
-	gh3 := newFakeGitHub(t, "", other)
+	gh3 := newFakeGitHub(t, other)
 	gh3.releases["0.2.0"] = other
 	f = &Fetcher{Source: gh3.source(t, map[string]string{}), Cache: t.TempDir()}
 	if _, err := f.Get(context.Background(), "0.2.0", "amd64"); err == nil || !strings.Contains(err.Error(), "says 0.1.9") {
@@ -782,7 +681,7 @@ func TestFetchFromDirAndSelf(t *testing.T) {
 	}
 	// this very build: copied, not downloaded (the source would fail the test)
 	self := filepath.Join(dir, "swbctl-linux-amd64")
-	gh := newFakeGitHub(t, "", rel)
+	gh := newFakeGitHub(t, rel)
 	gh.releases["0.2.0"] = &testRelease{version: "0.2.0", files: map[string][]byte{ManifestName: rel.files[ManifestName], SignatureName: rel.files[SignatureName]}}
 	f = &Fetcher{Source: gh.source(t, map[string]string{}), Cache: t.TempDir(), Self: self, SelfVersion: "0.2.0", SelfArch: "amd64"}
 	r, err = f.Get(context.Background(), "0.2.0", "amd64")
@@ -896,20 +795,11 @@ func TestTestSourceLoopbackOnly(t *testing.T) {
 	}
 }
 
-// Review L12: outside a test source, a redirect must stay on https (the public URL's, and the
-// API asset's to storage).
+// Review L12: outside a test source, a redirect must stay on https.
 func TestRedirectsHTTPSOnly(t *testing.T) {
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "x") }))
 	t.Cleanup(plain.Close)
 	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/repos/") && strings.Contains(r.URL.Path, "/assets/") {
-			http.Redirect(w, r, plain.URL+"/blob", http.StatusFound)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			http.NotFound(w, r)
-			return
-		}
 		http.Redirect(w, r, plain.URL+r.URL.Path, http.StatusFound)
 	}))
 	t.Cleanup(tlsSrv.Close)
@@ -917,14 +807,80 @@ func TestRedirectsHTTPSOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Web, s.API = tlsSrv.URL, tlsSrv.URL+"/api"
+	s.Web = tlsSrv.URL
 	s.HTTP.Transport = tlsSrv.Client().Transport
-	s.Token = func() string { return "tok" }
 	if _, _, err := s.Open(context.Background(), "0.2.0", "manifest.json"); err == nil || !strings.Contains(err.Error(), "not https") {
 		t.Errorf("a public URL redirected to http: %v", err)
 	}
-	if _, _, err := s.asset(context.Background(), s.API+"/repos/x/releases/assets/1", "tok"); err == nil || !strings.Contains(err.Error(), "not https") {
-		t.Errorf("an asset redirected to http: %v", err)
+}
+
+// The repository is public: the real source (not the test one) sends no credentials, even with
+// GitHub tokens in its environment, along every hop of a download, and runs nothing (no `gh`);
+// a 404 says which release and file are missing, where the releases are, and --from DIR.
+func TestDownloadSendsNoToken(t *testing.T) {
+	priv := newKey(t)
+	trust(t, priv)
+	rel := makeRelease(t, priv, "0.2.0")
+	var mu sync.Mutex
+	var seen []string
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.URL.Path+" "+r.Header.Get("Authorization")+r.Header.Get("Cookie"))
+		mu.Unlock()
+		const pub = "/" + Repo + "/releases/"
+		rest := strings.TrimPrefix(r.URL.Path, pub)
+		if name, ok := strings.CutPrefix(rest, "latest/download/"); ok {
+			http.Redirect(w, r, pub+"download/v0.2.0/"+name, http.StatusFound)
+			return
+		}
+		if name, ok := strings.CutPrefix(rest, "download/v0.2.0/"); ok && rel.files[name] != nil {
+			http.Redirect(w, r, "/storage/"+name, http.StatusFound)
+			return
+		}
+		if name, ok := strings.CutPrefix(r.URL.Path, "/storage/"); ok && rel.files[name] != nil {
+			w.Write(rel.files[name])
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(tlsSrv.Close)
+	t.Setenv("PATH", t.TempDir()) // a `gh` run would fail here, not reach the user's sign-in
+	env := map[string]string{"SB_GITHUB_TOKEN": "s3cret-1", "GH_TOKEN": "s3cret-2", "GITHUB_TOKEN": "s3cret-3"}
+	s, err := NewSource(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Web = tlsSrv.URL
+	s.HTTP.Transport = tlsSrv.Client().Transport
+	f := &Fetcher{Source: s, Cache: t.TempDir()}
+	for _, v := range []string{"0.2.0", "latest"} {
+		if r, err := f.Get(context.Background(), v, "amd64"); err != nil || r.From != "download" || r.Version != "0.2.0" {
+			t.Fatalf("%s: %v %+v", v, err, r)
+		}
+		os.RemoveAll(f.Cache)
+	}
+	_, err = f.Get(context.Background(), "9.9.9", "amd64")
+	want := "release 9.9.9 of " + Repo + " has no manifest.json (HTTP 404: no such release, or no such file in it; the releases are at " +
+		tlsSrv.URL + "/" + Repo + "/releases): name another version, or download the release's files yourself and pass --from DIR"
+	if err == nil || err.Error() != want {
+		t.Errorf("a missing release:\n got %v\nwant %s", err, want)
+	}
+	if _, _, err := s.Open(context.Background(), "latest", "swbctl-linux-riscv64"); err == nil || !strings.HasPrefix(err.Error(), "the latest release of "+Repo+" has no swbctl-linux-riscv64 (HTTP 404") {
+		t.Errorf("a missing file of the latest release: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var storage int
+	for _, h := range seen {
+		if !strings.HasSuffix(h, " ") {
+			t.Errorf("credentials were sent: %q", h)
+		}
+		if strings.HasPrefix(h, "/storage/") {
+			storage++
+		}
+	}
+	if storage == 0 || len(seen) < 10 {
+		t.Errorf("the downloads didn't go through the redirects: %q", seen)
 	}
 }
 
@@ -946,7 +902,7 @@ func TestDownloadStall(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(release) })
 	s, _ := NewSource(func(k string) string { return map[string]string{TestURLEnv: srv.URL}[k] })
-	body, _, err := s.get(context.Background(), srv.URL+"/x", "", "")
+	body, _, err := s.get(context.Background(), srv.URL+"/x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1013,7 +969,7 @@ func TestFetcherUpdateSig(t *testing.T) {
 	priv := newKey(t)
 	trust(t, priv)
 	cur := makeRelease(t, priv, "0.3.0")
-	gh := newFakeGitHub(t, "tok", cur)
+	gh := newFakeGitHub(t, cur)
 	cache := t.TempDir()
 	f := &Fetcher{Source: gh.source(t, map[string]string{}), Cache: cache}
 	b, err := f.UpdateSig(context.Background(), "0.3.0")
@@ -1050,7 +1006,7 @@ func TestFetchReleaseCandidate(t *testing.T) {
 	priv := newKey(t)
 	trust(t, priv)
 	rc := makeRelease(t, priv, "0.2.0-rc.2")
-	gh := newFakeGitHub(t, "", rc)
+	gh := newFakeGitHub(t, rc)
 	f := &Fetcher{Source: gh.source(t, map[string]string{}), Cache: t.TempDir()}
 	r, err := f.Get(context.Background(), "0.2.0-rc.2", "amd64")
 	if err != nil {

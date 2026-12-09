@@ -112,8 +112,6 @@ func TestHelpAndBogusFlagsRunNothing(t *testing.T) {
 		t.Setenv(x, filepath.Join(home, x))
 	}
 	t.Setenv("PATH", t.TempDir()) // nothing to run: a command that got through would fail, not act
-	t.Setenv("SB_GITHUB_TOKEN", "")
-	t.Setenv("GH_TOKEN", "")
 
 	paths := commandPaths()
 	if len(paths) < 50 {
