@@ -124,7 +124,7 @@ func (s *Source) get(ctx context.Context, u string) (io.ReadCloser, int64, error
 	if err != nil {
 		return nil, 0, err
 	}
-	body, resp, err := s.do(ctx, s.HTTP, req)
+	body, resp, err := s.do(ctx, req)
 	if err != nil {
 		return nil, 0, fmt.Errorf("downloading from %s: %v", hostOf(u), err)
 	}
@@ -141,13 +141,13 @@ func (s *Source) get(ctx context.Context, u string) (io.ReadCloser, int64, error
 // DownloadStall is how long a download may go without a byte before it is given up.
 var DownloadStall = 60 * time.Second
 
-// do sends req with c under a context of its own, which is cancelled when the body (returned
+// do sends req with s.HTTP under a context of its own, which is cancelled when the body (returned
 // in place of resp.Body) goes DownloadStall without a byte, or is closed.
-func (s *Source) do(ctx context.Context, c *http.Client, req *http.Request) (io.ReadCloser, *http.Response, error) {
+func (s *Source) do(ctx context.Context, req *http.Request) (io.ReadCloser, *http.Response, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	st := &stallBody{cancel: cancel}
 	st.timer = time.AfterFunc(DownloadStall, st.stall)
-	resp, err := c.Do(req.WithContext(ctx))
+	resp, err := s.HTTP.Do(req.WithContext(ctx))
 	if err != nil {
 		st.timer.Stop()
 		cancel()

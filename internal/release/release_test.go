@@ -636,6 +636,13 @@ func TestFetchPublic(t *testing.T) {
 	if _, err := f.Get(context.Background(), "9.9.9", "amd64"); err == nil {
 		t.Error("fetched a release that doesn't exist")
 	}
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+	for _, a := range gh.auth {
+		if a != "" {
+			t.Errorf("credentials went to GitHub or its storage: %q", a)
+		}
+	}
 }
 
 // A source that serves a changed binary, or another key's manifest, gets nothing into the cache.
