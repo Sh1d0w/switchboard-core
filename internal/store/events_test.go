@@ -48,3 +48,26 @@ func TestLastEvents(t *testing.T) {
 		t.Errorf("before the first: %s", ids(page))
 	}
 }
+
+// A batch of events is stored in one transaction, in order; every connection syncs as
+// NORMAL (WAL: a commit isn't synced on its own).
+func TestAppendEventsInOrder(t *testing.T) {
+	s := openTest(t)
+	evs := []*Event{{ProjectID: "p", ThreadID: "t", Type: "a"}, {ProjectID: "p", ThreadID: "t", Type: "b"}, {ProjectID: "p", ThreadID: "t", Type: "c"}}
+	if err := s.AppendEvents(evs); err != nil {
+		t.Fatal(err)
+	}
+	if evs[0].ID == 0 || evs[1].ID != evs[0].ID+1 || evs[2].ID != evs[1].ID+1 {
+		t.Fatalf("ids %d %d %d", evs[0].ID, evs[1].ID, evs[2].ID)
+	}
+	got, _ := s.Events("p", "t", 0, 10)
+	if len(got) != 3 || got[0].Type != "a" || got[2].Type != "c" {
+		t.Fatalf("stored %v", got)
+	}
+	for i := 0; i < 5; i++ { // (several pooled connections)
+		var sync int
+		if err := s.db.QueryRow(`PRAGMA synchronous`).Scan(&sync); err != nil || sync != 1 {
+			t.Fatalf("synchronous %d (%v), want 1 (NORMAL)", sync, err)
+		}
+	}
+}

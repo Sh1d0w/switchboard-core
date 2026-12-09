@@ -269,6 +269,21 @@ func (e *Engine) lock(key string) *sync.Mutex {
 // Emit records an event (unless ephemeral) and fans it out to subscribers.
 // Secret values of the project are masked before anything is stored or sent.
 func (e *Engine) Emit(projectID, threadID, typ string, payload any, ephemeral bool) *store.Event {
+	ev := e.newEvent(projectID, threadID, typ, payload, ephemeral)
+	if ephemeral {
+		e.hub.Publish(ev)
+		return ev
+	}
+	e.emitMu.Lock() // publish in id order, or SSE clients would skip events
+	defer e.emitMu.Unlock()
+	if err := e.st.AppendEvent(ev); err != nil {
+		log.Printf("emit %s: %v", typ, err)
+	}
+	e.hub.Publish(ev)
+	return ev
+}
+
+func (e *Engine) newEvent(projectID, threadID, typ string, payload any, ephemeral bool) *store.Event {
 	var raw json.RawMessage
 	switch p := payload.(type) {
 	case json.RawMessage:
@@ -282,18 +297,39 @@ func (e *Engine) Emit(projectID, threadID, typ string, payload any, ephemeral bo
 		}
 		raw = b
 	}
-	ev := &store.Event{ProjectID: projectID, ThreadID: threadID, Type: typ, Payload: e.mask(projectID, raw), Ephemeral: ephemeral}
-	if ephemeral {
-		e.hub.Publish(ev)
-		return ev
+	return &store.Event{ProjectID: projectID, ThreadID: threadID, Type: typ, Payload: e.mask(projectID, raw), Ephemeral: ephemeral}
+}
+
+// emitBatch holds events to Emit together (a runner's batch, ctl.go): stored in one
+// transaction and published after it, in the order they were queued, ephemeral ones too (a
+// delta never overtakes the text before it). Whoever queues flushes before anything else may
+// emit or read the chat's events, so nothing reaches the store or the apps out of order.
+type emitBatch struct{ evs []*store.Event }
+
+func (e *Engine) queueEmit(b *emitBatch, projectID, threadID, typ string, payload any, ephemeral bool) {
+	b.evs = append(b.evs, e.newEvent(projectID, threadID, typ, payload, ephemeral))
+}
+
+func (e *Engine) flushEmits(b *emitBatch) {
+	if len(b.evs) == 0 {
+		return
 	}
-	e.emitMu.Lock() // publish in id order, or SSE clients would skip events
+	evs := b.evs
+	b.evs = nil
+	var durable []*store.Event
+	for _, ev := range evs {
+		if !ev.Ephemeral {
+			durable = append(durable, ev)
+		}
+	}
+	e.emitMu.Lock()
 	defer e.emitMu.Unlock()
-	if err := e.st.AppendEvent(ev); err != nil {
-		log.Printf("emit %s: %v", typ, err)
+	if err := e.st.AppendEvents(durable); err != nil {
+		log.Printf("emit %d events: %v", len(durable), err)
 	}
-	e.hub.Publish(ev)
-	return ev
+	for _, ev := range evs {
+		e.hub.Publish(ev)
+	}
 }
 
 // InvalidateSecrets drops the masking cache after a secret changes.

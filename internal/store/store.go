@@ -217,8 +217,11 @@ type Store struct {
 
 func Open(path string) (*Store, error) {
 	// secure_delete: replaced and deleted values (secrets) are overwritten on disk, on every
-	// pooled connection.
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=secure_delete(on)")
+	// pooled connection. synchronous NORMAL: with WAL, a commit is not synced to disk on its
+	// own (the WAL is, at each checkpoint): a process crash loses nothing, a power cut or OS
+	// crash may lose the last commits, never the database's consistency. (SQLite's default,
+	// FULL, synced every event: 1.5 ms each.)
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=secure_delete(on)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, err
 	}
@@ -1329,6 +1332,14 @@ func (s *Store) AppendEvents(evs []*Event) error {
 		defer t.Rollback()
 		tx = t
 	}
+	stored := false
+	defer func() {
+		if !stored { // (rolled back: no event has an id)
+			for _, e := range evs {
+				e.ID = 0
+			}
+		}
+	}()
 	for i, e := range evs {
 		if e.TS == 0 {
 			e.TS = now()
@@ -1349,12 +1360,10 @@ func (s *Store) AppendEvents(evs []*Event) error {
 	}
 	if t, ok := tx.(*sql.Tx); ok {
 		if err := t.Commit(); err != nil {
-			for _, e := range evs {
-				e.ID = 0
-			}
 			return err
 		}
 	}
+	stored = true
 	return nil
 }
 
@@ -1682,12 +1691,32 @@ func (s *Store) TakeMail(threadID string, n int, inFlight bool) ([]Mail, error) 
 	if inFlight {
 		state = mailInFlight
 	}
-	for _, m := range out {
-		if _, err := s.db.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, state, m.ID); err != nil {
-			return nil, err
+	err = s.inTx(func(tx *sql.Tx) error {
+		for _, m := range out {
+			if _, err := tx.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, state, m.ID); err != nil {
+				return err
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+// inTx runs f in one transaction, committed if f succeeds (the caller holds s.mu): a
+// writer of several statements commits once, and all or nothing.
+func (s *Store) inTx(f func(*sql.Tx) error) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := f(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ConfirmMail marks in-flight messages as delivered: a turn started with them. The turn's
@@ -1696,44 +1725,48 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var g Grant
-	level := 0 // userTurnOf, the largest
-	asked := 0 // answers about a request among these messages: two different ones cancel out
-	for _, id := range ids {
-		var p, r int
-		var created int64
-		var from, kind, ask string
-		err := s.db.QueryRow(`SELECT grant_push, grant_pr, from_thread, kind, created, grant_ask FROM mailbox WHERE id=? AND thread_id=? AND delivered=?`, id, threadID, mailInFlight).Scan(&p, &r, &from, &kind, &created, &ask)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		} else if err != nil {
-			return g, err
-		}
-		if stale(created) {
-			p, r, ask = 0, 0, ""
-		}
-		if a := parseAsked(ask); a != nil {
-			if asked == 0 || sameAsked(g.Ask, a) {
-				g.Ask, asked = a, asked+1
-			} else {
-				g.Ask = nil // two different requests: the user's Yes is no longer unambiguous
+	err := s.inTx(func(tx *sql.Tx) error {
+		g = Grant{}
+		level := 0 // userTurnOf, the largest
+		asked := 0 // answers about a request among these messages: two different ones cancel out
+		for _, id := range ids {
+			var p, r int
+			var created int64
+			var from, kind, ask string
+			err := tx.QueryRow(`SELECT grant_push, grant_pr, from_thread, kind, created, grant_ask FROM mailbox WHERE id=? AND thread_id=? AND delivered=?`, id, threadID, mailInFlight).Scan(&p, &r, &from, &kind, &created, &ask)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			if stale(created) {
+				p, r, ask = 0, 0, ""
+			}
+			if a := parseAsked(ask); a != nil {
+				if asked == 0 || sameAsked(g.Ask, a) {
+					g.Ask, asked = a, asked+1
+				} else {
+					g.Ask = nil // two different requests: the user's Yes is no longer unambiguous
+				}
+			}
+			g.Push, g.PR = g.Push || p == 1, g.PR || r == 1
+			level = max(level, userTurnOf(from, kind))
+			if _, err := tx.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, now(), id); err != nil {
+				return err
 			}
 		}
-		g.Push, g.PR = g.Push || p == 1, g.PR || r == 1
-		level = max(level, userTurnOf(from, kind))
-		if _, err := s.db.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, now(), id); err != nil {
-			return g, err
+		if _, err := tx.Exec(`DELETE FROM grants WHERE thread_id=?`, threadID); err != nil {
+			return err
 		}
-	}
-	if _, err := s.db.Exec(`DELETE FROM grants WHERE thread_id=?`, threadID); err != nil {
-		return g, err
-	}
-	g.User, g.Wrote = level > 0, level > 1
-	if g.Push || g.PR || g.User || g.Ask != nil {
-		if _, err := s.db.Exec(`INSERT INTO grants(thread_id,push,pr,user_turn,active,created,ask) VALUES(?,?,?,?,1,?,?)`, threadID, b2i(g.Push), b2i(g.PR), level, now(), askJSON(g.Ask)); err != nil {
-			return g, err
+		g.User, g.Wrote = level > 0, level > 1
+		if g.Push || g.PR || g.User || g.Ask != nil {
+			if _, err := tx.Exec(`INSERT INTO grants(thread_id,push,pr,user_turn,active,created,ask) VALUES(?,?,?,?,1,?,?)`, threadID, b2i(g.Push), b2i(g.PR), level, now(), askJSON(g.Ask)); err != nil {
+				return err
+			}
 		}
-	}
-	return g, nil
+		return nil
+	})
+	return g, err
 }
 
 // UndeliverMail puts messages InterjectMail handed over back to waiting: the answer that
@@ -1742,12 +1775,14 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 func (s *Store) UndeliverMail(threadID string, ids []int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, id := range ids {
-		if _, err := s.db.Exec(`UPDATE mailbox SET delivered=0 WHERE thread_id=? AND id=? AND delivered>0`, threadID, id); err != nil {
-			return err
+	return s.inTx(func(tx *sql.Tx) error {
+		for _, id := range ids {
+			if _, err := tx.Exec(`UPDATE mailbox SET delivered=0 WHERE thread_id=? AND id=? AND delivered>0`, threadID, id); err != nil {
+				return err
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // RequeueMail returns in-flight messages to pending (the runner restarted or died).

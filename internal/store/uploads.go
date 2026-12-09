@@ -60,12 +60,14 @@ func (s *Store) Uploaded(threadID, sha string) bool {
 func (s *Store) MarkSent(threadID string, shas []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, sha := range shas {
-		if _, err := s.db.Exec(`UPDATE uploads SET sent=1 WHERE thread_id=? AND sha=?`, threadID, sha); err != nil {
-			return err
+	return s.inTx(func(tx *sql.Tx) error {
+		for _, sha := range shas {
+			if _, err := tx.Exec(`UPDATE uploads SET sent=1 WHERE thread_id=? AND sha=?`, threadID, sha); err != nil {
+				return err
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // SentAttachment tells whether the user sent the blob to this chat (its runner may fetch it).
