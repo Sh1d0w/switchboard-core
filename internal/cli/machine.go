@@ -11,7 +11,7 @@ import (
 )
 
 const machineUsage = "usage: swbctl machine add <name> [--label L]... [--capacity N] | list | drain <id> | resume <id> | rm <id> [--now]\n" +
-	"       swbctl machine serve | check | uninstall   (this computer as one of a server's machines)"
+	"       swbctl machine serve [-data DIR] [-run DIR] | check | uninstall [-data DIR] [-run DIR]   (this computer as one of a server's machines)"
 
 // machineEntry is `swbctl machine …`: the pool through the API (add, list, drain, resume, rm),
 // and this computer as a machine (serve, check, uninstall: internal/daemon). The two sets of

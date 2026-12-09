@@ -110,7 +110,7 @@ func projectCmd(args []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return usagef("usage: swbctl project create|list|show|set|secret|build|rm")
+		return usagef("usage: swbctl project create|list|show|set|secret|build|cache-clear|rm|mcp")
 	}
 	sub, args := args[0], args[1:]
 	switch sub {
@@ -210,7 +210,7 @@ func projectCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := need(pos, 1, "project build <id>"); err != nil {
+		if err := need(pos, 1, "project build <id> [--force]"); err != nil {
 			return err
 		}
 		q := ""

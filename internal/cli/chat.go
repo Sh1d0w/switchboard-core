@@ -14,10 +14,11 @@ import (
 
 func chatCmd(args []string) error {
 	if len(args) == 0 || args[0] != "new" {
-		return usagef("usage: swbctl chat new <project-id> [--orchestrator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]")
+		return usagef("usage: swbctl chat new <project-id> [--coordinator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]")
 	}
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
-	orch := fs.Bool("orchestrator", false, "")
+	orch := fs.Bool("coordinator", false, "")
+	fs.BoolVar(orch, "orchestrator", false, "") // (the older name, still taken)
 	model := fs.String("model", "", "")
 	title := fs.String("title", "", "")
 	wait := fs.Bool("wait", false, "")
@@ -27,7 +28,7 @@ func chatCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "chat new <project-id> [--orchestrator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]"); err != nil {
+	if err := need(pos, 1, "chat new <project-id> [--coordinator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]"); err != nil {
 		return err
 	}
 	grant, err := grantOf(allow.String())
@@ -232,6 +233,9 @@ func effortCmd(args []string) error {
 func inboxCmd(args []string) error {
 	if err := noFlagsIn("inbox", &args); err != nil {
 		return err
+	}
+	if len(args) > 0 { // (answer, approve and deny are commands of their own, not inbox's)
+		return usagef("usage: swbctl inbox (then swbctl answer <inbox-id> <text>, approve <inbox-id> or deny <inbox-id>)")
 	}
 	var items []map[string]any
 	if err := call("GET", "/inbox", nil, &items); err != nil {

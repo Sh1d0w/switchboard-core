@@ -17,7 +17,7 @@ const automationUsage = `usage:
   swbctl automation runs <id>
   swbctl automation preview (--cron C | --once T) [--tz Z]
 options: --tz Europe/Berlin  --repo NAME (repeat; default all)  --model ID  --mode agent|chat
-         --notify never|attention|always  --after archive|keep  --allow-push  --allow-pr  --paused
+         --notify never|attention|always  --after archive|keep  --allow-push  --allow-pr  --paused (add)
          --allow-mcp-ask  (its runs may use connected tools set to Ask without asking, while running)`
 
 // automationFlags are the flags add and set share; set sends only the ones given.
@@ -161,7 +161,7 @@ func automationCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := need(pos, 2, `automation add <project> --name N --cron "0 9 * * 1-5" "instructions"`); err != nil {
+		if err := need(pos, 2, `automation add <project> --name N (--cron C | --once T) "instructions"`); err != nil {
 			return err
 		}
 		b, err := f.body(true)

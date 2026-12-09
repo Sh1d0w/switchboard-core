@@ -103,7 +103,7 @@ branches stay. You can also mark a chat done yourself, or archive it. See
 ## From the terminal
 
 ```sh
-swbctl chat new <project-id> --orchestrator "Add Div with tests"
+swbctl chat new <project-id> --coordinator "Add Div with tests"
 swbctl send <chat-id> --allow push,pr "Push it and open a PR"
 swbctl chats <project-id>        # the tree of chats and agents
 swbctl watch <project-id>        # live activity

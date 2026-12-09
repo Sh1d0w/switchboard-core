@@ -136,7 +136,7 @@ It is generated from the registry of commands, so a command can't be missing fro
 swbctl — Switchboard from the terminal: the server, its machines and the client
 
 Chats and agents
-  swbctl chat new <project-id> [--orchestrator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]
+  swbctl chat new <project-id> [--coordinator] [--model ID] [--title T] [--wait] [--allow push,pr] [message]
   swbctl send <chat-id> <message> [--wait] [--allow push,pr] [--mention MODEL-ID]...
                                                      --wait: follow until it and its agents finish
                                                      (chat new: only with a message)
@@ -158,13 +158,15 @@ Chats and agents
   swbctl model <chat-id> <model-id>                   switch a chat to another model
   swbctl effort <chat-id> <level|default>             a chat's reasoning effort (low, medium, high,
                                                        xhigh, max… as its model takes; default: none)
-  swbctl inbox | answer <inbox-id> <text> | approve <inbox-id> [--always] | deny <inbox-id>
+  swbctl inbox                                        what waits for you, across all projects
+  swbctl answer <inbox-id> <text>
+  swbctl approve <inbox-id> [--always] | deny <inbox-id>
                                                      --always: a connected tool's call, and allow that tool from now on
 
 Projects
   swbctl project create <name> [project flags]
   swbctl project set <id> [project flags]             change only the settings you name
-      project flags: [--repo name=url]... [--model ID] [--bootstrap-file F] [--start-hook-file F]
+      project flags: [--repo [name=]url]... [--model ID] [--bootstrap-file F] [--start-hook-file F]
                      [--env K=V]... [--network open|restricted|none] [--allow host,*.host,@npm]
                      [--machine-label L]... [--fallback-model ID] [--advisor ID|off|default]
                      [--agent-model ID|""]
@@ -179,7 +181,7 @@ Projects
   swbctl project build <id> [--force]
   swbctl project cache-clear <id>                     empty the project's shared package caches on this server (Go, npm, pip…)
   swbctl project rm <id>                              delete a project with everything in it
-  swbctl project mcp list|attach|detach|policy|calls <project> …   a project's connected tools
+  swbctl project mcp list|on|off|attach|detach|policy|calls <project> …   a project's connected tools
 
 Models and providers
   swbctl provider add <name> <base-url> [--key-stdin]   add an OpenAI-compatible endpoint
@@ -207,17 +209,22 @@ Memory, skills and artifacts
 Automations
   swbctl automation add <project> --name N (--cron "0 9 * * 1-5" | --once "2026-12-01 09:00") "instructions"
                      [--tz Z] [--repo R]... [--model ID] [--mode agent|chat] [--notify never|attention|always]
-                     [--after archive|keep] [--allow-push] [--allow-pr] [--paused]   an agent on a timetable
-  swbctl automation list [project] | set <id> [flags] | pause|resume|run|rm|runs <id>
+                     [--after archive|keep] [--allow-push] [--allow-pr] [--allow-mcp-ask] [--paused]
+                                                     an agent on a timetable
+  swbctl automation list [project] | set <id> [--task "instructions"] [flags] | pause|resume|run|rm|runs <id>
   swbctl automation preview (--cron C | --once T) [--tz Z]       next runs of a timetable
   swbctl schedule add|list|run|rm …                   (older form of automation)
 
 Connected tools
-  swbctl mcp list | catalog | add <name> <url> (--oauth [--client-id ID [--client-secret-stdin]] | --key-stdin | --none) | connect <id>
+  swbctl mcp list | catalog | connect <id> [--port N] | disconnect <id> | rm <id> | tools <id>
+                                                     connected tools (remote MCP servers)
+  swbctl mcp add <name> <url> [--preset ID] [--scope global|project:<id>] [--on]
+               (--oauth [--client-id ID [--client-secret-stdin]] | --key-stdin [--header H]
+                [--scheme bearer|basic|raw] | --none)
                                                        (no choice on a terminal: the key is asked for
                                                        without echo; --key KEY still works, but lands
                                                        in your shell history)
-  swbctl mcp disconnect <id> | rm <id> | tools <id>   connected tools (remote MCP servers)
+  swbctl mcp on <id> | off <id>                       a global server's switch for every project
 
 Setting up
   swbctl setup                                        the wizard (on a terminal): this computer, another
@@ -245,27 +252,34 @@ The server (on its own computer)
   swbctl serve [-addr 127.0.0.1:7777] [-public-url URL]... [-listen-iface IF]... [-allow-cidr CIDR]...
                [-allow-tap] [-network KIND] [-data DIR] [-run DIR] [-repo DIR] [-idle-stop 30m]
                                                      the control plane (swbctl serve -h: every flag)
-  swbctl restore [-data DIR] [-backup NAME|latest] [-force] | -list | -file F.sbbk
+  swbctl restore [-data DIR] [-force] [-backup NAME|latest | -file F.sbbk] [-config FILE] [-key-file FILE]
+  swbctl restore -list [-config FILE]
                                                      bring a server back from a backup (swbctl restore -h)
   swbctl backup-reset [-data DIR]                     turn backups off and forget their key (a lost key)
   swbctl network                                      how the server at SB_ADDR is reached
   swbctl network check [serve's network flags]        whether serve would start with them (url=, sources= lines)
 
 Releases and updates
-  swbctl server update [--to VERSION|latest] [--from DIR] [--binary FILE] [--json]
+  swbctl server update [--to VERSION|latest] [--from DIR | --binary FILE] [--json]
                                                      put a signed release on the server at SB_ADDR
                                                        (default: this swbctl's version) and restart it;
                                                        --binary: a build of your own (development
                                                        servers only)
-  swbctl self-update [--to VERSION|latest] [--from DIR] [--restart]
+  swbctl self-update [--to VERSION|latest] [--from DIR] [--restart] [--force]
                                                      replace this swbctl with a signed release (default:
                                                        the latest), keeping the old one as <file>.old;
                                                        --restart: also restart the server on this
-                                                       computer that runs this file
+                                                       computer that runs this file; --force: replace
+                                                       it even when it can't tell whether a server or
+                                                       machine runs this file
   swbctl release fetch [--arch A] [--version V|latest] [--from DIR] [--json]
                                                      download a signed release's swbctl into the cache
                                                        (~/.cache/switchboard/releases) and check it
-  swbctl release verify <manifest.json | file> [--all]  check a release's signature and files
+  swbctl release verify <manifest.json | file> [--all] [--manifest PATH]
+                                                     check a release's signature and files
+  swbctl release verify --update-sig SWBCTL.SIG <swbctl>
+                                                     check a swbctl against its swbctl.sig (as a
+                                                       server keeps it)
   swbctl release sign <manifest.json>                 the release job's signing step (key in SB_RELEASE_KEY)
 
 swbctl
@@ -281,20 +295,16 @@ Exit codes: 0 done, 1 failed, 2 usage or a missing answer, 3 removed from the po
 ### What the help text leaves out
 
 - **`--repo` doesn't need `name=`.** Given a bare URL, the name is the URL's last path part
-  without `.git`.
+  without `.git` (the help shows it as `[name=]url`).
   <!-- source: internal/cli -->
 - **`provider add --kind` also accepts `openai-compatible`** (the default). A vendor kind
   (`anthropic`, `openai` or `google`) can take a base URL too; `openrouter` can't.
   <!-- source: internal/cli, internal/core/kinds.go:103-125 -->
 - An unknown command prints `swbctl: unknown command "X" (swbctl help lists them)` and exits 2.
 - `swbctl --version` is `swbctl version`.
-- **`automation add` and `automation set` also take `--allow-mcp-ask`** (its runs may use
-  connected tools set to Ask without asking). See [Automations](#automations).
-- **`mcp add` has more flags** than the help line shows: `--preset`, `--scope`, `--on`,
-  `--client-id`, `--client-secret-stdin`, `--header`, `--scheme`, and `mcp connect` takes `--port`.
-  `mcp on <id>` and `mcp off <id>` aren't listed, and `project mcp` also takes `on` and `off`. See
-  [Connected tools](#connected-tools).
-- The "usage:" error of `project build` doesn't list `--force`.
+- `swbctl chat new --orchestrator` is the older name of `--coordinator`, and still works.
+- The flags behind `project mcp …` (`attach --off`, `calls --limit N`) are in `swbctl project mcp`'s
+  own usage. See [Connected tools](#connected-tools).
 
 ## Providers and models
 
@@ -631,7 +641,7 @@ A chat runs in its own container on its own branch, `sb/` followed by the chat i
 <!-- source: internal/cli, internal/api/api.go:965-1008 -->
 
 ```text
-swbctl chat new <project-id> [--orchestrator] [--model ID] [--title T] [--allow push,pr] [--wait] [message]
+swbctl chat new <project-id> [--coordinator] [--model ID] [--title T] [--allow push,pr] [--wait] [message]
 ```
 
 This creates a chat with `POST /api/v1/projects/{id}/threads` and prints its id. When you give a
@@ -641,14 +651,14 @@ shows everything from the new chat on.
 
 | Flag | What it does |
 | --- | --- |
-| `--orchestrator` | Creates the chat with kind `orchestrator` instead of `chat`. |
+| `--coordinator` | Creates a coordinator: the chat has kind `orchestrator` instead of `chat`. `--orchestrator`, the older name, still works. |
 | `--model ID` | The model to use. Without it, the project's default model. |
 | `--title T` | A title. Without it, `Orchestrator` or `New chat`. |
 | `--allow push,pr` | The first message grants permission to push and/or open a pull request. See [send](#swbctl-send). |
 | `--wait` | After creating it, follows the chat live until it and all its agents finish. Only works with a message. |
 
 ```sh
-swbctl chat new "$PROJ" --orchestrator --wait "Add rate limiting to the API, with tests"
+swbctl chat new "$PROJ" --coordinator --wait "Add rate limiting to the API, with tests"
 CHAT=$(swbctl chat new "$PROJ" "Write a README for calc")
 ```
 
