@@ -163,3 +163,59 @@ func TestThreadEventsLeanAndPaged(t *testing.T) {
 		t.Fatalf("no events: %q", rec.Body.String())
 	}
 }
+
+// A project's chat list counts each chat's waiting mail (one PendingMailCounts read) as
+// PendingMail does for the chat alone.
+func TestThreadListPending(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	e, err := core.New(core.Config{DataDir: dir, RunDir: filepath.Join(dir, "run"), UID: os.Getuid(), GID: os.Getgid()}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	h := New(e, "https://box.example.ts.net", nil)
+	p := &store.Project{Name: "p"}
+	if err := st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{}
+	for i, n := range []int{0, 1, 3} {
+		th := &store.Thread{ProjectID: p.ID, Kind: "chat", Title: strconv.Itoa(i), Status: "idle"}
+		if err := st.CreateThread(th); err != nil {
+			t.Fatal(err)
+		}
+		for j := 0; j < n; j++ {
+			if err := st.PutMail(&store.Mail{ThreadID: th.ID, Kind: "user", Body: "hi"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = st.PutMail(&store.Mail{ThreadID: th.ID, Kind: store.NoteMail, Body: "a note doesn't count"})
+		got, _ := st.PendingMail(th.ID)
+		if got != n {
+			t.Fatalf("PendingMail %d, want %d", got, n)
+		}
+		want[th.ID] = n
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/projects/"+p.ID+"/threads", nil))
+	var out []struct {
+		ID      string `json:"id"`
+		Pending int    `json:"pending"`
+	}
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if len(out) != len(want) {
+		t.Fatalf("listed %d chats, want %d", len(out), len(want))
+	}
+	for _, c := range out {
+		if c.Pending != want[c.ID] {
+			t.Errorf("chat %s: pending %d, want %d", c.ID, c.Pending, want[c.ID])
+		}
+	}
+}
