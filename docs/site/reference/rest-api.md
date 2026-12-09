@@ -363,7 +363,7 @@ A new comment (`POST …/comments`, or each of `comments` in `POST …/review`) 
 | `POST` | `/api/v1/threads/{id}/attachments` | Upload a file to send with a message |
 | `DELETE` | `/api/v1/threads/{id}/attachments/{sha}` | Remove an uploaded file you didn't send |
 
-Upload the raw bytes as the request body, with the file's name in `?name=`. The type is sniffed from the bytes. It answers `201` with `{sha, name, mime, size}`: put that in the message's `attachments`. Then send the message.
+Upload the raw bytes as the request body, with the file's name in `?name=`. The type is sniffed from the bytes. It answers `201` with `{sha, name, mime, size}`: put that in the message's `attachments`. A PDF, Word or PowerPoint file also has `preview` (its preview is made from now on; see the `attachment_preview` event). Then send the message.
 
 Limits: 20 MB per file (a bigger upload gets `413`), 10 files and 50 MB per message. Files uploaded and never sent are removed later on their own.
 

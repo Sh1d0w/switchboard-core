@@ -46,10 +46,49 @@ the sheet.
 
 ## In the chat
 
-The file arrives as a card with its name, type and size; open it in your PDF reader or Office, or
-save it. A preview of the pages inside the app, with comments on a page or a part of it sent to
-the agent the way comments on a design canvas are, comes in a later version (feature
-[TRANS-014](../reference/features.md#trans-014--documents-in-the-chat-previews-and-comments)).
+A PDF, Word or PowerPoint file, yours or an agent's, shows as a card with its first page, the
+number of pages (or slides) and its name. Open it to read its pages in the app: zoom in, jump
+between pages with the thumbnails, or download it to open in your PDF reader or Office.
+
+While Switchboard makes the preview of a file you sent, the card says "Preparing preview…" (a few
+seconds for most files; an agent's file usually has its preview at once, made when the agent
+looked at it). When it can't be made, the card says why ("No preview: …") and the file still
+opens or saves as before.
+
+### Comment on a page
+
+1. Open the document and turn on **Comment**.
+2. Click (tap) a page to comment on the whole page, or drag a box around the part you mean.
+3. Write the comment and send it. Each comment goes at once, as a message, to the agent: the one
+   that made the file, or the chat you sent your file to. A numbered pin marks it on the page.
+
+The message names the file, the page and the part, with the command the agent runs to read
+exactly that part:
+
+```text
+Feedback on report.docx, page 3, the part 10% from the left, 30% from the top, 50% wide, 12% high (`sbdoc text '/work/.attachments/1f2e3d4c5b6a/report.docx' --pages 3 --box 0.10,0.30,0.50,0.12`):
+
+Shorten this paragraph to two sentences.
+```
+
+The agent reads that part, changes the document (a new file, when it's yours) and attaches the
+new version. Send several comments before it starts and it takes them all at once. In the main
+chat, the coordinator passes your comment on to an agent, with the file.
+
+<!-- source: internal/core/previews.go; internal/core/prompts/common.md; internal/core/prompts/orchestrator.md; internal/core/skills/documents.md; Sh1d0w/switchboard:src/DocumentCard.qml; Sh1d0w/switchboard:src/DocumentViewer.qml -->
+
+### How previews are made
+
+- **Your files**: the server makes a PDF of a Word or PowerPoint file with LibreOffice, in a
+  throwaway container with no network, a read-only system, 1 GB of memory, one CPU and two
+  minutes, that gets only the file. A PDF needs none: it is its own preview.
+- **An agent's files**: the PDF the agent's look drew its pages from comes with the file.
+- Previews stop at 50 MB and 500 pages. A preview goes when its file goes (a chat deleted, a file
+  removed before sending).
+- The fonts are the chat image's: a document in a font it lacks (Aptos, your brand's font) is
+  previewed with a similar one, so lines may break differently than in Office.
+
+<!-- source: internal/core/previews.go (renderPreview, previewFlags, checkPreviewPDF); internal/store/previews.go; internal/store/uploads.go (collectOrphans) -->
 
 ## Limits
 
