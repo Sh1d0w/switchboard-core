@@ -442,7 +442,11 @@ func TestPlanJSBlocks(t *testing.T) {
 		"```layers\nData | Postgres, Redis <img src=x onerror=alert(1)>\n```\n\n" +
 		"```timeline\nWeek 1 | Loader behind a flag (done) | backend\nWeek 2 | Shadow traffic (now) | backend + QA\n```\n\n" +
 		"```diagram\nuser: Shoppers\nbrowser: Storefront :: shop.example.com\ndatabase: Postgres\n:credit-card: Payments :: card charge\nShoppers -> Storefront : browse\nStorefront --> Postgres : one query\nbrowser -> Payments : pay\n```\n\n" +
-		"```architecture\nCache | Redis\n```\n"
+		"```architecture\nCache | Redis\n```\n\n" +
+		// names every object has are no blocks, icons or kinds: the fence is code, the things boxes
+		"```constructor\n<img src=x onerror=alert(2)>\nsecond line\n```\n\n" +
+		"```diagram\nconstructor: Foo\n:constructor: Bar\n__proto__: Baz\ntoString -> valueOf : hasOwnProperty\nFoo -> Bar\n```\n\n" +
+		"## Constructor\n\nThe end.\n"
 	page := renderPlanJS(t, md)
 	for _, want := range []string{
 		`<div class="d up">`,                           // (a time going down is good)
@@ -453,7 +457,11 @@ func TestPlanJSBlocks(t *testing.T) {
 		`<i style="width:100%">`, `<i style="width:23%">`, // (310 of 1,320)
 		`<div class="layers">`, `&lt;img src=x onerror=alert(1)&gt;`,
 		`<div class="diagram" id="sbd1" data-edges="[[0,1,0,0],[1,2,1,0],[1,3,0,0]]">`, `class="dn k-user pc0"`, `class="dn k-browser pc1"`, // (--> is dashed)
-		`<span class="dl" data-k="1">one query</span>`, `<span class="dl" data-k="2">pay</span>`, `<small>card charge</small>`, // (an icon thing; an arrow by kind) `<div class="layers">`, // (architecture without arrows: layers)
+		`<span class="dl" data-k="1">one query</span>`, `<span class="dl" data-k="2">pay</span>`, `<small>card charge</small>`, // (an icon thing; an arrow by kind)
+		`<span>Cache</span></div><div class="lp"><span class="part">`, // (architecture without arrows: layers)
+		"<pre><code>&lt;img src=x onerror=alert(2)&gt;\nsecond line</code></pre>",
+		`id="sbd2" data-edges="[[3,4,0,0],[0,1,0,0]]"`, `class="dn k-thing pc0"`, `<span class="dl" data-k="0">hasOwnProperty</span>`,
+		`<section class="card" id="constructor">`, `The end.`, // (the page goes on after them)
 		`<div class="timeline row" style="--n:2">`, `<div class="tl s-done">`, `<div class="tl s-now">`, `<span class="who pc`,
 	} {
 		if !strings.Contains(page, want) {
@@ -465,6 +473,9 @@ func TestPlanJSBlocks(t *testing.T) {
 	}
 	if strings.Contains(page, "<img") {
 		t.Error("the plan's HTML ran")
+	}
+	if strings.Contains(page, "native code") || strings.Contains(page, "[object") {
+		t.Error("something every object has was drawn as a block, an icon or a kind")
 	}
 }
 
@@ -497,6 +508,16 @@ func TestPlanBlockProblems(t *testing.T) {
 	}
 	if p := planBlockProblems("```diagram\nbrowser: Cart\ndatabase: Items\nbrowser -> database : load\n```\n"); len(p) != 0 {
 		t.Errorf("a diagram with an arrow by kind: %v", p)
+	}
+	// every arrow blocks.js draws counts ("..>" too); an architecture block with kinds is a diagram
+	if p := planBlockProblems("```diagram\nbrowser: Cart\ndatabase: Items\nCart ..> Items : later\n```\n"); len(p) != 0 {
+		t.Errorf("a diagram with a dotted arrow: %v", p)
+	}
+	if p := planBlockProblems("```architecture\nbrowser: Cart\ndatabase: Items\n```\n"); len(p) != 1 || !strings.Contains(p[0], "1 diagram block(s) without arrows") {
+		t.Errorf("an architecture of kinds without arrows: %v", p)
+	}
+	if p := planBlockProblems("```architecture\nData | Postgres, Redis\nApp | API, Workers\n```\n"); len(p) != 0 {
+		t.Errorf("an architecture of layers: %v", p)
 	}
 }
 

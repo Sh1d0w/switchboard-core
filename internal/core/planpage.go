@@ -92,7 +92,11 @@ var (
 	planUndrawn = map[string]bool{"mermaid": true, "flowchart": true, "graph": true, "gantt": true, "sequence": true,
 		"infographic": true, "plantuml": true, "dot": true}
 	planArrowRe = lazyRegexp(`->|→|=>`)
-	planLaneRe  = lazyRegexp("^\\s*[^:>|`]{1,40}:\\s+")
+	// a diagram's arrows (blocks.js FENCES.diagram: "..>" too), and the lines that make an
+	// architecture or system block a diagram instead of layers (blocks.js FENCES.architecture)
+	planDiagramArrowRe = lazyRegexp(`->|→|=>|\.\.>`)
+	planDrawnRe        = lazyRegexp(`(?i)->|→|^\s*[a-z]+\s*:`)
+	planLaneRe         = lazyRegexp("^\\s*[^:>|`]{1,40}:\\s+")
 	// the title of a plan that holds evidence (plan-format: "Research notes: …"): tables and quotes, no visual needed
 	planNotesRe = lazyRegexp(`(?im)\A\s*#\s+.*\b(notes|evidence|research|sources|appendix|findings)\b`)
 )
@@ -294,10 +298,18 @@ func planBlockProblems(md string) []string {
 			}
 			// a diagram is things and arrows between them, inside its fence (blocks.js: an
 			// arrow line has no ":" before its arrow; "kind: Name :: a -> b" is a thing)
-			if lang == "diagram" {
+			diagram := lang == "diagram"
+			if lang == "architecture" || lang == "system" {
+				for _, l := range body {
+					if planDrawnRe.MatchString(l) && !strings.Contains(l, "|") {
+						diagram = true
+					}
+				}
+			}
+			if diagram {
 				arrows := false
 				for _, l := range body {
-					if loc := planArrowRe.FindStringSubmatchIndex(l); loc != nil && !strings.Contains(l[:loc[0]], ":") {
+					if loc := planDiagramArrowRe.FindStringSubmatchIndex(l); loc != nil && !strings.Contains(l[:loc[0]], ":") {
 						arrows = true
 					}
 				}
