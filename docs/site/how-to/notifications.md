@@ -3,9 +3,14 @@ title: Get notified
 description: Desktop and Android notifications, with a chime, when agents need you or a chat finishes; what's told, what isn't, and how a click brings you back.
 sidebar_position: 13
 tags: [how-to, notifications, desktop, android, needs-you]
+status: draft
 ---
 
 # Get notified
+
+> **Coming soon.** Notifications are being built on a separate branch of each app
+> (Sh1d0w/switchboard#84, Sh1d0w/switchboard-android#40). This page describes the design;
+> details may change when it merges.
 
 Agents carry on with other work while a question or an approval waits for you, but the
 waiting step stays blocked until you answer. While the app runs, it can tell you right
@@ -28,7 +33,9 @@ its own.
 
 **Agent finished** is off by default because a coordinator ends many turns while its
 agents work. It skips a chat whose agents are still working, so you hear when the whole
-job is done. A chat that asks you something is told under **Needs you** instead.
+job is done: an agent's report reaches you through its coordinator's finished turn. A chat
+that asks you something is told under **Needs you** instead. A turn that ended long ago
+(the events the app catches up on after a sleep) isn't told.
 
 ## What a notification says
 
