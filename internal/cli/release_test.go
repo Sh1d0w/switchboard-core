@@ -28,6 +28,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/hostsvc"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/release/releasetest"
 )
 
 // A throwaway release in a temp dir: shell-script "binaries" that print their version, a
@@ -54,7 +55,7 @@ func makeReleaseDir(t *testing.T, priv ed25519.PrivateKey, version string) strin
 func throwawayKey(t *testing.T) ed25519.PrivateKey {
 	t.Helper()
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	t.Cleanup(release.SetKeysForTest(priv.Public().(ed25519.PublicKey)))
+	releasetest.UseKeys(t, priv.Public().(ed25519.PublicKey))
 	return priv
 }
 
@@ -146,7 +147,7 @@ func TestReleaseSignAndVerify(t *testing.T) {
 	noSecret("bad key", out+errs)
 }
 
-// The placeholder key (no SetKeysForTest): everything that verifies refuses, saying why.
+// The placeholder key (no releasetest.UseKeys): everything that verifies refuses, saying why.
 func TestReleaseVerifyNoKeys(t *testing.T) {
 	if len(release.Keys()) > 0 {
 		t.Skip("real release keys are built in")

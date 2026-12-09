@@ -19,6 +19,7 @@ import (
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/release/releasetest"
 )
 
 // A release-build server installs only a signed release: an upload without swbctl.sig, with
@@ -30,7 +31,7 @@ func TestServerUpdateSigned(t *testing.T) {
 	core.Build = "0.1.9"
 	t.Cleanup(func() { core.Build = old })
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	t.Cleanup(release.SetKeysForTest(priv.Public().(ed25519.PublicKey)))
+	releasetest.UseKeys(t, priv.Public().(ed25519.PublicKey))
 
 	ran := filepath.Join(dir, "ran")
 	bin := fmt.Sprintf("#!/bin/sh\necho run >> %s\necho 0.2.0\n", ran)
@@ -200,7 +201,7 @@ func fileSum(t *testing.T, p string) string {
 func TestRunningSigCached(t *testing.T) {
 	dir := t.TempDir()
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	t.Cleanup(release.SetKeysForTest(priv.Public().(ed25519.PublicKey)))
+	releasetest.UseKeys(t, priv.Public().(ed25519.PublicKey))
 	exe := filepath.Join(dir, "swbctl")
 	bin := "#!/bin/sh\necho 0.2.0\n"
 	os.WriteFile(exe, []byte(bin), 0o755)
@@ -244,7 +245,7 @@ func TestServerUpdateRefusalCodes(t *testing.T) {
 	core.Build = "0.1.9"
 	t.Cleanup(func() { core.Build = old })
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	t.Cleanup(release.SetKeysForTest(priv.Public().(ed25519.PublicKey)))
+	releasetest.UseKeys(t, priv.Public().(ed25519.PublicKey))
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
 
 	script := func(says string) string { return "#!/bin/sh\necho " + says + "\n" }

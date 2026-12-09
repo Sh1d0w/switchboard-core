@@ -50,7 +50,7 @@ func trust(t *testing.T, privs ...ed25519.PrivateKey) {
 	for _, p := range privs {
 		pubs = append(pubs, p.Public().(ed25519.PublicKey))
 	}
-	t.Cleanup(SetKeysForTest(pubs...))
+	useKeys(t, pubs...)
 }
 
 // manifestJSON is what release.yml's jq writes (same keys, same nesting).
@@ -776,11 +776,11 @@ func TestFetchFromDirAndSelf(t *testing.T) {
 func TestKeyStatuses(t *testing.T) {
 	cur, next, old := newKey(t), newKey(t), newKey(t)
 	pub := func(k ed25519.PrivateKey) ed25519.PublicKey { return k.Public().(ed25519.PublicKey) }
-	t.Cleanup(SetKeyringForTest(
+	useKeyring(t,
 		Key{Status: StatusCurrent, Public: pub(cur)},
 		Key{Status: StatusNext, Public: pub(next)},
 		Key{Status: StatusRetired, MaxVersion: "0.3.0", Public: pub(old)},
-	))
+	)
 	raw := func(k ed25519.PrivateKey, mb []byte) []byte {
 		return []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(k, mb)))
 	}

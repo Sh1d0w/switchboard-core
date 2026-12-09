@@ -7,7 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sync/atomic"
+
+	"github.com/Sh1d0w/switchboard-core/internal/release/internal/keyring"
 )
 
 // The release keys this swbctl knows: Ed25519 public keys, raw (32 bytes) in base64, as
@@ -40,16 +41,11 @@ var releaseKeys = []struct{ status, raw, max string }{
 // key. Both are marked "dry_run" there, and release.yml refuses a binary that lists either.
 var testKey, testNextKey string
 
-// Key is a release key this swbctl trusts.
-type Key struct {
-	ID     string `json:"id"`     // KeyID: the first 16 hex characters of SHA-256 of the raw key
-	Status string `json:"status"` // current, next, retired or test
-	// MaxVersion: a retired key verifies releases up to this version only
-	MaxVersion string `json:"max_version,omitempty"`
-	// DryRun: set at build time for a dry run (testKey, testNextKey); never in a release
-	DryRun bool              `json:"dry_run,omitempty"`
-	Public ed25519.PublicKey `json:"-"`
-}
+// Key is a release key this swbctl trusts: its ID (KeyID), Status (below), a retired key's
+// MaxVersion, DryRun for a dry run's key, and the Public key. The trusted keys are kept in
+// internal/release/internal/keyring, which only this package and releasetest (tests' keys) can
+// reach.
+type Key = keyring.Key
 
 // The statuses.
 const (
@@ -60,7 +56,7 @@ const (
 )
 
 // allows says whether k may vouch for a release of version (its manifest's): the rules above.
-func (k Key) allows(version string) error {
+func allows(k Key, version string) error {
 	switch k.Status {
 	case StatusCurrent, StatusNext, StatusTest:
 		return nil
@@ -83,8 +79,6 @@ func KeyID(pub ed25519.PublicKey) string {
 	h := sha256.Sum256(pub)
 	return hex.EncodeToString(h[:])[:16]
 }
-
-var trusted atomic.Pointer[[]Key]
 
 // keyErr is what was wrong with a built-in key (a test fails on it; a binary skips the key).
 var keyErr error
@@ -121,7 +115,7 @@ func init() {
 	if testNextKey != "" {
 		add(StatusNext, testNextKey, "", true)
 	}
-	trusted.Store(&keys)
+	keyring.Swap(keys)
 }
 
 func isZero(b []byte) bool {
@@ -135,24 +129,5 @@ func isZero(b []byte) bool {
 
 // Keys are the release keys this swbctl trusts (none: the placeholder only).
 func Keys() []Key {
-	return append([]Key{}, *trusted.Load()...) // (never nil: `version --json` says [])
-}
-
-// SetKeysForTest makes this process trust exactly pubs (status "test") until restore is called.
-// For tests only: they sign with throwaway keys and never touch the built-in ones.
-func SetKeysForTest(pubs ...ed25519.PublicKey) (restore func()) {
-	keys := make([]Key, len(pubs))
-	for i, p := range pubs {
-		keys[i] = Key{ID: KeyID(p), Status: StatusTest, Public: p}
-	}
-	return SetKeyringForTest(keys...)
-}
-
-// SetKeyringForTest makes this process know exactly keys (with their statuses) until restore.
-func SetKeyringForTest(keys ...Key) (restore func()) {
-	for i := range keys {
-		keys[i].ID = KeyID(keys[i].Public)
-	}
-	old := trusted.Swap(&keys)
-	return func() { trusted.Store(old) }
+	return append([]Key{}, keyring.Load()...) // (never nil: `version --json` says [])
 }

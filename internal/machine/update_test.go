@@ -18,6 +18,7 @@ import (
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/release/releasetest"
 )
 
 // Review M3: a machine that isn't a development build runs its control plane's binary only as
@@ -26,7 +27,7 @@ import (
 func TestMachineUpdateSigned(t *testing.T) {
 	dir := t.TempDir()
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	t.Cleanup(release.SetKeysForTest(priv.Public().(ed25519.PublicKey)))
+	releasetest.UseKeys(t, priv.Public().(ed25519.PublicKey))
 	ran := filepath.Join(dir, "ran")
 	bin := fmt.Sprintf("#!/bin/sh\necho run >> %s\necho 0.2.0\n", ran) // the control plane's: release 0.2.0
 	sum := sha256.Sum256([]byte(bin))

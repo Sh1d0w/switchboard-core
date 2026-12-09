@@ -14,6 +14,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/Sh1d0w/switchboard-core/internal/release/internal/keyring"
 )
 
 // A release is trusted through one signature: manifest.json.sig, one line holding the base64 of
@@ -27,9 +29,9 @@ var errBadSignature = errors.New("the release's signature doesn't verify with an
 
 // verifySignature checks sigFile (manifest.json.sig's content) over manifest with the known
 // keys, and says which key made it. Not exported: whether that key may vouch for the release
-// depends on the manifest's version (Key.allows), which every caller checks (Verify, CheckSigned).
+// depends on the manifest's version (allows), which every caller checks (Verify, CheckSigned).
 func verifySignature(manifest, sigFile []byte) (Key, error) {
-	keys := *trusted.Load()
+	keys := keyring.Load()
 	if len(keys) == 0 {
 		return Key{}, ErrNoKeys
 	}
@@ -56,7 +58,7 @@ func Verify(manifest, sigFile []byte) (*Manifest, Key, error) {
 	if err != nil {
 		return nil, Key{}, err
 	}
-	if err := k.allows(m.Version); err != nil {
+	if err := allows(k, m.Version); err != nil {
 		return nil, Key{}, err
 	}
 	return m, k, nil
@@ -149,7 +151,7 @@ func CheckSigned(sum string, size int64, arch string, sigUpload []byte) (*Manife
 	if err != nil {
 		return nil, Refuse(CodeBadManifest, err)
 	}
-	if err := k.allows(m.Version); err != nil {
+	if err := allows(k, m.Version); err != nil {
 		return nil, Refuse(CodeUntrustedKey, err)
 	}
 	a, err := m.Binary(arch)
@@ -346,7 +348,7 @@ func Sign(priv ed25519.PrivateKey, manifest []byte) (sigLine string, k Key, err 
 		return "", Key{}, err
 	}
 	pub := priv.Public().(ed25519.PublicKey)
-	keys := *trusted.Load()
+	keys := keyring.Load()
 	if len(keys) == 0 {
 		return "", Key{}, ErrNoKeys
 	}
