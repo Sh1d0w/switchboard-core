@@ -297,7 +297,7 @@ func planBlockProblems(md string) []string {
 			if lang == "diagram" {
 				arrows := false
 				for _, l := range body {
-					if loc := planArrowRe.FindStringIndex(l); loc != nil && !strings.Contains(l[:loc[0]], ":") {
+					if loc := planArrowRe.FindStringSubmatchIndex(l); loc != nil && !strings.Contains(l[:loc[0]], ":") {
 						arrows = true
 					}
 				}
