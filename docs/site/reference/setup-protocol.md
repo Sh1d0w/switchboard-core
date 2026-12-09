@@ -175,7 +175,7 @@ The setup script uses it to decide whether to keep a swbctl already installed on
 
 - It prints one word, comparing version A with version B: `older`, `same` or `newer`. When the two can't be ordered (a `dev` build, `none`, anything that isn't a version), it prints `unknown`. Exit code 0.
 - Without exactly two versions it prints its usage on stderr and exits 2.
-- Versions are semver (`0.2.0`, `0.2.0-rc.1`, `0.2.1-dev.5+g1a2b3c4`; a leading `v` is allowed; build metadata is ignored). It also understands the builds from before the split (`0.1.0.r142.g1e276b0[.dirty]`): among themselves they are ordered by their commit count, and against semver each counts as `0.1.0`.
+- Versions are semver (`1.0.0`, `1.0.0-rc.1`, `1.0.1-dev.5+g1a2b3c4`; a leading `v` is allowed; build metadata is ignored). It also understands the builds from before the split (`0.1.0.r142.g1e276b0[.dirty]`): among themselves they are ordered by their commit count, and against semver each counts as `0.1.0`.
 - The setup keeps an installed swbctl only when it is `newer` than the one it brings. Otherwise (older, the same, or unknown) it replaces it.
 
 ## Security

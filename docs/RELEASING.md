@@ -14,8 +14,8 @@ A release is a tag `vX.Y.Z` with these assets, built and signed by `.github/work
 
 SemVer, independent of the app's and Android's. `scripts/version.sh` prints a build's version:
 
-- a clean checkout of a release tag: `0.2.0` (`0.2.0-rc.1` at an rc tag);
-- anything else: `0.2.1-dev.<commits since v0.2.0>+g<7-char sha>[.dirty]` (`.dirty`: uncommitted changes or untracked files git doesn't ignore); after a release candidate, `0.2.0-rc.1.dev.<n>+g<sha>`. Both sort after the tag they count from and before the next release, which `swbctl version --compare` and the app's update offer rely on.
+- a clean checkout of a release tag: `1.0.0` (`1.0.0-rc.1` at an rc tag);
+- anything else: `1.0.1-dev.<commits since v1.0.0>+g<7-char sha>[.dirty]` (`.dirty`: uncommitted changes or untracked files git doesn't ignore); after a release candidate, `1.0.0-rc.1.dev.<n>+g<sha>`. Both sort after the tag they count from and before the next release, which `swbctl version --compare` and the app's update offer rely on.
 
 It fails without git history or a `vX.Y.Z` tag (no guessing). A build without history sets `SB_VERSION`, which must be SemVer. The tags start at `v0.1.0`, put on the import commit as the baseline; no release is built for it.
 
@@ -48,7 +48,7 @@ Merge commits don't count; the commits they bring in do. The release notes list 
 
 The run plans, then calls `ci.yml` (tests at that exact commit), builds both binaries, signs, creates a **draft** release, uploads the assets, downloads them back and checks them, and publishes. Publishing creates the tag at the planned commit, so a failed run leaves no tag behind. The run's summary shows the version and the notes. "Nothing to release" ends the run green.
 
-**The first release, v0.2.0.** `auto` counts from `v0.1.0`. If only fixes have landed since the import, it says `0.1.1`: run it with **bump: minor**. The usual path is `v0.2.0-rc.1` first (prerelease on), tested by hand, then a run from the same commit with prerelease off, which gives `v0.2.0`.
+**The first release, v1.0.0.** `auto` counts from `v0.1.0` and would give `0.2.0` (or `0.1.1` for fixes only), so the first release runs with **bump: major** both times (the plan job refuses any 0.x version): `v1.0.0-rc.1` first (prerelease on), tested by hand, then a run from the same commit with prerelease off, which gives `v1.0.0`. From then on `auto` is right, and a breaking change (`!` or `BREAKING CHANGE:`) makes a major release.
 
 **After a release:** the app pins it with `bin/bump-swbctl <version>` in the app repo, in a commit of its own.
 
@@ -112,14 +112,14 @@ Then `go test ./internal/release` checks they parse, and `swbctl version --json`
 Use a `docs/release.pub` you trust: the one in your own checkout, at a commit you have reviewed. A copy downloaded beside the release is no proof.
 
 ```sh
-V=0.2.0 REPO=~/src/switchboard-core   # your reviewed checkout
+V=1.0.0 REPO=~/src/switchboard-core   # your reviewed checkout
 gh release download v$V -R Sh1d0w/switchboard-core -D ~/swb-$V -p 'swbctl-linux-amd64' -p 'manifest.json*'
 cd ~/swb-$V
 base64 -d manifest.json.sig > sig.bin
 openssl pkeyutl -verify -pubin -inkey "$REPO/docs/release.pub" -rawin -in manifest.json -sigfile sig.bin
 #   → Signature Verified Successfully
 sha256sum swbctl-linux-amd64; jq -r '.assets["swbctl-linux-amd64"].sha256' manifest.json   # the same hash twice
-jq -r .version manifest.json                                                               # → 0.2.0
+jq -r .version manifest.json                                                               # → 1.0.0
 ```
 
 `swbctl release verify --all manifest.json` does the same with the keys built into swbctl, and checks every file beside it against the manifest. `swbctl release verify swbctl-linux-amd64` checks one file against the `manifest.json` beside it.

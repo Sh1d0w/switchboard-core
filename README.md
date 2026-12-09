@@ -221,16 +221,16 @@ Switchboard has a **server**, which holds your projects and runs the agents, and
 
 ### 1. Get swbctl
 
-Every [release](https://github.com/Sh1d0w/switchboard-core/releases) has `swbctl-linux-amd64` and `swbctl-linux-arm64`, static binaries, and a `manifest.json` signed with the project's release key. The first is the release candidate v0.2.0-rc.1, then v0.2.0 (v0.1.0 is only the tag the versions count from: no release is built for it).
+Every [release](https://github.com/Sh1d0w/switchboard-core/releases) has `swbctl-linux-amd64` and `swbctl-linux-arm64`, static binaries, and a `manifest.json` signed with the project's release key. The first is the release candidate v1.0.0-rc.1, then v1.0.0 (v0.1.0 is only the tag the versions count from: no release is built for it).
 
 While this repository is private, download with the [GitHub CLI](https://cli.github.com) signed in to an account that can read it:
 
 ```sh
 gh release download -R Sh1d0w/switchboard-core -p 'swbctl-linux-amd64' -p 'manifest.json*'   # the latest release
-gh release download v0.2.0-rc.1 -R Sh1d0w/switchboard-core -p 'swbctl-linux-amd64' -p 'manifest.json*'   # a release candidate, by its tag
+gh release download v1.0.0-rc.1 -R Sh1d0w/switchboard-core -p 'swbctl-linux-amd64' -p 'manifest.json*'   # a release candidate, by its tag
 ```
 
-"Latest" skips pre-releases, so until v0.2.0 is out, name the release candidate's tag.
+"Latest" skips pre-releases, so until v1.0.0 is out, name the release candidate's tag.
 
 (or with a token: `swbctl self-update` and `swbctl release fetch` read `SB_GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`; the token is sent to GitHub's API only). Once the repository is public:
 
@@ -248,7 +248,7 @@ chmod +x swbctl-linux-amd64
 install -Dm755 swbctl-linux-amd64 ~/.local/bin/swbctl
 ```
 
-From then on, `swbctl self-update` replaces it with the latest signed release (`--to 0.2.0-rc.2` for a release candidate).
+From then on, `swbctl self-update` replaces it with the latest signed release (`--to 1.0.0-rc.2` for a release candidate).
 
 ### 2. Set up the server
 

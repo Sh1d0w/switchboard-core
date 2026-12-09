@@ -79,6 +79,12 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           get() { sed -n "s/^$1=//p" "$RUNNER_TEMP/next"; }
           version=$(get version) previous=$(get previous) bump=$(get bump)
+          # There are no 0.x releases: v0.1.0 is only the tag the versions count from, and the
+          # first release is 1.0.0 (docs/RELEASING.md, "The first release").
+          case $version in 0.*)
+            echo "::error::$version would be a 0.x release; the first release is 1.0.0: run with bump: major"
+            exit 1 ;;
+          esac
           {
             if [ -n "$version" ]; then
               echo "### Releasing $version ($bump since ${previous:-the first commit})"

@@ -46,7 +46,7 @@ changes something, it asks `/health` first, so nothing changes on a server it ca
 
 - **swbctl too old for the server**: the server answers 426. swbctl prints the server's text,
   then `run: swbctl self-update` (see [Releases and updates](#releases-and-updates)), and exits 1.
-- **The server too old for swbctl**: `this server (0.2.0, level 2) is older than swbctl needs (3):
+- **The server too old for swbctl**: `this server (1.0.0, level 2) is older than swbctl needs (3):
   swbctl server update`, exit 1.
 - **Both fit, but the levels differ**: nothing is said on success. On a 404 or 400 swbctl adds one
   stderr line, `(the server is newer than this swbctl: it speaks level 3, this swbctl 2; swbctl self-update
@@ -1637,7 +1637,7 @@ swbctl version --compare A B
 - `version` prints this build's version alone on one line, and asks no server. The server's
   updater, a machine's self-update and the setup script compare that line.
 - `--json` prints the build, the levels it speaks and the release keys it trusts:
-  `{"version":"0.2.0","api":2,"api_min":1,"protocol":3,"setup_schema":1,"go":"…","os":"linux","arch":"amd64","keys":[{"id":"1a2b3c4d5e6f7a8b","status":"current"},…]}`.
+  `{"version":"1.0.0","api":2,"api_min":1,"protocol":3,"setup_schema":1,"go":"…","os":"linux","arch":"amd64","keys":[{"id":"1a2b3c4d5e6f7a8b","status":"current"},…]}`.
   A key's `id` is the first 16 hex characters of the SHA-256 of its raw public key; its
   `status` is `current`, `next`, `retired`, or `test` (a dry-run build). `keys` is `[]` in a
   build that holds only the placeholder, which verifies nothing.
@@ -1693,7 +1693,7 @@ seconds is given up. A download is kept private (`0600`) until it matches the si
 what an interrupted one leaves in the cache is removed after an hour.
 
 **`--json`** prints NDJSON on stdout, one event a line, in the shapes of the setup protocol
-(schema 1): `{"type":"hello","schema":1,"swbctl":"0.2.0","command":"release fetch"}`, then
+(schema 1): `{"type":"hello","schema":1,"swbctl":"1.0.0","command":"release fetch"}`, then
 `{"type":"progress","id":"download"|"upload","done":…,"total":…}`, one `result`
 (`release fetch`: `version`, `arch`, `binary`, `manifest`, `signature`, `update_sig`, `sha256`,
 `size`, `key`, `from`, `levels`; `server update`: `version`, `previous`, `server`, `changed`),

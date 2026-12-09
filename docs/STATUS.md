@@ -349,7 +349,7 @@ with a simulated host and stand-in tools; not yet against a real fresh server.
 ## Versions and updates
 
 One version for everything, from git (`scripts/version.sh`: SemVer from the release tags,
-`0.2.1-dev.<n>+g<commit>[.dirty]` between them; it fails on a shallow clone or without git
+`1.0.1-dev.<n>+g<commit>[.dirty]` between them; it fails on a shallow clone or without git
 unless `SB_VERSION` is set), stamped into the Go binaries (`core.Build`), the app
 (`SB_VERSION`) and the package. The app compares API levels with the server's (`/whoami`),
 and offers an update to the swbctl release it pins (`swbctl release fetch`, then

@@ -46,7 +46,7 @@ stays in-house (`internal/ui/tui/qr.go`).
 ## What Charm costs
 
 Measured on 2026-12-08 at the commit that added `swbctl setup`, building
-`CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X …core.Build=0.2.0" ./cmd/swbctl` (linux/amd64,
+`CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X …core.Build=1.0.0" ./cmd/swbctl` (linux/amd64,
 Go 1.26):
 
 | Build | Stripped | Unstripped |
@@ -72,7 +72,7 @@ together, with no terminal I/O (`GODEBUG=inittrace=1 swbctl version`).
 ## Measuring a change
 
 ```sh
-v=0.2.0
+v=1.0.0
 for t in "" notui; do
   CGO_ENABLED=0 go build -trimpath -tags "$t" -ldflags "-s -w -X github.com/Sh1d0w/switchboard-core/internal/core.Build=$v" \
     -o /tmp/swbctl-${t:-tui} ./cmd/swbctl

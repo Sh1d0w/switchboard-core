@@ -115,7 +115,7 @@ jobs:
           # path stamps nothing, silently, and an unstamped "dev" build equals every build
           # (core.SameBuild), so every binary is checked: -X adds the symbol <pkg>.Build.str, which
           # an unstamped build lacks. (Grepping for the version is no proof: dependencies' versions,
-          # like v0.2.0, are in every binary too; and -trimpath keeps -ldflags out of go version -m.)
+          # like v1.0.0, are in every binary too; and -trimpath keeps -ldflags out of go version -m.)
           var="$(go list -m)/internal/core.Build"
           for a in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-X $var=$v" -o "$RUNNER_TEMP/linux-$a/" ./cmd/...

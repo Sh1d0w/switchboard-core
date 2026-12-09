@@ -15,7 +15,7 @@ Each kind has one job.
 
 | Kind | Example | Says | Compared by |
 |---|---|---|---|
-| **Build version** (`core.Build`) | `0.2.0`, `0.2.1-dev.5+g1a2b3c4`; before 0.2.0, `0.1.0.r976.g97a78e4` | which build this is, and orders builds of **one** repository | the server and its machines (equality), the desktop's update offer, `setup-host.sh` ("a newer install is kept") |
+| **Build version** (`core.Build`) | `1.0.0`, `1.0.1-dev.5+g1a2b3c4`; before 1.0.0, `0.1.0.r976.g97a78e4` | which build this is, and orders builds of **one** repository | the server and its machines (equality), the desktop's update offer, `setup-host.sh` ("a newer install is kept") |
 | **Levels** | `api` 2, `api_min` 1, `protocol` 3, `setup_schema` 1 | what two programs can say to each other | every client and server, machines |
 | **Hashes** | `core.Version`, `RunnerVersion` | exactly these embedded files (runner, base image, protocol) | the server and its machines, chat containers |
 
@@ -23,7 +23,7 @@ No program decides compatibility from another repository's build version. The An
 
 A build that isn't stamped says `dev`: it can't be ordered, and only a development control plane (`dev`, or a version with a `dev` pre-release identifier) lets it match any build in the machine check (`core.SameBuild`); any other control plane wants exactly its own build. Use it only for throwaway test binaries.
 
-Only those two shapes count as development builds, which take unsigned updates: a server or machine of any other version, a stamp such as `0.2.0+local` or one that can't be read included, takes only signed releases ([Update the server and app](../how-to/update.md)). Each logs which it is at startup (`updates: …`).
+Only those two shapes count as development builds, which take unsigned updates: a server or machine of any other version, a stamp such as `1.0.0+local` or one that can't be read included, takes only signed releases ([Update the server and app](../how-to/update.md)). Each logs which it is at startup (`updates: …`).
 
 ## The levels
 
@@ -39,7 +39,7 @@ Today: `api` 2, `api_min` 1, `protocol` 3, `setup_schema` 1.
 `swbctl version --json` prints them for a binary:
 
 ```json
-{"version":"0.2.0","api":2,"api_min":1,"protocol":3,"setup_schema":1,"go":"go1.27.4","os":"linux","arch":"amd64"}
+{"version":"1.0.0","api":2,"api_min":1,"protocol":3,"setup_schema":1,"go":"go1.27.4","os":"linux","arch":"amd64"}
 ```
 
 `swbctl version` alone prints the build version on one line (the server's updater, a machine's self-update and `setup-host.sh` read it). `swbctl version --compare A B` prints `older`, `same`, `newer` (A against B) or `unknown` (either can't be ordered: `dev`, `none`, anything else) and exits 0; anything but two versions exits 2.
@@ -51,7 +51,7 @@ Today: `api` 2, `api_min` 1, `protocol` 3, `setup_schema` 1.
 | 1 | 0.1.0 | (the first level) |
 | 2 | 0.1.0.r976 | `@model` in a chat other than the coordinator asks a consult agent instead of switching the chat's model: threads' `consult`, the consult events, `POST /threads/{id}/end-consult` |
 
-Version 0.2.0 adds `api_min` and the two headers below. They are additive, so they raise nothing.
+Version 1.0.0 adds `api_min` and the two headers below. They are additive, so they raise nothing.
 
 ## The server advertises a range
 
@@ -59,7 +59,7 @@ Version 0.2.0 adds `api_min` and the two headers below. They are additive, so th
 
 ```json
 GET /api/v1/health
-{"ok": true, "mode": "local", "version": "0.2.0", "api": 2, "api_min": 1, "time": "2026-12-08T18:00:00Z"}
+{"ok": true, "mode": "local", "version": "1.0.0", "api": 2, "api_min": 1, "time": "2026-12-08T18:00:00Z"}
 ```
 
 `/whoami` answers `version`, `api`, `api_min`, `arch`, `updatable`, `restartable`, `url` and `network`. `compat.json`'s `keys` lists both answers' keys, and the contract test checks them exactly.
@@ -98,7 +98,7 @@ This is the rule every client follows once it compares ranges: `swbctl` and the 
 | `api < C_min` | `server-too-old` | blocking: update the server |
 | `C < api` (otherwise fine) | `app-older` | works; a quiet "an update is available" |
 | `api < C` (otherwise fine) | `server-older` | works; features above `api` are hidden; offer the server update |
-| the server sends no `api_min` | treat `api_min = api` | (servers from before 0.2.0) |
+| the server sends no `api_min` | treat `api_min = api` | (servers from before 1.0.0) |
 | the server sends `api_min`, 0 included | taken as given: only a missing one means `api_min = api` | |
 | the server sends no `api`, or `api` ≤ 0 | no comparison | nothing: no level is 0 or below |
 
@@ -111,7 +111,7 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
 | Case | What swbctl does |
 |---|---|
 | too old (426) | prints the server's text and `run: swbctl self-update`; exit 1 |
-| the server is too old | `this server (0.2.0, level 2) is older than swbctl needs (3): swbctl server update`; exit 1 |
+| the server is too old | `this server (1.0.0, level 2) is older than swbctl needs (3): swbctl server update`; exit 1 |
 | inside the range, another level | silent on success; on a 404 or 400, one stderr line: `(the server is newer than this swbctl: it speaks level 3, this swbctl 2; swbctl self-update brings them together)` (or older, naming `swbctl server update`) |
 
 `swbctl self-update` and `swbctl server update` put a signed release in place of swbctl or of the server ([Update the server and app](../how-to/update.md)).

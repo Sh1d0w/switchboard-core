@@ -8,8 +8,8 @@ tags: [how-to, operations, updates]
 # Update the server and app
 
 `swbctl` (the server, its machines and the CLI, in one binary) carries a **SemVer version**
-from the release tags. A release is `0.2.0` (or a release candidate, `0.2.0-rc.1`); any other
-build is the next patch's development version, `0.2.1-dev.<commits since v0.2.0>+g<commit>`,
+from the release tags. A release is `1.0.0` (or a release candidate, `1.0.0-rc.1`); any other
+build is the next patch's development version, `1.0.1-dev.<commits since v1.0.0>+g<commit>`,
 with `.dirty` for uncommitted changes, so it sorts after the release it counts from and before
 the next one. The control plane and its machines compare versions by equality; the setup
 script and `swbctl version --compare` order them. Releases are signed and published by the
@@ -19,7 +19,7 @@ release workflow (`docs/RELEASING.md` in the repository).
 (`git clone --depth 1`), a clone without tags, a copy without `.git` (a tarball), or a checkout
 git refuses (owned by another user) it stops with what to do (`git fetch --unshallow`,
 `git fetch --tags`, `git config --global --add safe.directory …`). To build without the
-history, pass the version worked out where it is: `SB_VERSION=0.2.1-dev.5+g1e276b0 make build`
+history, pass the version worked out where it is: `SB_VERSION=1.0.1-dev.5+g1e276b0 make build`
 (it must be SemVer).
 
 The apps number themselves from their own repositories. They compare the server's client API
@@ -56,7 +56,7 @@ a development build.
 
 | You see | Meaning | What happens |
 |---|---|---|
-| **Update server** ("Update it to Switchboard 0.2.0") | The server runs an older release than the one the app pins | The app gets that release for the server's CPU with `swbctl release fetch --arch <its arch> --version <pinned> --json` (checked against the release's signed manifest; downloaded into `~/.cache/switchboard/releases/` when the CPU isn't this computer's), checks that the file is the one the app pins for that CPU and that the signature names it (nothing is uploaded otherwise), uploads `swbctl` and its `swbctl.sig`, asks the server to install it, and waits up to 90 s for that version to answer (a server that comes back as its old version: "the update didn't take"). Until the upload starts, **Stop** ends it. The server checks the signature and the upload, swaps it in atomically and restarts into it. |
+| **Update server** ("Update it to Switchboard 1.0.0") | The server runs an older release than the one the app pins | The app gets that release for the server's CPU with `swbctl release fetch --arch <its arch> --version <pinned> --json` (checked against the release's signed manifest; downloaded into `~/.cache/switchboard/releases/` when the CPU isn't this computer's), checks that the file is the one the app pins for that CPU and that the signature names it (nothing is uploaded otherwise), uploads `swbctl` and its `swbctl.sig`, asks the server to install it, and waits up to 90 s for that version to answer (a server that comes back as its old version: "the update didn't take"). Until the upload starts, **Stop** ends it. The server checks the signature and the upload, swaps it in atomically and restarts into it. |
 | "installed there by a package" | The server is older, and its binary is where only root can write | Update the package on the server. |
 | "from before Switchboard's releases" | The server runs a build from before the single binary (`0.1.0.r…`) | Update it once on its computer: run `swbctl setup server` for it again (or [By hand](#by-hand)). After that, the app updates it. |
 | "The server is newer than this app: everything works" (a muted line) | The server speaks a newer API level than the app, inside the range it still serves | Nothing to do; an app update brings what's new. |
@@ -94,7 +94,7 @@ A server on the single binary refuses the two files an app from before it upload
 ```sh
 swbctl server update                 # to this swbctl's own version
 swbctl server update --to latest     # the newest release
-swbctl server update --to 0.2.0      # a release by name (never older than the server: below)
+swbctl server update --to 1.0.0      # a release by name (never older than the server: below)
 ```
 
 It downloads the release's `swbctl` for the server's CPU (`arch` in `whoami`), checks it
@@ -106,9 +106,9 @@ it needs a GitHub token that can read it: `SB_GITHUB_TOKEN`, `GH_TOKEN`, or `gh 
 `--from DIR` takes the release's files from a folder instead.
 
 **Only a development server takes any build.** A server whose version has the development
-shape (`0.2.1-dev.5+g…`, `0.2.0-rc.1.dev.3+g…`, or `dev`) takes any build, which is how you
+shape (`1.0.1-dev.5+g…`, `1.0.0-rc.1.dev.3+g…`, or `dev`) takes any build, which is how you
 update it with one of your own: `swbctl server update --binary ./bin/swbctl`. Every other server
-(a release, `0.2.0` or `0.2.0-rc.1`, and any version of another shape, such as `0.2.0+local`)
+(a release, `1.0.0` or `1.0.0-rc.1`, and any version of another shape, such as `1.0.0+local`)
 takes an update only with its release's signed manifest, only when the binary's SHA-256 is the
 manifest's for its CPU, and **never an older release than itself**: an older release may trust
 a release key that was revoked since. `swbctl server update --to <older>` says so and stops; going
@@ -126,7 +126,7 @@ Over the API: `PUT /api/v1/server/update/swbctl` (the binary), `PUT
 
 ```sh
 swbctl self-update                  # to the newest release
-swbctl self-update --to 0.2.0       # a release by name
+swbctl self-update --to 1.0.0       # a release by name
 ```
 
 It downloads the release for this computer's CPU into `~/.cache/switchboard/releases`, checks
