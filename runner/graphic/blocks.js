@@ -284,55 +284,246 @@ var SBB = (function () {
     return (drawn ? FENCES.diagram : FENCES.layers)(lines);
   };
 
-  // a diagram's arrows, from where its things are now (in the diagram's own units: a page
-  // scaled with zoom or a transform draws them the same)
-  function drawDiagram(d) {
-    var box = d.getBoundingClientRect(), s = d.offsetWidth ? box.width / d.offsetWidth : 1, svg = d.querySelector('svg.dw');
-    if (!svg || !box.width) return;
-    var rect = function (el) { var r = el.getBoundingClientRect(); return { x: (r.left - box.left) / s, y: (r.top - box.top) / s, w: r.width / s, h: r.height / s }; };
-    var nodes = {};
-    var whole = {}; // (arrows join the props; labels keep off the whole thing, its name too)
-    d.querySelectorAll('.dn').forEach(function (n) { nodes[n.getAttribute('data-i')] = rect(n.querySelector('.dp') || n); whole[n.getAttribute('data-i')] = rect(n); });
-    var edges = JSON.parse(d.getAttribute('data-edges') || '[]'), mk = d.id + 'm', out = '', placed = [];
-    // (every label measured before any is moved: one layout for the diagram, not one a label)
-    var labels = {}, dw = d.offsetWidth, dh = d.offsetHeight;
-    d.querySelectorAll('.dl').forEach(function (l) { labels[l.getAttribute('data-k')] = { el: l, w: l.offsetWidth, h: l.offsetHeight }; });
-    var overlaps = function (a, b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; };
-    edges.forEach(function (e, k) {
-      var a = nodes[e[0]], b = nodes[e[1]];
-      if (!a || !b) return;
-      var ax = a.x + a.w / 2, ay = a.y + a.h / 2, bx = b.x + b.w / 2, by = b.y + b.h / 2, p, q, c1, c2;
-      if (Math.abs(bx - ax) > (a.w + b.w) / 2) { // (side by side: from the side of one to the side of the other)
-        var dir = bx > ax ? 1 : -1;
-        p = [ax + dir * (a.w / 2 + 8), ay]; q = [bx - dir * (b.w / 2 + 10), by];
-        var mx = (q[0] - p[0]) / 2; c1 = [p[0] + mx, p[1]]; c2 = [q[0] - mx, q[1]];
-      } else { // (one under the other: from under the upper one's name, not through it)
-        var dv = by > ay ? 1 : -1, wa = whole[e[0]], wb = whole[e[1]];
-        p = [ax, dv > 0 ? wa.y + wa.h + 6 : a.y - 8]; q = [bx, dv > 0 ? b.y - 10 : wb.y + wb.h + 8];
-        var my = (q[1] - p[1]) / 2; c1 = [p[0], p[1] + my]; c2 = [q[0], q[1] - my];
-      }
-      out += '<path d="M' + p + 'C' + c1 + ' ' + c2 + ' ' + q + '"' + (e[2] ? ' stroke-dasharray="6 5"' : '') + ' marker-end="url(#' + mk + ')"' + (e[3] ? ' marker-start="url(#' + mk + ')"' : '') + '/>';
-      var l = labels[k];
-      if (l) { // (its label on the curve, or just above or below it: the place that covers the least of the things and the other labels)
-        var lw = l.w, lh = l.h, at = null, best = Infinity;
-        var area = function (r, o) { return Math.max(0, Math.min(r.x + r.w, o.x + o.w) - Math.max(r.x, o.x)) * Math.max(0, Math.min(r.y + r.h, o.y + o.h) - Math.max(r.y, o.y)); };
-        [0.5, 0.38, 0.62, 0.28, 0.72, 0.2, 0.8].some(function (t) {
-          var u = 1 - t, x = u * u * u * p[0] + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t * t * t * q[0],
-            y = u * u * u * p[1] + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t * t * t * q[1];
-          return [0, -1, 1].some(function (side) {
-            var r = { x: x - lw / 2 - 4, y: y - lh / 2 - 4 + side * (lh + 6), w: lw + 8, h: lh + 8 }, cost = side ? 1 : 0; // (on the curve, all else equal)
-            Object.keys(whole).forEach(function (i) { cost += 3 * area(r, whole[i]); });
-            placed.forEach(function (o) { cost += 2 * area(r, o); });
-            if (r.x < 0 || r.y < 0 || r.x + r.w > dw || r.y + r.h > dh) cost += 500;
-            if (cost < best) { best = cost; at = r; }
-            return cost === 0;
+  // ---- a diagram's arrow labels: where each goes ------------------------------------------
+  // A label is its arrow's caption: on the arrow or right beside it, never further than
+  // LABEL_FAR from it. The things (each one's picture, name and detail), the labels placed so
+  // far, the diagram's edge and every arrow's two ends (its head and its first and last
+  // LABEL_END px) are walls.
+  //  - A row of level arrows (a chain) is captioned one way: every label on the middle of its
+  //    arrow as written when they all fit there, else all of them in one lane just above the
+  //    arrows, each centred on its arrow, in the row's first size that fits them all (as
+  //    written, a step smaller, then wrapped to two lines).
+  //  - Any other arrow (a curve between two heights, one under another): on it or beside it,
+  //    the clear place nearest its middle, in the first of its shapes that has one; not over
+  //    most of its own arrow or on another one when there's room elsewhere.
+  //  - No clear place within LABEL_FAR: the place there that covers the least, told in bad (the
+  //    graphic's report says it; drawDiagram gives the diagram more room first).
+  //   o: { w, h, things: [{x,y,w,h}], curves: [[p, c1, c2, q] | null] (by arrow),
+  //        labels: [{ k: its arrow, shapes: [{w, h, small, wrap}] }] (shapes: as written first) }
+  //   → { at: { k: {x, y, w, h, shape} }, bad: [k], poor: [k], mixed }   (in the diagram's own units)
+  // poor: clear, but over most of its arrow or on another one: more room would help. mixed: the rows
+  // too tight to caption one way (their labels placed one at a time): more width would help.
+  var LABEL_GAP = 3, LABEL_FAR = 10, LABEL_END = 12, LABEL_T = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82];
+  function bez(c, t) {
+    var u = 1 - t, a = u * u * u, b = 3 * u * u * t, e = 3 * u * t * t, f = t * t * t;
+    return [a * c[0][0] + b * c[1][0] + e * c[2][0] + f * c[3][0], a * c[0][1] + b * c[1][1] + e * c[2][1] + f * c[3][1]];
+  }
+  function shared(r, o) { return Math.max(0, Math.min(r.x + r.w, o.x + o.w) - Math.max(r.x, o.x)) * Math.max(0, Math.min(r.y + r.h, o.y + o.h) - Math.max(r.y, o.y)); }
+  function placeLabels(o) {
+    var N = 48, along = o.curves.map(function (c) { var s = []; if (c) for (var i = 0; i <= N; i++) s.push(bez(c, i / N)); return s; });
+    var on = function (r, pts) { // the share of an arrow under r
+      var n = 0;
+      pts.forEach(function (p) { if (p[0] > r.x && p[0] < r.x + r.w && p[1] > r.y && p[1] < r.y + r.h) n++; });
+      return pts.length ? n / pts.length : 0;
+    };
+    var away = function (r, pts) { // how far r is from an arrow
+      var d = Infinity;
+      pts.forEach(function (p) { var dx = Math.max(r.x - p[0], 0, p[0] - r.x - r.w), dy = Math.max(r.y - p[1], 0, p[1] - r.y - r.h); d = Math.min(d, Math.sqrt(dx * dx + dy * dy)); });
+      return d;
+    };
+    // every arrow's ends: the box round its first and its last LABEL_END px (the head is 5 px to each side)
+    var ends = [];
+    along.forEach(function (pts) {
+      if (!pts.length) return;
+      [pts, pts.slice().reverse()].forEach(function (ps) {
+        var len = 0, x0 = ps[0][0], x1 = x0, y0 = ps[0][1], y1 = y0;
+        for (var i = 1; i < ps.length && len < LABEL_END; i++) {
+          len += Math.sqrt(Math.pow(ps[i][0] - ps[i - 1][0], 2) + Math.pow(ps[i][1] - ps[i - 1][1], 2));
+          x0 = Math.min(x0, ps[i][0]); x1 = Math.max(x1, ps[i][0]); y0 = Math.min(y0, ps[i][1]); y1 = Math.max(y1, ps[i][1]);
+        }
+        ends.push({ x: x0 - 5, y: y0 - 5, w: x1 - x0 + 10, h: y1 - y0 + 10 });
+      });
+    });
+    var whole = { x: 0, y: 0, w: o.w, h: o.h };
+    var box = function (cx, cy, sh) { return { x: cx - sh.w / 2 - LABEL_GAP, y: cy - sh.h / 2 - LABEL_GAP, w: sh.w + 2 * LABEL_GAP, h: sh.h + 2 * LABEL_GAP }; };
+    var tight = function (r) { return { x: r.x + LABEL_GAP, y: r.y + LABEL_GAP, w: r.w - 2 * LABEL_GAP, h: r.h - 2 * LABEL_GAP }; };
+    // how much of r is on a wall (r: a label with LABEL_GAP round it; an arrow's end counts under the label itself)
+    var walls = function (r, placed) {
+      var hard = r.w * r.h - shared(r, whole), t = tight(r);
+      o.things.forEach(function (th) { hard += shared(r, th); });
+      placed.forEach(function (p) { hard += shared(r, p); });
+      ends.forEach(function (e) { hard += 3 * shared(t, e); });
+      return hard > 0.5 ? hard : 0;
+    };
+    var others = function (r, k) { var m = 0; along.forEach(function (pts, j) { if (j !== k) m = Math.max(m, on(r, pts)); }); return m; };
+
+    var placed = [], at = {}, done = {}, mixed = 0;
+    var put = function (k, r, si) { placed.push(r); var t = tight(r); at[k] = { x: t.x, y: t.y, w: t.w, h: t.h, shape: si }; done[k] = true; };
+    // rows of level arrows, each captioned one way
+    var rows = {};
+    o.labels.forEach(function (l) {
+      var c = o.curves[l.k];
+      if (!c || Math.abs(c[3][1] - c[0][1]) > 8 || Math.abs(c[3][0] - c[0][0]) < 3 * Math.abs(c[3][1] - c[0][1]) + 1 || Math.abs(c[1][1] - c[0][1]) > 1) return;
+      var y = Math.round((c[0][1] + c[3][1]) / 2), key = Object.keys(rows).filter(function (ky) { return Math.abs(ky - y) <= 8; })[0];
+      (rows[key === undefined ? y : key] = rows[key === undefined ? y : key] || []).push(l);
+    });
+    Object.keys(rows).forEach(function (key) {
+      var row = rows[key], lane = Infinity;
+      row.forEach(function (l) { var c = o.curves[l.k]; lane = Math.min(lane, c[0][1], c[3][1]); });
+      // each way: for a label, the shapes to try in order, and where it goes
+      var first = function (l, small, wrap) { for (var i = 0; i < l.shapes.length; i++) if (!!l.shapes[i].small === small && !!l.shapes[i].wrap === wrap) return i; return -1; };
+      var ways = [{ on: true, small: false, wraps: [false] }, { small: false, wraps: [false] }, { small: true, wraps: [false] }, { small: false, wraps: [false, true] }, { small: true, wraps: [false, true] }];
+      ways.some(function (way) {
+        var mine = [], ok = row.every(function (l) {
+          var c = o.curves[l.k], mid = bez(c, 0.5);
+          return way.wraps.some(function (wrap) {
+            var si = first(l, way.small, wrap), sh = l.shapes[si];
+            if (!sh) return false;
+            var r = way.on ? box(mid[0], mid[1], sh) : box((c[0][0] + c[3][0]) / 2, lane - 6 - sh.h / 2, sh);
+            if (walls(r, placed.concat(mine.map(function (m) { return m[1]; }))) || others(r, l.k) > 0.25 || (way.on && on(r, along[l.k]) > 0.7)) return false;
+            mine.push([l.k, r, si]);
+            return true;
           });
         });
-        placed.push(at);
-        l.el.style.left = at.x + at.w / 2 + 'px'; l.el.style.top = at.y + at.h / 2 + 'px';
-      }
+        if (ok) mine.forEach(function (m) { put(m[0], m[1], m[2]); });
+        return ok;
+      }) || mixed++;
     });
-    svg.setAttribute('width', dw); svg.setAttribute('height', dh);
+
+    // the rest, one at a time: the clear place on or beside its arrow nearest the arrow's middle
+    var rest = o.labels.filter(function (l) { return !done[l.k] && o.curves[l.k]; });
+    var run = function (order) {
+      var mine = [], res = { at: {}, bad: [], poor: [], covered: 0 };
+      order.forEach(function (l) {
+        var c = o.curves[l.k], best = null, taken = placed.concat(mine);
+        l.shapes.forEach(function (sh, si) {
+          var moves = [[0, 0]];
+          [6, LABEL_FAR].forEach(function (d) { moves.push([0, -(sh.h / 2 + d)], [0, sh.h / 2 + d], [sh.w / 2 + d, 0], [-(sh.w / 2 + d), 0]); });
+          LABEL_T.forEach(function (t) {
+            var pt = bez(c, t);
+            moves.forEach(function (mv, mi) {
+              var r = box(pt[0] + mv[0], pt[1] + mv[1], sh);
+              if (away(tight(r), along[l.k]) > LABEL_FAR + 0.5) return;
+              var hard = walls(r, taken), own = on(r, along[l.k]), other = others(r, l.k);
+              // (above before below, right before left: the labels of a diagram sit the same way)
+              var cost = hard ? 1e6 + hard : Math.abs(t - 0.5) * 90 + si * 14 + (mi ? 4 + (mi % 4 === 2 || mi % 4 === 0 ? 3 : 0) : 0) + Math.max(0, own - 0.5) * 240 + other * 300;
+              if (!best || cost < best.cost) best = { cost: cost, hard: hard, r: r, shape: si, poor: own > 0.7 || other > 0.25 };
+            });
+          });
+        });
+        mine.push(best.r);
+        var t = tight(best.r);
+        res.at[l.k] = { x: t.x, y: t.y, w: t.w, h: t.h, shape: best.shape };
+        if (best.hard) { res.bad.push(l.k); res.covered += best.hard; }
+        else if (best.poor) res.poor.push(l.k);
+      });
+      return res;
+    };
+    var res = run(rest);
+    if (res.bad.length) { // (the ones with no room first: the others have more places to go)
+      var again = run(rest.filter(function (l) { return res.bad.indexOf(l.k) >= 0; }).concat(rest.filter(function (l) { return res.bad.indexOf(l.k) < 0; })));
+      if (again.bad.length < res.bad.length || (again.bad.length === res.bad.length && again.covered < res.covered)) res = again;
+    }
+    Object.keys(res.at).forEach(function (k) { at[k] = res.at[k]; });
+    var byK = function (a, b) { return a - b; };
+    return { at: at, bad: res.bad.sort(byK), poor: res.poor.sort(byK), mixed: mixed };
+  }
+
+  // a diagram's arrows, from where its things are now (in the diagram's own units: a page
+  // scaled with zoom or a transform draws them the same), and their labels (placeLabels). A
+  // diagram whose labels have no clear place gets more room, a step at a time (--dg: its padding
+  // and the space between its rows, blocks.css), and keeps the first size where they all fit.
+  var GROW = 5, GROW_POOR = 2;
+  function drawDiagram(d) {
+    var svg = d.querySelector('svg.dw');
+    if (!svg || !d.offsetWidth) return;
+    var edges = JSON.parse(d.getAttribute('data-edges') || '[]'), mk = d.id + 'm';
+    var box, s, ox, oy;
+    var frame = function () { box = d.getBoundingClientRect(); s = box.width / d.offsetWidth || 1; ox = box.left + d.clientLeft * s; oy = box.top + d.clientTop * s; };
+    var rect = function (el) { var r = el.getBoundingClientRect(); return { x: (r.left - ox) / s, y: (r.top - oy) / s, w: r.width / s, h: r.height / s }; };
+    // the labels' sizes: as written (one line, or wrapped at the widest a label goes), wrapped
+    // to two lines, and both a step smaller (.dl.s), for a gap the first doesn't fit. A wrapped
+    // label's box is as wide as its longest line, not as wide as it may go. (All measured
+    // before any is moved.)
+    var labels = [];
+    // (from the diagram's corner: a label left near its edge from the last time would wrap sooner)
+    d.querySelectorAll('.dl').forEach(function (el) { el.style.width = ''; el.style.maxWidth = ''; el.style.left = '0'; el.style.top = '0'; el.classList.remove('s'); labels.push({ k: +el.getAttribute('data-k'), el: el, shapes: [] }); });
+    d.style.setProperty('--dg', 0);
+    frame();
+    var size = function (l) {
+      var range = document.createRange(), lo = Infinity, hi = -Infinity, cs = getComputedStyle(l.el);
+      range.selectNodeContents(l.el);
+      [].forEach.call(range.getClientRects(), function (r) { if (r.width) { lo = Math.min(lo, r.left); hi = Math.max(hi, r.right); } });
+      var frameW = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth);
+      // (a word longer than the label may go sticks out of it: the label is as wide as the word)
+      return { w: hi > lo ? Math.ceil((hi - lo) / s + frameW) + 1 : l.el.offsetWidth, h: l.el.offsetHeight, lines: Math.round(l.el.clientHeight / (parseFloat(cs.lineHeight) || l.el.clientHeight)) };
+    };
+    [false, true].forEach(function (small) {
+      labels.forEach(function (l) { l.el.classList.toggle('s', small); });
+      var base = {};
+      labels.forEach(function (l) { var z = size(l); z.small = small; z.wrap = false; base[l.k] = z; l.shapes.push(z); });
+      var two = labels.filter(function (l) { return base[l.k].lines === 1 && /\s/.test(l.el.textContent.trim()); });
+      two.forEach(function (l) { l.el.style.maxWidth = Math.max(40, Math.ceil(base[l.k].w * 0.62)) + 'px'; });
+      two.forEach(function (l) { var z = size(l); z.small = small; z.wrap = true; if (z.w < base[l.k].w - 6 && z.lines === 2) l.shapes.push(z); });
+      two.forEach(function (l) { l.el.style.maxWidth = ''; });
+    });
+    labels.forEach(function (l) { l.el.classList.remove('s'); });
+    // (things one to a column, a chain: their pictures in one line, so its arrows are level; blocks.css)
+    d.classList.toggle('chain', [].every.call(d.querySelectorAll('.dcol'), function (c) { return c.children.length === 1; }));
+
+    // the things and the arrows at one size of the diagram, and the labels' places there
+    var stacked = getComputedStyle(d).flexDirection === 'column'; // (a narrow page: the columns are rows)
+    var lay = function (g) {
+      d.style.setProperty('--dg', g);
+      frame();
+      var nodes = {}, whole = {}, things = [];
+      d.querySelectorAll('.dn').forEach(function (n) {
+        var i = n.getAttribute('data-i');
+        nodes[i] = rect(n.querySelector('.dp') || n); whole[i] = rect(n); // (arrows join the pictures)
+        // (an agent's badge sticks out of its picture's corner)
+        n.querySelectorAll('.dp, .dp .pa i, .dt, small').forEach(function (el) { var r = rect(el); if (r.w && r.h) things.push(r); });
+      });
+      // (two arrows between the same two things, there and back: side by side, not one on the other)
+      var pairs = {}, nth = {};
+      edges.forEach(function (e) { var key = Math.min(e[0], e[1]) + '-' + Math.max(e[0], e[1]); pairs[key] = (pairs[key] || 0) + 1; });
+      var curves = edges.map(function (e) {
+        var a = nodes[e[0]], b = nodes[e[1]];
+        if (!a || !b) return null;
+        if (e[0] === e[1]) { // (back to itself: a loop from its top round to its side)
+          var top = [a.x + a.w * 0.7, a.y - 6], side = [a.x + a.w + 10, a.y + a.h * 0.4];
+          return [top, [top[0], top[1] - 30], [side[0] + 34, side[1]], side];
+        }
+        var key = Math.min(e[0], e[1]) + '-' + Math.max(e[0], e[1]), j = nth[key] = (nth[key] || 0) + 1, off = (j - (pairs[key] + 1) / 2) * 16;
+        var ax = a.x + a.w / 2, ay = a.y + a.h / 2, bx = b.x + b.w / 2, by = b.y + b.h / 2, wa = whole[e[0]], wb = whole[e[1]], p, q, c1, c2;
+        var apart = wa.y + wa.h <= wb.y || wb.y + wb.h <= wa.y; // (one wholly above the other)
+        if (Math.abs(bx - ax) > (a.w + b.w) / 2 && !(stacked && apart)) { // (side by side: from the side of one to the side of the other)
+          var dir = bx > ax ? 1 : -1;
+          p = [ax + dir * (a.w / 2 + 8), ay + off]; q = [bx - dir * (b.w / 2 + 10), by + off];
+          var mx = (q[0] - p[0]) / 2; c1 = [p[0] + mx, p[1]]; c2 = [q[0] - mx, q[1]];
+        } else { // (one under the other: from under the upper one's name, not through it)
+          var dv = by > ay ? 1 : -1;
+          p = [ax + off, dv > 0 ? wa.y + wa.h + 6 : a.y - 8]; q = [bx + off, dv > 0 ? b.y - 10 : wb.y + wb.h + 8];
+          var my = (q[1] - p[1]) / 2; c1 = [p[0], p[1] + my]; c2 = [q[0], q[1] - my];
+        }
+        return [p, c1, c2, q];
+      });
+      var res = placeLabels({ w: d.clientWidth, h: d.clientHeight, things: things, curves: curves, labels: labels });
+      return { g: g, curves: curves, at: res.at, bad: res.bad.length, mixed: res.mixed, score: res.bad.length * 1000 + res.poor.length * 10 + g * 4, clear: !res.bad.length && !res.poor.length };
+    };
+    var best = null, last = 0;
+    for (var g = 0; g <= GROW; g++) {
+      var l = lay(g);
+      last = g;
+      if (!best || l.score < best.score) best = l;
+      if (l.clear || (!l.bad && g >= GROW_POOR)) break; // (labels only on their arrows' middles: a little more room, not a diagram twice as tall)
+    }
+    if (best.g !== last) best = lay(best.g);
+
+    d.setAttribute('data-tight', best.mixed); // (the graphic lays a diagram with tight rows out wider: engine.js)
+    var out = '';
+    edges.forEach(function (e, k) {
+      var c = best.curves[k];
+      if (c) out += '<path data-k="' + k + '" d="M' + c[0] + 'C' + c[1] + ' ' + c[2] + ' ' + c[3] + '"' + (e[2] ? ' stroke-dasharray="6 5"' : '') + ' marker-end="url(#' + mk + ')"' + (e[3] ? ' marker-start="url(#' + mk + ')"' : '') + '/>';
+    });
+    labels.forEach(function (l) {
+      var at = best.at[l.k];
+      if (!at) return;
+      // (its width pinned: a label near the diagram's edge wraps as it was measured)
+      l.el.classList.toggle('s', !!l.shapes[at.shape].small);
+      l.el.style.maxWidth = 'none'; l.el.style.width = at.w + 'px';
+      l.el.style.left = at.x + at.w / 2 + 'px'; l.el.style.top = at.y + at.h / 2 + 'px';
+    });
+    svg.setAttribute('width', d.clientWidth); svg.setAttribute('height', d.clientHeight);
     svg.innerHTML = '<defs><marker id="' + mk + '" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs>' + out;
   }
 
@@ -354,5 +545,5 @@ var SBB = (function () {
   // the block a fence names (```flow), or nothing: the fence is code
   function fence(lang) { return sbOwn(FENCES, lang); }
 
-  return { esc: esc, inline: inline, plain: plain, tone: tone, fence: fence, layout: layout };
+  return { esc: esc, inline: inline, plain: plain, tone: tone, fence: fence, layout: layout, placeLabels: placeLabels };
 })();

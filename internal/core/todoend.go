@@ -49,11 +49,25 @@ func (e *Engine) todosLeftOpen(t *store.Thread, stopReason string) {
 	if evs, _ := e.st.RecentEvents(t.ID, []string{"run_started"}, 1); len(evs) > 0 {
 		turn = evs[len(evs)-1].ID
 	}
-	if evs, _ := e.st.RecentEvents(t.ID, []string{"assistant_text"}, 1); len(evs) > 0 && evs[len(evs)-1].ID > turn {
+	// Its last words this turn. A turn the note about the user's open questions alone started
+	// (askclose.go) is told to say nothing: the words that count are those of the turn before
+	// it, the one that answered the user.
+	said, upTo, texts := turn, int64(0), 1
+	if e.questionNoteTurn(t.ID) {
+		if evs, _ := e.st.RecentEvents(t.ID, []string{"run_started"}, 2); len(evs) == 2 {
+			said, upTo, texts = evs[0].ID, turn, 8
+		}
+	}
+	evs, _ := e.st.RecentEvents(t.ID, []string{"assistant_text"}, texts)
+	for i := len(evs) - 1; i >= 0 && evs[i].ID > said; i-- {
+		if upTo > 0 && evs[i].ID > upTo {
+			continue // (the note's turn's own words, if it wrote any)
+		}
 		var p struct{ Text string }
-		if json.Unmarshal(evs[len(evs)-1].Payload, &p) == nil && strings.HasSuffix(strings.TrimSpace(p.Text), "?") {
+		if json.Unmarshal(evs[i].Payload, &p) == nil && strings.HasSuffix(strings.TrimSpace(p.Text), "?") {
 			return // (it asked the user something: the open items, and its unchecked work, wait for the answer)
 		}
+		break
 	}
 	var userMsg int64 // (the user's latest message: each note goes once per message)
 	if evs, _ := e.st.RecentEvents(t.ID, []string{"user_message"}, 1); len(evs) > 0 {
