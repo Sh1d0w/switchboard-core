@@ -95,20 +95,20 @@ More: [Projects, the coordinator and agents](docs/site/concepts/projects-and-age
 
 Releases are published on the repository's [Releases page](https://github.com/Sh1d0w/switchboard-core/releases). The first is **v1.0.0**, after its release candidate **v1.0.0-rc.1**. Each release has `swbctl-linux-amd64` and `swbctl-linux-arm64` (static binaries), and a `manifest.json` signed with the project's release key (`manifest.json.sig`).
 
-Download them from the release's public URLs, no account needed:
+Download them from the release's public URLs, no account needed. "Latest" skips pre-releases, so until v1.0.0 is out, name the release candidate's tag:
+
+```sh
+for f in swbctl-linux-amd64 manifest.json manifest.json.sig; do
+  curl -fLO "https://github.com/Sh1d0w/switchboard-core/releases/download/v1.0.0-rc.2/$f"
+done
+```
+
+Once v1.0.0 is out, the latest release:
 
 ```sh
 curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/swbctl-linux-amd64
 curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/manifest.json
 curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/manifest.json.sig
-```
-
-"Latest" skips pre-releases, so until v1.0.0 is out, name the release candidate's tag:
-
-```sh
-for f in swbctl-linux-amd64 manifest.json manifest.json.sig; do
-  curl -fLO "https://github.com/Sh1d0w/switchboard-core/releases/download/v1.0.0-rc.1/$f"
-done
 ```
 
 ### 2. Check its signature

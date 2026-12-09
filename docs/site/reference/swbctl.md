@@ -1749,7 +1749,7 @@ stderr. `--schema N` other than 1 exits 2.
 | Error | Meaning |
 |---|---|
 | `this swbctl has no release key built in …` | a build from before the release keys exist (the placeholder): it can't verify anything, so it refuses |
-| `release 9.9.9 of Sh1d0w/switchboard-core has no manifest.json (HTTP 404: no such release, or no such file in it; the releases are at https://github.com/Sh1d0w/switchboard-core/releases): name another version, or download the release's files yourself and pass --from DIR` | there is no such release (or no such file in it, such as a binary for another CPU): pick a version from the releases page, or use `--from DIR` |
+| `release 9.9.9 of Sh1d0w/switchboard-core has no manifest.json (HTTP 404: no such release, or no such file in it; the releases are at https://github.com/Sh1d0w/switchboard-core/releases): name another version, or download the release's files yourself and pass --from DIR` | there is no such release (or no such file in it, such as a binary for another CPU): pick a version from the releases page, or use `--from DIR`. For `latest` it reads `the latest release of … has no manifest.json (…): name a version ("latest" skips pre-releases), or …`: while there are only release candidates, name one (`--version 1.0.0-rc.2`, `--to 1.0.0-rc.2`) |
 | `the release's signature doesn't verify …` | changed files, or another key |
 | `… doesn't match the signed manifest …` | a download that isn't the release's file: not kept |
 | `this swbctl is a development build (…), which has no release` | pass `--version`/`--to` |

@@ -87,7 +87,7 @@ make status                                # running? which chat containers are 
 
 - **"This app is too old for this server"** (covers the window): the server no longer serves the app's API level. Update the desktop app: `git pull` in its checkout and install it again ([Sh1d0w/switchboard](https://github.com/Sh1d0w/switchboard), its README). "The server is newer than this app" as a muted line in Settings → Server needs nothing.
 
-- **"Getting Switchboard's tools" fails**: the app downloads the pinned `swbctl` from the release's public address on GitHub, with no token or sign-in, so the error is about reaching it: check this computer's internet connection (and its proxy, if any), then **Try again**; or download `swbctl-linux-amd64` from the [releases page](https://github.com/Sh1d0w/switchboard-core/releases) yourself and **Choose a file…**. A 404 means the pinned release isn't there: update the app. See [Install](getting-started/install.md#1-install-the-app).
+- **"Getting Switchboard's tools" fails**: the app downloads the pinned `swbctl` from the release's public address on GitHub, with no token or sign-in, so the error is about reaching it: check this computer's internet connection (and its proxy, if any), then **Try again**; or download `swbctl-linux-amd64` from the [releases page](https://github.com/Sh1d0w/switchboard-core/releases) yourself and **Choose a file…**. See [Install](getting-started/install.md#1-install-the-app).
 
 - **"Start it here" stops with "An older Switchboard server (switchboardd.service) is set up here"**: the package from before the single binary left its service enabled. `systemctl --user disable --now switchboardd`, then start it again; your data stays.
 
