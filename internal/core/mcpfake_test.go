@@ -264,13 +264,18 @@ func (f *fakeMCP) serve(w http.ResponseWriter, r *http.Request) {
 // fakeAS is an authorization server: metadata, registration, authorize (codes are made by
 // the test), token (with rotation) and revocation.
 type fakeAS struct {
-	t            *testing.T
-	srv          *httptest.Server
-	mu           sync.Mutex
-	path         string // an issuer with a path ("/tenant"), served at the path-inserted URL
-	mcp          *fakeMCP
-	noDCR        bool
-	dcrErr       bool
+	t      *testing.T
+	srv    *httptest.Server
+	mu     sync.Mutex
+	path   string // an issuer with a path ("/tenant"), served at the path-inserted URL
+	mcp    *fakeMCP
+	noDCR  bool
+	dcrErr bool
+	// refuseBrand: a registration with logo_uri or client_uri is refused, "metadata" as
+	// invalid_client_metadata, "named" as invalid_request naming logo_uri, "other" as
+	// invalid_request naming nothing of it
+	refuseBrand  string
+	regs         []map[string]any // the registration requests' bodies
 	dcrSecret    string
 	noS256       bool
 	wrongIssuer  bool
@@ -325,10 +330,23 @@ func (a *fakeAS) serve(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_client_metadata", "error_description": "redirect not allowed"})
 			return
 		}
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		a.mu.Lock()
+		a.regs = append(a.regs, body)
+		a.mu.Unlock()
+		if _, logo := body["logo_uri"]; a.refuseBrand != "" && (logo || body["client_uri"] != nil) {
+			e := map[string]string{"metadata": "invalid_client_metadata", "named": "invalid_request", "other": "invalid_request"}[a.refuseBrand]
+			d := map[string]string{"metadata": "the client metadata is invalid", "named": "logo_uri could not be fetched", "other": "too many clients"}[a.refuseBrand]
+			w.WriteHeader(400)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": e, "error_description": d})
+			return
+		}
 		var req struct {
 			RedirectURIs []string `json:"redirect_uris"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		_ = json.Unmarshal(raw, &req)
 		id := fmt.Sprintf("client-%d", a.n.Add(1))
 		a.mu.Lock()
 		a.clients[id] = req.RedirectURIs

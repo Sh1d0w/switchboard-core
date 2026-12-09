@@ -470,30 +470,22 @@ func (e *Engine) mcpClientFor(ctx context.Context, srv *store.McpServer, info *m
 	if info.AS.RegistrationEP == "" {
 		return nil, errNeedClientID
 	}
-	body, _ := json.Marshal(map[string]any{
-		"client_name": "Switchboard", "application_type": "native", "redirect_uris": []string{callback},
-		"grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"},
-		"token_endpoint_auth_method": "none",
-	})
-	resp, b, err := mcpFetch(ctx, "POST", info.AS.RegistrationEP, http.Header{"Content-Type": {"application/json"}, "Accept": {"application/json"}}, body, mcpMaxMetadata)
+	reg, status, err := registerMcpClient(ctx, info.AS.RegistrationEP, callback, true)
+	if err == nil && refusedBrand(status, reg) {
+		// (a server that checks logo_uri, while the address isn't public yet, or that doesn't
+		// take client_uri: registered without them rather than not at all)
+		reg, status, err = registerMcpClient(ctx, info.AS.RegistrationEP, callback, false)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("couldn't register Switchboard with the service: %v", err)
 	}
-	var reg struct {
-		ClientID     string `json:"client_id"`
-		ClientSecret string `json:"client_secret"`
-		AuthMethod   string `json:"token_endpoint_auth_method"`
-		Error        string `json:"error"`
-		Description  string `json:"error_description"`
-	}
-	_ = json.Unmarshal(b, &reg)
-	if resp.StatusCode/100 != 2 || reg.ClientID == "" {
+	if status/100 != 2 || reg.ClientID == "" {
 		why := cleanLabel(reg.Description, 200)
 		if why == "" {
 			why = cleanLabel(reg.Error, 100)
 		}
 		if why == "" {
-			why = fmt.Sprintf("HTTP %d", resp.StatusCode)
+			why = fmt.Sprintf("HTTP %d", status)
 		}
 		return nil, fmt.Errorf("the service refused to register Switchboard (%s): enter a client ID instead", why)
 	}
@@ -506,6 +498,57 @@ func (e *Engine) mcpClientFor(ctx context.Context, srv *store.McpServer, info *m
 	}
 	c = mcpClientReg{ClientID: reg.ClientID, Secret: reg.ClientSecret, AuthMethod: method, RedirectURI: callback, How: "dcr", Issuer: info.AS.Issuer}
 	return &c, nil
+}
+
+// SwitchboardBrand is what Switchboard tells an authorization server about itself when it
+// registers (RFC 7591 logo_uri and client_uri), so a sign-in or consent page can show its
+// logo and link to it: the public PNG of the logo in the core repository and the repository.
+var SwitchboardBrand = struct{ LogoURI, ClientURI string }{
+	LogoURI:   "https://raw.githubusercontent.com/Sh1d0w/switchboard-core/main/docs/images/logo.png",
+	ClientURI: "https://github.com/Sh1d0w/switchboard-core",
+}
+
+// mcpRegistration is a registration endpoint's answer (RFC 7591), or its error.
+type mcpRegistration struct {
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+	AuthMethod   string `json:"token_endpoint_auth_method"`
+	Error        string `json:"error"`
+	Description  string `json:"error_description"`
+}
+
+// registerMcpClient registers Switchboard as a public native client for callback at the
+// endpoint ep (dynamic client registration), with its logo and address when brand is set.
+func registerMcpClient(ctx context.Context, ep, callback string, brand bool) (mcpRegistration, int, error) {
+	meta := map[string]any{
+		"client_name": "Switchboard", "application_type": "native", "redirect_uris": []string{callback},
+		"grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"},
+		"token_endpoint_auth_method": "none",
+	}
+	if brand {
+		meta["logo_uri"], meta["client_uri"] = SwitchboardBrand.LogoURI, SwitchboardBrand.ClientURI
+	}
+	body, _ := json.Marshal(meta)
+	var reg mcpRegistration
+	resp, b, err := mcpFetch(ctx, "POST", ep, http.Header{"Content-Type": {"application/json"}, "Accept": {"application/json"}}, body, mcpMaxMetadata)
+	if err != nil {
+		return reg, 0, err
+	}
+	_ = json.Unmarshal(b, &reg)
+	return reg, resp.StatusCode, nil
+}
+
+// refusedBrand: a registration refused for its metadata (invalid_client_metadata), or a
+// refusal (4xx) that names the logo or the client's address: tried once more without them.
+func refusedBrand(status int, reg mcpRegistration) bool {
+	if status/100 != 4 {
+		return false
+	}
+	if reg.Error == "invalid_client_metadata" {
+		return true
+	}
+	why := strings.ToLower(reg.Error + " " + reg.Description)
+	return strings.Contains(why, "logo") || strings.Contains(why, "client_uri")
 }
 
 // McpAuthReturn is what the browser brought back: from the app's listener, or a pasted address.

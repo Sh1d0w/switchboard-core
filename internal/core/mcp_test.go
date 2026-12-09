@@ -1372,3 +1372,52 @@ func TestVendorMCPRefusedEverywhere(t *testing.T) {
 		}
 	}
 }
+
+// Registration sends Switchboard's logo and address (logo_uri, client_uri); a server that
+// refuses them (invalid_client_metadata, or a refusal naming them: the logo's address isn't
+// public yet) gets one more registration without them, and the sign-in goes on. Any other
+// refusal isn't retried.
+func TestMcpRegistrationSendsLogo(t *testing.T) {
+	for _, c := range []struct {
+		refuse string
+		regs   int  // registrations sent
+		ok     bool // the sign-in goes on
+	}{
+		{"", 1, true},
+		{"metadata", 2, true},
+		{"named", 2, true},
+		{"other", 1, false},
+	} {
+		m := newMcpEnv(t)
+		f, a := fakeOAuthPair(t)
+		a.refuseBrand = c.refuse
+		v := m.addOAuth(t, f, nil)
+		if c.ok {
+			if s := m.signIn(t, a, v.ID, cb); s.Status != "connected" {
+				t.Errorf("%q: %+v", c.refuse, s)
+			}
+		} else if _, err := m.e.StartMcpAuth(context.Background(), v.ID, cb); err == nil || !strings.Contains(err.Error(), "too many clients") {
+			t.Errorf("%q: %v", c.refuse, err)
+		}
+		a.mu.Lock()
+		regs := a.regs
+		a.mu.Unlock()
+		if len(regs) != c.regs {
+			t.Fatalf("%q: %d registrations, want %d", c.refuse, len(regs), c.regs)
+		}
+		if regs[0]["logo_uri"] != SwitchboardBrand.LogoURI || regs[0]["client_uri"] != SwitchboardBrand.ClientURI || regs[0]["client_name"] != "Switchboard" {
+			t.Errorf("%q: first registration %v", c.refuse, regs[0])
+		}
+		if c.regs == 2 {
+			if _, has := regs[1]["logo_uri"]; has || regs[1]["client_uri"] != nil || regs[1]["client_name"] != "Switchboard" || regs[1]["redirect_uris"] == nil {
+				t.Errorf("%q: the retry %v", c.refuse, regs[1])
+			}
+		}
+	}
+	if SwitchboardBrand.LogoURI != "https://raw.githubusercontent.com/Sh1d0w/switchboard-core/main/docs/images/logo.png" || SwitchboardBrand.ClientURI != "https://github.com/Sh1d0w/switchboard-core" {
+		t.Errorf("brand: %+v", SwitchboardBrand)
+	}
+	if _, err := os.Stat("../../docs/images/logo.png"); err != nil {
+		t.Errorf("the logo_uri's file isn't in the repository: %v", err)
+	}
+}
