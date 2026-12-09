@@ -280,3 +280,25 @@ func TestTidyArchivesFacts(t *testing.T) {
 		t.Errorf("a fact repeating a rule kept: %v", err)
 	}
 }
+
+// The reminder of the user's open questions comes last, after the memory recalled for their
+// message (askclose.go): at a turn's start and in what wait_for_messages returns.
+func TestOpenQuestionReminderComesAfterRecall(t *testing.T) {
+	e := newTestEngine(t)
+	p, th := recallMemory(t, e)
+	q := &store.InboxItem{ProjectID: p.ID, ThreadID: th.ID, Kind: "question", Body: "Postgres?"}
+	if err := e.st.PutInbox(q); err != nil {
+		t.Fatal(err)
+	}
+	mails := []store.Mail{{ThreadID: th.ID, Kind: "user", Body: "Why does the compaction limit the opencode daemon writes to its config look wrong?"}}
+	check := func(what, got string) {
+		t.Helper()
+		mem, note := strings.Index(got, "From project memory"), strings.Index(got, "You still have an open question to the user ("+q.ID)
+		if mem < 0 || note < mem {
+			t.Errorf("%s: memory at %d, the reminder at %d:\n%s", what, mem, note, got)
+		}
+	}
+	check("a turn's messages", e.formatMail(mails, nil))
+	e.recallForgetChat(th.ID) // (recalled once per session: as in a new one)
+	check("wait_for_messages", e.waitResult(th, mails))
+}

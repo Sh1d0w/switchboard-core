@@ -95,6 +95,14 @@ var allTools = []ToolDef{
 			"timeout_seconds": map[string]any{"type": "integer", "description": "Stop recording after this long even if the command still runs (default 120, at most 200)"},
 			"show_pointer":    map[string]any{"type": "boolean", "description": "Draw the pointer in the video (default true)"},
 			"window_manager":  map[string]any{"type": "boolean", "description": "Run a window manager on the screen (default true: each window fills the screen and has the keyboard focus); false for an app that manages its own windows"}}, "command")},
+	{"graphic", "Make still graphics as PNGs: app store screenshots (your app's screen in a phone, browser or laptop with a headline and numbered notes), a store feature graphic or a social card, " +
+		"an infographic (stats, a flow, a timeline, a comparison, bars) or a diagram of a system (users, browsers, phones, servers, databases, clouds, agents and arrows between them). " +
+		"You write a short source (settings, a # title, a subtitle, fenced blocks; pages split by ---) and this draws it in Switchboard's design and tells you what doesn't fit. " +
+		"Load the skill \"graphics\" first (switchboard_skill graphics): it has the format. Look at the sheet, fix and render again until it's right, then attach the PNGs.",
+		obj(map[string]any{
+			"name":    str("The graphic's name: its folder is /work/.scratch/graphics/<name>/ (letters, digits, - and _)"),
+			"content": str("The source (format: the skill graphics). Saved as graphic.txt in the folder: to change it later, edit that file and pass file"),
+			"file":    str("Instead of content: the source's path in /work (pictures in it are read relative to it)")}, "name")},
 	{"motion", "Make a motion graphics video (cut to music, a lyric or promo video, an animated presentation, an explainer with annotated pictures or clips) as an MP4 with its sound. " +
 		"You write a composition (video.js: scenes with ready layouts, a theme, the music; times can be music times like \"bar 5\" or \"drop\") and this renders it, frame by frame. " +
 		"Load the skill \"motion-video\" first (switchboard_skill motion-video): it has the composition's reference and how to make it look good. " +
@@ -131,9 +139,10 @@ var allTools = []ToolDef{
 	{"attach", "Show a file from your workspace to the user (image, video, PDF, any file). The path must be under /work. A started agent's files also appear in the user's main chat. " +
 		"A picture, video or document (PDF, Word, PowerPoint) you haven't looked at yet isn't sent at first: you get it back to look at (a video as a sheet of its frames, a document as a sheet of its pages), then call attach again with the same path to send it. A blank, unplayable or damaged one is refused.",
 		obj(map[string]any{"path": str("Absolute path under /work"), "caption": str("Optional caption")}, "path")},
-	{"push_branch", "Push your committed branch for a repository to its real remote (GitHub/GitLab) so the user can see it. Commit first. Use when the user asks you to push. Unless the user allowed it with their message, they are asked to approve.",
+	{"push_branch", "Push your committed branch for a repository to its real remote (GitHub/GitLab) so the user can see it. Commit first. Use when the user asks you to push. Unless the user allowed it with their message, they are asked to approve: " +
+		"only their click on the approval's card approves (never a message in the chat), and you get a message with the result. " + notPushedProof,
 		obj(map[string]any{"repo": str("Repository name (as under /work); optional if the project has one"), "branch": str("Remote branch name; defaults to your own branch")})},
-	{"open_pull_request", "Push your branch and open a pull request (GitHub) or merge request (GitLab) for it; called again, it updates the open one with your latest commits. A started agent opens its own as a draft after its first commit (no permission needed) and marks it ready with set_pull_request_state once verified; any other ready-for-review request needs the user's permission. Write the description in the pull request format.",
+	{"open_pull_request", "Push your branch and open a pull request (GitHub) or merge request (GitLab) for it; called again, it updates the open one with your latest commits. A started agent opens its own as a draft after its first commit (no permission needed) and marks it ready with set_pull_request_state once verified; any other ready-for-review request needs the user's permission (an approval card: only the user's click on it approves, never a message in the chat). Write the description in the pull request format. " + notPushedProof,
 		obj(map[string]any{"repo": str("Repository name; optional if the project has one"), "title": str("Title: what it does, in the imperative, under 70 characters"), "body": str("Description (markdown), in the pull request format: Summary, Changes, Testing"),
 			"base":  str("Target branch; defaults to the repository's default branch"),
 			"draft": map[string]any{"type": "boolean", "description": "Open it as a draft (default true for a started agent)"}}, "title")},
@@ -144,7 +153,8 @@ var allTools = []ToolDef{
 	mcpCallDef,
 	adviseTool, // (advisor.go)
 	{"ask_user", "Ask the user a question; the answer arrives later as a message (carry on with other work meanwhile). " +
-		"With a few clear choices, give them as options: the user picks with a click. If the user answers in a plain message instead, close the question with close_question.",
+		"With a few clear choices, give them as options: the user picks with a click. If the user answers in a plain message instead, close the question with close_question " +
+		"(not one asking for a pull request permission: only the user's Yes on its card gives that).",
 		askSchema},
 	closeQuestionTool, // (askclose.go)
 	// consult agents (consult.go)
@@ -199,7 +209,7 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			if t.Kind != "sub" {
 				continue
 			}
-		case "wait_for", "design_kit", "record", "motion": // (they work in the container: a coordinator has no shell)
+		case "wait_for", "design_kit", "record", "motion", "graphic": // (they work in the container: a coordinator has no shell)
 			if e.leanNow(t) {
 				continue
 			}
@@ -757,6 +767,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		return "", fmt.Errorf("record runs in your container, and this chat's runner is older: record with Xvfb and ffmpeg x11grab yourself this time (H.264, -pix_fmt yuv420p, -movflags +faststart)")
 	case "motion": // (runner/motion/tool.ts)
 		return "", fmt.Errorf("motion runs in your container, and this chat's runner is older: it can't render videos this time; tell the user to start a new chat for it")
+	case "graphic": // (runner/graphic/tool.ts)
+		return "", fmt.Errorf("graphic runs in your container, and this chat's runner is older: it can't draw graphics this time; tell the user to start a new chat for it")
 
 	case "close_question": // (askclose.go)
 		return e.closeQuestion(t, s("id"), s("reason"))
@@ -837,6 +849,11 @@ func (e *Engine) gitAction(ctx context.Context, t *store.Thread, action string, 
 		return "", err
 	}
 	a["key"], a["commit"], a["action"], a["chat_branch"] = key, sha, action, t.Branch
+	if same := e.sameApproval(t, a); same != "" { // (asked already, not answered yet: no second card)
+		e.dropStage(p.ID, r.Name, key)
+		return "The user was already asked to approve exactly this (" + same + "), for commit " + sha[:12] + ", and hasn't answered yet: its card still waits for their click, " +
+			"and no second card was made. Nothing went out. " + approvalWaits, nil
+	}
 	body, _ := json.Marshal(a)
 	it := &store.InboxItem{ProjectID: t.ProjectID, ThreadID: t.ID, Kind: "approval", Body: string(body)}
 	if err := e.st.PutInbox(it); err != nil {
@@ -844,7 +861,41 @@ func (e *Engine) gitAction(ctx context.Context, t *store.Thread, action string, 
 	}
 	e.Emit(t.ProjectID, t.ID, "approval", map[string]string{"id": it.ID, "action": action, "repo": r.Name, "branch": a["branch"],
 		"title": a["title"], "chat_branch": t.Branch, "commit": sha}, false)
-	return "The user was asked to approve this (" + it.ID + "), for commit " + sha[:12] + ". You'll get a message with the result; continue with other work or end your turn.", nil
+	return "The user was asked to approve this (" + it.ID + "), for commit " + sha[:12] + ". You'll get a message with the result; continue with other work or end your turn. " +
+		"Nothing went out yet. " + approvalWaits, nil
+}
+
+// notPushedProof, approvalWaits: what a small model got wrong with an approval waiting. The
+// user wrote "yes" in the chat; it took that for the approval, asked again (a second card),
+// then saw origin/<its branch> after a fetch in /work and concluded the push was done. But
+// origin there is the project's shared mirror (workspace.md: Switchboard publishes every
+// chat's branch to it after each turn), never GitHub or GitLab.
+const (
+	notPushedProof = "In /work, `origin` is Switchboard's shared mirror inside the project, not GitHub/GitLab: `origin/<your branch>` there has your commits whether or not they were pushed, so it never shows that a push happened. Only this tool's result, or the message with an approval's result, does."
+	approvalWaits  = "Only the user's click on the card approves it: a message in the chat never does, whatever it says, so don't call this again for the same commit. " +
+		"And `origin/<your branch>` in /work is Switchboard's shared mirror, not GitHub/GitLab: it doesn't show that anything was pushed."
+)
+
+// sameApproval: the chat's approval still waiting for the user that asks exactly what a
+// does (the same action, repository, branch, commit and request fields; the key is the
+// staged commit's own name, new every time), or "".
+func (e *Engine) sameApproval(t *store.Thread, a map[string]string) string {
+	ids, _ := e.st.PendingInboxItems(t.ID, a["action"])
+	for _, id := range ids {
+		it, err := e.st.InboxItem(id)
+		var b map[string]string
+		if err != nil || it.Kind != "approval" || json.Unmarshal([]byte(it.Body), &b) != nil {
+			continue
+		}
+		same := true
+		for _, k := range []string{"action", "repo", "branch", "commit", "chat_branch", "title", "body", "base", "draft"} {
+			same = same && a[k] == b[k]
+		}
+		if same {
+			return it.ID
+		}
+	}
+	return ""
 }
 
 func (e *Engine) runGitAction(ctx context.Context, t *store.Thread, action string, a map[string]string) (string, error) {
@@ -898,8 +949,8 @@ func (e *Engine) waitResult(t *store.Thread, mails []store.Mail) string {
 			parts[i] = "[Switchboard] The user wrote to you. Their message comes first: do what it asks now, before going on with anything else.\n" + parts[i]
 		}
 	}
-	// (the reminder of open questions once, after them all)
-	return strings.TrimLeft(e.noteFrame(t.ID, strings.Join(parts, "\n\n---\n\n")+e.questionNoteFor(mails)+e.recallNoteFor(mails)), "\n")
+	// (the reminder of open questions once, after them all, last)
+	return strings.TrimLeft(e.noteFrame(t.ID, strings.Join(parts, "\n\n---\n\n")+e.recallNoteFor(mails)+e.questionNoteFor(mails)), "\n")
 }
 
 // helpersAtWork: a chat's helpers, and whether any of them (or theirs) is at work: in a

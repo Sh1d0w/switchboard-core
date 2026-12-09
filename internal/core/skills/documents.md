@@ -1,6 +1,6 @@
 ---
 name: documents
-description: Read, change or make PDF, Word (.docx) and PowerPoint (.pptx) files: their text, comments and notes; text edits that keep the formatting; slides reordered, copied or removed; a report, letter or slide deck written as Markdown and built; PDFs merged, split or filled in; any of them converted; and the pages looked at before they're sent
+description: Load for any .pdf, .docx or .pptx file (.doc, .ppt, .odt, .odp, .rtf too), one the user attached or one to make, and when asked for a document, report, letter, slide deck or presentation as a file. Read their text, comments and notes; change text keeping the formatting; reorder, copy or remove slides; add pictures, tables and charts to a deck (python-pptx); build a Word file or a deck from Markdown; merge, split or fill in PDFs; convert between them; and look at the pages before they're sent
 arguments: optional the file or what to make, e.g. "a 6-slide deck from this plan"
 ---
 
@@ -9,6 +9,18 @@ arguments: optional the file or what to make, e.g. "a 6-slide deck from this pla
 `sbdoc` (on your PATH) does each job in one command. Run `sbdoc` alone for its list. A file the
 user attached is at `/work/.attachments/<id>/<name>` (their message names it): never change it,
 work on what `sbdoc` writes to `/work`. Notes the user added after `/documents` come first.
+
+What's installed, and what each is for:
+
+| Tool | For |
+|---|---|
+| `sbdoc` | everything below in one command each: start here |
+| python-docx (`import docx`) | Word edits beyond text: paragraphs, table rows, styles |
+| python-pptx (`import pptx`) | deck edits beyond text and slide order: pictures, tables, charts, text boxes, notes |
+| pypdf (`import pypdf`), `qpdf` | PDFs: forms, merge, split, rotate, unlock |
+| LibreOffice (`soffice`), poppler (`pdftotext`, `pdftoppm`) | what `sbdoc` converts and draws with: use `sbdoc`, not these |
+
+Run Python as `python3 script.py`. Nothing else is installed for documents, and nothing needs installing.
 
 ## 1. Read
 
@@ -52,6 +64,44 @@ and try again with a shorter, unique piece.
 `--duplicate 2` (a copy right after slide 2, without its notes). To add a slide in the user's design:
 duplicate a similar slide, then change the copy's text only: `sbdoc replace DECK.pptx --pages 3 --find "old" --with "new"`
 (`--pages` limits a replace to those slides; check with `sbdoc text DECK.pptx --pages 3`).
+
+**More than text in a deck** (a picture, a table, a chart, a text box or notes on a slide of an
+existing deck): python-pptx. Slides count from 0 here: `p.slides[2]` is slide 3.
+
+```python
+from pptx import Presentation
+from pptx.chart.data import CategoryChartData
+from pptx.enum.chart import XL_CHART_TYPE
+from pptx.util import Inches, Pt
+
+p = Presentation("/work/.attachments/a1/deck.pptx")
+s = p.slides[2]
+for sh in s.shapes:                              # what is on the slide, and where
+    print(sh.shape_id, sh.name, sh.left, sh.top, sh.width, sh.height, sh.has_text_frame and sh.text_frame.text)
+
+s.shapes.add_picture("/work/chart.png", Inches(7), Inches(1.8), width=Inches(5))
+t = s.shapes.add_table(2, 2, Inches(0.6), Inches(4.5), Inches(6), Inches(1)).table
+t.cell(0, 0).text, t.cell(0, 1).text = "Region", "Q3"
+t.cell(1, 0).text, t.cell(1, 1).text = "North", "2.4M"
+box = s.shapes.add_textbox(Inches(0.6), Inches(6.6), Inches(8), Inches(0.4))
+box.text_frame.text = "Source: finance, October"
+box.text_frame.paragraphs[0].runs[0].font.size = Pt(12)
+s.notes_slide.notes_text_frame.text = "Say where the numbers come from."
+
+data = CategoryChartData()                       # a chart: new numbers into one that's there…
+data.categories = ["Q1", "Q2", "Q3"]
+data.add_series("Revenue", (1.9, 2.1, 2.4))
+for sh in s.shapes:
+    if sh.has_chart:
+        sh.chart.replace_data(data)
+# …or a new one: s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(0.6), Inches(1.8), Inches(6), Inches(3.5), data)
+p.save("/work/deck.pptx")
+```
+
+Place things inside the slide (`p.slide_width`, `p.slide_height`; 16:9 is 13.33 × 7.5 inches) and
+clear of what's there (the loop prints it). Then `sbdoc look /work/deck.pptx --pages 3`. A whole
+new deck is still `sbdoc pptx` from Markdown (section 3); a slide in the user's design is a
+duplicate with new text (above), not a slide built shape by shape.
 
 **More than text in Word** (a new paragraph after a heading, a table row, a style): python-docx.
 
@@ -136,6 +186,6 @@ file: don't "fix" it, and don't swap the user's fonts unless they ask.
 ## 5. Don't
 
 - Don't edit the XML inside a .docx or .pptx by hand, and don't install Python packages: use
-  `sbdoc` and python-docx; say what you couldn't do if they can't do it.
+  `sbdoc`, python-docx and python-pptx; say what you couldn't do if they can't do it.
 - Don't send a file you haven't looked at, and don't describe a document you haven't read.
 - Spreadsheets (.xlsx) aren't covered: ask for a CSV or read the file's XML with Python's zipfile.
