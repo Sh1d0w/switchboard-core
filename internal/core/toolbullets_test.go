@@ -78,7 +78,7 @@ func TestToolBulletsMatchTools(t *testing.T) {
 		name string
 		th   *store.Thread
 	}
-	dropped := map[string]bool{} // bullets some chat went without
+	dropped, kept := map[string]bool{}, map[string]bool{} // bullets some chat went without, and had
 	for _, c := range []struct {
 		network   string
 		webOff    bool
@@ -142,11 +142,17 @@ func TestToolBulletsMatchTools(t *testing.T) {
 					}
 					if !strings.Contains(got, "- **"+title+"** (") {
 						dropped[title] = true
+					} else {
+						kept[title] = true
 					}
 				}
 				index := strings.Contains(md, "## Connected tools\n")
 				if index != have[mcpToolsDef.Name] {
 					t.Errorf("%s: connected tools' index %v, their tools %v", ch.name, index, have[mcpToolsDef.Name])
+				}
+				if c.connected && c.network == "open" && ch.name == "agent" && (!have[mcpToolsDef.Name] ||
+					strings.Count(md, "## Connected tools\n") != 1 || strings.Count(md, `see "Connected tools" below`) != 1) {
+					t.Errorf("agent with a connected server: tools %v, index and bullet not once each", have[mcpToolsDef.Name])
 				}
 			}
 		})
@@ -156,6 +162,9 @@ func TestToolBulletsMatchTools(t *testing.T) {
 	for title := range heads {
 		if !dropped[title] && title != "Memory" && title != "Ask the user" {
 			t.Errorf("the %q bullet is never left out", title)
+		}
+		if !kept[title] {
+			t.Errorf("the %q bullet is never kept", title)
 		}
 	}
 }

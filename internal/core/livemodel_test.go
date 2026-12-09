@@ -461,7 +461,7 @@ func TestLiveModel(t *testing.T) {
 	t.Run("chat surveys the design for a canvas", func(t *testing.T) {
 		reachesWith(t, 3, 12, "Design a new pricing page for the web app in /work/app, in its real look: two directions side by side for me to compare and comment on.",
 			"switchboard_design_kit", func(a map[string]any) error {
-				if r := strings.TrimPrefix(arg(a, "repo"), "/work/"); r != "app" {
+				if r := strings.Trim(strings.TrimPrefix(arg(a, "repo"), "/work/"), "/"); r != "app" {
 					return fmt.Errorf("repo %q", arg(a, "repo"))
 				}
 				return nil
