@@ -52,12 +52,13 @@ class Missing(Fail):
     """A tool this chat's image doesn't have (an image built before the document tools)."""
 
 
+OLD_IMAGE = ("it was built before Switchboard added the document tools. The chat moves to the new image when it next "
+             "gets a message while idle, and new chats have them: tell the user, and don't install them yourself.")
+
+
 def need(cmd, what):
     if not shutil.which(cmd):
-        raise Missing(
-            f"{what} ({cmd}) isn't installed in this chat's image: the project's image was built before Switchboard "
-            "added the document tools. They come with the project's next image build (Project settings → Image → Rebuild)."
-        )
+        raise Missing(f"{what} ({cmd}) isn't installed in this chat's image: {OLD_IMAGE}")
 
 
 def lxml():
@@ -66,7 +67,7 @@ def lxml():
 
         return etree
     except ImportError:
-        raise Missing("python3-lxml isn't installed in this chat's image (it comes with the project's next image build)")
+        raise Missing(f"python3-lxml isn't installed in this chat's image: {OLD_IMAGE}")
 
 
 def run(args, timeout=TIMEOUT, what=None):
@@ -1253,7 +1254,7 @@ def md_to_docx(src, out, reference=None):
         from docx.oxml.ns import qn
         from docx.shared import Pt
     except ImportError:
-        raise Missing("python3-docx isn't installed in this chat's image (it comes with the project's next image build)")
+        raise Missing(f"python3-docx isn't installed in this chat's image: {OLD_IMAGE}")
     with open(src, encoding="utf-8-sig", errors="replace") as f:
         blocks = md_blocks(f.read())
     base = os.path.dirname(os.path.abspath(src))
@@ -2152,7 +2153,7 @@ def pypdf():
 
         return m
     except ImportError:
-        raise Missing("python3-pypdf isn't installed in this chat's image (it comes with the project's next image build)")
+        raise Missing(f"python3-pypdf isn't installed in this chat's image: {OLD_IMAGE}")
 
 
 def form_fields(path):
