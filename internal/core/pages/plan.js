@@ -6,8 +6,8 @@
   var src = document.getElementById('sb-plan-src');
   var md = src ? src.textContent : '';
 
-  var esc = SBB.esc, inline = SBB.inline, plain = SBB.plain, tone = SBB.tone, FENCES = SBB.fences;
-  function slug(s, used) {
+  var esc = SBB.esc, inline = SBB.inline, plain = SBB.plain, tone = SBB.tone;
+  function slug(s, used) { // (used: a map without a prototype, so a heading "Constructor" is free)
     var b = s.toLowerCase().replace(/<[^>]+>/g, '').replace(/&[a-z]+;/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'section';
     var id = b, n = 2;
     while (used[id]) id = b + '-' + n++;
@@ -147,7 +147,7 @@
       if (fence) {
         var body = [], j = i + 1;
         while (j < lines.length && lines[j].trim().indexOf(fence[1]) !== 0) body.push(lines[j++]);
-        var lang = fence[2].toLowerCase(), f = FENCES[lang];
+        var lang = fence[2].toLowerCase(), f = SBB.fence(lang);
         out.push(f ? f(body.filter(function (x) { return x.trim(); })) : '<pre><code>' + esc(body.join('\n')) + '</code></pre>');
         i = j + 1;
         continue;
@@ -219,7 +219,7 @@
   var firstPara = [];
   while (rest.length && rest[0].trim() && !/^\s*(\||```|[-*]\s)/.test(rest[0])) firstPara.push(rest.shift());
   lede = firstPara.join(' ').replace(/^\s*>\s?/, '').replace(/\n>\s?/g, ' ');
-  var sections = [], cur = null, used = {};
+  var sections = [], cur = null, used = Object.create(null);
   if (rest.some(function (l) { return l.trim(); })) sections.push(cur = { title: 'Overview', lines: rest });
   for (; i < lines.length; i++) {
     var h2 = lines[i].match(/^##\s+(.*)$/);
@@ -255,8 +255,18 @@
   // ---- interactions ---------------------------------------------------------------------
   var cards = [].slice.call(root.querySelectorAll('section.card'));
   cards.forEach(function (c) { c.querySelector('header').addEventListener('click', function () { c.classList.toggle('shut'); }); });
+  // the flows' rows and the diagrams' arrows, now and whenever the page's size changes (a resize,
+  // a section opened, a font that arrived): once a frame at most. Drawing them changes no size,
+  // so the observer doesn't call itself.
+  var framed = false;
+  function relayout() {
+    if (framed) return;
+    framed = true;
+    requestAnimationFrame(function () { framed = false; SBB.layout(root); });
+  }
   SBB.layout(root);
-  if (window.ResizeObserver) new ResizeObserver(function () { SBB.layout(root); }).observe(root); else window.addEventListener('resize', function () { SBB.layout(root); });
+  if (window.ResizeObserver) new ResizeObserver(relayout).observe(root); else window.addEventListener('resize', relayout);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(relayout);
   document.getElementById('fold').addEventListener('click', function () {
     var shut = !cards.every(function (c) { return c.classList.contains('shut'); });
     cards.forEach(function (c) { c.classList.toggle('shut', shut); });

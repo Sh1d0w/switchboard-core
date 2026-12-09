@@ -1,6 +1,6 @@
 /* Switchboard graphics: draws a graphic (a store screenshot, a feature graphic, an infographic, a
    diagram) from a short source the agent writes, with the plan blocks (blocks.js) for its visuals.
-   graphic/tool.ts puts icons.js, blocks.js and this file in one page with the source (SB_SRC) and
+   graphic/tool.ts puts icons.js, blocks.js and this file in one page with the source (#sb-src) and
    its pictures (SB_ASSETS: path → data URI); location.hash "#p=N" picks the page to draw. When it's
    drawn, window.SB_REPORT holds { w, h, problems: [...] }: what doesn't fit, what's clipped, what's
    blurry. Nothing the source says runs: text goes through SBB.inline (escaped).
@@ -29,7 +29,7 @@
     carbon: { dark: 1, bg: '#0a0a0b', bg2: '#141416', surface: '#161618', surface2: '#1f1f22', text: '#cfcfd4', strong: '#fafafa', muted: '#8b8b93', line: '#2a2a2e', accent: '#f5c542', glow: ['#f5c542', '#f97316', '#6366f1'], font: 'Inter' }
   };
   var FONTS = { sora: 'Sora', inter: 'Inter', manrope: 'Manrope', montserrat: 'Montserrat', lato: 'Lato', 'open sans': 'Open Sans', bebas: 'Bebas Neue', 'league spartan': 'League Spartan', comfortaa: 'Comfortaa' };
-  var KEYS = /^(size|theme|accent|font|brand|logo|layout|kicker|image|device|url|note|badges|footer|align|background)$/i;
+  var KEYS = /^(size|theme|accent|font|brand|logo|layout|kicker|image|device|url|note|badges|footer|align)$/i;
   var CARRY = ['size', 'theme', 'accent', 'font', 'brand', 'logo', 'device'];
 
   function parse(src) {
@@ -67,12 +67,12 @@
   function sizeOf(s) {
     var m = String(s || '').toLowerCase().match(/^(\d{2,4})\s*[x×]\s*(\d{2,4})$/);
     if (m) return [Math.min(4096, Math.max(64, +m[1])), Math.min(4096, Math.max(64, +m[2]))];
-    return SIZES[String(s || '').toLowerCase()] || SIZES.phone;
+    return sbOwn(SIZES, String(s || '').toLowerCase()) || SIZES.phone;
   }
   function hex(c) { return /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(String(c || '').trim()) ? String(c).trim() : ''; }
 
   // a picture from the source: a path the tool inlined, or nothing
-  function asset(p) { var a = (window.SB_ASSETS || {})[String(p || '').trim()]; return a || ''; }
+  function asset(p) { return sbOwn(window.SB_ASSETS || {}, String(p || '').trim()) || ''; }
 
   function deviceHTML(kind, img, url, title) {
     var pic = img ? '<img class="shot" src="' + img + '" alt="">' : '<div class="shot none"></div>';
@@ -88,8 +88,8 @@
 
   function draw(page, pic) {
     var set = page.set, size = sizeOf(set.size), W = size[0], H = size[1];
-    var theme = THEMES[String(set.theme || '').toLowerCase()] || THEMES.midnight, accent = hex(set.accent) || theme.accent;
-    var font = FONTS[String(set.font || '').toLowerCase()] || theme.font;
+    var theme = sbOwn(THEMES, String(set.theme || '').toLowerCase()) || THEMES.midnight, accent = hex(set.accent) || theme.accent;
+    var font = sbOwn(FONTS, String(set.font || '').toLowerCase()) || theme.font;
     var img = asset(set.image);
     // (no device named: the picture's shape says which: a tall screen is a phone's)
     var device = String(set.device || (img ? (pic && pic.h > pic.w * 1.25 ? 'phone' : pic ? 'browser' : W < H ? 'phone' : 'browser') : '')).toLowerCase();
@@ -114,7 +114,7 @@
     var vis = '';
     if (img || set.image) vis = '<div class="stage">' + deviceHTML(device, img, set.url, page.title) + '</div>';
     else if (page.blocks.length) vis = '<div class="blocks"><div class="bz">' + page.blocks.map(function (b) {
-      var f = SBB.fences[b.lang];
+      var f = SBB.fence(b.lang);
       return f ? f(b.lines.slice()) : '<pre>' + esc(b.lines.join('\n')) + '</pre>';
     }).join('') + '</div></div>';
     var foot = (layout === 'poster' || layout === 'center') && (brand || set.footer) ? '<footer class="gx-f">' + brand + (set.footer ? '<span class="ft">' + inline(set.footer) + '</span>' : '') + '</footer>' :
@@ -130,7 +130,7 @@
   function fit(g) {
     var root = document.getElementById('gx'), problems = [];
     var h1 = root.querySelector('h1'), sub = root.querySelector('.sub'), v = root.querySelector('.gx-v');
-    var lines = g.layout === 'banner' ? 3 : 3, base = g.layout === 'banner' ? 64 : 86, min = base * 0.5;
+    var lines = 3, base = g.layout === 'banner' ? 64 : 86, min = base * 0.5;
     if (h1) {
       var fs = base * g.u * (h1.textContent.length < 22 ? 1.12 : 1);
       h1.style.fontSize = fs + 'px';
@@ -199,7 +199,7 @@
     if (!g.notes.length) return;
     var svg = v.querySelector('svg.notes-w'), vb = v.getBoundingClientRect(), db = dev.getBoundingClientRect(), out = '', used = { l: [], r: [] };
     g.notes.forEach(function (n, i) {
-      var m = n.match(/^\s*([a-z-]+)\s*\|\s*(.+)$/i), where = m && ANCHOR[m[1].toLowerCase()] ? m[1].toLowerCase() : null, text = m ? m[2] : n;
+      var m = n.match(/^\s*([a-z-]+)\s*\|\s*(.+)$/i), where = m && sbOwn(ANCHOR, m[1].toLowerCase()) ? m[1].toLowerCase() : null, text = m ? m[2] : n;
       if (!where) { problems.push('note "' + n + '": start it with a place and a bar, e.g. "top-right | Agents report here" (top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right)'); where = 'center'; }
       var a = ANCHOR[where], px = db.left - vb.left + a[0] * db.width, py = db.top - vb.top + a[1] * db.height;
       var side = a[0] < 0.5 ? 'l' : a[0] > 0.5 ? 'r' : (i % 2 ? 'l' : 'r');
@@ -223,7 +223,6 @@
   var src = document.getElementById('sb-src');
   var pages = parse(src ? JSON.parse(src.textContent) : '');
   var n = Math.max(0, (parseInt((location.hash.match(/p=(\d+)/) || [])[1], 10) || 1) - 1);
-  window.SB_PAGES = pages.length;
   window.SB_SIZES = pages.map(function (p) { return sizeOf(p.set.size); });
   if (!pages.length) { window.SB_REPORT = { w: 1080, h: 1920, problems: ['nothing to draw: give a "# Title", a paragraph, an image: or a fenced block'] }; return; }
   var page = pages[Math.min(n, pages.length - 1)], g;
@@ -233,8 +232,8 @@
     if (page.unused) problems.push('layout: ' + page.unused + ' has nothing to show beside the text: add an image: line or a block (drawn as centred text for now)');
     window.SB_REPORT = { w: g.W, h: g.H, layout: g.layout, problems: problems.filter(function (p, i, a) { return a.indexOf(p) === i; }) };
   };
-  // (after the pictures and the fonts: sizes are measured)
   // the page's picture first (its shape picks the device), then the page, its pictures and fonts
+  // (sizes are measured, so after both)
   var first = new Image(), src0 = asset(page.set.image);
   (src0 ? (first.src = src0, first.decode().then(function () { return { w: first.naturalWidth, h: first.naturalHeight }; }, function () { return null; })) : Promise.resolve(null)).then(function (pic) {
     g = draw(page, pic);

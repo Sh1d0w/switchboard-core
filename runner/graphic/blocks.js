@@ -2,7 +2,7 @@
    swatches and diagram, drawn from lines of text (fields split by |). Shared by plan pages
    (internal/core/planpage.go puts icons.js, this file and pages/plan.js in one script) and
    graphics (graphic/engine.js). In-house, no dependencies; everything a block says is escaped.
-   Plain script: defines SBB (needs SB_ICONS, sbIcon and sbIconFor from icons.js). */
+   Plain script: defines SBB (needs SB_ICONS, sbOwn, sbIcon and sbIconFor from icons.js). */
 var SBB = (function () {
   'use strict';
   function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
@@ -55,7 +55,7 @@ var SBB = (function () {
   // ":rocket: Deploy" names its icon (SB_ICONS, graphic/icons.js); otherwise the words pick one
   function takeIcon(s) {
     var m = s.match(/^\s*:([a-z0-9-]+):\s*/);
-    if (m && SB_ICONS[m[1]]) return [m[1], s.slice(m[0].length)];
+    if (m && sbOwn(SB_ICONS, m[1])) return [m[1], s.slice(m[0].length)];
     return [sbIconFor(plain(s)), s.replace(/^\s*:[a-z0-9-]+:\s*/, '')];
   }
   function ico(name, cls) { return name ? sbIcon(name, cls) : ''; }
@@ -223,7 +223,7 @@ var SBB = (function () {
   };
   var diagN = 0;
   FENCES.diagram = function (lines) {
-    var nodes = [], byName = {}, edges = [];
+    var nodes = [], byName = Object.create(null), edges = [];
     function node(name, kind, detail) {
       var k = name.toLowerCase();
       if (byName[k] !== undefined) {
@@ -248,7 +248,7 @@ var SBB = (function () {
     var end = function (name) {
       var k = name.toLowerCase();
       if (byName[k] !== undefined) return byName[k];
-      var of = nodes.filter(function (n) { return n.kind === k || KIND[n.kind] === (KIND[k] || k); });
+      var of = nodes.filter(function (n) { return n.kind === k || sbOwn(KIND, n.kind) === (sbOwn(KIND, k) || k); });
       return of.length === 1 ? nodes.indexOf(of[0]) : node(name, '');
     };
     arrows.forEach(function (e) {
@@ -268,9 +268,9 @@ var SBB = (function () {
     var id = 'sbd' + (++diagN);
     var html = cols.map(function (c) {
       return '<div class="dcol">' + c.map(function (i) {
-        var n = nodes[i], kind = KIND[n.kind] || '', prop;
-        if (kind && PROPS[kind]) prop = PROPS[kind](n.detail);
-        else { var ic = takeIcon((SB_ICONS[n.kind] ? ':' + n.kind + ': ' : '') + n.name); prop = '<span class="pg">' + ico(ic[0] || 'box') + '</span>'; }
+        var n = nodes[i], kind = sbOwn(KIND, n.kind) || '', prop;
+        if (kind) prop = PROPS[kind](n.detail);
+        else { var ic = takeIcon((sbOwn(SB_ICONS, n.kind) ? ':' + n.kind + ': ' : '') + n.name); prop = '<span class="pg">' + ico(ic[0] || 'box') + '</span>'; }
         return '<div class="dn k-' + (kind || 'thing') + ' pc' + (i % 6) + '" data-i="' + i + '"><div class="dp">' + prop + '</div><div class="dt">' + inline(n.name) + '</div>' +
           (n.detail && kind !== 'browser' ? '<small>' + inline(n.detail) + '</small>' : '') + '</div>';
       }).join('') + '</div>';
@@ -294,6 +294,9 @@ var SBB = (function () {
     var whole = {}; // (arrows join the props; labels keep off the whole thing, its name too)
     d.querySelectorAll('.dn').forEach(function (n) { nodes[n.getAttribute('data-i')] = rect(n.querySelector('.dp') || n); whole[n.getAttribute('data-i')] = rect(n); });
     var edges = JSON.parse(d.getAttribute('data-edges') || '[]'), mk = d.id + 'm', out = '', placed = [];
+    // (every label measured before any is moved: one layout for the diagram, not one a label)
+    var labels = {}, dw = d.offsetWidth, dh = d.offsetHeight;
+    d.querySelectorAll('.dl').forEach(function (l) { labels[l.getAttribute('data-k')] = { el: l, w: l.offsetWidth, h: l.offsetHeight }; });
     var overlaps = function (a, b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; };
     edges.forEach(function (e, k) {
       var a = nodes[e[0]], b = nodes[e[1]];
@@ -309,9 +312,9 @@ var SBB = (function () {
         var my = (q[1] - p[1]) / 2; c1 = [p[0], p[1] + my]; c2 = [q[0], q[1] - my];
       }
       out += '<path d="M' + p + 'C' + c1 + ' ' + c2 + ' ' + q + '"' + (e[2] ? ' stroke-dasharray="6 5"' : '') + ' marker-end="url(#' + mk + ')"' + (e[3] ? ' marker-start="url(#' + mk + ')"' : '') + '/>';
-      var l = d.querySelector('.dl[data-k="' + k + '"]');
+      var l = labels[k];
       if (l) { // (its label on the curve, or just above or below it: the place that covers the least of the things and the other labels)
-        var lw = l.offsetWidth, lh = l.offsetHeight, at = null, best = Infinity;
+        var lw = l.w, lh = l.h, at = null, best = Infinity;
         var area = function (r, o) { return Math.max(0, Math.min(r.x + r.w, o.x + o.w) - Math.max(r.x, o.x)) * Math.max(0, Math.min(r.y + r.h, o.y + o.h) - Math.max(r.y, o.y)); };
         [0.5, 0.38, 0.62, 0.28, 0.72, 0.2, 0.8].some(function (t) {
           var u = 1 - t, x = u * u * u * p[0] + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t * t * t * q[0],
@@ -320,16 +323,16 @@ var SBB = (function () {
             var r = { x: x - lw / 2 - 4, y: y - lh / 2 - 4 + side * (lh + 6), w: lw + 8, h: lh + 8 }, cost = side ? 1 : 0; // (on the curve, all else equal)
             Object.keys(whole).forEach(function (i) { cost += 3 * area(r, whole[i]); });
             placed.forEach(function (o) { cost += 2 * area(r, o); });
-            if (r.x < 0 || r.y < 0 || r.x + r.w > d.offsetWidth || r.y + r.h > d.offsetHeight) cost += 500;
+            if (r.x < 0 || r.y < 0 || r.x + r.w > dw || r.y + r.h > dh) cost += 500;
             if (cost < best) { best = cost; at = r; }
             return cost === 0;
           });
         });
         placed.push(at);
-        l.style.left = at.x + at.w / 2 + 'px'; l.style.top = at.y + at.h / 2 + 'px';
+        l.el.style.left = at.x + at.w / 2 + 'px'; l.el.style.top = at.y + at.h / 2 + 'px';
       }
     });
-    svg.setAttribute('width', d.offsetWidth); svg.setAttribute('height', d.offsetHeight);
+    svg.setAttribute('width', dw); svg.setAttribute('height', dh);
     svg.innerHTML = '<defs><marker id="' + mk + '" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs>' + out;
   }
 
@@ -337,12 +340,19 @@ var SBB = (function () {
   // new row get no arrow into them (their numbers keep the order; steps are centred, so a step
   // below the one before it starts a row); diagrams get their arrows
   function layout(root) {
+    // (the arrows are drawn outside the steps' boxes, so they move nothing: every step is
+    // measured, then every class set, in one layout)
+    var starts = [];
     root.querySelectorAll('.steps').forEach(function (st) {
       var prev = null;
-      [].forEach.call(st.children, function (g) { g.classList.toggle('rs', !prev || g.offsetTop >= prev.offsetTop + prev.offsetHeight - 1); prev = g; });
+      [].forEach.call(st.children, function (g) { starts.push([g, !prev || g.offsetTop >= prev.offsetTop + prev.offsetHeight - 1]); prev = g; });
     });
+    starts.forEach(function (s) { s[0].classList.toggle('rs', s[1]); });
     root.querySelectorAll('.diagram').forEach(drawDiagram);
   }
 
-  return { esc: esc, inline: inline, plain: plain, tone: tone, fences: FENCES, layout: layout };
+  // the block a fence names (```flow), or nothing: the fence is code
+  function fence(lang) { return sbOwn(FENCES, lang); }
+
+  return { esc: esc, inline: inline, plain: plain, tone: tone, fence: fence, layout: layout };
 })();
