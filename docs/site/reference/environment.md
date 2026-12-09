@@ -29,6 +29,7 @@ swbctl serve -addr 127.0.0.1:7777 -public-url https://box.your-tailnet.ts.net
 | `-run` | `$XDG_RUNTIME_DIR/switchboard`, else `/tmp/switchboard-<uid>` | The runtime directory for sockets and start secrets. Keep it short and on a tmpfs. |
 | `-repo` | empty | Development: use `runner/` and `images/` from this Switchboard checkout instead of the ones built into the binary. It must contain `runner/main.ts`. |
 | `-idle-stop` | `30m` | Stop a chat's container after it has been idle this long (a Go duration such as `45m` or `2h`). The 3 most recently used lean coordinators stay up for at least 2 hours. |
+| `-allow-unsigned-updates` | off | Development: a development build (`dev`, or a version with a `dev` pre-release identifier such as `1.0.1-dev.5+g…`) installs any uploaded update, unsigned too (`swbctl server update --binary ./bin/swbctl`), **from any caller that reaches it**. Without it, a development build installs only signed releases, as a release does. A release build ignores it, with a log line (`updates: -allow-unsigned-updates ignored: …`), so a development server updated to a release still starts with the same command line. `make start` passes it. See [the access decisions](../concepts/access-decisions.md). |
 
 An `XDG_…` variable counts only when it is an absolute path; a relative one is ignored, as the XDG Base Directory spec says, here and everywhere swbctl reads one (the release cache's `XDG_CACHE_HOME`, the setup's `XDG_CONFIG_HOME`).
 
@@ -86,7 +87,7 @@ SB_SERVER=https://box.your-tailnet.ts.net SB_TOKEN=sbm_... swbctl machine serve
 | `TMPDIR` | `swbctl serve` and `swbctl machine serve` (through Go's `os.TempDir`) | Used for the runtime directory when `XDG_RUNTIME_DIR` is unset (`/tmp` when empty). |
 | `SB_SERVER` | `swbctl machine serve`, `swbctl machine check` | The control plane's address. |
 | `SB_TOKEN` | `swbctl machine serve` | The machine's token. |
-| `SB_ADDR` | `swbctl`'s client commands | The server `swbctl` talks to. Default `http://127.0.0.1:7777`. See [swbctl](./swbctl.md). |
+| `SB_ADDR` | `swbctl`'s client commands | The server `swbctl` talks to. Default `http://127.0.0.1:7777`. `https://`, or plain `http://` only to this computer or the server's mesh IP address (reached only through a mesh interface); never through a proxy. See [swbctl](./swbctl.md). |
 | `XDG_CACHE_HOME` | `swbctl release fetch`, `self-update`, `server update` | Base of the release cache, `$XDG_CACHE_HOME/switchboard/releases` (`~/.cache/…` when unset). |
 | `SB_GITHUB_TOKEN`, `GH_TOKEN` | the same | A GitHub token for downloading releases while the repository is private, tried in this order, then `gh auth token`. Only used after the public download answers 404; sent to the GitHub API only. |
 | `SB_RELEASE_KEY` | `swbctl release sign` | The release's private key (PEM, or raw base64). The release workflow's secret; nothing else reads it. |

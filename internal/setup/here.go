@@ -238,29 +238,36 @@ func (e *Engine) runHere(ctx context.Context) error {
 	case have != "" && have != "unknown" && newer(have, e.opts.Version):
 		installed, binVersion = have+" (newer than this one, so kept)", have
 		kept = true
-	default:
-		if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
-			return e.fail("install", fmt.Sprintf("Couldn't install swbctl: %v", err), ui.ExitFailed)
-		}
-		if err := copyFile(self, bin, 0o755); err != nil {
-			return e.fail("install", fmt.Sprintf("Couldn't install swbctl: %v", err), ui.ExitFailed)
-		}
-		replaced = true
 	}
 	// its release's signature beside it, for the server's machines (sig.go); a newer install
 	// that was kept keeps its own
 	var warn []string
+	var sig []byte
 	if !kept {
-		sig, w := e.sigFor(ctx, self, e.deps.SelfArch, false, "this computer")
+		var w string
+		sig, w = e.sigFor(ctx, self, e.deps.SelfArch, false, "this computer")
 		if ctx.Err() != nil {
 			return e.stopped(ctx)
 		}
 		if w != "" {
 			warn = append(warn, w)
 		}
-		if err := placeSig(bin, sig); err != nil {
-			return e.fail("install", fmt.Sprintf("Couldn't install swbctl.sig: %v", err), ui.ExitFailed)
+	}
+	if !kept {
+		// put in place as every update is (review S8): copied beside it while hashed, renamed
+		// over it with its signature, the build there before kept as swbctl.old, one update of
+		// the file at a time; the same build there already gets only its signature
+		if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+			return e.fail("install", fmt.Sprintf("Couldn't install swbctl: %v", err), ui.ExitFailed)
 		}
+		sum, size, err := release.FileSHA256(self)
+		if err == nil {
+			err = release.Install(self, bin, sum, size, sig, nil)
+		}
+		if err != nil {
+			return e.fail("install", fmt.Sprintf("Couldn't install swbctl: %v", err), ui.ExitFailed)
+		}
+		replaced = replaced || !sameFile
 	}
 	if err := os.MkdirAll(filepath.Dir(unit), 0o755); err != nil {
 		return e.fail("install", fmt.Sprintf("Couldn't write %s: %v", UnitName, err), ui.ExitFailed)
@@ -389,20 +396,6 @@ func lookOK(h HostSystem, name string) bool { _, err := h.LookPath(name); return
 
 // placeSig puts sig beside bin as bin.sig (unless it is there already), or removes a stale one
 // when there is none.
-func placeSig(bin string, sig []byte) error {
-	p := bin + ".sig"
-	if sig == nil {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
-	}
-	if old, err := os.ReadFile(p); err == nil && bytes.Equal(old, sig) {
-		return nil
-	}
-	return osutil.WriteFile(p, bytes.NewReader(sig), 0o644)
-}
-
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func sleep(ctx context.Context, d time.Duration) {

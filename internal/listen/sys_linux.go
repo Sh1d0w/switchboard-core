@@ -231,8 +231,12 @@ func routeGet(ip netip.Addr) (int, error) {
 			if len(m.Data) < syscall.SizeofRtMsg {
 				continue
 			}
-			if rt := (*syscall.RtMsg)(unsafe.Pointer(&m.Data[0])); rt.Type != syscall.RTN_UNICAST {
-				return 0, fmt.Errorf("no route to %s (it's local, or unreachable)", ip)
+			rt := (*syscall.RtMsg)(unsafe.Pointer(&m.Data[0]))
+			if rt.Type == syscall.RTN_LOCAL {
+				return 0, errLocal
+			}
+			if rt.Type != syscall.RTN_UNICAST {
+				return 0, fmt.Errorf("no route to %s (unreachable)", ip)
 			}
 			attrs, err := syscall.ParseNetlinkRouteAttr(m)
 			if err != nil {

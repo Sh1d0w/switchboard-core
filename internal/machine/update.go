@@ -26,8 +26,8 @@ import (
 // A machine that isn't a development build (release.IsDevBuild) runs it only as a signed
 // release: the control plane serves its release's manifest and signature too
 // (GET /machine/v1/binary.sig), and the binary must be that release's for this CPU
-// (release.CheckFollow), checked before it is run at all. There is no version floor here: the
-// machine follows its control plane's build, older too; the control plane has its own floor.
+// (release.CheckFollow), checked before it is run at all, and never older than this machine's
+// own build (review S6): going back is by hand here too, as on the control plane.
 func (a *Agent) update(ctx context.Context) error {
 	exe, err := selfExe()
 	if err != nil {

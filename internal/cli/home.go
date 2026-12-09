@@ -32,7 +32,7 @@ var homeHealth = func(ctx context.Context) (version string, up bool) {
 	if err != nil {
 		return "", false
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := serverClient(0).Do(req)
 	if err != nil {
 		return "", false
 	}

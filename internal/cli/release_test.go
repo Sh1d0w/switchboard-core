@@ -22,12 +22,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/hostsvc"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/release/releasetest"
 )
 
 // A throwaway release in a temp dir: shell-script "binaries" that print their version, a
@@ -54,7 +56,7 @@ func makeReleaseDir(t *testing.T, priv ed25519.PrivateKey, version string) strin
 func throwawayKey(t *testing.T) ed25519.PrivateKey {
 	t.Helper()
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	t.Cleanup(release.SetKeysForTest(priv.Public().(ed25519.PublicKey)))
+	releasetest.UseKeys(t, priv.Public().(ed25519.PublicKey))
 	return priv
 }
 
@@ -146,7 +148,7 @@ func TestReleaseSignAndVerify(t *testing.T) {
 	noSecret("bad key", out+errs)
 }
 
-// The placeholder key (no SetKeysForTest): everything that verifies refuses, saying why.
+// The placeholder key (no releasetest.UseKeys): everything that verifies refuses, saying why.
 func TestReleaseVerifyNoKeys(t *testing.T) {
 	if len(release.Keys()) > 0 {
 		t.Skip("real release keys are built in")
@@ -317,10 +319,11 @@ func TestSelfUpdate(t *testing.T) {
 		t.Errorf("newer: %d %q", code, out)
 	}
 	os.Remove(self + ".trial")
+	os.WriteFile(self, []byte("#!/bin/sh\necho 0.3.0\n"), 0o755) // (the 0.3.0 it says it is)
 	if code, out, _ := runMain(t, "self-update", "--from", dir, "--to", "0.2.0"); code != 0 || !strings.Contains(out, "0.3.0 → 0.2.0") {
 		t.Errorf("--to an older one: %d %q", code, out)
 	}
-	if b, _ := os.ReadFile(self + ".old"); !strings.Contains(string(b), "echo 0.2.0") {
+	if b, _ := os.ReadFile(self + ".old"); !strings.Contains(string(b), "echo 0.3.0") {
 		t.Errorf("a CLI's self-update keeps the previous build as .old at once: %q", b)
 	}
 	// (review R1) --restart whose restart fails: the build is in place and on trial, and it says
@@ -343,6 +346,7 @@ type fakeUpdatable struct {
 	version string
 	files   map[string][]byte
 	posted  string
+	pre     bool // the POST asked for a pre-release on purpose
 }
 
 func (f *fakeUpdatable) handler(w http.ResponseWriter, r *http.Request) {
@@ -356,9 +360,12 @@ func (f *fakeUpdatable) handler(w http.ResponseWriter, r *http.Request) {
 		f.files[strings.TrimPrefix(r.URL.Path, "/api/v1/server/update/")] = b
 		fmt.Fprint(w, `{}`)
 	case r.Method == "POST" && r.URL.Path == "/api/v1/server/update":
-		var req struct{ Version string }
+		var req struct {
+			Version    string
+			Prerelease bool
+		}
 		json.NewDecoder(r.Body).Decode(&req)
-		f.posted = req.Version
+		f.posted, f.pre = req.Version, req.Prerelease
 		w.WriteHeader(202)
 		fmt.Fprintf(w, `{"version":%q}`, req.Version)
 		go func() { time.Sleep(50 * time.Millisecond); f.mu.Lock(); f.version = req.Version; f.mu.Unlock() }()
@@ -398,7 +405,7 @@ func TestServerUpdateCommand(t *testing.T) {
 	bin, _ := os.ReadFile(filepath.Join(dir, "swbctl-linux-arm64")) // the server's CPU, not ours
 	mb, _ := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	fake.mu.Lock()
-	if string(fake.files["swbctl"]) != string(bin) || fake.posted != "0.2.0" {
+	if string(fake.files["swbctl"]) != string(bin) || fake.posted != "0.2.0" || fake.pre {
 		t.Errorf("uploaded %q, posted %q", fake.files["swbctl"], fake.posted)
 	}
 	if m, _, err := release.UnmarshalUpdateSig(fake.files["swbctl.sig"]); err != nil || string(m) != string(mb) {
@@ -420,6 +427,26 @@ func TestServerUpdateCommand(t *testing.T) {
 	if code, _, errs := runMain(t, "server", "update", "--from", dir, "--to", "0.2.0"); code != 1 || !strings.Contains(errs, "never goes back") {
 		t.Errorf("--to older on a release server: %d %q", code, errs)
 	}
+	// (review S4) a pre-release named with --to is asked for on purpose; its own release, not
+	rc := makeReleaseDir(t, priv, "0.3.1-rc.1")
+	if code, _, errs := runMain(t, "server", "update", "--from", rc, "--to", "0.3.1-rc.1"); code != 0 {
+		t.Fatalf("--to an rc: %d %q", code, errs)
+	}
+	fake.mu.Lock()
+	if fake.posted != "0.3.1-rc.1" || !fake.pre {
+		t.Errorf("--to an rc posted %q, prerelease %v", fake.posted, fake.pre)
+	}
+	fake.version = "0.3.0"
+	fake.mu.Unlock()
+	setBuild(t, "0.3.1-rc.1")
+	if code, _, errs := runMain(t, "server", "update", "--from", rc); code != 0 {
+		t.Fatalf("to its own rc: %d %q", code, errs)
+	}
+	fake.mu.Lock()
+	if fake.posted != "0.3.1-rc.1" || fake.pre {
+		t.Errorf("to its own rc posted %q, prerelease %v (only --to asks on purpose)", fake.posted, fake.pre)
+	}
+	fake.mu.Unlock()
 	// a build of your own, for a development server: no swbctl.sig
 	fake.mu.Lock()
 	fake.files = map[string][]byte{}
@@ -561,5 +588,86 @@ func TestReleaseVerifyUpdateSig(t *testing.T) {
 		if code, _, errs := runMain(t, "release", "verify", "--update-sig", us, f); code == 0 {
 			t.Errorf("%s passed: %q", f, errs)
 		}
+	}
+}
+
+// Review S8: `swbctl install-self <file>` (what setup-host.sh runs) puts this swbctl at file as
+// every update does: the build there kept as .old with its signature, the release's signature
+// beside the new one only when it vouches for it, one update of the file at a time.
+func TestInstallSelf(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("flock")
+	}
+	priv := throwawayKey(t)
+	rel := makeReleaseDir(t, priv, "0.2.0")
+	self := filepath.Join(rel, release.BinaryAsset(runtime.GOARCH))
+	oldSelf := selfPath
+	selfPath = func() (string, error) { return self, nil }
+	t.Cleanup(func() { selfPath = oldSelf })
+	mb, _ := os.ReadFile(filepath.Join(rel, "manifest.json"))
+	ms, _ := os.ReadFile(filepath.Join(rel, "manifest.json.sig"))
+	sigFile := filepath.Join(t.TempDir(), "swbctl.sig")
+	os.WriteFile(sigFile, release.MarshalUpdateSig(mb, ms), 0o644)
+	want, _ := os.ReadFile(self)
+
+	dst := filepath.Join(t.TempDir(), "bin", "swbctl")
+	os.MkdirAll(filepath.Dir(dst), 0o755)
+	os.WriteFile(dst, []byte("old build"), 0o755)
+	os.WriteFile(dst+".sig", []byte("old sig"), 0o644)
+	if code, out, errs := runMain(t, "install-self", dst, "--sig", sigFile); code != 0 || !strings.Contains(out, "as "+dst) {
+		t.Fatalf("%d %q %q", code, out, errs)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != string(want) {
+		t.Errorf("installed %q", b)
+	}
+	if b, _ := os.ReadFile(dst + ".sig"); string(b) != string(release.MarshalUpdateSig(mb, ms)) {
+		t.Errorf("swbctl.sig %q", b)
+	}
+	if b, _ := os.ReadFile(dst + ".old"); string(b) != "old build" {
+		t.Errorf("the build before isn't kept as .old: %q", b)
+	}
+	if b, _ := os.ReadFile(dst + ".old.sig"); string(b) != "old sig" {
+		t.Errorf("its signature isn't kept as .old.sig: %q", b)
+	}
+	// run again (a setup run twice): the build before stays in .old
+	if code, _, errs := runMain(t, "install-self", dst, "--sig", sigFile); code != 0 {
+		t.Fatalf("again: %d %q", code, errs)
+	}
+	if b, _ := os.ReadFile(dst + ".old"); string(b) != "old build" {
+		t.Errorf("installed again, the build before left .old: %q", b)
+	}
+	// without --sig, a stale signature goes; a signature that isn't this build's is refused
+	os.WriteFile(dst, []byte("other build"), 0o755)
+	if code, _, errs := runMain(t, "install-self", dst); code != 0 {
+		t.Fatalf("without --sig: %d %q", code, errs)
+	}
+	if _, err := os.Stat(dst + ".sig"); err == nil {
+		t.Error("a stale swbctl.sig was left beside it")
+	}
+	other := makeReleaseDir(t, priv, "0.2.1")
+	ob, _ := os.ReadFile(filepath.Join(other, "manifest.json"))
+	os2, _ := os.ReadFile(filepath.Join(other, "manifest.json.sig"))
+	os.WriteFile(sigFile, release.MarshalUpdateSig(ob, os2), 0o644)
+	os.WriteFile(dst, []byte("other build"), 0o755)
+	if code, _, errs := runMain(t, "install-self", dst, "--sig="+sigFile); code == 0 || !strings.Contains(errs, "isn't this swbctl's release signature") {
+		t.Errorf("another release's signature: %d %q", code, errs)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "other build" {
+		t.Errorf("replaced with a signature that doesn't vouch for it: %q", b)
+	}
+	// one update of the file at a time: refused while another holds its lock
+	lock, err := os.OpenFile(dst+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := runMain(t, "install-self", dst); code == 0 || !strings.Contains(errs, "another update of this swbctl is running") {
+		t.Errorf("beside another update: %d %q", code, errs)
+	}
+	if code, _, _ := runMain(t, "install-self"); code != ExitUsage {
+		t.Errorf("no file: %d", code)
 	}
 }

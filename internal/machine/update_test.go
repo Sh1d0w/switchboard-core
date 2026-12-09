@@ -18,6 +18,7 @@ import (
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/release/releasetest"
 )
 
 // Review M3: a machine that isn't a development build runs its control plane's binary only as
@@ -26,7 +27,7 @@ import (
 func TestMachineUpdateSigned(t *testing.T) {
 	dir := t.TempDir()
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	t.Cleanup(release.SetKeysForTest(priv.Public().(ed25519.PublicKey)))
+	releasetest.UseKeys(t, priv.Public().(ed25519.PublicKey))
 	ran := filepath.Join(dir, "ran")
 	bin := fmt.Sprintf("#!/bin/sh\necho run >> %s\necho 0.2.0\n", ran) // the control plane's: release 0.2.0
 	sum := sha256.Sum256([]byte(bin))
@@ -120,8 +121,9 @@ func TestMachineUpdateSigned(t *testing.T) {
 	try("release machine, another key", "0.3.0", bin, sigOf(other), "doesn't verify")
 	try("release machine, another binary", "0.3.0", strings.Replace(bin, "0.2.0", "0.2.0 ", 1), sigOf(priv), "isn't release 0.2.0's")
 	try("a stamp of another shape, unsigned", "0.3.0+local", bin, "", "serves no signature")
-	// signed: taken, older than the machine too (it follows its control plane exactly)
-	try("release machine, signed, back to 0.2.0", "0.3.0", bin, sigOf(priv), "")
+	// signed: taken, but never older than the machine (review S6)
+	try("release machine, signed, back to 0.2.0", "0.3.0", bin, sigOf(priv), "never goes back")
+	try("release machine, signed, up to 0.2.0", "0.1.9", bin, sigOf(priv), "")
 	// a development machine takes an unsigned binary, as before
 	try("development machine, unsigned", "0.3.1-dev.4+gabcdef0", bin, "", "")
 }

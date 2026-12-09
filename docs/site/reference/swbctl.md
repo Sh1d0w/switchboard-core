@@ -22,6 +22,19 @@ the program accepts, built from `internal/cli` (one file per noun, one registry)
 the default is `http://127.0.0.1:7777`, which is a server on this computer. Every request goes to
 `$SB_ADDR/api/v1/...`.
 
+Provider keys, project secrets and machine tokens travel this way, so `swbctl` sends them only
+where they can't be read on the way, as the machines do: `https://…` (for example through
+`tailscale serve`), or plain `http://` to this computer (`127.0.0.1`, `::1`, `localhost`, or
+an SSH tunnel there) or to the server's mesh address, an IP address in a private, CGNAT or
+unique-local range (`http://100.101.102.103:7777`, `http://10.8.0.1:7777`), which it reaches
+only out of a mesh interface (WireGuard, `tailscale0`, NetBird, ZeroTier, Nebula) that passes
+the same checks as the server's listener, or, for this computer's own address (`swbctl` on the
+server), sent from that very address, which never leaves the computer. Plain `http://` to
+a name (`http://box:7777`) is refused before anything is sent: use `https://`. It never goes
+through a proxy (`HTTP_PROXY`, `HTTPS_PROXY` are ignored), and doesn't follow a redirect to
+another address. Every address `swbctl setup server` prints (`export SB_ADDR=…`) is one of
+these.
+
 ```sh
 # a server on this computer (the default)
 swbctl project list
@@ -264,7 +277,7 @@ Releases and updates
                                                      put a signed release on the server at SB_ADDR
                                                        (default: this swbctl's version) and restart it;
                                                        --binary: a build of your own (development
-                                                       servers only)
+                                                       servers started with -allow-unsigned-updates)
   swbctl self-update [--to VERSION|latest] [--from DIR] [--restart] [--force]
                                                      replace this swbctl with a signed release (default:
                                                        the latest), keeping the old one as <file>.old;
@@ -272,6 +285,9 @@ Releases and updates
                                                        computer that runs this file; --force: replace
                                                        it even when it can't tell whether a server or
                                                        machine runs this file
+  swbctl install-self <file> [--sig F]               put this swbctl at <file>, the one there kept as
+                                                       <file>.old, with its release signature F beside
+                                                       it (how the setup installs a server's swbctl)
   swbctl release fetch [--arch A] [--version V|latest] [--from DIR] [--json]
                                                      download a signed release's swbctl into the cache
                                                        (~/.cache/switchboard/releases) and check it
@@ -1418,6 +1434,13 @@ runs on the other computer: swbctl copies it there with itself and shows its pro
   fetch --version V`, then copy `~/.cache/switchboard/releases/V/swbctl.sig` to
   `~/.local/bin/swbctl.sig` on the server (no restart needed). A development build needs none
   (a stale one beside the binary is removed); a newer install that is kept keeps its own.
+- **It is installed as an update is.** Over SSH, the copied swbctl installs itself (`swbctl
+  install-self ~/.local/bin/swbctl [--sig F]`), as `setup server --here` does: copied beside the
+  installed one while hashed, renamed over it with its signature, the build there before kept as
+  `swbctl.old` (with its `swbctl.old.sig`; this very build there already is left alone, its
+  signature put beside it), and refused while another update of that file runs
+  (its lock, `swbctl.lock`). A swbctl from before `install-self` (an old `--binary`) is refused:
+  "too old to install itself".
 - **`setup server --here`** (no network, or `--network local`) installs swbctl in
   `~/.local/bin`, writes `~/.config/systemd/user/switchboard.service`, runs `systemctl --user
   enable --now` and waits for `/health` to report the version installed (it restarts the unit
@@ -1604,7 +1627,8 @@ swbctl serve [-addr 127.0.0.1:7777] [-public-url URL]... [-listen-iface IF]... [
 
 The control plane, which also runs chats on this computer. A server set up over SSH runs it from
 the user unit `switchboard.service` (`ExecStart=%h/.local/bin/swbctl serve -addr 127.0.0.1:7777
-…`); `make start` runs `bin/swbctl serve` in the background. Every flag is in
+…`); `make start` runs `bin/swbctl serve -allow-unsigned-updates` in the background (so builds of
+your own can be installed with `swbctl server update --binary`). Every flag is in
 [Environment and flags](environment.md#swbctl-serve). It takes flags only: anything else is a
 usage error (exit 2). An update restarts it with the same command line.
 
@@ -1671,6 +1695,7 @@ swbctl release verify <manifest.json | file> [--all] [--manifest PATH]
 swbctl release verify --update-sig SWBCTL.SIG <swbctl>
 swbctl release sign <manifest.json>
 swbctl self-update [--to V|latest] [--from DIR] [--restart] [--force]
+swbctl install-self <file> [--sig SWBCTL.SIG]
 swbctl server update [--to V|latest] [--from DIR] [--binary FILE] [--json [--schema 1]]
 ```
 
@@ -1687,6 +1712,13 @@ used otherwise.
   `<V>/`. It prints those paths. A file already in the cache is checked again, not trusted; this
   very build is copied rather than downloaded when it is the release asked for. `--from DIR`
   reads the release's files from a folder (a download you made yourself).
+- **`install-self <file>`** puts this swbctl at `<file>` the way an update does (what `swbctl
+  setup server` runs on the server): copied beside it while hashed, renamed over it, the build
+  there kept as `<file>.old` with its `swbctl.sig` as `<file>.old.sig`, one update of the file at
+  a time (refused while another runs). When `<file>` is this very build already, only the
+  signature is put beside it (`<file>.old` stays the build before). `--sig F` puts the release's
+  `swbctl.sig` beside it, only when it vouches for this very binary; without it a stale one is
+  removed.
 - **`release verify`** checks `manifest.json`'s signature (`manifest.json.sig` beside it) and
   every file it lists that lies beside it (`--all`: each must be there). Given any other file,
   it says which file of which release it is, by its hash (the manifest beside it, or one folder

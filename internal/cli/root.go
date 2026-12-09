@@ -215,7 +215,7 @@ swbctl network check [serve's network flags]        whether serve would start wi
                                                      put a signed release on the server at SB_ADDR
                                                        (default: this swbctl's version) and restart it;
                                                        --binary: a build of your own (development
-                                                       servers only)`, serverEntry},
+                                                       servers started with -allow-unsigned-updates)`, serverEntry},
 		{"self-update", "Releases and updates", `swbctl self-update [--to VERSION|latest] [--from DIR] [--restart] [--force]
                                                      replace this swbctl with a signed release (default:
                                                        the latest), keeping the old one as <file>.old;
@@ -223,6 +223,9 @@ swbctl network check [serve's network flags]        whether serve would start wi
                                                        computer that runs this file; --force: replace
                                                        it even when it can't tell whether a server or
                                                        machine runs this file`, selfUpdateEntry},
+		{"install-self", "Releases and updates", `swbctl install-self <file> [--sig F]               put this swbctl at <file>, the one there kept as
+                                                       <file>.old, with its release signature F beside
+                                                       it (how the setup installs a server's swbctl)`, installSelfEntry},
 		{"release", "Releases and updates", `swbctl release fetch [--arch A] [--version V|latest] [--from DIR] [--json]
                                                      download a signed release's swbctl into the cache
                                                        (~/.cache/switchboard/releases) and check it

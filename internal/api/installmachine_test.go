@@ -62,6 +62,7 @@ func TestInstallMachineChecksTheBinary(t *testing.T) {
 		machine                    string // uname -m ("": x86_64)
 		verifyFail                 bool
 		ok, warned, verified       bool
+		unsignedDev                bool // says it installs an unsigned development build (review S7)
 	}{
 		// the manifest's entry for this CPU is the one compared: amd64's here, not arm64's
 		{name: "only the arm64 entry matches", version: "0.2.0", sig: "arm64", ok: false},
@@ -70,8 +71,8 @@ func TestInstallMachineChecksTheBinary(t *testing.T) {
 		{name: "a matching signature", version: "0.2.0", sig: "match", ok: true, verified: true},
 		{name: "a mismatched binary", version: "0.2.0", sig: "other", ok: false},
 		{name: "a signature that doesn't verify", version: "0.2.0", sig: "match", verifyFail: true, ok: false, verified: true},
-		{name: "no signature, a development build", version: "0.2.1-dev.3+gabcdef0", ok: true},
-		{name: "no signature, dev", version: "dev", ok: true},
+		{name: "no signature, a development build", version: "0.2.1-dev.3+gabcdef0", ok: true, unsignedDev: true},
+		{name: "no signature, dev", version: "dev", ok: true, unsignedDev: true},
 		{name: "no signature, a release build", version: "0.2.0", ok: true, warned: true},
 		{name: "no signature, another stamp", version: "0.2.0+local", ok: true, warned: true},
 	} {
@@ -136,6 +137,9 @@ func TestInstallMachineChecksTheBinary(t *testing.T) {
 			}
 			if strings.Contains(string(out), "Warning: ") != c.warned {
 				t.Errorf("warning %v: %s", !c.warned, out)
+			}
+			if said := strings.Contains(string(out), "an unsigned development build from "+srv.URL); said != c.unsignedDev {
+				t.Errorf("said it installs an unsigned development build: %v: %s", said, out)
 			}
 			v, verr := os.ReadFile(filepath.Join(home, "verified"))
 			if (verr == nil) != c.verified || (c.verified && !strings.Contains(string(v), "verify --update-sig")) {

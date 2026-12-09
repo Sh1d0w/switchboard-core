@@ -23,7 +23,7 @@ No program decides compatibility from another repository's build version. The An
 
 A build that isn't stamped says `dev`: it can't be ordered, and only a development control plane (`dev`, or a version with a `dev` pre-release identifier) lets it match any build in the machine check (`core.SameBuild`); any other control plane wants exactly its own build. Use it only for throwaway test binaries.
 
-Only those two shapes count as development builds, which take unsigned updates: a server or machine of any other version, a stamp such as `1.0.0+local` or one that can't be read included, takes only signed releases ([Update the server and app](../how-to/update.md)). Each logs which it is at startup (`updates: …`).
+Only those two shapes count as development builds: a development machine takes its control plane's build signed or not, and a development server takes unsigned updates when it was started with `-allow-unsigned-updates` (`make start` passes it). A server or machine of any other version, a stamp such as `1.0.0+local` or one that can't be read included, takes only signed releases, and so does a development server without the flag ([Update the server and app](../how-to/update.md)). Each logs which it is at startup (`updates: …`).
 
 ## The levels
 

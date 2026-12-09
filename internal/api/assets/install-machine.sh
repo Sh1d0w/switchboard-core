@@ -105,7 +105,7 @@ else
   PRE=""
   case "$V" in *-*) PRE="${V#*-}"; PRE="${PRE%%+*}" ;; esac
   case "$V/.$PRE." in
-    dev/*|*.dev.*) ;;
+    dev/*|*.dev.*) echo "Installing swbctl $V, an unsigned development build from $SERVER (there is no release signature to check it against)." >&2 ;;
     *) echo "Warning: $SERVER serves no release signature for swbctl $V, so this download wasn't checked, and this machine will refuse the control plane's updates until it does: put its release's swbctl.sig beside the control plane's binary (docs: Update the server and app, \"By hand\")." >&2 ;;
   esac
 fi

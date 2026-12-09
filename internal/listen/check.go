@@ -233,20 +233,41 @@ func CheckAllow(sys System, allow []netip.Prefix, meshIfaces []string) error {
 	return nil
 }
 
+// errLocal: ip is an address of this computer (the kernel's route to it is "local").
+var errLocal = errors.New("an address of this computer")
+
 // MeshRoute is the interface this computer sends to ip through, refused unless it passes
 // Check (taps allowed: ZeroTier): plain http to a mesh address must never leave through a LAN
-// that happens to use the same range, or go anywhere while the mesh is down. Dial through it
-// with BindToIndex(its Index).
+// that happens to use the same range, or go anywhere while the mesh is down. An address of this
+// computer itself (a server's own mesh address, used on the server) never leaves it: its route is
+// the loopback interface, which is returned. Dial through a mesh interface with
+// BindToIndex(its Index); to the loopback one, from ip itself (bound to lo, the kernel would
+// send from 127.0.0.1, which ip never answers).
 func MeshRoute(ip netip.Addr) (Iface, error) {
 	idx, err := routeGet(ip)
-	if err != nil {
+	local := errors.Is(err, errLocal)
+	if err != nil && !local {
 		return Iface{}, err
 	}
 	sys, err := ReadSystem()
 	if err != nil {
 		return Iface{}, err
 	}
+	if local {
+		return loopbackIface(sys, ip)
+	}
 	return routeIface(sys, ip, idx)
+}
+
+// loopbackIface is the loopback interface, through which this computer reaches its own address
+// ip.
+func loopbackIface(sys System, ip netip.Addr) (Iface, error) {
+	for _, ifc := range sys.Ifaces {
+		if ifc.Loopback {
+			return ifc, nil
+		}
+	}
+	return Iface{}, fmt.Errorf("%s is an address of this computer, which has no loopback interface", ip)
 }
 
 func routeIface(sys System, ip netip.Addr, idx int) (Iface, error) {

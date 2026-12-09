@@ -1,6 +1,9 @@
 package release
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestCompare(t *testing.T) {
 	for _, c := range []struct {
@@ -81,6 +84,44 @@ func TestIsDevBuild(t *testing.T) {
 	} {
 		if IsDevBuild(v) != want {
 			t.Errorf("IsDevBuild(%q) != %v", v, want)
+		}
+	}
+}
+
+// Review S1: only a development build whose owner opted in takes unsigned updates; a release
+// build ignores the opt-in.
+func TestTakesUnsigned(t *testing.T) {
+	for _, c := range []struct {
+		build string
+		optIn bool
+		want  bool
+	}{
+		{"dev", true, true}, {"0.2.1-dev.5+g1a2b3c4", true, true},
+		{"dev", false, false}, {"0.2.1-dev.5+g1a2b3c4", false, false},
+		{"0.2.0", true, false}, {"0.2.0-rc.1", true, false}, {"0.2.0+local", true, false}, {"garbage", true, false},
+	} {
+		if got := TakesUnsigned(c.build, c.optIn); got != c.want {
+			t.Errorf("TakesUnsigned(%q, %v) = %v", c.build, c.optIn, got)
+		}
+	}
+	if m := UpdateMode("0.2.0", true); !strings.Contains(m, "only signed releases") {
+		t.Errorf("a release build's mode with the flag: %s", m)
+	}
+	if m := UpdateMode("dev", false); !strings.Contains(m, "only signed releases") {
+		t.Errorf("a development build's mode without the flag: %s", m)
+	}
+	if m := UpdateMode("dev", true); !strings.Contains(m, "unsigned too") {
+		t.Errorf("a development build's mode with the flag: %s", m)
+	}
+}
+
+func TestIsPrerelease(t *testing.T) {
+	for v, want := range map[string]bool{
+		"0.2.0-rc.1": true, "0.2.1-dev.5+g1a2b3c4": true, "0.2.0-rc.1.dev.3+g1a2b3c4": true,
+		"0.2.0": false, "0.2.0+local": false, "0.1.0.r976.g97a78e4": false, "dev": false, "": false, "garbage": false,
+	} {
+		if IsPrerelease(v) != want {
+			t.Errorf("IsPrerelease(%q) != %v", v, want)
 		}
 	}
 }

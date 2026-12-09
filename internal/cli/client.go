@@ -38,8 +38,9 @@ var (
 	// hintOut takes the one line said when a refusal may come from a server of another level.
 	hintOut io.Writer = os.Stderr
 
-	httpClient   = &http.Client{Timeout: 10 * time.Minute}
-	streamClient = &http.Client{} // (a stream stays open as long as it's followed)
+	// the server's clients (transport.go: no proxy, plain http only to this computer or the mesh)
+	httpClient   = serverClient(10 * time.Minute)
+	streamClient = serverClient(0) // (a stream stays open as long as it's followed)
 )
 
 // selfUpdateHint follows a 426: this swbctl is older than the server serves.
@@ -77,7 +78,7 @@ func health() (version string, lo, hi int, ok, answered bool) {
 		return "", 0, 0, false, false
 	}
 	req.Header.Set(api.ClientAPIHeader, strconv.Itoa(clientAPI))
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	resp, err := serverClient(15 * time.Second).Do(req)
 	if err != nil {
 		return "", 0, 0, false, false
 	}
@@ -170,6 +171,9 @@ func request(ctx context.Context, method, path string, body io.Reader) (*http.Re
 // send does req and checks the levels on the first answer. An answer of 300 or more is an
 // error with the server's words (426: this swbctl is too old).
 func send(c *http.Client, req *http.Request) (*http.Response, error) {
+	if _, err := serverTransport(); err != nil { // (SB_ADDR refused: said once, plainly)
+		return nil, err
+	}
 	if req.Method != http.MethodGet && req.Method != http.MethodHead {
 		if err := checkLevels(nil); err != nil {
 			return nil, err

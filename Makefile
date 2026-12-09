@@ -32,7 +32,7 @@ start: ## Start the server (swbctl serve) in the background (builds it first)
 	@mkdir -p $(STATE)
 	@if [ -f $(PIDFILE) ] && kill -0 $$(cat $(PIDFILE)) 2>/dev/null; then \
 		echo "the server is already running (pid $$(cat $(PIDFILE)))"; exit 0; fi; \
-	nohup ./bin/swbctl serve -addr $(ADDR) $(if $(PUBLIC_URL),-public-url $(PUBLIC_URL)) >>$(LOGFILE) 2>&1 & echo $$! >$(PIDFILE); \
+	nohup ./bin/swbctl serve -addr $(ADDR) -allow-unsigned-updates $(if $(PUBLIC_URL),-public-url $(PUBLIC_URL)) >>$(LOGFILE) 2>&1 & echo $$! >$(PIDFILE); \
 	for i in $$(seq 50); do \
 		curl -s -o /dev/null http://$(ADDR)/api/v1/health && break; sleep 0.1; \
 		kill -0 $$(cat $(PIDFILE)) 2>/dev/null || { echo "the server failed to start; see $(LOGFILE)"; tail -5 $(LOGFILE); exit 1; }; \

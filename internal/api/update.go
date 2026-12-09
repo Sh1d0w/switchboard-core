@@ -50,17 +50,31 @@ const (
 	codeNotRestartable = "not_restartable" // this server can't restart itself
 	codePackage        = "package"         // a package installed this server: update the package
 	codeDoesntRun      = "doesnt_run"      // the upload doesn't run here, or says another version
+	codeUploadBusy     = "upload_busy"     // another upload is in progress (409)
+	codeAlreadyRunning = "already_running" // the upload is the very build the server runs
 )
 
 const maxUpdateFile = release.MaxBinary
 
 // verifyUpdate checks the staged binary (its SHA-256 and size, as written) against the release
-// it claims to be, before it is run: only a development build takes any upload; every other
-// server installs only the binary listed for its CPU in a manifest.json signed by a release key
-// that may vouch for it, for the version asked, and never older than itself (sig: the swbctl.sig
-// upload, nil when none came; release.CheckUpdate; docs/site/concepts/access-decisions.md).
-var verifyUpdate = func(sum string, size int64, version string, sig []byte) error {
-	return release.CheckUpdate(core.Build, sum, size, version, runtime.GOARCH, sig)
+// it claims to be, before it is run: only a development build started with
+// -allow-unsigned-updates takes any upload; every other server installs only the binary listed
+// for its CPU in a manifest.json signed by a release key that may vouch for it, for the version
+// asked, and never older than itself (sig: the swbctl.sig upload, nil when none came;
+// release.CheckUpdate; docs/site/concepts/access-decisions.md). A pre-release goes to a server
+// that isn't one only when the request asks for it (prerelease).
+func (u *updater) verifyUpdate(sum string, size int64, version string, prerelease bool, sig []byte) error {
+	p := release.UpdatePolicy{AllowUnsigned: u.allowUnsigned, Prerelease: prerelease}
+	return release.CheckUpdate(core.Build, p, sum, size, version, runtime.GOARCH, sig)
+}
+
+// Updates is how the server takes updates: serve's settings.
+type Updates struct {
+	// Restart restarts the server into what's installed (an update); nil when it can't.
+	Restart func()
+	// AllowUnsigned: serve -allow-unsigned-updates. Only a development build honours it
+	// (release.TakesUnsigned).
+	AllowUnsigned bool
 }
 
 type updater struct {
@@ -76,6 +90,21 @@ type updater struct {
 	runKey  string // the running file's stat its hash was taken for
 	runSum  string
 	runSize int64
+
+	// allowUnsigned: serve -allow-unsigned-updates (honoured by a development build only)
+	allowUnsigned bool
+	// uploading is held while an upload is received: one at a time (review S3), so callers
+	// can't fill the disk with parallel ones
+	uploading sync.Mutex
+}
+
+// newUpdater keeps uploads in dir. What an earlier run left there (an upload never installed, one
+// cut off by a crash or a restart) goes now (review S3).
+func newUpdater(dir string, up Updates) *updater {
+	if err := os.RemoveAll(dir); err != nil {
+		log.Printf("update: clearing %s: %v", dir, err)
+	}
+	return &updater{dir: dir, restart: up.Restart, allowUnsigned: up.AllowUnsigned}
 }
 
 // target is the running binary's path, and whether it can be replaced in place (a package
@@ -125,16 +154,38 @@ func (u *updater) runningSig() []byte {
 	if key == u.sigKey {
 		return u.sig
 	}
-	if runKey != u.runKey {
-		sum, size, err := fileSHA256(run)
-		if err != nil {
-			return nil
-		}
-		u.runKey, u.runSum, u.runSize = runKey, sum, size
+	if !u.hashRunning(run, runKey) {
+		return nil
 	}
 	u.sig = release.SigMatching(u.runSum, u.runSize, exe, runtime.GOARCH)
 	u.sigKey = key
 	return u.sig
+}
+
+// runningSum is the running build's SHA-256 and size (ok false: it can't be read), hashed once
+// per change of its file, as runningSig's.
+func (u *updater) runningSum() (sum string, size int64, ok bool) {
+	run := u.runningFile()
+	key := statKey(run)
+	u.sigMu.Lock()
+	defer u.sigMu.Unlock()
+	if !u.hashRunning(run, key) {
+		return "", 0, false
+	}
+	return u.runSum, u.runSize, true
+}
+
+// hashRunning hashes the running file run unless its stat, key, is the one hashed last (sigMu
+// held). It says whether runSum and runSize are run's.
+func (u *updater) hashRunning(run, key string) bool {
+	if key != u.runKey {
+		sum, size, err := fileSHA256(run)
+		if err != nil {
+			return false
+		}
+		u.runKey, u.runSum, u.runSize = key, sum, size
+	}
+	return true
 }
 
 // fileSHA256 hashes a file (tests count the calls).
@@ -159,8 +210,9 @@ func (u *updater) info() map[string]any {
 	return map[string]any{"version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "arch": runtime.GOARCH, "updatable": can, "restartable": u.restart != nil}
 }
 
-// put stores one uploaded file. The body is streamed to a fresh file of its own without the lock
-// (a slow upload blocks nobody); the lock is taken only to put it in place.
+// put stores one uploaded file. One upload is received at a time (another answers 409
+// upload_busy); the body is streamed to a fresh file of its own without the lock (a slow upload
+// doesn't hold up an apply), which is taken only to put it in place.
 func (u *updater) put(name string, body io.Reader) error {
 	as, known := updateFiles[name]
 	if legacyUploads[name] {
@@ -169,6 +221,10 @@ func (u *updater) put(name string, body io.Reader) error {
 	if !known {
 		return release.Refuse(codeUnknownFile, fmt.Errorf("an update carries swbctl (and its release's swbctl.sig) only"))
 	}
+	if !u.uploading.TryLock() {
+		return release.Refuse(codeUploadBusy, fmt.Errorf("another upload to this server is in progress: try again once it's done"))
+	}
+	defer u.uploading.Unlock()
 	if err := os.MkdirAll(u.dir, 0o700); err != nil {
 		return err
 	}
@@ -205,8 +261,8 @@ func (u *updater) put(name string, body io.Reader) error {
 // run at all) and that it runs here and says so, then puts it in place of the running one and
 // restarts. The build running now is kept beside it as swbctl.prev until the new one answers its
 // own /health, then as swbctl.old (release.Replace, PassTrial): the last known-good build, to go
-// back to by hand.
-func (u *updater) apply(version string) error {
+// back to by hand. prerelease: the request asks for a pre-release on purpose.
+func (u *updater) apply(version string, prerelease bool) error {
 	exe, can := u.target()
 	if !can {
 		if u.restart == nil {
@@ -220,13 +276,21 @@ func (u *updater) apply(version string) error {
 	if st == nil {
 		return release.Refuse(codeNoUpload, fmt.Errorf("upload swbctl first"))
 	}
-	defer func() { u.staged = nil; os.RemoveAll(u.dir) }() // installed or not, the upload goes
-	runningSig := u.runningSig()                           // (only with an upload to install: review N3)
-	sig, err := os.ReadFile(filepath.Join(u.dir, release.UpdateSigName))
+	// installed or not, the upload goes: its own files only, never an upload being received now
+	// (review S3)
+	sigPath := filepath.Join(u.dir, release.UpdateSigName)
+	defer func() { u.staged = nil; st.Remove(); os.Remove(sigPath) }()
+	// the very build running now: installing it again would put the build it replaced, the last
+	// known-good one, out of swbctl.old (review S5)
+	if sum, size, ok := u.runningSum(); ok && sum == st.SHA256 && size == st.Size {
+		return release.Refuse(codeAlreadyRunning, fmt.Errorf("this server runs this very build already (%s): nothing to install", core.Build))
+	}
+	runningSig := u.runningSig() // (only with an upload to install: review N3)
+	sig, err := os.ReadFile(sigPath)
 	if err != nil {
 		sig = nil // none uploaded
 	}
-	if err := verifyUpdate(st.SHA256, st.Size, version, sig); err != nil {
+	if err := u.verifyUpdate(st.SHA256, st.Size, version, prerelease, sig); err != nil {
 		return err
 	}
 	probe := func(bin string) error {
@@ -254,27 +318,42 @@ func (u *updater) apply(version string) error {
 	return nil
 }
 
-// uploadStall is how long an update's upload may send nothing before it is dropped.
-var uploadStall = 60 * time.Second
+// uploadStall is how long an update's upload may send nothing before it is dropped, and
+// uploadMax how long one may take in all: an upload holds the only upload slot (review S3), so
+// one that trickles is cut off too.
+var (
+	uploadStall = 60 * time.Second
+	uploadMax   = 30 * time.Minute
+)
 
 // stallBody reads an upload, extending the connection's read deadline by uploadStall before
-// each read: a client that stops sending is cut off, one that keeps sending isn't.
+// each read, up to end: a client that stops sending is cut off, one that keeps sending is
+// until end.
 type stallBody struct {
-	r  io.Reader
-	rc *http.ResponseController
+	r   io.Reader
+	rc  *http.ResponseController
+	end time.Time
 }
 
 func (s stallBody) Read(b []byte) (int, error) {
-	_ = s.rc.SetReadDeadline(time.Now().Add(uploadStall))
+	d := time.Now().Add(uploadStall)
+	if d.After(s.end) {
+		d = s.end
+	}
+	_ = s.rc.SetReadDeadline(d)
 	return s.r.Read(b)
 }
 
-// refused answers an update's refusal: 400 {"error", "code"} when it has a code (additive: the
-// error's text and the status are as before); any other error goes back to h as it is.
+// refused answers an update's refusal: {"error", "code"} when it has a code, with 400 (409 for
+// upload_busy); any other error goes back to h as it is.
 func refused(w http.ResponseWriter, err error) error {
 	var ue *release.UpdateError
 	if errors.As(err, &ue) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error(), "code": ue.Code})
+		status := http.StatusBadRequest
+		if ue.Code == codeUploadBusy {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error(), "code": ue.Code})
 		return nil
 	}
 	return err
@@ -284,19 +363,20 @@ func (a *API) updateRoutes(h func(string, func(http.ResponseWriter, *http.Reques
 	h("PUT /api/v1/server/update/{file}", func(w http.ResponseWriter, r *http.Request) error {
 		rc := http.NewResponseController(w)
 		defer rc.SetReadDeadline(time.Time{})
-		if err := a.up.put(r.PathValue("file"), stallBody{r.Body, rc}); err != nil {
+		if err := a.up.put(r.PathValue("file"), stallBody{r.Body, rc, time.Now().Add(uploadMax)}); err != nil {
 			return refused(w, err)
 		}
 		return ok(w, nil)
 	})
 	h("POST /api/v1/server/update", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
-			Version string `json:"version"`
+			Version    string `json:"version"`
+			Prerelease bool   `json:"prerelease"` // a pre-release for a release server, on purpose
 		}
 		if err := decode(r, &req); err != nil {
 			return err
 		}
-		if err := a.up.apply(req.Version); err != nil {
+		if err := a.up.apply(req.Version, req.Prerelease); err != nil {
 			return refused(w, err)
 		}
 		writeJSON(w, 202, map[string]string{"version": req.Version})

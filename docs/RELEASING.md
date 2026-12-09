@@ -28,7 +28,7 @@ It fails without git history or a `vX.Y.Z` tag (no guessing). A build without hi
 | `fix`, `perf`, `refactor`, any other prefix (`core:`, `desktop:`) or none | patch | patch |
 | only `docs`, `test`, `style`, `chore`, `ci` | nothing to release | nothing to release |
 
-Merge commits don't count; the commits they bring in do. The release notes list the counted commits under Breaking, Features, Fixes (`fix`, `perf`) and Other (`refactor`, any other prefix, none).
+Merge commits don't count; the commits they bring in do. The release notes list the counted commits under Breaking, Features, Fixes (`fix`, `perf`) and Other (`refactor`, any other prefix, none). Each `@` and `#` in a subject is followed by an invisible zero-width space (`&#8203;`), so a subject's `@name` notifies nobody and `#123` links no issue.
 
 ## Cutting a release
 

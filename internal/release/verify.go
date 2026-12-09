@@ -14,6 +14,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/Sh1d0w/switchboard-core/internal/release/internal/keyring"
 )
 
 // A release is trusted through one signature: manifest.json.sig, one line holding the base64 of
@@ -27,9 +29,9 @@ var errBadSignature = errors.New("the release's signature doesn't verify with an
 
 // verifySignature checks sigFile (manifest.json.sig's content) over manifest with the known
 // keys, and says which key made it. Not exported: whether that key may vouch for the release
-// depends on the manifest's version (Key.allows), which every caller checks (Verify, CheckSigned).
+// depends on the manifest's version (allows), which every caller checks (Verify, CheckSigned).
 func verifySignature(manifest, sigFile []byte) (Key, error) {
-	keys := *trusted.Load()
+	keys := keyring.Load()
 	if len(keys) == 0 {
 		return Key{}, ErrNoKeys
 	}
@@ -56,7 +58,7 @@ func Verify(manifest, sigFile []byte) (*Manifest, Key, error) {
 	if err != nil {
 		return nil, Key{}, err
 	}
-	if err := k.allows(m.Version); err != nil {
+	if err := allows(k, m.Version); err != nil {
 		return nil, Key{}, err
 	}
 	return m, k, nil
@@ -149,7 +151,7 @@ func CheckSigned(sum string, size int64, arch string, sigUpload []byte) (*Manife
 	if err != nil {
 		return nil, Refuse(CodeBadManifest, err)
 	}
-	if err := k.allows(m.Version); err != nil {
+	if err := allows(k, m.Version); err != nil {
 		return nil, Refuse(CodeUntrustedKey, err)
 	}
 	a, err := m.Binary(arch)
@@ -184,7 +186,7 @@ func Refuse(code string, err error) error {
 
 // The refusal codes (stable: add new ones, never change one's meaning).
 const (
-	CodeUnsigned         = "unsigned"          // a release server got no swbctl.sig
+	CodeUnsigned         = "unsigned"          // no swbctl.sig, and the server takes no unsigned update
 	CodeBadSig           = "bad_sig"           // swbctl.sig isn't a manifest and signature
 	CodeUntrustedKey     = "untrusted_key"     // not signed by a key this server trusts for that version
 	CodeBadManifest      = "bad_manifest"      // the signed manifest doesn't read
@@ -192,27 +194,43 @@ const (
 	CodeVersionMismatch  = "version_mismatch"  // the release isn't the version asked for
 	CodeUnorderedVersion = "unordered_version" // the server's own version can't be ordered
 	CodeOlderThanServer  = "older_than_server" // a downgrade
+	CodePrerelease       = "prerelease"        // a pre-release for a server that isn't one, not asked for explicitly
 	CodeTrialOpen        = "trial_open"        // the last update hasn't answered its /health yet
 )
+
+// UpdatePolicy is what the server's own settings and the request add to CheckUpdate.
+type UpdatePolicy struct {
+	// AllowUnsigned: the server was started with -allow-unsigned-updates. Only a development
+	// build honours it (TakesUnsigned); a release build ignores it.
+	AllowUnsigned bool
+	// Prerelease: the request asks for a pre-release on purpose ({"prerelease": true}). A server
+	// that isn't a pre-release itself installs one only then.
+	Prerelease bool
+}
 
 // CheckUpdate is the server's check of an uploaded update (internal/api/update.go), before the
 // upload is run; sum and size are the staged binary's, sigUpload the swbctl.sig upload (nil:
 // none came).
 //
-// Only a development build (IsDevBuild: "dev", or a version.sh dev version) takes any upload.
-// Every other server installs only a binary listed for its arch in a release manifest signed by a
-// key that may vouch for it, of the version asked for, and never older than itself: going back
-// would bring back a release that still trusts a key revoked since (RELEASING.md "The key
-// leaked"). Going back is done by hand on the server's computer (swbctl.old). A server whose own
-// version can't be ordered takes no update through the API at all.
-func CheckUpdate(serverBuild, sum string, size int64, version, arch string, sigUpload []byte) error {
-	if IsDevBuild(serverBuild) {
+// Only a development build (IsDevBuild: "dev", or a version.sh dev version) whose owner opted in
+// (p.AllowUnsigned: serve -allow-unsigned-updates) takes any upload. Every other server installs
+// only a binary listed for its arch in a release manifest signed by a key that may vouch for it,
+// of the version asked for, and never older than itself: going back would bring back a release
+// that still trusts a key revoked since (RELEASING.md "The key leaked"). Going back is done by
+// hand on the server's computer (swbctl.old). A server whose own version can't be ordered takes
+// no update through the API at all.
+func CheckUpdate(serverBuild string, p UpdatePolicy, sum string, size int64, version, arch string, sigUpload []byte) error {
+	if TakesUnsigned(serverBuild, p.AllowUnsigned) {
 		return nil
 	}
 	if sigUpload == nil {
-		return Refuse(CodeUnsigned, fmt.Errorf("this server (%s) isn't a development build, so it installs only a signed release: upload the release's "+
+		why := fmt.Sprintf("this server (%s) isn't a development build", serverBuild)
+		if IsDevBuild(serverBuild) {
+			why = fmt.Sprintf("this development server (%s) wasn't started with -allow-unsigned-updates (`make start` passes it)", serverBuild)
+		}
+		return Refuse(CodeUnsigned, fmt.Errorf("%s, so it installs only a signed release: upload the release's "+
 			"manifest and signature too (PUT /server/update/swbctl.sig, which `swbctl release fetch` writes); "+
-			"`swbctl server update` does it all", serverBuild))
+			"`swbctl server update` does it all", why))
 	}
 	m, err := CheckSigned(sum, size, arch, sigUpload)
 	if err != nil {
@@ -228,6 +246,9 @@ func CheckUpdate(serverBuild, sum string, size int64, version, arch string, sigU
 			"install the release on its computer", serverBuild, version))
 	case c < 0:
 		return Refuse(CodeOlderThanServer, fmt.Errorf("release %s is older than this server (%s): %s", version, serverBuild, ErrDowngrade))
+	case IsPrerelease(version) && !IsPrerelease(serverBuild) && !p.Prerelease:
+		return Refuse(CodePrerelease, fmt.Errorf("release %s is a pre-release and this server (%s) isn't: it moves to one only when asked "+
+			"explicitly ({\"prerelease\": true}; `swbctl server update --to %s` asks)", version, serverBuild, version))
 	}
 	return nil
 }
@@ -240,9 +261,11 @@ var ErrDowngrade = errors.New("a server never goes back to an older release thro
 // CheckFollow is a machine's check of its control plane's binary before it runs it
 // (internal/machine/update.go): a development machine takes any; every other machine takes only
 // a signed release's binary for its arch (sigUpload: what GET /machine/v1/binary.sig served, nil
-// when nothing). There is no floor: a machine runs exactly its control plane's build, older too,
-// because the control plane is the one that decides (and has its own floor). It returns the
-// release's version ("" for a development machine).
+// when nothing), never older than itself (review S6): an older release may trust a key revoked
+// since, and whoever answers for the control plane's address could otherwise serve it one. Its
+// own build is the highest it has run (it never goes back on its own), so it is the floor. When
+// the control plane went back by hand, its machines go back by hand too (ErrFollowDowngrade). It
+// returns the release's version ("" for a development machine).
 func CheckFollow(machineBuild, sum string, size int64, arch string, sigUpload []byte) (string, error) {
 	if IsDevBuild(machineBuild) {
 		return "", nil
@@ -256,8 +279,21 @@ func CheckFollow(machineBuild, sum string, size int64, arch string, sigUpload []
 	if err != nil {
 		return "", err
 	}
+	switch c, ok := Compare(m.Version, machineBuild); {
+	case !ok:
+		return "", fmt.Errorf("this machine's version (%s) can't be ordered against the control plane's release %s, so it doesn't "+
+			"take it on its own: set the machine up again", machineBuild, m.Version)
+	case c < 0:
+		return "", fmt.Errorf("the control plane's release %s is older than this machine (%s): %w", m.Version, machineBuild, ErrFollowDowngrade)
+	}
 	return m.Version, nil
 }
+
+// ErrFollowDowngrade explains a machine's floor (CheckFollow).
+var ErrFollowDowngrade = errors.New("a machine never goes back to an older release on its own (an older release may trust a " +
+	"release key revoked since); if its control plane went back on purpose, go back on the machine's computer too: copy " +
+	"~/.local/bin/swbctl.old (and swbctl.old.sig) over swbctl (and swbctl.sig) and restart switchboard-machine, or set the " +
+	"machine up again")
 
 // ---- signing (the release job only) ----
 
@@ -312,7 +348,7 @@ func Sign(priv ed25519.PrivateKey, manifest []byte) (sigLine string, k Key, err 
 		return "", Key{}, err
 	}
 	pub := priv.Public().(ed25519.PublicKey)
-	keys := *trusted.Load()
+	keys := keyring.Load()
 	if len(keys) == 0 {
 		return "", Key{}, ErrNoKeys
 	}

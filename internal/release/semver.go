@@ -177,6 +177,14 @@ func CompareWord(a, b string) string {
 	return "same"
 }
 
+// IsPrerelease says whether v is SemVer with a pre-release part (0.2.0-rc.1, and development
+// builds such as 0.2.1-dev.5+g1a2b3c4). A release (0.2.0), a build from before the split and
+// anything unparsable are not.
+func IsPrerelease(v string) bool {
+	p, ok := parse(v)
+	return ok && p.legacy < 0 && len(p.pre) > 0
+}
+
 // IsRelease says whether v names a release: SemVer with no build metadata and no "dev"
 // pre-release identifier. 1.0.0 and 1.0.0-rc.1 are; a development build (1.0.1-dev.5+g1a2b3c4,
 // 1.0.0-rc.1.dev.3+g1a2b3c4, anything .dirty), "dev", a build from before the split

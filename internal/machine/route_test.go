@@ -20,7 +20,7 @@ func TestServerTransportMeshOnly(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "route") {
 		t.Errorf("error: %v", err)
 	}
-	if _, err := tr.DialContext(context.Background(), "tcp", "10.255.255.2:7777"); err == nil || !strings.Contains(err.Error(), "only the control plane") {
+	if _, err := tr.DialContext(context.Background(), "tcp", "10.255.255.2:7777"); err == nil || !strings.Contains(err.Error(), "only the server's mesh address") {
 		t.Errorf("another address: %v", err)
 	}
 	for _, s := range []string{"https://box.tail1.ts.net", "http://127.0.0.1:7777", "http://[::1]:7777"} {

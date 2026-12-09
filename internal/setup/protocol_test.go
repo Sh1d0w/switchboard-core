@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
-	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/release/releasetest"
 	"github.com/Sh1d0w/switchboard-core/internal/setup"
 	"github.com/Sh1d0w/switchboard-core/internal/setup/setuptest"
 	"github.com/Sh1d0w/switchboard-core/internal/ui"
@@ -33,6 +33,10 @@ const fakeSwbctl = `#!/bin/sh
 case "$1 $2" in
   "version --compare") case "$3" in 9.*) echo newer ;; *) echo older ;; esac ;;
   "version ") echo 0.2.0 ;;
+  "install-self "*)
+    printf '%s\n' "$*" >> "$SB_FAKE/install-self.log"
+    cp "$0" "$2.new" && mv "$2.new" "$2" || exit 1
+    case "${3:-}" in --sig=*) cp "${3#--sig=}" "$2.sig" ;; *) rm -f "$2.sig" ;; esac ;;
   *) exit 1 ;;
 esac
 `
@@ -59,7 +63,7 @@ func newHarness(t *testing.T) *harness {
 	// this program is release 0.2.0 (h.run's default), signed by a key of the test's own: the
 	// release's swbctl.sig is found for it
 	_, h.priv, _ = ed25519.GenerateKey(rand.Reader)
-	t.Cleanup(release.SetKeysForTest(h.priv.Public().(ed25519.PublicKey)))
+	releasetest.UseKeys(t, h.priv.Public().(ed25519.PublicKey))
 	h.deps.Releases = &fakeReleases{sig: func(v string) []byte {
 		exe, _ := h.deps.Host.Executable()
 		b, _ := os.ReadFile(exe)

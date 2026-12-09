@@ -50,7 +50,7 @@ func trust(t *testing.T, privs ...ed25519.PrivateKey) {
 	for _, p := range privs {
 		pubs = append(pubs, p.Public().(ed25519.PublicKey))
 	}
-	t.Cleanup(SetKeysForTest(pubs...))
+	useKeys(t, pubs...)
 }
 
 // manifestJSON is what release.yml's jq writes (same keys, same nesting).
@@ -142,7 +142,7 @@ func TestPlaceholderFailsClosed(t *testing.T) {
 		t.Errorf("signed with no key: %v", err)
 	}
 	sum, size := sumOf(r.files["swbctl-linux-amd64"])
-	if err := CheckUpdate("0.2.0", sum, size, "0.2.0", "amd64", MarshalUpdateSig(r.files[ManifestName], r.files[SignatureName])); !errors.Is(err, ErrNoKeys) {
+	if err := CheckUpdate("0.2.0", UpdatePolicy{}, sum, size, "0.2.0", "amd64", MarshalUpdateSig(r.files[ManifestName], r.files[SignatureName])); !errors.Is(err, ErrNoKeys) {
 		t.Errorf("a release server installed with no key: %v", err)
 	}
 }
@@ -285,21 +285,34 @@ func TestCheckUpdate(t *testing.T) {
 	sum, size := sumOf(r.files["swbctl-linux-amd64"])
 	sig := MarshalUpdateSig(r.files[ManifestName], r.files[SignatureName])
 
-	// only an explicit development build takes any upload, with or without a signature
+	// only an explicit development build whose owner opted in takes any upload, with or without
+	// a signature (review S1)
+	optIn := UpdatePolicy{AllowUnsigned: true}
 	for _, dev := range []string{"dev", "0.2.1-dev.3+gabcdef0", "0.2.0-rc.1.dev.1+gabcdef0", "0.2.1-dev.3+gabcdef0.dirty"} {
-		if err := CheckUpdate(dev, sum, size, "9.9.9", "amd64", nil); err != nil {
+		if err := CheckUpdate(dev, optIn, sum, size, "9.9.9", "amd64", nil); err != nil {
 			t.Errorf("%s: %v", dev, err)
 		}
-	}
-	// (review M4) every other stamp needs a signature: no fail-open on an unknown shape
-	for _, other := range []string{"0.2.0+local", "0.2.0-rc.r5", "0.1.0.r976.g1e276b0", "garbage", "", "0.2.0-DEV"} {
-		if err := CheckUpdate(other, sum, size, "0.2.0", "amd64", nil); err == nil {
-			t.Errorf("%q took an unsigned upload", other)
+		// without the opt-in, a development build is as strict as a release
+		if err := CheckUpdate(dev, UpdatePolicy{}, sum, size, "9.9.9", "amd64", nil); err == nil || !strings.Contains(err.Error(), "-allow-unsigned-updates") {
+			t.Errorf("%s without the opt-in: %v", dev, err)
 		}
+	}
+	// (review M4) every other stamp needs a signature, opt-in or not: no fail-open on an unknown
+	// shape, and a release build ignores the flag
+	for _, other := range []string{"0.2.0", "0.2.0-rc.1", "0.2.0+local", "0.2.0-rc.r5", "0.1.0.r976.g1e276b0", "garbage", "", "0.2.0-DEV"} {
+		for _, p := range []UpdatePolicy{{}, optIn} {
+			if err := CheckUpdate(other, p, sum, size, "0.2.0", "amd64", nil); err == nil {
+				t.Errorf("%q took an unsigned upload (%+v)", other, p)
+			}
+		}
+	}
+	// a development build without the opt-in takes a signed release newer than itself
+	if err := CheckUpdate("0.1.9-dev.3+gabcdef0", UpdatePolicy{}, sum, size, "0.2.0", "amd64", sig); err != nil {
+		t.Errorf("a signed release to a development server: %v", err)
 	}
 	ok := func(name string, build, version, arch string, sum string, sig []byte, want string) {
 		t.Helper()
-		err := CheckUpdate(build, sum, size, version, arch, sig)
+		err := CheckUpdate(build, UpdatePolicy{}, sum, size, version, arch, sig)
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: %v (want %q)", name, err, want)
 		}
@@ -308,6 +321,28 @@ func TestCheckUpdate(t *testing.T) {
 	ok("the same version again", "0.2.0", "0.2.0", "amd64", sum, sig, "")
 	ok("from an rc server", "0.2.0-rc.1", "0.2.0", "amd64", sum, sig, "")
 	ok("from a stamp of another shape", "0.1.9+local", "0.2.0", "amd64", sum, sig, "")
+	// (review S4) a pre-release goes to a release server only when asked for explicitly
+	rc := makeRelease(t, priv, "0.2.0-rc.1")
+	rcSig := MarshalUpdateSig(rc.files[ManifestName], rc.files[SignatureName])
+	rcSum, rcSize := sumOf(rc.files["swbctl-linux-amd64"])
+	pre := func(name, build string, p UpdatePolicy, want string) {
+		t.Helper()
+		err := CheckUpdate(build, p, rcSum, rcSize, "0.2.0-rc.1", "amd64", rcSig)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v (want %q)", name, err, want)
+		}
+		if want != "" {
+			var ue *UpdateError
+			if !errors.As(err, &ue) || ue.Code != CodePrerelease {
+				t.Errorf("%s: code %v", name, err)
+			}
+		}
+	}
+	pre("an rc to a release server", "0.1.9", UpdatePolicy{}, "is a pre-release")
+	pre("an rc to a release server, asked for", "0.1.9", UpdatePolicy{Prerelease: true}, "")
+	pre("an rc to an rc server", "0.2.0-rc.0", UpdatePolicy{}, "")
+	pre("an rc to a development server without the opt-in", "0.1.9-dev.2+gabcdef0", UpdatePolicy{}, "")
+	pre("an rc to a server from before the split", "0.1.0.r976.g1e276b0", UpdatePolicy{}, "is a pre-release")
 	// (review M1) never older than the server: a rollback could bring back a revoked key
 	ok("to an older version", "0.3.0", "0.2.0", "amd64", sum, sig, "older than this server")
 	ok("below a later pre-release", "0.2.1-rc.1", "0.2.0", "amd64", sum, sig, "older than this server")
@@ -322,16 +357,30 @@ func TestCheckUpdate(t *testing.T) {
 	ok("another binary", "0.1.9", "0.2.0", "amd64", evil, sig, "isn't release 0.2.0's")
 }
 
-// Review M3: a machine follows its control plane exactly, older too (no floor), but only to a
-// signed release unless it is a development build itself.
+// Review M3: a machine follows its control plane, but only to a signed release unless it is a
+// development build itself; review S6: never to one older than itself.
 func TestCheckFollow(t *testing.T) {
 	priv := newKey(t)
 	trust(t, priv)
 	r := makeRelease(t, priv, "0.2.0")
 	sum, size := sumOf(r.files["swbctl-linux-amd64"])
 	sig := MarshalUpdateSig(r.files[ManifestName], r.files[SignatureName])
-	if v, err := CheckFollow("0.3.0", sum, size, "amd64", sig); err != nil || v != "0.2.0" {
-		t.Errorf("a release machine following its control plane back to 0.2.0: %q %v", v, err)
+	if v, err := CheckFollow("0.1.9", sum, size, "amd64", sig); err != nil || v != "0.2.0" {
+		t.Errorf("a release machine following its control plane to 0.2.0: %q %v", v, err)
+	}
+	if v, err := CheckFollow("0.1.0.r976.g1e276b0", sum, size, "amd64", sig); err != nil || v != "0.2.0" {
+		t.Errorf("a machine from before the split following its control plane to 0.2.0: %q %v", v, err)
+	}
+	// (review S6) never back below itself: an older release may trust a key revoked since
+	for _, newer := range []string{"0.3.0", "0.2.1-rc.1", "0.2.0-rc.1+x"} {
+		if v, err := CheckFollow(newer, sum, size, "amd64", sig); newer != "0.2.0-rc.1+x" && (err == nil || !errors.Is(err, ErrFollowDowngrade)) {
+			t.Errorf("a %s machine followed its control plane back to 0.2.0: %q %v", newer, v, err)
+		} else if newer == "0.2.0-rc.1+x" && err != nil {
+			t.Errorf("an rc machine following to its release: %v", err)
+		}
+	}
+	if _, err := CheckFollow("nightly", sum, size, "amd64", sig); err == nil || !strings.Contains(err.Error(), "can't be ordered") {
+		t.Errorf("a machine whose version can't be ordered: %v", err)
 	}
 	if _, err := CheckFollow("0.3.0", sum, size, "amd64", nil); err == nil || !strings.Contains(err.Error(), "serves no signature") {
 		t.Errorf("unsigned: %v", err)
@@ -411,6 +460,33 @@ func TestInstall(t *testing.T) {
 		if strings.HasSuffix(e.Name(), ".new") {
 			t.Errorf("left %s behind", e.Name())
 		}
+	}
+	// the very build there already (a setup run again): only its signature is placed, and the
+	// build before stays in .old
+	sum, size = put("newer")
+	if err := Install(src, dst, sum, size, []byte("sig-newer"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dst + ".old"); string(b) != "new" {
+		t.Errorf("the same build installed again pushed the build before out of .old: %q", b)
+	}
+	if b, _ := os.ReadFile(dst + ".sig"); string(b) != "sig-newer" {
+		t.Errorf("swbctl.sig %q", b)
+	}
+	if err := Install(src, dst, sum, size, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dst + ".sig"); !os.IsNotExist(err) {
+		t.Error("a stale swbctl.sig left beside the same build")
+	}
+	// under the update's lock too
+	unlock, err := lockUpdate(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := Install(src, dst, sum, size, nil, nil); !errors.Is(err, ErrUpdateRunning) {
+		t.Errorf("beside another update: %v", err)
 	}
 }
 
@@ -727,11 +803,11 @@ func TestFetchFromDirAndSelf(t *testing.T) {
 func TestKeyStatuses(t *testing.T) {
 	cur, next, old := newKey(t), newKey(t), newKey(t)
 	pub := func(k ed25519.PrivateKey) ed25519.PublicKey { return k.Public().(ed25519.PublicKey) }
-	t.Cleanup(SetKeyringForTest(
+	useKeyring(t,
 		Key{Status: StatusCurrent, Public: pub(cur)},
 		Key{Status: StatusNext, Public: pub(next)},
 		Key{Status: StatusRetired, MaxVersion: "0.3.0", Public: pub(old)},
-	))
+	)
 	raw := func(k ed25519.PrivateKey, mb []byte) []byte {
 		return []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(k, mb)))
 	}

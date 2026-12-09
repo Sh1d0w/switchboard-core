@@ -206,3 +206,43 @@ func TestScriptServerMesh(t *testing.T) {
 		}
 	}
 }
+
+// Review S8: the script has the copied swbctl install itself (swbctl install-self: the update's
+// lock, the build there kept as swbctl.old), never copying over the server's binary itself; one
+// too old to know how is refused, saying so, and the installed one is left as it was.
+func TestScriptServerInstallsThroughSwbctl(t *testing.T) {
+	h := newHarness(t)
+	h.sb.InstallDocker(t)
+	h.sb.Switch(t, "nopasswd", "")
+	if _, err := h.run(setup.Options{Mode: "server", Target: "me@box", Network: "local"}, nil); err != nil {
+		t.Fatalf("%v\n%s", err, h.sb.Logs())
+	}
+	if got := strings.TrimSpace(h.sb.Read("fake/install-self.log")); !strings.HasPrefix(got, "install-self "+filepath.Join(h.sb.Remote, ".local/bin/swbctl")) {
+		t.Fatalf("install-self ran as %q", got)
+	}
+
+	h = newHarness(t)
+	h.sb.InstallDocker(t)
+	h.sb.Switch(t, "nopasswd", "")
+	// a swbctl from before install-self
+	old := `#!/bin/sh
+case "$1 $2" in
+  "version --compare") echo older ;;
+  "version ") echo 0.2.0 ;;
+  *) echo "swbctl: unknown command \"$1\" (swbctl help lists them)" >&2; exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(h.sb.Dir, "swbctl-self"), []byte(old), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(h.sb.Remote, ".local/bin"), 0o755)
+	os.WriteFile(filepath.Join(h.sb.Remote, ".local/bin/swbctl"), []byte("#!/bin/sh\necho 0.1.0\n"), 0o755)
+	ev, err := h.run(setup.Options{Mode: "server", Target: "me@box", Network: "local"}, nil)
+	last := ev[len(ev)-1]
+	if ui.Code(err) != ui.ExitFailed || last.Type != ui.EventError || last.Err.Step != "install" || !strings.Contains(last.Err.Message, "too old to install itself") {
+		t.Fatalf("%v %+v\n%s", err, last.Err, h.sb.Logs())
+	}
+	if got := h.sb.Read("remote/.local/bin/swbctl"); got != "#!/bin/sh\necho 0.1.0\n" {
+		t.Fatalf("the installed swbctl was replaced: %q", got)
+	}
+}

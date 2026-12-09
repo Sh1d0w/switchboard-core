@@ -105,15 +105,22 @@ events (`hello`, `progress`, `result`, then `done` or `error`). While the reposi
 it needs a GitHub token that can read it: `SB_GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth login`;
 `--from DIR` takes the release's files from a folder instead.
 
-**Only a development server takes any build.** A server whose version has the development
-shape (`1.0.1-dev.5+g…`, `1.0.0-rc.1.dev.3+g…`, or `dev`) takes any build, which is how you
-update it with one of your own: `swbctl server update --binary ./bin/swbctl`. Every other server
-(a release, `1.0.0` or `1.0.0-rc.1`, and any version of another shape, such as `1.0.0+local`)
-takes an update only with its release's signed manifest, only when the binary's SHA-256 is the
-manifest's for its CPU, and **never an older release than itself**: an older release may trust
-a release key that was revoked since. `swbctl server update --to <older>` says so and stops; going
-back is done on the server's computer ([Going back](#going-back)). The server logs which kind it
-is when it starts (`updates: …`).
+**Only a development server you started with `-allow-unsigned-updates` takes any build.** A
+server whose version has the development shape (`1.0.1-dev.5+g…`, `1.0.0-rc.1.dev.3+g…`, or
+`dev`) and that was started with `swbctl serve -allow-unsigned-updates` (`make start` passes it)
+takes any build, from anyone who reaches it, which is how you update it with one of your own:
+`swbctl server update --binary ./bin/swbctl`. Without the flag, a development server takes only
+signed releases, as every other server does. A release build ignores the flag (it logs that it
+did), so a development server updated to a release still starts. Every other server (a release,
+`1.0.0` or `1.0.0-rc.1`, and any version of another shape, such as `1.0.0+local`) takes an update
+only with its release's signed manifest, only when the binary's SHA-256 is the manifest's for its
+CPU, and **never an older release than itself**: an older release may trust a release key that
+was revoked since. `swbctl server update --to <older>` says so and stops; going back is done on
+the server's computer ([Going back](#going-back)). A server that runs a release moves to a
+pre-release (`1.1.0-rc.1`) only when asked for one by name: `swbctl server update --to
+1.1.0-rc.1` asks; without `--to`, or with `--to latest`, it is refused. A server takes one upload
+at a time, and installing the very build it runs is refused (it would push the last known-good
+build out of `swbctl.old`). The server logs which kind it is when it starts (`updates: …`).
 
 Over the API: `PUT /api/v1/server/update/swbctl` (the binary), `PUT
 /api/v1/server/update/swbctl.sig` (its release's manifest and signature), then
@@ -169,12 +176,15 @@ updated by hand); this is also what a release machine meets under a development 
 which has no signature to serve. A development machine takes any binary from its control
 plane, as before. A new machine's installer checks its first download the same way: the binary must match its
 release's signed manifest, and verify against the signature, before it is installed (with no
-signature it installs a development build, and warns for any other). A machine keeps what it
+signature it installs a development build, saying "Installing swbctl <version>, an unsigned
+development build from <server>", and warns for any other). A machine keeps what it
 followed the way a server keeps an update: the
 release's signature beside its binary (`swbctl.sig`), and the build it replaced as `swbctl.old`
-(with its `swbctl.old.sig`), to go back to by hand. There is no version floor here: a machine
-follows its control plane's build exactly, an older one too, since the control plane decides (and
-has its own floor). A release
+(with its `swbctl.old.sig`), to go back to by hand. **A release machine never goes back on its
+own:** it refuses a signed release older than itself, as a server does (an older release may
+trust a release key revoked since), logging `not taking the control plane's binary: … older than
+this machine …`. So when you take the server back by hand ([Going back](#going-back)), take its
+machines back by hand too. A release
 control plane has the signature when it was installed by `swbctl server update`, `swbctl
 self-update` or `swbctl setup server` (which says so when it couldn't find one); one put in
 place another way needs its release's `swbctl.sig` beside it
@@ -207,7 +217,10 @@ swbctl setup server --here                               # on the server, with t
 ```
 
 The setup script keeps an installed server that's newer than the one you're installing
-(`swbctl version --compare`). `make dist ARCH=amd64|arm64` in a checkout of switchboard-core builds
+(`swbctl version --compare`). It puts the new one in place as an update does (`swbctl install-self`):
+the build there before is kept as `~/.local/bin/swbctl.old` (unless it was this very build), and
+it is refused while another update of that file runs. A `--binary` swbctl from before
+`install-self` is refused: use a newer one. `make dist ARCH=amd64|arm64` in a checkout of switchboard-core builds
 `dist/swbctl-linux-<arch>`.
 
 A server set up before the single binary runs `~/.local/bin/switchboardd` from
@@ -251,8 +264,20 @@ systemctl --user start switchboard
 ```
 
 If it then refuses the database ("made by a newer Switchboard"), restore the backup taken
-before the update instead ([Back up and restore](backup-restore.md)), or go forward again. Machines follow the
-build the server runs.
+before the update instead ([Back up and restore](backup-restore.md)), or go forward again.
+
+Machines follow a newer build the server runs, never an older one on their own: a release
+machine stays offline (`not taking the control plane's binary: … older than this machine`) until
+it is taken back too. On each machine's computer:
+
+```sh
+systemctl --user stop switchboard-machine
+cd ~/.local/bin
+cp swbctl.old swbctl && cp swbctl.old.sig swbctl.sig   # the build it followed before
+systemctl --user start switchboard-machine
+```
+
+(or set the machine up again). A development machine follows any build.
 
 <!-- source: internal/release/rollout.go; internal/daemon/serve.go (passTrial) -->
 

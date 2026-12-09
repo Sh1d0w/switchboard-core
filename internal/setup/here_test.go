@@ -394,3 +394,21 @@ esac
 		t.Fatal("an inactive unit has a start time")
 	}
 }
+
+// Review S8: the light path replaces an installed swbctl as every update does: the build there
+// before is kept as swbctl.old.
+func TestHereKeepsTheBuildItReplaces(t *testing.T) {
+	f := newFakeHost(t)
+	bin := filepath.Join(f.home, ".local/bin/swbctl")
+	os.MkdirAll(filepath.Dir(bin), 0o755)
+	os.WriteFile(bin, []byte("#!/bin/sh\necho 0.1.9\n"), 0o755)
+	if _, err := runHere(t, f, setup.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(bin); string(b) != "#!/bin/sh\necho 0.2.0\n" {
+		t.Fatalf("swbctl: %q", b)
+	}
+	if b, _ := os.ReadFile(bin + ".old"); string(b) != "#!/bin/sh\necho 0.1.9\n" {
+		t.Fatalf("swbctl.old: %q", b)
+	}
+}

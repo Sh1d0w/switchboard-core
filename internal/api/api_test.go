@@ -133,6 +133,18 @@ func TestServerUpdate(t *testing.T) {
 	if code, r := do(t, mux, "POST", "/api/v1/server/update", "", `{"version":"0.2.0"}`); code == 202 || !strings.Contains(fmt.Sprint(r["error"]), "upload swbctl first") {
 		t.Fatalf("updated without an upload: %d %v", code, r)
 	}
+	// (review S1) a development build takes an unsigned upload only when started with
+	// -allow-unsigned-updates
+	if code, r := do(t, mux, "PUT", "/api/v1/server/update/swbctl", "", newServer); code != 200 {
+		t.Fatalf("upload: %d %v", code, r)
+	}
+	if code, r := do(t, mux, "POST", "/api/v1/server/update", "", `{"version":"0.2.0"}`); code == 202 || r["code"] != release.CodeUnsigned {
+		t.Fatalf("a development server without the opt-in took an unsigned upload: %d %v", code, r)
+	}
+	if b, _ := os.ReadFile(a.up.exe); string(b) != "old" {
+		t.Fatalf("swbctl is %q", b)
+	}
+	a.up.allowUnsigned = true
 	if code, r := do(t, mux, "PUT", "/api/v1/server/update/swbctl", "", newServer); code != 200 {
 		t.Fatalf("upload: %d %v", code, r)
 	}
@@ -162,8 +174,8 @@ func TestServerUpdate(t *testing.T) {
 	if b, _ := os.ReadFile(a.up.exe + ".old"); string(b) != "old" {
 		t.Errorf("the previous swbctl isn't .old once the new one passed: %q", b)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "update")); !os.IsNotExist(err) {
-		t.Errorf("the upload directory is still there: %v", err)
+	if left, _ := os.ReadDir(filepath.Join(dir, "update")); len(left) > 0 {
+		t.Errorf("the upload is still there: %v", left)
 	}
 	select {
 	case <-restarted:
