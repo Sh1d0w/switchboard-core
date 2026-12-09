@@ -95,10 +95,22 @@ screen until you've seen them.
 
 ## On Android
 
-The Android app has the same settings in **Settings → Notifications**. It posts notifications
-through Android's notification channels "Needs you" and "Agent finished", so Android's own
-settings can change each channel's sound or turn it off. Choosing **Sound and notification**
-on Android 13 or later asks for permission to post notifications. When that permission is
-denied, Settings says so and links to Android's settings.
+The Android app has the same settings in **Settings → Notifications**. It posts through two
+notification channels, "Needs you" and "Agent finished", so Android's own settings can
+change each channel's sound or turn it off. The sound is the phone's notification sound.
+**Sound only** plays it without a notification, at the notification volume, and not in
+silent mode or Do Not Disturb.
 
-<!-- source: Sh1d0w/switchboard:src/notifier.cpp (Notifier::describe, inboxChanged, streamEvent, stillDone, flush, seen, chime, raise; DBusNotifications), Sh1d0w/switchboard:src/soundchime.cpp, Sh1d0w/switchboard:src/NotificationsPane.qml, Sh1d0w/switchboard:src/Main.qml (Connections on notifier), Sh1d0w/switchboard:src/InboxPopup.qml (openItem); switchboard-android app/src/main/java/app/switchboard/SwitchboardApp.kt -->
+On Android 13 or later the app asks for permission to post notifications. It asks when it
+starts in **Sound and notification**, again when you choose that mode, and on **Test
+notification**. While Android blocks them, Settings says only the sound plays and offers
+**Open Android settings**.
+
+A few things work differently on Android:
+
+- A top-level chat that stops with an error is told under **Needs you**.
+- "N chats finished" opens the Dashboard.
+- A notification stays until it's answered, opened or swiped away, also after the app
+  comes back to the front.
+
+<!-- source: Sh1d0w/switchboard:src/notifier.cpp (Notifier::describe, inboxChanged, streamEvent, stillDone, flush, seen, chime, raise; DBusNotifications), Sh1d0w/switchboard:src/soundchime.cpp, Sh1d0w/switchboard:src/NotificationsPane.qml, Sh1d0w/switchboard:src/Main.qml (Connections on notifier), Sh1d0w/switchboard:src/InboxPopup.qml (openItem); switchboard-android app/src/main/java/app/switchboard/SwitchboardApp.kt, switchboard-android app/src/main/java/app/switchboard/PhoneNotifications.kt, switchboard-android core/src/main/java/app/switchboard/core/store/Notifier.kt -->

@@ -1395,7 +1395,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** each inbox item is told once, never again after a reload or a reconnect, and what waited when the app started isn't told; items arriving together make one notification with one chime, and a notification still on screen takes the new ones in; an item answered anywhere leaves its notification, the last one closes it; nothing is told about the chat you're looking at while the app is in front; "Agent finished" skips a chat with an open inbox item, one whose agents still work, a compaction, a replayed event and a turn that started again; without a notification service the desktop plays the chime alone and Settings says so. Nothing works while the app isn't running (NOTIF-004).
 - **API / events / tools:** API: `GET /inbox`; events: those that reload the inbox (NOTIF-001), `run_finished` (not `compact`), `run_started`, `assistant_text`. Client-side only, no server setting; the rules are in the [client contract](client-contract.md#notifications).
 - **Desktop:** Settings → Notifications; freedesktop notifications over D-Bus (the Omarchy shell, mako, GNOME, KDE), the chime with Qt Multimedia. See [Get notified](../how-to/notifications.md).
-- **Parity:** Desktop ✅ · Android ◐ (notification channels, built and unit-tested, not yet on a device; switchboard-android PARITY.md) · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ (channels "Needs you" and "Agent finished", the phone's notification sound; built and unit-tested, not yet on a device; Android also tells a top-level chat's error under Needs you, and "N chats finished" opens the Dashboard; switchboard-android PARITY.md) · swbctl n/a
 
 
 ---
