@@ -380,7 +380,19 @@ func TestUserWordsToAHelperReachTheCoordinator(t *testing.T) {
 	if err := e.PostUserMessage(helper.ID, "rename the endpoint to /v2/items", store.Grant{Push: true}, nil); err != nil {
 		t.Fatal(err)
 	}
+	// (The helper's own run starts in the background and, with no model here, tells the
+	// coordinator it couldn't run: that system note may land at any moment, so it's left out.)
+	notSystem := func(mail []store.Mail) []store.Mail {
+		var out []store.Mail
+		for _, m := range mail {
+			if m.Kind != "system" {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
 	mail, err := e.st.TakeMail(lead.ID, 10, false)
+	mail = notSystem(mail)
 	if err != nil || len(mail) != 1 {
 		t.Fatalf("coordinator mail: %v %v", mail, err)
 	}
@@ -394,7 +406,7 @@ func TestUserWordsToAHelperReachTheCoordinator(t *testing.T) {
 	if err := e.PostUserMessage(lead.ID, "hi", store.Grant{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if mail, _ := e.st.TakeMail(lead.ID, 10, false); len(mail) != 1 || mail[0].Kind != "user" {
+	if mail, _ := e.st.TakeMail(lead.ID, 10, false); len(notSystem(mail)) != 1 || notSystem(mail)[0].Kind != "user" {
 		t.Errorf("the coordinator's own message: %+v", mail)
 	}
 }
