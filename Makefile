@@ -15,8 +15,11 @@ PUBLIC_URL ?=
 # checkout without git history or a vX.Y.Z tag stops the build with the script's hint instead of
 # stamping an empty version (SB_VERSION=<SemVer> overrides). The -X path comes from go.mod, so a
 # module rename can't leave it stamping nothing (an unstamped "dev" build equals every build).
+# A server's binary (dist, as release.yml builds it) leaves out the DWARF debug info (-w); never
+# -s: the symbol table holds <module>/internal/core.Build.str, which the stamp checks (ci.yml,
+# release.yml) and setup's stampOf (internal/setup/sig.go) read.
 STAMP   = v="$$(scripts/version.sh)" && m="$$(go list -m)" &&
-GOBUILD = go build -ldflags "-X $$m/internal/core.Build=$$v"
+GOBUILD = go build -ldflags "$(LDFLAGS) -X $$m/internal/core.Build=$$v"
 
 .DEFAULT_GOAL := help
 .PHONY: help build start stop restart status logs test smoke dist version
@@ -75,6 +78,7 @@ smoke: ## End-to-end checks against a real model (ENDPOINT=http://localhost:8000
 	scripts/smoke.sh $(ENDPOINT)
 
 ARCH ?= amd64
+dist: LDFLAGS = -w
 dist: ## Build a static swbctl for a Linux server, as a release does: make dist ARCH=amd64|arm64
 	@mkdir -p dist
 	$(STAMP) CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) $(GOBUILD) -trimpath -o dist/swbctl-linux-$(ARCH) ./cmd/swbctl

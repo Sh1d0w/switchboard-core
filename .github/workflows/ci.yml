@@ -118,7 +118,7 @@ jobs:
           # like v1.0.0, are in every binary too; and -trimpath keeps -ldflags out of go version -m.)
           var="$(go list -m)/internal/core.Build"
           for a in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-X $var=$v" -o "$RUNNER_TEMP/linux-$a/" ./cmd/...
+            CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags "-w -X $var=$v" -o "$RUNNER_TEMP/linux-$a/" ./cmd/...
             for b in "$RUNNER_TEMP/linux-$a"/*; do
               go tool nm "$b" | awk -v s="$var.str" '$NF == s { f = 1 } END { exit !f }' ||
                 { echo "::error::$b isn't stamped ($var)"; exit 1; }
