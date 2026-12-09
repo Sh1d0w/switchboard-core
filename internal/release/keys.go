@@ -29,13 +29,8 @@ import (
 // A leaked key is deleted, not retired (RELEASING.md "The key leaked"). `swbctl version --json`
 // shows each key's status (and a retired key's max_version).
 var releaseKeys = []struct{ status, raw, max string }{
-	// PLACEHOLDER, not a key. The real release keys don't exist yet: the owner generates them
-	// (docs/RELEASING.md, "Generating the keys") and replaces this line with
-	//   {"current", "<release-1.pub raw base64>", ""},
-	//   {"next", "<release-2.pub raw base64>", ""},
-	// Until then this swbctl trusts no key: every verification fails closed (ErrNoKeys), so it
-	// downloads nothing, a release-build server installs no update, and the release job stops.
-	{"placeholder", "", ""},
+	{"current", "E/vw5FCGSUD9PQXtSTVfZoA6eaherxgdeOXjEZGzE+0=", ""}, // id c738f503108f64c7
+	{"next", "O5HiSgHFbpEMAqr7YIHpZw0SWb/nx4P4zv/dslrZYlk=", ""},    // id 3ecb92167769dfe8 (kept offline)
 }
 
 // testKey is a raw public key (base64) set at build time for a local dry run of the release

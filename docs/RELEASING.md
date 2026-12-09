@@ -56,7 +56,7 @@ The run plans, then calls `ci.yml` (tests at that exact commit), builds both bin
 
 Plain Ed25519. The private key (PEM, PKCS#8) is the repository secret `SB_RELEASE_KEY`. Only the "Sign" step of `release.yml` reads it, through `swbctl release sign`, which also takes the key as the base64 of its raw 32-byte seed, never prints it, and refuses a key the binary doesn't trust. The public key is `docs/release.pub` (PEM), and `internal/release/keys.go` holds it as raw base64.
 
-**Until the first keys exist,** `keys.go` holds a marked placeholder instead. A swbctl built with it trusts no key, so it fails closed: `release verify`, `release fetch`, `self-update` and `server update` refuse with "this swbctl has no release key built in", a release-build server refuses every update, and the release job stops at its build step ("swbctl trusts no release key").
+**The keys** were generated on 2026-12-09: current `c738f503108f64c7` (the secret) and next `3ecb92167769dfe8` (offline). Before that, `keys.go` held a marked placeholder: a swbctl built with only the placeholder trusts no key, so it fails closed (`release verify`, `release fetch`, `self-update` and `server update` refuse with "this swbctl has no release key built in", a release-build server refuses every update, and the release job stops at its build step with "swbctl trusts no release key").
 
 `swbctl version --json` lists the keys a build knows, each with its **id** (the first 16 hex characters of the SHA-256 of the raw 32-byte public key, as printed below) and its status. The status decides what the key may do:
 
