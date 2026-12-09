@@ -865,7 +865,7 @@ func TestDownloadSendsNoToken(t *testing.T) {
 	if err == nil || err.Error() != want {
 		t.Errorf("a missing release:\n got %v\nwant %s", err, want)
 	}
-	if _, _, err := s.Open(context.Background(), "latest", "swbctl-linux-riscv64"); err == nil || !strings.HasPrefix(err.Error(), "the latest release of "+Repo+" has no swbctl-linux-riscv64 (HTTP 404") {
+	if _, _, err := s.Open(context.Background(), "latest", "swbctl-linux-riscv64"); err == nil || !strings.HasPrefix(err.Error(), "the latest release of "+Repo+" has no swbctl-linux-riscv64 (HTTP 404") || !strings.Contains(err.Error(), `name a version ("latest" skips pre-releases), or download`) {
 		t.Errorf("a missing file of the latest release: %v", err)
 	}
 	mu.Lock()

@@ -110,12 +110,12 @@ func (s *Source) Open(ctx context.Context, version, name string) (io.ReadCloser,
 	if !errors.Is(err, errNotFound) {
 		return body, size, err
 	}
-	what := "release " + version
+	what, other := "release "+version, "name another version"
 	if tag == "" {
-		what = "the latest release"
+		what, other = "the latest release", `name a version ("latest" skips pre-releases)`
 	}
 	return nil, 0, fmt.Errorf("%s of %s has no %s (HTTP 404: no such release, or no such file in it; the releases are at %s/%s/releases): "+
-		"name another version, or download the release's files yourself and pass --from DIR", what, s.Repo, name, s.Web, s.Repo)
+		"%s, or download the release's files yourself and pass --from DIR", what, s.Repo, name, s.Web, s.Repo, other)
 }
 
 // get GETs u, with no credentials of any kind; 404 is errNotFound.
