@@ -442,9 +442,12 @@ call relay. A fresh workspace (after a move, or a cleanup) gets the files sent b
 model with vision the agent config declares image input and images that start a turn
 (png/jpeg/gif/webp sniffed from the bytes, up to 3.5 MB and 8000 px a side, at most 4 in each batch of messages
 that starts a turn) also
-go as ACP image blocks, from the bytes the runner fetched. `store.UnreferencedBlobs` is the
-one check before a blob goes (no upload, event payload or artifact refers to it); deleting
-chats and projects takes their uploads. Verified live with a non-vision model on all three
+go as ACP image blocks, from the bytes the runner fetched. The blob ids each text mentions
+(event payloads, artifact versions, waiting mail, questions) are recorded as it is written
+(`blob_refs`, internal/store/uploads.go), and a delete queues the ids its rows named:
+`collectOrphans` is the one check before a blob goes (no upload and no recorded reference),
+a lookup rather than a scan of every transcript; deleting chats and projects takes their
+uploads. Verified live with a non-vision model on all three
 delivery paths and the re-delivery; image blocks and remote machines are covered by tests.
 
 ## Disk space

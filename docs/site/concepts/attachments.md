@@ -113,7 +113,7 @@ is saved and its folder shown, rather than opened.
 - Deleting a chat or project removes the attachments nothing else uses.
 - The desktop app keeps files you opened for two weeks.
 
-<!-- source: docs/STATUS.md "Disk space"; internal/store/uploads.go; store.UnreferencedBlobs -->
+<!-- source: docs/STATUS.md "Disk space"; internal/store/uploads.go (blob_refs, collectOrphans) -->
 
 ## Over the API
 

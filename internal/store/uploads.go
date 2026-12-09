@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -75,28 +77,28 @@ func (s *Store) SentAttachment(threadID, sha string) bool {
 	return s.db.QueryRow(`SELECT 1 FROM uploads WHERE thread_id=? AND sha=? AND sent=1`, threadID, sha).Scan(&one) == nil
 }
 
-// DropUpload forgets a file uploaded to a chat and not sent. orphan says its blob went too
-// (the caller removes the file).
-func (s *Store) DropUpload(threadID, sha string) (orphan bool, err error) {
+// DropUpload forgets a file uploaded to a chat and not sent. It returns the blobs nothing
+// refers to any more (its own, and any other a delete left to check): the caller removes
+// their files.
+func (s *Store) DropUpload(threadID, sha string) (orphans []string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(`DELETE FROM uploads WHERE thread_id=? AND sha=? AND sent=0`, threadID, sha)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return false, nil // sent (it stays with its message), or not there
+		return nil, nil // sent (it stays with its message), or not there
 	}
-	gone, err := unreferencedBlobs(tx, []string{sha})
-	if err != nil {
-		return false, err
+	if orphans, err = collectOrphans(tx, nil); err != nil {
+		return nil, err
 	}
-	return len(gone) > 0, tx.Commit()
+	return orphans, tx.Commit()
 }
 
 // SweepUploads forgets files uploaded longer ago than age and never sent. It returns the
@@ -109,90 +111,269 @@ func (s *Store) SweepUploads(age time.Duration) (orphans []string, err error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	cut := now() - age.Milliseconds()
-	rows, err := tx.Query(`SELECT DISTINCT sha FROM uploads WHERE sent=0 AND created<?`, cut)
-	if err != nil {
+	if _, err := tx.Exec(`DELETE FROM uploads WHERE sent=0 AND created<?`, now()-age.Milliseconds()); err != nil {
 		return nil, err
 	}
-	var shas []string
-	for rows.Next() {
-		var sha string
-		if rows.Scan(&sha) == nil {
-			shas = append(shas, sha)
-		}
-	}
-	rows.Close()
-	if _, err := tx.Exec(`DELETE FROM uploads WHERE sent=0 AND created<?`, cut); err != nil {
-		return nil, err
-	}
-	if orphans, err = unreferencedBlobs(tx, shas); err != nil {
+	if orphans, err = collectOrphans(tx, nil); err != nil {
 		return nil, err
 	}
 	return orphans, tx.Commit()
 }
 
-// UnreferencedBlobs is the one check before a blob goes: of these blob ids, it removes the
-// rows of those nothing refers to any more (no upload to any chat, no event payload such as
-// a message's attachments or an agent's media, no artifact) and returns them, for the
-// caller to remove their files (Engine.removeBlobs). Ids that aren't blobs are skipped.
-// Delete what referred to them first.
-func (s *Store) UnreferencedBlobs(shas []string) ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, err
+// ---------- blob references ----------
+//
+// A blob stays while anything refers to it: an upload to a chat (uploads), or a text that
+// mentions its id: an event's payload (a message's attachments, an agent's media), an
+// artifact version's content, a mailbox message's body or attachments (one still waiting for
+// its chat), an inbox item's body (a question). Texts are many and big (the events alone are
+// most of the database), so the ids each one mentions are recorded when it is written, in
+// blob_refs (src: e events, a artifact_versions, m mailbox, i inbox; owner: the row's key),
+// in the same transaction as the row. Every write of those columns goes through addRefs or
+// setRefs; a row's delete, wherever it happens, removes its references by trigger and queues
+// the ids they named in blob_unref, as a delete of an upload does. collectOrphans, in the
+// deleting transaction, removes the queued blobs nothing refers to any more.
+
+// blobRefsTable is the migration that adds them (store.go); blobRefsSchema the rest: the
+// queue, the triggers and the indexes the checks use.
+const blobRefsTable = `CREATE TABLE blob_refs(sha TEXT NOT NULL, src TEXT NOT NULL, owner TEXT NOT NULL,
+  PRIMARY KEY(sha, src, owner)) WITHOUT ROWID`
+
+const blobRefsSchema = `
+CREATE INDEX IF NOT EXISTS blob_refs_owner ON blob_refs(src, owner);
+CREATE INDEX IF NOT EXISTS uploads_sha ON uploads(sha);
+CREATE TABLE IF NOT EXISTS blob_unref(sha TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS blob_refs_events AFTER DELETE ON events BEGIN
+  INSERT OR IGNORE INTO blob_unref(sha) SELECT sha FROM blob_refs WHERE src='e' AND owner=CAST(OLD.id AS TEXT);
+  DELETE FROM blob_refs WHERE src='e' AND owner=CAST(OLD.id AS TEXT);
+END;
+CREATE TRIGGER IF NOT EXISTS blob_refs_artifacts AFTER DELETE ON artifact_versions BEGIN
+  INSERT OR IGNORE INTO blob_unref(sha) SELECT sha FROM blob_refs WHERE src='a' AND owner=OLD.artifact_id || '/' || OLD.version;
+  DELETE FROM blob_refs WHERE src='a' AND owner=OLD.artifact_id || '/' || OLD.version;
+END;
+CREATE TRIGGER IF NOT EXISTS blob_refs_mailbox AFTER DELETE ON mailbox BEGIN
+  INSERT OR IGNORE INTO blob_unref(sha) SELECT sha FROM blob_refs WHERE src='m' AND owner=CAST(OLD.id AS TEXT);
+  DELETE FROM blob_refs WHERE src='m' AND owner=CAST(OLD.id AS TEXT);
+END;
+CREATE TRIGGER IF NOT EXISTS blob_refs_inbox AFTER DELETE ON inbox BEGIN
+  INSERT OR IGNORE INTO blob_unref(sha) SELECT sha FROM blob_refs WHERE src='i' AND owner=OLD.id;
+  DELETE FROM blob_refs WHERE src='i' AND owner=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS blob_unref_uploads AFTER DELETE ON uploads BEGIN
+  INSERT OR IGNORE INTO blob_unref(sha) VALUES(OLD.sha);
+END;
+`
+
+// Where a reference was written (blob_refs.src).
+const (
+	refEvent    = "e"
+	refArtifact = "a"
+	refMail     = "m"
+	refInbox    = "i"
+)
+
+func artifactOwner(id string, version int) string { return id + "/" + strconv.Itoa(version) }
+
+// blobTokens lists the blob ids the texts may mention, each once: every run of 64 to 72 hex
+// digits (either case: the old check was LIKE, which ignores it) gives each 64-digit window
+// in it, lowercased; a longer run (data, not an id) its first and last. The server writes ids
+// whole and on their own ("sha":"…", /blobs/…); the slack covers one glued to a JSON escape
+// (\u003c…) or a URL's %2F. Errs toward keeping: an id it lists that is no blob costs a row.
+func blobTokens(texts ...string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = strings.ToLower(s)
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
 	}
-	defer tx.Rollback()
-	out, err := unreferencedBlobs(tx, shas)
-	if err != nil {
-		return nil, err
+	for _, t := range texts {
+		for i := 0; i < len(t); {
+			if !isHex(t[i]) {
+				i++
+				continue
+			}
+			j := i
+			for j < len(t) && isHex(t[j]) {
+				j++
+			}
+			switch n := j - i; {
+			case n < 64:
+			case n <= 72:
+				for k := i; k+64 <= j; k++ {
+					add(t[k : k+64])
+				}
+			default:
+				add(t[i : i+64])
+				add(t[j-64 : j])
+			}
+			i = j
+		}
 	}
-	return out, tx.Commit()
+	return out
 }
 
-func unreferencedBlobs(tx *sql.Tx, shas []string) ([]string, error) {
-	var out []string
-	for _, sha := range shas {
-		var one int
-		if !ValidBlobSHA(sha) || tx.QueryRow(`SELECT 1 FROM blobs WHERE sha=?`, sha).Scan(&one) != nil {
-			continue
+func isHex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
+
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+// addRefs records the blob ids a new row's texts mention (in the row's transaction).
+func addRefs(tx execer, src, owner string, tokens []string) error {
+	for _, sha := range tokens {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(sha,src,owner) VALUES(?,?,?)`, sha, src, owner); err != nil {
+			return err
 		}
-		like := "%" + sha + "%"
-		if tx.QueryRow(`SELECT 1 FROM uploads WHERE sha=? LIMIT 1`, sha).Scan(&one) == nil ||
-			tx.QueryRow(`SELECT 1 FROM events WHERE payload LIKE ? LIMIT 1`, like).Scan(&one) == nil ||
-			tx.QueryRow(`SELECT 1 FROM artifact_versions WHERE content LIKE ? LIMIT 1`, like).Scan(&one) == nil ||
-			// a message still waiting for its chat, or a question
-			tx.QueryRow(`SELECT 1 FROM mailbox WHERE body LIKE ? OR attachments LIKE ? LIMIT 1`, like, like).Scan(&one) == nil ||
-			tx.QueryRow(`SELECT 1 FROM inbox WHERE body LIKE ? LIMIT 1`, like).Scan(&one) == nil {
-			continue
-		}
-		if _, err := tx.Exec(`DELETE FROM blobs WHERE sha=?`, sha); err != nil {
+	}
+	return nil
+}
+
+// setRefs replaces the references of a row whose texts changed; the ids it no longer
+// mentions wait in blob_unref for the next collectOrphans.
+func setRefs(tx *sql.Tx, src, owner string, texts ...string) error {
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_unref(sha) SELECT sha FROM blob_refs WHERE src=? AND owner=?`, src, owner); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM blob_refs WHERE src=? AND owner=?`, src, owner); err != nil {
+		return err
+	}
+	return addRefs(tx, src, owner, blobTokens(texts...))
+}
+
+// collectOrphans is the one check before a blob goes: of the ids deletes queued (blob_unref)
+// and those given, it removes the blob rows nothing refers to any more (no upload to any
+// chat, no reference) and returns them, for the caller to remove their files
+// (Engine.removeBlobs). Ids that aren't blobs are skipped. The queue is emptied.
+func collectOrphans(tx *sql.Tx, extra []string) ([]string, error) {
+	cand := map[string]bool{}
+	for _, sha := range extra {
+		cand[sha] = true
+	}
+	rows, err := tx.Query(`SELECT sha FROM blob_unref`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var sha string
+		if err := rows.Scan(&sha); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		out = append(out, sha)
+		cand[sha] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`DELETE FROM blob_unref`); err != nil {
+		return nil, err
+	}
+	shas := make([]string, 0, len(cand))
+	for sha := range cand {
+		if ValidBlobSHA(sha) {
+			shas = append(shas, sha)
+		}
+	}
+	slices.Sort(shas)
+	var out []string
+	for _, sha := range shas {
+		res, err := tx.Exec(`DELETE FROM blobs WHERE sha=?1
+			AND NOT EXISTS(SELECT 1 FROM uploads WHERE sha=?1) AND NOT EXISTS(SELECT 1 FROM blob_refs WHERE sha=?1)`, sha)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			out = append(out, sha)
+		}
 	}
 	return out, nil
 }
 
-// forgetUploads deletes the chats' upload rows and returns their blob ids.
-func forgetUploads(tx *sql.Tx, threadIDs []string) ([]string, error) {
-	in, args := inList(threadIDs)
-	rows, err := tx.Query(`SELECT DISTINCT sha FROM uploads WHERE thread_id IN `+in, args...)
-	if err != nil {
-		return nil, err
-	}
-	var shas []string
-	for rows.Next() {
-		var sha string
-		if rows.Scan(&sha) == nil {
-			shas = append(shas, sha)
+// backfillBlobRefs records the references of every row written before blob_refs existed:
+// once, in the migration's transaction (a crash leaves the database as it was, to do again).
+// It reads each text once, a page at a time in key order, and returns how many it recorded.
+func backfillBlobRefs(tx *sql.Tx) (int64, error) {
+	var n int64
+	for _, t := range []struct {
+		src, q string
+		after  []any
+		scan   func(*sql.Rows) (after []any, owner string, texts []string, err error)
+	}{
+		{refEvent, `SELECT id, payload FROM events WHERE id>? ORDER BY id LIMIT ?`, []any{0},
+			func(rows *sql.Rows) ([]any, string, []string, error) {
+				var id int64
+				var p string
+				err := rows.Scan(&id, &p)
+				return []any{id}, strconv.FormatInt(id, 10), []string{p}, err
+			}},
+		{refMail, `SELECT id, body, attachments FROM mailbox WHERE id>? ORDER BY id LIMIT ?`, []any{0},
+			func(rows *sql.Rows) ([]any, string, []string, error) {
+				var id int64
+				var b, a string
+				err := rows.Scan(&id, &b, &a)
+				return []any{id}, strconv.FormatInt(id, 10), []string{b, a}, err
+			}},
+		{refInbox, `SELECT id, body FROM inbox WHERE id>? ORDER BY id LIMIT ?`, []any{""},
+			func(rows *sql.Rows) ([]any, string, []string, error) {
+				var id, b string
+				err := rows.Scan(&id, &b)
+				return []any{id}, id, []string{b}, err
+			}},
+		{refArtifact, `SELECT artifact_id, version, content FROM artifact_versions WHERE (artifact_id, version) > (?, ?)
+			ORDER BY artifact_id, version LIMIT ?`, []any{"", 0},
+			func(rows *sql.Rows) ([]any, string, []string, error) {
+				var id, c string
+				var v int
+				err := rows.Scan(&id, &v, &c)
+				return []any{id, v}, artifactOwner(id, v), []string{c}, err
+			}},
+	} {
+		after := t.after
+		for {
+			rows, err := tx.Query(t.q, append(after, backfillPage)...)
+			if err != nil {
+				return n, err
+			}
+			type found struct {
+				owner  string
+				tokens []string
+			}
+			var refs []found
+			read := 0
+			for rows.Next() {
+				key, owner, texts, err := t.scan(rows)
+				if err != nil {
+					rows.Close()
+					return n, err
+				}
+				read, after = read+1, key
+				if tokens := blobTokens(texts...); len(tokens) > 0 {
+					refs = append(refs, found{owner, tokens})
+				}
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return n, err
+			}
+			for _, r := range refs {
+				if err := addRefs(tx, t.src, r.owner, r.tokens); err != nil {
+					return n, err
+				}
+				n += int64(len(r.tokens))
+			}
+			if read < backfillPage {
+				break
+			}
 		}
 	}
-	rows.Close()
-	_, err = tx.Exec(`DELETE FROM uploads WHERE thread_id IN `+in, args...)
-	return shas, err
+	return n, nil
 }
+
+const backfillPage = 1000
 
 // GrantUpload lets a chat's runner fetch a file another chat of the project holds: one
 // agent handing the user's file on with a task or message (core: handFiles).

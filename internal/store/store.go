@@ -16,6 +16,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -113,7 +114,10 @@ CREATE TABLE IF NOT EXISTS removed_machines(
   token_hash TEXT PRIMARY KEY, id TEXT NOT NULL, name TEXT NOT NULL, removed INTEGER NOT NULL);
 `
 
-// Each migration adds a column; its optional follow-up runs once, when the column is new.
+// Each migration adds a column or a table (add fails once it's applied: a duplicate column, a
+// table that exists); its optional follow-up runs once, when it is new, in the same
+// transaction, and so does its fill (Go), if it has one. SchemaVersion counts them: append
+// only.
 var migrations = []struct{ add, then string }{
 	{`ALTER TABLE mailbox ADD COLUMN grant_push INTEGER NOT NULL DEFAULT 0`, ""},
 	{`ALTER TABLE mailbox ADD COLUMN grant_pr INTEGER NOT NULL DEFAULT 0`, ""},
@@ -194,6 +198,9 @@ var migrations = []struct{ add, then string }{
 	{`ALTER TABLE mailbox ADD COLUMN event_id INTEGER NOT NULL DEFAULT 0`, ""},
 	// a consult agent's state ("" for any other chat): core/consult.go
 	{`ALTER TABLE threads ADD COLUMN consult TEXT NOT NULL DEFAULT ''`, ""},
+	// the blob ids each text mentions, recorded as it's written (uploads.go): what keeps a blob
+	// is a lookup, not a scan of every transcript. The rows from before are read once.
+	{blobRefsTable, blobRefsSchema},
 }
 
 type Store struct {
@@ -356,7 +363,7 @@ func migrate(db *sql.DB, add, then string) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(add); err != nil {
-		if strings.Contains(err.Error(), "duplicate column") {
+		if msg := err.Error(); strings.Contains(msg, "duplicate column") || strings.Contains(msg, "already exists") {
 			return nil // already applied
 		}
 		return fmt.Errorf("migration %q: %w", add, err)
@@ -369,14 +376,27 @@ func migrate(db *sql.DB, add, then string) error {
 		}
 		rows, _ = r.RowsAffected()
 	}
+	fill := migrationFills[add]
+	if fill != nil {
+		n, err := fill(tx)
+		if err != nil {
+			return fmt.Errorf("migration %.80q: %w", add, err)
+		}
+		rows += n
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	// (applied now, once: what it was, how many rows its follow-up changed and how long it took)
-	if then != "" {
+	// (applied now, once: what it was, how many rows its follow-ups changed and how long it took)
+	if then != "" || fill != nil {
 		log.Printf("store: migrated: %.80s (%d rows, %s)", add, rows, time.Since(start).Round(time.Millisecond))
 	}
 	return nil
+}
+
+// migrationFills: the Go follow-ups of migrations (by their add), for what SQL can't do.
+var migrationFills = map[string]func(*sql.Tx) (int64, error){
+	blobRefsTable: backfillBlobRefs,
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -1279,20 +1299,57 @@ type Event struct {
 }
 
 func (s *Store) AppendEvent(e *Event) error {
+	return s.AppendEvents([]*Event{e})
+}
+
+// AppendEvents stores events in one transaction, in order, and sets their ids (none is
+// stored if one fails).
+func (s *Store) AppendEvents(evs []*Event) error {
+	if len(evs) == 0 {
+		return nil
+	}
+	tokens := make([][]string, len(evs))
+	for i, e := range evs {
+		tokens[i] = blobTokens(string(e.Payload))
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e.TS == 0 {
-		e.TS = now()
+	var tx execer = s.db
+	if len(evs) > 1 || len(tokens[0]) > 0 { // (one without a blob id: one statement)
+		t, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer t.Rollback()
+		tx = t
 	}
-	if len(e.Payload) == 0 {
-		e.Payload = json.RawMessage("{}")
+	for i, e := range evs {
+		if e.TS == 0 {
+			e.TS = now()
+		}
+		if len(e.Payload) == 0 {
+			e.Payload = json.RawMessage("{}")
+		}
+		res, err := tx.Exec(`INSERT INTO events(project_id,thread_id,type,payload,ts) VALUES(?,?,?,?,?)`, e.ProjectID, e.ThreadID, e.Type, string(e.Payload), e.TS)
+		if err != nil {
+			return err
+		}
+		if e.ID, err = res.LastInsertId(); err != nil {
+			return err
+		}
+		if err := addRefs(tx, refEvent, strconv.FormatInt(e.ID, 10), tokens[i]); err != nil {
+			return err
+		}
 	}
-	res, err := s.db.Exec(`INSERT INTO events(project_id,thread_id,type,payload,ts) VALUES(?,?,?,?,?)`, e.ProjectID, e.ThreadID, e.Type, string(e.Payload), e.TS)
-	if err != nil {
-		return err
+	if t, ok := tx.(*sql.Tx); ok {
+		if err := t.Commit(); err != nil {
+			for _, e := range evs {
+				e.ID = 0
+			}
+			return err
+		}
 	}
-	e.ID, err = res.LastInsertId()
-	return err
+	return nil
 }
 
 // ToolCallIDs returns the ids of a thread's newest n tool calls, oldest first (without their
@@ -1538,12 +1595,32 @@ func (s *Store) PutMail(m *Mail) error {
 	if !fromUser(m.FromThread, m.Kind) || m.PassedOn {
 		m.Grant.Ask = nil
 	}
-	res, err := s.db.Exec(`INSERT INTO mailbox(thread_id,from_thread,kind,body,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		m.ThreadID, m.FromThread, m.Kind, m.Body, m.Created, b2i(m.Grant.Push), b2i(m.Grant.PR), attachmentsJSON(m.Attachments), askJSON(m.Grant.Ask), m.RunLine, m.EventID)
+	atts := attachmentsJSON(m.Attachments)
+	tokens := blobTokens(m.Body, atts)
+	var tx execer = s.db
+	if len(tokens) > 0 { // (the message and the files it keeps, together)
+		t, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer t.Rollback()
+		tx = t
+	}
+	res, err := tx.Exec(`INSERT INTO mailbox(thread_id,from_thread,kind,body,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		m.ThreadID, m.FromThread, m.Kind, m.Body, m.Created, b2i(m.Grant.Push), b2i(m.Grant.PR), atts, askJSON(m.Grant.Ask), m.RunLine, m.EventID)
 	if err != nil {
 		return err
 	}
-	m.ID, _ = res.LastInsertId()
+	id, _ := res.LastInsertId()
+	if t, ok := tx.(*sql.Tx); ok {
+		if err := addRefs(t, refMail, strconv.FormatInt(id, 10), tokens); err != nil {
+			return err
+		}
+		if err := t.Commit(); err != nil {
+			return err
+		}
+	}
+	m.ID = id
 	return nil
 }
 
@@ -1945,9 +2022,19 @@ func (s *Store) StopMail(threadID string, keep map[int64]string, upTo int64) err
 	}
 	defer tx.Rollback()
 	for id, body := range keep {
-		if _, err := tx.Exec(`UPDATE mailbox SET kind=?, body=?, delivered=0 WHERE id=? AND thread_id=? AND delivered IN (0, ?)`,
-			NoteMail, body, id, threadID, mailInFlight); err != nil {
+		res, err := tx.Exec(`UPDATE mailbox SET kind=?, body=?, delivered=0 WHERE id=? AND thread_id=? AND delivered IN (0, ?)`,
+			NoteMail, body, id, threadID, mailInFlight)
+		if err != nil {
 			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 { // (its words changed: the blob ids they mention too)
+			var atts string
+			if err := tx.QueryRow(`SELECT attachments FROM mailbox WHERE id=?`, id).Scan(&atts); err != nil {
+				return err
+			}
+			if err := setRefs(tx, refMail, strconv.FormatInt(id, 10), body, atts); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := tx.Exec(`UPDATE mailbox SET delivered=0 WHERE thread_id=? AND delivered=? AND kind=? AND id<=?`, threadID, mailInFlight, NoteMail, upTo); err != nil {
@@ -2033,6 +2120,9 @@ func (s *Store) CreateArtifact(a *Artifact) error {
 	if _, err := tx.Exec(`INSERT INTO artifact_versions(artifact_id,version,content,author,ts,canvas) VALUES(?,?,?,?,?,?)`, a.ID, 1, a.Content, a.Author, a.Created, a.Canvas); err != nil {
 		return err
 	}
+	if err := addRefs(tx, refArtifact, artifactOwner(a.ID, 1), blobTokens(a.Content)); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -2074,6 +2164,9 @@ func (s *Store) UpdateArtifactPage(id string, baseVersion int, content, author, 
 		return nil, err
 	}
 	if _, err := tx.Exec(`INSERT INTO artifact_versions(artifact_id,version,content,author,ts,canvas) VALUES(?,?,?,?,?,?)`, a.ID, a.Version, content, author, a.Updated, canvas); err != nil {
+		return nil, err
+	}
+	if err := addRefs(tx, refArtifact, artifactOwner(a.ID, a.Version), blobTokens(content)); err != nil {
 		return nil, err
 	}
 	a.Content, a.Author, a.Canvas = content, author, canvas
@@ -2390,8 +2483,23 @@ func (s *Store) PutInbox(it *InboxItem) error {
 	defer s.mu.Unlock()
 	it.ID = NewID("ib_")
 	it.Created = now()
-	_, err := s.db.Exec(`INSERT INTO inbox(id,project_id,thread_id,kind,body,created,ask) VALUES(?,?,?,?,?,?,?)`, it.ID, it.ProjectID, it.ThreadID, it.Kind, it.Body, it.Created, string(it.Ask))
-	return err
+	tokens := blobTokens(it.Body)
+	if len(tokens) == 0 {
+		_, err := s.db.Exec(`INSERT INTO inbox(id,project_id,thread_id,kind,body,created,ask) VALUES(?,?,?,?,?,?,?)`, it.ID, it.ProjectID, it.ThreadID, it.Kind, it.Body, it.Created, string(it.Ask))
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO inbox(id,project_id,thread_id,kind,body,created,ask) VALUES(?,?,?,?,?,?,?)`, it.ID, it.ProjectID, it.ThreadID, it.Kind, it.Body, it.Created, string(it.Ask)); err != nil {
+		return err
+	}
+	if err := addRefs(tx, refInbox, it.ID, tokens); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // AnswerInbox records the answer to a pending item. check, if given, may refuse or reword

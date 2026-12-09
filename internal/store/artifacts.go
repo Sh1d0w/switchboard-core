@@ -319,32 +319,14 @@ func (s *Store) DeleteArtifacts(projectID string, ids []string) (deleted []Artif
 	if len(missing) > 0 {
 		return nil, nil, fmt.Errorf("%w: no artifact %s in this project", ErrNotFound, strings.Join(missing, ", "))
 	}
-	// blobs these artifacts mention, checked again once they're gone
-	candidates := map[string]bool{}
-	vrows, err := tx.Query(`SELECT content FROM artifact_versions WHERE artifact_id IN `+in, args...)
-	if err != nil {
-		return nil, nil, err
-	}
-	for vrows.Next() {
-		var c string
-		if vrows.Scan(&c) == nil {
-			for _, sha := range shaRefRe.FindAllString(c, -1) {
-				candidates[sha] = true
-			}
-		}
-	}
-	vrows.Close()
 	if _, err := tx.Exec(`DELETE FROM artifact_versions WHERE artifact_id IN `+in, args...); err != nil {
 		return nil, nil, err
 	}
 	if _, err := tx.Exec(`DELETE FROM artifacts WHERE id IN `+in+` AND project_id=?`, scoped...); err != nil {
 		return nil, nil, err
 	}
-	shas := make([]string, 0, len(candidates))
-	for sha := range candidates {
-		shas = append(shas, sha)
-	}
-	if orphanBlobs, err = unreferencedBlobs(tx, shas); err != nil { // (also kept: unsent uploads)
+	// (the blobs the versions mention were queued as they went; also kept: unsent uploads)
+	if orphanBlobs, err = collectOrphans(tx, nil); err != nil {
 		return nil, nil, err
 	}
 	return deleted, orphanBlobs, tx.Commit()

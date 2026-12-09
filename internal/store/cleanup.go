@@ -1,15 +1,10 @@
 package store
 
-import (
-	"regexp"
-	"strings"
-)
+import "strings"
 
 // Deleting chats and projects: everything stored about them goes, in one transaction. Usage
 // rows stay (they're what was spent). Blobs are returned for the engine to remove from disk
 // once nothing else refers to them.
-
-var shaRefRe = regexp.MustCompile(`[0-9a-f]{64}`)
 
 // DeleteThreads removes chats and all they own: transcript, mail, todos, grants, inbox
 // items, artifacts, uploads. It returns the blobs they referred to (attachments and images
@@ -27,33 +22,9 @@ func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 	}
 	defer tx.Rollback()
 	in, args := inList(ids)
-	// blobs these chats refer to (in their transcripts and artifacts), checked again after
-	// they're gone
-	candidates := map[string]bool{}
-	for _, q := range []string{
-		`SELECT payload FROM events WHERE thread_id IN ` + in + ` AND payload LIKE '%sha%'`,
-		`SELECT content FROM artifact_versions WHERE artifact_id IN (SELECT id FROM artifacts WHERE thread_id IN ` + in + `)`,
-	} {
-		rows, err := tx.Query(q, args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var p string
-			if rows.Scan(&p) == nil {
-				for _, sha := range shaRefRe.FindAllString(p, -1) {
-					candidates[sha] = true
-				}
-			}
-		}
-		rows.Close()
-	}
-	uploaded, err := forgetUploads(tx, ids) // files sent or about to be (none in a transcript yet)
-	if err != nil {
+	// (the blobs their rows referred to are queued as the rows go, and checked at the end)
+	if _, err := tx.Exec(`DELETE FROM uploads WHERE thread_id IN `+in, args...); err != nil {
 		return nil, err
-	}
-	for _, sha := range uploaded {
-		candidates[sha] = true
 	}
 	for _, q := range []string{
 		`DELETE FROM review_replies WHERE thread_id IN ` + in, // (review.go)
@@ -80,11 +51,7 @@ func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 			return nil, err
 		}
 	}
-	shas := make([]string, 0, len(candidates))
-	for sha := range candidates {
-		shas = append(shas, sha)
-	}
-	if orphanBlobs, err = unreferencedBlobs(tx, shas); err != nil {
+	if orphanBlobs, err = collectOrphans(tx, nil); err != nil {
 		return nil, err
 	}
 	return orphanBlobs, tx.Commit()
@@ -112,23 +79,6 @@ func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 		}
 	}
 	rows.Close()
-	// a file is stored once, under the project that sent it first: one other projects use
-	// stays (no longer owned by any)
-	for _, sha := range owned {
-		var one int
-		if tx.QueryRow(`SELECT 1 FROM events WHERE project_id!=? AND payload LIKE ? LIMIT 1`, id, "%"+sha+"%").Scan(&one) == nil ||
-			tx.QueryRow(`SELECT 1 FROM uploads u JOIN threads t ON t.id=u.thread_id WHERE t.project_id!=? AND u.sha=? LIMIT 1`, id, sha).Scan(&one) == nil ||
-			tx.QueryRow(`SELECT 1 FROM artifact_versions v JOIN artifacts a ON a.id=v.artifact_id WHERE a.project_id!=? AND v.content LIKE ? LIMIT 1`, id, "%"+sha+"%").Scan(&one) == nil ||
-			// a message waiting in another project's chat, or a question there
-			tx.QueryRow(`SELECT 1 FROM mailbox m JOIN threads t ON t.id=m.thread_id WHERE t.project_id!=? AND (m.body LIKE ? OR m.attachments LIKE ?) LIMIT 1`, id, "%"+sha+"%", "%"+sha+"%").Scan(&one) == nil ||
-			tx.QueryRow(`SELECT 1 FROM inbox WHERE project_id!=? AND body LIKE ? LIMIT 1`, id, "%"+sha+"%").Scan(&one) == nil {
-			if _, err := tx.Exec(`UPDATE blobs SET project_id='' WHERE sha=?`, sha); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		blobs = append(blobs, sha)
-	}
 	for _, q := range []string{
 		// chats made after the caller listed them (whose own rows DeleteThreads didn't see)
 		`DELETE FROM mailbox WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
@@ -142,7 +92,6 @@ func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 		`DELETE FROM inbox WHERE project_id=?`,
 		`DELETE FROM artifact_versions WHERE artifact_id IN (SELECT id FROM artifacts WHERE project_id=?)`,
 		`DELETE FROM artifacts WHERE project_id=?`,
-		`DELETE FROM blobs WHERE project_id=?`,
 		`DELETE FROM secrets WHERE project_id=?`,
 		`DELETE FROM mcp_calls WHERE project_id=?`, // connected tools (mcp.go), with its own servers
 		`DELETE FROM pull_requests WHERE project_id=?`,
@@ -164,6 +113,15 @@ func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 	}
 	// embeddings no project's memory uses any more
 	if _, err := tx.Exec(`DELETE FROM memory_vectors WHERE hash NOT IN (SELECT hash FROM memory_fts)`); err != nil {
+		return nil, err
+	}
+	// its files, and those its rows referred to, go unless something left refers to them; a
+	// file is stored once, under the project that sent it first: one other projects use stays
+	// (no longer owned by any)
+	if blobs, err = collectOrphans(tx, owned); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`UPDATE blobs SET project_id='' WHERE project_id=?`, id); err != nil {
 		return nil, err
 	}
 	return blobs, tx.Commit()
