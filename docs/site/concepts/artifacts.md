@@ -289,13 +289,17 @@ the server and only its answer was lost. Esc again leaves comment mode, and
 once more closes the view. The agent revises the canvas and keeps the numbers, so the pins stay on
 the same parts in the next version.
 
-**To another agent.** Type `@` in the comment to pick one of the project's agents (the chat
-that made the canvas comes first, marked "made this"; typing after the `@` filters them, Enter
-or a click puts it in, Esc closes the list): the comment then goes to that agent instead, and
-the pop-up says "to" it. It gets the same message, your `@` included, and acts on it: it revises
-the canvas (even one another chat made) or does the work you asked for. One agent per comment:
-with two, or one that has been archived since you picked it, the pop-up says why and nothing is
-sent. A model can't be mentioned here; to bring one in, mention it in a chat.
+**Bring in a model with @.** Type `@` in the comment and pick a model, just as in a chat's
+composer ([Mention a model with @](../how-to/agent-model.md#pick-the-exact-model-with-)): the same
+list, by account, filtered as you type, Enter or a click puts it in, Esc closes the list. The
+comment still goes to the canvas's chat, and that chat does what it does with a mention: an
+agent's chat (or a plain chat) asks that model as a [consult agent](consult-agents.md), which
+works alongside it in the same workspace and reports back; in the coordinator's chat it starts an
+agent on that model. *"@Gemini 3 Pro the spacing here feels off, have a look"* on a part asks
+Gemini while the canvas's agent keeps its own model. One model per comment outside the
+coordinator. If a model you mentioned has been removed since, its name is underlined in red and
+the pop-up asks you to replace it before sending. Without an `@`, a comment goes exactly as
+before.
 
 A comment is about the version you picked its part on: if a new version arrives (or you step to
 another one) while the pop-up is open, the comment still says that version (and the part's name
@@ -325,7 +329,7 @@ A canvas made before this (the skill's old template, or any canvas an older serv
 opened somewhere without the app, keeps its own Feedback panel: notes per region, and a block of
 text to copy into the chat.
 
-<!-- source: Sh1d0w/switchboard:src/ArtifactPanel.qml (bridge, partLabel, pageGone, page, target, commentAgents, sendTarget, openComposer, sendComment); Sh1d0w/switchboard:src/CanvasComposer.qml (agentToken, agentRows, choose); internal/core/pages/canvas.js, canvas-bar.html, canvas.css; internal/core/skills/design-canvas.md; internal/core/prompts/common.md ("Canvas comments"); switchboard-android feature/artifacts/CanvasBridge.kt, CanvasAgents.kt, CanvasComposer.kt, ArtifactViewer.kt -->
+<!-- source: Sh1d0w/switchboard:src/ArtifactPanel.qml (bridge, partLabel, pageGone, page, target, openComposer, sendComment); Sh1d0w/switchboard:src/CanvasComposer.qml (payload, goneMention); Sh1d0w/switchboard:src/MentionPicker.qml; internal/core/pages/canvas.js, canvas-bar.html, canvas.css; internal/core/skills/design-canvas.md; internal/core/prompts/common.md ("Canvas comments"); switchboard-android feature/artifacts/CanvasBridge.kt, CanvasComposer.kt, ArtifactViewer.kt, core/ui/MentionPicker.kt -->
 
 ## The Artifacts browser
 
