@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -248,8 +249,10 @@ func setRefs(tx *sql.Tx, src, owner string, texts ...string) error {
 
 // collectOrphans is the one check before a blob goes: of the ids deletes queued (blob_unref)
 // and those given, it removes the blob rows nothing refers to any more (no upload to any
-// chat, no reference) and returns them, for the caller to remove their files
-// (Engine.removeBlobs). Ids that aren't blobs are skipped. The queue is emptied.
+// chat, no reference, not a document's preview) and returns them, for the caller to remove
+// their files (Engine.removeBlobs). A document that goes takes its preview row, and its
+// preview's PDF is checked in turn (previews.go). Ids that aren't blobs are skipped. The queue
+// is emptied.
 func collectOrphans(tx *sql.Tx, extra []string) ([]string, error) {
 	cand := map[string]bool{}
 	for _, sha := range extra {
@@ -282,14 +285,28 @@ func collectOrphans(tx *sql.Tx, extra []string) ([]string, error) {
 	}
 	slices.Sort(shas)
 	var out []string
-	for _, sha := range shas {
+	gone := map[string]bool{}
+	for len(shas) > 0 {
+		sha := shas[0]
+		shas = shas[1:]
+		// (a document's preview keeps its PDF; a PDF's own preview row, itself, doesn't keep it)
 		res, err := tx.Exec(`DELETE FROM blobs WHERE sha=?1
-			AND NOT EXISTS(SELECT 1 FROM uploads WHERE sha=?1) AND NOT EXISTS(SELECT 1 FROM blob_refs WHERE sha=?1)`, sha)
+			AND NOT EXISTS(SELECT 1 FROM uploads WHERE sha=?1) AND NOT EXISTS(SELECT 1 FROM blob_refs WHERE sha=?1)
+			AND NOT EXISTS(SELECT 1 FROM blob_previews WHERE preview_sha=?1 AND sha!=?1)`, sha)
 		if err != nil {
 			return nil, err
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			out = append(out, sha)
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue
+		}
+		out, gone[sha] = append(out, sha), true
+		// a document gone takes its preview with it: its PDF is checked (again) in turn
+		var pdf string
+		if err := tx.QueryRow(`DELETE FROM blob_previews WHERE sha=? RETURNING preview_sha`, sha).Scan(&pdf); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if pdf != "" && pdf != sha && ValidBlobSHA(pdf) && !gone[pdf] {
+			shas = append(shas, pdf)
 		}
 	}
 	return out, nil

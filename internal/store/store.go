@@ -207,6 +207,9 @@ var migrations = []struct{ add, then string }{
 	// without reading the content)
 	{`ALTER TABLE artifacts ADD COLUMN size INTEGER NOT NULL DEFAULT 0`,
 		`UPDATE artifacts SET size = COALESCE((SELECT length(CAST(v.content AS BLOB)) FROM artifact_versions v WHERE v.artifact_id = artifacts.id AND v.version = artifacts.version), 0)`},
+	// documents' previews: the PDF the apps draw a .docx, .pptx or .pdf's pages from
+	// (previews.go, core/previews.go)
+	{blobPreviewsTable, blobPreviewsIndex},
 }
 
 type Store struct {
@@ -1636,6 +1639,9 @@ type Attachment struct {
 	Size int64  `json:"size"`
 	W    int    `json:"w,omitempty"` // an image's size in pixels, for the apps to make room before it loads
 	H    int    `json:"h,omitempty"`
+	// a document's preview as it was when the message was sent (the server's; ignored in a
+	// client's refs): the apps draw its pages from it (previews.go)
+	Preview *Preview `json:"preview,omitempty"`
 }
 
 func attachmentsJSON(a []Attachment) string {
