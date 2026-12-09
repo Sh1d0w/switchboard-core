@@ -61,7 +61,7 @@ a development build.
 | "from before Switchboard's releases" | The server runs a build from before the single binary (`0.1.0.r…`) | Update it once on its computer: run `swbctl setup server` for it again (or [By hand](#by-hand)). After that, the app updates it. |
 | "The server is newer than this app: everything works" (a muted line) | The server speaks a newer API level than the app, inside the range it still serves | Nothing to do; an app update brings what's new. |
 | **This app is too old for this server** (covers the window) | The server no longer serves the app's API level (it answers 426) | Update the app (its README: pull, install again). |
-| **This server is too old for this app** (covers the window) | The server is below the oldest level the app works with | **Update server** when it can take one; otherwise update it on its computer. |
+| **This server is too old for this app** (covers the window) | The server is below the oldest level the app works with | **Update server** when the app could offer it anyway: the server runs a release below the pin and is `updatable`, neither the server's version nor the pin is a development build, the server's version can be ordered (not `0.1.0.r…`), and the pin has hashes. Otherwise update it on its computer. |
 
 When the server refuses an update, the app says why in its own words, by the refusal's `code`
 ([Refusal codes](../reference/rest-api.md#server-update-and-restart); by its words for a server

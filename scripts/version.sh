@@ -38,7 +38,7 @@ git rev-parse --git-dir >/dev/null 2>&1 || fail "git can't read this checkout (n
 [ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ] || fail "$(pwd) is not a git checkout of its own (it sits inside $(git rev-parse --show-toplevel))"
 [ "$(git rev-parse --is-shallow-repository)" = false ] || fail "this is a shallow clone, so the commit count would be wrong: run git fetch --unshallow"
 # .dirty: anything not committed, untracked files too (an untracked .go file is built in);
-# ignored files (bin/, dist/) don't count. (Before 0.2.0 untracked files didn't count.)
+# ignored files (bin/, dist/) don't count. (Before 1.0.0 untracked files didn't count.)
 dirty=
 [ -z "$(git status --porcelain)" ] || dirty=.dirty
 
