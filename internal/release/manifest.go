@@ -39,7 +39,6 @@ type Asset struct {
 const (
 	ManifestName  = "manifest.json"
 	SignatureName = "manifest.json.sig"
-	FixturesName  = "contract-fixtures.tar.gz"
 )
 
 // Arches are the CPUs a release is built for. Linux only: the server and its machines run

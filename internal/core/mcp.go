@@ -261,7 +261,6 @@ func (t mcpTool) oneLiner() string {
 
 // ---------- servers ----------
 
-var mcpSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,23}$`)
 var mcpHeaderNameRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
 // McpServerView is a server as the apps see it: never a secret.

@@ -6,7 +6,6 @@ package backup
 
 import (
 	"bufio"
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
@@ -303,6 +302,3 @@ func (d *decReader) next() error {
 
 // Equal compares two keys in constant time.
 func Equal(a, b []byte) bool { return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1 }
-
-// Sniff reports whether b starts like a Switchboard backup.
-func Sniff(b []byte) bool { return bytes.HasPrefix(b, []byte(magic)) }

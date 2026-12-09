@@ -270,12 +270,6 @@ func (e *Engine) freeConnName(base string) (string, error) {
 	return "", errors.New("no free connection name: choose another one")
 }
 
-// CheckConnName reports whether name is acceptable for connection id (empty: a new one).
-func (e *Engine) CheckConnName(name, id string) error {
-	_, err := e.checkConnNameLocked(name, id)
-	return err
-}
-
 // checkConnNameLocked is checkConnName under connNames (for checks before a network call).
 func (e *Engine) checkConnNameLocked(name, except string) (string, error) {
 	connNames.Lock()

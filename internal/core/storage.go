@@ -200,8 +200,6 @@ func newSizer(deadline time.Time, dataDir, cleaner string) *sizer {
 	return z
 }
 
-var errOutOfTime = errors.New("out of time")
-
 // maxLinks bounds the hard-link map of one walk: past it, a multi-linked file counts each
 // time it's met (rare: hard links in a workspace are git's packs and some caches').
 const maxLinks = 200_000
