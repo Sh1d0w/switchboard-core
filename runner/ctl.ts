@@ -1,4 +1,4 @@
-// Client for the chat's control socket (/sb/sock/ctl.sock), served by switchboardd.
+// Client for the chat's control socket (/sb/sock/ctl.sock), served by the server (swbctl serve).
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -53,7 +53,7 @@ export function ctl(method: string, path: string, body?: unknown, signal?: Abort
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// Files the user sent with a message, as switchboardd hands them over with it.
+// Files the user sent with a message, as the server hands them over with it.
 export interface PromptFile {
   sha: string;
   path: string;

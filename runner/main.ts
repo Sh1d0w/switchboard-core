@@ -1,5 +1,5 @@
 // sb-runner: runs inside each chat container. It hosts one agent harness (OpenCode over
-// ACP), turns its updates into Switchboard events, and takes work from switchboardd
+// ACP), turns its updates into Switchboard events, and takes work from the server (swbctl serve)
 // over the chat's control socket. The container has no network; the runner exposes the
 // gateway and egress sockets on 127.0.0.1 so ordinary tools can use them.
 import { spawn, type ChildProcess } from "node:child_process";
