@@ -1,7 +1,7 @@
 ---
 title: PDF, Word and PowerPoint files
 description: Ask an agent to read, change or make PDF, Word (.docx) and PowerPoint (.pptx) files; what it can do, how it checks the pages before sending them, and what it can't do yet.
-sidebar_position: 7
+sidebar_position: 7.6
 tags: [how-to, documents, agents]
 ---
 
@@ -47,8 +47,8 @@ the agent attaches it again on purpose. A document with a password is sent witho
 agent whose model can't see pictures gets the checks without the sheet.
 
 **Files from elsewhere.** A document you attach is opened inside the chat's container, like
-everything else the agent does. LibreOffice runs there without macros and without following links
-out of the document, with a limit on its memory and time, and a file that unpacks to more than
+everything else the agent does. LibreOffice runs there with its own settings for each run (run no
+macros, follow no links out of the document), with a limit on its memory and time, and a file that unpacks to more than
 1 GB isn't opened at all.
 
 <!-- source: internal/core/skills/documents.md; runner/bin/sbdoc; runner/document.ts; images/base/Dockerfile -->
