@@ -734,3 +734,53 @@ func TestTurnEndQuestionNoteOverCtl(t *testing.T) {
 		t.Error("archived after the note's turn")
 	}
 }
+
+// The user writes in a chat whose approval (a push, a pull request) still waits for their
+// click: the message approves nothing, and the chat is told so with it, by the card's id.
+func TestPendingApprovalReminder(t *testing.T) {
+	d := newDoneTree(t)
+	e := d.e
+	put := func(th *store.Thread, body string) *store.InboxItem {
+		t.Helper()
+		it := &store.InboxItem{ProjectID: th.ProjectID, ThreadID: th.ID, Kind: "approval", Body: body}
+		if err := e.st.PutInbox(it); err != nil {
+			t.Fatal(err)
+		}
+		return it
+	}
+	push := put(d.helper, `{"action":"push_branch","repo":"app","key":"ap_1","commit":"1f96b67aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","chat_branch":"sb/x"}`)
+	pr := put(d.helper, `{"action":"open_pull_request","repo":"app","key":"ap_2","commit":"1f96b67aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"Add tax()"}`)
+	other := put(d.sibl, `{"action":"push_branch","repo":"app","key":"ap_3"}`)
+	answered := put(d.helper, `{"action":"skill_save","name":"x"}`)
+	if _, err := e.st.AnswerInbox(answered.ID, "deny"); err != nil {
+		t.Fatal(err)
+	}
+	q := ask(t, e, d.helper, "Postgres?")
+	got := e.formatMail([]store.Mail{{ThreadID: d.helper.ID, Kind: "user", Body: "yes"}}, nil)
+	for _, want := range []string{
+		"Your push in app, commit 1f96b67aaaaa still waits for the user's click on its card (" + push.ID + ")",
+		"Your pull request in app, commit 1f96b67aaaaa still waits for the user's click on its card (" + pr.ID + ")",
+		"A message in the chat never approves it", "don't ask for it again", q,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, other.ID) || strings.Contains(got, answered.ID) {
+		t.Errorf("another chat's approval, or an answered one:\n%s", got)
+	}
+	// in what wait_for_messages returns too; not with an agent's message
+	if got := e.waitResult(d.helper, []store.Mail{{ThreadID: d.helper.ID, Kind: "user", Body: "yes"}}); !strings.Contains(got, push.ID) {
+		t.Errorf("wait_for_messages: %q", got)
+	}
+	if got := e.formatMail([]store.Mail{{ThreadID: d.helper.ID, FromThread: d.main.ID, Kind: "agent", Body: "yes"}}, nil); strings.Contains(got, push.ID) {
+		t.Errorf("with an agent's message: %q", got)
+	}
+	// answered on its card: no longer named
+	if _, err := e.st.AnswerInbox(push.ID, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.formatMail([]store.Mail{{ThreadID: d.helper.ID, Kind: "user", Body: "thanks"}}, nil); strings.Contains(got, push.ID) || !strings.Contains(got, pr.ID) {
+		t.Errorf("after the click: %q", got)
+	}
+}

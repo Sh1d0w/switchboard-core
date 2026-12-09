@@ -163,6 +163,50 @@ func (e *Engine) openQuestionNote(threadID string) string {
 	return strings.Join(lines, "\n")
 }
 
+// pendingApprovalNote reminds a chat, when the user writes to it, of its approvals still
+// waiting for the user's click (a push, a pull request, a tool call…): a message in the chat
+// never approves one. A small model took the user's "yes" in the chat for the approval, asked
+// again (a second card) and went on as if it had been given.
+func (e *Engine) pendingApprovalNote(threadID string) string {
+	if threadID == "" {
+		return ""
+	}
+	all, _ := e.st.Inbox(true) // (newest first)
+	var lines []string
+	n := 0
+	for i := len(all) - 1; i >= 0; i-- {
+		it := &all[i]
+		if it.Kind != "approval" || it.ThreadID != threadID {
+			continue
+		}
+		if n++; n > maxQuestionNotes {
+			continue
+		}
+		var a struct{ Action, Repo, Branch, Commit string }
+		_ = json.Unmarshal([]byte(it.Body), &a) // (other approvals' bodies have other fields: the action is enough)
+		what := "an approval you asked for"
+		switch a.Action {
+		case "push_branch":
+			what = "your push"
+		case "open_pull_request":
+			what = "your pull request"
+		}
+		if (a.Action == "push_branch" || a.Action == "open_pull_request") && a.Repo != "" {
+			what += " in " + a.Repo
+			if len(a.Commit) >= 12 {
+				what += ", commit " + a.Commit[:12]
+			}
+		}
+		lines = append(lines, fmt.Sprintf("[Switchboard] %s still waits for the user's click on its card (%s): nothing went out. A message in the chat never approves it, whatever it says: "+
+			"don't ask for it again (no second card) and don't act as if it were approved. If this message reads like an approval, tell the user in one line to answer on the card.",
+			strings.ToUpper(what[:1])+what[1:], it.ID))
+	}
+	if n > maxQuestionNotes {
+		lines = append(lines, fmt.Sprintf("[Switchboard] …and %d more approvals waiting.", n-maxQuestionNotes))
+	}
+	return strings.Join(lines, "\n")
+}
+
 // questionsLeftOpen: the turn that read the user's message ends with questions still open
 // that were asked before that message, and the message may have answered them. The note
 // under the message says to close such a question, but a model can answer the user and

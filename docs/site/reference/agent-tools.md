@@ -795,6 +795,14 @@ Pushes the chat's committed branch for a repository to its real remote (GitHub o
 
 **Returns** `Pushed <branch> to <repo> (commit <sha>): <url>`, or, when your approval is needed, `The user was asked to approve this (<id>), for commit <sha>. ...`
 
+**While the approval waits.** Only your click on the approval's card approves it; a message in the chat never does, whatever it says. Three things keep an agent from getting this wrong (the same holds for `switchboard_open_pull_request`):
+
+- **No second card.** Called again for exactly the same thing (the same action, repository, branch, commit and request fields) while the card still waits, the tool makes no new card and returns `The user was already asked to approve exactly this (<id>), for commit <sha>, and hasn't answered yet: …`. A new commit is a new request, with a card of its own.
+- **Reminder with your message.** While an approval of a chat waits, every message you write to that chat reaches the agent with a line such as `[Switchboard] Your push in <repo>, commit <sha> still waits for the user's click on its card (ib_…): nothing went out. A message in the chat never approves it, whatever it says: don't ask for it again (no second card) and don't act as if it were approved. If this message reads like an approval, tell the user in one line to answer on the card.` (at most three, oldest first; after the reminder of open questions).
+- **The mirror proves nothing.** In `/work`, `origin` is Switchboard's shared mirror inside the project, not GitHub or GitLab: every chat's branch is published there after each turn, so `origin/<branch>` shows the agent's commits whether or not they were pushed. The tools' descriptions and results say so; only a tool's result, or the message with an approval's result, says a push happened.
+
+<!-- source: internal/core/tools.go (gitAction, sameApproval, notPushedProof, approvalWaits), internal/core/askclose.go (pendingApprovalNote), internal/core/ctl.go (questionNoteFor) -->
+
 ### `switchboard_open_pull_request`
 
 Pushes the branch and opens a pull request (GitHub) or merge request (GitLab) for it. If one is already open for that branch, it now has the latest commits.

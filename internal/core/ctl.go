@@ -704,7 +704,11 @@ func (e *Engine) recallNoteFor(mails []store.Mail) string {
 func (e *Engine) questionNoteFor(mails []store.Mail) string {
 	for _, m := range mails {
 		if m.Kind == "user" || m.Kind == store.RelayMail {
-			if note := e.openQuestionNote(m.ThreadID); note != "" {
+			note := e.openQuestionNote(m.ThreadID)
+			if m.Kind == "user" { // (their own words in this chat; a relay is the user writing in an agent's chat)
+				note = joinNotes(note, e.pendingApprovalNote(m.ThreadID))
+			}
+			if note != "" {
 				return "\n\n" + note
 			}
 			break
