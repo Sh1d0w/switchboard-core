@@ -69,7 +69,7 @@ Plain Ed25519. The private key (PEM, PKCS#8) is the repository secret `SB_RELEAS
 
 There are two keys from the first release on. **Current** signs, and is in the secret. **Next** is kept offline only. Its public key is listed in `keys.go`, and every copy in the field accepts a release it signed, so the key can take over in one release, when the current one is rotated out or leaks, with nothing to do by hand. It signs nothing until then: `release sign` refuses it, and `release.yml` checks the signing key is the current one. **Accepted risk:** whoever steals the offline next key can sign releases that every copy accepts; that is why it stays offline (encrypted storage, never in a secret or a session), and it exists for exactly this. A retired key carries the highest version it signed (`{"retired", "<key>", "0.4.2"}`): a release above that signed with it is refused, so a retired key that leaks later can't vouch for anything new.
 
-This private repository's plan has no environment protection, so the key is a plain repository secret, and that is weaker than it looks. `release.yml`'s checks (manual dispatch, `main` only, the key in one step) prevent accidents, not abuse. Any workflow run on any branch can read a repository secret, so anyone, or any agent, who can push a branch here could read the key with a workflow of their own. Keep write access to this repo to yourself. When the repo goes public, or the plan allows it, move the secret into an environment `release` with a required reviewer and `main` as its only branch.
+The repository is public now. The key is still a plain repository secret, and that is weaker than it looks. `release.yml`'s checks (manual dispatch, `main` only, the key in one step) prevent accidents, not abuse. Any workflow run on any branch can read a repository secret, so anyone, or any agent, who can push a branch here could read the key with a workflow of their own. Keep write access to this repo to yourself. The key should move into an environment `release` with a required reviewer and `main` as its only branch, which public repositories can have; until that is done, it is a repository secret as described here.
 
 ### Generating the keys (once, on your own computer)
 
@@ -113,8 +113,10 @@ Use a `docs/release.pub` you trust: the one in your own checkout, at a commit yo
 
 ```sh
 V=1.0.0 REPO=~/src/switchboard-core   # your reviewed checkout
-gh release download v$V -R Sh1d0w/switchboard-core -D ~/swb-$V -p 'swbctl-linux-amd64' -p 'manifest.json*'
-cd ~/swb-$V
+mkdir -p ~/swb-$V && cd ~/swb-$V
+for f in swbctl-linux-amd64 manifest.json manifest.json.sig; do
+  curl -fLO "https://github.com/Sh1d0w/switchboard-core/releases/download/v$V/$f"
+done
 base64 -d manifest.json.sig > sig.bin
 openssl pkeyutl -verify -pubin -inkey "$REPO/docs/release.pub" -rawin -in manifest.json -sigfile sig.bin
 #   → Signature Verified Successfully
@@ -178,7 +180,7 @@ Re-running is safe. "Re-run all jobs" and "Re-run failed jobs" both build the sa
 The release steps can be run end to end without GitHub and without the real key, with a throwaway key that is created and deleted in a temporary folder. This is how the release steps were checked before the first release. Two settings exist for it only:
 
 - `-ldflags "-X <module>/internal/release.testKey=<raw public key, base64>"` builds a swbctl that also trusts that key, listed as `"status": "test"` in `version --json`. `-X <module>/internal/release.testNextKey=<base64>` adds one of status `next`, to rehearse a release signed with the next key. Both are marked `"dry_run": true` there, and `release.yml` refuses a binary that lists either.
-- `SB_RELEASE_TEST_URL=http://127.0.0.1:PORT` makes `release fetch`, `self-update` and `server update` download from a local server instead of GitHub. That server must use GitHub's paths: `/<owner>/<repo>/releases/download/v<V>/<file>`, `/<owner>/<repo>/releases/latest/download/<file>`, and the API under `/api` (`/api/repos/<owner>/<repo>/releases/tags/v<V>`, `…/releases/latest`, and the asset URLs those name). It must be on this computer (`127.0.0.1`, `::1` or `localhost`; anything else is refused), it gets no token at all (so it serves the public paths, as for a public repository), may answer over plain http, and swbctl says on stderr that a test setting is in use. Signatures are checked as always.
+- `SB_RELEASE_TEST_URL=http://127.0.0.1:PORT` makes `release fetch`, `self-update` and `server update` download from a local server instead of GitHub. That server must use GitHub's public release paths: `/<owner>/<repo>/releases/download/v<V>/<file>` and `/<owner>/<repo>/releases/latest/download/<file>` (either may redirect). It must be on this computer (`127.0.0.1`, `::1` or `localhost`; anything else is refused), may answer over plain http, and swbctl says on stderr that a test setting is in use. Nothing sends a token to it or to GitHub. Signatures are checked as always.
 
 ```sh
 REPO=~/src/switchboard-core   # your checkout
@@ -200,7 +202,9 @@ cd / && rm -r "$T"   # the throwaway key goes with it
 
 Point `XDG_CACHE_HOME` at a temporary folder too, so test releases never land in your real release cache, and `SB_ADDR` at a scratch server, never yours.
 
-## Before the repo goes public
+## Since the repo went public
+
+The repository is public since 2026-12-09, so its releases download without a token or sign-in. What going public asked for, and what is still open:
 
 - Run gitleaks over the whole repo: `ci.yml`'s "Secret scan" job runs it on every CI run, with the known fake test secrets in `.gitleaksignore`. Run a privacy grep for the tailnet name, the servers' IPs and home paths: `git grep -nE '\.ts\.net|([0-9]{1,3}\.){3}[0-9]{1,3}|/home/[a-z]|/root/'`. Findings are fixed, or the user decides.
-- Move `SB_RELEASE_KEY` into a protected environment, and add `actions/attest-build-provenance` to the release job.
+- Move `SB_RELEASE_KEY` into an environment `release` with a required reviewer ("The signing key", above), and add `actions/attest-build-provenance` to the release job.

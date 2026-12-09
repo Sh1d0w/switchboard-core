@@ -1731,11 +1731,10 @@ used otherwise.
   trust, and prints one line, the signature in base64. It never prints the key.
 - **`self-update`** and **`server update`**: see [Update the server and app](../how-to/update.md).
 
-**Downloads** come from GitHub's releases of `Sh1d0w/switchboard-core`: first the public
-address without a token, then, while the repository is private, the GitHub API with a token:
-`SB_GITHUB_TOKEN`, else `GH_TOKEN`, else `gh auth token` when `gh` is installed. The token is
-sent to the GitHub API only (the download it redirects to is fetched without it), and never to
-a server or a log. Redirects must stay on https, and a download that sends nothing for 60
+**Downloads** come from GitHub's releases of `Sh1d0w/switchboard-core`, which is public: each
+file from its public address (`https://github.com/Sh1d0w/switchboard-core/releases/download/v<V>/<file>`,
+or `…/releases/latest/download/<file>`), with no token, sign-in or other credential; swbctl
+reads no GitHub token and runs no `gh`. Redirects must stay on https, and a download that sends nothing for 60
 seconds is given up. A download is kept private (`0600`) until it matches the signed manifest;
 what an interrupted one leaves in the cache is removed after an hour.
 
@@ -1750,7 +1749,7 @@ stderr. `--schema N` other than 1 exits 2.
 | Error | Meaning |
 |---|---|
 | `this swbctl has no release key built in …` | a build from before the release keys exist (the placeholder): it can't verify anything, so it refuses |
-| `… has no public manifest.json (the repository is private …)` | no token: set `SB_GITHUB_TOKEN` or `GH_TOKEN`, run `gh auth login`, or use `--from DIR` |
+| `release 9.9.9 of Sh1d0w/switchboard-core has no manifest.json (HTTP 404: no such release, or no such file in it; the releases are at https://github.com/Sh1d0w/switchboard-core/releases): name another version, or download the release's files yourself and pass --from DIR` | there is no such release (or no such file in it, such as a binary for another CPU): pick a version from the releases page, or use `--from DIR` |
 | `the release's signature doesn't verify …` | changed files, or another key |
 | `… doesn't match the signed manifest …` | a download that isn't the release's file: not kept |
 | `this swbctl is a development build (…), which has no release` | pass `--version`/`--to` |

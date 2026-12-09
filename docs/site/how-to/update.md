@@ -101,9 +101,9 @@ It downloads the release's `swbctl` for the server's CPU (`arch` in `whoami`), c
 against the signed release manifest, uploads it with the manifest and signature, asks the
 server to install it, and waits until `/health` reports the new version. With no `--to`, or
 `--to latest`, it never installs an older version than the server has. `--json` prints NDJSON
-events (`hello`, `progress`, `result`, then `done` or `error`). While the repository is private
-it needs a GitHub token that can read it: `SB_GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth login`;
-`--from DIR` takes the release's files from a folder instead.
+events (`hello`, `progress`, `result`, then `done` or `error`). It downloads from the release's
+public URLs, with no token or sign-in; `--from DIR` takes the release's files from a folder
+instead.
 
 **Only a development server you started with `-allow-unsigned-updates` takes any build.** A
 server whose version has the development shape (`1.0.1-dev.5+g…`, `1.0.0-rc.1.dev.3+g…`, or

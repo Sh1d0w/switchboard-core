@@ -95,19 +95,20 @@ More: [Projects, the coordinator and agents](docs/site/concepts/projects-and-age
 
 Releases are published on the repository's [Releases page](https://github.com/Sh1d0w/switchboard-core/releases). The first is **v1.0.0**, after its release candidate **v1.0.0-rc.1**. Each release has `swbctl-linux-amd64` and `swbctl-linux-arm64` (static binaries), and a `manifest.json` signed with the project's release key (`manifest.json.sig`).
 
-While the repository is private, download with the [GitHub CLI](https://cli.github.com), signed in to an account that can read it:
-
-```sh
-gh release download -R Sh1d0w/switchboard-core -p 'swbctl-linux-amd64' -p 'manifest.json*'               # the latest release
-gh release download v1.0.0-rc.1 -R Sh1d0w/switchboard-core -p 'swbctl-linux-amd64' -p 'manifest.json*'   # a release candidate, by its tag
-```
-
-"Latest" skips pre-releases, so until v1.0.0 is out, name the release candidate's tag. Once the repository is public, `curl` works too:
+Download them from the release's public URLs, no account needed:
 
 ```sh
 curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/swbctl-linux-amd64
 curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/manifest.json
 curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/manifest.json.sig
+```
+
+"Latest" skips pre-releases, so until v1.0.0 is out, name the release candidate's tag:
+
+```sh
+for f in swbctl-linux-amd64 manifest.json manifest.json.sig; do
+  curl -fLO "https://github.com/Sh1d0w/switchboard-core/releases/download/v1.0.0-rc.1/$f"
+done
 ```
 
 ### 2. Check its signature
@@ -250,7 +251,7 @@ swbctl self-update --to 1.0.0-rc.2     # or a release candidate, by its version
 swbctl server update                   # put this swbctl's release on the running server and restart it
 ```
 
-The server checks the signature again before it swaps the new build in, and keeps the build before it to go back to. **Machines follow on their own:** a machine whose build differs from the server's downloads the server's binary, checks its signature and restarts into it. While the repository is private, `self-update` and `release fetch` download with a token: `SB_GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token` (sent to GitHub's API only). Details: [Update the server and app](docs/site/how-to/update.md) · [Releasing, signing and rotating the key](docs/RELEASING.md).
+The server checks the signature again before it swaps the new build in, and keeps the build before it to go back to. **Machines follow on their own:** a machine whose build differs from the server's downloads the server's binary, checks its signature and restarts into it. `self-update`, `server update` and `release fetch` download from the release's public URLs, with no token or sign-in (`--from DIR` takes the files from a folder instead). Details: [Update the server and app](docs/site/how-to/update.md) · [Releasing, signing and rotating the key](docs/RELEASING.md).
 
 ## The API and the client contract
 

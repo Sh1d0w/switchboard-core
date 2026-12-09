@@ -17,8 +17,6 @@ for you, on a server over SSH or on this computer.
   `qt6-declarative`, `qt6-multimedia`, `qt6-wayland`, `qt6-webengine`; QtPdf, which draws
   documents' pages, comes with `qt6-webengine` on Arch); building it needs
   `gcc` and `make` (no Go: the app doesn't carry the server, it downloads `swbctl`, below).
-  `github-cli` (`gh`) is optional: it lets the app download Switchboard's tools while the
-  repository is private.
 - **For the control plane:** Linux with systemd, on x86-64 (amd64) or arm64. The setup
   installs what's missing: git, Docker, Docker access for your user, Tailscale (when that's
   the network you pick), and "lingering" so the service keeps running after you log out.
@@ -46,11 +44,9 @@ CPU's SHA-256, built into the app).
 
 **Getting Switchboard's tools.** The first time the app needs `swbctl` (setting up a server or
 this computer, or updating a server), it shows one more step, **Getting Switchboard's tools**,
-and gets that release once: from the release's public download on GitHub; while Switchboard's
-repository is private, through GitHub's API with your token (`SB_GITHUB_TOKEN`, else
-`GH_TOKEN`, else what `gh auth token` prints, so `gh auth login` once is enough; the token goes
-to `api.github.com` only); or, when neither works, **Choose a file…**: a `swbctl-linux-amd64`
-(or `-arm64`) you downloaded yourself. Whatever the way, the file must have the pinned SHA-256
+and gets that release once: from the release's public download on GitHub, with no account,
+token or sign-in; or, when that doesn't work (no internet on this computer, say), **Choose a
+file…**: a `swbctl-linux-amd64` (or `-arm64`) you downloaded yourself. Whatever the way, the file must have the pinned SHA-256
 and say the pinned version, or it is removed and nothing runs; the app never uses a `swbctl`
 from your `PATH`. Where it keeps the copy, and the package's seed that spares the download, are
 in the app's README.
