@@ -1021,31 +1021,34 @@ const (
 // as it is with canvas 0. A canvas the check refuses is stored as it is too (saved, shown as a
 // page, not hosted), and refused says why (the apps say "Saved as a plain page: …"); it is ""
 // for a page that isn't a canvas at all. prev: the version before, whose kept design CSS and
-// images a page read back refers to.
-func UserCanvasPage(content, prev string) (page string, canvas int, refused string) {
+// images a page read back refers to. err: the edit can't be saved at all (a page sent back with
+// its SVG definitions once, DeflateCanvasDefs, whose marks no longer read: errCanvasDefs).
+func UserCanvasPage(content, prev string) (page string, canvas int, refused string, err error) {
 	// (the page as it was sent: its SVG definitions once, DeflateCanvasDefs)
 	if strings.Contains(content, canvasMeta) {
-		content = InflateCanvasDefs(content)
+		if content, err = InflateCanvasDefs(content); err != nil {
+			return "", 0, "", err
+		}
 	}
 	src := content
 	if !isCanvasSource(src) {
 		if !strings.Contains(content, canvasMeta) || !strings.Contains(content, canvasBoardsOpen) {
-			return content, 0, ""
+			return content, 0, "", nil
 		}
 		src = compactCanvas(content)
 	}
-	src, err := keepDesign(src, prev)
-	if err != nil {
-		return content, 0, err.Error()
+	src, kerr := keepDesign(src, prev)
+	if kerr != nil {
+		return content, 0, kerr.Error(), nil
 	}
 	if p := checkCanvas(src); p != "" {
-		return content, 0, p
+		return content, 0, p, nil
 	}
 	page = expandCanvas(src)
 	if len(page) > store.MaxArtifactSize {
-		return content, 0, fmt.Sprintf("the canvas built is over %d MB", store.MaxArtifactSize>>20)
+		return content, 0, fmt.Sprintf("the canvas built is over %d MB", store.MaxArtifactSize>>20), nil
 	}
-	return page, 2, ""
+	return page, 2, "", nil
 }
 
 // CanvasPageFresh gives a built canvas page the chrome of this build (its CSS, bar and script),

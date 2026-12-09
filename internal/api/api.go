@@ -944,7 +944,11 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if cur, err := a.st.Artifact(r.PathValue("id"), 0); err == nil && cur.Kind == "html" {
 			// a canvas the user edited is built again by the server (core.UserCanvasPage); one
 			// the check refuses is saved as a plain page, and the answer says why
-			content, canvas, refused = core.UserCanvasPage(req.Content, cur.Content)
+			// (one sent back with its definitions' marks broken isn't saved at all: 400)
+			var err error
+			if content, canvas, refused, err = core.UserCanvasPage(req.Content, cur.Content); err != nil {
+				return err
+			}
 		}
 		ar, err := a.st.UpdateArtifactPage(r.PathValue("id"), req.BaseVersion, content, "user", req.Title, canvas)
 		if err != nil {

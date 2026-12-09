@@ -187,3 +187,77 @@ func TestArtifactBrowseAndDelete(t *testing.T) {
 		}
 	}
 }
+
+// A design canvas is sent with the SVG definitions its artboards share once, and what is
+// stored never is: the page sent back unchanged saves as the page that was stored, byte for
+// byte; one whose marks were broken, or that names a definition a thousand times, isn't saved.
+func TestCanvasSentWithItsDefinitionsOnce(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	e, err := core.New(core.Config{DataDir: dir, RunDir: filepath.Join(dir, "run"), UID: os.Getuid(), GID: os.Getgid()}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	h := New(e, "https://box.example.ts.net", nil)
+	a := &store.Artifact{ProjectID: "p1", ThreadID: "c", Kind: "html", Title: "Flow", Content: "<p>x</p>", Author: "c"}
+	if err := st.CreateArtifact(a); err != nil {
+		t.Fatal(err)
+	}
+	put := func(content string, base int) (int, map[string]any) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"content": content, "base_version": base})
+		return do(t, h, "PUT", "/api/v1/artifacts/"+a.ID, "", string(body))
+	}
+	stored := func(version int) string {
+		t.Helper()
+		ar, err := st.Artifact(a.ID, version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ar.Content
+	}
+	logo := `<symbol id="i-logo" viewBox="0 0 24 24"><circle r="2"/></symbol>`
+	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Flow</title><style id="design">.c{color:red}</style></head><body>` +
+		`<svg style="display:none">` + logo + `</svg>` +
+		`<section class="artboard" data-artboard="A" data-title="A · One"><p class="c" data-region="A1" data-label="Hi"><svg><use href="#i-logo"/></svg></p></section>` +
+		`<section class="artboard" data-artboard="B" data-title="B · Two"><p class="c" data-region="B1" data-label="Hi"><svg><use href="#i-logo"/></svg></p></section></body></html>`
+	code, out := put(src, 1)
+	sent := fmt.Sprint(out["content"])
+	if code != 200 || out["canvas"] != float64(2) || strings.Count(sent, logo) != 1 || !strings.Contains(sent, `<template id="sb-defs-store">`) || strings.Count(sent, `data-sb-refs="0"`) != 2 {
+		t.Fatalf("PUT a canvas source: %d canvas %v, the logo %d times in what is sent", code, out["canvas"], strings.Count(sent, logo))
+	}
+	v2 := stored(2)
+	if strings.Count(v2, logo) != 2 || strings.Contains(v2, "sb-defs-store") || strings.Contains(v2, "data-sb-refs") {
+		t.Fatalf("stored: the logo %d times (want a copy in each artboard), or the marks of a page sent", strings.Count(v2, logo))
+	}
+	// read, and sent back unchanged: stored as it was
+	if _, got := do(t, h, "GET", "/api/v1/artifacts/"+a.ID, "", ""); got["content"] != sent {
+		t.Error("GET doesn't answer what the PUT answered")
+	}
+	if code, out := put(sent, 2); code != 200 || out["canvas"] != float64(2) || out["version"] != float64(3) || out["content"] != sent {
+		t.Fatalf("PUT the page as it was sent: %d canvas %v version %v", code, out["canvas"], out["version"])
+	}
+	if stored(3) != v2 {
+		t.Error("the page sent back unchanged isn't stored as the page it was")
+	}
+	// an edit in the page sent is kept, in every artboard
+	if code, _ := put(strings.Replace(sent, `<circle r="2"/>`, `<circle r="5"/>`, 1), 3); code != 200 || strings.Count(stored(4), `<circle r="5"/>`) != 2 {
+		t.Errorf("PUT an edited definition: %d, %d copies edited", code, strings.Count(stored(4), `<circle r="5"/>`))
+	}
+	// marks that don't read as they were sent: nothing is saved
+	if code, out := put(strings.Replace(sent, `data-sb-refs="0"`, `data-sb-refs="7"`, 1), 4); code != 400 || !strings.Contains(fmt.Sprint(out["error"]), "sb-defs-store") {
+		t.Errorf("PUT a list naming no definition: %d %v", code, out["error"])
+	}
+	bomb := strings.Replace(strings.Replace(sent, `<circle r="2"/>`, `<circle r="2"/><path d="`+strings.Repeat("M0 0h1", 20<<10)+`"/>`, 1), `data-sb-refs="0"`, `data-sb-refs="`+strings.Repeat("0 ", 1000)+`0"`, 1)
+	if code, out := put(bomb, 4); code != 400 || !strings.Contains(fmt.Sprint(out["error"]), "too large") {
+		t.Errorf("PUT a definition named a thousand times: %d %v", code, out["error"])
+	}
+	if ar, err := st.Artifact(a.ID, 0); err != nil || ar.Version != 4 {
+		t.Errorf("a refused save made a version: %v", err)
+	}
+}
