@@ -1317,6 +1317,22 @@ A message can name the exact model (and so the account) with `@`. In the coordin
 
 **The picker's footer** says what sending does: in the coordinator "The coordinator starts an agent on each model you mention, on exactly that account."; elsewhere "Sending asks the model you mention as a consult agent: it works in this chat's workspace, alongside it, and reports back." (API level 2; before it, a mention switched the chat.)
 
+### # artifact references in the composer
+
+A message can refer to one of the project's artifacts with `#`; picking one writes its link, the same `[Title](artifact:<id>)` agents write, into the text. Nothing else is sent: no field beside `text`, so it works with every server level.
+
+**When the list opens.** As for `@` (above), with `#` in its place: only for a `#` typed in this editing session, at the start of the text, after whitespace or an opening bracket or quote; not after a letter, digit or `_`, not in a code span or fence, not during IME composition, and not inside an artifact link or an `@model` token already in the text. The query (from `#` to the cursor, at most 40 characters, one line) may hold spaces but doesn't start with one, so a heading `# Title` never opens it. When an `@` and a `#` are both open for the cursor, the one nearer it (the later in the text) shows its list and takes the keys.
+
+**The list.** The open project's artifacts (`GET /projects/{id}/artifacts`, as the Artifacts view loads them), those whose title has every word of the query (any case), newest `updated` first, at most 50: the kind's icon (as in the Artifacts view: plan `list-todo`, markdown `file-text`, code `file-code`, html `app-window`, mermaid `workflow`, else `file`), the title (plain text), `vN` from version 2 and when it was updated. The header is the `hash` icon. With nothing matching (or no artifacts) there is no list and every key works as usual: `#123` is text and Enter sends it.
+
+**Keys.** ↑/↓ move (wrapping), Enter or Tab insert the highlighted artifact (on Android a tap; the soft keyboard's Enter too), Esc (Back) closes it for that `#`: it stays closed while that `#` is there.
+
+**The link.** Inserting replaces `#query` with `[<title>](artifact:<id>)` and a space (none when a space follows already): the title with `[` and `]` as `(` and `)`, white space (JavaScript's `\s`) collapsed to one space and trimmed, at most 120 characters (119 and `…`), the id when it's empty, as the design canvas's comment writes it. It stays plain text, found in the text by `\[([^\]\n]{0,300})\]\(artifact:(?://)?(ar_[0-9a-f]{10})/?\)` (any case for the id) rather than kept in a list, so drafts, failed-send restores and undo need nothing extra. In the field the `[Title]` part is styled as a mention token and `(artifact:…)` muted; Backspace or Delete touching a link removes all of it, as for a token; any other edit inside it just edits the text.
+
+**In the transcript.** The user's bubble styles the links the same way, and a click (tap) on one opens the artifact (only one of the open project, as for any `artifact:` link). The text otherwise stays as typed.
+
+**Server side** (for reference): when the message reaches the agent, the server adds a note under it naming each of the chat's project's artifacts the text links, once each in the order linked, by the server's own title (on one line), id, kind and version, asking the agent to read them with `artifact_read` before it acts; another project's artifacts and deleted ones aren't named, and at most 10 are (then "and more"). The note goes to the agent only: the `user_message` event keeps the text as typed. A canvas comment (`Feedback on [Title](artifact:<id>) …`) and links pasted or sent with `swbctl send` get the same note.
+
 ### Consult agents
 
 API level 2. `@model` in an agent's chat or a plain chat asks that model as a consult agent ([Consult agents](../concepts/consult-agents.md)): a chat with `kind` `sub`, `role` `consult`, `parent_id` the asking chat, and `consult` `handover` → `working` → `ended`. An ended one is archived and read-only. Clients:
