@@ -74,8 +74,9 @@ show the tidy view of the same chat.
 Answers are split into prose and **code blocks**. Each block shows its language and a
 **copy** button and is highlighted to match your theme. Long lines wrap inside the block, so
 it never scrolls sideways: between words where they can, and anywhere in a long URL, path or
-token. The code's own lines and indentation stay as written, and **Copy** (or a selection)
-gives you the code exactly, without the wrapping. A block longer than 20 lines folds to its
+token. The code's own lines and indentation stay as written, and **Copy** gives you the code
+exactly, tabs included, without the wrapping (on the desktop a selection does too; on Android a
+selection gives a tab as the spaces it shows). A block longer than 20 lines folds to its
 first 20 with **Show all**, also while it's still streaming; folding stays as you left it
 while you scroll. Every message, yours and the agent's, has a copy button on hover.
 
