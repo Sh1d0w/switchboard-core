@@ -5,6 +5,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -21,6 +22,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -391,9 +393,42 @@ func (e *Engine) mask(projectID string, raw json.RawMessage) json.RawMessage {
 		return raw
 	}
 	vals := e.secretValues(projectID)
-	if len(vals) == 0 {
+	if len(vals) == 0 || !maskMayMatch(raw, vals) {
 		return raw
 	}
+	return maskJSON(raw, vals)
+}
+
+// maskMayMatch tells whether a string in the JSON can hold one of the values, without
+// decoding it: false only when sure. With no \u or \/ escape in it, a value without '"',
+// '\', control characters or U+FFFD can appear in a decoded string only where it appears in
+// the JSON as it is (every other escape stands for one of those characters).
+func maskMayMatch(raw []byte, vals []string) bool {
+	if bytes.Contains(raw, []byte(`\u`)) || bytes.Contains(raw, []byte(`\/`)) {
+		return true
+	}
+	for _, v := range vals {
+		if !plainInJSON(v) || bytes.Contains(raw, []byte(v)) {
+			return true
+		}
+	}
+	return false
+}
+
+func plainInJSON(v string) bool {
+	if !utf8.ValidString(v) {
+		return false
+	}
+	for _, r := range v {
+		if r < 0x20 || r == '"' || r == '\\' || r == utf8.RuneError {
+			return false
+		}
+	}
+	return true
+}
+
+// maskJSON replaces the values inside the JSON's string values (decoding it).
+func maskJSON(raw json.RawMessage, vals []string) json.RawMessage {
 	var v any
 	if json.Unmarshal(raw, &v) != nil {
 		return raw
