@@ -134,6 +134,9 @@ func TestTitles(t *testing.T) {
 	if got := fallbackTitle("frontend", "Repo: /work/switchboard (desktop, Qt6 QML, clients/desktop). Add a Replace token button.\nMore"); got != "Add a Replace token button" {
 		t.Errorf("fallback Repo: preamble: %q", got)
 	}
+	if got := fallbackTitle("consult", "Feedback on [Fernwood: storefront](artifact:ar_0a1b2c3d4e) v1, B1 \"Photo\":\n\n@Gemini 3 Pro too dark?"); got != "Feedback on Fernwood: storefront v1, B1 \"Photo\"" {
+		t.Errorf("fallback link: %q", got)
+	}
 	if got := fallbackTitle("agent", "In reports, show the date"); got != "In reports, show the date" {
 		t.Errorf("not a preamble: %q", got)
 	}

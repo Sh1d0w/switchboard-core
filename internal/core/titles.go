@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"log"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -19,10 +20,14 @@ func roleTag(role string) string {
 	return " (" + role + ")"
 }
 
+// mdLink is a Markdown link, [text](target): a title shows its text (a canvas comment starts
+// "Feedback on [Canvas](artifact:ar_…) v1, …", and the title is plain text).
+var mdLink = regexp.MustCompile(`\[([^\]\n]*)\]\([^)\s]*\)`)
+
 // fallbackTitle names a helper right away from the first meaningful line of its task; the
 // model-written title replaces it a moment later.
 func fallbackTitle(role, task string) string {
-	lines := strings.Split(task, "\n")
+	lines := strings.Split(mdLink.ReplaceAllString(task, "$1"), "\n")
 	t := ""
 	for _, ln := range lines {
 		ln = strings.TrimSpace(ln)
