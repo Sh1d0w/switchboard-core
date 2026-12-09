@@ -154,8 +154,10 @@ file behind (a file you chose to replace is kept) and says "Not saved".
 
 An older version saves as "Title v2" (before the extension: `seed v2.py`). Characters that a
 file system doesn't allow in a name (`/ \ : * ? " < > |`, control characters) and odd spaces
-(no-break, zero-width…) become spaces; a name is at most 200 bytes before the extension, cut
-between characters; Windows' device names (`CON`, `NUL`, `COM1`…) get a `_`.
+(no-break, zero-width…) become spaces; the invisible marks that turn a text's direction around
+are dropped (they can make `gnp.exe` read as `exe.png`); a name is at most 200 bytes before the
+extension, cut between characters; Windows' device names (`CON`, `NUL`, `COM1`…) get a `_`,
+whatever follows a dot.
 
 Why one file and no zip: an artifact can load nothing from outside itself (the sandbox above),
 so its styles, scripts, fonts and pictures are all inside it already. A saved HTML artifact
@@ -218,8 +220,18 @@ numbered regions), plus the design's CSS. Switchboard checks the source and buil
 page around it; each artboard keeps its own CSS in a shadow root, and the app's breakpoints
 follow the artboard's width, so a 390 px artboard shows the phone layout of the same markup.
 An icon sprite beside the artboards, and styles outside them, reach every artboard. You pan a
-canvas as you scroll a page (a finger, the wheel, a trackpad, or a mouse drag), and zoom with two
-fingers or Ctrl+wheel.
+canvas as you scroll a page (a finger, the wheel, a trackpad, or a mouse drag, which glides on
+when you let go), well past the artboards, on a dotted backdrop, and zoom with two fingers or
+Ctrl+wheel, around the pointer, from 5% to 400%. The numbers of the parts you can comment on sit
+above the design, so a part that clips what overflows it (a card, a scrolling list) never cuts
+its number off.
+
+**Copy as image** puts the artboard you're on (the part picked, the artboard fitted, else the one
+most in sight) on the clipboard as a picture, twice its size, without the canvas's numbers and
+pins: on the desktop, the image button in the header, plain or **with the Switchboard mark** (a
+small footer with the mark and the artboard's title); on Android, **Copy artboard as image** or
+**Share artboard as image** in the More menu, with a **Switchboard mark on images** switch
+beside them.
 
 With the repository at hand, the agent's `design_kit` tool puts in the real design: the app's
 Tailwind or stylesheets compiled for the classes the artboards use, its fonts, logo and icons.
@@ -273,6 +285,14 @@ the server and only its answer was lost. Esc again leaves comment mode, and
 once more closes the view. The agent revises the canvas and keeps the numbers, so the pins stay on
 the same parts in the next version.
 
+**To another agent.** Type `@` in the comment to pick one of the project's agents (the chat
+that made the canvas comes first, marked "made this"; typing after the `@` filters them, Enter
+or a click puts it in, Esc closes the list): the comment then goes to that agent instead, and
+the pop-up says "to" it. It gets the same message, your `@` included, and acts on it: it revises
+the canvas (even one another chat made) or does the work you asked for. One agent per comment:
+with two, or one that has been archived since you picked it, the pop-up says why and nothing is
+sent. A model can't be mentioned here; to bring one in, mention it in a chat.
+
 A comment is about the version you picked its part on: if a new version arrives (or you step to
 another one) while the pop-up is open, the comment still says that version (and the part's name
 then): the pop-up says "On v3, where it was picked.", and if the new version hasn't that part any
@@ -301,7 +321,7 @@ A canvas made before this (the skill's old template, or any canvas an older serv
 opened somewhere without the app, keeps its own Feedback panel: notes per region, and a block of
 text to copy into the chat.
 
-<!-- source: Sh1d0w/switchboard:src/ArtifactPanel.qml (bridge, partLabel, pageGone, page, target, openComposer, sendComment); Sh1d0w/switchboard:src/CanvasComposer.qml; internal/core/pages/canvas.js, canvas-bar.html, canvas.css; internal/core/skills/design-canvas.md; switchboard-android feature/artifacts/CanvasBridge.kt, CanvasComposer.kt, ArtifactViewer.kt -->
+<!-- source: Sh1d0w/switchboard:src/ArtifactPanel.qml (bridge, partLabel, pageGone, page, target, commentAgents, sendTarget, openComposer, sendComment); Sh1d0w/switchboard:src/CanvasComposer.qml (agentToken, agentRows, choose); internal/core/pages/canvas.js, canvas-bar.html, canvas.css; internal/core/skills/design-canvas.md; internal/core/prompts/common.md ("Canvas comments"); switchboard-android feature/artifacts/CanvasBridge.kt, CanvasAgents.kt, CanvasComposer.kt, ArtifactViewer.kt -->
 
 ## The Artifacts browser
 

@@ -55,12 +55,18 @@
     '.sb-cap .w{font:500 11px var(--sb-mono,ui-monospace,monospace);color:var(--sb-muted,#565f89)}' +
     '.sb-frame{container:sb/inline-size;--sb-dark:0;position:relative;overflow:clip;overflow-clip-margin:14px;background:#fff;border-radius:6px;box-shadow:0 0 0 1px rgba(0,0,0,.25),0 10px 30px rgba(0,0,0,.28)}' +
     '.sb-body{position:relative;min-height:100%}' +
+    // (a region stays the positioned box it always was: designs may place things against it)
     '[data-region]{position:relative}' +
-    '[data-region]::after{content:attr(data-region);position:absolute;top:-10px;left:-10px;z-index:9;' +
+    // The regions' numbers sit in a layer of their own over the design, placed from the regions'
+    // boxes (placeLabels): a number drawn inside its region was cut off by any overflow the
+    // design clips (a card's rounded corners, the region's own overflow:hidden).
+    '.sb-labs{position:absolute;top:0;left:0;width:0;height:0;z-index:2147483647;pointer-events:none}' +
+    '.sb-lab{position:absolute;white-space:nowrap;' +
     'font:600 11px/1 ui-monospace,monospace;padding:4px 6px;border-radius:min(var(--sb-radius,3px),3px);' +
     'background:var(--sb-accent,#7aa2f7);color:var(--sb-on-accent,#10131f);pointer-events:none}' +
+    '.sb-lab.sb-sel{background:var(--sb-bg,#1a1b26);color:var(--sb-accent,#7aa2f7);box-shadow:inset 0 0 0 2px var(--sb-accent,#7aa2f7)}' +
+    '.sb-lab.sb-off{display:none}' +
     '[data-region].sb-sel{outline:3px solid var(--sb-accent,#7aa2f7);outline-offset:4px}' +
-    '[data-region].sb-sel::after{background:var(--sb-bg,#1a1b26);color:var(--sb-accent,#7aa2f7);box-shadow:inset 0 0 0 2px var(--sb-accent,#7aa2f7)}' +
     '[data-region].sb-flash{outline:3px solid var(--sb-accent,#7aa2f7);outline-offset:10px;transition:outline-offset .4s}';
   var hoisted = '';
   function shadowCSS(css) {
@@ -89,6 +95,29 @@
   var designEl = document.getElementById('sb-design');
   var designSheet = designEl ? sheet(shadowCSS(designEl.textContent)) : null, baseSheet = sheet(BASE_CSS);
   if (hoisted) { var hs = document.createElement('style'); hs.textContent = hoisted; document.head.appendChild(hs); }
+  // The server sends the SVG definitions the artboards share once (an inert <template>), and
+  // each artboard's hidden copy as the list of those it holds (data-sb-refs): they are put back
+  // here, before anything reads them. (Each artboard's copy was half the page.)
+  // (each definition in an <svg data-sb-d> of its own, in order)
+  // Only the server's own: the first element in the artboards' world, where it writes it. A
+  // <template> with that id in an artboard's markup is not it, and with no store of the server's
+  // no list is filled (the server sends a page whose artboards have these marks as it is: what
+  // a list there names, and how often, would be the artboard's own word).
+  var defsStore = world.firstElementChild, storeDefs = null;
+  if (defsStore && defsStore.id === 'sb-defs-store' && defsStore.content) {
+    storeDefs = Array.prototype.filter.call(defsStore.content.children, function (e) { return e.hasAttribute('data-sb-d'); });
+  } else defsStore = null;
+  function fillCopy(copy) {
+    var refs = copy.getAttribute('data-sb-refs');
+    if (refs === null) return;
+    copy.removeAttribute('data-sb-refs');
+    var into = copy.querySelector('defs');
+    if (!into) return;
+    refs.split(' ').forEach(function (n) {
+      var d = storeDefs[parseInt(n, 10)], from = d && d.querySelector('defs');
+      if (from) Array.prototype.forEach.call(from.childNodes, function (c) { into.appendChild(c.cloneNode(true)); });
+    });
+  }
   Array.prototype.forEach.call(document.querySelectorAll('.artboard'), function (ab) {
     var sr = ab.attachShadow({ mode: 'open' });
     var w = Math.max(240, Math.min(3840, parseInt(ab.getAttribute('data-width'), 10) || 1440));
@@ -110,16 +139,24 @@
     var body = document.createElement('div'); body.className = 'sb-body';
     // (the hidden copies of the SVG definitions it uses sit in its root after its content, not
     // among it: what the artboard has itself comes first, and a copy is no region)
+    // (every list in the artboard is filled, wherever it is: a copy an artboard's own markup
+    // holds deeper down is sent as a list too)
+    if (storeDefs) Array.prototype.forEach.call(ab.querySelectorAll('svg[data-sb-refs]'), fillCopy);
     var copies = Array.prototype.slice.call(ab.querySelectorAll(':scope > svg[data-sb-defs]'));
     copies.forEach(function (d) { ab.removeChild(d); });
     while (ab.firstChild) body.appendChild(ab.firstChild);
     frame.appendChild(body);
-    entry.frame = frame;
+    var labs = document.createElement('div'); labs.className = 'sb-labs';
+    frame.appendChild(labs);
+    entry.frame = frame; entry.body = body; entry.labs = labs; entry.copies = copies; entry.w = w;
     sr.appendChild(cap); sr.appendChild(frame);
     copies.forEach(function (d) { sr.appendChild(d); });
     boards.push(entry);
-    Array.prototype.forEach.call(frame.querySelectorAll('[data-region]'), function (r) {
-      regionEls.push({ id: r.getAttribute('data-region'), el: r, board: entry.id });
+    Array.prototype.forEach.call(body.querySelectorAll('[data-region]'), function (r) {
+      var lab = document.createElement('span'); lab.className = 'sb-lab sb-off';
+      lab.textContent = r.getAttribute('data-region');
+      labs.appendChild(lab);
+      regionEls.push({ id: r.getAttribute('data-region'), el: r, board: entry.id, lab: lab, frame: frame, clips: null });
     });
     var t = document.createElement('button');
     t.textContent = entry.id;
@@ -131,6 +168,62 @@
   // list with the titles in the picker that stands in for them when they don't fit
   Array.prototype.slice.call(tabs.children).sort(function (a, b) { return a.textContent < b.textContent ? -1 : 1; })
     .forEach(function (t) { tabs.appendChild(t); });
+  if (defsStore) world.removeChild(defsStore);
+
+  // The regions' numbers where their regions are, in the artboard's own pixels: the layer zooms
+  // with the artboard, so a pan or a zoom moves nothing here. Measured again when an artboard's
+  // size changes, its fonts or pictures arrive, or a part of a design scrolls inside itself. A
+  // region that doesn't show (no box, or outside what clips it) has no number.
+  function clipsOf(r) {
+    var out = [];
+    for (var a = r.el.parentElement; a && a !== r.frame; a = a.parentElement) {
+      var cs = getComputedStyle(a);
+      if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') out.push(a);
+    }
+    out.push(r.frame);
+    return out;
+  }
+  var labT = 0;
+  function placeLabels() {
+    if (labT) { cancelAnimationFrame(labT); labT = 0; }
+    var at = [];
+    // (every box read first, then every number written: one layout, not one a region; and each
+    // element's box read once a pass: the regions of an artboard share its frame, those of a
+    // list its scroller)
+    var boxes = new Map();
+    function boxOf(el) { var b = boxes.get(el); if (!b) { b = el.getBoundingClientRect(); boxes.set(el, b); } return b; }
+    regionEls.forEach(function (r) {
+      var fr = boxOf(r.frame), rr = r.el.getBoundingClientRect();
+      var s = r.frame.offsetWidth ? fr.width / r.frame.offsetWidth : 0;
+      if (!r.clips) r.clips = clipsOf(r);
+      var shown = s > 0 && (rr.width > 0 || rr.height > 0), x = rr.left, y = rr.top;
+      for (var i = 0; shown && i < r.clips.length; i++) {
+        var cr = boxOf(r.clips[i]);
+        if (rr.right <= cr.left || rr.left >= cr.right || rr.bottom <= cr.top || rr.top >= cr.bottom) shown = false;
+        // (a region partly scrolled out of what clips it: its number stays at the edge, over the
+        // part of it that shows, not out over what is beside the list)
+        if (i < r.clips.length - 1) { x = Math.max(x, cr.left); y = Math.max(y, cr.top); }
+      }
+      at.push(shown ? [Math.round(((x - fr.left) / s - 10) * 10) / 10, Math.round(((y - fr.top) / s - 10) * 10) / 10] : null);
+    });
+    regionEls.forEach(function (r, i) {
+      var p = at[i];
+      r.lab.classList.toggle('sb-off', !p);
+      if (p) { r.lab.style.left = p[0] + 'px'; r.lab.style.top = p[1] + 'px'; }
+    });
+  }
+  function labelsSoon() { if (!labT) labT = requestAnimationFrame(function () { labT = 0; placeLabels(); }); }
+  // (a scroll inside a design; and what moves a region without giving its artboard a new size:
+  // a picture arriving, a <details> opening, a transition or an animation coming to its end)
+  boards.forEach(function (b) {
+    ['scroll', 'load', 'toggle', 'transitionend', 'animationend'].forEach(function (ev) { b.el.shadowRoot.addEventListener(ev, labelsSoon, { capture: true, passive: true }); });
+  });
+  if (window.ResizeObserver) {
+    var labRO = new ResizeObserver(labelsSoon);
+    boards.forEach(function (b) { labRO.observe(b.body); });
+  }
+  try { document.fonts.ready.then(labelsSoon); document.fonts.addEventListener('loadingdone', labelsSoon); } catch (e) {}
+  window.addEventListener('load', labelsSoon);
   function option(value, text) { var o = document.createElement('option'); o.value = value; o.textContent = text; pick.appendChild(o); }
   if (pick) {
     option('', 'All artboards');
@@ -167,9 +260,11 @@
   // native scrolling, which the compositor runs without the page (a pan the page drew itself, one
   // transform a frame, stalled on a phone as soon as it reached boards not drawn yet): only a zoom,
   // a fit or a jump writes the view (apply), and a scroll is read back into it (sync). The scroll
-  // area is the scaled rows with 16 px past their edges, and whatever more the view needs (a board
-  // centred). Hit-testing under the scale uses getBoundingClientRect, never offsetLeft. The world
-  // is its own compositor layer, drawn again when a zoom settles (sharpen).
+  // area is the scaled rows with most of a screen of room past them, and past wherever the view
+  // is, on every side: the canvas pans on as far as you like (a pan that comes to rest near an
+  // edge of the area makes more room there: grow). Hit-testing under the scale uses
+  // getBoundingClientRect, never offsetLeft. The world is its own compositor layer, drawn again
+  // when a zoom settles (sharpen).
   var view = { x: 20, y: 20, k: 1 }, fitMode = 'all', fitted = true, frame = 0, shownK = 0, rasterK = 1, sharpT = 0, zoomText = '';
   var mx = 16, my = 16, wroteX = 0, wroteY = 0, wroteSize = '', scrolledAt = 0;
   function boxSize() { return vp.clientWidth + 'x' + vp.clientHeight; }
@@ -186,10 +281,12 @@
   function apply() {
     if (frame) { cancelAnimationFrame(frame); frame = 0; }
     var vw = vp.clientWidth, vh = vp.clientHeight, w = world.scrollWidth * view.k, h = world.scrollHeight * view.k;
-    mx = Math.max(16, view.x); my = Math.max(16, view.y);
-    space.style.width = (mx + w + Math.max(16, vw - view.x - w)) + 'px';
-    space.style.height = (my + h + Math.max(16, vh - view.y - h)) + 'px';
+    var px = room(vw), py = room(vh);
+    mx = Math.max(px, view.x + px); my = Math.max(py, view.y + py);
+    space.style.width = Math.round(mx + w + Math.max(px, vw - view.x - w + px)) + 'px';
+    space.style.height = Math.round(my + h + Math.max(py, vh - view.y - h + py)) + 'px';
     pan.style.transform = 'translate(' + mx + 'px,' + my + 'px)';
+    if (!pinch) grid();
     if (view.k !== shownK) {
       shownK = view.k;
       world.style.transform = 'scale(' + view.k + ')';
@@ -208,10 +305,44 @@
     tellAt();
   }
   function applySoon() { if (!frame) frame = requestAnimationFrame(function () { frame = 0; apply(); }); }
+  // the room past the view on each side: most of a screen
+  function room(n) { return Math.max(160, Math.round(n * 0.9)); }
+  // The dots under the artboards (in the scroll area: they move with a pan as the artboards do),
+  // spaced with the zoom, never closer than 14 px nor further than 56. Not redrawn mid-pinch (a
+  // phone's pinch repaints nothing): they catch up when it ends.
+  var gridStep = 0, gridAt = '';
+  function grid() {
+    var st = 24 * view.k;
+    while (st < 14) st *= 2;
+    while (st > 56) st /= 2;
+    st = Math.round(st * 100) / 100;
+    var at = (((mx % st) + st) % st).toFixed(1) + 'px ' + (((my % st) + st) % st).toFixed(1) + 'px';
+    if (st !== gridStep) { gridStep = st; space.style.backgroundSize = st + 'px ' + st + 'px'; }
+    if (at !== gridAt) { gridAt = at; space.style.backgroundPosition = at; }
+  }
+  // A pan that came to rest near an edge of the scroll area: the area is laid out again around
+  // the view, so there is room to go on (never mid-gesture, nor while a pan or a fling moves:
+  // a phone's fling would stop).
+  var growT = 0;
+  function nearEdge() {
+    var px = room(vp.clientWidth) / 2, py = room(vp.clientHeight) / 2;
+    return vp.scrollLeft < px || vp.scrollTop < py || vp.scrollWidth - vp.scrollLeft - vp.clientWidth < px || vp.scrollHeight - vp.scrollTop - vp.clientHeight < py;
+  }
+  function grow() {
+    growT = 0;
+    if (ptr || pinch || glide || frame || Date.now() - scrolledAt < 150) { growT = setTimeout(grow, 160); return; }
+    if (nearEdge()) { sync(); apply(); }
+  }
+  // (a mouse drag and its glide are scrolled from here, a step at a time: the area is laid out
+  // again under them as they near its edge, so neither stops at one)
+  function growNow() { if (!frame && !pinch && nearEdge()) { sync(); apply(); } }
   // A scroll that isn't the one written is the user's (sync). (One from a new viewport size is the
   // browser keeping the offsets in range: refit takes the new size.)
   vp.addEventListener('scroll', function () {
-    if (vp.scrollLeft !== wroteX || vp.scrollTop !== wroteY) scrolledAt = Date.now();
+    if (vp.scrollLeft !== wroteX || vp.scrollTop !== wroteY) {
+      scrolledAt = Date.now();
+      if (!growT) growT = setTimeout(grow, 200);
+    }
     if (!frame) sync();
     tellAt();
   }, { passive: true });
@@ -224,8 +355,9 @@
     world.classList.remove('layer');
     requestAnimationFrame(function () { requestAnimationFrame(function () { world.classList.add('layer'); }); });
   }
-  function clampK(k) { return Math.max(0.1, Math.min(4, k)); }
+  function clampK(k) { return Math.max(0.05, Math.min(4, k)); }
   function zoomAt(px, py, f, soon) {
+    stopGlide();
     if (!frame) sync();
     fitted = false;
     var k2 = clampK(view.k * f);
@@ -239,7 +371,7 @@
   function fitAll() {
     var r = vp.getBoundingClientRect(), w = world.scrollWidth, h = world.scrollHeight;
     if (!w || !h || r.width < 40 || r.height < 40) return; // (no box yet: the size watch fits it later)
-    view.k = clampK(Math.min((r.width - 40) / w, 1));
+    view.k = Math.max(0.1, clampK(Math.min((r.width - 40) / w, 1)));
     // (wider than the screen even at the smallest zoom: from the left, where every row starts)
     view.x = w * view.k <= r.width - 20 ? (r.width - w * view.k) / 2 : 16;
     view.y = h * view.k <= r.height - 20 ? (r.height - h * view.k) / 2 : 16;
@@ -262,6 +394,7 @@
     apply();
   }
   function nav(id) {
+    stopGlide();
     fitMode = !id || id === 'all' ? 'all' : id;
     if (fitMode === 'all') fitAll(); else fitBoard(id);
     fitted = true; // (after the fit: reading the user's scroll back on the way doesn't undo it)
@@ -279,6 +412,7 @@
   function jumpToRegion(rid) {
     var reg = findRegion(rid);
     if (!reg) return false;
+    stopGlide();
     settle();
     fitted = false;
     var r = vp.getBoundingClientRect(), rr = reg.el.getBoundingClientRect();
@@ -430,6 +564,7 @@
     if (on && i < 0) selected.push(r.id);
     if (!on && i >= 0) selected.splice(i, 1);
     r.el.classList.toggle('sb-sel', on);
+    r.lab.classList.toggle('sb-sel', on);
   }
   // Lucide's x, drawn as the bar's icons are (canvas.css: #chips .x svg); fixed markup
   function lucideX() {
@@ -465,8 +600,159 @@
       ? 'Feedback on the design canvas:\n' + selected.map(function (rid) { return rid + (notes[rid] ? ': ' + notes[rid] : ''); }).join('\n')
       : 'No regions selected yet.';
   }
+  // ---- an artboard as a picture (the app's "Copy as image") ----
+  // The artboard is drawn again on its own, as the design looks without the canvas's marks (no
+  // numbers, pins or outlines), at twice its size (less for a very large one), into a PNG: the
+  // design's markup and CSS in an SVG picture (a data: image: the page's policy allows nothing
+  // else, and needs nothing else), drawn on a <canvas>. With brand, a footer under it carries
+  // the Switchboard mark and the artboard's title. The page can't reach the clipboard: the app
+  // asks for the picture (snapshot), reads it when it's ready (snapshotResult) and copies or
+  // shares it itself.
+  // (the namespaces as the parser gives them: the page names no address of any kind)
+  function nsOf(markup) { var t = document.createElement('template'); t.innerHTML = markup; return t.content.firstChild.namespaceURI; }
+  var LOGO = '<svg xmlns="{svg}" viewBox="0 0 64 64" width="64" height="64"><rect width="64" height="64" rx="14" fill="#7aa2f7"/><path d="M16 24h28l-6-6M48 40H20l6 6" fill="none" stroke="#13141c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  var snaps = {}, snapN = 0;
+  // the artboard the user is on: the one with the part picked, the one fitted, else the one most
+  // in sight
+  function boardInView() {
+    if (active) return active.board;
+    if (fitMode !== 'all' && boardOf(fitMode)) return fitMode;
+    settle();
+    var r = vp.getBoundingClientRect(), best = null, most = 0;
+    boards.forEach(function (b) {
+      var br = b.frame.getBoundingClientRect();
+      var w = Math.min(br.right, r.right) - Math.max(br.left, r.left), h = Math.min(br.bottom, r.bottom) - Math.max(br.top, r.top);
+      if (w > 0 && h > 0 && w * h > most) { most = w * h; best = b.id; }
+    });
+    return best || (boards.length ? boards[0].id : '');
+  }
+  function xmlText(t) { return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  function loadImage(url) {
+    return new Promise(function (ok, fail) {
+      var img = new Image();
+      img.onload = function () { (img.decode ? img.decode() : Promise.resolve()).then(function () { ok(img); }, function () { ok(img); }); };
+      img.onerror = function () { fail(new Error('the artboard could not be drawn')); };
+      img.src = url;
+    });
+  }
+  // What the picture's markup may not carry: it is read as XML, where one attribute named as
+  // only HTML allows (@click, x-on:click, a template's own) or one control character makes the
+  // whole picture unreadable.
+  var XML_NAME = /^[A-Za-z_][A-Za-z0-9_.\-]*$/;
+  // (a prefix an element or one above it declares: an editor's own xmlns:inkscape on an <svg>)
+  function declares(el, prefix) {
+    for (var n = el; n && n.hasAttribute; n = n.parentNode) if (n.hasAttribute('xmlns:' + prefix)) return true;
+    return false;
+  }
+  function xmlSafe(root) {
+    var els = [root].concat(Array.prototype.slice.call(root.querySelectorAll('*')));
+    els.forEach(function (el) {
+      for (var i = el.attributes.length - 1; i >= 0; i--) {
+        var a = el.attributes[i], at = a.name.indexOf(':');
+        // (one the parser gave a namespace, an <svg>'s xlink:href, is written out well)
+        if (a.namespaceURI) continue;
+        var prefix = at < 0 ? '' : a.name.slice(0, at), local = a.name.slice(at + 1);
+        // a plain name; a declaration (xmlns:x, which the elements and attributes named x:… in
+        // an editor's SVG need); or a name with a prefix that is declared
+        var ok = XML_NAME.test(local) && (at < 0 || (XML_NAME.test(prefix) && (prefix === 'xmlns' || prefix === 'xml' || declares(el, prefix))));
+        if (!ok) el.removeAttribute(a.name);
+      }
+    });
+    return root;
+  }
+  function snapshotOf(b, brand, most) {
+    var sr = b.el.shadowRoot, ser = new XMLSerializer();
+    // the design's CSS as the artboard has it, with its root (:host) on the picture's wrapper
+    var css = (sr.adoptedStyleSheets || []).map(function (sh) {
+      try { return [].map.call(sh.cssRules, function (r) { return r.cssText; }).join('\n'); } catch (e) { return ''; }
+    }).join('\n').replace(/:host\(([^()]*)\)/g, '.sb-host$1').replace(/:host\b/g, '.sb-host');
+    css = hoisted + '\n' + css + '\n.sb-host{display:block;margin:0}.sb-host .sb-frame{box-shadow:none;border-radius:0;overflow:hidden;margin:0}';
+    // the app's theme, which a design may use too
+    var vars = '', rs = getComputedStyle(document.documentElement);
+    for (var i = 0; i < rs.length; i++) if (rs[i].indexOf('--sb-') === 0) vars += rs[i] + ':' + rs.getPropertyValue(rs[i]) + ';';
+    var clone = xmlSafe(b.frame.cloneNode(true));
+    var labs = clone.querySelector(':scope > .sb-labs');
+    if (labs) clone.removeChild(labs);
+    Array.prototype.forEach.call(clone.querySelectorAll('.sb-sel,.sb-flash'), function (n) { n.classList.remove('sb-sel'); n.classList.remove('sb-flash'); });
+    var w = b.frame.offsetWidth, h = b.frame.offsetHeight;
+    var defs = b.copies.map(function (d) { return ser.serializeToString(xmlSafe(d.cloneNode(true))); }).join('');
+    var svgNS = nsOf('<svg></svg>'), htmlNS = document.documentElement.namespaceURI;
+    var svg = '<svg xmlns="' + svgNS + '" width="' + w + '" height="' + h + '"><foreignObject x="0" y="0" width="' + w + '" height="' + h + '">' +
+      '<div xmlns="' + htmlNS + '" class="sb-host" style="' + xmlText(vars).replace(/"/g, '&quot;') + '"><style>' + xmlText(css) + '</style>' +
+      defs + ser.serializeToString(clone) + '</div></foreignObject></svg>';
+    // (characters XML has no place for, and half a surrogate pair, which no URL can carry)
+    svg = svg.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '$1');
+    var foot = brand ? 44 : 0;
+    // twice the size, less for a large artboard: at most 8,192 px a side and 40 million pixels
+    // (160 MB while it is drawn), or the fewer pixels the app asks for (a phone: opts.maxPixels)
+    var k = Math.min(2, 8192 / Math.max(w, h + foot), Math.sqrt(most / (w * (h + foot))));
+    return Promise.all([loadImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)), brand ? loadImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(LOGO.replace('{svg}', svgNS))) : null])
+      .then(function (imgs) {
+        var c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round((h + foot) * k));
+        var g = c.getContext('2d');
+        g.scale(k, k);
+        g.fillStyle = b.frame.style.background || '#fff';
+        g.fillRect(0, 0, w, h);
+        g.drawImage(imgs[0], 0, 0, w, h);
+        if (brand) {
+          g.fillStyle = '#16161e'; g.fillRect(0, h, w, foot);
+          g.drawImage(imgs[1], 14, h + 11, 22, 22);
+          g.textBaseline = 'middle';
+          g.font = '600 13px system-ui, -apple-system, "Segoe UI", sans-serif';
+          g.fillStyle = '#c0caf5';
+          g.fillText('Switchboard', 46, h + foot / 2);
+          var t = b.title;
+          g.font = '500 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+          g.fillStyle = '#8089b3';
+          var room = w - 46 - g.measureText('Switchboard').width - 40 - 14;
+          // (cut by whole characters: half an emoji draws as a box)
+          var chars = Array.from(t);
+          while (chars.length > 1 && g.measureText(t).width > room) { chars.pop(); t = chars.join('') + '\u2026'; }
+          g.textAlign = 'right';
+          if (room > 40) g.fillText(t, w - 14, h + foot / 2);
+        }
+        var out = { data: c.toDataURL('image/png'), w: c.width, h: c.height };
+        c.width = c.height = 0; // (its pixels given back now, not whenever it is collected)
+        // (a canvas the browser couldn't make that large answers "data:,")
+        if (out.data.indexOf('data:image/png;base64,') !== 0 || out.data.length < 100) throw new Error('the artboard is too large to draw');
+        return out;
+      });
+  }
   window.sbCanvas = {
     version: 2,
+    // what this page can do beyond v2 (also in its "ready" line): "image", snapshot below
+    can: ['image'],
+    // the artboard the user is on (for the app's "Copy C as an image")
+    inView: function () { var id = boardInView(), b = boardOf(id); return b ? { id: b.id, title: b.title } : null; },
+    // starts drawing an artboard ("" the one in view) as a PNG; answers a token for
+    // snapshotResult, or "" for no such artboard. opts.brand: the Switchboard footer;
+    // opts.maxPixels: the most pixels the app takes (1 to 40 million; 40 without it)
+    snapshot: function (id, opts) {
+      var b = boardOf(String(id || '') || boardInView());
+      if (!b) return '';
+      var token = 's' + (++snapN);
+      snaps[token] = { done: false };
+      // (one at a time is kept: a picture is megabytes)
+      Object.keys(snaps).forEach(function (k) { if (k !== token) delete snaps[k]; });
+      var most = Math.max(1e6, Math.min(40e6, Number(opts && opts.maxPixels) || 40e6));
+      // (whatever goes wrong while it is drawn is the picture's answer, never the call's)
+      new Promise(function (ok) { ok(snapshotOf(b, !!(opts && opts.brand), most)); }).then(function (r) {
+        if (snaps[token]) snaps[token] = { done: true, ok: true, data: r.data, w: r.w, h: r.h, board: b.id, title: b.title };
+      }, function (e) {
+        if (snaps[token]) snaps[token] = { done: true, ok: false, error: String((e && e.message) || e) };
+      });
+      return token;
+    },
+    // null while drawing (or for a token not known); then {ok, data: "data:image/png;base64,…",
+    // w, h, board, title} or {ok: false, error}, given once
+    snapshotResult: function (token) {
+      var s = snaps[String(token)];
+      if (!s) return { done: true, ok: false, error: 'no such picture' };
+      if (!s.done) return null;
+      delete snaps[String(token)];
+      return s;
+    },
     // the app hosts the canvas: hosted(2) for a comment pop-up of its own, hosted() for an app
     // that lists the picks (the page's own Feedback panel is hidden either way)
     hosted: function (lv) {
@@ -498,13 +784,43 @@
   // picks the part under it (a pin picks its part with either tool); for an app of level 1, or
   // none, it toggles a region, and Shift+drag box-selects.
   var ptr = null, pinch = null;
+  // A mouse drag that lets go while moving glides on and slows down, as a finger's fling does
+  // (the browser's own for a finger). Anything the user does next stops it.
+  var glide = 0;
+  function stopGlide() { if (glide) { cancelAnimationFrame(glide); glide = 0; } }
+  function startGlide(vx, vy) {
+    stopGlide();
+    if (Math.hypot(vx, vy) < 0.25) return; // (px a ms: a drag that stopped before letting go)
+    var last = performance.now(), fx = 0, fy = 0;
+    function step(now) {
+      var dt = Math.min(40, now - last); last = now;
+      var decay = Math.pow(0.996, dt);
+      vx *= decay; vy *= decay;
+      // (whole pixels only: the rest is kept for the next frame)
+      fx += vx * dt; fy += vy * dt;
+      var sx = Math.trunc(fx), sy = Math.trunc(fy);
+      fx -= sx; fy -= sy;
+      var l = vp.scrollLeft, t = vp.scrollTop;
+      vp.scrollLeft -= sx; vp.scrollTop -= sy;
+      // (slow enough, or it moved nothing, which the room made below should never let happen: stop)
+      if (Math.hypot(vx, vy) < 0.02 || (vp.scrollLeft === l && vp.scrollTop === t && (sx || sy))) { glide = 0; return; }
+      growNow();
+      glide = requestAnimationFrame(step);
+    }
+    glide = requestAnimationFrame(step);
+  }
   vp.addEventListener('wheel', function (e) {
     if (!(e.ctrlKey || e.metaKey)) return; // (a scroll: the browser's own)
     e.preventDefault();
     var r = vp.getBoundingClientRect();
     var unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? r.height : 1;
-    zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * unit * 0.01), true);
+    // (a trackpad pinch's steps are small and follow the fingers; a mouse wheel's notch, 100 px
+    // or more, would be a jump of almost three times: at most 1.28 times a step)
+    var d = Math.max(-25, Math.min(25, e.deltaY * unit));
+    zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-d * 0.01), true);
   }, { passive: false });
+  // (any wheel stops a mouse pan's glide: the user has taken the canvas again)
+  vp.addEventListener('wheel', function () { stopGlide(); }, { passive: true, capture: true });
   // Two fingers zoom about their middle. The first move with both down decides: a pinch keeps the
   // browser from scrolling (it can't once a one-finger scroll is under way: that stays a scroll).
   // The pinch follows the same two fingers; when one lifts with others still down, it goes on
@@ -570,6 +886,7 @@
   }
   vp.addEventListener('pointerdown', function (e) {
     var mouse = e.pointerType === 'mouse';
+    stopGlide();
     if (mouse && e.button !== 0) return;
     // (another finger while one is down, or a pinch: no tap. A finger that stops a fling isn't one.
     // A primary pointer is the only one down: one kept from before is stale, its end never came, as
@@ -605,6 +922,11 @@
     if (ptr.mouse && (!ptr.target || ptr.moved) && !(ptr.pin && !ptr.moved)) {
       if (!ptr.panning) { ptr.panning = true; vp.classList.add('panning'); if (hoverT) setHover(null); }
       vp.scrollLeft -= e.clientX - ptr.lx; vp.scrollTop -= e.clientY - ptr.ly;
+      growNow();
+      // (the last moves, for the glide when it lets go)
+      var now = performance.now();
+      (ptr.trail || (ptr.trail = [])).push([now, e.clientX, e.clientY]);
+      while (ptr.trail.length > 2 && now - ptr.trail[0][0] > 90) ptr.trail.shift();
     }
     ptr.lx = e.clientX; ptr.ly = e.clientY;
   });
@@ -633,6 +955,11 @@
       if (!hosted && fb && selected.length === 1) { fb.classList.add('open'); document.getElementById('fbToggle').setAttribute('aria-pressed', 'true'); }
     }
     vp.classList.remove('panning');
+    if (ptr.mouse && ptr.panning && ptr.trail && ptr.trail.length > 1) {
+      var tr = ptr.trail, a = tr[0], z = tr[tr.length - 1], dt = z[0] - a[0];
+      // (only a drag still moving when it let go: one that paused first stays where it is)
+      if (dt > 0 && performance.now() - z[0] < 60) startGlide((z[1] - a[1]) / dt, (z[2] - a[2]) / dt);
+    }
     ptr = null;
     if (picked) renderFeedback(); // (a pan picks nothing: nothing to tell the app)
     if (missed) refit();
@@ -660,6 +987,7 @@
   // H or V: Move; C: Comment; Esc lets the part picked go, else leaves comment mode. Not while
   // typing (the page's own Feedback panel), nor with a modifier (the app's shortcuts).
   document.addEventListener('keydown', function (e) {
+    stopGlide();
     if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
     // (the element itself, inside an artboard's shadow root too: e.target is retargeted to the
     // artboard there, so a field in a design would lose its C to the tool)
@@ -688,6 +1016,7 @@
     var r = vp.getBoundingClientRect();
     if (r.width < 40 || r.height < 40) return;
     booted = true;
+    placeLabels();
     var h = (location.hash || '').replace('#', '');
     if (h) nav(h);
     else if (boards.length && r.width < 640) nav(boards[0].id);
@@ -713,6 +1042,7 @@
     if (now === sized && boxSize() === wroteSize) return;
     if (ptr || pinch) { missed = true; return; }
     missed = false;
+    stopGlide(); // (a new size: the view is fitted or kept, not carried on)
     var grew = now !== sized;
     sized = now;
     // (not while a part is picked: the keyboard coming up for the app's pop-up would move it away)
@@ -735,7 +1065,7 @@
     var ro = new ResizeObserver(function () { requestAnimationFrame(refit); });
     ro.observe(document.body); ro.observe(vp);
   }
-  post({ t: 'ready', v: 2, boards: boards.map(function (b) { return { id: b.id, title: b.title }; }) });
+  post({ t: 'ready', v: 2, can: ['image'], boards: boards.map(function (b) { return { id: b.id, title: b.title }; }) });
 
   // Structural self-check: the user is the visual reviewer, you are the structural one.
   window.__sbCheck = function () {
