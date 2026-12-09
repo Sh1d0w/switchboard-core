@@ -55,7 +55,8 @@ var serverLevels struct {
 	hinted   bool
 }
 
-// parseRange reads a Switchboard-Api header: "<api_min>-<api>".
+// parseRange reads a Switchboard-Api header: "<api_min>-<api>". An api of 0 or below isn't a
+// level (no comparison, as in the apps); an api_min is taken as given.
 func parseRange(h string) (lo, hi int, ok bool) {
 	a, b, found := strings.Cut(strings.TrimSpace(h), "-")
 	if !found {
@@ -63,12 +64,13 @@ func parseRange(h string) (lo, hi int, ok bool) {
 	}
 	lo, err1 := strconv.Atoi(a)
 	hi, err2 := strconv.Atoi(b)
-	return lo, hi, err1 == nil && err2 == nil && lo <= hi
+	return lo, hi, err1 == nil && err2 == nil && lo <= hi && hi > 0
 }
 
 // health asks /health for the server's version and levels (a server from before the range
-// has no api_min and no header: api_min is its api). answered is false when it couldn't be
-// asked or gave no JSON (worth asking again later); ok, when it said its levels.
+// has no api_min and no header: api_min is its api; a present api_min is taken as given, and
+// an api of 0 or below is no level). answered is false when it couldn't be asked or gave no
+// JSON (worth asking again later); ok, when it said its levels.
 func health() (version string, lo, hi int, ok, answered bool) {
 	req, err := http.NewRequest("GET", base+"/api/v1/health", nil)
 	if err != nil {
@@ -91,7 +93,7 @@ func health() (version string, lo, hi int, ok, answered bool) {
 	if lo, hi, ok := parseRange(resp.Header.Get(api.APIRangeHeader)); ok {
 		return h.Version, lo, hi, true, true
 	}
-	if h.API == nil {
+	if h.API == nil || *h.API <= 0 {
 		return h.Version, 0, 0, false, true
 	}
 	lo = *h.API

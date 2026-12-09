@@ -108,6 +108,23 @@ func TestClientOldServerWithoutHeader(t *testing.T) {
 	}
 }
 
+// No level is 0 or below: a server that says api 0 (in the header or /health) isn't compared;
+// a present api_min of 0 is taken as given.
+func TestClientLevelZeroIsNoLevel(t *testing.T) {
+	for _, c := range []struct{ header, health string }{{"0-0", `{"version":"x","api":0,"api_min":0}`}, {"", `{"version":"x","api":0}`}, {"", `{"version":"x","api":-1}`}} {
+		fakeServer(t, c.header, c.health, ok200)
+		clientMin = 2
+		if err := call("POST", "/projects", map[string]string{"name": "x"}, nil); err != nil {
+			t.Errorf("%q %s: %v", c.header, c.health, err)
+		}
+	}
+	fakeServer(t, "", `{"version":"x","api":2,"api_min":0}`, ok200)
+	clientMin = 2
+	if err := call("POST", "/projects", map[string]string{"name": "x"}, nil); err != nil || serverLevels.min != 0 || serverLevels.max != 2 {
+		t.Errorf("%v: levels %d-%d, want 0-2", err, serverLevels.min, serverLevels.max)
+	}
+}
+
 // Inside the range but a different level: silent on success, one hint on a 404 or 400.
 func TestClientLevelHint(t *testing.T) {
 	_, hints := fakeServer(t, fmt.Sprintf("1-%d", core.APIVersion+1), `{}`, func(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +159,7 @@ func TestClientLevelHint(t *testing.T) {
 }
 
 func TestParseRange(t *testing.T) {
-	for in, want := range map[string][3]int{"1-2": {1, 2, 1}, " 2-2 ": {2, 2, 1}, "3-2": {0, 0, 0}, "2": {0, 0, 0}, "a-b": {0, 0, 0}, "": {0, 0, 0}} {
+	for in, want := range map[string][3]int{"1-2": {1, 2, 1}, " 2-2 ": {2, 2, 1}, "3-2": {0, 0, 0}, "2": {0, 0, 0}, "a-b": {0, 0, 0}, "": {0, 0, 0}, "0-0": {0, 0, 0}, "0-2": {0, 2, 1}} {
 		lo, hi, ok := parseRange(in)
 		okI := 0
 		if ok {
