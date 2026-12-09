@@ -19,6 +19,9 @@ work on what `sbdoc` writes to `/work`. Notes the user added after `/documents` 
 | Only some pages or slides | `sbdoc text FILE --pages 3-5` |
 | How it looks | `sbdoc look FILE`, then open the sheet image it names (your file-reading tool shows pictures) |
 
+A comment on a part of a page names the part as a box (x, y, width, height, fractions of the page
+from its top left): `sbdoc text FILE --pages 3 --box 0.1,0.3,0.5,0.12` reads what's in it.
+
 A PDF with little or no text is scanned pages: read it by looking (`sbdoc look FILE --pages 2` shows
 one page at full size). There is no OCR. Quote the user's document from `sbdoc text`, never from memory.
 

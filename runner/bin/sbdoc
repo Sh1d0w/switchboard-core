@@ -757,9 +757,39 @@ def pptx_offslide(path):
 # ---- commands: text, info, look ----
 
 
+def box_text(pdf, page, box):
+    """The text inside a part of one page: box = "x,y,w,h", fractions of the page's width and height
+    from its top left (what a comment on a part of a page names), e.g. 0.1,0.3,0.5,0.12."""
+    try:
+        bx, by, bw, bh = [float(v.strip().rstrip("%")) for v in box.split(",")]
+    except ValueError:
+        raise Fail(f"--box {box!r}: four numbers x,y,w,h, fractions of the page from its top left (like 0.1,0.3,0.5,0.12)")
+    if max(bx, by, bw, bh) > 1:
+        bx, by, bw, bh = bx / 100, by / 100, bw / 100, bh / 100  # (given in percent)
+    code, out, err = run(["pdfinfo", "-f", str(page), "-l", str(page), pdf], timeout=60)
+    m = re.search(r"Page\s+%d size:\s+([\d.]+) x ([\d.]+)" % page, out)
+    rot = re.search(r"Page\s+%d rot:\s+(\d+)" % page, out)
+    if not m:
+        raise Fail(f"couldn't read the size of page {page}")
+    w, h = float(m.group(1)), float(m.group(2))
+    if rot and int(rot.group(1)) % 180 == 90:
+        w, h = h, w
+    x0, y0 = max(0.0, bx) * w, max(0.0, by) * h
+    ww, hh = min(bw, 1 - max(0.0, bx)) * w, min(bh, 1 - max(0.0, by)) * h
+    code, out, err = run(["pdftotext", "-enc", "UTF-8", "-layout", "-r", "72", "-f", str(page), "-l", str(page), "-x", str(int(x0)),
+                          "-y", str(int(y0)), "-W", str(max(1, int(round(ww)))), "-H", str(max(1, int(round(hh)))), pdf, "-"], timeout=60)
+    if code != 0:
+        raise Fail(f"pdftotext couldn't read the box: {err.strip()}")
+    t = out.replace("\f", "").strip("\n")
+    where = f"{round(bx * 100)}% from the left, {round(by * 100)}% from the top, {round(bw * 100)}% wide, {round(bh * 100)}% high"
+    return f"--- Page {page}, the part {where} ---\n" + (t if t.strip() else "(no text there: a picture or empty space; look at it: sbdoc look FILE --pages %d)" % page)
+
+
 def cmd_text(a):
     k = kind(a.file)
-    if k == "docx" and not a.pages:
+    if a.box and k in SLIDE_KINDS:
+        k = "pdf-of-slides"  # (a part of a slide: read from the slide as drawn)
+    if k == "docx" and not a.pages and not a.box:
         print(docx_text(a.file))
         return
     if k in SLIDE_KINDS:
@@ -785,6 +815,11 @@ def cmd_text(a):
     pdf = to_pdf(a.file)
     n = pdf_info(pdf)["pages"]
     sel = parse_pages(a.pages, n) or list(range(1, n + 1))
+    if a.box:
+        if len(sel) != 1:
+            raise Fail("--box is a part of one page: give that page with --pages")
+        print(box_text(pdf, sel[0], a.box))
+        return
     chunks = []
     empty = 0
     for f, l in ranges(sel):
@@ -2231,6 +2266,7 @@ def cmd_fill(a):
 USAGE = """sbdoc: PDF, Word (.docx) and PowerPoint (.pptx) files.
 
   sbdoc text FILE [--pages 2-4]          the text, page by page or slide by slide (notes, comments, tables)
+  sbdoc text FILE --pages 3 --box 0.1,0.3,0.5,0.12   the text in a part of page 3 (x,y,w,h from its top left)
   sbdoc info FILE                        what it is: pages, size, outline or slide titles, fonts missing here
   sbdoc look FILE [--pages 3]            draw the pages: a sheet of up to 12 to open and look at, or one page at full size
   sbdoc pdf FILE [-o OUT.pdf]            a .docx/.pptx/.odt/.html/.md as a PDF
@@ -2253,6 +2289,7 @@ def main(argv):
     p.add_argument("file")
     p.add_argument("--pages", "-p")
     p.add_argument("--raw", action="store_true", help="PDF text in reading order instead of the page's layout")
+    p.add_argument("--box", help="only a part of the page: x,y,w,h as fractions of the page from its top left")
     p = sub.add_parser("info")
     p.add_argument("file")
     p.add_argument("--quick", action="store_true", help="no page count for Word files (it needs a conversion)")
