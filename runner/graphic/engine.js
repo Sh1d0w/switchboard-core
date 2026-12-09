@@ -95,7 +95,13 @@
     var device = String(set.device || (img ? (pic && pic.h > pic.w * 1.25 ? 'phone' : pic ? 'browser' : W < H ? 'phone' : 'browser') : '')).toLowerCase();
     var portrait = H > W * 1.1, landscape = W > H * 1.3;
     var layout = String(set.layout || '').toLowerCase();
-    if (!/^(card|banner|poster|center)$/.test(layout)) layout = landscape && (img || page.blocks.length <= 1) ? 'banner' : portrait && img ? 'card' : page.blocks.length || img ? 'poster' : 'center';
+    var shows = !!(img || set.image || page.blocks.length);
+    if (!/^(card|banner|poster|center)$/.test(layout) || !shows) {
+      // (nothing to show beside or under the text: the text in the middle; a layout named for a
+      // picture that isn't there is said in the report)
+      if (layout && layout !== 'center' && !shows) page.unused = layout;
+      layout = !shows ? 'center' : landscape && (img || set.image || page.blocks.length <= 1) ? 'banner' : portrait && (img || set.image) ? 'card' : 'poster';
+    }
     var u = Math.sqrt(W * H) / 1440;
     var root = document.getElementById('gx');
     var vars = ['--bg:' + theme.bg, '--bg2:' + theme.bg2, '--surface:' + theme.surface, '--surface2:' + theme.surface2, '--text:' + theme.text, '--strong:' + theme.strong,
@@ -224,6 +230,7 @@
   var done = function () {
     var problems = fit(g);
     if (!page.title && !page.blocks.length) problems.push('the page has no title');
+    if (page.unused) problems.push('layout: ' + page.unused + ' has nothing to show beside the text: add an image: line or a block (drawn as centred text for now)');
     window.SB_REPORT = { w: g.W, h: g.H, layout: g.layout, problems: problems.filter(function (p, i, a) { return a.indexOf(p) === i; }) };
   };
   // (after the pictures and the fonts: sizes are measured)

@@ -119,6 +119,7 @@ blocks. More goes on another page.
 ## 4. Store sizes
 
 - Google Play: phone screenshots 1080×1920 (`phone`), 2–8; feature graphic 1024×500
-  (`feature`); tablet 1600×2560 (`tablet`).
+  (`feature`: the headline beside the app's best screen, so give it an `image:`); tablet
+  1600×2560 (`tablet`).
 - App Store: 1290×2796 for 6.7" (`size: 1290x2796`).
 - Social: `og` 1200×630, `square` 1080×1080, `portrait` 1080×1350, `story` 1080×1920.
