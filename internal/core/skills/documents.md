@@ -31,8 +31,21 @@ Run Python as `python3 script.py`. Nothing else is installed for documents, and 
 | Only some pages or slides | `sbdoc text FILE --pages 3-5` |
 | How it looks | `sbdoc look FILE`, then open the sheet image it names (your file-reading tool shows pictures) |
 
-A comment on a part of a page names the part as a box (x, y, width, height, fractions of the page
-from its top left): `sbdoc text FILE --pages 3 --box 0.1,0.3,0.5,0.12` reads what's in it.
+**The user's comments on pages.** The app shows a document's pages, and the user comments on a
+page or on a box drawn on it. Each comment is a message:
+
+```
+Feedback on report.docx, page 3, the part 10% from the left, 30% from the top, 50% wide, 12% high (`sbdoc text '/work/.attachments/1f2e3d4c5b6a/report.docx' --pages 3 --box 0.10,0.30,0.50,0.12`):
+
+Shorten this paragraph to two sentences.
+```
+
+`slide 3` in a deck; without "the part …" and `--box` it is about the whole page. The box is x, y,
+width and height as fractions of the page from its top left. Run the command first: it prints the
+text in that part (none: a picture, so look with `sbdoc look FILE --pages 3`). Then do what the
+comment asks on that page and nowhere else, make the file again (a new file for the user's own),
+look at the page, and attach it. Several comments may come one after another: take them all, then
+make one new version.
 
 A PDF with little or no text is scanned pages: read it by looking (`sbdoc look FILE --pages 2` shows
 one page at full size). There is no OCR. Quote the user's document from `sbdoc text`, never from memory.

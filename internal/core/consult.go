@@ -310,6 +310,7 @@ func (e *Engine) askConsult(asker *store.Thread, plan *mentionPlan, grant store.
 		if err := e.st.MarkSent(asker.ID, shas); err != nil {
 			log.Printf("consult %s: marking the user's files sent to %s: %v", c.ID, asker.ID, err)
 		}
+		e.recheckPreviews(sentPreviews(atts))
 	}
 	e.emitConsult(asker, c, consultHandover, nil)
 	e.goBG(func() { e.awaitHandover(c.ID) })

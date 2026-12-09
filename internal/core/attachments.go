@@ -101,7 +101,8 @@ func (e *Engine) UploadAttachment(threadID, name string, data []byte) (*store.At
 		return nil, err
 	}
 	w, h := e.imageSize(b.SHA)
-	return &store.Attachment{SHA: b.SHA, Name: name, Mime: b.Mime, Size: b.Size, W: w, H: h}, nil
+	// a document's preview is made from now (previews.go): it's often ready when the message goes
+	return &store.Attachment{SHA: b.SHA, Name: name, Mime: b.Mime, Size: b.Size, W: w, H: h, Preview: e.previewOf(b.SHA, name, true)}, nil
 }
 
 // DropAttachment forgets a file uploaded to a chat and not sent (removed in the composer):
@@ -146,7 +147,8 @@ func (e *Engine) resolveAttachments(threadID string, refs []store.Attachment) ([
 		}
 		total += b.Size
 		w, h := e.imageSize(b.SHA)
-		out = append(out, store.Attachment{SHA: b.SHA, Name: CleanAttachmentName(name), Mime: b.Mime, Size: b.Size, W: w, H: h})
+		out = append(out, store.Attachment{SHA: b.SHA, Name: CleanAttachmentName(name), Mime: b.Mime, Size: b.Size, W: w, H: h,
+			Preview: e.previewOf(b.SHA, CleanAttachmentName(name), false)})
 	}
 	if total > MaxAttachmentTotal {
 		return nil, fmt.Errorf("attachments too large together (max %d MB)", MaxAttachmentTotal>>20)

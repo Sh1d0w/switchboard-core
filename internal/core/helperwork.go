@@ -36,18 +36,31 @@ func (e *Engine) topChat(t *store.Thread) *store.Thread {
 // showMedia puts a file an agent attached in its own chat and, for a helper, in the
 // top-level chat as well, attributed to the helper (from, role, title), so the user sees a
 // helper's screenshots where they talk to the coordinator. It says where the file is shown.
-func (e *Engine) showMedia(t *store.Thread, blob *store.Blob, caption string) string {
+// A document has its preview (and the path it was attached from, for the user's comments on
+// its pages: previews.go).
+func (e *Engine) showMedia(t *store.Thread, blob *store.Blob, caption, attached string, preview *store.Preview) string {
 	media := map[string]any{"sha": blob.SHA, "mime": blob.Mime, "name": blob.Name, "size": blob.Size, "caption": caption}
 	if w, h := e.imageSize(blob.SHA); w > 0 { // (room for it before it loads: the transcript doesn't jump)
 		media["w"], media["h"] = w, h
 	}
+	if preview != nil {
+		media["preview"] = preview
+		if p := mediaPath(attached); p != "" {
+			media["path"] = p
+		}
+	}
 	e.Emit(t.ProjectID, t.ID, "media", media, false)
 	top := e.topChat(t)
+	if top.ID != t.ID {
+		media["from"], media["role"], media["title"] = t.ID, t.Role, t.Title
+		e.Emit(top.ProjectID, top.ID, "media", media, false)
+	}
+	if preview != nil {
+		e.recheckPreviews(map[string]*store.Preview{blob.SHA: preview})
+	}
 	if top.ID == t.ID {
 		return "Shown to the user: " + blob.Name
 	}
-	media["from"], media["role"], media["title"] = t.ID, t.Role, t.Title
-	e.Emit(top.ProjectID, top.ID, "media", media, false)
 	return "Shown to the user: " + blob.Name + ". The user can see this in the main chat too, under your name; mention it in your report."
 }
 

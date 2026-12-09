@@ -703,7 +703,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		if err != nil {
 			return "", err
 		}
-		return e.showMedia(t, blob, s("caption")), nil // (a helper's: in the main chat too)
+		// a document's pages for the apps: the PDF the runner made for its look, else one made here
+		preview := e.agentPreview(blob, data, s("preview_b64"), n("preview_pages"))
+		return e.showMedia(t, blob, s("caption"), s("path"), preview), nil // (a helper's: in the main chat too)
 
 	case "automation_list", "automation_save", "automation_pause", "automation_delete":
 		return e.automationTool(t, name, a)

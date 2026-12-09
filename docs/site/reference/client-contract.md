@@ -423,7 +423,8 @@ In the last column, **state** is what the desktop updates, **tidy** is the defau
 | `mcp_call` | yes | `server` (slug), `server_id`, `server_name`, `tool`, `policy` (`allow`, `ask`, `automation`, `off`), `outcome` (`ok`, `tool_error`, `refused`, `declined`, `failed`, `unknown`, `stale`), `ms`, `approval_id` | Debug: a system line with the plug icon, "Jira · getJiraIssue · 412 ms", plus " · " and the outcome when it isn't `ok` ("the tool reported an error", "refused", "declined", "not run: the tool changed", "no answer in time", "failed"). With `policy` `automation` the line also shows in the tidy view, ending " · ran without asking: this automation may". |
 | `mcp_servers` | no | none | Reloads `GET /mcp/servers` (Settings → Connections → Connected tools, and the names the transcript uses for "Using Jira"); an open project's Connected tools reloads `GET /projects/{id}/mcp` too (a server's Everywhere switch changes what it gets). |
 | `advice` | yes | `situation` (`plan`, `stuck`, `asked`), `question`, `advice`, `model`, `ms` | An advisor card, in both views (never folded into the steps): a sparkles avatar; "Consulted the advisor on its plan" / "…: stuck" / "…, as asked"; the advisor model's label and the seconds it took; the question in italics (two lines folded); the advice as rendered markdown, selectable, folded to about 96 px with **Show all advice** / **Show less** when longer. |
-| `media` | yes | `sha`, `mime`, `name`, `size`, `caption`; an agent's file forwarded to the main chat also has `from` (the agent's chat id), `role`, `title` | A media row: picture, video or file chip, with the caption under it. With `from`: one row per run of consecutive files from that agent (the row must be the last one: live, a streamed step between two files splits them, while a reload, which has no streamed steps, may merge them), headed by the agent's avatar and "Screenshot from TITLE" / "Screenshots from TITLE" (every file a picture) or "File from …" / "Files from …" (TITLE: the agent's current title, else `title`, else `role`); tapping the heading opens the agent's chat. Below it, the files as the attachment grid, aligned left, at most 520 px wide, then each caption (prefixed with the file name when there are several). |
+| `media` | yes | `sha`, `mime`, `name`, `size`, `caption`; an agent's file forwarded to the main chat also has `from` (the agent's chat id), `role`, `title`; a document (PDF, Word, PowerPoint) also `preview` and `path` (section 4, "Document previews and comments") | A document with `preview` is a document card (section 4) in place of its file chip. A media row: picture, video or file chip, with the caption under it. With `from`: one row per run of consecutive files from that agent (the row must be the last one: live, a streamed step between two files splits them, while a reload, which has no streamed steps, may merge them), headed by the agent's avatar and "Screenshot from TITLE" / "Screenshots from TITLE" (every file a picture) or "File from …" / "Files from …" (TITLE: the agent's current title, else `title`, else `role`); tapping the heading opens the agent's chat. Below it, the files as the attachment grid, aligned left, at most 520 px wide, then each caption (prefixed with the file name when there are several). |
+| `attachment_preview` | yes | `sha` (the document), `preview` | The preview of the file with that `sha` changed (made or failed): update every document card in that chat for that `sha`, user attachments and media alike, and remember it for a card that comes later (history pages). Idempotent: it may come twice. No row of its own. |
 | `memory_write` | yes | `path`, `reason` (`deleted` for a user's delete), `by` | Refreshes the memory view if it's open and not being edited. In a chat: a system line "Saved to memory: path" with the reason. |
 | `permission` | yes | `request`, `decision: "allow"`, `mode: "auto"` | A record of a tool request allowed automatically. No rendering on desktop (deliberately: nothing happened that needs you). |
 | `project` | yes | the project | Adds or renames it in the list. If it's the open project: refreshes its settings, retries opening its main chat if that had failed. |
@@ -452,7 +453,7 @@ In the last column, **state** is what the desktop updates, **tidy** is the defau
 | `thread_deleted` | yes (newer servers; older ones: no) | `id` | Drops the chat. If it was open, opens the project's main chat. Reloads the inbox. Stored, so an app that reconnects hears it in the replay. |
 | `review_changed` | no | any of `comment`, `state`, `deleted`, `discarded`, `reanchored` | If it's the open chat: reload `GET /threads/{id}/review`. |
 | `review_reply` | yes | `comment`, `reply`, `repo`, `path`, `side`, `line_start`, `line_end`, `text`, `resolved`, `about` | Transcript: a "Replied on [file:line chip]" row (agent side) with "Resolved" when `resolved`, the comment's first line quoted, and the reply as markdown. If it's the open chat: reload its review comments. |
-| `user_message` | yes | `text`, `grant`: `{push, pr}`, `attachments`: `[{sha, name, mime, size}]`, `skill` (the skill's name when the message started with `/name`), `review` (a code review), `reply_to` (a reply in a review thread), `queued` (true: the chat was in a turn, so the message waits for its current step) | State: if the chat isn't working, `pending` goes up. Live with `queued`: the bubble is **Queued** (below, "Queued messages"); from history the flag is ignored (the chat record's `queued` says which still wait). Transcript: the user's bubble, with its files above it and a skill chip when it ran a skill. With `review`: a "Code review · N comments" card instead of the bubble (section 4). With `reply_to`: "Reply on [chip]" above the bubble. With either, reload the open chat's review comments. |
+| `user_message` | yes | `text`, `grant`: `{push, pr}`, `attachments`: `[{sha, name, mime, size}]` (a document's also `preview`, its state when the message went), `skill` (the skill's name when the message started with `/name`), `review` (a code review), `reply_to` (a reply in a review thread), `queued` (true: the chat was in a turn, so the message waits for its current step) | State: if the chat isn't working, `pending` goes up. Live with `queued`: the bubble is **Queued** (below, "Queued messages"); from history the flag is ignored (the chat record's `queued` says which still wait). Transcript: the user's bubble, with its files above it and a skill chip when it ran a skill. With `review`: a "Code review · N comments" card instead of the bubble (section 4). With `reply_to`: "Reply on [chip]" above the bubble. With either, reload the open chat's review comments. |
 | `warning` | yes | `message` | A notice on a chat, for example: a repository couldn't be updated from upstream when the chat started or began a turn (it may work from older commits; once per chat until the remote answers again), or OpenRouter refused a request for lack of credits (at most once a minute). A system line with the `warning` icon (yellow triangle) and the message. |
 
 **After a reconnect** (every `ready` after the first: a timeout, a sleep, the server restarted) both apps read `GET /threads`, `GET /inbox` and `GET /projects` again. The chat list is merged as at start (a chat the stream told a newer `updated` of keeps its `status`, `updated` and `pending`; the rest is the list's), and a chat the app knew before asking that the list no longer has is dropped as on `thread_deleted` (one created while the list was on its way stays). Opening a chat whose `GET /threads/{id}` answers 404 drops it too. This covers an older server's unstored `thread_deleted` and a replay that started after it. The inbox is read one load at a time, one more after, so two answers can't land out of order.
@@ -557,7 +558,7 @@ Content-Type: application/octet-stream
 <raw bytes>
 ```
 
-Answer: 201 `{"sha", "name", "mime", "size"}`. The server sniffs the type from the bytes and cleans the name (one path element, no control or format characters, no leading dots, at most 200 bytes, `file` if nothing is left).
+Answer: 201 `{"sha", "name", "mime", "size"}`, and `preview` for a document (section 4, "Document previews and comments"). The server sniffs the type from the bytes and cleans the name (one path element, no control or format characters, no leading dots, at most 200 bytes, `file` if nothing is left).
 
 | Limit | Server answer |
 |---|---|
@@ -1046,6 +1047,56 @@ Rules:
 - **A failed send** gives everything back: the text if the composer is empty, the files (already uploaded) if the list is empty.
 
 <!-- source: Sh1d0w/switchboard:src/AttachmentStrip.qml:1-277; Sh1d0w/switchboard:src/FileChip.qml:1-30; Sh1d0w/switchboard:src/ChatPane.qml:390-405, 483-523, 550-591; Sh1d0w/switchboard:src/backend.cpp:1044-1078 -->
+
+### Document previews and comments
+
+A PDF, Word or PowerPoint file in a chat, sent by the user or attached by an agent, is shown by its pages (TRANS-014). The server keeps a **preview** of it: a PDF the app draws the pages from. The app never asks the server for page images.
+
+**Which files.** The name ends in `.pdf`, `.docx`, `.pptx`, `.doc`, `.ppt`, `.odt`, `.odp` or `.rtf` (any case) and the bytes agree (`%PDF`; a zip; the old Office signature; `{\rtf`). Spreadsheets aren't. Only such a file carries `preview`; anything else stays a file chip.
+
+**The preview** (on `user_message` `attachments[]`, on `media`, and in `attachment_preview`):
+
+| `state` | Fields | The card shows |
+|---|---|---|
+| `pending` | `unit` | The file's name and "Preparing preview…" |
+| `ready` | `sha` (the PDF, `GET /api/v1/blobs/{sha}`, `application/pdf`), `pages` (left out for a PDF the user sent: read the count from the file), `unit` (`page` or `slide`), `size` | The first page, "12 pages" / "4 slides", the name |
+| `failed` | `unit`, `error` (one line, already worded) | "No preview: " and `error`; the file opens as a file chip does |
+
+An unknown `state` is `failed` without a reason. A PDF the app can't open (damaged, a password) is shown as failed too ("No preview: this PDF can't be opened"). For a `.pdf`, `sha` is the file's own. The app keeps, per chat, the latest preview each `attachment_preview` gave for a `sha`, and shows it on every card of that file in place of the card's own, also on a card that appears later (an earlier history page). The server sends the event whenever a preview settles after a card went out with it `pending`, so the events alone are enough (Android also keeps a settled preview from a card's own payload while no event has said otherwise). Older servers send no `preview`: the file chip as before.
+
+**Fetching.** Like a picture, the card fetches its PDF through the guarded network manager ("Protections the client must keep": the server's own `/api/v1/blobs/` only) and draws it natively (QtPdf on the desktop, `PdfRenderer` on Android): no scripts run, and links in the PDF are never followed or opened. The PDF is cached like any download. A preview over 25 MB on the desktop, or over 10 MB on Android, isn't fetched until the user asks for it on the card ("Show the preview (…)", "Tap to show the pages (…)", with the size). The app bounds what it draws, since a PDF sets its own pages' sizes: the desktop draws a page at most 4000 px wide and 12 million pixels (the card's first page 2 million), Android at most 2400 × 4800 px.
+
+**The comment message.** A comment is a normal message, `POST /threads/{id}/messages` with `grant: {push: false, pr: false}` and a `client_id` of its own (kept for the comment's retries, as canvas comments do). It goes to the chat whose `user_message` carries the file (the user's own), or to the agent that made it: `media`'s `from` when that chat still exists, else the chat the media row is in. Its text, for a whole page:
+
+```text
+Feedback on NAME, page 3 (`sbdoc text 'PATH' --pages 3`):
+
+COMMENT
+```
+
+and for a box drawn on a page:
+
+```text
+Feedback on NAME, page 3, the part 10% from the left, 30% from the top, 50% wide, 12% high (`sbdoc text 'PATH' --pages 3 --box 0.10,0.30,0.50,0.12`):
+
+COMMENT
+```
+
+- `page` is `slide` when `unit` is `slide`; the number is 1-based.
+- NAME: the file's name on one line (white space runs as one space), without `[`, `]` and backticks, at most 120 characters with `…`.
+- PATH: for the user's file `/work/.attachments/<first 12 of sha>/<name>` (the name as the message carries it: where the agent's workspace has it); for an agent's file, `media`'s `path`. In single quotes, each `'` written `'\''`. With no `path` (an older server), the part in brackets is left out.
+- The code span is one backtick each side; when PATH has backticks, a run one longer than the longest inside, with a space inside each end.
+- The box: x, y, width, height as fractions of the page from its top left, and always inside the page. Both apps follow these steps (`normBox` in Sh1d0w/switchboard:src/DocumentViewer.qml, `DocComments.norm` in switchboard-android `core/src/main/java/app/switchboard/core/chat/DocComments.kt`):
+    1. x and y are clamped to 0–1; the width to 0–(1 − x), the height to 0–(1 − y).
+    2. A box now under 0.01 wide or high is a comment on the page: no box.
+    3. Each value becomes whole percents, half up: ⌊v × 100 + 0.5⌋.
+    4. The width is at most 100 − x and the height at most 100 − y, in those percents, so the rounded box still ends on the page (12.5% + 87.5% is 13% and 87%, not 88%).
+    5. The words say the percents (`13% from the left`); `--box` has the same numbers as fractions with two decimals (`0.13`).
+- COMMENT: the comment, trimmed.
+
+The agent reads the part with that command (switchboard-core: `runner/bin/sbdoc`, `box_text`); the coordinator, which can't, passes the message on word for word, and the file named by its path goes with it (`handFiles`). Pins (numbered per page) and drafts are kept by the app only: nothing is stored on the server.
+
+<!-- source: internal/core/previews.go; internal/store/previews.go; internal/core/helperwork.go (showMedia); internal/core/attachments.go (UploadAttachment, resolveAttachments, AttachmentPath); internal/core/prompts/common.md (Attach); internal/core/prompts/orchestrator.md (8. Report); internal/core/skills/documents.md -->
 
 ### Artifact links
 

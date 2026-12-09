@@ -14,7 +14,8 @@ for you, on a server over SSH or on this computer.
 ## What you need
 
 - **For the app:** Omarchy or another Arch Linux. The package needs Qt 6 (`qt6-base`,
-  `qt6-declarative`, `qt6-multimedia`, `qt6-wayland`, `qt6-webengine`); building it needs
+  `qt6-declarative`, `qt6-multimedia`, `qt6-wayland`, `qt6-webengine`; QtPdf, which draws
+  documents' pages, comes with `qt6-webengine` on Arch); building it needs
   `gcc` and `make` (no Go: the app doesn't carry the server, it downloads `swbctl`, below).
   `github-cli` (`gh`) is optional: it lets the app download Switchboard's tools while the
   repository is private.
