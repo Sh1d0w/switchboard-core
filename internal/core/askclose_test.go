@@ -645,6 +645,7 @@ func TestTurnEndQuestionNoteOverCtl(t *testing.T) {
 		t.Fatal(err)
 	}
 	post("run_finished", `{"stop_reason":"end_turn"}`) // (the user's message waits: its turn comes, with the reminder)
+	drainBackground(t, e)                              // (that end's own check is over before the next turn's)
 	start := func(want string) store.Mail {
 		t.Helper()
 		ms, err := e.st.TakeMail(h.ID, 20, true)
