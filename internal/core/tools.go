@@ -147,9 +147,8 @@ var allTools = []ToolDef{
 	mcpToolsDef, // connected tools (mcp.go)
 	mcpCallDef,
 	adviseTool, // (advisor.go)
-	{"ask_user", "Ask the user a question that only they can answer. When there are a few clear choices, give them as options (each with a one-line description; mark your recommendation): the user picks with a click. Use kind confirm for yes/no and multi when several can apply. " +
-		"To ask for one pull request to be taken out of draft or merged, add pull_request {repo, number, action} with kind confirm: their Yes is then the permission for exactly that action on exactly that request, once. " +
-		"The answer arrives later as a message; continue with other work meanwhile. If the user answers in a plain message instead, close the question with close_question.",
+	{"ask_user", "Ask the user a question; the answer arrives later as a message (carry on with other work meanwhile). " +
+		"With a few clear choices, give them as options: the user picks with a click. If the user answers in a plain message instead, close the question with close_question.",
 		askSchema},
 	closeQuestionTool, // (askclose.go)
 	// consult agents (consult.go)
