@@ -100,7 +100,7 @@ RUN apt-get update \
 # its SHA-256 (PyPI's, for python_pptx-<version>-py3-none-any.whl) and unpacked into
 # /usr/local's dist-packages, which Debian's python3 reads beside its own packages and apt never
 # writes. No pip (the image has none, and it would resolve and download the dependencies too):
-# a wheel is a zip. Everything it imports is Debian's, from the layer above; the last line fails
+# a wheel is a zip (compiled here: an agent's uid can't write the .pyc files later). Everything it imports is Debian's, from the layer above; the last line fails
 # the build if one of them is missing. To move on, change PPTX and its sum together.
 ARG PPTX=1.0.2
 ARG PPTX_SHA256=160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba
@@ -110,6 +110,7 @@ RUN node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP
  && site="$(python3 -c 'import site; print(site.getsitepackages()[0])')" \
  && case "$site" in /usr/local/lib/python3*/dist-packages) ;; *) echo "unexpected site dir: $site" >&2; exit 1 ;; esac \
  && mkdir -p "$site" && python3 -m zipfile -e /tmp/pptx.whl "$site" && rm /tmp/pptx.whl \
+ && python3 -m compileall -q "$site/pptx" \
  && python3 -I -c 'import pptx, pptx.chart.data, pptx.util, PIL, xlsxwriter, lxml, docx, pypdf; print("python-pptx", pptx.__version__)'
 
 COPY --from=opencode /out/opencode /usr/local/bin/opencode
