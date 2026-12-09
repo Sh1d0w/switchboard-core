@@ -83,16 +83,34 @@ RUN apt-get update \
 # others: LibreOffice without its UI, Writer and Impress only (it lays out .docx/.pptx/.odt/.odp
 # and converts them; no Calc, Base or Java), poppler-utils (pdftotext, pdftoppm, pdfinfo,
 # pdfimages), qpdf (merge, split, rotate, decrypt, repair), python-docx, pypdf and lxml from
-# Debian for scripted edits (python-pptx isn't packaged by Debian: sbdoc writes decks itself), and
-# Carlito and Caladea, metric-compatible with Calibri and Cambria (Office's default fonts): without
-# them a document's lines and pages break elsewhere than in Office. This layer is
-# 391 MB unpacked (docker history on GitHub's runner), 105 MB of packages to download.
+# Debian for scripted edits, what python-pptx (below) needs from Debian (Pillow, XlsxWriter,
+# typing_extensions), and Carlito and Caladea, metric-compatible with Calibri and Cambria
+# (Office's default fonts): without them a document's lines and pages break elsewhere than in
+# Office. This layer is @APT@ unpacked (docker history on GitHub's runner).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libreoffice-writer-nogui libreoffice-impress-nogui poppler-utils qpdf \
-      python3-docx python3-pypdf python3-lxml fonts-crosextra-carlito fonts-crosextra-caladea \
+      python3-docx python3-pypdf python3-lxml python3-pil python3-xlsxwriter python3-typing-extensions \
+      fonts-crosextra-carlito fonts-crosextra-caladea \
  && soffice --version \
  && rm -rf /var/lib/apt/lists/*
+# python-pptx (scripted edits of a deck beyond sbdoc's: a picture, a table, a chart's data, a
+# text box, notes). Debian doesn't package it, so it's the one Python package here that comes
+# from PyPI: its wheel (pure Python), one exact release at least 7 days old, checked against
+# its SHA-256 (PyPI's, for python_pptx-<version>-py3-none-any.whl) and unpacked into
+# /usr/local's dist-packages, which Debian's python3 reads beside its own packages and apt never
+# writes. No pip (the image has none, and it would resolve and download the dependencies too):
+# a wheel is a zip. Everything it imports is Debian's, from the layer above; the last line fails
+# the build if one of them is missing. To move on, change PPTX and its sum together.
+ARG PPTX=1.0.2
+ARG PPTX_SHA256=160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba
+RUN node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/pptx.whl", Buffer.from(b)))' \
+      "https://files.pythonhosted.org/packages/py3/p/python-pptx/python_pptx-${PPTX}-py3-none-any.whl" \
+ && echo "${PPTX_SHA256}  /tmp/pptx.whl" | sha256sum -c - \
+ && site="$(python3 -c 'import site; print(site.getsitepackages()[0])')" \
+ && case "$site" in /usr/local/lib/python3*/dist-packages) ;; *) echo "unexpected site dir: $site" >&2; exit 1 ;; esac \
+ && mkdir -p "$site" && python3 -m zipfile -e /tmp/pptx.whl "$site" && rm /tmp/pptx.whl \
+ && python3 -I -c 'import pptx, pptx.chart.data, pptx.util, PIL, xlsxwriter, lxml, docx, pypdf; print("python-pptx", pptx.__version__)'
 
 COPY --from=opencode /out/opencode /usr/local/bin/opencode
 
