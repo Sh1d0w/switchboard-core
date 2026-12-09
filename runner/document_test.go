@@ -129,11 +129,11 @@ func TestDocuments(t *testing.T) {
 	has("one slide", must("look", "deck.pptx", "--pages", "2"), "Slide 2 at full size")
 	// a part of a page (what a comment on a part names): the table's rows on slide 3, not its title
 	box := must("text", "deck.pptx", "--pages", "3", "--box", "0,0.3,1,0.6")
-	has("a part of a slide", box, "--- Page 3, the part 0% from the left, 30% from the top", "Users")
+	has("a part of a slide", box, "--- Slide 3, the part 0% from the left, 30% from the top", "Users")
 	if strings.Contains(box, "The numbers") {
 		t.Errorf("the box took the slide's title too: %s", box)
 	}
-	if out, err := sb("text", "deck.pptx", "--box", "0,0,1,1"); err == nil || !strings.Contains(out, "give that page with --pages") {
+	if out, err := sb("text", "deck.pptx", "--box", "0,0,1,1"); err == nil || !strings.Contains(out, "give that slide with --pages") {
 		t.Errorf("a box without its page: %v %s", err, out)
 	}
 	has("a font missing here", must("pptx", "deck.md", "-o", "aptos.pptx", "--font", "Aptos", "--theme", "dark"), "4 slides")

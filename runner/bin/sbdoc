@@ -760,7 +760,7 @@ def pptx_offslide(path):
 # ---- commands: text, info, look ----
 
 
-def box_text(pdf, page, box):
+def box_text(pdf, page, box, word="page"):
     """The text inside a part of one page: box = "x,y,w,h", fractions of the page's width and height
     from its top left (what a comment on a part of a page names), e.g. 0.1,0.3,0.5,0.12."""
     try:
@@ -785,11 +785,12 @@ def box_text(pdf, page, box):
         raise Fail(f"pdftotext couldn't read the box: {err.strip()}")
     t = out.replace("\f", "").strip("\n")
     where = f"{round(bx * 100)}% from the left, {round(by * 100)}% from the top, {round(bw * 100)}% wide, {round(bh * 100)}% high"
-    return f"--- Page {page}, the part {where} ---\n" + (t if t.strip() else "(no text there: a picture or empty space; look at it: sbdoc look FILE --pages %d)" % page)
+    return f"--- {word.capitalize()} {page}, the part {where} ---\n" + (t if t.strip() else "(no text there: a picture or empty space; look at it: sbdoc look FILE --pages %d)" % page)
 
 
 def cmd_text(a):
     k = kind(a.file)
+    word = unit(k)
     if a.box and k in SLIDE_KINDS:
         k = "pdf-of-slides"  # (a part of a slide: read from the slide as drawn)
     if k == "docx" and not a.pages and not a.box:
@@ -820,8 +821,8 @@ def cmd_text(a):
     sel = parse_pages(a.pages, n) or list(range(1, n + 1))
     if a.box:
         if len(sel) != 1:
-            raise Fail("--box is a part of one page: give that page with --pages")
-        print(box_text(pdf, sel[0], a.box))
+            raise Fail(f"--box is a part of one {word}: give that {word} with --pages")
+        print(box_text(pdf, sel[0], a.box, word))
         return
     chunks = []
     empty = 0
