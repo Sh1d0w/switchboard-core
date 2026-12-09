@@ -234,15 +234,24 @@ var SBB = (function () {
       nodes.push({ name: name, kind: kind, detail: detail || '' });
       return nodes.length - 1;
     }
+    var arrows = [];
     lines.forEach(function (l) {
       var e = l.match(/^\s*(.+?)\s*(<->|<-->|-->|->|→|=>|\.\.>)\s*(.+?)\s*(?::\s+(.*))?$/);
-      if (e && e[1].indexOf(':') < 0) {
-        edges.push({ f: node(e[1], ''), t: node(e[3], ''), label: e[4] || '', dash: /^--|\.\./.test(e[2]) || e[2] === '<-->', both: e[2].charAt(0) === '<' });
-        return;
-      }
+      if (e && e[1].indexOf(':') < 0) { arrows.push(e); return; }
       var m = l.match(/^\s*([\w-]+)\s*:\s*(.+)$/);
       if (m) { var parts = m[2].split(/\s*::\s*/); node(parts[0], m[1].toLowerCase(), parts.slice(1).join(' · ')); }
       else if (l.trim()) node(l.trim(), '');
+    });
+    // the arrows, once every thing is known: an end names a thing, or the one thing of a kind
+    // ("browser -> server"), else it's a thing of its own
+    var end = function (name) {
+      var k = name.toLowerCase();
+      if (byName[k] !== undefined) return byName[k];
+      var of = nodes.filter(function (n) { return n.kind === k || KIND[n.kind] === (KIND[k] || k); });
+      return of.length === 1 ? nodes.indexOf(of[0]) : node(name, '');
+    };
+    arrows.forEach(function (e) {
+      edges.push({ f: end(e[1]), t: end(e[3]), label: e[4] || '', dash: /^--|\.\./.test(e[2]) || e[2] === '<-->', both: e[2].charAt(0) === '<' });
     });
     // columns: the longest chain of solid arrows into each thing (a dashed one is a way back or
     // an aside: it moves nothing; a cycle stops at the number of things)

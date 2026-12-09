@@ -490,6 +490,14 @@ func TestPlanBlockProblems(t *testing.T) {
 	if p := planBlockProblems(long + "```bars\nA | 1\n```\n"); len(p) != 0 {
 		t.Errorf("a long plan with bars: %v", p)
 	}
+	// a diagram's arrows go inside its fence; an arrow in a thing's detail isn't one
+	outside := "```diagram\nbrowser: Cart\ndatabase: Items :: 40 trips -> 1\n```\nbrowser -> database : load\n"
+	if p := planBlockProblems(outside); len(p) != 1 || !strings.Contains(p[0], "1 diagram block(s) without arrows") {
+		t.Errorf("a diagram with its arrows outside the fence: %v", p)
+	}
+	if p := planBlockProblems("```diagram\nbrowser: Cart\ndatabase: Items\nbrowser -> database : load\n```\n"); len(p) != 0 {
+		t.Errorf("a diagram with an arrow by kind: %v", p)
+	}
 }
 
 // Second review: <br> in a table cell and uppercase tags are HTML; a ~~~ fence is code; the

@@ -12,6 +12,9 @@ arrows) is done for you and looks finished; your job is **the words, the picture
 choice of pieces**. Don't draw graphics in HTML, SVG or a plotting library: they come out
 plain. Notes the user added after `/graphics` come first.
 
+No `switchboard_graphic` among your tools (a project's coordinator has no shell): start an
+agent for the graphics and tell it to load this skill; it takes the screens and draws them.
+
 ## 1. Steps
 
 1. **What it's for, and its size.** Store screenshots: `size: phone` (1080×1920). Play Store
@@ -82,7 +85,8 @@ Fenced blocks (as in a plan) draw infographics; one item a line, fields split by
 - ```` ```diagram ````: a system. Things as `kind: Name :: detail`, then arrows
   `A -> B : label` (`-->` dashed, `<->` both ways). Kinds draw as pictures: `user`, `users`,
   `browser` (its detail is the address), `phone`, `laptop`, `server`, `database`, `cloud`,
-  `agent`; anything else is a box with an icon picked from its name. 3–8 things.
+  `agent`; anything else is a box with an icon picked from its name. 3–8 things; the arrows go
+  inside the fence and name things as written after their kind.
 - `:name:` at a line's start picks its icon (`:rocket: Launch`): rocket, users, server,
   database, smartphone, globe, shield-check, credit-card, bug, workflow, chart-column, clock,
   calendar, flag, target, mail, bell, lightbulb, package, code, lock, zap, sparkles, bot.

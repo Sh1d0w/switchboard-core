@@ -196,17 +196,20 @@ async function render(a: Args): Promise<Result> {
     fs.mkdirSync(dir, { recursive: true });
     for (const f of fs.readdirSync(dir)) if (/^.+-\d+\.png$|^sheet\.png$/.test(f)) fs.rmSync(path.join(dir, f), { force: true }); // (no page left from a longer run)
     const shots: { file: string; w: number; h: number; label: string }[] = [];
+    const clean: boolean[] = [];
     const lines: string[] = [];
     for (let i = 0; i < sizes.length; i++) {
       const out = path.join(dir, sizes.length === 1 ? `${name}.png` : `${name}-${i + 1}.png`);
       const r = await drawPage(file, i + 1, sizes[i], out);
+      clean.push(!r.problems.length && !missing.length);
       shots.push({ file: out, w: r.w, h: r.h, label: `${i + 1} · ${r.w}×${r.h}${r.layout ? " · " + r.layout : ""}` });
       lines.push(`${shown(out)} (${r.w}×${r.h}${r.layout ? ", " + r.layout : ""}): ${r.problems.length ? r.problems.map((p) => "\n  - " + p).join("") : "no problems found"}`);
     }
     const look = await sheet(shots, path.join(dir, "sheet.png"), tmp);
-    // (the agent sees the pages in the sheet: attach sends them at once)
+    // (the agent sees the pages in the sheet: attach sends a page with no problems at once; one
+    // with problems is looked at again first)
     const { markSeen } = await import("../record.ts");
-    for (const s of shots) markSeen(s.file);
+    shots.forEach((s, i) => { if (clean[i]) markSeen(s.file); });
     const problems = lines.filter((l) => /\n {2}- /.test(l)).length + missing.length;
     return {
       text: [

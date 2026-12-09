@@ -256,7 +256,7 @@ const planVisualsFrom = 6000
 // with no visual at all (but one of evidence: planNotesRe).
 func planBlockProblems(md string) []string {
 	var probs []string
-	visuals, single := 0, 0
+	visuals, single, unlinked := 0, 0, 0
 	undrawn := map[string]bool{}
 	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
 	for i := 0; i < len(lines); i++ {
@@ -292,10 +292,26 @@ func planBlockProblems(md string) []string {
 					single++
 				}
 			}
+			// a diagram is things and arrows between them, inside its fence (blocks.js: an
+			// arrow line has no ":" before its arrow; "kind: Name :: a -> b" is a thing)
+			if lang == "diagram" {
+				arrows := false
+				for _, l := range body {
+					if loc := planArrowRe.FindStringIndex(l); loc != nil && !strings.Contains(l[:loc[0]], ":") {
+						arrows = true
+					}
+				}
+				if !arrows {
+					unlinked++
+				}
+			}
 		}
 	}
 	if single > 0 {
 		probs = append(probs, fmt.Sprintf("%d flow line(s) with one step: a flow line is `Lane: step -> step -> step` (a list of things is a `cards` or `steps` block)", single))
+	}
+	if unlinked > 0 {
+		probs = append(probs, fmt.Sprintf("%d diagram block(s) without arrows: put the `A -> B : label` lines inside the fence, after the `kind: Name` lines", unlinked))
 	}
 	if len(undrawn) > 0 {
 		names := make([]string, 0, len(undrawn))
@@ -303,7 +319,7 @@ func planBlockProblems(md string) []string {
 			names = append(names, "```"+n)
 		}
 		sort.Strings(names)
-		probs = append(probs, fmt.Sprintf("%s isn't drawn on a plan page (it shows as code): use the blocks (flow, steps, timeline, compare, bars, layers, cards, stats)", strings.Join(names, ", ")))
+		probs = append(probs, fmt.Sprintf("%s isn't drawn on a plan page (it shows as code): use the blocks (flow, steps, timeline, compare, bars, layers, cards, stats, diagram)", strings.Join(names, ", ")))
 	}
 	if visuals == 0 && utf8.RuneCountInString(md) >= planVisualsFrom && !planNotesRe.MatchString(md) {
 		probs = append(probs, "no visual block in a long plan: show the process as a flow or steps, the dates as a timeline, the numbers as stats or bars, the choice as compare or cards")
