@@ -321,6 +321,28 @@ func TestCheckUpdate(t *testing.T) {
 	ok("the same version again", "0.2.0", "0.2.0", "amd64", sum, sig, "")
 	ok("from an rc server", "0.2.0-rc.1", "0.2.0", "amd64", sum, sig, "")
 	ok("from a stamp of another shape", "0.1.9+local", "0.2.0", "amd64", sum, sig, "")
+	// (review S4) a pre-release goes to a release server only when asked for explicitly
+	rc := makeRelease(t, priv, "0.2.0-rc.1")
+	rcSig := MarshalUpdateSig(rc.files[ManifestName], rc.files[SignatureName])
+	rcSum, rcSize := sumOf(rc.files["swbctl-linux-amd64"])
+	pre := func(name, build string, p UpdatePolicy, want string) {
+		t.Helper()
+		err := CheckUpdate(build, p, rcSum, rcSize, "0.2.0-rc.1", "amd64", rcSig)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v (want %q)", name, err, want)
+		}
+		if want != "" {
+			var ue *UpdateError
+			if !errors.As(err, &ue) || ue.Code != CodePrerelease {
+				t.Errorf("%s: code %v", name, err)
+			}
+		}
+	}
+	pre("an rc to a release server", "0.1.9", UpdatePolicy{}, "is a pre-release")
+	pre("an rc to a release server, asked for", "0.1.9", UpdatePolicy{Prerelease: true}, "")
+	pre("an rc to an rc server", "0.2.0-rc.0", UpdatePolicy{}, "")
+	pre("an rc to a development server without the opt-in", "0.1.9-dev.2+gabcdef0", UpdatePolicy{}, "")
+	pre("an rc to a server from before the split", "0.1.0.r976.g1e276b0", UpdatePolicy{}, "is a pre-release")
 	// (review M1) never older than the server: a rollback could bring back a revoked key
 	ok("to an older version", "0.3.0", "0.2.0", "amd64", sum, sig, "older than this server")
 	ok("below a later pre-release", "0.2.1-rc.1", "0.2.0", "amd64", sum, sig, "older than this server")

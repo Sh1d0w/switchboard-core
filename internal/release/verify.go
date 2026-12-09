@@ -192,6 +192,7 @@ const (
 	CodeVersionMismatch  = "version_mismatch"  // the release isn't the version asked for
 	CodeUnorderedVersion = "unordered_version" // the server's own version can't be ordered
 	CodeOlderThanServer  = "older_than_server" // a downgrade
+	CodePrerelease       = "prerelease"        // a pre-release for a server that isn't one, not asked for explicitly
 	CodeTrialOpen        = "trial_open"        // the last update hasn't answered its /health yet
 )
 
@@ -200,6 +201,9 @@ type UpdatePolicy struct {
 	// AllowUnsigned: the server was started with -allow-unsigned-updates. Only a development
 	// build honours it (TakesUnsigned); a release build ignores it.
 	AllowUnsigned bool
+	// Prerelease: the request asks for a pre-release on purpose ({"prerelease": true}). A server
+	// that isn't a pre-release itself installs one only then.
+	Prerelease bool
 }
 
 // CheckUpdate is the server's check of an uploaded update (internal/api/update.go), before the
@@ -240,6 +244,9 @@ func CheckUpdate(serverBuild string, p UpdatePolicy, sum string, size int64, ver
 			"install the release on its computer", serverBuild, version))
 	case c < 0:
 		return Refuse(CodeOlderThanServer, fmt.Errorf("release %s is older than this server (%s): %s", version, serverBuild, ErrDowngrade))
+	case IsPrerelease(version) && !IsPrerelease(serverBuild) && !p.Prerelease:
+		return Refuse(CodePrerelease, fmt.Errorf("release %s is a pre-release and this server (%s) isn't: it moves to one only when asked "+
+			"explicitly ({\"prerelease\": true}; `swbctl server update --to %s` asks)", version, serverBuild, version))
 	}
 	return nil
 }

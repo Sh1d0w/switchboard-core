@@ -296,7 +296,13 @@ func serverUpdate(ctx context.Context, env *Env, args []string) (err error) {
 			return err
 		}
 	}
-	if err := call("POST", "/server/update", map[string]string{"version": version}, nil); err != nil {
+	// a pre-release named with --to is asked for on purpose: a server that isn't a pre-release
+	// takes one only then (review S4)
+	req := map[string]any{"version": version}
+	if *to != "" && *to != "latest" && release.IsPrerelease(version) {
+		req["prerelease"] = true
+	}
+	if err := call("POST", "/server/update", req, nil); err != nil {
 		return err
 	}
 	if err := waitForVersion(ctx, version); err != nil {

@@ -61,9 +61,11 @@ const maxUpdateFile = release.MaxBinary
 // -allow-unsigned-updates takes any upload; every other server installs only the binary listed
 // for its CPU in a manifest.json signed by a release key that may vouch for it, for the version
 // asked, and never older than itself (sig: the swbctl.sig upload, nil when none came;
-// release.CheckUpdate; docs/site/concepts/access-decisions.md).
-func (u *updater) verifyUpdate(sum string, size int64, version string, sig []byte) error {
-	return release.CheckUpdate(core.Build, release.UpdatePolicy{AllowUnsigned: u.allowUnsigned}, sum, size, version, runtime.GOARCH, sig)
+// release.CheckUpdate; docs/site/concepts/access-decisions.md). A pre-release goes to a server
+// that isn't one only when the request asks for it (prerelease).
+func (u *updater) verifyUpdate(sum string, size int64, version string, prerelease bool, sig []byte) error {
+	p := release.UpdatePolicy{AllowUnsigned: u.allowUnsigned, Prerelease: prerelease}
+	return release.CheckUpdate(core.Build, p, sum, size, version, runtime.GOARCH, sig)
 }
 
 // Updates is how the server takes updates: serve's settings.
@@ -259,8 +261,8 @@ func (u *updater) put(name string, body io.Reader) error {
 // run at all) and that it runs here and says so, then puts it in place of the running one and
 // restarts. The build running now is kept beside it as swbctl.prev until the new one answers its
 // own /health, then as swbctl.old (release.Replace, PassTrial): the last known-good build, to go
-// back to by hand.
-func (u *updater) apply(version string) error {
+// back to by hand. prerelease: the request asks for a pre-release on purpose.
+func (u *updater) apply(version string, prerelease bool) error {
 	exe, can := u.target()
 	if !can {
 		if u.restart == nil {
@@ -288,7 +290,7 @@ func (u *updater) apply(version string) error {
 	if err != nil {
 		sig = nil // none uploaded
 	}
-	if err := u.verifyUpdate(st.SHA256, st.Size, version, sig); err != nil {
+	if err := u.verifyUpdate(st.SHA256, st.Size, version, prerelease, sig); err != nil {
 		return err
 	}
 	probe := func(bin string) error {
@@ -368,12 +370,13 @@ func (a *API) updateRoutes(h func(string, func(http.ResponseWriter, *http.Reques
 	})
 	h("POST /api/v1/server/update", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
-			Version string `json:"version"`
+			Version    string `json:"version"`
+			Prerelease bool   `json:"prerelease"` // a pre-release for a release server, on purpose
 		}
 		if err := decode(r, &req); err != nil {
 			return err
 		}
-		if err := a.up.apply(req.Version); err != nil {
+		if err := a.up.apply(req.Version, req.Prerelease); err != nil {
 			return refused(w, err)
 		}
 		writeJSON(w, 202, map[string]string{"version": req.Version})

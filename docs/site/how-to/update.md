@@ -116,8 +116,11 @@ did), so a development server updated to a release still starts. Every other ser
 only with its release's signed manifest, only when the binary's SHA-256 is the manifest's for its
 CPU, and **never an older release than itself**: an older release may trust a release key that
 was revoked since. `swbctl server update --to <older>` says so and stops; going back is done on
-the server's computer ([Going back](#going-back)). The server logs which kind it is when it
-starts (`updates: …`).
+the server's computer ([Going back](#going-back)). A server that runs a release moves to a
+pre-release (`1.1.0-rc.1`) only when asked for one by name: `swbctl server update --to
+1.1.0-rc.1` asks; without `--to`, or with `--to latest`, it is refused. A server takes one upload
+at a time, and installing the very build it runs is refused (it would push the last known-good
+build out of `swbctl.old`). The server logs which kind it is when it starts (`updates: …`).
 
 Over the API: `PUT /api/v1/server/update/swbctl` (the binary), `PUT
 /api/v1/server/update/swbctl.sig` (its release's manifest and signature), then

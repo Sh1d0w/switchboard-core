@@ -343,6 +343,7 @@ type fakeUpdatable struct {
 	version string
 	files   map[string][]byte
 	posted  string
+	pre     bool // the POST asked for a pre-release on purpose
 }
 
 func (f *fakeUpdatable) handler(w http.ResponseWriter, r *http.Request) {
@@ -356,9 +357,12 @@ func (f *fakeUpdatable) handler(w http.ResponseWriter, r *http.Request) {
 		f.files[strings.TrimPrefix(r.URL.Path, "/api/v1/server/update/")] = b
 		fmt.Fprint(w, `{}`)
 	case r.Method == "POST" && r.URL.Path == "/api/v1/server/update":
-		var req struct{ Version string }
+		var req struct {
+			Version    string
+			Prerelease bool
+		}
 		json.NewDecoder(r.Body).Decode(&req)
-		f.posted = req.Version
+		f.posted, f.pre = req.Version, req.Prerelease
 		w.WriteHeader(202)
 		fmt.Fprintf(w, `{"version":%q}`, req.Version)
 		go func() { time.Sleep(50 * time.Millisecond); f.mu.Lock(); f.version = req.Version; f.mu.Unlock() }()
@@ -398,7 +402,7 @@ func TestServerUpdateCommand(t *testing.T) {
 	bin, _ := os.ReadFile(filepath.Join(dir, "swbctl-linux-arm64")) // the server's CPU, not ours
 	mb, _ := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	fake.mu.Lock()
-	if string(fake.files["swbctl"]) != string(bin) || fake.posted != "0.2.0" {
+	if string(fake.files["swbctl"]) != string(bin) || fake.posted != "0.2.0" || fake.pre {
 		t.Errorf("uploaded %q, posted %q", fake.files["swbctl"], fake.posted)
 	}
 	if m, _, err := release.UnmarshalUpdateSig(fake.files["swbctl.sig"]); err != nil || string(m) != string(mb) {
@@ -420,6 +424,26 @@ func TestServerUpdateCommand(t *testing.T) {
 	if code, _, errs := runMain(t, "server", "update", "--from", dir, "--to", "0.2.0"); code != 1 || !strings.Contains(errs, "never goes back") {
 		t.Errorf("--to older on a release server: %d %q", code, errs)
 	}
+	// (review S4) a pre-release named with --to is asked for on purpose; its own release, not
+	rc := makeReleaseDir(t, priv, "0.3.1-rc.1")
+	if code, _, errs := runMain(t, "server", "update", "--from", rc, "--to", "0.3.1-rc.1"); code != 0 {
+		t.Fatalf("--to an rc: %d %q", code, errs)
+	}
+	fake.mu.Lock()
+	if fake.posted != "0.3.1-rc.1" || !fake.pre {
+		t.Errorf("--to an rc posted %q, prerelease %v", fake.posted, fake.pre)
+	}
+	fake.version = "0.3.0"
+	fake.mu.Unlock()
+	setBuild(t, "0.3.1-rc.1")
+	if code, _, errs := runMain(t, "server", "update", "--from", rc); code != 0 {
+		t.Fatalf("to its own rc: %d %q", code, errs)
+	}
+	fake.mu.Lock()
+	if fake.posted != "0.3.1-rc.1" || fake.pre {
+		t.Errorf("to its own rc posted %q, prerelease %v (only --to asks on purpose)", fake.posted, fake.pre)
+	}
+	fake.mu.Unlock()
 	// a build of your own, for a development server: no swbctl.sig
 	fake.mu.Lock()
 	fake.files = map[string][]byte{}

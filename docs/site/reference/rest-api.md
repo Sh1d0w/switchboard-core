@@ -880,7 +880,7 @@ Backups go to S3-compatible storage, encrypted with a key the server makes ([Bac
 | `POST` | `/api/v1/server/update` | Install the uploaded server and restart into it |
 | `POST` | `/api/v1/server/restart` | Restart into what's installed now |
 
-This is how a client updates a server to a newer release it has (the desktop: the swbctl it pins, from `swbctl release fetch`). An update is one file, `swbctl` (the server, the machines' binary and the CLI). Upload the raw binary as the body of `PUT /api/v1/server/update/swbctl`, at most 512 MB, built for the server's CPU (`arch` in `whoami`). Then `POST /api/v1/server/update` with `{"version": "<the build you uploaded>"}`.
+This is how a client updates a server to a newer release it has (the desktop: the swbctl it pins, from `swbctl release fetch`). An update is one file, `swbctl` (the server, the machines' binary and the CLI). Upload the raw binary as the body of `PUT /api/v1/server/update/swbctl`, at most 512 MB, built for the server's CPU (`arch` in `whoami`). Then `POST /api/v1/server/update` with `{"version": "<the build you uploaded>"}`; add `"prerelease": true` to move a server that runs a release (`1.0.0`) to a pre-release (`1.1.0-rc.1`) on purpose: without it that is refused (`prerelease`). A server that is a pre-release itself (an rc, or a development build) needs no flag.
 
 **Signed releases.** A server installs only a signed release unless it is a development build (its `version` is `dev` or has a `dev` pre-release identifier, like `1.0.1-dev.5+g1a2b3c4`) started with `swbctl serve -allow-unsigned-updates` (a release such as `1.0.0`, any other stamp such as `1.0.0+local`, and a development build without the flag all require it). Such a server installs only a release, and never one older than itself (`release … is older than this server (…): a server never goes back to an older release through the API …`; or, when its own version can't be ordered, it refuses every update): upload, as `PUT /api/v1/server/update/swbctl.sig`, the release's `manifest.json` and `manifest.json.sig` in one JSON body, at most 1 MB:
 
@@ -911,6 +911,7 @@ The server then runs the upload's `version` command to check that it runs on thi
 | `manifest_mismatch` | The upload isn't the manifest's binary for the server's CPU (its SHA-256 or size differs, or the release has none for it). |
 | `version_mismatch` | The signed manifest is another release than the `version` asked for. |
 | `older_than_server` | A downgrade: a server never goes back through the API. |
+| `prerelease` | A pre-release for a server that runs a release, without `"prerelease": true`. |
 | `unordered_version` | The server's own version can't be ordered, so it takes no update through the API. |
 | `trial_open` | The last update hasn't answered its own `/health` yet. |
 | `doesnt_run` | The upload doesn't run on this CPU, or says another version. |

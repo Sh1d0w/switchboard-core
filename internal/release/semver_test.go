@@ -114,3 +114,14 @@ func TestTakesUnsigned(t *testing.T) {
 		t.Errorf("a development build's mode with the flag: %s", m)
 	}
 }
+
+func TestIsPrerelease(t *testing.T) {
+	for v, want := range map[string]bool{
+		"0.2.0-rc.1": true, "0.2.1-dev.5+g1a2b3c4": true, "0.2.0-rc.1.dev.3+g1a2b3c4": true,
+		"0.2.0": false, "0.2.0+local": false, "0.1.0.r976.g97a78e4": false, "dev": false, "": false, "garbage": false,
+	} {
+		if IsPrerelease(v) != want {
+			t.Errorf("IsPrerelease(%q) != %v", v, want)
+		}
+	}
+}

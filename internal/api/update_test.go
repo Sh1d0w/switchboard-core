@@ -210,7 +210,7 @@ func TestRunningSigCached(t *testing.T) {
 	t.Cleanup(func() { fileSHA256 = old })
 	up := &updater{dir: filepath.Join(dir, "update"), restart: func() {}, exe: exe, running: exe}
 
-	if err := up.apply("0.2.0"); err == nil || !strings.Contains(err.Error(), "upload swbctl first") || hashes != 0 {
+	if err := up.apply("0.2.0", false); err == nil || !strings.Contains(err.Error(), "upload swbctl first") || hashes != 0 {
 		t.Errorf("a POST with nothing uploaded: %v, %d hashes", err, hashes)
 	}
 	for i := 0; i < 3; i++ {
@@ -323,6 +323,10 @@ func TestServerUpdateRefusalCodes(t *testing.T) {
 	apply("runs as another version", script("0.1.5"), sign(priv, manifestFor(script("0.1.5"), "0.2.0")), "0.2.0", "doesnt_run")
 	core.Build = "0.3.0"
 	apply("a downgrade", good, sign(priv, manifestFor(good, "0.2.0")), "0.2.0", release.CodeOlderThanServer)
+	// (review S4) a pre-release for a release server: only when the request asks for it
+	core.Build = "0.1.9"
+	rcBin := script("0.2.0-rc.1")
+	apply("a pre-release not asked for", rcBin, sign(priv, manifestFor(rcBin, "0.2.0-rc.1")), "0.2.0-rc.1", release.CodePrerelease)
 	core.Build = "nightly"
 	apply("a server's version that can't be ordered", good, sign(priv, manifestFor(good, "0.2.0")), "0.2.0", release.CodeUnorderedVersion)
 	core.Build = "0.1.9"
@@ -378,7 +382,7 @@ func TestUpdateUploadsCleared(t *testing.T) {
 	// an upload being received while the install runs: its own temporary file
 	inflight := filepath.Join(updir, ".upload-inflight")
 	_ = os.WriteFile(inflight, []byte("half"), 0o600)
-	if err := up.apply("0.2.0"); err == nil {
+	if err := up.apply("0.2.0", false); err == nil {
 		t.Fatal("an upload with a bad signature was installed")
 	}
 	left, _ := os.ReadDir(updir)
