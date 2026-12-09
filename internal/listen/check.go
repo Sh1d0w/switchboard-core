@@ -241,8 +241,8 @@ var errLocal = errors.New("an address of this computer")
 // that happens to use the same range, or go anywhere while the mesh is down. An address of this
 // computer itself (a server's own mesh address, used on the server) never leaves it: its route is
 // the loopback interface, which is returned. Dial through a mesh interface with
-// BindToIndex(its Index); to the loopback one, unbound (bound, the kernel would send from
-// 127.0.0.1, dropped as a martian on the way to another address).
+// BindToIndex(its Index); to the loopback one, from ip itself (bound to lo, the kernel would
+// send from 127.0.0.1, which ip never answers).
 func MeshRoute(ip netip.Addr) (Iface, error) {
 	idx, err := routeGet(ip)
 	local := errors.Is(err, errLocal)
