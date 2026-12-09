@@ -37,6 +37,7 @@ func TestMachineUpdateSigned(t *testing.T) {
 		return string(release.MarshalUpdateSig(manifest, []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(k, manifest)))))
 	}
 	var served, servedSig string
+	binaryGets := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer sbm_test" {
 			http.Error(w, "unknown machine", 401)
@@ -44,6 +45,7 @@ func TestMachineUpdateSigned(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/machine/v1/binary":
+			binaryGets++
 			fmt.Fprint(w, served)
 		case "/machine/v1/binary.sig":
 			if servedSig == "" {
@@ -118,6 +120,9 @@ func TestMachineUpdateSigned(t *testing.T) {
 	}
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
 	try("release machine, unsigned control plane", "0.3.0", bin, "", "serves no signature")
+	if binaryGets != 0 { // (refused before it's downloaded: a machine checks every 5 minutes)
+		t.Errorf("an unsigned control plane's binary was downloaded %d times", binaryGets)
+	}
 	try("release machine, another key", "0.3.0", bin, sigOf(other), "doesn't verify")
 	try("release machine, another binary", "0.3.0", strings.Replace(bin, "0.2.0", "0.2.0 ", 1), sigOf(priv), "isn't release 0.2.0's")
 	try("a stamp of another shape, unsigned", "0.3.0+local", bin, "", "serves no signature")
