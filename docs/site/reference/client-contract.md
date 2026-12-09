@@ -896,7 +896,7 @@ A device that can't listen on loopback (Android in phase 1, `swbctl`, a browser 
 
 ### Notifications
 
-What the app tells the user outside its window while it runs (feature NOTIF-005, in progress on the apps' branches; the user's page is [Get notified](../how-to/notifications.md)). It is all client-side: the same `GET /inbox` and stream events as above, no server setting.
+What the app tells the user outside its window while it runs (feature NOTIF-005; the user's page is [Get notified](../how-to/notifications.md)). It is all client-side: the same `GET /inbox` and stream events as above, no server setting.
 
 - **Settings** (kept on the device): the mode, `off`, `sound` (the chime alone) or `both` (a notification and the chime), default `both`; **Needs you** (default on) and **Agent finished** (default off). Desktop: Settings → Notifications, keys `notifications/mode`, `notifications/needsYou`, `notifications/finished`. **Test notification** does what the mode says: a notification "Notifications work" / "This is how agents reach you when they need you." and the chime.
 - **Needs you comes from the inbox, by item id**, never from single events. Every inbox load is compared with the ids seen before. A new id is told once for the life of the app, so reloads and reconnects tell nothing again. The ids kept are bounded: every id still in the inbox, and the newest 2048 that left it (an answered item never comes back). The first load after the app starts is taken as it is (nothing told). An id that left the inbox leaves what's shown. Every `kind` counts.
