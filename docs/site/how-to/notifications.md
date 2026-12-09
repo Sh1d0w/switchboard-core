@@ -84,6 +84,8 @@ Clicking a notification brings Switchboard to the front:
 - several items open **Needs you**;
 - a finished chat opens that chat.
 
+A minimized window is restored, and a maximized or full-screen one stays as it was.
+
 On Wayland, the app asks the compositor for focus with the activation token the
 notification service sends with the click, when it sends one. On Omarchy (Hyprland), the
 Omarchy shell's notifications focus the window that answers a click.
@@ -97,7 +99,7 @@ alone. Settings then says "No notification service answers on this desktop, so o
 sound plays." The app notices a service that starts later.
 
 The chime is a short, soft two-note bell that the app makes itself. It plays on your
-current sound output, under the system volume. Needs you notifications on Omarchy stay on
+current sound output, under the system volume; with no sound output, nothing plays. Needs you notifications on Omarchy stay on
 screen until you've seen them.
 
 ## On Android
@@ -119,5 +121,10 @@ A few things work differently on Android:
 - "N chats finished" opens the Dashboard.
 - A notification stays until it's answered, opened or swiped away, also after the app
   comes back to the front.
+- Connecting the app to another server removes the last server's notifications.
+
+If you had turned off Switchboard's notifications category in Android's settings before
+this version, the two new categories start turned off too: turn them on in Android's
+settings (**Open Android settings** in Settings → Notifications shows them).
 
 <!-- source: Sh1d0w/switchboard:src/notifier.cpp (Notifier::describe, inboxChanged, streamEvent, stillDone, flush, seen, chime, raise; DBusNotifications), Sh1d0w/switchboard:src/soundchime.cpp, Sh1d0w/switchboard:src/NotificationsPane.qml, Sh1d0w/switchboard:src/Main.qml (Connections on notifier), Sh1d0w/switchboard:src/InboxPopup.qml (openItem); switchboard-android app/src/main/java/app/switchboard/SwitchboardApp.kt, switchboard-android app/src/main/java/app/switchboard/PhoneNotifications.kt, switchboard-android core/src/main/java/app/switchboard/core/store/Notifier.kt -->
