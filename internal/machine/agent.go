@@ -126,7 +126,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := secureServer(a.Server, a.PlainOK); err != nil {
 		return err
 	}
-	log.Printf("updates: %s (from its control plane)", release.UpdateMode(core.Build))
+	log.Printf("updates: %s (from its control plane)", release.FollowMode(core.Build))
 	a.client = &http.Client{Transport: serverTransport(a.Server)}
 	a.chats, a.queues, a.seen = map[string]*chat{}, map[string][]core.MachineCommand{}, map[string]time.Time{}
 	a.starting, a.touched, a.gcAt = map[string]int{}, map[string]time.Time{}, map[string]time.Time{}

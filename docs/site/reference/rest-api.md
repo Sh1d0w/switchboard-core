@@ -882,13 +882,13 @@ Backups go to S3-compatible storage, encrypted with a key the server makes ([Bac
 
 This is how a client updates a server to a newer release it has (the desktop: the swbctl it pins, from `swbctl release fetch`). An update is one file, `swbctl` (the server, the machines' binary and the CLI). Upload the raw binary as the body of `PUT /api/v1/server/update/swbctl`, at most 512 MB, built for the server's CPU (`arch` in `whoami`). Then `POST /api/v1/server/update` with `{"version": "<the build you uploaded>"}`.
 
-**Signed releases.** A server that isn't a development build (its `version` is anything but `dev` or a version with a `dev` pre-release identifier, like `1.0.1-dev.5+g1a2b3c4`: a release such as `1.0.0`, and any other stamp, such as `1.0.0+local`) installs only a release, and never one older than itself (`release … is older than this server (…): a server never goes back to an older release through the API …`; or, when its own version can't be ordered, it refuses every update): upload, as `PUT /api/v1/server/update/swbctl.sig`, the release's `manifest.json` and `manifest.json.sig` in one JSON body, at most 1 MB:
+**Signed releases.** A server installs only a signed release unless it is a development build (its `version` is `dev` or has a `dev` pre-release identifier, like `1.0.1-dev.5+g1a2b3c4`) started with `swbctl serve -allow-unsigned-updates` (a release such as `1.0.0`, any other stamp such as `1.0.0+local`, and a development build without the flag all require it). Such a server installs only a release, and never one older than itself (`release … is older than this server (…): a server never goes back to an older release through the API …`; or, when its own version can't be ordered, it refuses every update): upload, as `PUT /api/v1/server/update/swbctl.sig`, the release's `manifest.json` and `manifest.json.sig` in one JSON body, at most 1 MB:
 
 ```json
 {"manifest": "<base64 of manifest.json's exact bytes>", "signature": "<the line of manifest.json.sig>"}
 ```
 
-`swbctl release fetch` writes this file for you (`update_sig` in its result). The server checks, before it runs the upload at all, that the signature verifies with a release key built into the server, that the manifest is the `version` you named, and that the uploaded binary's SHA-256 and size are the manifest's for the server's CPU. Otherwise the update is refused with the reason (`this server is a release build (1.0.0), so it installs only a signed release: …`, `the release's signature doesn't verify …`, `the uploaded swbctl isn't release 1.0.0's for linux/amd64 …`). Any signed release installs, an older one too. A development server (a `-dev` version, or `dev`) takes any upload and ignores `swbctl.sig`. See the [access decisions](../concepts/access-decisions.md).
+`swbctl release fetch` writes this file for you (`update_sig` in its result). The server checks, before it runs the upload at all, that the signature verifies with a release key built into the server, that the manifest is the `version` you named, and that the uploaded binary's SHA-256 and size are the manifest's for the server's CPU. Otherwise the update is refused with the reason (`this server (1.0.0) isn't a development build, so it installs only a signed release: …`, `the release's signature doesn't verify …`, `the uploaded swbctl isn't release 1.0.0's for linux/amd64 …`). A signed release older than the server is refused (`older_than_server`). A development server started with `-allow-unsigned-updates` takes any upload and ignores `swbctl.sig`. See the [access decisions](../concepts/access-decisions.md).
 
 Any other file name is refused with `an update carries swbctl (and its release's swbctl.sig) only`. The names an app from before the single binary uploads, `switchboardd` and `sbctl`, are refused with `this app is older than the server: update the app`. A `POST` with nothing uploaded answers `upload swbctl first`.
 
@@ -902,7 +902,7 @@ The server then runs the upload's `version` command to check that it runs on thi
 | `unknown_file` | Any other upload name. |
 | `too_big` | The upload is over 512 MB, or `swbctl.sig` over 1 MB. |
 | `no_upload` | `POST` before `swbctl` was uploaded. |
-| `unsigned` | A release server got no `swbctl.sig`. |
+| `unsigned` | No `swbctl.sig`, and the server takes no unsigned update (a release, or a development build started without `-allow-unsigned-updates`). |
 | `bad_sig` | `swbctl.sig` isn't a manifest and an Ed25519 signature. |
 | `untrusted_key` | The signature isn't by a release key this server trusts, or the key may not vouch for that version (a retired key). |
 | `bad_manifest` | The signed manifest doesn't read. |

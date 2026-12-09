@@ -34,15 +34,15 @@ type API struct {
 	once sentOnce // messages sent with a client_id (sentonce.go)
 }
 
-// New serves the API with today's flags: one base URL.
+// New serves the API with today's flags: one base URL. restart, when given, restarts the server
+// into what's installed (an update); nil when it can't.
 func New(e *core.Engine, base string, restart func()) http.Handler {
-	return NewWithNetwork(e, &Network{PublicURLs: []string{base}}, restart)
+	return NewWithNetwork(e, &Network{PublicURLs: []string{base}}, Updates{Restart: restart})
 }
 
-// NewWithNetwork serves the API. restart, when given, restarts the server into what's
-// installed (an update); nil when it can't.
-func NewWithNetwork(e *core.Engine, n *Network, restart func()) http.Handler {
-	a := &API{e: e, st: e.Store(), base: n.Primary(), net: n, up: &updater{dir: filepath.Join(e.DataDir(), "update"), restart: restart}}
+// NewWithNetwork serves the API, reached as n says, taking updates as up says.
+func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
+	a := &API{e: e, st: e.Store(), base: n.Primary(), net: n, up: newUpdater(filepath.Join(e.DataDir(), "update"), up)}
 	mux := http.NewServeMux()
 	h := func(pattern string, fn func(w http.ResponseWriter, r *http.Request) error) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {

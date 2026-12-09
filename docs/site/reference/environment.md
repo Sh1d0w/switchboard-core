@@ -29,6 +29,7 @@ swbctl serve -addr 127.0.0.1:7777 -public-url https://box.your-tailnet.ts.net
 | `-run` | `$XDG_RUNTIME_DIR/switchboard`, else `/tmp/switchboard-<uid>` | The runtime directory for sockets and start secrets. Keep it short and on a tmpfs. |
 | `-repo` | empty | Development: use `runner/` and `images/` from this Switchboard checkout instead of the ones built into the binary. It must contain `runner/main.ts`. |
 | `-idle-stop` | `30m` | Stop a chat's container after it has been idle this long (a Go duration such as `45m` or `2h`). The 3 most recently used lean coordinators stay up for at least 2 hours. |
+| `-allow-unsigned-updates` | off | Development: a development build (`dev`, or a version with a `dev` pre-release identifier such as `1.0.1-dev.5+g…`) installs any uploaded update, unsigned too (`swbctl server update --binary ./bin/swbctl`), **from any caller that reaches it**. Without it, a development build installs only signed releases, as a release does. A release build ignores it, with a log line (`updates: -allow-unsigned-updates ignored: …`), so a development server updated to a release still starts with the same command line. `make start` passes it. See [the access decisions](../concepts/access-decisions.md). |
 
 An `XDG_…` variable counts only when it is an absolute path; a relative one is ignored, as the XDG Base Directory spec says, here and everywhere swbctl reads one (the release cache's `XDG_CACHE_HOME`, the setup's `XDG_CONFIG_HOME`).
 

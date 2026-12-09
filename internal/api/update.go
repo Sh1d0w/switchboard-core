@@ -55,12 +55,22 @@ const (
 const maxUpdateFile = release.MaxBinary
 
 // verifyUpdate checks the staged binary (its SHA-256 and size, as written) against the release
-// it claims to be, before it is run: only a development build takes any upload; every other
-// server installs only the binary listed for its CPU in a manifest.json signed by a release key
-// that may vouch for it, for the version asked, and never older than itself (sig: the swbctl.sig
-// upload, nil when none came; release.CheckUpdate; docs/site/concepts/access-decisions.md).
-var verifyUpdate = func(sum string, size int64, version string, sig []byte) error {
-	return release.CheckUpdate(core.Build, sum, size, version, runtime.GOARCH, sig)
+// it claims to be, before it is run: only a development build started with
+// -allow-unsigned-updates takes any upload; every other server installs only the binary listed
+// for its CPU in a manifest.json signed by a release key that may vouch for it, for the version
+// asked, and never older than itself (sig: the swbctl.sig upload, nil when none came;
+// release.CheckUpdate; docs/site/concepts/access-decisions.md).
+func (u *updater) verifyUpdate(sum string, size int64, version string, sig []byte) error {
+	return release.CheckUpdate(core.Build, release.UpdatePolicy{AllowUnsigned: u.allowUnsigned}, sum, size, version, runtime.GOARCH, sig)
+}
+
+// Updates is how the server takes updates: serve's settings.
+type Updates struct {
+	// Restart restarts the server into what's installed (an update); nil when it can't.
+	Restart func()
+	// AllowUnsigned: serve -allow-unsigned-updates. Only a development build honours it
+	// (release.TakesUnsigned).
+	AllowUnsigned bool
 }
 
 type updater struct {
@@ -76,6 +86,14 @@ type updater struct {
 	runKey  string // the running file's stat its hash was taken for
 	runSum  string
 	runSize int64
+
+	// allowUnsigned: serve -allow-unsigned-updates (honoured by a development build only)
+	allowUnsigned bool
+}
+
+// newUpdater keeps uploads in dir.
+func newUpdater(dir string, up Updates) *updater {
+	return &updater{dir: dir, restart: up.Restart, allowUnsigned: up.AllowUnsigned}
 }
 
 // target is the running binary's path, and whether it can be replaced in place (a package
@@ -226,7 +244,7 @@ func (u *updater) apply(version string) error {
 	if err != nil {
 		sig = nil // none uploaded
 	}
-	if err := verifyUpdate(st.SHA256, st.Size, version, sig); err != nil {
+	if err := u.verifyUpdate(st.SHA256, st.Size, version, sig); err != nil {
 		return err
 	}
 	probe := func(bin string) error {

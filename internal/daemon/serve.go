@@ -47,11 +47,19 @@ func Serve(args []string) error {
 	run := fs.String("run", runDefault, "runtime directory for sockets (tmpfs, short path)")
 	repo := fs.String("repo", "", "use runner/ and images/ from this Switchboard checkout instead of the built-in ones (development)")
 	idle := fs.Duration("idle-stop", 30*time.Minute, "stop chat containers idle this long")
+	allowUnsigned := fs.Bool("allow-unsigned-updates", false, "a development build installs any uploaded update, unsigned too, from any caller (development; a release build ignores it)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return usageErr("swbctl serve takes flags only (swbctl serve -h), not %q", fs.Arg(0))
+	}
+	// A release build ignores the flag rather than refusing it: an update restarts the server
+	// with the same command line, so a development server started with it that is updated to a
+	// release must still start (access-decisions.md, 2026-12-09).
+	if *allowUnsigned && !release.IsDevBuild(core.Build) {
+		log.Printf("updates: -allow-unsigned-updates ignored: %s is a release build, which installs only signed releases", core.Build)
+		*allowUnsigned = false
 	}
 
 	// The control plane and this computer's machine daemon run in one process. It always
@@ -146,7 +154,7 @@ func Serve(args []string) error {
 	// what's installed now in its place.
 	var restarting atomic.Bool
 	restart := func() { restarting.Store(true); stop() }
-	srv = &http.Server{Handler: nw.HostGuard(api.NewWithNetwork(eng, nw, restart)), ReadHeaderTimeout: 10 * time.Second}
+	srv = &http.Server{Handler: nw.HostGuard(api.NewWithNetwork(eng, nw, api.Updates{Restart: restart, AllowUnsigned: *allowUnsigned})), ReadHeaderTimeout: 10 * time.Second}
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		return err
@@ -166,7 +174,7 @@ func Serve(args []string) error {
 		_ = srv.Shutdown(sctx)
 	}()
 	log.Printf("switchboard %s listening on http://%s (data %s)", core.Build, *addr, *data)
-	log.Printf("updates: %s", release.UpdateMode(core.Build))
+	log.Printf("updates: %s", release.UpdateMode(core.Build, *allowUnsigned))
 	go warnUnsigned()
 	go passTrial(ctx, "http://"+ln.Addr().String())
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

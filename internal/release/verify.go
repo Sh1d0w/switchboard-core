@@ -184,7 +184,7 @@ func Refuse(code string, err error) error {
 
 // The refusal codes (stable: add new ones, never change one's meaning).
 const (
-	CodeUnsigned         = "unsigned"          // a release server got no swbctl.sig
+	CodeUnsigned         = "unsigned"          // no swbctl.sig, and the server takes no unsigned update
 	CodeBadSig           = "bad_sig"           // swbctl.sig isn't a manifest and signature
 	CodeUntrustedKey     = "untrusted_key"     // not signed by a key this server trusts for that version
 	CodeBadManifest      = "bad_manifest"      // the signed manifest doesn't read
@@ -195,24 +195,36 @@ const (
 	CodeTrialOpen        = "trial_open"        // the last update hasn't answered its /health yet
 )
 
+// UpdatePolicy is what the server's own settings and the request add to CheckUpdate.
+type UpdatePolicy struct {
+	// AllowUnsigned: the server was started with -allow-unsigned-updates. Only a development
+	// build honours it (TakesUnsigned); a release build ignores it.
+	AllowUnsigned bool
+}
+
 // CheckUpdate is the server's check of an uploaded update (internal/api/update.go), before the
 // upload is run; sum and size are the staged binary's, sigUpload the swbctl.sig upload (nil:
 // none came).
 //
-// Only a development build (IsDevBuild: "dev", or a version.sh dev version) takes any upload.
-// Every other server installs only a binary listed for its arch in a release manifest signed by a
-// key that may vouch for it, of the version asked for, and never older than itself: going back
-// would bring back a release that still trusts a key revoked since (RELEASING.md "The key
-// leaked"). Going back is done by hand on the server's computer (swbctl.old). A server whose own
-// version can't be ordered takes no update through the API at all.
-func CheckUpdate(serverBuild, sum string, size int64, version, arch string, sigUpload []byte) error {
-	if IsDevBuild(serverBuild) {
+// Only a development build (IsDevBuild: "dev", or a version.sh dev version) whose owner opted in
+// (p.AllowUnsigned: serve -allow-unsigned-updates) takes any upload. Every other server installs
+// only a binary listed for its arch in a release manifest signed by a key that may vouch for it,
+// of the version asked for, and never older than itself: going back would bring back a release
+// that still trusts a key revoked since (RELEASING.md "The key leaked"). Going back is done by
+// hand on the server's computer (swbctl.old). A server whose own version can't be ordered takes
+// no update through the API at all.
+func CheckUpdate(serverBuild string, p UpdatePolicy, sum string, size int64, version, arch string, sigUpload []byte) error {
+	if TakesUnsigned(serverBuild, p.AllowUnsigned) {
 		return nil
 	}
 	if sigUpload == nil {
-		return Refuse(CodeUnsigned, fmt.Errorf("this server (%s) isn't a development build, so it installs only a signed release: upload the release's "+
+		why := fmt.Sprintf("this server (%s) isn't a development build", serverBuild)
+		if IsDevBuild(serverBuild) {
+			why = fmt.Sprintf("this development server (%s) wasn't started with -allow-unsigned-updates (`make start` passes it)", serverBuild)
+		}
+		return Refuse(CodeUnsigned, fmt.Errorf("%s, so it installs only a signed release: upload the release's "+
 			"manifest and signature too (PUT /server/update/swbctl.sig, which `swbctl release fetch` writes); "+
-			"`swbctl server update` does it all", serverBuild))
+			"`swbctl server update` does it all", why))
 	}
 	m, err := CheckSigned(sum, size, arch, sigUpload)
 	if err != nil {

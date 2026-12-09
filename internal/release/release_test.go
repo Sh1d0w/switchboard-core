@@ -142,7 +142,7 @@ func TestPlaceholderFailsClosed(t *testing.T) {
 		t.Errorf("signed with no key: %v", err)
 	}
 	sum, size := sumOf(r.files["swbctl-linux-amd64"])
-	if err := CheckUpdate("0.2.0", sum, size, "0.2.0", "amd64", MarshalUpdateSig(r.files[ManifestName], r.files[SignatureName])); !errors.Is(err, ErrNoKeys) {
+	if err := CheckUpdate("0.2.0", UpdatePolicy{}, sum, size, "0.2.0", "amd64", MarshalUpdateSig(r.files[ManifestName], r.files[SignatureName])); !errors.Is(err, ErrNoKeys) {
 		t.Errorf("a release server installed with no key: %v", err)
 	}
 }
@@ -285,21 +285,34 @@ func TestCheckUpdate(t *testing.T) {
 	sum, size := sumOf(r.files["swbctl-linux-amd64"])
 	sig := MarshalUpdateSig(r.files[ManifestName], r.files[SignatureName])
 
-	// only an explicit development build takes any upload, with or without a signature
+	// only an explicit development build whose owner opted in takes any upload, with or without
+	// a signature (review S1)
+	optIn := UpdatePolicy{AllowUnsigned: true}
 	for _, dev := range []string{"dev", "0.2.1-dev.3+gabcdef0", "0.2.0-rc.1.dev.1+gabcdef0", "0.2.1-dev.3+gabcdef0.dirty"} {
-		if err := CheckUpdate(dev, sum, size, "9.9.9", "amd64", nil); err != nil {
+		if err := CheckUpdate(dev, optIn, sum, size, "9.9.9", "amd64", nil); err != nil {
 			t.Errorf("%s: %v", dev, err)
 		}
-	}
-	// (review M4) every other stamp needs a signature: no fail-open on an unknown shape
-	for _, other := range []string{"0.2.0+local", "0.2.0-rc.r5", "0.1.0.r976.g1e276b0", "garbage", "", "0.2.0-DEV"} {
-		if err := CheckUpdate(other, sum, size, "0.2.0", "amd64", nil); err == nil {
-			t.Errorf("%q took an unsigned upload", other)
+		// without the opt-in, a development build is as strict as a release
+		if err := CheckUpdate(dev, UpdatePolicy{}, sum, size, "9.9.9", "amd64", nil); err == nil || !strings.Contains(err.Error(), "-allow-unsigned-updates") {
+			t.Errorf("%s without the opt-in: %v", dev, err)
 		}
+	}
+	// (review M4) every other stamp needs a signature, opt-in or not: no fail-open on an unknown
+	// shape, and a release build ignores the flag
+	for _, other := range []string{"0.2.0", "0.2.0-rc.1", "0.2.0+local", "0.2.0-rc.r5", "0.1.0.r976.g1e276b0", "garbage", "", "0.2.0-DEV"} {
+		for _, p := range []UpdatePolicy{{}, optIn} {
+			if err := CheckUpdate(other, p, sum, size, "0.2.0", "amd64", nil); err == nil {
+				t.Errorf("%q took an unsigned upload (%+v)", other, p)
+			}
+		}
+	}
+	// a development build without the opt-in takes a signed release newer than itself
+	if err := CheckUpdate("0.1.9-dev.3+gabcdef0", UpdatePolicy{}, sum, size, "0.2.0", "amd64", sig); err != nil {
+		t.Errorf("a signed release to a development server: %v", err)
 	}
 	ok := func(name string, build, version, arch string, sum string, sig []byte, want string) {
 		t.Helper()
-		err := CheckUpdate(build, sum, size, version, arch, sig)
+		err := CheckUpdate(build, UpdatePolicy{}, sum, size, version, arch, sig)
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: %v (want %q)", name, err, want)
 		}

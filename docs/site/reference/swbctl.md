@@ -1604,7 +1604,8 @@ swbctl serve [-addr 127.0.0.1:7777] [-public-url URL]... [-listen-iface IF]... [
 
 The control plane, which also runs chats on this computer. A server set up over SSH runs it from
 the user unit `switchboard.service` (`ExecStart=%h/.local/bin/swbctl serve -addr 127.0.0.1:7777
-…`); `make start` runs `bin/swbctl serve` in the background. Every flag is in
+…`); `make start` runs `bin/swbctl serve -allow-unsigned-updates` in the background (so builds of
+your own can be installed with `swbctl server update --binary`). Every flag is in
 [Environment and flags](environment.md#swbctl-serve). It takes flags only: anything else is a
 usage error (exit 2). An update restarts it with the same command line.
 

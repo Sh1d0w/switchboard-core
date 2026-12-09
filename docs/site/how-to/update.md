@@ -105,15 +105,19 @@ events (`hello`, `progress`, `result`, then `done` or `error`). While the reposi
 it needs a GitHub token that can read it: `SB_GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth login`;
 `--from DIR` takes the release's files from a folder instead.
 
-**Only a development server takes any build.** A server whose version has the development
-shape (`1.0.1-dev.5+g…`, `1.0.0-rc.1.dev.3+g…`, or `dev`) takes any build, which is how you
-update it with one of your own: `swbctl server update --binary ./bin/swbctl`. Every other server
-(a release, `1.0.0` or `1.0.0-rc.1`, and any version of another shape, such as `1.0.0+local`)
-takes an update only with its release's signed manifest, only when the binary's SHA-256 is the
-manifest's for its CPU, and **never an older release than itself**: an older release may trust
-a release key that was revoked since. `swbctl server update --to <older>` says so and stops; going
-back is done on the server's computer ([Going back](#going-back)). The server logs which kind it
-is when it starts (`updates: …`).
+**Only a development server you started with `-allow-unsigned-updates` takes any build.** A
+server whose version has the development shape (`1.0.1-dev.5+g…`, `1.0.0-rc.1.dev.3+g…`, or
+`dev`) and that was started with `swbctl serve -allow-unsigned-updates` (`make start` passes it)
+takes any build, from anyone who reaches it, which is how you update it with one of your own:
+`swbctl server update --binary ./bin/swbctl`. Without the flag, a development server takes only
+signed releases, as every other server does. A release build ignores the flag (it logs that it
+did), so a development server updated to a release still starts. Every other server (a release,
+`1.0.0` or `1.0.0-rc.1`, and any version of another shape, such as `1.0.0+local`) takes an update
+only with its release's signed manifest, only when the binary's SHA-256 is the manifest's for its
+CPU, and **never an older release than itself**: an older release may trust a release key that
+was revoked since. `swbctl server update --to <older>` says so and stops; going back is done on
+the server's computer ([Going back](#going-back)). The server logs which kind it is when it
+starts (`updates: …`).
 
 Over the API: `PUT /api/v1/server/update/swbctl` (the binary), `PUT
 /api/v1/server/update/swbctl.sig` (its release's manifest and signature), then
