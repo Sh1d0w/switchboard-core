@@ -232,7 +232,9 @@ func TestCanvasSentWithItsDefinitionsOnce(t *testing.T) {
 		t.Fatalf("PUT a canvas source: %d canvas %v, the logo %d times in what is sent", code, out["canvas"], strings.Count(sent, logo))
 	}
 	v2 := stored(2)
-	if strings.Count(v2, logo) != 2 || strings.Contains(v2, "sb-defs-store") || strings.Contains(v2, "data-sb-refs") {
+	// (its artboards: the page's script, after them, names the marks itself)
+	boards := v2[strings.Index(v2, "<!--sb-artboards-->"):strings.Index(v2, "<!--/sb-artboards-->")]
+	if strings.Count(v2, logo) != 2 || strings.Contains(boards, "sb-defs-store") || strings.Contains(boards, "data-sb-refs") {
 		t.Fatalf("stored: the logo %d times (want a copy in each artboard), or the marks of a page sent", strings.Count(v2, logo))
 	}
 	// read, and sent back unchanged: stored as it was
