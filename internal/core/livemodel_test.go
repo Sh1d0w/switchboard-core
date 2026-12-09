@@ -28,7 +28,10 @@ import (
 // made: its base text and instructions, OpenCode's tools and every Switchboard tool. Asked to
 // have an agent do something, the model must call switchboard_spawn_agent; asked to clear its
 // todo list, todowrite. (On 2026-12-06 a broken model server failed the first while short
-// requests still worked: the coordinator couldn't start agents.)
+// requests still worked: the coordinator couldn't start agents.) A working chat's request
+// follows ("chat …" cases): asked for the work, it must reach record, motion, ask_user (with
+// options) and design_kit with arguments they take, from descriptions that leave the recipes
+// to the skills.
 func TestLiveModel(t *testing.T) {
 	url, name := strings.TrimRight(os.Getenv("SB_LIVE_MODEL"), "/"), os.Getenv("SB_LIVE_MODEL_NAME")
 	if url == "" || name == "" {
