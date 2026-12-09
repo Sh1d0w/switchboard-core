@@ -62,7 +62,8 @@ The open chat's plan floats beside the transcript, at the top right.
 - Collapse it to a pill that shows progress and the current step. Whether it's open or
   collapsed is remembered on this computer.
 - When the window is too narrow to sit beside the text, it starts as the pill and floats over
-  the transcript when opened.
+  the transcript when opened. A pill that has no room beside the text sits at the end of the
+  row of pills under the chat's header, so it never covers a message.
 - Items animate in, out and into place as the agent edits its list.
 
 <!-- source: Sh1d0w/switchboard:src/TodoPanel.qml:5-30 -->

@@ -52,7 +52,11 @@ tags: [reference, glossary]
 
 - **Dock**: The row of pills under a chat's header: Changes (not in the coordinator), Pull
   request(s), Artifacts, Memory and Skills, each with its state. On the desktop a pill opens
-  its view large over the window (there is no side panel).
+  its view large over the window (not in a side panel).
+
+- **Overview panel**: The static column at the right of a project's coordinator chat: what
+  needs you, its agents, their open pull requests and the project's latest artifacts. Only the
+  coordinator has it. See [The Overview panel](concepts/projects-and-agents.md#the-overview-panel).
 
 - **Done (mark done)**: Saying a job is finished: the chat and its finished agents are archived and their disk is
   freed at once.

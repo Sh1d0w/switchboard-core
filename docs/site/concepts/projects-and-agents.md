@@ -82,6 +82,25 @@ The coordinator follows a strict role:
 9. **Manage artifacts itself** when you ask about them (search, cite, delete on request).
 10. **Close finished work** with `switchboard_mark_done`, only after you confirm.
 
+### The Overview panel
+
+The coordinator's chat has a panel at its right with what you'd otherwise look for in the
+chat: what **needs you** in the project (questions, approvals, sign-ins), the coordinator's
+**agents** and what each is doing (needs you, working, queued and the rest, with each one's
+plan), their open **pull requests** (the ones in trouble first) and the project's ten latest
+**artifacts**. It updates live. A click opens what the row shows: Needs you at that item, the
+agent's chat, the request in your browser, the artifact. Only the coordinator has it; the
+chat itself is unchanged.
+
+On the desktop, **Ctrl+Shift+O** puts the focus on the panel (the arrow keys move between
+rows, Enter opens); press it again or Esc to go back to the message box. In a window narrower
+than 1164 px the projects sidebar tucks away to make room (your setting isn't changed): open it
+over the chat with its button or **Ctrl+Shift+B**. On an Android phone the panel is a sheet
+behind the **Overview** button in the chat's top bar, which shows how many items need you; on a
+tablet or a wide window it sits at the chat's right.
+
+![The coordinator's chat with its Overview panel](../assets/coordinator-overview.png)
+
 ### It works from the project's state, not its memory
 
 A model keeps track of who is doing what in its own words, and over a long project those

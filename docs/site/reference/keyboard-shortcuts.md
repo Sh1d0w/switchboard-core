@@ -28,7 +28,8 @@ them, including the ones that work only in a panel or dialog.
 | **Ctrl+Shift+>** (Ctrl+Shift+. on a US layout) | Stop this chat and all its agents |
 | **Ctrl+I** | Needs you: approvals and questions waiting for you |
 | **Ctrl+↑** / **Ctrl+↓** | Previous / next chat in the sidebar |
-| **Ctrl+Shift+B** | Show or hide the sidebar (projects and chats); it stays as you left it |
+| **Ctrl+Shift+B** | Show or hide the sidebar (projects and chats); it stays as you left it. In a coordinator chat in a window under 1164 px the sidebar has tucked away for the Overview panel: the key opens it over the chat until you pick something in it, press Esc, click outside it or press the key again |
+| **Ctrl+Shift+O** | The coordinator's Overview panel: the focus goes to its first row (pressed again, or Esc: back to the message box) |
 | **Ctrl+Shift+D** | Changes on the chat's branch, over the window (the dock's views: the key again closes it, another view's key switches to that one) |
 | **Ctrl+Shift+A** | Artifacts: the list and the one picked |
 | **Ctrl+Shift+M** | Project memory |
