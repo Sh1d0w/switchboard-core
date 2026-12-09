@@ -41,6 +41,7 @@ type githubSecret struct {
 	AppID   int64  `json:"app_id,omitempty"`
 	Slug    string `json:"slug,omitempty"`
 	PEM     string `json:"pem,omitempty"`
+	Owner   string `json:"owner,omitempty"`   // app: who owns it ("Organization" or "User"; empty before it was kept: a user)
 	Token   string `json:"token,omitempty"`   // pat
 	Expires int64  `json:"expires,omitempty"` // pat: unix seconds, 0 = never (or unknown)
 }
@@ -441,12 +442,13 @@ func (e *Engine) CompleteGitHubApp(ctx context.Context, code, name string) (*sto
 		PEM   string `json:"pem"`
 		Owner struct {
 			Login string `json:"login"`
+			Type  string `json:"type"` // User | Organization
 		} `json:"owner"`
 	}
 	if err := httpJSON(ctx, "POST", githubAPI+"/app-manifests/"+url.PathEscape(code)+"/conversions", nil, nil, &r); err != nil {
 		return nil, "", err
 	}
-	sec, _ := json.Marshal(githubSecret{Auth: "app", AppID: r.ID, Slug: r.Slug, PEM: r.PEM})
+	sec, _ := json.Marshal(githubSecret{Auth: "app", AppID: r.ID, Slug: r.Slug, PEM: r.PEM, Owner: r.Owner.Type})
 	connNames.Lock()
 	defer connNames.Unlock()
 	if name = strings.TrimSpace(name); name == "" {
@@ -1089,8 +1091,52 @@ func (e *Engine) ConnectionView(ctx context.Context, c store.Connection) Connect
 	}
 	v.Ready = err == nil && len(ids) > 0
 	v.Detail = "https://github.com/apps/" + sec.Slug + "/installations/new"
-	v.Settings = "https://github.com/settings/apps/" + sec.Slug + "/advanced"
+	v.Settings = githubAppSettings(c.Account, sec) + "/advanced"
 	return v
+}
+
+// githubAppSettings is the GitHub App's settings page on github.com (its General tab, where the
+// name, the URLs and the logo are changed). Switchboard creates apps under the user's own
+// account (connectRoutes posts the manifest to github.com/settings/apps/new), but keeps the
+// owner's type GitHub answers: an organization's app has its page under the organization. (An
+// app moved to an organization later still has the type it was created with.)
+func githubAppSettings(account string, sec githubSecret) string {
+	if sec.Owner == "Organization" && account != "" {
+		return "https://github.com/organizations/" + url.PathEscape(account) + "/settings/apps/" + url.PathEscape(sec.Slug)
+	}
+	return "https://github.com/settings/apps/" + url.PathEscape(sec.Slug)
+}
+
+// GitHubAppPage is a GitHub App connection as the setup pages show it.
+type GitHubAppPage struct {
+	ID       string // the connection's
+	Name     string // the connection's
+	Settings string // the app's settings page on github.com (githubAppSettings)
+}
+
+// GitHubApps lists the GitHub App connections (not tokens), oldest first; only is a
+// connection id to keep to (empty: all).
+func (e *Engine) GitHubApps(only string) ([]GitHubAppPage, error) {
+	list, err := e.st.Connections()
+	if err != nil {
+		return nil, err
+	}
+	var apps []GitHubAppPage
+	for _, c := range list {
+		if c.Kind != "github" || (only != "" && c.ID != only) {
+			continue
+		}
+		var sec githubSecret
+		if json.Unmarshal(c.Secret, &sec) != nil || sec.isPAT() || sec.Slug == "" {
+			continue
+		}
+		name := c.Name
+		if name == "" {
+			name = DefaultConnName(c.Kind)
+		}
+		apps = append(apps, GitHubAppPage{ID: c.ID, Name: name, Settings: githubAppSettings(c.Account, sec)})
+	}
+	return apps, nil
 }
 
 // probeToken checks (cached for a minute) that GitHub still accepts a personal access
