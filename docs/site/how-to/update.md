@@ -176,7 +176,8 @@ updated by hand); this is also what a release machine meets under a development 
 which has no signature to serve. A development machine takes any binary from its control
 plane, as before. A new machine's installer checks its first download the same way: the binary must match its
 release's signed manifest, and verify against the signature, before it is installed (with no
-signature it installs a development build, and warns for any other). A machine keeps what it
+signature it installs a development build, saying "Installing swbctl <version>, an unsigned
+development build from <server>", and warns for any other). A machine keeps what it
 followed the way a server keeps an update: the
 release's signature beside its binary (`swbctl.sig`), and the build it replaced as `swbctl.old`
 (with its `swbctl.old.sig`), to go back to by hand. **A release machine never goes back on its
