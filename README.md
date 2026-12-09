@@ -299,8 +299,9 @@ curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/ma
 ```sh
 chmod +x swbctl-linux-amd64
 ./swbctl-linux-amd64 release verify swbctl-linux-amd64   # the manifest's signature, then the file's SHA-256 in it
-./swbctl-linux-amd64 release verify manifest.json --all  # or every file the manifest lists, all beside it
 ```
+
+With every file of the release downloaded beside it, `release verify manifest.json --all` checks them all.
 
 To check without trusting the binary you're checking, use openssl and the public key in a checkout you trust, [`docs/release.pub`](docs/RELEASING.md#verifying-a-release-by-hand):
 
@@ -472,7 +473,7 @@ swbctl setup server box --binary dist/swbctl-linux-arm64   # a development build
 
 `make help` lists everything. To reach a development server from other devices: `tailscale serve --bg 7777`, then `make restart PUBLIC_URL=https://<machine>.<tailnet>.ts.net`.
 
-**Tests.** `make test` runs `go vet` (also with `-tags notui`), `go test ./...` and the scripts' tests; CI runs the same. `scripts/smoke.sh [endpoint]` checks a whole install end to end against a real model, and [docs/TESTING.md](docs/TESTING.md) walks through it by hand.
+**Tests.** `make test` runs `go vet` (also with `-tags notui`), `go test ./...` and the scripts' tests; CI runs them too, with shellcheck and the setup tests under dash, busybox ash and bash. `scripts/smoke.sh [endpoint]` checks a whole install end to end against a real model, and [docs/TESTING.md](docs/TESTING.md) walks through it by hand.
 
 **Releases** are cut only by the Release workflow (Actions → Release), which picks the version from the conventional-commit subjects, builds both CPUs, signs the manifest and publishes it. How releases are cut, signed and rotated: [docs/RELEASING.md](docs/RELEASING.md).
 
