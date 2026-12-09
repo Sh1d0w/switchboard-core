@@ -894,7 +894,7 @@ A device that can't listen on loopback (Android in phase 1, `swbctl`, a browser 
 
 ### Notifications
 
-What the app tells the user outside its window while it runs (feature NOTIF-005; the user's page is [Get notified](../how-to/notifications.md)). It is all client-side: the same `GET /inbox` and stream events as above, no server setting.
+What the app tells the user outside its window while it runs (feature NOTIF-005, in progress on the apps' branches; the user's page is [Get notified](../how-to/notifications.md)). It is all client-side: the same `GET /inbox` and stream events as above, no server setting.
 
 - **Settings** (kept on the device): the mode, `off`, `sound` (the chime alone) or `both` (a notification and the chime), default `both`; **Needs you** (default on) and **Agent finished** (default off). Desktop: Settings → Notifications, keys `notifications/mode`, `notifications/needsYou`, `notifications/finished`. **Test notification** does what the mode says: a notification "Notifications work" / "This is how agents reach you when they need you." and the chime.
 - **Needs you comes from the inbox, by item id**, never from single events. Every inbox load is compared with the ids seen before. A new id is told once for the life of the app, so reloads and reconnects tell nothing again. The first load after the app starts is taken as it is (nothing told). An id that left the inbox leaves what's shown. Every `kind` counts.
@@ -912,10 +912,18 @@ What the app tells the user outside its window while it runs (feature NOTIF-005;
   - Automation notices: "Automation couldn't start: <name>" (the error), or "Automations paused after a restore".
   - `mcp_auth`: "<server_name> needs you to sign in again" (the reason).
   - Anything else: "<chat> needs your approval" (an approval) or "<chat> needs you". With no chat, "An agent".
-- **Agent finished:** a `run_finished` event (not `compact`) of a chat without a `parent_id`, newer than the last one taken (a replay isn't news), and not the chat in front. It is checked again when told. It is skipped when the chat has an inbox item, when one of its agents (not archived) is `running` or `starting`, or when its `run_started` came meanwhile. "<chat> finished", then the project and the chat's latest `assistant_text` on one line (else "Waiting for you"). Several: "N chats finished". These notifications don't stay on screen.
+- **Agent finished:** a `run_finished` event (not `compact`) of a chat without a `parent_id`, newer than the last one taken (a replay isn't news), that ended at most 10 minutes ago by its `ts` (the catch-up after a sleep isn't news), and not the chat in front. An agent's report isn't told on its own: it wakes its coordinator, whose finished turn is. It is checked again when told. It is skipped when the chat has an inbox item, when one of its agents (not archived) is `running` or `starting`, or when its `run_started` came meanwhile. "<chat> finished", then the project and the chat's latest `assistant_text` on one line (else "Waiting for you"). Several: "N chats finished". These notifications don't stay on screen.
 - **A click** brings the app to the front. One item opens its place, as the inbox's own link does: its chat; a sign-in opens its settings; an automation's notice opens the automation. Several open Needs you, and a finished chat opens that chat (the latest, for several). Desktop: the notification's `default` action, offered when the service has `actions`. Before activating the window, the app hands the service's `ActivationToken` to the toolkit (Qt: `XDG_ACTIVATION_TOKEN`) for Wayland's xdg-activation.
 - **Desktop service:** `org.freedesktop.Notifications` on the session bus, every call asynchronous. Hints: `urgency` (byte), `desktop-entry` `switchboard`, `sender-pid` (int64), `suppress-sound` (the app plays its own chime), `omarchy-sticky` for Needs you (the Omarchy shell keeps it on screen without a critical's alarm), and `image-path` when the icon isn't installed. Agent text in the body is escaped when the service reads `body-markup`. With no bus, or nothing answering `GetCapabilities`, `both` plays only the chime and Settings says "No notification service answers on this desktop, so only the sound plays." A service that starts, restarts or quits later is noticed (its notifications are taken as closed).
 - **The chime** is made by the app: two soft bell notes, G5 then C6, 0.7 s, a 16-bit mono 44.1 kHz WAV at −6 dBFS, played at volume 0.7 under the system volume, on the current output.
+- **Android differs** (switchboard-android `core/.../store/Notifier.kt`, `app/.../PhoneNotifications.kt`), on purpose:
+  - New things wait 2 s, not 1.
+  - The sound is the phone's notification sound: from the channel with a notification, and played by the app for Sound only (not in silent mode or Do Not Disturb), at most once in 1.5 s.
+  - A replayed turn's end counts only when it is under 2 minutes old.
+  - A top-level chat that stops with an error is told under Needs you ("<chat> stopped with an error").
+  - An automation run that asks to be told is told on the Agent finished channel.
+  - "N chats finished" opens the Dashboard.
+  - Notifications aren't cleared when the app comes to the front.
 
 <!-- source: Sh1d0w/switchboard:src/notifier.h, Sh1d0w/switchboard:src/notifier.cpp (DBusNotifications::notifyArgs, probe; Chime::wav; Notifier::describe, inboxChanged, streamEvent, stillDone, flush, showNeeds, showDone, seen, chime, test, raise, clicked), Sh1d0w/switchboard:src/soundchime.cpp, Sh1d0w/switchboard:src/NotificationsPane.qml, Sh1d0w/switchboard:src/Main.qml (Connections on notifier) -->
 
