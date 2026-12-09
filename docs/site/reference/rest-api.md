@@ -281,7 +281,7 @@ A **thread** (chat) object:
 | `machine_id` | Where its container runs (or last ran) |
 | `done_by` | Who marked it done: `user` or an agent's chat id; empty when not done |
 | `disk` | For an archived chat: `""`, `done:...`/`discard:...` (waiting for a turn to end), `kept` or `freed` |
-| `pending` | Messages not yet delivered (filled in by the API) |
+| `pending` | Messages waiting to start the chat's turn, or in flight (filled in by the API); mail that waits for a turn something else starts (an agent's held mid-turn message, notes, relayed words) isn't counted |
 | `effort` | The chat's reasoning effort, `""` when none is set (the project's `default_effort` then applies to models that take it, else the model's own default) |
 
 `POST /api/v1/projects/{id}/threads` takes `{"title", "model_id", "kind", "text", "grant", "mentions"}`. `kind` is `chat` (the default) or `orchestrator`; agents (`sub`) are started by other chats, not through this route. `model_id` defaults to the project's default model. With `text`, the first message is sent at once, with `grant` and `mentions` (as for a message, below; checked before the chat is made, so a refused mention makes no chat; a plain chat whose first message mentions a model starts on it). It answers `201` with the thread.

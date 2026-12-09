@@ -1143,6 +1143,13 @@ func (e *Engine) deliverOpts(from, to *store.Thread, kind, text string, run runN
 	if run.brief != "" {
 		payload["run_brief"] = run.brief
 	}
+	held := !urgent && kind == "agent" && from.Kind == "sub" && to.ID == from.ParentID && e.inTurn(from) && !e.userStopped(to)
+	stoppedNote := !held && to.ID == from.ParentID && e.userStopped(to)
+	if held || stoppedNote {
+		// It starts no turn: the apps don't count it as waiting (no "Queued" for a coordinator
+		// whose agent is still at work, or that the user stopped), as PendingMail doesn't.
+		payload["starts_turn"] = false
+	}
 	e.Emit(from.ProjectID, from.ID, "agent_message", payload, false)
 	e.Emit(to.ProjectID, to.ID, "agent_message", payload, false)
 	if to.ID == from.ParentID { // (it kept its coordinator in the loop this turn: endedSilently)
@@ -1161,7 +1168,7 @@ func (e *Engine) deliverOpts(from, to *store.Thread, kind, text string, run runN
 	if run.handed != nil {
 		*run.handed = m.Attachments
 	}
-	if !urgent && kind == "agent" && from.Kind == "sub" && to.ID == from.ParentID && e.inTurn(from) && !e.userStopped(to) {
+	if held {
 		// Mid-turn news for its coordinator (progress, a finding): it waits for the coordinator's
 		// next turn instead of starting one, so a stream of updates isn't a stream of turns (and
 		// of "nothing new" lines to the user). It starts one once the agent waits for an answer,
@@ -1176,7 +1183,7 @@ func (e *Engine) deliverOpts(from, to *store.Thread, kind, text string, run runN
 		}
 		return nil
 	}
-	if to.ID == from.ParentID && e.userStopped(to) {
+	if stoppedNote {
 		// The user stopped its coordinator: it reads this with its next turn (the user's
 		// message starts it), framed as the agent's as a Stop keeps them (stopMail), and
 		// nothing starts it meanwhile.

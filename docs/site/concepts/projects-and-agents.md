@@ -186,7 +186,7 @@ parent's published branch. It:
 - asks its parent (`switchboard_send_message` then `switchboard_wait_for_messages`) when
   blocked, with `urgent: true`. A message without `urgent` (progress, a finding) is held for
   the parent's next turn instead of starting one, until it waits for an answer, its turn ends
-  or 20 minutes pass;
+  or 20 minutes pass (meanwhile the parent shows idle, not queued: nothing waits to run yet);
 - keeps to its own branch: Switchboard publishes only `sb/<agent id>` (and refuses a checkout on
   another branch with the agent's own commits), so an agent has one pull request per
   repository, and the coordinator gives work wanted as a separate request to a new agent;
