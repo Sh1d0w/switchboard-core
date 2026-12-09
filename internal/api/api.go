@@ -412,8 +412,12 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if err != nil {
 			return err
 		}
+		pending, err := a.st.PendingMailCounts() // (one read of the open mail's index, not one per chat)
+		if err != nil {
+			return err
+		}
 		for i := range ts {
-			ts[i].Pending, _ = a.st.PendingMail(ts[i].ID)
+			ts[i].Pending = pending[ts[i].ID]
 		}
 		writeJSON(w, 200, nonNil(ts))
 		return nil
