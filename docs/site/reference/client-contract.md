@@ -97,7 +97,7 @@ Where the choice is stored: the desktop keeps it in files, not in its settings s
 
 ### Startup and connection state
 
-After a server is chosen, the desktop loads, in parallel: `GET /projects` (then opens the project with the latest created if none is open; a kept selection is never changed), `GET /models`, `GET /providers`, `GET /machines`, `GET /inbox`, `GET /connections` and `GET /whoami`, then starts the event stream (section 2).
+After a server is chosen, the desktop loads, in parallel: `GET /projects` (then opens the project with the latest created if none is open; a kept selection is never changed), `GET /models`, `GET /providers`, `GET /machines`, `GET /inbox`, `GET /connections` and `GET /whoami`, then starts the event stream (section 2). From M5 of the split it asks `GET /whoami` first, and the rest only once its levels fit ([Health, whoami and versions](#health-whoami-and-versions)).
 
 The client is **connected** after any successful REST call or the stream's `ready` frame. A refused connection or unknown host sets it to disconnected, shows "Can't reach Switchboard at URL. Is switchboardd running?", and retries the whole load 1.5 s later, again and again. The sidebar shows a green or red dot with the error as its tooltip.
 
@@ -120,8 +120,26 @@ answers `426 Upgrade Required` with
 `GET` and `HEAD` on `/health` and `/whoami` still answer such a client, so it can show both
 versions (other methods on them don't). `/machine/…` never answers 426: machines are matched by
 `protocol` and build. Without the header (or with a value that isn't a whole number) the request
-is served as before. The desktop and Android apps don't send it yet. See
-[Versions and compatibility](versions.md).
+is served as before. `swbctl` sends it today; the desktop sends it from M5 of the split and
+Android from M6 (its `SERVER_API`), on every request and the event stream, and until then they
+send none. From then on both apps follow the same rules:
+
+- `GET /whoami` goes first, before anything else is loaded. Its `api` and `api_min` decide the
+  rest ([What a client does with it](versions.md#what-a-client-does-with-it)): no `api`, or one
+  of 0 or below, is no comparison (no level is 0 or below); a missing `api_min` is `api`, and a
+  present one, 0 included, is taken as given.
+- While the result is `app-too-old` or `server-too-old`, the app sends only `/whoami`,
+  `/health` and `/server/…` (the server's update), and no event stream.
+- While blocked, it asks `/whoami` again every 30 s and when its window comes to the front (on
+  Android: when the app comes to the foreground). An answer that changed and fits lifts the
+  block and loads everything again.
+- A 426 shows the server's text and asks `/whoami` again, once until its answer changes: the
+  levels say which side to update.
+- An event stream refused with 426 while `/whoami` says the two fit (a proxy in front of
+  another server, say) isn't reconnected every 1.5 s: it waits for `/whoami`'s answer to
+  change, asked the same way.
+
+See [Versions and compatibility](versions.md).
 
 `version` is SemVer from 0.2.0 on: `0.2.0`, `0.2.1-dev.5+g1a2b3c4[.dirty]`,
 `0.3.0-rc.1.dev.2+g…`; servers from before the split say `0.1.0.r976.g97a78e4`. A client must not
