@@ -127,7 +127,8 @@ func InflateCanvasDefs(page string) string {
 	var store []string
 	for body != "" {
 		e := strings.Index(body, canvasStoreEntryClose)
-		if e < 0 || !strings.HasPrefix(body, canvasStoreEntryOpen) {
+		// (an entry holding another's start lost its end: DeflateCanvasDefs never writes one)
+		if e < 0 || !strings.HasPrefix(body, canvasStoreEntryOpen) || strings.Contains(body[len(canvasStoreEntryOpen):e], canvasStoreEntryOpen) {
 			return page
 		}
 		store = append(store, body[len(canvasStoreEntryOpen):e])
