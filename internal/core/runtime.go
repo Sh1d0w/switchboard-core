@@ -74,6 +74,9 @@ type threadRT struct {
 	// toldParent: in this turn the agent wrote to the agent that started it (endedSilently)
 	toldParent bool
 	turnReply  string // the user's message that starts the turn being handed out (replywatch.go: armed at run_started)
+	// noteTurn: this turn was started by the turn-end note about the user's open questions
+	// alone (askclose.go): what it writes isn't shown to the user
+	noteTurn bool
 	// interrupting: the user's Send now cancelled this turn for their queued messages, which
 	// wait for the next one (interrupt.go)
 	interrupting bool

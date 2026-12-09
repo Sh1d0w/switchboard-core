@@ -1367,7 +1367,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### NOTIF-001 · Needs you inbox
 
-- **Behaviour:** Everything waiting for you across projects: push/PR approvals (exact commit), ask-mode command/edit requests, questions, skill saves, connected tool calls set to Ask ("Approve Jira: Create an issue" with the approval card, MCP-008), and sign-in items (kind `mcp_auth`: "Jira needs you to sign in again", the reason, **Sign in** and **Dismiss**, MCP-004). A count in the sidebar footer.
+- **Behaviour:** Everything waiting for you across projects: push/PR approvals (exact commit), ask-mode command/edit requests, questions, skill saves, connected tool calls set to Ask ("Approve Jira: Create an issue" with the approval card, MCP-008), and sign-in items (kind `mcp_auth`: "Jira needs you to sign in again", the reason, **Sign in** and **Dismiss**, MCP-004). A count in the sidebar footer. Only a click on its card approves an approval: a message in the chat never does, and the agent is told so with that message (the card's id, "nothing went out"). An agent that asks again for exactly the same push or pull request (same commit) while its card waits gets that card back, not a second one.
 - **Acceptance:** the count matches pending items and answering removes the item on every client; an `mcp_auth` item opens Settings → Connections and closes itself (`inbox_resolved`) when the server signs in again.
 - **API / events / tools:** API: `GET /inbox`, `POST /inbox/{id}/answer` (`always` for a connected tool call; `dismiss` for `mcp_auth`); events: `approval`, `question`, `approval_resolved`, `answer`, `mcp_auth`, `inbox_resolved`.
 - **Desktop:** Ctrl+I; "N needs you" badge.
@@ -1383,9 +1383,9 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### NOTIF-003 · Question cards
 
-- **Behaviour:** `choice` (2–6 options, one tap answers; recommendation marked), `multi` (tick and Send), `confirm` (Yes/No), `text`; "Something else…" for your own words unless turned off; the answered card keeps your choice.
-- **Acceptance:** the answer is checked by the server and the card keeps the chosen option.
-- **API / events / tools:** events: `question`, `answer`; tools: `ask_user`.
+- **Behaviour:** `choice` (2–6 options, one tap answers; recommendation marked), `multi` (tick and Send), `confirm` (Yes/No), `text`; "Something else…" for your own words unless turned off; the answered card keeps your choice. Answered in a plain chat message instead, the question is closed by its agent (`close_question`; a coordinator may close its agents'): the card says "No longer waiting for an answer." and it leaves Needs you. Switchboard names the open questions under the user's message and, when the turn that read it ends with one asked before it still open, asks the agent once more to close what the message settled, in a short turn whose text isn't shown (never a pull request permission question: only its card's Yes permits that). Questions still open when their chat is stopped or marked done are closed by Switchboard.
+- **Acceptance:** the answer is checked by the server and the card keeps the chosen option; a question answered in the chat stops waiting in Needs you on every client (`inbox_resolved`).
+- **API / events / tools:** events: `question`, `answer`, `inbox_resolved`; tools: `ask_user`, `close_question`.
 - **Desktop:** transcript and Needs you.
 - **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`answer`)
 

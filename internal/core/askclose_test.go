@@ -426,3 +426,361 @@ func TestMarkDoneDropsItsPushApprovals(t *testing.T) {
 		t.Errorf("approval_resolved %v", got)
 	}
 }
+
+// A question asking the user's Yes for a pull request action: a plain message can't give
+// that Yes, so the reminder sends the user to the card instead of closing it.
+func TestOpenQuestionReminderPRPermission(t *testing.T) {
+	d := newDoneTree(t)
+	e := d.e
+	pr := &store.InboxItem{ProjectID: d.p.ID, ThreadID: d.helper.ID, Kind: "question", Body: "Merge app#3?",
+		Ask: json.RawMessage(`{"kind":"confirm","pull_request":{"repo":"app","number":3,"action":"merge"}}`)}
+	_ = e.st.PutInbox(pr)
+	got := e.formatMail([]store.Mail{{ThreadID: d.helper.ID, Kind: "user", Body: "yes merge it"}}, nil)
+	if !strings.Contains(got, pr.ID) || !strings.Contains(got, "only a Yes on its card gives") || !strings.Contains(got, "merge pull request #3 in app") {
+		t.Errorf("%q", got)
+	}
+	if strings.Contains(got, "call switchboard_close_question with id") {
+		t.Errorf("told to close it on a plain message: %q", got)
+	}
+}
+
+// The turn that read the user's message ends with a question asked before it still open:
+// Switchboard asks once to close what the message settled. Not for a question asked after
+// the message, one only its card can answer (a rule, a pull request permission), a message
+// an earlier turn read, nor while a new turn is coming. (Each case on a tree of its own,
+// checked before anything wakes a chat: a wake starts it in the background, and that start
+// fails here, which sets its status and tells its coordinator.)
+func TestQuestionsLeftOpenAtTurnEnd(t *testing.T) {
+	type env struct {
+		d    *doneTree
+		e    *Engine
+		own  string // the helper's question, asked before the user's message
+		rule *store.InboxItem
+		pr   *store.InboxItem
+	}
+	mails := func(e *Engine, th *store.Thread) []store.Mail {
+		ms, _ := e.st.TakeMail(th.ID, 50, false)
+		return ms
+	}
+	turn := func(e *Engine, th *store.Thread) { e.Emit(th.ProjectID, th.ID, "run_started", map[string]any{}, false) }
+	user := func(e *Engine, th *store.Thread, text string) {
+		time.Sleep(2 * time.Millisecond) // (a question asked before it is older by the clock too)
+		e.Emit(th.ProjectID, th.ID, "user_message", map[string]string{"text": text}, false)
+		time.Sleep(2 * time.Millisecond)
+	}
+	fresh := func(e *Engine, x *store.Thread) *store.Thread { c, _ := e.st.Thread(x.ID); return c }
+	setup := func() *env {
+		d := newDoneTree(t)
+		x := &env{d: d, e: d.e, own: ask(t, d.e, d.helper, "Postgres?")}
+		x.rule = &store.InboxItem{ProjectID: d.p.ID, ThreadID: d.helper.ID, Kind: "question", Body: "Keep this rule?", Ask: json.RawMessage(`{"kind":"choice","rule":"- x"}`)}
+		x.pr = &store.InboxItem{ProjectID: d.p.ID, ThreadID: d.helper.ID, Kind: "question", Body: "Merge app#3?",
+			Ask: json.RawMessage(`{"kind":"confirm","pull_request":{"repo":"app","number":3,"action":"merge"}}`)}
+		_ = x.e.st.PutInbox(x.rule)
+		_ = x.e.st.PutInbox(x.pr)
+		return x
+	}
+
+	t.Run("agent", func(t *testing.T) {
+		x := setup()
+		e, h := x.e, x.d.helper
+		turn(e, h)
+		if e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatal("asked without a message of the user's")
+		}
+		user(e, h, "go with Postgres")
+		turn(e, h)
+		later := ask(t, e, h, "Which port?") // (asked in this turn, after the message)
+		cur := *fresh(e, h)                  // (as the turn's end finds it: the wake below changes it)
+		if e.questionsLeftOpen(&cur, "cancelled") {
+			t.Fatal("asked after a cancelled turn")
+		}
+		for what, mod := range map[string]func(x *store.Thread){
+			"stopped": func(x *store.Thread) { x.Status = "stopped" }, "failed": func(x *store.Thread) { x.Status = "error" },
+			"archived": func(x *store.Thread) { x.Archived = true }, "an automation's": func(x *store.Thread) { x.Automation = "au_1" },
+			"done": func(x *store.Thread) { x.DoneBy = "user" },
+		} {
+			x := cur
+			mod(&x)
+			if e.questionsLeftOpen(&x, "end_turn") {
+				t.Fatalf("asked a chat that is %s", what)
+			}
+		}
+		if !e.questionsLeftOpen(&cur, "end_turn") {
+			t.Fatal("not asked")
+		}
+		ms := mails(e, h)
+		if len(ms) != 1 || ms[0].Kind != "system" || !strings.Contains(ms[0].Body, x.own+`: "Postgres?" (yours)`) ||
+			!strings.Contains(ms[0].Body, "switchboard_close_question") || !strings.Contains(ms[0].Body, "leave it open") {
+			t.Fatalf("mail: %+v", ms)
+		}
+		for _, id := range []string{later, x.rule.ID, x.pr.ID} {
+			if strings.Contains(ms[0].Body, id) {
+				t.Errorf("named %s: %q", id, ms[0].Body)
+			}
+		}
+		// The turn the note alone started counts as the user's (an agent isn't archived
+		// after it, nor reported as having ended silently); one other mail started doesn't.
+		if e.questionNoteTurn(h.ID) {
+			t.Fatal("a turn the note didn't start counts as its")
+		}
+		e.Emit(h.ProjectID, h.ID, "run_started", map[string]any{"mail_ids": []int64{ms[0].ID}}, false)
+		if !e.questionNoteTurn(h.ID) {
+			t.Fatal("the note's turn doesn't count as the user's")
+		}
+		if e.questionsLeftOpen(&cur, "end_turn") { // (the note's turn left it open: that's its answer)
+			t.Fatal("asked twice for one message")
+		}
+		e.Emit(h.ProjectID, h.ID, "run_started", map[string]any{"mail_ids": []int64{ms[0].ID, ms[0].ID + 1}}, false)
+		if e.questionNoteTurn(h.ID) {
+			t.Fatal("a turn with other mail counts as the note's")
+		}
+	})
+
+	t.Run("once per message", func(t *testing.T) {
+		x := setup()
+		e, h := x.e, x.d.helper
+		user(e, h, "go with Postgres")
+		turn(e, h)
+		evs, _ := e.st.RecentEvents(h.ID, []string{"user_message"}, 1)
+		e.questionEndAsked.Store(h.ID, questionAsk{msg: evs[0].ID, mail: -1})
+		if e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatal("asked twice for one message")
+		}
+		e.questionEndAsked.Delete(h.ID)
+		turn(e, h) // (a later turn, started by something else)
+		if e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatal("asked for a message an earlier turn read")
+		}
+	})
+
+	t.Run("coordinator", func(t *testing.T) {
+		x := setup()
+		e, m := x.e, x.d.main
+		user(e, m, "postgres for the helper")
+		turn(e, m)
+		_ = e.st.PutMail(&store.Mail{ThreadID: m.ID, FromThread: x.d.sibl.ID, Kind: "agent", Body: "done"})
+		if e.questionsLeftOpen(fresh(e, m), "end_turn") {
+			t.Fatal("asked with a turn coming anyway")
+		}
+		// That turn is an agent's report's: its mail carries no reminder, so its end checks
+		// for the user's message, though an earlier turn read it.
+		if got := mails(e, m); len(got) != 1 || got[0].Kind != "agent" {
+			t.Fatalf("waiting mail: %+v", got)
+		}
+		turn(e, m)
+		if !e.questionsLeftOpen(fresh(e, m), "end_turn") {
+			t.Fatal("coordinator not asked at the end of the turn that came first")
+		}
+		ms := mails(e, m)
+		if len(ms) != 1 || !strings.Contains(ms[0].Body, x.own) || !strings.Contains(ms[0].Body, "your agent "+e.agentLabel(x.d.helper.ID)+"'s") {
+			t.Fatalf("coordinator mail: %+v", ms)
+		}
+	})
+
+	t.Run("a turn under way", func(t *testing.T) {
+		x := setup()
+		e, h := x.e, x.d.helper
+		user(e, h, "go with Postgres")
+		turn(e, h)
+		busy := *fresh(e, h)
+		busy.Status = "running" // (something else started its next turn before this one's end was looked at)
+		if e.questionsLeftOpen(&busy, "end_turn") {
+			t.Fatal("asked in the middle of a turn")
+		}
+		turn(e, h)
+		if !e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatal("not asked at the end of the turn under way")
+		}
+		if ms := mails(e, h); len(ms) != 1 || !strings.Contains(ms[0].Body, x.own) {
+			t.Fatalf("mail: %+v", ms)
+		}
+	})
+
+	t.Run("nothing to ask after waiting", func(t *testing.T) {
+		x := setup()
+		e, h := x.e, x.d.helper
+		user(e, h, "go with Postgres")
+		turn(e, h)
+		busy := *fresh(e, h)
+		busy.Status = "running"
+		if e.questionsLeftOpen(&busy, "end_turn") {
+			t.Fatal("asked in the middle of a turn")
+		}
+		if _, err := e.closeQuestion(h, x.own, ""); err != nil { // (it closed it in the turn that came first)
+			t.Fatal(err)
+		}
+		turn(e, h)
+		if e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatal("asked with nothing left to close")
+		}
+		if v, ok := e.questionEndAsked.Load(h.ID); !ok || v.(questionAsk).waits {
+			t.Fatalf("the message's check still waits: %+v", v)
+		}
+	})
+
+	t.Run("closed one in the turn", func(t *testing.T) {
+		x := setup()
+		e, h := x.e, x.d.helper
+		other := ask(t, e, h, "Which port?")
+		user(e, h, "go with Postgres")
+		turn(e, h)
+		if _, err := e.closeQuestion(h, x.own, "answered in chat"); err != nil { // (it read the reminder)
+			t.Fatal(err)
+		}
+		if e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatalf("asked about %s, which it left open on purpose: %+v", other, mails(e, h))
+		}
+		turn(e, h) // (nor at a later turn's end)
+		if e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatal("asked at a later turn's end")
+		}
+	})
+
+	t.Run("only card questions left", func(t *testing.T) {
+		x := setup()
+		e, h := x.e, x.d.helper
+		if _, err := e.closeQuestion(h, x.own, ""); err != nil {
+			t.Fatal(err)
+		}
+		user(e, h, "thanks")
+		turn(e, h)
+		if e.questionsLeftOpen(fresh(e, h), "end_turn") {
+			t.Fatalf("asked with only card-only questions open: %+v", mails(e, h))
+		}
+	})
+}
+
+// Over the control socket, as a runner's turn ends: the note goes out after the turn that read
+// the user's message, and the turn it starts counts as the user's, so the agent's coordinator
+// isn't told it ended without reporting. What the agent writes in the note's turn never
+// reaches the user: it is neither stored nor sent to the apps (a small model told to write
+// nothing more still repeated itself there).
+func TestTurnEndQuestionNoteOverCtl(t *testing.T) {
+	a, _, post, _ := interruptSetup(t) // (the agent is in a turn)
+	e := a.e
+	h, _ := e.st.Thread(a.helper.ID)
+	q := ask(t, e, h, "Postgres?")
+	time.Sleep(2 * time.Millisecond)
+	if err := e.PostUserMessage(h.ID, "go with Postgres", store.Grant{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	post("run_finished", `{"stop_reason":"end_turn"}`) // (the user's message waits: its turn comes, with the reminder)
+	drainBackground(t, e)                              // (that end's own check is over before the next turn's)
+	start := func(want string) store.Mail {
+		t.Helper()
+		ms, err := e.st.TakeMail(h.ID, 20, true)
+		if err != nil || len(ms) != 1 || ms[0].Kind != want {
+			t.Fatalf("mail to start a turn (%s): %+v %v", want, ms, err)
+		}
+		b, _ := json.Marshal(map[string]any{"mail_ids": []int64{ms[0].ID}})
+		post("run_started", string(b))
+		return ms[0]
+	}
+	start("user")
+	post("assistant_text", `{"message_id":"m1","text":"Postgres it is."}`)
+	post("run_finished", `{"stop_reason":"end_turn"}`) // (it answered, and left the question open)
+	eventually(t, "the turn-end note", func() bool {
+		n, _ := e.st.StartingMail(h.ID)
+		return n == 1
+	})
+	note := start("system")
+	if !strings.Contains(note.Body, q+`: "Postgres?" (yours)`) {
+		t.Fatalf("note: %q", note.Body)
+	}
+	sub := e.hub.Subscribe("")
+	defer e.hub.Unsubscribe(sub)
+	post("assistant_delta", `{"message_id":"m2","text":"The question"}`)
+	post("assistant_text", `{"message_id":"m2","text":"The question stays open."}`)
+	if _, err := e.closeQuestion(h, q, "answered in chat"); err != nil {
+		t.Fatal(err)
+	}
+	post("run_finished", `{"stop_reason":"end_turn"}`)
+	drainBackground(t, e)
+	for more := true; more; {
+		select {
+		case ev := <-sub.C:
+			if ev.Type == "assistant_delta" || ev.Type == "assistant_text" {
+				t.Errorf("the note's turn's words were sent to the apps: %s %s", ev.Type, ev.Payload)
+			}
+		case <-time.After(50 * time.Millisecond):
+			more = false
+		}
+	}
+	texts, _ := e.st.RecentEvents(h.ID, []string{"assistant_text"}, 10)
+	if len(texts) == 0 || !strings.Contains(string(texts[len(texts)-1].Payload), "Postgres it is.") {
+		t.Errorf("the user's turn's answer isn't the chat's last text: %+v", texts)
+	}
+	for _, ev := range texts {
+		if strings.Contains(string(ev.Payload), "stays open") {
+			t.Errorf("the note's turn's words were stored: %s", ev.Payload)
+		}
+	}
+	// the next turn's words are shown again
+	post("run_started", `{"mail_ids":[]}`)
+	post("assistant_text", `{"message_id":"m3","text":"Back at work."}`)
+	if texts, _ := e.st.RecentEvents(h.ID, []string{"assistant_text"}, 1); len(texts) != 1 || !strings.Contains(string(texts[0].Payload), "Back at work.") {
+		t.Errorf("a later turn's words aren't stored: %+v", texts)
+	}
+	if n, _ := e.st.PendingMail(h.ID); n != 0 {
+		t.Errorf("asked again after the note's turn: %d waiting", n)
+	}
+	lead, _ := e.st.TakeMail(a.lead.ID, 20, false)
+	for _, m := range lead {
+		if strings.Contains(m.Body, "ended its turn without reporting") {
+			t.Errorf("the coordinator was told the note's turn ended silently: %q", m.Body)
+		}
+	}
+	if cur, _ := e.st.Thread(h.ID); cur.Archived {
+		t.Error("archived after the note's turn")
+	}
+}
+
+// The user writes in a chat whose approval (a push, a pull request) still waits for their
+// click: the message approves nothing, and the chat is told so with it, by the card's id.
+func TestPendingApprovalReminder(t *testing.T) {
+	d := newDoneTree(t)
+	e := d.e
+	put := func(th *store.Thread, body string) *store.InboxItem {
+		t.Helper()
+		it := &store.InboxItem{ProjectID: th.ProjectID, ThreadID: th.ID, Kind: "approval", Body: body}
+		if err := e.st.PutInbox(it); err != nil {
+			t.Fatal(err)
+		}
+		return it
+	}
+	push := put(d.helper, `{"action":"push_branch","repo":"app","key":"ap_1","commit":"1f96b67aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","chat_branch":"sb/x"}`)
+	pr := put(d.helper, `{"action":"open_pull_request","repo":"app","key":"ap_2","commit":"1f96b67aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"Add tax()"}`)
+	other := put(d.sibl, `{"action":"push_branch","repo":"app","key":"ap_3"}`)
+	answered := put(d.helper, `{"action":"skill_save","name":"x"}`)
+	if _, err := e.st.AnswerInbox(answered.ID, "deny"); err != nil {
+		t.Fatal(err)
+	}
+	q := ask(t, e, d.helper, "Postgres?")
+	got := e.formatMail([]store.Mail{{ThreadID: d.helper.ID, Kind: "user", Body: "yes"}}, nil)
+	for _, want := range []string{
+		"Your push in app, commit 1f96b67aaaaa still waits for the user's click on its card (" + push.ID + ")",
+		"Your pull request in app, commit 1f96b67aaaaa still waits for the user's click on its card (" + pr.ID + ")",
+		"A message in the chat never approves it", "don't ask for it again", q,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, other.ID) || strings.Contains(got, answered.ID) {
+		t.Errorf("another chat's approval, or an answered one:\n%s", got)
+	}
+	// in what wait_for_messages returns too; not with an agent's message
+	if got := e.waitResult(d.helper, []store.Mail{{ThreadID: d.helper.ID, Kind: "user", Body: "yes"}}); !strings.Contains(got, push.ID) {
+		t.Errorf("wait_for_messages: %q", got)
+	}
+	if got := e.formatMail([]store.Mail{{ThreadID: d.helper.ID, FromThread: d.main.ID, Kind: "agent", Body: "yes"}}, nil); strings.Contains(got, push.ID) {
+		t.Errorf("with an agent's message: %q", got)
+	}
+	// answered on its card: no longer named
+	if _, err := e.st.AnswerInbox(push.ID, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.formatMail([]store.Mail{{ThreadID: d.helper.ID, Kind: "user", Body: "thanks"}}, nil); strings.Contains(got, push.ID) || !strings.Contains(got, pr.ID) {
+		t.Errorf("after the click: %q", got)
+	}
+}
