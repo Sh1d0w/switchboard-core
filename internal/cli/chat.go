@@ -676,19 +676,34 @@ func lastEventID(projectID string) int64 {
 	return r["id"]
 }
 
+// printTree prints the chats under parent as a tree: id, title (an agent's role), status and
+// model. The title column is as wide as the longest title, so a long one never runs into the
+// status.
 func printTree(ts []map[string]any, parent string, depth int) {
 	sort.SliceStable(ts, func(i, j int) bool { return fmt.Sprint(ts[i]["created"]) < fmt.Sprint(ts[j]["created"]) })
+	w := 14
+	for _, t := range ts {
+		w = max(w, len([]rune(fmt.Sprint(treeLabel(t)))))
+	}
+	printTreeRows(ts, parent, depth, w)
+}
+
+func printTreeRows(ts []map[string]any, parent string, depth, w int) {
 	for _, t := range ts {
 		if fmt.Sprint(t["parent_id"]) != parent {
 			continue
 		}
-		label := t["title"]
-		if t["kind"] == "sub" {
-			label = t["role"]
-		}
-		fmt.Fprintf(cmdOut, "%s%v  %-14v %-10v %v\n", strings.Repeat("  ", depth), t["id"], label, t["status"], t["model_id"])
-		printTree(ts, fmt.Sprint(t["id"]), depth+1)
+		fmt.Fprintf(cmdOut, "%s%v  %-*v %-10v %v\n", strings.Repeat("  ", depth), t["id"], w, treeLabel(t), t["status"], t["model_id"])
+		printTreeRows(ts, fmt.Sprint(t["id"]), depth+1, w)
 	}
+}
+
+// treeLabel is what a chat is called in the tree: its title, or an agent's role.
+func treeLabel(t map[string]any) any {
+	if t["kind"] == "sub" {
+		return t["role"]
+	}
+	return t["title"]
 }
 
 func getThread(id string) (map[string]any, error) {
