@@ -38,6 +38,7 @@ type Config struct {
 }
 
 type Engine struct {
+	reconcileMu sync.Mutex // one reconcileRuns pass at a time (automations.go)
 	// repoFlagged: repositories a chat's start refused for what their host resolved to
 	// (project id + "\x00" + repo name → message), shown in project settings (repopolicy.go)
 	repoFlagged sync.Map

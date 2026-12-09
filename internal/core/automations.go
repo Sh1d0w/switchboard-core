@@ -839,6 +839,8 @@ const startTimeout = 35 * time.Minute
 // move on events (an answer, a status change), so they're looked at here only on the first
 // pass (all: after a restart).
 func (e *Engine) reconcileRuns(all bool) {
+	e.reconcileMu.Lock() // (one pass at a time: the clock's, or the runs' follower's after it lagged)
+	defer e.reconcileMu.Unlock()
 	runs, err := e.st.ActiveRuns()
 	if err != nil {
 		return
@@ -868,6 +870,12 @@ func (e *Engine) reconcileRuns(all bool) {
 
 // startTimedOut ends a run whose chat never began working.
 func (e *Engine) startTimedOut(r *store.AutomationRun) {
+	l := e.lock("run:" + r.ThreadID) // (as statusChanged: the run may have moved on meanwhile)
+	l.Lock()
+	defer l.Unlock()
+	if cur, err := e.st.Run(r.ID); err != nil || cur.Status != "starting" {
+		return
+	}
 	r.Status, r.Ended = "start_failed", time.Now().UnixMilli()
 	r.Error = fmt.Sprintf("its chat didn't start within %d minutes", int(startTimeout.Minutes()))
 	_ = e.st.UpdateRun(r)

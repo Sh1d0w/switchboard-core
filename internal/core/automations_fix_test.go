@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -261,5 +262,33 @@ func TestRunEndsAfterTheFollowerLagged(t *testing.T) {
 			r, _ := e.st.Run(run.ID)
 			t.Fatalf("run %s after the follower lagged", r.Status)
 		}
+	}
+}
+
+// Passes at once (the clock's and the lagged follower's) time a run that never started out
+// once: one start_failed, one notice.
+func TestRunTimesOutOnce(t *testing.T) {
+	e, p, _ := autoProject(t)
+	x := newAuto(t, e, store.Automation{ProjectID: p.ID, Notify: "attention", Mode: "chat"})
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", Automation: x.ID, Status: "starting"}
+	_ = e.st.CreateThread(th)
+	old := &store.AutomationRun{AutomationID: x.ID, ProjectID: p.ID, ThreadID: th.ID, Trigger: "schedule", Status: "starting",
+		Started: time.Now().Add(-startTimeout - time.Minute).UnixMilli()}
+	_ = e.st.AddRun(old)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() { defer wg.Done(); e.reconcileRuns(true) }()
+	}
+	wg.Wait()
+	notices := 0
+	evs, _ := e.st.Events(p.ID, "", 0, 0)
+	for _, ev := range evs {
+		if ev.Type == "automation" && strings.Contains(string(ev.Payload), "start_failed") {
+			notices++
+		}
+	}
+	if notices != 1 {
+		t.Errorf("%d start_failed notices", notices)
 	}
 }
