@@ -6,7 +6,7 @@ name: Release
 # fails half-way: docs/RELEASING.md.
 #
 # The signing key is the repository secret SB_RELEASE_KEY (this plan has no environment
-# protection for private repos: DESIGN.md amendment 3). Only the "Sign" step of the release job
+# protection for private repos: docs/RELEASING.md, "The signing key"). Only the "Sign" step of the release job
 # reads it, this workflow only runs on workflow_dispatch, and the plan job refuses any branch but
 # main. ci.yml is called without secrets, so the key never reaches the tests. Those checks only
 # prevent accidents: a repository secret is readable by any workflow run on any branch, so anyone

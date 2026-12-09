@@ -11,7 +11,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
-// `swbctl` with no arguments on a terminal (DESIGN section 12): with no server known here (no
+// `swbctl` with no arguments on a terminal (docs/site/reference/swbctl.md, "swbctl alone"): with no server known here (no
 // SB_ADDR, and nothing answering on 127.0.0.1:7777), the first-run wizard; otherwise the home
 // menu, under a line about the server. Without a terminal it prints the usage, as it always has.
 

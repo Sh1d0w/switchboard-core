@@ -975,7 +975,8 @@ func (e *Engine) handleLine(raw string, sg *signer, ctx context.Context) {
 
 // ---- the binary for the target ----
 
-// binaryFor is the swbctl to install on a computer with arch (DESIGN section 4). --binary, when
+// binaryFor is the swbctl to install on a computer with arch (docs/site/reference/swbctl.md,
+// "Setting up"). --binary, when
 // given, is the user's choice and is taken as it is (checked only for the CPU). Otherwise, in
 // order: this program, when the CPU is the same (no download at all); the release cache's copy
 // of this very version, re-verified (its manifest's signature and the binary's hash, never its

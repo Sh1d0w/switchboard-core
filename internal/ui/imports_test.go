@@ -13,7 +13,8 @@ const module = "github.com/Sh1d0w/switchboard-core"
 
 // Only internal/ui/tui imports Charm (bubbletea, lipgloss, huh, bubbles and their charm.land /
 // github.com/charmbracelet modules), in its code or its tests; internal/ui itself imports only
-// the standard library. DESIGN section 12's CI check, as a test.
+// the standard library, so Charm stays removable and its size measurable
+// (docs/site/contributing/dependencies.md). ci.yml runs it as its own step.
 func TestOnlyTUIImportsCharm(t *testing.T) {
 	cmd := exec.Command("go", "list", "-json=ImportPath,Imports,TestImports,XTestImports", module+"/...")
 	out, err := cmd.Output()

@@ -24,8 +24,8 @@ import (
 var update = flag.Bool("update", false, "rewrite the golden files")
 
 // The engine against a scripted fake ssh/scp/tailscale on PATH (setuptest): each scenario's
-// event stream is checked against its golden NDJSON transcript in testdata/protocol/v1 (DESIGN
-// section 5: the transcripts the app replays). The plain and terminal views are fed the same
+// event stream is checked against its golden NDJSON transcript in testdata/protocol/v1 (the
+// transcripts the app replays: docs/site/reference/setup-protocol.md). The plain and terminal views are fed the same
 // transcripts in their own tests.
 
 // fakeSwbctl stands in for the swbctl the setup copies (the real one in the pty test).

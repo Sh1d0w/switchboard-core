@@ -38,8 +38,8 @@ module is added only with the user's approval, recorded here with what it costs.
 | `github.com/charmbracelet/x/exp/teatest/v2` | v2.0.0-20261206002344-4cc49e817cf1 | tests: driving the terminal UI at fixed sizes | no (tests only) |
 | `github.com/creack/pty` | v1.1.24 | tests: the end-to-end runs of the real swbctl on a pseudo-terminal | no (tests only) |
 
-The Charm libraries were approved by the user for M4 of the server/client split (DESIGN
-section 12): forms, spinners, resize, key handling and an accessible mode, maintained by a
+The Charm libraries were approved by the user for the terminal UI of `swbctl setup` and
+`swbctl` alone: forms, spinners, resize, key handling and an accessible mode, maintained by a
 funded team, rather than weeks of in-house terminal code. The QR code of the approval link
 stays in-house (`internal/ui/tui/qr.go`).
 

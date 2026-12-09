@@ -1,7 +1,7 @@
 // Package release: Switchboard's releases. The version order (`swbctl version --compare`,
 // setup-host.sh's "a newer install is kept"), the signed release manifest (manifest.go,
 // verify.go, keys.go), the downloads (source.go, fetch.go) and the atomic install (install.go):
-// DESIGN section 7, docs/RELEASING.md.
+// docs/RELEASING.md, docs/site/reference/versions.md.
 package release
 
 import (

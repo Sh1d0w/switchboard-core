@@ -42,7 +42,8 @@ const (
 	FixturesName  = "contract-fixtures.tar.gz"
 )
 
-// Arches are the CPUs a release is built for (Linux only: DESIGN section 7).
+// Arches are the CPUs a release is built for. Linux only: the server and its machines run
+// chats in Linux containers (docs/RELEASING.md lists the files).
 var Arches = []string{"amd64", "arm64"}
 
 // ValidArch says whether arch is one a release has. (An arch read from a server goes into a

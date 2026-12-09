@@ -38,7 +38,7 @@ const (
 	MinHeight = 10
 )
 
-// ChooseView is DESIGN section 12's "Which view" table:
+// ChooseView picks the view (docs/site/reference/swbctl.md, "Setting up"):
 //
 //	--json                                                       → jsonui (never prompts)
 //	stdin or stdout not a TTY, --no-input, --yes, CI, TERM=dumb  → plain, no prompts
