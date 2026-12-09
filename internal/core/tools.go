@@ -95,6 +95,14 @@ var allTools = []ToolDef{
 			"timeout_seconds": map[string]any{"type": "integer", "description": "Stop recording after this long even if the command still runs (default 120, at most 200)"},
 			"show_pointer":    map[string]any{"type": "boolean", "description": "Draw the pointer in the video (default true)"},
 			"window_manager":  map[string]any{"type": "boolean", "description": "Run a window manager on the screen (default true: each window fills the screen and has the keyboard focus); false for an app that manages its own windows"}}, "command")},
+	{"graphic", "Make still graphics as PNGs: app store screenshots (your app's screen in a phone, browser or laptop with a headline and numbered notes), a store feature graphic or a social card, " +
+		"an infographic (stats, a flow, a timeline, a comparison, bars) or a diagram of a system (users, browsers, phones, servers, databases, clouds, agents and arrows between them). " +
+		"You write a short source (settings, a # title, a subtitle, fenced blocks; pages split by ---) and this draws it in Switchboard's design and tells you what doesn't fit. " +
+		"Load the skill \"graphics\" first (switchboard_skill graphics): it has the format. Look at the sheet, fix and render again until it's right, then attach the PNGs.",
+		obj(map[string]any{
+			"name":    str("The graphic's name: its folder is /work/.scratch/graphics/<name>/ (letters, digits, - and _)"),
+			"content": str("The source (format: the skill graphics). Saved as graphic.txt in the folder: to change it later, edit that file and pass file"),
+			"file":    str("Instead of content: the source's path in /work (pictures in it are read relative to it)")}, "name")},
 	{"motion", "Make a motion graphics video (cut to music, a lyric or promo video, an animated presentation, an explainer with annotated pictures or clips) as an MP4 with its sound. " +
 		"You write a composition (video.js: scenes with ready layouts, a theme, the music; times can be music times like \"bar 5\" or \"drop\") and this renders it, frame by frame. " +
 		"Load the skill \"motion-video\" first (switchboard_skill motion-video): it has the composition's reference and how to make it look good. " +
@@ -199,7 +207,7 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			if t.Kind != "sub" {
 				continue
 			}
-		case "wait_for", "design_kit", "record", "motion": // (they work in the container: a coordinator has no shell)
+		case "wait_for", "design_kit", "record", "motion", "graphic": // (they work in the container: a coordinator has no shell)
 			if e.leanNow(t) {
 				continue
 			}
@@ -755,6 +763,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		return "", fmt.Errorf("record runs in your container, and this chat's runner is older: record with Xvfb and ffmpeg x11grab yourself this time (H.264, -pix_fmt yuv420p, -movflags +faststart)")
 	case "motion": // (runner/motion/tool.ts)
 		return "", fmt.Errorf("motion runs in your container, and this chat's runner is older: it can't render videos this time; tell the user to start a new chat for it")
+	case "graphic": // (runner/graphic/tool.ts)
+		return "", fmt.Errorf("graphic runs in your container, and this chat's runner is older: it can't draw graphics this time; tell the user to start a new chat for it")
 
 	case "close_question": // (askclose.go)
 		return e.closeQuestion(t, s("id"), s("reason"))

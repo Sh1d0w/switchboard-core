@@ -62,13 +62,31 @@ Week 2 | Quick start screen | Frontend
 - [ ] Pick the quick start's empty state
 ````
 
-Blocks (fenced, one item a line, fields split by `|`):
-- ```` ```stats ````: `value | label | change` — the numbers that matter, 2–6 of them.
-- ```` ```flow ````: `Lane: step -> step -> step`; mark a step `(new)`, `(changed)` or `(removed)`;
-  `step :: detail` adds a small line under it.
-- ```` ```timeline ````: `when | what | who or note`.
+Blocks (fenced, one item a line, fields split by `|`) are drawn as diagrams with icons and
+colours: use one wherever a process, a sequence, numbers, a choice or a structure would otherwise be
+prose. A long plan without any is sent back.
+- ```` ```stats ````: `value | label | change` — the numbers that matter, 2–6 of them. `45%` or
+  `3 of 5` as a value also draws a bar.
+- ```` ```flow ````: `Lane: step -> step -> step`, at least two steps a line; `a | b` between arrows
+  are two steps side by side. Mark a step `(new)`, `(changed)`, `(removed)`, `(done)`, `(now)`,
+  `(blocked)` or `(optional)`; `step :: detail` adds a small line under it. Lanes named
+  `Today:`/`Current:` and `Proposed:` are drawn as before and after.
+- ```` ```steps ````: `title | detail | who or state` — numbered steps for the reader to follow.
+- ```` ```timeline ````: `when | what | who` — six or fewer run across the page; end `what` with
+  `(done)` or `(now)`.
+- ```` ```compare ````: first line `| Today | Proposed`, then `aspect | one | other`.
+- ```` ```bars ````: `label | value | note` — a bar chart (`45%` and `3/7` fill to their whole).
+- ```` ```layers ````: `layer | part, part, part` — an architecture, top to bottom.
 - ```` ```cards ````: `title | one sentence | state` — options, components, screens.
+- ```` ```diagram ````: a system: things as `kind: Name :: detail` (kind is `user`, `users`,
+  `browser`, `phone`, `laptop`, `server`, `database`, `cloud` or `agent`; anything else is a box
+  with an icon), then arrows `A -> B : label` (`-->` dashed, `<->` both ways), all inside the
+  fence; an arrow names things as written after their kind. 3–8 things.
 - ```` ```swatches ````: `#hex | name | where it's used` — colours.
+- An icon is picked from the words; `:name:` first names one (`:rocket: Launch`): rocket, users,
+  server, database, smartphone, globe, shield-check, credit-card, bug, flask-conical, workflow,
+  chart-column, clock, calendar, flag, target, mail, bell, lightbulb, palette, package, code.
+- No mermaid or other diagram code: it shows as code.
 - Callouts: `> [!NOTE]`, `> [!TIP]`, `> [!DECISION]`, `> [!RISK]`, `> [!QUESTION]`, `> [!WARNING]`,
   text on the lines after; one point each.
 - Task lists `- [ ]` become checkboxes with a progress bar.
@@ -84,7 +102,7 @@ Rules:
   knows what, why, how big and what's needed from them.
 - Every estimate has a size and a range in days; every risk has a level.
 - Put long evidence (endpoints, file lists, verbatim quotes) in a separate artifact of its own
-  (kind `plan` too: a short summary, then tables, lists and `>` quotes) and link it
+  (kind `plan` too, titled `Research notes: …`: a short summary, then tables, lists and `>` quotes) and link it
   (`[Research notes](artifact:<id>)`), not in the plan. It holds the evidence, never a second copy
   of the plan.
 - No HTML: it shows as text. Code in backticks or a fenced block is fine.

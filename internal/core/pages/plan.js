@@ -6,8 +6,8 @@
   var src = document.getElementById('sb-plan-src');
   var md = src ? src.textContent : '';
 
-  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
-  function slug(s, used) {
+  var esc = SBB.esc, inline = SBB.inline, plain = SBB.plain, tone = SBB.tone;
+  function slug(s, used) { // (used: a map without a prototype, so a heading "Constructor" is free)
     var b = s.toLowerCase().replace(/<[^>]+>/g, '').replace(/&[a-z]+;/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'section';
     var id = b, n = 2;
     while (used[id]) id = b + '-' + n++;
@@ -15,48 +15,6 @@
     return id;
   }
 
-  // ---- inline -------------------------------------------------------------------------
-  function inline(s) {
-    var codes = [], hrefs = [];
-    s = s.replace(/[\u0000\u0001]/g, '').replace(/`([^`]+)`/g, function (_, c) { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
-    s = esc(s);
-    s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, function (_, alt) { return '<span class="pill">' + alt + '</span>'; }) // (no images from a plan)
-      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function (_, t, u) {
-        // (the address is kept aside: emphasis markers in it, __init__, aren't emphasis)
-        var safe = /^(https?:|artifact:|#|mailto:)/i.test(u) ? u : '#';
-        hrefs.push('<a href="' + safe + '"' + (/^https?:/i.test(u) ? ' target="_blank" rel="noopener"' : '') + '>');
-        return '\u0001' + (hrefs.length - 1) + '\u0001' + t + '</a>';
-      })
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/__([^_]+)__/g, '<strong>$1</strong>')
-      .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, '$1<em>$2</em>')
-      .replace(/(^|[^_\w])_([^_\s][^_]*?)_(?!\w)/g, '$1<em>$2</em>')
-      .replace(/~~([^~]+)~~/g, '<del>$1</del>')
-      .replace(/==([^=]+)==/g, '<mark>$1</mark>');
-    s = s.replace(/\u0001(\d+)\u0001/g, function (_, i) { return hrefs[+i]; });
-    return s.replace(/\u0000(\d+)\u0000/g, function (_, i) { return '<code>' + esc(codes[+i]) + '</code>'; });
-  }
-  function plain(s) { return s.replace(/[`*_~=]/g, ''); }
-
-  // ---- pills: words that carry a state get a colour ------------------------------------
-  var TONES = [
-    [/^(done|complete(d)?|shipped|merged|yes|ok|low|easy|ready|approved|green|pass(ed)?|high confidence)$/i, 'good'],
-    [/^(in progress|wip|doing|medium|med|moderate|partial|review|in review|amber|maybe)$/i, 'mid'],
-    [/^(blocked|high|critical|severe|no|hard|failed|fail|red|risky|todo|to do|open|missing)$/i, 'bad'],
-    [/^(new|added|proposed)$/i, 'new'],
-    [/^(changed|updated|existing|current|info|planned|not started)$/i, 'info']
-  ];
-  // (high is bad for a risk or an effort, good for a confidence or a value: col, the column's name)
-  var GOOD_HIGH = /confidence|certainty|quality|coverage|benefit/i; // (not impact: a risk's)
-  function tone(t, col) {
-    var k = plain(t).trim();
-    if (col && GOOD_HIGH.test(col)) {
-      if (/^high$/i.test(k)) return 'good';
-      if (/^low$/i.test(k)) return 'bad';
-    }
-    for (var i = 0; i < TONES.length; i++) if (TONES[i][0].test(k)) return TONES[i][1];
-    return '';
-  }
   var PILL_COL = /(status|state|risk|severity|impact|likelihood|probability|priority|confidence|complexity|difficulty|type|change|level)/i;
   var SIZE_COL = /(size|effort|estimate|t-?shirt|points|days|cost|time)/i;
 
@@ -75,27 +33,18 @@
   }
 
   // ---- blocks ---------------------------------------------------------------------------
-  var ICONS = {
-    note: '<path d="M12 16v-4M12 8h.01"/><circle cx="12" cy="12" r="9"/>',
-    tip: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.6.6 1 1.4 1 2.5h6c0-1.1.4-1.9 1-2.5A6 6 0 0 0 12 3z"/>',
-    important: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
-    warning: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
-    caution: '<circle cx="12" cy="12" r="9"/><path d="m15 9-6 6M9 9l6 6"/>',
-    decision: '<path d="M20 6 9 17l-5-5"/>',
-    question: '<circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/>',
-    risk: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>'
-  };
-  ICONS.done = ICONS.decision; ICONS.blocker = ICONS.caution; ICONS.assumption = ICONS.note;
+  // callouts' icons (SB_ICONS: graphic/icons.js, put before this file)
+  var ICONS = { note: 'info', tip: 'lightbulb', important: 'triangle-alert', warning: 'triangle-alert', caution: 'circle-x', decision: 'check',
+    question: 'circle-help', risk: 'triangle-alert', done: 'check', blocker: 'ban', assumption: 'info' };
   var CALLOUT = /^\s*\[!(note|tip|important|warning|caution|decision|question|risk|done|blocker|assumption)\]\s*(.*)$/i;
   var CALLOUT_WORD = /^\s*\*\*(note|tip|important|warning|caution|decision|question|risk|blocker|assumption|open question)s?:?\*\*:?\s*/i;
-  function svg(p, cls) { return '<svg class="' + (cls || '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + p + '</svg>'; }
 
   function callout(kind, title, bodyLines) {
     kind = kind.toLowerCase().replace('open question', 'question');
     var label = kind.charAt(0).toUpperCase() + kind.slice(1);
     if (title && !bodyLines.some(function (l) { return l.trim(); })) bodyLines = ['**' + title + '**'];
     else if (title) label = title;
-    return '<div class="callout ' + kind + '"><span class="ic">' + svg(ICONS[kind] || ICONS.note) + '</span><div><div class="t">' +
+    return '<div class="callout ' + kind + '"><span class="ic">' + sbIcon(ICONS[kind] || 'info') + '</span><div><div class="t">' +
       inline(label) + '</div>' + blocks(bodyLines) + '</div></div>';
   }
 
@@ -160,59 +109,7 @@
       '</tr></thead><tbody>' + body + '</tbody>' + foot + '</table></div><div class="rows">' + cards + '</div></div>';
   }
 
-  // fenced components: one item a line, fields split by |
-  function fields(l) { return l.split('|').map(function (x) { return x.trim(); }); }
-  var FENCES = {
-    stats: function (lines) {
-      // balanced rows: 6 as 3 + 3, 8 as 4 + 4 (never one alone on a row)
-      var n = lines.filter(function (l) { return l.trim(); }).length;
-      var cols = n <= 5 ? n : n % 3 === 0 ? 3 : n % 4 === 0 || n === 7 ? 4 : 5;
-      return '<div class="stats" style="--cols:' + Math.max(cols, 1) + '">' + lines.map(function (l) {
-        var f = fields(l), d = f[2] || '', dir = /^[+↑▲]/.test(d) ? 'up' : /^[-−↓▼]/.test(d) ? 'down' : '';
-        return '<div class="stat"><div class="v">' + inline(f[0]) + '</div><div class="l">' + inline(f[1] || '') + '</div>' +
-          (d ? '<div class="d ' + dir + '">' + inline(d) + '</div>' : '') + '</div>';
-      }).join('') + '</div>';
-    },
-    flow: function (lines) {
-      return '<div class="flow">' + lines.map(function (l) {
-        var lane = '', m = l.match(/^\s*([^:>]{1,40}):\s+(.*)$/);
-        if (m && m[2].indexOf('->') >= 0) { lane = m[1]; l = m[2]; }
-        var nodes = l.split(/\s*(?:->|→|=>)\s*/).filter(Boolean).map(function (n) {
-          var tag = '', t = n.match(/\s*[\(\[](new|changed|removed|done|same|kept)[\)\]]\s*$/i);
-          if (t) { tag = t[1].toLowerCase(); n = n.slice(0, t.index); }
-          var parts = n.split(/\s*::\s*|\s+—\s+/), name = parts[0], sub = parts.slice(1).join(' — ');
-          return '<div class="node' + (tag ? ' t-' + tag : '') + '">' + (tag && tag !== 'same' && tag !== 'kept' ? '<span class="tag">' + tag + '</span>' : '') +
-            inline(name) + (sub ? '<small>' + inline(sub) + '</small>' : '') + '</div>';
-        });
-        var cls = lane.toLowerCase().replace(/[^a-z]+/g, '-');
-        return '<div class="lane ' + cls + '">' + (lane ? '<div class="lt">' + inline(lane) + '</div>' : '') +
-          '<div class="steps">' + nodes.join('') + '</div></div>';
-      }).join('') + '</div>';
-    },
-    timeline: function (lines) {
-      return '<div class="timeline">' + lines.map(function (l) {
-        var f = fields(l);
-        return '<div class="tl"><div class="w">' + inline(f[0]) + '</div><div class="x">' + inline(f[1] || '') + '</div>' +
-          (f[2] ? '<div class="o">' + inline(f.slice(2).join(' · ')) + '</div>' : '') + '</div>';
-      }).join('') + '</div>';
-    },
-    cards: function (lines) {
-      return '<div class="cards">' + lines.map(function (l) {
-        var f = fields(l), t = f[2] ? tone(f[2]) : '';
-        return '<div class="c"><div class="ct">' + inline(f[0]) + (f[2] ? ' <span class="pill ' + (t || 'info') + '">' + inline(f[2]) + '</span>' : '') +
-          '</div><p>' + inline(f[1] || '') + '</p></div>';
-      }).join('') + '</div>';
-    }
-  };
-  FENCES.swatches = function (lines) {
-    return '<div class="swatches">' + lines.map(function (l) {
-      var f = fields(l), m = f[0].match(/#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})\b/i), c = m ? m[0] : '';
-      return '<div class="sw"><span class="chip-c" style="background:' + c + '"></span><div><div class="sn">' + inline(f[1] || c) +
-        '</div><div class="sx"><code>' + esc(c || f[0]) + '</code>' + (f[2] ? ' · ' + inline(f.slice(2).join(' · ')) : '') + '</div></div></div>';
-    }).join('') + '</div>';
-  };
-  FENCES.colors = FENCES.swatches; FENCES.colours = FENCES.swatches;
-  FENCES.steps = FENCES.flow; FENCES.metrics = FENCES.stats; FENCES.kpis = FENCES.stats; FENCES.phases = FENCES.timeline; FENCES.milestones = FENCES.timeline;
+  // the visual blocks (fenced: ```flow and the others): graphic/blocks.js
 
   var listN = 0;
   function list(lines) {
@@ -250,7 +147,7 @@
       if (fence) {
         var body = [], j = i + 1;
         while (j < lines.length && lines[j].trim().indexOf(fence[1]) !== 0) body.push(lines[j++]);
-        var lang = fence[2].toLowerCase(), f = FENCES[lang];
+        var lang = fence[2].toLowerCase(), f = SBB.fence(lang);
         out.push(f ? f(body.filter(function (x) { return x.trim(); })) : '<pre><code>' + esc(body.join('\n')) + '</code></pre>');
         i = j + 1;
         continue;
@@ -310,9 +207,9 @@
   pre.forEach(function (l) {
     // "Key: value" lines become chips (a known key anywhere above the first section; another
     // only before any text), several on one line split by " · " or "  "
-    var parts = l.split(/\s+[·•|]\s+(?=\*{0,2}[A-Z][\w /]{1,24}\*{0,2}:)/), got = [];
+    var parts = l.split(/\s+[·•|]\s+(?=\*{0,2}[A-Z][\w /-]{1,24}\*{0,2}:)/), got = [];
     parts.forEach(function (p) {
-      var m = p.match(/^\s*(?:[-*]\s+)?\*{0,2}([A-Z][\w /]{1,24}?)\*{0,2}:\*{0,2}\s+(.{1,90})$/);
+      var m = p.match(/^\s*(?:[-*]\s+)?\*{0,2}([A-Z][\w /-]{1,24}?)\*{0,2}:\*{0,2}\s+(.{1,160})$/);
       if (m && !/[.!?]$/.test(m[2].trim()) && (META.test(m[1].trim()) || !rest.some(function (x) { return x.trim(); }))) got.push([m[1].trim(), m[2].trim()]);
     });
     if (got.length === parts.length && got.length && chips.length + got.length <= 10) chips = chips.concat(got);
@@ -322,7 +219,7 @@
   var firstPara = [];
   while (rest.length && rest[0].trim() && !/^\s*(\||```|[-*]\s)/.test(rest[0])) firstPara.push(rest.shift());
   lede = firstPara.join(' ').replace(/^\s*>\s?/, '').replace(/\n>\s?/g, ' ');
-  var sections = [], cur = null, used = {};
+  var sections = [], cur = null, used = Object.create(null);
   if (rest.some(function (l) { return l.trim(); })) sections.push(cur = { title: 'Overview', lines: rest });
   for (; i < lines.length; i++) {
     var h2 = lines[i].match(/^##\s+(.*)$/);
@@ -342,7 +239,7 @@
     toc += '<li><a href="#' + id + '"><span class="n">' + esc(mark) + '</span><span>' + inline(plain(label)) + '</span></a></li>' + subs;
     var body = blocks(s.lines).replace(/<h3>(.*?) \{#([\w-]+)\}<\/h3>/g, '<h3 id="$2">$1</h3>');
     main += '<section class="card' + (summary ? ' summary' : '') + '" id="' + id + '"><header><span class="n">' + esc(mark) + '</span><h2>' + inline(label) +
-      '</h2>' + svg('<path d="m6 9 6 6 6-6"/>', 'chev') + '</header><div class="body">' + body + '</div></section>';
+      '</h2>' + sbIcon('chevron-down', 'chev') + '</header><div class="body">' + body + '</div></section>';
   });
 
   var root = document.getElementById('sb-plan');
@@ -358,6 +255,18 @@
   // ---- interactions ---------------------------------------------------------------------
   var cards = [].slice.call(root.querySelectorAll('section.card'));
   cards.forEach(function (c) { c.querySelector('header').addEventListener('click', function () { c.classList.toggle('shut'); }); });
+  // the flows' rows and the diagrams' arrows, now and whenever the page's size changes (a resize,
+  // a section opened, a font that arrived): once a frame at most. Drawing them changes no size,
+  // so the observer doesn't call itself.
+  var framed = false;
+  function relayout() {
+    if (framed) return;
+    framed = true;
+    requestAnimationFrame(function () { framed = false; SBB.layout(root); });
+  }
+  SBB.layout(root);
+  if (window.ResizeObserver) new ResizeObserver(relayout).observe(root); else window.addEventListener('resize', relayout);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(relayout);
   document.getElementById('fold').addEventListener('click', function () {
     var shut = !cards.every(function (c) { return c.classList.contains('shut'); });
     cards.forEach(function (c) { c.classList.toggle('shut', shut); });
