@@ -362,7 +362,7 @@ var SBB = (function () {
   // scaled with zoom or a transform draws them the same), and their labels (placeLabels). A
   // diagram whose labels have no clear place gets more room, a step at a time (--dg: its padding
   // and the space between its rows, blocks.css), and keeps the first size where they all fit.
-  var GROW = 5;
+  var GROW = 5, GROW_POOR = 2;
   function drawDiagram(d) {
     var svg = d.querySelector('svg.dw');
     if (!svg || !d.offsetWidth) return;
@@ -374,7 +374,8 @@ var SBB = (function () {
     // wrapped narrower, for a gap the first doesn't fit. A wrapped label's box is as wide as
     // its longest line, not as wide as it may go. (All measured before any is moved.)
     var labels = [];
-    d.querySelectorAll('.dl').forEach(function (el) { el.style.width = ''; el.style.maxWidth = ''; labels.push({ k: +el.getAttribute('data-k'), el: el, shapes: [] }); });
+    // (from the diagram's corner: a label left near its edge from the last time would wrap sooner)
+    d.querySelectorAll('.dl').forEach(function (el) { el.style.width = ''; el.style.maxWidth = ''; el.style.left = '0'; el.style.top = '0'; labels.push({ k: +el.getAttribute('data-k'), el: el, shapes: [] }); });
     d.style.setProperty('--dg', 0);
     frame();
     var size = function (l) {
@@ -408,7 +409,11 @@ var SBB = (function () {
       edges.forEach(function (e) { var key = Math.min(e[0], e[1]) + '-' + Math.max(e[0], e[1]); pairs[key] = (pairs[key] || 0) + 1; });
       var curves = edges.map(function (e) {
         var a = nodes[e[0]], b = nodes[e[1]];
-        if (!a || !b || e[0] === e[1]) return null;
+        if (!a || !b) return null;
+        if (e[0] === e[1]) { // (back to itself: a loop from its top round to its side)
+          var top = [a.x + a.w * 0.7, a.y - 6], side = [a.x + a.w + 10, a.y + a.h * 0.4];
+          return [top, [top[0], top[1] - 30], [side[0] + 34, side[1]], side];
+        }
         var key = Math.min(e[0], e[1]) + '-' + Math.max(e[0], e[1]), j = nth[key] = (nth[key] || 0) + 1, off = (j - (pairs[key] + 1) / 2) * 16;
         var ax = a.x + a.w / 2, ay = a.y + a.h / 2, bx = b.x + b.w / 2, by = b.y + b.h / 2, wa = whole[e[0]], wb = whole[e[1]], p, q, c1, c2;
         var apart = wa.y + wa.h <= wb.y || wb.y + wb.h <= wa.y; // (one wholly above the other)
@@ -424,14 +429,14 @@ var SBB = (function () {
         return [p, c1, c2, q];
       });
       var res = placeLabels({ w: d.clientWidth, h: d.clientHeight, things: things, curves: curves, labels: labels });
-      return { g: g, curves: curves, at: res.at, score: res.bad.length * 1000 + res.poor.length * 10 + g * 4, clear: !res.bad.length && !res.poor.length };
+      return { g: g, curves: curves, at: res.at, bad: res.bad.length, score: res.bad.length * 1000 + res.poor.length * 10 + g * 4, clear: !res.bad.length && !res.poor.length };
     };
     var best = null, last = 0;
     for (var g = 0; g <= GROW; g++) {
       var l = lay(g);
       last = g;
       if (!best || l.score < best.score) best = l;
-      if (l.clear) break;
+      if (l.clear || (!l.bad && g >= GROW_POOR)) break; // (labels only far from their arrows: a little more room, not a diagram twice as tall)
     }
     if (best.g !== last) best = lay(best.g);
 

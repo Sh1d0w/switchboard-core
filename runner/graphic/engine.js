@@ -197,8 +197,10 @@
     // found no clear place for it (measured as drawn, not as placed)
     root.querySelectorAll('.diagram').forEach(function (d) {
       var ls = [].slice.call(d.querySelectorAll('.dl')), on = {};
+      var box = d.getBoundingClientRect();
       ls.forEach(function (l, i) {
         var r = l.getBoundingClientRect();
+        if (r.left < box.left - 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.bottom > box.bottom + 1) problems.push('the arrow label ' + what(l) + ' is cut off at the diagram\'s edge: shorten it, or give the diagram fewer things or a larger size');
         [].forEach.call(d.querySelectorAll('.dn'), function (n) {
           var hit = [].some.call(n.querySelectorAll('.dp, .dp .pa i, .dt, small'), function (el) { var o = el.getBoundingClientRect(); return o.width && o.height && overlap(r, o); });
           if (hit) problems.push('the arrow label ' + what(l) + ' covers ' + what(n.querySelector('.dt') || n) + ': shorten the label, or give the diagram fewer things, a page of its own or a larger size');
