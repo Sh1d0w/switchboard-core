@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // JSON answers are compressed for clients that accept gzip; others get them as they are,
@@ -62,28 +60,5 @@ func TestGzipJSON(t *testing.T) {
 	buf := make([]byte, 1)
 	if _, err := io.ReadAtLeast(res.Body, buf, 1); err != nil {
 		t.Fatalf("stream didn't flush: %v", err)
-	}
-}
-
-// lean=1 drops tool output and reasoning text from a chat's history, and nothing else.
-func TestLeanEvents(t *testing.T) {
-	evs := []store.Event{
-		{ID: 1, Type: "tool_call", Payload: json.RawMessage(`{"id":"c1","title":"ls","input":"{}","output":"lots"}`)},
-		{ID: 2, Type: "reasoning", Payload: json.RawMessage(`{"message_id":"m1","text":"long thoughts"}`)},
-		{ID: 3, Type: "assistant_text", Payload: json.RawMessage(`{"text":"the answer"}`)},
-	}
-	leanEvents(evs)
-	var tool, why, said map[string]any
-	_ = json.Unmarshal(evs[0].Payload, &tool)
-	_ = json.Unmarshal(evs[1].Payload, &why)
-	_ = json.Unmarshal(evs[2].Payload, &said)
-	if _, ok := tool["output"]; ok || tool["title"] != "ls" || tool["input"] != "{}" || tool["id"] != "c1" {
-		t.Errorf("tool call: %v", tool)
-	}
-	if _, ok := why["text"]; ok || why["message_id"] != "m1" {
-		t.Errorf("reasoning: %v", why)
-	}
-	if said["text"] != "the answer" {
-		t.Errorf("assistant text: %v", said)
 	}
 }

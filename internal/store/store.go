@@ -1507,33 +1507,81 @@ func (s *Store) events(projectID, threadID string, since int64, limit int, globa
 	return out, rows.Err()
 }
 
-// LastEvents is a chat's newest n stored events with an id below before (0: no bound), oldest
-// first: a long transcript is opened at its end and read back page by page.
-func (s *Store) LastEvents(threadID string, before int64, n int) ([]Event, error) {
-	if n <= 0 || n > 5000 {
-		n = 5000
+// EventsQuery picks a chat's events for ThreadEvents: those after Since, at most 5000; or,
+// with Last, the newest Last (at most 5000) with an id below Before (0: no bound). Lean drops
+// what the apps' tidy view never shows: tool calls' output and reasoning's text.
+type EventsQuery struct {
+	Since  int64
+	Last   int
+	Before int64
+	Lean   bool
+}
+
+// eventsPage: how many events ThreadEvents reads at a time (a transcript is sent as it's read,
+// not held whole, and no read stays open while a page is written to a slow client).
+const eventsPage = 500
+
+// leanPayload is the payload for EventsQuery.Lean, made by SQLite (keys stay in their order;
+// a payload that isn't JSON is sent as it is).
+const leanPayload = `CASE WHEN type='tool_call' AND json_valid(payload) THEN json_remove(payload, '$.output')
+	WHEN type='reasoning' AND json_valid(payload) THEN json_remove(payload, '$.text') ELSE payload END`
+
+// ThreadEvents calls page with a chat's events, oldest first, a page at a time.
+func (s *Store) ThreadEvents(threadID string, q EventsQuery, page func([]Event) error) error {
+	payload := "payload"
+	if q.Lean {
+		payload = leanPayload
 	}
-	if before <= 0 {
-		before = math.MaxInt64
-	}
-	rows, err := s.db.Query(`SELECT id,project_id,thread_id,type,payload,ts FROM events WHERE thread_id=? AND id<? ORDER BY id DESC LIMIT ?`,
-		threadID, before, n)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Event
-	for rows.Next() {
-		var e Event
-		var p string
-		if err := rows.Scan(&e.ID, &e.ProjectID, &e.ThreadID, &e.Type, &p, &e.TS); err != nil {
-			return nil, err
+	from, to, left := q.Since, int64(math.MaxInt64), 5000
+	if q.Last > 0 {
+		before := q.Before
+		if before <= 0 {
+			before = math.MaxInt64
 		}
-		e.Payload = json.RawMessage(p)
-		out = append(out, e)
+		left = min(q.Last, 5000)
+		// the window: its oldest and newest ids, now (later events aren't in it)
+		var lo, hi sql.NullInt64
+		if err := s.db.QueryRow(`SELECT MIN(id), MAX(id) FROM (SELECT id FROM events WHERE thread_id=? AND id<? ORDER BY id DESC LIMIT ?)`,
+			threadID, before, left).Scan(&lo, &hi); err != nil {
+			return err
+		}
+		if !lo.Valid {
+			return page(nil)
+		}
+		from, to = lo.Int64-1, hi.Int64
 	}
-	slices.Reverse(out) // (oldest first)
-	return out, rows.Err()
+	for first := true; ; first = false {
+		rows, err := s.db.Query(`SELECT id,project_id,thread_id,type,`+payload+`,ts FROM events WHERE thread_id=? AND id>? AND id<=? ORDER BY id LIMIT ?`,
+			threadID, from, to, min(left, eventsPage))
+		if err != nil {
+			return err
+		}
+		var out []Event
+		for rows.Next() {
+			var e Event
+			var p string
+			if err := rows.Scan(&e.ID, &e.ProjectID, &e.ThreadID, &e.Type, &p, &e.TS); err != nil {
+				rows.Close()
+				return err
+			}
+			e.Payload = json.RawMessage(p)
+			out = append(out, e)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(out) > 0 || first {
+			if err := page(out); err != nil {
+				return err
+			}
+		}
+		left -= len(out)
+		if len(out) < eventsPage || left <= 0 {
+			return nil
+		}
+		from = out[len(out)-1].ID
+	}
 }
 
 // ---------- mailbox ----------

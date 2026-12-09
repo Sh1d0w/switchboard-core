@@ -7,12 +7,14 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -666,23 +668,16 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	// open a chat at its end and read further back as it's scrolled up.
 	h("GET /api/v1/threads/{id}/events", func(w http.ResponseWriter, r *http.Request) error {
 		q := r.URL.Query()
-		var evs []store.Event
-		var err error
+		eq := store.EventsQuery{Lean: q.Get("lean") == "1"}
 		if last, _ := strconv.Atoi(q.Get("last")); last > 0 {
-			before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
-			evs, err = a.st.LastEvents(r.PathValue("id"), before, last)
+			eq.Last = last
+			eq.Before, _ = strconv.ParseInt(q.Get("before"), 10, 64)
 		} else {
-			since, _ := strconv.ParseInt(q.Get("since"), 10, 64)
-			evs, err = a.st.Events("", r.PathValue("id"), since, 5000)
+			eq.Since, _ = strconv.ParseInt(q.Get("since"), 10, 64)
 		}
-		if err != nil {
-			return err
-		}
-		if q.Get("lean") == "1" {
-			leanEvents(evs)
-		}
-		writeJSON(w, 200, nonNil(evs))
-		return nil
+		return writeEvents(w, func(page func([]store.Event) error) error {
+			return a.st.ThreadEvents(r.PathValue("id"), eq, page)
+		})
 	})
 	h("POST /api/v1/threads/{id}/messages", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
@@ -1625,32 +1620,48 @@ func ok(w http.ResponseWriter, err error) error {
 	return nil
 }
 
-// leanEvents drops what the app's tidy view never shows from a chat's history: the output
-// of tool calls and the text of reasoning (most of a chat's bytes). Everything else is as
-// stored; the detailed view asks without lean.
-func leanEvents(evs []store.Event) {
-	for i := range evs {
-		var drop string
-		switch evs[i].Type {
-		case "tool_call":
-			drop = "output"
-		case "reasoning":
-			drop = "text"
-		default:
-			continue
+// writeEvents answers with a JSON array of events written as they're read, a page at a time
+// (a long transcript isn't held whole). An error before the first page is the answer; one
+// after it cuts the array short (the status is sent), and the client sees broken JSON.
+func writeEvents(w http.ResponseWriter, read func(page func([]store.Event) error) error) error {
+	started := false
+	var werr error
+	var buf bytes.Buffer // (a page's worth, reused)
+	enc := json.NewEncoder(&buf)
+	err := read(func(evs []store.Event) error {
+		buf.Reset()
+		for i := range evs {
+			if !started {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(200)
+				buf.WriteByte('[')
+				started = true
+			} else {
+				buf.WriteByte(',')
+			}
+			if err := enc.Encode(&evs[i]); err != nil {
+				return err
+			}
+			buf.Truncate(buf.Len() - 1) // (Encode's newline)
 		}
-		var p map[string]json.RawMessage
-		if json.Unmarshal(evs[i].Payload, &p) != nil {
-			continue
+		_, werr = w.Write(buf.Bytes())
+		return werr
+	})
+	if !started {
+		if err != nil {
+			return err
 		}
-		if _, ok := p[drop]; !ok {
-			continue
-		}
-		delete(p, drop)
-		if b, err := json.Marshal(p); err == nil {
-			evs[i].Payload = b
-		}
+		writeJSON(w, 200, []store.Event{})
+		return nil
 	}
+	if err != nil {
+		if err != werr { // (a client that went away isn't news)
+			log.Printf("events: cut short: %v", err)
+		}
+		return nil
+	}
+	_, _ = io.WriteString(w, "]\n")
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

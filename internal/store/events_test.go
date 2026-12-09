@@ -32,21 +32,30 @@ func TestLastEvents(t *testing.T) {
 		}
 		return fmt.Sprint(out)
 	}
-	page, err := s.LastEvents("t1", 0, 5)
+	page, err := lastEvents(s, "t1", 0, 5)
 	if err != nil || ids(page) != fmt.Sprint(mine[7:]) {
 		t.Fatalf("newest 5: %s (%v), want %v", ids(page), err, mine[7:])
 	}
-	page, _ = s.LastEvents("t1", page[0].ID, 5)
+	page, _ = lastEvents(s, "t1", page[0].ID, 5)
 	if ids(page) != fmt.Sprint(mine[2:7]) {
 		t.Errorf("5 before: %s, want %v", ids(page), mine[2:7])
 	}
-	page, _ = s.LastEvents("t1", page[0].ID, 5)
+	page, _ = lastEvents(s, "t1", page[0].ID, 5)
 	if ids(page) != fmt.Sprint(mine[:2]) {
 		t.Errorf("the rest: %s, want %v", ids(page), mine[:2])
 	}
-	if page, _ = s.LastEvents("t1", mine[0], 5); len(page) != 0 {
+	if page, _ = lastEvents(s, "t1", mine[0], 5); len(page) != 0 {
 		t.Errorf("before the first: %s", ids(page))
 	}
+}
+
+func lastEvents(s *Store, threadID string, before int64, n int) ([]Event, error) {
+	var out []Event
+	err := s.ThreadEvents(threadID, EventsQuery{Last: n, Before: before}, func(page []Event) error {
+		out = append(out, page...)
+		return nil
+	})
+	return out, err
 }
 
 // A batch of events is stored in one transaction, in order; every connection syncs as
