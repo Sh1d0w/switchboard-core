@@ -47,6 +47,13 @@ func newAutomationFlags(name string) *automationFlags {
 	return f
 }
 
+// given says whether the flag was on the command line.
+func (f *automationFlags) given(name string) bool {
+	on := false
+	f.fs.Visit(func(fl *flag.Flag) { on = on || fl.Name == name })
+	return on
+}
+
 // body is the request: every given flag (all of them for add).
 func (f *automationFlags) body(all bool) (map[string]any, error) {
 	given := map[string]bool{}
@@ -164,6 +171,9 @@ func automationCmd(args []string) error {
 		if err := need(pos, 2, `automation add <project> --name N (--cron C | --once T) "instructions"`); err != nil {
 			return err
 		}
+		if f.given("task") { // (it would be overwritten by the instructions after the project)
+			return usagef(`automation add takes its instructions after the project, not --task`)
+		}
 		b, err := f.body(true)
 		if err != nil {
 			return err
@@ -183,6 +193,9 @@ func automationCmd(args []string) error {
 		}
 		if err := need(pos, 1, "automation set <id> [flags]"); err != nil {
 			return err
+		}
+		if f.given("paused") { // (add's: set would drop it)
+			return usagef("--paused is for automation add; pause one with swbctl automation pause <id>")
 		}
 		b, err := f.body(false)
 		if err != nil {

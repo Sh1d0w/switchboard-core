@@ -59,9 +59,19 @@ func TestChatNewCoordinatorAndInboxWords(t *testing.T) {
 	if !slices.Equal(kinds, []string{"orchestrator", "orchestrator", "chat"}) {
 		t.Errorf("kinds %v", kinds)
 	}
-	var ue *usageError
-	if err := inboxCmd([]string{"approve", "in_1"}); !errors.As(err, &ue) {
-		t.Errorf("inbox approve: %v", err)
+	// flags a command would take and then drop are refused instead
+	for _, run := range []func() error{
+		func() error { return inboxCmd([]string{"approve", "in_1"}) },
+		func() error { return approveCmd("deny", []string{"in_1", "--always"}) },
+		func() error { return automationCmd([]string{"set", "sc_1", "--paused"}) },
+		func() error {
+			return automationCmd([]string{"add", "p1", "--name", "n", "--cron", "0 3 * * *", "--task", "t", "instructions"})
+		},
+	} {
+		var ue *usageError
+		if err := run(); !errors.As(err, &ue) {
+			t.Errorf("accepted: %v", err)
+		}
 	}
 }
 

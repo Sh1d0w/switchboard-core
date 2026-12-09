@@ -1185,7 +1185,10 @@ swbctl automation set <id> [--name N] [--cron C | --once T] [--task "instruction
 ```
 
 Changes only the flags given, and prints the timetable and the new revision. Switch a flag
-such as `--allow-mcp-ask` off with `--allow-mcp-ask=false`.
+such as `--allow-mcp-ask` off with `--allow-mcp-ask=false`. `--paused` is refused here: pause
+or resume one with `swbctl automation pause|resume <id>`. (`add` refuses `--task` the same
+way: its instructions come after the project. And `deny` refuses `--always`, which is
+`approve`'s.)
 
 ### swbctl automation list, runs, preview
 

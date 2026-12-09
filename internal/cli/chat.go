@@ -271,8 +271,15 @@ func approveCmd(cmd string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, cmd+" <inbox-id> [--always]"); err != nil {
+	usage := cmd + " <inbox-id>"
+	if cmd == "approve" {
+		usage += " [--always]"
+	}
+	if err := need(pos, 1, usage); err != nil {
 		return err
+	}
+	if *always && cmd != "approve" {
+		return usagef("--always is for approve (a connected tool's call, and that tool from now on)")
 	}
 	return call("POST", "/inbox/"+pos[0]+"/answer", map[string]any{"text": cmd, "always": *always && cmd == "approve"}, nil)
 }
