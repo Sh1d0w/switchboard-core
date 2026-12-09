@@ -421,6 +421,15 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Desktop:** transcript (Sh1d0w/switchboard:src/TableBlock.qml, RichMessage.qml; markdown.cpp `Markdown::split`, `tableDocument`, `tableLayout`). Details in the [client contract](client-contract.md).
 - **Parity:** Desktop ✅ · Android ◐ (Robolectric, not on a device; no hover row) · swbctl n/a
 
+### TRANS-014 · Documents in the chat: previews and comments
+
+- **Status:** `planned` (not built; the plan is in switchboard-core's pull request for HELP-028)
+- **Behaviour:** A PDF, Word or PowerPoint file in the chat (attached by you or by an agent) shows as a card with its first page and page count; opening it shows its pages in a viewer in the app (zoom, page by page, a contents strip). Comments go on a page or on a part of it you draw a box around, each sent at once to the agent's chat as a message naming the file, the page and the part (the way comments on a design canvas are), with numbered pins kept on the pages.
+- **Acceptance:** a `.docx` and a `.pptx` from an agent and from you show their real pages; a comment on page 3's box reaches the agent with the page, the box and the text under it; a pin stays on the part after the agent's next version.
+- **API / events / tools:** events: `media` (a document's rendition and page count, additive); tool: `attach`.
+- **Desktop:** transcript card and viewer (not built). **Android:** the same (not built).
+- **Parity:** Desktop ☐ · Android ☐ · swbctl n/a
+
 ---
 
 ## HELP: coordinator and agents
@@ -554,6 +563,14 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **API / events / tools:** `POST /threads/{id}/messages` (`mentions`); `POST /threads/{id}/end-consult`; thread field `consult` (`handover`, `working`, `ended`); events `consult`, `consult_ack`, `consult_changes`, `consult_freed`; tools `hand_over`, `ack_consult`; client API level 2.
 - **Desktop:** the card in the asking chat (model, handover, live state, files changed, reported/ended, the acknowledgement, End and Open while it runs; a click on the card opens it); the consult's chat: a breadcrumb back to the asker, a "Consult agent" chip, End, no Mark done and no model switching, and, ended, a read-only note with "Open that chat" in place of the composer; sidebar rows with `messages-square`, no Restore for an ended one. **Android:** the same card (End and Open buttons), the top bar's Back to the asker, the chip, End in the menu (no Mark done, no Switch model), the read-only note, the sidebar icon and no Restore.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`send --mention` asks one, `end-consult` ends one)
+
+### HELP-028 · PDF, Word and PowerPoint files
+
+- **Behaviour:** Asked to read, change or make a PDF, Word (`.docx`) or PowerPoint (`.pptx`) file, an agent loads the `documents` skill and uses `sbdoc` (a command on every chat's PATH, `runner/bin/sbdoc`): `text` (page by page or slide by slide, with Word's headings, lists, tables, comments and tracked changes and the speaker notes), `info`, `look` (the pages drawn by LibreOffice and poppler, a sheet of up to 12 to look at), `pdf` and `convert`, `docx` and `pptx` (a Word file or a deck built from Markdown: a title, sections, lists, tables, pictures, notes; light or dark theme and an accent colour), `replace` (text changed across runs, the formatting kept), `slides` (order, delete, duplicate), `fields` and `fill` (PDF forms); qpdf merges, splits and rotates PDFs. The user's attachment is never changed: what's made from it goes to `/work`. `attach` draws a document it's given and shows the agent the sheet of its pages before sending it (once; a model without vision gets the checks only); a document that can't be opened is refused, one with a blank page or a shape off a slide is refused once. The chat image has LibreOffice (Writer and Impress, no UI), poppler-utils, qpdf, python-docx, pypdf, lxml and the Carlito and Caladea fonts ([PDF, Word and PowerPoint files](../how-to/documents.md)).
+- **Acceptance:** `TestDocuments` (in the chat image): a Word file and a deck built from Markdown read back with their headings, lists, tables, notes and pictures, laid out by LibreOffice with the right page count, drawn into a sheet; text replaced across runs with the formatting kept, a find that isn't there refused; slides duplicated, deleted and reordered, each result opened by LibreOffice with the right page count; a deck converted to `.odp` and read; a PDF form's field listed and filled; PDFs merged by qpdf; a web page printed to PDF; the user's attachment left byte for byte; a damaged `.docx` reported broken; attach: an unseen document comes back as its pages, then goes; a damaged one is refused; a blank page refused once; without vision it goes.
+- **API / events / tools:** tool `attach` (the runner's look); skill `documents`; events: `media`.
+- **Desktop / Android:** the file comes as a card (TRANS-005); previews and comments are TRANS-014.
+- **Parity:** server-side.
 
 ### HELP-016 · A research report needs a page opened
 

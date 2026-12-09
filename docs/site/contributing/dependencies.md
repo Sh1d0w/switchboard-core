@@ -69,6 +69,28 @@ engine with its plain and JSON views 0.44 MiB. The design's limit was 6 MB.
 terminal UI. Charm's package initialisers run in every swbctl process and take about 0.14 ms
 together, with no terminal I/O (`GODEBUG=inittrace=1 swbctl version`).
 
+## The chat image's system packages
+
+The chat image (`images/base/Dockerfile`) is Debian's: what agents need is installed from Debian
+with apt, never from a language's package registry (pip, npm) in the image, and every layer says
+what it's for and what it weighs. Debian's packages are reviewed, signed and updated by Debian's
+security team, and the image pins its starting point by digest.
+
+| Layer | Packages | Why | Size |
+|---|---|---|---|
+| browser, media, X | `chromium`, `ffmpeg`, `imagemagick`, `scrot`, `xvfb`… | screenshots, recordings, motion videos, pages | the larger part of the image |
+| everyday tools | `git`, `curl`, `ripgrep`, `jq`, `python3`, `make`, `g++`, `xdotool`… | an agent's shell | |
+| fonts | Inter, Montserrat, Lato, Open Sans, Manrope, Sora, Bebas Neue, League Spartan, Comfortaa, JetBrains Mono, Courier Prime, Noto Color Emoji | what agents design and render | about 85 MB |
+| documents | `libreoffice-writer-nogui`, `libreoffice-impress-nogui`, `poppler-utils`, `qpdf`, `python3-docx`, `python3-pypdf`, `python3-lxml`, `fonts-crosextra-carlito`, `fonts-crosextra-caladea` | PDF, Word and PowerPoint files ([HELP-028](../reference/features.md#help-028--pdf-word-and-powerpoint-files)): LibreOffice lays out and converts Office files, poppler reads and draws PDFs, qpdf merges and splits them, python-docx and pypdf script edits, Carlito and Caladea have Calibri's and Cambria's metrics | about 360 MB on disk, 105 MB to download, 97 packages (Debian 13's index) |
+
+The document layer was approved by the user with the feature (2026-12-09). Smaller choices it
+made: Writer and Impress only (no Calc, Base, Java or UI: `-nogui`), no pandoc (190 MB on its
+own), no Tesseract. **Not added, and wanted:** `python-pptx` (MIT; on PyPI only, not packaged by
+Debian; its own dependencies, lxml, Pillow and XlsxWriter, are). Without it `runner/bin/sbdoc`
+writes decks itself and edits them through their XML (text, slide order, copies); adding it would
+let agents script any change to a deck (shapes, charts, layouts) and needs the user's approval
+as a dependency from outside Debian.
+
 ## Measuring a change
 
 ```sh
@@ -81,4 +103,4 @@ ls -l /tmp/swbctl-*
 go version -m /tmp/swbctl-tui | awk '$1 == "dep"' | wc -l
 ```
 
-<!-- source: go.mod; internal/ui/imports_test.go; internal/cli/tuiview.go, tuiview_notui.go; .github/workflows/ci.yml -->
+<!-- source: go.mod; internal/ui/imports_test.go; internal/cli/tuiview.go, tuiview_notui.go; .github/workflows/ci.yml; images/base/Dockerfile -->

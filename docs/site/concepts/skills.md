@@ -71,6 +71,8 @@ A chat started before your server had this needs a restart to get the `/sb/skill
     on a virtual screen (`record`).
   - `motion-video` makes a motion graphics video cut to music; see
     [Motion graphics videos](../how-to/motion-videos.md).
+  - `documents` reads, changes and makes PDF, Word and PowerPoint files and looks at their pages
+    before sending them; see [PDF, Word and PowerPoint files](../how-to/documents.md).
   - `design-canvas` designs a UI (landing page, app screen, mockup) as an artboard canvas
     artifact: numbered regions you comment on right on the canvas, each comment sent to the agent
     as you go; see [Comments on a design canvas](artifacts.md#comments-on-a-design-canvas).
