@@ -61,6 +61,7 @@ class CDP {
   private next = 1;
   private waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; method: string }>();
   private listeners: ((method: string, params: any) => void)[] = [];
+  private closed = false;
   constructor(ws: WebSocket) {
     this.ws = ws;
     ws.addEventListener("message", (ev: MessageEvent) => {
@@ -74,6 +75,7 @@ class CDP {
       } else for (const l of this.listeners) l(m.method, m.params);
     });
     ws.addEventListener("close", () => {
+      this.closed = true;
       for (const w of this.waiting.values()) w.reject(new Error("the browser closed"));
       this.waiting.clear();
     });
@@ -87,6 +89,8 @@ class CDP {
     return new CDP(ws);
   }
   send(method: string, params: Record<string, unknown> = {}): Promise<any> {
+    // (a browser that's gone answers nothing: a call after it would wait for ever)
+    if (this.closed) return Promise.reject(new Error("the browser closed"));
     const id = this.next++;
     return new Promise((resolve, reject) => {
       this.waiting.set(id, { resolve, reject, method });
@@ -101,6 +105,9 @@ class CDP {
     };
   }
   close() {
+    this.closed = true;
+    for (const w of this.waiting.values()) w.reject(new Error("the browser closed"));
+    this.waiting.clear();
     try {
       this.ws.close();
     } catch {}
