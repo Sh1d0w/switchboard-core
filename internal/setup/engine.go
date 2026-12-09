@@ -968,7 +968,7 @@ func (e *Engine) handleLine(raw string, sg *signer, ctx context.Context) {
 // order: this program, when the CPU is the same (no download at all); the release cache's copy
 // of this very version, re-verified (its manifest's signature and the binary's hash, never its
 // name or CPU alone); a verified download of this very version. A build that isn't a release
-// (0.2.1-dev.5+g…, dev) has nothing to download: it needs --binary for another CPU.
+// (1.0.1-dev.5+g…, dev) has nothing to download: it needs --binary for another CPU.
 func (e *Engine) binaryFor(ctx context.Context, arch, where string) (string, error) {
 	if e.opts.Binary != "" {
 		if fi, err := os.Stat(e.opts.Binary); err != nil || !fi.Mode().IsRegular() {
