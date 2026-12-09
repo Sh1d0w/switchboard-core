@@ -206,7 +206,7 @@ Memory, skills and artifacts
 
 Automations
   swbctl automation add <project> --name N (--cron "0 9 * * 1-5" | --once "2026-12-01 09:00") "instructions"
-                     [--tz Z] [--repo R]... [--model ID] [--mode helper|chat] [--notify never|attention|always]
+                     [--tz Z] [--repo R]... [--model ID] [--mode agent|chat] [--notify never|attention|always]
                      [--after archive|keep] [--allow-push] [--allow-pr] [--paused]   an agent on a timetable
   swbctl automation list [project] | set <id> [flags] | pause|resume|run|rm|runs <id>
   swbctl automation preview (--cron C | --once T) [--tz Z]       next runs of a timetable
@@ -1166,7 +1166,7 @@ An automation starts an agent with instructions on a timetable; see [Automations
 swbctl automation add <project> --name N (--cron "0 9 * * 1-5" | --once "2026-12-01 09:00") [options] "instructions"
 ```
 
-Options: `--tz Europe/Berlin` (default this computer's zone), `--repo NAME` (repeat; default all), `--model ID`, `--mode helper|chat`, `--notify never|attention|always`, `--after archive|keep`, `--allow-push`, `--allow-pr`, `--allow-mcp-ask` (its runs may use connected tools set to Ask without asking, only while running), `--paused`. `--cron` is read in the time zone; `--once` is a local date and time there. Prints `automation ID added: <timetable in words>`.
+Options: `--tz Europe/Berlin` (default this computer's zone), `--repo NAME` (repeat; default all), `--model ID`, `--mode agent|chat` (`helper`, the older name, is still accepted), `--notify never|attention|always`, `--after archive|keep`, `--allow-push`, `--allow-pr`, `--allow-mcp-ask` (its runs may use connected tools set to Ask without asking, only while running), `--paused`. `--cron` is read in the time zone; `--once` is a local date and time there. Prints `automation ID added: <timetable in words>`.
 
 ### swbctl automation set
 

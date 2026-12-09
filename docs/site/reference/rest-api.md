@@ -548,7 +548,7 @@ An **automation** is `{id, project_id, name, task, cron, once_at, tz, repos, mod
 
 - `cron` (five fields, read in `tz`) or `once_at` (ms) says when; `tz` is an IANA zone, `""` the server's time (rows from before).
 - `repos`: the only repositories its runs check out; empty for all (including ones added later).
-- `model` (`""` the project's default), `mode` (`helper` or `chat`), `notify` (`never`, `attention`, `always`), `after` (`archive`, `keep`).
+- `model` (`""` the project's default), `mode` (`helper`: an agent under the coordinator, or `chat`; requests may send `agent` for `helper`, and the server stores and answers `helper`), `notify` (`never`, `attention`, `always`), `after` (`archive`, `keep`).
 - `allow_push`, `allow_pr`: its runs may push their own branch / open a PR.
 - `allow_mcp_ask`: its runs may call [connected tools](#connected-tools-mcp-servers) set to Ask without waiting for approval, only while a run is going. Only a client sets it: an agent's proposal never does.
 - `created_by`: `user`, or the agent's chat whose proposal you approved (`approved_at`). `rev` goes up with every change: what it does, when, and switching it on or off. `legacy`: made as a schedule.

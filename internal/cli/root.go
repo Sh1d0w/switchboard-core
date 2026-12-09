@@ -161,7 +161,7 @@ swbctl skill file <project-id> <name> <path>        print one of a skill's files
 		{"artifact", "Memory, skills and artifacts", `swbctl artifact <id> | artifact rm <id>...          show one, or delete some for good`, plain(artifactCmd)},
 
 		{"automation", "Automations", `swbctl automation add <project> --name N (--cron "0 9 * * 1-5" | --once "2026-12-01 09:00") "instructions"
-                     [--tz Z] [--repo R]... [--model ID] [--mode helper|chat] [--notify never|attention|always]
+                     [--tz Z] [--repo R]... [--model ID] [--mode agent|chat] [--notify never|attention|always]
                      [--after archive|keep] [--allow-push] [--allow-pr] [--paused]   an agent on a timetable
 swbctl automation list [project] | set <id> [flags] | pause|resume|run|rm|runs <id>
 swbctl automation preview (--cron C | --once T) [--tz Z]       next runs of a timetable`, plain(automationCmd)},

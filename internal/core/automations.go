@@ -15,7 +15,7 @@ import (
 
 // Automations: each starts an agent with the user's instructions on a timetable. A run is an
 // ordinary chat in its own container, so it has the project's memory, skills and everything
-// else: a helper under the project's main chat that reports there (mode helper, what
+// else: an agent under the project's main chat that reports there (mode agent, what
 // schedules did), or a chat of its own (mode chat). The repositories it checks out can be
 // limited (Thread.Repos), and the user can let it push its own branch and open a pull request
 // (allow_push, allow_pr). Each run is recorded (automation_runs) and follows its chat's
@@ -25,10 +25,23 @@ import (
 const retryAfter = 5 * time.Minute
 
 var (
-	automationModes  = []string{"helper", "chat"}
-	automationNotify = []string{"never", "attention", "always"}
-	automationAfter  = []string{"archive", "keep"}
+	// automationModes are the modes as stored and sent to the apps: "helper" is an agent under
+	// the coordinator. It stays the wire value because the released apps compare against it
+	// (client-contract.md, Automations); everything a person or an agent reads says "agent"
+	// (automationModeNames, modeName), and "agent" is taken as input everywhere.
+	automationModes     = []string{"helper", "chat"}
+	automationModeNames = []string{"agent", "chat"}
+	automationNotify    = []string{"never", "attention", "always"}
+	automationAfter     = []string{"archive", "keep"}
 )
+
+// modeName is the mode as people and agents read it: "agent" for the stored "helper".
+func modeName(mode string) string {
+	if mode == "helper" {
+		return "agent"
+	}
+	return mode
+}
 
 // normalizeAutomation checks and tidies an automation against its project. checkWhen: its
 // timetable is new or changed (or it's being switched on), so the frequency limit and a
@@ -49,7 +62,7 @@ func (e *Engine) normalizeAutomation(x *store.Automation, checkWhen bool) error 
 	if strings.ContainsAny(x.Name, "\n\r") {
 		x.Name = strings.Join(strings.Fields(x.Name), " ")
 	}
-	if x.Mode == "" {
+	if x.Mode == "" || x.Mode == "agent" {
 		x.Mode = "helper"
 	}
 	if x.Notify == "" {
@@ -60,7 +73,7 @@ func (e *Engine) normalizeAutomation(x *store.Automation, checkWhen bool) error 
 	}
 	switch {
 	case !slices.Contains(automationModes, x.Mode):
-		return fmt.Errorf("mode must be helper or chat")
+		return fmt.Errorf("mode must be agent or chat")
 	case !slices.Contains(automationNotify, x.Notify):
 		return fmt.Errorf("notify must be never, attention or always")
 	case !slices.Contains(automationAfter, x.After):

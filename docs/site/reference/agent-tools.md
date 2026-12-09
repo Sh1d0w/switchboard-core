@@ -1056,7 +1056,7 @@ Proposes a new automation, or a change to one (with `id`; only the fields given 
 | `tz` | string | no | IANA time zone; defaults to the server's. |
 | `repos` | array | no | Only these repositories; empty for all. |
 | `model` | string | no | A model id; the project's default otherwise. |
-| `mode` | string | no | `helper` (default: an agent under the coordinator that reports to it) or `chat` (a chat of its own). |
+| `mode` | string | no | `agent` (default: an agent under the coordinator that reports to it) or `chat` (a chat of its own). `helper`, the older name for `agent`, is still accepted. |
 | `notify` | string | no | `never`, `attention` (default) or `always`. |
 | `after` | string | no | `archive` (default) or `keep`. |
 | `enabled` | boolean | no | On (default for a new one) or paused. |
