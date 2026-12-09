@@ -89,9 +89,13 @@ already carries the name "Switchboard …". To show Switchboard's icon instead, 
 GitHub has no manifest field or API for an app's logo, so Switchboard can't set it for you.
 Skipping it changes nothing else.
 
-**For an app you connected earlier**, open `<server>/connect/github/icon` in your browser
-(e.g. `http://127.0.0.1:7777/connect/github/icon` on the server's computer): it shows the same
-step for each GitHub App account. Or do it on GitHub alone: download the icon from
+**For an app you connected earlier**, click **Set its icon on GitHub** on the account's row in
+**Settings → Connections → GitHub** (the image icon on the desktop; on Android, **Settings →
+Connections → Git hosts**): it opens the same step for that app in your browser. You can also
+open `<server>/connect/github/icon` in your browser
+(e.g. `http://127.0.0.1:7777/connect/github/icon` on the server's computer): it shows the step
+for each GitHub App account. A server older than this page (1.0.0-rc.1 and before) answers
+"404 page not found" there: update the server first. Or do it on GitHub alone: download the icon from
 `<server>/connect/github/logo.png`, then on
 GitHub open **Settings → Developer settings → GitHub Apps**, click **Edit** next to the
 Switchboard app, and upload it under **Display information**.
