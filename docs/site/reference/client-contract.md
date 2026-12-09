@@ -123,7 +123,7 @@ answers `426 Upgrade Required` with
 versions (other methods on them don't). `/machine/…` never answers 426: machines are matched by
 `protocol` and build. Without the header (or with a value that isn't a whole number) the request
 is served as before. `swbctl` and the desktop send it on every request and the event stream
-(the desktop: `Switchboard-Client-Api: 2`); Android sends it from M6 (its `SERVER_API`), and
+(the desktop: `Switchboard-Client-Api: 2`); Android sends it once it compares ranges (its `SERVER_API`), and
 until then sends none. Both apps follow the same rules:
 
 - `GET /whoami` goes first, before anything else is loaded. Its `api` and `api_min` decide the

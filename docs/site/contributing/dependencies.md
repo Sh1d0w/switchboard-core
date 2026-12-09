@@ -28,7 +28,7 @@ module is added only with the user's approval, recorded here with what it costs.
 |---|---|---|---|
 | `github.com/anthropics/anthropic-sdk-go/v2` | v2.15.0 | Anthropic's API (providers of kind `anthropic`) | yes |
 | `modernc.org/sqlite` | v1.62.0 | the server's database, without cgo | yes |
-| `golang.org/x/sys` | v0.49.0 (unchanged by M4) | tests read terminal modes with it (the pty end-to-end runs); already required indirectly, by sqlite (Charm needs it too) | yes (through sqlite and Charm) |
+| `golang.org/x/sys` | v0.49.0 (unchanged by the setup engine) | tests read terminal modes with it (the pty end-to-end runs); already required indirectly, by sqlite (Charm needs it too) | yes (through sqlite and Charm) |
 | `charm.land/bubbletea/v2` | v2.2.0 | the terminal UI of `swbctl setup` and of `swbctl` alone: the event loop, keys, resize | yes |
 | `charm.land/lipgloss/v2` | v2.1.1 | its styles and layout | yes |
 | `charm.land/huh/v2` | v2.0.3 | its form fields (typed text, the masked sudo field, confirm) | yes |
@@ -51,7 +51,7 @@ Go 1.26):
 
 | Build | Stripped | Unstripped |
 |---|---|---|
-| before M4 (no setup engine) | 31,105,184 bytes | |
+| before the setup engine | 31,105,184 bytes | |
 | with the setup, `-tags notui` (no Charm) | 31,563,936 bytes (+0.44 MiB) | 47,251,798 bytes |
 | with the setup and the terminal UI (the release build) | 34,111,648 bytes (+2.87 MiB in all) | 50,641,040 bytes |
 
