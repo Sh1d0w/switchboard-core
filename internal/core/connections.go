@@ -42,6 +42,7 @@ type githubSecret struct {
 	Slug    string `json:"slug,omitempty"`
 	PEM     string `json:"pem,omitempty"`
 	Owner   string `json:"owner,omitempty"`   // app: who owns it ("Organization" or "User"; empty before it was kept: a user)
+	BotID   int64  `json:"bot_id,omitempty"`  // app: its bot account's user id (ghbot.go; 0 until it was looked up)
 	Token   string `json:"token,omitempty"`   // pat
 	Expires int64  `json:"expires,omitempty"` // pat: unix seconds, 0 = never (or unknown)
 }
@@ -73,7 +74,8 @@ type connState struct {
 	// connection id + app id + "owner/repo" (lower case) -> the installation serving it, for
 	// repoInstTTL (a token that can't be made from it drops it: the app was moved or removed)
 	repoInsts map[string]cachedRepoInst
-	gen       int // counts ForgetConnection: a lookup or token begun before one isn't remembered
+	botMiss   map[string]time.Time // connection id -> when its app's bot account couldn't be looked up (ghbot.go)
+	gen       int                  // counts ForgetConnection: a lookup or token begun before one isn't remembered
 }
 
 type cachedRepoInst struct {
@@ -112,7 +114,7 @@ type cachedToken struct {
 	expires time.Time
 }
 
-var conns = &connState{pending: map[string]pendingSetup{}, tokens: map[string]cachedToken{}, repos: map[string]cachedRepos{}, insts: map[string]cachedInsts{}, probes: map[string]cachedProbe{}, repoInsts: map[string]cachedRepoInst{}}
+var conns = &connState{pending: map[string]pendingSetup{}, tokens: map[string]cachedToken{}, repos: map[string]cachedRepos{}, insts: map[string]cachedInsts{}, probes: map[string]cachedProbe{}, repoInsts: map[string]cachedRepoInst{}, botMiss: map[string]time.Time{}}
 
 // ForgetConnection drops cached tokens and lists (after a disconnect or a change on GitHub).
 func (e *Engine) ForgetConnection(id string) {
@@ -127,6 +129,7 @@ func (e *Engine) ForgetConnection(id string) {
 		conns.probes = map[string]cachedProbe{}
 		conns.tokens = map[string]cachedToken{}
 		conns.repoInsts = map[string]cachedRepoInst{}
+		conns.botMiss = map[string]time.Time{}
 		return
 	}
 	for k := range conns.repoInsts { // (by connection, app and repository)
@@ -144,6 +147,7 @@ func (e *Engine) ForgetConnection(id string) {
 			delete(conns.tokens, k)
 		}
 	}
+	delete(conns.botMiss, id)
 }
 
 // gitHostClient refuses cross-host redirects, so tokens in custom headers (GitLab's
@@ -448,7 +452,10 @@ func (e *Engine) CompleteGitHubApp(ctx context.Context, code, name string) (*sto
 	if err := httpJSON(ctx, "POST", githubAPI+"/app-manifests/"+url.PathEscape(code)+"/conversions", nil, nil, &r); err != nil {
 		return nil, "", err
 	}
-	sec, _ := json.Marshal(githubSecret{Auth: "app", AppID: r.ID, Slug: r.Slug, PEM: r.PEM, Owner: r.Owner.Type})
+	// its bot account, for agents' commits (ghbot.go): looked up again on first need if GitHub
+	// doesn't answer now
+	bot, _ := githubBotID(ctx, r.Slug)
+	sec, _ := json.Marshal(githubSecret{Auth: "app", AppID: r.ID, Slug: r.Slug, PEM: r.PEM, Owner: r.Owner.Type, BotID: bot})
 	connNames.Lock()
 	defer connNames.Unlock()
 	if name = strings.TrimSpace(name); name == "" {

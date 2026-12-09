@@ -63,7 +63,7 @@ func specRepos(t *testing.T, spec *ChatSpec) []repoSpec {
 
 func TestOrchestratorIsLean(t *testing.T) {
 	e, p, orch, _, _ := leanProject(t)
-	spec, err := e.chatSpec(orch, p)
+	spec, err := e.chatSpec(context.Background(), orch, p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestHelpersBranchBase(t *testing.T) {
 	e, p, orch, helper, sub := leanProject(t)
 	// An orchestrator from before (its branch, not yet started lean) still works the old way:
 	// its helpers start from its branch.
-	if spec, err := e.chatSpec(helper, p); err != nil || specRepos(t, spec)[0].Base != orch.Branch {
+	if spec, err := e.chatSpec(context.Background(), helper, p); err != nil || specRepos(t, spec)[0].Base != orch.Branch {
 		t.Fatalf("old-style orchestrator's helper: %+v %v", spec, err)
 	}
 	// Until it starts lean (an orchestrator from before keeps its checkout until then), it
@@ -122,7 +122,7 @@ func TestHelpersBranchBase(t *testing.T) {
 	}
 	// Lean, its helpers start from the project's base.
 	_ = e.st.SetSetting("lean:"+orch.ID, "1")
-	spec, err := e.chatSpec(helper, p)
+	spec, err := e.chatSpec(context.Background(), helper, p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestHelpersBranchBase(t *testing.T) {
 		t.Errorf("helper prompt:\n%s", a)
 	}
 	// A helper's helper starts from its parent's latest committed work, as before.
-	spec, err = e.chatSpec(sub, p)
+	spec, err = e.chatSpec(context.Background(), sub, p)
 	if err != nil {
 		t.Fatal(err)
 	}
