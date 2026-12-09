@@ -12,8 +12,10 @@ import (
 
 // switchboard_graphic (graphic/): a two-page source with a screen in a phone draws two PNGs at
 // their sizes (a store screenshot and a feature graphic) and a sheet, with no problems; a title
-// too long, a picture that isn't there, a page of too many blocks and a diagram without arrows are reported; a path outside
-// the workspace, a bad name and an empty source are refused.
+// too long, a picture that isn't there or is a link out of the workspace, a page of too many blocks and a diagram
+// without arrows are reported; a path outside the workspace, a bad name and an empty source are refused. Names
+// every object has ("constructor") are no size, theme, block or place; "image:" inside a block is no picture; a
+// run of fewer pages leaves none of the run before.
 // In the chat image (Chromium); elsewhere it skips.
 func TestGraphic(t *testing.T) {
 	if _, err := os.Stat("/.dockerenv"); err != nil && os.Getenv("SB_TEST_RECORD") == "" {
@@ -67,6 +69,10 @@ func TestGraphic(t *testing.T) {
 		"missing":  "nope.png: no such file",
 		"crowded":  "the blocks",
 		"noarrows": "the diagram has no arrows",
+		"linked":   "/work/link.png isn't in your workspace",
+		"hostile":  "hostile.png (1080×1920, center): \n  - note \"constructor | here\": start it with a place",
+		"fenced":   "fenced.png (1080×1080, poster): no problems found\nLook at the sheet",
+		"again":    "Drew 1 page",
 	} {
 		if r := out[k]; r.IsError || !strings.Contains(r.Text, want) {
 			t.Errorf("%s: want a problem %q, got %+v", k, want, r)
@@ -76,10 +82,19 @@ func TestGraphic(t *testing.T) {
 		"outside": "isn't in your workspace",
 		"name":    "give the graphic a name",
 		"empty":   "nothing to draw",
+		"sheet":   "\"sheet\" is the sheet of its pages",
 	} {
 		if r := out[k]; !r.IsError || !strings.Contains(r.Text, want) {
 			t.Errorf("%s: want the error %q, got %+v", k, want, r)
 		}
+	}
+	// drawn as two pages, then as one: only the one page and its sheet are left beside the source
+	left, _ := filepath.Glob(filepath.Join(work, ".scratch", "graphics", "again", "*.png"))
+	for i := range left {
+		left[i] = filepath.Base(left[i])
+	}
+	if strings.Join(left, " ") != "again.png sheet.png" {
+		t.Errorf("after a run of one page the folder has %v", left)
 	}
 }
 
@@ -110,6 +125,13 @@ out.long = keep(await graphic({ name: "long", content: "# " + "A very long headl
 out.missing = keep(await graphic({ name: "missing", content: "# Hello\nimage: /work/nope.png" }));
 out.crowded = keep(await graphic({ name: "crowded", content: "size: feature\n# Many\n` + "```" + `steps\n" + Array.from({ length: 14 }, (_, i) => "Step number " + i + " | a detail that is long enough to wrap | you").join("\n") + "\n` + "```" + `" }));
 out.noarrows = keep(await graphic({ name: "noarrows", content: "size: square\n# Parts\n` + "```" + `diagram\nuser: You\nserver: API\n` + "```" + `" }));
+fs.symlinkSync("/etc/hostname", w + "/link.png");
+out.linked = keep(await graphic({ name: "linked", content: "# Hello\nimage: /work/link.png" }));
+out.hostile = keep(await graphic({ name: "hostile", content: "size: constructor\ntheme: constructor\nfont: constructor\n# Hello\nA line.\nnote: constructor | here\nimage: /work/screen.png\nlayout: center\ndevice: plain" }));
+out.fenced = keep(await graphic({ name: "fenced", content: "size: square\n# Parts\n` + "```" + `diagram\nimage: Thumbnails\nlogo: Brand\nThumbnails -> Brand : made from\n` + "```" + `\n` + "```" + `constructor\n<img src=x>\n` + "```" + `" }));
+await graphic({ name: "again", content: "# One\nA line.\n---\n# Two\nA line." });
+out.again = keep(await graphic({ name: "again", content: "# One\nA line." }));
+out.sheet = keep(await graphic({ name: "sheet", content: "# One" }));
 out.outside = keep(await graphic({ name: "outside", file: "/etc/passwd" }));
 out.name = keep(await graphic({ name: "../x", content: "# Hi" }));
 out.empty = keep(await graphic({ name: "empty", content: "size: phone\ntheme: ocean" }));

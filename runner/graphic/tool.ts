@@ -17,6 +17,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PAGE_WAIT = 30_000; // a page's drawing, fonts and pictures included
 const MAX_PAGES = 12;
 const SPARE = 240; // px more window than the graphic (drawPage)
+const SHEET_CELL = 1280; // px: the widest a page is shown in the sheet
 const MAX_SOURCE = 256 << 10;
 const MAX_PICTURE = 15 << 20; // one picture; all of them: MAX_PICTURES
 const MAX_PICTURES = 60 << 20;
@@ -35,14 +36,15 @@ export async function graphic(a: Args): Promise<Result> {
 
 // ---------------------------------------------------------------- paths (as motion/tool.ts)
 
+// Where f really is, links followed: for a file that isn't there yet, by the nearest folder above it that is.
 function realOf(f: string): string {
-  try {
-    return fs.realpathSync(f);
-  } catch {
+  const rest: string[] = [];
+  for (let at = path.resolve(f); ; at = path.dirname(at)) {
     try {
-      return path.join(fs.realpathSync(path.dirname(f)), path.basename(f));
+      return path.join(fs.realpathSync(at), ...rest);
     } catch {
-      return path.resolve(f);
+      if (path.dirname(at) === at) return path.resolve(f);
+      rest.unshift(path.basename(at));
     }
   }
 }
@@ -61,13 +63,27 @@ const shown = (f: string) => {
 
 // ---------------------------------------------------------------- the page
 
-/** The source's pictures (image: and logo: lines) as data URIs, keyed as the source writes them. */
+/** The source's pictures (image: and logo: lines, as engine.js reads them: not inside a fenced
+ *  block, where "image: Thumbnails" is a diagram's thing) as data URIs, keyed as the source writes them. */
 function pictures(src: string, base: string): { assets: Record<string, string>; problems: string[] } {
-  const assets: Record<string, string> = {}, problems: string[] = [];
-  let total = 0;
-  for (const m of src.matchAll(/^\s*(image|logo)\s*:\s*(.+?)\s*$/gim)) {
-    const as = m[2];
-    if (assets[as] !== undefined) continue;
+  const assets: Record<string, string> = Object.create(null), problems: string[] = [];
+  const tried = new Set<string>();
+  let total = 0, fence = "";
+  for (const l of src.split(/\r\n?|\n/)) {
+    if (fence) {
+      if (l.trim().startsWith(fence)) fence = "";
+      continue;
+    }
+    const f = /^\s*(```+|~~~+)/.exec(l);
+    if (f) {
+      fence = f[1];
+      continue;
+    }
+    const m = /^\s*(?:image|logo)\s*:\s*(.+?)\s*$/i.exec(l);
+    if (!m) continue;
+    const as = m[1];
+    if (tried.has(as)) continue;
+    tried.add(as);
     try {
       const f = inWork(as, base);
       if (!PICTURE.test(f)) throw new Error(`${as}: a picture is a PNG, JPEG, WebP, GIF or SVG`);
@@ -122,7 +138,7 @@ async function drawPage(file: string, n: number, size: [number, number], out: st
     const report: Report = await timed(
       page,
       page.eval(`new Promise((r) => { const t = () => window.SB_REPORT ? r(window.SB_REPORT) : setTimeout(t, 50); t(); })`),
-      `drawing page ${n}`,
+      `drawing page ${n} (a picture too large to draw? keep one under 8000 px a side)`,
     );
     await timed(page, page.screenshot(out, { clip: { x: 0, y: 0, width: report.w, height: report.h } }), `drawing page ${n}`);
     return report;
@@ -134,16 +150,20 @@ async function drawPage(file: string, n: number, size: [number, number], out: st
 /** A sheet of the pages, labelled, small enough to look at; its path. */
 async function sheet(files: { file: string; w: number; h: number; label: string }[], out: string, tmp: string): Promise<string> {
   const tall = files.every((f) => f.h > f.w);
-  const th = tall ? 640 : 360;
-  const cells = files.map((f) => ({ ...f, tw: Math.round((th * f.w) / f.h) }));
+  const row = tall ? 640 : 360;
+  // (a strip, 4096×64, is as wide as a cell gets, not a sheet 23,000 px across)
+  const cells = files.map((f) => {
+    const tw = Math.min(SHEET_CELL, Math.round((row * f.w) / f.h));
+    return { ...f, tw, th: Math.max(1, Math.round((tw * f.h) / f.w)) };
+  });
   const cols = Math.max(1, Math.min(files.length, tall ? 4 : 2));
   const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
   const rows: (typeof cells)[] = [];
   for (let i = 0; i < cells.length; i += cols) rows.push(cells.slice(i, i + cols));
   const pw = Math.max(...rows.map((r) => r.reduce((s, c) => s + c.tw + 16, 16)));
-  const ph = rows.length * (th + 44) + 16;
+  const ph = rows.length * (row + 44) + 16;
   const html = `<!doctype html><html><head><link rel="icon" href="data:,"></head><body style="margin:0;overflow:hidden;background:#16161c;font:600 15px Inter,sans-serif;color:#ddd;width:${pw}px;height:${ph}px">
-${rows.map((r) => `<div style="display:flex;gap:16px;padding:16px 16px 0">${r.map((c) => `<div><img src="${esc(pathToFileURL(c.file).href)}" style="width:${c.tw}px;height:${th}px;display:block;border-radius:6px"><div style="padding-top:6px">${esc(c.label)}</div></div>`).join("")}</div>`).join("")}
+${rows.map((r) => `<div style="display:flex;gap:16px;padding:16px 16px 0">${r.map((c) => `<div><div style="height:${row}px;display:flex;align-items:center"><img src="${esc(pathToFileURL(c.file).href)}" style="width:${c.tw}px;height:${c.th}px;display:block;border-radius:6px"></div><div style="padding-top:6px">${esc(c.label)}</div></div>`).join("")}</div>`).join("")}
 </body></html>`;
   const f = path.join(tmp, "sheet.html");
   fs.writeFileSync(f, html);
@@ -161,10 +181,12 @@ ${rows.map((r) => `<div style="display:flex;gap:16px;padding:16px 16px 0">${r.ma
 async function render(a: Args): Promise<Result> {
   const name = String(a.name ?? "").trim();
   if (!/^[\w.-]{1,60}$/.test(name) || name.startsWith(".")) return err("give the graphic a name (letters, digits, - and _): its folder is /work/.scratch/graphics/<name>/");
-  const dir = path.join(WORK(), ".scratch", "graphics", name);
+  if (name.toLowerCase() === "sheet") return err('name it for what it shows: "sheet" is the sheet of its pages (sheet.png)');
+  const dir = inWork(path.join(WORK(), ".scratch", "graphics", name)); // (a folder linked out of the workspace is refused)
   let src = "", base = dir;
   if (typeof a.content === "string" && a.content.trim()) {
     src = a.content;
+    if (src.length > MAX_SOURCE) return err(`the source is over ${MAX_SOURCE >> 10} KB: a graphic's source is short`);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "graphic.txt"), src); // (to change later with file: and an edit)
   } else if (typeof a.file === "string" && a.file.trim()) {
@@ -175,7 +197,6 @@ async function render(a: Args): Promise<Result> {
     src = fs.readFileSync(f, "utf8");
     base = path.dirname(f);
   } else return err("give content (the graphic's source) or file (where it is); load the skill graphics first for the format");
-  if (src.length > MAX_SOURCE) return err(`the source is over ${MAX_SOURCE >> 10} KB`);
 
   const { assets, problems: missing } = pictures(src, base);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sb-graphic-"));
@@ -194,7 +215,9 @@ async function render(a: Args): Promise<Result> {
     if (!sizes.length) return err('nothing to draw: give a "# Title", a paragraph, an image: line or a fenced block (load the skill graphics for the format)');
     if (sizes.length > MAX_PAGES) return err(`${sizes.length} pages: at most ${MAX_PAGES} in one graphic (split it)`);
     fs.mkdirSync(dir, { recursive: true });
-    for (const f of fs.readdirSync(dir)) if (/^.+-\d+\.png$|^sheet\.png$/.test(f)) fs.rmSync(path.join(dir, f), { force: true }); // (no page left from a longer run)
+    // (no page left from the run before: <name>.png of one page, <name>-N.png of several; nothing else in the folder is touched)
+    const mine = (f: string) => f === "sheet.png" || f === `${name}.png` || (f.startsWith(`${name}-`) && /^\d+\.png$/.test(f.slice(name.length + 1)));
+    for (const f of fs.readdirSync(dir)) if (mine(f)) fs.rmSync(path.join(dir, f), { force: true });
     const shots: { file: string; w: number; h: number; label: string }[] = [];
     const clean: boolean[] = [];
     const lines: string[] = [];
@@ -226,9 +249,4 @@ async function render(a: Args): Promise<Result> {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-}
-
-// (a test hook: the page for a source, to look at in a browser)
-export function graphicPage(src: string, assets: Record<string, string> = {}): string {
-  return pageHTML(src, assets);
 }
