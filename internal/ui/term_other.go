@@ -20,3 +20,7 @@ func NoEcho(*os.File) (restore func(), err error) {
 func SaveTerminal(*os.File) (restore func(), err error) {
 	return nil, errors.New("not a terminal here")
 }
+
+func WaitReadable(*os.File) {}
+
+func Readable(*os.File) bool { return true }

@@ -18,8 +18,14 @@ func termios(fd uintptr) (syscall.Termios, error) {
 	return t, nil
 }
 
-func setTermios(fd uintptr, t *syscall.Termios) error {
-	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, fd, syscall.TCSETS, uintptr(unsafe.Pointer(t))); e != 0 {
+// tcsetsf sets the termios after discarding the input not read yet (TCSAFLUSH): TCSETS+2 on
+// every Linux CPU.
+const tcsetsf = syscall.TCSETS + 2
+
+// setTermios sets the terminal's termios; req is TCSETS, or tcsetsf to drop the input not read
+// yet first.
+func setTermios(fd, req uintptr, t *syscall.Termios) error {
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, fd, req, uintptr(unsafe.Pointer(t))); e != 0 {
 		return e
 	}
 	return nil
@@ -47,7 +53,8 @@ func TermSize(f *os.File) (cols, rows int) {
 }
 
 // NoEcho turns the terminal f's echo off (line editing and Ctrl+C stay on) until restore,
-// which may be called more than once.
+// which may be called more than once. What was typed and not read yet is dropped (as getpass
+// does): a line begun before the secret was asked, or typed ahead, is never the secret.
 func NoEcho(f *os.File) (restore func(), err error) {
 	fd := f.Fd()
 	old, err := termios(fd)
@@ -57,10 +64,10 @@ func NoEcho(f *os.File) (restore func(), err error) {
 	quiet := old
 	quiet.Lflag &^= syscall.ECHO
 	quiet.Lflag |= syscall.ICANON | syscall.ISIG
-	if err := setTermios(fd, &quiet); err != nil {
+	if err := setTermios(fd, tcsetsf, &quiet); err != nil {
 		return nil, err
 	}
-	return func() { _ = setTermios(fd, &old) }, nil
+	return func() { _ = setTermios(fd, syscall.TCSETS, &old) }, nil
 }
 
 // SaveTerminal keeps the terminal f's settings as they are now; restore puts them back.
@@ -70,5 +77,37 @@ func SaveTerminal(f *os.File) (restore func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	return func() { _ = setTermios(fd, &old) }, nil
+	return func() { _ = setTermios(fd, syscall.TCSETS, &old) }, nil
+}
+
+// WaitReadable waits until a read of f returns without waiting (something to read, its end, or
+// an error to report), while f has no other reader. Signals don't end the wait.
+func WaitReadable(f *os.File) { poll(f, nil) }
+
+// Readable says, without waiting, whether a read of f returns without waiting (as
+// WaitReadable).
+func Readable(f *os.File) bool { return poll(f, &syscall.Timespec{}) }
+
+// poll waits for f to be readable, at most timeout (nil: as long as it takes). (Through
+// SyscallConn: f, closed meanwhile, keeps its descriptor until the wait ends.)
+func poll(f *os.File, timeout *syscall.Timespec) bool {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return true // (the read reports it)
+	}
+	ready := true
+	err = rc.Read(func(fd uintptr) bool {
+		pfd := struct {
+			fd              int32
+			events, revents int16
+		}{fd: int32(fd), events: 0x1 /* POLLIN */}
+		for {
+			n, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&pfd)), 1, uintptr(unsafe.Pointer(timeout)), 0, 0, 0)
+			if e != syscall.EINTR {
+				ready = e != 0 || n > 0 // (an error: the read reports it)
+				return true
+			}
+		}
+	})
+	return ready || err != nil
 }
