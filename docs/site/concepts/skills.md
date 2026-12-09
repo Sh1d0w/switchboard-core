@@ -73,7 +73,7 @@ A chat started before your server had this needs a restart to get the `/sb/skill
     [Motion graphics videos](../how-to/motion-videos.md).
   - `design-canvas` designs a UI (landing page, app screen, mockup) as an artboard canvas
     artifact: numbered regions you comment on right on the canvas, each comment sent to the agent
-    as you go; see [Comments on a design canvas](artifacts.md#comments-on-a-design-canvas).
+    as you go (or to another agent you name with `@`); see [Comments on a design canvas](artifacts.md#comments-on-a-design-canvas).
   - `skill-creator` writes, changes or brings in a skill the Switchboard way; see
     [Asking an agent to bring one in](#asking-an-agent-to-bring-one-in).
 - **Project skills** are yours: folders on the control plane,
