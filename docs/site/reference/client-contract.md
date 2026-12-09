@@ -1455,6 +1455,26 @@ Android highlights each query word's first place in the title in the accent, as 
 
 **Server side** (for reference): when the message reaches the agent, the server adds a note under it naming each of the chat's project's artifacts the text links, once each in the order linked, by the server's own title and kind (each flattened to one quoted line, with any `[Switchboard` in it defused: both are an agent's words), id and version, asking the agent to read them with `artifact_read` before it acts; another project's artifacts and deleted ones aren't named, and at most 10 are (then "and more"). The note goes to the agent only: the `user_message` event keeps the text as typed. A canvas comment (`Feedback on [Title](artifact:<id>) …`) and links pasted or sent with `swbctl send` get the same note. A message that asks a consult agent carries it twice: under the message the asking agent reads, and in the consult agent's task.
 
+### Hex colours
+
+A hex colour written in a message (`#ff8800`) shows a small swatch beside it, in the composer and in the transcript (the user's bubble and the agent's markdown), and the composer's `@` list has a **Color** row that writes one. It is all on the client: the text sent and stored is the text as typed, so it works with every server level.
+
+**Which ones.** `#` and hex digits (any case), in three sets of forms:
+
+| Where | Forms |
+|---|---|
+| The composer (all of its text but code) | `#rgb`, `#rrggbb`, `#rrggbbaa` |
+| A message, in prose | `#rrggbb`, `#rrggbbaa` (so an issue's `#123` stays plain) |
+| A message, in inline code | `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa` |
+
+Never one after a letter, digit, `_`, `/`, `&` or `#` (`a#ff8800`, `path/#ff8800`, `&#123456;`, `##ff8800`), nor one followed by a letter, digit or `_` (`#ff8800x`, `#1234567`); never in a URL (the run of non-space characters before it holds `://` or starts with `www.`), in a link's address or in a fence (```` ``` ```` or `~~~`, as CommonMark opens and closes one; an indented one too). In the composer, not in a code span either (backtick runs matched as CommonMark does: an unclosed run is literal text), nor inside an `@model` token or an artifact link. `#abc` means `#aabbcc`, `#abcd` means `#aabbccdd`; the last pair of an 8-digit colour is its alpha (a see-through colour's swatch shows a checkerboard under it). Both apps check these rules against the same table of cases (desktop `hexColorRules`, Android `HexColorsTest`).
+
+**The swatch.** A rounded square about 0.8 of the text's height, with a hairline border (the theme's strongest text colour at 40%, so a white swatch shows on a light theme and a black one on a dark theme), right after the colour, kept on its line with it (it never wraps away from it) and never over a character. In the composer the swatch is drawn over room the text leaves after the colour (letter spacing on the desktop, a figure space shown only on Android: the text itself is unchanged); a click (tap) on it opens the picker on that colour and **Change** replaces the colour in place. In the transcript a click (tap) copies the colour as written in the canonical form (`#rrggbb`, `#rrggbbaa`; lower case) and toasts "Copied #ff8800"; the desktop's tooltip says the hex and its `rgb(…)` (`rgba(…, a)` with alpha) and "Click to copy". The swatch isn't text: a selection copied from a message gives the text as written, without it (both apps clean what they put on the clipboard of the swatches' placeholders). The swatch goes after the colour rather than before it (GitHub's place too): a text being edited can't keep room before a word at a line's start or across a wrap.
+
+**@color.** The `@` list (the composer's, [@model mentions](#model-mentions-in-the-composer)) has a **Color** row (the `palette` icon, "Pick a color, sent as its hex") while the query is empty or a beginning of "color" or "colour" (`@`, `@c`, `@co`, `@colour`): first in the list, highlighted for a non-empty query (so `@co` + Enter opens the picker), not for `@` alone (Enter there still picks the first model). Choosing it closes the list for that `@` and opens the picker: on the desktop a pop-up at the caret, on Android a bottom sheet. It has a saturation and brightness square, a hue bar, the hex (`#rgb` or `#rrggbb`, with or without `#`, any case; `#rgba` and `#rrggbbaa` too), a preview and the colours picked lately (the newest first, at most 8, kept on the device: [Preferences](#preferences-kept-on-the-device)). Enter or **Insert** replaces the `@color…` typed with the colour, `#rrggbb` lower case (`#rrggbbaa` when it isn't opaque), and a space (none when one follows); Esc, a click outside or Back closes it and leaves the text as typed. The colour goes in only if the text it replaces is still there as it was when the picker opened; otherwise nothing changes. The agent gets the hex as text: nothing tells it a picker made it.
+
+<!-- source: Sh1d0w/switchboard:src/hexcolors.cpp, src/ColorPicker.qml, src/mentions.cpp (swatches), src/markdown.cpp (colorSwatches); switchboard-android core/.../text/HexColors.kt, core/.../text/Swatches.kt, app/.../chat/ColorPicker.kt -->
+
 ### Consult agents
 
 API level 2. `@model` in an agent's chat or a plain chat asks that model as a consult agent ([Consult agents](../concepts/consult-agents.md)): a chat with `kind` `sub`, `role` `consult`, `parent_id` the asking chat, and `consult` `handover` → `working` → `ended`. An ended one is archived and read-only. Clients:
@@ -1475,6 +1495,7 @@ API level 2. `@model` in an agent's chat or a plain chat asks that model as a co
 | `sidebar/collapsed` | QSettings | list of project ids | Collapsed projects |
 | `chat/showDetails` | QSettings | bool, default false | **Show every tool call and thought** |
 | `ui/todoPanel/open` | QSettings (`ui/` prefix via `pref`) | bool, default true | Plan panel open when roomy |
+| `ui/colorPicker/recent` | QSettings (`ui/` prefix via `pref`); Android: `colorPicker/recent`, comma-separated | list of `#rrggbb[aa]`, newest first, at most 8 | The colour picker's recent colours ([Hex colours](#hex-colours)) |
 | server URL | file `$XDG_CONFIG_HOME/switchboard/server` | text | The chosen server |
 | this computer | file `$XDG_CONFIG_HOME/switchboard/local` | empty | Use the local server |
 | attachment cache | `<cache dir>/attachments` | files | Downloads and pasted pictures, 14 days |
