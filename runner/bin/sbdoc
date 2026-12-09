@@ -1304,6 +1304,9 @@ def md_to_docx(src, out, reference=None):
         blocks = md_blocks(f.read())
     base = os.path.dirname(os.path.abspath(src))
     d = docx.Document(reference) if reference else docx.Document()
+    if not reference:  # (python-docx's own template sets body text in Cambria, headings in Calibri: all Calibri, as Word does now)
+        d.styles["Normal"].font.name = "Calibri"
+        d.styles["Normal"].font.size = Pt(11)
     if reference:
         body = d.element.body
         for el in list(body):
