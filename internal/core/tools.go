@@ -144,7 +144,8 @@ var allTools = []ToolDef{
 	mcpCallDef,
 	adviseTool, // (advisor.go)
 	{"ask_user", "Ask the user a question; the answer arrives later as a message (carry on with other work meanwhile). " +
-		"With a few clear choices, give them as options: the user picks with a click. If the user answers in a plain message instead, close the question with close_question.",
+		"With a few clear choices, give them as options: the user picks with a click. If the user answers in a plain message instead, close the question with close_question " +
+		"(not one asking for a pull request permission: only the user's Yes on its card gives that).",
 		askSchema},
 	closeQuestionTool, // (askclose.go)
 	// consult agents (consult.go)

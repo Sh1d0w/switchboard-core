@@ -17,7 +17,7 @@ import (
 )
 
 var closeQuestionTool = ToolDef{"close_question", "Close one of your open questions to the user (the ib_… id ask_user returned) without an answer: when the user answered it in a plain message, or it no longer matters. " +
-	"Its card then says it's no longer waiting. A coordinator may also close a question one of its agents asked (after the user answered it in the main chat): tell that agent the answer.",
+	"Its card then says it's no longer waiting. A question asking the user's Yes for a pull request action (pull_request) is different: a plain message never gives that permission, so ask the user to answer on its card, and close it only when it no longer matters. A coordinator may also close a question one of its agents asked (after the user answered it in the main chat): tell that agent the answer.",
 	obj(map[string]any{
 		"id":     str("The question's id (ib_…)"),
 		"reason": str("Optional, one line: why, e.g. 'answered in chat'"),
@@ -153,6 +153,7 @@ func (e *Engine) openQuestionNote(threadID string) string {
 			if pr.Action != "merge" {
 				act = "mark ready for review"
 			}
+			// (the repository is the project's own name for it: ask_user resolved it, tools.go)
 			do = fmt.Sprintf("It asks the user's permission to %s pull request #%d in %s, which only a Yes on its card gives: if this message agrees, ask the user to answer Yes on the card; close it with switchboard_close_question only if the message makes it moot.",
 				act, pr.Number, pr.Repo)
 		}
@@ -168,13 +169,12 @@ func (e *Engine) openQuestionNote(threadID string) string {
 // asks once more, now, in a note of its own: close what the message settled, leave the rest,
 // say nothing else. Once per message of the user's, for every kind of chat (a coordinator for
 // its agents' questions too); a question asking the Yes that permits a pull request action
-// isn't named (only its card gives that Yes). True when it sent the note.
+// isn't named (only its card gives that Yes). When another turn comes first (an agent's
+// report already waits, or a turn is under way), the check waits for that turn's end: the
+// mail that starts it isn't the user's, so it carries no reminder. True when it sent the note.
 func (e *Engine) questionsLeftOpen(t *store.Thread, stopReason string) bool {
 	if stopReason != "end_turn" || e.isTidy(t) || t.DoneBy != "" || t.Automation != "" || t.Archived ||
-		t.Status == "stopped" || t.Status == "error" || working(t) || e.busy(t.ID) {
-		return false
-	}
-	if n, _ := e.st.PendingMail(t.ID); n > 0 { // (a new turn comes anyway: its message carries the note)
+		t.Status == "stopped" || t.Status == "error" {
 		return false
 	}
 	starts, _ := e.st.RecentEvents(t.ID, []string{"run_started"}, 2)
@@ -190,14 +190,33 @@ func (e *Engine) questionsLeftOpen(t *store.Thread, stopReason string) bool {
 		return false
 	}
 	msg := msgs[0]
-	if msg.ID < prev { // (an earlier turn read it, and its end checked)
+	var asked questionAsk
+	if v, ok := e.questionEndAsked.Load(t.ID); ok {
+		asked = v.(questionAsk)
+	}
+	waits := asked.msg == msg.ID && asked.waits // (an earlier turn's end left this message's check to this one)
+	if asked.msg == msg.ID && !waits {          // (asked, or checked with nothing to ask)
 		return false
 	}
-	if last, ok := e.questionEndAsked.Load(t.ID); ok && last.(questionAsk).msg == msg.ID {
+	if msg.ID < prev && !waits { // (an earlier turn read it, and its end checked)
 		return false
 	}
-	if msg.ID > turn && e.userMailComing(t.ID, turn) {
-		return false // (the user wrote as the turn ended: their message starts the next one, with the note)
+	if msg.ID > turn {
+		if e.userMailComing(t.ID, turn) {
+			return false // (the user wrote as the turn ended: their message starts the next one, with the reminder)
+		}
+		// (that took a moment: the user may have stopped it, archived it or marked it done meanwhile)
+		cur, err := e.st.Thread(t.ID)
+		if err != nil || cur.DoneBy != "" || cur.Archived || cur.Status == "stopped" || cur.Status == "error" {
+			return false
+		}
+		t = cur
+	}
+	if n, _ := e.st.PendingMail(t.ID); n > 0 || working(t) || e.busy(t.ID) {
+		// Another turn comes first, or is under way. Its mail isn't the user's (userMailComing
+		// above), so nothing in it reminds of the questions: its end checks for this message.
+		e.questionEndAsked.Store(t.ID, questionAsk{msg: msg.ID, waits: true})
+		return false
 	}
 	var lines []string
 	for _, q := range e.openQuestionsFor(t.ID) {
@@ -211,6 +230,9 @@ func (e *Engine) questionsLeftOpen(t *store.Thread, stopReason string) bool {
 		lines = append(lines, fmt.Sprintf("%s (%s)", questionLabel(&q), whose))
 	}
 	if len(lines) == 0 {
+		if waits { // (checked now: nothing to ask about this message)
+			e.questionEndAsked.Store(t.ID, questionAsk{msg: msg.ID})
+		}
 		return false
 	}
 	if len(lines) > maxQuestionNotes {
@@ -229,8 +251,12 @@ func (e *Engine) questionsLeftOpen(t *store.Thread, stopReason string) bool {
 	return true
 }
 
-// questionAsk: the user's message a chat was asked about at a turn's end, and the note's mail.
-type questionAsk struct{ msg, mail int64 }
+// questionAsk: the user's message a chat was asked about at a turn's end, and the note's mail
+// (0: nothing was asked); waits: not asked yet, the end of the turn that came first checks.
+type questionAsk struct {
+	msg, mail int64
+	waits     bool
+}
 
 // questionNoteTurn: the turn that just ended was the one the turn-end note alone started. It
 // belongs with the user's turn before it: an agent the user is talking to isn't filed back
@@ -249,5 +275,6 @@ func (e *Engine) questionNoteTurn(threadID string) bool {
 		MailIDs []int64 `json:"mail_ids"`
 	}
 	_ = json.Unmarshal(evs[0].Payload, &p)
-	return len(p.MailIDs) == 1 && p.MailIDs[0] == v.(questionAsk).mail
+	mail := v.(questionAsk).mail
+	return mail != 0 && len(p.MailIDs) == 1 && p.MailIDs[0] == mail
 }

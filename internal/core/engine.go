@@ -54,7 +54,8 @@ type Engine struct {
 	// message then (thread id → its event id; todoend.go)
 	todoEndAsked sync.Map
 	// questionEndAsked: chats asked at a turn's end to close the questions the user's message
-	// may have answered, with that message (thread id → its event id; askclose.go: once per message)
+	// may have answered, or still to be asked at the next one's (thread id → questionAsk: that
+	// message's event id and the note's mail; askclose.go: once per message)
 	questionEndAsked sync.Map
 	// verifyEndAsked: chats asked at a turn's end to verify the code they changed, with the
 	// user's latest message then (todoend.go: once per message)
