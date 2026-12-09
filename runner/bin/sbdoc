@@ -670,6 +670,9 @@ def shape_lines(sp):
     ph = sp.find(".//" + P + "nvPr/" + P + "ph")
     pht = ph.get("type", "body") if ph is not None else None
     paras = [p for p in body.findall(A + "p")]
+    c = sp.find(".//" + P + "cNvPr")
+    if c is not None and c.get("name") == "Slide Number" and "".join(a_para(p) for p in paras).strip().isdigit():
+        return []  # (the number sbdoc pptx puts on a slide)
     out = []
     if pht in ("title", "ctrTitle"):
         t = " ".join(a_para(p).strip() for p in paras).strip()
@@ -927,7 +930,7 @@ def sheet(files, word, out, cols):
         args += ["-font", font]
     for n, f in files:
         args += ["-label", f"{word.capitalize()} {n}", f]
-    args += ["-tile", f"{cols}x", "-geometry", "+14+10", out]
+    args += ["-tile", f"{min(cols, len(files))}x", "-geometry", "+14+10", out]
     code, _, err = run(magick("montage", *args), timeout=120, what="ImageMagick montage")
     if code != 0 or not os.path.exists(out):
         raise Fail(f"couldn't make the sheet of pages: {err.strip()[-200:]}")
@@ -1053,7 +1056,11 @@ def cmd_convert(a):
                    f"{'pptx, odp, ppt or pdf' if k in SLIDE_KINDS else 'docx, odt, doc, rtf, txt or pdf'}")
     tmp = tempfile.mkdtemp(prefix="convert-", dir=ensure(SCRATCH))
     try:
-        res = soffice(a.file, CONVERT[to], tmp, infilter="HTML (StarWriter)" if k == "html" else None)
+        src = a.file
+        if k == "md":  # (LibreOffice would take Markdown as plain text: through Word first)
+            src = os.path.join(tmp, "md", os.path.splitext(name(a.file))[0] + ".docx")
+            md_to_docx(a.file, src)
+        res = soffice(src, CONVERT[to], tmp, infilter="HTML (StarWriter)" if k == "html" else None)
         ensure(os.path.dirname(os.path.abspath(out)))
         shutil.move(res, out)
     finally:
