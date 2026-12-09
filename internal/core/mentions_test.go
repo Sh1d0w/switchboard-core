@@ -326,8 +326,10 @@ func TestCanvasCommentToAnotherChatsAgent(t *testing.T) {
 	if got, snaps := lastUserMessage(t, e, other.ID); got != text || len(snaps) != 0 {
 		t.Errorf("the transcript: %q %+v", got, snaps)
 	}
-	if body := userMail(t, e, other.ID); body != text {
-		t.Errorf("what the agent reads:\n%s\nwant:\n%s", body, text)
+	// (the # refs note naming the linked canvas follows the text as typed)
+	note := "\n\n[Switchboard] The user's message refers to these artifacts of this project. Read them with artifact_read (by id) before you act on it:\n- \"Flow\": id " + id + ", kind \"html\", version 1"
+	if body := userMail(t, e, other.ID); body != text+note {
+		t.Errorf("what the agent reads:\n%s\nwant:\n%s", body, text+note)
 	}
 	if kids, _ := e.st.Children(other.ID); len(kids) != 0 {
 		t.Errorf("a bare @Name asked %d agent(s)", len(kids))

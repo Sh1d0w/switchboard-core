@@ -285,6 +285,7 @@ func (e *Engine) askConsult(asker *store.Thread, plan *mentionPlan, grant store.
 	e.autoTitle(c, said)
 	e.Emit(c.ProjectID, c.ID, "thread", c, false)
 	body, skill := e.expandSlash(asker.ProjectID, said)
+	body = e.withArtifactRefs(asker.ProjectID, body, said)
 	payload := map[string]any{"text": plan.text, "grant": grant, "mentions": plan.snaps, "consult": c.ID}
 	if len(atts) > 0 {
 		payload["attachments"] = atts
@@ -463,6 +464,9 @@ func (e *Engine) launchConsult(id, summary, why string) bool {
 func (e *Engine) consultTask(c, asker *store.Thread, rec consultRecord, summary, why string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "The user asked you this in the chat of %s (%q), which you work for as a consult agent:\n\n%s\n\n", e.agentLabel(asker.ID), stateLine(asker.Title, 80), rec.Task)
+	if note := e.artifactRefNote(c.ProjectID, rec.Task); note != "" {
+		b.WriteString(note + "\n\n")
+	}
 	if summary != "" {
 		fmt.Fprintf(&b, "## Handover from %s\n\n%s\n\n", asker.ID, strings.TrimSpace(summary))
 	} else {

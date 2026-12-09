@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,13 +20,73 @@ const (
 	maxUserDelete  = 1000 // ids per delete from the app (a page of the browser)
 )
 
-// ArtifactLink is how agents (and their messages) refer to an artifact.
+// ArtifactLink is how agents (and their messages) refer to an artifact: the title on one line,
+// brackets as parentheses, at most 120 characters (the apps' "#" writes the same), so that a
+// link is always one artifactLinkRe finds; the id when it has no title.
 func ArtifactLink(a *store.Artifact) string {
-	title := strings.NewReplacer("[", "(", "]", ")", "\n", " ").Replace(a.Title)
+	title := clip(strings.Join(strings.Fields(strings.NewReplacer("[", "(", "]", ")").Replace(a.Title)), " "), 120)
 	if title == "" {
 		title = a.ID
 	}
 	return fmt.Sprintf("[%s](artifact:%s)", title, a.ID)
+}
+
+// artifactLinkRe finds the artifact links in a message, [Title](artifact:<id>): what the apps'
+// composer writes for an artifact picked with "#", what a design canvas comment starts with,
+// and what agents write. The apps open the same forms (artifact:<id>, artifact://<id>/).
+var artifactLinkRe = regexp.MustCompile(`(?i)\[[^\]\n]{0,300}\]\(artifact:(?://)?(ar_[0-9a-f]{10})/?\)`)
+
+const maxArtifactRefs = 10 // artifacts a message's note names at most
+
+// artifactRefNote is what the agent reads, under the user's message, about the artifacts it
+// links: each one of this project that exists, once, in the order linked, by the server's own
+// title, kind and version (the title in the link is the one the user saw), and that it reads
+// them with artifact_read. The title and the kind are an agent's words (artifact_create takes
+// any): each is flattened to one quoted line, so neither can pose as Switchboard's. "" when it links none. Another project's artifact, or one that is
+// gone, isn't named. The transcript keeps the message as typed.
+func (e *Engine) artifactRefNote(projectID, text string) string {
+	if !strings.Contains(strings.ToLower(text), "](artifact:") {
+		return ""
+	}
+	var lines []string
+	seen := map[string]bool{}
+	more := false
+	for _, m := range artifactLinkRe.FindAllStringSubmatch(text, -1) {
+		id := strings.ToLower(m[1])
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if len(seen) > maxArtifactRefs*3 { // (a message of links: only so many are looked up)
+			more = true
+			break
+		}
+		a, err := e.st.ArtifactInfo(id) // (not its content: a message may link many)
+		if err != nil || a.ProjectID != projectID {
+			continue
+		}
+		if len(lines) == maxArtifactRefs {
+			more = true
+			break
+		}
+		lines = append(lines, fmt.Sprintf("- %q: id %s, kind %q, version %d", stateLine(a.Title, 120), a.ID, stateLine(a.Kind, 24), a.Version))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	if more {
+		lines = append(lines, "- and more: artifact_read the others the message links by their ids")
+	}
+	return "[Switchboard] The user's message refers to these artifacts of this project. Read them with artifact_read (by id) before you act on it:\n" +
+		strings.Join(lines, "\n")
+}
+
+// withArtifactRefs is a message for the agent with its artifact note (artifactRefNote) under it.
+func (e *Engine) withArtifactRefs(projectID, body, text string) string {
+	if note := e.artifactRefNote(projectID, text); note != "" {
+		return body + "\n\n" + note
+	}
+	return body
 }
 
 // DeleteArtifacts deletes artifacts of one project for good, with all their versions and

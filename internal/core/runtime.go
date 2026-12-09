@@ -1454,12 +1454,13 @@ func (e *Engine) PostUserMessageWith(threadID, text string, grant store.Grant, a
 	}
 	// what the agent reads: mentions rewritten, then "/name …" runs a skill (the agent gets
 	// the message with the skill's instructions, expanded here, so every app and swbctl get
-	// it); the transcript keeps it as typed.
+	// it), and the artifacts it links are named for it to read; the transcript keeps it as typed.
 	said := rewriteMentions(text, plan.snaps, form)
 	body, skill := e.expandSlash(t.ProjectID, said)
 	if leanChat(t) && len(plan.snaps) > 0 {
 		body += "\n\n" + mentionHint
 	}
+	body = e.withArtifactRefs(t.ProjectID, body, text) // the artifacts it links, to read (artifacts.go)
 	payload := map[string]any{"text": text, "grant": grant}
 	if len(atts) > 0 {
 		payload["attachments"] = atts
