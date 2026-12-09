@@ -86,7 +86,7 @@ RUN apt-get update \
 # Debian for scripted edits, what python-pptx (below) needs from Debian (Pillow, XlsxWriter,
 # typing_extensions), and Carlito and Caladea, metric-compatible with Calibri and Cambria
 # (Office's default fonts): without them a document's lines and pages break elsewhere than in
-# Office. This layer is @APT@ unpacked (docker history on GitHub's runner).
+# Office. This layer is 396 MB unpacked (docker history on GitHub's runner).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libreoffice-writer-nogui libreoffice-impress-nogui poppler-utils qpdf \

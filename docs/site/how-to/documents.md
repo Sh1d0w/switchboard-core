@@ -29,6 +29,8 @@ It loads the `documents` skill and works with `sbdoc`, a command in every chat:
 | read or summarise | reads the text page by page or slide by slide, with Word's comments and tracked changes and the speaker notes; a scanned PDF it reads by looking at the pages |
 | change wording | replaces the text in place, so fonts, colours and layout stay as they were |
 | reorder, remove or add slides | reorders or deletes them; a new slide in your design is a copy of a similar one with new text |
+| add a picture, a table, a chart or notes to a slide, or change a chart's numbers | scripts the change with python-pptx, then looks at the slide |
+| add a paragraph, a table row or a style in a Word file | scripts the change with python-docx |
 | change a PDF | merges, splits, rotates or fills in its form; other changes rebuild the document from its text |
 | make a document or a deck | writes it as Markdown and builds the `.docx` or `.pptx` from it (a deck gets a clean light or dark design, a title slide, slide numbers and its speaker notes); a PDF from that Word file, or from an HTML page for a designed one-pager |
 | convert | between `.docx`, `.pptx`, `.odt`, `.odp`, `.doc`, `.ppt`, `.rtf` and PDF |
@@ -38,9 +40,16 @@ Your attachment is never changed: what the agent makes from it is a new file.
 **It looks before it sends.** The agent draws the pages (LibreOffice lays out Word and PowerPoint
 files as Office would, with fonts metric-compatible with Calibri, Cambria, Arial and Times) and
 looks at them: text cut off or running off a slide, blank pages, leftover placeholder text. When
-it attaches the file, Switchboard shows it a sheet of the pages once more first, and a document
-that can't be opened isn't sent. An agent whose model can't see pictures gets the checks without
-the sheet.
+it attaches the file, Switchboard shows it a sheet of the pages once more first. A file that isn't
+a document inside (damaged, or something else under that name) isn't sent; one the chat's tools
+couldn't open, or with a blank page or something off a slide, is held back once, and sent when
+the agent attaches it again on purpose. A document with a password is sent without the look. An
+agent whose model can't see pictures gets the checks without the sheet.
+
+**Files from elsewhere.** A document you attach is opened inside the chat's container, like
+everything else the agent does. LibreOffice runs there without macros and without following links
+out of the document, with a limit on its memory and time, and a file that unpacks to more than
+1 GB isn't opened at all.
 
 <!-- source: internal/core/skills/documents.md; runner/bin/sbdoc; runner/document.ts; images/base/Dockerfile -->
 
@@ -64,6 +73,8 @@ the agent the way comments on a design canvas are, comes in a later version (fea
   company's look, give the agent a deck of yours to copy slides from, or a Word template to take
   the styles from.
 - **Spreadsheets** (`.xlsx`) aren't covered.
+- **Very large files**: a look at a document gets 170 seconds; past that the file is sent
+  without the look.
 - A chat still running on its image from before this version has no document tools and says so;
   it moves to the new image the next time you write to it while it's idle, and new chats have
   them (see [When a project's image changes](../concepts/containers.md#when-a-projects-image-changes)).
