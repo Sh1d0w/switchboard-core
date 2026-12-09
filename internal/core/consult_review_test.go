@@ -82,9 +82,8 @@ func TestRestoreFinishesWhatARestartCut(t *testing.T) {
 	if rec := e.consultRec(c2.ID); rec.Outcome != outcomeCancelled || !strings.Contains(rec.Why, "restarted") {
 		t.Errorf("%+v", rec)
 	}
-	if fr := freedEvents(t, e, c2.ID); len(fr) == 0 {
-		t.Error("its chat wasn't told")
-	}
+	// (its record is written before its chat is told: wait for the event, don't sample it)
+	waitUntil(t, "its chat told", func() bool { return len(freedEvents(t, e, c2.ID)) > 0 })
 }
 
 // An archived (finished) chat's container isn't reclaimed while a consult works in it.
