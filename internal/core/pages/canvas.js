@@ -639,13 +639,23 @@
   // only HTML allows (@click, x-on:click, a template's own) or one control character makes the
   // whole picture unreadable.
   var XML_NAME = /^[A-Za-z_][A-Za-z0-9_.\-]*$/;
+  // (a prefix an element or one above it declares: an editor's own xmlns:inkscape on an <svg>)
+  function declares(el, prefix) {
+    for (var n = el; n && n.hasAttribute; n = n.parentNode) if (n.hasAttribute('xmlns:' + prefix)) return true;
+    return false;
+  }
   function xmlSafe(root) {
     var els = [root].concat(Array.prototype.slice.call(root.querySelectorAll('*')));
     els.forEach(function (el) {
       for (var i = el.attributes.length - 1; i >= 0; i--) {
-        var a = el.attributes[i];
+        var a = el.attributes[i], at = a.name.indexOf(':');
         // (one the parser gave a namespace, an <svg>'s xlink:href, is written out well)
-        if (!a.namespaceURI && !XML_NAME.test(a.name)) el.removeAttribute(a.name);
+        if (a.namespaceURI) continue;
+        var prefix = at < 0 ? '' : a.name.slice(0, at), local = a.name.slice(at + 1);
+        // a plain name; a declaration (xmlns:x, which the elements and attributes named x:… in
+        // an editor's SVG need); or a name with a prefix that is declared
+        var ok = XML_NAME.test(local) && (at < 0 || (XML_NAME.test(prefix) && (prefix === 'xmlns' || prefix === 'xml' || declares(el, prefix))));
+        if (!ok) el.removeAttribute(a.name);
       }
     });
     return root;
