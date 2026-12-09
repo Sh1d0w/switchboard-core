@@ -298,3 +298,36 @@ func TestUnverifiedAtTurnEnd(t *testing.T) {
 		t.Fatalf("shown, then a change of unknown files: %+v", ms)
 	}
 }
+
+// The note about the user's open questions (askclose.go) starts a short turn told to say
+// nothing. At its end the chat's last words are those of the turn before it, the one that
+// answered the user: a question there still holds the list's reminder back.
+func TestTodosLeftOpenAfterQuestionNoteTurn(t *testing.T) {
+	e := newTestEngine(t)
+	c := chatOn(t, e, KindCompatible, "http://127.0.0.1:1/v1", "")
+	c.Kind, c.Status = "chat", "idle"
+	_ = e.st.SetTodos(c.ID, []byte(`[{"content":"Write risk summary","status":"pending"}]`))
+	userTurn := func(text, reply string, noteMail int64) {
+		t.Helper()
+		ev := e.Emit(c.ProjectID, c.ID, "user_message", map[string]string{"text": text}, false)
+		if ev == nil {
+			t.Fatal("no user_message event")
+		}
+		e.Emit(c.ProjectID, c.ID, "run_started", map[string]any{}, false)
+		e.Emit(c.ProjectID, c.ID, "assistant_text", map[string]string{"text": reply}, false)
+		// its end sent the note about an open question; the note's turn closed it, with a word
+		e.questionEndAsked.Store(c.ID, questionAsk{msg: ev.ID, mail: noteMail})
+		e.Emit(c.ProjectID, c.ID, "run_started", map[string]any{"mail_ids": []int64{noteMail}}, false)
+		e.Emit(c.ProjectID, c.ID, "assistant_text", map[string]string{"text": "Closed."}, false)
+	}
+	userTurn("go with Postgres", "Postgres it is. Shall I also migrate the data?", 7)
+	e.todosLeftOpen(c, "end_turn")
+	if ms, _ := e.st.TakeMail(c.ID, 50, false); len(ms) != 0 {
+		t.Fatalf("reminded while it waits for the user's answer: %+v", ms)
+	}
+	userTurn("yes, migrate it", "Migrated.", 8)
+	e.todosLeftOpen(c, "end_turn")
+	if ms, _ := e.st.TakeMail(c.ID, 50, false); len(ms) != 1 || !strings.Contains(ms[0].Body, `"Write risk summary"`) {
+		t.Fatalf("not reminded after the note's turn: %+v", ms)
+	}
+}

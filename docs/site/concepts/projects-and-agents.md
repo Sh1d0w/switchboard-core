@@ -301,9 +301,15 @@ a card in the chat (and under **Needs you**, Ctrl+I) with a choice of 2–6 opti
 to tick, yes/no, or free text. Unless the agent turned it off, you can always answer in your
 own words.
 
+You can also just answer in the chat. The agent then closes the question
+(`switchboard_close_question`): its card says **No longer waiting for an answer.** and it leaves
+**Needs you**. Switchboard reminds the agent of its open questions with your message, and checks
+again when its turn ends. The exception is a question asking your **Yes** to take a pull request
+out of draft or merge it: only the Yes on its card permits that, so answer it there.
+
 ![A question card with options to tick](../assets/ask-card.png)
 
-<!-- source: internal/core/ask.go; internal/core/prompts/common.md "Ask the user" -->
+<!-- source: internal/core/ask.go; internal/core/askclose.go; internal/core/prompts/common.md "Ask the user" -->
 
 ## Stopping
 
