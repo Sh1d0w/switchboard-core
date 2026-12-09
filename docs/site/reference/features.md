@@ -237,7 +237,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 ### CHAT-008 · Status pill, branch and context gauge
 
 - **Behaviour:** The chat header shows its state in the sidebar's words and order (Needs you, then the start's step (CHAT-016) or what it's doing now, Queued, Idle, Done, Stopped, Error), the branch (none for the main chat), the machine when it isn't this one, context used / context size and tokens per second. The context gauge opens a breakdown of the context (the desktop on hover, as a panel; Android on a tap, as a bottom sheet): used / limit and the percentage, a usage bar with a tick where the context restarts ("summarises at ≈N", or for the coordinator "starts afresh at ≈N"), a stacked bar of where the context goes in prompt order, one row per category biggest first (System prompt, Instructions, Agent tools, Switchboard & MCP tools, Conversation, Tool results, each ≈-estimated, and the last answer, exact), the input-cache split, and the speed, time to first token and compactions. An older server sends no breakdown: the headline, usage bar and meta line stay.
-- **Acceptance:** values update during a turn; the pill always matches the chat's sidebar state, and says Needs you while the chat has an inbox item; the breakdown's categories add up to the context less the last answer.
+- **Acceptance:** values update during a turn; the pill always matches the chat's sidebar state, and says Needs you while the chat has an inbox item; the pill keeps one width across every state and activity, so the branch and gauge beside it never move; every state, start step and activity the app can say shows whole (the pill is sized from the lists those words come from, with tabular figures), and only a longer one (a server's or a machine's name) ends in an ellipsis, whole on hover (Android: on a tap); the breakdown's categories add up to the context less the last answer.
 - **API / events / tools:** API: `GET /threads/{id}` (`stats`: `breakdown`, `compact_at`, `compact_kind`), `GET /inbox`; events: `status`, `chat_stats`, `tool_progress` (the activity).
 - **Desktop:** chat header; the gauge's hover panel.
 - **Android:** chat header; a tap on the gauge opens the breakdown sheet.
@@ -263,15 +263,15 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 ### CHAT-011 · Dashboard
 
 - **Behaviour:** One page over every project (or one, from the scope chip): the counts of chats working, needing you, queued, idle and done today; "On it now" (active chats with their current step and task progress, then what finished today); the first Needs you items; tasks in flight; machines with CPU, memory and disk (the disk Docker keeps images on; red below 5 GiB free); automations; pull requests; today's cost, tokens, chats and requests. It shows in place of the chat, and the apps open on it (a notification or a shared file opens its chat instead); selecting a chat or Esc leaves it. See [Dashboard](../concepts/dashboard.md).
-- **Acceptance:** every widget follows the scope except Today and Machines, which are server-wide; a chat's row opens it; the counts match the sidebar's states.
+- **Acceptance:** every widget follows the scope except Today and Machines, which are server-wide; a chat's row opens it; the counts match the sidebar's states; on the desktop exactly one row is lit, the one under the pointer, and it stays lit, without dropping out or fading back in, while chats, the inbox, plans and requests update (rows are matched by id, so one that stays is never remade).
 - **API / events / tools:** API: `GET /threads`, `GET /threads/{id}` (todos), `GET /inbox`, `GET /automations`, `GET /machines`, `GET /machines/{id}/usage`, `GET /usage?days=1`, `GET /projects/{id}/pulls`; events: `todo_update`.
-- **Desktop:** sidebar entry above Automations; Ctrl+Shift+H.
+- **Desktop:** sidebar entry above Automations; Ctrl+Shift+H. Row hover as above.
 - **Android:** drawer entry above Automations; one column; the time chip reloads.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
 ### CHAT-012 · The chat dock
 
-- **Behaviour:** Under every chat's header, a row of pills shows the chat's and project's views, with their state. The left group is this chat's work, the right the project's: **Changes** (files changed, lines added and removed; not in the coordinator, which changes no code), **Pull request(s)** (this chat's tree: the request's number, Draft, one status glyph; several: how many open and the worst glyph; the coordinator: its agents' open count and a warning when one has conflicts, failing checks or changes requested, never what's merged or closed (desktop); else merged, closed or none, dimmed), then **Artifacts** (count), **Memory** and **Skills**. On the desktop a pill opens its view large over the window (no side panel): Changes, Pull requests (the coordinator's: open ones only), Artifacts (the list beside the one picked), Memory, Skills; the pill of the view showing is highlighted; its key again closes it, another view's key switches to that one, Esc or a click outside closes it. Empty pills are dimmed, never hidden. Each pill's tooltip says what it is, the detail (per repository; each request's state; how many are open elsewhere in the project; unsent review comments) and its shortcut. Narrow, the pills drop words by measured width (Artifacts, Memory, Skills first, then "files" and the request's state word, then the +/− lines); the file count, the request's number and the trouble glyph always stay; narrower still, the row scrolls sideways.
+- **Behaviour:** Under every chat's header, a row of pills shows the chat's and project's views, with their state. The left group is this chat's work, the right the project's: **Changes** (files changed, lines added and removed; not in the coordinator, which changes no code), **Pull request(s)** (this chat's tree: the request's number, Draft, one status glyph; several: how many open and the worst glyph; the coordinator: its agents' open count and a warning when one has conflicts, failing checks or changes requested, never what's merged or closed (desktop); else merged, closed or none, dimmed), then **Artifacts** (count: the artifacts made in this chat, as the server counts them by chat, however many the project has; in the coordinator's and the main chat, the project's), **Memory** and **Skills**. On the desktop a pill opens its view large over the window (no side panel): Changes, Pull requests (the coordinator's: open ones only), Artifacts (the list beside the one picked), Memory, Skills; the pill of the view showing is highlighted; its key again closes it, another view's key switches to that one, Esc or a click outside closes it. Empty pills are dimmed, never hidden. Each pill's tooltip says what it is, the detail (per repository; each request's state; how many are open elsewhere in the project; unsent review comments) and its shortcut. Narrow, the pills drop words by measured width (Artifacts, Memory, Skills first, then "files" and the request's state word, then the +/− lines); the file count, the request's number and the trouble glyph always stay; narrower still, the row scrolls sideways.
 - **Acceptance:**
   - an agent's chat shows Changes, Pull request, Artifacts, Memory, Skills; the coordinator's shows Pull requests, Artifacts, Memory, Skills;
   - the Changes numbers are `GET /threads/{id}/changes` summed over repositories (binary files count as files and add no lines), read when the chat opens (after a 250 ms pause, so cycling chats doesn't read each; an archived chat only when its Changes show), when a turn ends, on Refresh, when the panel shows an answer older than 15 s, and after a reconnect when the read failed, and shared with the Changes panel (one request; only the latest request's answer counts); a chat opened again shows its last numbers at once; nothing read yet shows plain "Changes"; a failed read keeps the last numbers with a yellow alert (with none before: "Changes" and the alert);
@@ -856,7 +856,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Behaviour:** Markdown and plans render as text; mermaid and HTML render in a sandbox with no network (source view available; links show their address with "Open in browser"); step through versions.
 - **Acceptance:** an HTML artifact can't load anything from the network, and version arrows step through history.
 - **API / events / tools:** API: `GET /artifacts/{id}?version=`.
-- **Desktop:** the dock's **Artifacts** pill (with the count, Ctrl+Shift+A) opens the Artifacts view: the list on the left (title filter past six), the one picked on the right. A long artifact scrolls, with its scroll bar in sight while there's more than fits.
+- **Desktop:** the dock's **Artifacts** pill (with the count, Ctrl+Shift+A) opens the Artifacts view: the list on the left (in an agent's chat the artifacts made in it, with **Show all (N)** for the project's; the coordinator's and the main chat's list the project's; title filter past six), the one picked on the right. A long artifact scrolls, with its scroll bar in sight while there's more than fits.
 - **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`artifact <id>`, text)
 
 ### ART-006 · Open an artifact large
@@ -889,6 +889,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** search, filters and sort combine, and deletion needs a second click.
 - **API / events / tools:** API: `GET /projects/{id}/artifacts`, `POST /projects/{id}/artifacts/delete`, `DELETE /artifacts/{id}`.
 - **Desktop:** Ctrl+Shift+F.
+- **Android:** the Artifacts screen; from an agent's chat (its dock chip or the menu) it opens on the artifacts made in that chat (`?chat=`), with a **This chat** pill that widens it to the project.
 - **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`artifacts`, `artifact rm`)
 
 ### ART-005 · Agent cleanup on request
@@ -1250,7 +1251,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### GIT-009 · A request's card follows it
 
-- **Behaviour:** The "Opened pull request #N" card (in the agent's chat, and in its coordinator's with "by <agent>") shows the request's state and status as chips, updated in place as Switchboard's watcher sees it change: Draft / Open / Merged / Closed, checks, conflicts, changes requested and the number of reviews.
+- **Behaviour:** The "Opened pull request #N" card (in the agent's chat, and in its coordinator's with "by <agent>") shows the request's state and status as chips, updated in place as Switchboard's watcher sees it change: Draft / Open / Merged / Closed, checks, conflicts, changes requested and the number of reviews. **Copy link**, before Open, copies the request's address; a tap on it or on "by <agent>" doesn't also open the request (mouse, touch or pen).
 - **Acceptance:**
   - a `pr_status` event updates every card of that request (keyed by the agent's chat, repository and number) and never adds a transcript row, nor splits a run of steps; with no card it's ignored;
   - an "Updated pull request #N" card (new commits) starts from how the request stood;
@@ -2103,6 +2104,21 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
 - **API / events / tools:** API: `GET /projects/{id}/mcp` (`context: {servers, tools, chars}`), `GET /mcp/servers` (`listed`).
 - **Desktop:** Project settings → Network & tools → Connected tools (the line at the top); Settings → Connections → Connected tools.
 - **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`project mcp list` prints it)
+
+### MCP-017 · The chat header shows the connected tools
+
+- **Behaviour:** A chat's header shows the connected tools its agents get, the project's servers that are on for it (its own and those on everywhere it doesn't switch off): "Connected tools · 2" with a plug; red when one can't be reached, yellow when one needs a sign-in or isn't checked, muted with an unplugged plug when the project has no network; nothing with none. The state is also in its tip and its accessible description, never the colour alone. Its tip names them, or which need you; a click lists them with their host, how many tools are allowed, ask or off, and their state, and leads to project settings.
+- **Acceptance:**
+  - the count is the servers with `enabled` in `GET /projects/{id}/mcp`;
+  - it follows a server switched on or off for the project, or on everywhere, without reopening the chat, with one read for a burst of changes;
+  - another project opening never shows the previous project's servers, and a late answer never replaces a newer one;
+  - a server with `status` `error` turns it red;
+  - `network` `none` mutes it;
+  - **Choose in project settings** opens Network & tools.
+- **API / events / tools:** API: `GET /projects/{id}/mcp`; events: `project_mcp`, `mcp_servers`, `project`, `mcp_auth`. See the [client contract](client-contract.md) (section 4, "Connected tools chip").
+- **Desktop:** the chat header, before the timers chip (ConnectedToolsChip).
+- **Android:** the chat's status row, after the timers chip (a long-press for the tip).
+- **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
 <!-- source: internal/core/mcp.go (mcpUses, McpContext), internal/core/mcpclient.go, internal/core/mcpoauth.go, internal/core/cleanup.go (DeleteProject), internal/api/mcp.go, internal/store/mcp.go, internal/store/cleanup.go, internal/cli/mcp.go, Sh1d0w/switchboard:src (McpConnections.qml, McpConnect.qml, McpProjectSection.qml, McpTools.qml, McpApprovalCard.qml, AutomationEditor.qml, InboxPopup.qml, chatmodel.cpp) -->
 
