@@ -300,6 +300,18 @@ func TestServerUpdateRefusalCodes(t *testing.T) {
 	status, r = do(t, mux, "PUT", "/api/v1/server/update/swbctl.sig", "", strings.Repeat("x", release.MaxUpdateSig+1))
 	expect("a huge swbctl.sig", status, r, "too_big")
 
+	// (review S3) one upload at a time: another answers 409
+	up.uploading.Lock()
+	status, r = do(t, mux, "PUT", "/api/v1/server/update/swbctl", "", good)
+	if status != http.StatusConflict || r["code"] != "upload_busy" {
+		t.Errorf("an upload beside another: %d %v (want 409 upload_busy)", status, r)
+	}
+	status, r = do(t, mux, "PUT", "/api/v1/server/update/swbctl.sig", "", "{}")
+	if status != http.StatusConflict || r["code"] != "upload_busy" {
+		t.Errorf("a swbctl.sig beside another upload: %d %v (want 409 upload_busy)", status, r)
+	}
+	up.uploading.Unlock()
+
 	// the install
 	apply("nothing uploaded", "", "", "0.2.0", "no_upload")
 	apply("unsigned", good, "", "0.2.0", release.CodeUnsigned)
@@ -314,6 +326,9 @@ func TestServerUpdateRefusalCodes(t *testing.T) {
 	core.Build = "nightly"
 	apply("a server's version that can't be ordered", good, sign(priv, manifestFor(good, "0.2.0")), "0.2.0", release.CodeUnorderedVersion)
 	core.Build = "0.1.9"
+	// (review S5) the very build running: installing it again would push the last known-good
+	// build out of swbctl.old
+	apply("the build running now", "old", "", "0.1.9", "already_running")
 	_ = os.WriteFile(exe+".trial", []byte(`{"version":"0.1.9"}`), 0o600)
 	apply("the last update on trial", good, sign(priv, manifestFor(good, "0.2.0")), "0.2.0", release.CodeTrialOpen)
 	_ = os.Remove(exe + ".trial")
@@ -335,5 +350,39 @@ func TestServerUpdateRefusalCodes(t *testing.T) {
 	_ = os.Chmod(filepath.Join(dir, "bin"), 0o755)
 	if status, r := do(t, mux, "POST", "/api/v1/server/update", "", `not json`); status != 400 || r["code"] != nil {
 		t.Errorf("bad JSON: %d %v", status, r)
+	}
+}
+
+// Review S3: what an earlier run left in the upload directory goes at startup, and an install
+// (done or refused) removes its own upload only, never one being received meanwhile.
+func TestUpdateUploadsCleared(t *testing.T) {
+	dir := t.TempDir()
+	updir := filepath.Join(dir, "update")
+	_ = os.MkdirAll(updir, 0o700)
+	_ = os.WriteFile(filepath.Join(updir, ".upload-123"), []byte("left by a crash"), 0o600)
+	_ = os.WriteFile(filepath.Join(updir, release.UpdateSigName), []byte("stale"), 0o600)
+	exe := filepath.Join(dir, "bin", "swbctl")
+	_ = os.MkdirAll(filepath.Dir(exe), 0o755)
+	_ = os.WriteFile(exe, []byte("old"), 0o755)
+	up := newUpdater(updir, Updates{Restart: func() {}})
+	up.exe, up.running = exe, exe
+	if _, err := os.Stat(updir); !os.IsNotExist(err) {
+		t.Fatalf("the upload directory survived the start: %v", err)
+	}
+	if err := up.put("swbctl", strings.NewReader("#!/bin/sh\necho 0.2.0\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := up.put(release.UpdateSigName, strings.NewReader("{}")); err != nil {
+		t.Fatal(err)
+	}
+	// an upload being received while the install runs: its own temporary file
+	inflight := filepath.Join(updir, ".upload-inflight")
+	_ = os.WriteFile(inflight, []byte("half"), 0o600)
+	if err := up.apply("0.2.0"); err == nil {
+		t.Fatal("an upload with a bad signature was installed")
+	}
+	left, _ := os.ReadDir(updir)
+	if len(left) != 1 || left[0].Name() != ".upload-inflight" {
+		t.Errorf("after the install the upload directory holds %v, want only the upload being received", left)
 	}
 }

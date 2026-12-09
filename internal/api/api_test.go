@@ -174,8 +174,8 @@ func TestServerUpdate(t *testing.T) {
 	if b, _ := os.ReadFile(a.up.exe + ".old"); string(b) != "old" {
 		t.Errorf("the previous swbctl isn't .old once the new one passed: %q", b)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "update")); !os.IsNotExist(err) {
-		t.Errorf("the upload directory is still there: %v", err)
+	if left, _ := os.ReadDir(filepath.Join(dir, "update")); len(left) > 0 {
+		t.Errorf("the upload is still there: %v", left)
 	}
 	select {
 	case <-restarted:

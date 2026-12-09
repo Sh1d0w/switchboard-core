@@ -894,7 +894,9 @@ Any other file name is refused with `an update carries swbctl (and its release's
 
 The server then runs the upload's `version` command to check that it runs on this CPU and is the version you named. It then keeps the running binary beside itself as `swbctl.prev` (and its `swbctl.sig` as `swbctl.prev.sig`) until the new build answers its own `/health`, when they become `swbctl.old` and `swbctl.old.sig` (the last known-good build, to go back to by hand), puts the upload in its place atomically with the uploaded `swbctl.sig` beside it as `swbctl.sig` (served to machines as `GET /machine/v1/binary.sig`), and restarts into it (`swbctl serve` with the same arguments). It answers `202` `{"version": "..."}` just before restarting. Running chats keep running; machines take the new build when they reconnect. A server installed by a package refuses: update the package, then call `POST /api/v1/server/restart` (which answers `202` `{}`).
 
-**Refusal codes.** Every refusal above answers `400` with `{"error": "<the reason, in words>", "code": "<a code>"}`. The words may change between releases; a code never changes its meaning, and new ones may be added, so a client maps the codes it knows to its own words and shows something general for one it doesn't (and, for a server from before the codes, falls back to the words). Other failures (bad JSON, a disk error) answer `{"error"}` without a code, as before.
+**One upload at a time.** While one upload is being received, another (`swbctl` or `swbctl.sig`) is refused with `409` and the code `upload_busy`; an upload that sends nothing for 60 seconds, or takes more than 30 minutes in all, is cut off. An install removes its own upload, installed or refused, and the server clears what an earlier run left in its upload folder (`<data>/update`) when it starts. Uploading the very build the server runs (the same SHA-256 and size) is refused with `already_running`: installing it again would push the last known-good build out of `swbctl.old`.
+
+**Refusal codes.** Every refusal above answers `400` (`upload_busy`: `409`) with `{"error": "<the reason, in words>", "code": "<a code>"}`. The words may change between releases; a code never changes its meaning, and new ones may be added, so a client maps the codes it knows to its own words and shows something general for one it doesn't (and, for a server from before the codes, falls back to the words). Other failures (bad JSON, a disk error) answer `{"error"}` without a code, as before.
 
 | `code` | Meaning |
 | --- | --- |
@@ -912,6 +914,8 @@ The server then runs the upload's `version` command to check that it runs on thi
 | `unordered_version` | The server's own version can't be ordered, so it takes no update through the API. |
 | `trial_open` | The last update hasn't answered its own `/health` yet. |
 | `doesnt_run` | The upload doesn't run on this CPU, or says another version. |
+| `already_running` | The upload is the very build the server runs now: nothing to install. |
+| `upload_busy` | Another upload is being received (`409`): try again once it's done. |
 | `not_restartable` | This server can't restart itself. |
 | `package` | A package installed this server: update the package. |
 
