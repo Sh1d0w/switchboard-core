@@ -78,6 +78,7 @@ More: [Projects, the coordinator and agents](docs/site/concepts/projects-and-age
 | `internal/backup` | encrypted snapshots of the server's data, and the S3 client that stores them |
 | `internal/hostsvc` | where Switchboard lives on a computer: the binary's path and its systemd user units |
 | `internal/tzname` | this computer's IANA time zone name, for automations' schedules |
+| `internal/osutil` | small file and shell helpers: atomic writes, XDG directories, shell quoting |
 | `runner/` | what runs inside every chat container beside OpenCode (no npm dependencies) |
 | `images/base/` | the base image; each project adds its own bootstrap layer |
 | `scripts/` | the build version (`version.sh`), the next release (`next-version.sh`), end-to-end smoke tests |
