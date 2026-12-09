@@ -1022,9 +1022,9 @@ A PDF, Word or PowerPoint file in a chat, sent by the user or attached by an age
 | `ready` | `sha` (the PDF, `GET /api/v1/blobs/{sha}`, `application/pdf`), `pages` (left out for a PDF the user sent: read the count from the file), `unit` (`page` or `slide`), `size` | The first page, "12 pages" / "4 slides", the name |
 | `failed` | `unit`, `error` (one line, already worded) | "No preview: " and `error`; the file opens as a file chip does |
 
-An unknown `state` is `failed` without a reason. A PDF the app can't open (damaged, a password) is shown as failed too ("No preview: this PDF can't be opened"). For a `.pdf`, `sha` is the file's own. The app keeps, per chat, the latest preview for each `sha` it has seen (from the payloads and `attachment_preview`), and applies it to a card that appears later. Older servers send no `preview`: the file chip as before.
+An unknown `state` is `failed` without a reason. A PDF the app can't open (damaged, a password) is shown as failed too ("No preview: this PDF can't be opened"). For a `.pdf`, `sha` is the file's own. The app keeps, per chat, the latest preview each `attachment_preview` gave for a `sha`, and shows it on every card of that file in place of the card's own, also on a card that appears later (an earlier history page). The server sends the event whenever a preview settles after a card went out with it `pending`, so the events alone are enough (Android also keeps a settled preview from a card's own payload while no event has said otherwise). Older servers send no `preview`: the file chip as before.
 
-**Fetching.** Like a picture, the card fetches its PDF through the guarded network manager ("Protections the client must keep": the server's own `/api/v1/blobs/` only) and draws it natively (QtPdf on the desktop, `PdfRenderer` on Android): no scripts run, and links in the PDF are never followed or opened. The PDF is cached like any download.
+**Fetching.** Like a picture, the card fetches its PDF through the guarded network manager ("Protections the client must keep": the server's own `/api/v1/blobs/` only) and draws it natively (QtPdf on the desktop, `PdfRenderer` on Android): no scripts run, and links in the PDF are never followed or opened. The PDF is cached like any download. A preview over 25 MB on the desktop, or over 10 MB on Android, isn't fetched until the user asks for it on the card ("Show the preview (31 MB)", "Tap to show the pages (24.0 MB)"). The app bounds what it draws, since a PDF sets its own pages' sizes: the desktop draws a page at most 4000 px wide and 12 million pixels (the card's first page 2 million), Android at most 2400 × 4800 px.
 
 **The comment message.** A comment is a normal message, `POST /threads/{id}/messages` with `grant: {push: false, pr: false}` and a `client_id` of its own (kept for the comment's retries, as canvas comments do). It goes to the chat whose `user_message` carries the file (the user's own), or to the agent that made it: `media`'s `from` when that chat still exists, else the chat the media row is in. Its text, for a whole page:
 
@@ -1046,7 +1046,12 @@ COMMENT
 - NAME: the file's name on one line (white space runs as one space), without `[`, `]` and backticks, at most 120 characters with `…`.
 - PATH: for the user's file `/work/.attachments/<first 12 of sha>/<name>` (the name as the message carries it: where the agent's workspace has it); for an agent's file, `media`'s `path`. In single quotes, each `'` written `'\''`. With no `path` (an older server), the part in brackets is left out.
 - The code span is one backtick each side; when PATH has backticks, a run one longer than the longest inside, with a space inside each end.
-- The box: x, y, width, height as fractions of the page from its top left, clamped to 0–1, two decimals; the words use the same values as whole percents (half up). A box under 1% wide or high is a comment on the page.
+- The box: x, y, width, height as fractions of the page from its top left, and always inside the page. Both apps follow these steps (`normBox` in Sh1d0w/switchboard:src/DocumentViewer.qml, `DocComments.norm` in switchboard-android `core/src/main/java/app/switchboard/core/chat/DocComments.kt`):
+    1. x and y are clamped to 0–1; the width to 0–(1 − x), the height to 0–(1 − y).
+    2. A box now under 0.01 wide or high is a comment on the page: no box.
+    3. Each value becomes whole percents, half up: ⌊v × 100 + 0.5⌋.
+    4. The width is at most 100 − x and the height at most 100 − y, in those percents, so the rounded box still ends on the page (12.5% + 87.5% is 13% and 87%, not 88%).
+    5. The words say the percents (`13% from the left`); `--box` has the same numbers as fractions with two decimals (`0.13`).
 - COMMENT: the comment, trimmed.
 
 The agent reads the part with that command (switchboard-core: `runner/bin/sbdoc`, `box_text`); the coordinator, which can't, passes the message on word for word, and the file named by its path goes with it (`handFiles`). Pins (numbered per page) and drafts are kept by the app only: nothing is stored on the server.
