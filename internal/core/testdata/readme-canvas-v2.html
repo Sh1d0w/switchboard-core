@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-7bPgwb7jyU5DOFSbVpTkZ/QcywbaDnx8OkzhaSa3idE='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-tjqtq4eII05mGpl+WC8TXybwVLYsZteOTFVuzmdplqA='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="switchboard-theme" content="app">
@@ -406,11 +406,20 @@
   vp.appendChild(over);
 
   // Every artboard's content moves into its own shadow root, so its CSS can't leak, and
-  // sits at its real width in a frame. Styles are layered per root, in order: the app's
-  // design (#sb-design, shared by every artboard), the artboard's own <style>, then the
-  // canvas's badges. Inside a shadow root :root, html and body match nothing, and
+  // sits at its real width in a frame. Styles are layered per root, in order: the
+  // browser's defaults (ROOT_CSS), the app's design (#sb-design, shared by every artboard), the
+  // artboard's own <style>, then the canvas's badges. Inside a shadow root :root, html and body match nothing, and
   // @font-face and @property only work at document level: the design is rewritten for
   // that (:root/html -> :host, body -> .sb-body) and those rules are hoisted.
+  // An artboard starts where a page of its own would: the browser's defaults, not what the
+  // canvas's page has around it. A shadow root keeps rules out, not inheritance: the app's theme
+  // (:root{color-scheme:dark}, which the apps write into a page that asks for it, as this one does
+  // for its bar) reached every artboard, and a <button> or <select> the design gave a white
+  // background and no colour drew its text in the dark scheme's ButtonText, white on white; the
+  // page's own text colour and 12px font reached whatever the design left unset. This sheet comes
+  // first in every artboard's root, so what the design says of its own :root, html or body (a
+  // color-scheme of its own too) still wins. A dark artboard (data-theme="dark") starts dark.
+  var ROOT_CSS = ':host{color-scheme:light;color:CanvasText;font:initial}', ROOT_DARK_CSS = ':host{color-scheme:dark}';
   var BASE_CSS =
     ':host{display:block}*,*::before,*::after{box-sizing:border-box}' +
     '.sb-cap{display:flex;gap:8px;align-items:baseline;margin:0 0 10px;font:600 13px/1.3 var(--sb-font,system-ui,sans-serif);color:var(--sb-strong,#a9b1d6)}' +
@@ -456,6 +465,7 @@
   }
   var designEl = document.getElementById('sb-design');
   var designSheet = designEl ? sheet(shadowCSS(designEl.textContent)) : null, baseSheet = sheet(BASE_CSS);
+  var rootSheet = sheet(ROOT_CSS), rootDarkSheet = sheet(ROOT_DARK_CSS);
   if (hoisted) { var hs = document.createElement('style'); hs.textContent = hoisted; document.head.appendChild(hs); }
   // The server sends the SVG definitions the artboards share once (an inert <template>), and
   // each artboard's hidden copy as the list of those it holds (data-sb-refs): they are put back
@@ -486,7 +496,8 @@
     var own = [];
     Array.prototype.forEach.call(ab.querySelectorAll('style'), function (st) { own.push(st.textContent); st.parentNode.removeChild(st); });
     var ownSheet = own.length ? sheet(shadowCSS(own.join('\n'))) : null;
-    sr.adoptedStyleSheets = [designSheet, ownSheet, baseSheet].filter(Boolean);
+    var dark = (ab.getAttribute('data-theme') || '').toLowerCase() === 'dark';
+    sr.adoptedStyleSheets = [rootSheet, dark ? rootDarkSheet : null, designSheet, ownSheet, baseSheet].filter(Boolean);
     var entry = { id: ab.getAttribute('data-artboard'), title: ab.getAttribute('data-title') || ab.getAttribute('data-artboard'), el: ab, frame: null };
     var cap = document.createElement('div'); cap.className = 'sb-cap';
     var ct = document.createElement('span'); ct.textContent = entry.title;
@@ -497,7 +508,7 @@
     if (h > 0) frame.style.minHeight = h + 'px';
     frame.style.setProperty('--sb-vw', w + 'px');
     frame.style.setProperty('--sb-vh', (h > 0 ? h : w <= 480 ? 844 : 900) + 'px');
-    if ((ab.getAttribute('data-theme') || '').toLowerCase() === 'dark') { frame.style.setProperty('--sb-dark', '1'); frame.style.background = '#0b0d12'; }
+    if (dark) { frame.style.setProperty('--sb-dark', '1'); frame.style.background = '#0b0d12'; }
     var body = document.createElement('div'); body.className = 'sb-body';
     // (the hidden copies of the SVG definitions it uses sit in its root after its content, not
     // among it: what the artboard has itself comes first, and a copy is no region)
