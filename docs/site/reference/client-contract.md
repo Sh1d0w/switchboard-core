@@ -330,7 +330,7 @@ The desktop's parser buffers bytes, splits on a blank line (`\n\n`), and reads `
 The first time:
 
 1. `GET /api/v1/last_event` → `{"id": N}`: the newest stored event.
-2. `GET /api/v1/threads`: every chat of every project, each with `pending` (undelivered messages).
+2. `GET /api/v1/threads`: every chat of every project, each with `pending` (messages waiting to start the chat's turn, or in flight: "The agent state", section 4).
 3. Open the stream with `since=N`, so the replay applies on top of the snapshot, in order.
 
 Merging the chat list with what the stream already said: a chat whose local `updated` is newer than the snapshot's keeps the local copy, and the local `unread` flag is kept.
