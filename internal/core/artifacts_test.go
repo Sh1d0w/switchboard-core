@@ -333,14 +333,14 @@ func TestArtifactCanvasIsTheServersWord(t *testing.T) {
 		}
 	}
 	// the user's own edit of a canvas is built again: what it adds outside the artboards is gone
-	page, canvas, refused := UserCanvasPage(strings.Replace(built.Content, "</body>", "<script>window.evil=1</script></body>", 1), built.Content)
+	page, canvas, refused, _ := UserCanvasPage(strings.Replace(built.Content, "</body>", "<script>window.evil=1</script></body>", 1), built.Content)
 	if canvas != 2 || refused != "" || strings.Contains(page, "evil") || !strings.Contains(page, `data-region="A1"`) {
 		t.Errorf("a user's edit of a canvas: canvas %d, evil kept %v", canvas, strings.Contains(page, "evil"))
 	}
-	if _, canvas, refused := UserCanvasPage(strings.Replace(built.Content, ">Hi<", "><script>x()</script><", 1), built.Content); canvas != 0 || !strings.Contains(refused, "artboard A has a <script>") {
+	if _, canvas, refused, _ := UserCanvasPage(strings.Replace(built.Content, ">Hi<", "><script>x()</script><", 1), built.Content); canvas != 0 || !strings.Contains(refused, "artboard A has a <script>") {
 		t.Errorf("an edit the check refuses is saved as it is, but not as a canvas, saying why: %d %q", canvas, refused)
 	}
-	if page, canvas, refused := UserCanvasPage("<p>mine</p>", built.Content); canvas != 0 || page != "<p>mine</p>" || refused != "" {
+	if page, canvas, refused, _ := UserCanvasPage("<p>mine</p>", built.Content); canvas != 0 || page != "<p>mine</p>" || refused != "" {
 		t.Errorf("a plain page the user wrote: %d %q %q", canvas, page, refused)
 	}
 }

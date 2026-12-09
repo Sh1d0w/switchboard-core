@@ -47,7 +47,16 @@
   .spacer { flex: 1 0 4px; }
   #viewport { position: relative; flex: 1; overflow: auto; overscroll-behavior: none; scrollbar-width: none; touch-action: pan-x pan-y; cursor: grab; user-select: none; -webkit-user-select: none; }
   #viewport::-webkit-scrollbar { display: none; }
-  #sbSpace { position: absolute; top: 0; left: 0; width: 1px; height: 1px; pointer-events: none; }
+  /* #sbSpace sizes the scroll area, and carries the dots under the artboards (the script spaces
+     them with the zoom): a canvas that goes on past the artboards. */
+  #sbSpace {
+    position: absolute; top: 0; left: 0; width: 1px; height: 1px; pointer-events: none;
+    background-image: radial-gradient(circle, rgba(128, 138, 170, .22) 1px, transparent 1.6px);
+    background-size: 24px 24px;
+  }
+  @supports (color: color-mix(in srgb, red, blue)) {
+    #sbSpace { background-image: radial-gradient(circle, color-mix(in srgb, var(--sb-text, #c0caf5) 18%, transparent) 1px, transparent 1.6px); }
+  }
   #viewport.panning { cursor: grabbing; }
   #world { position: absolute; top: 0; left: 0; width: max-content; display: flex; flex-direction: column; gap: 56px; padding: 40px; transform-origin: 0 0; }
   /* A pan is the viewport's own scrolling; the artboards are one picture the compositor scales: a
