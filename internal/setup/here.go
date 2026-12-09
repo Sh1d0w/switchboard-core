@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/hostsvc"
+	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
 	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
@@ -71,10 +72,7 @@ func (OSHost) Home() string {
 }
 
 func (o OSHost) ConfigDir() string {
-	if d := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(d) {
-		return d
-	}
-	return filepath.Join(o.Home(), ".config")
+	return osutil.XDGDir(os.Getenv, "XDG_CONFIG_HOME", filepath.Join(o.Home(), ".config"))
 }
 
 func (OSHost) Executable() (string, error) {
@@ -269,7 +267,7 @@ func (e *Engine) runHere(ctx context.Context) error {
 	}
 	body := ServerUnit(url)
 	if old, err := os.ReadFile(unit); err != nil || string(old) != body {
-		if err := writeAtomic(unit, strings.NewReader(body), 0o644); err != nil {
+		if err := osutil.WriteFile(unit, strings.NewReader(body), 0o644); err != nil {
 			return e.fail("install", fmt.Sprintf("Couldn't write %s: %v", UnitName, err), ui.ExitFailed)
 		}
 		replaced = true
@@ -402,7 +400,7 @@ func placeSig(bin string, sig []byte) error {
 	if old, err := os.ReadFile(p); err == nil && bytes.Equal(old, sig) {
 		return nil
 	}
-	return writeAtomic(p, bytes.NewReader(sig), 0o644)
+	return osutil.WriteFile(p, bytes.NewReader(sig), 0o644)
 }
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }

@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 )
 
 // The release cache, shared by `swbctl release fetch`, `self-update`, `server update` and the
@@ -28,12 +30,8 @@ import (
 
 // DefaultCacheDir is the release cache for getenv's XDG_CACHE_HOME and home.
 func DefaultCacheDir(getenv func(string) string) string {
-	cache := getenv("XDG_CACHE_HOME")
-	if !filepath.IsAbs(cache) {
-		h, _ := os.UserHomeDir()
-		cache = filepath.Join(h, ".cache")
-	}
-	return filepath.Join(cache, "switchboard", "releases")
+	h, _ := os.UserHomeDir()
+	return filepath.Join(osutil.XDGDir(getenv, "XDG_CACHE_HOME", filepath.Join(h, ".cache")), "switchboard", "releases")
 }
 
 // Fetcher gets verified release binaries.
@@ -231,7 +229,7 @@ func (f *Fetcher) keepManifest(dir string, manifest, sig []byte) error {
 		if old, err := os.ReadFile(p); err == nil && bytes.Equal(old, b) {
 			continue
 		}
-		tmp, err := writeTemp(dir, "."+name+".*", bytes.NewReader(b), 0o644)
+		tmp, err := osutil.WriteTemp(dir, "."+name+".*", bytes.NewReader(b), 0o644)
 		if err == nil {
 			err = os.Rename(tmp, p)
 		}
@@ -278,7 +276,7 @@ func saveChecked(path string, r io.Reader, a Asset, size int64, progress func(do
 	h := sha256.New()
 	pr := &progressReader{r: io.LimitReader(r, a.Size+1), total: total, report: progress}
 	// not executable, and readable by this user only, until it is known to be the release's
-	tmp, err := writeTemp(filepath.Dir(path), partPattern, io.TeeReader(pr, h), 0o600)
+	tmp, err := osutil.WriteTemp(filepath.Dir(path), partPattern, io.TeeReader(pr, h), 0o600)
 	if err != nil {
 		return err
 	}
@@ -295,7 +293,7 @@ func saveChecked(path string, r io.Reader, a Asset, size int64, progress func(do
 		os.Remove(tmp)
 		return err
 	}
-	syncDir(filepath.Dir(path))
+	osutil.SyncDir(filepath.Dir(path))
 	return nil
 }
 

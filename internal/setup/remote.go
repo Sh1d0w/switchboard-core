@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 )
 
 // RemoteDir is where the setup's files go on the computer being set up (relative to its
@@ -323,47 +325,14 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 
 func (t *tailBuffer) String() string { return strings.TrimSpace(string(t.b)) }
 
-// copyFile copies src to dst through writeAtomic.
+// copyFile copies src to dst through osutil.WriteFile.
 func copyFile(src, dst string, mode os.FileMode) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	return writeAtomic(dst, in, mode)
-}
-
-// writeAtomic writes r to path, never half-written: a fresh temporary file beside it
-// (os.CreateTemp), its mode set, synced, then renamed over path.
-func writeAtomic(path string, r io.Reader, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".new-*")
-	if err != nil {
-		return err
-	}
-	ok := false
-	defer func() {
-		if !ok {
-			tmp.Close()
-			os.Remove(tmp.Name())
-		}
-	}()
-	if _, err := io.Copy(tmp, r); err != nil {
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return err
-	}
-	ok = true
-	return nil
+	return osutil.WriteFile(dst, in, mode)
 }
 
 // lookPathIn finds name in the PATH of env.

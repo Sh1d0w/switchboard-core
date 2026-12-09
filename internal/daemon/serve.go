@@ -25,6 +25,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/api"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/listen"
+	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -34,7 +35,7 @@ import (
 // the same command line (os.Args, so `swbctl serve …` again) and doesn't return.
 func Serve(args []string) error {
 	runDefault := filepath.Join(os.TempDir(), "switchboard-"+strconv.Itoa(os.Getuid()))
-	if x := os.Getenv("XDG_RUNTIME_DIR"); x != "" {
+	if x := osutil.XDGDir(os.Getenv, "XDG_RUNTIME_DIR", ""); x != "" {
 		runDefault = filepath.Join(x, "switchboard")
 	}
 
