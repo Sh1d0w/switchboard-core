@@ -22,6 +22,18 @@ the program accepts, built from `internal/cli` (one file per noun, one registry)
 the default is `http://127.0.0.1:7777`, which is a server on this computer. Every request goes to
 `$SB_ADDR/api/v1/...`.
 
+Provider keys, project secrets and machine tokens travel this way, so `swbctl` sends them only
+where they can't be read on the way, as the machines do: `https://…` (for example through
+`tailscale serve`), or plain `http://` to this computer (`127.0.0.1`, `::1`, `localhost`, or
+an SSH tunnel there) or to the server's mesh address, an IP address in a private, CGNAT or
+unique-local range (`http://100.101.102.103:7777`, `http://10.8.0.1:7777`), which it reaches
+only out of a mesh interface (WireGuard, `tailscale0`, NetBird, ZeroTier, Nebula) that passes
+the same checks as the server's listener, or on this computer's own address. Plain `http://` to
+a name (`http://box:7777`) is refused before anything is sent: use `https://`. It never goes
+through a proxy (`HTTP_PROXY`, `HTTPS_PROXY` are ignored), and doesn't follow a redirect to
+another address. Every address `swbctl setup server` prints (`export SB_ADDR=…`) is one of
+these.
+
 ```sh
 # a server on this computer (the default)
 swbctl project list

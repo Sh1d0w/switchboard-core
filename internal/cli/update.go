@@ -389,7 +389,7 @@ func (c *countingReader) Read(b []byte) (int, error) {
 
 // waitForVersion polls /health once a second until the server answers as version.
 func waitForVersion(ctx context.Context, version string) error {
-	c := &http.Client{Timeout: 5 * time.Second}
+	c := serverClient(5 * time.Second)
 	deadline := time.Now().Add(serverWait)
 	last := ""
 	for time.Now().Before(deadline) {

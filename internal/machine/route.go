@@ -1,10 +1,8 @@
 package machine
 
 import (
-	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -13,40 +11,15 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/listen"
 )
 
-// serverTransport carries everything to the control plane. Plain http to anything but
-// loopback (a mesh address) leaves only through a mesh interface: before every connection the
-// route to the server must go out of a WireGuard or tun/tap device that passes listen.Check
-// (no LAN card, no bridge, no default route), and the socket is bound to it. While the mesh
-// is down, or when a LAN uses the same range, nothing is sent: the token, chats' secrets and
-// the self-update binary would otherwise go to whoever answers for that address.
+// serverTransport carries everything to the control plane (listen.ServerTransport): never through
+// a proxy, and plain http to anything but loopback (a mesh address) only out of a mesh interface:
+// before every connection the route to the server must go out of a WireGuard or tun/tap device
+// that passes listen.Check (no LAN card, no bridge, no default route), and the socket is bound to
+// it. While the mesh is down, or when a LAN uses the same range, nothing is sent: the token,
+// chats' secrets and the self-update binary would otherwise go to whoever answers for that
+// address.
 func serverTransport(server string) *http.Transport {
-	tr := &http.Transport{Proxy: nil, IdleConnTimeout: 90 * time.Second}
-	u, err := url.Parse(server)
-	if err != nil || u.Scheme != "http" {
-		return tr
-	}
-	ip, err := netip.ParseAddr(u.Hostname())
-	if err != nil || ip.Unmap().IsLoopback() {
-		return tr // (a name over http never passes secureServer; loopback: an SSH tunnel)
-	}
-	want := net.JoinHostPort(ip.String(), u.Port())
-	if u.Port() == "" {
-		want = net.JoinHostPort(ip.String(), "80")
-	}
-	d := net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if a, err := netip.ParseAddrPort(addr); err != nil || a.String() != netip.MustParseAddrPort(want).String() {
-			return nil, fmt.Errorf("refusing plain http to %s: only the control plane's mesh address %s", addr, want)
-		}
-		ifc, err := listen.MeshRoute(ip)
-		if err != nil {
-			return nil, err
-		}
-		bd := d
-		bd.Control = listen.BindToIndex(ifc.Index)
-		return bd.DialContext(ctx, network, addr)
-	}
-	return tr
+	return listen.ServerTransport(&http.Transport{IdleConnTimeout: 90 * time.Second}, server)
 }
 
 // CheckServer (swbctl machine check): can this computer reach the control plane at
