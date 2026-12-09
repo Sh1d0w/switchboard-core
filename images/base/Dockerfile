@@ -78,6 +78,21 @@ RUN apt-get update \
       fonts-league-spartan fonts-comfortaa fonts-jetbrains-mono fonts-courier-prime fonts-noto-color-emoji \
  && fc-cache -f \
  && rm -rf /var/lib/apt/lists/*
+# Documents (the `documents` skill and runner/bin/sbdoc: PDF, Word and PowerPoint files read,
+# changed, made, and drawn page by page before they're sent), in a layer of their own, after the
+# others: LibreOffice without its UI, Writer and Impress only (it lays out .docx/.pptx/.odt/.odp
+# and converts them; no Calc, Base or Java), poppler-utils (pdftotext, pdftoppm, pdfinfo,
+# pdfimages), qpdf (merge, split, rotate, decrypt, repair), python-docx, pypdf and lxml from
+# Debian for scripted edits (python-pptx isn't packaged by Debian: sbdoc writes decks itself), and
+# Carlito and Caladea, metric-compatible with Calibri and Cambria (Office's default fonts): without
+# them a document's lines and pages break elsewhere than in Office. About 360 MB on disk,
+# 105 MB to download (the Debian index's sizes).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libreoffice-writer-nogui libreoffice-impress-nogui poppler-utils qpdf \
+      python3-docx python3-pypdf python3-lxml fonts-crosextra-carlito fonts-crosextra-caladea \
+ && soffice --version \
+ && rm -rf /var/lib/apt/lists/*
 
 COPY --from=opencode /out/opencode /usr/local/bin/opencode
 
