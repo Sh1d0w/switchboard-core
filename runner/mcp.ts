@@ -94,6 +94,11 @@ async function handle(msg: any) {
           const r = await motion(args, async () => Number((await ctl("GET", "/pending", undefined, AbortSignal.timeout(3000))).json?.n ?? 0) > 0);
           return withImage(id, r);
         }
+        if (name === "graphic") {
+          // answered here, in the container (graphic/tool.ts)
+          const { graphic } = await import("./graphic/tool.ts");
+          return withImage(id, await graphic(args));
+        }
         let fromFile = ""; // (the file an artifact was saved from)
         if ((name === "artifact_create" || name === "artifact_update") && typeof args.file === "string" && args.file.trim()) {
           // a long page from a file: its text is the content (a model need not copy it into the call)

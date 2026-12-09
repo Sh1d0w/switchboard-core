@@ -1,0 +1,115 @@
+package runner
+
+import (
+	"encoding/json"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// switchboard_graphic (graphic/): a two-page source with a screen in a phone draws two PNGs at
+// their sizes (a store screenshot and a feature graphic) and a sheet, with no problems; a title
+// too long, a picture that isn't there, a page of too many blocks are reported; a path outside
+// the workspace, a bad name and an empty source are refused.
+// In the chat image (Chromium); elsewhere it skips.
+func TestGraphic(t *testing.T) {
+	if _, err := os.Stat("/.dockerenv"); err != nil && os.Getenv("SB_TEST_RECORD") == "" {
+		t.Skip("runs in a container (the chat image) or with SB_TEST_RECORD=1")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	if _, err := exec.LookPath("chromium"); err != nil {
+		t.Skip("chromium is not installed (it is in the chat image)")
+	}
+	work := t.TempDir()
+	cmd := exec.Command(node, "--input-type=module", "-e", graphicScript)
+	cmd.Dir = "."
+	cmd.Env = append(os.Environ(), "SB_WORK_DIR="+work, "HOME="+work)
+	b, err := cmd.CombinedOutput()
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	type res struct {
+		Text    string
+		IsError bool
+		Image   string
+	}
+	var out map[string]res
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &out); err != nil {
+		t.Fatalf("node: %v\n%s", err, b)
+	}
+	good := out["good"]
+	if good.IsError || !strings.Contains(good.Text, "Drew 2 pages") || strings.Count(good.Text, "no problems found") != 2 {
+		t.Fatalf("the good graphic: %+v", good)
+	}
+	if good.Image == "" {
+		t.Error("the good graphic has no sheet")
+	}
+	for f, size := range map[string][2]int{"good-1.png": {1080, 1920}, "good-2.png": {1024, 500}} {
+		r, err := os.Open(filepath.Join(work, ".scratch", "graphics", "good", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := png.DecodeConfig(r)
+		r.Close()
+		if err != nil || c.Width != size[0] || c.Height != size[1] {
+			t.Errorf("%s: %dx%d (%v), want %dx%d", f, c.Width, c.Height, err, size[0], size[1])
+		}
+	}
+	if _, err := os.Stat(filepath.Join(work, ".scratch", "graphics", "good", "graphic.txt")); err != nil {
+		t.Error("the source isn't saved: ", err)
+	}
+	for k, want := range map[string]string{
+		"long":    "the title takes more than",
+		"missing": "nope.png: no such file",
+		"crowded": "the blocks",
+	} {
+		if r := out[k]; r.IsError || !strings.Contains(r.Text, want) {
+			t.Errorf("%s: want a problem %q, got %+v", k, want, r)
+		}
+	}
+	for k, want := range map[string]string{
+		"outside": "isn't in your workspace",
+		"name":    "give the graphic a name",
+		"empty":   "nothing to draw",
+	} {
+		if r := out[k]; !r.IsError || !strings.Contains(r.Text, want) {
+			t.Errorf("%s: want the error %q, got %+v", k, want, r)
+		}
+	}
+}
+
+const graphicScript = `
+import { graphic } from "./graphic/tool.ts";
+import fs from "node:fs";
+const w = process.env.SB_WORK_DIR;
+// a phone screen: 1080x2340, a few coloured bands (a PNG, written by hand: no image library)
+import zlib from "node:zlib";
+function png(file, W, H) {
+  const row = (y) => { const r = Buffer.alloc(1 + W * 3); for (let x = 0; x < W; x++) { const b = Math.floor(y / (H / 6)); r[1 + x * 3] = 40 + b * 30; r[2 + x * 3] = 60; r[3 + x * 3] = 200 - b * 20; } return r; };
+  const raw = Buffer.concat(Array.from({ length: H }, (_, y) => row(y)));
+  const crc = (buf) => { let c, t = []; for (let n = 0; n < 256; n++) { c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } let x = 0xffffffff; for (const b of buf) x = t[(x ^ b) & 255] ^ (x >>> 8); return (x ^ 0xffffffff) >>> 0; };
+  const chunk = (type, data) => { const l = Buffer.alloc(4); l.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([l, td, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8; ihdr[9] = 2;
+  fs.writeFileSync(file, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]));
+}
+png(w + "/screen.png", 1080, 2340);
+const out = {};
+const keep = (r) => ({ text: r.text, isError: r.isError, image: r.image || "" });
+out.good = keep(await graphic({ name: "good", content: [
+  "size: phone", "theme: midnight", "brand: Acme", "kicker: Plans the work",
+  "# It plans the work and **starts the agents**.", "One message; it splits the job.",
+  "image: /work/screen.png", "note: top-right | Two PRs opened", "note: bottom-left | Any model",
+  "---", "size: feature", "# The same team, **in your pocket**.", "Chats and approvals on your phone.", "badges: Self-hosted · No accounts", "image: /work/screen.png",
+].join("\n") }));
+out.long = keep(await graphic({ name: "long", content: "# " + "A very long headline that goes on and on about everything the product can do ".repeat(4) + "\nimage: /work/screen.png" }));
+out.missing = keep(await graphic({ name: "missing", content: "# Hello\nimage: /work/nope.png" }));
+out.crowded = keep(await graphic({ name: "crowded", content: "size: feature\n# Many\n` + "```" + `steps\n" + Array.from({ length: 14 }, (_, i) => "Step number " + i + " | a detail that is long enough to wrap | you").join("\n") + "\n` + "```" + `" }));
+out.outside = keep(await graphic({ name: "outside", file: "/etc/passwd" }));
+out.name = keep(await graphic({ name: "../x", content: "# Hi" }));
+out.empty = keep(await graphic({ name: "empty", content: "size: phone\ntheme: ocean" }));
+console.log(JSON.stringify(out));
+`

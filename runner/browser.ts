@@ -278,10 +278,10 @@ export class Page {
     return sleep(ms);
   }
 
-  /** A PNG of the page as it is now. fullPage: all of it, past the bottom of the window. */
-  async screenshot(file: string, opts: { fullPage?: boolean } = {}) {
-    let clip: Record<string, number> | undefined;
-    if (opts.fullPage) {
+  /** A PNG of the page as it is now. fullPage: all of it, past the bottom of the window; clip: that part of it. */
+  async screenshot(file: string, opts: { fullPage?: boolean; clip?: { x: number; y: number; width: number; height: number } } = {}) {
+    let clip: Record<string, number> | undefined = opts.clip ? { ...opts.clip, scale: 1 } : undefined;
+    if (opts.fullPage && !clip) {
       // (the whole document: captureBeyondViewport alone still takes the window's size)
       const m = await this.cdp.send("Page.getLayoutMetrics");
       const c = m.cssContentSize ?? m.contentSize;
