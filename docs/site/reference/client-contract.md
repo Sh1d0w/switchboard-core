@@ -892,6 +892,33 @@ A device that can't listen on loopback (Android in phase 1, `swbctl`, a browser 
 <!-- source: internal/core/tools.go (gitAction, resolveApproval); Sh1d0w/switchboard:src/StagedDiff.qml; Sh1d0w/switchboard:src/ChangedFileList.qml; Sh1d0w/switchboard:src/DiffView.qml (reviewable); Sh1d0w/switchboard:src/backend.cpp (approvalDiff, checkStagedDiff) -->
 
 
+### Notifications
+
+What the app tells the user outside its window while it runs (feature NOTIF-005; the user's page is [Get notified](../how-to/notifications.md)). It is all client-side: the same `GET /inbox` and stream events as above, no server setting.
+
+- **Settings** (kept on the device): the mode, `off`, `sound` (the chime alone) or `both` (a notification and the chime), default `both`; **Needs you** (default on) and **Agent finished** (default off). Desktop: Settings → Notifications, keys `notifications/mode`, `notifications/needsYou`, `notifications/finished`. **Test notification** does what the mode says: a notification "Notifications work" / "This is how agents reach you when they need you." and the chime.
+- **Needs you comes from the inbox, by item id**, never from single events. Every inbox load is compared with the ids seen before. A new id is told once for the life of the app, so reloads and reconnects tell nothing again. The first load after the app starts is taken as it is (nothing told). An id that left the inbox leaves what's shown. Every `kind` counts.
+- **Not the chat in front:** an item whose `thread_id` is the chat open in the window, while the window is focused (not the Dashboard), is never told. Opening a chat in the focused window takes back what was told about it.
+- **Bursts:** new items wait about a second and are told together. One item gets its own notification; several get "N things need you" (the first three titles, one a line, then "and N more"). A notification still on screen takes new items in (desktop: `replaces_id`). It changes as items are answered, and closes when none is left. The chime plays at most once in 2 s and never over itself.
+- **Words** (title, then text). The chat is the chat's `title` (else its `role`); the text is the project's name, " · ", then the detail, without the project when the chat is named after it (the main chat). The detail is shown on one line, cut at 280 characters with "…".
+  - `question`: "<chat> asks", the question.
+  - `push_branch`: "<chat> wants to push", "Push <chat_branch> of <repo>[ as <branch>]".
+  - `open_pull_request`: "<chat> wants to open a pull request", "“<title>” from <chat_branch> in <repo>".
+  - `tool`: "<chat> wants to run a command" (`execute`), "…to edit a file" (`edit`) or "…to use a tool", then `detail` (else `title`).
+  - `mcp_call`: "<chat> wants to use <server_name>", then `title` (else `tool`). It is urgent when `destructive` is `"1"`.
+  - `skill_save` / `skill_import` / `skill_delete`: "<chat> wants to save / install / delete a skill", then the name.
+  - `automation_save`: "<chat> wants to save an automation" ("…to change an automation" for `op` `edit`).
+  - `bootstrap_save`: "<chat> wants to change the bootstrap script".
+  - Automation notices: "Automation couldn't start: <name>" (the error), or "Automations paused after a restore".
+  - `mcp_auth`: "<server_name> needs you to sign in again" (the reason).
+  - Anything else: "<chat> needs your approval" (an approval) or "<chat> needs you". With no chat, "An agent".
+- **Agent finished:** a `run_finished` event (not `compact`) of a chat without a `parent_id`, newer than the last one taken (a replay isn't news), and not the chat in front. It is checked again when told. It is skipped when the chat has an inbox item, when one of its agents (not archived) is `running` or `starting`, or when its `run_started` came meanwhile. "<chat> finished", then the project and the chat's latest `assistant_text` on one line (else "Waiting for you"). Several: "N chats finished". These notifications don't stay on screen.
+- **A click** brings the app to the front. One item opens its place, as the inbox's own link does: its chat; a sign-in opens its settings; an automation's notice opens the automation. Several open Needs you, and a finished chat opens that chat (the latest, for several). Desktop: the notification's `default` action, offered when the service has `actions`. Before activating the window, the app hands the service's `ActivationToken` to the toolkit (Qt: `XDG_ACTIVATION_TOKEN`) for Wayland's xdg-activation.
+- **Desktop service:** `org.freedesktop.Notifications` on the session bus, every call asynchronous. Hints: `urgency` (byte), `desktop-entry` `switchboard`, `sender-pid` (int64), `suppress-sound` (the app plays its own chime), `omarchy-sticky` for Needs you (the Omarchy shell keeps it on screen without a critical's alarm), and `image-path` when the icon isn't installed. Agent text in the body is escaped when the service reads `body-markup`. With no bus, or nothing answering `GetCapabilities`, `both` plays only the chime and Settings says "No notification service answers on this desktop, so only the sound plays." A service that starts, restarts or quits later is noticed (its notifications are taken as closed).
+- **The chime** is made by the app: two soft bell notes, G5 then C6, 0.7 s, a 16-bit mono 44.1 kHz WAV at −6 dBFS, played at volume 0.7 under the system volume, on the current output.
+
+<!-- source: Sh1d0w/switchboard:src/notifier.h, Sh1d0w/switchboard:src/notifier.cpp (DBusNotifications::notifyArgs, probe; Chime::wav; Notifier::describe, inboxChanged, streamEvent, stillDone, flush, showNeeds, showDone, seen, chime, test, raise, clicked), Sh1d0w/switchboard:src/soundchime.cpp, Sh1d0w/switchboard:src/NotificationsPane.qml, Sh1d0w/switchboard:src/Main.qml (Connections on notifier) -->
+
 ### Ask cards
 
 A question's `ask` is `{kind, options, allow_other}`:

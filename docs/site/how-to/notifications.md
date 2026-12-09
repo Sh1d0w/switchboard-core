@@ -1,0 +1,104 @@
+---
+title: Get notified
+description: Desktop and Android notifications, with a chime, when agents need you or a chat finishes; what's told, what isn't, and how a click brings you back.
+sidebar_position: 13
+tags: [how-to, notifications, desktop, android, needs-you]
+---
+
+# Get notified
+
+Agents carry on with other work while a question or an approval waits for you, but the
+waiting step stays blocked until you answer. While the app runs, it can tell you right
+away, even when its window is in the background or you're looking at another chat. It shows
+a desktop notification with a short chime, plays the chime alone, or stays quiet.
+
+## Choose how you're told
+
+**Settings → Notifications** (in the **Agents** group) has one choice and two switches:
+
+| Setting | What it does | Default |
+|---|---|---|
+| **Notifications** | **Off**: nothing. **Sound only**: the chime, no notification. **Sound and notification**: a notification and the chime. | Sound and notification |
+| **Needs you** | Questions and approvals from your agents, sign-ins to connected tools, and automations that couldn't start: everything in **Needs you** (Ctrl+I). | On |
+| **Agent finished** | A chat you started finished its turn, and none of its agents is still working. | Off |
+
+**Test notification** shows one ("Notifications work") and plays the chime, as the mode says.
+The choices are kept on this computer (or this phone), not on the server: each device has
+its own.
+
+**Agent finished** is off by default because a coordinator ends many turns while its
+agents work. It skips a chat whose agents are still working, so you hear when the whole
+job is done. A chat that asks you something is told under **Needs you** instead.
+
+## What a notification says
+
+The title says who wants what, and the text gives the project and the detail:
+
+| Inbox item | Title | Text |
+|---|---|---|
+| A question | "Fix login asks" | "QualiBooth · Which database should I use?" |
+| A push | "Fix login wants to push" | "QualiBooth · Push sb/fix-login of portal as main" |
+| A pull request | "Fix login wants to open a pull request" | "QualiBooth · "Fix the login form" from sb/fix-login in portal" |
+| A command or file edit (ask mode) | "Fix login wants to run a command" (or "…to edit a file") | the command or the file |
+| A connected tool call | "Fix login wants to use Jira" | the tool's title |
+| A sign-in | "Jira needs you to sign in again" | the reason |
+| An automation | "Automation couldn't start: Nightly report" | the error |
+| A finished chat | "Search ideas finished" | the chat's last answer, on one line |
+
+A project's main chat is named after the project, so its text doesn't repeat the name.
+A connected tool call marked destructive is an urgent notification; everything else is
+normal.
+
+## When you're told, and when not
+
+- **Once per item.** Each item is told once. A reload or a reconnect (after a sleep, or a
+  server restart) doesn't tell it again. Whatever was already waiting when the app started
+  isn't told: the "needs you" count in the sidebar shows it.
+- **One notification for a burst.** Several items that arrive within about a second make
+  one notification ("3 things need you") with one chime. A notification still on screen
+  takes later items in, and the chime never plays over itself.
+- **Answered elsewhere.** When you answer an item (in the app, in another app, with
+  `swbctl`), it leaves the notification. The notification goes when nothing in it is still
+  waiting.
+- **Not about what you're looking at.** Nothing is told about the chat open in front of
+  you while the window is focused: its card is right there. Opening a chat takes back what
+  was told about it. The Dashboard doesn't count as looking at a chat.
+- **Only while the app runs.** Nothing is told while the app is closed. On Android, the app
+  keeps listening for 15 minutes after it goes to the background. Push from the server
+  isn't built yet (NOTIF-004).
+
+## Click to go there
+
+Clicking a notification brings Switchboard to the front:
+
+- one question or approval opens its chat, where its card is;
+- a sign-in opens Settings → Connections (or the project's settings for a project's own tool);
+- an automation's notice opens the automation;
+- several items open **Needs you**;
+- a finished chat opens that chat.
+
+On Wayland, the app asks the compositor for focus with the activation token the
+notification service sends with the click, when it sends one. On Omarchy (Hyprland), the
+Omarchy shell's notifications focus the window that answers a click.
+
+## On the desktop
+
+The desktop app sends notifications to the desktop's notification service over D-Bus
+(`org.freedesktop.Notifications`): the Omarchy shell, mako, GNOME and KDE all speak it. With
+no session bus, or no notification service, **Sound and notification** plays the chime
+alone. Settings then says "No notification service answers on this desktop, so only the
+sound plays." The app notices a service that starts later.
+
+The chime is a short, soft two-note bell that the app makes itself. It plays on your
+current sound output, under the system volume. Needs you notifications on Omarchy stay on
+screen until you've seen them.
+
+## On Android
+
+The Android app has the same settings in **Settings → Notifications**. It posts notifications
+through Android's notification channels "Needs you" and "Agent finished", so Android's own
+settings can change each channel's sound or turn it off. Choosing **Sound and notification**
+on Android 13 or later asks for permission to post notifications. When that permission is
+denied, Settings says so and links to Android's settings.
+
+<!-- source: Sh1d0w/switchboard:src/notifier.cpp (Notifier::describe, inboxChanged, streamEvent, stillDone, flush, seen, chime, raise; DBusNotifications), Sh1d0w/switchboard:src/soundchime.cpp, Sh1d0w/switchboard:src/NotificationsPane.qml, Sh1d0w/switchboard:src/Main.qml (Connections on notifier), Sh1d0w/switchboard:src/InboxPopup.qml (openItem); switchboard-android app/src/main/java/app/switchboard/SwitchboardApp.kt -->
