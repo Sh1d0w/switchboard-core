@@ -173,7 +173,8 @@ export async function loadNotes(file: string, page: number): Promise<{ p: Projec
       const mid = n.to !== null ? (n.at + n.to) / 2 : n.at;
       await ffmpeg(["-ss", String(Math.max(0, mid)), "-i", v.review, "-frames:v", "1", "-vf", `scale=${W}:${H},ass=filename=${ass}`, "-update", "1", png], "drawing a note's frame");
       fs.rmSync(ass, { force: true });
-      tiles.push({ png, label: `N${n.n} ${clock(n.at)}` });
+      // (a range shows its middle: the label says that time, not the range's start)
+      tiles.push({ png, label: n.to !== null ? `N${n.n} ${clock(mid)} (${clock(n.at)}–${clock(n.to)})` : `N${n.n} ${clock(n.at)}` });
     }
     image = await sheet(tiles, path.join(tmp, `notes-${pg}.png`));
     for (const t of tiles) fs.rmSync(t.png, { force: true });

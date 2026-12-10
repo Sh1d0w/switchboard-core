@@ -311,6 +311,22 @@ test("speech: words moved off silences onto the side their sound is on; uncovere
   assert.ok(ph[1].flags.includes("retake-of 0"));
 });
 
+test("refs: phrases with for run from where the phrase starts, that long", async () => {
+  const { speechFile } = await import("../transcript.ts");
+  const p = proj();
+  p.sources[0].speech = "done";
+  const f = speechFile(p, p.sources[0]);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  const words = [{ w: "WikiMeet", s: 10, e: 10.5 }, { w: "India", s: 10.5, e: 10.8 }];
+  fs.writeFileSync(f, JSON.stringify({ lang: "en", model: "t", secs: 1, dur: 60, words, phrases: [{ s: 10, e: 10.8, text: "WikiMeet India", words, flags: [] }], floor: -60, speech: -30 }));
+  const c = ctxOf(p);
+  const [a, b] = rangeOf(c, { phrases: "P001.w2" });
+  assert.ok(b - a < 0.6, `the word alone: ${a}–${b}`);
+  const [a2, b2] = rangeOf(c, { phrases: "P001.w2", for: 2.6 });
+  assert.ok(Math.abs(a2 - a) < 1e-6 && Math.abs(b2 - a2 - 2.6) < 0.05, `with for: ${a2}–${b2}`);
+  await throwsText(async () => rangeOf(c, { phrases: "P001", for: 0 }), /for must be/);
+});
+
 test("tracking: an expression that is the track's straight lines, holding its ends", async () => {
   const { trackExpr, trackAt } = await import("../track.ts");
   const keys = [{ t: 0, v: 0.2 }, { t: 1, v: 0.4 }, { t: 2, v: 0.4 }];

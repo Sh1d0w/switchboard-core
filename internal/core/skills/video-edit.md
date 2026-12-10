@@ -127,7 +127,7 @@ with taste:
 | "cut the start / the end" | `trim` (`start`, `end`: the times the video should begin and stop) |
 | "add subtitles" | `captions` (`mode`: `burn`, `file`, `both`, `off`; `style`: `clean`, `bold`, `keywords`) |
 | "a caption where nobody speaks" | `caption-add` (`from`, `to`, `text`) |
-| "change the subtitle" | `caption-text` (`phrase`, `text`); a misheard name everywhere: `caption-replace` |
+| "change the subtitle" | `caption-text` (`phrase`, `text`); a misheard name everywhere: `caption-replace` (`find`, `replace`) |
 | "subtitles in Spanish" | `caption-translate` with `lang` (`"es"`) and `lines`: `[{"id":"P001","text":"…"}, …]`, every phrase's line (you translate; the tool times them) |
 | "remove this part" | `cut` (`from`/`to` or `phrases`: the edges snap to the sound) |
 | "make it shorter / a 30 s version" | `keep` the strongest phrases, in order, to the length asked |
