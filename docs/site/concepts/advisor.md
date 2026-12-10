@@ -76,7 +76,10 @@ agent's own account of things, because a stuck agent tends to misread its situat
    runner reads them inside the chat's container with each consultation, and for a loop
    consultation sends them after the chat's next step (the advisor waits up to 30 seconds,
    then goes without).
-8. **The earlier advice** in that chat. The steps listed in item 5 are then only those after it.
+8. **The earlier advice** in that chat. The steps listed in item 5 are then only those after it;
+   the tool calls before it come first, by name with what they were on (a read's path, a
+   command, an id; never a write's content), a repeated call once with its count, so the
+   advisor can tell what the agent had already done.
 9. **What it works with**: an agent's rules as its prompt states them, and its Switchboard
    tools, one line each, so the advice fits what it can and may do (for instance, a screenshot
    goes in a pull request with `upload_image`, never committed).
@@ -84,11 +87,18 @@ agent's own account of things, because a stuck agent tends to misread its situat
 
 Each part has a size budget. Long parts keep their beginning and their end.
 
+Tool outputs are excerpts twice over: the chat's record keeps 4000 characters of each (its start
+and its end), and the brief less of most. The agent got every output whole, so each cut is marked
+as the advisor's view ("…(16260 characters not shown to you; the agent got them)…") and the
+advisor is told a cut is never a sign the agent missed something. Without that, an unexplained
+cut read as a file the agent hadn't finished, and the advisor kept telling the agent to read a
+spec it had read.
+
 The advisor can't run tools or read files: an agent quotes the code it needs. Project secrets are
 masked (`•••`) in the brief, before anything is cut to size, and in the answer. The call may run
 for up to 200 seconds (a reasoning model thinks first).
 
-<!-- source: internal/core/advisor.go (advisorBrief, recentSteps, userMessages, helperTask), runner/git.ts (workspaceChanges), runner/mcp.ts -->
+<!-- source: internal/core/advisor.go (advisorBrief, recentSteps, callsBefore, excerpt, userMessages, helperTask), runner/toolcall.ts (recordOutput), runner/git.ts (workspaceChanges), runner/mcp.ts -->
 
 ## What happens with the answer
 

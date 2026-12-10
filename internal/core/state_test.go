@@ -568,7 +568,7 @@ func TestAdvisorRunLineOnlyOnReports(t *testing.T) {
 		"run_line": "After the last file change (step 1 of 1): ran `make` (exit 0)."}, false)
 	e.Emit(lead.ProjectID, lead.ID, "agent_message", map[string]string{"from": "h1", "to": lead.ID, "kind": "report", "text": "Fixed.",
 		"run_line": "After the last file change (step 3 of 4): ran `go test ./...` (exit 0)."}, false)
-	steps, _ := e.recentSteps(lead, 20000)
+	_, steps, _ := e.recentSteps(lead, 20000)
 	if strings.Contains(steps, "ran `make`") || !strings.Contains(steps, "[run line: After the last file change (step 3 of 4)") {
 		t.Errorf("the advisor reads:\n%s", steps)
 	}

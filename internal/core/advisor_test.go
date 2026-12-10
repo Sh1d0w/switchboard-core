@@ -378,3 +378,69 @@ func TestAdvisorSeesSuccessfulOutput(t *testing.T) {
 		}
 	}
 }
+
+// The record keeps an excerpt of each tool output (the runner's "…(N more chars)"), the agent
+// got the whole: the advisor reads such cuts as its own view, never as a read the agent didn't
+// finish (it told an agent three rounds running to read a spec the agent had read). And
+// after an advice, the calls before it stay in the brief by name, so "I read it above" can
+// be checked.
+func TestAdvisorExcerptsAreNotTheAgentsView(t *testing.T) {
+	a := newAdvisorSetup(t)
+	_ = a.e.SetAdvisorModel(a.advisor)
+	h, _ := a.e.st.Thread(a.helper.ID)
+	spec := "<section data-label=\"A\">" + strings.Repeat("spec ", 790) + "\n…(16260 more chars)" // (an old runner's record)
+	a.e.Emit(a.p.ID, h.ID, "tool_call", map[string]any{"title": "switchboard_artifact_read", "input": `{"id":"ar_spec"}`,
+		"status": "completed", "output": spec}, false)
+	a.e.Emit(a.p.ID, h.ID, "tool_call", map[string]any{"title": "go test ./...", "status": "failed",
+		"output": "=== RUN TestA\n" + strings.Repeat("ok line\n", 400) + "\n…(9000 more chars)…\n" + strings.Repeat("log\n", 100) + "--- FAIL: TestZ (0.01s)\nFAIL"}, false)
+	for i := 0; i < 3; i++ {
+		a.e.Emit(a.p.ID, h.ID, "tool_call", map[string]any{"title": "read", "input": `{"filePath":"/work/app/main.go"}`, "status": "completed",
+			"output": strings.Repeat("A", 3000) + "\n…(18000 more chars)…\n" + strings.Repeat("Z", 1000)}, false)
+	}
+	a.e.Emit(a.p.ID, h.ID, "tool_call", map[string]any{"title": "write", "input": `{"content":"SECRET-ISH BODY","filePath":"/work/app/x.go"}`, "status": "completed", "output": "Wrote x.go"}, false)
+	rt := &threadRT{id: h.ID, ch: make(chan struct{})}
+	brief := func() (string, string) {
+		t.Helper()
+		if _, err := a.e.callTool(context.Background(), rt, h, "advise", json.RawMessage(`{"situation":"plan","question":"ok?"}`)); err != nil {
+			t.Fatal(err)
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		msgs := a.sent[len(a.sent)-1]["messages"].([]any)
+		return msgs[0].(map[string]any)["content"].(string), msgs[1].(map[string]any)["content"].(string)
+	}
+	sys, b := brief()
+	if !strings.Contains(sys, `"not shown to you" is never a sign the agent missed it`) {
+		t.Errorf("the advisor isn't told the record's outputs are excerpts: %s", sys)
+	}
+	if strings.Contains(b, "more chars") {
+		t.Errorf("a record's cut reaches the advisor unexplained: %s", b)
+	}
+	if !strings.Contains(b, "16260 characters not shown to you; the agent got them") {
+		t.Errorf("the record's cut isn't marked as the advisor's view: %s", b)
+	}
+	if !strings.Contains(b, "--- FAIL: TestZ") || !strings.Contains(b, "9000 characters not shown to you") {
+		t.Errorf("a failed call's end (its error) or its cut is missing: %s", b)
+	}
+	if !strings.Contains(b, "20500 characters not shown to you") {
+		t.Errorf("a record's cut inside the brief's own isn't counted: %s", b)
+	}
+	if strings.Contains(b, "steps before your earlier advice") {
+		t.Error("a first consultation has no earlier advice to list steps before")
+	}
+
+	a.e.Emit(a.p.ID, h.ID, "tool_call", map[string]any{"title": "write", "input": `{"path":"notes.md"}`, "status": "completed", "output": "Wrote notes.md"}, false)
+	_, b = brief()
+	before := b[strings.Index(b, "## Its steps before your earlier advice"):]
+	before = before[:strings.Index(before, "## Its recent steps")]
+	if !strings.Contains(before, "- switchboard_artifact_read ar_spec\n") || !strings.Contains(before, "- go test ./... (failed)\n") ||
+		!strings.Contains(before, "- read /work/app/main.go (×3)\n") || !strings.Contains(before, "- write /work/app/x.go") {
+		t.Errorf("the calls before the advice aren't named: %s", before)
+	}
+	if strings.Contains(before, "spec spec") || strings.Contains(before, "advise") || strings.Contains(before, "SECRET-ISH") {
+		t.Errorf("the calls before the advice carry their output, or the consultation itself: %s", before)
+	}
+	if !strings.Contains(b, "ran: write") {
+		t.Errorf("the step after the advice is missing: %s", b)
+	}
+}

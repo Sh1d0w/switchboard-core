@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -266,6 +267,7 @@ func (e *Engine) consult(ctx context.Context, rt *threadRT, t *store.Thread, raw
 const advisorSystem = `You are the advisor to a software agent working in a project for its user. The agent consults you for a second opinion at a key moment: right after writing its plan, when it's stuck, or because the user asked.
 
 You get the agent's task, the user's messages, its todo list, its recent steps (with errors, and the output of the latest ones), its latest reasoning, its workspace's uncommitted changes, your earlier advice, the tools it has and the rules it works under, and its question. You cannot run tools or read files: work from what's given, and say what the agent should check when something you need is missing. Don't assert what the record doesn't show: when your diagnosis rests on code or output you haven't seen, say so and tell the agent how to check it.
+Every tool output in the record is an excerpt kept for you: the agent got the whole output, so a part "not shown to you" is never a sign the agent missed it (only the output's own words, such as a tool saying it cut the file, show that). The steps before your earlier advice appear by name only: the agent took them, with their whole outputs.
 
 Answer the agent directly:
 - Verdict first, in one or two sentences: go ahead, change course, or stop and ask the user.
@@ -279,6 +281,7 @@ const (
 	briefTask      = 12000
 	briefUser      = 8000
 	briefSteps     = 24000
+	briefBefore    = 5000
 	briefWorkspace = 16000
 	briefAdvice    = 4000
 	briefAgent     = 16000
@@ -335,11 +338,12 @@ func (e *Engine) advisorBrief(t *store.Thread, situation, question, plan, extra,
 			section("Its todo list", strings.Join(lines, "\n"))
 		}
 	}
-	steps, lastAdvice := e.recentSteps(t, briefSteps)
+	before, steps, lastAdvice := e.recentSteps(t, briefSteps)
+	section("Its steps before your earlier advice (names only; it read their whole outputs)", before)
 	section("Its recent steps (oldest first)", steps)
 	section("Its latest reasoning (its own account, possibly wrong: check it against the steps)", clipKeep(e.latestReasoning(t), briefReasoning))
 	section("Its workspace: uncommitted changes", clipKeep(workspace, briefWorkspace))
-	section("Your earlier advice in this chat (the steps above came after it)", clipKeep(lastAdvice, briefAdvice))
+	section("Your earlier advice in this chat (the recent steps above came after it)", clipKeep(lastAdvice, briefAdvice))
 	section("What it works with: its tools and Switchboard's rules for it", e.agentKit(t, briefKit))
 	agent := "Situation: " + situation + "\n\nQuestion: " + question
 	if strings.TrimSpace(plan) != "" {
@@ -361,6 +365,69 @@ func clipKeep(s string, n int) string {
 	}
 	head, tail := n*2/3, n/3
 	return string(r[:head]) + fmt.Sprintf("\n…(%d characters left out)…\n", len(r)-head-tail) + string(r[len(r)-tail:])
+}
+
+// notShown marks a part of a tool output the advisor doesn't get. The agent got it: an
+// unexplained cut (the runner's "…(16260 more chars)", the record's) read to the advisor as
+// a file the agent hadn't finished, and it told the agent, round after round, to read a spec
+// it had read.
+const notShown = "\n…(%d characters not shown to you; the agent got them)…\n"
+
+// The runner's marks on an output it shortened for the record (switchboard-core:
+// runner/toolcall.ts recordOutput; change both together): the start and the end kept, the
+// mark between, once; runners from before kept only the start, the mark last.
+var (
+	recordCut    = lazyRegexp(`\n…\((\d+) more chars\)…\n`)
+	recordCutOld = lazyRegexp(`\n…\((\d+) more chars\)\z`)
+	shownCut     = lazyRegexp(`\n…\((\d+) characters not shown to you; the agent got them\)…\n`)
+)
+
+// asAdvisorSees is a recorded output with the record's cut marked as notShown's.
+func asAdvisorSees(out string) string {
+	out = strings.TrimSpace(out)
+	if m := recordCutOld.FindStringSubmatchIndex(out); m != nil {
+		return out[:m[0]] + fmt.Sprintf(notShown, atoiOr(out[m[2]:m[3]]))
+	}
+	if m := recordCut.FindStringSubmatchIndex(out); m != nil {
+		return out[:m[0]] + fmt.Sprintf(notShown, atoiOr(out[m[2]:m[3]])) + out[m[1]:]
+	}
+	return out
+}
+
+// excerpt is what the advisor reads of a tool output: n characters, its start and its end,
+// every cut (the record's and this one) marked as the advisor's view, not the agent's, and
+// counted whole (a record's cut inside this one adds what it left out).
+func excerpt(out string, n int) string {
+	r := []rune(asAdvisorSees(out))
+	if len(r) <= n {
+		return string(r)
+	}
+	head, tail := n*2/3, n/3
+	return string(r[:head]) + fmt.Sprintf(notShown, hiddenIn(string(r[head:len(r)-tail]))) + string(r[len(r)-tail:])
+}
+
+// tailExcerpt is the last n characters of a tool output (an error is at the end of it), its
+// cuts marked as excerpt's.
+func tailExcerpt(out string, n int) string {
+	r := []rune(asAdvisorSees(out))
+	if len(r) <= n {
+		return string(r)
+	}
+	return strings.TrimPrefix(fmt.Sprintf(notShown, hiddenIn(string(r[:len(r)-n]))), "\n") + string(r[len(r)-n:])
+}
+
+// hiddenIn is how many characters of the agent's output a cut-out part stands for.
+func hiddenIn(part string) int {
+	n := len([]rune(part))
+	for _, m := range shownCut.FindAllStringSubmatch(part, -1) {
+		n += atoiOr(m[1]) - len([]rune(m[0]))
+	}
+	return n
+}
+
+func atoiOr(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
 }
 
 // helperTask is the task a helper was started with (its parent's subagent_started event).
@@ -419,18 +486,21 @@ func (e *Engine) userMessages(t *store.Thread, budget int) string {
 // failed tool call with the end of its output (where the error is), a successful one with
 // its output when it's one of the latest, else in a line (stepOutput), what the agent said,
 // and messages; repeats of one call collapse into a count. The
-// steps are those after the last advice, when there was some (the advice comes back apart).
-func (e *Engine) recentSteps(t *store.Thread, budget int) (string, string) {
+// steps are those after the last advice, when there was some (the advice comes back apart);
+// the calls before it come first, by name only (callsBefore), so that what the agent did
+// before the advice is in the record and the advice can't be taken for the whole story.
+func (e *Engine) recentSteps(t *store.Thread, budget int) (string, string, string) {
 	evs, err := e.st.RecentEvents(t.ID, []string{"tool_call", "assistant_text", "agent_message", "advice"}, 160) // (oldest first)
 	if err != nil {
-		return "", ""
+		return "", "", ""
 	}
-	lastAdvice := ""
+	lastAdvice, before := "", ""
 	for i := len(evs) - 1; i >= 0; i-- {
 		if evs[i].Type == "advice" {
 			var p struct{ Question, Advice string }
 			_ = json.Unmarshal(evs[i].Payload, &p)
 			lastAdvice = "Asked: " + p.Question + "\n\nYou said: " + p.Advice
+			before = e.callsBefore(t, evs[i].ID, briefBefore)
 			evs = evs[i+1:]
 			break
 		}
@@ -460,7 +530,7 @@ func (e *Engine) recentSteps(t *store.Thread, budget int) (string, string) {
 			s.key = "tool:" + p.Title + "|" + p.Status
 			title := strings.Join(strings.Fields(p.Title), " ")
 			if p.Status == "failed" {
-				s.text = "FAILED: " + clip(title, 300) + "\n" + tailRunes(withoutNote(p.Output), 1500)
+				s.text = "FAILED: " + clip(title, 300) + "\n" + tailExcerpt(withoutNote(p.Output), 1500)
 			} else {
 				s.text = "ran: " + clip(title, 200)
 				s.out = strings.TrimSpace(withoutNote(p.Output))
@@ -509,7 +579,90 @@ func (e *Engine) recentSteps(t *store.Thread, budget int) (string, string) {
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}
-	return strings.Join(out, "\n"), lastAdvice
+	return before, strings.Join(out, "\n"), lastAdvice
+}
+
+// callsBefore names the agent's tool calls before its advice (adviceID), oldest first, each
+// by its title and what it was on (a path, a command, an id), a call repeated once with its
+// count. Their own query, wider than the steps': a spec read early must still show after
+// dozens of calls. The newest kept within budget characters.
+func (e *Engine) callsBefore(t *store.Thread, adviceID int64, budget int) string {
+	evs, err := e.st.RecentEvents(t.ID, []string{"tool_call"}, 400) // (oldest first)
+	if err != nil {
+		return ""
+	}
+	type call struct {
+		line  string
+		count int
+	}
+	var calls []*call
+	seen := map[string]*call{}
+	for _, ev := range evs {
+		if ev.ID > adviceID {
+			break
+		}
+		var p struct{ Title, Status, Input string }
+		_ = json.Unmarshal(ev.Payload, &p)
+		if strings.Contains(p.Title, "advise") {
+			continue
+		}
+		line := strings.Join(strings.Fields(p.Title+" "+callSubject(p.Input)), " ")
+		if r := []rune(line); len(r) > 110 {
+			line = string(r[:110]) + "…"
+		}
+		if p.Status == "failed" {
+			line += " (failed)"
+		}
+		if c := seen[line]; c != nil { // (moved to its latest place)
+			c.count++
+			for i, x := range calls {
+				if x == c {
+					calls = append(calls[:i], calls[i+1:]...)
+					break
+				}
+			}
+			calls = append(calls, c)
+			continue
+		}
+		c := &call{line: line, count: 1}
+		seen[line] = c
+		calls = append(calls, c)
+	}
+	var out []string
+	for i := len(calls) - 1; i >= 0; i-- {
+		line := "- " + calls[i].line
+		if calls[i].count > 1 {
+			line += fmt.Sprintf(" (×%d)", calls[i].count)
+		}
+		if budget -= len([]rune(line)) + 1; budget < 0 {
+			out = append(out, fmt.Sprintf("…(%d earlier calls left out)", i+1))
+			break
+		}
+		out = append(out, line)
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return strings.Join(out, "\n")
+}
+
+// callSubject is what a call was on, from its input: a path, a command, a pattern, an id
+// (never a write's content); else the input's start.
+func callSubject(input string) string {
+	var in map[string]any
+	if json.Unmarshal([]byte(input), &in) != nil {
+		return input
+	}
+	for _, k := range []string{"path", "filePath", "file_path", "command", "pattern", "url", "id", "query", "name"} {
+		if v, ok := in[k].(string); ok && v != "" {
+			return v
+		}
+	}
+	for _, k := range []string{"content", "newString", "oldString", "new_string", "old_string"} {
+		delete(in, k)
+	}
+	b, _ := json.Marshal(in)
+	return string(b)
 }
 
 // fullOutputSteps: the latest successful calls whose output the advisor reads, not a line of.
@@ -527,9 +680,12 @@ var (
 // it for one of the latest calls, else its start in a line and any lines that report a failure.
 func stepOutput(out string, full bool) string {
 	if full {
-		return "\n    " + strings.ReplaceAll(clipKeep(out, 1500), "\n", "\n    ")
+		return "\n    " + strings.ReplaceAll(excerpt(out, 1500), "\n", "\n    ")
 	}
-	line := clip(strings.Join(strings.Fields(out), " "), 160)
+	line := strings.Join(strings.Fields(out), " ")
+	if r := []rune(line); len(r) > 160 {
+		line = string(r[:160]) + "… (the rest not shown to you)"
+	}
 	var bad []string
 	for _, l := range strings.Split(out, "\n") {
 		if l = strings.TrimSpace(l); signalLine.MatchString(l) && !noSignal.MatchString(l) && !strings.Contains(line, l) {
@@ -581,15 +737,6 @@ func (e *Engine) agentKit(t *store.Thread, max int) string {
 		out += line
 	}
 	return out
-}
-
-// tailRunes is the last n characters of s (an error is at the end of its output).
-func tailRunes(s string, n int) string {
-	r := []rune(strings.TrimSpace(s))
-	if len(r) <= n {
-		return string(r)
-	}
-	return "…" + string(r[len(r)-n:])
 }
 
 // advisorSection tells a chat that can consult the advisor when to (agentcfg.go).
