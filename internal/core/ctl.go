@@ -25,6 +25,9 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// maxWorkingLease: the most seconds one POST /working keeps an otherwise idle container up.
+const maxWorkingLease = 300
+
 // ctlHandler serves the runner inside one chat's container. The socket itself is the
 // credential: it exists only in that chat's socket directory.
 func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
@@ -426,6 +429,30 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 		if rt.machine == store.LocalMachine {
 			EmptyDir(filepath.Join(e.cfg.RunDir, "s", rt.id))
 		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	// POST /working {"seconds": n}: the runner works on a job that outlives its turn (a video's
+	// render, detached so the model's turn can end): the container isn't stopped as idle for
+	// the next n seconds (10 to 300; the runner says it again while the job runs, so a job
+	// that died holds the container a few minutes at most), and its idle time counts from
+	// the last such call.
+	mux.HandleFunc("POST /working", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Seconds int `json:"seconds"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if _, err := thread(); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		now := time.Now()
+		rt.mu.Lock()
+		rt.working, rt.lastWork = now.Add(time.Duration(min(max(req.Seconds, 10), maxWorkingLease))*time.Second), now
+		rt.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	})
 
