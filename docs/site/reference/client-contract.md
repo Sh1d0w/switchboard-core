@@ -607,7 +607,7 @@ Errors are `{"error": "<sentence>"}`; a 409 that names an offset also carries `"
 | | 409 | `offset mismatch`, or `another request is writing this upload`; both with `offset` | goes on from the server's `offset` (for the second, after a moment) |
 | | 413 | the chunk passes the file's size, or is over 32 MB | gives up (a client bug) |
 | | 507 | `not enough disk space on the server`: the volume filled since the upload began | **gives up, as on create; never retried as a 5xx.** Cancels the upload (`DELETE`) and shows the message |
-| | 503 | `the upload stalled`: no bytes for 120 seconds, and the server cut the connection | as any other 5xx (below) |
+| | 503 | `the upload stalled: no bytes for 120 seconds`: the body went quiet and the server cut the connection | as any other 5xx (below) |
 | | 500 | the server failed (disk, database) | as any other 5xx |
 | `GET` | 404 | unknown or forgotten | starts again with a new id, once |
 | complete | 404 | unknown upload, or its chat was deleted | gives up |
@@ -1198,7 +1198,7 @@ Unknown keys are dropped by the server; ignore any you find. Show every string a
 - An area: `the user marked an area L–R% from the left, T–B% from the top`, L = x, R = x + w (at most 1), T = y, B = y + h, each in whole percents from the thousandths, half up. A point: `the user pointed at X% from the left, Y% from the top`. The dash is an en dash (U+2013).
 - A blank line, then the two closing lines exactly as below (the second names the file).
 
-The shared fixture, byte for byte (`docs/site/reference/fixtures/video-notes.sbnotes.json` and `video-notes.txt`; both apps keep a copy in their tests: `Sh1d0w/switchboard:tests/video-notes/`, `switchboard-android core/src/test/resources/video-notes/`; a change here is copied there by hand). The file (one line, no newline at the end):
+The shared fixture, byte for byte (`docs/site/reference/fixtures/video-notes.sbnotes.json` and `video-notes.txt`; `internal/api/contract_fixtures_test.go` keeps this page and those files equal; both apps keep a copy in their tests: `Sh1d0w/switchboard:tests/video-notes/`, `switchboard-android core/src/test/resources/video-notes/`; a change here is copied there by hand). The file (one line, no newline at the end):
 
 ```json
 {"sbnotes":2,"artifact":"ar_a7f3c210d4","version":3,"title":"Thank you, Wikimedia India","duration":84.633,"width":1920,"height":1080,"fps":30,"notes":[{"n":1,"at":19.6,"to":null,"mark":"area","area":[0.819,0.044,0.152,0.106],"point":null,"text":"Circle this button when I say \"deploy button\""},{"n":2,"at":38,"to":53,"mark":null,"area":null,"point":null,"text":"Add the pricing slide here, keep me in the corner"},{"n":3,"at":34.6,"to":null,"mark":"point","area":null,"point":[0.61,0.4],"text":"Arrow to the status pill when it turns green"},{"n":4,"at":5.033,"to":null,"mark":"area","area":[0.05,0.72,0.4,0.12],"point":null,"text":"The caption says Mehdad, it's Mehrdad.\nSame at 1:02."},{"n":5,"at":61.5,"to":62.367,"mark":"point","area":null,"point":[0.5,0.333],"text":"Blur the café's sign here"}]}

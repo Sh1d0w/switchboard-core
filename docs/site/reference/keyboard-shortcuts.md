@@ -129,6 +129,8 @@ Not while you type in the note field, except **Esc** and **Ctrl+Enter**. See
 | **Enter** (in the field) | Add the note (**Shift+Enter**: a new line) |
 | **Ctrl+Enter** | Send the changes |
 | **Esc** | Drop the mark, then the range, then leave fullscreen, then close |
+| **Enter** (on the video, reached with **Tab**) | Place the chosen mark in the middle |
+| **←** **→** **↑** **↓** (on the video, with a mark placed) | Move the mark (**Shift**: resize an area) |
 
 <!-- source: Sh1d0w/switchboard:src/VideoViewer.qml (the viewer's keys); Sh1d0w/switchboard:src/HelpOverlay.qml -->
 

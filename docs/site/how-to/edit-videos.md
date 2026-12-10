@@ -206,6 +206,10 @@ Keys on the desktop (not while you type in the note field, except Esc and Ctrl+E
 | Ctrl+Enter | Send the changes |
 | Esc | Drop the mark, then the range, then leave fullscreen, then close |
 
+Without a mouse: Tab to the video and press Enter to place the chosen mark in the middle, then
+move it with the arrow keys (Shift with the arrows resizes an area). On Android with a screen
+reader, the video's actions offer "Put a point in the middle" and "Mark an area in the middle".
+
 <!-- source: Sh1d0w/switchboard:src/VideoViewer.qml (keys); Sh1d0w/switchboard:src/HelpOverlay.qml; Sh1d0w/switchboard:src/VideoTransport.qml; switchboard-android PARITY.md "Video review and big uploads" -->
 
 <!-- screenshot needed: the desktop viewer with three notes, one with an area marked -->
@@ -216,7 +220,7 @@ A note is a moment and your words. A mark says **where**; your words say **what*
 
 1. Pause where something should change (the first key you type in the field pauses it too).
 2. Optionally mark where:
-   - **Point**: click on the video for one spot.
+   - **Point**: click on the video for one spot (on Android, tap the paused video).
    - **Area**: drag a rectangle around a region (a click with Area places a point).
    - **Range**: I and O on the desktop, or **Mark a range** and drag on the scrubber (on Android,
      the **Range** chip with **Start here** / **End here**), for a stretch of time.
