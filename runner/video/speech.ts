@@ -510,24 +510,25 @@ async function transcribeSource(p: Project, s: Source, prog: (pct: number, what:
   let words = fixWords(ordered(heard.words), sil);
   // the second listen: a word far longer than its letters allow, decoded again alone
   let relistened = 0;
-  for (let k = words.length - 1; k >= 0; k--) {
-    const w = words[k];
-    if (w.e - w.s <= Math.max(0.9, 0.09 * w.w.length + 0.45)) continue;
-    const a = Math.max(0, w.s - 0.05);
-    const b = Math.min(s.dur, w.e + 0.2);
-    const piece = path.join(d, `relisten-${process.pid}.wav`);
+  {
+    // (one run of the engine for all of them; the words replaced from the last back, so the indexes before stay put)
+    const long = words.map((w, k) => ({ w, k })).filter(({ w }) => w.e - w.s > Math.max(0.9, 0.09 * w.w.length + 0.45)).slice(-60);
+    const wins = long.map(({ w }) => [Math.max(0, w.s - 0.05), Math.min(s.dur, w.e + 0.2)] as [number, number]);
+    const pieces = long.map((_, i) => path.join(d, `relisten-${process.pid}-${i}.wav`));
     try {
-      await mono16(wav16, piece, a, b - a);
-      const h = await transcribe(piece, { model, lang: heard.lang || lang, vad: false, prompt });
-      const nw = h.words.map((x) => ({ ...x, s: round2(a + x.s), e: round2(a + x.e), relisten: 1 }));
-      if (nw.length >= 2 && norm(nw[nw.length - 1].w) === norm(w.w)) {
-        words = spliceIn(words, k, k + 1, fixWords(nw, sil));
-        relistened++;
+      for (let i = 0; i < pieces.length; i++) await mono16(wav16, pieces[i], wins[i][0], wins[i][1] - wins[i][0]);
+      const again = await transcribeMany(pieces, { model, lang: heard.lang || lang, vad: false, prompt }).catch(() => [] as Heard[]);
+      for (let i = again.length - 1; i >= 0; i--) {
+        const { w, k } = long[i];
+        const a = wins[i][0];
+        const nw = again[i].words.map((x) => ({ ...x, s: round2(a + x.s), e: round2(a + x.e), relisten: 1 }));
+        if (nw.length >= 2 && norm(nw[nw.length - 1].w) === norm(w.w)) {
+          words = spliceIn(words, k, k + 1, fixWords(nw, sil));
+          relistened++;
+        }
       }
-    } catch {
-      // (the first decode stays)
     } finally {
-      fs.rmSync(piece, { force: true });
+      for (const f of pieces) fs.rmSync(f, { force: true });
     }
   }
   // a stretch between pauses with too few words for its speech: whisper drops a phrase said
@@ -592,7 +593,6 @@ async function transcribeSource(p: Project, s: Source, prog: (pct: number, what:
       await mono16(wav16, piece, a, b - a);
       const h = await transcribe(piece, { model, lang: heard.lang || lang, vad: false });
       const nw = h.words.map((x) => ({ ...x, s: round2(a + x.s), e: round2(a + x.e), relisten: 1 })).filter((x) => x.e > a && x.s < b);
-      const old = words.slice(lo, hi);
       const conf = nw.length ? nw.reduce((x, y) => x + (y.p ?? 0), 0) / nw.length : 0;
       const got = spliceIn(words, lo, hi, fixWords(nw, sil));
       if (got.length > words.length && conf >= 0.35) {
@@ -606,6 +606,48 @@ async function transcribeSource(p: Project, s: Source, prog: (pct: number, what:
     }
   }
   words = ordered(words);
+  // a restart: after a phrase that stops short and a pause, the speaker says it again, and whisper,
+  // with the first try in the same window, leaves the second one's opening out ("I wanted / to
+  // share … this brief video"). What follows each such stop (up to 10 s, to the next long pause)
+  // is decoded again on its own, one run for all, and taken when it has more words.
+  {
+    const ph = buildPhrases(words, E);
+    const wins: [number, number][] = [];
+    ph.forEach((x, i) => {
+      const nx = ph[i + 1];
+      // (a restart comes after a real stop: a pause of a second or more; a shorter one is a breath inside the take)
+      if (!nx || /[.?!]$/.test(x.text.trim()) || nx.s - x.e < 1.0) return;
+      let b = nx.e;
+      for (let k = i + 2; k < ph.length && ph[k].s - b < 1.5 && ph[k].e - nx.s <= 10; k++) b = ph[k].e;
+      if (!wins.some(([a0, b0]) => nx.s < b0 && b > a0)) wins.push([nx.s, b]);
+    });
+    const pieces = wins.slice(0, 40).map((_, i) => path.join(d, `restart-${process.pid}-${i}.wav`));
+    try {
+      for (let i = 0; i < pieces.length; i++) await mono16(wav16, pieces[i], Math.max(0, wins[i][0] - 0.4), wins[i][1] - wins[i][0] + 0.6);
+      const again = await transcribeMany(pieces, { model, lang: heard.lang || lang, vad: false, prompt }).catch(() => [] as Heard[]);
+      // (later windows first: the indexes before them stay put)
+      for (let i = again.length - 1; i >= 0; i--) {
+        const [a, b] = wins[i];
+        const off = Math.max(0, a - 0.4);
+        const nw = again[i].words.map((x) => ({ ...x, s: round2(off + x.s), e: round2(off + x.e), relisten: 1 })).filter((x) => x.e > a - 0.35 && x.s < b + 0.1);
+        if (!nw.length) continue;
+        // (compared, and replaced, over the stretch the new words cover: a decode can stop short of the window's end)
+        const A = Math.max(a - 0.35, nw[0].s - 0.3);
+        const B = Math.min(b + 0.1, nw[nw.length - 1].e + 0.3);
+        let lo = words.findIndex((w) => (w.s + w.e) / 2 > A);
+        if (lo < 0) lo = words.length;
+        let hi = lo;
+        while (hi < words.length && (words[hi].s + words[hi].e) / 2 < B) hi++;
+        const conf = nw.reduce((x, y) => x + (y.p ?? 0), 0) / nw.length;
+        if (nw.length >= hi - lo + 2 && conf >= 0.4) {
+          words = ordered(spliceIn(words, lo, hi, fixWords(nw, sil)));
+          relistened++;
+        }
+      }
+    } finally {
+      for (const f of pieces) fs.rmSync(f, { force: true });
+    }
+  }
   prog(100, "Grouping");
   return { lang: heard.lang, model, secs: Math.round((Date.now() - t0) / 100) / 10, dur: s.dur, words, phrases: buildPhrases(words, E), floor: E.floor, speech: E.speech, relistened };
 }
