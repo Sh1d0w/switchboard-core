@@ -167,11 +167,17 @@ export async function deliverJob(p: Project, a: DeliverArgs, progress: (stage: s
   if (r.captions && fs.existsSync(r.captions)) files.push({ key: "captions", file: r.captions, name: `${base}.srt` });
   const total = files.reduce((s, f) => s + fs.statSync(f.file).size, 0);
   let before = 0;
-  const got: Record<string, Blob> = {};
-  for (const f of files) {
-    got[f.key] = await putRetry(f.file, f.name, (n) => progress(`Sending the video: ${mb(before + n)} of ${mb(total)}`, before + n, total));
-    before += fs.statSync(f.file).size;
-  }
+  let got: Record<string, Blob> = {};
+  const sendAll = async () => {
+    const out: Record<string, Blob> = {};
+    before = 0;
+    for (const f of files) {
+      out[f.key] = await putRetry(f.file, f.name, (n) => progress(`Sending the video: ${mb(before + n)} of ${mb(total)}`, before + n, total));
+      before += fs.statSync(f.file).size;
+    }
+    return out;
+  };
+  got = await sendAll();
   const nb = p.notes && !p.notes.answered ? p.notes : null;
   const manifest: any = {
     sbvideo: 1,
@@ -191,8 +197,19 @@ export async function deliverJob(p: Project, a: DeliverArgs, progress: (stage: s
   };
   if (nb) manifest.from_notes = { version: nb.version, count: nb.list.length };
   progress("Writing the version", total, total);
-  const res = await ctl("POST", "/tool", { name: "video_deliver", args: { artifact: p.artifact ?? "", title: a.title, manifest } });
-  const text = String(res.json?.text ?? "");
+  let res = await ctl("POST", "/tool", { name: "video_deliver", args: { artifact: p.artifact ?? "", title: a.title, manifest } });
+  let text = String(res.json?.text ?? "");
+  // a chat holds a few files no call has named yet; past that the oldest go: sent again, once
+  if (res.json?.is_error && /is no file of this project|no longer stored|send it again/i.test(text)) {
+    got = await sendAll();
+    manifest.file.sha = got.file.sha;
+    manifest.review.sha = got.review.sha;
+    manifest.poster.sha = got.poster.sha;
+    if (got.captions) manifest.captions[0].sha = got.captions.sha;
+    progress("Writing the version", total, total);
+    res = await ctl("POST", "/tool", { name: "video_deliver", args: { artifact: p.artifact ?? "", title: a.title, manifest } });
+    text = String(res.json?.text ?? "");
+  }
   if (res.status !== 200 || res.json?.is_error) throw new Error(`the server refused the version: ${text || `HTTP ${res.status}`}`);
   let out: { id?: string; version?: number } = {};
   try {
