@@ -103,7 +103,8 @@ with taste:
 - **One stroke style:** the same shape for the same job (circle a thing, arrow to a place,
   underline words, highlight a line of text, spotlight to isolate one area).
 - **Time a callout to the words** about the thing: `"phrases":"P014"`, or `at` the word
-  (`"P014.w3"`). It draws on in about half a second: start it a beat before the word.
+  (`"P014.w3"`). It draws on in about half a second: start it a beat before the word. A change
+  the user's note asks for starts at the note's moment instead (section 6).
 - **Hold long enough to read:** 1.5–3 s for a mark, 0.25 s a word plus 0.6 s for text. The tool
   warns when it's shorter.
 - **Don't over-annotate:** at most one mark on screen at a time, and not on every sentence; a
@@ -169,18 +170,32 @@ Examples:
 ## 6. A review from the user
 
 A message starting `Review of [..](artifact:..) vN` carries a `.sbnotes.json` file: their notes,
-each a time (or a range) and maybe a mark drawn on the frame.
+each a moment (or a range), maybe with a mark, and words.
+- **A mark shows where, never what to draw.** A point ("the user pointed at 59% from the left,
+  31% from the top") or an area ("the user marked an area 40–78% from the left, 20–35% from the
+  top") is only the place the note is about. Put a shape in the video only when the words ask for
+  one ("circle this whole row"), fitted to the thing there (look at the frame: a point on a row
+  means the row), not to the mark.
+- **The timing is exact.** A note's change starts at its moment, a range note's covers its range,
+  unless its words name another moment ("when I say deploy"). Give the note's id, not a time you
+  type, and don't move it onto a phrase or to fit something else; the tool warns when a change
+  starts near a note but not on it.
+
 1. **`notes`** with that file first. Look at every frame it shows (`page` for more than six).
 2. **One note = one change.** Do each one; don't redo things nobody mentioned; don't undo earlier
-   work. The note's id is a time and a box in ops: `{"op":"callout","shape":"circle","at":"N1","box":"N1"}`,
-   `{"op":"cut","from":"N3"}` (a range note).
+   work. The note's id is its moment and its place in ops: `{"op":"caption-text","phrase":"P005","text":"All your agents here"}`
+   for the words, `{"op":"blur","from":"N2","box":"N2"}` (a range note: its whole range; its area),
+   `{"op":"callout","shape":"circle","at":"N1","box":[0.28,0.2,0.58,0.14]}` when the words say
+   "circle this whole row" at a point (the box fitted to the row you saw in the frame).
 3. If two notes conflict, the later one wins; say so in its line. Ask (`ask_user`) only if a note
    can be read two ways that give different videos; otherwise do the likeliest and say so.
 4. `look` or `preview` each changed place, `render`, read the checks.
 5. **`deliver` with `changes`, one line per note, in the user's order:**
-   `{"n":1,"status":"done","text":"Circled the deploy button at 0:19"}`; `partly` and what differs
-   and why; `skipped` only when it can't be done, with what you can do instead. Never mark done
-   what you didn't see in a frame. `deliver` refuses while a note has no line.
+   `{"n":1,"status":"done","text":"Changed the subtitle to All your agents here"}`; `partly` and
+   what differs and why; `skipped` only when it can't be done, with what you can do instead. Each
+   line is shown at its note's time. A change you didn't start at its note's moment says why in
+   its line. Never mark done what you didn't see in a frame. `deliver` refuses while a note has no
+   line.
 6. In the chat: one or two sentences. The list is in the video's viewer.
 
 ## 7. Looking at your work

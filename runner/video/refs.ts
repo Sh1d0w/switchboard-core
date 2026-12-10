@@ -95,6 +95,10 @@ export function timeOf(c: Ctx, v: unknown, role: "from" | "to" | "at", what: str
 /** A range [from, to] in edit seconds from from/to, at + for, phrases, words, or a note. */
 export function rangeOf(c: Ctx, a: any, dflt?: { for?: number; whole?: boolean }): [number, number] {
   if (a.phrases !== undefined || a.words !== undefined) {
+    // (a note and phrases name two moments: the phrase would win unseen, and a note's change starts at its own)
+    const n = [a.at, a.from, a.to].find((v) => typeof v === "string" && /^N\d+$/.test(v.trim()));
+    if (n !== undefined)
+      fail(`${n.trim()} and ${a.phrases !== undefined ? "phrases" : "words"} name two moments: give ${a.at !== undefined ? "at" : "from"}: "${n.trim()}" alone (the change starts at the note's moment), or the phrase alone when the note's words ask for it ("when I say …")`);
     const ref = String(a.phrases ?? a.words);
     const [x, y] = ref.includes("-") ? ref.split("-") : [ref, ref];
     const from = timeOf(c, x, "from", "phrases");
@@ -163,16 +167,16 @@ export function boxOf(c: Ctx, v: unknown, what = "box"): number[] {
   if (/^N\d+$/.test(s)) {
     const n = note(c, s);
     if (n.box) return n.box;
-    const pt = n.tip ?? n.point;
+    const pt = n.point ?? n.tip;
     if (pt) return [clamp01(pt[0] - 0.05), clamp01(pt[1] - 0.05), 0.1, 0.1].map(round3);
-    fail(`${s} has no shape on the picture (it's a note about a time only): give a box or a place`);
+    fail(`${s} has no mark on the picture (it's a note about a time only): give a box or a place`);
   }
   const p = PLACES[s];
   if (!p) fail(`${what} "${s}" isn't a place: give [x, y, w, h] fractions, a note ("N2") or one of ${PLACE_NAMES.join(", ")}`);
   return p;
 }
 
-/** A point [x, y] in fractions: from a note's arrow tip or point, a box's centre, or two fractions. */
+/** A point [x, y] in fractions: a note's point (an area's centre), a box's centre, or two fractions. */
 export function pointOf(c: Ctx, v: unknown, what = "point"): number[] {
   if (Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === "number" && isFinite(x))) {
     if ((v as number[]).some((q) => q > 1.0001 || q < -0.0001)) fail(`${what}: give fractions of the frame (0–1), not pixels`);
@@ -180,7 +184,7 @@ export function pointOf(c: Ctx, v: unknown, what = "point"): number[] {
   }
   if (typeof v === "string" && /^N\d+$/.test(v.trim())) {
     const n = note(c, v.trim());
-    const pt = n.tip ?? n.point;
+    const pt = n.point ?? n.tip;
     if (pt) return pt;
   }
   const b = boxOf(c, v, what);

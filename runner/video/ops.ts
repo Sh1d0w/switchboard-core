@@ -7,7 +7,7 @@ import { byPhrase, snapRange } from "./speech.ts";
 import path from "node:path";
 import { TEXT_LIMITS } from "./ass.ts";
 import { clock, fail, round3, secs } from "./media.ts";
-import { duration, nextId, opRange, place, removeRange, splitAt, tidy, toSource, type Op, type Project, type Seg, type Source } from "./project.ts";
+import { duration, nextId, opRange, place, removeRange, splitAt, tidy, toEdit, toSource, type Op, type Project, type Seg, type Source } from "./project.ts";
 import { anchor, boxOf, ctxOf, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
 import { zoomCap } from "./render.ts";
 import { pictureOf, readSource } from "./ingest.ts";
@@ -107,6 +107,7 @@ export async function applyOps(p: Project, ops: unknown[]): Promise<Applied> {
   if (!Array.isArray(ops) || !ops.length) fail('give ops: a list of operations, e.g. [{"op":"cut","from":"0:12.4","to":"0:15.0"}]');
   if (ops.length > 200) fail("at most 200 ops a call");
   const out: Applied = { lines: [], warnings: [], ingest: false };
+  const timed = timings(p);
   for (let i = 0; i < ops.length; i++) {
     const o = ops[i] as any;
     const name = String(o?.op ?? "");
@@ -127,7 +128,43 @@ export async function applyOps(p: Project, ops: unknown[]): Promise<Applied> {
   }
   tidy(p);
   p.rev++;
-  out.warnings.push(...warnings(p));
+  out.warnings.push(...offNotes(p, timed), ...warnings(p));
+  return out;
+}
+
+/** Each op's place on the timeline now, by id (what a call moved is told from what it didn't). */
+function timings(p: Project): Map<string, string> {
+  const pl = place(p);
+  return new Map(p.ops.map((o) => [o.id, JSON.stringify(opRange(pl, o))]));
+}
+
+/**
+ * The ops a call placed or moved that start near one of the user's notes but not on it: a
+ * note's change starts at its moment (a range note's at its start) unless its words ask for
+ * another, so a time typed close to it, or one moved to fit something, is said (it was 0.3 s
+ * late once, with nothing to tell).
+ */
+function offNotes(p: Project, before: Map<string, string>): string[] {
+  const nb = p.notes;
+  if (!nb || nb.answered || !nb.list.length) return [];
+  const pl = place(p);
+  const moments = nb.list.map((n) => ({ n: n.n, t: toEdit(pl, n.at), range: !!n.to })).filter((x): x is { n: number; t: number; range: boolean } => x.t !== null);
+  const half = 0.5 / (p.fps || 30);
+  const out: string[] = [];
+  for (const o of p.ops) {
+    if (!o.from || o.op === "chapters") continue;
+    const r = opRange(pl, o);
+    if (!r || before.get(o.id) === JSON.stringify(r)) continue;
+    // the nearest note within 0.6 s of its start, and not on it
+    let near: { n: number; t: number; range: boolean } | null = null;
+    for (const m of moments) if (Math.abs(r[0] - m.t) <= 0.6 && (!near || Math.abs(r[0] - m.t) < Math.abs(r[0] - near.t))) near = m;
+    if (!near || Math.abs(r[0] - near.t) <= half) continue;
+    const d = r[0] - near.t;
+    out.push(
+      `${o.id} starts at ${clock(r[0])}, ${secs(Math.abs(d))} ${d > 0 ? "after" : "before"} N${near.n} (${clock(near.t)}): ` +
+        `a note's change starts at its moment (${near.range ? `from: "N${near.n}" covers its range` : `at: "N${near.n}"`}), unless the note's words ask for another; then say so in its changes line`,
+    );
+  }
   return out;
 }
 

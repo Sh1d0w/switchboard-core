@@ -59,11 +59,12 @@ export type Op = {
 export type NoteRef = {
   n: number;
   text: string;
-  shape: string | null;
-  box: number[] | null; // x, y, w, h fractions of the frame (box, circle; an arrow's or point's bounding box)
-  tail: number[] | null;
-  tip: number[] | null;
-  point: number[] | null;
+  mark: "point" | "area" | null; // where the user marked (never a shape to draw)
+  box: number[] | null; // x, y, w, h fractions of the frame: the area, or a small box round the point
+  point: number[] | null; // the point marked [x, y]
+  // (a project saved before marks keeps its notes' shape and an arrow's tip: read as the point)
+  shape?: string | null;
+  tip?: number[] | null;
   at: Point | null; // where in the sources (null: a moment that isn't in this project any more)
   to: Point | null;
   vAt: number; // the time in the version the user watched
