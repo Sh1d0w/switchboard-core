@@ -421,8 +421,22 @@ func scratchRegenerable(s string) bool {
 			return under(rest, ".cache") || under(rest, "stills")
 		}
 	}
+	// a video project's rendered parts, frames and previews (render makes them again); its
+	// project.json, history, transcripts, versions and renders stay
+	if m, ok := strings.CutPrefix(s, "video/"); ok {
+		if name, rest, ok := strings.Cut(m, "/"); ok && name != "" && !strings.HasPrefix(name, ".") {
+			for _, d := range videoCaches {
+				if under(rest, d) {
+					return true
+				}
+			}
+		}
+	}
 	return false
 }
+
+// videoCaches are the regenerable folders of a video project (runner/video/render.ts paths).
+var videoCaches = []string{"parts", "rparts", "look", "preview", "tmp"}
 
 func under(p, dir string) bool { return p == dir || strings.HasPrefix(p, dir+"/") }
 
@@ -441,6 +455,20 @@ func scratchCachePaths(work string) []string {
 	var out []string
 	if rec := filepath.Join(scratch, "recordings"); realDir(rec) && realDir(filepath.Join(rec, ".look")) {
 		out = append(out, filepath.Join(rec, ".look"))
+	}
+	if video := filepath.Join(scratch, "video"); realDir(video) {
+		entries, _ := os.ReadDir(video)
+		for _, d := range entries {
+			name := d.Name()
+			if strings.HasPrefix(name, ".") || !realDir(filepath.Join(video, name)) {
+				continue
+			}
+			for _, sub := range videoCaches {
+				if p := filepath.Join(video, name, sub); realDir(p) {
+					out = append(out, p)
+				}
+			}
+		}
 	}
 	motion := filepath.Join(scratch, "motion")
 	if !realDir(motion) {

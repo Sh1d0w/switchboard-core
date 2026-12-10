@@ -94,6 +94,12 @@ async function handle(msg: any) {
           const r = await motion(args, async () => Number((await ctl("GET", "/pending", undefined, AbortSignal.timeout(3000))).json?.n ?? 0) > 0);
           return withImage(id, r);
         }
+        if (name === "video") {
+          // answered here, in the container (video/tool.ts); a message for the agent ends a wait for a job (it goes on)
+          const { video } = await import("./video/tool.ts");
+          const r = await video(args, async () => Number((await ctl("GET", "/pending", undefined, AbortSignal.timeout(3000))).json?.n ?? 0) > 0);
+          return withImage(id, r);
+        }
         if (name === "graphic") {
           // answered here, in the container (graphic/tool.ts)
           const { graphic } = await import("./graphic/tool.ts");
