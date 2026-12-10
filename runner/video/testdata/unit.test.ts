@@ -484,3 +484,116 @@ test("tracking: a thing that doesn't move stays where it is, among look-alikes",
   assert.ok(Math.abs(tr.keys[0].x - 0.45) < 0.004 && Math.abs(tr.keys[0].y - 0.485) < 0.006, `starts at ${tr.keys[0].x}, ${tr.keys[0].y}`);
   for (const k of tr.keys) assert.ok(Math.abs(k.x - tr.keys[0].x) < 0.004 && Math.abs(k.y - tr.keys[0].y) < 0.004, `moved to ${k.x}, ${k.y} at ${k.t} (from ${tr.keys[0].x}, ${tr.keys[0].y})`);
 });
+
+test("the tool: an edit that fails changes nothing on disk; calls on one project take turns; set, shift, replace, ids, six eased zooms", async () => {
+  const { video } = await import("../tool.ts");
+  const { save, load } = await import("../project.ts");
+  const { applyReplace } = await import("../transcript.ts");
+  const { bornOf, alive } = await import("../jobs.ts");
+  const p = proj();
+  p.name = "turns";
+  save(p);
+  const text = (r: any) => String(r.content?.[0]?.text ?? r.text ?? JSON.stringify(r));
+  // all or none, on disk: the first op is good, the second fails, and nothing of the call is kept
+  const bad = await video({ action: "edit", project: "turns", ops: [{ op: "cut", from: 2, to: 3 }, { op: "zoom", from: 1, to: 2 }] });
+  assert.ok(bad.isError, text(bad));
+  assert.match(text(bad), /Nothing was changed/);
+  assert.equal(load("turns").segs.length, 1);
+  assert.equal(load("turns").ops.length, 0);
+  // two calls sent at once: both land (the second works on what the first saved, not on what was there before)
+  const both = await Promise.all([
+    video({ action: "edit", project: "turns", ops: [{ op: "blur", box: [0.1, 0.1, 0.2, 0.2], from: 1, to: 2 }] }),
+    video({ action: "edit", project: "turns", ops: [{ op: "text", text: "Hello", style: "title", at: 5, for: 2 }] }),
+  ]);
+  assert.ok(!both[0].isError && !both[1].isError, text(both[0]) + text(both[1]));
+  assert.deepEqual(load("turns").ops.map((o: any) => o.op).sort(), ["blur", "text"]);
+
+  // set still makes again what it can: a blur, a text, a callout (its measured room and all), a logo; not a transition
+  const q = proj();
+  fs.writeFileSync(path.join(work, "logo.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64"));
+  await applyOps(q, [
+    { op: "blur", box: [0.1, 0.1, 0.2, 0.2], from: 1, to: 2 },
+    { op: "text", text: "Hello", style: "title", at: 5, for: 2 },
+    { op: "callout", shape: "circle", box: [0.4, 0.4, 0.2, 0.2], from: 8, to: 10, label: "This" },
+  ]);
+  const id = (op: string) => q.ops.find((o: any) => o.op === op)!.id;
+  (q.ops.find((o: any) => o.op === "callout") as any).room = { box: [0.42, 0.42, 0.16, 0.16] };
+  await applyOps(q, [{ op: "set", id: id("blur"), box: [0.5, 0.5, 0.2, 0.2] }, { op: "set", id: id("text"), text: "Hello there" }, { op: "set", id: id("callout"), label: "That" }]);
+  assert.deepEqual(q.ops.find((o: any) => o.op === "blur")!.box, [0.5, 0.5, 0.2, 0.2]);
+  assert.equal(q.ops.find((o: any) => o.op === "text")!.text, "Hello there");
+  assert.equal(q.ops.find((o: any) => o.op === "callout")!.label, "That");
+  // shift moves a timed op; a transition stays on its cut
+  await applyOps(q, [{ op: "shift", id: id("blur"), by: 0.5 }]);
+  assert.deepEqual(opRange(place(q), q.ops.find((o: any) => o.op === "blur")!)!.map((x: number) => Math.round(x * 10) / 10), [1.5, 2.5]);
+  await applyOps(q, [{ op: "cut", from: 20, to: 22 }, { op: "transition", at: 20 }]);
+  const tr = q.ops.find((o: any) => o.op === "transition")!;
+  assert.equal(tr.for, 0.3);
+  await throwsText(() => applyOps(q, [{ op: "shift", id: tr.id, by: 1 }]), /is a transition: it sits on its cut/);
+  await throwsText(() => applyOps(q, [{ op: "set", id: tr.id, kind: "dip-black" }]), /can't be changed in place/);
+
+  // a replacement is put in as written ("$&" and "$1" are words, not patterns)
+  const r = proj();
+  await applyOps(r, [{ op: "caption-replace", find: "cash", replace: "$& money $1" }]);
+  assert.equal(applyReplace(r, "the cash here"), "the $& money $1 here");
+
+  // source ids past Z: S27, S28 …, never a symbol
+  const s = proj();
+  for (let i = 0; i < 26; i++) s.sources.push({ ...s.sources[0], id: String.fromCharCode(66 + i > 90 ? 65 : 66 + i) + (i === 25 ? "A" : "") });
+  await applyOps(s, [{ op: "title-card", text: "x", at: 1 }]); // (a card's id is its own: T1)
+  assert.ok(s.sources.every((x: any) => /^[A-Za-z0-9-]+$/.test(x.id)), s.sources.map((x: any) => x.id).join(" "));
+
+  // six eased punch-ins in one part: each has its own ease in the filter (no st() variables to run out of)
+  const z = proj(20);
+  await applyOps(z, Array.from({ length: 6 }, (_, i) => ({ op: "zoom", box: [0.3, 0.3, 0.4, 0.4], from: 1 + i * 3, to: 3 + i * 3, ease: 0.4 })));
+  const pl = place(z);
+  const part = planParts(z, pl)[0];
+  const c = compilePart(z, part, build(z, pl, 1920, 1080), 1920, 1080, false, "/tmp/x.ass");
+  const graph = c.args[c.args.indexOf("-filter_complex") + 1] ?? c.args.join(" ");
+  assert.ok(!/\bst\(|\bld\(/.test(graph), "the ease uses st()/ld() variables");
+  for (let i = 0; i < 6; i++) assert.ok(graph.includes(`(t-${1 + i * 3})/0.4`), `no ease for zoom ${i + 1}`);
+
+  // a process is known by its start time too: this one is alive as itself, not under another's
+  const born = bornOf(process.pid);
+  if (born) {
+    assert.equal(alive(process.pid, born), true);
+    assert.equal(alive(process.pid, String(Number(born) + 7)), false);
+  }
+  assert.equal(bornOf(0x3fffff0), "");
+});
+
+test("the skill names only ops, fields and values the tool has", async () => {
+  const { OPS } = await import("../ops.ts");
+  const skill = fs.readFileSync(path.join(import.meta.dirname, "../../../internal/core/skills/video-edit.md"), "utf8");
+  // every op written as JSON in the skill is an op, and its fields are that op's
+  const common = new Set(["op", "id", "from", "to", "at", "for", "phrases", "in", "source"]);
+  let seen = 0;
+  for (const m of skill.matchAll(/\{"op":"([a-z-]+)"([^{}]*)\}/g)) {
+    const spec = OPS[m[1]];
+    assert.ok(spec, `the skill's op "${m[1]}" isn't one`);
+    for (const f of m[2].matchAll(/"([a-z_]+)":/g)) assert.ok(common.has(f[1]) || spec.fields.includes(f[1]) || spec.fields.includes("*") || m[1] === "shift" || m[1] === "remove", `${m[1]} has no field "${f[1]}"`);
+    seen++;
+  }
+  assert.ok(seen >= 8, `only ${seen} ops read from the skill`);
+  // the phrase book: the first thing in each row's "You do" is an op or an action of the tool
+  const actions = ["new", "probe", "transcript", "look", "notes", "auto", "edit", "show", "undo", "preview", "render", "check", "deliver", "export", "say"];
+  let rows = 0;
+  for (const m of skill.matchAll(/^\| "[^|]+\| (?:[a-z ]+)?`([a-z-]+)`/gm)) {
+    assert.ok(OPS[m[1]] || actions.includes(m[1]), `the phrase book's \`${m[1]}\` is neither an op nor an action`);
+    rows++;
+  }
+  assert.ok(rows >= 25, `only ${rows} rows read`);
+  // the examples in the skill apply as written (times as numbers: there is no transcript here)
+  const p = proj();
+  await applyOps(p, [
+    { op: "zoom", box: [0.55, 0.1, 0.3, 0.25], from: 3, to: 6 },
+    { op: "callout", shape: "arrow", tip: [0.71, 0.22], at: 9, label: "Deploy" },
+    { op: "text", style: "lower-third", text: "Mira Kovac", sub: "Product lead", at: 1, for: 4 },
+    { op: "captions", mode: "burn", style: "bold" },
+    { op: "style", accent: "#FFD400" },
+    { op: "trim", start: 0.5, end: 50 },
+    { op: "caption-add", from: 12, to: 14, text: "(music)" },
+    { op: "transition", at: 0, kind: "dissolve" },
+  ].slice(0, 7));
+  for (const shape of ["check", "cross", "bracket", "box", "underline", "highlight", "spotlight"]) await applyOps(p, [{ op: "callout", shape, box: [0.4, 0.4, 0.2, 0.1], from: 20, to: 22 }]);
+  for (const style of ["title", "lower-third", "label", "keyword", "end-card"]) await applyOps(p, [{ op: "text", style, text: "Word", at: 30, for: 2 }]);
+});

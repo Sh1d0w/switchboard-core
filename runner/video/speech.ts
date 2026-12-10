@@ -135,7 +135,7 @@ function joinPieces(ws: Word[]): Word[] {
 
 /** A source's (or any file's) sound as 16 kHz mono, for the engine and the envelope. */
 export async function mono16(input: string, out: string, from?: number, len?: number) {
-  await ffmpeg([...(from !== undefined ? ["-ss", String(Math.max(0, from))] : []), ...(len !== undefined ? ["-t", String(len)] : []), "-i", input, "-vn", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", out], "reading the sound for speech to text");
+  await ffmpeg([...(from !== undefined ? ["-ss", String(Math.max(0, from))] : []), ...(len !== undefined ? ["-t", String(len)] : []), "-protocol_whitelist", "file,pipe", "-i", input, "-vn", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", out], "reading the sound for speech to text");
 }
 
 // ---------------------------------------------------------------- the envelope

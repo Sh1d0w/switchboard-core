@@ -18,7 +18,7 @@ const THRESH = 0.45;
 /** Frames of a stretch as grey 320-px pictures, one at a time (never the whole stretch in memory). */
 async function eachFrame(file: string, demux: string, from: number, len: number, h: number, fn: (f: Uint8Array, k: number) => boolean | void) {
   const size = TW * h;
-  const p = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", "-ss", String(from), "-t", String(len), "-f", demux, "-i", file, "-vf", `fps=${RATE},scale=${TW}:${h}:flags=area,format=gray`, "-f", "rawvideo", "-"], { stdio: ["ignore", "pipe", "pipe"] });
+  const p = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", "-ss", String(from), "-t", String(len), "-protocol_whitelist", "file,pipe", "-f", demux, "-i", file, "-vf", `fps=${RATE},scale=${TW}:${h}:flags=area,format=gray`, "-f", "rawvideo", "-"], { stdio: ["ignore", "pipe", "pipe"] });
   let buf: Buffer = Buffer.alloc(0);
   let k = 0;
   let stop = false;
