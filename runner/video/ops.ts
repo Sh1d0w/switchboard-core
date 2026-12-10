@@ -231,8 +231,8 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
         }
       }
       if (o.color !== undefined) op.color = colorOf(o.color);
-      else if (!p.accent && shape !== "spotlight" && op.style !== "glow") {
-        // the default yellow on a bright background (a white wall, a light app) doesn't read: red there
+      else if (!p.accent && shape !== "spotlight" && shape !== "highlight" && op.style !== "glow") {
+        // the default yellow on a bright background (a white wall, a light app) doesn't read: red there (not a highlighter: its yellow ink is multiplied, as on paper)
         const v = srcAt(p, c, r[0]);
         const box = op.box ?? (op.tip ? [Math.max(0, op.tip[0] - 0.08), Math.max(0, op.tip[1] - 0.08), 0.16, 0.16] : null);
         if (v && v.kind === "video" && box) {
