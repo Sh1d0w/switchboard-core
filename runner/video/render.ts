@@ -207,7 +207,7 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
         const fs0 = p.sources.find((x) => x.id === c.frame!.src);
         const from = fs0 ? (look ? proxyOf(fs0) : pictureOf(fs0)) : null;
         if (from) {
-          inputs.push(["-ss", num(c.frame.t), "-t", "0.5", "-f", from.demux, "-i", from.file]);
+          inputs.push(["-ss", num(c.frame.t), "-t", "0.5", "-protocol_whitelist", "file,pipe", "-f", from.demux, "-i", from.file]);
           graph.push(`[${idx}:v]trim=end_frame=1,setpts=PTS-STARTPTS,loop=loop=${n}:size=1:start=0` + `,${fitStr(W, H)},boxblur=${Math.round(W / 60)}:2,eq=brightness=-0.18:saturation=0.8,setsar=1,format=yuv420p${tail}${lab}`);
           ids.push(`card-blur:${fileId(from.file)}:${c.frame.t}`);
         } else c.background = "color";

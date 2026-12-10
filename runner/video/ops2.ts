@@ -35,7 +35,7 @@ function videoAt(p: Project, c: Ctx, t: number): { src: Source; at: number; seg:
 /** One frame of a source as a PNG (full size). */
 async function frameOf(src: Source, t: number, out: string) {
   const f = pictureOf(src);
-  await ffmpeg(["-ss", String(Math.max(0, t)), "-f", f.demux, "-i", f.file, "-frames:v", "1", "-update", "1", out], "reading a frame");
+  await ffmpeg(["-ss", String(Math.max(0, t)), "-protocol_whitelist", "file,pipe", "-f", f.demux, "-i", f.file, "-frames:v", "1", "-update", "1", out], "reading a frame");
   if (!fs.existsSync(out)) fail(`no frame at ${clock(t)} of ${src.id}`);
 }
 
@@ -56,7 +56,7 @@ export async function meanColor(src: Source, t: number, box: number[]): Promise<
   const x = Math.max(0, Math.round(box[0] * src.w));
   const y = Math.max(0, Math.round(box[1] * src.h));
   // (the bytes as bytes: read as text, a channel of 128 or more came back as 253, so every light picture read as white)
-  const b = await runBytes("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", String(Math.max(0, t)), "-f", f.demux, "-i", f.file, "-frames:v", "1", "-vf", `crop=${w}:${h}:${x}:${y},scale=1:1:flags=area,format=rgb24`, "-f", "rawvideo", "-"], { limit: 64 });
+  const b = await runBytes("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", String(Math.max(0, t)), "-protocol_whitelist", "file,pipe", "-f", f.demux, "-i", f.file, "-frames:v", "1", "-vf", `crop=${w}:${h}:${x}:${y},scale=1:1:flags=area,format=rgb24`, "-f", "rawvideo", "-"], { limit: 64 });
   if (!b || b.length < 3) return null;
   return [b[0], b[1], b[2]];
 }
@@ -69,7 +69,7 @@ async function stats(src: Source, a: number, b: number): Promise<{ ylow: number;
   let got = 0;
   for (let i = 0; i < n; i++) {
     const t = a + ((b - a) * (i + 0.5)) / n;
-    const r = await run("ffmpeg", ["-hide_banner", "-loglevel", "info", "-ss", String(t), "-f", f.demux, "-i", f.file, "-frames:v", "1", "-vf", "scale=320:-2,signalstats,metadata=print:file=-", "-f", "null", "-"]);
+    const r = await run("ffmpeg", ["-hide_banner", "-loglevel", "info", "-ss", String(t), "-protocol_whitelist", "file,pipe", "-f", f.demux, "-i", f.file, "-frames:v", "1", "-vf", "scale=320:-2,signalstats,metadata=print:file=-", "-f", "null", "-"]);
     const g = (k: string) => Number(new RegExp(`lavfi\\.signalstats\\.${k}=([\\d.]+)`).exec(r.out + r.err)?.[1] ?? NaN);
     const s = { ylow: g("YLOW"), yhigh: g("YHIGH"), yavg: g("YAVG"), u: g("UAVG"), v: g("VAVG"), sat: g("SATAVG") };
     if (!isFinite(s.yavg)) continue;
@@ -134,7 +134,7 @@ export async function applyMore(p: Project, name: string, o: any, c: Ctx, out: A
       // a transition is anchored to the start of the stretch after the cut
       p.ops = p.ops.filter((x) => !(x.op === "transition" && x.from && x.from.src === seg.src && Math.abs(x.from.t - seg.a) < 1e-3));
       if (kind === "cut") return `the cut at ${clock(seg.t0)} stays a plain cut`;
-      const len = o.for === undefined ? (kind === "dissolve" ? 0.5 : 0.6) : numIn(o.for, 0.1, 2, "for");
+      const len = o.for === undefined ? (kind === "dissolve" ? 0.3 : 0.6) : numIn(o.for, 0.1, 2, "for");
       const room = Math.min(seg.t1 - seg.t0, c.pl[best - 1].t1 - c.pl[best - 1].t0);
       const use = Math.min(len, room * 0.8);
       p.ops.push({ id, op: "transition", kind, for: round3(use), from: { src: seg.src, t: seg.a } });
@@ -332,8 +332,8 @@ export async function applyMore(p: Project, name: string, o: any, c: Ctx, out: A
         const base = path.join(assets(p), `stab-${id}-${Date.now()}`);
         const trf = `${base}.trf`;
         if (!/^[\w./-]+$/.test(trf)) fail("the project's folder has characters stabilize can't use");
-        await ffmpeg(["-ss", String(sa), "-t", String(b - a), "-f", f.demux, "-i", f.file, "-vf", `vidstabdetect=shakiness=${set.sh}:accuracy=12:result=${trf}`, "-f", "null", "-"], "measuring the shake");
-        await ffmpeg(["-ss", String(sa), "-t", String(b - a), "-f", f.demux, "-i", f.file, "-vf", `vidstabtransform=input=${trf}:smoothing=${set.sm}:zoom=${set.z}:optzoom=0:interpol=bicubic,unsharp=5:5:0.6:3:3:0.3,format=yuv420p`, "-c:v", "libx264", "-crf", "15", "-preset", "veryfast", "-an", `${base}.mp4`], "stabilizing");
+        await ffmpeg(["-ss", String(sa), "-t", String(b - a), "-protocol_whitelist", "file,pipe", "-f", f.demux, "-i", f.file, "-vf", `vidstabdetect=shakiness=${set.sh}:accuracy=12:result=${trf}`, "-f", "null", "-"], "measuring the shake");
+        await ffmpeg(["-ss", String(sa), "-t", String(b - a), "-protocol_whitelist", "file,pipe", "-f", f.demux, "-i", f.file, "-vf", `vidstabtransform=input=${trf}:smoothing=${set.sm}:zoom=${set.z}:optzoom=0:interpol=bicubic,unsharp=5:5:0.6:3:3:0.3,format=yuv420p`, "-c:v", "libx264", "-crf", "15", "-preset", "veryfast", "-an", `${base}.mp4`], "stabilizing");
         fs.rmSync(trf, { force: true });
         const ns = await readSource(p, `${base}.mp4`, `S${id.slice(1)}`);
         p.sources.push(ns);

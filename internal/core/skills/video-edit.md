@@ -19,14 +19,18 @@ install anything. Notes the user added after `/video-edit` come first.
    its sheet.
 2. **`transcript`** when there is speech: phrase lines with ids (`P012`), times, pauses and flags
    (`filler`, `stutter`, `false start: retaken in P012`, `trails off`). It waits for speech to text,
-   which runs in the background (about real time for the first minutes); call it again if it says
-   so. Now you know what the footage is.
+   which runs in the background (about three minutes for a minute of talk); call it again if it
+   says so. Now you know what the footage is.
 3. **Ask or plan** (section 2). Not asking: write a plan of 3–6 lines in the chat in plain words
    and go on without waiting.
 4. **`auto`** (`goal`: `clean`; `tight` for social; `as-is` only trims the ends), then **`edit`**
    with `ops` for what the user asked and what the footage needs.
 5. **`look`** at the places you changed (`at`: their times) or **`preview`** a stretch (at most
-   60 s, frames and its loudness). Look at the pictures. Fix what is wrong.
+   60 s, frames and its loudness). Look at the pictures. Fix what is wrong. `look` also takes
+   `from`/`to` with `n` frames or one `every` so many seconds, `of` (`source:A` for the footage
+   before your edit, `v2` for a version you delivered), and `box` with `zoom: true` to read small
+   things (a name, a number) before you point at them. `probe` with `file` says what a file is
+   without making a project.
 6. **`render`**. It runs in the background: call it again while it says so. Read the checks; fix
    the cause of any that fails and render again until they pass.
 7. **`deliver`** with `summary` (a sentence or two the user reads under the video). Then tell the
@@ -48,7 +52,8 @@ meanwhile). Ask about:
 Don't ask about pauses, fillers, loudness, export settings, caption style or where a zoom goes:
 decide, and say what you decided. When the user's next message doesn't answer a question (they
 say "just do it", or talk about something else), take your recommended option and say that you
-did. A brief that is clear needs no question at all: most are.
+did, and close the question (`close_question` with its id). A brief that is clear needs no
+question at all: most are.
 
 ## 3. What "good" means when nobody told you
 
