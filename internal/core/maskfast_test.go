@@ -59,3 +59,27 @@ func TestMaskSkipsOnlyWhatCantMatch(t *testing.T) {
 		t.Logf("%d values: skipped %d of 5000", len(vals), skipped)
 	}
 }
+
+// A secret the record's cut runs through (runner/toolcall.ts recordOutput) is in the payload
+// only in part, either side of the mark: those parts are masked too; text that merely sits
+// by a mark is not.
+func TestMaskAtCuts(t *testing.T) {
+	const secret = "value-of-the-project-secret"
+	vals := []string{secret}
+	cases := []struct{ in, want string }{
+		{"key=value-of-the\n…(500 more chars)…\n-project-secret done", "key=•••\n…(500 more chars)…\n••• done"},
+		{"tail value-of-t\n…(9 more chars)", "tail •••\n…(9 more chars)"},
+		{"plain text\n…(500 more chars)…\nmore text", "plain text\n…(500 more chars)…\nmore text"},
+		{"ends with val\n…(5 more chars)", "ends with val\n…(5 more chars)"}, // (under minCutPart)
+	}
+	for _, c := range cases {
+		raw, _ := json.Marshal(map[string]any{"output": c.in})
+		var got map[string]string
+		if err := json.Unmarshal(maskJSON(raw, vals), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["output"] != c.want {
+			t.Errorf("%q: got %q, want %q", c.in, got["output"], c.want)
+		}
+	}
+}

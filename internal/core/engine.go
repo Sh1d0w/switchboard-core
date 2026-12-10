@@ -411,10 +411,44 @@ func (e *Engine) mask(projectID string, raw json.RawMessage) json.RawMessage {
 		return raw
 	}
 	vals := e.secretValues(projectID)
-	if len(vals) == 0 || !maskMayMatch(raw, vals) {
+	if len(vals) == 0 || (!maskMayMatch(raw, vals) && !bytes.Contains(raw, []byte(" more chars)"))) {
 		return raw
 	}
 	return maskJSON(raw, vals)
+}
+
+// cutMark is the runner's mark where it cut a tool call's input or output for the record
+// (runner/toolcall.ts recordOutput, runner/main.ts clip). A secret the cut runs through is in
+// the record only in part, on either side of the mark: no longer whole, so masking it whole
+// misses it.
+var cutMark = lazyRegexp(`\n…\(\d+ more chars\)(…\n)?`)
+
+// minCutPart: the shortest part of a secret masked at a cut (shorter would mask ordinary text).
+const minCutPart = 4
+
+// maskAtCuts masks the parts of secret values that end just before a cut mark in s, or start
+// just after it.
+func maskAtCuts(s string, vals []string) string {
+	locs := cutMark.FindAllStringIndex(s, -1)
+	for i := len(locs) - 1; i >= 0; i-- {
+		before, mark, after := s[:locs[i][0]], s[locs[i][0]:locs[i][1]], s[locs[i][1]:]
+		for _, v := range vals {
+			for k := len(v) - 1; k >= minCutPart; k-- {
+				if strings.HasSuffix(before, v[:k]) {
+					before = before[:len(before)-k] + "•••"
+					break
+				}
+			}
+			for k := len(v) - 1; k >= minCutPart && after != ""; k-- {
+				if strings.HasPrefix(after, v[len(v)-k:]) {
+					after = "•••" + after[k:]
+					break
+				}
+			}
+		}
+		s = before + mark + after
+	}
+	return s
 }
 
 // maskMayMatch tells whether a string in the JSON can hold one of the values, without
@@ -461,6 +495,9 @@ func maskJSON(raw json.RawMessage, vals []string) json.RawMessage {
 					t = strings.ReplaceAll(t, s, "•••")
 					changed = true
 				}
+			}
+			if m := maskAtCuts(t, vals); m != t {
+				t, changed = m, true
 			}
 			return t
 		case map[string]any:
