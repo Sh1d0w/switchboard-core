@@ -1053,6 +1053,29 @@ test("what is drawn a frame at a time shows each step on its own frame, at any r
   }
 });
 
+test("a cover of colour that follows moves with the time: no drawbox is given a place that changes (its t is a thickness)", async () => {
+  const p = proj(20);
+  await applyOps(p, [{ op: "cover", how: "color", color: "#00FF00", box: [0.2, 0.3, 0.1, 0.2], from: 2, to: 8 }, { op: "blur", box: [0.6, 0.3, 0.1, 0.2], from: 2, to: 8 }]);
+  const graphOf = () => {
+    const pl = place(p);
+    const c = compilePart(p, planParts(p, pl)[0], build(p, pl, 1920, 1080), 1920, 1080, false, path.join(work, "g.ass"));
+    return { graph: c.args[c.args.indexOf("-filter_complex") + 1], key: c.key };
+  };
+  const still = graphOf();
+  assert.match(still.graph, /drawbox=x=384:y=324:w=192:h=216:color=0x00FF00:t=fill/); // (one place: drawn as it is)
+  for (const o of p.ops) o.track = [{ t: 0, x: 0.25, y: 0.4 }, { t: 3, x: 0.55, y: 0.5 }, { t: 6, x: 0.7, y: 0.6 }];
+  const moving = graphOf();
+  // every filter's place is an expression of the time where the filter reads it each frame (crop, overlay)
+  assert.doesNotMatch(moving.graph, /drawbox=x='/); // (no drawbox with a place that is an expression)
+  const laid = [...moving.graph.matchAll(/crop=192:216:x='([^']+)':y='[^']+',(drawbox=x=0:y=0:w=iw:h=ih:color=0x00FF00:t=fill|boxblur=[^\[]+)\[(pc\d+)\];\[pa\d+\]\[pc\d+\]overlay=x='([^']+)'/g)];
+  assert.deepEqual(laid.map((m) => m[2].split("=")[0]), ["drawbox", "boxblur"], moving.graph);
+  for (const m of laid) {
+    assert.equal(m[1], m[4]); // (cut from where it is laid back)
+    assert.match(m[1], /lt\(t,/);
+  }
+  assert.notEqual(moving.key, still.key);
+});
+
 test("parts: motion blur on another zoom of the same part is another part (its frames are in the hash)", async () => {
   const p = proj(20);
   await applyOps(p, [{ op: "zoom", point: [0.3, 0.4], scale: 1.3, from: 2, to: 6, blur: true }, { op: "zoom", point: [0.7, 0.6], scale: 1.3, from: 10, to: 14 }]);

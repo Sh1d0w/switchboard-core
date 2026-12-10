@@ -297,12 +297,14 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
       const Y = `clip(${ey},0,${H - h})`;
       const kk = graph.length;
       const nxt = `[s${kk}]`;
-      if (pt.how === "color") graph.push(`${cur}drawbox=x='${X}':y='${Y}':w=${w}:h=${h}:color=${(pt.color ?? "#000000").replace("#", "0x")}:t=fill:${en}${nxt}`);
-      else {
-        const fx = pt.how === "pixelate" ? `scale=${Math.max(2, Math.round(w / 14))}:-2:flags=neighbor,scale=${w}:${h}:flags=neighbor` : `boxblur=${Math.max(4, Math.round(Math.min(w, h) / 8))}:3`;
+      // (a box of colour that follows is cut out, filled and laid back like a blur: drawbox reads
+      // its place once, and its "t" is the line's thickness, not the time, so drawn directly it
+      // stood at the track's last place all through)
+      {
+        const fx = pt.how === "color" ? `drawbox=x=0:y=0:w=iw:h=ih:color=${(pt.color ?? "#000000").replace("#", "0x")}:t=fill` : pt.how === "pixelate" ? `scale=${Math.max(2, Math.round(w / 14))}:-2:flags=neighbor,scale=${w}:${h}:flags=neighbor` : `boxblur=${Math.max(4, Math.round(Math.min(w, h) / 8))}:3`;
         graph.push(`${cur}split=2[pa${kk}][pb${kk}];[pb${kk}]crop=${w}:${h}:x='${X}':y='${Y}',${fx}[pc${kk}];[pa${kk}][pc${kk}]overlay=x='${X}':y='${Y}':${en}${nxt}`);
       }
-      ids.push(`patchT:${pt.how}:${w},${h}:${X}:${Y}:${cl(rel(pt.a))}:${cl(rel(pt.b))}`);
+      ids.push(`patchT:${pt.how}${pt.how === "color" ? `:${pt.color}:laid` : ""}:${w},${h}:${X}:${Y}:${cl(rel(pt.a))}:${cl(rel(pt.b))}`); // ("laid": parts made while it was drawn in one place are made again)
       cur = nxt;
       return;
     }
