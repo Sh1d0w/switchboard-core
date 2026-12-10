@@ -295,7 +295,9 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
       const text = textOf(o.text, "text", 80);
       const len = o.for === undefined ? 2.5 : numIn(o.for, 0.5, 15, "for");
       const at = o.at === undefined ? 0 : timeOf(c, o.at, "at");
-      const bg = oneOf(o.background, ["blur-frame", "color", "image"], "background", "blur-frame");
+      // (a colour or a picture given alone says which background is meant)
+      const bg = oneOf(o.background, ["blur-frame", "color", "image"], "background", o.image ? "image" : o.color !== undefined ? "color" : "blur-frame");
+      if (bg !== "color" && o.color !== undefined) fail(`color is the card's background colour: it goes with background "color", not "${bg}"`);
       const id = nextId(p, "T");
       const card: Source["card"] = { text, background: bg };
       if (o.sub !== undefined) card.sub = textOf(o.sub, "sub", 80);

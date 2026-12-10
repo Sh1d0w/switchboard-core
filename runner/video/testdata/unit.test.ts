@@ -70,6 +70,9 @@ test("ops: errors say what to send instead, and a call is all or none", async ()
   assert.equal(e.ops.find((o) => o.op === "zoom")!.scale, 4);
   await throwsText(() => applyOps(e, [{ op: "captions", mode: "file", lang: "english" }]), /language code/);
   await throwsText(() => applyOps(e, [{ op: "keep", ranges: [null] }]), /isn't a stretch/);
+  // a title card given a colour is a card of that colour
+  await applyOps(e, [{ op: "title-card", text: "Part two", color: "#102030", at: 20 }]);
+  assert.deepEqual([e.sources.at(-1)!.card!.background, e.sources.at(-1)!.card!.color], ["color", "#102030"]);
   // set: a forced punch-in stays forced; what can't be made again in place says to replace it
   const zid = e.ops.find((o) => o.op === "zoom")!.id;
   await applyOps(e, [{ op: "set", id: zid, ease: 0.2 }]);
