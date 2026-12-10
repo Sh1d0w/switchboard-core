@@ -310,6 +310,7 @@ func (e *Engine) deleteLocked(id string, all []*store.Thread, guard func(all []*
 	if err != nil {
 		return nil, nil, "", err
 	}
+	e.sweepParts(false) // (their unfinished uploads' files)
 	for _, c := range all {
 		e.reclaim(c)
 	}
@@ -402,6 +403,8 @@ func (e *Engine) DeleteProject(id string) error {
 	if err != nil {
 		return err
 	}
+	e.sweepParts(false) // (their unfinished uploads' files)
+
 	if late, err := e.st.Threads(id); err == nil { // started meanwhile: their files go too
 		for i := range late {
 			_ = e.Stop(late[i].ID, false)

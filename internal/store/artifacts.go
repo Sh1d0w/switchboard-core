@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -217,12 +218,23 @@ var (
 	tagRe     = regexp.MustCompile(`(?is)<head.*?</head>|<script.*?</script>|<style.*?</style>|<[^>]*>`)
 	spaceRe   = regexp.MustCompile(`\s+`)
 	headingRe = regexp.MustCompile(`(^|\n)\s*#{1,6}\s+`)
+	// a video manifest's summary, as far as the text read has it (store/video.go)
+	videoSummaryRe = regexp.MustCompile(`"summary":"((?:[^"\\]|\\.)*)`)
 )
 
 // firstLine is an artifact's first line of text, preferring prose to headings (a title
 // usually repeats the first heading): markdown marks and HTML tags removed, at most 160
 // characters.
 func firstLine(content, kind string) string {
+	if kind == VideoKind { // (the manifest's summary: the content may be cut off mid-JSON)
+		if m := videoSummaryRe.FindStringSubmatch(content); m != nil {
+			var text string
+			if json.Unmarshal([]byte(`"`+m[1]+`"`), &text) == nil {
+				return clip(spaceRe.ReplaceAllString(strings.TrimSpace(text), " "), 160)
+			}
+		}
+		return "Video"
+	}
 	if kind == "html" {
 		content = tagRe.ReplaceAllString(content, "\n")
 	}

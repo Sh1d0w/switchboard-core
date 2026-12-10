@@ -7,9 +7,10 @@ import "strings"
 // once nothing else refers to them.
 
 // DeleteThreads removes chats and all they own: transcript, mail, todos, grants, inbox
-// items, artifacts, uploads. It returns the blobs they referred to (attachments and images
-// in their transcripts, artifacts and uploads) that nothing left refers to (the caller
-// removes their files).
+// items, artifacts, uploads (chunked ones too: their part files are the caller's), held
+// blobs. It returns the blobs they referred to (attachments and images in their
+// transcripts, artifacts and uploads) that nothing left refers to (the caller removes their
+// files).
 func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -27,6 +28,8 @@ func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 		return nil, err
 	}
 	for _, q := range []string{
+		`DELETE FROM pending_uploads WHERE thread_id IN ` + in, // (bigfiles.go: their part files are the caller's)
+		`DELETE FROM blob_holds WHERE thread_id IN ` + in,
 		`DELETE FROM review_replies WHERE thread_id IN ` + in, // (review.go)
 		`DELETE FROM review_comments WHERE thread_id IN ` + in,
 		`DELETE FROM events WHERE thread_id IN ` + in,
@@ -83,6 +86,8 @@ func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 		// chats made after the caller listed them (whose own rows DeleteThreads didn't see)
 		`DELETE FROM mailbox WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
 		`DELETE FROM uploads WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
+		`DELETE FROM pending_uploads WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
+		`DELETE FROM blob_holds WHERE project_id=?`,
 		`DELETE FROM todos WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
 		`DELETE FROM review_replies WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
 		`DELETE FROM review_comments WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,

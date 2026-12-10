@@ -305,6 +305,7 @@ func TestBlobRefsBackfill(t *testing.T) {
 	for _, q := range []string{
 		`DROP TRIGGER blob_refs_events`, `DROP TRIGGER blob_refs_artifacts`, `DROP TRIGGER blob_refs_mailbox`,
 		`DROP TRIGGER blob_refs_inbox`, `DROP TRIGGER blob_unref_uploads`, `DROP INDEX uploads_sha`,
+		`DROP TRIGGER blob_unref_holds`, `DROP TABLE blob_holds`, `DROP TABLE pending_uploads`,
 		`DROP TABLE blob_unref`, `DROP TABLE blob_refs`, `ALTER TABLE artifacts DROP COLUMN size`,
 		fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion()-2),
 	} {
@@ -327,7 +328,7 @@ func TestBlobRefsBackfill(t *testing.T) {
 		}
 		var trig int
 		_ = s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'blob_%'`).Scan(&trig)
-		if trig != 5 {
+		if trig != 6 { // (and the holds': bigfiles.go)
 			t.Fatalf("open %d: %d triggers", i+1, trig)
 		}
 		s.Close()
