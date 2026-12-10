@@ -108,6 +108,33 @@ export function run(cmd: string, args: string[], o: { timeoutMs?: number; onErr?
   });
 }
 
+/** Runs a program for the bytes it writes (a raw frame: run() keeps text, which mangles bytes). Null when it fails, runs over its time or writes more than limit. */
+export function runBytes(cmd: string, args: string[], o: { timeoutMs?: number; limit?: number } = {}): Promise<Buffer | null> {
+  const limit = o.limit ?? 64 << 20;
+  return new Promise((resolve) => {
+    let p;
+    try {
+      p = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      return resolve(null);
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let over = false;
+    const timer = setTimeout(() => ((over = true), p.kill("SIGKILL")), o.timeoutMs ?? 20000);
+    p.stdout!.on("data", (d: Buffer) => {
+      size += d.length;
+      if (size > limit) return void ((over = true), p.kill("SIGKILL"));
+      chunks.push(d);
+    });
+    p.on("error", () => (clearTimeout(timer), resolve(null)));
+    p.on("close", (code) => {
+      clearTimeout(timer);
+      resolve(code === 0 && !over ? Buffer.concat(chunks) : null);
+    });
+  });
+}
+
 export const FF = ["-hide_banner", "-nostdin", "-loglevel", "error", "-y"];
 
 /** ffmpeg, failing with its last error lines. */

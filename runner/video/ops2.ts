@@ -6,7 +6,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { clock, fail, ffmpeg, round3, run, secs } from "./media.ts";
+import { clock, fail, ffmpeg, round3, run, runBytes, secs } from "./media.ts";
 import { canvas, pictureOf, readSource } from "./ingest.ts";
 import { dirOf, duration, nextId, place, removeRange, splitAt, toSource, toEdit, type Op, type Project, type Seg, type Source } from "./project.ts";
 import { boxOf, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
@@ -55,9 +55,9 @@ export async function meanColor(src: Source, t: number, box: number[]): Promise<
   const h = Math.max(2, Math.round(box[3] * src.h));
   const x = Math.max(0, Math.round(box[0] * src.w));
   const y = Math.max(0, Math.round(box[1] * src.h));
-  const r = await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-ss", String(Math.max(0, t)), "-f", f.demux, "-i", f.file, "-frames:v", "1", "-vf", `crop=${w}:${h}:${x}:${y},scale=1:1:flags=area,format=rgb24`, "-f", "rawvideo", "-"], { limit: 64 });
-  if (r.code !== 0 || r.out.length < 3) return null;
-  const b = Buffer.from(r.out, "latin1");
+  // (the bytes as bytes: read as text, a channel of 128 or more came back as 253, so every light picture read as white)
+  const b = await runBytes("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", String(Math.max(0, t)), "-f", f.demux, "-i", f.file, "-frames:v", "1", "-vf", `crop=${w}:${h}:${x}:${y},scale=1:1:flags=area,format=rgb24`, "-f", "rawvideo", "-"], { limit: 64 });
+  if (!b || b.length < 3) return null;
   return [b[0], b[1], b[2]];
 }
 
