@@ -271,21 +271,30 @@ func (e *Engine) putBlobRoute(w http.ResponseWriter, r *http.Request, threadID s
 }
 
 // writeUploadErr answers a refusal with its status as {"error": …} (and the offset to resume
-// from, when there is one).
+// from, when there is one); anything else as a 500.
 func writeUploadErr(w http.ResponseWriter, err error) {
+	if status, body, ok := UploadRefusal(err); ok {
+		writeJSON(w, status, body)
+		return
+	}
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+}
+
+// UploadRefusal is the answer to an upload's refusal (an UploadError, or ErrNotFound: no such
+// upload or chat): its status and body. ok false: another error.
+func UploadRefusal(err error) (status int, body map[string]any, ok bool) {
 	var ue *UploadError
 	switch {
 	case errors.As(err, &ue):
-		out := map[string]any{"error": ue.Msg}
+		body = map[string]any{"error": ue.Msg}
 		if ue.Offset != nil {
-			out["offset"] = *ue.Offset
+			body["offset"] = *ue.Offset
 		}
-		writeJSON(w, ue.Status, out)
+		return ue.Status, body, true
 	case errors.Is(err, store.ErrNotFound):
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
-	default:
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return http.StatusNotFound, map[string]any{"error": "no such upload or chat"}, true
 	}
+	return 0, nil, false
 }
 
 // sweepHeldBlobs drops the holds of streamed files no call named in time, and their files.

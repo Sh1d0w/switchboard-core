@@ -315,6 +315,20 @@ func (a *Agent) ctl(s savedChat) http.Handler {
 			a.attachment(w, r, s.ThreadID, sha)
 			return
 		}
+		// files out of and back into the container (the chat's, or a consult agent's in it):
+		// streamed, as files to the runner are
+		consult, rest := "", r.URL.Path
+		if m := consultBlobRe.FindStringSubmatch(r.URL.Path); m != nil {
+			consult, rest = m[1], m[2]
+		}
+		if rest == "/blob" && r.Method == http.MethodPut {
+			a.putBlob(w, r, s.ThreadID, consult)
+			return
+		}
+		if sha, ok := strings.CutPrefix(rest, "/blob/"); ok && r.Method == http.MethodGet {
+			a.videoBlob(w, r, s.ThreadID, consult, sha)
+			return
+		}
 		if r.URL.Path == "/secrets-read" { // the start hook has read them: they go (here, where they are)
 			core.EmptyDir(a.paths(s.ThreadID, s.ProjectID).Secrets)
 			w.WriteHeader(http.StatusNoContent)

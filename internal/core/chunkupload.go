@@ -29,7 +29,7 @@ const (
 	defaultMaxMessage = 8 << 30  // uploads.max_message: one message's files together
 	minUploadLimit    = 20 << 20 // (no lower than the single request takes)
 	UploadChunk       = 8 << 20  // what the apps send a request
-	maxChunkRequest   = 32 << 20 // the most one PATCH may carry
+	MaxChunkRequest   = 32 << 20 // the most one PATCH may carry
 	maxOpenUploads    = 10       // unfinished uploads in one chat
 	pendingUploadAge  = 24 * time.Hour
 	strayOutPart      = time.Hour // a runner's stream nothing wrote to for this long was cut off
@@ -219,7 +219,7 @@ func (e *Engine) WriteUpload(id string, offset int64, body io.Reader, n int64) (
 	var tooBig *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooBig):
-		return offset + wrote, uploadErr(http.StatusRequestEntityTooLarge, "a chunk is at most %d MB", maxChunkRequest>>20)
+		return offset + wrote, uploadErr(http.StatusRequestEntityTooLarge, "a chunk is at most %d MB", MaxChunkRequest>>20)
 	case err != nil:
 		return offset + wrote, err
 	case over:
