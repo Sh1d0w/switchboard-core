@@ -105,6 +105,10 @@ func TestCleanChatScratch(t *testing.T) {
 		filepath.Join(work, ".scratch", "motion", "promo", "video.js"),
 		filepath.Join(work, ".scratch", "motion", "promo", "out", "promo.mp4"),
 		filepath.Join(work, ".scratch", "recordings", "flow.mp4"),
+		filepath.Join(work, ".scratch", "video", "talk", "project.json"),
+		filepath.Join(work, ".scratch", "video", "talk", "out", "talk.mp4"),
+		filepath.Join(work, ".scratch", "video", "talk", "versions", "v1.json"),
+		filepath.Join(work, ".scratch", "video", "talk", "src", "A", "speech.json"),
 		filepath.Join(work, "repo", "a.go"),
 	}
 	for _, f := range keep {
@@ -115,6 +119,9 @@ func TestCleanChatScratch(t *testing.T) {
 		filepath.Join(work, ".scratch", "motion", "promo", "stills", "at-1.png"),
 		filepath.Join(work, ".scratch", "motion", ".cache", "music.wav"),
 		filepath.Join(work, ".scratch", "recordings", ".look", "sheet.png"),
+		filepath.Join(work, ".scratch", "video", "talk", "parts", "abc-def.mp4"),
+		filepath.Join(work, ".scratch", "video", "talk", "rparts", "abc-def.mp4"),
+		filepath.Join(work, ".scratch", "video", "talk", "look", "look.png"),
 	}
 	for _, f := range gone {
 		writeFile(t, f, 50000)

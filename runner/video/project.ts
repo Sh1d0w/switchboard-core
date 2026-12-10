@@ -157,9 +157,10 @@ export function save(p: Project) {
 export function snapshot(p: Project, what: string) {
   const d = path.join(dirOf(p.name), "history");
   fs.mkdirSync(d, { recursive: true });
-  const n = (p.counters.snap = (p.counters.snap ?? 0) + 1);
+  const have = fs.readdirSync(d).filter((f) => /^\d{5,}\.json$/.test(f)).sort();
+  const n = have.length ? Number(have[have.length - 1].slice(0, -5)) + 1 : 1;
   writeAtomic(path.join(d, `${String(n).padStart(5, "0")}.json`), JSON.stringify({ what, p }));
-  const all = fs.readdirSync(d).filter((f) => f.endsWith(".json")).sort();
+  const all = fs.readdirSync(d).filter((f) => /^\d{5,}\.json$/.test(f)).sort();
   for (const f of all.slice(0, Math.max(0, all.length - 40))) fs.rmSync(path.join(d, f), { force: true });
 }
 
@@ -219,7 +220,8 @@ export function toSource(pl: Placed[], t: number): { seg: Placed; idx: number; p
     else hi = mid - 1;
   }
   const s = pl[lo];
-  const st = s.hold ? s.a : s.a + (tt - s.t0) * (s.rate || 1);
+  // (a card or a still runs its own clock: a hold whose b is past its a; a held frame stays on a)
+  const st = s.hold ? (s.b > s.a ? s.a + (tt - s.t0) : s.a) : s.a + (tt - s.t0) * (s.rate || 1);
   return { seg: s, idx: lo, point: { src: s.src, t: round3(Math.min(st, s.b)) } };
 }
 
@@ -227,7 +229,11 @@ export function toSource(pl: Placed[], t: number): { seg: Placed; idx: number; p
 export function toEditAll(pl: Placed[], pt: Point): number[] {
   const out: number[] = [];
   for (const s of pl) {
-    if (s.src !== pt.src || s.hold) continue;
+    if (s.src !== pt.src || (s.hold && !(s.b > s.a))) continue;
+    if (s.hold) {
+      if (pt.t >= s.a - 1e-6 && pt.t <= s.b + 1e-6) out.push(s.t0 + Math.max(0, Math.min(s.b, pt.t) - s.a));
+      continue;
+    }
     if (pt.t >= s.a - 1e-6 && pt.t <= s.b + 1e-6) out.push(s.t0 + Math.max(0, Math.min(s.b, pt.t) - s.a) / (s.rate || 1));
   }
   return out;
@@ -292,6 +298,10 @@ export function splitAt(p: Project, t: number): number {
   if (seg.hold) {
     const left = { ...seg, hold: k / p.fps };
     const right = { ...seg, id: nextId(p, "k"), hold: (s.n - k) / p.fps };
+    if (seg.b > seg.a) {
+      left.b = round3(seg.a + k / p.fps);
+      right.a = left.b;
+    }
     p.segs.splice(i, 1, left, right);
     return i + 1;
   }
@@ -333,4 +343,43 @@ export function newProject(name: string, title: string, aspect: string): Project
     captions: { mode: "off", style: "clean" },
     replace: [], captionText: {}, delivered: [],
   };
+}
+
+/**
+ * Changes the project as stored now (load, fn, save) under its own short lock, so a background
+ * job's result and an edit made meanwhile both stay. fn returns false to leave it unsaved.
+ */
+export function update<T>(name: string, fn: (p: Project) => T | false): T | false {
+  const d = path.join(dirOf(name), ".lock");
+  const until = Date.now() + 20_000;
+  for (;;) {
+    try {
+      fs.mkdirSync(d);
+      break;
+    } catch (e: any) {
+      if (e?.code !== "EEXIST") throw e;
+      try {
+        if (Date.now() - fs.statSync(d).mtimeMs > 30_000) fs.rmSync(d, { recursive: true, force: true });
+      } catch {}
+      if (Date.now() > until) throw new Error("the project is busy (another call is saving it): try again");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+  try {
+    const p = load(name);
+    const r = fn(p);
+    if (r !== false) save(p);
+    return r;
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+}
+
+/** Copies what a background job learned about the sources (ready copies, proxies, sound) into p. */
+export function mergeSources(p: Project, from: Source[]) {
+  for (const s of p.sources) {
+    const f = from.find((x) => x.id === s.id && x.file === s.file);
+    if (!f) continue;
+    for (const k of ["ready", "proxy", "wav", "speech", "conform", "notes"] as const) if (f[k] !== undefined) (s as any)[k] = f[k];
+  }
 }

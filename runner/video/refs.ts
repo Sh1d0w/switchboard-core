@@ -54,7 +54,7 @@ function note(c: Ctx, ref: string) {
 }
 
 /** The edit time a value names. role: a range's start (from/at) or its end (to). */
-export function timeOf(c: Ctx, v: unknown, role: "from" | "to" | "at", what = role): number {
+export function timeOf(c: Ctx, v: unknown, role: "from" | "to" | "at", what: string = role): number {
   const end = duration(c.pl);
   if (typeof v === "number") {
     if (!isFinite(v)) fail(`${what} must be a time`);

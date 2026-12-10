@@ -150,82 +150,106 @@ function gainsOf(p: Project, pl: Placed[]): Gain[] {
 }
 
 /**
- * Writes the timeline's sound (before clean-up) to out: each segment's samples, sped-up stretches
- * made by ffmpeg (pitch kept), joins crossfaded, volume ops applied. Returns its length in samples.
+ * Writes the timeline's sound (before clean-up) to out, a second at a time (never a whole take in
+ * memory): each segment's samples; sped-up stretches made by ffmpeg (pitch kept); every join
+ * between stretches that don't continue each other an equal-power crossfade of 12 ms centred on
+ * the cut (each side read 6 ms past its edge, so the length is exact); volume ops applied.
+ * Returns its length in samples.
  */
 export async function assemble(p: Project, pl: Placed[], out: string, tmp: string, range?: [number, number], onErr?: (s: string) => void): Promise<number> {
   const opened = new Map<string, Wav>();
-  const wavOf = (s: Source | undefined): Wav | null => {
-    if (!s?.wav || !fs.existsSync(s.wav)) return null;
-    let w = opened.get(s.id);
-    if (!w) opened.set(s.id, (w = openWav(s.wav)));
+  const temps: string[] = [];
+  const wavOf = (file: string | undefined): Wav | null => {
+    if (!file || !fs.existsSync(file)) return null;
+    let w = opened.get(file);
+    if (!w) opened.set(file, (w = openWav(file)));
     return w;
+  };
+  // a reader per segment: n samples from off (samples from the segment's start; may run past either end)
+  type Reader = (off: number, n: number) => Int16Array;
+  const readers = new Map<number, Reader>();
+  const readerOf = async (i: number): Promise<Reader> => {
+    let r = readers.get(i);
+    if (r) return r;
+    const s = pl[i];
+    const src = p.sources.find((x) => x.id === s.src);
+    const rate = s.rate || 1;
+    if (s.hold || !src?.wav) r = (_o, n) => new Int16Array(n * CH);
+    else if (rate !== 1) {
+      const f = await stretched(s, src, tmp, onErr);
+      if (f) temps.push(f);
+      const w = f ? wavOf(f) : null;
+      r = w ? (o, n) => readFrames(w, o, n) : (_o, n) => new Int16Array(n * CH);
+    } else {
+      const w = wavOf(src.wav);
+      const at = sampleAt(s.a);
+      r = w ? (o, n) => readFrames(w, at + o, n) : (_o, n) => new Int16Array(n * CH);
+    }
+    readers.set(i, r);
+    return r;
   };
   const gains = gainsOf(p, pl);
   const w = new WavOut(out);
-  const start = range ? sampleAt(range[0]) : 0;
-  const end = range ? sampleAt(range[1]) : sampleAt(pl.length ? pl[pl.length - 1].t1 : 0);
+  const total = sampleAt(pl.length ? pl[pl.length - 1].t1 : 0);
+  const start = range ? Math.max(0, sampleAt(range[0])) : 0;
+  const end = range ? Math.min(total, sampleAt(range[1])) : total;
+  /** Writes buf (timeline samples from t) clipped to the range, gains applied. */
+  const emit = (buf: Int16Array, t: number) => {
+    const n = buf.length / CH;
+    const a = Math.max(t, start);
+    const b = Math.min(t + n, end);
+    if (b <= a) return;
+    const part = a === t && b === t + n ? buf : buf.subarray((a - t) * CH, (b - t) * CH);
+    applyGains(part, a, gains);
+    w.write(part);
+  };
   try {
+    // the half-fade at each join (0: the segments continue each other)
+    const half: number[] = pl.map((s, i) => {
+      if (i === 0) return 0;
+      const prev = pl[i - 1];
+      if (continues(prev, s)) return 0;
+      const np = sampleAt(prev.t1) - sampleAt(prev.t0);
+      const nn = sampleAt(s.t1) - sampleAt(s.t0);
+      return Math.max(0, Math.min(XFADE / 2, Math.floor(np / 2), Math.floor(nn / 2)));
+    });
     for (let i = 0; i < pl.length; i++) {
-      const s = pl[i];
-      const s0 = sampleAt(s.t0);
-      const s1 = sampleAt(s.t1);
-      if (s1 <= start || s0 >= end) continue;
-      const n = s1 - s0;
-      const src = p.sources.find((x) => x.id === s.src);
-      let buf: Int16Array;
-      const wav = s.hold ? null : wavOf(src);
-      const rate = s.rate || 1;
-      if (!wav) buf = new Int16Array(n * CH);
-      else if (rate !== 1) buf = await stretched(p, s, src!, n, tmp, onErr);
-      else {
-        // (a little more each side for the crossfades)
-        const prev = pl[i - 1];
-        const next = pl[i + 1];
-        const pre = prev && !continues(prev, s) ? XFADE / 2 : 0;
-        const post = next && !continues(s, next) ? XFADE / 2 : 0;
-        buf = readFrames(wav, sampleAt(s.a) - pre, n + pre + post);
-        buf = joinEdges(buf, pre, post);
+      const s0 = sampleAt(pl[i].t0);
+      const s1 = sampleAt(pl[i].t1);
+      const hIn = half[i];
+      const hOut = i + 1 < pl.length ? half[i + 1] : 0;
+      if (s1 + hOut <= start || s0 - hIn >= end) continue;
+      const rd = await readerOf(i);
+      // the join into this segment: the previous one's tail fading out under this one's head
+      if (hIn > 0) {
+        const prd = await readerOf(i - 1);
+        const pn = sampleAt(pl[i - 1].t1) - sampleAt(pl[i - 1].t0);
+        const A = prd(pn - hIn, 2 * hIn);
+        const B = rd(-hIn, 2 * hIn);
+        for (let k = 0; k < 2 * hIn; k++) {
+          const x = (k + 0.5) / (2 * hIn);
+          const go = Math.cos((x * Math.PI) / 2);
+          const gi = Math.sin((x * Math.PI) / 2);
+          A[k * 2] = Math.max(-32768, Math.min(32767, Math.round(A[k * 2] * go + B[k * 2] * gi)));
+          A[k * 2 + 1] = Math.max(-32768, Math.min(32767, Math.round(A[k * 2 + 1] * go + B[k * 2 + 1] * gi)));
+        }
+        emit(A, s0 - hIn);
       }
-      applyGains(buf, s0, gains);
-      // (only the range asked for)
-      const a = Math.max(s0, start) - s0;
-      const b = Math.min(s1, end) - s0;
-      w.write(a === 0 && b === n ? buf : buf.subarray(a * CH, b * CH));
+      // the body, a second at a time
+      const body0 = hIn;
+      const body1 = s1 - s0 - hOut;
+      for (let o = Math.max(body0, start - s0); o < Math.min(body1, end - s0); o += RATE) {
+        const n = Math.min(RATE, body1 - o, end - s0 - o);
+        emit(rd(o, n), s0 + o);
+      }
+      if (readers.size > 3) for (const k of [...readers.keys()]) if (k < i - 1) readers.delete(k);
     }
   } finally {
     for (const x of opened.values()) fs.closeSync(x.fd);
+    for (const f of temps) fs.rmSync(f, { force: true });
     w.close();
   }
   return w.frames;
-}
-
-// The crossfades: a segment read with half a fade of extra samples each side keeps its own
-// length; its first half-fade overlaps the previous segment's extra (and the reverse). Done here
-// as an equal-power fade-in over its first XFADE samples and fade-out over its last: the
-// previous segment's tail fades out under this one's head, which the sum of the two writes gives.
-function joinEdges(buf: Int16Array, pre: number, post: number): Int16Array {
-  // fade in over [0, 2*pre) and out over the last 2*post, then fold the extra halves into the
-  // neighbours' fades by dropping them: the head's first half and the tail's last half are the
-  // quiet ends of the curves, so dropping them loses under 3 dB of a 6 ms edge (the overlap-add
-  // of true crossfades would need the neighbour's samples here; a cut lands in room tone)
-  const frames = buf.length / CH;
-  const out = buf.slice(pre * CH, (frames - post) * CH);
-  const n = out.length / CH;
-  const fin = Math.min(pre * 2 || 0, n);
-  for (let k = 0; k < (pre ? XFADE / 2 : 0) && k < n; k++) {
-    const g = Math.sin(((k + pre) / (2 * pre)) * (Math.PI / 2));
-    out[k * 2] = Math.round(out[k * 2] * g);
-    out[k * 2 + 1] = Math.round(out[k * 2 + 1] * g);
-  }
-  void fin;
-  for (let k = 0; k < (post ? XFADE / 2 : 0) && k < n; k++) {
-    const idx = n - 1 - k;
-    const g = Math.sin(((k + post) / (2 * post)) * (Math.PI / 2));
-    out[idx * 2] = Math.round(out[idx * 2] * g);
-    out[idx * 2 + 1] = Math.round(out[idx * 2 + 1] * g);
-  }
-  return out;
 }
 
 function applyGains(buf: Int16Array, s0: number, gains: Gain[]) {
@@ -250,22 +274,16 @@ function applyGains(buf: Int16Array, s0: number, gains: Gain[]) {
   }
 }
 
-/** A sped-up or slowed-down stretch, made by ffmpeg: pitch kept (rubberband) up to 2×, muted beyond unless asked. */
-async function stretched(p: Project, s: Placed, src: Source, n: number, tmp: string, onErr?: (s: string) => void): Promise<Int16Array> {
+/** A sped-up or slowed-down stretch as a WAV file, made by ffmpeg: pitch kept (rubberband) from 0.25× to 2×, muted beyond unless asked (null: silence). */
+async function stretched(s: Placed, src: Source, tmp: string, onErr?: (s: string) => void): Promise<string | null> {
   const rate = s.rate || 1;
   const sound = (s as any).sound ?? (rate > 2 ? "mute" : "keep-pitch");
-  if (sound === "mute") return new Int16Array(n * CH);
+  if (sound === "mute") return null;
   fs.mkdirSync(tmp, { recursive: true });
   const f = path.join(tmp, `speed-${s.id}-${process.pid}.wav`);
   const tempo = rate <= 2 && rate >= 0.25 ? `rubberband=tempo=${rate}:pitchq=quality` : atempoChain(rate);
   await ffmpeg(["-ss", String(s.a), "-t", String(s.b - s.a), "-i", src.wav!, "-af", `${tempo},aresample=${RATE}`, "-ac", "2", "-ar", String(RATE), "-c:a", "pcm_s16le", f], "changing the speed of the sound", { onErr });
-  const w = openWav(f);
-  try {
-    return readFrames(w, 0, n);
-  } finally {
-    fs.closeSync(w.fd);
-    fs.rmSync(f, { force: true });
-  }
+  return f;
 }
 
 const atempoChain = (r: number) => {

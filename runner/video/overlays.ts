@@ -80,7 +80,7 @@ export function build(p: Project, pl: Placed[], W: number, H: number): Graphics 
           break;
         }
         g.layers.push({
-          id: o.id, a, b, file: src.file, demux: src.demux, still: src.kind === "image", srcT: o.srcT ?? 0, as: o.as ?? "logo",
+          id: o.id, a, b, file: src.kind === "video" && src.ready && fs.existsSync(src.ready) ? src.ready : src.file, demux: src.kind === "video" && src.ready && fs.existsSync(src.ready) ? "mov" : src.demux, still: src.kind === "image", srcT: o.srcT ?? 0, as: o.as ?? "logo",
           box: o.box, fit: o.fit ?? "fit", opacity: o.opacity ?? 1, push: !!o.push,
         });
         break;

@@ -17,7 +17,7 @@ import { build, type Graphics, type Layer, type Patch, type Zoom } from "./overl
 import { dirOf, duration, place, type Placed, type Project, type Source } from "./project.ts";
 
 export const PART_SECONDS = 20;
-const VERSION = "v1"; // (in every part's hash: a change to how parts are made renders them all again)
+const VERSION = "v2"; // (in every part's hash: a change to how parts are made renders them all again)
 
 export type Preset = "auto" | "youtube" | "shorts" | "square" | "portrait-4x5" | "small" | "master";
 export const PRESETS: Preset[] = ["auto", "youtube", "shorts", "square", "portrait-4x5", "small", "master"];
@@ -241,10 +241,13 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
   const within = (a: number, b: number) => b > t0 + 1e-6 && a < t1 - 1e-6;
   const rel = (t: number) => t - t0;
   // colour, then the punch-ins, then patches and pictures over the frame, then the drawn graphics
-  for (const s of g.shades.filter((x) => within(x.a, x.b))) step(`${s.eq}:enable='between(t,${num(rel(s.a))},${num(rel(s.b))})'`, `shade:${s.eq}:${rel(s.a)}:${rel(s.b)}`);
+  const dur = part.n / F;
+  const cl = (t: number) => Math.max(-1, Math.min(dur + 1, t)); // (times past the part's ends say the same: kept out of its hash)
+  for (const s of g.shades.filter((x) => within(x.a, x.b))) step(`${s.eq}:enable='between(t,${num(cl(rel(s.a)))},${num(cl(rel(s.b)))})'`, `shade:${s.eq}:${cl(rel(s.a))}:${cl(rel(s.b))}`);
   const zs = g.zooms.filter((z) => within(z.a, z.b));
   if (zs.length) {
     const terms = zs.map((z, k) => ({ z, e: easeExpr(z, rel(z.a), rel(z.b), k) }));
+    // (a zoom wholly over the part, eased outside it, is the same as a constant: keyed by what the part sees)
     const Z = `(1${terms.map((x) => `+${num(x.z.scale - 1)}*${x.e}`).join("")})`;
     const cx = `(0.5${terms.map((x) => `+${num(x.z.cx - 0.5)}*${x.e}`).join("")})`;
     const cy = `(0.5${terms.map((x) => `+${num(x.z.cy - 0.5)}*${x.e}`).join("")})`;
@@ -257,20 +260,20 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
     const y = even(pt.box[1] * H);
     const w = Math.min(W - x, even(pt.box[2] * W));
     const h = Math.min(H - y, even(pt.box[3] * H));
-    const en = `enable='between(t,${num(rel(pt.a))},${num(rel(pt.b))})'`;
-    if (pt.how === "patch") return step(`delogo=x=${Math.max(1, x)}:y=${Math.max(1, y)}:w=${Math.min(w, W - x - 2)}:h=${Math.min(h, H - y - 2)}:${en}`, `patch:${x},${y},${w},${h}:${rel(pt.a)}:${rel(pt.b)}`);
-    if (pt.how === "color") return step(`drawbox=x=${x}:y=${y}:w=${w}:h=${h}:color=${(pt.color ?? "#000000").replace("#", "0x")}:t=fill:${en}`, `fill:${x},${y},${w},${h}:${pt.color}:${rel(pt.a)}:${rel(pt.b)}`);
+    const en = `enable='between(t,${num(cl(rel(pt.a)))},${num(cl(rel(pt.b)))})'`;
+    if (pt.how === "patch") return step(`delogo=x=${Math.max(1, x)}:y=${Math.max(1, y)}:w=${Math.min(w, W - x - 2)}:h=${Math.min(h, H - y - 2)}:${en}`, `patch:${x},${y},${w},${h}:${cl(rel(pt.a))}:${cl(rel(pt.b))}`);
+    if (pt.how === "color") return step(`drawbox=x=${x}:y=${y}:w=${w}:h=${h}:color=${(pt.color ?? "#000000").replace("#", "0x")}:t=fill:${en}`, `fill:${x},${y},${w},${h}:${pt.color}:${cl(rel(pt.a))}:${cl(rel(pt.b))}`);
     const k = graph.length;
     const fx = pt.how === "pixelate" ? `scale=${Math.max(2, Math.round(w / 14))}:-2:flags=neighbor,scale=${w}:${h}:flags=neighbor` : `boxblur=${Math.max(4, Math.round(Math.min(w, h) / 8))}:3`;
     const next = `[s${k}]`;
     graph.push(`${cur}split=2[pa${k}][pb${k}];[pb${k}]crop=${w}:${h}:${x}:${y},${fx}[pc${k}];[pa${k}][pc${k}]overlay=${x}:${y}:${en}${next}`);
-    ids.push(`blur:${pt.how}:${x},${y},${w},${h}:${rel(pt.a)}:${rel(pt.b)}`);
+    ids.push(`blur:${pt.how}:${x},${y},${w},${h}:${cl(rel(pt.a))}:${cl(rel(pt.b))}`);
     cur = next;
   }
   function layer(l: Layer) {
     const idx = inputs.length;
     const a = Math.max(0, rel(l.a));
-    const b = rel(l.b);
+    const b = Math.min(rel(l.b), part.n / F); // (clamped to the part: a layer's end past it doesn't change this part)
     const dur = Math.max(0.05, b - a);
     const startIn = l.srcT + Math.max(0, t0 - l.a); // (a layer that began in an earlier part goes on where it was)
     if (l.still) inputs.push(["-loop", "1", "-framerate", Fa, "-t", num(dur + 0.2), "-protocol_whitelist", "file,pipe", "-f", l.demux, "-i", l.file]);
@@ -298,7 +301,7 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
     const next = `[s${k}]`;
     const shadow = l.as === "pip" ? `[lb${k}]split=2[lc${k}][ld${k}];[ld${k}]colorchannelmixer=rr=0:gg=0:bb=0:aa=0.45,boxblur=${Math.max(4, Math.round(W / 160))}:2[ls${k}];${cur}[ls${k}]overlay=${x + Math.round(W / 240)}:${y + Math.round(H / 135)}:eof_action=pass:enable='between(t,${num(a)},${num(b)})'[le${k}];[le${k}][lc${k}]` : `${cur}[lb${k}]`;
     graph.push(`${chain},setpts=PTS-STARTPTS+${num(a)}/TB[lb${k}];${shadow}overlay=${x}:${y}:eof_action=pass:enable='between(t,${num(a)},${num(b)})'${next}`);
-    ids.push(`layer:${fileId(l.file)}:${l.as}:${l.box}:${l.fit}:${l.opacity}:${l.push}:${a}:${b}:${startIn}`);
+    ids.push(`layer:${fileId(l.file)}:${l.as}:${l.box}:${l.fit}:${l.opacity}:${l.push ? `push${k0}/${pushN}` : ""}:${a}:${b}:${startIn}`);
     cur = next;
   }
   // the drawn graphics, from a script of this part's events
@@ -309,7 +312,7 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
     step(`ass=filename=${assFile}:shaping=complex`, `ass:${crypto.createHash("sha1").update(text).digest("hex")}`);
   }
   graph.push(`${cur}format=yuv420p,setsar=1[vout]`);
-  const args = [...inputs.flat(), "-filter_complex", graph.join(";"), "-map", "[vout]", "-frames:v", String(part.n), "-fps_mode", "passthrough"];
+  const args = [...inputs.flat(), "-filter_complex", graph.join(";"), "-map", "[vout]", "-frames:v", String(part.n), "-fps_mode", "cfr", "-r", Fa];
   const key = crypto.createHash("sha1").update(JSON.stringify({ VERSION, W, H, F, look, ids, n: part.n })).digest("hex").slice(0, 20);
   return { args, ass: hasEv ? text : null, key, n: part.n, masks };
 
@@ -344,6 +347,14 @@ export const paths = (p: Project) => {
 };
 
 /** Renders one part to a file (twice for a two-pass size), unless it is cached. */
+/** An MP4 track timescale the frame rate divides exactly (so parts join by stream copy with no drift). */
+export function timescale(fps: number): number {
+  const a = fpsArg(fps);
+  const m = /^(\d+)\/1001$/.exec(a);
+  if (m) return Number(m[1]);
+  return Number.isInteger(90000 / fps) ? 90000 : Math.round(fps * 1000);
+}
+
 export async function renderPart(c: Compiled, e: Enc, out: string, tmpDir: string, onErr?: (s: string) => void): Promise<boolean> {
   if (fs.existsSync(out)) return false;
   fs.mkdirSync(path.dirname(out), { recursive: true });
@@ -357,9 +368,9 @@ export async function renderPart(c: Compiled, e: Enc, out: string, tmpDir: strin
     if (e.twoPass) {
       const log = path.join(tmpDir, `${c.key}.pass`);
       await ffmpeg([...args, ...encArgs(e), "-pass", "1", "-passlogfile", log, "-f", "null", "-"], "rendering a part (first pass)", { onErr });
-      await ffmpeg([...args, ...encArgs(e), "-pass", "2", "-passlogfile", log, part], "rendering a part", { onErr });
+      await ffmpeg([...args, ...encArgs(e), "-pass", "2", "-passlogfile", log, "-video_track_timescale", String(timescale(e.fps)), part], "rendering a part", { onErr });
       for (const f of fs.readdirSync(tmpDir)) if (f.startsWith(`${c.key}.pass`)) fs.rmSync(path.join(tmpDir, f), { force: true });
-    } else await ffmpeg([...args, ...encArgs(e), part], "rendering a part", { onErr });
+    } else await ffmpeg([...args, ...encArgs(e), "-video_track_timescale", String(timescale(e.fps)), part], "rendering a part", { onErr });
     fs.renameSync(part, out);
   } finally {
     fs.rmSync(part, { force: true });
@@ -376,4 +387,18 @@ async function makeMask(m: { file: string; w: number; h: number; r: number }) {
     `format=gray,geq=lum='if(gt(abs(X-W/2),W/2-${m.r})*gt(abs(Y-H/2),H/2-${m.r}),if(lte(hypot(abs(X-W/2)-(W/2-${m.r}),abs(Y-H/2)-(H/2-${m.r})),${m.r}),255,0),255)'`,
     "-frames:v", "1", part], "making a mask");
   fs.renameSync(part, m.file);
+}
+
+/** A compiled one-frame part, written as a picture (for looking). */
+export async function renderPartFrame(c: Compiled, out: string, tmpDir: string): Promise<void> {
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const ass = path.join(tmpDir, `${c.key}-${process.pid}.ass`);
+  if (c.ass) fs.writeFileSync(ass, c.ass);
+  for (const m of c.masks) if (!fs.existsSync(m.file)) await makeMask(m);
+  const args = c.args.map((x) => x.replace(/ass=filename=[^:]+:/, `ass=filename=${ass}:`));
+  try {
+    await ffmpeg([...args, "-update", "1", out], "drawing a frame");
+  } finally {
+    fs.rmSync(ass, { force: true });
+  }
 }

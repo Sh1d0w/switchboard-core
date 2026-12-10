@@ -1,0 +1,482 @@
+// switchboard_video: edit's operations. Each is checked before anything changes; a call's ops are
+// applied in order to a copy of the project and saved together (all or none), after a snapshot
+// for undo. Ops that last are anchored to the sources (from/to points), so a later cut, move or
+// insert carries them along; cut-like ops change the segments.
+
+import path from "node:path";
+import { TEXT_LIMITS } from "./ass.ts";
+import { clock, fail, round3, secs } from "./media.ts";
+import { duration, nextId, opRange, place, removeRange, splitAt, tidy, toSource, type Op, type Project, type Seg, type Source } from "./project.ts";
+import { anchor, boxOf, ctxOf, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
+import { zoomCap } from "./render.ts";
+import { readSource } from "./ingest.ts";
+
+export type Applied = { lines: string[]; warnings: string[]; ingest: boolean };
+
+type Spec = { fields: string[]; prefix?: string; does: string };
+
+/** Each op's fields (an unknown field is an error naming these, so a typo can't pass silently). */
+export const OPS: Record<string, Spec> = {
+  cut: { fields: ["from", "to", "phrases", "words", "at", "for", "exact", "in", "source"], does: "removes a stretch and closes the gap" },
+  keep: { fields: ["ranges", "phrases", "in", "source"], does: "keeps only these stretches, in this order" },
+  trim: { fields: ["start", "end", "in", "source"], does: "tops and tails: the video starts at start and ends at end" },
+  insert: { fields: ["file", "at", "as", "for", "fit", "corner", "size", "from", "to", "in", "source", "push"], prefix: "i", does: "puts a video or picture in: as a clip, a cutaway, a picture-in-picture, or an image" },
+  zoom: { fields: ["from", "to", "at", "for", "phrases", "box", "point", "scale", "ease", "force", "in", "source"], prefix: "z", does: "a punch-in" },
+  callout: { fields: ["shape", "box", "point", "tail", "tip", "from", "to", "at", "for", "phrases", "color", "label", "animate", "exit", "in", "source"], prefix: "c", does: "a hand-drawn mark: circle, box, arrow, underline, highlight, check, cross, bracket, spotlight" },
+  text: { fields: ["text", "style", "sub", "pos", "from", "to", "at", "for", "phrases", "plate", "anim", "color", "in", "source"], prefix: "t", does: "words on screen" },
+  "title-card": { fields: ["text", "sub", "for", "at", "background", "color", "image", "in", "source"], prefix: "T", does: "a card of its own (pushes the rest later)" },
+  image: { fields: ["file", "pos", "box", "size", "from", "to", "at", "for", "opacity", "in", "source"], prefix: "g", does: "a logo or sticker over the picture" },
+  captions: { fields: ["mode", "style", "lang", "pos", "words"], does: "turns captions on or off and picks their style" },
+  "caption-add": { fields: ["from", "to", "at", "for", "text", "in", "source"], prefix: "cap", does: "a caption where nobody speaks" },
+  "caption-text": { fields: ["phrase", "text"], does: "fixes what one phrase's caption says" },
+  "caption-replace": { fields: ["find", "replace", "all"], does: "fixes a misheard word or name everywhere" },
+  audio: { fields: ["clean", "denoise", "loudness"], does: "the sound's clean-up and loudness" },
+  volume: { fields: ["from", "to", "at", "for", "phrases", "gain", "mute", "beep", "in", "source"], prefix: "v", does: "louder, quieter, muted or bleeped" },
+  style: { fields: ["accent"], does: "the video's accent colour (marks, keywords, bars)" },
+  set: { fields: ["id", "*"], does: "changes fields of an op by id" },
+  remove: { fields: ["id"], does: "removes an op by id" },
+  shift: { fields: ["id", "by"], does: "moves an op later (or earlier, negative) by seconds" },
+};
+
+const SHAPES = ["circle", "box", "arrow", "underline", "highlight", "spotlight", "check", "cross", "bracket"];
+const TEXT_STYLES = ["title", "lower-third", "label", "keyword", "end-card"];
+const ANIMS = ["pop", "rise", "slide", "wipe", "words", "fade"];
+const CORNERS: Record<string, [number, number]> = { "top-left": [0, 0], "top-right": [1, 0], "bottom-left": [0, 1], "bottom-right": [1, 1] };
+
+const oneOf = (v: unknown, list: string[], what: string, dflt?: string): string => {
+  if (v === undefined || v === null || v === "") {
+    if (dflt !== undefined) return dflt;
+    fail(`give ${what}: one of ${list.join(", ")}`);
+  }
+  const s = String(v);
+  if (!list.includes(s)) fail(`${what} "${s}" isn't one of ${list.join(", ")}`);
+  return s;
+};
+
+const numIn = (v: unknown, lo: number, hi: number, what: string, dflt?: number): number => {
+  if (v === undefined || v === null) {
+    if (dflt !== undefined) return dflt;
+    fail(`give ${what} (${lo} to ${hi})`);
+  }
+  const n = Number(v);
+  if (!isFinite(n) || n < lo || n > hi) fail(`${what} must be a number from ${lo} to ${hi}, not ${JSON.stringify(v)}`);
+  return n;
+};
+
+const colorOf = (v: unknown, what = "color"): string | undefined => {
+  if (v === undefined || v === null || v === "") return undefined;
+  const s = String(v).trim();
+  if (!/^#[0-9a-f]{6}$/i.test(s)) fail(`${what} must be a colour like "#FFD400"`);
+  return s.toUpperCase();
+};
+
+const textOf = (v: unknown, what: string, max: number): string => {
+  const s = String(v ?? "").replace(/\s+/g, " ").trim();
+  if (!s) fail(`give ${what}`);
+  if (s.length > max) fail(`${what} is ${s.length} characters: at most ${max}`);
+  return s;
+};
+
+/** An op's anchors for a range of the edit. */
+function anchored(c: Ctx, r: [number, number]) {
+  const a = anchor(c, r);
+  return { from: a.from, to: r[1] - r[0] > 0.0005 ? a.to : undefined };
+}
+
+/** Applies a call's ops to p (a copy: the caller saves it only when all of them went in). */
+export async function applyOps(p: Project, ops: unknown[]): Promise<Applied> {
+  if (!Array.isArray(ops) || !ops.length) fail('give ops: a list of operations, e.g. [{"op":"cut","from":"0:12.4","to":"0:15.0"}]');
+  if (ops.length > 200) fail("at most 200 ops a call");
+  const out: Applied = { lines: [], warnings: [], ingest: false };
+  for (let i = 0; i < ops.length; i++) {
+    const o = ops[i] as any;
+    const name = String(o?.op ?? "");
+    try {
+      if (!o || typeof o !== "object" || Array.isArray(o)) fail("each op is an object with an op field");
+      const spec = OPS[name];
+      if (!spec) fail(`no op "${name}". The ops: ${Object.keys(OPS).join(", ")}`);
+      if (!spec.fields.includes("*")) {
+        const bad = Object.keys(o).filter((k) => k !== "op" && !spec.fields.includes(k));
+        if (bad.length) fail(`${bad.join(", ")} isn't a field of ${name}. Its fields: ${spec.fields.filter((f) => f !== "in" && f !== "source").join(", ")}`);
+      }
+      const line = await applyOne(p, name, o, out);
+      out.lines.push(line);
+    } catch (e: any) {
+      const msg = e?.message ?? String(e);
+      fail(`op ${i + 1} (${name || "?"}): ${msg}${ops.length > 1 ? ". Nothing was changed (a call's ops go in together or not at all)" : ""}`);
+    }
+  }
+  tidy(p);
+  p.rev++;
+  out.warnings.push(...warnings(p));
+  return out;
+}
+
+async function applyOne(p: Project, name: string, o: any, out: Applied): Promise<string> {
+  const c = ctxOf(p, o.in, o.source);
+  const before = duration(c.pl);
+  const took = () => {
+    const now = duration(place(p));
+    return `${secs(before - now)} out, now ${clock(now)}`;
+  };
+  switch (name) {
+    case "cut": {
+      const r = rangeOf(c, o);
+      if (r[1] - r[0] < 0.5 / p.fps) fail("that range is empty");
+      if (r[0] <= 0.0005 && r[1] >= before - 0.0005) fail("that cuts the whole video");
+      removeRange(p, r[0], r[1]);
+      return `cut ${clock(r[0])}–${clock(r[1])}: ${took()}`;
+    }
+    case "trim": {
+      if (o.start === undefined && o.end === undefined) fail("give start (where the video should begin) and/or end (where it should end)");
+      const a = o.start === undefined ? 0 : timeOf(c, o.start, "from", "start");
+      const b = o.end === undefined ? before : timeOf(c, o.end, "to", "end");
+      if (b - a < 0.5) fail(`that leaves ${secs(Math.max(0, b - a))}`);
+      if (b < before - 0.0005) removeRange(p, b, before);
+      if (a > 0.0005) removeRange(p, 0, a);
+      return `trim to ${clock(a)}–${clock(b)}: ${took()}`;
+    }
+    case "keep": {
+      const list: any[] = o.ranges ?? (o.phrases !== undefined ? (Array.isArray(o.phrases) ? o.phrases : [o.phrases]) : null);
+      if (!Array.isArray(list) || !list.length) fail('give ranges: [{"from":…,"to":…} or "P003-P007", …] in the order wanted');
+      const segs: Seg[] = [];
+      for (const x of list) {
+        const r = typeof x === "string" ? rangeOf(c, { phrases: x }) : rangeOf(c, x);
+        if (r[1] - r[0] < 0.5 / p.fps) fail(`${JSON.stringify(x)} is empty`);
+        segs.push(...slice(p, c, r));
+      }
+      p.segs = segs;
+      return `keep ${list.length} stretch${list.length > 1 ? "es" : ""}: ${took()}`;
+    }
+    case "insert":
+      return insert(p, c, o, out);
+    case "zoom": {
+      const r = rangeOf(c, o, { for: 2 });
+      const box = o.box !== undefined ? boxOf(c, o.box) : null;
+      const pt = box ? [box[0] + box[2] / 2, box[1] + box[3] / 2] : o.point !== undefined ? pointOf(c, o.point) : null;
+      if (!pt) fail('give box (what to fill the frame with: [x, y, w, h], a note "N2" or a place) or point');
+      const src = srcAt(p, c, r[0]);
+      const cap = src && src.kind === "video" ? zoomCap(Math.min(src.w, src.h), Math.min(p.W, p.H)) : 1.3;
+      let scale = o.scale !== undefined ? numIn(o.scale, 1.01, 4, "scale") : box ? Math.min(0.7 / box[2], 0.7 / box[3]) : 1.2;
+      scale = Math.max(1.05, scale);
+      const warn: string[] = [];
+      if (scale > cap + 1e-6) {
+        if (o.force) warn.push(`${scale.toFixed(2)}× is past this source's sharp limit (${cap.toFixed(2)}×): it will look soft`);
+        else scale = cap;
+      }
+      // never crop the top of a head: a box near the top keeps the frame's top edge
+      let cy = pt![1];
+      if (box && box[1] < 0.15) cy = Math.max(cy, 0.5 / scale);
+      const ease = o.ease === undefined ? 0.4 : numIn(o.ease, 0, 2, "ease");
+      const id = nextId(p, "z");
+      p.ops.push({ id, op: "zoom", ...anchored(c, r), scale: round3(scale), center: [round3(pt![0]), round3(cy)], ease });
+      out.warnings.push(...warn.map((w) => `${id}: ${w}`));
+      return `${id} zoom ${scale.toFixed(2)}× ${clock(r[0])}–${clock(r[1])}${o.scale === undefined && box && Math.min(0.7 / box[2], 0.7 / box[3]) > cap ? ` (capped at ${cap.toFixed(2)}×: more goes soft; force: true to go further)` : ""}`;
+    }
+    case "callout": {
+      const shape = oneOf(o.shape, SHAPES, "shape");
+      const r = rangeOf(c, o, { for: 1.6 });
+      let len = r[1] - r[0];
+      if (len < 0.6) {
+        // a moment: 1.6 s from it (long enough to read)
+        r[1] = Math.min(before, r[0] + 1.6);
+        len = r[1] - r[0];
+      }
+      const op: Op = { id: nextId(p, "c"), op: "callout", shape, ...anchored(c, r) };
+      if (shape === "arrow") {
+        op.tip = o.tip !== undefined ? pointOf(c, o.tip, "tip") : o.point !== undefined ? pointOf(c, o.point) : o.box !== undefined ? pointOf(c, o.box, "box") : fail("an arrow needs tip (where it points: [x, y], a note or a box)");
+        if (o.tail !== undefined) op.tail = pointOf(c, o.tail, "tail");
+      } else {
+        if (o.box === undefined && o.point === undefined) fail(`a ${shape} needs box (what it marks: [x, y, w, h] fractions, a note "N2" or a place)`);
+        op.box = o.box !== undefined ? boxOf(c, o.box) : (() => {
+          const q = pointOf(c, o.point);
+          return [round3(Math.max(0, q[0] - 0.06)), round3(Math.max(0, q[1] - 0.08)), 0.12, 0.16];
+        })();
+      }
+      if (o.color !== undefined) op.color = colorOf(o.color);
+      if (o.label !== undefined) op.label = textOf(o.label, "label", 40);
+      if (o.animate !== undefined) op.animate = oneOf(o.animate, ["draw", "pop", "fade"], "animate");
+      if (o.exit !== undefined) op.exit = oneOf(o.exit, ["fade", "undraw", "cut"], "exit");
+      p.ops.push(op);
+      if (len < 1.0) out.warnings.push(`${op.id}: on screen ${secs(len)}: under a second is hard to see; 1.5–3 s reads`);
+      return `${op.id} ${shape} ${clock(r[0])}–${clock(r[1])}`;
+    }
+    case "text": {
+      const style = oneOf(o.style, TEXT_STYLES, "style", "label");
+      const text = textOf(o.text, "text", 200);
+      const r = rangeOf(c, o, { for: style === "keyword" ? 1.2 : 3 });
+      if (r[1] - r[0] < 0.6) r[1] = Math.min(before, r[0] + (style === "keyword" ? 1.2 : 3));
+      const op: Op = { id: nextId(p, "t"), op: "text", style, text, ...anchored(c, r) };
+      if (o.sub !== undefined) op.sub = textOf(o.sub, "sub", 120);
+      if (o.pos !== undefined) op.pos = pointOf(c, o.pos, "pos");
+      if (o.plate !== undefined) op.plate = !!o.plate;
+      if (o.anim !== undefined) op.anim = oneOf(o.anim, ANIMS, "anim");
+      if (o.color !== undefined) op.color = colorOf(o.color);
+      p.ops.push(op);
+      if (text.length > TEXT_LIMITS[style]) out.warnings.push(`${op.id}: ${text.length} characters is long for a ${style} (about ${TEXT_LIMITS[style]} read at a glance)`);
+      const words = text.split(" ").length + (op.sub ? op.sub.split(" ").length : 0);
+      const need = 0.6 + words * 0.25;
+      if (r[1] - r[0] < need) out.warnings.push(`${op.id}: ${words} words for ${secs(r[1] - r[0])}: give it at least ${secs(need)} to be read`);
+      return `${op.id} ${style} "${text}" ${clock(r[0])}–${clock(r[1])}`;
+    }
+    case "title-card": {
+      const text = textOf(o.text, "text", 80);
+      const len = o.for === undefined ? 2.5 : numIn(o.for, 0.5, 15, "for");
+      const at = o.at === undefined ? 0 : timeOf(c, o.at, "at");
+      const bg = oneOf(o.background, ["blur-frame", "color", "image"], "background", "blur-frame");
+      const id = nextId(p, "T");
+      const card: Source["card"] = { text, background: bg };
+      if (o.sub !== undefined) card.sub = textOf(o.sub, "sub", 80);
+      if (bg === "color") card.color = colorOf(o.color) ?? "#141821";
+      if (bg === "image") {
+        if (!o.image) fail('background "image" needs image: a picture file under /work');
+        const s = await readSource(p, String(o.image), `${id}-img`);
+        if (s.kind !== "image") fail(`${o.image} isn't a picture`);
+        card.image = s.file;
+      }
+      if (bg === "blur-frame" && before > 0) card.frame = toSource(c.pl, Math.min(at, before - 0.001)).point;
+      p.sources.push({ id, kind: "card", file: "", name: text, demux: "", dur: 0, w: p.W, h: p.H, fps: p.fps, audio: false, notes: [], conform: [], card });
+      const k = splitAt(p, at);
+      p.segs.splice(k, 0, { id: nextId(p, "k"), src: id, a: 0, b: len, hold: len });
+      if (len > 3) out.warnings.push(`${id}: a title card over 3 s loses viewers; 2–3 s reads`);
+      return `${id} title card "${text}" at ${clock(at)} for ${secs(len)} (later things move ${secs(len)} later)`;
+    }
+    case "image": {
+      if (!o.file) fail("give file: a picture under /work (a logo, a sticker)");
+      const id = nextId(p, "g");
+      const s = await readSource(p, String(o.file), `G${id.slice(1)}`);
+      if (s.kind !== "image") fail(`${o.file} isn't a picture (for a video use insert)`);
+      p.sources.push(s);
+      const r = rangeOf(c, o, { whole: true });
+      let box: number[];
+      if (o.box !== undefined) box = boxOf(c, o.box);
+      else {
+        const size = o.size === undefined ? 0.14 : numIn(o.size, 0.03, 1, "size");
+        const corner = CORNERS[String(o.pos ?? "top-right")] ?? null;
+        const w = size;
+        const h = (size * p.W) / p.H / Math.max(0.1, s.w / Math.max(1, s.h));
+        if (corner) box = [corner[0] ? 0.95 - w : 0.05, corner[1] ? 0.95 - h : 0.05, w, h];
+        else {
+          const q = pointOf(c, o.pos, "pos");
+          box = [q[0] - w / 2, q[1] - h / 2, w, h];
+        }
+      }
+      const whole = o.from === undefined && o.to === undefined && o.at === undefined;
+      p.ops.push({ id, op: "overlay", as: "logo", src: s.id, srcT: 0, box: box.map(round3), opacity: o.opacity === undefined ? 1 : numIn(o.opacity, 0.05, 1, "opacity"), ...(whole ? {} : anchored(c, r)) });
+      return `${id} image ${path.basename(s.file)} ${clock(r[0])}–${clock(r[1])}`;
+    }
+    case "captions": {
+      const mode = oneOf(o.mode, ["off", "burn", "file", "both"], "mode", p.captions.mode === "off" ? "burn" : p.captions.mode);
+      const style = oneOf(o.style, ["clean", "bold", "keywords"], "style", p.captions.style);
+      p.captions = { ...p.captions, mode: mode as Project["captions"]["mode"], style: style as Project["captions"]["style"] };
+      if (o.lang !== undefined) p.captions.lang = String(o.lang).slice(0, 12);
+      if (o.pos !== undefined) p.captions.pos = oneOf(o.pos, ["bottom", "middle", "top"], "pos");
+      if (o.words !== undefined) {
+        if (!Array.isArray(o.words)) fail("words must be a list of the words to show (the keywords style)");
+        p.captions.words = o.words.map((w: unknown) => String(w).slice(0, 40)).slice(0, 200);
+      }
+      return `captions ${mode}, ${style}`;
+    }
+    case "caption-add": {
+      const text = textOf(o.text, "text", 120);
+      const r = rangeOf(c, o, { for: Math.max(1.2, text.length / 15) });
+      const id = nextId(p, "cap");
+      p.ops.push({ id, op: "caption", text, ...anchored(c, r) });
+      if (p.captions.mode === "off") p.captions.mode = "burn";
+      return `${id} caption "${text}" ${clock(r[0])}–${clock(r[1])}`;
+    }
+    case "caption-text": {
+      const ph = String(o.phrase ?? "").trim();
+      if (!/^P\d{3,}$/.test(ph)) fail('give phrase: the phrase id ("P012") whose caption to fix');
+      p.captionText[ph] = textOf(o.text, "text", 400);
+      return `caption of ${ph}: "${p.captionText[ph]}"`;
+    }
+    case "caption-replace": {
+      const find = textOf(o.find, "find", 60);
+      const rep = String(o.replace ?? "").trim().slice(0, 60);
+      p.replace = p.replace.filter((x: any) => x.find.toLowerCase() !== find.toLowerCase());
+      p.replace.push({ find, replace: rep });
+      return `"${find}" → "${rep}" everywhere (and in later transcripts of this project)`;
+    }
+    case "audio": {
+      if (o.clean !== undefined) p.audio.clean = oneOf(o.clean, ["off", "light", "full"], "clean") as Project["audio"]["clean"];
+      if (o.denoise !== undefined) p.audio.denoise = numIn(o.denoise, 0, 12, "denoise");
+      if (o.loudness !== undefined) p.audio.loudness = numIn(o.loudness, -24, -9, "loudness");
+      return `sound: clean ${p.audio.clean}, denoise ${p.audio.denoise} dB, loudness ${p.audio.loudness} LUFS`;
+    }
+    case "volume": {
+      const r = rangeOf(c, o);
+      if (o.gain === undefined && !o.mute && !o.beep) fail("give gain (dB, −40 to +12), mute: true or beep: true");
+      const id = nextId(p, "v");
+      const op: Op = { id, op: "volume", ...anchored(c, r) };
+      if (o.beep) op.beep = true;
+      else if (o.mute) op.mute = true;
+      else op.gain = numIn(o.gain, -40, 12, "gain");
+      p.ops.push(op);
+      return `${id} ${op.beep ? "bleep" : op.mute ? "mute" : `${op.gain > 0 ? "+" : ""}${op.gain} dB`} ${clock(r[0])}–${clock(r[1])}`;
+    }
+    case "style": {
+      p.accent = colorOf(o.accent, "accent") ?? fail('give accent: one colour for the whole video, e.g. "#FFD400"');
+      return `accent ${p.accent}`;
+    }
+    case "remove": {
+      const k = p.ops.findIndex((x) => x.id === String(o.id));
+      if (k < 0) {
+        const card = p.sources.find((s) => s.id === String(o.id) && s.kind === "card");
+        if (card) {
+          p.segs = p.segs.filter((s) => s.src !== card.id);
+          p.sources = p.sources.filter((s) => s !== card);
+          return `removed ${card.id} (the title card)`;
+        }
+        fail(`no op ${o.id}. ${idsText(p)}`);
+      }
+      const [x] = p.ops.splice(k, 1);
+      return `removed ${x.id} (${x.op})`;
+    }
+    case "shift": {
+      const x = p.ops.find((y) => y.id === String(o.id)) ?? fail(`no op ${o.id}. ${idsText(p)}`);
+      const by = numIn(o.by, -600, 600, "by");
+      const r = opRange(c.pl, x) ?? fail(`${x.id} is on a stretch that was cut: remove it or set its from/to`);
+      const len = r[1] - r[0];
+      const a = Math.max(0, Math.min(before - len, r[0] + by));
+      Object.assign(x, anchored(c, [a, a + len]));
+      if (len < 0.0005) delete x.to;
+      return `${x.id} now ${clock(a)}–${clock(a + len)}`;
+    }
+    case "set": {
+      const x = p.ops.find((y) => y.id === String(o.id)) ?? fail(`no op ${o.id}. ${idsText(p)}`);
+      const kind = x.op === "overlay" ? "image" : x.op === "caption" ? "caption-add" : x.op;
+      const spec = OPS[kind];
+      const fields = Object.keys(o).filter((k) => k !== "op" && k !== "id");
+      if (!fields.length) fail("give the fields to change");
+      const bad = fields.filter((k) => !spec.fields.includes(k));
+      if (bad.length) fail(`${bad.join(", ")} isn't a field of ${kind}. Its fields: ${spec.fields.join(", ")}`);
+      // rebuild the op from its fields and the new ones, through the same checks, keeping its id
+      const cur = opRange(c.pl, x);
+      const merged: any = { op: kind, ...opArgs(x) };
+      if (["from", "to", "at", "for", "phrases"].some((k) => fields.includes(k))) for (const k of ["from", "to", "at", "for", "phrases"]) delete merged[k];
+      else if (cur) {
+        merged.from = cur[0];
+        if (cur[1] > cur[0]) merged.to = cur[1];
+      }
+      for (const k of fields) merged[k] = o[k];
+      const k = p.ops.indexOf(x);
+      p.ops.splice(k, 1);
+      const counters = { ...p.counters };
+      await applyOne(p, kind, merged, out);
+      const made = p.ops.pop()!;
+      p.counters = counters;
+      made.id = x.id;
+      p.ops.splice(k, 0, made);
+      return `${x.id} changed (${fields.join(", ")})`;
+    }
+  }
+  fail(`no op ${name}`);
+  return "";
+}
+
+/** An op's fields as edit would take them again (for set). */
+function opArgs(x: Op): any {
+  const { id, op, from, to, src, srcT, as, center, ...rest } = x as any;
+  void id; void op; void from; void to; void srcT;
+  const out: any = { ...rest };
+  if (x.op === "zoom") out.point = center;
+  if (x.op === "overlay") {
+    out.box = rest.box;
+    if (as === "logo") out.file = undefined;
+  }
+  void src; void as;
+  for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+  return out;
+}
+
+const idsText = (p: Project) => (p.ops.length ? `The ops: ${p.ops.map((o) => o.id).join(", ")} (show lists them)` : "There are no ops yet");
+
+/** The segments' pieces covering edit range r (for keep and move). */
+export function slice(p: Project, c: Ctx, r: [number, number]): Seg[] {
+  const out: Seg[] = [];
+  const f0 = Math.round(r[0] * p.fps);
+  const f1 = Math.round(r[1] * p.fps);
+  for (const s of c.pl) {
+    const a = Math.max(f0, s.f0);
+    const b = Math.min(f1, s.f0 + s.n);
+    if (b <= a) continue;
+    const seg: Seg = { id: nextId(p, "k"), src: s.src, a: s.a, b: s.b };
+    for (const k of ["rate", "hold", "fit", "push"] as const) if (s[k] !== undefined) (seg as any)[k] = s[k];
+    if (s.hold) {
+      seg.hold = (b - a) / p.fps;
+      if (s.b > s.a) {
+        seg.a = round3(s.a + (a - s.f0) / p.fps);
+        seg.b = round3(s.a + (b - s.f0) / p.fps);
+      }
+    } else {
+      const rate = s.rate || 1;
+      seg.a = round3(s.a + ((a - s.f0) / p.fps) * rate);
+      seg.b = round3(s.a + ((b - s.f0) / p.fps) * rate);
+    }
+    out.push(seg);
+  }
+  return out;
+}
+
+const srcAt = (p: Project, c: Ctx, t: number) => (c.pl.length ? p.sources.find((s) => s.id === toSource(c.pl, t).seg.src) : undefined);
+
+async function insert(p: Project, c: Ctx, o: any, out: Applied): Promise<string> {
+  if (!o.file) fail("give file: a video or picture under /work");
+  const as = oneOf(o.as, ["clip", "cutaway", "pip", "image"], "as", "clip");
+  const before = duration(c.pl);
+  const letter = String.fromCharCode(65 + p.sources.filter((s) => /^[A-Z]{1,2}$/.test(s.id)).length);
+  const id = p.sources.some((s) => s.id === letter) ? `S${p.sources.length + 1}` : letter;
+  const s = await readSource(p, String(o.file), id);
+  if (s.kind === "audio") fail(`${o.file} is sound only: use the music or voice op (in a later package) or a video`);
+  p.sources.push(s);
+  if (s.kind === "video" && s.conform.length + 1 > 0) out.ingest = true;
+  const fit = oneOf(o.fit, ["fill", "fit", "blur-fill"], "fit", s.kind === "image" ? "blur-fill" : undefined as any) as Seg["fit"];
+  if (as === "clip" || (as === "image" && o.from === undefined && o.to === undefined && o.at !== undefined && o.as === "clip")) {
+    const at = o.at === undefined ? before : timeOf(c, o.at, "at");
+    const k = splitAt(p, at);
+    const len = s.kind === "image" ? (o.for === undefined ? 3 : numIn(o.for, 0.3, 60, "for")) : 0;
+    const seg: Seg = s.kind === "image" ? { id: nextId(p, "k"), src: s.id, a: 0, b: len, hold: len, fit, push: o.push !== false } : { id: nextId(p, "k"), src: s.id, a: 0, b: round3(s.dur), ...(fit ? { fit } : {}) };
+    p.segs.splice(k, 0, seg);
+    const d = s.kind === "image" ? len : s.dur;
+    return `${s.id} ${path.basename(s.file)} as a clip at ${clock(at)} (${secs(d)}; later things move ${secs(d)} later)`;
+  }
+  // over the picture: cutaway (full frame, the voice goes on), image (a still as a cutaway), pip
+  const r = rangeOf(c, o, { for: s.kind === "image" ? 3 : Math.min(s.dur || 3, 8) });
+  if (r[1] - r[0] < 0.3) r[1] = Math.min(before, r[0] + (s.kind === "image" ? 3 : Math.min(s.dur || 3, 8)));
+  let box = [0, 0, 1, 1];
+  if (as === "pip") {
+    const size = o.size === undefined ? 0.3 : numIn(o.size, 0.1, 0.6, "size");
+    const corner = CORNERS[String(o.corner ?? "top-right")] ?? fail(`corner must be one of ${Object.keys(CORNERS).join(", ")}`);
+    const w = size;
+    const h = (size * p.W) / p.H / Math.max(0.1, s.w / Math.max(1, s.h));
+    // (clear of the bottom caption zone)
+    box = [corner[0] ? 0.96 - w : 0.04, corner[1] ? Math.min(0.96 - h, 0.72 - h) : 0.05, w, h].map(round3);
+  }
+  const iid = nextId(p, "i");
+  p.ops.push({ id: iid, op: "overlay", as: as === "pip" ? "pip" : "cutaway", src: s.id, srcT: 0, box, fit: fit ?? "fill", push: s.kind === "image" ? o.push !== false : false, opacity: 1, ...anchored(c, r) });
+  if (s.kind === "video" && r[1] - r[0] > s.dur + 0.05) out.warnings.push(`${iid}: ${path.basename(s.file)} lasts ${secs(s.dur)}, the range ${secs(r[1] - r[0])}: its last frame holds`);
+  return `${iid} ${path.basename(s.file)} as ${as === "pip" ? "a picture-in-picture" : "a cutaway"} ${clock(r[0])}–${clock(r[1])}`;
+}
+
+/** The rules' warnings on the edit as it is now (3.6). */
+export function warnings(p: Project): string[] {
+  const out: string[] = [];
+  const pl = place(p);
+  const total = duration(pl);
+  // lost ops
+  for (const o of p.ops) if (o.from && !opRange(pl, o)) out.push(`${o.id} (${o.op}) is on a stretch that was cut: remove it or set its from/to`);
+  // visual change in the first two minutes: a cut, a zoom, a graphic
+  const marks = new Set<number>([0, total]);
+  for (const s of pl) marks.add(s.t0);
+  for (const o of p.ops) {
+    const r = opRange(pl, o);
+    if (r && ["zoom", "callout", "text", "overlay"].includes(o.op)) (marks.add(r[0]), marks.add(r[1]));
+  }
+  const ts = [...marks].filter((t) => t <= Math.min(total, 120)).sort((a, b) => a - b);
+  for (let i = 1; i < ts.length; i++) if (ts[i] - ts[i - 1] > 40) out.push(`${clock(ts[i - 1])}–${clock(ts[i])}: ${Math.round(ts[i] - ts[i - 1])} s with nothing changing on screen in the first two minutes (a punch-in, a graphic or a cut keeps attention)`);
+  const cardsAtStart = pl.filter((s) => p.sources.find((x) => x.id === s.src)?.kind === "card" && s.t0 < 1);
+  const contentStart = cardsAtStart.length ? cardsAtStart[cardsAtStart.length - 1].t1 : 0;
+  if (contentStart > 25) out.push(`the content starts at ${clock(contentStart)}: people leave before 0:25`);
+  return out;
+}
