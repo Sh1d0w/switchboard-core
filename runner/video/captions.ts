@@ -5,7 +5,7 @@
 // keywords (only chosen words, big). Lines break at phrase ends, never inside a name; a caption
 // moves up when a lower third or a picture-in-picture is in its place.
 
-import { ACCENT, esc, metrics, tag, type Ev } from "./ass.ts";
+import { ACCENT, esc, metrics, popTags, tag, type Ev } from "./ass.ts";
 import type { Graphics } from "./overlays.ts";
 import { opRange, type Placed, type Project } from "./project.ts";
 import { applyReplace, phrasesOf, type Phrase } from "./transcript.ts";
@@ -177,14 +177,16 @@ export function captionEvents(p: Project, pl: Placed[], W: number, H: number, g:
         const a = i === 0 ? c.a : Math.max(c.a, c.words[i].a - EARLY);
         const b = i === c.words.length - 1 ? c.b : Math.max(a + 0.05, c.words[i + 1].a - EARLY);
         // (the spoken word a touch larger, landing with a small bounce; the group pops in on its first word)
-        const text = c.words.map((w, k) => (k === i ? `{\\1c${accent}\\fscx104\\fscy104\\t(0,90,\\fscx112\\fscy112)\\t(90,180,\\fscx108\\fscy108)}${esc(w.w.toUpperCase())}{\\1c&HFFFFFF&\\fscx100\\fscy100}` : esc(w.w.toUpperCase()))).join(" ");
-        const pop = i === 0 ? `\\fscx80\\fscy80\\t(0,110,0.7,\\fscx106\\fscy106)\\t(110,200,1.3,\\fscx100\\fscy100)` : "";
+        const text = c.words.map((w, k) => (k === i ? `{\\1c${accent}\\fscx104\\fscy104\\t(0,90,0.5,\\fscx111\\fscy111)\\t(90,220,1.6,\\fscx108\\fscy108)}${esc(w.w.toUpperCase())}{\\1c&HFFFFFF&\\fscx100\\fscy100}` : esc(w.w.toUpperCase()))).join(" ");
+        // (in with a short fade and a small eased pop; out with a short fade: nothing on or off in one frame)
+        const len = Math.round((b - a) * 1000);
+        const pop = (i === 0 ? popTags(86, 104, 260) : "") + (i === 0 || i === c.words.length - 1 ? `\\fad(${i === 0 ? Math.min(70, len / 3) | 0 : 0},${i === c.words.length - 1 ? Math.min(90, len / 3) | 0 : 0})` : "");
         out.push({ layer: 30, start: a, end: b, style: "CapBold", text: `{${pos}${pop}}${text}` });
       }
     } else if (style === "keywords") {
-      out.push({ layer: 30, start: c.a, end: c.b, style: "Key", text: `{${pos}\\fad(60,120)\\fscx70\\fscy70\\t(0,110,\\fscx110\\fscy110)\\t(110,200,\\fscx100\\fscy100)}${esc(c.text.toUpperCase())}` });
+      out.push({ layer: 30, start: c.a, end: c.b, style: "Key", text: `{${pos}\\fad(60,120)${popTags(78, 106, 300)}}${esc(c.text.toUpperCase())}` });
     } else {
-      out.push({ layer: 30, start: c.a, end: c.b, style: style === "bold" ? "CapBold" : "Cap", text: `{${pos}}${c.lines.map(esc).join("\\N")}` });
+      out.push({ layer: 30, start: c.a, end: c.b, style: style === "bold" ? "CapBold" : "Cap", text: `{${pos}\\fad(${Math.min(80, ((c.b - c.a) * 1000) / 3) | 0},${Math.min(100, ((c.b - c.a) * 1000) / 3) | 0})}${c.lines.map(esc).join("\\N")}` });
     }
   }
   void m;

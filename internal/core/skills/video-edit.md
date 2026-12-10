@@ -71,8 +71,8 @@ question at all: most are.
 - **Sound:** cleaned and levelled to −14 LUFS by itself (`clean: full`). Don't turn it off.
 - **Text on screen:** few words, large, the user's exact words and spelling. A title ≤ 3 s.
 - **A screen recording:** zoom to what is being talked about (a box around the control, 1.2–1.6×,
-  eased), a callout only when the eye needs help, cut the waiting and the loading, never speed up
-  speech.
+  held while it is talked about, the next zoom gliding from it), a callout only when the eye
+  needs help, cut the waiting and the loading, never speed up speech.
 - **Don't add what wasn't asked and isn't needed:** no colour looks, no music of your own, no
   effects for their own sake.
 
@@ -108,9 +108,24 @@ with taste:
   warns when it's shorter.
 - **Don't over-annotate:** at most one mark on screen at a time, and not on every sentence; a
   punch-in often says it better.
-- **Zooms:** eased (`ease` 0.4 s), the box filling 70% of the frame by default, capped where the
-  source goes soft (`force: true` to go past it; it will look soft). `blur: true` adds motion blur
-  to the move. A box near the top never crops the head.
+- **Zooms:** the box filling 70% of the frame by default, capped where the source goes soft
+  (`force: true` to go past it; it will look soft). A box near the top never crops the head.
+- **How a zoom moves:** like a camera operator's, never a snap. Leave `ease` out: each move then
+  lasts as long as it is far (1.15× about half a second, 1.3× 0.75 s, 1.5× 1 s, 2× 1.4 s), starts
+  gently and settles long and soft. Give `ease` only for a reason: longer (1.5–2 s) for a slow,
+  calm push while someone explains; `0` for a hard cut on a beat or a jump cut. Under 0.35 s is a
+  jerk: the tool raises it.
+- **Give a zoom time:** the move in and the move out are inside its range, so it needs both of
+  them plus at least a second held: 3 s or more for 1.5× (the tool warns when it is too short;
+  a zoom `at` a moment gets that by itself). Start it a beat before the words about the thing.
+- **Zoom after zoom:** when the next thing to show is within a second and a half, just give the
+  next zoom: the picture glides from one framing to the next (a pan and a change of scale in one
+  move), it doesn't go out to the whole picture and in again. Leave more than 1.5 s between two
+  zooms when the viewer should see the whole picture in between. A zoom inside another (or inside
+  a jump cut's punch-in) glides from it and back to it.
+- **Motion blur:** `blur: true` blurs the move itself (what the shutter would have seen), most
+  where it is fastest. Good on camera footage and fast, large moves; leave it off on screen
+  recordings with small text, where a sharp move reads better.
 - **Text:** `anim` `pop` (labels, keywords), `rise` (titles), `wipe` (lower thirds), `words`
   (word by word, the accent flashing), `slide`, `fade`.
 
@@ -118,7 +133,7 @@ with taste:
 
 | They say | You do |
 |---|---|
-| "zoom in there" | `zoom` with the note's or the thing's box, as long as the phrase about it lasts |
+| "zoom in there" | `zoom` with the note's or the thing's box, as long as the phrase about it lasts (3 s or more) |
 | "circle / point at this" | `callout` `circle` or `arrow` (`tip`), 1.6 s or while the words are spoken |
 | "tick this / cross that out / group these lines" | `callout` `check`, `cross`, `bracket`, or `box` (a drawn frame round a thing) |
 | "highlight this line" | `callout` `highlight` (a translucent marker) or `underline` |

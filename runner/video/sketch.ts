@@ -452,6 +452,8 @@ export function bracketMark(x: number, y: number, w: number, h: number, width: n
 
 /** Ease-out (cubic): a pen that starts quick and slows as it lands. */
 export const easeOut = (x: number) => 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);
+/** The pen's own ease: off from rest (no jerk on the first frame), quickest a third of the way, slowing as it lands. */
+export const penEase = (x: number) => 1 - Math.pow(1 - Math.pow(Math.max(0, Math.min(1, x)), 1.6), 3);
 /** Ease-out with a small overshoot (an arrowhead landing). */
 export const easeOutBack = (x: number) => {
   const c1 = 1.70158; // (about 10% past, then back)
@@ -473,7 +475,7 @@ export function markParts(m: Mark, f: number, grow = 0, headBack = false): strin
       const pts = s.pts.map((p) => [tip[0] + (p[0] - tip[0]) * g, tip[1] + (p[1] - tip[1]) * g] as P);
       return ribbon({ ...s, pts }, 1, grow);
     }
-    return ribbon(s, easeOut(x), grow);
+    return ribbon(s, penEase(x), grow);
   });
 }
 
