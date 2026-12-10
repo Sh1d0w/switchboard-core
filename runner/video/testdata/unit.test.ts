@@ -791,7 +791,8 @@ test("text and captions come and go eased: a rise and a slide frame by frame on 
 test("a note's mark on a zoomed frame is read on the picture, through the camera's path kept with the version: held, mid-move, in a glide's gap; a version kept before has none and reads as it did", async () => {
   const { cameraOf } = await import("../overlays.ts");
   const { windowIn } = await import("../notes.ts");
-  const { toPicture } = await import("../camera.ts");
+  const cam = await import("../camera.ts");
+  const toPicture = (w: number[] | null, v: number[]) => cam.toPicture({ scale: w![0], cx: w![1], cy: w![2] }, v);
   const { timelineOf } = await import("../project.ts");
   const p = proj(30);
   await applyOps(p, [{ op: "zoom", point: [0.3, 0.4], scale: 1.5, force: true, from: 2, to: 6 }, { op: "zoom", point: [0.7, 0.6], scale: 1.3, from: 7, to: 11 }]);
@@ -818,18 +819,48 @@ test("a note's mark on a zoomed frame is read on the picture, through the camera
   const c2 = (k: "cx" | "cy") => A[k] + ((B[k] - A[k]) * (1 - 1.5 / s2)) / (1 - 1.5 / 1.3);
   assert.ok(s2 < 1.49 && s2 > 1.31);
   near(toPicture(windowIn(v, 6.3), [0.25, 0.75]), [c2("cx") - 0.25 / s2, c2("cy") + 0.25 / s2], "in the gap");
-  // where the picture is whole, and in a version kept before the camera's path was: as marked
-  assert.equal(windowIn(v, 12), null);
+  // where the picture is whole; a version kept before the camera's path was has no window
+  assert.deepEqual(windowIn(v, 12), [1, 0.5, 0.5]);
   assert.equal(windowIn({ timeline: timelineOf(p) }, 4), null);
-  assert.deepEqual(toPicture(null, [0.2, 0.2, 0.3, 0.3]), [0.2, 0.2, 0.3, 0.3]);
-  // a zoom and a crop from such a note are on the picture; a note on the whole picture as it was
-  const mark = { text: "here", shape: "box", tail: null, tip: null, point: null, to: null, vAt: 4, vTo: null };
-  p.notes = { artifact: "a", version: 1, file: "n.json", list: [{ ...mark, n: 1, box: [0.4, 0.4, 0.2, 0.2], at: { src: "A", t: 14 }, on: windowIn(v, 4)! }, { ...mark, n: 2, box: [0.4, 0.4, 0.2, 0.2], at: { src: "A", t: 20 } }] };
+  // N1 marked on the zoomed frame at 4 s, N2 where the picture was whole, N3 from a version without the path
+  const mark = { text: "here", shape: "box", box: [0.4, 0.4, 0.2, 0.2], tail: null, tip: null, point: null, to: null, vTo: null };
+  const list: any[] = [{ ...mark, n: 1, at: { src: "A", t: 4 }, vAt: 4, on: windowIn(v, 4) }, { ...mark, n: 2, at: { src: "A", t: 20 }, vAt: 20, on: windowIn(v, 20) }, { ...mark, n: 3, at: { src: "A", t: 4 }, vAt: 4 }];
+  p.notes = { artifact: "a", version: 1, file: "n.json", list };
+  const onPic = [A.cx - 0.1 / 1.5, A.cy - 0.1 / 1.5, 0.2 / 1.5, 0.2 / 1.5];
+  const boxFor = async (n: string) => {
+    await applyOps(p, [{ op: "blur", box: n, at: n, for: 1 }]);
+    return p.ops.pop()!.box as number[];
+  };
+  // what is drawn over the frame, while the edit still shows the same window there: where it was marked
+  near(await boxFor("N1"), [0.4, 0.4, 0.2, 0.2], "over the same frame");
+  near(await boxFor("N3"), [0.4, 0.4, 0.2, 0.2], "an old version's");
+  // a zoom from it is on the picture (no crop here); a crop too
+  await applyOps(p, [{ op: "crop", box: "N1", from: 25, to: 27 }]);
+  near([p.ops.at(-1)!.scale / 7.5, ...p.ops.at(-1)!.center], [1, A.cx, A.cy], "a crop from a note on a zoomed frame");
+  p.ops.pop();
+  // the zooms gone from the edit: the mark made on the zoomed frame is where that thing is on the whole picture
+  p.ops = p.ops.filter((o) => o.op !== "zoom");
+  near(await boxFor("N1"), onPic, "over the whole picture now");
+  assert.deepEqual(await boxFor("N3"), [0.4, 0.4, 0.2, 0.2]);
   await applyOps(p, [{ op: "zoom", box: "N1", at: "N1" }, { op: "zoom", box: "N2", at: "N2" }]);
   near(p.ops.at(-2)!.center, [A.cx, A.cy], "a zoom from a note on a zoomed frame");
-  assert.deepEqual(p.ops.at(-1)!.center, [0.5, 0.5]);
-  await applyOps(p, [{ op: "crop", box: "N1", from: 25, to: 27 }]);
-  near([p.ops.at(-1)!.scale / 7.5, ...p.ops.at(-1)!.center], [1, A.cx, A.cy], "a crop from it");
+  near(p.ops.at(-1)!.center, [0.5, 0.5], "a zoom from a note on the whole picture");
+  // the other way: marked on the whole picture (N2, 20 s), the edit zoomed there since: over the frame it is where the zoom shows it
+  await applyOps(p, [{ op: "remove", id: p.ops.at(-1)!.id }, { op: "zoom", point: [0.5, 0.5], scale: 1.25, force: true, from: 18, to: 22 }]);
+  near(await boxFor("N2"), [0.375, 0.375, 0.25, 0.25], "over a frame zoomed since");
+
+  // under a crop of the whole video: a zoom's centre is given in the crop, a crop's on the picture
+  const q = proj(30);
+  await applyOps(q, [{ op: "crop", box: [0.1, 0.1, 0.5, 0.5] }]);
+  const v2 = { timeline: { ...timelineOf(q), camera: cameraOf(q, place(q)) } };
+  assert.deepEqual(windowIn(v2, 3), [2, 0.35, 0.35]);
+  q.notes = { artifact: "a", version: 1, file: "n.json", list: [{ ...mark, box: [0.6, 0.6, 0.2, 0.2], n: 1, at: { src: "A", t: 3 }, vAt: 3, on: windowIn(v2, 3) }] as any };
+  await applyOps(q, [{ op: "zoom", box: "N1", from: 2, to: 8, force: true }]);
+  near(q.ops.at(-1)!.center, [0.7, 0.7], "a zoom's centre in the crop");
+  const held = cam.windowAt(cameraOf(q, place(q)), 5);
+  near([held.cx, held.cy], [0.45, 0.45], "what the camera shows: the thing marked"); // (0.35 + 0.2 / 2)
+  await applyOps(q, [{ op: "remove", id: q.ops.at(-1)!.id }, { op: "blur", box: "N1", at: "N1", for: 1 }]);
+  near(q.ops.at(-1)!.box, [0.6, 0.6, 0.2, 0.2], "over the cropped frame");
 });
 
 test("a mark under a held zoom, a crop or a glide's held framing is fitted to what the camera shows; not while the window moves", async (t) => {
