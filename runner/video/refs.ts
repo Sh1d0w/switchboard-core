@@ -145,10 +145,11 @@ export function boxOf(c: Ctx, v: unknown, what = "box"): number[] {
     if (v.length !== 4 || v.some((x) => typeof x !== "number" || !isFinite(x))) fail(`${what} must be [x, y, w, h], fractions of the frame (0–1), a note ("N2") or a place (${PLACE_NAMES.join(", ")})`);
     let [x, y, w, h] = v as number[];
     if ([x, y, w, h].some((q) => q > 1.0001 || q < -0.0001)) fail(`${what} [${v.join(", ")}]: give fractions of the frame (0–1), not pixels`);
-    x = clamp01(x);
-    y = clamp01(y);
-    w = Math.max(0.005, Math.min(1 - x, w));
-    h = Math.max(0.005, Math.min(1 - y, h));
+    // (inside the frame, at least half a percent a side: a box at the very edge is moved in, not made empty)
+    w = Math.max(0.005, Math.min(1, w));
+    h = Math.max(0.005, Math.min(1, h));
+    x = Math.min(clamp01(x), 1 - w);
+    y = Math.min(clamp01(y), 1 - h);
     return [x, y, w, h].map(round3);
   }
   const s = String(v ?? "").trim();

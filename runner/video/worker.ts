@@ -4,7 +4,8 @@
 // meanwhile stays).
 
 import { ctl } from "../ctl.ts";
-import { lock, readJob, writeJob, type JobKind, type JobState } from "./jobs.ts";
+import { bornOf, lock, readJob, writeJob, type JobKind, type JobState } from "./jobs.ts";
+import { needSpace } from "./media.ts";
 import { load, mergeSources, update } from "./project.ts";
 
 const [, , project, kind] = process.argv as [string, string, string, JobKind];
@@ -12,11 +13,14 @@ const [, , project, kind] = process.argv as [string, string, string, JobKind];
 async function main() {
   let j = readJob(project, kind);
   if (!j) return;
+  const born = bornOf(process.pid);
+  let over = false; // (failed: what still runs of it must not write it back to "running")
   const set = (x: Partial<JobState>) => {
+    if (over) return;
     const cur = readJob(project, kind);
     // (a newer job of this kind took over: stop writing)
     if (cur && cur.pid !== process.pid) process.exit(0);
-    j = { ...(cur ?? j!), ...x, pid: process.pid };
+    j = { ...(cur ?? j!), ...x, pid: process.pid, born };
     writeJob(project, j);
   };
   set({ pid: process.pid });
@@ -34,6 +38,7 @@ async function main() {
   };
   try {
     set({ state: "running", started: Date.now() });
+    if (kind === "ingest" || kind === "render") needSpace(kind === "render" ? "the render" : "getting the footage ready");
     if (kind === "ingest") {
       const { ingestAll } = await import("./renderjob.ts");
       const p = load(project);
@@ -66,10 +71,19 @@ async function main() {
     }
   } catch (e: any) {
     set({ state: "failed", error: String(e?.message ?? e).slice(0, 2000) });
+    over = true;
     process.exitCode = 1;
   } finally {
     clearInterval(heart);
     release();
+  }
+  // what it started and didn't wait for (another part's ffmpeg after one failed) ends with it: its
+  // whole group (it leads one, jobs.ts), itself included
+  if (over) {
+    try {
+      process.kill(-process.pid, "SIGTERM");
+    } catch {}
+    process.exit(1);
   }
 }
 

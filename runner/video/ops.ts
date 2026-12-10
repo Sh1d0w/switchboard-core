@@ -160,7 +160,9 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
       const list: any[] = o.ranges ?? (o.phrases !== undefined ? (Array.isArray(o.phrases) ? o.phrases : [o.phrases]) : null);
       if (!Array.isArray(list) || !list.length) fail('give ranges: [{"from":…,"to":…} or "P003-P007", …] in the order wanted');
       const segs: Seg[] = [];
+      if (list.length > 500) fail("keep takes at most 500 stretches");
       for (const x of list) {
+        if (typeof x !== "string" && (!x || typeof x !== "object")) fail(`${JSON.stringify(x)} isn't a stretch: give {"from":…,"to":…} or phrases like "P003-P007"`);
         let r = typeof x === "string" ? rangeOf(c, { phrases: x }) : rangeOf(c, x);
         if (byPhrase(typeof x === "string" ? { phrases: x, exact: o.exact } : { ...x, exact: x.exact ?? o.exact })) r = snapRange(p, c.pl, r, "keep");
         if (r[1] - r[0] < 0.5 / p.fps) fail(`${JSON.stringify(x)} is empty`);
@@ -179,7 +181,7 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
       const src = srcAt(p, c, r[0]);
       const cap = src && src.kind === "video" ? zoomCap(Math.min(src.w, src.h), Math.min(p.W, p.H)) : 1.3;
       let scale = o.scale !== undefined ? numIn(o.scale, 1.01, 4, "scale") : box ? Math.min(0.7 / box[2], 0.7 / box[3]) : 1.2;
-      scale = Math.max(1.05, scale);
+      scale = Math.max(1.05, Math.min(4, scale)); // (4× at most, forced or not: the frame is scaled whole before it is cropped)
       const warn: string[] = [];
       if (scale > cap + 1e-6) {
         if (o.force) warn.push(`${scale.toFixed(2)}× is past this source's sharp limit (${cap.toFixed(2)}×): it will look soft`);
@@ -192,6 +194,7 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
       const id = nextId(p, "z");
       const zop: Op = { id, op: "zoom", ...anchored(c, r), scale: round3(scale), center: [round3(pt![0]), round3(cy)], ease };
       if (o.blur) zop.blur = true;
+      if (o.force && scale > cap + 1e-6) zop.force = true; // (kept: a later set must not cap it again)
       if (o.follow) {
         if (!box) fail("follow needs box: what to keep in the frame as it moves");
         const { keys, note } = await followZoom(p, c, r, box!);
@@ -338,7 +341,12 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
       const mode = oneOf(o.mode, ["off", "burn", "file", "both"], "mode", p.captions.mode === "off" ? "burn" : p.captions.mode);
       const style = oneOf(o.style, ["clean", "bold", "keywords"], "style", p.captions.style);
       p.captions = { ...p.captions, mode: mode as Project["captions"]["mode"], style: style as Project["captions"]["style"] };
-      if (o.lang !== undefined) p.captions.lang = String(o.lang).slice(0, 12);
+      if (o.lang !== undefined) {
+        // (a language tag, as the server takes it at delivery: "english" or "pt_BR" would be refused there, after the render and the upload)
+        const lang = String(o.lang).trim().toLowerCase();
+        if (!/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/.test(lang)) fail('lang is a language code, e.g. "en", "de" or "pt-br"');
+        p.captions.lang = lang;
+      }
       if (o.pos !== undefined) p.captions.pos = oneOf(o.pos, ["bottom", "middle", "top"], "pos");
       if (o.words !== undefined) {
         if (!Array.isArray(o.words)) fail("words must be a list of the words to show (the keywords style)");
@@ -405,6 +413,8 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
     case "shift": {
       const x = p.ops.find((y) => y.id === String(o.id)) ?? fail(`no op ${o.id}. ${idsText(p)}`);
       const by = numIn(o.by, -600, 600, "by");
+      if (x.op === "transition") fail(`${x.id} is a transition: it sits on its cut. Remove it and add one at another cut`);
+      if (!x.from) fail(`${x.id} is on the whole video: set its from and to to give it a place`);
       const r = opRange(c.pl, x) ?? fail(`${x.id} is on a stretch that was cut: remove it or set its from/to`);
       const len = r[1] - r[0];
       const a = Math.max(0, Math.min(before - len, r[0] + by));
@@ -415,6 +425,11 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
     case "set": {
       const x = p.ops.find((y) => y.id === String(o.id)) ?? fail(`no op ${o.id}. ${idsText(p)}`);
       const kind = x.op === "overlay" ? "image" : x.op === "caption" ? "caption-add" : x.op;
+      // (set makes the op again from its stored fields. What can't be made again from them, a crop,
+      // a colour change, footage put in or rebuilt, sound laid in, a transition, is replaced whole
+      // instead: set would fail on a field it never had, or quietly make something else)
+      if (x.crop || x.made || (x.op === "overlay" && x.as !== "logo") || ["color", "transition", "music", "voice", "chapters"].includes(x.op))
+        fail(`${x.id} can't be changed in place: remove it ({"op":"remove","id":"${x.id}"}) and add it again as you want it${opRange(c.pl, x) ? ` (it is at ${clock(opRange(c.pl, x)![0])}–${clock(opRange(c.pl, x)![1])})` : ""}`);
       const spec = OPS[kind];
       const fields = Object.keys(o).filter((k) => k !== "op" && k !== "id");
       if (!fields.length) fail("give the fields to change");
@@ -498,13 +513,17 @@ async function insert(p: Project, c: Ctx, o: any, out: Applied): Promise<string>
   if (!o.file) fail("give file: a video or picture under /work");
   const as = oneOf(o.as, ["clip", "cutaway", "pip", "image"], "as", "clip");
   const before = duration(c.pl);
-  const letter = String.fromCharCode(65 + p.sources.filter((s) => /^[A-Z]{1,2}$/.test(s.id)).length);
-  const id = p.sources.some((s) => s.id === letter) ? `S${p.sources.length + 1}` : letter;
+  if (p.sources.length >= 120) fail("this project has 120 sources already: start a new project for more");
+  const lettered = p.sources.filter((s) => /^[A-Z]{1,2}$/.test(s.id)).length;
+  const letter = lettered < 26 ? String.fromCharCode(65 + lettered) : "";
+  let id = letter;
+  for (let n = p.sources.length + 1; !id || p.sources.some((s) => s.id === id); n++) id = `S${n}`;
   const s = await readSource(p, String(o.file), id);
   if (s.kind === "audio") fail(`${o.file} is sound only: use the music or voice op (in a later package) or a video`);
   p.sources.push(s);
   if (s.kind === "video" && s.conform.length + 1 > 0) out.ingest = true;
-  const fit = oneOf(o.fit, ["fill", "fit", "blur-fill"], "fit", s.kind === "image" ? "blur-fill" : undefined as any) as Seg["fit"];
+  // (a video put in without fit keeps its clip's own: fit is asked for only when given)
+  const fit = (o.fit === undefined ? (s.kind === "image" ? "blur-fill" : undefined) : oneOf(o.fit, ["fill", "fit", "blur-fill"], "fit")) as Seg["fit"];
   if (as === "clip" || (as === "image" && o.from === undefined && o.to === undefined && o.at !== undefined && o.as === "clip")) {
     const at = o.at === undefined ? before : timeOf(c, o.at, "at");
     const k = splitAt(p, at);

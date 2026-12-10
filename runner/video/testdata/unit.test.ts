@@ -55,6 +55,28 @@ test("ops: errors say what to send instead, and a call is all or none", async ()
   const work2 = structuredClone(p);
   await throwsText(() => applyOps(work2, [{ op: "cut", from: 2, to: 3 }, { op: "zoom", from: 1, to: 2 }]), /op 2 \(zoom\).*Nothing was changed/);
   assert.equal(JSON.stringify(p), before);
+  // (applyOps works on what it is given: the caller, tool.ts, hands it a copy and saves only on success; what must hold here is that the failure is reported as whole)
+  // off-frame times and NTSC rates: speed finds its stretch, a part's length is whole frames
+  const q = proj(60, 30000 / 1001);
+  const r = await applyOps(q, [{ op: "speed", from: 1.01, to: 3.01, rate: 2 }]);
+  assert.match(r.lines[0], /speed|2/);
+  assert.ok(Math.abs(duration(place(q)) - 59) < 0.05, `now ${duration(place(q))}`);
+  // a box at the frame's very edge is moved in, a crop to a speck is refused, a forced punch-in stops at 4×
+  const e = proj();
+  await applyOps(e, [{ op: "blur", box: [1, 1, 0.2, 0.2], from: 1, to: 2 }]);
+  assert.deepEqual(e.ops[0].box, [0.8, 0.8, 0.2, 0.2]);
+  await throwsText(() => applyOps(e, [{ op: "crop", box: [0.5, 0.5, 0.005, 0.005] }]), /at least an eighth/);
+  await applyOps(e, [{ op: "zoom", box: [0.5, 0.5, 0.005, 0.005], force: true, from: 3, to: 5 }]);
+  assert.equal(e.ops.find((o) => o.op === "zoom")!.scale, 4);
+  await throwsText(() => applyOps(e, [{ op: "captions", mode: "file", lang: "english" }]), /language code/);
+  await throwsText(() => applyOps(e, [{ op: "keep", ranges: [null] }]), /isn't a stretch/);
+  // set: a forced punch-in stays forced; what can't be made again in place says to replace it
+  const zid = e.ops.find((o) => o.op === "zoom")!.id;
+  await applyOps(e, [{ op: "set", id: zid, ease: 0.2 }]);
+  assert.deepEqual([e.ops.find((o) => o.id === zid)!.scale, e.ops.find((o) => o.id === zid)!.ease], [4, 0.2]);
+  await applyOps(e, [{ op: "crop", box: [0.25, 0.25, 0.5, 0.5], from: 10, to: 12 }]);
+  const cid = e.ops.find((o) => o.crop)!.id;
+  await throwsText(() => applyOps(e, [{ op: "set", id: cid, ease: 0.3 }]), /can't be changed in place: remove it/);
 });
 
 test("ops: cut, keep, trim change the timeline by whole frames", async () => {

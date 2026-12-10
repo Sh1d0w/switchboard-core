@@ -53,7 +53,7 @@ export function readNotes(file: string): NotesFile {
     if (!text) fail(`note ${n} has no text`);
     return { n, at, to, shape, box: frac(x?.box, 4, `note ${n}'s box`), tail: frac(x?.tail, 2, `note ${n}'s tail`), tip: frac(x?.tip, 2, `note ${n}'s tip`), point: frac(x?.point, 2, `note ${n}'s point`), text: text.slice(0, 2000) };
   });
-  return { sbnotes: 1, artifact: j.artifact, version: j.version, title: String(j.title ?? ""), duration: dur, width: Number(j.width) || 0, height: Number(j.height) || 0, fps: Number(j.fps) || 0, notes };
+  return { sbnotes: 1, artifact: j.artifact, version: j.version, title: String(j.title ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 200), duration: dur, width: Number(j.width) || 0, height: Number(j.height) || 0, fps: Number(j.fps) || 0, notes };
 }
 
 type Version = { version: number; artifact: string; duration: number; W: number; H: number; fps: number; timeline: { segs: { src: string; a: number; b: number; rate?: number; hold?: number; t0: number; t1: number }[] }; ops: any[]; review: string };

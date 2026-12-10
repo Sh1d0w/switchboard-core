@@ -63,7 +63,7 @@ export function applyReplace(p: Project, text: string): string {
   for (const r of p.replace ?? []) {
     if (!r.find) continue;
     const re = new RegExp(`(?<![\\p{L}\\p{N}])${r.find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "giu");
-    t = t.replace(re, r.replace);
+    t = t.replace(re, () => r.replace); // (as written: "$&" in a replacement is two characters, not the match)
   }
   return t;
 }

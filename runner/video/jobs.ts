@@ -20,6 +20,7 @@ export type JobState = {
   key: string; // what it is for (a render: the project's rev and preset); the same key isn't started twice
   state: "queued" | "running" | "done" | "failed";
   pid: number;
+  born?: string; // the process's start time (bornOf): a pid is used again after a restart
   started: number;
   updated: number;
   stage: string; // in words: "Rendering the video", "Transcribing A"
@@ -32,19 +33,38 @@ export type JobState = {
 
 const jobFile = (project: string, kind: JobKind) => path.join(dirOf(project), "jobs", `${kind}.json`);
 
-export const alive = (pid: number) => {
+/** When a process was started (clock ticks since boot, from /proc), "" when it isn't there or there is no /proc. */
+export const bornOf = (pid: number): string => {
+  try {
+    // (after the name in brackets, which may hold spaces: state is field 3, the start time field 22)
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * Whether the process a job or a lock names still runs. A pid alone doesn't say: job files and
+ * locks outlive the container, pids start low again after a restart and are taken by something
+ * else (a job then read as running for ever, or a stop sent to a stranger). So the process's
+ * start time is kept with its pid (born), and both must match.
+ */
+export const alive = (pid: number, born?: string) => {
   if (!pid) return false;
   try {
     process.kill(pid, 0);
-    return true;
   } catch (e: any) {
-    return e?.code === "EPERM";
+    if (e?.code !== "EPERM") return false;
   }
+  if (!born) return true;
+  const now = bornOf(pid);
+  return !now || now === born;
 };
 
 export function readJob(project: string, kind: JobKind): JobState | null {
   const j = readJSON<JobState | null>(jobFile(project, kind), null);
-  if (j && (j.state === "running" || j.state === "queued") && !alive(j.pid)) {
+  if (j && (j.state === "running" || j.state === "queued") && !alive(j.pid, j.born)) {
     // (its process is gone: the container restarted, or it was killed)
     j.state = "failed";
     j.error = j.error || "it stopped (the container restarted?)";
@@ -61,7 +81,7 @@ export function writeJob(project: string, j: JobState) {
 export function startJob(project: string, kind: JobKind, key: string, args: any = {}, force = false): JobState {
   const cur = readJob(project, kind);
   if (cur && cur.key === key && !force && (cur.state === "running" || cur.state === "queued" || cur.state === "done")) return cur;
-  if (cur && (cur.state === "running" || cur.state === "queued") && alive(cur.pid)) {
+  if (cur && (cur.state === "running" || cur.state === "queued") && cur.born && alive(cur.pid, cur.born)) {
     try {
       process.kill(-cur.pid, "SIGTERM"); // (its group: the ffmpegs it started too)
     } catch {
@@ -79,7 +99,14 @@ export function startJob(project: string, kind: JobKind, key: string, args: any 
     env: { ...process.env },
   });
   fs.closeSync(log);
-  const j: JobState = { kind, key, state: "queued", pid: p.pid ?? 0, started: Date.now(), updated: Date.now(), stage: "Waiting for its turn", done: 0, total: 0, args };
+  const j: JobState = { kind, key, state: "queued", pid: p.pid ?? 0, born: p.pid ? bornOf(p.pid) : "", started: Date.now(), updated: Date.now(), stage: "Waiting for its turn", done: 0, total: 0, args };
+  // (no process could be started, out of memory or of pids: the job failed, the server goes on)
+  p.on("error", (e) => {
+    const cur = readJSON<JobState | null>(jobFile(project, kind), null);
+    if (!cur || cur.key !== key || cur.pid !== j.pid) return;
+    writeJob(project, { ...cur, state: "failed", error: `could not start it: ${String(e?.message ?? e).slice(0, 300)}` });
+  });
+  if (!p.pid) (j.state = "failed"), (j.error = "could not start it");
   writeJob(project, j);
   p.unref();
   return j;
@@ -120,7 +147,7 @@ export async function lock(cls: "work" | "speech", onWait?: () => void): Promise
   for (;;) {
     try {
       fs.mkdirSync(d);
-      fs.writeFileSync(path.join(d, "pid"), String(process.pid));
+      fs.writeFileSync(path.join(d, "pid"), `${process.pid} ${bornOf(process.pid)}`);
       let held = true;
       return () => {
         if (!held) return;
@@ -129,9 +156,10 @@ export async function lock(cls: "work" | "speech", onWait?: () => void): Promise
       };
     } catch (e: any) {
       if (e?.code !== "EEXIST") throw e;
-      const pid = Number(readFileOr(path.join(d, "pid"), "0"));
+      const [pidText, born] = readFileOr(path.join(d, "pid"), "0").split(" ");
+      const pid = Number(pidText);
       // (a holder that died, or a lock taken a moment ago whose pid isn't written yet)
-      if (pid && !alive(pid)) {
+      if (pid && !alive(pid, born)) {
         fs.rmSync(d, { recursive: true, force: true });
         continue;
       }

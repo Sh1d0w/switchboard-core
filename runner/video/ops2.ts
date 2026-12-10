@@ -152,7 +152,12 @@ export async function applyMore(p: Project, name: string, o: any, c: Ctx, out: A
         const b = numIn(o.ramp[1], 0.25, 8, "ramp's second rate");
         rates = Array.from({ length: 6 }, (_, i) => round3(a + ((b - a) * (i + 0.5)) / 6));
       } else rates = [numIn(o.rate, 0.25, 8, "rate")];
-      const cuts = rates.map((_, i) => r[0] + ((r[1] - r[0]) * i) / rates.length);
+      // (on whole frames, as splitAt cuts: an off-frame time found no stretch to change)
+      const fr = (t: number) => Math.round(t * p.fps) / p.fps;
+      r[0] = fr(r[0]);
+      r[1] = fr(r[1]);
+      if (r[1] - r[0] < 1.5 / p.fps) fail("that range is empty");
+      const cuts = rates.map((_, i) => fr(r[0] + ((r[1] - r[0]) * i) / rates.length));
       for (const t of [...cuts, r[1]]) splitAt(p, t);
       const pl = place(p);
       let changed = 0;
@@ -297,6 +302,7 @@ export async function applyMore(p: Project, name: string, o: any, c: Ctx, out: A
       const box = boxOf(c, o.box);
       const scale = Math.min(1 / box[2], 1 / box[3]);
       if (scale < 1.01) fail("that box is the whole frame: nothing to crop");
+      if (scale > 8) fail(`that box is ${(100 / scale).toFixed(0)}% of the frame: a crop takes at least an eighth of it (a smaller one is a blur of pixels)`);
       const whole = o.from === undefined && o.to === undefined && o.at === undefined;
       const r = whole ? [0, before] as [number, number] : rangeOf(c, o);
       const id = nextId(p, "z");
@@ -308,7 +314,7 @@ export async function applyMore(p: Project, name: string, o: any, c: Ctx, out: A
       return `${id} crop to ${box.map((x) => x.toFixed(2)).join(", ")} ${whole ? "(the whole video)" : `${clock(r[0])}–${clock(r[1])}`}${tr.length ? `; ${tr.join(", ")}` : ""}`;
     }
     case "stabilize": {
-      const whole = o.from === undefined && o.to === undefined;
+      const whole = o.from === undefined && o.to === undefined && o.at === undefined && o.phrases === undefined;
       const r = whole ? ([0, before] as [number, number]) : rangeOf(c, o);
       if (r[1] - r[0] > 600) fail("stabilize at most 10 minutes in one go: pick the shaky ranges (from, to)");
       const strength = oneOf(o.strength, ["light", "medium", "strong"], "strength", "medium");

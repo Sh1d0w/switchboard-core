@@ -92,7 +92,7 @@ export function planParts(p: Project, pl: Placed[], only?: [number, number]): Pa
         const slotEnd = (Math.floor(a / PART_SECONDS + 1e-9) + 1) * PART_SECONDS;
         const fSlot = s.f0 + Math.round(((slotEnd - s.a) / rate) * p.fps);
         if (fSlot > f && fSlot < end) next = fSlot;
-      } else if (end - f > PART_SECONDS * p.fps) next = f + PART_SECONDS * p.fps;
+      } else if (end - f > Math.round(PART_SECONDS * p.fps)) next = f + Math.round(PART_SECONDS * p.fps); // (whole frames: 20 s is 599.4 of them at 29.97)
       pieces.push({ seg: s, src, a: round3(a), n: next - f, f0: f, rate, hold: !!s.hold });
       f = next;
     }
@@ -169,8 +169,11 @@ function fitChain(inLabel: string, out: string, W: number, H: number, fit: strin
 function easeExpr(z: Zoom, a: number, b: number, slot: number): string {
   if (z.ease <= 0.001) return `between(t,${num(a)},${num(b)})`;
   const e = Math.min(z.ease, (b - a) / 2);
-  const i = slot * 2;
-  return `(st(${i},clip((t-${num(a)})/${num(e)},0,1))*0+st(${i + 1},clip((t-${num(b - e)})/${num(e)},0,1))*0+ld(${i})*ld(${i})*(3-2*ld(${i}))*(1-ld(${i + 1})*ld(${i + 1})*(3-2*ld(${i + 1}))))`;
+  // (written out, not kept in st() variables: an expression has ten of them, which five punch-ins in a part used up; the sixth read 0)
+  void slot;
+  const u = `clip((t-${num(a)})/${num(e)},0,1)`;
+  const v = `clip((t-${num(b - e)})/${num(e)},0,1)`;
+  return `(${u}*${u}*(3-2*${u})*(1-${v}*${v}*(3-2*${v})))`;
 }
 
 /** The highest punch-in a source takes before it goes soft (1.3× at the frame's own size, to 2× from twice as large). */

@@ -25,10 +25,16 @@ const hashOf = (x: unknown) => crypto.createHash("sha1").update(JSON.stringify(x
 /** Runs up to n of the tasks at a time. */
 async function pool<T>(items: T[], n: number, fn: (x: T, i: number) => Promise<void>) {
   let next = 0;
+  let failed = false; // (after one fails no other starts)
   const workers = Array.from({ length: Math.min(n, items.length) }, async () => {
-    while (next < items.length) {
+    while (next < items.length && !failed) {
       const i = next++;
-      await fn(items[i], i);
+      try {
+        await fn(items[i], i);
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
     }
   });
   await Promise.all(workers);

@@ -135,11 +135,24 @@ export function runBytes(cmd: string, args: string[], o: { timeoutMs?: number; l
   });
 }
 
+/** Refuses work that writes much when the workspace is nearly full (under 1 GB free): a render that dies of a full disk leaves halves behind and says nothing useful. */
+export function needSpace(what: string) {
+  let free = Infinity;
+  try {
+    const st = fs.statfsSync(WORK());
+    free = Number(st.bavail) * Number(st.bsize);
+  } catch {
+    return; // (no answer: go on, the work itself will say)
+  }
+  if (free < 1e9) fail(`not enough disk space for ${what}: ${mb(free)} free in the chat's workspace, it needs 1 GB and more. Remove files under /work that aren't needed (old renders, exports) and try again`);
+}
+
 export const FF = ["-hide_banner", "-nostdin", "-loglevel", "error", "-y"];
 
 /** ffmpeg, failing with its last error lines. */
 export async function ffmpeg(args: string[], what: string, o: { timeoutMs?: number; onErr?: (s: string) => void } = {}): Promise<Run> {
-  const r = await run("ffmpeg", [...FF, ...args], o);
+  // (three hours at most: a hung ffmpeg would hold the chat's turn for ever)
+  const r = await run("ffmpeg", [...FF, ...args], { ...o, timeoutMs: o.timeoutMs ?? 3 * 3600_000 });
   if (r.code !== 0) throw new Error(`ffmpeg failed ${what}: ${lastLines(r.err)}`);
   return r;
 }
@@ -159,7 +172,8 @@ export const lastLines = (s: string, n = 4) =>
 // playlist, a script or a network description.
 const DEMUXERS = new Set([
   "mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm", "avi", "mpegts", "flv", "ogg", "wav", "mp3", "flac", "aac", "mpeg", "asf", "mxf", "w64", "aiff", "caf",
-  "png_pipe", "jpeg_pipe", "webp_pipe", "gif", "bmp_pipe", "tiff_pipe", "image2",
+  "png_pipe", "jpeg_pipe", "webp_pipe", "gif", "bmp_pipe", "tiff_pipe", "image2", "apng", "jpegxl_pipe", "avif",
+  "mpegvideo", "m4v", "h264", "hevc", "dv", "nut", "ivf", "rm", "wtv", "amr", "ac3", "eac3", "oga", "opus", "ape", "wv", "tta", "dsf",
 ]);
 const REFUSED_EXT = /\.(m3u8?|ffconcat|concat|sdp|avs|vpy|txt|xspf|pls|asx)$/i;
 
@@ -207,9 +221,8 @@ export async function probe(file: string): Promise<Probe | null> {
     return null;
   }
   const format = String(j.format?.format_name ?? "");
-  if (!DEMUXERS.has(format)) {
-    if (/hls|concat|sdp|avisynth|vapoursynth|tee|rtp|rtsp|data/.test(format) || !format) return null;
-  }
+  // (only what is listed: a format not known here may read other files or the network)
+  if (!DEMUXERS.has(format)) return null;
   const demux = format.split(",")[0];
   const vs = (j.streams ?? []).find((s: any) => s.codec_type === "video");
   const as = (j.streams ?? []).find((s: any) => s.codec_type === "audio");

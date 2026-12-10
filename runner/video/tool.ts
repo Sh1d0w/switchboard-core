@@ -25,7 +25,25 @@ type IsMail = () => Promise<boolean>;
 
 const ACTIONS = ["new", "probe", "transcript", "look", "notes", "auto", "edit", "show", "undo", "preview", "render", "check", "deliver", "export"];
 
+// Calls that change a project or use its scratch files take turns, project by project: the agent
+// may send two at once, and an edit that follows a thing for a minute would be saved over the one
+// made meanwhile (or two looks would write the same frames).
+const turns = new Map<string, Promise<unknown>>();
+const TAKES_TURNS = new Set(["new", "edit", "auto", "undo", "look", "preview", "notes"]);
+
 export async function video(args: Args, isMail: IsMail = async () => false): Promise<Result> {
+  const action = String(args?.action ?? "");
+  const key = String(args?.project ?? args?.file ?? "");
+  if (!TAKES_TURNS.has(action) || !key) return act(args, isMail);
+  const before = turns.get(key) ?? Promise.resolve();
+  const mine = before.then(() => act(args, isMail));
+  const done = mine.catch(() => undefined);
+  turns.set(key, done);
+  void done.then(() => turns.get(key) === done && turns.delete(key));
+  return mine;
+}
+
+async function act(args: Args, isMail: IsMail): Promise<Result> {
   try {
     const action = String(args?.action ?? "");
     switch (action) {
