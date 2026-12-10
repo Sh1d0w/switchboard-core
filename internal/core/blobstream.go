@@ -126,29 +126,42 @@ func spoolTo(dir, prefix string, r io.Reader, n int64) (*spool, error) {
 // keepSpool puts a synced file in place as blobs/<sha> (unless those bytes are stored
 // already), writes its rows with write, and removes the file from the spool, together under
 // blobMu: a delete of the same bytes elsewhere (removeBlobs) settles before or after, never
-// between. The blob is a second name of the file until its rows are written: if write fails
-// (or the server stops there), the spooled file is still where it was, for the caller to try
-// again or remove, and a blob put in place now that nothing else has goes again.
+// between. The blob is a second name of the file until its rows are written (where the volume
+// has no hard links, the file is moved, and moved back): if write fails, or the server stops
+// there, the spooled file is still where it was, for the caller to try again or remove, and
+// a blob put in place now that nothing else has goes again.
 func (e *Engine) keepSpool(src, sha string, write func() error) error {
 	e.blobMu.Lock()
 	defer e.blobMu.Unlock()
-	dst, placed := e.BlobPath(sha), false
+	dst, placed, moved := e.BlobPath(sha), false, false
 	if _, err := os.Stat(dst); err != nil {
-		if err := os.Link(src, dst); err != nil {
-			return err
+		if linkFile(src, dst) != nil {
+			if err := os.Rename(src, dst); err != nil {
+				return err
+			}
+			moved = true
 		}
 		osutil.SyncDir(filepath.Dir(dst))
 		placed = true
 	}
 	if err := write(); err != nil {
 		if _, berr := e.st.Blob(sha); placed && errors.Is(berr, store.ErrNotFound) {
-			os.Remove(dst)
+			if moved {
+				_ = os.Rename(dst, src)
+			} else {
+				os.Remove(dst)
+			}
 		}
 		return err
 	}
-	os.Remove(src)
+	if !moved {
+		os.Remove(src)
+	}
 	return nil
 }
+
+// linkFile gives a file a second name (tests: a volume without hard links).
+var linkFile = os.Link
 
 // uploadsDir holds the part files of uploads under way.
 func (e *Engine) uploadsDir() string { return filepath.Join(e.cfg.DataDir, "tmp", "uploads") }
@@ -318,8 +331,8 @@ func UploadRefusal(err error) (status int, body map[string]any, ok bool) {
 		return http.StatusNotFound, map[string]any{"error": "no such upload or chat"}, true
 	case errors.Is(err, syscall.ENOSPC): // (the volume filled while the file was written)
 		return errNoDisk.Status, map[string]any{"error": errNoDisk.Msg}, true
-	case errors.Is(err, os.ErrDeadlineExceeded): // (IdleBody)
-		return http.StatusRequestTimeout, map[string]any{"error": "the upload stalled"}, true
+	case errors.Is(err, os.ErrDeadlineExceeded): // (IdleBody; a 5xx: the apps resume after one)
+		return http.StatusServiceUnavailable, map[string]any{"error": "the upload stalled"}, true
 	}
 	return 0, nil, false
 }

@@ -238,8 +238,8 @@ func (e *Engine) WriteUpload(id string, offset int64, body io.Reader, n int64) (
 	switch {
 	case errors.As(err, &tooBig):
 		return offset + wrote, uploadErr(http.StatusRequestEntityTooLarge, "a chunk is at most %d MB", MaxChunkRequest>>20)
-	case errors.Is(err, os.ErrDeadlineExceeded): // (IdleBody: the app asks for the offset and goes on)
-		return offset + wrote, uploadErr(http.StatusRequestTimeout, "the upload stalled: no bytes for %d seconds", int(uploadIdle.Seconds()))
+	case errors.Is(err, os.ErrDeadlineExceeded): // (IdleBody; a 5xx: the app asks for the offset and goes on)
+		return offset + wrote, uploadErr(http.StatusServiceUnavailable, "the upload stalled: no bytes for %d seconds", int(uploadIdle.Seconds()))
 	case err != nil:
 		return offset + wrote, err
 	case over:

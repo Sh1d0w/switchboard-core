@@ -874,6 +874,31 @@ func TestKeepSpoolKeepsTheFileUntilItsRows(t *testing.T) {
 	if got, _ := os.ReadFile(e.BlobPath(sha)); !bytes.Equal(got, data) || len(partFiles(t, e)) != 0 {
 		t.Errorf("blob %q, parts %v", got, partFiles(t, e))
 	}
+	// a volume without hard links: the file is moved, and moved back when its rows fail
+	linkFile = func(string, string) error { return errors.New("no hard links here") }
+	t.Cleanup(func() { linkFile = os.Link })
+	data2 := []byte("more footage")
+	u2, _ := e.StartUpload(a.ID, "y.bin", int64(len(data2)))
+	if _, err := e.WriteUpload(u2.ID, 0, bytes.NewReader(data2), int64(len(data2))); err != nil {
+		t.Fatal(err)
+	}
+	sum2 := sha256.Sum256(data2)
+	sha2 := hex.EncodeToString(sum2[:])
+	if err := e.keepSpool(e.partPath(u2.ID), sha2, func() error { return errors.New("the database is busy") }); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Stat(e.BlobPath(sha2)); !os.IsNotExist(err) {
+		t.Errorf("a moved blob without rows was left: %v", err)
+	}
+	if att, err := e.CompleteUpload(u2.ID); err != nil || att.SHA != sha2 {
+		t.Fatalf("without hard links: %+v %v", att, err)
+	}
+	if got, _ := os.ReadFile(e.BlobPath(sha2)); !bytes.Equal(got, data2) || len(partFiles(t, e)) != 0 {
+		t.Errorf("blob %q, parts %v", got, partFiles(t, e))
+	}
+	if att, err := e.UploadAttachment(a.ID, "note.txt", []byte("a single request")); err != nil || att.Size != 16 {
+		t.Errorf("a single request without hard links: %+v %v", att, err)
+	}
 }
 
 // The volume filling while an upload is under way: a chunk is refused with 507 before it is
@@ -936,7 +961,7 @@ func TestStalledChunkIsCutOff(t *testing.T) {
 		t.Fatalf("the stalled request was never answered: %v", err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusRequestTimeout {
+	if resp.StatusCode != http.StatusServiceUnavailable { // (a 5xx: the apps resume after one)
 		t.Errorf("a stalled chunk: %d", resp.StatusCode)
 	}
 	s, err := e.UploadStatus(u.ID)

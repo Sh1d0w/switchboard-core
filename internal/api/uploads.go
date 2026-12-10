@@ -98,11 +98,12 @@ func (a *API) uploadRoutes(h func(string, func(http.ResponseWriter, *http.Reques
 }
 
 // uploadError answers a refusal with its own status ({"error"}, and "offset" where the client
-// goes on from the server's); anything else as every route does.
+// goes on from the server's); anything else is the server's failure, a 500 (the apps ask for
+// the offset and go on after a 5xx, and give up on a 4xx).
 func uploadError(w http.ResponseWriter, err error) error {
 	status, body, ok := core.UploadRefusal(err)
 	if !ok {
-		return err
+		status, body = http.StatusInternalServerError, map[string]any{"error": err.Error()}
 	}
 	writeJSON(w, status, body)
 	return nil
