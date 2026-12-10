@@ -134,7 +134,7 @@ t("look", await video({ action: "look", project: "demo", at: [3.5, 7] }));
 t("deliverNoSummary", await video({ action: "deliver", project: "demo" }));
 t("deliver", await video({ action: "deliver", project: "demo", summary: "A demo cut with a title, a circle and a lower third." }));
 out.delivered = delivered.map((d) => ({ id: d.id, version: d.version, dur: d.manifest.duration, review: d.manifest.review, poster: d.manifest.poster }));
-// the user's notes on version 1, then version 2
+// the user's notes on version 1, then version 2 (a format 1 file, as sent before marks: read all the same)
 const notes = { sbnotes: 1, artifact: "a_video1", version: 1, title: "Demo cut", duration: p.render?.duration ?? 0, width: 1280, height: 720, fps: 30, notes: [{ n: 1, at: 3.2, to: null, shape: "circle", box: [0.1, 0.1, 0.2, 0.2], tail: null, tip: null, point: null, text: "Circle the corner too" }, { n: 2, at: 6.5, to: 7.5, shape: null, box: null, tail: null, tip: null, point: null, text: "Cut this bit" }] };
 fs.writeFileSync(path.join(work, "notes.sbnotes.json"), JSON.stringify(notes));
 t("notes", await video({ action: "notes", file: "/work/notes.sbnotes.json" }));

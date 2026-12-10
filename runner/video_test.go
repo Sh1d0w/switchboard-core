@@ -95,7 +95,9 @@ func TestVideo(t *testing.T) {
 	want("look", false, "circle c1")
 	want("deliverNoSummary", true, "give summary")
 	want("deliver", false, "Delivered as version 1")
-	want("notes", false, "N1 · v1 0:03.2", "N2 · v1 0:06.5–0:07.5", `Use N1…N2 as a time or a box in edit ops (at: "N1"; box: "N1"; a range note as from: "N2")`)
+	// (a format 1 file, as sent before marks: its circle is read as the area it covered)
+	want("notes", false, "N1 · v1 0:03.2", "N2 · v1 0:06.5–0:07.5", `Use N1…N2 as a time or a place in edit ops (at: "N1"; box: "N1" (the area); a range note as from: "N2" (its whole range))`,
+		"the user marked an area 10–30% from the left, 10–30% from the top", "Marks show where; the note's words say what to do.")
 	want("edit2", false, "c2 circle", "Duration 0:18.0 → 0:17.0")
 	want("render3", false, "ok Length: 510 frames")
 	want("deliverNoChanges", true, "N1, N2 have none")
