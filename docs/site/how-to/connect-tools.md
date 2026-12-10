@@ -56,6 +56,13 @@ network policy isn't **No network**.
 
    ![Choose tools: Allow, Ask or Off per tool](../assets/connected-tools-choose.png)
 
+Every chat in the project shows them in its dock: the **Tools** pill, after **Skills**, counts
+the servers on for the project (on Android too). It adds a red alert when one can't be
+reached and a yellow one when one needs a sign-in; it's dimmed when none are on, and dimmed
+with an unplugged plug when the project has no network. Click it (tap on Android) for the list,
+each server with its host, its tools' Allow / Ask / Off counts and its state, and **Choose in
+project settings**.
+
 Now ask an agent in that project something like "what's in SWB-142?". In the chat you'll see
 **Using Jira and Confluence · getJiraIssue**. When an agent wants to create or change
 something, an approval card shows the exact arguments:

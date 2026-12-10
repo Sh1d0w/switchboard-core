@@ -56,6 +56,10 @@ work, the rest the project's:
 - **Artifacts** (Ctrl+Shift+A): documents agents wrote, such as plans and reports.
 - **Memory** (Ctrl+Shift+M): the project's memory files.
 - **Skills** (Ctrl+Shift+K): the project's skills, to run with `/name`.
+- **Tools**: the [connected tools](../concepts/connected-tools.md) this project's agents get,
+  and how many. A red alert means one can't be reached, a yellow one that one needs you to
+  sign in again. Dimmed when none are on, unplugged and dimmed when the project has no
+  network. Click it for the list under it, with a way to the project's settings.
 
 Hover a pill for the details and its shortcut. In a narrow window the pills keep their
 numbers and drop their words.
