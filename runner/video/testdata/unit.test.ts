@@ -15,7 +15,7 @@ const { applyOps } = await import("../ops.ts");
 const { anchor, ctxOf, rangeOf, timeOf } = await import("../refs.ts");
 const { compilePart, planParts } = await import("../render.ts");
 const { build } = await import("../overlays.ts");
-const { ribbon, circleMark, rng } = await import("../sketch.ts");
+const { ribbon, circleMark, arrowMark, rng } = await import("../sketch.ts");
 const { UserError } = await import("../media.ts");
 
 function proj(len = 60, fps = 30) {
@@ -149,6 +149,43 @@ test("callouts: hand-drawn and stable: the same mark in every frame, an open loo
   assert.match(sc, /Dialogue: 11,/);
 });
 
+test("callouts: a marker's look: shadowed edge, a label after the stroke lands, two highlighter passes, an arrow short of its target, a glow", () => {
+  const evs = callout({ id: "c2", shape: "circle", box: [0.4, 0.4, 0.2, 0.2], label: "Look", start: 1, end: 3 }, 1920, 1080, 30);
+  const shadow = evs.filter((e) => e.layer === 10);
+  assert.ok(shadow.length > 0 && shadow.every((e) => /\\1c&H000000&\\1a&HA6&/.test(e.text)), "a ~35% dark edge under the ink");
+  const lastInk = evs.filter((e) => e.layer === 11).reduce((a, e) => (e.start > a.start ? e : a));
+  const label = evs.find((e) => e.layer === 12)!;
+  assert.ok(Math.abs(label.start - lastInk.start) < 1e-6, `the label pops in as the stroke lands (${label.start} vs ${lastInk.start})`);
+  assert.match(label.text, /\\fscx90\\fscy90\\t\(0,130,\\fscx103\\fscy103\)\\t\(130,220,\\fscx100\\fscy100\)/);
+  assert.match(label.text, new RegExp(`\\\\fs${Math.round(1080 * 0.042)}\\b`));
+  // a highlighter: two see-through passes, each its own event (darker where they overlap), no shadow
+  const hi = callout({ id: "h", shape: "highlight", box: [0.1, 0.5, 0.3, 0.05], start: 1, end: 3 }, 1920, 1080, 30);
+  assert.equal(hi.filter((e) => e.layer === 10).length, 0);
+  const held = hi.filter((e) => e.layer === 11 && e.end === 3);
+  assert.equal(held.length, 2, "two passes held");
+  assert.ok(held.every((e) => e.style === "Hi" && /\\1a&H70&/.test(e.text)), "multiplied ink");
+  // an arrow stops a few pixels short of what it points at; its head's wings differ
+  const r = rng("t");
+  const am = arrowMark([400, 700], [1000, 400], 11, r);
+  const tip = am.strokes[1].pts[0];
+  const short = Math.hypot(1000 - tip[0], 400 - tip[1]);
+  assert.ok(short > 4 && short < 20, `short by ${short}`);
+  const wl = (s: { pts: number[][] }) => Math.hypot(s.pts[s.pts.length - 1][0] - s.pts[0][0], s.pts[s.pts.length - 1][1] - s.pts[0][1]);
+  assert.ok(Math.abs(wl(am.strokes[1]) - wl(am.strokes[2])) > 2, "asymmetric head");
+  // its middle bows up
+  const mid = am.strokes[0].pts[30];
+  assert.ok(mid[1] < (700 + 400) / 2 - 20, `bows up: ${mid[1]}`);
+  // glow: a halo of the ink's own colour, white by default
+  const gl = callout({ id: "g", shape: "underline", box: [0.1, 0.5, 0.3, 0.05], style: "glow", start: 1, end: 3 }, 1920, 1080, 30);
+  assert.ok(gl.filter((e) => e.layer === 10).every((e) => /\\1c&HFFFFFF&\\1a&H90&/.test(e.text)));
+  // a spotlight dims ~60%, easing in
+  const sp = callout({ id: "s", shape: "spotlight", box: [0.4, 0.3, 0.2, 0.4], start: 1, end: 3 }, 1920, 1080, 30);
+  assert.match(sp[0].text, /\\1a&HFF&\\t\(0,450,0\.5,\\1a&H64&\)/);
+  // ragged edges: a stroke's outline isn't the same as a smooth one's
+  const s0 = { pts: [[0, 0], [500, 0]] as [number, number][], width: 10, rough: 0 };
+  assert.notEqual(ribbon({ ...s0, rough: 0.07 }), ribbon(s0));
+});
+
 test("parts: an op at 0:19 changes exactly one part's hash", async () => {
   const p = proj(60);
   const keys = () => {
@@ -165,6 +202,25 @@ test("parts: an op at 0:19 changes exactly one part's hash", async () => {
   await applyOps(p, [{ op: "cut", from: 2, to: 3 }]);
   const k3 = keys();
   assert.ok(k3.includes(k2[2]), "the last part was made again");
+});
+
+test("highlighters: a marker's ink is multiplied onto the picture, a glow's screened, each from its own script", async () => {
+  const p = proj(20);
+  await applyOps(p, [
+    { op: "callout", shape: "highlight", box: [0.1, 0.5, 0.3, 0.05], from: 2, to: 4 },
+    { op: "callout", shape: "highlight", box: [0.1, 0.6, 0.3, 0.05], style: "glow", from: 3, to: 5 },
+    { op: "callout", shape: "circle", box: "center", from: 2, to: 4 },
+  ]);
+  const pl = place(p);
+  const g = build(p, pl, 1920, 1080);
+  const c = compilePart(p, planParts(p, pl)[0], g, 1920, 1080, false, path.join(work, "g.ass"));
+  const fc = c.args[c.args.indexOf("-filter_complex") + 1];
+  assert.match(fc, /color=c=white.*ass=filename=[^:]*g\.hi\.ass:.*blend=all_mode=multiply/);
+  assert.match(fc, /color=c=black.*ass=filename=[^:]*g\.lit\.ass:.*blend=all_mode=screen/);
+  assert.ok(fc.indexOf("blend=all_mode=screen") < fc.indexOf("ass=filename=" + path.join(work, "g.ass")), "highlighters under the other marks");
+  assert.ok(c.hi && /\nDialogue: 11,.*,Hi,/.test(c.hi) && !/,Shape,/.test(c.hi));
+  assert.ok(c.lit && /,Lit,/.test(c.lit));
+  assert.ok(c.ass && !/,Hi,|,Lit,/.test(c.ass) && /,Shape,/.test(c.ass));
 });
 
 test("speech: words moved off silences onto the side their sound is on; uncovered speech found", async () => {

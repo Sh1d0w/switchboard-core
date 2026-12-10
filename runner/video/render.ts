@@ -123,7 +123,22 @@ export function planParts(p: Project, pl: Placed[], only?: [number, number]): Pa
 
 // ---------------------------------------------------------------- one part's filter graph
 
-export type Compiled = { args: string[]; ass: string | null; key: string; n: number; masks: { file: string; w: number; h: number; r: number }[] };
+// ass: the graphics script; hi, lit: the highlighters' (multiplied, screened onto the picture: compilePart)
+export type Compiled = { args: string[]; ass: string | null; hi?: string | null; lit?: string | null; key: string; n: number; masks: { file: string; w: number; h: number; r: number }[] };
+
+/** A compiled part's arguments with its scripts' real paths (the highlighters' files end in .hi.ass, .lit.ass). */
+function withScripts(args: string[], ass: string): string[] {
+  const base = ass.replace(/\.ass$/, "");
+  return args.map((x) => x.replace(/ass=filename=([^:]+):/g, (_, f: string) => `ass=filename=${f.endsWith(".hi.ass") ? `${base}.hi.ass` : f.endsWith(".lit.ass") ? `${base}.lit.ass` : ass}:`));
+}
+
+/** Writes a compiled part's scripts next to ass (its .hi.ass and .lit.ass too); returns the files to remove after. */
+function writeScripts(c: Compiled, ass: string): string[] {
+  const base = ass.replace(/\.ass$/, "");
+  const files: [string, string | null | undefined][] = [[ass, c.ass], [`${base}.hi.ass`, c.hi], [`${base}.lit.ass`, c.lit]];
+  for (const [f, text] of files) if (text) fs.writeFileSync(f, text);
+  return files.map(([f]) => f);
+}
 
 const num = (x: number) => String(Math.round(x * 100000) / 100000);
 const fileId = (f: string) => {
@@ -371,16 +386,27 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
     cur = next;
   }
   // the drawn graphics, from a script of this part's events
-  const text = script(W, H, g.evs, t0, t1);
-  const hasEv = /\nDialogue:/.test(text);
-  if (hasEv) {
-    if (!/^[\w./-]+$/.test(assFile)) throw new Error(`unsafe path for the graphics script: ${assFile}`);
-    step(`ass=filename=${assFile}:shaping=complex`, `ass:${crypto.createHash("sha1").update(text).digest("hex")}`);
+  if (!/^[\w./-]+$/.test(assFile)) throw new Error(`unsafe path for the graphics script: ${assFile}`);
+  // a highlighter's ink first, blended as ink is: a marker's ("Hi") drawn on white and multiplied
+  // onto the picture, so white paper turns the ink's colour and dark words under it stay dark (as
+  // on paper); a glow's ("Lit", for dark footage) drawn on black and screened, so light words stay light
+  const blended: Record<string, string | null> = {};
+  for (const [style, ext, canvas, mode] of [["Hi", "hi", "white", "multiply"], ["Lit", "lit", "black", "screen"]] as const) {
+    const t = script(W, H, g.evs.filter((e) => e.style === style), t0, t1);
+    blended[ext] = /\nDialogue:/.test(t) ? t : null;
+    if (!blended[ext]) continue;
+    const file = assFile.replace(/(\.ass)?$/, `.${ext}.ass`);
+    const n = graph.length;
+    graph.push(`color=c=${canvas}:s=${W}x${H}:r=${Fa}:d=${num(dur + 1)},format=rgb24,ass=filename=${file}:shaping=complex,format=gbrp[hl${n}]`);
+    step(`format=gbrp[hv${n}];[hv${n}][hl${n}]blend=all_mode=${mode}:shortest=1,format=yuv420p`, `${ext}:${crypto.createHash("sha1").update(t).digest("hex")}`);
   }
+  const text = script(W, H, g.evs.filter((e) => e.style !== "Hi" && e.style !== "Lit"), t0, t1);
+  const hasEv = /\nDialogue:/.test(text);
+  if (hasEv) step(`ass=filename=${assFile}:shaping=complex`, `ass:${crypto.createHash("sha1").update(text).digest("hex")}`);
   graph.push(`${cur}format=yuv420p,setsar=1[vout]`);
   const args = [...inputs.flat(), "-filter_complex", graph.join(";"), "-map", "[vout]", "-frames:v", String(part.n), "-fps_mode", "cfr", "-r", Fa];
   const key = crypto.createHash("sha1").update(JSON.stringify({ VERSION, W, H, F, look, ids, n: part.n })).digest("hex").slice(0, 20);
-  return { args, ass: hasEv ? text : null, key, n: part.n, masks };
+  return { args, ass: hasEv ? text : null, hi: blended.hi, lit: blended.lit, key, n: part.n, masks };
 
   function fitStr(w: number, h: number) {
     return `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1`;
@@ -426,9 +452,9 @@ export async function renderPart(c: Compiled, e: Enc, out: string, tmpDir: strin
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.mkdirSync(tmpDir, { recursive: true });
   const ass = path.join(tmpDir, `${c.key}.ass`);
-  if (c.ass) fs.writeFileSync(ass, c.ass);
+  const scripts = writeScripts(c, ass);
   for (const m of c.masks) if (!fs.existsSync(m.file)) await makeMask(m);
-  const args = c.args.map((x) => x.replace(/ass=filename=[^:]+:/, `ass=filename=${ass}:`));
+  const args = withScripts(c.args, ass);
   const part = `${out}.${process.pid}.part.mp4`;
   try {
     if (e.twoPass) {
@@ -440,7 +466,7 @@ export async function renderPart(c: Compiled, e: Enc, out: string, tmpDir: strin
     fs.renameSync(part, out);
   } finally {
     fs.rmSync(part, { force: true });
-    fs.rmSync(ass, { force: true });
+    for (const f of scripts) fs.rmSync(f, { force: true });
   }
   return true;
 }
@@ -459,12 +485,12 @@ async function makeMask(m: { file: string; w: number; h: number; r: number }) {
 export async function renderPartFrame(c: Compiled, out: string, tmpDir: string): Promise<void> {
   fs.mkdirSync(tmpDir, { recursive: true });
   const ass = path.join(tmpDir, `${c.key}-${process.pid}.ass`);
-  if (c.ass) fs.writeFileSync(ass, c.ass);
+  const scripts = writeScripts(c, ass);
   for (const m of c.masks) if (!fs.existsSync(m.file)) await makeMask(m);
-  const args = c.args.map((x) => x.replace(/ass=filename=[^:]+:/, `ass=filename=${ass}:`));
+  const args = withScripts(c.args, ass);
   try {
     await ffmpeg([...args, "-update", "1", out], "drawing a frame");
   } finally {
-    fs.rmSync(ass, { force: true });
+    for (const f of scripts) fs.rmSync(f, { force: true });
   }
 }

@@ -25,7 +25,18 @@ export function rng(seed: string): () => number {
   };
 }
 
-export type Stroke = { pts: P[]; width: number; taperIn?: number; taperOut?: number; pressure?: number; phase?: number; flat?: boolean };
+export type Stroke = {
+  pts: P[];
+  width: number; // at its widest (mid-stroke, full pressure)
+  taperIn?: number; // the share of its length over which it swells from the pen landing (0: blunt)
+  taperOut?: number; // and thins as the pen lifts
+  pressure?: number; // how much the width wanders along it
+  belly?: number; // how much thicker its middle is than its ends (a marker pressed harder mid-stroke)
+  phase?: number;
+  flat?: boolean; // square ends (a chisel marker), not round
+  skew?: number; // flat ends cut at a slant (a chisel's angle), in widths
+  rough?: number; // the edges' unevenness, a share of the width
+};
 
 const len = (a: P, b: P) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
@@ -36,15 +47,31 @@ function cumul(pts: P[]): number[] {
   return c;
 }
 
-/** The width of a stroke at u (0..1 along it): tapered at its ends, swelling with the pen's pressure. */
+const swell = (x: number) => {
+  const t = Math.max(0, Math.min(1, x));
+  return t * (2 - t);
+};
+
+/** The width of a stroke at u (0..1 along it): tapered at its ends, fuller mid-stroke, wandering with the pen's pressure. */
 function widthAt(s: Stroke, u: number): number {
   const tin = s.taperIn ?? 0.12;
   const tout = s.taperOut ?? 0.2;
-  const a = tin > 0 ? 0.45 + 0.55 * Math.min(1, u / tin) : 1;
-  const b = tout > 0 ? 0.3 + 0.7 * Math.min(1, (1 - u) / tout) : 1;
+  const a = tin > 0 ? 0.22 + 0.78 * swell(u / tin) : 1;
+  const b = tout > 0 ? 0.12 + 0.88 * swell((1 - u) / tout) : 1;
+  const bl = s.belly ?? 0.16;
+  const belly = 1 - bl + bl * Math.sin(Math.PI * Math.max(0, Math.min(1, u)));
   const ph = s.phase ?? 0;
-  const pr = 1 + (s.pressure ?? 0.14) * (0.6 * Math.sin(2 * Math.PI * (u * 1.3 + ph)) + 0.4 * Math.sin(2 * Math.PI * (u * 3.1 + ph * 1.7)));
-  return s.width * a * b * pr;
+  const pr = 1 + (s.pressure ?? 0.1) * (0.6 * Math.sin(2 * Math.PI * (u * 1.3 + ph)) + 0.4 * Math.sin(2 * Math.PI * (u * 3.1 + ph * 1.7)));
+  return s.width * a * b * belly * pr;
+}
+
+/** A marker's ragged edge: an offset (px) at arc length d along one side, the same in every frame. */
+function edge(s: Stroke, side: number, d: number): number {
+  const k = (s.rough ?? 0.07) * s.width;
+  if (k <= 0) return 0;
+  const W = Math.max(1, s.width);
+  const ph = (s.phase ?? 0) * 6.283 + side * 2.1;
+  return k * (0.55 * Math.sin(d / (W * 1.9) + ph) + 0.3 * Math.sin(d / (W * 0.73) + ph * 1.7) + 0.15 * Math.sin(d / (W * 0.31) + ph * 2.9));
 }
 
 /** The outline of the first f (0..1) of a stroke, as libass drawing commands (in 1/8 px: \p4). */
@@ -53,24 +80,28 @@ export function ribbon(s: Stroke, f = 1, grow = 0): string {
   if (pts.length < 2 || f <= 0) return "";
   const c = cumul(pts);
   const L = c[c.length - 1];
+  if (L <= 0) return "";
   const upto = Math.max(1e-3, Math.min(1, f)) * L;
-  const cen: P[] = [];
-  const us: number[] = [];
-  for (let i = 0; i < pts.length; i++) {
-    if (c[i] <= upto) {
-      cen.push(pts[i]);
-      us.push(c[i] / L);
-    } else {
-      const k = (upto - c[i - 1]) / Math.max(1e-9, c[i] - c[i - 1]);
-      cen.push([pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * k, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * k]);
-      us.push(upto / L);
-      break;
+  // the centre line up to there, resampled about every half width (so the ragged edge has room to show)
+  const ds = Math.max(1.5, s.width * 0.5);
+  const cen: P[] = [pts[0]];
+  const ds_: number[] = [0];
+  for (let i = 1; i < pts.length && c[i - 1] < upto; i++) {
+    const segEnd = Math.min(c[i], upto);
+    const seg = c[i] - c[i - 1];
+    const n = Math.max(1, Math.ceil((segEnd - c[i - 1]) / ds));
+    for (let k = 1; k <= n; k++) {
+      const d = c[i - 1] + ((segEnd - c[i - 1]) * k) / n;
+      const t = seg > 0 ? (d - c[i - 1]) / seg : 1;
+      cen.push([pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t]);
+      ds_.push(d);
     }
   }
   if (cen.length < 2) return "";
   const left: P[] = [];
   const right: P[] = [];
   const ws: number[] = [];
+  const tans: P[] = [];
   for (let i = 0; i < cen.length; i++) {
     const p0 = cen[Math.max(0, i - 1)];
     const p1 = cen[Math.min(cen.length - 1, i + 1)];
@@ -79,10 +110,22 @@ export function ribbon(s: Stroke, f = 1, grow = 0): string {
     const tl = Math.hypot(tx, ty) || 1;
     tx /= tl;
     ty /= tl;
-    const w = (widthAt(s, us[i]) + grow) / 2;
+    tans.push([tx, ty]);
+    const w = (widthAt(s, ds_[i] / L) + grow) / 2;
     ws.push(w);
-    left.push([cen[i][0] - ty * w, cen[i][1] + tx * w]);
-    right.push([cen[i][0] + ty * w, cen[i][1] - tx * w]);
+    const wl = Math.max(0.3, w + edge(s, 1, ds_[i]));
+    const wr = Math.max(0.3, w + edge(s, -1, ds_[i]));
+    left.push([cen[i][0] - ty * wl, cen[i][1] + tx * wl]);
+    right.push([cen[i][0] + ty * wr, cen[i][1] - tx * wr]);
+  }
+  const n = cen.length - 1;
+  if (s.flat && s.skew) {
+    // a chisel's ends: cut at a slant (the same slant in the picture whichever way the stroke runs)
+    for (const i of [0, n]) {
+      const k = s.skew * ws[i];
+      left[i] = [left[i][0] + tans[i][0] * k, left[i][1] + tans[i][1] * k];
+      right[i] = [right[i][0] - tans[i][0] * k, right[i][1] - tans[i][1] * k];
+    }
   }
   // round caps: half circles around each end
   const cap = (c0: P, from: P, w: number): P[] => {
@@ -94,7 +137,6 @@ export function ribbon(s: Stroke, f = 1, grow = 0): string {
     }
     return out;
   };
-  const n = cen.length - 1;
   const ring: P[] = [...left, ...(s.flat ? [] : cap(cen[n], left[n], ws[n])), ...right.reverse(), ...(s.flat ? [] : cap(cen[0], right[right.length - 1], ws[0]))];
   const q = (x: number) => Math.round(x * 8);
   return `m ${q(ring[0][0])} ${q(ring[0][1])} l ${ring.slice(1).map((p) => `${q(p[0])} ${q(p[1])}`).join(" ")}`;
@@ -120,7 +162,9 @@ export function handLine(a: P, b: P, r: () => number, bow = 0.03, n = 40): P[] {
 
 // ---------------------------------------------------------------- the marks
 
-export type Mark = { strokes: Stroke[]; draw: number[][] }; // draw[i]: the share of the draw-on time stroke i takes [from, to]
+// draw[i]: the share of the draw-on time stroke i takes [from, to]; passes: each stroke is its own
+// layer of translucent ink (a highlighter's second pass darkens where it overlaps the first)
+export type Mark = { strokes: Stroke[]; draw: number[][]; passes?: boolean };
 
 /** An open, overshooting loop around a box (x, y, w, h in pixels). */
 export function circleMark(x: number, y: number, w: number, h: number, width: number, r: () => number): Mark {
@@ -138,7 +182,8 @@ export function circleMark(x: number, y: number, w: number, h: number, width: nu
     const t = i / N;
     const th = start + sweep * t;
     // a loop that grows a little as it goes round, so its end passes outside its start
-    const k = 1 - 0.06 + 0.13 * t + 0.03 * Math.sin(2 * th + ph) + 0.012 * Math.sin(5 * th + ph * 2);
+    // (and isn't a true ellipse: a hand's loop is egg-shaped, flatter on one side)
+    const k = 1 - 0.07 + 0.14 * t + 0.045 * Math.sin(2 * th + ph) + 0.025 * Math.sin(3 * th + ph * 1.3) + 0.01 * Math.sin(5 * th + ph * 2);
     const ex = Math.cos(th) * rx * k;
     const ey = Math.sin(th) * ry * k;
     pts.push([cx + ex * Math.cos(tilt) - ey * Math.sin(tilt), cy + ex * Math.sin(tilt) + ey * Math.cos(tilt)]);
@@ -169,42 +214,61 @@ export function underlineMark(x: number, y: number, w: number, h: number, width:
   return { strokes: [{ pts: handLine(a, b, r, 0.025, 40), width, taperIn: 0.08, taperOut: 0.3, phase: r() }], draw: [[0, 1]] };
 }
 
-/** A marker swipe over a box (translucent, its ends a little ragged). */
+/** A highlighter swiped over a box: two overlapping passes (out and back), a chisel's slanted ends, edges a little ragged, rising a touch. */
 export function highlightMark(x: number, y: number, w: number, h: number, r: () => number): Mark {
   const cy = y + h / 2;
-  const slope = (r() - 0.5) * 0.02 * w;
-  const a: P = [x - h * 0.2, cy + slope / 2];
-  const b: P = [x + w + h * 0.15, cy - slope / 2];
-  return { strokes: [{ pts: handLine(a, b, r, 0.006, 30), width: h * 1.08, taperIn: 0.015, taperOut: 0.02, pressure: 0.05, phase: r(), flat: true }], draw: [[0, 1]] };
+  const rise = (0.006 + r() * 0.012) * w; // a hand drifts up as it goes right
+  const j = () => (r() - 0.5) * h * 0.06;
+  const p1a: P = [x - h * 0.22, cy - h * 0.1 + rise / 2 + j()];
+  const p1b: P = [x + w + h * 0.18, cy - h * 0.12 - rise / 2 + j()];
+  const p2a: P = [x + w + h * 0.06 + j(), cy + h * 0.15 - rise / 2 + j()];
+  const p2b: P = [x - h * 0.12 + j(), cy + h * 0.17 + rise / 2 + j()];
+  const pass = (a: P, b: P, width: number): Stroke => ({ pts: handLine(a, b, r, 0.006, 40), width, taperIn: 0, taperOut: 0, pressure: 0.05, belly: 0.04, phase: r(), flat: true, skew: 0.45, rough: 0.035 });
+  return { strokes: [pass(p1a, p1b, h * 0.82), pass(p2a, p2b, h * 0.64)], draw: [[0, 0.6], [0.52, 1]], passes: true };
 }
 
-/** An arrow from tail to tip: a curved shaft, then its head's two strokes landing last. */
-export function arrowMark(tail: P, tip: P, width: number, r: () => number): Mark {
-  const L = len(tail, tip);
-  const nx = -(tip[1] - tail[1]) / (L || 1);
-  const ny = (tip[0] - tail[0]) / (L || 1);
-  const bend = (r() < 0.5 ? -1 : 1) * (0.12 + r() * 0.08) * L;
-  const mid: P = [(tail[0] + tip[0]) / 2 + nx * bend, (tail[1] + tip[1]) / 2 + ny * bend];
-  // the shaft stops just short of the tip (the head's strokes meet there)
-  const end = bez2(tail, mid, tip, 0.985);
+/**
+ * An arrow from tail to tip: a shaft that arcs in (bowing up, or out to the side when it runs
+ * steeply), stopping a few pixels short of what it points at, then a two-stroke head (its wings a
+ * little different in angle and length, the way a hand draws them) that lands last with an overshoot.
+ */
+export function arrowMark(tail: P, target: P, width: number, r: () => number): Mark {
+  const L0 = len(tail, target) || 1;
+  const ux = (target[0] - tail[0]) / L0;
+  const uy = (target[1] - tail[1]) / L0;
+  const short = Math.min(L0 * 0.08, width * 1.2);
+  const tip: P = [target[0] - ux * short, target[1] - uy * short];
+  const L = len(tail, tip) || 1;
+  // the left-hand normal; bow so the middle rises (a steep one bows to either side)
+  const nx = -uy;
+  const ny = ux;
+  const sign = Math.abs(uy) < 0.8 ? (ny < 0 ? 1 : -1) : (r() < 0.5 ? 1 : -1);
+  const bend = sign * (0.13 + r() * 0.06) * L;
+  const ctl: P = [(tail[0] + tip[0]) / 2 + nx * bend, (tail[1] + tip[1]) / 2 + ny * bend];
   const shaft: P[] = [];
-  for (let i = 0; i <= 50; i++) shaft.push(bez2(tail, mid, end, i / 50));
-  const tx = tip[0] - bez2(tail, mid, tip, 0.9)[0];
-  const ty = tip[1] - bez2(tail, mid, tip, 0.9)[1];
-  const ang = Math.atan2(ty, tx);
-  const hl = Math.max(width * 4.5, Math.min(L * 0.3, width * 6.5));
-  const wing = (s: number) => {
-    const a = ang + Math.PI + s * (0.5 + r() * 0.08);
-    const far: P = [tip[0] + Math.cos(a) * hl, tip[1] + Math.sin(a) * hl];
-    return handLine(tip, far, r, 0.05, 12);
+  const ph = r() * 6.28;
+  for (let i = 0; i <= 60; i++) {
+    const t = i / 60;
+    const q = bez2(tail, ctl, tip, t);
+    const wob = Math.sin(t * Math.PI) * Math.sin(t * 7.3 + ph) * L * 0.004;
+    shaft.push([q[0] + nx * wob, q[1] + ny * wob]);
+  }
+  // the head points along the shaft's last stretch
+  const ang = Math.atan2(tip[1] - ctl[1], tip[0] - ctl[0]);
+  const hl = Math.max(width * 3.5, Math.min(L * 0.3, width * 5.5));
+  const wing = (side: number, spread: number, k: number) => {
+    const a = ang + Math.PI + side * spread;
+    const far: P = [tip[0] + Math.cos(a) * hl * k, tip[1] + Math.sin(a) * hl * k];
+    return handLine(tip, far, r, 0.07, 14);
   };
+  const first = r() < 0.5 ? 1 : -1;
   return {
     strokes: [
-      { pts: shaft, width, taperIn: 0.25, taperOut: 0.04, phase: r() },
-      { pts: wing(1), width: width * 0.95, taperIn: 0.04, taperOut: 0.5, phase: r() },
-      { pts: wing(-1), width: width * 0.95, taperIn: 0.04, taperOut: 0.5, phase: r() },
+      { pts: shaft, width, taperIn: 0.3, taperOut: 0.03, belly: 0.1, phase: r() },
+      { pts: wing(first, 0.46 + r() * 0.05, 1), width: width * 0.95, taperIn: 0.02, taperOut: 0.45, phase: r() },
+      { pts: wing(-first, 0.58 + r() * 0.06, 0.82 + r() * 0.06), width: width * 0.9, taperIn: 0.02, taperOut: 0.5, phase: r() },
     ],
-    draw: [[0, 0.7], [0.68, 1], [0.74, 1]],
+    draw: [[0, 0.62], [0.6, 0.86], [0.72, 1]],
   };
 }
 
@@ -249,26 +313,30 @@ export function bracketMark(x: number, y: number, w: number, h: number, width: n
 export const easeOut = (x: number) => 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);
 /** Ease-out with a small overshoot (an arrowhead landing). */
 export const easeOutBack = (x: number) => {
-  const c1 = 1.70158 * 0.6;
+  const c1 = 1.70158; // (about 10% past, then back)
   const c3 = c1 + 1;
   const t = Math.max(0, Math.min(1, x));
   return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
 };
 
-/** The drawing of a mark at progress f (0..1 of its draw-on), each stroke as far as its share. */
-export function markAt(m: Mark, f: number, grow = 0, headBack = false): string {
-  const parts: string[] = [];
-  m.strokes.forEach((s, i) => {
+/** The drawing of each stroke of a mark at progress f (0..1 of its draw-on), each as far as its share. */
+export function markParts(m: Mark, f: number, grow = 0, headBack = false): string[] {
+  return m.strokes.map((s, i) => {
     const [a, b] = m.draw[i];
     const x = (f - a) / Math.max(1e-6, b - a);
-    if (x <= 0) return;
-    // an arrow's head strokes grow out from the tip with a small overshoot
+    if (x <= 0) return "";
+    // an arrow's head strokes grow out from the tip with an overshoot
     if (headBack && i > 0) {
       const g = easeOutBack(x);
       const tip = s.pts[0];
       const pts = s.pts.map((p) => [tip[0] + (p[0] - tip[0]) * g, tip[1] + (p[1] - tip[1]) * g] as P);
-      parts.push(ribbon({ ...s, pts }, 1, grow));
-    } else parts.push(ribbon(s, easeOut(x), grow));
+      return ribbon({ ...s, pts }, 1, grow);
+    }
+    return ribbon(s, easeOut(x), grow);
   });
-  return parts.filter(Boolean).join(" ");
+}
+
+/** The drawing of a mark at progress f, all its strokes as one shape. */
+export function markAt(m: Mark, f: number, grow = 0, headBack = false): string {
+  return markParts(m, f, grow, headBack).filter(Boolean).join(" ");
 }

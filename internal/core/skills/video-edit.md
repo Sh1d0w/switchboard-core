@@ -69,10 +69,18 @@ decide, and say what you decided. If the user doesn't answer, the recommended op
 
 ## 4. Effects that look made by hand
 
-Callouts are drawn on like a marker stroke (open, overshooting loops, a tapered line with a soft
-shadow), arrows land their head last, text enters with motion. They impress when used with taste:
+Callouts are drawn on like a thick marker (about 1% of the frame's height, swelling mid-stroke and
+tapering at the ends, ragged edges, a thin soft dark edge so yellow reads on a busy picture):
+open loops that overshoot where they began, arrows that arc in and land a two-stroke head last,
+highlights swiped in two see-through passes. A `label` pops in at the stroke's end once it has
+landed (3–20 characters read best). They impress when used with taste:
 - **One accent colour for the whole video** (`{"op":"style","accent":"#FFD400"}` or the brand's).
   Marks pick red by themselves on a bright background when no accent is set.
+- **Dark footage** (night, a dark editor or app): `"style":"glow"`, a white stroke (or `color`)
+  on a soft halo of its own colour. Keep one style for the whole video.
+- **Mark the thing, not near it:** a circle's or a spotlight's `box` fitted to the thing (the
+  loop goes a little outside it); an arrow's `tip` on the thing's edge (it stops just short) with
+  room behind it for the shaft and the label.
 - **One stroke style:** the same shape for the same job (circle a thing, arrow to a place,
   underline words, highlight a line of text, spotlight to isolate one area).
 - **Time a callout to the words** about the thing: `"phrases":"P014"`, or `at` the word
@@ -94,7 +102,7 @@ shadow), arrows land their head last, text enters with motion. They impress when
 | "zoom in there" | `zoom` with the note's or the thing's box, as long as the phrase about it lasts |
 | "circle / point at this" | `callout` `circle` or `arrow` (`tip`), 1.6 s or while the words are spoken |
 | "highlight this line" | `callout` `highlight` (a translucent marker) or `underline` |
-| "focus on this" | `callout` `spotlight` (dims everything else around a soft hole) |
+| "focus on this" | `callout` `spotlight` (dims everything else around a soft ellipse fitted to the box) |
 | "add subtitles" | `captions` (`mode`, `style`) |
 | "change the subtitle" | `caption-text` (`phrase`, `text`); a misheard name everywhere: `caption-replace` |
 | "subtitles in Spanish" | `caption-translate` with every phrase's line (you translate; the tool times them) |

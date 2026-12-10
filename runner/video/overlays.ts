@@ -63,7 +63,7 @@ export function build(p: Project, pl: Placed[], W: number, H: number): Graphics 
     const [a, b] = r;
     switch (o.op) {
       case "callout":
-        g.evs.push(...callout({ id: o.id, shape: o.shape, box: o.box, tail: o.tail, tip: o.tip, color: o.color || p.accent, label: o.label, animate: o.animate, exit: o.exit, start: a, end: Math.max(b, a + 0.2) }, W, H, p.fps));
+        g.evs.push(...callout({ id: o.id, shape: o.shape, box: o.box, tail: o.tail, tip: o.tip, color: o.color || (o.style === "glow" ? undefined : p.accent), style: o.style, label: o.label, animate: o.animate, exit: o.exit, start: a, end: Math.max(b, a + 0.2) }, W, H, p.fps));
         break;
       case "text":
         g.evs.push(...textEvents({ text: o.text, sub: o.sub, style: o.style, pos: o.pos, start: a, end: Math.max(b, a + 0.3), plate: o.plate, anim: o.anim, color: o.color || p.accent }, W, H, p.fps));

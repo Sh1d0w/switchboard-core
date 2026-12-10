@@ -24,7 +24,7 @@ export const OPS: Record<string, Spec> = {
   trim: { fields: ["start", "end", "in", "source"], does: "tops and tails: the video starts at start and ends at end" },
   insert: { fields: ["file", "at", "as", "for", "fit", "corner", "size", "from", "to", "in", "source", "push"], prefix: "i", does: "puts a video or picture in: as a clip, a cutaway, a picture-in-picture, or an image" },
   zoom: { fields: ["from", "to", "at", "for", "phrases", "box", "point", "scale", "ease", "force", "blur", "follow", "in", "source"], prefix: "z", does: "a punch-in" },
-  callout: { fields: ["shape", "box", "point", "tail", "tip", "from", "to", "at", "for", "phrases", "color", "label", "animate", "exit", "in", "source"], prefix: "c", does: "a hand-drawn mark: circle, box, arrow, underline, highlight, check, cross, bracket, spotlight" },
+  callout: { fields: ["shape", "box", "point", "tail", "tip", "from", "to", "at", "for", "phrases", "color", "style", "label", "animate", "exit", "in", "source"], prefix: "c", does: "a hand-drawn mark: circle, box, arrow, underline, highlight, check, cross, bracket, spotlight (style: marker, or glow for dark footage)" },
   text: { fields: ["text", "style", "sub", "pos", "from", "to", "at", "for", "phrases", "plate", "anim", "color", "in", "source"], prefix: "t", does: "words on screen" },
   "title-card": { fields: ["text", "sub", "for", "at", "background", "color", "image", "in", "source"], prefix: "T", does: "a card of its own (pushes the rest later)" },
   image: { fields: ["file", "pos", "box", "size", "from", "to", "at", "for", "opacity", "in", "source"], prefix: "g", does: "a logo or sticker over the picture" },
@@ -221,8 +221,9 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
           return [round3(Math.max(0, q[0] - 0.06)), round3(Math.max(0, q[1] - 0.08)), 0.12, 0.16];
         })();
       }
+      if (o.style !== undefined) op.style = oneOf(o.style, ["marker", "glow"], "style");
       if (o.color !== undefined) op.color = colorOf(o.color);
-      else if (!p.accent && shape !== "spotlight") {
+      else if (!p.accent && shape !== "spotlight" && op.style !== "glow") {
         // the default yellow on a bright background (a white wall, a light app) doesn't read: red there
         const v = srcAt(p, c, r[0]);
         const box = op.box ?? (op.tip ? [Math.max(0, op.tip[0] - 0.08), Math.max(0, op.tip[1] - 0.08), 0.16, 0.16] : null);

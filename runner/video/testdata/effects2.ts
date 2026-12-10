@@ -62,7 +62,8 @@ sheet(f1, [[0.9, "before zoom"], [1.25, "zoom easing in (blur)"], [1.6, "zoom in
   [5.1, "circle drawing"], [5.4, "circle + arrow"], [5.9, "drawn, label"], [6.85, "arrow undraw"], [7.25, "box pop"], [7.5, "box"],
   [8.5, "box fading"], [9.0, "spotlight"], [10.3, "words"], [11.0, "words"]], "real-30fps");
 
-// 2 and 3: a moving test picture at 60 and at 23.976 fps: the same marks, the draw-on as smooth
+// 2 and 3: a moving test picture at 60 and at 23.976 fps: the same marks, the draw-on as smooth;
+// a highlighter (multiplied onto the picture) and a glow arrow
 for (const [name, rate] of [["fx60", "60"], ["fx24", "24000/1001"]] as const) {
   const f = path.join(work, `${name}.mp4`);
   ff(["-f", "lavfi", "-i", `testsrc2=s=1280x720:r=${rate}:d=6`, "-f", "lavfi", "-i", "sine=f=440:d=6", "-af", "volume=0.2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", f]);
@@ -71,11 +72,13 @@ for (const [name, rate] of [["fx60", "60"], ["fx24", "24000/1001"]] as const) {
     { op: "zoom", from: 0.5, to: 2.5, point: [0.5, 0.5], scale: 1.4, blur: true },
     { op: "callout", shape: "circle", box: [0.3, 0.3, 0.4, 0.4], from: 3, to: 5, label: "here" },
     { op: "callout", shape: "underline", box: [0.2, 0.85, 0.6, 0.06], from: 3.3, to: 5, exit: "undraw" },
+    { op: "callout", shape: "highlight", box: [0.05, 0.05, 0.45, 0.07], from: 3.6, to: 5.8 },
+    { op: "callout", shape: "arrow", tip: [0.75, 0.4], style: "glow", label: "glow", from: 4.2, to: 5.9 },
   ] }));
   must(`render-${name}`, await until({ action: "render", project: name }));
   const fr = load(name).render!;
   log[`${name}-fps`] = fr.fps;
-  sheet(fr.file, [[0.6, "zoom easing"], [0.8, "zoom easing"], [1.5, "zoom held"], [2.4, "easing out"], [3.05, "circle start"], [3.2, "circle drawing"], [3.5, "underline drawing"], [4.0, "both"], [4.8, "undraw"]], `test-${name}`);
+  sheet(fr.file, [[0.6, "zoom easing"], [0.8, "zoom easing"], [1.5, "zoom held"], [2.4, "easing out"], [3.05, "circle start"], [3.2, "circle drawing"], [3.5, "underline drawing"], [4.0, "both"], [4.8, "undraw"], [5.0, "highlight, glow arrow"], [5.5, "highlight, glow arrow"]], `test-${name}`);
 }
 
 // 4: the selfie in 9:16: the window on the face, a mark and text inside the safe area
