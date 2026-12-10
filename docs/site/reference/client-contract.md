@@ -927,7 +927,7 @@ Answering: `POST /inbox/{id}/answer` with `{"text": "approve"}` or `{"text": "de
 
 The browser sign-in for a connected tool server (Settings → Connections → Connected tools):
 
-1. Listen on `127.0.0.1`, port **33418** first, else a random free port, on the fixed path `/callback`. (A server with a client id you entered needs 33418: if it's busy, the server answers "Port 33418 is in use: close what uses it and try again".)
+1. Listen on `127.0.0.1`, port **33418** first, else a random free port, on the fixed path `/callback`. (A server with a client id you entered — or one signing in with Switchboard's own client ID metadata document — needs 33418: if it's busy, the server answers "Port 33418 is in use: close what uses it and try again".)
 2. `POST /mcp/servers/{id}/auth` with `{callback_url: "http://127.0.0.1:<port>/callback"}`. Check the answer's `callback_url` is the one you sent.
 3. Show "It will ask for:" and the `scopes` (or "It asks for no particular access."), with **Continue in browser** and **Cancel**. Only then open `url`.
 4. While waiting ("Waiting for the browser…"), offer **Paste the address instead** and **Cancel**. Cancel calls `DELETE /mcp/auth/{state}`.
