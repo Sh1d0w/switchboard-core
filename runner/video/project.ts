@@ -68,6 +68,7 @@ export type NoteRef = {
   to: Point | null;
   vAt: number; // the time in the version the user watched
   vTo: number | null;
+  on?: number[]; // the window that version showed there, [scale, cx, cy], when it wasn't the whole picture: the mark is on that frame
 };
 
 export type Project = {

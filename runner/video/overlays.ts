@@ -71,7 +71,7 @@ export function build(p: Project, pl: Placed[], W: number, H: number): Graphics 
         g.evs.push(...textEvents({ text: o.text, sub: o.sub, style: o.style, pos: o.pos, start: a, end: Math.max(b, a + 0.3), plate: o.plate, anim: o.anim, color: o.color || p.accent }, W, H, p.fps));
         break;
       case "zoom":
-        g.zooms.push({ id: o.id, a, b, scale: o.scale, cx: o.center[0], cy: o.center[1], ease: easeOf(o), crop: !!o.crop, blur: !!o.blur, track: o.track ? shiftTrack(o.track, pl, o) : undefined });
+        g.zooms.push(zoomOf(o, pl, a, b));
         break;
       case "blur":
       case "cover":
@@ -99,13 +99,28 @@ export function build(p: Project, pl: Placed[], W: number, H: number): Graphics 
         break;
     }
   }
-  // (where the edit goes to another shot: another source, or another place in the same one)
-  const cuts = pl.filter((s, i) => i > 0 && (s.src !== pl[i - 1].src || Math.abs(s.a - pl[i - 1].b) > 0.0015)).map((s) => s.t0);
-  g.camera = cameraPath(g.zooms, cuts);
+  g.camera = cameraPath(g.zooms, cutsOf(pl));
   g.evs.push(...cardEvents(p, pl, W, H));
   g.evs.push(...captionEvents(p, pl, W, H, g));
   void m;
   return g;
+}
+
+const zoomOf = (o: Op, pl: Placed[], a: number, b: number): Zoom => ({ id: o.id, a, b, scale: o.scale, cx: o.center[0], cy: o.center[1], ease: easeOf(o), crop: !!o.crop, blur: !!o.blur, track: o.track ? shiftTrack(o.track, pl, o) : undefined });
+/** Where the edit goes to another shot: another source, or another place in the same one. */
+const cutsOf = (pl: Placed[]) => pl.filter((s, i) => i > 0 && (s.src !== pl[i - 1].src || Math.abs(s.a - pl[i - 1].b) > 0.0015)).map((s) => s.t0);
+
+/**
+ * The camera's path of a project as it stands (what a render draws): for a version's timeline,
+ * so a note's mark on its frame is read on the picture, and for fitting a mark under a zoom.
+ */
+export function cameraOf(p: Project, pl: Placed[]): CamSeg[] {
+  const zooms: Zoom[] = [];
+  for (const o of p.ops) {
+    const r = o.op === "zoom" ? opRange(pl, o) : null;
+    if (r) zooms.push(zoomOf(o, pl, r[0], r[1]));
+  }
+  return cameraPath(zooms, cutsOf(pl));
 }
 
 /**

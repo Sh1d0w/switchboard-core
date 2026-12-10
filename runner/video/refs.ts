@@ -186,3 +186,12 @@ export function pointOf(c: Ctx, v: unknown, what = "point"): number[] {
   const b = boxOf(c, v, what);
   return [round3(b[0] + b[2] / 2), round3(b[1] + b[3] / 2)];
 }
+
+/**
+ * The window a note's mark was made in, [scale, cx, cy], when the version showed a zoomed or
+ * cropped picture there (null: the whole picture, or v isn't a note). What is placed on the
+ * picture itself (a zoom, a crop) reads the mark through it (camera.ts toPicture).
+ */
+export function noteOn(c: Ctx, v: unknown): number[] | null {
+  return typeof v === "string" && /^N\d+$/.test(v.trim()) ? (note(c, v.trim()).on ?? null) : null;
+}

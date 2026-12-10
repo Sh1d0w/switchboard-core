@@ -6,13 +6,14 @@
 import { byPhrase, snapRange } from "./speech.ts";
 import path from "node:path";
 import { TEXT_LIMITS } from "./ass.ts";
-import { EASE_MIN, easeFor } from "./camera.ts";
+import { EASE_MIN, easeFor, toPicture, windowAt } from "./camera.ts";
+import { cameraOf } from "./overlays.ts";
 import { clock, fail, round3, secs } from "./media.ts";
 import { duration, nextId, opRange, place, removeRange, splitAt, tidy, toSource, type Op, type Project, type Seg, type Source } from "./project.ts";
-import { anchor, boxOf, ctxOf, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
+import { anchor, boxOf, ctxOf, noteOn, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
 import { zoomCap } from "./render.ts";
 import { pictureOf, readSource } from "./ingest.ts";
-import { grayFrame, roomOf } from "./room.ts";
+import { grayFrame, roomOf, windowOf } from "./room.ts";
 import { applyMore, followIn as followZoom, meanColor, MORE } from "./ops2.ts";
 
 export type Applied = { lines: string[]; warnings: string[]; ingest: boolean };
@@ -176,8 +177,9 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
       return insert(p, c, o, out);
     case "zoom": {
       const r = rangeOf(c, o, { for: 2 });
-      const box = o.box !== undefined ? boxOf(c, o.box) : null;
-      const pt = box ? [box[0] + box[2] / 2, box[1] + box[3] / 2] : o.point !== undefined ? pointOf(c, o.point) : null;
+      // (a note's mark made on a zoomed frame is on that frame: a zoom is on the picture)
+      const box = o.box !== undefined ? toPicture(noteOn(c, o.box), boxOf(c, o.box)) : null;
+      const pt = box ? [box[0] + box[2] / 2, box[1] + box[3] / 2] : o.point !== undefined ? toPicture(noteOn(c, o.point), pointOf(c, o.point)) : null;
       if (!pt) fail('give box (what to fill the frame with: [x, y, w, h], a note "N2" or a place) or point');
       const src = srcAt(p, c, r[0]);
       const cap = src && src.kind === "video" ? zoomCap(Math.min(src.w, src.h), Math.min(p.W, p.H)) : 1.3;
@@ -241,15 +243,20 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
         })();
       }
       // what the frame shows round it, looked at once: the mark is fitted to what is in the box and
-      // kept clear of what is beside it, its label set on plain ground (room.ts). Not under a
-      // reframe, a crop or a punch-in: there the picture isn't the source's.
+      // kept clear of what is beside it, its label set on plain ground (room.ts). Under a zoom or
+      // a crop it is what the camera shows that is looked at (a glide's held framing too), when the
+      // window is the same all through the mark. Not under a reframe or while the window moves:
+      // there the picture under the mark isn't one picture.
       {
         const v = srcAt(p, c, r[0]);
-        const moved = !!p.reframe || p.ops.some((x) => x.op === "crop" || x.op === "reframe" || (x.op === "zoom" && ((q) => q && q[0] <= r[0] + 0.05 && q[1] > r[0])(opRange(c.pl, x))));
+        const cam = cameraOf(p, c.pl);
+        const win = windowAt(cam, r[0] + 0.01);
+        const end = windowAt(cam, Math.max(r[0] + 0.01, r[1] - 0.01));
+        const moved = !!p.reframe || p.ops.some((x) => x.op === "reframe") || Math.abs(end.scale / win.scale - 1) > 0.005 || Math.hypot(end.cx - win.cx, end.cy - win.cy) > 0.005;
         if (v && (v.kind === "video" || v.kind === "image") && !moved && Math.abs(v.w / Math.max(1, v.h) - p.W / Math.max(1, p.H)) < 0.01) {
           const f = pictureOf(v);
           const g = await grayFrame(f.file, v.kind === "video" ? toSource(c.pl, r[0]).point.t : 0, { demux: f.demux }).catch(() => null);
-          if (g) op.room = roomOf(g, op.box);
+          if (g) op.room = roomOf(win.scale > 1.0005 ? windowOf(g, win) : g, op.box);
         }
         const gaps = (op.room?.clear ?? []).map((q: number | null, i: number) => (q == null ? Infinity : q * (i % 2 ? p.W : p.H)));
         const least = Math.min(...(shape === "underline" ? [gaps[2] ?? Infinity] : shape === "circle" || shape === "box" ? gaps : []));

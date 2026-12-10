@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { header } from "./ass.ts";
+import { windowAt, windowKey, type CamSeg } from "./camera.ts";
 import { clock, ffmpeg, fail, inWork, readJSON, round3, shown } from "./media.ts";
 import { dirOf, list, load, opRange, place, toEdit, type NoteRef, type Point, type Project } from "./project.ts";
 import { FONT, sheet, type Tile } from "./look.ts";
@@ -56,7 +57,14 @@ export function readNotes(file: string): NotesFile {
   return { sbnotes: 1, artifact: j.artifact, version: j.version, title: String(j.title ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 200), duration: dur, width: Number(j.width) || 0, height: Number(j.height) || 0, fps: Number(j.fps) || 0, notes };
 }
 
-type Version = { version: number; artifact: string; duration: number; W: number; H: number; fps: number; timeline: { segs: { src: string; a: number; b: number; rate?: number; hold?: number; t0: number; t1: number }[] }; ops: any[]; review: string };
+type Version = { version: number; artifact: string; duration: number; W: number; H: number; fps: number; timeline: { segs: { src: string; a: number; b: number; rate?: number; hold?: number; t0: number; t1: number }[]; camera?: CamSeg[] }; ops: any[]; review: string };
+
+/**
+ * The window a version showed at t, [scale, cx, cy], or null: the whole picture. From the
+ * camera's path kept with the version (the one its render drew: glides, crops and all); a version
+ * from before that was kept has none, and its marks are read as they always were, on the frame.
+ */
+export const windowIn = (v: { timeline: { camera?: CamSeg[]; [k: string]: unknown } }, t: number): number[] | null => (v.timeline.camera ? windowKey(windowAt(v.timeline.camera, t)) : null);
 
 /** The project that made this artifact's version (in this chat's work directory), and that version's record. */
 export function findVersion(artifact: string, version: number): { p: Project; v: Version } | null {
@@ -153,6 +161,11 @@ export async function loadNotes(file: string, page: number): Promise<{ p: Projec
         (scr ? ` · on screen: ${scr}` : "") +
         ` · ${where}\n   "${n.text}"`,
     );
+  }
+  // (a mark made on a zoomed frame: the window it was made in, the frame the user marked)
+  for (const r of refs) {
+    const on = windowIn(v, r.vTo !== null ? (r.vAt + r.vTo) / 2 : r.vAt);
+    if (on) r.on = on;
   }
   p.notes = { artifact: nf.artifact, version: nf.version, file: inWork(file), list: refs, answered: false };
   // frames: the version's review copy at the note's time, the user's shape drawn on it

@@ -28,6 +28,17 @@ export async function grayFrame(file: string, t: number, o: { demux?: string; ma
   return b ? parsePgm(b) : null;
 }
 
+/** The part of a grey picture a window shows (scale, centre in fractions): what is on screen under a zoom or a crop. */
+export function windowOf(p: Gray, win: { scale: number; cx: number; cy: number }): Gray {
+  const w = Math.max(1, Math.round(p.w / win.scale));
+  const h = Math.max(1, Math.round(p.h / win.scale));
+  const x0 = Math.max(0, Math.min(p.w - w, Math.round(win.cx * p.w - w / 2)));
+  const y0 = Math.max(0, Math.min(p.h - h, Math.round(win.cy * p.h - h / 2)));
+  const g = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) g.set(p.g.subarray((y0 + y) * p.w + x0, (y0 + y) * p.w + x0 + w), y * w);
+  return { g, w, h };
+}
+
 /** A binary PGM (P5, 8 bits) as a grey picture. */
 export function parsePgm(b: Buffer): Gray | null {
   const m = /^P5\s+(\d+)\s+(\d+)\s+(\d+)\s/.exec(b.subarray(0, 40).toString("latin1"));

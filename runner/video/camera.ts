@@ -196,6 +196,16 @@ export function windowAt(segs: CamSeg[], t: number): { scale: number; cx: number
   return { scale: 1 / q, cx, cy };
 }
 
+/** A window as a note keeps it, [scale, cx, cy], or null when it is the whole picture. */
+export const windowKey = (w: { scale: number; cx: number; cy: number }): number[] | null => (w.scale > 1.0005 ? [w.scale, w.cx, w.cy].map((x) => Math.round(x * 1e5) / 1e5) : null);
+/** A box [x, y, w, h] or a point [x, y] marked on the frame a window showed, on the picture (fractions of each). */
+export function toPicture(win: number[] | null | undefined, v: number[]): number[] {
+  if (!win) return v;
+  const [s, cx, cy] = win;
+  const out = [cx + (v[0] - 0.5) / s, cy + (v[1] - 0.5) / s, ...(v.length === 4 ? [v[2] / s, v[3] / s] : [])];
+  return out.map((x) => Math.round(x * 1e4) / 1e4);
+}
+
 const num = (x: number) => String(Math.round(x * 1e6) / 1e6);
 
 /**
