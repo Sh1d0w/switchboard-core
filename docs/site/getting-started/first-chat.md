@@ -95,6 +95,28 @@ they're archived and their containers and files are freed at once. Their transcr
 branches stay. You can also mark a chat done yourself, or archive it. See
 [Done, archive, retention and deletion](../concepts/done-archive-retention.md).
 
+## In the message box
+
+- **`@`** lists the models: pick one to start an agent on it, or to ask it as a consult
+  agent ([Choose a model for an agent](../how-to/agent-model.md)). Its first row is **Color**.
+- **`#`** lists the project's artifacts: pick one to link it, and the agent reads it
+  ([Artifacts](../concepts/artifacts.md)).
+- **`/`** lists the actions and the project's skills ([Skills](../concepts/skills.md)).
+
+### Colors
+
+Type `@color` (or just `@col`) and press **Enter**: a color picker opens (a bottom sheet on
+Android). Drag in the square and the hue bar, or type a hex such as `#f80` or `ff8800`, and
+press **Enter** (or **Insert**): the color goes into your message as its hex, `#ff8800`. The
+picker keeps your last 8 colors on the device. The agent gets the hex as text.
+
+A hex color shows a small swatch after it: in the message box, in your sent message and in the
+agent's answer (in code too). Click (tap) a swatch in the message box to change that color;
+in the chat a click copies it. An issue's number such as `#123` stays plain text (outside code a color needs all six
+digits), and colors in code blocks and links have no swatch. Copying text never copies a swatch.
+
+<!-- source: switchboard-core docs/site/reference/client-contract.md "Hex colours"; Sh1d0w/switchboard:src/ColorPicker.qml, src/hexcolors.cpp; switchboard-android app/src/main/java/app/switchboard/chat/ColorPicker.kt -->
+
 ## Stop anything
 
 - **Ctrl+.** stops this chat.
