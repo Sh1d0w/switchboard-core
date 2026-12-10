@@ -154,3 +154,56 @@ export function reviewCheck(file: Streams, review: Streams): Check {
 }
 
 export const checkLines = (cs: Check[]) => cs.map((c) => `${c.ok ? "ok" : c.blocking ? "FAIL" : "warn"} ${c.name}: ${c.text}`).join("\n");
+
+/**
+ * Glitch candidates (warns, with times): a flash of one to four frames (the picture jumps away and
+ * back) and frames repeated inside motion (a dropped or doubled frame), from the frame-to-frame
+ * difference (scdet) of the review copy; cuts, the edges of graphics, cards and stills excluded.
+ */
+export async function glitchCheck(p: Project, file: string): Promise<Check> {
+  const r = await run("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-i", file, "-an", "-vf", "scale=320:-2,scdet=threshold=100,metadata=print:key=lavfi.scd.score:file=-", "-f", "null", "-"], { limit: 32 << 20 });
+  const sc: number[] = [];
+  for (const m of r.out.matchAll(/lavfi\.scd\.score=([\d.]+)/g)) sc.push(Number(m[1]));
+  if (sc.length < 10) return { name: "Glitches", ok: true, blocking: false, text: "not checked (no frame scores)" };
+  const F = p.fps;
+  const pl = place(p);
+  const edges: number[] = [];
+  for (const s of pl) edges.push(Math.round(s.t0 * F));
+  const g = build(p, pl, p.W, p.H);
+  for (const [, rr] of g.placed) edges.push(Math.round(rr[0] * F), Math.round(rr[1] * F));
+  for (const e of g.evs) edges.push(Math.round(e.start * F));
+  const nearEdge = (n: number) => edges.some((e) => Math.abs(e - n) <= 2);
+  const still: [number, number][] = [];
+  for (const s of pl) {
+    const src = p.sources.find((x) => x.id === s.src);
+    if (s.hold || src?.kind === "card" || src?.kind === "image") still.push([s.f0, s.f0 + s.n]);
+  }
+  const inStill = (n: number) => still.some(([a, b]) => n >= a - 1 && n <= b + 1);
+  const med = (a: number, b: number) => {
+    const w = sc.slice(Math.max(0, a), Math.min(sc.length, b)).sort((x, y) => x - y);
+    return w.length ? w[w.length >> 1] : 0;
+  };
+  const spike = (n: number) => sc[n] > Math.max(8, 5 * med(n - 15, n + 15) + 3);
+  const found: { a: number; b: number; what: string }[] = [];
+  for (let i = 1; i < sc.length; i++) {
+    if (!spike(i) || nearEdge(i) || inStill(i)) continue;
+    for (let j = i + 1; j <= Math.min(sc.length - 1, i + 4); j++) {
+      if (spike(j) && !nearEdge(j)) {
+        found.push({ a: i, b: j, what: `${j - i} frame${j - i > 1 ? "s" : ""} that jump away and back` });
+        i = j;
+        break;
+      }
+    }
+  }
+  for (let i = 1; i < sc.length; i++) {
+    if (sc[i] > 0.02 || inStill(i) || nearEdge(i)) continue;
+    let j = i;
+    while (j < sc.length && sc[j] <= 0.02) j++;
+    if (j - i <= 3 && med(i - 15, j + 15) >= 1.0) found.push({ a: i - 1, b: j, what: `${j - i} repeated frame${j - i > 1 ? "s" : ""} in motion` });
+    i = j;
+  }
+  found.sort((x, y) => x.a - y.a);
+  if (!found.length) return { name: "Glitches", ok: true, blocking: false, text: "no flash or repeated frames" };
+  const list = found.slice(0, 6).map((x) => `${clock(x.a / F, 2)}–${clock(x.b / F, 2)} (${x.what})`).join(", ");
+  return { name: "Glitches", ok: false, blocking: false, text: `possible glitches: ${list}${found.length > 6 ? ` and ${found.length - 6} more` : ""}. look at them; repair (interpolate, hold or drop) fixes a few frames`, at: found.map((x) => x.a / F) };
+}

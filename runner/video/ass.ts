@@ -92,19 +92,22 @@ export function script(W: number, H: number, evs: Ev[], t0 = 0, t1 = Infinity): 
   const lines = evs
     .filter((e) => e.end > t0 + 0.0005 && e.start < t1 - 0.0005)
     .sort((a, b) => a.layer - b.layer || a.start - b.start)
-    .map((e) => `Dialogue: ${e.layer},${assTime(Math.max(0, e.start - t0))},${assTime(Math.min(t1, e.end) - t0)},${e.style},,0,0,0,,${shiftAnim(e, t0)}`);
+    .map((e) => `Dialogue: ${e.layer},${assTime(Math.max(0, e.start - t0))},${assTime(Math.min(t1, e.end) - t0)},${e.style},,0,0,0,,${shiftAnim(e, t0, t1)}`);
   return header(W, H) + "\n" + lines.join("\n") + "\n";
 }
 
 // An event cut by the part's start: its animations (\t, \fad, \move) run in its own time, so an
 // event that began before the part starts its animations as if it had (the part's frames match
-// the whole video's).
-function shiftAnim(e: Ev, t0: number): string {
-  if (e.start >= t0) return e.text;
+// the whole video's). One cut by the part's end doesn't fade out there: its fade-out is in a later part.
+export function shiftAnim(e: Ev, t0: number, t1 = Infinity): string {
+  let text = e.text;
+  if (e.end > t1 + 0.0005) text = text.replace(/\\fad\((\d+),(\d+)\)/g, (_, a) => `\\fad(${a},0)`);
+  if (e.start >= t0) return text;
   const skip = Math.round((t0 - e.start) * 1000);
-  return e.text
+  return text
     .replace(/\\fad\((\d+),(\d+)\)/g, (_, a, b) => (skip >= Number(a) ? `\\fad(0,${b})` : `\\fad(${Number(a) - skip},${b})`))
-    .replace(/\\t\((-?\d+),(-?\d+),/g, (_, a, b) => `\\t(${Number(a) - skip},${Number(b) - skip},`);
+    .replace(/\\t\((-?\d+),(-?\d+),/g, (_, a, b) => `\\t(${Number(a) - skip},${Number(b) - skip},`)
+    .replace(/\\move\(([^,()]+),([^,()]+),([^,()]+),([^,()]+),(-?\d+),(-?\d+)\)/g, (_, x1, y1, x2, y2, a, b) => `\\move(${x1},${y1},${x2},${y2},${Number(a) - skip},${Number(b) - skip})`);
 }
 
 // ---------------------------------------------------------------- marks
@@ -320,7 +323,8 @@ export function textEvents(o: TextOp, W: number, H: number, fps = 30): Ev[] {
       out.push({ layer, start: t0, end: o.end, style, text: `{${pos}\\fad(0,${Math.min(250, dur / 3) | 0})${extra}${plate}}${b}` });
       return;
     } else tags = fade(220, 250);
-    out.push({ layer, start: t0, end: o.end, style, text: `{${pos}${tags}${extra}${plate}}${body}` });
+    // (libass takes the first of \pos and \move: a moving entrance gives only its \move)
+    out.push({ layer, start: t0, end: o.end, style, text: `{${tags.includes("\\move(") ? `\\an${an}` : pos}${tags}${extra}${plate}}${body}` });
   };
   if (o.style === "title" || o.style === "end-card") {
     const max = vertical ? 16 : 26;
@@ -334,7 +338,7 @@ export function textEvents(o: TextOp, W: number, H: number, fps = 30): Ev[] {
       const half = Math.min(W, H) * 0.06;
       const rule = `m ${R(-half)} 0 l ${R(half)} 0 l ${R(half)} ${R(5 * u)} l ${R(-half)} ${R(5 * u)}`;
       out.push({ layer: 20, start: o.start + 0.2, end: o.end, style: "Shape", text: `{\\an5\\pos(${R(cx)},${R(subY - Math.min(W, H) * 0.035)})\\1c${accent}\\1a&H00&\\bord0\\shad0\\fscx0\\t(0,400,0.45,\\fscx100)${fade(0, 250)}\\p1}${rule}{\\p0}` });
-      out.push({ layer: 20, start: o.start + 0.3, end: o.end, style: "Sub", text: `{\\an5\\pos(${R(cx)},${R(subY)})\\blur${Math.round(4 * u)}${fade(300, 250)}\\move(${R(cx)},${R(subY + 12 * u)},${R(cx)},${R(subY)},0,400)${plate}}${esc(o.sub)}` });
+      out.push({ layer: 20, start: o.start + 0.3, end: o.end, style: "Sub", text: `{\\an5\\blur${Math.round(4 * u)}${fade(300, 250)}\\move(${R(cx)},${R(subY + 12 * u)},${R(cx)},${R(subY)},0,400)${plate}}${esc(o.sub)}` });
     }
   } else if (o.style === "lower-third") {
     // name over role at the bottom left, clear of the caption zone (captions move up); an accent

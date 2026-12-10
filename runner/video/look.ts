@@ -23,14 +23,14 @@ export function lookSize(p: Project, long = 640): { W: number; H: number } {
 }
 
 /** One frame of the edit at time t (everything applied), as a PNG. */
-export async function editFrame(p: Project, t: number, out: string, size = lookSize(p)): Promise<void> {
+export async function editFrame(p: Project, t: number, out: string, size = lookSize(p), full = false): Promise<void> {
   const pl = place(p);
   const total = duration(pl);
   const f = Math.max(0, Math.min(Math.round(total * p.fps) - 1, Math.floor(t * p.fps + 1e-6)));
   const g = build(p, pl, size.W, size.H);
   const parts = planParts(p, pl, [f, f + 1]);
   if (!parts.length) fail("the timeline is empty");
-  const c = compilePart(p, parts[0], g, size.W, size.H, true, path.join(path.dirname(out), "look.ass"));
+  const c = compilePart(p, parts[0], g, size.W, size.H, !full, path.join(path.dirname(out), "look.ass"));
   await renderPartFrame(c, out, path.dirname(out));
 }
 

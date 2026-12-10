@@ -118,6 +118,11 @@ func TestVideo(t *testing.T) {
 		}
 		FromNotes *struct{ Version, Count int } `json:"from_notes"`
 	}
+	var working int
+	json.Unmarshal(out["working"], &working)
+	if working < 1 {
+		t.Errorf("no background job said the chat is working (POST /working): idle stop would take the container mid-job")
+	}
 	json.Unmarshal(out["delivered2"], &d2)
 	if len(d2) != 2 || len(d2[1].Changes) != 2 || d2[1].FromNotes == nil || d2[1].FromNotes.Version != 1 || d2[1].FromNotes.Count != 2 {
 		t.Errorf("version 2: %s", out["delivered2"])

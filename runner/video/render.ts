@@ -8,6 +8,7 @@
 // part the same way, from the parts.
 
 import crypto from "node:crypto";
+import { trackExpr } from "./track.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { script } from "./ass.ts";
@@ -216,16 +217,30 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
       ids.push(`img:${fileId(src.file)}:${fit}:${pc.seg.push ? `push${k0}/${segN}` : ""}`);
     } else {
       const from = look ? proxyOf(src) : pictureOf(src);
+      // the whole video's rotation and flip, then the window: reframed on the subject, or fitted
+      const tf = p.transform ?? {};
+      const turn = (tf.rotate === 90 ? ",transpose=1" : tf.rotate === 270 ? ",transpose=2" : tf.rotate === 180 ? ",hflip,vflip" : "") + (tf.flip === "horizontal" ? ",hflip" : tf.flip === "vertical" ? ",vflip" : "");
+      const aspect = tf.rotate === 90 || tf.rotate === 270 ? src.h / Math.max(1, src.w) : src.w / Math.max(1, src.h);
+      const rf = p.reframe;
+      let focusKey = "";
+      const windowOf = (inL: string, outL: string): string => {
+        if (!rf || pc.seg.fit === "fit" || pc.seg.fit === "blur-fill") return fitChain(inL, outL, W, H, pc.seg.fit ?? "auto", aspect);
+        const keys = rf.tracks?.[src.id]?.filter((q) => q.t > pc.a - 1 && q.t < pc.a + (n / F) * pc.rate + 1) ?? [];
+        const fx = keys.length && !(pc.hold || pc.seg.hold) ? trackExpr(keys.map((q) => ({ t: (q.t - pc.a) / pc.rate, v: q.x }))) : num(rf.focus[0]);
+        const fy = keys.length && !(pc.hold || pc.seg.hold) ? trackExpr(keys.map((q) => ({ t: (q.t - pc.a) / pc.rate, v: q.y }))) : num(rf.focus[1]);
+        focusKey = `${fx}|${fy}`;
+        return `${inL}scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H}:x='clip(${fx}*iw-${W}/2,0,iw-${W})':y='clip(${fy}*ih-${H}/2,0,ih-${H})',setsar=1${outL}`;
+      };
       if (pc.hold || pc.seg.hold) {
         inputs.push(["-ss", num(pc.a), "-t", "0.5", "-protocol_whitelist", "file,pipe", "-f", from.demux, "-i", from.file]);
-        graph.push(`[${idx}:v]trim=end_frame=1,setpts=PTS-STARTPTS,loop=loop=${n}:size=1:start=0,format=yuv420p[ph${i}];${fitChain(`[ph${i}]`, `[pf${i}]`, W, H, pc.seg.fit ?? "auto", src.w / Math.max(1, src.h))};[pf${i}]format=yuv420p${tail}${lab}`);
+        graph.push(`[${idx}:v]trim=end_frame=1,setpts=PTS-STARTPTS,loop=loop=${n}:size=1:start=0,format=yuv420p${turn}[ph${i}];${windowOf(`[ph${i}]`, `[pf${i}]`)};[pf${i}]format=yuv420p${tail}${lab}`);
       } else {
         const len = (n / F) * pc.rate + 0.5;
         inputs.push(["-ss", num(pc.a), "-t", num(len), "-protocol_whitelist", "file,pipe", "-f", from.demux, "-i", from.file]);
         const speed = pc.rate !== 1 ? `,setpts=PTS/${num(pc.rate)}` : "";
-        graph.push(`[${idx}:v]setpts=PTS-STARTPTS${speed},fps=${Fa},format=yuv420p[ph${i}];${fitChain(`[ph${i}]`, `[pf${i}]`, W, H, pc.seg.fit ?? "auto", src.w / Math.max(1, src.h))};[pf${i}]format=yuv420p${tail}${lab}`);
+        graph.push(`[${idx}:v]setpts=PTS-STARTPTS${speed},fps=${Fa},format=yuv420p${turn}[ph${i}];${windowOf(`[ph${i}]`, `[pf${i}]`)};[pf${i}]format=yuv420p${tail}${lab}`);
       }
-      ids.push(`vid:${fileId(from.file)}:${pc.a}:${pc.rate}:${pc.hold || pc.seg.hold ? "hold" : ""}:${pc.seg.fit ?? "auto"}`);
+      ids.push(`vid:${fileId(from.file)}:${pc.a}:${pc.rate}:${pc.hold || pc.seg.hold ? "hold" : ""}:${pc.seg.fit ?? "auto"}:${turn}:${focusKey}`);
     }
     ids.push(`n${n}`);
     pieceLabels.push(lab);
@@ -247,20 +262,53 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
   const zs = g.zooms.filter((z) => within(z.a, z.b));
   if (zs.length) {
     const terms = zs.map((z, k) => ({ z, e: easeExpr(z, rel(z.a), rel(z.b), k) }));
+    // a zoom that follows: its centre moves with the track (keys near this part, in part time)
+    const centre = (z: Zoom, axis: "x" | "y") => {
+      if (!z.track?.length) return num((axis === "x" ? z.cx : z.cy) - 0.5);
+      const keys = z.track.filter((q) => q.t > t0 - 1 && q.t < t1 + 1).map((q) => ({ t: q.t - t0, v: (axis === "x" ? q.x : q.y) - 0.5 }));
+      const head = axis === "y" ? 0.5 / z.scale - 0.5 : -1; // (never above the frame's top)
+      return keys.length ? `max(${num(head)},${trackExpr(keys)})` : num((axis === "x" ? z.cx : z.cy) - 0.5);
+    };
     // (a zoom wholly over the part, eased outside it, is the same as a constant: keyed by what the part sees)
     const Z = `(1${terms.map((x) => `+${num(x.z.scale - 1)}*${x.e}`).join("")})`;
-    const cx = `(0.5${terms.map((x) => `+${num(x.z.cx - 0.5)}*${x.e}`).join("")})`;
-    const cy = `(0.5${terms.map((x) => `+${num(x.z.cy - 0.5)}*${x.e}`).join("")})`;
-    step(`scale=w='2*trunc(iw*${Z}/2)':h='2*trunc(ih*${Z}/2)':eval=frame:flags=bicubic,crop=${W}:${H}:x='clip(${cx}*iw-${W}/2,0,iw-${W})':y='clip(${cy}*ih-${H}/2,0,ih-${H})'`, `zoom:${JSON.stringify(zs.map((z) => [z.scale, z.cx, z.cy, z.ease, rel(z.a), rel(z.b)]))}`);
+    const cx = `(0.5${terms.map((x) => `+(${centre(x.z, "x")})*${x.e}`).join("")})`;
+    const cy = `(0.5${terms.map((x) => `+(${centre(x.z, "y")})*${x.e}`).join("")})`;
+    step(`scale=w='2*trunc(iw*${Z}/2)':h='2*trunc(ih*${Z}/2)':eval=frame:flags=bicubic,crop=${W}:${H}:x='clip(${cx}*iw-${W}/2,0,iw-${W})':y='clip(${cy}*ih-${H}/2,0,ih-${H})'`, `zoom:${JSON.stringify(zs.map((z) => [z.scale, z.cx, z.cy, z.ease, rel(z.a), rel(z.b), z.track ? centre(z, "x") + centre(z, "y") : ""]))}`);
+    // motion blur while a punch-in moves (three frames blended, only during its eases)
+    const moving = zs.filter((z) => z.blur && z.ease > 0.05).map((z) => {
+      const e = Math.min(z.ease, (z.b - z.a) / 2);
+      return `between(t,${num(rel(z.a))},${num(rel(z.a) + e)})+between(t,${num(rel(z.b) - e)},${num(rel(z.b))})`;
+    });
+    if (moving.length) step(`tmix=frames=3:weights='1 2 1':enable='${moving.join("+")}'`, `zblur:${moving.join("+")}`);
   }
   for (const pt of g.patches.filter((x) => within(x.a, x.b))) patch(pt);
   for (const l of g.layers.filter((x) => within(x.a, x.b))) layer(l);
   function patch(pt: Patch) {
-    const x = even(pt.box[0] * W);
-    const y = even(pt.box[1] * H);
-    const w = Math.min(W - x, even(pt.box[2] * W));
-    const h = Math.min(H - y, even(pt.box[3] * H));
+    const x0 = even(pt.box[0] * W);
+    const y0 = even(pt.box[1] * H);
+    const w = Math.min(W - x0, even(pt.box[2] * W));
+    const h = Math.min(H - y0, even(pt.box[3] * H));
     const en = `enable='between(t,${num(cl(rel(pt.a)))},${num(cl(rel(pt.b)))})'`;
+    if (pt.track?.length && pt.how !== "patch") {
+      // the box follows: its top-left corner as an expression of the part's time
+      const keys = pt.track.filter((q) => q.t > t0 - 1 && q.t < t1 + 1);
+      const ex = keys.length ? trackExpr(keys.map((q) => ({ t: q.t - t0, v: q.x * W - w / 2 }))) : String(x0);
+      const ey = keys.length ? trackExpr(keys.map((q) => ({ t: q.t - t0, v: q.y * H - h / 2 }))) : String(y0);
+      const X = `clip(${ex},0,${W - w})`;
+      const Y = `clip(${ey},0,${H - h})`;
+      const kk = graph.length;
+      const nxt = `[s${kk}]`;
+      if (pt.how === "color") graph.push(`${cur}drawbox=x='${X}':y='${Y}':w=${w}:h=${h}:color=${(pt.color ?? "#000000").replace("#", "0x")}:t=fill:${en}${nxt}`);
+      else {
+        const fx = pt.how === "pixelate" ? `scale=${Math.max(2, Math.round(w / 14))}:-2:flags=neighbor,scale=${w}:${h}:flags=neighbor` : `boxblur=${Math.max(4, Math.round(Math.min(w, h) / 8))}:3`;
+        graph.push(`${cur}split=2[pa${kk}][pb${kk}];[pb${kk}]crop=${w}:${h}:x='${X}':y='${Y}',${fx}[pc${kk}];[pa${kk}][pc${kk}]overlay=x='${X}':y='${Y}':${en}${nxt}`);
+      }
+      ids.push(`patchT:${pt.how}:${w},${h}:${X}:${Y}:${cl(rel(pt.a))}:${cl(rel(pt.b))}`);
+      cur = nxt;
+      return;
+    }
+    const x = x0;
+    const y = y0;
     if (pt.how === "patch") return step(`delogo=x=${Math.max(1, x)}:y=${Math.max(1, y)}:w=${Math.min(w, W - x - 2)}:h=${Math.min(h, H - y - 2)}:${en}`, `patch:${x},${y},${w},${h}:${cl(rel(pt.a))}:${cl(rel(pt.b))}`);
     if (pt.how === "color") return step(`drawbox=x=${x}:y=${y}:w=${w}:h=${h}:color=${(pt.color ?? "#000000").replace("#", "0x")}:t=fill:${en}`, `fill:${x},${y},${w},${h}:${pt.color}:${cl(rel(pt.a))}:${cl(rel(pt.b))}`);
     const k = graph.length;
@@ -288,7 +336,8 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
     const k0 = Math.max(0, Math.round((t0 - l.a) * F));
     const push = l.push ? `,scale=w='2*trunc(iw*(1+0.035*(${k0}+n)/${pushN})/2)':h='2*trunc(ih*(1+0.035*(${k0}+n)/${pushN})/2)':eval=frame,crop=${bw}:${bh}` : "";
     let chain: string;
-    if (l.as === "cutaway") chain = `${fitChain(`[${idx}:v]`, `[la${k}]`, bw, bh, l.fit, 16 / 9)};[la${k}]fps=${Fa}${push},format=yuva420p${alpha}`;
+    const fadeOut = l.fadeOut ? `,tpad=stop_mode=clone:stop_duration=${num(dur + 0.2)},fade=t=out:st=0:d=${num(l.b - l.a)}:alpha=1` : "";
+    if (l.as === "cutaway") chain = `${fitChain(`[${idx}:v]`, `[la${k}]`, bw, bh, l.fit, (l.aspect ?? 16 / 9))};[la${k}]fps=${Fa}${push},format=yuva420p${alpha}${fadeOut}`;
     else if (l.as === "pip") {
       // rounded corners (a mask made once per size) and a soft shadow, the picture filling its box
       const r = Math.round(Math.min(bw, bh) * 0.06);

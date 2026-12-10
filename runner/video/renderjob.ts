@@ -6,16 +6,16 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { blackFrozen, captionCheck, formatCheck, lengthCheck, loudCheck, opsCheck, reviewCheck, streams } from "./checks.ts";
+import { blackFrozen, captionCheck, formatCheck, glitchCheck, lengthCheck, loudCheck, opsCheck, reviewCheck, streams } from "./checks.ts";
 import { fileCues, srt } from "./captions.ts";
 import { ingestSource, ingestTodo } from "./ingest.ts";
 import { editLabel, sheet, spread } from "./look.ts";
 import { ffmpeg, mb, run, writeAtomic } from "./media.ts";
 import { build } from "./overlays.ts";
-import { duration, place, timelineOf, type Check, type Project, type RenderInfo } from "./project.ts";
+import { duration, place, timelineOf, toEdit, type Check, type Project, type RenderInfo } from "./project.ts";
 import { compilePart, encArgs, encFor, paths, planParts, renderPart, reviewEnc, timescale, type Enc, type Preset } from "./render.ts";
 import { fpsArg } from "./ingest.ts";
-import { assemble, finish, musicBed, RATE } from "./sound.ts";
+import { assemble, finish, loudness, mixVoices, musicBed, RATE } from "./sound.ts";
 import { phrasesOf } from "./transcript.ts";
 
 export type Progress = (stage: string, done: number, total: number) => void;
@@ -45,9 +45,17 @@ export async function ingestAll(p: Project, progress: Progress, onErr?: (s: stri
 }
 
 /** The chapters the video carries (the chapters op, C4; none otherwise). */
-export function chaptersOf(p: Project): { t: number; title: string }[] {
+export function chaptersOf(p: Project, pl = place(p)): { t: number; title: string }[] {
   const o = p.ops.find((x) => x.op === "chapters");
-  return o?.list ?? [];
+  if (!o?.list) return [];
+  const out: { t: number; title: string }[] = [];
+  for (const x of o.list) {
+    const t = x.from ? toEdit(pl, x.from) : typeof x.t === "number" ? x.t : null;
+    if (t !== null && !out.some((y) => Math.abs(y.t - t) < 0.5)) out.push({ t: Math.round(t * 1000) / 1000, title: x.title });
+  }
+  out.sort((a, b) => a.t - b.t);
+  if (out.length && out[0].t > 0) out[0].t = 0; // (the first starts the video)
+  return out;
 }
 
 /** Times where someone speaks in the edit (for the music's ducking). */
@@ -110,7 +118,10 @@ export async function render(p: Project, preset: Preset, maxMb: number | null, p
   const wav = path.join(P.tmp, "sound.wav");
   const samples = Math.round((frames / p.fps) * RATE);
   await assemble(p, pl, raw, P.tmp, undefined, onErr);
-  const music = await musicBed(p, pl, path.join(P.tmp, "music.wav"), speechSpans(p, pl), onErr);
+  await mixVoices(p, pl, raw, P.tmp, onErr);
+  const spans = speechSpans(p, pl);
+  const speechI = p.ops.some((o) => o.op === "music") && spans.length ? await loudness(raw).then((x) => x.I).catch(() => undefined) : undefined;
+  const music = await musicBed(p, pl, path.join(P.tmp, "music.wav"), spans, onErr, speechI);
   const hasSound = p.sources.some((s) => s.audio) || !!music;
   await finish(p, raw, wav, samples, music, onErr);
   fs.rmSync(raw, { force: true });
@@ -167,9 +178,17 @@ export async function render(p: Project, preset: Preset, maxMb: number | null, p
   const speech = p.sources.some((s) => s.audio && s.kind === "video");
   if (hasSound) checks.push(await loudCheck(out, p.audio.loudness ?? -14, speech));
   checks.push(...(await blackFrozen(p, review)));
+  checks.push(await glitchCheck(p, review));
   checks.push(opsCheck(p));
   const cc = captionCheck(p);
   if (cc) checks.push(cc);
+  // no clipped words: the render heard again (when the sources were transcribed)
+  if (hasSound && p.sources.some((s) => s.speech === "done")) {
+    progress("Listening to it", done, units);
+    const sp = await import("./speech.ts");
+    const lb = await sp.listenBack(p, pl, out, P.tmp);
+    if (lb) checks.push(lb);
+  }
   done++;
   // eight frames of the result, from the review copy
   const sheetFile = path.join(P.out, `${name}.sheet.png`);
@@ -194,8 +213,8 @@ export async function render(p: Project, preset: Preset, maxMb: number | null, p
   (info as any).cachedParts = cached;
   (info as any).parts = parts.length;
   (info as any).reviewSize = fs.statSync(review).size;
-  (info as any).reviewW = re.W;
-  (info as any).reviewH = re.H;
+  info.reviewW = re.W;
+  info.reviewH = re.H;
   void mb;
   return info;
 }

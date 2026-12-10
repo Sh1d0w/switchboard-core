@@ -9,7 +9,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { CTL_PREFIX, SOCK_DIR, ctl } from "../ctl.ts";
-import { fail, mb, writeAtomic } from "./media.ts";
+import { fail, mb, run, writeAtomic } from "./media.ts";
 import { dirOf, type Project, type RenderInfo } from "./project.ts";
 
 export type Change = { n: number; status: "done" | "partly" | "skipped"; at: number | null; text: string };
@@ -27,9 +27,11 @@ export function putBlob(file: string, name: string, onBytes?: (n: number) => voi
     } catch (e) {
       return reject(e);
     }
+    let answered = false;
     const req = http.request(
       { socketPath: `${SOCK_DIR}/ctl.sock`, path: `${CTL_PREFIX}/blob?name=${encodeURIComponent(name)}`, method: "PUT", headers: { "content-type": "application/octet-stream", "content-length": size } },
       (res) => {
+        answered = true;
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));
         res.on("end", () => {
@@ -53,17 +55,33 @@ export function putBlob(file: string, name: string, onBytes?: (n: number) => voi
       },
     });
     pipeline(src, count, req).catch((e) => {
+      // (an early answer, a 413 or 507, closes the upload: its words are the error, not the broken pipe)
+      if (answered) return;
       req.destroy();
       reject(e);
     });
   });
 }
 
+/**
+ * A file sent with the runner's own ctlPutFile (runner/ctl.ts) when this runner has it, else
+ * putBlob (the same PUT /blob). The name is the file's real name: the server keeps the type of
+ * the first name a blob was stored under.
+ */
+async function send(file: string, name: string, onBytes?: (n: number) => void): Promise<Blob> {
+  const m: any = await import("../ctl.ts");
+  if (typeof m.ctlPutFile !== "function") return putBlob(file, name, onBytes);
+  // (it reports no bytes as it goes: the progress moves a file at a time)
+  const b = await m.ctlPutFile(file, name);
+  onBytes?.(fs.statSync(file).size);
+  return b as Blob;
+}
+
 async function putRetry(file: string, name: string, onBytes?: (n: number) => void): Promise<Blob> {
   let last: any;
   for (let i = 0; i < 3; i++) {
     try {
-      return await putBlob(file, name, onBytes);
+      return await send(file, name, onBytes);
     } catch (e: any) {
       last = e;
       // (the server's own refusals don't get better by trying again)
@@ -72,6 +90,24 @@ async function putRetry(file: string, name: string, onBytes?: (n: number) => voi
     }
   }
   throw new Error(`sending ${name} failed: ${last?.message ?? last}`);
+}
+
+async function sizeOf(file: string): Promise<[number, number]> {
+  const q = await run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file]);
+  const [w, h] = q.out.trim().split(",").map(Number);
+  if (!(w > 0 && h > 0)) throw new Error(`${path.basename(file)} has no picture ffprobe can read: render again`);
+  return [w, h];
+}
+
+/** The poster's and the review copy's real sizes (the manifest needs both). */
+async function posterSize(r: RenderInfo): Promise<{ w: number; h: number }> {
+  const [w, h] = await sizeOf(r.poster);
+  return { w, h };
+}
+async function reviewSize(r: RenderInfo): Promise<{ width: number; height: number }> {
+  if (r.reviewW && r.reviewH) return { width: r.reviewW, height: r.reviewH };
+  const [width, height] = await sizeOf(r.review);
+  return { width, height };
 }
 
 export const slug = (t: string) =>
@@ -144,8 +180,8 @@ export async function deliverJob(p: Project, a: DeliverArgs, progress: (stage: s
     height: r.H,
     fps: r.fps,
     file: { sha: got.file.sha, name: got.file.name, mime: "video/mp4", size: got.file.size },
-    review: { sha: got.review.sha, size: got.review.size, width: (r as any).reviewW, height: (r as any).reviewH },
-    poster: { sha: got.poster.sha, w: r.W >= r.H ? 1280 : Math.round((1280 * r.W) / r.H / 2) * 2, h: r.W >= r.H ? Math.round((1280 * r.H) / r.W / 2) * 2 : 1280, at: Math.min(r.posterAt, r.duration) },
+    review: { sha: got.review.sha, size: got.review.size, ...(await reviewSize(r)) },
+    poster: { sha: got.poster.sha, ...(await posterSize(r)), at: Math.min(r.posterAt, r.duration) },
     captions: got.captions ? [{ sha: got.captions.sha, name: got.captions.name, lang: p.captions.lang || undefined }] : [],
     chapters: r.chapters,
     summary: a.summary.slice(0, 2000),

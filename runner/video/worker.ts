@@ -3,6 +3,7 @@
 // job file as it goes, and merges what it made into the project as stored then (an edit made
 // meanwhile stays).
 
+import { ctl } from "../ctl.ts";
 import { lock, readJob, writeJob, type JobKind, type JobState } from "./jobs.ts";
 import { load, mergeSources, update } from "./project.ts";
 
@@ -19,6 +20,11 @@ async function main() {
     writeJob(project, j);
   };
   set({ pid: process.pid });
+  // the chat is working while this runs: idle stop must not take the container mid-job
+  const beat = () => void ctl("POST", "/working", { seconds: 120 }).catch(() => undefined);
+  beat();
+  const heart = setInterval(beat, 30_000);
+  heart.unref();
   const release = await lock(kind === "speech" ? "speech" : "work", () => set({ state: "queued", stage: j!.stage }));
   let last = 0;
   const progress = (stage: string, done: number, total: number) => {
@@ -62,6 +68,7 @@ async function main() {
     set({ state: "failed", error: String(e?.message ?? e).slice(0, 2000) });
     process.exitCode = 1;
   } finally {
+    clearInterval(heart);
     release();
   }
 }

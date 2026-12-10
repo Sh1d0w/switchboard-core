@@ -141,10 +141,10 @@ type Gain = { a: number; b: number; gain: number; beep: boolean };
 function gainsOf(p: Project, pl: Placed[]): Gain[] {
   const out: Gain[] = [];
   for (const o of p.ops) {
-    if (o.op !== "volume") continue;
+    if (o.op !== "volume" && !(o.op === "voice" && o.replace)) continue;
     const r = opRange(pl, o);
     if (!r) continue;
-    out.push({ a: sampleAt(r[0]), b: sampleAt(r[1]), gain: o.mute || o.beep ? 0 : Math.pow(10, (o.gain ?? 0) / 20), beep: !!o.beep });
+    out.push({ a: sampleAt(r[0]), b: sampleAt(r[1]), gain: o.op === "voice" || o.mute || o.beep ? 0 : Math.pow(10, (o.gain ?? 0) / 20), beep: !!o.beep });
   }
   return out;
 }
@@ -171,8 +171,12 @@ export async function assemble(p: Project, pl: Placed[], out: string, tmp: strin
   const readerOf = async (i: number): Promise<Reader> => {
     let r = readers.get(i);
     if (r) return r;
-    const s = pl[i];
-    const src = p.sources.find((x) => x.id === s.src);
+    const s0 = pl[i];
+    const own = p.sources.find((x) => x.id === s0.src);
+    // a synced clip's sound comes from the other recording, at its offset
+    const from = own?.soundFrom ? p.sources.find((x) => x.id === own.soundFrom!.src) : null;
+    const src = from ?? own;
+    const s = from ? { ...s0, a: s0.a + own!.soundFrom!.offset, b: s0.b + own!.soundFrom!.offset } : s0;
     const rate = s.rate || 1;
     if (s.hold || !src?.wav) r = (_o, n) => new Int16Array(n * CH);
     else if (rate !== 1) {
@@ -353,7 +357,7 @@ export async function loudness(file: string, from?: number, to?: number): Promis
 }
 
 /** A music file decoded and laid under the timeline: looped or cut to its length, faded, at a level, ducked under speech. */
-export async function musicBed(p: Project, pl: Placed[], out: string, speech: [number, number][], onErr?: (s: string) => void): Promise<string | null> {
+export async function musicBed(p: Project, pl: Placed[], out: string, speech: [number, number][], onErr?: (s: string) => void, speechI?: number): Promise<string | null> {
   const o = p.ops.find((x) => x.op === "music");
   if (!o) return null;
   const src = p.sources.find((x) => x.id === o.src);
@@ -371,7 +375,11 @@ export async function musicBed(p: Project, pl: Placed[], out: string, speech: [n
     "-ac", "2", "-ar", String(RATE), "-c:a", "pcm_s16le", "-t", String(total), raw], "reading the music", { onErr });
   // the level: volume (dB under the speech, default 20) applied as a gain; ducked a further 10 dB
   // while someone speaks, with a 200 ms attack and 700 ms release
-  const base = Math.pow(10, -(Math.abs(o.volume ?? 20) - 8) / 20); // (music is mastered ~8 dB hotter than levelled speech)
+  // (measured: the music's own loudness against the speech's, so "20 dB under" is 20 dB under this speech)
+  let base = Math.pow(10, -(Math.abs(o.volume ?? 20) - 8) / 20);
+  const mI = await loudness(raw).then((x) => x.I).catch(() => NaN);
+  const sI = speech.length && speechI !== undefined && isFinite(speechI) ? speechI : (p.audio.loudness ?? -14) + (speech.length ? 0 : Math.abs(o.volume ?? 20) - 6);
+  if (isFinite(mI) && mI > -70) base = Math.pow(10, (sI - Math.abs(o.volume ?? 20) - mI) / 20);
   const duck = o.duck === false ? 1 : Math.pow(10, -10 / 20);
   const w = openWav(raw);
   const outW = new WavOut(out);
@@ -418,4 +426,41 @@ export function duckEnvelope(speech: [number, number][], frames: number, duck: n
     return 1 + (duck - 1) * d;
   };
   void frames;
+}
+
+/** The voice-over ops mixed into the timeline's sound (before the clean-up, so the chain levels them with the speech): each at the speech's loudness. */
+export async function mixVoices(p: Project, pl: Placed[], raw: string, tmp: string, onErr?: (s: string) => void): Promise<void> {
+  const ops = p.ops.filter((o) => o.op === "voice");
+  if (!ops.length) return;
+  const speechI = await loudness(raw).then((x) => x.I).catch(() => NaN);
+  for (const o of ops) {
+    const src = p.sources.find((x) => x.id === o.src);
+    const r = opRange(pl, o);
+    if (!src || !r) continue;
+    const vw = path.join(tmp, `voice-${o.id}-${process.pid}.wav`);
+    await ffmpeg([...safeIn(src), "-map", "0:a:0", "-t", String(r[1] - r[0]), "-af", `aresample=${RATE},aformat=channel_layouts=stereo`, "-ac", "2", "-ar", String(RATE), "-c:a", "pcm_s16le", vw], "reading the voice-over", { onErr });
+    const vI = await loudness(vw).then((x) => x.I).catch(() => NaN);
+    const target = isFinite(speechI) && speechI > -70 && !o.replace ? speechI : -20;
+    const g = isFinite(vI) && vI > -70 ? Math.pow(10, (target - vI) / 20) : 1;
+    const a = openWav(raw);
+    const v = openWav(vw);
+    const outF = `${raw}.mix.wav`;
+    const w = new WavOut(outF);
+    const at = sampleAt(r[0]);
+    try {
+      for (let k = 0; k < a.frames; k += RATE) {
+        const n = Math.min(RATE, a.frames - k);
+        const buf = readFrames(a, k, n);
+        const vb = readFrames(v, k - at, n);
+        for (let j = 0; j < n * CH; j++) buf[j] = Math.max(-32768, Math.min(32767, Math.round(buf[j] + vb[j] * g)));
+        w.write(buf);
+      }
+    } finally {
+      fs.closeSync(a.fd);
+      fs.closeSync(v.fd);
+      w.close();
+      fs.rmSync(vw, { force: true });
+    }
+    fs.renameSync(outF, raw);
+  }
 }

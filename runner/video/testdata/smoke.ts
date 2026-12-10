@@ -13,6 +13,8 @@ const sock = process.env.SB_SOCK_DIR!;
 const blobs = path.join(sock, "blobs");
 fs.mkdirSync(blobs, { recursive: true });
 const delivered: any[] = [];
+const mimes = new Map<string, string>();
+let working = 0;
 const server = http.createServer((req, res) => {
   const u = new URL(req.url!, "http://x");
   if (req.method === "PUT" && u.pathname === "/blob") {
@@ -26,11 +28,17 @@ const server = http.createServer((req, res) => {
       const sha = h.digest("hex");
       fs.renameSync(tmp, path.join(blobs, sha));
       const name = u.searchParams.get("name") ?? "";
-      const mime = /\.mp4$/.test(name) ? "video/mp4" : /\.jpg$/.test(name) ? "image/jpeg" : /\.srt$/.test(name) ? "text/plain" : "application/octet-stream";
+      // (as C1's server: a blob keeps the type of the first name it was stored under)
+      const mime = mimes.get(sha) ?? (/\.mp4$/.test(name) ? "video/mp4" : /\.jpg$/.test(name) ? "image/jpeg" : /\.srt$/.test(name) ? "text/plain" : "application/octet-stream");
+      mimes.set(sha, mime);
       if (Number(req.headers["content-length"]) !== size) return void res.writeHead(400).end(JSON.stringify({ error: "short body" }));
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ sha, mime, size, name }));
     });
     return;
+  }
+  if (req.method === "POST" && u.pathname === "/working") {
+    working++;
+    return void res.writeHead(204).end();
   }
   if (req.method === "GET" && u.pathname === "/pending") return void res.writeHead(200).end(JSON.stringify({ n: 0 }));
   if (req.method === "POST" && u.pathname === "/tool") {
@@ -43,6 +51,16 @@ const server = http.createServer((req, res) => {
       for (const sha of [m.file.sha, m.review.sha, m.poster.sha, ...(m.captions ?? []).map((c: any) => c.sha)]) {
         if (!fs.existsSync(path.join(blobs, sha))) return void res.writeHead(200).end(JSON.stringify({ text: `manifest: ${sha} is no file of this project`, is_error: true }));
       }
+      // (C1's stricter checks: these are required, and the file must be a video/mp4 blob)
+      const bad = [
+        !(m.poster?.w > 0 && m.poster?.h > 0) && "poster.w/h",
+        !(m.poster?.at >= 0) && "poster.at",
+        !(m.review?.width > 0 && m.review?.height > 0) && "review.width/height",
+        !(m.fps > 0) && "fps",
+        (m.changes ?? []).some((c: any) => !(Number.isInteger(c.n) && c.n >= 1)) && "changes[].n",
+        mimes.get(m.file.sha) !== "video/mp4" && "file is not video/mp4",
+      ].filter(Boolean);
+      if (bad.length) return void res.writeHead(200).end(JSON.stringify({ text: `manifest: ${bad.join(", ")}`, is_error: true }));
       const id = b.args.artifact || "a_video1";
       const version = delivered.filter((d) => d.id === id).length + 1;
       delivered.push({ id, version, manifest: m, title: b.args.title });
@@ -132,6 +150,7 @@ t("blkNew", await video({ action: "new", project: "blk", sources: ["/work/c.mp4"
 t("blkRender", await video({ action: "render", project: "blk" }));
 t("blkLook", await video({ action: "look", project: "blk", at: [1] }));
 t("blkDeliver", await video({ action: "deliver", project: "blk", summary: "x" }));
+out.working = working;
 console.log(JSON.stringify(out));
 server.close();
 process.exit(0);

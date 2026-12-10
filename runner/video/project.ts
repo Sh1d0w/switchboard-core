@@ -30,6 +30,7 @@ export type Source = {
   wav?: string; // 48 kHz stereo PCM of its sound, on the file's timestamps
   speech?: "queued" | "done" | "failed" | "none" | "off";
   card?: { text: string; sub?: string; background: string; color?: string; image?: string; frame?: Point };
+  soundFrom?: { src: string; offset: number }; // sync: its sound read from another recording (at t + offset)
 };
 
 export type Seg = {
@@ -41,6 +42,7 @@ export type Seg = {
   hold?: number; // a held frame (at a) for this long; its sound is silence
   fit?: "fill" | "fit" | "blur-fill";
   push?: boolean; // a still's slow push-in
+  sound?: "keep-pitch" | "mute"; // a sped-up stretch's sound
 };
 
 /** A place in a source: what an op is anchored to. */
@@ -94,6 +96,9 @@ export type Project = {
   delivered: { version: number; rev: number; at: number; review?: string }[];
   notes?: { artifact: string; version: number; file: string; list: NoteRef[]; answered?: boolean };
   speechHint?: string; // names for the speech engine's prompt
+  reframe?: { aspect: string; focus: number[]; tracks?: Record<string, { t: number; x: number; y: number }[]> }; // the window on the subject (tracks: source times)
+  transform?: { rotate?: number; flip?: string }; // the whole video's rotation and flip
+  translations?: Record<string, Record<string, string>>; // caption-translate: lang → phrase id → text
 };
 
 export type RenderInfo = {
@@ -101,6 +106,8 @@ export type RenderInfo = {
   file: string;
   review: string;
   poster: string;
+  reviewW?: number; // (the review copy's size: the manifest needs it)
+  reviewH?: number;
   captions?: string;
   preset: string;
   duration: number;

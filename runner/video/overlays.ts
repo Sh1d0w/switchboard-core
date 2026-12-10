@@ -8,7 +8,7 @@ import { callout, metrics, textEvents, type Ev } from "./ass.ts";
 import { captionEvents } from "./captions.ts";
 import { opRange, type Op, type Placed, type Project, type Source } from "./project.ts";
 
-export type Zoom = { id: string; a: number; b: number; scale: number; cx: number; cy: number; ease: number; track?: { t: number; x: number; y: number }[] };
+export type Zoom = { id: string; a: number; b: number; scale: number; cx: number; cy: number; ease: number; blur?: boolean; track?: { t: number; x: number; y: number }[] };
 export type Patch = { id: string; a: number; b: number; box: number[]; how: "blur" | "pixelate" | "patch" | "color"; color?: string; track?: { t: number; x: number; y: number }[] };
 export type Layer = {
   id: string;
@@ -23,6 +23,8 @@ export type Layer = {
   fit: "fill" | "fit" | "blur-fill";
   opacity: number;
   push: boolean;
+  fadeOut?: boolean; // a dissolve's outgoing clip: fades out over its length
+  aspect?: number; // its picture's width / height
 };
 export type Shade = { id: string; a: number; b: number; eq: string };
 
@@ -66,7 +68,7 @@ export function build(p: Project, pl: Placed[], W: number, H: number): Graphics 
         g.evs.push(...textEvents({ text: o.text, sub: o.sub, style: o.style, pos: o.pos, start: a, end: Math.max(b, a + 0.3), plate: o.plate, anim: o.anim, color: o.color || p.accent }, W, H, p.fps));
         break;
       case "zoom":
-        g.zooms.push({ id: o.id, a, b, scale: o.scale, cx: o.center[0], cy: o.center[1], ease: o.ease, track: o.track ? shiftTrack(o.track, pl, o) : undefined });
+        g.zooms.push({ id: o.id, a, b, scale: o.scale, cx: o.center[0], cy: o.center[1], ease: o.ease, blur: !!o.blur, track: o.track ? shiftTrack(o.track, pl, o) : undefined });
         break;
       case "blur":
       case "cover":
@@ -81,12 +83,15 @@ export function build(p: Project, pl: Placed[], W: number, H: number): Graphics 
         }
         g.layers.push({
           id: o.id, a, b, file: src.kind === "video" && src.ready && fs.existsSync(src.ready) ? src.ready : src.file, demux: src.kind === "video" && src.ready && fs.existsSync(src.ready) ? "mov" : src.demux, still: src.kind === "image", srcT: o.srcT ?? 0, as: o.as ?? "logo",
-          box: o.box, fit: o.fit ?? "fit", opacity: o.opacity ?? 1, push: !!o.push,
+          box: o.box, fit: o.fit ?? "fit", opacity: o.opacity ?? 1, push: !!o.push, aspect: src.w / Math.max(1, src.h),
         });
         break;
       }
       case "color":
-        g.shades.push({ id: o.id, a, b, eq: o.eq });
+        for (const eq of o.eqs ?? (o.eq ? [o.eq] : [])) g.shades.push({ id: o.id, a, b, eq });
+        break;
+      case "transition":
+        transition(p, pl, o, a, W, H, g);
         break;
     }
   }
@@ -104,4 +109,31 @@ function shiftTrack(track: { t: number; x: number; y: number }[], pl: Placed[], 
   const seg = pl.find((s) => s.src === o.from!.src && o.from!.t >= s.a - 1e-6 && o.from!.t <= s.b + 1e-6);
   const rate = seg?.rate || 1;
   return track.map((k) => ({ t: r[0] + k.t / rate, x: k.x, y: k.y }));
+}
+
+/** A transition at a cut: a dissolve (the outgoing clip goes on under the incoming one, fading out) or a dip to black or white (frame-stepped events over everything). */
+function transition(p: Project, pl: Placed[], o: Op, t: number, W: number, H: number, g: Graphics) {
+  const i = pl.findIndex((s) => Math.abs(s.t0 - t) < 1e-3);
+  if (i <= 0) return;
+  const prev = pl[i - 1];
+  const len = Math.min(o.for ?? 0.5, pl[i].t1 - pl[i].t0);
+  const src = p.sources.find((x) => x.id === prev.src);
+  let kind = o.kind;
+  if (kind === "dissolve" && (!src || src.kind !== "video" || prev.hold || (prev.rate && prev.rate !== 1))) kind = "dip-black"; // (a card or a still before: a dip reads the same)
+  if (kind === "dissolve") {
+    const file = src!.ready && fs.existsSync(src!.ready) ? src!.ready : src!.file;
+    g.layers.push({ id: o.id, a: t, b: t + len, file, demux: src!.ready && fs.existsSync(src!.ready) ? "mov" : src!.demux, still: false, srcT: prev.b, as: "cutaway", box: [0, 0, 1, 1], fit: (prev.fit as Layer["fit"]) ?? "fill", opacity: 1, push: false, fadeOut: true, aspect: src!.w / Math.max(1, src!.h) });
+    return;
+  }
+  const col = kind === "dip-white" ? "&HFFFFFF&" : "&H000000&";
+  const half = len / 2;
+  const n = Math.max(1, Math.round(half * p.fps));
+  const rect = `m 0 0 l ${W} 0 l ${W} ${H} l 0 ${H}`;
+  for (let k = -n; k < n; k++) {
+    // in to full over the half before the cut, out over the half after (an ease each way)
+    const x = k < 0 ? (k + n + 1) / n : 1 - (k + 0.5) / n;
+    const e = x * x * (3 - 2 * x);
+    const al = Math.round(255 * (1 - Math.max(0, Math.min(1, e))));
+    g.evs.push({ layer: 90, start: t + k / p.fps, end: t + (k + 1) / p.fps, style: "Shape", text: `{\\an7\\pos(0,0)\\1c${col}\\1a&H${al.toString(16).padStart(2, "0").toUpperCase()}&\\bord0\\shad0\\p1}${rect}{\\p0}` });
+  }
 }
