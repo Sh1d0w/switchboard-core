@@ -271,7 +271,13 @@ function cameraAt(path: CamSeg[], W: number, H: number, F: number, Fa: string, t
   const tv = `(${IN}/${Fa})`; // (a track's time: seconds of the part, a frame on, as `in` counts from 1)
   const trk = (f: Framing, axis: "x" | "y", s: CamSeg): string | null => {
     if (!f.track) return null;
-    const keys = f.track.filter((k) => k.t > s.a - 0.5 && k.t < s.b + 0.5 && k.t > t0 - 0.5 && k.t < t1 + 0.5).map((k) => ({ t: k.t - t0 + 1 / F, v: k[axis] }));
+    // the keys of this stretch of the part, with the one before it and the one after (the line into
+    // it and out of it: keys are as far apart as the footage is slowed, 0.8 s at a quarter speed)
+    const lo = Math.max(s.a, t0);
+    const hi = Math.min(s.b, t1);
+    const i0 = Math.max(0, f.track.findLastIndex((k) => k.t <= lo));
+    const i1 = f.track.findIndex((k) => k.t >= hi);
+    const keys = f.track.slice(i0, i1 < 0 ? f.track.length : i1 + 1).map((k) => ({ t: k.t - t0 + 1 / F, v: k[axis] }));
     return keys.length ? trackExpr(keys, tv) : null;
   };
   // one side of the window, in pixels of the picture: side −1 its left or top, +1 its right or bottom

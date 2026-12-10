@@ -173,7 +173,8 @@ export function trackExpr(keys: { t: number; v: number }[], tvar = "t"): string 
     const a = keys[i];
     const b = keys[i + 1];
     const slope = (b.v - a.v) / Math.max(1e-6, b.t - a.t);
-    e = `if(lt(${tvar},${r(b.t)}),${r(a.v)}+${r(slope)}*(${tvar}-${r(a.t)}),${e})`;
+    // (a key before the part starts has a time under 0: added, never "--")
+    e = `if(lt(${tvar},${r(b.t)}),${r(a.v)}+${r(slope)}*(${tvar}${a.t < 0 ? `+${r(-a.t)}` : `-${r(a.t)}`}),${e})`;
   }
   return `if(lt(${tvar},${r(keys[0].t)}),${r(keys[0].v)},${e})`;
 }

@@ -736,6 +736,10 @@ test("the camera: one curve, scale in log space, a point held still, glides betw
   const fy0 = ffexpr(/y0='([^']+)'/.exec(ff)![1]);
   assert.ok(Math.abs(fx0(90) - (1920 * 0.6 - 959.5 / 2 - 0.5)) < 0.05, `x0 ${fx0(90)}`);
   assert.ok(fx0(170) + 1920 / 2 <= 1920 + 1e-6 && fy0(30) >= -0.5 - 1e-6);
+  // keys far apart (slowed footage): a part that starts between two of them is on the line between them from its first frame
+  const slow = cameraPath([{ id: "s", a: 0, b: 12, scale: 2, cx: 0.5, cy: 0.5, ease: 0, track: [{ t: 0, x: 0.3, y: 0.5 }, { t: 2.4, x: 0.3, y: 0.5 }, { t: 3.2, x: 0.7, y: 0.5 }, { t: 12, x: 0.7, y: 0.5 }] }]);
+  const sx0 = ffexpr(/x0='([^']+)'/.exec(cameraFilter(slow, 1920, 1080, 30, "30", 3, 9)!.filter)![1]);
+  assert.ok(Math.abs(sx0(0) - (1920 * 0.6 - 959.5 / 2 - 0.5)) < 0.05 && Math.abs(sx0(6) - (1920 * 0.7 - 959.5 / 2 - 0.5)) < 0.05, `x0 ${sx0(0)}, ${sx0(6)}`);
   // motion blur: the frames of the moves of a zoom that asks for it
   assert.deepEqual(cameraFilter(cameraPath([{ id: "z", a: 2, b: 7, scale: 1.5, cx: 0.5, cy: 0.5, ease: 0.5, blur: true }]), 1920, 1080, 30, "30", 0, 10)!.moving, [[60, 74], [195, 209]]);
   // (drawn as the open shutter saw it: the path 0.3 of a frame before and after too, on for those frames only)
