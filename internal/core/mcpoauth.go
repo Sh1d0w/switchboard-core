@@ -542,12 +542,12 @@ var SwitchboardBrand = struct{ LogoURI, ClientURI string }{
 }
 
 // mcpDefaultClientMetadataURL is where Switchboard's client ID metadata document (CIMD,
-// draft-ietf-oauth-client-id-metadata-document) lives: a static JSON document in this
-// repository, served through jsDelivr, which answers it as application/json (a plain
-// raw.githubusercontent address would be answered as text/plain). Its address is the client
-// ID: an authorization server that offers no registration fetches the document at sign-in
-// time and reads the client's details from it.
-const mcpDefaultClientMetadataURL = "https://cdn.jsdelivr.net/gh/Sh1d0w/switchboard-core@main/docs/oauth/client-metadata.json"
+// draft-ietf-oauth-client-id-metadata-document) lives: the Switchboard website serves it
+// (switchboard-website repo, oauth/client-metadata.json — keep its client_id equal to this
+// address, exactly) as application/json. Its address is the client ID: an authorization
+// server that offers no registration fetches the document at sign-in time and reads the
+// client's details from it.
+const mcpDefaultClientMetadataURL = "https://switchboard.beyond-reality.studio/oauth/client-metadata.json"
 
 // mcpClientMetadataURL: the document's address, or SB_MCP_CLIENT_METADATA_URL for a plane
 // that serves its own copy (the copy's client_id must be its own address, exactly).

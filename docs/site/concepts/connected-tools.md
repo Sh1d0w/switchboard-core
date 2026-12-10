@@ -128,15 +128,15 @@ once more without them, so a service that checks the logo's address never stops 
 
 Some services offer no registration at all but say they accept **client ID metadata
 documents** — a URL as the client ID, which the sign-in service fetches at sign-in time
-(ElevenLabs does). Switchboard then signs in with its own document,
-`docs/oauth/client-metadata.json`, served through jsDelivr
-(`https://cdn.jsdelivr.net/gh/Sh1d0w/switchboard-core@main/docs/oauth/client-metadata.json`):
+(ElevenLabs does). Switchboard then signs in with its own document, served from the
+Switchboard website (`switchboard-website` repo, `oauth/client-metadata.json`, at
+`https://switchboard.beyond-reality.studio/oauth/client-metadata.json`):
 its address is the client ID, it names Switchboard, and it lists the one callback
 `http://127.0.0.1:33418/callback` (and `localhost` on the same port), so such a sign-in uses
 port 33418. You never enter a client ID for those. A plane that serves its own copy sets
 `SB_MCP_CLIENT_METADATA_URL`; the copy's `client_id` must be its own address, exactly.
 
-<!-- source: internal/core/mcpoauth.go (SwitchboardBrand, registerMcpClient, refusedBrand, mcpClientFor, mcpClientMetadataURL); docs/oauth/client-metadata.json -->
+<!-- source: internal/core/mcpoauth.go (SwitchboardBrand, registerMcpClient, refusedBrand, mcpClientFor, mcpClientMetadataURL); switchboard-website:oauth/client-metadata.json -->
 
 An access token or key is sent only to its server's exact address. A sign-in renews itself
 shortly before it expires, and Switchboard renews sign-ins of servers in use once a week, so

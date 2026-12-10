@@ -13,8 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -616,39 +614,23 @@ func TestMcpProbeWebpage(t *testing.T) {
 	}
 }
 
-func TestMcpClientMetadataDoc(t *testing.T) {
-	// the document in the repository is the one served at the address used as the client ID:
-	// its client_id must be that address exactly, and list the fixed callback
-	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "oauth", "client-metadata.json"))
-	if err != nil {
-		t.Fatal(err)
+func TestMcpClientMetadataURL(t *testing.T) {
+	// the document is served from the Switchboard website (switchboard-website repo,
+	// oauth/client-metadata.json — its client_id must be its own address exactly). The
+	// address Switchboard signs in with is a Client Identifier URL per the CIMD draft:
+	// https, a path other than /, no query, no fragment.
+	u, err := url.Parse(mcpDefaultClientMetadataURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path == "" || u.Path == "/" || u.RawQuery != "" || u.Fragment != "" {
+		t.Errorf("the document's address is not a usable Client Identifier URL: %q (%v)", mcpDefaultClientMetadataURL, err)
 	}
-	var doc struct {
-		ClientID      string   `json:"client_id"`
-		ClientName    string   `json:"client_name"`
-		AppType       string   `json:"application_type"`
-		RedirectURIs  []string `json:"redirect_uris"`
-		GrantTypes    []string `json:"grant_types"`
-		ResponseTypes []string `json:"response_types"`
-		AuthMethod    string   `json:"token_endpoint_auth_method"`
+	// a plane that serves its own copy points SB_MCP_CLIENT_METADATA_URL at it
+	t.Setenv("SB_MCP_CLIENT_METADATA_URL", " https://plane.example/cimd.json ")
+	if got := mcpClientMetadataURL(); got != "https://plane.example/cimd.json" {
+		t.Errorf("the env override: %q", got)
 	}
-	if err := json.Unmarshal(b, &doc); err != nil {
-		t.Fatal(err)
-	}
-	if doc.ClientID != mcpDefaultClientMetadataURL {
-		t.Errorf("the document's client_id is %q: it must be its own address exactly (%q)", doc.ClientID, mcpDefaultClientMetadataURL)
-	}
-	port := strconv.Itoa(McpPreferredCallbackPort)
-	want := []string{"http://127.0.0.1:" + port + "/callback", "http://localhost:" + port + "/callback"}
-	for _, w := range want {
-		if !slices.Contains(doc.RedirectURIs, w) {
-			t.Errorf("the document must list %s in redirect_uris: %v", w, doc.RedirectURIs)
-		}
-	}
-	if doc.ClientName == "" || doc.AppType != "native" || doc.AuthMethod != "none" ||
-		!slices.Contains(doc.GrantTypes, "authorization_code") || !slices.Contains(doc.GrantTypes, "refresh_token") ||
-		!slices.Contains(doc.ResponseTypes, "code") {
-		t.Errorf("document: %+v", doc)
+	t.Setenv("SB_MCP_CLIENT_METADATA_URL", "  ")
+	if got := mcpClientMetadataURL(); got != mcpDefaultClientMetadataURL {
+		t.Errorf("a blank env must fall back to the default: %q", got)
 	}
 }
 
