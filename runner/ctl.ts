@@ -29,7 +29,6 @@ export function ctl(method: string, path: string, body?: unknown, signal?: Abort
         headers: data ? { "content-type": "application/json", "content-length": data.length } : {},
       },
       (res) => {
-        answered = true;
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));
         res.on("end", () => {
