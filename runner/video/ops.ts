@@ -132,10 +132,10 @@ export async function applyOps(p: Project, ops: unknown[]): Promise<Applied> {
   return out;
 }
 
-/** Each op's place on the timeline now, by id (what a call moved is told from what it didn't). */
-function timings(p: Project): Map<string, string> {
-  const pl = place(p);
-  return new Map(p.ops.map((o) => [o.id, JSON.stringify(opRange(pl, o))]));
+/** Each op's start in the sources, by id (what a call placed or moved is told from what a cut
+ * before it only carried along: that keeps its anchor). */
+function timings(p: Project): Map<string, Op["from"]> {
+  return new Map(p.ops.map((o) => [o.id, o.from]));
 }
 
 /**
@@ -144,7 +144,7 @@ function timings(p: Project): Map<string, string> {
  * another, so a time typed close to it, or one moved to fit something, is said (it was 0.3 s
  * late once, with nothing to tell).
  */
-function offNotes(p: Project, before: Map<string, string>): string[] {
+function offNotes(p: Project, before: Map<string, Op["from"]>): string[] {
   const nb = p.notes;
   if (!nb || nb.answered || !nb.list.length) return [];
   const pl = place(p);
@@ -153,8 +153,11 @@ function offNotes(p: Project, before: Map<string, string>): string[] {
   const out: string[] = [];
   for (const o of p.ops) {
     if (!o.from || o.op === "chapters") continue;
+    // (placed or moved by this call: a new op, or its start anchored elsewhere in the sources)
+    const was = before.get(o.id);
+    if (was && was.src === o.from.src && Math.abs(was.t - o.from.t) <= half) continue;
     const r = opRange(pl, o);
-    if (!r || before.get(o.id) === JSON.stringify(r)) continue;
+    if (!r) continue;
     // the nearest note within 0.6 s of its start, and not on it
     let near: { n: number; t: number; range: boolean } | null = null;
     for (const m of moments) if (Math.abs(r[0] - m.t) <= 0.6 && (!near || Math.abs(r[0] - m.t) < Math.abs(r[0] - near.t))) near = m;

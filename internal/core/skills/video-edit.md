@@ -183,8 +183,10 @@ each a moment (or a range), maybe with a mark, and words.
 
 1. **`notes`** with that file first. Look at every frame it shows (`page` for more than six).
 2. **One note = one change.** Do each one; don't redo things nobody mentioned; don't undo earlier
-   work. The note's id is its moment and its place in ops: `{"op":"caption-text","phrase":"P005","text":"All your agents here"}`
-   for the words, `{"op":"blur","from":"N2","box":"N2"}` (a range note: its whole range; its area),
+   work. The note's id is its moment and its place in ops: the subtitle there is changed with
+   `{"op":"caption-text","phrase":"P005","text":"All your agents here"}` (a spoken phrase's) or
+   `{"op":"set","id":"cap5","text":"All your agents here"}` (a caption you added);
+   `{"op":"blur","from":"N2","box":"N2"}` (a range note: its whole range; its area),
    `{"op":"callout","shape":"circle","at":"N1","box":[0.28,0.2,0.58,0.14]}` when the words say
    "circle this whole row" at a point (the box fitted to the row you saw in the frame).
 3. If two notes conflict, the later one wins; say so in its line. Ask (`ask_user`) only if a note

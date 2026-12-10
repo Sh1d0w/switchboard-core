@@ -692,7 +692,45 @@ test("notes: a note's change starts at its moment: no phrase overrides it, a tim
   // far from any note: nothing said
   const far = await applyOps(q, [{ op: "callout", shape: "circle", at: 30, box: "center" }]);
   assert.ok(!far.warnings.some((w) => / N\d/.test(w)), far.warnings.join("|"));
+  // an op the call didn't place or move isn't told to, though a cut before it moves it in the edit
+  const r = structuredClone(p);
+  await applyOps(r, [{ op: "callout", shape: "circle", at: 9.4, for: 1.6, box: "center" }]);
+  const cutBefore = await applyOps(r, [{ op: "cut", from: 2, to: 3 }]);
+  assert.ok(!cutBefore.warnings.some((w) => / N\d/.test(w)), cutBefore.warnings.join("|"));
+  // nor one whose length alone changed (its start stays)
+  const longer = await applyOps(r, [{ op: "set", id: "c1", at: 8.4, for: 2.5 }]);
+  assert.ok(!longer.warnings.some((w) => / N\d/.test(w)), longer.warnings.join("|"));
   // deliver: a note's line carries the note's time, not the model's
   const lines = changeTimes(q, [{ n: 1, status: "done", at: 9.4, text: "Circled the row" }, { n: 2, status: "done", at: null, text: "Blurred" }, { n: 9, status: "skipped", at: 12, text: "x" }], 60);
   assert.deepEqual(lines.map((l) => l.at), [9.1, 20, 12]);
+});
+
+test("notes: what the agent reads (format 1 and 2 alike): marks as places, exact timing, the note's ids to give", async () => {
+  const { loadNotes } = await import("../notes.ts");
+  const { save, dirOf } = await import("../project.ts");
+  const p = proj(30);
+  p.name = "notes-t";
+  p.artifact = "ar_n1";
+  save(p);
+  fs.mkdirSync(path.join(dirOf(p.name), "versions"), { recursive: true });
+  // the version's timeline; its review copy isn't here (no frames drawn: the words are what is checked)
+  fs.writeFileSync(path.join(dirOf(p.name), "versions", "v1.json"), JSON.stringify({ version: 1, artifact: "ar_n1", duration: 30, W: 1920, H: 1080, fps: 30, timeline: { segs: [{ src: "A", a: 0, b: 30, t0: 0, t1: 30 }] }, ops: [], review: path.join(work, "gone.mp4") }));
+  const head = { artifact: "ar_n1", version: 1, title: "T", duration: 30, width: 1920, height: 1080, fps: 30 };
+  const files = {
+    v2: { sbnotes: 2, ...head, notes: [{ n: 1, at: 9.1, to: null, mark: "point", area: null, point: [0.59, 0.31], text: "circle this whole row" }, { n: 2, at: 12, to: 14, mark: "area", area: [0.4, 0.2, 0.38, 0.15], point: null, text: "blur this" }] },
+    v1: { sbnotes: 1, ...head, notes: [{ n: 1, at: 9.1, to: null, shape: "arrow", box: null, tail: [0.42, 0.62], tip: [0.59, 0.31], point: null, text: "circle this whole row" }, { n: 2, at: 12, to: 14, shape: "circle", box: [0.4, 0.2, 0.38, 0.15], tail: null, tip: null, point: null, text: "blur this" }] },
+  };
+  for (const [k, j] of Object.entries(files)) {
+    fs.writeFileSync(path.join(work, `${k}.notes.sbnotes.json`), JSON.stringify(j));
+    const { text, image, p: q } = await loadNotes(`/work/${k}.notes.sbnotes.json`, 1);
+    assert.equal(image, null);
+    assert.match(text, /Marks show where; the note's words say what to do\. A mark \(a point or an area\) is only the place the note is about, never a shape to draw/);
+    assert.match(text, /Timing is exact: a note's change starts at its moment \(at: "N1"\), a range note's covers its range, unless the note's words name another moment/);
+    assert.match(text, /Use N1…N2 as a time or a place in edit ops \(at: "N1"; box: "N2" \(the area\); point: "N1" \(the spot\); a range note as from: "N2" \(its whole range\)\)/);
+    assert.match(text, /N1 · v1 0:09\.1 · clip A \(a\.mp4 at 0:09\.1\) · now 0:09\.1 · the user pointed at 59% from the left, 31% from the top\n   "circle this whole row"/);
+    assert.match(text, /N2 · v1 0:12\.0–0:14\.0 · .* · the user marked an area 40–78% from the left, 20–35% from the top/);
+    assert.match(text, /a change you didn't start at its note's moment says why/);
+    assert.doesNotMatch(text.replace(/"[^"\n]*"/g, ""), /\b(arrow|circle)\b/i, k);
+    assert.deepEqual(q.notes!.list.map((n) => [n.mark, n.point, n.box]), [["point", [0.59, 0.31], [0.54, 0.26, 0.1, 0.1]], ["area", null, [0.4, 0.2, 0.38, 0.15]]]);
+  }
 });
