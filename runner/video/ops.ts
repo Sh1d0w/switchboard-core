@@ -3,6 +3,7 @@
 // for undo. Ops that last are anchored to the sources (from/to points), so a later cut, move or
 // insert carries them along; cut-like ops change the segments.
 
+import { byPhrase, snapRange } from "./speech.ts";
 import path from "node:path";
 import { TEXT_LIMITS } from "./ass.ts";
 import { clock, fail, round3, secs } from "./media.ts";
@@ -10,6 +11,7 @@ import { duration, nextId, opRange, place, removeRange, splitAt, tidy, toSource,
 import { anchor, boxOf, ctxOf, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
 import { zoomCap } from "./render.ts";
 import { readSource } from "./ingest.ts";
+import { applyMore, followIn as followZoom, meanColor, MORE } from "./ops2.ts";
 
 export type Applied = { lines: string[]; warnings: string[]; ingest: boolean };
 
@@ -18,10 +20,10 @@ type Spec = { fields: string[]; prefix?: string; does: string };
 /** Each op's fields (an unknown field is an error naming these, so a typo can't pass silently). */
 export const OPS: Record<string, Spec> = {
   cut: { fields: ["from", "to", "phrases", "words", "at", "for", "exact", "in", "source"], does: "removes a stretch and closes the gap" },
-  keep: { fields: ["ranges", "phrases", "in", "source"], does: "keeps only these stretches, in this order" },
+  keep: { fields: ["ranges", "phrases", "exact", "in", "source"], does: "keeps only these stretches, in this order" },
   trim: { fields: ["start", "end", "in", "source"], does: "tops and tails: the video starts at start and ends at end" },
   insert: { fields: ["file", "at", "as", "for", "fit", "corner", "size", "from", "to", "in", "source", "push"], prefix: "i", does: "puts a video or picture in: as a clip, a cutaway, a picture-in-picture, or an image" },
-  zoom: { fields: ["from", "to", "at", "for", "phrases", "box", "point", "scale", "ease", "force", "in", "source"], prefix: "z", does: "a punch-in" },
+  zoom: { fields: ["from", "to", "at", "for", "phrases", "box", "point", "scale", "ease", "force", "blur", "follow", "in", "source"], prefix: "z", does: "a punch-in" },
   callout: { fields: ["shape", "box", "point", "tail", "tip", "from", "to", "at", "for", "phrases", "color", "label", "animate", "exit", "in", "source"], prefix: "c", does: "a hand-drawn mark: circle, box, arrow, underline, highlight, check, cross, bracket, spotlight" },
   text: { fields: ["text", "style", "sub", "pos", "from", "to", "at", "for", "phrases", "plate", "anim", "color", "in", "source"], prefix: "t", does: "words on screen" },
   "title-card": { fields: ["text", "sub", "for", "at", "background", "color", "image", "in", "source"], prefix: "T", does: "a card of its own (pushes the rest later)" },
@@ -36,6 +38,22 @@ export const OPS: Record<string, Spec> = {
   set: { fields: ["id", "*"], does: "changes fields of an op by id" },
   remove: { fields: ["id"], does: "removes an op by id" },
   shift: { fields: ["id", "by"], does: "moves an op later (or earlier, negative) by seconds" },
+  move: { fields: ["from", "to", "phrases", "words", "before", "exact", "in", "source"], does: "moves a stretch to before another place (a hook to the front)" },
+  transition: { fields: ["at", "kind", "for", "in", "source"], does: "a dissolve or a dip to black or white at a cut" },
+  speed: { fields: ["from", "to", "at", "for", "phrases", "rate", "ramp", "sound", "in", "source"], does: "plays a stretch faster or slower" },
+  freeze: { fields: ["at", "for", "sound", "in", "source"], does: "holds a frame" },
+  repair: { fields: ["from", "to", "at", "for", "how", "in", "source"], does: "fixes a glitch of a few frames" },
+  reframe: { fields: ["aspect", "focus", "box", "in", "source"], does: "another shape (9:16, 1:1, 4:5) with the window on the subject" },
+  crop: { fields: ["box", "from", "to", "at", "for", "rotate", "flip", "in", "source"], does: "crops (a range or the whole video), rotates, flips" },
+  stabilize: { fields: ["from", "to", "at", "for", "strength", "in", "source"], does: "steadies shaky footage" },
+  color: { fields: ["from", "to", "at", "for", "auto", "exposure", "contrast", "saturation", "warmth", "tint", "look", "match", "in", "source"], does: "fixes or matches the colour" },
+  blur: { fields: ["box", "from", "to", "at", "for", "phrases", "how", "follow", "in", "source"], prefix: "b", does: "blurs or pixelates a face, a plate, a password" },
+  cover: { fields: ["box", "from", "to", "at", "for", "phrases", "how", "color", "follow", "in", "source"], does: "covers a small mark (patch) or a box of colour" },
+  music: { fields: ["file", "from", "to", "at", "for", "volume", "duck", "fade_in", "fade_out", "loop", "in", "source"], prefix: "m", does: "a music bed under the speech" },
+  voice: { fields: ["file", "at", "replace", "in", "source"], prefix: "w", does: "a voice-over or a replacement sound" },
+  sync: { fields: ["source", "to"], does: "lines up a separate recording by its sound" },
+  chapters: { fields: ["list", "auto", "in"], does: "chapters in the file and for a description" },
+  "caption-translate": { fields: ["lang", "lines"], does: "captions in another language, line by line" },
 };
 
 const SHAPES = ["circle", "box", "arrow", "underline", "highlight", "spotlight", "check", "cross", "bracket"];
@@ -43,7 +61,7 @@ const TEXT_STYLES = ["title", "lower-third", "label", "keyword", "end-card"];
 const ANIMS = ["pop", "rise", "slide", "wipe", "words", "fade"];
 const CORNERS: Record<string, [number, number]> = { "top-left": [0, 0], "top-right": [1, 0], "bottom-left": [0, 1], "bottom-right": [1, 1] };
 
-const oneOf = (v: unknown, list: string[], what: string, dflt?: string): string => {
+export const oneOf = (v: unknown, list: string[], what: string, dflt?: string): string => {
   if (v === undefined || v === null || v === "") {
     if (dflt !== undefined) return dflt;
     fail(`give ${what}: one of ${list.join(", ")}`);
@@ -53,7 +71,7 @@ const oneOf = (v: unknown, list: string[], what: string, dflt?: string): string 
   return s;
 };
 
-const numIn = (v: unknown, lo: number, hi: number, what: string, dflt?: number): number => {
+export const numIn = (v: unknown, lo: number, hi: number, what: string, dflt?: number): number => {
   if (v === undefined || v === null) {
     if (dflt !== undefined) return dflt;
     fail(`give ${what} (${lo} to ${hi})`);
@@ -63,14 +81,14 @@ const numIn = (v: unknown, lo: number, hi: number, what: string, dflt?: number):
   return n;
 };
 
-const colorOf = (v: unknown, what = "color"): string | undefined => {
+export const colorOf = (v: unknown, what = "color"): string | undefined => {
   if (v === undefined || v === null || v === "") return undefined;
   const s = String(v).trim();
   if (!/^#[0-9a-f]{6}$/i.test(s)) fail(`${what} must be a colour like "#FFD400"`);
   return s.toUpperCase();
 };
 
-const textOf = (v: unknown, what: string, max: number): string => {
+export const textOf = (v: unknown, what: string, max: number): string => {
   const s = String(v ?? "").replace(/\s+/g, " ").trim();
   if (!s) fail(`give ${what}`);
   if (s.length > max) fail(`${what} is ${s.length} characters: at most ${max}`);
@@ -78,7 +96,7 @@ const textOf = (v: unknown, what: string, max: number): string => {
 };
 
 /** An op's anchors for a range of the edit. */
-function anchored(c: Ctx, r: [number, number]) {
+export function anchored(c: Ctx, r: [number, number]) {
   const a = anchor(c, r);
   return { from: a.from, to: r[1] - r[0] > 0.0005 ? a.to : undefined };
 }
@@ -121,7 +139,8 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
   };
   switch (name) {
     case "cut": {
-      const r = rangeOf(c, o);
+      let r = rangeOf(c, o);
+      if (byPhrase(o)) r = snapRange(p, c.pl, r, "cut");
       if (r[1] - r[0] < 0.5 / p.fps) fail("that range is empty");
       if (r[0] <= 0.0005 && r[1] >= before - 0.0005) fail("that cuts the whole video");
       removeRange(p, r[0], r[1]);
@@ -141,7 +160,8 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
       if (!Array.isArray(list) || !list.length) fail('give ranges: [{"from":…,"to":…} or "P003-P007", …] in the order wanted');
       const segs: Seg[] = [];
       for (const x of list) {
-        const r = typeof x === "string" ? rangeOf(c, { phrases: x }) : rangeOf(c, x);
+        let r = typeof x === "string" ? rangeOf(c, { phrases: x }) : rangeOf(c, x);
+        if (byPhrase(typeof x === "string" ? { phrases: x, exact: o.exact } : { ...x, exact: x.exact ?? o.exact })) r = snapRange(p, c.pl, r, "keep");
         if (r[1] - r[0] < 0.5 / p.fps) fail(`${JSON.stringify(x)} is empty`);
         segs.push(...slice(p, c, r));
       }
@@ -169,7 +189,15 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
       if (box && box[1] < 0.15) cy = Math.max(cy, 0.5 / scale);
       const ease = o.ease === undefined ? 0.4 : numIn(o.ease, 0, 2, "ease");
       const id = nextId(p, "z");
-      p.ops.push({ id, op: "zoom", ...anchored(c, r), scale: round3(scale), center: [round3(pt![0]), round3(cy)], ease });
+      const zop: Op = { id, op: "zoom", ...anchored(c, r), scale: round3(scale), center: [round3(pt![0]), round3(cy)], ease };
+      if (o.blur) zop.blur = true;
+      if (o.follow) {
+        if (!box) fail("follow needs box: what to keep in the frame as it moves");
+        const { keys, note } = await followZoom(p, c, r, box!);
+        zop.track = keys;
+        if (note) warn.push(note);
+      }
+      p.ops.push(zop);
       out.warnings.push(...warn.map((w) => `${id}: ${w}`));
       return `${id} zoom ${scale.toFixed(2)}× ${clock(r[0])}–${clock(r[1])}${o.scale === undefined && box && Math.min(0.7 / box[2], 0.7 / box[3]) > cap ? ` (capped at ${cap.toFixed(2)}×: more goes soft; force: true to go further)` : ""}`;
     }
@@ -194,6 +222,16 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
         })();
       }
       if (o.color !== undefined) op.color = colorOf(o.color);
+      else if (!p.accent && shape !== "spotlight") {
+        // the default yellow on a bright background (a white wall, a light app) doesn't read: red there
+        const v = srcAt(p, c, r[0]);
+        const box = op.box ?? (op.tip ? [Math.max(0, op.tip[0] - 0.08), Math.max(0, op.tip[1] - 0.08), 0.16, 0.16] : null);
+        if (v && v.kind === "video" && box) {
+          const at = toSource(c.pl, r[0]).point.t;
+          const m = await meanColor(v, at, box).catch(() => null);
+          if (m && 0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2] > 175 && m[2] < m[0] + 40) op.color = "#FF3B30";
+        }
+      }
       if (o.label !== undefined) op.label = textOf(o.label, "label", 40);
       if (o.animate !== undefined) op.animate = oneOf(o.animate, ["draw", "pop", "fade"], "animate");
       if (o.exit !== undefined) op.exit = oneOf(o.exit, ["fade", "undraw", "cut"], "exit");
@@ -371,6 +409,7 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
       return `${x.id} changed (${fields.join(", ")})`;
     }
   }
+  if (MORE.has(name)) return applyMore(p, name, o, c, out);
   fail(`no op ${name}`);
   return "";
 }
@@ -402,7 +441,7 @@ export function slice(p: Project, c: Ctx, r: [number, number]): Seg[] {
     const b = Math.min(f1, s.f0 + s.n);
     if (b <= a) continue;
     const seg: Seg = { id: nextId(p, "k"), src: s.src, a: s.a, b: s.b };
-    for (const k of ["rate", "hold", "fit", "push"] as const) if (s[k] !== undefined) (seg as any)[k] = s[k];
+    for (const k of ["rate", "hold", "fit", "push", "sound"] as const) if (s[k] !== undefined) (seg as any)[k] = s[k];
     if (s.hold) {
       seg.hold = (b - a) / p.fps;
       if (s.b > s.a) {

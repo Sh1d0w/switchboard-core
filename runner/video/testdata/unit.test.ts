@@ -166,3 +166,77 @@ test("parts: an op at 0:19 changes exactly one part's hash", async () => {
   const k3 = keys();
   assert.ok(k3.includes(k2[2]), "the last part was made again");
 });
+
+test("speech: words moved off silences onto the side their sound is on; uncovered speech found", async () => {
+  const { fixWords, uncovered, silences, buildPhrases } = await import("../speech.ts");
+  // an envelope: speech 1.0–2.0 s and 3.0–4.5 s, room tone elsewhere (10 ms frames)
+  const env = new Float32Array(600).fill(-60);
+  for (let i = 100; i < 200; i++) env[i] = -30;
+  for (let i = 300; i < 450; i++) env[i] = -30;
+  const E = { env, floor: -60, speech: -30 };
+  const sil = silences(E);
+  assert.deepEqual(sil.map(([a, b]) => [a, b]), [[0, 1], [2, 3], [4.5, 6]]);
+  // whisper ran "two" on into the pause, and started "three" inside it
+  const w = fixWords([{ w: "one", s: 1.0, e: 1.4 }, { w: "two", s: 1.5, e: 2.6 }, { w: "three", s: 2.3, e: 3.4 }], sil);
+  assert.deepEqual(w.map((x) => [x.w, x.s, x.e]), [["one", 1, 1.4], ["two", 1.5, 2], ["three", 3, 3.4]]);
+  // speech at 3.4–4.5 has no word: found (a phrase said twice comes out once)
+  assert.deepEqual(uncovered(E, w).map(([a, b]) => [a, Math.round(b * 100) / 100]), [[3.45, 4.5]]);
+  // phrases split at the pause; a retake flagged
+  const ws = [["I", 1.0], ["wanted", 1.2], ["to", 1.5], ["share", 1.7], ["this", 1.9]].map(([x, s]) => ({ w: x as string, s: s as number, e: (s as number) + 0.15 }))
+    .concat([["I", 3.0], ["wanted", 3.2], ["to", 3.5], ["share", 3.7], ["this", 3.9], ["brief.", 4.2]].map(([x, s]) => ({ w: x as string, s: s as number, e: (s as number) + 0.15 })));
+  const ph = buildPhrases(ws, E);
+  assert.equal(ph.length, 2);
+  assert.ok(ph[0].flags.includes("retake->1"), JSON.stringify(ph[0].flags));
+  assert.ok(ph[1].flags.includes("retake-of 0"));
+});
+
+test("tracking: an expression that is the track's straight lines, holding its ends", async () => {
+  const { trackExpr, trackAt } = await import("../track.ts");
+  const keys = [{ t: 0, v: 0.2 }, { t: 1, v: 0.4 }, { t: 2, v: 0.4 }];
+  const e = trackExpr(keys);
+  const at = (t: number) => Function("t", `const lt=(a,b)=>a<b?1:0; const iff=(c,a,b)=>c?a:b; return ${e.replace(/if\(/g, "iff(")}`)(t);
+  for (const [t, v] of [[-1, 0.2], [0.5, 0.3], [1.5, 0.4], [3, 0.4]]) assert.ok(Math.abs(at(t) - v) < 1e-6, `${t}: ${at(t)}`);
+  assert.deepEqual(trackAt([{ t: 0, x: 0, y: 0 }, { t: 2, x: 1, y: 0.5 }], 1), { x: 0.5, y: 0.25 });
+});
+
+test("ops: move, speed, freeze change the timeline as they say; transitions sit on a cut", async () => {
+  const p = proj(30);
+  await applyOps(p, [{ op: "cut", from: 10, to: 12 }]);
+  await applyOps(p, [{ op: "move", from: 20, to: 25, before: "start" }]);
+  let pl = place(p);
+  assert.equal(pl[0].a, 22);
+  assert.equal(Math.round(duration(pl) * 30), 28 * 30);
+  await applyOps(p, [{ op: "speed", from: 0, to: 4, rate: 2 }]);
+  pl = place(p);
+  assert.equal(Math.round(duration(pl) * 30), 26 * 30);
+  await throwsText(() => applyOps(p, [{ op: "transition", at: 7.3, kind: "dissolve" }]), /isn't at a cut/);
+  const cut = place(p)[1].t0;
+  await applyOps(p, [{ op: "transition", at: cut + 0.1, kind: "dip-black" }]);
+  const g = build(p, place(p), 1920, 1080);
+  assert.ok(g.evs.filter((e) => e.layer === 90).length >= 10, "a dip is drawn frame by frame");
+  await throwsText(() => applyOps(p, [{ op: "repair", from: 3, to: 4 }]), /at most 0\.5 s/);
+  await throwsText(() => applyOps(p, [{ op: "speed", from: 1, to: 2, rate: 20 }]), /rate must be a number from 0\.25 to 8/);
+});
+
+test("speech: whisper's word order kept; a second listen's overlap with its neighbours dropped; false starts over phrase runs", async () => {
+  const { ordered, spliceIn, buildPhrases } = await import("../speech.ts");
+  const W = (x: [string, number, number][]) => x.map(([w, s, e]) => ({ w, s, e }));
+  // "threads" timed a second early: kept after "the", its time moved forward
+  const o = ordered(W([["the", 37.6, 37.9], ["event", 37.9, 38.2], ["was", 38.2, 38.5], ["the", 39.0, 39.1], ["threads", 38.3, 39.0]]));
+  assert.deepEqual(o.map((w) => w.w), ["the", "event", "was", "the", "threads"]);
+  assert.ok(o.every((w, i) => !i || w.s >= o[i - 1].s));
+  // the relisten of "conversations" heard "and the streams" again
+  const words = W([["and", 39.0, 39.4], ["the", 39.4, 39.8], ["streams", 39.8, 40.5], ["conversations", 40.5, 42.3], ["were", 42.3, 42.6]]);
+  const nw = W([["the", 39.5, 39.7], ["streams", 39.9, 40.4], ["of", 40.6, 40.8], ["conversations", 40.8, 41.4]]);
+  assert.deepEqual(spliceIn(words, 3, 4, nw).map((w) => w.w), ["and", "the", "streams", "of", "conversations", "were"]);
+  // a false start over two phrases (split at a pause) before the full take
+  const env = new Float32Array(2000).fill(-30);
+  for (const [a, b] of [[95, 130], [300, 420], [598, 610]]) for (let i = a; i < b; i++) env[i] = -60;
+  const E = { env, floor: -60, speech: -30 };
+  const ws = W([["I", 0.6, 0.7], ["wanted", 0.7, 0.95], ["to", 1.3, 1.5], ["share", 1.5, 2.9],
+    ["I", 4.3, 4.4], ["wanted", 4.4, 4.6], ["to", 4.6, 4.7], ["share", 4.7, 4.9], ["this", 4.9, 5.1], ["brief", 5.1, 5.4], ["video.", 5.4, 5.9]]);
+  const ph = buildPhrases(ws, E);
+  assert.equal(ph.length, 3, JSON.stringify(ph.map((p) => p.text)));
+  assert.ok(ph[0].flags.includes("retake->2") && ph[1].flags.includes("retake->2"), JSON.stringify(ph.map((p) => p.flags)));
+  assert.ok(!ph[2].flags.some((f) => f.startsWith("retake->")));
+});

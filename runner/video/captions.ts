@@ -20,7 +20,8 @@ const EARLY = 0.04;
 
 /** A phrase's words as the captions say them: its caption-text if it has one, caption-replace applied. */
 export function phraseWords(p: Project, ph: Phrase): { w: string; s: number; e: number }[] {
-  const fixed = p.captionText?.[ph.id];
+  const tr = p.captions.lang ? p.translations?.[p.captions.lang]?.[ph.id] : undefined;
+  const fixed = tr ?? p.captionText?.[ph.id];
   const orig = ph.words.map((w) => w.w);
   let text = fixed ?? orig.join(" ");
   text = applyReplace(p, text);
