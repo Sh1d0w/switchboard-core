@@ -5,10 +5,11 @@
 
 import fs from "node:fs";
 import { callout, metrics, textEvents, type Ev } from "./ass.ts";
+import { cameraPath, type CamSeg, type CamZoom } from "./camera.ts";
 import { captionEvents } from "./captions.ts";
 import { opRange, type Op, type Placed, type Project, type Source } from "./project.ts";
 
-export type Zoom = { id: string; a: number; b: number; scale: number; cx: number; cy: number; ease: number; blur?: boolean; track?: { t: number; x: number; y: number }[] };
+export type Zoom = CamZoom;
 export type Patch = { id: string; a: number; b: number; box: number[]; how: "blur" | "pixelate" | "patch" | "color"; color?: string; track?: { t: number; x: number; y: number }[] };
 export type Layer = {
   id: string;
@@ -32,6 +33,7 @@ export type Shade = { id: string; a: number; b: number; eq: string };
 export type Graphics = {
   evs: Ev[];
   zooms: Zoom[];
+  camera: CamSeg[]; // the zooms and crops as one path of the picture's window (camera.ts)
   patches: Patch[];
   layers: Layer[];
   shades: Shade[];
@@ -51,7 +53,7 @@ function cardEvents(p: Project, pl: Placed[], W: number, H: number): Ev[] {
 }
 
 export function build(p: Project, pl: Placed[], W: number, H: number): Graphics {
-  const g: Graphics = { evs: [], zooms: [], patches: [], layers: [], shades: [], lost: [], placed: new Map() };
+  const g: Graphics = { evs: [], zooms: [], camera: [], patches: [], layers: [], shades: [], lost: [], placed: new Map() };
   const m = metrics(W, H);
   for (const o of p.ops) {
     const r = opRange(pl, o);
@@ -69,7 +71,7 @@ export function build(p: Project, pl: Placed[], W: number, H: number): Graphics 
         g.evs.push(...textEvents({ text: o.text, sub: o.sub, style: o.style, pos: o.pos, start: a, end: Math.max(b, a + 0.3), plate: o.plate, anim: o.anim, color: o.color || p.accent }, W, H, p.fps));
         break;
       case "zoom":
-        g.zooms.push({ id: o.id, a, b, scale: o.scale, cx: o.center[0], cy: o.center[1], ease: o.ease, blur: !!o.blur, track: o.track ? shiftTrack(o.track, pl, o) : undefined });
+        g.zooms.push({ id: o.id, a, b, scale: o.scale, cx: o.center[0], cy: o.center[1], ease: easeOf(o), crop: !!o.crop, blur: !!o.blur, track: o.track ? shiftTrack(o.track, pl, o) : undefined });
         break;
       case "blur":
       case "cover":
@@ -97,11 +99,22 @@ export function build(p: Project, pl: Placed[], W: number, H: number): Graphics 
         break;
     }
   }
+  // (where the edit goes to another shot: another source, or another place in the same one)
+  const cuts = pl.filter((s, i) => i > 0 && (s.src !== pl[i - 1].src || Math.abs(s.a - pl[i - 1].b) > 0.0015)).map((s) => s.t0);
+  g.camera = cameraPath(g.zooms, cuts);
   g.evs.push(...cardEvents(p, pl, W, H));
   g.evs.push(...captionEvents(p, pl, W, H, g));
   void m;
   return g;
 }
+
+/**
+ * How long a zoom's moves last: what the op was given (`eased`; 0 is a cut), or null: as long as
+ * each move is far (camera.ts). A zoom without `eased` has the default's length written in `ease`
+ * for what reads it (the apps' mapping of notes); 0.4, what every zoom had before the camera, is
+ * read as the default too.
+ */
+const easeOf = (o: Op): number | null => (!(o.ease > 0.001) ? 0 : o.eased ? o.ease : null);
 
 /** A tracked path, from its source times to edit times (it moves with the stretch it follows). */
 function shiftTrack(track: { t: number; x: number; y: number }[], pl: Placed[], o: Op) {

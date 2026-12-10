@@ -15,6 +15,7 @@ const { applyOps } = await import("../ops.ts");
 const { anchor, ctxOf, rangeOf, timeOf } = await import("../refs.ts");
 const { compilePart, planParts } = await import("../render.ts");
 const { build } = await import("../overlays.ts");
+const { cameraFilter, cameraPath, curve, easeFor, pushFilter, windowAt, EASE_MIN } = await import("../camera.ts");
 const { ribbon, circleMark, arrowMark, keepIn, rng } = await import("../sketch.ts");
 const { roomIn, roomOf, busyIn, parsePgm, GRID_W } = await import("../room.ts");
 const { audioCtx } = await import("../speech.ts");
@@ -75,16 +76,23 @@ test("ops: errors say what to send instead, and a call is all or none", async ()
   assert.deepEqual([e.sources.at(-1)!.card!.background, e.sources.at(-1)!.card!.color], ["color", "#102030"]);
   // set: a forced punch-in stays forced; what can't be made again in place says to replace it
   const zid = e.ops.find((o) => o.op === "zoom")!.id;
-  await applyOps(e, [{ op: "set", id: zid, ease: 0.2 }]);
-  assert.deepEqual([e.ops.find((o) => o.id === zid)!.scale, e.ops.find((o) => o.id === zid)!.ease], [4, 0.2]);
+  // (a zoom's moves are as long as they are far unless given; a given ease under 0.35 s is a jerk: raised, and said)
+  assert.deepEqual([e.ops.find((o) => o.id === zid)!.ease, e.ops.find((o) => o.id === zid)!.eased], [1.5, undefined]);
+  const jerk = await applyOps(e, [{ op: "set", id: zid, ease: 0.2 }]);
+  assert.deepEqual([e.ops.find((o) => o.id === zid)!.scale, e.ops.find((o) => o.id === zid)!.ease, e.ops.find((o) => o.id === zid)!.eased], [4, 0.35, true]);
+  assert.match(jerk.warnings.join(" "), /ease 0\.2 s is a jerk: it is 0\.35 s/);
+  await applyOps(e, [{ op: "set", id: zid, blur: true }]);
+  assert.deepEqual([e.ops.find((o) => o.id === zid)!.ease, e.ops.find((o) => o.id === zid)!.eased], [0.35, true], "a given ease is kept by a later set");
   // a new box frames a zoom again (scale and centre from it), and what set says is under the op's own id
   await applyOps(e, [{ op: "zoom", box: [0.2, 0.1, 0.48, 0.8], from: 30, to: 33 }]);
   const z2 = e.ops.filter((o) => o.op === "zoom").at(-1)!;
   assert.equal(z2.scale, 1.05);
+  assert.deepEqual([z2.ease, z2.eased], [0.398, undefined]);
   const said = await applyOps(e, [{ op: "set", id: z2.id, box: [0.4, 0.2, 0.25, 0.5] }]);
   const z2now = e.ops.find((o) => o.id === z2.id)!;
   assert.ok(z2now.scale! > 1.2, `scale ${z2now.scale}`); // (1.4 asked, this source sharp to 1.3)
   assert.deepEqual(z2now.center, [0.525, 0.45]);
+  assert.equal(z2now.eased, undefined, "a default ease became a given one through set");
   assert.match(said.lines[0], new RegExp(`^${z2.id} changed \\(box\\): ${z2.id} zoom 1\\.\\d+×`));
   assert.equal(e.ops.filter((o) => o.op === "zoom").length, 2);
   await applyOps(e, [{ op: "crop", box: [0.25, 0.25, 0.5, 0.5], from: 10, to: 12 }]);
@@ -197,7 +205,7 @@ test("callouts: a marker's look: shadowed edge, a label after the stroke lands, 
   // the label: a soft shadow, a strip of tape and the words, one place, one tilt, one pop, just after the stroke lands
   const [shade, tapeEv, words] = [12, 13, 14].map((l) => evs.find((e) => e.layer === l)!);
   assert.ok(words.start > landed.start && words.start - landed.start < 0.12, `the label pops in once the stroke has landed (${words.start} vs ${landed.start})`);
-  for (const e of [shade, tapeEv, words]) assert.match(e.text, /\\fscx90\\fscy90\\t\(0,130,\\fscx103\\fscy103\)\\t\(130,220,\\fscx100\\fscy100\)/);
+  for (const e of [shade, tapeEv, words]) assert.match(e.text, /\\fscx88\\fscy88\\t\(0,126,0\.5,\\fscx103\\fscy103\)\\t\(126,210,1\.7,\\fscx100\.9\\fscy100\.9\)\\t\(210,300,0\.6,\\fscx100\\fscy100\)/); // (every leg eased)
   const frz = (e: { text: string }) => /\\frz(-?[\d.]+)/.exec(e.text)![1];
   assert.ok(frz(shade) === frz(tapeEv) && frz(tapeEv) === frz(words) && Math.abs(Number(frz(words))) <= 2.5, "one slight tilt");
   const posOf = (e: { text: string }) => /\\pos\((-?[\d.]+),(-?[\d.]+)\)/.exec(e.text)!.slice(1, 3).map(Number);
@@ -482,7 +490,7 @@ test("callouts: a mark that follows moves with its track, its animations kept", 
   const last = tapeEvs[tapeEvs.length - 1];
   const mv = /\\move\((-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\)/.exec(last.text)!.slice(1).map(Number);
   assert.ok(Math.abs(mv[2] - mv[0] - (3 - last.start) * 0.1 * 1920) < 1.5 && mv[1] === mv[3], `slides with the track: ${mv}`);
-  assert.ok(!/\\fscx90/.test(last.text) || /\\t\(-\d+,-\d+,/.test(last.text), "its pop is over, not played again");
+  assert.ok(!/\\fscx88/.test(last.text) || /\\t\(-\d+,-\d+,/.test(last.text), "its pop is over, not played again");
   assert.match(last.text, /\\fad\(0,180\)/);
   // no track: nothing moves
   assert.ok(!callout({ id: "f", shape: "circle", box: [0.4, 0.4, 0.2, 0.2], start: 1, end: 3 }, 1920, 1080, 30).some((e) => /\\move/.test(e.text)));
@@ -568,15 +576,22 @@ test("the tool: an edit that fails changes nothing on disk; calls on one project
   await applyOps(s, [{ op: "title-card", text: "x", at: 1 }]); // (a card's id is its own: T1)
   assert.ok(s.sources.every((x: any) => /^[A-Za-z0-9-]+$/.test(x.id)), s.sources.map((x: any) => x.id).join(" "));
 
-  // six eased punch-ins in one part: each has its own ease in the filter (no st() variables to run out of)
+  // six eased punch-ins in one part, a second apart: one move in, a glide to each next, one move out,
+  // each with its own ease in the filter (no st() variables to run out of)
   const z = proj(20);
-  await applyOps(z, Array.from({ length: 6 }, (_, i) => ({ op: "zoom", box: [0.3, 0.3, 0.4, 0.4], from: 1 + i * 3, to: 3 + i * 3, ease: 0.4 })));
+  await applyOps(z, Array.from({ length: 6 }, (_, i) => ({ op: "zoom", box: [0.1 + 0.08 * i, 0.3, 0.4, 0.4], from: 1 + i * 3, to: 3 + i * 3, ease: 0.4 })));
   const pl = place(z);
   const part = planParts(z, pl)[0];
   const c = compilePart(z, part, build(z, pl, 1920, 1080), 1920, 1080, false, "/tmp/x.ass");
   const graph = c.args[c.args.indexOf("-filter_complex") + 1] ?? c.args.join(" ");
   assert.ok(!/\bst\(|\bld\(/.test(graph), "the ease uses st()/ld() variables");
-  for (let i = 0; i < 6; i++) assert.ok(graph.includes(`(t-${1 + i * 3})/0.4`), `no ease for zoom ${i + 1}`);
+  assert.ok(!/scale=w='2\*trunc/.test(graph), "a zoom in whole pixels");
+  const x0 = /perspective=x0='([^']+)'/.exec(graph)![1];
+  assert.ok(x0.includes("clip((in-31)/12,0,1)"), "no move in at 1 s");
+  for (let i = 0; i < 5; i++) assert.ok(x0.includes(`clip((in-${(3.5 + i * 3 - 0.2) * 30 + 1})/12,0,1)`), `no glide after zoom ${i + 1}`);
+  assert.ok(x0.includes(`clip((in-${(18 - 0.4) * 30 + 1})/12,0,1)`), "no move out");
+  assert.equal(x0.match(/clip\(/g)!.length, 7);
+  assert.match(graph, /:enable='between\(n,30,539\)'/);
 
   // a process is known by its start time too: this one is alive as itself, not under another's
   const born = bornOf(process.pid);
@@ -622,4 +637,148 @@ test("the skill names only ops, fields and values the tool has", async () => {
   ].slice(0, 7));
   for (const shape of ["check", "cross", "bracket", "box", "underline", "highlight", "spotlight"]) await applyOps(p, [{ op: "callout", shape, box: [0.4, 0.4, 0.2, 0.1], from: 20, to: 22 }]);
   for (const style of ["title", "lower-third", "label", "keyword", "end-card"]) await applyOps(p, [{ op: "text", style, text: "Word", at: 30, for: 2 }]);
+});
+
+// ffmpeg's expressions, as far as the camera writes them
+function ffexpr(e: string): (frame: number) => number {
+  const f = new Function("clip", "lt", "iff", "pow", "exp", "W", "H", "inn", `return ${e.replace(/\bif\(/g, "iff(").replace(/\bin\b/g, "inn")};`);
+  return (frame) => f((x: number, a: number, b: number) => Math.min(b, Math.max(a, x)), (a: number, b: number) => (a < b ? 1 : 0), (c: number, a: number, b: number) => (c ? a : b), Math.pow, Math.exp, 1920, 1080, frame + 1);
+}
+
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
+test("the camera: one curve, scale in log space, a point held still, glides between punch-ins, crops composed, drawn between pixels", () => {
+  // the curve: from rest to rest, never back, fastest before the middle, a long settle
+  assert.deepEqual([curve(0), curve(1)], [0, 1]);
+  let peak = 0;
+  let peakAt = 0;
+  for (let i = 1; i <= 1000; i++) {
+    const v = (curve(i / 1000) - curve((i - 1) / 1000)) * 1000;
+    assert.ok(v >= 0);
+    if (v > peak) (peak = v), (peakAt = i / 1000);
+  }
+  assert.ok(peak < 2.2 && peakAt > 0.38 && peakAt < 0.5, `peak ${peak} at ${peakAt}`);
+  assert.ok(curve(0.001) * 1000 < 0.001 && (1 - curve(0.999)) * 1000 < 0.001 && curve(0.7) > 0.92);
+  // how long: half a second for 1.15×, a second for 1.5×, never under 0.35 s, a pan counted too
+  const wide = { L: 0, cx: 0.5, cy: 0.5 };
+  assert.deepEqual([1.02, 1.15, 1.5, 2, 4].map((k) => easeFor(wide, { L: Math.log(k), cx: 0.5, cy: 0.5 })), [0.352, 0.544, 0.969, 1.429, 1.5]);
+  assert.ok(easeFor({ L: Math.log(1.5), cx: 0.35, cy: 0.5 }, { L: Math.log(1.5), cx: 0.65, cy: 0.5 }) > 1.1);
+
+  // one punch-in (off centre: a little longer than the 0.969 s of 1.5× alone): in, held, out; the scale's log moves on the curve; the point that
+  // is in the same place before and after stays there all the way; the window never leaves the picture
+  const one = cameraPath([{ id: "z1", a: 2, b: 7, scale: 1.5, cx: 0.7, cy: 0.4, ease: null }]);
+  assert.deepEqual(one.map((s) => [r3(s.a), r3(s.b), !!s.to]), [[2, 3.022, true], [3.022, 5.978, false], [5.978, 7, true]]);
+  const fx = (0.5 - 1.5 * (2 / 3)) / (1 - 1.5); // (the centre is kept in: 0.7 → 2/3)
+  let last = 1;
+  for (let t = 1.9; t < 7.2; t += 1 / 60) {
+    const w = windowAt(one, t);
+    assert.ok(w.cx - 0.5 / w.scale > -1e-9 && w.cx + 0.5 / w.scale < 1 + 1e-9, `out of the picture at ${t}`);
+    assert.ok(Math.abs((fx - w.cx) * w.scale - (fx - 0.5)) < 1e-9, `the still point moved at ${t}`);
+    assert.ok(t < 4 ? w.scale >= last - 1e-12 : w.scale <= last + 1e-12, `the zoom went back at ${t}`);
+    last = w.scale;
+  }
+  assert.ok(Math.abs(Math.log(windowAt(one, 2 + 1.022 / 2).scale) - Math.log(1.5) * curve(0.5)) < 1e-9);
+  // given: as given; 0: a cut; too short for its moves: they share nine tenths of it
+  assert.deepEqual(cameraPath([{ id: "z", a: 2, b: 7, scale: 1.5, cx: 0.5, cy: 0.5, ease: 0.6 }]).map((s) => [r3(s.a), r3(s.b)]), [[2, 2.6], [2.6, 6.4], [6.4, 7]]);
+  assert.deepEqual(cameraPath([{ id: "z", a: 2, b: 7, scale: 1.5, cx: 0.5, cy: 0.5, ease: 0 }]).map((s) => [s.a, s.b, !!s.to]), [[2, 7, false]]);
+  const short = cameraPath([{ id: "z", a: 2, b: 3, scale: 1.5, cx: 0.5, cy: 0.5, ease: null }]);
+  assert.ok(Math.abs(short[0].b - 2.45) < 1e-9 && Math.abs(short.at(-1)!.a - 2.55) < 1e-9);
+
+  // back to back (a second between): a glide, never back to the whole picture; two seconds: out and in
+  const two = (gap: number) => cameraPath([{ id: "a", a: 1, b: 4, scale: 1.5, cx: 0.3, cy: 0.4, ease: null }, { id: "b", a: 4 + gap, b: 8 + gap, scale: 1.3, cx: 0.7, cy: 0.6, ease: null }]);
+  const least = (segs: ReturnType<typeof cameraPath>, a: number, b: number) => {
+    let m = 9;
+    for (let t = a; t <= b; t += 1 / 60) m = Math.min(m, windowAt(segs, t).scale);
+    return m;
+  };
+  assert.ok(least(two(1), 2, 8) >= 1.3 - 1e-9);
+  assert.ok(Math.abs(least(two(2), 2, 9) - 1) < 1e-9);
+  // (not over a cut to another shot: out before it, in after it)
+  assert.ok(Math.abs(least(cameraPath([{ id: "a", a: 1, b: 4, scale: 1.5, cx: 0.3, cy: 0.4, ease: null }, { id: "b", a: 5, b: 9, scale: 1.3, cx: 0.7, cy: 0.6, ease: null }], [4.5]), 2, 8) - 1) < 1e-9);
+  const glide = two(1).find((s) => s.to && s.from.L > 0 && s.to.L > 0)!;
+  assert.ok(Math.abs((glide.a + glide.b) / 2 - 4.5) < 1e-9 && glide.b - glide.a >= EASE_MIN, `${glide.a}–${glide.b}`);
+  // (no jump anywhere on the way: a sixtieth of a second moves the window less than 2% of the picture)
+  for (const segs of [two(1), two(2), two(0)]) {
+    let prev = windowAt(segs, 0.5);
+    for (let t = 0.5; t < 11; t += 1 / 60) {
+      const w = windowAt(segs, t);
+      assert.ok(Math.hypot(w.cx - prev.cx, w.cy - prev.cy) < 0.02 && Math.abs(Math.log(w.scale / prev.scale)) < 0.02, `a jump at ${t}`);
+      prev = w;
+    }
+  }
+  // one inside another (a zoom within a jump cut's punch-in): from it and back to it, its own edges cuts
+  const nested = cameraPath([{ id: "j", a: 0, b: 10, scale: 1.15, cx: 0.5, cy: 0.5, ease: 0 }, { id: "z", a: 3, b: 6, scale: 1.6, cx: 0.4, cy: 0.5, ease: null }]);
+  assert.ok(Math.abs(least(nested, 0, 9.99) - 1.15) < 1e-9 && windowAt(nested, 10.01).scale === 1 && Math.abs(windowAt(nested, 4.5).scale - 1.6) < 1e-9);
+  // a crop is the picture the zooms are in
+  const cropped = cameraPath([{ id: "c", a: 0, b: 20, scale: 2, cx: 0.25, cy: 0.25, ease: 0, crop: true }, { id: "z", a: 3, b: 8, scale: 1.5, cx: 0.5, cy: 0.5, ease: null }]);
+  const held = windowAt(cropped, 5);
+  assert.ok(Math.abs(held.scale - 3) < 1e-9 && Math.abs(held.cx - 0.25) < 1e-9 && Math.abs(windowAt(cropped, 1).scale - 2) < 1e-9 && Math.abs(windowAt(cropped, 19).scale - 2) < 1e-9);
+
+  // the filter says what the path says, frame by frame, in fractions of a pixel (1920×1080, 30 a second, a part from 0:01)
+  for (const segs of [one, two(1), nested, cropped]) {
+    const cam = cameraFilter(segs, 1920, 1080, 30, "30", 1, 9)!;
+    const ex = Object.fromEntries([...cam.filter.matchAll(/([xy][0-3])='([^']+)'/g)].map((m) => [m[1], ffexpr(m[2])]));
+    for (let n = 0; n < 240; n++) {
+      const w = windowAt(segs, 1 + n / 30);
+      if (w.scale === 1) continue;
+      const want = { x0: 1920 * w.cx - 959.5 / w.scale - 0.5, x1: 1920 * w.cx + 960.5 / w.scale - 0.5, y0: 1080 * w.cy - 539.5 / w.scale - 0.5, y3: 1080 * w.cy + 540.5 / w.scale - 0.5 };
+      for (const [k, v] of Object.entries(want)) assert.ok(Math.abs(ex[k](n) - v) < 2e-3, `${k} at frame ${n}: ${ex[k](n)}, not ${v}`);
+    }
+    assert.ok(!/\bst\(|\bld\(|\bt\b/.test(cam.filter.replace(/:enable=.*/, "")));
+  }
+  // on only while the window isn't the whole picture; a part it is whole in has no filter; one held all through is worked out once
+  assert.match(cameraFilter(one, 1920, 1080, 30, "30", 0, 10)!.filter, /eval=frame:enable='between\(n,60,209\)'$/);
+  assert.equal(cameraFilter(one, 1920, 1080, 30, "30", 10, 20), null);
+  assert.match(cameraFilter(one, 1920, 1080, 30, "30", 3.5, 5.5)!.filter, /^perspective=x0='639\.833333':y0='71\.833333':x1='1919\.833333'.*eval=init$/);
+  // a followed zoom: the centre is its track's, kept in the picture
+  const followed = cameraPath([{ id: "f", a: 1, b: 6, scale: 2, cx: 0.5, cy: 0.5, ease: null, track: [{ t: 1, x: 0.5, y: 0.1 }, { t: 3, x: 0.6, y: 0.5 }, { t: 6, x: 0.9, y: 0.5 }] }]);
+  const ff = cameraFilter(followed, 1920, 1080, 30, "30", 0, 10)!.filter;
+  const fx0 = ffexpr(/x0='([^']+)'/.exec(ff)![1]);
+  const fy0 = ffexpr(/y0='([^']+)'/.exec(ff)![1]);
+  assert.ok(Math.abs(fx0(90) - (1920 * 0.6 - 959.5 / 2 - 0.5)) < 0.05, `x0 ${fx0(90)}`);
+  assert.ok(fx0(170) + 1920 / 2 <= 1920 + 1e-6 && fy0(30) >= -0.5 - 1e-6);
+  // motion blur: the frames of the moves of a zoom that asks for it
+  assert.deepEqual(cameraFilter(cameraPath([{ id: "z", a: 2, b: 7, scale: 1.5, cx: 0.5, cy: 0.5, ease: 0.5, blur: true }]), 1920, 1080, 30, "30", 0, 10)!.moving, [[60, 74], [195, 209]]);
+  // (drawn as the open shutter saw it: the path 0.3 of a frame before and after too, on for those frames only)
+  const blurred = cameraFilter(cameraPath([{ id: "z", a: 2, b: 7, scale: 1.5, cx: 0.5, cy: 0.5, ease: 0.5, blur: true }]), 1920, 1080, 30, "30", 0, 10)!;
+  assert.deepEqual(blurred.blur.map((f) => [/clip\(\(\(in([-+]0\.3)\)-61\)\/15,0,1\)/.exec(f)?.[1], /eval=frame:enable='between\(n,60,74\)\+between\(n,195,209\)'$/.test(f)]), [["-0.3", true], ["+0.3", true]]);
+  assert.deepEqual(cameraFilter(one, 1920, 1080, 30, "30", 0, 10)!.blur, []);
+  // a still's slow push: 3.5% over its length, between pixels
+  const push = pushFilter(30, 90);
+  const px0 = ffexpr(/x0='([^']+)'/.exec(push)![1]);
+  assert.ok(Math.abs(px0(0) - (960 - 0.5 - 959.5 / (1 + 0.035 * 30 / 90))) < 1e-9 && /eval=frame$/.test(push));
+});
+
+test("a zoom's ease: the default is as long as the move is far, 0.4 from before the camera is read as the default, a given one is kept", async () => {
+  const p = proj(30);
+  await applyOps(p, [{ op: "zoom", point: [0.5, 0.5], scale: 1.5, force: true, from: 2, to: 8 }, { op: "zoom", point: [0.5, 0.5], scale: 1.5, force: true, from: 12, to: 18, ease: 0.6 }, { op: "zoom", point: [0.5, 0.5], scale: 1.3, at: 22 }]);
+  p.ops.push({ id: "z9", op: "zoom", from: { src: "A", t: 26 }, to: { src: "A", t: 29 }, scale: 1.5, center: [0.5, 0.5], ease: 0.4 });
+  const g = build(p, place(p), 1920, 1080);
+  assert.deepEqual(g.zooms.map((z) => z.ease), [null, 0.6, null, null]);
+  assert.deepEqual(p.ops.slice(0, 3).map((o) => [o.ease, o.eased]), [[0.969, undefined], [0.6, true], [0.74, undefined]]);
+  // (a zoom at a moment lasts its moves and a good second held)
+  const r = opRange(place(p), p.ops[2])!;
+  assert.ok(Math.abs(r[1] - r[0] - (2 * 0.74 + 1.2)) < 0.01, `${r}`);
+  const moves = g.camera.filter((s) => s.to).map((s) => Math.round((s.b - s.a) * 1000) / 1000);
+  // (the last follows the third within a second and a half: one glide between them, as long as it is far)
+  assert.deepEqual(moves, [0.969, 0.969, 0.6, 0.6, 0.74, 0.549, 0.969]);
+  // too short for its moves: said
+  const w = await applyOps(p, [{ op: "zoom", point: [0.5, 0.5], scale: 1.5, force: true, from: 9, to: 10 }]);
+  assert.match(w.warnings.join(" "), /too short for a calm move in and out \(1\.94 s\)/);
+});
+
+test("text and captions come and go eased: a rise and a slide frame by frame on an ease-out, pops with every leg eased, captions never on or off in one frame", async () => {
+  const { textEvents, popTags } = await import("../ass.ts");
+  assert.equal(popTags(78, 105, 380), "\\fscx78\\fscy78\\t(0,160,0.5,\\fscx105\\fscy105)\\t(160,266,1.7,\\fscx101.5\\fscy101.5)\\t(266,380,0.6,\\fscx100\\fscy100)");
+  // a title rises 3% of the frame: each frame a smaller step than the one before, to its place, fading in; no linear \move
+  const title = textEvents({ text: "Smooth moves", sub: "and soft landings", style: "title", start: 1, end: 4 }, 1920, 1080, 30).filter((e) => e.style === "Title");
+  assert.ok(title.every((e) => !/\\move/.test(e.text)));
+  const ys = title.map((e) => Number(/\\pos\([\d.]+,([\d.]+)\)/.exec(e.text)![1]));
+  assert.equal(title.length, 18);
+  assert.ok(Math.abs(ys[0] - ys.at(-1)! - 1080 * 0.03 * Math.pow(1 - 1 / 17, 3)) < 0.02 && ys.at(-1) === ys.at(-2));
+  for (let i = 2; i < ys.length; i++) assert.ok(ys[i - 1] - ys[i] <= ys[i - 2] - ys[i - 1] + 0.011, `step ${i} is larger than the one before`);
+  for (let i = 1; i < title.length; i++) assert.ok(Math.abs(title[i].start - title[i - 1].end) < 1e-9);
+  assert.match(title[0].text, /\\alpha&H[C-F][0-9A-F]&/);
+  assert.match(title.at(-1)!.text, /\\fad\(0,300\)/);
+  // a keyword pops a little past its size (5%), not 10
+  assert.match(textEvents({ text: "Now", style: "keyword", start: 1, end: 2.5 }, 1920, 1080, 30)[0].text, /\\fad\(90,180\)\\fscx78\\fscy78\\t\(0,160,0\.5,\\fscx105\\fscy105\)/);
 });

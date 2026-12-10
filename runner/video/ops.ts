@@ -6,6 +6,7 @@
 import { byPhrase, snapRange } from "./speech.ts";
 import path from "node:path";
 import { TEXT_LIMITS } from "./ass.ts";
+import { EASE_MIN, easeFor } from "./camera.ts";
 import { clock, fail, round3, secs } from "./media.ts";
 import { duration, nextId, opRange, place, removeRange, splitAt, tidy, toSource, type Op, type Project, type Seg, type Source } from "./project.ts";
 import { anchor, boxOf, ctxOf, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
@@ -190,9 +191,23 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
       // never crop the top of a head: a box near the top keeps the frame's top edge
       let cy = pt![1];
       if (box && box[1] < 0.15) cy = Math.max(cy, 0.5 / scale);
-      const ease = o.ease === undefined ? 0.4 : numIn(o.ease, 0, 2, "ease");
+      // how long the move in and the move out last: as long as they are far, unless given (0: a cut;
+      // under EASE_MIN a move of the whole picture is a jerk, not a move)
+      const inside = (v: number) => Math.max(0.5 / scale, Math.min(1 - 0.5 / scale, v));
+      const far = easeFor({ L: 0, cx: 0.5, cy: 0.5 }, { L: Math.log(scale), cx: inside(pt![0]), cy: inside(cy) });
+      let ease = o.ease === undefined || o.ease === null ? far : numIn(o.ease, 0, 2, "ease");
+      const given = o.ease !== undefined && o.ease !== null;
+      if (given && ease > 0 && ease < EASE_MIN) {
+        warn.push(`ease ${ease} s is a jerk: it is ${EASE_MIN} s (0 is a cut; leave ease out for a move as long as it is far, here ${far} s)`);
+        ease = EASE_MIN;
+      }
+      const moves = ease * 2;
+      // a zoom at a moment (no end given) lasts its moves and a good second held
+      if (ease > 0 && o.to === undefined && o.for === undefined && o.phrases === undefined && Math.abs(r[1] - r[0] - 2) < 1e-3) r[1] = Math.min(before, Math.max(r[1], r[0] + moves + 1.2));
+      if (ease > 0 && r[1] - r[0] < moves / 0.9) warn.push(`it lasts ${secs(r[1] - r[0])}: too short for a calm move in and out (${secs(moves)}), so they are hurried. Give it ${secs(moves + 1)} or more, or ease: 0 for a cut`);
       const id = nextId(p, "z");
       const zop: Op = { id, op: "zoom", ...anchored(c, r), scale: round3(scale), center: [round3(pt![0]), round3(cy)], ease };
+      if (given && ease > 0) zop.eased = true; // (given: kept as it is; else every move is as long as it is far, camera.ts)
       if (o.blur) zop.blur = true;
       if (o.force && scale > cap + 1e-6) zop.force = true; // (kept: a later set must not cap it again)
       if (o.follow) {
@@ -478,7 +493,11 @@ function opArgs(x: Op): any {
   const { id, op, from, to, src, srcT, as, center, ...rest } = x as any;
   void id; void op; void from; void to; void srcT;
   const out: any = { ...rest };
-  if (x.op === "zoom") out.point = center;
+  if (x.op === "zoom") {
+    out.point = center;
+    if (!out.eased) delete out.ease; // (the default's length, written for what reads it: not a wish)
+    delete out.eased;
+  }
   // (what was measured or followed is made again from the new fields)
   delete out.room;
   if (out.track) (delete out.track, (out.follow = true));

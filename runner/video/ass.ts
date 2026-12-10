@@ -117,6 +117,18 @@ export function shiftAnim(e: Ev, t0: number, t1 = Infinity): string {
 
 const R = (x: number) => Math.round(x * 10) / 10;
 
+/**
+ * A pop: from `from`% of its size past 100 to `over`% and back, in ms. Every leg is eased (\t's
+ * exponent: under 1 slows into its end, over 1 leaves its start slowly): quick out of nothing and
+ * slowing into the turn, leaving the turn slowly, then a soft landing. No leg is linear.
+ */
+export function popTags(from: number, over: number, ms: number): string {
+  const sc = (v: number) => `\\fscx${R(v)}\\fscy${R(v)}`;
+  const up = Math.round(ms * 0.42);
+  const mid = Math.round(ms * 0.7);
+  return `${sc(from)}\\t(0,${up},0.5,${sc(over)})\\t(${up},${mid},1.7,${sc(100 + (over - 100) * 0.3)})\\t(${mid},${ms},0.6,${sc(100)})`;
+}
+
 export type Callout = {
   id: string; // (seeds its hand-drawn unevenness: the same mark in every frame and every render)
   shape: "circle" | "box" | "arrow" | "underline" | "highlight" | "spotlight" | "check" | "cross" | "bracket";
@@ -339,7 +351,7 @@ function drawn(c: Callout, W: number, H: number, fps = 30): Ev[] {
     landed = frameT(K);
   } else {
     const fadeIn = anim === "fade" ? 220 : 120;
-    const pop = anim === "pop" ? `\\org(${Math.round(b.x + b.w / 2)},${Math.round(b.y + b.h / 2)})\\fscx85\\fscy85\\t(0,180,0.5,\\fscx100\\fscy100)` : "";
+    const pop = anim === "pop" ? `\\org(${Math.round(b.x + b.w / 2)},${Math.round(b.y + b.h / 2)})\\fscx85\\fscy85\\t(0,240,0.4,\\fscx100\\fscy100)` : "";
     pair(mark, c.start, c.end, 1, `\\fad(${fadeIn},${Math.round(exitT * 1000)})${pop}`, o);
   }
   if (c.label) {
@@ -408,7 +420,7 @@ const LW = { space: 0.21, narrow: 0.18, slim: 0.29, wide: 0.68, upper: 0.53, cjk
  * (cands: a point p of the stroke and the way d to go from it) by a short hand-drawn tie (tie: its
  * length, 0 for none), at the first place where it fits inside the safe margins, covers neither
  * the stroke nor what it marks, and lies on the plainest ground (the frame's busy cells, when
- * measured). It pops in once the stroke has landed: 90% → 103% → 100% in 220 ms.
+ * measured). It pops in once the stroke has landed: 88% → 103% → 100% in 300 ms, each leg eased.
  */
 function labelEvs(text: string, cands: [P, P][], stroke: P[], target: number[], W: number, H: number, c: Callout, start: number, tie: number): { evs: Ev[]; tie: [P, P] | null } {
   const m = metrics(W, H);
@@ -460,7 +472,7 @@ function labelEvs(text: string, cands: [P, P][], stroke: P[], target: number[], 
   const shape = tape(tw, th, rr);
   const end = Math.max(start + 0.3, c.end);
   const t0 = Math.min(start, end - 0.3);
-  const pop = `\\fad(60,180)\\fscx90\\fscy90\\t(0,130,\\fscx103\\fscy103)\\t(130,220,\\fscx100\\fscy100)`;
+  const pop = `\\fad(70,180)${popTags(88, 103, 300)}`;
   const pos = (dx: number, dy: number) => `\\an5\\pos(${R(x + dx)},${R(y + dy)})\\frz${tilt}`;
   return {
     tie: tied ? [q.q0, q.q1] : null,
@@ -510,8 +522,9 @@ export function balance(text: string, n: number, maxChars: number): string[] {
 }
 
 /**
- * Kinetic entrances (all eased, none linear): pop (scales past 100% and settles), rise (comes up
- * 3% of the frame while its letters close in), slide (in from the left, frame by frame, ease-out),
+ * Kinetic entrances (all eased, none linear): pop (scales a little past 100% and settles), rise
+ * (comes up 3% of the frame while its letters close in) and slide (in from the left), both frame
+ * by frame on an ease-out (libass moves only in straight time),
  * wipe (revealed left to right behind an accent bar, the lower-third look), words (word by word,
  * each flashing the accent as it lands), fade.
  */
@@ -530,20 +543,10 @@ export function textEvents(o: TextOp, W: number, H: number, fps = 30): Ev[] {
     const t0 = startAt;
     const pos = `\\an${an}\\pos(${R(x)},${R(y)})`;
     if (style !== "Label" && style !== "Key") extra += `\\blur${Math.round(5 * u)}`;
-    if (anim === "slide") {
-      const n = Math.max(1, Math.round(0.4 * fps));
-      const dx = Math.min(W, H) * 0.06;
-      for (let k = 0; k < n; k++) {
-        const e = 1 - Math.pow(1 - (k + 1) / n, 3);
-        const a = Math.round(255 * (1 - e));
-        out.push({ layer, start: t0 + k / fps, end: t0 + (k + 1) / fps, style, text: `{\\an${an}\\pos(${R(x - dx * (1 - e))},${R(y)})\\alpha&H${a.toString(16).padStart(2, "0").toUpperCase()}&${extra}${plate}}${body}` });
-      }
-      out.push({ layer, start: t0 + n / fps, end: o.end, style, text: `{${pos}\\fad(0,${Math.min(250, dur / 3) | 0})${extra}${plate}}${body}` });
-      return;
-    }
+    if (anim === "slide") return stepIn(layer, style, an, x, y, body, t0, 0.4, Math.min(W, H) * 0.06, 0, 0, `${extra}${plate}`, 250);
+    if (anim === "rise") return stepIn(layer, style, an, x, y, body, t0, 0.55, 0, H * 0.03, 14 * u, `${extra}${plate}`, 300);
     let tags = "";
-    if (anim === "pop") tags = `\\fad(90,${Math.min(180, dur / 3) | 0})\\fscx70\\fscy70\\t(0,140,0.7,\\fscx110\\fscy110)\\t(140,260,1.4,\\fscx100\\fscy100)`;
-    else if (anim === "rise") tags = `\\move(${R(x)},${R(y + H * 0.03)},${R(x)},${R(y)},0,450)\\fsp${Math.round(14 * u)}\\t(0,600,0.45,\\fsp0)${fade(300, 300)}`;
+    if (anim === "pop") tags = `\\fad(90,${Math.min(180, dur / 3) | 0})${popTags(78, 105, 380)}`;
     else if (anim === "wipe") {
       // a clip opening left to right, ease-out
       const w = W;
@@ -556,9 +559,22 @@ export function textEvents(o: TextOp, W: number, H: number, fps = 30): Ev[] {
       out.push({ layer, start: t0, end: o.end, style, text: `{${pos}\\fad(0,${Math.min(250, dur / 3) | 0})${extra}${plate}}${b}` });
       return;
     } else tags = fade(220, 250);
-    // (libass takes the first of \pos and \move: a moving entrance gives only its \move)
-    out.push({ layer, start: t0, end: o.end, style, text: `{${tags.includes("\\move(") ? `\\an${an}` : pos}${tags}${extra}${plate}}${body}` });
+    out.push({ layer, start: t0, end: o.end, style, text: `{${pos}${tags}${extra}${plate}}${body}` });
   };
+  /**
+   * An entrance that moves: from dx to the left and dy below (letters sp apart) to its place over
+   * secs, a frame at a time on an ease-out, fading in as it comes (libass's own move is linear: it
+   * would start and stop with a jerk); then held, fading out at its end.
+   */
+  function stepIn(layer: number, style: string, an: number, x: number, y: number, body: string, t0: number, secs: number, dx: number, dy: number, sp: number, extra: string, outMs: number): void {
+    const n = Math.max(1, Math.min(Math.round(secs * fps), Math.floor((o.end - t0) * fps) - 1));
+    for (let k = 0; k < n; k++) {
+      const e = 1 - Math.pow(1 - (k + 1) / n, 3);
+      const a = Math.round(255 * (1 - e));
+      out.push({ layer, start: t0 + k / fps, end: t0 + (k + 1) / fps, style, text: `{\\an${an}\\pos(${(x - dx * (1 - e)).toFixed(2)},${(y + dy * (1 - e)).toFixed(2)})\\alpha&H${a.toString(16).padStart(2, "0").toUpperCase()}&${sp ? `\\fsp${(sp * (1 - e)).toFixed(2)}` : ""}${extra}}${body}` });
+    }
+    out.push({ layer, start: t0 + n / fps, end: o.end, style, text: `{\\an${an}\\pos(${R(x)},${R(y)})\\fad(0,${Math.min(outMs, dur / 3) | 0})${extra}}${body}` });
+  }
   if (o.style === "title" || o.style === "end-card") {
     const max = vertical ? 16 : 26;
     const lines = balance(o.text, 3, max);
@@ -571,7 +587,7 @@ export function textEvents(o: TextOp, W: number, H: number, fps = 30): Ev[] {
       const half = Math.min(W, H) * 0.06;
       const rule = `m ${R(-half)} 0 l ${R(half)} 0 l ${R(half)} ${R(5 * u)} l ${R(-half)} ${R(5 * u)}`;
       out.push({ layer: 20, start: o.start + 0.2, end: o.end, style: "Shape", text: `{\\an5\\pos(${R(cx)},${R(subY - Math.min(W, H) * 0.035)})\\1c${accent}\\1a&H00&\\bord0\\shad0\\fscx0\\t(0,400,0.45,\\fscx100)${fade(0, 250)}\\p1}${rule}{\\p0}` });
-      out.push({ layer: 20, start: o.start + 0.3, end: o.end, style: "Sub", text: `{\\an5\\blur${Math.round(4 * u)}${fade(300, 250)}\\move(${R(cx)},${R(subY + 12 * u)},${R(cx)},${R(subY)},0,400)${plate}}${esc(o.sub)}` });
+      stepIn(20, "Sub", 5, cx, subY, esc(o.sub), o.start + 0.3, 0.45, 0, 12 * u, 0, `\\blur${Math.round(4 * u)}${plate}`, 250);
     }
   } else if (o.style === "lower-third") {
     // name over role at the bottom left, clear of the caption zone (captions move up); an accent

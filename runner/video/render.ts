@@ -8,17 +8,18 @@
 // part the same way, from the parts.
 
 import crypto from "node:crypto";
+import { cameraFilter, pushFilter } from "./camera.ts";
 import { trackExpr } from "./track.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { script } from "./ass.ts";
 import { fpsArg, pictureOf, proxyOf } from "./ingest.ts";
 import { ffmpeg, fail, round3 } from "./media.ts";
-import { build, type Graphics, type Layer, type Patch, type Zoom } from "./overlays.ts";
+import { build, type Graphics, type Layer, type Patch } from "./overlays.ts";
 import { dirOf, duration, place, type Placed, type Project, type Source } from "./project.ts";
 
 export const PART_SECONDS = 20;
-const VERSION = "v2"; // (in every part's hash: a change to how parts are made renders them all again)
+const VERSION = "v3"; // (in every part's hash: a change to how parts are made renders them all again)
 
 export type Preset = "auto" | "youtube" | "shorts" | "square" | "portrait-4x5" | "small" | "master";
 export const PRESETS: Preset[] = ["auto", "youtube", "shorts", "square", "portrait-4x5", "small", "master"];
@@ -165,17 +166,6 @@ function fitChain(inLabel: string, out: string, W: number, H: number, fit: strin
   );
 }
 
-/** The ease of a punch-in at time t (0 out, 1 in), as an ffmpeg expression; slot: its variables. */
-function easeExpr(z: Zoom, a: number, b: number, slot: number): string {
-  if (z.ease <= 0.001) return `between(t,${num(a)},${num(b)})`;
-  const e = Math.min(z.ease, (b - a) / 2);
-  // (written out, not kept in st() variables: an expression has ten of them, which five punch-ins in a part used up; the sixth read 0)
-  void slot;
-  const u = `clip((t-${num(a)})/${num(e)},0,1)`;
-  const v = `clip((t-${num(b - e)})/${num(e)},0,1)`;
-  return `(${u}*${u}*(3-2*${u})*(1-${v}*${v}*(3-2*${v})))`;
-}
-
 /** The highest punch-in a source takes before it goes soft (1.3× at the frame's own size, to 2× from twice as large). */
 export function zoomCap(srcShort: number, outShort: number) {
   return Math.max(1.3, Math.min(2, (1.3 * srcShort) / Math.max(1, outShort)));
@@ -228,9 +218,7 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
       // a still gets a slow 3–4% push-in so it isn't dead (over the whole segment: the piece's place in it)
       const segN = pc.seg.n;
       const k0 = pc.f0 - pc.seg.f0;
-      const push = pc.seg.push
-        ? `,scale=w='2*trunc(iw*(1+0.035*(${k0}+n)/${segN})/2)':h='2*trunc(ih*(1+0.035*(${k0}+n)/${segN})/2)':eval=frame,crop=${W}:${H}`
-        : "";
+      const push = pc.seg.push ? `,${pushFilter(k0, segN)}` : "";
       graph.push(`${fitChain(`[${idx}:v]`, `[pf${i}]`, W, H, fit, src.w / Math.max(1, src.h))};[pf${i}]format=yuv420p${push}${tail}${lab}`);
       ids.push(`img:${fileId(src.file)}:${fit}:${pc.seg.push ? `push${k0}/${segN}` : ""}`);
     } else {
@@ -279,31 +267,18 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
   // what takes the footage's place first (stabilized, repaired, frozen, a dissolve's outgoing clip)
   for (const l of g.layers.filter((x) => x.inPlace && within(x.a, x.b))) layer(l);
   for (const s of g.shades.filter((x) => within(x.a, x.b))) step(`${s.eq}:enable='between(t,${num(cl(rel(s.a)))},${num(cl(rel(s.b)))})'`, `shade:${s.eq}:${cl(rel(s.a))}:${cl(rel(s.b))}`);
-  const zs = g.zooms.filter((z) => within(z.a, z.b));
-  if (zs.length) {
-    const terms = zs.map((z, k) => ({ z, e: easeExpr(z, rel(z.a), rel(z.b), k) }));
-    // a zoom that follows: its centre moves with the track (keys near this part, in part time)
-    const centre = (z: Zoom, axis: "x" | "y") => {
-      if (!z.track?.length) return num((axis === "x" ? z.cx : z.cy) - 0.5);
-      const keys = z.track.filter((q) => q.t > t0 - 1 && q.t < t1 + 1).map((q) => ({ t: q.t - t0, v: (axis === "x" ? q.x : q.y) - 0.5 }));
-      const head = axis === "y" ? 0.5 / z.scale - 0.5 : -1; // (never above the frame's top)
-      return keys.length ? `max(${num(head)},${trackExpr(keys)})` : num((axis === "x" ? z.cx : z.cy) - 0.5);
-    };
-    // (a zoom wholly over the part, eased outside it, is the same as a constant: keyed by what the part sees)
-    const Z = `(1${terms.map((x) => `+${num(x.z.scale - 1)}*${x.e}`).join("")})`;
-    const cx = `(0.5${terms.map((x) => `+(${centre(x.z, "x")})*${x.e}`).join("")})`;
-    const cy = `(0.5${terms.map((x) => `+(${centre(x.z, "y")})*${x.e}`).join("")})`;
-    step(`scale=w='2*trunc(iw*${Z}/2)':h='2*trunc(ih*${Z}/2)':eval=frame:flags=bicubic,crop=${W}:${H}:x='clip(${cx}*iw-${W}/2,0,iw-${W})':y='clip(${cy}*ih-${H}/2,0,ih-${H})'`, `zoom:${JSON.stringify(zs.map((z) => [z.scale, z.cx, z.cy, z.ease, rel(z.a), rel(z.b), z.track ? centre(z, "x") + centre(z, "y") : ""]))}`);
-    // motion blur while a punch-in moves fastest (the middle of each ease): a light blend of the
-    // frames each side, the current one weighted most, so it reads as a camera move, not a ghost.
-    // (tmix holds back the last frame: the stream gets two clones at its end, cut by -frames)
-    const moving = zs.filter((z) => z.blur && z.ease > 0.05).map((z) => {
-      const e = Math.min(z.ease, (z.b - z.a) / 2);
-      const A = rel(z.a);
-      const B = rel(z.b);
-      return `between(t,${num(A + 0.2 * e)},${num(A + 0.8 * e)})+between(t,${num(B - 0.8 * e)},${num(B - 0.2 * e)})`;
-    });
-    if (moving.length) step(`tpad=stop=2:stop_mode=clone,tmix=frames=3:weights='1 4 1':enable='${moving.join("+")}'`, `zblur2:${moving.join("+")}`);
+  // the camera: the punch-ins and crops as one path of the picture's window, this part's stretch of it
+  const cam = cameraFilter(g.camera, W, H, F, Fa, t0, t1);
+  if (cam && !cam.blur.length) step(cam.filter, `camera:${cam.filter}`);
+  else if (cam) {
+    // motion blur (a zoom's `blur`), for the frames of its moves: the window where it was a part
+    // of a frame before and after too, the three mixed, the frame's own moment weighted most. It
+    // blurs what the move itself moves and nothing else, most where the move is fastest
+    const k = graph.length;
+    const on = cam.moving.map(([a, b]) => `between(n,${a},${b})`).join("+");
+    graph.push(`${cur}split=3[cm${k}a][cm${k}b][cm${k}c];[cm${k}a]${cam.filter}[cm${k}d];[cm${k}b]${cam.blur[0]}[cm${k}e];[cm${k}c]${cam.blur[1]}[cm${k}f];[cm${k}d][cm${k}e][cm${k}f]mix=inputs=3:weights='2 1 1':enable='${on}'[s${k}]`);
+    ids.push(`camera-blur:${cam.filter}`);
+    cur = `[s${k}]`;
   }
   for (const pt of g.patches.filter((x) => within(x.a, x.b))) patch(pt);
   for (const l of g.layers.filter((x) => !x.inPlace && within(x.a, x.b))) layer(l);
@@ -358,7 +333,7 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
     const alpha = l.opacity < 1 ? `,colorchannelmixer=aa=${num(l.opacity)}` : "";
     const pushN = Math.max(1, Math.round((l.b - l.a) * F));
     const k0 = Math.max(0, Math.round((t0 - l.a) * F));
-    const push = l.push ? `,scale=w='2*trunc(iw*(1+0.035*(${k0}+n)/${pushN})/2)':h='2*trunc(ih*(1+0.035*(${k0}+n)/${pushN})/2)':eval=frame,crop=${bw}:${bh}` : "";
+    const push = l.push ? `,${pushFilter(k0, pushN)}` : "";
     let chain: string;
     const fadeOut = l.fadeOut ? `,tpad=stop_mode=clone:stop_duration=${num(dur + 0.2)},fade=t=out:st=0:d=${num(l.b - l.a)}:alpha=1` : "";
     if (l.inPlace) {
@@ -441,6 +416,17 @@ export const paths = (p: Project) => {
   return { d, parts: path.join(d, "parts"), rparts: path.join(d, "rparts"), out: path.join(d, "out"), tmp: path.join(d, "tmp"), look: path.join(d, "look") };
 };
 
+/**
+ * A long filter graph goes to ffmpeg in a file: one argument holds 128 KB at most, and a part of
+ * followed zooms and patches (a track's keys in every expression) can come near it.
+ */
+function graphFile(args: string[], file: string): string[] {
+  const i = args.indexOf("-filter_complex");
+  if (i < 0 || args[i + 1].length < 60000) return args;
+  fs.writeFileSync(file, args[i + 1]);
+  return [...args.slice(0, i), "-/filter_complex", file, ...args.slice(i + 2)];
+}
+
 /** Renders one part to a file (twice for a two-pass size), unless it is cached. */
 /** An MP4 track timescale the frame rate divides exactly (so parts join by stream copy with no drift). */
 export function timescale(fps: number): number {
@@ -457,7 +443,8 @@ export async function renderPart(c: Compiled, e: Enc, out: string, tmpDir: strin
   const ass = path.join(tmpDir, `${c.key}.ass`);
   const scripts = writeScripts(c, ass);
   for (const m of c.masks) if (!fs.existsSync(m.file)) await makeMask(m);
-  const args = withScripts(c.args, ass);
+  const graph = path.join(tmpDir, `${c.key}.graph`);
+  const args = graphFile(withScripts(c.args, ass), graph);
   const part = `${out}.${process.pid}.part.mp4`;
   try {
     if (e.twoPass) {
@@ -469,7 +456,7 @@ export async function renderPart(c: Compiled, e: Enc, out: string, tmpDir: strin
     fs.renameSync(part, out);
   } finally {
     fs.rmSync(part, { force: true });
-    for (const f of scripts) fs.rmSync(f, { force: true });
+    for (const f of [...scripts, graph]) fs.rmSync(f, { force: true });
   }
   return true;
 }
@@ -490,10 +477,11 @@ export async function renderPartFrame(c: Compiled, out: string, tmpDir: string):
   const ass = path.join(tmpDir, `${c.key}-${process.pid}.ass`);
   const scripts = writeScripts(c, ass);
   for (const m of c.masks) if (!fs.existsSync(m.file)) await makeMask(m);
-  const args = withScripts(c.args, ass);
+  const graph = path.join(tmpDir, `${c.key}-${process.pid}.graph`);
+  const args = graphFile(withScripts(c.args, ass), graph);
   try {
     await ffmpeg([...args, "-update", "1", out], "drawing a frame");
   } finally {
-    for (const f of scripts) fs.rmSync(f, { force: true });
+    for (const f of [...scripts, graph]) fs.rmSync(f, { force: true });
   }
 }
