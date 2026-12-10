@@ -562,17 +562,65 @@ Answer: 201 `{"sha", "name", "mime", "size"}`, and `preview` for a document (sec
 
 | Limit | Server answer |
 |---|---|
-| 20 MB per file | 413 `file too large (max 20 MB)` |
+| 20 MB per file in this one request (larger files: the chunked upload below) | 413 `file too large (max 20 MB)` |
 | Empty file | 400 `the file is empty` |
 | 10 files per message | 400 `too many attachments (max 10)` |
-| 50 MB per message | 400 `attachments too large together (max 50 MB)` |
+| The server's `max_message` per message (8 GB by default; 50 MB before chunked uploads) | 400 `attachments too large together (max 8 GB)` |
 | A ref not uploaded to this chat | 400 `attachment NAME was not uploaded to this chat` |
 
 When sending, the server takes only `sha` and `name` from each ref; type and size come from the stored file. An upload never sent is forgotten after 24 hours. `DELETE /threads/{id}/attachments/{sha}` removes an unsent upload at once (`sha` is 64 lower-case hex digits).
 
 The desktop uploads with a 10 min timeout and reports progress from the upload's sent/total bytes.
 
-<!-- source: internal/api/api.go:445-476; internal/core/attachments.go:25-154; Sh1d0w/switchboard:src/backend.cpp:986-1042 -->
+<!-- source: internal/api/api.go:445-476; internal/core/attachments.go (UploadAttachment, resolveAttachments); Sh1d0w/switchboard:src/backend.cpp:986-1042 -->
+
+#### Large files: chunked, resumable uploads
+
+A server with this feature answers `GET /api/v1/uploads/limits`; one without it answers 404, and the app then takes 20 MB a file, 50 MB a message and 10 files, the single request only, and says over the limit "This server takes files up to 20 MB. Update the server to send larger ones." Ask with `/whoami`, and again after a reconnect. No API level marks the feature: the probe does.
+
+```
+GET /api/v1/uploads/limits
+→ 200 {"max_file": 4294967296, "max_message": 8589934592, "max_files": 10, "chunk": 8388608}
+```
+
+Files up to 20 MB use the single request above; larger ones, up to `max_file`, go in chunks:
+
+| Call | Body | Answer |
+|---|---|---|
+| `POST /api/v1/threads/{id}/uploads` | `{"name": "raw.mp4", "size": 1288490188}` | 201 `{"id": "up_<32 hex>", "name", "size", "offset": 0, "chunk": 8388608}` (the name cleaned as for the single request) |
+| `PATCH /api/v1/uploads/{id}?offset=<n>` | the raw bytes from `n` (`application/octet-stream`), at most 32 MB; send `chunk` bytes | 200 `{"offset": <new offset>}` |
+| `GET /api/v1/uploads/{id}` | | 200 `{"id", "name", "size", "offset"}`: where to go on from |
+| `POST /api/v1/uploads/{id}/complete` | | 201 the same attachment as the single request (`sha`, `name`, `mime`, `size`, `w`/`h` for a picture, `preview` for a document); the same again when repeated |
+| `DELETE /api/v1/uploads/{id}` | | 204, also for an unknown id: the part file and the record go |
+
+Errors are `{"error": "<sentence>"}`; a 409 that names an offset also carries `"offset": <n>`. What each status means, and what the app does:
+
+| Call | Status | Meaning | The app |
+|---|---|---|---|
+| create | 400 | no name, or `size` under 1 | gives up |
+| | 404 | unknown chat | gives up |
+| | 413 | `file too large (max 4 GB)` (the server's `max_file`) | gives up: "Too large (max 4 GB)" |
+| | 429 | `too many uploads in progress` (10 unfinished in the chat) | gives up (or waits for one to finish) |
+| | 507 | `not enough disk space on the server`: the volume would keep under 5 GB free after twice this file and what the other unfinished uploads and the files streaming in from agents will still take | gives up: "Not enough disk space on the server" |
+| PATCH | 400 | `offset` missing or not a number | gives up (a client bug) |
+| | 404 | unknown, swept or cancelled id (also when the cancel arrives while the chunk is written) | starts again with a new id, once |
+| | 409 | `offset mismatch`, or `another request is writing this upload`; both with `offset` | goes on from the server's `offset` (for the second, after a moment) |
+| | 413 | the chunk passes the file's size, or is over 32 MB | gives up (a client bug) |
+| | 507 | `not enough disk space on the server`: the volume filled since the upload began | **gives up, as on create; never retried as a 5xx.** Cancels the upload (`DELETE`) and shows the message |
+| | 503 | `the upload stalled`: no bytes for 120 seconds, and the server cut the connection | as any other 5xx (below) |
+| | 500 | the server failed (disk, database) | as any other 5xx |
+| `GET` | 404 | unknown or forgotten | starts again with a new id, once |
+| complete | 404 | unknown upload, or its chat was deleted | gives up |
+| | 409 | `upload incomplete` with `offset`, or `another request is writing this upload` (a complete still running) | sends the rest / waits and asks again |
+| | 500 | the server failed; the upload is kept | calls complete again |
+
+**The rule:** 507 is always final; any other 5xx, a dropped connection or a timeout resumes: wait (1, 2, 5, 10 s, then every 30 s, showing "Waiting for the connection…"), `GET /uploads/{id}`, and go on from its `offset`; a 4xx other than 409 is final; a 404 on `PATCH` or `GET` starts again from 0 with a new id, once.
+
+**The client:** create, then `PATCH` `chunk`-sized pieces read from the file (never the whole file in memory), then complete; progress is `offset / size`. Complete hashes the whole file before it answers (a few seconds for 4 GB): give it a 120 s timeout and show "Finishing…". Cancel (the chip's ×) aborts the request in flight and sends `DELETE`. Both apps upload one file at a time; the others wait ("Waiting"). The chip reads "Uploading… 34% · 412 MB of 1.2 GB · about 2 min left" (the time left after 5 s of transfer, from a 10 s average); sizes have GB with one decimal. An upload isn't kept across an app restart; the server forgets an unfinished one after 24 hours untouched, and any with its chat. Android runs uploads over 20 MB in a foreground service (a progress notification "Uploading NAME · 34%" with Cancel), so they go on when the app is in the background.
+
+The limits are server settings (`GET`/`PUT /api/v1/settings/uploads` `{"max_file", "max_message"}` in bytes; `swbctl uploads set --max-file 8GB`): each at least 20 MB and at most 1 PB (else 400), and `max_message` at least `max_file`. An app shows them only through `/uploads/limits`.
+
+<!-- source: internal/api/uploads.go; internal/core/chunkupload.go; internal/core/blobstream.go (UploadRefusal, claimRoom, IdleBody); internal/store/bigfiles.go (PendingUpload); Sh1d0w/switchboard:src/backend.cpp (loadUploadLimits, olderServerLimits); Sh1d0w/switchboard:src/AttachmentStrip.qml; switchboard-android app/src/main/java/app/switchboard/chat/Uploads.kt -->
 
 ### Blobs
 
@@ -1030,12 +1078,12 @@ Each chat keeps its own list of files waiting to go with the next message. Files
 | 10 files already | Toast "Up to 10 files a message", not added |
 | The same local file twice | Ignored |
 | A folder | Added in error: "Folders can't be attached" |
-| Over 20 MB | Added in error: "Too large (max 20 MB)" |
+| Over the server's `max_file` (4 GB by default) | Added in error: "Too large (max 4 GB)"; on a server without chunked uploads, over 20 MB: "This server takes files up to 20 MB. Update the server to send larger ones." |
 | 0 bytes | Added in error: "The file is empty" |
 
 States of a file:
 
-- **Uploading**: a picture shows a dark veil with a white ring filling with progress; another file shows a card with a thin bar and "Uploading… N%".
+- **Uploading**: a picture shows a dark veil with a white ring filling with progress; another file shows a card with a thin bar and "Uploading… N%" (a chunked upload: "Uploading… 34% · 412 MB of 1.2 GB · about 2 min left", "Waiting for the connection…", "Finishing…", "Waiting" for its turn; see "Large files" in section 3).
 - **Uploaded**: has a `sha`.
 - **Failed**: a red border and alert icon (picture) or red card with the error (client check or the server's message, or "The upload timed out."). The remove button stays visible.
 
@@ -1099,6 +1147,88 @@ The agent reads the part with that command (switchboard-core: `runner/bin/sbdoc`
 
 <!-- source: internal/core/previews.go; internal/store/previews.go; internal/core/helperwork.go (showMedia); internal/core/attachments.go (UploadAttachment, resolveAttachments, AttachmentPath); internal/core/prompts/common.md (Attach); internal/core/prompts/orchestrator.md (8. Report); internal/core/skills/documents.md -->
 
+### Videos and review notes
+
+An agent's edited video is an artifact of kind `video` (ART-015); the user reviews it in a viewer and sends notes back as one message (ART-016). The server has no model for notes: they are kept on the device until sent, and sent as an ordinary message with a small attached file. No event or API level is new: the card comes from the `artifact` event and row as for any artifact, and "Version N is ready" from the same event (`kind` `video`, `action` `updated`).
+
+**The manifest.** `GET /artifacts/{id}[?version=N]` answers as for any artifact; `content` is JSON (`sbvideo` 1), written and checked by the server (only `switchboard_video deliver` writes one: `PUT /artifacts/{id}` on a video answers 409 `a video is changed with switchboard_video deliver`; the app has no Edit for it). The keys a client reads:
+
+| Key | What it is |
+|---|---|
+| `sbvideo` | 1. Show anything else as an unknown kind |
+| `duration`, `width`, `height`, `fps` | Seconds (above 0), the file's size in pixels, frames a second. Frame k is at k / `fps` in the file and the review copy alike |
+| `file` | `{sha, name, mime, size}`: the full-quality MP4 (`video/mp4`), the Download. `null` with `"file_removed": true` on every version but the newest: say "Full-quality file no longer kept" and offer the review copy instead |
+| `review` | `{sha, size, width, height}`: the copy the app plays: H.264 + AAC in MP4, the file's frame rate and frame count, a keyframe at least every 0.5 s, 720p (540p past 20 minutes) |
+| `poster` | `{sha, w, h, at}`: a JPEG for the card and the stage while the review copy loads (`at`: its time) |
+| `captions` | `[{sha, name, lang?}]`: `.srt` files (`text/plain`), at most 20; Download offers each ("Captions, es (.srt)" when there are several) |
+| `chapters` | `[{t, title}]`, at most 200 |
+| `summary` | The agent's sentence or two (at most 2000 characters) |
+| `from_notes` | `{version, count}`: this version answers that many notes sent on that version |
+| `changes` | `[{n, status, at, text}]`, at most 100: one line per note, `status` `done` \| `partly` \| `skipped` (shown with `check`, `circle-alert`, `x`), `at` a time in this version or `null`, `text` at most 500 characters: the "What changed in version N" list |
+| `checks` | `[{name, ok, text}]`: the render's checks, as the agent left them |
+| `project` | The tool's project name (not shown) |
+
+Unknown keys are dropped by the server; ignore any you find. Show every string as plain text (never Markdown or HTML, no links but `artifact:`).
+
+**Playing.** Fetch the review copy with `GET /api/v1/blobs/{sha}` into the download cache, streamed, with progress ("Loading the preview · 12 MB of 40 MB") and `Range` to resume after a drop, and play the local file: never hand the server's URL to a media player (it would bypass the guarded network manager, section 1). A cached copy is reused (the cache's 14 days). The poster loads the same way. Older apps that don't know the kind show the JSON as text.
+
+**The card** (in place of the artifact row, for kind `video`): the poster with a play disc and the duration, the title, and "Video · version N · new" or "· updated", with " · N changes not sent" when drafts wait for this video; a click or Enter opens the viewer, nothing plays inline. A deleted video's card says so and offers nothing to open (no Open, no hover), also when the app learns it from a 404.
+
+**Versions.** Switching version keeps the playhead's time (clamped), paused. A version older than the newest shows "Viewing an older version, newest is vN" and takes no new notes ("Notes go on the newest version"), but notes queued on it before the newer version came can still be sent ("These notes are on version N; the agent will match them to the newest."). A newer version arriving while the viewer is open shows a banner "Version N is ready" with **Show**; nothing switches by itself.
+
+**A note** is a moment, an optional mark and the user's words. Marks show *where*, never a shape to draw: a **point** (one spot) or an **area** (a rectangle); a **range** is the note's `to`. Drafts are kept on the device per artifact and version, written on every change, and survive a restart; sent groups are kept read-only ("Sent · N changes"). Drafts from before format 2 named a shape: read a `box` or `circle` as the area of its `box`, an `arrow` as the point of its `tip`, a `point` as its point.
+
+**Sending** (`client_id` `vr-<random>`, the same for retries of the same text):
+
+1. Upload the notes file with the single request: `POST /api/v1/threads/{to}/attachments?name=review-<id>-v<N>.sbnotes.json`, where `<id>` is the artifact id without `ar_`, letters and digits only, its first 8 (`ar_a7f3c210d4` → `review-a7f3c210-v3.sbnotes.json`). At most 256 KB.
+2. `POST /api/v1/threads/{to}/messages` with `text`, `grant: {push: false, pr: false}`, `attachments: [{sha, name}]`, the notes' `@` mentions merged (each once, at most 10) as `mentions`, and `client_id`.
+
+`{to}` is the chat that made the video (the artifact's `thread_id`) when it exists and isn't archived, else the chat open in the app when it's in the same project; with neither, Send is disabled. The button reads "Send N changes to TITLE" ("Send 1 change to …"); text typed but not added is added first. A failure keeps the notes ("Couldn't send. Your changes are kept.").
+
+**The file**, format 2 (`sbnotes` 2), keys in this order, no spaces, numbers with at most three decimals and no trailing zeros:
+
+- `artifact`, `version`, `title`, `duration`, `width`, `height`, `fps`: the version reviewed, from its manifest.
+- `notes`, in list order, numbered 1… (at most 50): `n`; `at` and `to` in seconds, each put on the frame grid (`round(t × fps) / fps`), then to milliseconds, clamped to 0..`duration`; `to` only for a range and after `at`, else `null`; `mark` `"point"`, `"area"` or `null`; `area` `[x, y, w, h]` and `point` `[x, y]` as fractions of the frame to three decimals (x and y clamped to 0–1, w to 0–(1 − x), h to 0–(1 − y)), the one not used `null`; `text` trimmed, line breaks as `\n`, at most 2000 characters.
+
+**The message text**:
+
+- `Review of [TITLE](artifact:ID) vN: K changes` (`1 change`), the title written as for a `#` reference (section 4, "# artifact references in the composer"), then a blank line.
+- Each note: `N. At CLOCK` or `N. From CLOCK to CLOCK`; then, with a mark, `, ` and its words; then `:`. Its text follows, each line indented by the width of `N. ` (an empty line stays empty).
+- CLOCK: `m:ss.t` under an hour (tenths, half up: 5.033 → `0:05.0`, 62.367 → `1:02.4`), `h:mm:ss` from an hour.
+- An area: `the user marked an area L–R% from the left, T–B% from the top`, L = x, R = x + w (at most 1), T = y, B = y + h, each in whole percents from the thousandths, half up. A point: `the user pointed at X% from the left, Y% from the top`. The dash is an en dash (U+2013).
+- A blank line, then the two closing lines exactly as below (the second names the file).
+
+The shared fixture, byte for byte (`docs/site/reference/fixtures/video-notes.sbnotes.json` and `video-notes.txt`; both apps keep a copy in their tests: `Sh1d0w/switchboard:tests/video-notes/`, `switchboard-android core/src/test/resources/video-notes/`; a change here is copied there by hand). The file (one line, no newline at the end):
+
+```json
+{"sbnotes":2,"artifact":"ar_a7f3c210d4","version":3,"title":"Thank you, Wikimedia India","duration":84.633,"width":1920,"height":1080,"fps":30,"notes":[{"n":1,"at":19.6,"to":null,"mark":"area","area":[0.819,0.044,0.152,0.106],"point":null,"text":"Circle this button when I say \"deploy button\""},{"n":2,"at":38,"to":53,"mark":null,"area":null,"point":null,"text":"Add the pricing slide here, keep me in the corner"},{"n":3,"at":34.6,"to":null,"mark":"point","area":null,"point":[0.61,0.4],"text":"Arrow to the status pill when it turns green"},{"n":4,"at":5.033,"to":null,"mark":"area","area":[0.05,0.72,0.4,0.12],"point":null,"text":"The caption says Mehdad, it's Mehrdad.\nSame at 1:02."},{"n":5,"at":61.5,"to":62.367,"mark":"point","area":null,"point":[0.5,0.333],"text":"Blur the café's sign here"}]}
+```
+
+The message (no newline at the end):
+
+```text
+Review of [Thank you, Wikimedia India](artifact:ar_a7f3c210d4) v3: 5 changes
+
+1. At 0:19.6, the user marked an area 82–97% from the left, 4–15% from the top:
+   Circle this button when I say "deploy button"
+2. From 0:38.0 to 0:53.0:
+   Add the pricing slide here, keep me in the corner
+3. At 0:34.6, the user pointed at 61% from the left, 40% from the top:
+   Arrow to the status pill when it turns green
+4. At 0:05.0, the user marked an area 5–45% from the left, 72–84% from the top:
+   The caption says Mehdad, it's Mehrdad.
+   Same at 1:02.
+5. From 1:01.5 to 1:02.4, the user pointed at 50% from the left, 33% from the top:
+   Blur the café's sign here
+
+Marks show where; each note's words say what to do. A change starts at its note's moment (or covers its range) unless the words say otherwise.
+The notes are in the attached review-a7f3c210-v3.sbnotes.json: switchboard_video with action "notes" reads it and shows each frame.
+```
+
+**In the transcript**, the message shows as its text, and its `.sbnotes.json` attachment as a chip "N changes · version N" that opens the viewer at that version (an app that doesn't know it shows a file chip). The agent reads the file with `switchboard_video` `notes` (switchboard-core: `runner/video/notes.ts`, which also accepts format 1).
+
+<!-- source: internal/core/video.go (VideoManifest, ParseVideoManifest, retire); internal/store/bigfiles.go (ErrVideoKind); runner/video/notes.ts; Sh1d0w/switchboard:src/videoreview.cpp; Sh1d0w/switchboard:src/VideoViewer.qml; Sh1d0w/switchboard:src/VideoCard.qml; Sh1d0w/switchboard:src/VideoDownloadMenu.qml; switchboard-android core/src/main/java/app/switchboard/core/chat/VideoNotes.kt; switchboard-android feature/artifacts/VideoViewer.kt -->
+
 ### Artifact links
 
 Agents cite artifacts as markdown links: `[Title](artifact:ar_0123456789)`. A link matches `^artifact:(?://)?(ar_[0-9a-f]{10})/?$`, case-insensitive (the id is lower-cased). Anything else starting with `artifact:` toasts "Not an artifact link: …". A valid link opens the artifact (`GET /artifacts/{id}`):
@@ -1124,7 +1254,7 @@ Check every line: ids like `^[A-Z]([0-9]{1,3})?$`, a label as one line cut to 80
 
 ### Reading and editing artifacts
 
-Kinds: `markdown`, `plan` (rendered as markdown), `code` (monospace source), `html`, `mermaid` (rendered in the sandbox, with a **source** toggle).
+Kinds: `markdown`, `plan` (rendered as markdown), `code` (monospace source), `html`, `mermaid` (rendered in the sandbox, with a **source** toggle), `video` (its own viewer, section 4, "Videos and review notes"; never edited: `PUT` answers 409).
 
 - The header: title, "kind · edited by you / CHAT", **older** and **newer** version arrows, "vN" or "vN / latest".
 - **latest** never goes backwards: it is the highest version seen from opens, list reloads and saves (lists and opens can arrive in any order). Viewing an older version shows a bar "Viewing an older version — newest is vN"; tap returns to the latest.

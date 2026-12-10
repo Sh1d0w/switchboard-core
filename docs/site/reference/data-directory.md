@@ -68,6 +68,7 @@ On start, both directories must be real directories owned by the user running Sw
 ├── git-home/                          empty home for git reaching repositories (none of yours)
 ├── known_hosts                        SSH host keys of repository hosts, trusted on first use
 ├── tmp/                               scratch space for git bundles, emptied on start
+│   └── uploads/                       chunked uploads under way, kept across a restart
 └── update/                            the uploaded swbctl during a server update
 ```
 
@@ -98,7 +99,8 @@ On start, both directories must be real directories owned by the user running Sw
 | `threads/<id>/cfg/` | The agent's config (`opencode.json`, `AGENTS.md`), the start hook (`start.sh`), a one-off notice (`set-aside`), `mounts.json` (the config paths the runner checks before it starts OpenCode), and `shadow/`: an empty config folder, an empty `{}` JSON file and an empty file. | Control plane | No: mounted read-only at `/sb/cfg` and `/home/sb/.config/opencode`; the `shadow/` stand-ins are mounted read-only over `/work/opencode.json`, `/work/opencode.jsonc`, `/work/.opencode`, `/work/AGENTS.md`, `/work/CLAUDE.md`, `/work/CONTEXT.md` and the home paths above | No, written on every start |
 | `build/<id>/` | The generated `bootstrap.sh` and `Dockerfile` of the project's last image build. | Control plane | No | No |
 | `registry/` | The image registry: the base image (`sb/base`) and each project's image (`sb/p-<project id>`), compressed, which machines pull. It keeps each repository's current image, and the previous one for an hour after it's replaced; the hourly sweep removes the rest (older builds, deleted projects). About 0.7 GB for the base plus each project's own layer. | Control plane (pushed from its own Docker) | No (never mounted) | No, pushed again when a machine next needs an image |
-| `tmp/` | Bundles and staging folders while repositories are synced, imported or mirrored. Emptied when the server starts. | Control plane | No | No |
+| `tmp/` | Bundles and staging folders while repositories are synced, imported or mirrored. Emptied when the server starts, except `tmp/uploads/`. | Control plane | No | No |
+| `tmp/uploads/` | Chunked uploads under way, one `up_<32 hex>.part` each, which resume after a restart (one untouched for 24 hours goes with its record; a part file without a record goes at start-up and on the sweep), and files streaming in before they become blobs (`in-…`, `out-…` from agents' containers; gone at start-up, or after an hour without a write). | Control plane | No | No |
 | `update/` | The `swbctl` (and `swbctl.sig`) a client uploads for a server update, one upload at a time. Removed when the update finishes, installed or not, and cleared when the server starts. | Control plane | No | No |
 | `searxng/settings.yml` | The built-in SearXNG's settings, rendered from the template (with its secret key) when the container starts. Mode `0600`. | Control plane | No (read-only mount in the SearXNG container, never in chats) | No, written again |
 | `searxng/settings.template.yml` | Optional: your copy of `internal/core/searxng/settings.yml`, used instead of the built-in template. | You | No | Yes, if you made one |

@@ -487,9 +487,16 @@ Apart from the idle stop, which has a `swbctl serve` flag, you can't change thes
 
 | What | Value | Source |
 |---|---|---|
-| Size of one file | 20 MB | `internal/core/attachments.go:32` |
-| Files per message | 10 | `internal/core/attachments.go:33` |
-| Total per message | 50 MB | `internal/core/attachments.go:34` |
+| Size of one file sent in one request | 20 MB (larger ones go in chunks) | `internal/core/attachments.go` (`MaxAttachmentSize`) |
+| Size of one file (`uploads.max_file`) | 4 GB; at least 20 MB, at most 1 PB; `swbctl uploads set --max-file` or `PUT /api/v1/settings/uploads` | `internal/core/chunkupload.go` |
+| Files per message | 10 | `internal/core/attachments.go` (`MaxAttachments`) |
+| Total per message (`uploads.max_message`) | 8 GB; at least the size of one file; `swbctl uploads set --max-message` | `internal/core/chunkupload.go` |
+| A chunk | 8 MB from the apps, at most 32 MB a request | `internal/core/chunkupload.go` (`UploadChunk`, `MaxChunkRequest`) |
+| Unfinished chunked uploads | 10 a chat; forgotten after 24 hours untouched | `internal/core/chunkupload.go` (`maxOpenUploads`, `pendingUploadAge`) |
+| Free disk an upload must leave | 5 GB, after twice the file and what other uploads will still take | `internal/core/blobstream.go` (`claimRoom`) |
+| A chunk that sends nothing for | 2 minutes is cut off (`503`) | `internal/core/chunkupload.go` (`uploadIdle`) |
+| Files an agent streamed out, not yet named by a call | kept an hour; at most 3 × the file limit a chat, oldest first | `internal/core/blobstream.go` (`heldBlobGrace`) |
+| A video's full-quality file | kept for the newest version only; every version keeps its preview copy, poster and captions | `internal/core/video.go` |
 | Images shown to a vision model | 4 in each batch of messages the agent receives, each up to 3,500 KB and 8,000 pixels a side; the rest are files to read | `internal/core/attachments.go:37-41`, `internal/core/attachments.go:245-254` |
 | File name length | 200 bytes | `internal/core/attachments.go:43` |
 | Where agents find attachments | `/work/.attachments` | `internal/core/attachments.go:35` |

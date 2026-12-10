@@ -363,10 +363,25 @@ A new comment (`POST …/comments`, or each of `comments` in `POST …/review`) 
 | --- | --- | --- |
 | `POST` | `/api/v1/threads/{id}/attachments` | Upload a file to send with a message |
 | `DELETE` | `/api/v1/threads/{id}/attachments/{sha}` | Remove an uploaded file you didn't send |
+| `GET` | `/api/v1/uploads/limits` | What the server takes: `{max_file, max_message, max_files, chunk}` in bytes (404 on a server older than chunked uploads) |
+| `POST` | `/api/v1/threads/{id}/uploads` | Start a chunked upload: `{"name", "size"}` → `201 {id, name, size, offset, chunk}` |
+| `PATCH` | `/api/v1/uploads/{id}?offset=` | Send the next bytes (raw body, at most 32 MB) → `{offset}` |
+| `GET` | `/api/v1/uploads/{id}` | Where an upload stands, to resume it: `{id, name, size, offset}` |
+| `POST` | `/api/v1/uploads/{id}/complete` | Finish it: `201` with the same answer as the single upload |
+| `DELETE` | `/api/v1/uploads/{id}` | Cancel it (`204`, also for an unknown id) |
+| `GET`, `PUT` | `/api/v1/settings/uploads` | The upload limits; `PUT {"max_file", "max_message"}` in bytes, each at least 20 MB and at most 1 PB, `max_message` at least `max_file` |
 
 Upload the raw bytes as the request body, with the file's name in `?name=`. The type is sniffed from the bytes. It answers `201` with `{sha, name, mime, size}`: put that in the message's `attachments`. A PDF, Word or PowerPoint file also has `preview` (its preview is made from now on; see the `attachment_preview` event). Then send the message.
 
-Limits: 20 MB per file (a bigger upload gets `413`), 10 files and 50 MB per message. Files uploaded and never sent are removed later on their own.
+Limits: 20 MB per file in one request (a bigger one gets `413`), 10 files per message, and the server's `max_message` for all of them together (8 GB by default). Files uploaded and never sent are removed later on their own.
+
+A larger file, up to the server's `max_file` (4 GB by default), goes in chunks: start the upload, `PATCH` it piece by piece at the offset the server gives, and complete it; after a dropped connection or a restart, `GET` it and go on from its `offset`. Every status and what a client does on it: [client contract, "Large files: chunked, resumable uploads"](client-contract.md#large-files-chunked-resumable-uploads). An upload untouched for 24 hours is forgotten.
+
+```sh
+id=$(curl -s -X POST "$SB/api/v1/threads/<thread id>/uploads" -d '{"name":"raw.mp4","size":1288490188}' | jq -r .id)
+curl -s -X PATCH "$SB/api/v1/uploads/$id?offset=0" --data-binary @part-0   # 8 MB pieces, then the next offset
+curl -s -X POST "$SB/api/v1/uploads/$id/complete"
+```
 
 ```sh
 curl -s -X POST "$SB/api/v1/threads/<thread id>/attachments?name=error.png" \
@@ -503,7 +518,7 @@ curl -s -X PUT $SB/api/v1/projects/<project id>/skills/release \
 | `DELETE` | `/api/v1/artifacts/{id}` | Delete one, for good |
 | `POST` | `/api/v1/projects/{id}/artifacts/delete` | Delete several, all or nothing |
 
-An **artifact** is `{id, project_id, thread_id, kind, title, version, content, author, canvas, created, updated}`. `kind` is `markdown`, `plan`, `mermaid`, `html` or `code`; `author` is a chat id or `user`. `canvas` is `2` when the server built this version's page as a design canvas and can serve it with its own start (the policy first) and script, and `0` otherwise: the apps host the canvas's comments only for a `2` (see [the client contract](client-contract.md)). The list carries it too.
+An **artifact** is `{id, project_id, thread_id, kind, title, version, content, author, canvas, created, updated}`. `kind` is `markdown`, `plan`, `mermaid`, `html`, `code` or `video`; `author` is a chat id or `user`. `canvas` is `2` when the server built this version's page as a design canvas and can serve it with its own start (the policy first) and script, and `0` otherwise: the apps host the canvas's comments only for a `2` (see [the client contract](client-contract.md)). The list carries it too.
 
 The list answers a bare array, newest first, without `content`. Each item has `size` (bytes), `versions` and a `snippet` (where the search matched, or the first line) instead. The total number matching, before paging, is in the `X-Total-Count` header. Query parameters:
 
@@ -517,7 +532,7 @@ The list answers a bare array, newest first, without `content`. Each item has `s
 | `order` | `asc` or `desc` (default `desc`, `asc` for `title`) |
 | `limit`, `offset` | Paging. `limit` defaults to 200, at most 1000. |
 
-`PUT /api/v1/artifacts/{id}` takes `{"content", "base_version", "title"}`. `base_version` must be the version you edited: if someone saved a newer one meanwhile, you get `409`. `title` is optional. It answers the new version (a `plan` with its `page`, as `GET` gives it). Content is limited to 2 MB.
+`PUT /api/v1/artifacts/{id}` takes `{"content", "base_version", "title"}`. `base_version` must be the version you edited: if someone saved a newer one meanwhile, you get `409`. `title` is optional. It answers the new version (a `plan` with its `page`, as `GET` gives it). Content is limited to 2 MB. A `video` artifact can't be saved this way (`409` `a video is changed with switchboard_video deliver`): its versions come only from its agent, and its `content` is a manifest (see [Videos and review notes](client-contract.md#videos-and-review-notes)).
 
 Saving an `html` artifact that is a design canvas (its source, or a canvas page read back and edited) builds the page again, as an agent's save does, and gives `canvas: 2`; anything else, or a canvas whose artboards the check refuses (a script, an `on…` handler, an `iframe`, `object`, `embed`, `meta` or `base`, a `javascript:` link), is stored as it is with `canvas: 0`, and the answer then also carries `canvas_refused`: why the check refused it ("artboard A has an onerror= handler"; the apps say "Saved as a plain page: …"). Versions saved before the field existed got it once, from the marks the server's build leaves in the page; on the first start after that, each of them is checked once as a save is now, and one the check refuses as active (a script, a handler, a frame, object or embed, a `javascript:` link: the refusals above, not its later style rules) is set to `canvas: 0` (logged, one line each), and so is one with any of them outside its artboards, in what the server serves as stored (its head, its design, the wrappers around the artboards), and one the server can't serve with its own start and script (a page written by hand with the marks, or with more after its end). A single read never says `canvas: 2` for such a page, whatever is stored. If a demotion can't be written, the check runs again at the next start.
 
@@ -1072,6 +1087,8 @@ Each machine gets one token when you add it (`POST /api/v1/machines`): `sbm_` pl
 | `GET` | `/machine/v1/base` | The base image to pull (`repo`, `digest`, `id`, `tag`) for the machine's git work and clean-ups; `204` for a machine that builds its own (another kind of CPU than the server); `202` while the control plane builds or pushes it: ask again |
 | `GET`, `HEAD` | `/machine/v1/registry/v2/…` | The image registry, read-only (the machine's loopback proxy forwards its Docker's pulls here) |
 | `POST` | `/machine/v1/t/{tid}/call` | Forward a chat runner's control call |
+| `PUT` | `/machine/v1/t/{tid}/blobs?name=` | Stream a file out of the chat's container (an `attach` or a video delivery), up to the server's file limit |
+| `GET` | `/machine/v1/t/{tid}/blobs/{sha}` | Stream a file of one of the chat's project's videos back to the chat |
 | `GET` | `/machine/v1/t/{tid}/attachments/{sha}` | Stream a file the user sent the chat |
 | any | `/machine/v1/t/{tid}/gw/` | The chat's model gateway, streamed through |
 | `POST` | `/machine/v1/t/{tid}/egress` | Report a blocked network request |

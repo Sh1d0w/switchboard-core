@@ -271,6 +271,9 @@ The server (on its own computer)
   swbctl backup-reset [-data DIR]                     turn backups off and forget their key (a lost key)
   swbctl network                                      how the server at SB_ADDR is reached
   swbctl network check [serve's network flags]        whether serve would start with them (url=, sources= lines)
+  swbctl uploads [set [--max-file SIZE] [--max-message SIZE]]
+                                                     the largest file, and message, the server at SB_ADDR
+                                                       takes (default 4GB and 8GB; SIZE: bytes, 500MB, 4GB)
 
 Releases and updates
   swbctl server update [--to VERSION|latest] [--from DIR | --binary FILE] [--json]
@@ -1663,6 +1666,27 @@ with the reason), and whether machines can join on that address.
 serve` would start with these network flags, and, for each mesh listener, prints `url=…` and
 `sources=…` lines (the setup script reads them). Anything wrong exits 1 with the reason.
 
+### swbctl uploads
+
+<!-- source: internal/cli/provider.go (uploadsCmd), internal/core/chunkupload.go -->
+
+```text
+swbctl uploads
+swbctl uploads set [--max-file SIZE] [--max-message SIZE]
+```
+
+The largest file the server at `SB_ADDR` takes from the apps (and from an agent's container),
+and the most one message's files may weigh together: 4 GB and 8 GB by default. `SIZE` is bytes,
+or a number with `MB` or `GB` (`500MB`, `4GB`; 1 GB is 1024 MB). Each is at least 20 MB, and a
+message takes at least one file of the largest size. Both print the limits as they are now:
+
+```text
+a file: at most 4 GB
+a message: at most 10 files, 8 GB together
+```
+
+See [Edit videos with an agent](../how-to/edit-videos.md#send-your-footage).
+
 ### swbctl version
 
 <!-- source: internal/cli/version.go, internal/release/semver.go -->
@@ -1825,6 +1849,8 @@ Every command the program dispatches, with the REST call it makes:
 | `backup-reset` | none |
 | `network` | `GET /api/v1/whoami` |
 | `network check` | none |
+| `uploads` | `GET /api/v1/settings/uploads` |
+| `uploads set` | `PUT /api/v1/settings/uploads` |
 | `provider add` | `POST /api/v1/providers` |
 | `provider list` | `GET /api/v1/providers` |
 | `provider rm` | `DELETE /api/v1/providers/{id}` |

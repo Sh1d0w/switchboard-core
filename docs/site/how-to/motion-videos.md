@@ -71,8 +71,8 @@ want to keep editing much later, ask it to commit the composition to one of your
 
 ## Limits
 
-- Up to 10 minutes of video; the file is kept under about 40 MB so it can be sent (the chat
-  takes 50 MB a file).
+- Up to 10 minutes of video; the file is kept under about 40 MB, so it's quick to send and
+  play. To edit footage you filmed, see [Edit videos with an agent](edit-videos.md).
 - Fonts: Inter, Montserrat, Lato, Open Sans, Manrope, Sora, Bebas Neue, League Spartan,
   Comfortaa, JetBrains Mono, Courier Prime, colour emoji, the Helvetica, condensed Helvetica,
   Avant Garde, Palatino and Century Schoolbook clones and DejaVu are in the image; a font file
