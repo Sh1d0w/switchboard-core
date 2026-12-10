@@ -437,8 +437,13 @@ function flagText(f: string, base: number): string {
 // ---------------------------------------------------------------- cut edges on the sound
 
 const isRef = (v: unknown) => typeof v === "string" && /^P\d{3,}/.test(v.trim());
-/** Whether an op names its range by phrases or words (those edges are snapped to the sound unless exact). */
-export const byPhrase = (o: any) => !o.exact && (o.phrases !== undefined || o.words !== undefined || isRef(o.from) || isRef(o.to));
+const isNote = (v: unknown) => typeof v === "string" && /^N\d+$/.test(v.trim());
+/**
+ * Whether an op names its range by phrases or words (those edges are snapped to the sound unless
+ * exact). Not when one of its edges is the user's note: a note's moment is exact, and snapping
+ * moves both edges.
+ */
+export const byPhrase = (o: any) => !o.exact && !isNote(o.from) && !isNote(o.to) && !isNote(o.at) && (o.phrases !== undefined || o.words !== undefined || isRef(o.from) || isRef(o.to));
 
 /**
  * A range named by phrases, moved onto the sound: a kept word keeps its lead-in and its tail plus

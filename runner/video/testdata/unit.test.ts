@@ -892,3 +892,114 @@ test("a mark under a held zoom, a crop or a glide's held framing is fitted to wh
   await applyOps(p, [{ op: "crop", box: [0.25, 0.25, 0.5, 0.5] }]);
   assert.equal(await widthOf(3, 4), 80); // under a crop of the whole video
 });
+
+test("notes: format 2's marks and format 1's shapes read alike, said as places, never as shapes", async () => {
+  const { readNotes, markWords } = await import("../notes.ts");
+  const put = (name: string, j: unknown) => (fs.writeFileSync(path.join(work, name), JSON.stringify(j)), `/work/${name}`);
+  const head = { artifact: "ar_1", version: 2, title: "T", duration: 30, width: 1920, height: 1080, fps: 30 };
+  const v2 = readNotes(put("v2.sbnotes.json", { sbnotes: 2, ...head, notes: [
+    { n: 1, at: 9.1, to: null, mark: "point", area: null, point: [0.59, 0.31], text: "circle this whole row" },
+    { n: 2, at: 4, to: 6, mark: "area", area: [0.4, 0.2, 0.38, 0.15], point: null, text: "blur this" },
+    { n: 3, at: 7, to: null, mark: null, area: null, point: null, text: "cut the um" },
+  ] }));
+  assert.deepEqual(v2.notes.map((n) => [n.mark, n.area, n.point]), [["point", null, [0.59, 0.31]], ["area", [0.4, 0.2, 0.38, 0.15], null], [null, null, null]]);
+  assert.equal(markWords(v2.notes[0]), "the user pointed at 59% from the left, 31% from the top");
+  assert.equal(markWords(v2.notes[1]), "the user marked an area 40–78% from the left, 20–35% from the top");
+  // format 1 (files already sent): a box or a circle is the area it covered, an arrow the point it pointed at
+  const v1 = readNotes(put("v1.sbnotes.json", { sbnotes: 1, ...head, notes: [
+    { n: 1, at: 9.1, to: null, shape: "arrow", box: null, tail: [0.42, 0.62], tip: [0.59, 0.31], point: null, text: "a" },
+    { n: 2, at: 1, to: null, shape: "circle", box: [0.819, 0.044, 0.152, 0.106], tail: null, tip: null, point: null, text: "b" },
+    { n: 3, at: 2, to: null, shape: "box", box: [0.05, 0.72, 0.4, 0.12], tail: null, tip: null, point: null, text: "c" },
+    { n: 4, at: 3, to: 4, shape: "point", box: null, tail: null, tip: null, point: [0.5, 0.333], text: "d" },
+  ] }));
+  assert.deepEqual(v1.notes.map((n) => [n.mark, n.area, n.point]), [["point", null, [0.59, 0.31]], ["area", [0.819, 0.044, 0.152, 0.106], null], ["area", [0.05, 0.72, 0.4, 0.12], null], ["point", null, [0.5, 0.333]]]);
+  // the shared fixture's area, as the apps write it (half up from thousandths: 819 + 152 = 971 → 97)
+  assert.equal(markWords(v1.notes[1]), "the user marked an area 82–97% from the left, 4–15% from the top");
+  for (const n of [...v1.notes, ...v2.notes]) assert.doesNotMatch(markWords(n), /arrow|circle|box/);
+  await throwsText(async () => readNotes(put("v3.sbnotes.json", { sbnotes: 3, ...head, notes: [{ at: 1, text: "x" }] })), /isn't a review notes file \(sbnotes 1 or 2\)/);
+  await throwsText(async () => readNotes(put("bad.sbnotes.json", { sbnotes: 2, ...head, notes: [{ at: 1, mark: "arrow", text: "x" }] })), /mark "arrow" isn't point or area/);
+});
+
+test("notes: a note's change starts at its moment: no phrase overrides it, a time typed near it is said, deliver's line carries it", async () => {
+  const { speechFile } = await import("../transcript.ts");
+  const { changeTimes } = await import("../deliver.ts");
+  const p = proj();
+  p.sources[0].speech = "done";
+  const f = speechFile(p, p.sources[0]);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  // a phrase that starts 0.3 s after the note (the user marked 0:09.1; the words start at 9.4)
+  const words = [{ w: "all", s: 9.4, e: 9.6 }, { w: "agents", s: 9.6, e: 10.1 }];
+  fs.writeFileSync(f, JSON.stringify({ lang: "en", model: "t", secs: 1, dur: 60, words, phrases: [{ s: 9.4, e: 10.1, text: "all agents", words, flags: [] }], floor: -60, speech: -30 }));
+  p.notes = { artifact: "ar_1", version: 1, file: "/work/x", answered: false, list: [
+    { n: 1, text: "circle this whole row", mark: "point", box: [0.54, 0.26, 0.1, 0.1], point: [0.59, 0.31], at: { src: "A", t: 9.1 }, to: null, vAt: 9.1, vTo: null },
+    { n: 2, text: "blur this", mark: "area", box: [0.4, 0.2, 0.38, 0.15], point: null, at: { src: "A", t: 20 }, to: { src: "A", t: 22.5 }, vAt: 20, vTo: 22.5 },
+  ] };
+  const c = ctxOf(p);
+  // the note's moment, exactly; a range note covers its range
+  assert.deepEqual(rangeOf(c, { at: "N1" }), [9.1, 9.1]);
+  assert.deepEqual(rangeOf(c, { from: "N2" }), [20, 22.5]);
+  // a note and a phrase together: said, not settled quietly on the phrase
+  await throwsText(async () => rangeOf(c, { at: "N1", phrases: "P001" }), /N1 and phrases name two moments: give at: "N1" alone/);
+  // a note's edge isn't moved onto the sound with a phrase's
+  const { byPhrase } = await import("../speech.ts");
+  assert.equal(byPhrase({ from: "N1", to: "P001" }), false);
+  assert.equal(byPhrase({ from: "P001", to: "P001" }), true);
+  // the callout on the note starts on it, no warning
+  const q = structuredClone(p);
+  const ok1 = await applyOps(q, [{ op: "callout", shape: "circle", at: "N1", box: [0.28, 0.2, 0.58, 0.14] }]);
+  assert.equal(opRange(place(q), q.ops[0])![0], 9.1);
+  assert.ok(!ok1.warnings.some((w) => /N1/.test(w)), ok1.warnings.join("|"));
+  // a time typed 0.3 s after it (what happened): said, with the note's id to give
+  const late = await applyOps(q, [{ op: "callout", shape: "circle", at: 9.4, for: 1.6, box: [0.28, 0.2, 0.58, 0.14] }]);
+  assert.ok(late.warnings.some((w) => /^c2 starts at 0:09\.4, 0\.30 s after N1 \(0:09\.1\): a note's change starts at its moment \(at: "N1"\)/.test(w)), late.warnings.join("|"));
+  // the phrase's start (the same 0.3 s): said too
+  const byWords = await applyOps(q, [{ op: "zoom", box: [0.28, 0.2, 0.58, 0.3], phrases: "P001" }]);
+  assert.ok(byWords.warnings.some((w) => /starts at 0:09\.4, 0\.30 s after N1/.test(w)), byWords.warnings.join("|"));
+  // a text-only change to an op near a note moves nothing: nothing said
+  const text = await applyOps(q, [{ op: "set", id: "c2", label: "Agents" }]);
+  assert.ok(!text.warnings.some((w) => /after N1/.test(w)), text.warnings.join("|"));
+  // far from any note: nothing said
+  const far = await applyOps(q, [{ op: "callout", shape: "circle", at: 30, box: "center" }]);
+  assert.ok(!far.warnings.some((w) => / N\d/.test(w)), far.warnings.join("|"));
+  // an op the call didn't place or move isn't told to, though a cut before it moves it in the edit
+  const r = structuredClone(p);
+  await applyOps(r, [{ op: "callout", shape: "circle", at: 9.4, for: 1.6, box: "center" }]);
+  const cutBefore = await applyOps(r, [{ op: "cut", from: 2, to: 3 }]);
+  assert.ok(!cutBefore.warnings.some((w) => / N\d/.test(w)), cutBefore.warnings.join("|"));
+  // nor one whose length alone changed (its start stays)
+  const longer = await applyOps(r, [{ op: "set", id: "c1", at: 8.4, for: 2.5 }]);
+  assert.ok(!longer.warnings.some((w) => / N\d/.test(w)), longer.warnings.join("|"));
+  // deliver: a note's line carries the note's time, not the model's
+  const lines = changeTimes(q, [{ n: 1, status: "done", at: 9.4, text: "Circled the row" }, { n: 2, status: "done", at: null, text: "Blurred" }, { n: 9, status: "skipped", at: 12, text: "x" }], 60);
+  assert.deepEqual(lines.map((l) => l.at), [9.1, 20, 12]);
+});
+
+test("notes: what the agent reads (format 1 and 2 alike): marks as places, exact timing, the note's ids to give", async () => {
+  const { loadNotes } = await import("../notes.ts");
+  const { save, dirOf } = await import("../project.ts");
+  const p = proj(30);
+  p.name = "notes-t";
+  p.artifact = "ar_n1";
+  save(p);
+  fs.mkdirSync(path.join(dirOf(p.name), "versions"), { recursive: true });
+  // the version's timeline; its review copy isn't here (no frames drawn: the words are what is checked)
+  fs.writeFileSync(path.join(dirOf(p.name), "versions", "v1.json"), JSON.stringify({ version: 1, artifact: "ar_n1", duration: 30, W: 1920, H: 1080, fps: 30, timeline: { segs: [{ src: "A", a: 0, b: 30, t0: 0, t1: 30 }] }, ops: [], review: path.join(work, "gone.mp4") }));
+  const head = { artifact: "ar_n1", version: 1, title: "T", duration: 30, width: 1920, height: 1080, fps: 30 };
+  const files = {
+    v2: { sbnotes: 2, ...head, notes: [{ n: 1, at: 9.1, to: null, mark: "point", area: null, point: [0.59, 0.31], text: "circle this whole row" }, { n: 2, at: 12, to: 14, mark: "area", area: [0.4, 0.2, 0.38, 0.15], point: null, text: "blur this" }] },
+    v1: { sbnotes: 1, ...head, notes: [{ n: 1, at: 9.1, to: null, shape: "arrow", box: null, tail: [0.42, 0.62], tip: [0.59, 0.31], point: null, text: "circle this whole row" }, { n: 2, at: 12, to: 14, shape: "circle", box: [0.4, 0.2, 0.38, 0.15], tail: null, tip: null, point: null, text: "blur this" }] },
+  };
+  for (const [k, j] of Object.entries(files)) {
+    fs.writeFileSync(path.join(work, `${k}.notes.sbnotes.json`), JSON.stringify(j));
+    const { text, image, p: q } = await loadNotes(`/work/${k}.notes.sbnotes.json`, 1);
+    assert.equal(image, null);
+    assert.match(text, /Marks show where; the note's words say what to do\. A mark \(a point or an area\) is only the place the note is about, never a shape to draw/);
+    assert.match(text, /Timing is exact: a note's change starts at its moment \(at: "N1"\), a range note's covers its range, unless the note's words name another moment/);
+    assert.match(text, /Use N1…N2 as a time or a place in edit ops \(at: "N1"; box: "N2" \(the area\); point: "N1" \(the spot\); a range note as from: "N2" \(its whole range\)\)/);
+    assert.match(text, /N1 · v1 0:09\.1 · clip A \(a\.mp4 at 0:09\.1\) · now 0:09\.1 · the user pointed at 59% from the left, 31% from the top\n   "circle this whole row"/);
+    assert.match(text, /N2 · v1 0:12\.0–0:14\.0 · .* · the user marked an area 40–78% from the left, 20–35% from the top/);
+    assert.match(text, /a change you didn't start at its note's moment says why/);
+    assert.doesNotMatch(text.replace(/"[^"\n]*"/g, ""), /\b(arrow|circle)\b/i, k);
+    assert.deepEqual(q.notes!.list.map((n) => [n.mark, n.point, n.box]), [["point", [0.59, 0.31], [0.54, 0.26, 0.1, 0.1]], ["area", null, [0.4, 0.2, 0.38, 0.15]]]);
+  }
+});

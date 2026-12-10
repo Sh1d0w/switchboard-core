@@ -140,7 +140,7 @@ export function gate(p: Project, a: { summary?: string; changes?: Change[]; acce
 
 export function checkChanges(v: unknown): Change[] {
   if (v === undefined || v === null) return [];
-  if (!Array.isArray(v)) fail('changes must be a list: [{"n": 1, "status": "done", "text": "Circle on the button, 1.4 s"}]');
+  if (!Array.isArray(v)) fail('changes must be a list: [{"n": 1, "status": "done", "text": "Replaced the caption at 0:05.0 with Mehrdad"}]');
   return (v as any[]).slice(0, 100).map((c, i) => {
     const n = Number(c?.n);
     if (!Number.isInteger(n) || n < 1) fail(`changes[${i}].n must be the note's number`);
@@ -150,6 +150,27 @@ export function checkChanges(v: unknown): Change[] {
     if (!text) fail(`changes[${i}] needs text: what you did (or why not), in one line`);
     const at = c?.at === undefined || c?.at === null ? null : Number(c.at);
     return { n, status: status as Change["status"], at: at !== null && isFinite(at) ? at : null, text: text.slice(0, 500) };
+  });
+}
+
+/**
+ * The changes' lines as the manifest has them: a note's line carries the note's time, its place
+ * in this render (the viewer's chip jumps there): where it plays now, or for a note on a stretch
+ * that was cut, where the cut is. The time the model gave counts only for a line no note's moment
+ * maps to: a change is the note's, at its moment (a model's own time was 0.3 s off it once).
+ */
+export function changeTimes(p: Project, changes: Change[], dur: number): Change[] {
+  const nb = p.notes && !p.notes.answered ? p.notes : null;
+  const pl = place(p);
+  const noteAt = (n: number): number | null => {
+    const ref = nb?.list.find((x) => x.n === n);
+    if (!ref?.at) return null;
+    const t = toEdit(pl, ref.at, "after", 1) ?? toEdit(pl, ref.at, "before", 1) ?? toEdit(pl, ref.to, "before", 1);
+    return t === null ? null : round3(t);
+  };
+  return changes.map((c) => {
+    const at = noteAt(c.n) ?? c.at;
+    return { ...c, at: at !== null && at <= dur ? at : null };
   });
 }
 
@@ -179,15 +200,6 @@ export async function deliverJob(p: Project, a: DeliverArgs, progress: (stage: s
   };
   got = await sendAll();
   const nb = p.notes && !p.notes.answered ? p.notes : null;
-  // a line without a time gets its note's place in this render (the viewer's chip jumps there): where
-  // it plays now, or for a note on a stretch that was cut, where the cut is
-  const pl = place(p);
-  const noteAt = (n: number): number | null => {
-    const ref = nb?.list.find((x) => x.n === n);
-    if (!ref?.at) return null;
-    const t = toEdit(pl, ref.at, "after", 1) ?? toEdit(pl, ref.at, "before", 1) ?? toEdit(pl, ref.to, "before", 1);
-    return t === null ? null : round3(t);
-  };
   const manifest: any = {
     sbvideo: 1,
     duration: Math.round(r.duration * 1000) / 1000,
@@ -200,10 +212,7 @@ export async function deliverJob(p: Project, a: DeliverArgs, progress: (stage: s
     captions: got.captions ? [{ sha: got.captions.sha, name: got.captions.name, lang: p.captions.lang || undefined }] : [],
     chapters: r.chapters,
     summary: a.summary.slice(0, 2000),
-    changes: a.changes.map((c) => {
-      const at = c.at ?? noteAt(c.n);
-      return { ...c, at: at !== null && at <= r.duration ? at : null };
-    }),
+    changes: changeTimes(p, a.changes, r.duration),
     checks: r.checks.map((c) => ({ name: c.name, ok: c.ok, text: c.text })),
     project: p.name,
   };
