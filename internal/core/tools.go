@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path"
 	"slices"
@@ -696,8 +695,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		if err != nil || len(data) == 0 {
 			return "", fmt.Errorf("could not read %s", s("path"))
 		}
-		if len(data) > 50<<20 {
-			return "", fmt.Errorf("file too large (max 50 MB)")
+		if lim := e.UploadLimits(); int64(len(data)) > lim.MaxFile { // (the same cap as the apps' uploads)
+			return "", fmt.Errorf("file too large (max %s)", sizeLimit(lim.MaxFile))
 		}
 		blob, err := e.PutBlob(t.ProjectID, path.Base(s("path")), data)
 		if err != nil {
@@ -1371,31 +1370,33 @@ func (e *Engine) resolveApproval(it *store.InboxItem, answer string, always bool
 	return nil
 }
 
+// putBlobPause, in tests, runs between PutBlob's file and its row.
+var putBlobPause func()
+
 // PutBlob stores content-addressed bytes and records metadata.
 func (e *Engine) PutBlob(projectID, name string, data []byte) (*store.Blob, error) {
 	sum := sha256.Sum256(data)
 	sha := hex.EncodeToString(sum[:])
 	p := e.BlobPath(sha)
-	if _, err := os.Stat(p); err != nil { // its own temporary file: the same bytes may arrive twice at once
+	// under blobMu, the file and its row together: the sweep of stray blob files (a file with no
+	// row, an hour old) can't remove the file found here before its row is written
+	e.blobMu.Lock()
+	defer e.blobMu.Unlock()
+	// (a file there of another size is a write cut short: replaced; its own temporary file, as the
+	// same bytes may arrive twice at once)
+	if fi, err := os.Stat(p); err != nil || fi.Size() != int64(len(data)) {
 		if err := osutil.WriteFile(p, bytes.NewReader(data), 0o600); err != nil {
 			return nil, err
 		}
 	}
-	mime := http.DetectContentType(data)
-	switch strings.ToLower(path.Ext(name)) { // DetectContentType misses some media
-	case ".svg":
-		mime = "image/svg+xml"
-	case ".mp4":
-		mime = "video/mp4"
-	case ".webm":
-		mime = "video/webm"
-	case ".md":
-		mime = "text/markdown; charset=utf-8"
+	if putBlobPause != nil {
+		putBlobPause() // (tests: a sweep meanwhile)
 	}
-	if t, ok := officeMimes[strings.ToLower(path.Ext(name))]; ok && (mime == "application/zip" || mime == "application/octet-stream") {
-		mime = t // (a .docx sniffs as a zip: what it is tells the agent which tool opens it)
+	head := data
+	if len(head) > 512 {
+		head = head[:512]
 	}
-	b := &store.Blob{SHA: sha, Mime: mime, Size: int64(len(data)), Name: name, ProjectID: projectID}
+	b := &store.Blob{SHA: sha, Mime: blobMime(name, head), Size: int64(len(data)), Name: name, ProjectID: projectID} // (one type table for every way in)
 	return b, e.st.PutBlob(b)
 }
 

@@ -193,7 +193,17 @@ async function handle(msg: any) {
         // the server reads the agent's tool calls for these (report: its run line and check;
         // advise: the work so far): the runner sends the latest first (outbox.ts)
         if (ready || READS_CALLS.has(name)) await flushRunner(FLUSH || undefined);
-        const r = await ctl("POST", "/tool", { name, args });
+        let r = await ctl("POST", "/tool", { name, args });
+        // a chat holds a few files no call has named yet, the oldest going past that: a file that
+        // went is streamed again, once
+        if (name === "attach" && args.sha && r.status === 200 && r.json?.is_error && /send it again/i.test(String(r.json?.text ?? ""))) {
+          try {
+            args.sha = (await ctlPutFile(attachable(String(args.path), Infinity), path.basename(String(args.path)))).sha;
+            r = await ctl("POST", "/tool", { name, args });
+          } catch (e: any) {
+            return reply(id, { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true });
+          }
+        }
         let text = r.status === 200 ? String(r.json?.text ?? "") : `Error: HTTP ${r.status}`;
         if (r.status === 200) text += await saveFiles(r.json?.files); // files in messages it hands over
         const ok = r.status === 200 && !r.json?.is_error;
