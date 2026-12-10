@@ -5,7 +5,7 @@ sidebar_position: 4
 tags: [reference, agents]
 ---
 
-Every agent in Switchboard runs OpenCode inside its chat's container. Next to OpenCode's own tools (shell, file edits, its todo list), each agent gets one extra MCP server called `switchboard`. Through it the agent can start agents, message other agents, keep project memory, write artifacts, load the project's skills, read and propose the project's bootstrap script, search the web, use the project's connected tools, show you files, record videos of flows, make motion graphics videos, edit your videos, draw graphics (store screenshots, infographics, diagrams), push branches and ask you questions. This page lists all 37 tools, the rules the server enforces on each one, and what agents deliberately can't do.
+Every agent in Switchboard runs OpenCode inside its chat's container. Next to OpenCode's own tools (shell, file edits, its todo list), each agent gets one extra MCP server called `switchboard`. Through it the agent can start agents, message other agents, keep project memory, write artifacts, load the project's skills, read and propose the project's bootstrap script, search the web, use the project's connected tools, show you files, record videos of flows, make motion graphics videos, edit your videos, draw graphics (store screenshots, infographics, diagrams), push branches and ask you questions. This page lists every tool, the rules the server enforces on each one, and what agents deliberately can't do.
 
 ## How the tools reach an agent
 

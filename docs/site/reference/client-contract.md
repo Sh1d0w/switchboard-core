@@ -1155,12 +1155,12 @@ An agent's edited video is an artifact of kind `video` (ART-015); the user revie
 
 | Key | What it is |
 |---|---|
-| `sbvideo` | 1. Show anything else as an unknown kind |
+| `sbvideo` | 1. A manifest that isn't 1, or has no `review` or `poster`, or no `duration` above 0, isn't played as a video |
 | `duration`, `width`, `height`, `fps` | Seconds (above 0), the file's size in pixels, frames a second. Frame k is at k / `fps` in the file and the review copy alike |
 | `file` | `{sha, name, mime, size}`: the full-quality MP4 (`video/mp4`), the Download. `null` with `"file_removed": true` on every version but the newest: say "Full-quality file no longer kept" and offer the review copy instead |
 | `review` | `{sha, size, width, height}`: the copy the app plays: H.264 + AAC in MP4, the file's frame rate and frame count, a keyframe at least every 0.5 s, 720p (540p past 20 minutes) |
-| `poster` | `{sha, w, h, at}`: a JPEG for the card and the stage while the review copy loads (`at`: its time) |
-| `captions` | `[{sha, name, lang?}]`: `.srt` files (`text/plain`), at most 20; Download offers each ("Captions, es (.srt)" when there are several) |
+| `poster` | `{sha, w, h, at}`: a picture (JPEG from the tool; any image but SVG) for the card and the stage while the review copy loads (`at`: its time) |
+| `captions` | `[{sha, name, lang?}]`: caption files (`.srt` from the tool; any `text/` type), at most 20; Download offers each ("Captions, es (.srt)" when there are several) |
 | `chapters` | `[{t, title}]`, at most 200 |
 | `summary` | The agent's sentence or two (at most 2000 characters) |
 | `from_notes` | `{version, count}`: this version answers that many notes sent on that version |
@@ -1168,7 +1168,7 @@ An agent's edited video is an artifact of kind `video` (ART-015); the user revie
 | `checks` | `[{name, ok, text}]`: the render's checks, as the agent left them |
 | `project` | The tool's project name (not shown) |
 
-Unknown keys are dropped by the server; ignore any you find. Show every string as plain text (never Markdown or HTML, no links but `artifact:`).
+Unknown keys are dropped by the server; ignore any you find. Show every string as plain text (never Markdown or HTML): the agent wrote them.
 
 **Playing.** Fetch the review copy with `GET /api/v1/blobs/{sha}` into the download cache, streamed, with progress ("Loading the preview · 12 MB of 40 MB") and `Range` to resume after a drop, and play the local file: never hand the server's URL to a media player (it would bypass the guarded network manager, section 1). A cached copy is reused (the cache's 14 days). The poster loads the same way. Older apps that don't know the kind show the JSON as text.
 
