@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -32,6 +33,11 @@ import (
 // them all: the first must outlast the others' upload (gigabytes, perhaps through a
 // machine's relay).
 const heldBlobGrace = time.Hour
+
+// heldBlobsCap: a chat holds at most this many times the largest file in streamed files no
+// call has named yet (a delivery is a file and its review copy at most, with room to send
+// one again); past it the oldest go, so an agent can't fill the disk with files it never names.
+const heldBlobsCap = 3
 
 // blobMime is a file's type: sniffed from its first bytes, with the extension where the
 // sniffing can't tell (media, text formats, Office files). Never the client's word.
@@ -134,7 +140,15 @@ func (e *Engine) keepSpool(src, sha string, write func() error) error {
 	e.blobMu.Lock()
 	defer e.blobMu.Unlock()
 	dst, placed, moved := e.BlobPath(sha), false, false
-	if _, err := os.Stat(dst); err != nil {
+	si, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	// (a file there of another size isn't what its name says, a write cut short: replaced)
+	if di, err := os.Stat(dst); err != nil || di.Size() != si.Size() {
+		if err == nil {
+			os.Remove(dst)
+		}
 		if linkFile(src, dst) != nil {
 			if err := os.Rename(src, dst); err != nil {
 				return err
@@ -238,6 +252,59 @@ func (e *Engine) roomFor(need int64) error {
 	return nil
 }
 
+// roomState: the bytes the files being streamed in now have yet to write (PUT /blob).
+type roomState struct {
+	mu       sync.Mutex
+	inflight int64
+}
+
+// claimRoom checks that the volume keeps its floor after need more bytes on top of what is
+// promised already (the unfinished chunked uploads' remaining bytes and workspace copies, the
+// streams under way), and runs claim, which records the promise, before any other check
+// looks: files begun at the same moment can't each count the same free space.
+func (e *Engine) claimRoom(need int64, claim func() error) error {
+	e.room.mu.Lock()
+	defer e.room.mu.Unlock()
+	promised, err := e.st.UnfinishedUploadBytes()
+	if err != nil {
+		return err
+	}
+	promised += e.room.inflight
+	if need < 0 || promised < 0 || need+promised < 0 {
+		return errNoDisk
+	}
+	if err := e.roomFor(need + promised); err != nil {
+		return err
+	}
+	return claim()
+}
+
+// streamRoom claims room for a stream of n bytes and returns the reader that gives the room
+// back as the bytes land (the volume's free space says them from then), and done, which gives
+// back the rest.
+func (e *Engine) streamRoom(r io.Reader, n int64) (io.Reader, func(), error) {
+	if err := e.claimRoom(n, func() error { e.room.inflight += n; return nil }); err != nil {
+		return nil, nil, err
+	}
+	left := n
+	give := func(k int64) {
+		k = min(k, left)
+		left -= k
+		e.room.mu.Lock()
+		e.room.inflight -= k
+		e.room.mu.Unlock()
+	}
+	return readerFunc(func(p []byte) (int, error) {
+		k, err := r.Read(p)
+		give(int64(k))
+		return k, err
+	}), func() { give(left) }, nil
+}
+
+type readerFunc func(p []byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
 // PutRunnerBlob stores a file a chat's runner streams out of its container (ctl PUT /blob):
 // exactly n bytes of r, at most the upload limit, held for the chat until the call that
 // names it. The blob's type is sniffed, its name cleaned.
@@ -255,21 +322,26 @@ func (e *Engine) PutRunnerBlob(threadID, name string, r io.Reader, n int64) (*st
 	case n > lim.MaxFile:
 		return nil, uploadErr(http.StatusRequestEntityTooLarge, "file too large (max %s)", sizeLimit(lim.MaxFile))
 	}
-	if err := e.roomFor(n); err != nil {
+	r, done, err := e.streamRoom(r, n)
+	if err != nil {
 		return nil, err
 	}
 	name = CleanAttachmentName(name)
 	sp, err := spoolTo(e.uploadsDir(), "out-", r, n)
+	done()
 	if err != nil {
 		return nil, err
 	}
 	b := &store.Blob{SHA: sp.sha, Mime: blobMime(name, sp.head), Size: sp.size, Name: name, ProjectID: t.ProjectID}
-	if err := e.keepSpool(sp.path, sp.sha, func() error {
-		return e.st.HoldBlob(b, t.ID, e.now().Add(heldBlobGrace).UnixMilli())
+	var orphans []string // (what the chat held before and never named, past its cap: heldBlobsCap)
+	if err := e.keepSpool(sp.path, sp.sha, func() (err error) {
+		orphans, err = e.st.HoldBlob(b, t.ID, e.now().Add(heldBlobGrace).UnixMilli(), heldBlobsCap*lim.MaxFile)
+		return err
 	}); err != nil {
 		os.Remove(sp.path)
 		return nil, err
 	}
+	e.removeBlobs(orphans)
 	if have, err := e.st.Blob(b.SHA); err == nil { // (the same bytes stored before: their row's)
 		b.Mime, b.Name = have.Mime, name
 	}

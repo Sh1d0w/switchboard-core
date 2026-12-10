@@ -147,6 +147,7 @@ type Engine struct {
 	mt             modelTests  // capability tests running and queued (modeltest.go)
 
 	uploads uploadState // chunked uploads being written or completed (chunkupload.go)
+	room    roomState   // the room promised to files streaming in (blobstream.go)
 	// freeSpace: the bytes free on the data directory's volume (tests: a fake); nil: statfs
 	freeSpace func(path string) (uint64, error)
 

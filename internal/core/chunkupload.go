@@ -28,6 +28,7 @@ const (
 	defaultMaxFile    = 4 << 30  // uploads.max_file: one file
 	defaultMaxMessage = 8 << 30  // uploads.max_message: one message's files together
 	minUploadLimit    = 20 << 20 // (no lower than the single request takes)
+	maxUploadLimit    = 1 << 50  // (no setting's sums overflow)
 	UploadChunk       = 8 << 20  // what the apps send a request
 	MaxChunkRequest   = 32 << 20 // the most one PATCH may carry
 	maxOpenUploads    = 10       // unfinished uploads in one chat
@@ -70,6 +71,9 @@ func (e *Engine) SetUploadLimits(maxFile, maxMessage int64) (UploadLimits, error
 	}
 	if maxMessage == 0 {
 		maxMessage = cur.MaxMessage
+	}
+	if maxFile > maxUploadLimit || maxMessage > maxUploadLimit {
+		return cur, fmt.Errorf("a limit is at most %s", sizeLimit(maxUploadLimit))
 	}
 	if maxFile < minUploadLimit || maxMessage < minUploadLimit {
 		return cur, fmt.Errorf("a limit is at least %s", sizeLimit(minUploadLimit))
@@ -132,12 +136,10 @@ func (e *Engine) StartUpload(threadID, name string, size int64) (*store.PendingU
 	if lim := e.UploadLimits(); size > lim.MaxFile {
 		return nil, uploadErr(http.StatusRequestEntityTooLarge, "file too large (max %s)", sizeLimit(lim.MaxFile))
 	}
-	// the blob, the copy in the chat's workspace, and the floor the volume keeps
-	if err := e.roomFor(2 * size); err != nil {
-		return nil, err
-	}
+	// the blob, the copy in the chat's workspace, and the floor the volume keeps: checked and
+	// recorded as one step, so uploads begun together can't each count the same free space
 	u := &store.PendingUpload{ID: store.NewUploadID(), ThreadID: threadID, Name: CleanAttachmentName(name), Size: size}
-	if err := e.st.CreatePendingUpload(u, maxOpenUploads); errors.Is(err, store.ErrTooManyUploads) {
+	if err := e.claimRoom(2*size, func() error { return e.st.CreatePendingUpload(u, maxOpenUploads) }); errors.Is(err, store.ErrTooManyUploads) {
 		return nil, uploadErr(http.StatusTooManyRequests, "too many uploads in progress")
 	} else if err != nil {
 		return nil, err
@@ -230,7 +232,11 @@ func (e *Engine) WriteUpload(id string, offset int64, body io.Reader, n int64) (
 		err = serr
 	}
 	if wrote > 0 {
-		if serr := e.st.SetUploadOffset(id, offset+wrote); serr != nil && err == nil {
+		there, serr := e.st.SetUploadOffset(id, offset+wrote)
+		if serr == nil && !there { // cancelled (or swept) while this chunk was written
+			return 0, store.ErrNotFound
+		}
+		if serr != nil && err == nil {
 			err = serr
 		}
 	}
@@ -345,6 +351,39 @@ func (e *Engine) sweepParts(startup bool) {
 		default:
 			_ = os.RemoveAll(p)
 		}
+	}
+}
+
+// strayBlobAge: a file in blobs/ with no row for this long is nobody's (a server stopped
+// between putting it in place and writing its rows, and the upload wasn't tried again).
+const strayBlobAge = time.Hour
+
+// sweepStrayBlobs removes the files in blobs/ the store has no row for. One being stored now
+// has its row within its writer's hold of blobMu (keepSpool), or is younger than the grace.
+func (e *Engine) sweepStrayBlobs() {
+	dir := filepath.Dir(e.BlobPath("x"))
+	ents, err := os.ReadDir(dir) // (before the rows: a blob stored meanwhile isn't in this list)
+	if err != nil {
+		return
+	}
+	have, err := e.st.BlobIDs()
+	if err != nil {
+		log.Printf("blobs: reading their rows: %v", err)
+		return
+	}
+	for _, d := range ents {
+		sha := d.Name()
+		if !store.ValidBlobSHA(sha) || have[sha] {
+			continue
+		}
+		if fi, err := d.Info(); err != nil || !fi.Mode().IsRegular() || time.Since(fi.ModTime()) < strayBlobAge {
+			continue
+		}
+		e.blobMu.Lock()
+		if _, err := e.st.Blob(sha); errors.Is(err, store.ErrNotFound) {
+			_ = os.Remove(filepath.Join(dir, sha))
+		}
+		e.blobMu.Unlock()
 	}
 }
 

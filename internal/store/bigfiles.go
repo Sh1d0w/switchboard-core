@@ -104,12 +104,43 @@ func (s *Store) PendingUploadByID(id string) (*PendingUpload, error) {
 	return &u, err
 }
 
-// SetUploadOffset records how much of an unfinished upload is on disk.
-func (s *Store) SetUploadOffset(id string, offset int64) error {
+// SetUploadOffset records how much of an unfinished upload is on disk. false: the upload is
+// no longer there (cancelled, or swept, while its chunk was written).
+func (s *Store) SetUploadOffset(id string, offset int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`UPDATE pending_uploads SET received=?, touched=? WHERE id=? AND sha=''`, offset, now(), id)
-	return err
+	res, err := s.db.Exec(`UPDATE pending_uploads SET received=?, touched=? WHERE id=? AND sha=''`, offset, now(), id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// UnfinishedUploadBytes is the room the unfinished chunked uploads will still take: what each
+// has yet to receive, and its copy in the chat's workspace.
+func (s *Store) UnfinishedUploadBytes() (int64, error) {
+	var n int64
+	err := s.db.QueryRow(`SELECT COALESCE(SUM(2*size - received), 0) FROM pending_uploads WHERE sha=''`).Scan(&n)
+	return n, err
+}
+
+// BlobIDs lists every blob the store has a row for.
+func (s *Store) BlobIDs() (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT sha FROM blobs`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var sha string
+		if err := rows.Scan(&sha); err != nil {
+			return nil, err
+		}
+		out[sha] = true
+	}
+	return out, rows.Err()
 }
 
 // FinishUpload writes a completed upload's blob and its upload to the chat (as PutBlobUpload)
@@ -188,24 +219,70 @@ func (s *Store) UnfinishedUploadIDs() (map[string]bool, error) {
 
 // HoldBlob records a blob a chat's runner streamed out, held for that chat until expires (unix
 // ms; a later hold of the same bytes by the same chat moves it), in one transaction: a delete
-// of the same bytes elsewhere never sees the blob without the hold that keeps it.
-func (s *Store) HoldBlob(b *Blob, threadID string, expires int64) error {
+// of the same bytes elsewhere never sees the blob without the hold that keeps it. A chat holds
+// at most maxHeld bytes (0: any): past that its oldest holds go, this one last of all (a
+// delivery's files are its newest; what an agent streamed out and never named makes room). It
+// returns the blobs nothing refers to any more (the caller removes their files).
+func (s *Store) HoldBlob(b *Blob, threadID string, expires, maxHeld int64) (orphans []string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.inTx(func(tx *sql.Tx) error {
-		var projectID string
-		if err := tx.QueryRow(`SELECT project_id FROM threads WHERE id=?`, threadID).Scan(&projectID); errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		} else if err != nil {
-			return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var projectID string
+	if err := tx.QueryRow(`SELECT project_id FROM threads WHERE id=?`, threadID).Scan(&projectID); errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO blobs(sha,mime,size,name,project_id,created) VALUES(?,?,?,?,?,?)`, b.SHA, b.Mime, b.Size, b.Name, b.ProjectID, now()); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`INSERT INTO blob_holds(sha,thread_id,project_id,expires) VALUES(?,?,?,?)
+		ON CONFLICT(sha,thread_id) DO UPDATE SET expires=max(expires, excluded.expires)`, b.SHA, threadID, projectID, expires); err != nil {
+		return nil, err
+	}
+	if maxHeld <= 0 {
+		return nil, tx.Commit()
+	}
+	rows, err := tx.Query(`SELECT h.sha, b.size FROM blob_holds h JOIN blobs b ON b.sha=h.sha
+		WHERE h.thread_id=? AND h.sha!=? ORDER BY h.expires DESC`, threadID, b.SHA)
+	if err != nil {
+		return nil, err
+	}
+	total, full := b.Size, false
+	var drop []string
+	for rows.Next() {
+		var sha string
+		var size int64
+		if err := rows.Scan(&sha, &size); err != nil {
+			rows.Close()
+			return nil, err
 		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO blobs(sha,mime,size,name,project_id,created) VALUES(?,?,?,?,?,?)`, b.SHA, b.Mime, b.Size, b.Name, b.ProjectID, now()); err != nil {
-			return err
+		if full = full || total+size > maxHeld; full { // (and every older one)
+			drop = append(drop, sha)
+			continue
 		}
-		_, err := tx.Exec(`INSERT INTO blob_holds(sha,thread_id,project_id,expires) VALUES(?,?,?,?)
-			ON CONFLICT(sha,thread_id) DO UPDATE SET expires=max(expires, excluded.expires)`, b.SHA, threadID, projectID, expires)
-		return err
-	})
+		total += size
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(drop) == 0 {
+		return nil, tx.Commit()
+	}
+	for _, sha := range drop {
+		if _, err := tx.Exec(`DELETE FROM blob_holds WHERE thread_id=? AND sha=?`, threadID, sha); err != nil {
+			return nil, err
+		}
+	}
+	if orphans, err = collectOrphans(tx, nil); err != nil {
+		return nil, err
+	}
+	return orphans, tx.Commit()
 }
 
 // HeldBy tells whether the chat holds the blob (its runner streamed it out, and no call has

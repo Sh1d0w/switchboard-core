@@ -128,6 +128,7 @@ func (e *Engine) sweepUploads() {
 	e.removeBlobs(orphans)
 	e.sweepPendingUploads()
 	e.sweepHeldBlobs()
+	e.sweepStrayBlobs()
 }
 
 // resolveAttachments checks the refs a message carries: only files uploaded to this chat,

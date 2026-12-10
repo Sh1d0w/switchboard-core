@@ -1039,3 +1039,163 @@ func TestNoPreviewOfAHugeDocument(t *testing.T) {
 		t.Error("the document was read for the converter")
 	}
 }
+
+// A chat's streamed files that no call named are held up to three times the largest file:
+// past that the oldest go, the newest stay.
+func TestHeldBlobsCap(t *testing.T) {
+	e := newTestEngine(t)
+	a, b := twoChats(t, e)
+	if _, err := e.SetUploadLimits(20<<20, 0); err != nil { // (the cap: 60 MB)
+		t.Fatal(err)
+	}
+	if _, err := e.SetUploadLimits(2<<50, 2<<50); err == nil {
+		t.Error("a limit past the largest was taken")
+	}
+	other := putBlob(t, e, b, "other.mp4", fakeMP4(9, 18<<20))
+	first := putBlob(t, e, a, "1.mp4", fakeMP4(1, 18<<20))
+	second := putBlob(t, e, a, "2.mp4", fakeMP4(2, 18<<20))
+	third := putBlob(t, e, a, "3.mp4", fakeMP4(3, 18<<20))
+	if !e.st.HeldBy(a.ID, first) {
+		t.Fatal("three files under the cap: the first went")
+	}
+	fourth := putBlob(t, e, a, "4.mp4", fakeMP4(4, 18<<20))
+	if e.st.HeldBy(a.ID, first) {
+		t.Error("the oldest file is still held past the cap")
+	}
+	if _, err := os.Stat(e.BlobPath(first)); !os.IsNotExist(err) {
+		t.Errorf("its file stayed: %v", err)
+	}
+	for _, sha := range []string{second, third, fourth} {
+		if _, err := os.Stat(e.BlobPath(sha)); err != nil || !e.st.HeldBy(a.ID, sha) {
+			t.Errorf("a newer file %s went: %v", sha[:8], err)
+		}
+	}
+	if !e.st.HeldBy(b.ID, other) {
+		t.Error("another chat's file went with this chat's cap")
+	}
+}
+
+// A file in blobs/ that no row names goes once it is an hour old (a server stopped between
+// placing it and writing its rows); a young one, and a stored blob's, stay.
+func TestStrayBlobFilesAreSwept(t *testing.T) {
+	e := newTestEngine(t)
+	a, _ := twoChats(t, e)
+	att, err := e.UploadAttachment(a.ID, "kept.txt", []byte("kept"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * strayBlobAge)
+	_ = os.Chtimes(e.BlobPath(att.SHA), old, old)
+	stray, young := strings.Repeat("c", 64), strings.Repeat("d", 64)
+	for _, sha := range []string{stray, young} {
+		if err := os.WriteFile(e.BlobPath(sha), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.Chtimes(e.BlobPath(stray), old, old)
+	e.sweepUploads()
+	if _, err := os.Stat(e.BlobPath(stray)); !os.IsNotExist(err) {
+		t.Errorf("an old file without a row stayed: %v", err)
+	}
+	if _, err := os.Stat(e.BlobPath(young)); err != nil {
+		t.Errorf("a young file went: %v", err)
+	}
+	if _, err := os.Stat(e.BlobPath(att.SHA)); err != nil {
+		t.Errorf("a stored blob's file went: %v", err)
+	}
+}
+
+// A file in blobs/ that isn't the size of the bytes its name says (a write cut short) is
+// replaced by the upload of those bytes, not trusted.
+func TestWrongSizedBlobFileIsReplaced(t *testing.T) {
+	e := newTestEngine(t)
+	a, _ := twoChats(t, e)
+	data := []byte("the whole document")
+	sum := sha256.Sum256(data)
+	sha := hex.EncodeToString(sum[:])
+	if err := os.WriteFile(e.BlobPath(sha), data[:5], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.UploadAttachment(a.ID, "doc.txt", data); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(e.BlobPath(sha)); !bytes.Equal(got, data) {
+		t.Errorf("the blob is %q", got)
+	}
+}
+
+// Files begun together can't each count the same free space: an upload's promise (the bytes
+// it has yet to send and its workspace copy) and a stream's remaining bytes count against
+// the next one, and are given back when it is cancelled or its bytes have landed.
+func TestRoomIsPromisedOnce(t *testing.T) {
+	e := newTestEngine(t)
+	a, _ := twoChats(t, e)
+	e.freeSpace = func(string) (uint64, error) { return diskFloor + 30<<20, nil }
+	u, err := e.StartUpload(a.ID, "a.bin", 10<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.StartUpload(a.ID, "b.bin", 10<<20); status(err) != 507 {
+		t.Fatalf("a second upload into the first's room: %v", err)
+	}
+	if err := e.CancelUpload(u.ID); err != nil {
+		t.Fatal(err)
+	}
+	u2, err := e.StartUpload(a.ID, "b.bin", 10<<20)
+	if err != nil {
+		t.Fatalf("after the first was cancelled: %v", err)
+	}
+	_ = e.CancelUpload(u2.ID)
+	r, done, err := e.streamRoom(zeros{}, 20<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.streamRoom(zeros{}, 20<<20); status(err) != 507 {
+		t.Fatalf("a second stream into the first's room: %v", err)
+	}
+	if _, err := io.CopyN(io.Discard, r, 15<<20); err != nil { // (landed: the volume's free space says them now)
+		t.Fatal(err)
+	}
+	_, done2, err := e.streamRoom(zeros{}, 20<<20)
+	if err != nil {
+		t.Fatalf("after 15 MB of the first landed: %v", err)
+	}
+	done()
+	done2()
+	if e.room.inflight != 0 {
+		t.Errorf("room still promised: %d", e.room.inflight)
+	}
+}
+
+// cancelMidway cancels its upload after the first read.
+type cancelMidway struct {
+	r      io.Reader
+	cancel func()
+}
+
+func (c *cancelMidway) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p[:min(len(p), 4)])
+	if c.cancel != nil {
+		c.cancel()
+		c.cancel = nil
+	}
+	return n, err
+}
+
+// An upload cancelled while a chunk is being written: the chunk answers 404, not an offset
+// of an upload that is gone, and nothing is left.
+func TestCancelDuringAChunk(t *testing.T) {
+	e := newTestEngine(t)
+	a, _ := twoChats(t, e)
+	u, _ := e.StartUpload(a.ID, "x.bin", 10)
+	body := &cancelMidway{r: strings.NewReader("0123456789"), cancel: func() { _ = e.CancelUpload(u.ID) }}
+	if _, err := e.WriteUpload(u.ID, 0, body, 10); status(err) != 404 {
+		t.Errorf("a chunk of a cancelled upload: %v", err)
+	}
+	if got := partFiles(t, e); len(got) != 0 {
+		t.Errorf("part files left: %v", got)
+	}
+	if _, err := e.UploadStatus(u.ID); status(err) != 404 {
+		t.Errorf("its status: %v", err)
+	}
+}
