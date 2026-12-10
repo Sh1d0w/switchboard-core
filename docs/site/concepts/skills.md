@@ -71,6 +71,10 @@ A chat started before your server had this needs a restart to get the `/sb/skill
     on a virtual screen (`record`).
   - `motion-video` makes a motion graphics video cut to music; see
     [Motion graphics videos](../how-to/motion-videos.md).
+  - `video-edit` edits the videos you send (`video`): cuts them clean, adds captions, zooms,
+    hand-drawn callouts, titles and music, makes other formats, delivers a video artifact you
+    review with notes, and applies those notes one by one; see
+    [Edit videos with an agent](../how-to/edit-videos.md).
   - `documents` reads, changes and makes PDF, Word and PowerPoint files and looks at their pages
     before sending them; see [PDF, Word and PowerPoint files](../how-to/documents.md).
   - `graphics` draws store screenshots, feature graphics, social cards, infographics and

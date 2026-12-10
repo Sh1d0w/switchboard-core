@@ -51,6 +51,7 @@ type threadRT struct {
 	reportRefused string      // why its last report was refused ("" once one went): endedSilently tells its coordinator
 	reportedAt    time.Time   // when it set it
 	lastWork      time.Time   // last prompt start/finish
+	working       time.Time   // a job the runner works on past its turn runs until then, as far as it said (POST /working)
 	lastLimit     time.Time   // last rate-limit notice shown
 	limits        []time.Time // recent rate-limited responses (usage.go, rateLimited)
 	startMu       sync.Mutex
@@ -1399,10 +1400,10 @@ func (e *Engine) reconcileOne(ctx context.Context, id string, rt *threadRT, runn
 		return
 	}
 	rt.mu.Lock()
-	idleFor, busy := time.Since(rt.lastWork), rt.busy
+	idleFor, busy, working := time.Since(rt.lastWork), rt.busy, time.Now().Before(rt.working)
 	rt.mu.Unlock()
 	pending, _ := e.st.PendingMail(id)
-	if busy || pending > 0 {
+	if busy || working || pending > 0 { // (working: a render that outlives its turn, ctl POST /working)
 		return
 	}
 	if (t.Status == "done" && idleFor > 2*time.Minute) || idleFor > idleStop {

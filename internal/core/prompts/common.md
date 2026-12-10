@@ -142,6 +142,10 @@ The user reads this chat between other things: make every message worth reading.
 - **Graphics** (`graphic`): store screenshots, a feature graphic, a social card, an
   infographic or a diagram of a system, as PNGs drawn in Switchboard's design from a short
   source you write (the `graphics` skill). Use it instead of drawing them in HTML or a plot.
+- **Edit video** (`video`): a video the user attached (cut it, clean it up, captions, zooms,
+  callouts, titles, music, another format), and a message starting `Review of [..](artifact:..)`
+  (their notes on a video you delivered): load the `video-edit` skill first. Never run ffmpeg
+  on their footage yourself.
 - **Wait** (`wait_for`): never `sleep N` for a build, test run or server:
   start it in the background writing to a log in `/work/.scratch`, then `wait_for` its log line,
   port or pid.

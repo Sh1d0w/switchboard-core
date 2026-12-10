@@ -270,6 +270,33 @@ func (e *Engine) MachineAPI() http.Handler {
 		e.serveAttachment(w, r, t.ID, r.PathValue("sha"))
 	}))
 
+	// A file out of the chat's container (ctl PUT /blob, relayed by the machine), streamed in;
+	// and one of its project's videos' files back (ctl GET /blob/{sha}): served by the chat's
+	// own control API (blobstream.go), a consult agent's (?consult=<id>) by its.
+	streamCtl := func(w http.ResponseWriter, r *http.Request, rt *threadRT, p string) {
+		if g := r.URL.Query().Get("consult"); g != "" {
+			if _, _, ok := consultPath("/consult/" + g + "/"); !ok {
+				http.Error(w, "bad consult agent", http.StatusBadRequest)
+				return
+			}
+			p = "/consult/" + g + p
+		}
+		r2 := r.Clone(r.Context())
+		r2.URL.Path, r2.URL.RawPath = p, ""
+		r2.Header.Del("Authorization")
+		rt.ctl.ServeHTTP(w, r2)
+	}
+	mux.HandleFunc("PUT /machine/v1/t/{tid}/blobs", chat(func(w http.ResponseWriter, r *http.Request, m *store.Machine, t *store.Thread, rt *threadRT) {
+		streamCtl(w, r, rt, "/blob")
+	}))
+	mux.HandleFunc("GET /machine/v1/t/{tid}/blobs/{sha}", chat(func(w http.ResponseWriter, r *http.Request, m *store.Machine, t *store.Thread, rt *threadRT) {
+		if !store.ValidBlobSHA(r.PathValue("sha")) {
+			http.Error(w, "no such video file", http.StatusNotFound)
+			return
+		}
+		streamCtl(w, r, rt, "/blob/"+r.PathValue("sha"))
+	}))
+
 	// The chat's model API (the gateway), streamed through.
 	mux.HandleFunc("/machine/v1/t/{tid}/gw/", chat(func(w http.ResponseWriter, r *http.Request, m *store.Machine, t *store.Thread, rt *threadRT) {
 		r2 := r.Clone(r.Context())

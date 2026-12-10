@@ -206,7 +206,7 @@ Open **Project settings** from the gear in the project chat's header (Ctrl+,); *
 | Advisor | `advisor` | empty (the server's default) | Models → Advisor | `--advisor <model>\|off\|default` |
 | Automations | separate routes | none | Automations (Ctrl+Shift+T); project settings → Automations lists the project's | `swbctl automation add` |
 | Connected tools: which servers, its own servers, and each tool's policy | separate routes (`PUT`/`DELETE /api/v1/projects/{id}/mcp/{server}`, `POST /api/v1/mcp/servers` with `scope`) | the servers on everywhere | Network & tools → Connected tools (applies at once) | `swbctl project mcp on`, `off`, `policy`; `swbctl mcp add --scope` |
-| Skills | separate route | the built-in `bootstrap`, `code-review`, `html-artifact`, `plan-format`, `design-canvas`, `record-flows`, `motion-video`, `graphics`, `documents` and `skill-creator` skills | the chat's Skills pill → Skills view (Ctrl+Shift+K) | `swbctl skill save`, `swbctl skill rm` |
+| Skills | separate route | the built-in `bootstrap`, `code-review`, `html-artifact`, `plan-format`, `design-canvas`, `record-flows`, `motion-video`, `video-edit`, `graphics`, `documents` and `skill-creator` skills | the chat's Skills pill → Skills view (Ctrl+Shift+K) | `swbctl skill save`, `swbctl skill rm` |
 | Memory tidy: how often (`weekly`, `monthly`, `off` = only by hand) and housekeeping model | separate route (`PUT /api/v1/projects/{id}/memory-tidy`: `schedule`, `model`) | `weekly`, the project's model | Memory view → Housekeeping card | none (`swbctl memory tidy` starts one) |
 
 <!-- source: internal/api/api.go:768-848, internal/api/api.go:862-892, internal/store/store.go:434-454, internal/store/store.go:481-495, Sh1d0w/switchboard:src/ProjectDialog.qml, internal/cli -->
@@ -355,7 +355,7 @@ A project with **No network** shows "Turned off: this project has no network acc
 
 Skills are instructions for a kind of task, written once and used by any agent of the project, with any model. Each is a Markdown file with a short frontmatter (`name`, `description`, optional `arguments`) and then the instructions. Agents see an index of the skills in their instructions and load one with their skill tool when a task matches. You run one by starting a message with `/name`.
 
-Switchboard ships ten system skills, `bootstrap`, `code-review`, `html-artifact`, `plan-format`, `design-canvas`, `record-flows`, `motion-video`, `graphics`, `documents` and `skill-creator`. A project skill with the same name replaces one, and deleting that project skill brings the system one back. Project skills are kept on the control plane in a git repository (see [data directory](./data-directory.md)), never read from your repositories.
+Switchboard ships eleven system skills, `bootstrap`, `code-review`, `html-artifact`, `plan-format`, `design-canvas`, `record-flows`, `motion-video`, `video-edit`, `graphics`, `documents` and `skill-creator`. A project skill with the same name replaces one, and deleting that project skill brings the system one back. Project skills are kept on the control plane in a git repository (see [data directory](./data-directory.md)), never read from your repositories.
 
 - **In the app:** the Skills view (the dock's pill, Ctrl+Shift+K). Type `/` at the start of a message to pick one.
 - **With swbctl:** `swbctl skills <project-id> [name]`, `swbctl skill save <project-id> <name> <file.md>`, `swbctl skill rm <project-id> <name>`.
@@ -487,9 +487,16 @@ Apart from the idle stop, which has a `swbctl serve` flag, you can't change thes
 
 | What | Value | Source |
 |---|---|---|
-| Size of one file | 20 MB | `internal/core/attachments.go:32` |
-| Files per message | 10 | `internal/core/attachments.go:33` |
-| Total per message | 50 MB | `internal/core/attachments.go:34` |
+| Size of one file sent in one request | 20 MB (larger ones go in chunks) | `internal/core/attachments.go` (`MaxAttachmentSize`) |
+| Size of one file (`uploads.max_file`) | 4 GB; at least 20 MB, at most 1 PB; `swbctl uploads set --max-file` or `PUT /api/v1/settings/uploads` | `internal/core/chunkupload.go` |
+| Files per message | 10 | `internal/core/attachments.go` (`MaxAttachments`) |
+| Total per message (`uploads.max_message`) | 8 GB; at least the size of one file; `swbctl uploads set --max-message` | `internal/core/chunkupload.go` |
+| A chunk | 8 MB from the apps, at most 32 MB a request | `internal/core/chunkupload.go` (`UploadChunk`, `MaxChunkRequest`) |
+| Unfinished chunked uploads | 10 a chat; forgotten after 24 hours untouched | `internal/core/chunkupload.go` (`maxOpenUploads`, `pendingUploadAge`) |
+| Free disk an upload must leave | 5 GB, after twice the file and what other uploads will still take | `internal/core/blobstream.go` (`claimRoom`) |
+| A chunk that sends nothing for | 2 minutes is cut off (`503`) | `internal/core/chunkupload.go` (`uploadIdle`) |
+| Files an agent streamed out, not yet named by a call | kept an hour; at most 3 × the file limit a chat, oldest first | `internal/core/blobstream.go` (`heldBlobGrace`) |
+| A video's full-quality file | kept for the newest version only; every version keeps its preview copy, poster and captions | `internal/core/video.go` |
 | Images shown to a vision model | 4 in each batch of messages the agent receives, each up to 3,500 KB and 8,000 pixels a side; the rest are files to read | `internal/core/attachments.go:37-41`, `internal/core/attachments.go:245-254` |
 | File name length | 200 bytes | `internal/core/attachments.go:43` |
 | Where agents find attachments | `/work/.attachments` | `internal/core/attachments.go:35` |

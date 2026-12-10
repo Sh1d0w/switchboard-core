@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path"
 	"slices"
@@ -119,6 +118,38 @@ var allTools = []ToolDef{
 			"lines":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "new: the words the video says, short lines in order (a scene each)"},
 			"times":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "stills: the moments, in seconds or music times (\"drop\", \"bar 9\"); default: each scene and drop"},
 			"quality":  map[string]any{"type": "string", "enum": []string{"draft", "final"}, "description": "render: draft (half size, 15 fps: fast, for the timing) or final (default)"}}, "action")},
+	{"video", "Edit the user's videos: cut a talk or screen recording clean (pauses, false starts, retakes), add captions, zooms (also following a moving thing), hand-drawn callouts, titles and music, put clips and pictures in, fix a glitch, blur a face, reframe to vertical, " +
+		"then render an MP4 and deliver it as a video artifact the user can review with notes. One project a video, changed only by named ops; times can be phrase ids or the user's notes. " +
+		"Load the skill \"video-edit\" first (switchboard_skill video-edit): it has the actions, the ops and how an editor works.",
+		obj(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"new", "probe", "transcript", "look", "notes", "auto", "edit", "show", "undo", "preview", "render", "check", "deliver", "export"}, "description": "What to do (the skill video-edit has each one's arguments)"},
+			"project":  str("The project's name (its folder: /work/.scratch/video/<project>/; lower case letters, digits, - and _)"),
+			"sources":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "new: the video files (and pictures) in the order they play, paths under /work"},
+			"file":     str("probe, check, notes (the .sbnotes.json path): a file under /work"),
+			"ops":      map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "edit: the operations, applied in order, all or none, e.g. [{\"op\":\"cut\",\"from\":\"P012\",\"to\":\"P013\"}]"},
+			"at":       map[string]any{"description": "look: times (a list), preview: a time; seconds, \"0:34.6\", a phrase \"P012\" or a note \"N2\""},
+			"from":     map[string]any{"description": "look, preview, show, transcript: the start of a stretch"},
+			"to":       map[string]any{"description": "look, preview, show, transcript: its end"},
+			"of":       str("look: edit (default), source:A, or a delivered version v2"),
+			"box":      map[string]any{"description": "look: a box to draw (or zoom to, with zoom: true): [x, y, w, h] fractions, a note or a place"},
+			"zoom":     map[string]any{"type": "boolean", "description": "look: crop to the box to read small things"},
+			"every":    map[string]any{"type": "number", "description": "look: a frame every this many seconds"},
+			"n":        map[string]any{"type": "integer", "description": "look with from and to: how many frames of the stretch (default 8, at most 12)"},
+			"in":       str("preview: what its times are in: edit (default) or source"),
+			"title":    str("new and deliver: the video's title"),
+			"aspect":   str("new: source (default), 16:9, 9:16, 1:1 or 4:5"),
+			"goal":     str("auto: clean (default), tight or as-is"),
+			"captions": str("auto: also turn captions on in this style: clean, bold or keywords"),
+			"source":   str("transcript, preview: only this source (A, B …)"),
+			"again":    map[string]any{"type": "boolean", "description": "render: render again even when nothing changed"},
+			"find":     str("transcript: only the phrases with these words"),
+			"preset":   str("render: auto (default), youtube, shorts, square, portrait-4x5, small or master"),
+			"max_mb":   map[string]any{"type": "number", "description": "render: the most the file may weigh, in MB"},
+			"summary":  str("deliver: what you did, a sentence or two (the user reads it under the video)"),
+			"changes":  map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "deliver after notes: one per note, {\"n\":1,\"status\":\"done\"|\"partly\"|\"skipped\",\"text\":\"what you did\"}"},
+			"accept":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "deliver: failed checks shipped on purpose (say why in summary)"},
+			"steps":    map[string]any{"type": "integer", "description": "undo: how many edits back (default 1)"},
+			"page":     map[string]any{"type": "integer", "description": "notes: the page of frames (6 notes a page)"},
+			"what":     str("export: captions-srt, captions-vtt, chapters, frame, audio or thumbnail")}, "action")},
 	{"design_kit", "The app's real design, for a design canvas (load the skill \"design-canvas\" first: switchboard_skill design-canvas). " +
 		"With repo only: what the app is built with, its colours, fonts, logo files, icon set and the components to copy markup from. " +
 		"With html (your canvas source: a folder of one file per artboard, or one file): writes a built copy beside it (canvas/ gives canvas.built.html) with the repository's own CSS, fonts, icons and images put in; " +
@@ -209,7 +240,7 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			if t.Kind != "sub" {
 				continue
 			}
-		case "wait_for", "design_kit", "record", "motion", "graphic": // (they work in the container: a coordinator has no shell)
+		case "wait_for", "design_kit", "record", "motion", "video", "graphic": // (they work in the container: a coordinator has no shell)
 			if e.leanNow(t) {
 				continue
 			}
@@ -696,8 +727,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		if err != nil || len(data) == 0 {
 			return "", fmt.Errorf("could not read %s", s("path"))
 		}
-		if len(data) > 50<<20 {
-			return "", fmt.Errorf("file too large (max 50 MB)")
+		if lim := e.UploadLimits(); int64(len(data)) > lim.MaxFile { // (the same cap as the apps' uploads)
+			return "", fmt.Errorf("file too large (max %s)", sizeLimit(lim.MaxFile))
 		}
 		blob, err := e.PutBlob(t.ProjectID, path.Base(s("path")), data)
 		if err != nil {
@@ -768,6 +799,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		return "", fmt.Errorf("record runs in your container, and this chat's runner is older: record with Xvfb and ffmpeg x11grab yourself this time (H.264, -pix_fmt yuv420p, -movflags +faststart)")
 	case "motion": // (runner/motion/tool.ts)
 		return "", fmt.Errorf("motion runs in your container, and this chat's runner is older: it can't render videos this time; tell the user to start a new chat for it")
+	case "video": // (runner/video/tool.ts)
+		return "", fmt.Errorf("video runs in your container, and this chat's runner is older: it can't edit videos this time; tell the user to start a new chat for it")
 	case "graphic": // (runner/graphic/tool.ts)
 		return "", fmt.Errorf("graphic runs in your container, and this chat's runner is older: it can't draw graphics this time; tell the user to start a new chat for it")
 
@@ -1371,31 +1404,33 @@ func (e *Engine) resolveApproval(it *store.InboxItem, answer string, always bool
 	return nil
 }
 
+// putBlobPause, in tests, runs between PutBlob's file and its row.
+var putBlobPause func()
+
 // PutBlob stores content-addressed bytes and records metadata.
 func (e *Engine) PutBlob(projectID, name string, data []byte) (*store.Blob, error) {
 	sum := sha256.Sum256(data)
 	sha := hex.EncodeToString(sum[:])
 	p := e.BlobPath(sha)
-	if _, err := os.Stat(p); err != nil { // its own temporary file: the same bytes may arrive twice at once
+	// under blobMu, the file and its row together: the sweep of stray blob files (a file with no
+	// row, an hour old) can't remove the file found here before its row is written
+	e.blobMu.Lock()
+	defer e.blobMu.Unlock()
+	// (a file there of another size is a write cut short: replaced; its own temporary file, as the
+	// same bytes may arrive twice at once)
+	if fi, err := os.Stat(p); err != nil || fi.Size() != int64(len(data)) {
 		if err := osutil.WriteFile(p, bytes.NewReader(data), 0o600); err != nil {
 			return nil, err
 		}
 	}
-	mime := http.DetectContentType(data)
-	switch strings.ToLower(path.Ext(name)) { // DetectContentType misses some media
-	case ".svg":
-		mime = "image/svg+xml"
-	case ".mp4":
-		mime = "video/mp4"
-	case ".webm":
-		mime = "video/webm"
-	case ".md":
-		mime = "text/markdown; charset=utf-8"
+	if putBlobPause != nil {
+		putBlobPause() // (tests: a sweep meanwhile)
 	}
-	if t, ok := officeMimes[strings.ToLower(path.Ext(name))]; ok && (mime == "application/zip" || mime == "application/octet-stream") {
-		mime = t // (a .docx sniffs as a zip: what it is tells the agent which tool opens it)
+	head := data
+	if len(head) > 512 {
+		head = head[:512]
 	}
-	b := &store.Blob{SHA: sha, Mime: mime, Size: int64(len(data)), Name: name, ProjectID: projectID}
+	b := &store.Blob{SHA: sha, Mime: blobMime(name, head), Size: int64(len(data)), Name: name, ProjectID: projectID} // (one type table for every way in)
 	return b, e.st.PutBlob(b)
 }
 

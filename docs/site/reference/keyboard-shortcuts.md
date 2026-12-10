@@ -107,6 +107,33 @@ In a comment box: **Ctrl+Enter** adds it to your review, **Ctrl+Shift+Enter** se
 
 <!-- source: Sh1d0w/switchboard:src/ArtifactsBrowser.qml:265-268,419-424 -->
 
+## In the video viewer
+
+Not while you type in the note field, except **Esc** and **Ctrl+Enter**. See
+[Edit videos with an agent](../how-to/edit-videos.md#watch-it-in-the-viewer).
+
+| Keys | Action |
+|---|---|
+| **Space** or **K** | Play or pause |
+| **←** / **→** | 5 s back / forward (**Shift**: 1 s) |
+| **,** / **.** | One frame back / forward |
+| **J** / **L** | Slower / faster |
+| **Home** / **End** | The start / the end |
+| **[** / **]** | Previous / next note |
+| **P** / **A** | Point / Area |
+| **I** / **O** / **X** | Range start / end / clear |
+| **N** | The note field |
+| **M** | Mute |
+| **F** | Fullscreen |
+| **Alt+←** / **Alt+→** | Previous / next version |
+| **Enter** (in the field) | Add the note (**Shift+Enter**: a new line) |
+| **Ctrl+Enter** | Send the changes |
+| **Esc** | Drop the mark, then the range, then leave fullscreen, then close |
+| **Enter** (on the video, reached with **Tab**) | Place the chosen mark in the middle |
+| **←** **→** **↑** **↓** (on the video, with a mark placed) | Move the mark (**Shift**: resize an area) |
+
+<!-- source: Sh1d0w/switchboard:src/VideoViewer.qml (the viewer's keys); Sh1d0w/switchboard:src/HelpOverlay.qml -->
+
 ## In question cards
 
 | Keys | Action |

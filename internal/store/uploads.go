@@ -249,7 +249,7 @@ func setRefs(tx *sql.Tx, src, owner string, texts ...string) error {
 
 // collectOrphans is the one check before a blob goes: of the ids deletes queued (blob_unref)
 // and those given, it removes the blob rows nothing refers to any more (no upload to any
-// chat, no reference, not a document's preview) and returns them, for the caller to remove
+// chat, no reference, no hold for a call to name it (bigfiles.go), not a document's preview) and returns them, for the caller to remove
 // their files (Engine.removeBlobs). A document that goes takes its preview row, and its
 // preview's PDF is checked in turn (previews.go). Ids that aren't blobs are skipped. The queue
 // is emptied.
@@ -292,6 +292,7 @@ func collectOrphans(tx *sql.Tx, extra []string) ([]string, error) {
 		// (a document's preview keeps its PDF; a PDF's own preview row, itself, doesn't keep it)
 		res, err := tx.Exec(`DELETE FROM blobs WHERE sha=?1
 			AND NOT EXISTS(SELECT 1 FROM uploads WHERE sha=?1) AND NOT EXISTS(SELECT 1 FROM blob_refs WHERE sha=?1)
+			AND NOT EXISTS(SELECT 1 FROM blob_holds WHERE sha=?1)
 			AND NOT EXISTS(SELECT 1 FROM blob_previews WHERE preview_sha=?1 AND sha!=?1)`, sha)
 		if err != nil {
 			return nil, err

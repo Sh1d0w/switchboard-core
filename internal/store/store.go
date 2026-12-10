@@ -210,6 +210,10 @@ var migrations = []struct{ add, then string }{
 	// documents' previews: the PDF the apps draw a .docx, .pptx or .pdf's pages from
 	// (previews.go, core/previews.go)
 	{blobPreviewsTable, blobPreviewsIndex},
+	// big files: chunked uploads, and the blobs a runner streamed out held until a call names
+	// them (bigfiles.go)
+	{pendingUploadsTable, pendingUploadsIndex},
+	{blobHoldsTable, blobHoldsSchema},
 }
 
 type Store struct {
@@ -2228,6 +2232,9 @@ type Artifact struct {
 }
 
 func (s *Store) CreateArtifact(a *Artifact) error {
+	if a.Kind == VideoKind { // (only a delivery writes one: PutVideoVersion)
+		return ErrVideoKind
+	}
 	if len(a.Content) > MaxArtifactSize {
 		return errTooBig
 	}
@@ -2279,6 +2286,9 @@ func (s *Store) UpdateArtifactPage(id string, baseVersion int, content, author, 
 		return nil, ErrNotFound
 	} else if err != nil {
 		return nil, err
+	}
+	if a.Kind == VideoKind { // (only a delivery writes one: PutVideoVersion)
+		return &a, ErrVideoKind
 	}
 	if baseVersion != a.Version {
 		return &a, ErrConflict

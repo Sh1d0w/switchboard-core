@@ -49,18 +49,24 @@ If you press Enter while uploads are still running, the message is sent when the
 
 | Limit | Value |
 |---|---|
-| One file | 20 MB |
+| One file | 4 GB (a server older than chunked uploads: 20 MB) |
 | Files per message | 10 |
-| All files in one message | 50 MB |
+| All files in one message | 8 GB (an older server: 50 MB) |
 | A file name | 200 bytes, one path element, no control or invisible characters |
 | An upload never sent | removed after a day |
 
-Files over 20 MB, folders and empty files show in red and must be removed before you can
-send.
+The server's owner can change the first and third (`swbctl uploads set`). Files over the
+limit, folders and empty files show in red and must be removed before you can send.
+
+A file over 20 MB uploads in pieces and resumes by itself after a dropped connection or a server
+restart ("Waiting for the connection…"); its card shows how much is sent and about how long is
+left. On Android it keeps uploading in the background. The server refuses an upload that would
+leave it under 5 GB of free disk. See
+[Edit videos with an agent](../how-to/edit-videos.md#send-your-footage).
 
 ![A file that's too large blocks sending until you remove it](../assets/attachments-error.png)
 
-<!-- source: internal/core/attachments.go:31-45; docs/STATUS.md "Files the user sends" -->
+<!-- source: internal/core/attachments.go:31-45; internal/core/chunkupload.go; docs/STATUS.md "Files the user sends" -->
 
 ## Where the agent finds them
 

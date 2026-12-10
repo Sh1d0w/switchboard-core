@@ -357,6 +357,9 @@ func planShortFirst(md string) bool {
 // misses the format is sent back once with the format (planProblems); a canvas source is
 // checked and built into its page (canvaspage.go).
 func (e *Engine) shapeArtifact(t *store.Thread, kind, content, prev string) (string, error) {
+	if kind == store.VideoKind { // (only video_deliver writes one: video.go)
+		return "", errVideoPage
+	}
 	if strings.TrimSpace(content) == "" {
 		return "", fmt.Errorf("no content: give the artifact's content (or file, a file in your workspace that holds it)")
 	}

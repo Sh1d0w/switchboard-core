@@ -25,6 +25,30 @@ func TestProofGateLeavesToolOutput(t *testing.T) {
 	}
 }
 
+// A video artifact the chat delivered (switchboard_video's deliver) shows the change as a video.
+func TestProofGateCountsADeliveredVideo(t *testing.T) {
+	e := newTestEngine(t)
+	p := &store.Project{Name: "demo"}
+	_ = e.st.CreateProject(p)
+	h := &store.Thread{ProjectID: p.ID, Kind: "sub"}
+	_ = e.st.CreateThread(h)
+	ui := map[string]any{"changed_files": []any{"app/src/index.html"}}
+	if err := e.proofGate(h, runLedger{}, ui); err == nil {
+		t.Fatal("an unshown change wasn't asked for")
+	}
+	e.Emit(p.ID, h.ID, "artifact", map[string]any{"id": "a1", "kind": "html", "version": 1}, false)
+	if sh := e.shownSince(h, 0); sh.any() {
+		t.Errorf("an html artifact counted as shown: %+v", sh)
+	}
+	e.Emit(p.ID, h.ID, "artifact", map[string]any{"id": "a2", "kind": "video", "version": 1}, false)
+	if sh := e.shownSince(h, 0); sh.videos != 1 {
+		t.Errorf("a delivered video artifact: %+v", sh)
+	}
+	if err := e.proofGate(h, runLedger{}, ui); err != nil {
+		t.Errorf("after a delivered video: %v", err)
+	}
+}
+
 // ledgerSteps drives a ledger with tool calls that carry the runner's fingerprints.
 type ledgerSteps struct {
 	t   *testing.T

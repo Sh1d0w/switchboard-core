@@ -128,4 +128,5 @@ you hoped it shows: describe what the frames show.
 `switchboard_attach` the video (and any screenshots) with a caption of the steps it shows
 ("Menu → drawer slides in → Escape closes it → backdrop click closes it"). A picture or video you
 haven't looked at yet comes back to you first: look, then call attach again with the same path.
-Name the files in your report.
+Name the files in your report. A recording to be cut, captioned or zoomed for others (a demo, a
+tutorial) goes on to the `video-edit` skill.

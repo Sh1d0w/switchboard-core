@@ -29,10 +29,9 @@ import (
 // outside every repository, so they're never committed. Images also go to models that can
 // see, as image content. Files removed before sending, or never sent, go.
 const (
-	MaxAttachmentSize  = 20 << 20 // per file
-	MaxAttachments     = 10       // per message
-	MaxAttachmentTotal = 50 << 20 // per message
-	AttachmentsDir     = "/work/.attachments"
+	MaxAttachmentSize = 20 << 20 // per file sent in one request (larger ones: chunkupload.go)
+	MaxAttachments    = 10       // per message (their size together: UploadLimits)
+	AttachmentsDir    = "/work/.attachments"
 
 	// Inlined images are resent with every request of the session, and the gateway takes
 	// 32 MB a request: a few, of moderate size, are shown; the rest are files to read.
@@ -89,16 +88,19 @@ func (e *Engine) UploadAttachment(threadID, name string, data []byte) (*store.At
 		return nil, fmt.Errorf("file too large (max %d MB)", MaxAttachmentSize>>20)
 	}
 	name = CleanAttachmentName(name)
-	// The file and both rows settle together: removeBlobs (a delete of the same bytes
-	// elsewhere) waits for blobMu, and finds the blob kept by this upload.
-	e.blobMu.Lock()
-	defer e.blobMu.Unlock()
-	b, err := e.PutBlob(t.ProjectID, name, data) // (writes the file again if a delete just took it)
+	sp, err := spoolTo(e.uploadsDir(), "in-", bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, err
 	}
-	if err := e.st.PutBlobUpload(b, t.ID, name); err != nil {
+	b := &store.Blob{SHA: sp.sha, Mime: blobMime(name, sp.head), Size: sp.size, Name: name, ProjectID: t.ProjectID}
+	// The file and both rows settle together: removeBlobs (a delete of the same bytes
+	// elsewhere) waits for blobMu, and finds the blob kept by this upload.
+	if err := e.keepSpool(sp.path, sp.sha, func() error { return e.st.PutBlobUpload(b, t.ID, name) }); err != nil {
+		os.Remove(sp.path)
 		return nil, err
+	}
+	if have, err := e.st.Blob(b.SHA); err == nil { // (the same bytes stored before: their row's)
+		b.Mime, b.Size = have.Mime, have.Size
 	}
 	w, h := e.imageSize(b.SHA)
 	// a document's preview is made from now (previews.go): it's often ready when the message goes
@@ -116,18 +118,24 @@ func (e *Engine) DropAttachment(threadID, sha string) error {
 	return err
 }
 
-// sweepUploads forgets files uploaded and never sent.
+// sweepUploads forgets files uploaded and never sent, chunked uploads left unfinished, and
+// the files runners streamed out that no call named (blobstream.go).
 func (e *Engine) sweepUploads() {
 	orphans, err := e.st.SweepUploads(unsentUpload)
 	if err != nil {
 		log.Printf("sweeping unsent uploads: %v", err)
 	}
 	e.removeBlobs(orphans)
+	e.sweepPendingUploads()
+	e.sweepHeldBlobs()
+	e.sweepStrayBlobs()
 }
 
 // resolveAttachments checks the refs a message carries: only files uploaded to this chat,
-// their type and size the server's, only the name the client's (cleaned).
+// their type and size the server's, only the name the client's (cleaned); together no more
+// than the server's limit for a message (UploadLimits).
 func (e *Engine) resolveAttachments(threadID string, refs []store.Attachment) ([]store.Attachment, error) {
+	lim := e.UploadLimits()
 	if len(refs) > MaxAttachments {
 		return nil, fmt.Errorf("too many attachments (max %d)", MaxAttachments)
 	}
@@ -150,8 +158,8 @@ func (e *Engine) resolveAttachments(threadID string, refs []store.Attachment) ([
 		out = append(out, store.Attachment{SHA: b.SHA, Name: CleanAttachmentName(name), Mime: b.Mime, Size: b.Size, W: w, H: h,
 			Preview: e.previewOf(b.SHA, CleanAttachmentName(name), false)})
 	}
-	if total > MaxAttachmentTotal {
-		return nil, fmt.Errorf("attachments too large together (max %d MB)", MaxAttachmentTotal>>20)
+	if total > lim.MaxMessage {
+		return nil, fmt.Errorf("attachments too large together (max %s)", sizeLimit(lim.MaxMessage))
 	}
 	return out, nil
 }
@@ -296,6 +304,8 @@ func attachmentNote(atts []store.Attachment, shown map[string]bool) string {
 
 func humanSize(n int64) string {
 	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
 	case n >= 1<<20:
 		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
 	case n >= 1<<10:

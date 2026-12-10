@@ -1,0 +1,16 @@
+Review of [Thank you, Wikimedia India](artifact:ar_a7f3c210d4) v3: 5 changes
+
+1. At 0:19.6, the user marked an area 82–97% from the left, 4–15% from the top:
+   Circle this button when I say "deploy button"
+2. From 0:38.0 to 0:53.0:
+   Add the pricing slide here, keep me in the corner
+3. At 0:34.6, the user pointed at 61% from the left, 40% from the top:
+   Arrow to the status pill when it turns green
+4. At 0:05.0, the user marked an area 5–45% from the left, 72–84% from the top:
+   The caption says Mehdad, it's Mehrdad.
+   Same at 1:02.
+5. From 1:01.5 to 1:02.4, the user pointed at 50% from the left, 33% from the top:
+   Blur the café's sign here
+
+Marks show where; each note's words say what to do. A change starts at its note's moment (or covers its range) unless the words say otherwise.
+The notes are in the attached review-a7f3c210-v3.sbnotes.json: switchboard_video with action "notes" reads it and shows each frame.

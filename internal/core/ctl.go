@@ -25,6 +25,9 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// maxWorkingLease: the most seconds one POST /working keeps an otherwise idle container up.
+const maxWorkingLease = 300
+
 // ctlHandler serves the runner inside one chat's container. The socket itself is the
 // credential: it exists only in that chat's socket directory.
 func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
@@ -429,6 +432,30 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
+	// POST /working {"seconds": n}: the runner works on a job that outlives its turn (a video's
+	// render, detached so the model's turn can end): the container isn't stopped as idle for
+	// the next n seconds (10 to 300; the runner says it again while the job runs, so a job
+	// that died holds the container a few minutes at most), and its idle time counts from
+	// the last such call.
+	mux.HandleFunc("POST /working", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Seconds int `json:"seconds"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if _, err := thread(); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		now := time.Now()
+		rt.mu.Lock()
+		rt.working, rt.lastWork = now.Add(time.Duration(min(max(req.Seconds, 10), maxWorkingLease))*time.Second), now
+		rt.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
+
 	// POST /consult-state: the host's runner on a consult agent's runner it started in this
 	// container (consult.go): refused (memory), exited by itself, or ended (consult_end).
 	mux.HandleFunc("POST /consult-state", func(w http.ResponseWriter, r *http.Request) {
@@ -522,6 +549,21 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 		e.serveAttachment(w, r, rt.id, r.PathValue("sha"))
 	})
 
+	// PUT /blob?name=: a file out of the container (a video's renders, a file to attach),
+	// streamed: held for the call that names it (blobstream.go).
+	mux.HandleFunc("PUT /blob", func(w http.ResponseWriter, r *http.Request) {
+		e.putBlobRoute(w, r, rt.id)
+	})
+	// GET /blob/{sha}: a file one of the project's videos names, back into the container.
+	mux.HandleFunc("GET /blob/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		t, err := thread()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		e.serveVideoBlob(w, r, t, r.PathValue("sha"))
+	})
+
 	// Whether a message waits for the chat: wait_for (runner/waitfor.ts) stops waiting for it,
 	// so the plugin hands it over with the result.
 	mux.HandleFunc("GET /pending", func(w http.ResponseWriter, r *http.Request) {
@@ -553,13 +595,18 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			Name string          `json:"name"`
 			Args json.RawMessage `json:"args"`
 		}
-		// 50 MB attachments arrive base64-encoded (~67 MB).
+		// an older runner's attachments arrive base64-encoded (50 MB: ~67 MB); a newer one's
+		// files come by PUT /blob
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 80<<20)).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		var files []PromptFile // files in the messages a tool hands over, for the runner to write
-		out, err := e.callTool(withFiles(r.Context(), &files), rt, t, req.Name, req.Args)
+		// (the runner's file I/O first: video.go)
+		out, done, err := e.runnerTool(t, req.Name, req.Args)
+		if !done {
+			out, err = e.callTool(withFiles(r.Context(), &files), rt, t, req.Name, req.Args)
+		}
 		if err != nil {
 			writeJSON(w, 200, map[string]any{"text": "Error: " + err.Error(), "is_error": true})
 			return

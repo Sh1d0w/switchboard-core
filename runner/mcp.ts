@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { ctl, saveFiles } from "./ctl.ts";
+import { ctl, ctlPutFile, saveFiles } from "./ctl.ts";
 import { branchRepos, changedFiles, publishBranches, uncommitted, uncommittedFiles, workspaceChanges } from "./git.ts";
 import { flushRunner } from "./outbox.ts";
 import { GUEST } from "./ctl.ts";
@@ -26,14 +26,14 @@ const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + "\n");
 const reply = (id: unknown, result: unknown) => send({ jsonrpc: "2.0", id, result });
 const fail = (id: unknown, code: number, message: string) => send({ jsonrpc: "2.0", id, error: { code, message } });
 
-const MAX_ATTACH = 50 * 1024 * 1024;
+const MAX_IMAGE = 50 * 1024 * 1024; // (upload_image: base64 in the call; attach streams, and the server says its limit)
 
-function attachable(p: string): string {
+function attachable(p: string, max = Infinity): string {
   const real = fs.realpathSync(path.resolve("/work", p));
   if (real !== "/work" && !real.startsWith("/work/")) throw new Error("attach only works for files under /work");
   const st = fs.statSync(real);
   if (!st.isFile()) throw new Error(`${p} is not a file`);
-  if (st.size > MAX_ATTACH) throw new Error("file too large (max 50 MB)");
+  if (st.size > max) throw new Error("file too large (max 50 MB)");
   return real;
 }
 
@@ -92,6 +92,12 @@ async function handle(msg: any) {
           // answered here, in the container (motion/tool.ts); a message for the agent ends the wait for a render (it goes on)
           const { motion } = await import("./motion/tool.ts");
           const r = await motion(args, async () => Number((await ctl("GET", "/pending", undefined, AbortSignal.timeout(3000))).json?.n ?? 0) > 0);
+          return withImage(id, r);
+        }
+        if (name === "video") {
+          // answered here, in the container (video/tool.ts); a message for the agent ends a wait for a job (it goes on)
+          const { video } = await import("./video/tool.ts");
+          const r = await video(args, async () => Number((await ctl("GET", "/pending", undefined, AbortSignal.timeout(3000))).json?.n ?? 0) > 0);
           return withImage(id, r);
         }
         if (name === "graphic") {
@@ -166,17 +172,18 @@ async function handle(msg: any) {
         if (REPO_TOOLS.has(name) && !String(args.repo ?? "").trim()) args.branch_repos = await branchRepos().catch(() => []);
         if (name === "advise") args.workspace = await workspaceChanges().catch((e) => `(couldn't read: ${e?.message ?? e})`);
         if (name === "attach" || name === "upload_image") {
-          delete args.preview_b64, delete args.preview_pages; // (only the runner fills them in)
+          delete args.preview_b64, delete args.preview_pages, delete args.sha, delete args.data_b64; // (only the runner fills them in)
           try {
-            const real = attachable(String(args.path ?? ""));
+            const real = attachable(String(args.path ?? ""), name === "attach" ? Infinity : MAX_IMAGE);
             // a picture or video is looked at before it's sent (into the chat or a pull request:
             // both count as proof), and a broken one isn't sent (record.ts); a document into the
             // chat the same, as a sheet of its pages (document.ts)
             const { beforeAttach } = await import("./record.ts");
             const look = (await beforeAttach(real)) ?? (name === "attach" ? await (await import("./document.ts")).beforeAttachDocument(real) : null);
             if (look) return withImage(id, look);
-            args.data_b64 = fs.readFileSync(real).toString("base64");
-            if (name === "attach") {
+            if (name !== "attach") args.data_b64 = fs.readFileSync(real).toString("base64");
+            else {
+              args.sha = (await ctlPutFile(real, path.basename(real))).sha; // (streamed: PUT /blob, any size the server takes)
               // where it is (absolute, the name as the agent gave it): the user's comments on a
               // document's pages name it for the agent's sbdoc
               args.path = path.resolve("/work", String(args.path ?? ""));
@@ -192,7 +199,17 @@ async function handle(msg: any) {
         // the server reads the agent's tool calls for these (report: its run line and check;
         // advise: the work so far): the runner sends the latest first (outbox.ts)
         if (ready || READS_CALLS.has(name)) await flushRunner(FLUSH || undefined);
-        const r = await ctl("POST", "/tool", { name, args });
+        let r = await ctl("POST", "/tool", { name, args });
+        // a chat holds a few files no call has named yet, the oldest going past that: a file that
+        // went is streamed again, once
+        if (name === "attach" && args.sha && r.status === 200 && r.json?.is_error && /send it again/i.test(String(r.json?.text ?? ""))) {
+          try {
+            args.sha = (await ctlPutFile(attachable(String(args.path), Infinity), path.basename(String(args.path)))).sha;
+            r = await ctl("POST", "/tool", { name, args });
+          } catch (e: any) {
+            return reply(id, { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true });
+          }
+        }
         let text = r.status === 200 ? String(r.json?.text ?? "") : `Error: HTTP ${r.status}`;
         if (r.status === 200) text += await saveFiles(r.json?.files); // files in messages it hands over
         const ok = r.status === 200 && !r.json?.is_error;

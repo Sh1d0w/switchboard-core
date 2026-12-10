@@ -39,9 +39,12 @@ import (
 // an attachment_preview event {sha, preview} when it's made or fails.
 
 const (
-	maxPreviewSize  = 50 << 20 // a preview PDF made from an Office file
-	maxPreviewPages = 500
-	previewTimeout  = 120 * time.Second
+	maxPreviewSize = 50 << 20 // a preview PDF made from an Office file
+	// an Office file a preview is made of (held whole in memory for the converter; a chunked
+	// upload may be gigabytes: chunkupload.go)
+	maxPreviewSource = 50 << 20
+	maxPreviewPages  = 500
+	previewTimeout   = 120 * time.Second
 )
 
 // previewUnits: the documents the apps preview, by extension, and what their pages are called.
@@ -199,6 +202,10 @@ func (e *Engine) makePreview(ctx context.Context, sha string) {
 	ext, unit := documentKind(name, e.blobHead(sha))
 	if ext == "" || ext == ".pdf" { // (never queued: a PDF is its own preview)
 		e.finishPreview(sha, b.Name, "page", nil, 0, previewFailure{"it isn't a document Switchboard makes previews of"})
+		return
+	}
+	if b.Size > maxPreviewSource {
+		e.finishPreview(sha, b.Name, unit, nil, 0, previewFailure{fmt.Sprintf("it is over %d MB", maxPreviewSource>>20)})
 		return
 	}
 	data, err := os.ReadFile(e.BlobPath(sha))

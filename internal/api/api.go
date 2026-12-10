@@ -521,6 +521,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	a.memoryTidyRoutes(h) // memtidy.go
 	a.automationRoutes(h) // (and the schedules routes from before, as aliases)
 	a.artifactRoutes(h)   // list, search and delete
+	a.uploadRoutes(h)     // large files, in chunks (uploads.go)
 	a.reviewRoutes(h)     // code review comments on a chat's diff
 	a.exportRoutes(h)     // chats as JSON Lines (export.go)
 	// All chats of all projects (the sidebar), with their undelivered-message counts.

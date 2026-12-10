@@ -25,6 +25,49 @@ RUN case "$(uname -m)" in \
  && mkdir -p /out && tar -xzf /tmp/opencode.tgz -C /out opencode && chmod 0755 /out/opencode && rm /tmp/opencode.tgz \
  && /out/opencode --version
 
+# Speech to text for switchboard_video (runner/video/speech.ts: transcripts, captions, cutting by
+# what is said, the listen-back check): whisper.cpp built from its release's source, in a stage
+# of its own (only the program is kept: about 3 MB, linked to the C++ and OpenMP libraries the
+# image has with g++), and three model files beside it: large-v3-turbo q5_0 (574 MB, the
+# default), small q5_1 (190 MB, for long English speech and the listen-back) and Silero's voice
+# activity model (0.9 MB). All MIT. Not tuned to the computer it's built on: built for every x64
+# CPU with AVX2 (2013 on), arm64 for ARMv8, as the image runs on other computers. The source is
+# checked against its tarball's SHA-256 (the tag v1.8.2 is commit 4979e04f5dca), the models
+# against theirs at a fixed revision of their repositories. To move on, change the version, the
+# revisions and the sums together.
+FROM ${NODE} AS whisper
+ARG WHISPER=1.8.2
+ARG WHISPER_SHA256=bcee25589bb8052d9e155369f6759a05729a2022d2a8085c1aa4345108523077
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl cmake g++ make \
+ && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL -o /tmp/whisper.tgz "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v${WHISPER}.tar.gz" \
+ && echo "${WHISPER_SHA256}  /tmp/whisper.tgz" | sha256sum -c - \
+ && mkdir /src && tar -xzf /tmp/whisper.tgz -C /src --strip-components=1 && rm /tmp/whisper.tgz \
+ && case "$(uname -m)" in \
+      x86_64) cpu="-DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON" ;; \
+      aarch64) cpu="" ;; \
+      *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac \
+ && cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF $cpu \
+      -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_SDL2=OFF -DWHISPER_CURL=OFF \
+ && cmake --build /build --target whisper-cli -j "$(nproc)" \
+ && mkdir -p /out && install -m 0755 -s /build/bin/whisper-cli /out/whisper-cli \
+ && /out/whisper-cli --help >/dev/null 2>&1
+FROM ${NODE} AS speech-models
+ARG MODELS_REV=5359861c739e955e79d9a303bcbc70fb988958b1
+ARG VAD_REV=9ffd54a1e1ee413ddf265af9913beaf518d1639b
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+RUN mkdir -p /out \
+ && curl -fsSL -o /out/ggml-large-v3-turbo-q5_0.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/${MODELS_REV}/ggml-large-v3-turbo-q5_0.bin" \
+ && curl -fsSL -o /out/ggml-small-q5_1.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/${MODELS_REV}/ggml-small-q5_1.bin" \
+ && curl -fsSL -o /out/ggml-silero-v5.1.2.bin "https://huggingface.co/ggml-org/whisper-vad/resolve/${VAD_REV}/ggml-silero-v5.1.2.bin" \
+ && printf '%s\n' \
+      "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2  /out/ggml-large-v3-turbo-q5_0.bin" \
+      "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb  /out/ggml-small-q5_1.bin" \
+      "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf  /out/ggml-silero-v5.1.2.bin" \
+    | sha256sum -c - \
+ && chmod 0644 /out/*.bin
+
 FROM ${NODE}
 LABEL org.opencontainers.image.title="switchboard-base" \
       org.opencontainers.image.description="The image every Switchboard chat starts from" \
@@ -114,6 +157,12 @@ RUN node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP
  && python3 -I -c 'import pptx, pptx.chart.data, pptx.util, PIL, xlsxwriter, lxml, docx, pypdf; print("python-pptx", pptx.__version__)'
 
 COPY --from=opencode /out/opencode /usr/local/bin/opencode
+
+# Speech to text (the whisper stage above): the models in a layer of their own (765 MB, rarely
+# changed), then the program; the last line fails the build if it doesn't start here.
+COPY --from=speech-models /out/ /opt/whisper/models/
+COPY --from=whisper /out/whisper-cli /usr/local/bin/whisper-cli
+RUN whisper-cli --help 2>&1 | grep -q -- '--vad-model' && ls -l /opt/whisper/models
 
 # apt in a chat: an agent that runs as root (uid 0: a machine whose server runs as root) has no
 # capabilities, so apt can neither drop to its _apt user for downloads (setgroups) nor write the

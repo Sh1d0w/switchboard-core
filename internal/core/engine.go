@@ -146,6 +146,11 @@ type Engine struct {
 	bk             backupState // the backup, check or restore under way (backup.go)
 	mt             modelTests  // capability tests running and queued (modeltest.go)
 
+	uploads uploadState // chunked uploads being written or completed (chunkupload.go)
+	room    roomState   // the room promised to files streaming in (blobstream.go)
+	// freeSpace: the bytes free on the data directory's volume (tests: a fake); nil: statfs
+	freeSpace func(path string) (uint64, error)
+
 	previews previewQueue // documents' previews the control plane is making (previews.go)
 	// previewRender makes an Office file's PDF (tests: a fake); nil: renderPreview, in a container
 	previewRender func(ctx context.Context, ext string, data []byte) (previewMade, error)
@@ -161,8 +166,8 @@ type Engine struct {
 }
 
 func New(cfg Config, st *store.Store) (*Engine, error) {
-	_ = os.RemoveAll(filepath.Join(cfg.DataDir, "tmp")) // bundles left by a crash
-	for _, d := range []string{cfg.DataDir, cfg.RunDir, filepath.Join(cfg.DataDir, "blobs"), filepath.Join(cfg.DataDir, "projects"), filepath.Join(cfg.DataDir, "threads"), filepath.Join(cfg.DataDir, "tmp")} {
+	clearSpool(filepath.Join(cfg.DataDir, "tmp")) // bundles left by a crash (chunked uploads stay: chunkupload.go)
+	for _, d := range []string{cfg.DataDir, cfg.RunDir, filepath.Join(cfg.DataDir, "blobs"), filepath.Join(cfg.DataDir, "projects"), filepath.Join(cfg.DataDir, "threads"), filepath.Join(cfg.DataDir, "tmp"), filepath.Join(cfg.DataDir, "tmp", "uploads")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, err
 		}
@@ -198,6 +203,7 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	}
 	e.migrateMemoryLayouts() // (rules out of MEMORY.md, into RULES.md: memlayout.go)
 	e.recheckCanvases()      // (once: canvases taken by their marks, checked as a save is now)
+	e.sweepParts(true)       // (part files of uploads that went, and of streams a stop cut: chunkupload.go)
 	return e, nil
 }
 

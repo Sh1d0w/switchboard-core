@@ -26,8 +26,14 @@ the project. Agents only ever see their own project's artifacts.
 | `mermaid` | A rendered diagram |
 | `html` | A rendered page, in a sandbox with no network |
 | `code` | Source code |
+| `video` | A video an agent edited, with a card in the chat and its own viewer where you send review notes ([Edit videos with an agent](../how-to/edit-videos.md)) |
 
-<!-- source: internal/core/tools.go (artifact_create enum) -->
+<!-- source: internal/core/tools.go (artifact_create enum); internal/core/video.go -->
+
+A `video` is written only by an agent's `switchboard_video deliver`: neither you nor an agent can
+create or edit one as a page (the app gets `409` "a video is changed with switchboard_video
+deliver"). Its content is a small manifest naming its files; only the newest version keeps its
+full-quality file, and every version keeps its preview copy, poster and captions.
 
 One version's content can be at most 2 MB.
 

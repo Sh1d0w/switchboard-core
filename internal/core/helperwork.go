@@ -362,14 +362,19 @@ type shown struct{ pictures, videos int }
 
 func (s shown) any() bool { return s.pictures+s.videos > 0 }
 
-// shownSince: what the chat showed after event `since`.
+// shownSince: what the chat showed after event `since` (a video artifact it delivered with
+// switchboard_video counts as a video: the user watches it in the chat).
 func (e *Engine) shownSince(t *store.Thread, since int64) shown {
 	var sh shown
-	if evs, err := e.st.RecentEvents(t.ID, []string{"media"}, 50); err == nil {
+	if evs, err := e.st.RecentEvents(t.ID, []string{"media", "artifact"}, 50); err == nil {
 		for _, ev := range evs {
-			var p struct{ Mime string }
+			var p struct{ Mime, Kind string }
 			if ev.ID > since && json.Unmarshal(ev.Payload, &p) == nil {
 				switch {
+				case ev.Type == "artifact":
+					if p.Kind == "video" {
+						sh.videos++
+					}
 				case strings.HasPrefix(p.Mime, "image/"):
 					sh.pictures++
 				case strings.HasPrefix(p.Mime, "video/"):
