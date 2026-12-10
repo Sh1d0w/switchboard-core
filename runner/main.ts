@@ -12,7 +12,7 @@ import { agentPath, cleanStale, guestCommand } from "./guests.ts";
 import { commitHookEnv, fetchUpstream, prepareWorkspace, publishBranches, repoDirs } from "./git.ts";
 import { checkConfigMounts } from "./mounts.ts";
 import { holdAfterTurn } from "./held.ts";
-import { shellResult } from "./toolcall.ts";
+import { recordOutput, shellResult } from "./toolcall.ts";
 import { mayTouchFiles, WorkTree } from "./tree.ts";
 import { FLUSH_SOCK, Outbox } from "./outbox.ts";
 
@@ -266,7 +266,7 @@ function onUpdate(u: any) {
         kind: t.kind ?? "other",
         status: t.status,
         input: clip(JSON.stringify(t.rawInput ?? {}), 2000),
-        output: done ? clip(toolText(t.content) || String(t.rawOutput?.output ?? ""), 4000) : undefined,
+        output: done ? recordOutput(toolText(t.content) || String(t.rawOutput?.output ?? ""), 4000) : undefined,
         ...(done && t.kind === "execute" ? shellResult(t.rawOutput) : {}), // exit, timed_out
       };
       if (done) {

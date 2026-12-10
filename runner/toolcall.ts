@@ -15,3 +15,28 @@ export function shellResult(rawOutput: any): { exit?: number | null; timed_out?:
   if (typeof meta.exit === "number") return { exit: meta.exit };
   return meta.shellID && rawOutput?.error ? { exit: null, stopped: true } : {};
 }
+
+// recordOutput: a tool's output as the record keeps it, at most about n characters: its start
+// and its end, where a failure's error, a test run's totals and a tool's own "truncated" note
+// are, with "\n…(N more chars)…\n" between (internal/core/advisor.go recordCut reads that mark:
+// change both together). The agent got the output whole. Switchboard's note at the end (the
+// agent's plugin appends it: opencode-plugin) is kept apart, so it never takes the end's place,
+// and kept whole up to 2000 characters, its opening always (withoutNote finds it by that).
+export function recordOutput(s: string, n: number): string {
+  const at = s.lastIndexOf("\n\n<switchboard-note key=");
+  const [body, note] = at < 0 ? [s, ""] : [s.slice(0, at), s.slice(at)];
+  return clipEnds(body, n) + (note.length > 2000 ? cutAt(note, 2000, -1) + "\n…" : note);
+}
+
+function clipEnds(s: string, n: number): string {
+  if (s.length <= n) return s;
+  const head = cutAt(s, Math.floor((n * 3) / 4), -1);
+  const tail = s.slice(cutAt(s, s.length - (n - head.length), 1).length);
+  return head + `\n…(${s.length - head.length - tail.length} more chars)…\n` + tail;
+}
+
+// cutAt: s up to i, never between the two halves of a surrogate pair (dir -1: one before, 1: one after).
+function cutAt(s: string, i: number, dir: -1 | 1): string {
+  if (i > 0 && i < s.length && (s.charCodeAt(i) & 0xfc00) === 0xdc00) i += dir;
+  return s.slice(0, i);
+}
