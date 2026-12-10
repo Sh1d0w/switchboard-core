@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,7 +95,7 @@ func TestVideo(t *testing.T) {
 	want("look", false, "circle c1")
 	want("deliverNoSummary", true, "give summary")
 	want("deliver", false, "Delivered as version 1")
-	want("notes", false, "N1 · v1 0:03.2", "N2 · v1 0:06.5–0:07.5")
+	want("notes", false, "N1 · v1 0:03.2", "N2 · v1 0:06.5–0:07.5", `Use N1…N2 as a time or a box in edit ops (at: "N1"; box: "N1"; a range note as from: "N2")`)
 	want("edit2", false, "c2 circle", "Duration 0:18.0 → 0:17.0")
 	want("render3", false, "ok Length: 510 frames")
 	want("deliverNoChanges", true, "N1, N2 have none")
@@ -115,6 +116,7 @@ func TestVideo(t *testing.T) {
 		Changes []struct {
 			N            int
 			Status, Text string
+			At           *float64
 		}
 		FromNotes *struct{ Version, Count int } `json:"from_notes"`
 	}
@@ -126,5 +128,8 @@ func TestVideo(t *testing.T) {
 	json.Unmarshal(out["delivered2"], &d2)
 	if len(d2) != 2 || len(d2[1].Changes) != 2 || d2[1].FromNotes == nil || d2[1].FromNotes.Version != 1 || d2[1].FromNotes.Count != 2 {
 		t.Errorf("version 2: %s", out["delivered2"])
+	} else if c := d2[1].Changes; c[0].At == nil || c[1].At == nil || math.Abs(*c[0].At-3.2) > 0.05 || math.Abs(*c[1].At-6.5) > 0.05 {
+		// lines sent without a time get their note's place: N1 where it plays, N2 (cut) where the cut is
+		t.Errorf("version 2's changes have no time of their notes (3.2, 6.5): %s", out["delivered2"])
 	}
 }
