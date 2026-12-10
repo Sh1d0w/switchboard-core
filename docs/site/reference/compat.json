@@ -8,7 +8,7 @@
     {"api": 2, "since": "0.1.0.r976", "what": "@model in a chat other than the coordinator asks a consult agent (threads' consult, the consult events, end-consult). 1.0.0 adds api_min and the Switchboard-Api headers, additively"}
   ],
   "clients": {
-    "desktop": {"released_api": 2, "range_since": null},
+    "desktop": {"released_api": 2, "range_since": "1.0.0"},
     "android": {"released_api": 2, "range_since": null}
   },
   "keys": {

@@ -144,7 +144,7 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
 ```json
 {"api": 2, "api_min": 1, "protocol": 3, "setup_schema": 1,
  "levels": [{"api": 1, "since": "0.1.0", "what": "…"}, {"api": 2, "since": "0.1.0.r976", "what": "…"}],
- "clients": {"desktop": {"released_api": 2, "range_since": null},
+ "clients": {"desktop": {"released_api": 2, "range_since": "1.0.0"},
              "android": {"released_api": 2, "range_since": null}},
  "keys": {"health": ["api", "api_min", "mode", "ok", "time", "version"],
           "whoami": ["api", "api_min", "arch", "network", "restartable", "updatable", "url", "version"]}}
