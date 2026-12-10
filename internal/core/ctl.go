@@ -603,7 +603,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 		}
 		var files []PromptFile // files in the messages a tool hands over, for the runner to write
 		// (the runner's file I/O first: video.go)
-		out, err, done := e.runnerTool(t, req.Name, req.Args)
+		out, done, err := e.runnerTool(t, req.Name, req.Args)
 		if !done {
 			out, err = e.callTool(withFiles(r.Context(), &files), rt, t, req.Name, req.Args)
 		}

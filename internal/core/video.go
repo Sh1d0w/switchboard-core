@@ -435,38 +435,38 @@ var errVideoPage = errors.New("a video is changed with switchboard_video deliver
 // video_deliver (the video tool's own call: not listed to the model), attach of a file the
 // runner streamed out first (sha: PUT /blob), and artifact_read of a video. ok false: callTool
 // answers it.
-func (e *Engine) runnerTool(t *store.Thread, name string, raw json.RawMessage) (out string, err error, ok bool) {
+func (e *Engine) runnerTool(t *store.Thread, name string, raw json.RawMessage) (out string, ok bool, err error) {
 	var a map[string]any
 	switch name {
 	case "video_deliver", "attach", "artifact_read":
 		if len(raw) > 0 && json.Unmarshal(raw, &a) != nil {
-			return "", nil, false // (callTool says what's wrong)
+			return "", false, nil // (callTool says what's wrong)
 		}
 	default:
-		return "", nil, false
+		return "", false, nil
 	}
 	s := func(k string) string { v, _ := a[k].(string); return strings.TrimSpace(v) }
 	switch name {
 	case "video_deliver":
 		if e.isTidy(t) || e.leanNow(t) { // (the video tool works in the chat's container)
-			return "", fmt.Errorf("tool %q is not available to this agent", name), true
+			return "", true, fmt.Errorf("tool %q is not available to this agent", name)
 		}
 		out, err := e.deliverVideo(t, raw)
-		return out, err, true
+		return out, true, err
 	case "attach":
 		if _, streamed := a["sha"]; !streamed || !e.offers(t, "attach") {
-			return "", nil, false
+			return "", false, nil
 		}
 		out, err := e.attachStreamed(t, s("sha"), s("path"), s("caption"), s("preview_b64"), int(num(a["preview_pages"])))
-		return out, err, true
+		return out, true, err
 	case "artifact_read":
 		ar, err := e.st.Artifact(s("id"), 0)
 		if err != nil || ar.ProjectID != t.ProjectID || ar.Kind != store.VideoKind || !e.offers(t, name) {
-			return "", nil, false
+			return "", false, nil
 		}
-		return videoReadBack(ar), nil, true
+		return videoReadBack(ar), true, nil
 	}
-	return "", nil, false
+	return "", false, nil
 }
 
 // offers: the chat's agent has the tool.
