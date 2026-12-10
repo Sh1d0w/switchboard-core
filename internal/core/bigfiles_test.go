@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -594,6 +595,20 @@ func TestBlobMime(t *testing.T) {
 			t.Errorf("%s: %s, want %s", name, got, want)
 		}
 	}
+	// real files' first bytes (ffmpeg's, 48 bytes): the sniffer calls some of them otherwise
+	for name, c := range map[string]struct{ head, want string }{
+		"a.mkv":  {"1a45dfa3a34286810142f7810142f2810442f381084282886d6174726f736b6142878104428581021853806701000000", "video/x-matroska"},
+		"a.webm": {"1a45dfa39f4286810142f7810142f2810442f381084282847765626d428781024285810218538067010000000000b002", "video/webm"},
+		"a.wav":  {"52494646ce58010057415645666d7420100000000100010044ac000088580100020010004c4953541a000000494e464f", "audio/wav"},
+		"a.m4a":  {"0000001c667479704d344120000002004d34412069736f6d69736f320000000866726565000021f86d646174de02004c", "audio/mp4"},
+		"a.mov":  {"000000146674797071742020000002007174202000000008776964650000b6bc6d646174000002ae0605ffffaadc45e9", "video/quicktime"},
+		"a.mp3":  {"49443304000000000023545353450000000f0000034c61766636332e31362e3130300000000000000000000000fffb40", "audio/mpeg"},
+	} {
+		head, _ := hex.DecodeString(c.head)
+		if got := blobMime(name, head); got != c.want {
+			t.Errorf("a real %s: %s, want %s", name, got, c.want)
+		}
+	}
 	if got := blobMime("a.mov", testPNG); got != "image/png" { // (the bytes win over a name)
 		t.Errorf("a PNG named .mov: %s", got)
 	}
@@ -758,5 +773,31 @@ func TestMachineBlobRoutes(t *testing.T) {
 	e.MachineAPI().ServeHTTP(rec, req)
 	if rec.Code != 206 || rec.Body.String() != string(data[:4]) {
 		t.Errorf("a range of the video: %d %q", rec.Code, rec.Body)
+	}
+}
+
+// A message's files together stay under the setting's message limit.
+func TestMessageLimitFromTheSetting(t *testing.T) {
+	e := newTestEngine(t)
+	a, _ := twoChats(t, e)
+	if _, err := e.SetUploadLimits(20<<20, 30<<20); err != nil {
+		t.Fatal(err)
+	}
+	var atts []store.Attachment
+	for i := range 2 {
+		att, err := e.UploadAttachment(a.ID, fmt.Sprintf("part%d.bin", i), bytes.Repeat([]byte{byte(i + 1)}, 16<<20))
+		if err != nil {
+			t.Fatal(err)
+		}
+		atts = append(atts, *att)
+	}
+	if err := e.PostUserMessage(a.ID, "both", store.Grant{}, atts); err == nil || !strings.Contains(err.Error(), "attachments too large together (max 30 MB)") {
+		t.Errorf("32 MB over a 30 MB message: %v", err)
+	}
+	if _, err := e.SetUploadLimits(20<<20, 40<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.PostUserMessage(a.ID, "both", store.Grant{}, atts); err != nil {
+		t.Errorf("32 MB under 40 MB: %v", err)
 	}
 }
