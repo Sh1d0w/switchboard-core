@@ -9,7 +9,8 @@ import path from "node:path";
 import { clock, fail, ffmpeg, round3, run, runBytes, secs } from "./media.ts";
 import { canvas, pictureOf, readSource } from "./ingest.ts";
 import { dirOf, duration, nextId, place, removeRange, splitAt, toSource, toEdit, type Op, type Project, type Seg, type Source } from "./project.ts";
-import { boxOf, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
+import { boxOf, noteOn, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
+import { toPicture } from "./camera.ts";
 import { anchored, colorOf, numIn, oneOf, slice, textOf, type Applied } from "./ops.ts";
 import { byPhrase, envelope, mono16, snapRange } from "./speech.ts";
 import { follow, type TrackKey } from "./track.ts";
@@ -299,7 +300,7 @@ export async function applyMore(p: Project, name: string, o: any, c: Ctx, out: A
         if (!tr.length) fail("give box (what to keep: [x, y, w, h], a note or a place), rotate or flip");
         return `the whole video ${tr.join(", ")}`;
       }
-      const box = boxOf(c, o.box);
+      const box = toPicture(noteOn(c, o.box), boxOf(c, o.box)); // (a note's mark made on a zoomed frame, on the picture)
       const scale = Math.min(1 / box[2], 1 / box[3]);
       if (scale < 1.01) fail("that box is the whole frame: nothing to crop");
       if (scale > 8) fail(`that box is ${(100 / scale).toFixed(0)}% of the frame: a crop takes at least an eighth of it (a smaller one is a blur of pixels)`);

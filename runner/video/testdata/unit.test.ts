@@ -787,3 +787,77 @@ test("text and captions come and go eased: a rise and a slide frame by frame on 
   // a keyword pops a little past its size (5%), not 10
   assert.match(textEvents({ text: "Now", style: "keyword", start: 1, end: 2.5 }, 1920, 1080, 30)[0].text, /\\fad\(90,180\)\\fscx78\\fscy78\\t\(0,160,0\.5,\\fscx105\\fscy105\)/);
 });
+
+test("a note's mark on a zoomed frame is read on the picture, through the camera's path kept with the version: held, mid-move, in a glide's gap; a version kept before has none and reads as it did", async () => {
+  const { cameraOf } = await import("../overlays.ts");
+  const { windowIn } = await import("../notes.ts");
+  const { toPicture } = await import("../camera.ts");
+  const { timelineOf } = await import("../project.ts");
+  const p = proj(30);
+  await applyOps(p, [{ op: "zoom", point: [0.3, 0.4], scale: 1.5, force: true, from: 2, to: 6 }, { op: "zoom", point: [0.7, 0.6], scale: 1.3, from: 7, to: 11 }]);
+  // (as a render keeps it, and as it comes back from the version's file)
+  const v = { timeline: JSON.parse(JSON.stringify({ ...timelineOf(p), camera: cameraOf(p, place(p)) })) };
+  const A = { s: 1.5, cx: 1 / 3, cy: 0.4 }; // (kept inside the picture: 0.3 → 1/3)
+  const B = { s: 1.3, cx: 1 - 0.5 / 1.3, cy: 0.6 };
+  const near = (got: number[], want: number[], what: string) => got.forEach((x, i) => assert.ok(Math.abs(x - want[i]) < 1.5e-3, `${what}: ${got}, not ${want}`));
+  // held: the middle of the frame is the zoom's centre, a box is a 1.5th the size
+  near(toPicture(windowIn(v, 4), [0.5, 0.5]), [A.cx, A.cy], "held");
+  near(toPicture(windowIn(v, 4), [0.2, 0.2, 0.3, 0.3]), [A.cx - 0.2, A.cy - 0.2, 0.2, 0.2], "held box");
+  // mid-move in (0.4 s into a move as long as it is far): the scale on the curve in log space, the centre with it
+  const T = p.ops[0].ease;
+  const s1 = Math.pow(1.5, curve(0.4 / T));
+  const c1 = (k: "cx" | "cy") => 0.5 + ((A[k] - 0.5) * (1 - 1 / s1)) / (1 - 1 / 1.5);
+  assert.ok(s1 > 1.1 && s1 < 1.4);
+  near(windowIn(v, 2.4)!, [s1, c1("cx"), c1("cy")], "mid-move window");
+  near(toPicture(windowIn(v, 2.4), [0.8, 0.3]), [c1("cx") + 0.3 / s1, c1("cy") - 0.2 / s1], "mid-move");
+  // in the gap between the two (6–7 s): the ops say the whole picture, the render glided: the mark is read where the glide was
+  const glide = v.timeline.camera.find((x: any) => x.to && x.from.L > 0 && x.to.L > 0);
+  assert.ok(glide.a < 6.2 && glide.b > 6.8, `${glide.a}–${glide.b}`);
+  const e = curve((6.3 - glide.a) / (glide.b - glide.a));
+  const s2 = 1.5 * Math.pow(1.3 / 1.5, e);
+  const c2 = (k: "cx" | "cy") => A[k] + ((B[k] - A[k]) * (1 - 1.5 / s2)) / (1 - 1.5 / 1.3);
+  assert.ok(s2 < 1.49 && s2 > 1.31);
+  near(toPicture(windowIn(v, 6.3), [0.25, 0.75]), [c2("cx") - 0.25 / s2, c2("cy") + 0.25 / s2], "in the gap");
+  // where the picture is whole, and in a version kept before the camera's path was: as marked
+  assert.equal(windowIn(v, 12), null);
+  assert.equal(windowIn({ timeline: timelineOf(p) }, 4), null);
+  assert.deepEqual(toPicture(null, [0.2, 0.2, 0.3, 0.3]), [0.2, 0.2, 0.3, 0.3]);
+  // a zoom and a crop from such a note are on the picture; a note on the whole picture as it was
+  const mark = { text: "here", shape: "box", tail: null, tip: null, point: null, to: null, vAt: 4, vTo: null };
+  p.notes = { artifact: "a", version: 1, file: "n.json", list: [{ ...mark, n: 1, box: [0.4, 0.4, 0.2, 0.2], at: { src: "A", t: 14 }, on: windowIn(v, 4)! }, { ...mark, n: 2, box: [0.4, 0.4, 0.2, 0.2], at: { src: "A", t: 20 } }] };
+  await applyOps(p, [{ op: "zoom", box: "N1", at: "N1" }, { op: "zoom", box: "N2", at: "N2" }]);
+  near(p.ops.at(-2)!.center, [A.cx, A.cy], "a zoom from a note on a zoomed frame");
+  assert.deepEqual(p.ops.at(-1)!.center, [0.5, 0.5]);
+  await applyOps(p, [{ op: "crop", box: "N1", from: 25, to: 27 }]);
+  near([p.ops.at(-1)!.scale / 7.5, ...p.ops.at(-1)!.center], [1, A.cx, A.cy], "a crop from it");
+});
+
+test("a mark under a held zoom, a crop or a glide's held framing is fitted to what the camera shows; not while the window moves", async (t) => {
+  const { spawnSync } = await import("node:child_process");
+  const { windowOf } = await import("../room.ts");
+  // (pure: the window's part of a grey picture)
+  const g = windowOf(frameWith(640, 360, [[300, 170, 40, 20]]), { scale: 2, cx: 0.5, cy: 0.5 });
+  assert.deepEqual([g.w, g.h, g.g[0], g.g.length], [320, 180, 235, 320 * 180]);
+  const inW = roomIn(g, [0.4, 0.4, 0.2, 0.2])!;
+  assert.deepEqual([inW.box[0] * 640, inW.box[2] * 640].map(Math.round), [280, 80]); // (300..340 of 640, twice as large about the middle)
+  // a "word" in the middle of a plain screen, 6 s
+  const f = path.join(work, "word.mp4");
+  const made = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=white:s=640x360:r=15:d=6,format=gray,geq=lum='if(between(X\\,300\\,339)*between(Y\\,170\\,189)\\,40+180*mod(floor(X/4)+floor(Y/4)\\,2)\\,235)'", "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", f]);
+  if (made.status !== 0) return t.skip("no ffmpeg here");
+  const p = proj(6, 15);
+  Object.assign(p, { W: 640, H: 360 });
+  Object.assign(p.sources[0], { file: f, w: 640, h: 360 });
+  await applyOps(p, [{ op: "zoom", point: [0.5, 0.5], scale: 1.3, from: 0.5, to: 2.5, ease: 0.4 }, { op: "zoom", point: [0.5, 0.5], scale: 1.3, from: 3.5, to: 5.5, ease: 0.4 }]);
+  const widthOf = async (from: number, to: number) => {
+    await applyOps(p, [{ op: "callout", shape: "circle", box: [0.4, 0.4, 0.2, 0.2], from, to }]);
+    const room = p.ops.at(-1)!.room;
+    return room?.box ? Math.round(room.box[2] * 640) : null;
+  };
+  assert.equal(await widthOf(1.2, 2), 52); // held: the word is 40 px × 1.3
+  assert.equal(await widthOf(2.7, 3.3), 52); // in the gap the ops leave: the render holds the framing there
+  assert.equal(await widthOf(0.5, 2), null); // the window moves under it: not fitted
+  p.ops = p.ops.filter((o) => o.op !== "zoom");
+  assert.equal(await widthOf(1.2, 2), 40); // the whole picture
+  await applyOps(p, [{ op: "crop", box: [0.25, 0.25, 0.5, 0.5] }]);
+  assert.equal(await widthOf(3, 4), 80); // under a crop of the whole video
+});

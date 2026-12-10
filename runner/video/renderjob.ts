@@ -11,7 +11,7 @@ import { fileCues, srt } from "./captions.ts";
 import { ingestSource, ingestTodo } from "./ingest.ts";
 import { editLabel, sheet, spread } from "./look.ts";
 import { ffmpeg, mb, run, writeAtomic } from "./media.ts";
-import { build } from "./overlays.ts";
+import { build, cameraOf } from "./overlays.ts";
 import { duration, place, timelineOf, toEdit, type Check, type Project, type RenderInfo } from "./project.ts";
 import { compilePart, encArgs, encFor, paths, planParts, renderPart, reviewEnc, timescale, type Enc, type Preset } from "./render.ts";
 import { fpsArg } from "./ingest.ts";
@@ -212,7 +212,7 @@ export async function render(p: Project, preset: Preset, maxMb: number | null, p
   const size = fs.statSync(out).size;
   const info: RenderInfo = {
     rev: p.rev, file: out, review, poster, captions, preset, duration: frames / p.fps, frames, size, checks, at: Date.now(), posterAt,
-    W: e.W, H: e.H, fps: p.fps, chapters, timeline: JSON.stringify(timelineOf(p)),
+    W: e.W, H: e.H, fps: p.fps, chapters, timeline: JSON.stringify({ ...timelineOf(p), camera: cameraOf(p, place(p)) }), // (camera: the window's path as rendered, for the notes' marks)
   };
   (info as any).secs = Math.round((Date.now() - t0) / 100) / 10;
   (info as any).sheet = sheetFile;
