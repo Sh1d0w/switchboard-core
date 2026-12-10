@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"regexp"
 	"time"
 )
@@ -263,5 +262,11 @@ func (s *Store) SweepHolds(at int64) ([]string, error) {
 }
 
 // ErrVideoKind: a video artifact's versions are written by its agent's delivery alone
-// (PutVideoVersion), never as a page.
-var ErrVideoKind = fmt.Errorf("%w: a video is changed with switchboard_video deliver", ErrConflict)
+// (PutVideoVersion), never as a page. It is a conflict (409) that reads as itself, not as a
+// version conflict.
+var ErrVideoKind error = videoKindError{}
+
+type videoKindError struct{}
+
+func (videoKindError) Error() string        { return "a video is changed with switchboard_video deliver" }
+func (videoKindError) Is(target error) bool { return target == ErrConflict }

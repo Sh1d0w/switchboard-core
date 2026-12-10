@@ -163,7 +163,7 @@ func TestVideoArtifactPutRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out := do(t, h, "PUT", "/api/v1/artifacts/"+ar.ID, "", `{"content":"x","base_version":1}`)
-	if code != 409 || !strings.Contains(fmt.Sprint(out["error"]), "switchboard_video deliver") {
+	if code != 409 || out["error"] != "a video is changed with switchboard_video deliver" {
 		t.Errorf("PUT a video: %d %v", code, out)
 	}
 	if code, out := do(t, h, "GET", "/api/v1/artifacts/"+ar.ID, "", ""); code != 200 || out["kind"] != "video" || out["content"] != content {
