@@ -495,7 +495,7 @@ function opArgs(x: Op): any {
   const out: any = { ...rest };
   if (x.op === "zoom") {
     out.point = center;
-    if (!out.eased) delete out.ease; // (the default's length, written for what reads it: not a wish)
+    if (!out.eased && out.ease > 0.001) delete out.ease; // (the default's length, written for what reads it: not a wish; 0 is one: a cut)
     delete out.eased;
   }
   // (what was measured or followed is made again from the new fields)

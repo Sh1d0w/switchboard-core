@@ -761,6 +761,11 @@ test("a zoom's ease: the default is as long as the move is far, 0.4 from before 
   const moves = g.camera.filter((s) => s.to).map((s) => Math.round((s.b - s.a) * 1000) / 1000);
   // (the last follows the third within a second and a half: one glide between them, as long as it is far)
   assert.deepEqual(moves, [0.969, 0.969, 0.6, 0.6, 0.74, 0.549, 0.969]);
+  // a cut stays a cut through a set of something else
+  await applyOps(p, [{ op: "zoom", point: [0.5, 0.5], scale: 1.2, from: 19, to: 20.5, ease: 0 }]);
+  const cutId = p.ops.at(-1)!.id;
+  await applyOps(p, [{ op: "set", id: cutId, scale: 1.25 }]);
+  assert.deepEqual([p.ops.find((o) => o.id === cutId)!.ease, p.ops.find((o) => o.id === cutId)!.scale, build(p, place(p), 1920, 1080).zooms.find((z) => z.id === cutId)!.ease], [0, 1.25, 0]);
   // too short for its moves: said
   const w = await applyOps(p, [{ op: "zoom", point: [0.5, 0.5], scale: 1.5, force: true, from: 9, to: 10 }]);
   assert.match(w.warnings.join(" "), /too short for a calm move in and out \(1\.94 s\)/);
