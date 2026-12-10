@@ -77,6 +77,16 @@ test("ops: errors say what to send instead, and a call is all or none", async ()
   const zid = e.ops.find((o) => o.op === "zoom")!.id;
   await applyOps(e, [{ op: "set", id: zid, ease: 0.2 }]);
   assert.deepEqual([e.ops.find((o) => o.id === zid)!.scale, e.ops.find((o) => o.id === zid)!.ease], [4, 0.2]);
+  // a new box frames a zoom again (scale and centre from it), and what set says is under the op's own id
+  await applyOps(e, [{ op: "zoom", box: [0.2, 0.1, 0.48, 0.8], from: 30, to: 33 }]);
+  const z2 = e.ops.filter((o) => o.op === "zoom").at(-1)!;
+  assert.equal(z2.scale, 1.05);
+  const said = await applyOps(e, [{ op: "set", id: z2.id, box: [0.4, 0.2, 0.25, 0.5] }]);
+  const z2now = e.ops.find((o) => o.id === z2.id)!;
+  assert.ok(z2now.scale! > 1.2, `scale ${z2now.scale}`); // (1.4 asked, this source sharp to 1.3)
+  assert.deepEqual(z2now.center, [0.525, 0.45]);
+  assert.match(said.lines[0], new RegExp(`^${z2.id} changed \\(box\\): ${z2.id} zoom 1\\.\\d+×`));
+  assert.equal(e.ops.filter((o) => o.op === "zoom").length, 2);
   await applyOps(e, [{ op: "crop", box: [0.25, 0.25, 0.5, 0.5], from: 10, to: 12 }]);
   const cid = e.ops.find((o) => o.crop)!.id;
   await throwsText(() => applyOps(e, [{ op: "set", id: cid, ease: 0.3 }]), /can't be changed in place: remove it/);
