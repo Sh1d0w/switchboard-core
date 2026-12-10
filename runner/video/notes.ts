@@ -70,7 +70,13 @@ export function readNotes(file: string): NotesFile {
       if (m === "area") area = frac(x?.area, 4, `note ${n}'s area`);
       else if (m === "point") point = frac(x?.point, 2, `note ${n}'s point`);
     }
-    if (area) mark = "area";
+    if (area) {
+      // (kept in the frame, and never a line: a hundredth of the frame each way at least)
+      const w = Math.max(0.01, Math.min(area[2], 1 - area[0]));
+      const h = Math.max(0.01, Math.min(area[3], 1 - area[1]));
+      area = [Math.min(area[0], 1 - w), Math.min(area[1], 1 - h), w, h].map(round3);
+      mark = "area";
+    }
     else if (point) mark = "point";
     return { n, at, to, mark, area, point, text: text.slice(0, 2000) };
   });
@@ -245,4 +251,5 @@ export async function loadNotes(file: string, page: number): Promise<{ p: Projec
   return { p, text, image };
 }
 
-const boxAround = (pt: number[]) => [round3(Math.max(0, pt[0] - 0.05)), round3(Math.max(0, pt[1] - 0.05)), 0.1, 0.1];
+// (a tenth of the frame round the point, kept in the frame)
+const boxAround = (pt: number[]) => [round3(Math.min(0.9, Math.max(0, pt[0] - 0.05))), round3(Math.min(0.9, Math.max(0, pt[1] - 0.05))), 0.1, 0.1];

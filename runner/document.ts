@@ -123,9 +123,10 @@ export async function beforeAttachDocument(real: string, sees = modelSees(), loo
   };
 }
 
-// The request that sends a document carries the document and its PDF base64-encoded: together
-// under the control socket's 80 MB (the server makes the PDF itself when it can't come along).
-const MAX_WITH_PREVIEW = 58 << 20;
+// The document itself is streamed to the server (mcp.ts: PUT /blob, any size the server takes);
+// only its PDF rides in the attach call, base64-encoded: 50 MB of it is 67 MB there, under the
+// control socket's 80 MB, and what the server keeps as a preview at most (core/previews.go). A
+// larger one doesn't come along: the server makes the PDF itself.
 const MAX_PREVIEW = 50 << 20;
 
 // previewFor: the preview to send with a document being attached: its page count, and the PDF the
@@ -139,7 +140,7 @@ export function previewFor(real: string): { pdf: string | null; pages: number } 
   if (path.resolve(d.pdf) === path.resolve(real)) return { pdf: null, pages: d.pages };
   try {
     const n = fs.statSync(d.pdf).size;
-    if (n > MAX_PREVIEW || n + fs.statSync(real).size > MAX_WITH_PREVIEW) return null;
+    if (n > MAX_PREVIEW) return null;
     return { pdf: d.pdf, pages: d.pages };
   } catch {
     return null;

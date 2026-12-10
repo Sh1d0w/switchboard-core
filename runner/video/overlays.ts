@@ -4,10 +4,10 @@
 // the checks alike, so what the model reads is what is rendered.
 
 import fs from "node:fs";
-import { callout, metrics, textEvents, type Ev } from "./ass.ts";
+import { callout, frameEdge, metrics, textEvents, type Ev } from "./ass.ts";
 import { cameraPath, type CamSeg, type CamZoom } from "./camera.ts";
 import { captionEvents } from "./captions.ts";
-import { opRange, type Op, type Placed, type Project, type Source } from "./project.ts";
+import { opRange, place, timelineOf, type Op, type Placed, type Project, type Source } from "./project.ts";
 
 export type Zoom = CamZoom;
 export type Patch = { id: string; a: number; b: number; box: number[]; how: "blur" | "pixelate" | "patch" | "color"; color?: string; track?: { t: number; x: number; y: number }[] };
@@ -124,6 +124,13 @@ export function cameraOf(p: Project, pl: Placed[]): CamSeg[] {
 }
 
 /**
+ * The timeline kept with a render and its version: the segments and the framing ops, and the
+ * camera's path as that render drew it (a note's mark on that version's frame is read through
+ * it, notes.ts). A version kept before the path was has no `camera`.
+ */
+export const versionTimeline = (p: Project) => ({ ...timelineOf(p), camera: cameraOf(p, place(p)) });
+
+/**
  * How long a zoom's moves last: what the op was given (`eased`; 0 is a cut), or null: as long as
  * each move is far (camera.ts). A zoom without `eased` has the default's length written in `ease`
  * for what reads it (the apps' mapping of notes); 0.4, what every zoom had before the camera, is
@@ -159,11 +166,12 @@ function transition(p: Project, pl: Placed[], o: Op, t: number, W: number, H: nu
   const half = len / 2;
   const n = Math.max(1, Math.round(half * p.fps));
   const rect = `m 0 0 l ${W} 0 l ${W} ${H} l 0 ${H}`;
+  const edge = frameEdge(t, p.fps); // (a step a frame: its edges between frames, ass.ts)
   for (let k = -n; k < n; k++) {
     // in to full over the half before the cut, out over the half after (an ease each way)
     const x = k < 0 ? (k + n + 1) / n : 1 - (k + 0.5) / n;
     const e = x * x * (3 - 2 * x);
     const al = Math.round(255 * (1 - Math.max(0, Math.min(1, e))));
-    g.evs.push({ layer: 90, start: t + k / p.fps, end: t + (k + 1) / p.fps, style: "Shape", text: `{\\an7\\pos(0,0)\\1c${col}\\1a&H${al.toString(16).padStart(2, "0").toUpperCase()}&\\bord0\\shad0\\p1}${rect}{\\p0}` });
+    g.evs.push({ layer: 90, start: edge(k), end: edge(k + 1), style: "Shape", text: `{\\an7\\pos(0,0)\\1c${col}\\1a&H${al.toString(16).padStart(2, "0").toUpperCase()}&\\bord0\\shad0\\p1}${rect}{\\p0}` });
   }
 }

@@ -196,7 +196,30 @@ export function windowAt(segs: CamSeg[], t: number): { scale: number; cx: number
   return { scale: 1 / q, cx, cy };
 }
 
-type Win = { scale: number; cx: number; cy: number };
+export type Win = { scale: number; cx: number; cy: number };
+
+/**
+ * The window when it is one window all through a..b (held, or the whole picture), else null: it
+ * moves there, follows something, or is another after a cut or a zoom inside. Looked at where
+ * every stretch of the path in a..b starts and ends (a move goes one way: its ends say how far).
+ */
+export function steadyWindow(segs: CamSeg[], a: number, b: number): Win | null {
+  const eps = 1e-4;
+  const w = windowAt(segs, a + eps);
+  const ts = [Math.max(a + eps, b - eps)];
+  for (const s of segs) {
+    if (s.b <= a + eps || s.a >= b - eps) continue;
+    if ((s.from.track?.length ?? 0) > 1 || (s.to?.track?.length ?? 0) > 1) return null;
+    ts.push(Math.max(a, s.a) + eps, Math.min(b, s.b) - eps);
+    if (s.a - eps > a) ts.push(s.a - eps);
+    if (s.b + eps < b) ts.push(s.b + eps);
+  }
+  for (const t of ts) {
+    const v = windowAt(segs, t);
+    if (Math.abs(v.scale / w.scale - 1) > 0.005 || Math.hypot(v.cx - w.cx, v.cy - w.cy) > 0.005) return null;
+  }
+  return w;
+}
 /** The crop alone at time t (a zoom's centre is given in it): its window on the picture. */
 export function cropAt(segs: CamSeg[], t: number): Win {
   const c = segs.find((x) => t >= x.a - 1e-9 && t < x.b - 1e-9)?.crop;
@@ -207,6 +230,17 @@ export const toPicture = (w: Win, v: number[]): number[] => [w.cx + (v[0] - 0.5)
 /** The other way: a box or a point on the picture, on the frame a window shows. */
 export const fromPicture = (w: Win, v: number[]): number[] => [0.5 + (v[0] - w.cx) * w.scale, 0.5 + (v[1] - w.cy) * w.scale, ...(v.length === 4 ? [v[2] * w.scale, v[3] * w.scale] : [])].map(r4);
 const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
+/**
+ * A path followed on the picture (keys: seconds of the source after the op's start at t0, played
+ * at rate) as the window shows it: each place through the window at its own time, so what is
+ * drawn over the frame stays on the thing under a zoom or a crop, held or moving.
+ */
+export function keysSeen(win: (t: number) => Win, t0: number, rate: number, keys: Key[]): Key[] {
+  return keys.map((k) => {
+    const [x, y] = fromPicture(win(t0 + k.t / (rate || 1) + 1e-4), [k.x, k.y]);
+    return { t: k.t, x, y };
+  });
+}
 
 const num = (x: number) => String(Math.round(x * 1e6) / 1e6);
 
@@ -237,7 +271,13 @@ function cameraAt(path: CamSeg[], W: number, H: number, F: number, Fa: string, t
   const tv = `(${IN}/${Fa})`; // (a track's time: seconds of the part, a frame on, as `in` counts from 1)
   const trk = (f: Framing, axis: "x" | "y", s: CamSeg): string | null => {
     if (!f.track) return null;
-    const keys = f.track.filter((k) => k.t > s.a - 0.5 && k.t < s.b + 0.5 && k.t > t0 - 0.5 && k.t < t1 + 0.5).map((k) => ({ t: k.t - t0 + 1 / F, v: k[axis] }));
+    // the keys of this stretch of the part, with the one before it and the one after (the line into
+    // it and out of it: keys are as far apart as the footage is slowed, 0.8 s at a quarter speed)
+    const lo = Math.max(s.a, t0);
+    const hi = Math.min(s.b, t1);
+    const i0 = Math.max(0, f.track.findLastIndex((k) => k.t <= lo));
+    const i1 = f.track.findIndex((k) => k.t >= hi);
+    const keys = f.track.slice(i0, i1 < 0 ? f.track.length : i1 + 1).map((k) => ({ t: k.t - t0 + 1 / F, v: k[axis] }));
     return keys.length ? trackExpr(keys, tv) : null;
   };
   // one side of the window, in pixels of the picture: side −1 its left or top, +1 its right or bottom

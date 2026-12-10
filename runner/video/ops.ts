@@ -6,15 +6,15 @@
 import { byPhrase, snapRange } from "./speech.ts";
 import path from "node:path";
 import { TEXT_LIMITS } from "./ass.ts";
-import { EASE_MIN, easeFor, windowAt } from "./camera.ts";
+import { EASE_MIN, easeFor, steadyWindow, toPicture, windowAt } from "./camera.ts";
 import { cameraOf } from "./overlays.ts";
 import { clock, fail, round3, secs } from "./media.ts";
 import { duration, nextId, opRange, place, removeRange, splitAt, tidy, toEdit, toSource, type Op, type Project, type Seg, type Source } from "./project.ts";
-import { anchor, boxOf, ctxOf, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
+import { anchor, boxOf, ctxOf, isRangeNote, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
 import { zoomCap } from "./render.ts";
 import { pictureOf, readSource } from "./ingest.ts";
 import { grayFrame, roomOf, windowOf } from "./room.ts";
-import { applyMore, followIn as followZoom, meanColor, MORE } from "./ops2.ts";
+import { applyMore, followSeen, meanColor, MORE } from "./ops2.ts";
 
 export type Applied = { lines: string[]; warnings: string[]; ingest: boolean };
 
@@ -218,8 +218,8 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
     case "zoom": {
       const r = rangeOf(c, o, { for: 2 });
       // (a note's mark was made on the frame its version showed: a zoom is given in the crop, refs.ts)
-      const box = o.box !== undefined ? boxOf(c, o.box, "box", "crop") : null;
-      const pt = box ? [box[0] + box[2] / 2, box[1] + box[3] / 2] : o.point !== undefined ? pointOf(c, o.point, "point", "crop") : null;
+      const box = o.box !== undefined ? boxOf(c, o.box, "box", "crop", r[0]) : null;
+      const pt = box ? [box[0] + box[2] / 2, box[1] + box[3] / 2] : o.point !== undefined ? pointOf(c, o.point, "point", "crop", r[0]) : null;
       if (!pt) fail('give box (what to fill the frame with: [x, y, w, h], a note "N2" or a place) or point');
       const src = srcAt(p, c, r[0]);
       const cap = src && src.kind === "video" ? zoomCap(Math.min(src.w, src.h), Math.min(p.W, p.H)) : 1.3;
@@ -244,8 +244,9 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
         ease = EASE_MIN;
       }
       const moves = ease * 2;
-      // a zoom at a moment (no end given) lasts its moves and a good second held
-      if (ease > 0 && o.to === undefined && o.for === undefined && o.phrases === undefined && Math.abs(r[1] - r[0] - 2) < 1e-3) r[1] = Math.min(before, Math.max(r[1], r[0] + moves + 1.2));
+      // a zoom at a moment (no end given: not a range note's, not a phrase's) lasts its moves and a good second held
+      const moment = o.to === undefined && o.for === undefined && o.phrases === undefined && o.words === undefined && !isRangeNote(c, o.at ?? o.from);
+      if (ease > 0 && moment) r[1] = Math.min(before, Math.max(r[1], r[0] + moves + 1.2));
       if (ease > 0 && r[1] - r[0] < moves / 0.9) warn.push(`it lasts ${secs(r[1] - r[0])}: too short for a calm move in and out (${secs(moves)}), so they are hurried. Give it ${secs(moves + 1)} or more, or ease: 0 for a cut`);
       const id = nextId(p, "z");
       const zop: Op = { id, op: "zoom", ...anchored(c, r), scale: round3(scale), center: [round3(pt![0]), round3(cy)], ease };
@@ -254,7 +255,7 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
       if (o.force && scale > cap + 1e-6) zop.force = true; // (kept: a later set must not cap it again)
       if (o.follow) {
         if (!box) fail("follow needs box: what to keep in the frame as it moves");
-        const { keys, note } = await followZoom(p, c, r, box!);
+        const { keys, note } = await followSeen(p, c, r, box!, "crop"); // (the zoom is given in the crop: followed there)
         zop.track = keys;
         if (note) warn.push(note);
       }
@@ -273,27 +274,29 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
       }
       const op: Op = { id: nextId(p, "c"), op: "callout", shape, ...anchored(c, r) };
       if (shape === "arrow") {
-        op.tip = o.tip !== undefined ? pointOf(c, o.tip, "tip") : o.point !== undefined ? pointOf(c, o.point) : o.box !== undefined ? pointOf(c, o.box, "box") : fail("an arrow needs tip (where it points: [x, y], a note or a box)");
-        if (o.tail !== undefined) op.tail = pointOf(c, o.tail, "tail");
+        op.tip = o.tip !== undefined ? pointOf(c, o.tip, "tip", "frame", r[0]) : o.point !== undefined ? pointOf(c, o.point, "point", "frame", r[0]) : o.box !== undefined ? pointOf(c, o.box, "box", "frame", r[0]) : fail("an arrow needs tip (where it points: [x, y], a note or a box)");
+        if (o.tail !== undefined) op.tail = pointOf(c, o.tail, "tail", "frame", r[0]);
       } else {
         if (o.box === undefined && o.point === undefined) fail(`a ${shape} needs box (what it marks: [x, y, w, h] fractions, a note "N2" or a place)`);
-        op.box = o.box !== undefined ? boxOf(c, o.box) : (() => {
-          const q = pointOf(c, o.point);
+        op.box = o.box !== undefined ? boxOf(c, o.box, "box", "frame", r[0]) : (() => {
+          const q = pointOf(c, o.point, "point", "frame", r[0]);
           return [round3(Math.max(0, q[0] - 0.06)), round3(Math.max(0, q[1] - 0.08)), 0.12, 0.16];
         })();
       }
       // what the frame shows round it, looked at once: the mark is fitted to what is in the box and
       // kept clear of what is beside it, its label set on plain ground (room.ts). Under a zoom or
       // a crop it is what the camera shows that is looked at (a glide's held framing too), when the
-      // window is the same all through the mark. Not under a reframe or while the window moves:
-      // there the picture under the mark isn't one picture.
+      // window is the same all through the mark (not only at its ends: a zoom inside its time
+      // counts). Not under a reframe or while the window moves: there the picture under the mark
+      // isn't one picture.
+      const cam = cameraOf(p, c.pl);
+      // (what the frame shows of the picture when the mark starts: where its colours are read)
+      const onPicture = (b: number[]) => toPicture(windowAt(cam, r[0] + 1e-4), b);
       {
         const v = srcAt(p, c, r[0]);
-        const cam = cameraOf(p, c.pl);
-        const win = windowAt(cam, r[0] + 0.01);
-        const end = windowAt(cam, Math.max(r[0] + 0.01, r[1] - 0.01));
-        const moved = !!p.reframe || p.ops.some((x) => x.op === "reframe") || Math.abs(end.scale / win.scale - 1) > 0.005 || Math.hypot(end.cx - win.cx, end.cy - win.cy) > 0.005;
-        if (v && (v.kind === "video" || v.kind === "image") && !moved && Math.abs(v.w / Math.max(1, v.h) - p.W / Math.max(1, p.H)) < 0.01) {
+        const win = steadyWindow(cam, r[0], r[1]);
+        const moved = !!p.reframe || p.ops.some((x) => x.op === "reframe") || !win;
+        if (v && (v.kind === "video" || v.kind === "image") && win && !moved && Math.abs(v.w / Math.max(1, v.h) - p.W / Math.max(1, p.H)) < 0.01) {
           const f = pictureOf(v);
           const g = await grayFrame(f.file, v.kind === "video" ? toSource(c.pl, r[0]).point.t : 0, { demux: f.demux }).catch(() => null);
           if (g) op.room = roomOf(win.scale > 1.0005 ? windowOf(g, win) : g, op.box);
@@ -307,7 +310,7 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
         // a marker's ink is multiplied: on a dark picture (a dark editor, night) it wouldn't show, a glow's does
         const v = srcAt(p, c, r[0]);
         if (v && v.kind === "video" && op.box) {
-          const m = await meanColor(v, toSource(c.pl, r[0]).point.t, op.box).catch(() => null);
+          const m = await meanColor(v, toSource(c.pl, r[0]).point.t, onPicture(op.box)).catch(() => null);
           if (m && 0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2] < 90) op.style = "glow";
         }
       }
@@ -318,13 +321,13 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
         const box = op.box ?? (op.tip ? [Math.max(0, op.tip[0] - 0.08), Math.max(0, op.tip[1] - 0.08), 0.16, 0.16] : null);
         if (v && v.kind === "video" && box) {
           const at = toSource(c.pl, r[0]).point.t;
-          const m = await meanColor(v, at, box).catch(() => null);
+          const m = await meanColor(v, at, onPicture(box)).catch(() => null);
           if (m && 0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2] > 175 && m[2] < m[0] + 40) op.color = "#FF3B30";
         }
       }
       if (o.follow) {
         // moves with what it marks (an arrow: with what its tip is on)
-        const f = await followZoom(p, c, r, op.box ?? [Math.max(0, op.tip[0] - 0.06), Math.max(0, op.tip[1] - 0.06), 0.12, 0.12]);
+        const f = await followSeen(p, c, r, op.box ?? [Math.max(0, op.tip[0] - 0.06), Math.max(0, op.tip[1] - 0.06), 0.12, 0.12], "frame");
         op.track = f.keys;
         if (f.note) out.warnings.push(`${op.id}: ${f.note}`);
       }
@@ -385,7 +388,7 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
       p.sources.push(s);
       const r = rangeOf(c, o, { whole: true });
       let box: number[];
-      if (o.box !== undefined) box = boxOf(c, o.box);
+      if (o.box !== undefined) box = boxOf(c, o.box, "box", "frame", r[0]);
       else {
         const size = o.size === undefined ? 0.14 : numIn(o.size, 0.03, 1, "size");
         const corner = CORNERS[String(o.pos ?? "top-right")] ?? null;

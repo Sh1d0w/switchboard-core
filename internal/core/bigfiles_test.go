@@ -937,6 +937,11 @@ func TestChunkRefusedWhenTheDiskFills(t *testing.T) {
 func TestStalledChunkIsCutOff(t *testing.T) {
 	e := newTestEngine(t)
 	a, _ := twoChats(t, e)
+	// one wording for a stall, from a chunk's write and from any other body read (the contract's)
+	const stalled = "the upload stalled: no bytes for 120 seconds"
+	if code, body, ok := UploadRefusal(fmt.Errorf("reading: %w", os.ErrDeadlineExceeded)); !ok || code != 503 || body["error"] != stalled || errStalled().Msg != stalled {
+		t.Errorf("a stalled body: %d %v, and a stalled chunk: %q", code, body, errStalled().Msg)
+	}
 	was := uploadIdle
 	uploadIdle = 300 * time.Millisecond
 	t.Cleanup(func() { uploadIdle = was })
@@ -966,9 +971,13 @@ func TestStalledChunkIsCutOff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the stalled request was never answered: %v", err)
 	}
+	var said struct {
+		Error string `json:"error"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&said)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusServiceUnavailable { // (a 5xx: the apps resume after one)
-		t.Errorf("a stalled chunk: %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusServiceUnavailable || said.Error != errStalled().Msg { // (a 5xx: the apps resume after one)
+		t.Errorf("a stalled chunk: %d %q", resp.StatusCode, said.Error)
 	}
 	s, err := e.UploadStatus(u.ID)
 	if err != nil || s.Offset != 1<<20 {

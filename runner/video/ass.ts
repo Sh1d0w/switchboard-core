@@ -45,6 +45,18 @@ export function assTime(t: number): string {
 
 export type Ev = { layer: number; start: number; end: number; style: string; text: string };
 
+/**
+ * Where something drawn a frame at a time changes: halfway between two frames (frame k of the
+ * edit is at k / fps), counted from the frame at t. An event's times are written in hundredths
+ * of a second, so an edge on a frame's own time lands just before it or just after it by the
+ * rounding: one step shows twice and the next not at all (at 30 a second, every third). Halfway
+ * between, each frame has its own step.
+ */
+export function frameEdge(t: number, fps: number): (k: number) => number {
+  const f = Math.round(t * fps);
+  return (k) => (f + k - 0.5) / fps;
+}
+
 /** The frame's measures for text and shapes (a vertical frame scales from its width). */
 export function metrics(W: number, H: number) {
   const unit = Math.min(W, H) / 1080; // 1 at 1080p
@@ -332,21 +344,21 @@ function drawn(c: Callout, W: number, H: number, fps = 30): Ev[] {
     if (mk.passes) for (const d of parts.filter(Boolean)) out.push({ layer: 11, start, end, style: o.ink ? inkStyle : "Shape", text: `{\\an7\\pos(0,0)${extra}${tagOf}\\p4}${d}{\\p0}` });
     else out.push({ layer: 11, start, end, style: o.ink ? inkStyle : "Shape", text: `{\\an7\\pos(0,0)${extra}${tagOf}\\p4}${parts.filter(Boolean).join(" ")}{\\p0}` });
   };
-  const half = 0.5 / fps; // (events change between frames, never on one)
+  const half = 0.5 / fps;
+  const frameT = frameEdge(c.start, fps); // (events change between frames, never on one)
   const fadeOut = c.exit === "fade" || !c.exit ? `\\fad(0,${Math.round(exitT * 1000)})` : "";
   const o = { head, ink: hi };
   let landed = c.start + 0.12;
   if (anim === "draw") {
-    const frameT = (k: number) => c.start + k / fps - half;
     const D = Math.min(DRAW_TIME[c.shape] ?? 0.5, Math.max(0.15, total - exitT - 0.2));
     const K = Math.max(1, Math.round(D * fps));
     for (let k = 0; k < K; k++) pair(mark, Math.max(c.start, frameT(k)), frameT(k + 1), (k + 1) / K, "", o);
-    const holdEnd = c.exit === "undraw" ? c.end - exitT : c.end;
+    const undo = frameEdge(c.end - exitT, fps);
+    const holdEnd = c.exit === "undraw" ? undo(0) : c.end;
     pair(mark, frameT(K), holdEnd, 1, fadeOut, o);
     if (c.exit === "undraw") {
       const U = Math.max(1, Math.round(exitT * fps));
-      const t0 = c.end - exitT;
-      for (let k = 0; k < U; k++) pair(mark, t0 + k / fps, t0 + (k + 1) / fps, 1 - (k + 1) / (U + 1), "", o);
+      for (let k = 0; k < U; k++) pair(mark, undo(k), k === U - 1 ? Math.max(c.end, undo(U)) : undo(k + 1), 1 - (k + 1) / (U + 1), "", o);
     }
     landed = frameT(K);
   } else {
@@ -386,8 +398,9 @@ function drawn(c: Callout, W: number, H: number, fps = 30): Ev[] {
       // the tie drawn from the stroke to the label once the stroke has landed (3 frames), in the mark's ink
       const tm = tieMark(lab.tie[0], lab.tie[1], Math.max(2.5, width * 0.5), rng(`${c.id}:tie`));
       const K = Math.max(1, Math.round(0.1 * fps));
-      for (let k = 0; k < K; k++) pair(tm, landed + k / fps, landed + (k + 1) / fps, (k + 1) / K);
-      pair(tm, landed + K / fps, c.end, 1, fadeOut || (c.exit === "undraw" ? `\\fad(0,${Math.round(exitT * 1000)})` : ""));
+      const tieT = frameEdge(landed + half, fps);
+      for (let k = 0; k < K; k++) pair(tm, tieT(k), tieT(k + 1), (k + 1) / K);
+      pair(tm, tieT(K), c.end, 1, fadeOut || (c.exit === "undraw" ? `\\fad(0,${Math.round(exitT * 1000)})` : ""));
     }
     out.push(...lab.evs);
   }
@@ -568,12 +581,13 @@ export function textEvents(o: TextOp, W: number, H: number, fps = 30): Ev[] {
    */
   function stepIn(layer: number, style: string, an: number, x: number, y: number, body: string, t0: number, secs: number, dx: number, dy: number, sp: number, extra: string, outMs: number): void {
     const n = Math.max(1, Math.min(Math.round(secs * fps), Math.floor((o.end - t0) * fps) - 1));
+    const edge = frameEdge(t0, fps); // (each step on its own frame: the edges are between frames)
     for (let k = 0; k < n; k++) {
       const e = 1 - Math.pow(1 - (k + 1) / n, 3);
       const a = Math.round(255 * (1 - e));
-      out.push({ layer, start: t0 + k / fps, end: t0 + (k + 1) / fps, style, text: `{\\an${an}\\pos(${(x - dx * (1 - e)).toFixed(2)},${(y + dy * (1 - e)).toFixed(2)})\\alpha&H${a.toString(16).padStart(2, "0").toUpperCase()}&${sp ? `\\fsp${(sp * (1 - e)).toFixed(2)}` : ""}${extra}}${body}` });
+      out.push({ layer, start: k ? edge(k) : t0, end: edge(k + 1), style, text: `{\\an${an}\\pos(${(x - dx * (1 - e)).toFixed(2)},${(y + dy * (1 - e)).toFixed(2)})\\alpha&H${a.toString(16).padStart(2, "0").toUpperCase()}&${sp ? `\\fsp${(sp * (1 - e)).toFixed(2)}` : ""}${extra}}${body}` });
     }
-    out.push({ layer, start: t0 + n / fps, end: o.end, style, text: `{\\an${an}\\pos(${R(x)},${R(y)})\\fad(0,${Math.min(outMs, dur / 3) | 0})${extra}}${body}` });
+    out.push({ layer, start: edge(n), end: o.end, style, text: `{\\an${an}\\pos(${R(x)},${R(y)})\\fad(0,${Math.min(outMs, dur / 3) | 0})${extra}}${body}` });
   }
   if (o.style === "title" || o.style === "end-card") {
     const max = vertical ? 16 : 26;
