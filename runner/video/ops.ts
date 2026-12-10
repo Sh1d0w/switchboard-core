@@ -445,16 +445,27 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
         merged.from = cur[0];
         if (cur[1] > cur[0]) merged.to = cur[1];
       }
+      // a zoom's scale and centre were worked out from its box: a new box frames it again (unless
+      // the call gives them too), or a set box changed nothing on screen
+      if (kind === "zoom" && fields.includes("box")) {
+        if (!fields.includes("point")) delete merged.point;
+        if (!fields.includes("scale")) delete merged.scale;
+      }
       for (const k of fields) merged[k] = o[k];
       const k = p.ops.indexOf(x);
       p.ops.splice(k, 1);
       const counters = { ...p.counters };
-      await applyOne(p, kind, merged, out);
+      const w0 = out.warnings.length;
+      const said = await applyOne(p, kind, merged, out);
       const made = p.ops.pop()!;
       p.counters = counters;
+      // (it was made under the next free id: what it says goes under its own)
+      const tmp = made.id;
+      const own = (t: string) => (t.startsWith(`${tmp} `) || t.startsWith(`${tmp}:`) ? x.id + t.slice(tmp.length) : t);
+      for (let i = w0; i < out.warnings.length; i++) out.warnings[i] = own(out.warnings[i]);
       made.id = x.id;
       p.ops.splice(k, 0, made);
-      return `${x.id} changed (${fields.join(", ")})`;
+      return `${x.id} changed (${fields.join(", ")}): ${own(said)}`;
     }
   }
   if (MORE.has(name)) return applyMore(p, name, o, c, out);
