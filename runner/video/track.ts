@@ -96,8 +96,9 @@ export async function follow(src: Source, file: string, demux: string, from: num
   const H = Math.max(2, Math.round((TW * src.h) / Math.max(1, src.w) / 2) * 2);
   const tw = Math.max(8, Math.round(box[2] * TW));
   const th = Math.max(8, Math.round(box[3] * H));
-  let x = Math.round(box[0] * TW);
-  let y = Math.round(box[1] * H);
+  // (centred on the box: a small box's patch is widened to 8 px, which must not push it down and right)
+  let x = Math.round((box[0] + box[2] / 2) * TW - tw / 2);
+  let y = Math.round((box[1] + box[3] / 2) * H - th / 2);
   x = Math.max(0, Math.min(TW - tw, x));
   y = Math.max(0, Math.min(H - th, y));
   const rx = Math.round(TW * 0.1);
@@ -115,7 +116,10 @@ export async function follow(src: Source, file: string, demux: string, from: num
       raw.push({ t, x: (x + tw / 2) / TW, y: (y + th / 2) / H });
       return;
     }
-    let best = -2;
+    // where it was first (a thing that hasn't moved stays put: among look-alikes, lines of text, a
+    // coarse search that steps over the true place took a neighbour and drifted), then around it
+    const stay = ncc(F, TW, T, tn, tw, th, x, y);
+    let best = stay;
     let bx = x;
     let by = y;
     const x0 = Math.max(0, x - rx);
@@ -125,7 +129,7 @@ export async function follow(src: Source, file: string, demux: string, from: num
     for (let yy = y0; yy <= y1; yy += 3)
       for (let xx = x0; xx <= x1; xx += 3) {
         const s = ncc(F, TW, T, tn, tw, th, xx, yy);
-        if (s > best) (best = s), (bx = xx), (by = yy);
+        if (s > best + 0.02) (best = s), (bx = xx), (by = yy);
       }
     const cx = bx;
     const cy = by;

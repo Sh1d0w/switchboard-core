@@ -15,7 +15,9 @@ const { applyOps } = await import("../ops.ts");
 const { anchor, ctxOf, rangeOf, timeOf } = await import("../refs.ts");
 const { compilePart, planParts } = await import("../render.ts");
 const { build } = await import("../overlays.ts");
-const { ribbon, circleMark, arrowMark, rng } = await import("../sketch.ts");
+const { ribbon, circleMark, arrowMark, keepIn, rng } = await import("../sketch.ts");
+const { roomIn, roomOf, busyIn, parsePgm, GRID_W } = await import("../room.ts");
+const { audioCtx } = await import("../speech.ts");
 const { UserError } = await import("../media.ts");
 
 function proj(len = 60, fps = 30) {
@@ -154,10 +156,32 @@ test("callouts: a marker's look: shadowed edge, a label after the stroke lands, 
   const shadow = evs.filter((e) => e.layer === 10);
   assert.ok(shadow.length > 0 && shadow.every((e) => /\\1c&H000000&\\1a&HA6&/.test(e.text)), "a ~35% dark edge under the ink");
   const lastInk = evs.filter((e) => e.layer === 11).reduce((a, e) => (e.start > a.start ? e : a));
-  const label = evs.find((e) => e.layer === 12)!;
-  assert.ok(Math.abs(label.start - lastInk.start) < 1e-6, `the label pops in as the stroke lands (${label.start} vs ${lastInk.start})`);
-  assert.match(label.text, /\\fscx90\\fscy90\\t\(0,130,\\fscx103\\fscy103\)\\t\(130,220,\\fscx100\\fscy100\)/);
-  assert.match(label.text, new RegExp(`\\\\fs${Math.round(1080 * 0.042)}\\b`));
+  // (the mark's own last state: the tie's events come after it)
+  const landed = evs.filter((e) => e.layer === 11 && e.end === 3).reduce((a, e) => (e.start < a.start ? e : a));
+  void lastInk;
+  // the label: a soft shadow, a strip of tape and the words, one place, one tilt, one pop, just after the stroke lands
+  const [shade, tapeEv, words] = [12, 13, 14].map((l) => evs.find((e) => e.layer === l)!);
+  assert.ok(words.start > landed.start && words.start - landed.start < 0.12, `the label pops in once the stroke has landed (${words.start} vs ${landed.start})`);
+  for (const e of [shade, tapeEv, words]) assert.match(e.text, /\\fscx90\\fscy90\\t\(0,130,\\fscx103\\fscy103\)\\t\(130,220,\\fscx100\\fscy100\)/);
+  const frz = (e: { text: string }) => /\\frz(-?[\d.]+)/.exec(e.text)![1];
+  assert.ok(frz(shade) === frz(tapeEv) && frz(tapeEv) === frz(words) && Math.abs(Number(frz(words))) <= 2.5, "one slight tilt");
+  const posOf = (e: { text: string }) => /\\pos\((-?[\d.]+),(-?[\d.]+)\)/.exec(e.text)!.slice(1, 3).map(Number);
+  assert.deepEqual(posOf(tapeEv).map(Math.round), [posOf(words)[0], posOf(words)[1] - Math.round(1080 * 0.042) * 0.02].map(Math.round));
+  assert.match(shade.text, /\\1c&H000000&\\1a&H8C&\\bord0\\shad0\\blur5/, "a soft shadow, not a hard edge");
+  assert.match(tapeEv.text, /\\blur1\.1.*\\p4\}m /, "the tape is drawn (rounded, its edge softened), not a box border");
+  assert.match(script(1920, 1080, evs), /Style: Sticker,Comfortaa,\d+,[^,]+,[^,]+,[^,]+,[^,]+,1,0,0,0,100,100,0,0,1,0,0,/, "the words' style has no box");
+  assert.match(words.text, new RegExp(`\\\\fs${Math.round(1080 * 0.042)}\\b`));
+  // tied to the stroke: a short stroke from the mark to the tape, drawn once the mark has landed, starting near the loop
+  const tieEvs = evs.filter((e) => e.layer === 11 && e.start >= landed.start - 1e-9 && e !== landed);
+  assert.ok(tieEvs.length >= 2, "the tie draws on, then holds");
+  const ptsOf = (e: { text: string }) => [...e.text.matchAll(/(-?\d+) (-?\d+)/g)].map((q) => [Number(q[1]) / 8, Number(q[2]) / 8]);
+  const loop = ptsOf(landed);
+  const tiePts = ptsOf(tieEvs[tieEvs.length - 1]);
+  const dist = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const nearLoop = Math.min(...tiePts.map((t) => Math.min(...loop.map((q) => dist(t, q)))));
+  const [lx, ly] = posOf(tapeEv);
+  const nearTape = Math.min(...tiePts.map((t) => Math.max(Math.abs(t[0] - lx) - 80, Math.abs(t[1] - ly) - 32, 0)));
+  assert.ok(nearLoop < 14 && nearTape < 6, `the tie runs from the loop (${nearLoop.toFixed(1)} px) to the tape (${nearTape.toFixed(1)} px)`);
   // a highlighter: two see-through passes, each its own event (darker where they overlap), no shadow
   const hi = callout({ id: "h", shape: "highlight", box: [0.1, 0.5, 0.3, 0.05], start: 1, end: 3 }, 1920, 1080, 30);
   assert.equal(hi.filter((e) => e.layer === 10).length, 0);
@@ -314,4 +338,124 @@ test("speech: whisper's word order kept; a second listen's overlap with its neig
   assert.equal(ph.length, 3, JSON.stringify(ph.map((p) => p.text)));
   assert.ok(ph[0].flags.includes("retake->2") && ph[1].flags.includes("retake->2"), JSON.stringify(ph.map((p) => p.flags)));
   assert.ok(!ph[2].flags.some((f) => f.startsWith("retake->")));
+});
+
+// ---------------------------------------------------------------- marks fitted to their target
+
+/** A plain grey frame with blocks of "words" (noise) at the given boxes (x, y, w, h px). */
+function frameWith(w: number, h: number, blocks: number[][], ground = 235) {
+  const g = new Uint8Array(w * h).fill(ground);
+  const r = rng("frame");
+  for (const [bx, by, bw, bh] of blocks) for (let y = by; y < by + bh; y++) for (let x = bx; x < bx + bw; x++) g[y * w + x] = r() < 0.5 ? 30 : ground;
+  return { g, w, h };
+}
+const inkOf = (evs: { layer: number; end: number; start: number; text: string }[], end: number) => {
+  const held = evs.filter((e) => e.layer === 11 && e.end === end).reduce((a, e) => (e.start < a.start ? e : a));
+  return [...held.text.matchAll(/(-?\d+) (-?\d+)/g)].map((q) => [Number(q[1]) / 8, Number(q[2]) / 8]);
+};
+
+test("room: what is in a loose box, the plain ground round it; a photo has none", () => {
+  // a number (318..482 × 186..222) with a label 18 px over it and a line 10 px under it, as on a dashboard
+  const f = frameWith(1920, 1080, [[318, 186, 164, 36], [318, 156, 66, 12], [318, 232, 166, 13]]);
+  const room = roomIn(f, [0.166, 0.167, 0.091, 0.044])!; // (the model's box: 319..493 × 180..228)
+  assert.deepEqual([room.box[0] * 1920, room.box[1] * 1080, room.box[2] * 1920, room.box[3] * 1080].map(Math.round), [319, 186, 163, 36]);
+  assert.equal(Math.round(room.clear[0]! * 1080), 18);
+  assert.equal(Math.round(room.clear[2]! * 1080), 10);
+  assert.equal(room.clear[1], null, "plain as far as was looked: no limit");
+  // noise everywhere: not on plain ground
+  assert.equal(roomIn(frameWith(640, 360, [[0, 0, 640, 360]]), [0.3, 0.3, 0.3, 0.3]), null);
+  // the busy cells: the words' are, the ground's aren't
+  const grid = roomOf(f, null).grid!;
+  assert.equal(grid.length % GRID_W, 0);
+  assert.ok(busyIn(grid, [318 / 1920, 186 / 1080, 482 / 1920, 222 / 1080]) > 0.9);
+  assert.equal(busyIn(grid, [0.5, 0.5, 0.7, 0.7]), 0);
+  assert.equal(busyIn("garbage", [0, 0, 1, 1]), 0);
+  // a PGM's bytes
+  const pgm = parsePgm(Buffer.concat([Buffer.from("P5\n3 2\n255\n"), Buffer.from([1, 2, 3, 4, 5, 200])]))!;
+  assert.deepEqual([pgm.w, pgm.h, pgm.g[5]], [3, 2, 200]);
+  assert.equal(parsePgm(Buffer.from("P6\n1 1\n255\nabc")), null);
+});
+
+test("callouts: a circle round words fits them: never through them, never through what is over or under them", () => {
+  const f = frameWith(1920, 1080, [[318, 186, 164, 36], [318, 156, 66, 12], [318, 232, 166, 13]]);
+  const box = [0.166, 0.167, 0.091, 0.044];
+  for (const id of ["a", "b", "c", "d", "e", "f", "g", "h"]) {
+    const evs = callout({ id, shape: "circle", box, room: roomOf(f, box), start: 1, end: 3 }, 1920, 1080, 30);
+    const ink = inkOf(evs, 3);
+    // the ink's outline: outside the number, under the label's lower edge (168), over the next line (232)
+    assert.ok(!ink.some((p) => p[0] > 319 && p[0] < 482 && p[1] > 186 && p[1] < 222), `${id}: the loop runs through the number`);
+    const top = Math.min(...ink.map((p) => p[1]));
+    const bottom = Math.max(...ink.map((p) => p[1]));
+    assert.ok(top > 168 && bottom < 232, `${id}: the loop reaches ${top.toFixed(1)}..${bottom.toFixed(1)}, past 168..232`);
+    assert.ok(Math.min(...ink.map((p) => p[0])) < 319 && Math.max(...ink.map((p) => p[0])) > 482, `${id}: it goes round`);
+  }
+  // with no measure: a box much wider than tall is still gone round, not through (its line outside the box)
+  for (const [w, h] of [[400, 60], [300, 40], [60, 300], [800, 90]]) {
+    for (const seed of ["1", "2", "3", "4", "5", "6"]) {
+      const m = circleMark(500, 400, w, h, 10, rng(seed));
+      // (the box's very corners are let go: letters don't fill them)
+      const c = Math.min(w, h) * 0.25;
+      const inX = (p: number[], d: number) => p[0] > 500 + d && p[0] < 500 + w - d;
+      const inY = (p: number[], d: number) => p[1] > 400 + d && p[1] < 400 + h - d;
+      assert.ok(!m.strokes[0].pts.some((p) => (inX(p, c) && inY(p, -5)) || (inX(p, -5) && inY(p, c))), `${w}×${h} ${seed}: through the box`);
+      // and stays close: within 4 line widths and a third of the short side
+      const far = Math.max(...m.strokes[0].pts.map((p) => Math.max(500 - p[0], p[0] - 500 - w, 400 - p[1], p[1] - 400 - h)));
+      assert.ok(far < 10 * 3.6 * 1.5 + 10, `${w}×${h} ${seed}: ${far.toFixed(0)} px away`);
+    }
+  }
+});
+
+test("callouts: strokes stay inside the frame's safe margin; a label stays off its mark and what it marks", () => {
+  // a face at the top of the frame: the loop flattens under the edge instead of being cut off
+  for (const id of ["a", "b", "c", "d", "e"]) {
+    const evs = callout({ id, shape: "circle", box: [0.345, 0.02, 0.21, 0.55], label: "The host", start: 1, end: 3 }, 1920, 1080, 30);
+    const ink = inkOf(evs, 3);
+    assert.ok(Math.min(...ink.map((p) => p[1])) >= 1080 * 0.02 - 1, `${id}: the loop's top is at ${Math.min(...ink.map((p) => p[1])).toFixed(1)}`);
+    const [lx, ly] = /\\pos\((-?[\d.]+),(-?[\d.]+)\)/.exec(evs.find((e) => e.layer === 13)!.text)!.slice(1, 3).map(Number);
+    assert.ok(lx > 96 && lx < 1824 && ly > 30 && ly < 1050, `${id}: the label is in the frame`);
+    assert.ok(!(lx > 0.345 * 1920 && lx < 0.555 * 1920 && ly > 0.02 * 1080 && ly < 0.57 * 1080), `${id}: the label is on the face`);
+  }
+  const m = keepIn(circleMark(100, 10, 300, 200, 10, rng("k")), [250, 110], [20, 20, 1900, 1060]);
+  assert.ok(m.strokes[0].pts.every((p) => p[0] >= 26 - 1e-6 && p[1] >= 26 - 1e-6));
+  // an arrow whose tail is given off the frame starts inside it
+  const ar = inkOf(callout({ id: "ar", shape: "arrow", tip: [0.5, 0.5], tail: [1.4, -0.3], start: 1, end: 3 }, 1920, 1080, 30), 3);
+  assert.ok(ar.every((p) => p[0] < 1920 - 12 && p[1] > 12), "the arrow is in the frame");
+});
+
+test("callouts: a mark that follows moves with its track, its animations kept", () => {
+  const track = [0, 0.5, 1, 1.5, 2].map((t) => ({ t: 1 + t, x: 0.5 + t * 0.1, y: 0.5 }));
+  const evs = callout({ id: "f", shape: "circle", box: [0.4, 0.4, 0.2, 0.2], label: "It", track, start: 1, end: 3 }, 1920, 1080, 30);
+  const tapeEvs = evs.filter((e) => e.layer === 13).sort((a, b) => a.start - b.start);
+  assert.ok(tapeEvs.length >= 2, "cut at the track's keys");
+  for (let i = 1; i < tapeEvs.length; i++) assert.ok(Math.abs(tapeEvs[i].start - tapeEvs[i - 1].end) < 1e-9, "no gap between its pieces");
+  const last = tapeEvs[tapeEvs.length - 1];
+  const mv = /\\move\((-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\)/.exec(last.text)!.slice(1).map(Number);
+  assert.ok(Math.abs(mv[2] - mv[0] - (3 - last.start) * 0.1 * 1920) < 1.5 && mv[1] === mv[3], `slides with the track: ${mv}`);
+  assert.ok(!/\\fscx90/.test(last.text) || /\\t\(-\d+,-\d+,/.test(last.text), "its pop is over, not played again");
+  assert.match(last.text, /\\fad\(0,180\)/);
+  // no track: nothing moves
+  assert.ok(!callout({ id: "f", shape: "circle", box: [0.4, 0.4, 0.2, 0.2], start: 1, end: 3 }, 1920, 1080, 30).some((e) => /\\move/.test(e.text)));
+});
+
+test("speech: a short piece's audio window is its own size with quiet after it; a long one's is the full window", () => {
+  assert.equal(audioCtx(4), 640);
+  assert.equal(audioCtx(10), 800);
+  assert.equal(audioCtx(24), 0);
+  assert.equal(audioCtx(28), 0);
+});
+
+test("tracking: a thing that doesn't move stays where it is, among look-alikes", async (t) => {
+  const { follow } = await import("../track.ts");
+  const { spawnSync } = await import("node:child_process");
+  // lines of the same "text" every 28 px, standing still for a second
+  const f = path.join(work, "lines.mp4");
+  const made = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=640x360:r=15:d=1,format=gray,geq=lum='128+100*sin(X*0.45)*lt(mod(Y\\,28)\\,12)'", "-c:v", "libx264", "-pix_fmt", "yuv420p", f]);
+  if (made.status !== 0) return t.skip("no ffmpeg here");
+  const src: any = { id: "L", kind: "video", file: f, demux: "mov", dur: 1, w: 640, h: 360, fps: 15 };
+  const tr = await follow(src, f, "mov", 0, 1, [0.3, 0.46, 0.3, 0.05]);
+  assert.equal(tr.lostAt, null);
+  assert.ok(tr.keys.length >= 3);
+  // (its first key is the box's centre, to within a pixel of the 320-px picture it is followed in)
+  assert.ok(Math.abs(tr.keys[0].x - 0.45) < 0.004 && Math.abs(tr.keys[0].y - 0.485) < 0.006, `starts at ${tr.keys[0].x}, ${tr.keys[0].y}`);
+  for (const k of tr.keys) assert.ok(Math.abs(k.x - tr.keys[0].x) < 0.004 && Math.abs(k.y - tr.keys[0].y) < 0.004, `moved to ${k.x}, ${k.y} at ${k.t} (from ${tr.keys[0].x}, ${tr.keys[0].y})`);
 });

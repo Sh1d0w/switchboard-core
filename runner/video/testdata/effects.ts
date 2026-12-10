@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { callout, DRAW_TIME, script, textEvents, type Ev } from "../ass.ts";
+import { grayFrame, roomOf } from "../room.ts";
 
 const [frame, prefix, spec] = process.argv.slice(2);
 const W = Number(process.env.FX_W || 1920);
@@ -30,8 +31,10 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fx-"));
 const S = 0.5; // each mark starts here
 const tw = 640;
 const th = Math.round((tw * H) / W / 2) * 2;
+// (as the edit does: each mark fitted to what the frame shows round its box, ops.ts)
+const gray = process.env.FX_NO_ROOM ? null : await grayFrame(frame, 0);
 const evsOf = (m: any, i: number): Ev[] =>
-  m.text ? textEvents({ ...m, start: S, end: S + 2.5 }, W, H, fps) : callout({ id: m.id ?? `fx${i}`, start: S, end: S + 2.5, ...m }, W, H, fps);
+  m.text ? textEvents({ ...m, start: S, end: S + 2.5 }, W, H, fps) : callout({ id: m.id ?? `fx${i}`, start: S, end: S + 2.5, room: gray ? roomOf(gray, m.box ?? (m.tip ? null : undefined)) : null, ...m }, W, H, fps);
 const drawTime = (m: any) => (m.text ? (m.anim === "words" ? 1.2 : 0.6) : (DRAW_TIME[m.shape] ?? 0.5));
 // (as the render does: highlighters' ink blended first, "Hi" multiplied on white, "Lit" screened on black)
 const frameAt = (evs: Ev[], t: number, out: string, vf = "") => {

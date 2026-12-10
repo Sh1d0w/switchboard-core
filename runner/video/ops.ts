@@ -10,7 +10,8 @@ import { clock, fail, round3, secs } from "./media.ts";
 import { duration, nextId, opRange, place, removeRange, splitAt, tidy, toSource, type Op, type Project, type Seg, type Source } from "./project.ts";
 import { anchor, boxOf, ctxOf, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
 import { zoomCap } from "./render.ts";
-import { readSource } from "./ingest.ts";
+import { pictureOf, readSource } from "./ingest.ts";
+import { grayFrame, roomOf } from "./room.ts";
 import { applyMore, followIn as followZoom, meanColor, MORE } from "./ops2.ts";
 
 export type Applied = { lines: string[]; warnings: string[]; ingest: boolean };
@@ -24,7 +25,7 @@ export const OPS: Record<string, Spec> = {
   trim: { fields: ["start", "end", "in", "source"], does: "tops and tails: the video starts at start and ends at end" },
   insert: { fields: ["file", "at", "as", "for", "fit", "corner", "size", "from", "to", "in", "source", "push"], prefix: "i", does: "puts a video or picture in: as a clip, a cutaway, a picture-in-picture, or an image" },
   zoom: { fields: ["from", "to", "at", "for", "phrases", "box", "point", "scale", "ease", "force", "blur", "follow", "in", "source"], prefix: "z", does: "a punch-in" },
-  callout: { fields: ["shape", "box", "point", "tail", "tip", "from", "to", "at", "for", "phrases", "color", "style", "label", "animate", "exit", "in", "source"], prefix: "c", does: "a hand-drawn mark: circle, box, arrow, underline, highlight, check, cross, bracket, spotlight (style: marker, or glow for dark footage)" },
+  callout: { fields: ["shape", "box", "point", "tail", "tip", "from", "to", "at", "for", "phrases", "color", "style", "label", "animate", "exit", "follow", "in", "source"], prefix: "c", does: "a hand-drawn mark: circle, box, arrow, underline, highlight, check, cross, bracket, spotlight (style: marker, or glow for dark footage)" },
   text: { fields: ["text", "style", "sub", "pos", "from", "to", "at", "for", "phrases", "plate", "anim", "color", "in", "source"], prefix: "t", does: "words on screen" },
   "title-card": { fields: ["text", "sub", "for", "at", "background", "color", "image", "in", "source"], prefix: "T", does: "a card of its own (pushes the rest later)" },
   image: { fields: ["file", "pos", "box", "size", "from", "to", "at", "for", "opacity", "in", "source"], prefix: "g", does: "a logo or sticker over the picture" },
@@ -221,6 +222,21 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
           return [round3(Math.max(0, q[0] - 0.06)), round3(Math.max(0, q[1] - 0.08)), 0.12, 0.16];
         })();
       }
+      // what the frame shows round it, looked at once: the mark is fitted to what is in the box and
+      // kept clear of what is beside it, its label set on plain ground (room.ts). Not under a
+      // reframe, a crop or a punch-in: there the picture isn't the source's.
+      {
+        const v = srcAt(p, c, r[0]);
+        const moved = !!p.reframe || p.ops.some((x) => x.op === "crop" || x.op === "reframe" || (x.op === "zoom" && ((q) => q && q[0] <= r[0] + 0.05 && q[1] > r[0])(opRange(c.pl, x))));
+        if (v && (v.kind === "video" || v.kind === "image") && !moved && Math.abs(v.w / Math.max(1, v.h) - p.W / Math.max(1, p.H)) < 0.01) {
+          const f = pictureOf(v);
+          const g = await grayFrame(f.file, v.kind === "video" ? toSource(c.pl, r[0]).point.t : 0, { demux: f.demux }).catch(() => null);
+          if (g) op.room = roomOf(g, op.box);
+        }
+        const gaps = (op.room?.clear ?? []).map((q: number | null, i: number) => (q == null ? Infinity : q * (i % 2 ? p.W : p.H)));
+        const least = Math.min(...(shape === "underline" ? [gaps[2] ?? Infinity] : shape === "circle" || shape === "box" ? gaps : []));
+        if (least < 9 * (Math.min(p.W, p.H) / 1080)) out.warnings.push(`${op.id}: only ${Math.max(1, Math.round(least))} px between it and what is next to it: the ${shape} is drawn thin to pass. A highlight marks words without a line round them`);
+      }
       if (o.style !== undefined) op.style = oneOf(o.style, ["marker", "glow"], "style");
       else if (shape === "highlight") {
         // a marker's ink is multiplied: on a dark picture (a dark editor, night) it wouldn't show, a glow's does
@@ -240,6 +256,12 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
           const m = await meanColor(v, at, box).catch(() => null);
           if (m && 0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2] > 175 && m[2] < m[0] + 40) op.color = "#FF3B30";
         }
+      }
+      if (o.follow) {
+        // moves with what it marks (an arrow: with what its tip is on)
+        const f = await followZoom(p, c, r, op.box ?? [Math.max(0, op.tip[0] - 0.06), Math.max(0, op.tip[1] - 0.06), 0.12, 0.12]);
+        op.track = f.keys;
+        if (f.note) out.warnings.push(`${op.id}: ${f.note}`);
       }
       if (o.label !== undefined) op.label = textOf(o.label, "label", 40);
       if (o.animate !== undefined) op.animate = oneOf(o.animate, ["draw", "pop", "fade"], "animate");
@@ -429,6 +451,9 @@ function opArgs(x: Op): any {
   void id; void op; void from; void to; void srcT;
   const out: any = { ...rest };
   if (x.op === "zoom") out.point = center;
+  // (what was measured or followed is made again from the new fields)
+  delete out.room;
+  if (out.track) (delete out.track, (out.follow = true));
   if (x.op === "overlay") {
     out.box = rest.box;
     if (as === "logo") out.file = undefined;

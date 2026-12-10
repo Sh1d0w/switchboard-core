@@ -166,52 +166,193 @@ export function handLine(a: P, b: P, r: () => number, bow = 0.03, n = 40): P[] {
 // layer of translucent ink (a highlighter's second pass darkens where it overlaps the first)
 export type Mark = { strokes: Stroke[]; draw: number[][]; passes?: boolean };
 
-/** An open, overshooting loop around a box (x, y, w, h in pixels). */
-export function circleMark(x: number, y: number, w: number, h: number, width: number, r: () => number): Mark {
+/** A fitted loop's room each side [top, right, bottom, left] from its room across the short way: more at its ends, so they come out round. */
+export const loopPads = (w: number, h: number, py: number): number[] => {
+  const px = Math.max(py * 1.5, Math.min(w, h) * 0.6);
+  return w >= h ? [py, px, py, px] : [px, py, px, py];
+};
+
+/** How a mark is fitted to what it marks: `pad`, how far its line runs from each side of the box [top, right, bottom, left] (px); `strict`, the line never enters the box (words: a loop round them is squarer, not cut through their corners). */
+export type Fit = { pad?: number[]; strict?: boolean };
+
+/**
+ * An open, overshooting loop around a box (x, y, w, h in pixels). Round a face it is a hand's
+ * ellipse, passing near the box's corners. Round words (`strict`, or a box much wider than tall)
+ * it is fitted: its line keeps `pad` from each side and never enters the box, squarer the less
+ * room it has, starting on its roomiest side.
+ */
+export function circleMark(x: number, y: number, w: number, h: number, width: number, r: () => number, fit: Fit = {}): Mark {
   const cx = x + w / 2;
   const cy = y + h / 2;
-  const rx = (w / 2) * 1.2 + width;
-  const ry = (h / 2) * 1.25 + width;
-  const tilt = ((r() - 0.5) * 14 * Math.PI) / 180;
-  const start = -Math.PI * (0.55 + r() * 0.15);
-  const sweep = Math.PI * 2 * (1.13 + r() * 0.07);
-  const ph = r() * 6.28;
-  const pts: P[] = [];
-  const N = 120;
-  for (let i = 0; i <= N; i++) {
-    const t = i / N;
-    const th = start + sweep * t;
-    // a loop that grows a little as it goes round, so its end passes outside its start
-    // (and isn't a true ellipse: a hand's loop is egg-shaped, flatter on one side)
-    const k = 1 - 0.07 + 0.14 * t + 0.045 * Math.sin(2 * th + ph) + 0.025 * Math.sin(3 * th + ph * 1.3) + 0.01 * Math.sin(5 * th + ph * 2);
-    const ex = Math.cos(th) * rx * k;
-    const ey = Math.sin(th) * ry * k;
-    pts.push([cx + ex * Math.cos(tilt) - ey * Math.sin(tilt), cy + ex * Math.sin(tilt) + ey * Math.cos(tilt)]);
+  const long = Math.max(w, h);
+  const short = Math.min(w, h);
+  const strict = fit.strict ?? long >= short * 2.2;
+  let pad = fit.pad;
+  if (!pad) {
+    if (strict) {
+      const py = Math.max(1.3 * width, Math.min(3 * width, 0.38 * short)) + width / 2;
+      pad = loopPads(w, h, py);
+    } else pad = [h * 0.14 + width, w * 0.12 + width, h * 0.14 + width, w * 0.12 + width];
   }
-  return { strokes: [{ pts, width, taperIn: 0.06, taperOut: 0.14, phase: r() }], draw: [[0, 1]] };
+  const rad = [h / 2 + pad[0], w / 2 + pad[1], h / 2 + pad[2], w / 2 + pad[3]];
+  // how far the line may wander inward (a share of its radius) before it touches the box
+  const room = strict ? Math.max(0, Math.min(1, ...pad.map((q, i) => (q - width / 2 - 1) / rad[i]))) : 1;
+  const grow = Math.min(0.14, 0.55 * room);
+  const wob = Math.min(1, (0.45 * room) / 0.16);
+  const u1 = r();
+  const u2 = r();
+  const u3 = r();
+  const ph = r() * 6.28;
+  const phase = r();
+  const tilt0 = ((u1 - 0.5) * 14 * Math.PI) / 180;
+  let start = -Math.PI * (0.55 + u2 * 0.15);
+  if (strict) {
+    // from the roomiest side (left before right before top before bottom), a little before its middle
+    const order = [3, 1, 0, 2];
+    const side = order.reduce((a, b) => (pad![b] > pad![a] + 0.5 ? b : a), order[0]);
+    start = [-Math.PI / 2, 0, Math.PI / 2, Math.PI][side] + 0.2 + (u2 - 0.5) * 0.3;
+  }
+  const sweep = Math.PI * 2 * (strict ? 1.07 + u3 * 0.05 : 1.13 + u3 * 0.07);
+  const N = 160;
+  const gen = (n: number, tilt: number): P[] => {
+    const pts: P[] = [];
+    const e = 2 / n;
+    for (let i = 0; i <= N; i++) {
+      const t = i / N;
+      const th = start + sweep * t;
+      // a loop that grows a little as it goes round, so its end passes outside its start
+      // (and isn't a true ellipse: a hand's loop is egg-shaped, flatter on one side)
+      const k = (1 - grow + grow * t + wob * (0.045 * Math.sin(2 * th + ph) + 0.025 * Math.sin(3 * th + ph * 1.3) + 0.01 * Math.sin(5 * th + ph * 2))) / (1 + wob * 0.08);
+      const c = Math.cos(th);
+      const s = Math.sin(th);
+      const ex = Math.sign(c) * Math.pow(Math.abs(c), e) * (c >= 0 ? rad[1] : rad[3]) * k;
+      const ey = Math.sign(s) * Math.pow(Math.abs(s), e) * (s >= 0 ? rad[2] : rad[0]) * k;
+      pts.push([cx + ex * Math.cos(tilt) - ey * Math.sin(tilt), cy + ex * Math.sin(tilt) + ey * Math.cos(tilt)]);
+    }
+    return pts;
+  };
+  let pts = gen(2, tilt0);
+  if (strict) {
+    // squarer until the line clears the box (its corners first); with the least tilt a wide loop bears
+    const tilt = tilt0 * Math.min(1, (1.2 * short) / long);
+    const e = width / 2 + 1;
+    // (the box's very corners are let go, a fifth of its short side: letters don't fill them)
+    const cut = short * 0.2;
+    const clears = (q: P[]) =>
+      !q.some((p) => {
+        const dx = Math.min(p[0] - (x - e), x + w + e - p[0]);
+        const dy = Math.min(p[1] - (y - e), y + h + e - p[1]);
+        return dx > 0 && dy > 0 && dx + dy > cut;
+      });
+    for (const [n, tl] of [[2, tilt], [2.4, tilt], [2.9, tilt], [3.5, tilt], [4.2, tilt], [5, tilt / 2], [6.5, 0], [9, 0]]) {
+      pts = gen(n, tl);
+      if (clears(pts)) break;
+    }
+  }
+  return { strokes: [{ pts, width, taperIn: 0.06, taperOut: 0.14, phase }], draw: [[0, 1]] };
 }
 
 /** A box drawn in one stroke, its corners a little rounded, its end running past its start. */
-export function boxMark(x: number, y: number, w: number, h: number, width: number, r: () => number): Mark {
-  const pad = width * 1.6;
-  const j = () => (r() - 0.5) * width * 1.4;
+export function boxMark(x: number, y: number, w: number, h: number, width: number, r: () => number, fit: Fit = {}): Mark {
+  const pad = fit.pad ?? [width * 1.6, width * 1.6, width * 1.6, width * 1.6];
+  // (uneven corners, but never nearer the box than half the room there)
+  const j = (room: number) => (r() - 0.5) * Math.min(width * 1.4, Math.max(0, room - width / 2 - 1));
   const c: P[] = [
-    [x - pad + j(), y - pad + j()], [x + w + pad + j(), y - pad + j()], [x + w + pad + j(), y + h + pad + j()], [x - pad + j(), y + h + pad + j()],
+    [x - pad[3] + j(pad[3]), y - pad[0] + j(pad[0])], [x + w + pad[1] + j(pad[1]), y - pad[0] + j(pad[0])], [x + w + pad[1] + j(pad[1]), y + h + pad[2] + j(pad[2])], [x - pad[3] + j(pad[3]), y + h + pad[2] + j(pad[2])],
   ];
   const pts: P[] = [];
-  for (let i = 0; i < 4; i++) pts.push(...handLine(c[i], c[(i + 1) % 4], r, 0.02, 30).slice(i ? 1 : 0));
+  const bow = Math.min(0.02, (Math.min(...pad) * 0.4) / Math.max(w, h, 1));
+  for (let i = 0; i < 4; i++) pts.push(...handLine(c[i], c[(i + 1) % 4], r, bow, 30).slice(i ? 1 : 0));
   // past the start along the top
-  const over = handLine(c[0], [c[0][0] + (c[1][0] - c[0][0]) * 0.14, c[0][1] + (c[1][1] - c[0][1]) * 0.14 - width * 0.8], r, 0.02, 8);
+  const over = handLine(c[0], [c[0][0] + (c[1][0] - c[0][0]) * 0.14, c[0][1] + (c[1][1] - c[0][1]) * 0.14 - Math.min(width * 0.8, pad[0] * 0.3)], r, bow, 8);
   pts.push(...over.slice(1));
   return { strokes: [{ pts, width: width * 0.9, taperIn: 0.03, taperOut: 0.05, phase: r() }], draw: [[0, 1]] };
 }
 
-/** An underline under a box: a quick stroke, rising a touch at its end. */
-export function underlineMark(x: number, y: number, w: number, h: number, width: number, r: () => number): Mark {
-  const y0 = y + h + width * 1.4;
-  const a: P = [x - w * 0.03, y0 + (r() - 0.5) * width];
-  const b: P = [x + w * 1.04, y0 - w * 0.025 - r() * width];
-  return { strokes: [{ pts: handLine(a, b, r, 0.025, 40), width, taperIn: 0.08, taperOut: 0.3, phase: r() }], draw: [[0, 1]] };
+/** An underline under a box: a quick stroke, rising a touch at its end. `drop`: how far under the box its line runs (px). */
+export function underlineMark(x: number, y: number, w: number, h: number, width: number, r: () => number, drop = width * 1.4): Mark {
+  const y0 = y + h + drop;
+  // (its wander and its rise never reach the words over it)
+  const free = Math.max(0, drop - width / 2 - 1.5);
+  const a: P = [x - w * 0.03, y0 + (r() - 0.5) * Math.min(width, free)];
+  const b: P = [x + w * 1.04, y0 - Math.min(w * 0.025 + r() * width, free)];
+  return { strokes: [{ pts: handLine(a, b, r, Math.min(0.025, (free * 0.5) / Math.max(1, w)), 40), width, taperIn: 0.08, taperOut: 0.3, phase: r() }], draw: [[0, 1]] };
+}
+
+/**
+ * Keeps a mark inside a rectangle (x0, y0, x1, y1: the frame's safe area): what runs past a side
+ * is pulled back toward the anchor (what the mark is about), that side only, so a loop round a
+ * head at the top of the frame flattens there instead of being cut off by the edge.
+ */
+export function keepIn(m: Mark, anchor: P, rect: number[]): Mark {
+  const pts = m.strokes.flatMap((s) => s.pts);
+  if (!pts.length) return m;
+  const e = Math.max(...m.strokes.map((s) => s.width)) * 0.6; // (half the line, and its unevenness)
+  const lim = [rect[0] + e, rect[1] + e, rect[2] - e, rect[3] - e];
+  if (lim[0] >= lim[2] || lim[1] >= lim[3]) return m;
+  const lo = [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1]))];
+  const hi = [Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
+  if (lo[0] >= lim[0] && lo[1] >= lim[1] && hi[0] <= lim[2] && hi[1] <= lim[3]) return m;
+  const an = [Math.max(lim[0], Math.min(lim[2], anchor[0])), Math.max(lim[1], Math.min(lim[3], anchor[1]))];
+  const fix = (v: number, k: 0 | 1): number => {
+    const a = an[k];
+    if (v < a && lo[k] < lim[k]) return a - ((a - v) * (a - lim[k])) / (a - lo[k]);
+    if (v > a && hi[k] > lim[k + 2]) return a + ((v - a) * (lim[k + 2] - a)) / (hi[k] - a);
+    return v;
+  };
+  return { ...m, strokes: m.strokes.map((s) => ({ ...s, pts: s.pts.map((p) => [fix(p[0], 0), fix(p[1], 1)] as P) })) };
+}
+
+/**
+ * A label's backing: a strip of tape, its corners rounded, its edges a little uneven, centred on
+ * 0,0 (w × h px). As libass drawing commands (\p4).
+ */
+export function tape(w: number, h: number, r: () => number): string {
+  const a = w / 2;
+  const b = h / 2;
+  const rc = Math.min(b * 0.5, a * 0.5);
+  const un = Math.min(2.2, h * 0.035); // the edges' unevenness (px)
+  const ph = r() * 6.28;
+  const lean = (r() - 0.5) * h * 0.05; // one end a touch taller than the other
+  const pts: P[] = [];
+  const arc = (ox: number, oy: number, a0: number) => {
+    for (let k = 0; k <= 6; k++) {
+      const t = a0 + (Math.PI / 2) * (k / 6);
+      pts.push([ox + Math.cos(t) * rc, oy + Math.sin(t) * rc]);
+    }
+  };
+  const edge = (p0: P, p1: P, n: number) => {
+    const L = len(p0, p1) || 1;
+    const nx = -(p1[1] - p0[1]) / L;
+    const ny = (p1[0] - p0[0]) / L;
+    for (let k = 1; k < n; k++) {
+      const t = k / n;
+      const d = un * Math.sin(Math.PI * t) * (0.6 * Math.sin(t * 5.1 + ph + p0[0] * 0.01) + 0.4 * Math.sin(t * 11.3 + ph * 1.7 + p0[1] * 0.01));
+      pts.push([p0[0] + (p1[0] - p0[0]) * t + nx * d, p0[1] + (p1[1] - p0[1]) * t + ny * d]);
+    }
+  };
+  const tl = -b - lean;
+  const tr = -b + lean;
+  const bl = b + lean * 0.6;
+  const br = b - lean * 0.6;
+  arc(-a + rc, tl + rc, Math.PI);
+  edge([-a + rc, tl], [a - rc, tr], 10);
+  arc(a - rc, tr + rc, -Math.PI / 2);
+  edge([a, tr + rc], [a, br - rc], 4);
+  arc(a - rc, br - rc, 0);
+  edge([a - rc, br], [-a + rc, bl], 10);
+  arc(-a + rc, bl - rc, Math.PI / 2);
+  edge([-a, bl - rc], [-a, tl + rc], 4);
+  const q = (v: number) => Math.round(v * 8);
+  // (from 0,0 down and right: libass centres a drawing by its extent from its origin)
+  const ox = -Math.min(...pts.map((p) => p[0]));
+  const oy = -Math.min(...pts.map((p) => p[1]));
+  return `m ${q(pts[0][0] + ox)} ${q(pts[0][1] + oy)} l ${pts.slice(1).map((p) => `${q(p[0] + ox)} ${q(p[1] + oy)}`).join(" ")}`;
+}
+
+/** The short stroke that ties a label to its mark: from a to b, bowed a little, thinning as it goes. */
+export function tieMark(a: P, b: P, width: number, r: () => number): Mark {
+  return { strokes: [{ pts: handLine(a, b, r, 0.12, 12), width, taperIn: 0.15, taperOut: 0.35, belly: 0.05, phase: r() }], draw: [[0, 1]] };
 }
 
 /** A highlighter swiped over a box: two overlapping passes (out and back), a chisel's slanted ends, edges a little ragged, rising a touch. */

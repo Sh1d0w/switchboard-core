@@ -6,7 +6,8 @@
 // invisible word joiner and braces are escaped, so "{\an8}" or "\N" in a caption is shown as
 // typed and can't become an override tag or a line break.
 
-import { arrowMark, boxMark, bracketMark, checkMark, circleMark, crossMark, highlightMark, markAt, markParts, rng, underlineMark, type Mark, type P } from "./sketch.ts";
+import { arrowMark, boxMark, bracketMark, checkMark, circleMark, crossMark, highlightMark, keepIn, loopPads, markAt, markParts, rng, tape, tieMark, underlineMark, type Mark, type P } from "./sketch.ts";
+import { busyIn, type Room } from "./room.ts";
 
 export const ACCENT = "#FFD400";
 
@@ -79,7 +80,7 @@ export function header(W: number, H: number): string {
     S("L3a", "Inter Display ExtraBold", sz(5.0), white, "&H60000000", "&H60000000", 0, 1, Math.round(6 * u), 0, 1, m.mx, m.mx, m.my),
     S("L3b", "Inter Display SemiBold", sz(3.3), "&H00F0F0F0", "&H60000000", "&H60000000", 0, 1, Math.round(5 * u), 0, 1, m.mx, m.mx, m.my),
     S("Label", "Inter Display Bold", sz(4.0), white, "&H30141414", "&H30141414", 0, 3, Math.round(14 * u), 0, 5, m.mx, m.mx, 0),
-    S("Sticker", "Comfortaa", sz(4.2), "&H00141414", col(ACCENT), "&H90000000", 1, 3, Math.round(12 * u), Math.round(3 * u), 5, 0, 0, 0),
+    S("Sticker", "Comfortaa", sz(4.2), "&H00141414", col(ACCENT), "&H90000000", 1, 1, 0, 0, 5, 0, 0, 0), // (a label's words: its tape is drawn under them, labelEvs)
     S("Shape", "Inter", 20, "&HFF000000", col(ACCENT), "&H80000000", 0, 1, m.stroke, 0, 7, 0, 0, 0),
     S("Hi", "Inter", 20, "&HFF000000", col(ACCENT), "&H80000000", 0, 1, m.stroke, 0, 7, 0, 0, 0), // (a highlighter's ink: multiplied, render.ts)
     S("Lit", "Inter", 20, "&HFF000000", col(ACCENT), "&H80000000", 0, 1, m.stroke, 0, 7, 0, 0, 0), // (a glowing highlighter's: screened)
@@ -127,6 +128,8 @@ export type Callout = {
   label?: string;
   animate?: "draw" | "pop" | "fade";
   exit?: "fade" | "undraw" | "cut";
+  track?: { t: number; x: number; y: number }[]; // follow: where its target's centre is at each time of the edit (fractions): the mark and its label move with it
+  room?: Room | null; // what was measured of the frame it lands on (room.ts): fits it to its target, clear of what is beside it
   start: number;
   end: number;
 };
@@ -146,17 +149,66 @@ export const markWidth = (W: number, H: number) => Math.max(3, 10 * metrics(W, H
  * stroke's end once the stroke has landed.
  */
 export function callout(c: Callout, W: number, H: number, fps = 30): Ev[] {
+  const evs = drawn(c, W, H, fps);
+  return c.track && c.track.length > 1 ? carried(evs, c.track, W, H) : evs;
+}
+
+/**
+ * A mark's events moved with what it follows: each cut at the track's keys, its place sliding from
+ * one key's offset to the next (its own animations kept in their time, as a part's cut keeps them).
+ */
+function carried(evs: Ev[], track: { t: number; x: number; y: number }[], W: number, H: number): Ev[] {
+  const at = (t: number): P => {
+    let k = track[0];
+    if (t >= track[track.length - 1].t) k = track[track.length - 1];
+    else if (t > track[0].t) {
+      const i = track.findIndex((q) => q.t >= t);
+      const a = track[i - 1];
+      const b = track[i];
+      const f = (t - a.t) / Math.max(1e-6, b.t - a.t);
+      k = { t, x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+    }
+    return [(k.x - track[0].x) * W, (k.y - track[0].y) * H];
+  };
+  const out: Ev[] = [];
+  for (const e of evs) {
+    const cuts = [e.start, ...track.map((q) => q.t).filter((t) => t > e.start + 0.02 && t < e.end - 0.02), e.end];
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const [a, b] = [cuts[i], cuts[i + 1]];
+      const [d0, d1] = [at(a), at(b)];
+      const still = Math.abs(d0[0] - d1[0]) < 0.05 && Math.abs(d0[1] - d1[1]) < 0.05;
+      const text = shiftAnim(e, a, b).replace(/\\pos\((-?[\d.]+),(-?[\d.]+)\)/, (_, x, y) =>
+        still ? `\\pos(${R(Number(x) + d0[0])},${R(Number(y) + d0[1])})` : `\\move(${R(Number(x) + d0[0])},${R(Number(y) + d0[1])},${R(Number(x) + d1[0])},${R(Number(y) + d1[1])})`);
+      out.push({ ...e, start: a, end: b, text });
+    }
+  }
+  return out;
+}
+
+function drawn(c: Callout, W: number, H: number, fps = 30): Ev[] {
   const m = metrics(W, H);
   const glow = c.style === "glow";
   const color = c.color || (glow ? "#FFFFFF" : ACCENT);
   const out: Ev[] = [];
   const r = rng(`${c.id}:${c.shape}`);
-  const width = markWidth(W, H);
+  const full = markWidth(W, H);
   const px = (b: number[]) => ({ x: b[0] * W, y: b[1] * H, w: Math.max(4, b[2] * W), h: Math.max(4, b[3] * H) });
-  const b = px(c.box ?? [0.4, 0.4, 0.2, 0.2]);
+  // a mark that goes round or under a thing takes what was measured of it: what is really in the
+  // box, and the plain ground on each side (px; null: no measure there)
+  const fitted = !!(c.room?.box && c.room.clear) && (c.shape === "circle" || c.shape === "box" || c.shape === "underline");
+  const b = px(fitted ? c.room!.box! : (c.box ?? [0.4, 0.4, 0.2, 0.2]));
+  const gaps: (number | null)[] = fitted ? c.room!.clear!.map((g, i) => (g == null ? null : g * (i % 2 ? W : H))) : [null, null, null, null];
+  // thin enough to pass between the thing and what is next to it (never under a third of itself)
+  const tight = Math.min(...(c.shape === "underline" ? [gaps[2]] : gaps).map((g) => g ?? Infinity));
+  const width = Math.max(full * 0.34, Math.min(full, tight - 3));
+  /** How far a line runs from each side: as far as it would with room (want), half-way into a smaller gap. */
+  const pads = (want: number[]) => want.map((w, i) => (gaps[i] == null ? w : Math.min(w, Math.max(width / 2 + 1.5, gaps[i]! / 2))));
   const total = c.end - c.start;
   const exitT = c.exit === "cut" ? 0 : Math.min(0.25, total / 4);
   const anim = c.animate ?? "draw";
+  // (nothing is drawn in the outermost 2% of the frame: a stroke cut off by the edge reads as a mistake)
+  const edge = Math.max(full, Math.min(W, H) * 0.02);
+  const safe = [edge, edge, W - edge, H - edge];
   if (c.shape === "spotlight") {
     // the frame dimmed (about 60%) around a soft-edged ellipse fitted round the box, easing in
     const outer = `m ${-W * 4} ${-H * 4} l ${W * 12} ${-H * 4} l ${W * 12} ${H * 12} l ${-W * 4} ${H * 12}`; // (past the edges, so the blur never lightens them)
@@ -172,18 +224,31 @@ export function callout(c: Callout, W: number, H: number, fps = 30): Ev[] {
     const feather = Math.round(Math.max(12, Math.min(b.w, b.h) * 0.09));
     out.push({ layer: 9, start: c.start, end: c.end, style: "Shape", text: `{\\an7\\pos(0,0)\\fad(0,${outMs})\\1c&H000000&\\1a&HFF&\\t(0,${inMs},0.5,\\1a&H64&)\\bord0\\shad0\\blur${feather}\\p4}${outer} ${hole}{\\p0}` });
     if (c.label) {
-      const cx = b.x + b.w / 2;
-      const cands: [P, P][] = [[[cx, b.y + b.h * 1.11 + width], [0, 1]], [[cx, b.y - b.h * 0.11 - width], [0, -1]]];
-      out.push(labelEv(c.label, cands, [b.x - b.w * 0.11, b.y - b.h * 0.11, b.x + b.w * 1.11, b.y + b.h * 1.11], W, H, c, c.start + inMs / 1000));
+      // just under the lit place (else over it), on the dimmed picture
+      const mx = b.x + b.w / 2;
+      const cands: [P, P][] = [[[mx, b.y + b.h * 1.11], [0, 1]], [[mx, b.y - b.h * 0.11], [0, -1]], [[b.x + b.w * 1.11, b.y + b.h / 2], [1, 0]], [[b.x - b.w * 0.11, b.y + b.h / 2], [-1, 0]]];
+      out.push(...labelEvs(c.label, cands, [], [b.x - b.w * 0.11, b.y - b.h * 0.11, b.x + b.w * 1.11, b.y + b.h * 1.11], W, H, c, c.start + inMs / 1000, 0).evs);
     }
     return out;
   }
   let mark: Mark;
   let head = false;
   let tailP: P | null = null;
-  if (c.shape === "circle") mark = circleMark(b.x, b.y, b.w, b.h, width, r);
-  else if (c.shape === "box") mark = boxMark(b.x, b.y, b.w, b.h, width, r);
-  else if (c.shape === "underline") mark = underlineMark(b.x, b.y, b.w, b.h, width, r);
+  let about: P = [b.x + b.w / 2, b.y + b.h / 2];
+  if (c.shape === "circle") {
+    let fit = {};
+    if (fitted) {
+      const py = Math.max(1.3 * full, Math.min(3 * full, 0.38 * Math.min(b.w, b.h))) + width / 2;
+      // (squeezed across: longer ends, so the loop stays a loop and not a box)
+      const want = loopPads(b.w, b.h, py);
+      const got = pads(want);
+      const wide = b.w >= b.h;
+      if (Math.min(got[wide ? 0 : 1], got[wide ? 2 : 3]) < py * 0.6) for (const i of wide ? [1, 3] : [0, 2]) want[i] = Math.max(want[i], Math.min(b.w, b.h) * 1.3);
+      fit = { strict: true, pad: pads(want) };
+    }
+    mark = circleMark(b.x, b.y, b.w, b.h, width, r, fit);
+  } else if (c.shape === "box") mark = boxMark(b.x, b.y, b.w, b.h, width, r, fitted ? { pad: pads([full * 1.6, full * 1.6, full * 1.6, full * 1.6]) } : {});
+  else if (c.shape === "underline") mark = underlineMark(b.x, b.y, b.w, b.h, width, r, fitted ? pads([0, 0, full * 1.4, 0])[2] : full * 1.4);
   else if (c.shape === "highlight") mark = highlightMark(b.x, b.y, b.w, b.h, r);
   else if (c.shape === "check") mark = checkMark(b.x, b.y, b.w, b.h, width, r);
   else if (c.shape === "cross") mark = crossMark(b.x, b.y, b.w, b.h, width, r);
@@ -191,7 +256,7 @@ export function callout(c: Callout, W: number, H: number, fps = 30): Ev[] {
   else {
     const tip: P = c.tip ? [c.tip[0] * W, c.tip[1] * H] : [b.x + b.w / 2, b.y + b.h / 2];
     let tail: P;
-    if (c.tail) tail = [c.tail[0] * W, c.tail[1] * H];
+    if (c.tail) tail = [Math.max(safe[0] + full, Math.min(safe[2] - full, c.tail[0] * W)), Math.max(safe[1] + full, Math.min(safe[3] - full, c.tail[1] * H))];
     else {
       // from outside in (toward the nearer edge, where a talking head usually isn't), about a fifth of the frame long, kept in frame
       const L = Math.min(W, H) * 0.24;
@@ -200,12 +265,34 @@ export function callout(c: Callout, W: number, H: number, fps = 30): Ev[] {
       if (tip[0] + sx * L * 0.85 > W - m.mx || tip[0] + sx * L * 0.85 < m.mx) sx = -sx;
       if (tip[1] + sy * L * 0.55 > H - m.my || tip[1] + sy * L * 0.55 < m.my) sy = -sy;
       tail = [tip[0] + sx * L * 0.85, tip[1] + sy * L * 0.55];
+      // (a photo is busy everywhere: there the usual way in stays)
+      if (c.room?.grid && busyIn(c.room.grid, [0, 0, 1, 1]) < 0.5) {
+        // of the ways in that stay in the frame (each quarter; as it is, steeper, flatter), the one
+        // whose shaft crosses the least and whose tail (and the label at it) lies on the plainest ground
+        let best = Infinity;
+        let i = 0;
+        const near = (q: P, rx: number, ry: number) => busyIn(c.room!.grid, [(q[0] - rx) / W, (q[1] - ry) / H, (q[0] + rx) / W, (q[1] + ry) / H]);
+        for (const [kx, ky] of [[0.85, 0.55], [0.55, 0.85], [1, 0.22]]) {
+          for (const [x, y] of [[sx, sy], [sx, -sy], [-sx, sy], [-sx, -sy]]) {
+            const q: P = [tip[0] + x * L * kx, tip[1] + y * L * ky];
+            const n = i++;
+            if (q[0] > W - m.mx || q[0] < m.mx || q[1] > H - m.my || q[1] < m.my) continue;
+            let score = n * 0.01;
+            // (the shaft, but for its last quarter: it points at something)
+            for (const t of [0, 0.25, 0.5, 0.75]) score += Math.ceil(near([q[0] + (tip[0] - q[0]) * t, q[1] + (tip[1] - q[1]) * t], full * 2, full * 2) * 4);
+            if (c.label) score += Math.round(near([q[0] + x * W * 0.05, q[1] + y * H * 0.03], W * 0.09, H * 0.05) * 8);
+            if (score < best) (best = score), (tail = q);
+          }
+        }
+      }
     }
     mark = arrowMark(tail, tip, width * 1.15, r);
     head = true;
     tailP = tail;
+    about = tip;
   }
   const hi = c.shape === "highlight";
+  if (!hi) mark = keepIn(mark, about, safe);
   const hiColor = c.color || ACCENT;
   const blur = Math.max(1, 2 * m.unit);
   // under a marker: its outline, ~2.5 px a side, soft, ~35% black, nudged down a touch (a shadow);
@@ -213,85 +300,84 @@ export function callout(c: Callout, W: number, H: number, fps = 30): Ev[] {
   const under = glow
     ? `\\1c${tagCol(color)}\\1a&H90&\\bord0\\shad0\\blur${Math.round(Math.max(4, 9 * m.unit))}`
     : `\\1c&H000000&\\1a&HA6&\\bord0\\shad0\\blur${blur.toFixed(1)}`;
-  const grow = glow ? width * 1.6 : 5 * m.unit;
-  const nudge = glow ? 0 : Math.round(1.5 * m.unit * 10) / 10;
+  const thin = width / full; // (a thinned line's edge and halo thin with it)
+  const grow = (glow ? full * 1.6 : 5 * m.unit) * thin;
+  const nudge = glow ? 0 : Math.round(1.5 * m.unit * thin * 10) / 10;
   // a highlighter's ink is see-through, two passes denser where they overlap, in a script of its
   // own the render blends as ink is (render.ts): a marker's ("Hi") multiplied, so dark words under
   // it stay dark; a glow's ("Lit", the accent unless a colour is given: a white band on dark
   // footage would grey it out) screened, so light words stay light
-  const inkTag = hi ? `\\1c${tagCol(hiColor)}\\1a&H${glow ? "80" : "70"}&\\bord0\\shad0\\blur${glow ? 2 : 0.8}` : `\\1c${tagCol(color)}\\1a&H00&\\bord0\\shad0\\blur0.6`;
+  const solid = `\\1c${tagCol(color)}\\1a&H00&\\bord0\\shad0\\blur0.6`;
+  const inkTag = hi ? `\\1c${tagCol(hiColor)}\\1a&H${glow ? "80" : "70"}&\\bord0\\shad0\\blur${glow ? 2 : 0.8}` : solid;
   const inkStyle = hi ? (glow ? "Lit" : "Hi") : "Shape";
-  const pair = (start: number, end: number, f: number, extra = "") => {
+  /** One state of a mark (its first f drawn) from start to end: its soft edge under it, its ink over. */
+  const pair = (mk: Mark, start: number, end: number, f: number, extra = "", o: { head?: boolean; ink?: boolean } = {}) => {
     if (end - start < 0.001) return;
-    const parts = markParts(mark, f, 0, head);
+    const parts = markParts(mk, f, 0, !!o.head);
     if (!parts.some(Boolean)) return;
-    if (!hi) out.push({ layer: 10, start, end, style: "Shape", text: `{\\an7\\pos(${nudge},${nudge})${extra}${under}\\p4}${markAt(mark, f, grow, head)}{\\p0}` });
-    if (mark.passes) for (const d of parts.filter(Boolean)) out.push({ layer: 11, start, end, style: inkStyle, text: `{\\an7\\pos(0,0)${extra}${inkTag}\\p4}${d}{\\p0}` });
-    else out.push({ layer: 11, start, end, style: inkStyle, text: `{\\an7\\pos(0,0)${extra}${inkTag}\\p4}${parts.filter(Boolean).join(" ")}{\\p0}` });
+    const tagOf = o.ink ? inkTag : solid;
+    if (!o.ink) out.push({ layer: 10, start, end, style: "Shape", text: `{\\an7\\pos(${nudge},${nudge})${extra}${under}\\p4}${markAt(mk, f, grow, !!o.head)}{\\p0}` });
+    if (mk.passes) for (const d of parts.filter(Boolean)) out.push({ layer: 11, start, end, style: o.ink ? inkStyle : "Shape", text: `{\\an7\\pos(0,0)${extra}${tagOf}\\p4}${d}{\\p0}` });
+    else out.push({ layer: 11, start, end, style: o.ink ? inkStyle : "Shape", text: `{\\an7\\pos(0,0)${extra}${tagOf}\\p4}${parts.filter(Boolean).join(" ")}{\\p0}` });
   };
   const half = 0.5 / fps; // (events change between frames, never on one)
-  const frameT = (k: number) => c.start + k / fps - half;
+  const fadeOut = c.exit === "fade" || !c.exit ? `\\fad(0,${Math.round(exitT * 1000)})` : "";
+  const o = { head, ink: hi };
   let landed = c.start + 0.12;
   if (anim === "draw") {
+    const frameT = (k: number) => c.start + k / fps - half;
     const D = Math.min(DRAW_TIME[c.shape] ?? 0.5, Math.max(0.15, total - exitT - 0.2));
     const K = Math.max(1, Math.round(D * fps));
-    for (let k = 0; k < K; k++) pair(Math.max(c.start, frameT(k)), frameT(k + 1), (k + 1) / K);
+    for (let k = 0; k < K; k++) pair(mark, Math.max(c.start, frameT(k)), frameT(k + 1), (k + 1) / K, "", o);
     const holdEnd = c.exit === "undraw" ? c.end - exitT : c.end;
-    pair(frameT(K), holdEnd, 1, c.exit === "fade" || !c.exit ? `\\fad(0,${Math.round(exitT * 1000)})` : "");
+    pair(mark, frameT(K), holdEnd, 1, fadeOut, o);
     if (c.exit === "undraw") {
       const U = Math.max(1, Math.round(exitT * fps));
       const t0 = c.end - exitT;
-      for (let k = 0; k < U; k++) pair(t0 + k / fps, t0 + (k + 1) / fps, 1 - (k + 1) / (U + 1));
+      for (let k = 0; k < U; k++) pair(mark, t0 + k / fps, t0 + (k + 1) / fps, 1 - (k + 1) / (U + 1), "", o);
     }
     landed = frameT(K);
   } else {
     const fadeIn = anim === "fade" ? 220 : 120;
     const pop = anim === "pop" ? `\\org(${Math.round(b.x + b.w / 2)},${Math.round(b.y + b.h / 2)})\\fscx85\\fscy85\\t(0,180,0.5,\\fscx100\\fscy100)` : "";
-    pair(c.start, c.end, 1, `\\fad(${fadeIn},${Math.round(exitT * 1000)})${pop}`);
+    pair(mark, c.start, c.end, 1, `\\fad(${fadeIn},${Math.round(exitT * 1000)})${pop}`, o);
   }
   if (c.label) {
-    // at the stroke's end (an arrow's tail, where it comes from; a loop's end), with room between,
-    // else the first other side that fits in the frame without covering the mark
-    const gap = 0.9 * width;
+    // tied to the stroke: at its end first (an arrow's tail, where it comes from; where a loop
+    // closes), else off the stroke's nearest point on another side
     const all = mark.strokes.flatMap((s) => s.pts);
-    const bx0 = Math.min(...all.map((q) => q[0])) - width;
-    const by0 = Math.min(...all.map((q) => q[1])) - width;
-    const bx1 = Math.max(...all.map((q) => q[0])) + width;
-    const by1 = Math.max(...all.map((q) => q[1])) + width;
     const cands: [P, P][] = [];
-    let avoid: number[] | null = [bx0, by0, bx1, by1];
+    const target = [b.x, b.y, b.x + b.w, b.y + b.h];
+    let tie = 2.2 * full;
     if (tailP) {
       const tip = mark.strokes[1].pts[0];
       const L = Math.hypot(tailP[0] - tip[0], tailP[1] - tip[1]) || 1;
       const d: P = [(tailP[0] - tip[0]) / L, (tailP[1] - tip[1]) / L];
-      cands.push([[tailP[0] + d[0] * gap, tailP[1] + d[1] * gap], d]);
-      cands.push([[tailP[0], tailP[1] + Math.sign(d[1] || 1) * gap], [0, Math.sign(d[1] || 1)]]);
-      cands.push([[tailP[0] + Math.sign(d[0] || 1) * gap, tailP[1]], [Math.sign(d[0] || 1), 0]]);
-      // (not over the arrow's head and what it points at)
-      const hl = width * 7;
-      avoid = [tip[0] - hl, tip[1] - hl, tip[0] + hl, tip[1] + hl];
-    } else if (c.shape === "circle") {
-      const pts = mark.strokes[0].pts;
-      const e = pts[pts.length - 1];
-      const cx = b.x + b.w / 2;
-      const cy = b.y + b.h / 2;
-      const L = Math.hypot(e[0] - cx, e[1] - cy) || 1;
-      const d: P = [(e[0] - cx) / L, (e[1] - cy) / L];
-      cands.push([[e[0] + d[0] * gap * 1.5, e[1] + d[1] * gap * 1.5], d]);
-      const ly = Math.max(by0, Math.min(by1, e[1]));
-      const right = d[0] >= 0;
-      cands.push([[(right ? bx1 : bx0) + (right ? gap : -gap), ly], [right ? 1 : -1, 0]]);
-      cands.push([[(right ? bx0 : bx1) + (right ? -gap : gap), ly], [right ? -1 : 1, 0]]);
-      cands.push([[cx, by1 + gap], [0, 1]]);
-      cands.push([[cx, by0 - gap], [0, -1]]);
+      const t0 = mark.strokes[0].pts[0];
+      cands.push([t0, d], [t0, [0, Math.sign(d[1] || 1)]], [t0, [Math.sign(d[0] || 1), 0]], [t0, [0, -Math.sign(d[1] || 1)]], [t0, [-Math.sign(d[0] || 1), 0]]);
+      tie = 0; // (the arrow is the tie)
     } else {
-      const cx = b.x + b.w / 2;
-      cands.push([[cx, by1 + gap * (hi ? 0.4 : 1)], [0, 1]]);
-      cands.push([[cx, by0 - gap], [0, -1]]);
-      cands.push([[bx1 + gap, (by0 + by1) / 2], [1, 0]]);
-      cands.push([[bx0 - gap, (by0 + by1) / 2], [-1, 0]]);
+      const last = mark.strokes[mark.strokes.length - 1].pts;
+      const e = last[last.length - 1];
+      const L = Math.hypot(e[0] - about[0], e[1] - about[1]) || 1;
+      cands.push([e, [(e[0] - about[0]) / L, (e[1] - about[1]) / L]]);
+      // the stroke's outermost point each way: right, up and right, down and right, under, over, left…
+      for (const deg of [0, -40, 40, 90, -90, 180, -140, 140]) {
+        const d: P = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
+        let best = all[0];
+        for (const q of all) if ((q[0] - about[0]) * d[0] + (q[1] - about[1]) * d[1] > (best[0] - about[0]) * d[0] + (best[1] - about[1]) * d[1]) best = q;
+        cands.push([best, d]);
+      }
     }
-    out.push(labelEv(c.label, cands, avoid, W, H, c, landed));
+    const lab = labelEvs(c.label, cands, all, target, W, H, c, landed + (tie ? 0.07 : 0), tie);
+    if (lab.tie) {
+      // the tie drawn from the stroke to the label once the stroke has landed (3 frames), in the mark's ink
+      const tm = tieMark(lab.tie[0], lab.tie[1], Math.max(2.5, width * 0.5), rng(`${c.id}:tie`));
+      const K = Math.max(1, Math.round(0.1 * fps));
+      for (let k = 0; k < K; k++) pair(tm, landed + k / fps, landed + (k + 1) / fps, (k + 1) / K);
+      pair(tm, landed + K / fps, c.end, 1, fadeOut || (c.exit === "undraw" ? `\\fad(0,${Math.round(exitT * 1000)})` : ""));
+    }
+    out.push(...lab.evs);
   }
   return out;
 }
@@ -299,43 +385,92 @@ export function callout(c: Callout, W: number, H: number, fps = 30): Ev[] {
 /** The label's size (px): about 4% of the frame's height (a vertical frame: of its width). */
 export const labelSize = (W: number, H: number) => Math.round(Math.min(W, H) * 0.042);
 
+/** About how wide a label's words are drawn (px) at a font size: Comfortaa Bold, measured per kind of letter. */
+export function labelWidth(text: string, fs: number): number {
+  let em = 0;
+  for (const ch of text) {
+    if (/[̀-ͯ​-‍⁠️]/.test(ch)) continue;
+    if (ch === " ") em += LW.space;
+    else if (/[iljI.,:;!'|]/.test(ch)) em += LW.narrow;
+    else if (/[frt1()\[\]\-"*/\\]/.test(ch)) em += LW.slim;
+    else if (/[mwMW@%]/.test(ch)) em += LW.wide;
+    else if (/[A-Z&#]/.test(ch)) em += LW.upper;
+    else if (ch.codePointAt(0)! > 0x2e7f) em += LW.cjk;
+    else em += LW.lower;
+  }
+  return em * fs;
+}
+const LW = { space: 0.21, narrow: 0.18, slim: 0.29, wide: 0.68, upper: 0.53, cjk: 0.85, lower: 0.44 };
+
 /**
- * A callout's label: bold rounded words on a sticker of the mark's colour, tilted a touch. It
- * hangs off the first of the places (a point p and the way d it is set off from the mark) where it
- * fits inside the safe margins without covering `avoid` (x0, y0, x1, y1), else the first, kept
- * inside. It pops in when the stroke has landed: 90% → 103% → 100% in 220 ms.
+ * A callout's label: bold rounded words on a strip of tape in the mark's colour (rounded corners,
+ * uneven edges, a soft shadow), tilted a touch. It is tied to the stroke: set off a point of it
+ * (cands: a point p of the stroke and the way d to go from it) by a short hand-drawn tie (tie: its
+ * length, 0 for none), at the first place where it fits inside the safe margins, covers neither
+ * the stroke nor what it marks, and lies on the plainest ground (the frame's busy cells, when
+ * measured). It pops in once the stroke has landed: 90% → 103% → 100% in 220 ms.
  */
-function labelEv(text: string, cands: [P, P][], avoid: number[] | null, W: number, H: number, c: Callout, start: number): Ev {
+function labelEvs(text: string, cands: [P, P][], stroke: P[], target: number[], W: number, H: number, c: Callout, start: number, tie: number): { evs: Ev[]; tie: [P, P] | null } {
   const m = metrics(W, H);
+  const u = m.unit;
   const fs = labelSize(W, H);
-  const pad = Math.round(12 * m.unit);
+  const padX = Math.round(15 * u);
+  const padY = Math.round(9 * u);
   const glow = c.style === "glow";
   const color = c.color || (glow ? "#FFFFFF" : ACCENT);
-  const tw = Math.min(W - 2 * m.mx, esc(text).length * fs * 0.6 + 2 * pad);
-  const th = fs * 1.15 + 2 * pad;
-  const off = pad + 2;
+  const full = markWidth(W, H);
+  const tw = Math.min(W - 2 * m.mx, labelWidth(text, fs) + 2 * padX);
+  const th = fs * 0.98 + 2 * padY;
+  const gap = 0.8 * full; // between the stroke and the tie (no tie: between the stroke and the tape)
   const at = ([p, d]: [P, P]) => {
-    // how it hangs off p: to the side it is set off to (sideways when d is more sideways than not)
-    const side = Math.abs(d[0]) > 0.45 ? (d[0] > 0 ? 4 : 6) : d[1] < 0 ? 2 : 8;
-    const x = p[0] + (side === 4 ? off : side === 6 ? -off : 0);
-    const y = p[1] + (side === 8 ? off : side === 2 ? -off : 0);
-    const left = side === 4 ? 0 : side === 6 ? tw : tw / 2;
-    const top = side === 8 ? 0 : side === 2 ? th : th / 2;
-    return { side, x, y, left, top };
+    const q0: P = [p[0] + d[0] * gap, p[1] + d[1] * gap];
+    const q1: P = [q0[0] + d[0] * tie, q0[1] + d[1] * tie];
+    // the tape's centre lies on along d, so that the tie ends at its edge (a little under it)
+    const s = Math.max(0, Math.min(Math.abs(d[0]) > 1e-6 ? tw / 2 / Math.abs(d[0]) : Infinity, Math.abs(d[1]) > 1e-6 ? th / 2 / Math.abs(d[1]) : Infinity) - (tie ? full * 0.3 : 0));
+    return { q0, q1, x: q1[0] + d[0] * s, y: q1[1] + d[1] * s };
   };
+  const slack = tw * 0.025 + 2; // (its tilt)
+  const rectOf = (q: { x: number; y: number }) => [q.x - tw / 2 - slack, q.y - th / 2 - slack, q.x + tw / 2 + slack, q.y + th / 2 + slack];
   const fits = (q: ReturnType<typeof at>) => {
-    const x0 = q.x - q.left;
-    const y0 = q.y - q.top;
-    if (x0 < m.mx || y0 < m.my || x0 + tw > W - m.mx || y0 + th > H - m.my) return false;
-    return !avoid || x0 + tw <= avoid[0] || x0 >= avoid[2] || y0 + th <= avoid[1] || y0 >= avoid[3];
+    const [x0, y0, x1, y1] = rectOf(q);
+    if (x0 < m.mx * 0.6 || y0 < m.my * 0.6 || x1 > W - m.mx * 0.6 || y1 > H - m.my * 0.6) return false;
+    if (x0 < target[2] && x1 > target[0] && y0 < target[3] && y1 > target[1]) return false;
+    const e = full * 0.7;
+    return !stroke.some((s) => s[0] > x0 - e && s[0] < x1 + e && s[1] > y0 - e && s[1] < y1 + e);
   };
-  const q = cands.map(at).find(fits) ?? at(cands[0]);
-  const x = Math.max(m.mx + q.left, Math.min(W - m.mx - (tw - q.left), q.x));
-  const y = Math.max(m.my + q.top, Math.min(H - m.my - (th - q.top), q.y));
+  const busy = (q: ReturnType<typeof at>) => {
+    const [x0, y0, x1, y1] = rectOf(q);
+    return busyIn(c.room?.grid, [x0 / W, y0 / H, x1 / W, y1 / H]);
+  };
+  // the first that fits, unless a later one lies on clearly plainer ground
+  const places = cands.map(at);
+  let q = places[0];
+  let best = Infinity;
+  places.forEach((pl, i) => {
+    if (!fits(pl)) return;
+    const score = Math.round(busy(pl) * 8) + i * 0.01;
+    if (score < best) (best = score), (q = pl);
+  });
+  const tied = best < Infinity && tie > 0;
+  const x = Math.max(m.mx * 0.6 + tw / 2, Math.min(W - m.mx * 0.6 - tw / 2, q.x));
+  const y = Math.max(m.my * 0.6 + th / 2, Math.min(H - m.my * 0.6 - th / 2, q.y));
   const ink = dark(color) ? "&HFFFFFF&" : "&H141414&";
-  const tilt = (rng(c.id + ":label")() - 0.5) * 5;
+  const rr = rng(c.id + ":label");
+  const tilt = ((rr() - 0.5) * 5).toFixed(1);
+  const shape = tape(tw, th, rr);
   const end = Math.max(start + 0.3, c.end);
-  return { layer: 12, start: Math.min(start, end - 0.3), end, style: "Sticker", text: `{\\an${q.side}\\pos(${R(x)},${R(y)})\\frz${tilt.toFixed(1)}\\fs${fs}\\1c${ink}\\3c${tagCol(color)}\\4c&H000000&\\4a&H9A&\\fad(60,180)\\fscx90\\fscy90\\t(0,130,\\fscx103\\fscy103)\\t(130,220,\\fscx100\\fscy100)}${esc(text)}` };
+  const t0 = Math.min(start, end - 0.3);
+  const pop = `\\fad(60,180)\\fscx90\\fscy90\\t(0,130,\\fscx103\\fscy103)\\t(130,220,\\fscx100\\fscy100)`;
+  const pos = (dx: number, dy: number) => `\\an5\\pos(${R(x + dx)},${R(y + dy)})\\frz${tilt}`;
+  return {
+    tie: tied ? [q.q0, q.q1] : null,
+    evs: [
+      // a soft shadow under the tape, the tape (its edge softened), the words
+      { layer: 12, start: t0, end, style: "Shape", text: `{${pos(1.5 * u, 3.5 * u)}\\1c&H000000&\\1a&H8C&\\bord0\\shad0\\blur${Math.max(2, Math.round(5 * u))}${pop}\\p4}${shape}{\\p0}` },
+      { layer: 13, start: t0, end, style: "Shape", text: `{${pos(0, 0)}\\1c${tagCol(color)}\\1a&H00&\\bord0\\shad0\\blur${Math.max(0.6, 1.1 * u).toFixed(1)}${pop}\\p4}${shape}{\\p0}` },
+      { layer: 14, start: t0, end, style: "Sticker", text: `{${pos(0, fs * 0.02)}\\fs${fs}\\1c${ink}\\bord0\\shad0${pop}}${esc(text)}` },
+    ],
+  };
 }
 
 /** Whether a colour is dark (white words read on it). */
