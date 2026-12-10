@@ -215,6 +215,20 @@ func (s *Store) HeldBy(threadID, sha string) bool {
 	return s.db.QueryRow(`SELECT 1 FROM blob_holds WHERE thread_id=? AND sha=?`, threadID, sha).Scan(&one) == nil
 }
 
+// RenewHold moves a chat's hold on a blob to expires (unix ms) for the call that names it now:
+// false if the chat holds no such blob (never streamed out, used up, or swept). The call's
+// reference is then written well within the hold.
+func (s *Store) RenewHold(threadID, sha string, expires int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`UPDATE blob_holds SET expires=max(expires, ?) WHERE thread_id=? AND sha=?`, expires, threadID, sha)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n == 1
+}
+
 // HeldInProject tells whether a chat of the project holds the blob.
 func (s *Store) HeldInProject(projectID, sha string) bool {
 	var one int

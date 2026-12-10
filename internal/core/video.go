@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
-	"os"
 	"regexp"
 	"strings"
 
@@ -311,14 +309,15 @@ func (e *Engine) deliverVideo(t *store.Thread, raw json.RawMessage) (string, err
 	if strings.TrimSpace(req.Artifact) == "" && title == "" {
 		return "", fmt.Errorf("title is required for a new video")
 	}
+	files := m.shas()
 	var held []string
-	for _, sha := range m.shas() {
+	for _, sha := range files {
 		if e.st.HeldBy(t.ID, sha) {
 			held = append(held, sha)
 		}
 	}
 	ar, created, orphans, err := e.st.PutVideoVersion(store.VideoVersion{ArtifactID: strings.TrimSpace(req.Artifact), ProjectID: t.ProjectID, ThreadID: t.ID,
-		Title: title, Author: t.ID, Content: m.Content(), Size: m.File.Size, Held: held, Retire: RetireVideoFile})
+		Title: title, Author: t.ID, Content: m.Content(), Size: m.File.Size, Files: files, Held: held, Retire: RetireVideoFile})
 	if err != nil {
 		return "", err
 	}
@@ -483,7 +482,8 @@ func (e *Engine) offers(t *store.Thread, name string) bool {
 // attachStreamed is attach for a file the runner sent with PUT /blob first: shown as a file
 // the agent attached (showMedia), the base64 route's behaviour without its size cap.
 func (e *Engine) attachStreamed(t *store.Thread, sha, attached, caption, previewB64 string, pages int) (string, error) {
-	if !store.ValidBlobSHA(sha) || !e.st.HeldBy(t.ID, sha) {
+	// (held for this call from now: a sweep can't take the file before the media event names it)
+	if !store.ValidBlobSHA(sha) || !e.st.RenewHold(t.ID, sha, e.now().Add(heldBlobGrace).UnixMilli()) {
 		return "", fmt.Errorf("could not read %s: send it again", attached)
 	}
 	blob, err := e.st.Blob(sha)
@@ -493,14 +493,8 @@ func (e *Engine) attachStreamed(t *store.Thread, sha, attached, caption, preview
 	if base := CleanAttachmentName(attached[strings.LastIndex(attached, "/")+1:]); base != "" {
 		blob.Name = base // (the name it was attached as, whoever stored the bytes first)
 	}
-	head := make([]byte, 4096)
-	if f, err := os.Open(e.BlobPath(sha)); err == nil {
-		n, _ := io.ReadFull(f, head)
-		head = head[:n]
-		f.Close()
-	}
 	// a document's pages for the apps: the PDF the runner made for its look, else one made here
-	preview := e.agentPreview(blob, head, previewB64, pages)
+	preview := e.agentPreview(blob, e.blobHead(sha), previewB64, pages)
 	out := e.showMedia(t, blob, caption, attached, preview) // (a helper's: in the main chat too)
 	orphans, err := e.st.ReleaseHold(t.ID, sha)             // (the media event refers to it now)
 	e.removeBlobs(orphans)

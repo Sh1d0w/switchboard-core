@@ -38,6 +38,9 @@ const (
 	settingMaxMessage = "uploads.max_message"
 )
 
+// uploadIdle: a request's body that sends nothing for this long is cut off (IdleBody).
+var uploadIdle = 2 * time.Minute
+
 // UploadLimits are what the server takes, as GET /uploads/limits says them.
 type UploadLimits struct {
 	MaxFile    int64 `json:"max_file"`
@@ -151,8 +154,10 @@ func (e *Engine) StartUpload(threadID, name string, size int64) (*store.PendingU
 
 // pendingUpload reads an upload and what its part file holds: the offset to resume from is the
 // least of what the store recorded and what is on disk. One whose part file is gone is
-// forgotten (ErrNotFound).
-func (e *Engine) pendingUpload(id string) (*store.PendingUpload, error) {
+// forgotten (ErrNotFound), by the request that has the upload (held: the caller took it): a
+// part file leaves for its blob before the row says so (CompleteUpload), and a reader that
+// forgot the upload then would undo it. A reader without it answers what the store recorded.
+func (e *Engine) pendingUpload(id string, held bool) (*store.PendingUpload, error) {
 	if !store.ValidUploadID(id) {
 		return nil, store.ErrNotFound
 	}
@@ -162,6 +167,13 @@ func (e *Engine) pendingUpload(id string) (*store.PendingUpload, error) {
 	}
 	fi, err := os.Stat(e.partPath(id))
 	if errors.Is(err, os.ErrNotExist) {
+		if !held {
+			if !e.uploads.take(id) {
+				return u, nil
+			}
+			defer e.uploads.put(id)
+			return e.pendingUpload(id, true) // (as it stands now that no request has it)
+		}
 		_ = e.st.DropPendingUpload(id)
 		return nil, store.ErrNotFound
 	} else if err != nil {
@@ -172,20 +184,22 @@ func (e *Engine) pendingUpload(id string) (*store.PendingUpload, error) {
 }
 
 // UploadStatus is where an upload stands, to resume it.
-func (e *Engine) UploadStatus(id string) (*store.PendingUpload, error) { return e.pendingUpload(id) }
+func (e *Engine) UploadStatus(id string) (*store.PendingUpload, error) {
+	return e.pendingUpload(id, false)
+}
 
 // WriteUpload writes a chunk (body, n bytes, -1 unknown) at offset and returns the new offset.
 // A request cut off midway records what it wrote: the app asks for the offset and goes on.
 func (e *Engine) WriteUpload(id string, offset int64, body io.Reader, n int64) (int64, error) {
 	if !e.uploads.take(id) {
-		u, err := e.pendingUpload(id)
+		u, err := e.pendingUpload(id, false)
 		if err != nil {
 			return 0, err
 		}
 		return 0, offsetErr(http.StatusConflict, "another request is writing this upload", u.Offset)
 	}
 	defer e.uploads.put(id)
-	u, err := e.pendingUpload(id)
+	u, err := e.pendingUpload(id, true)
 	if err != nil {
 		return 0, err
 	}
@@ -195,6 +209,10 @@ func (e *Engine) WriteUpload(id string, offset int64, body io.Reader, n int64) (
 	left := u.Size - offset
 	if n > left {
 		return 0, uploadErr(http.StatusRequestEntityTooLarge, "the chunk would pass the file's size (%d bytes)", u.Size)
+	}
+	// (the floor again: the volume may have filled since the upload began)
+	if err := e.roomFor(min(left, MaxChunkRequest)); err != nil {
+		return 0, err
 	}
 	f, err := os.OpenFile(e.partPath(id), os.O_WRONLY, 0)
 	if err != nil {
@@ -220,6 +238,8 @@ func (e *Engine) WriteUpload(id string, offset int64, body io.Reader, n int64) (
 	switch {
 	case errors.As(err, &tooBig):
 		return offset + wrote, uploadErr(http.StatusRequestEntityTooLarge, "a chunk is at most %d MB", MaxChunkRequest>>20)
+	case errors.Is(err, os.ErrDeadlineExceeded): // (IdleBody: the app asks for the offset and goes on)
+		return offset + wrote, uploadErr(http.StatusRequestTimeout, "the upload stalled: no bytes for %d seconds", int(uploadIdle.Seconds()))
 	case err != nil:
 		return offset + wrote, err
 	case over:
@@ -236,7 +256,7 @@ func (e *Engine) CompleteUpload(id string) (*store.Attachment, error) {
 		return nil, uploadErr(http.StatusConflict, "another request is writing this upload")
 	}
 	defer e.uploads.put(id)
-	u, err := e.pendingUpload(id)
+	u, err := e.pendingUpload(id, true)
 	if err != nil {
 		return nil, err
 	}

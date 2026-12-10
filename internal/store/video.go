@@ -22,6 +22,9 @@ type VideoVersion struct {
 	Author     string
 	Content    string // the manifest, as the server checked it
 	Size       int64  // the full-quality file's bytes: the artifact's size in lists
+	// Files: the blobs the manifest names. Each must still be stored when the version is
+	// written (a sweep or a delete may have taken one since the manifest was checked).
+	Files []string
 	// Held: the blobs the chat streamed out for this version: their holds go with the write
 	Held []string
 	// Retire rewrites an older version's manifest as retention keeps it (ok false: as it is)
@@ -44,6 +47,14 @@ func (s *Store) PutVideoVersion(v VideoVersion) (a *Artifact, created bool, orph
 		return nil, false, nil, err
 	}
 	defer tx.Rollback()
+	for _, sha := range v.Files {
+		var one int
+		if err := tx.QueryRow(`SELECT 1 FROM blobs WHERE sha=?`, sha).Scan(&one); errors.Is(err, sql.ErrNoRows) {
+			return nil, false, nil, fmt.Errorf("file %.12s is no longer stored: send it again", sha)
+		} else if err != nil {
+			return nil, false, nil, err
+		}
+	}
 	a = &Artifact{}
 	ts := now()
 	if v.ArtifactID == "" {

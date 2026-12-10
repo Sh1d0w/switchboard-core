@@ -43,7 +43,9 @@ func (a *API) uploadRoutes(h func(string, func(http.ResponseWriter, *http.Reques
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": fmt.Sprintf("a chunk is at most %d MB", core.MaxChunkRequest>>20)})
 			return nil
 		}
-		next, err := a.e.WriteUpload(r.PathValue("id"), offset, http.MaxBytesReader(w, r.Body, core.MaxChunkRequest), r.ContentLength)
+		body, done := core.IdleBody(w, http.MaxBytesReader(w, r.Body, core.MaxChunkRequest))
+		defer done()
+		next, err := a.e.WriteUpload(r.PathValue("id"), offset, body, r.ContentLength)
 		if err != nil {
 			return uploadError(w, err)
 		}

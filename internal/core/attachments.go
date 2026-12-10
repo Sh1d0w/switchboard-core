@@ -96,6 +96,7 @@ func (e *Engine) UploadAttachment(threadID, name string, data []byte) (*store.At
 	// The file and both rows settle together: removeBlobs (a delete of the same bytes
 	// elsewhere) waits for blobMu, and finds the blob kept by this upload.
 	if err := e.keepSpool(sp.path, sp.sha, func() error { return e.st.PutBlobUpload(b, t.ID, name) }); err != nil {
+		os.Remove(sp.path)
 		return nil, err
 	}
 	if have, err := e.st.Blob(b.SHA); err == nil { // (the same bytes stored before: their row's)

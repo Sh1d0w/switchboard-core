@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -799,5 +802,215 @@ func TestMessageLimitFromTheSetting(t *testing.T) {
 	}
 	if err := e.PostUserMessage(a.ID, "both", store.Grant{}, atts); err != nil {
 		t.Errorf("32 MB under 40 MB: %v", err)
+	}
+}
+
+// A request that asks where an upload stands while another completes it (its part file has
+// left for the blob, its row doesn't say so yet) doesn't forget the upload; with no request
+// on it, an upload whose part file is gone is forgotten.
+func TestUploadStatusDuringComplete(t *testing.T) {
+	e := newTestEngine(t)
+	a, _ := twoChats(t, e)
+	u, _ := e.StartUpload(a.ID, "x.bin", 4)
+	if _, err := e.WriteUpload(u.ID, 0, strings.NewReader("abcd"), 4); err != nil {
+		t.Fatal(err)
+	}
+	if !e.uploads.take(u.ID) { // (a complete under way)
+		t.Fatal("the upload is taken")
+	}
+	held := e.partPath(u.ID) + ".moved"
+	if err := os.Rename(e.partPath(u.ID), held); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := e.UploadStatus(u.ID); err != nil || s.Offset != 4 {
+		t.Fatalf("status during a complete: %+v %v", s, err)
+	}
+	if _, err := e.WriteUpload(u.ID, 4, strings.NewReader(""), 0); status(err) != 409 {
+		t.Errorf("a write during a complete: %v", err)
+	}
+	if _, err := e.st.PendingUploadByID(u.ID); err != nil {
+		t.Fatalf("the upload was forgotten under its complete: %v", err)
+	}
+	_ = os.Rename(held, e.partPath(u.ID))
+	e.uploads.put(u.ID)
+	if att, err := e.CompleteUpload(u.ID); err != nil || att.Size != 4 {
+		t.Fatalf("%+v %v", att, err)
+	}
+	u2, _ := e.StartUpload(a.ID, "y.bin", 4)
+	_ = os.Remove(e.partPath(u2.ID))
+	if _, err := e.UploadStatus(u2.ID); status(err) != 404 {
+		t.Errorf("no part file, no request: %v", err)
+	}
+	if _, err := e.st.PendingUploadByID(u2.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("its row: %v", err)
+	}
+}
+
+// A file whose rows can't be written stays in the spool (a complete can be tried again) and
+// leaves no blob; once they are written, the spooled file is gone and the blob is it.
+func TestKeepSpoolKeepsTheFileUntilItsRows(t *testing.T) {
+	e := newTestEngine(t)
+	a, _ := twoChats(t, e)
+	data := []byte("the footage")
+	u, _ := e.StartUpload(a.ID, "x.bin", int64(len(data)))
+	if _, err := e.WriteUpload(u.ID, 0, bytes.NewReader(data), int64(len(data))); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	sha := hex.EncodeToString(sum[:])
+	if err := e.keepSpool(e.partPath(u.ID), sha, func() error { return errors.New("the database is busy") }); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Stat(e.BlobPath(sha)); !os.IsNotExist(err) {
+		t.Errorf("a blob without rows was left: %v", err)
+	}
+	if s, err := e.UploadStatus(u.ID); err != nil || s.Offset != int64(len(data)) {
+		t.Fatalf("the upload after a failed complete: %+v %v", s, err)
+	}
+	att, err := e.CompleteUpload(u.ID)
+	if err != nil || att.SHA != sha {
+		t.Fatalf("%+v %v", att, err)
+	}
+	if got, _ := os.ReadFile(e.BlobPath(sha)); !bytes.Equal(got, data) || len(partFiles(t, e)) != 0 {
+		t.Errorf("blob %q, parts %v", got, partFiles(t, e))
+	}
+}
+
+// The volume filling while an upload is under way: a chunk is refused with 507 before it is
+// written, and a write the volume has no room for is said the same way.
+func TestChunkRefusedWhenTheDiskFills(t *testing.T) {
+	e := newTestEngine(t)
+	a, _ := twoChats(t, e)
+	var free uint64 = 100 << 30
+	e.freeSpace = func(string) (uint64, error) { return free, nil }
+	u, _ := e.StartUpload(a.ID, "x.bin", 10)
+	free = diskFloor + 5
+	if _, err := e.WriteUpload(u.ID, 0, strings.NewReader("0123456789"), 10); status(err) != 507 {
+		t.Errorf("a chunk past the floor: %v", err)
+	}
+	if s, _ := e.UploadStatus(u.ID); s == nil || s.Offset != 0 {
+		t.Errorf("it wrote: %+v", s)
+	}
+	free = diskFloor + 10
+	if _, err := e.WriteUpload(u.ID, 0, strings.NewReader("0123456789"), 10); err != nil {
+		t.Errorf("a chunk that fits: %v", err)
+	}
+	full := fmt.Errorf("writing: %w", &os.PathError{Op: "write", Path: "x", Err: syscall.ENOSPC})
+	if code, body, ok := UploadRefusal(full); !ok || code != 507 || body["error"] != "not enough disk space on the server" {
+		t.Errorf("a full disk: %d %v", code, body)
+	}
+}
+
+// A connection that goes quiet mid-chunk is cut off after the idle time: the upload keeps what
+// came, and the next request can write to it (the stalled one doesn't hold it).
+func TestStalledChunkIsCutOff(t *testing.T) {
+	e := newTestEngine(t)
+	a, _ := twoChats(t, e)
+	was := uploadIdle
+	uploadIdle = 300 * time.Millisecond
+	t.Cleanup(func() { uploadIdle = was })
+	u, _ := e.StartUpload(a.ID, "x.bin", 2<<20)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, done := IdleBody(w, r.Body)
+		defer done()
+		if _, err := e.WriteUpload(u.ID, 0, body, r.ContentLength); err != nil {
+			writeUploadErr(w, err)
+			return
+		}
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// the headers and the first megabyte, then nothing
+	fmt.Fprintf(conn, "PATCH / HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n", 2<<20)
+	if _, err := conn.Write(make([]byte, 1<<20)); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("the stalled request was never answered: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestTimeout {
+		t.Errorf("a stalled chunk: %d", resp.StatusCode)
+	}
+	s, err := e.UploadStatus(u.ID)
+	if err != nil || s.Offset != 1<<20 {
+		t.Fatalf("after the stall: %+v %v", s, err)
+	}
+	if next, err := e.WriteUpload(u.ID, s.Offset, io.LimitReader(zeros{}, 1<<20), 1<<20); err != nil || next != 2<<20 {
+		t.Errorf("the rest: %d %v", next, err)
+	}
+}
+
+// A delivery whose file went between its check and its write (a sweep, a delete) writes
+// nothing; an attach renews its hold, so the sweep can't take the file under it.
+func TestDeliverAndAttachAgainstTheSweep(t *testing.T) {
+	e := newTestEngine(t)
+	a, _ := twoChats(t, e)
+	gone := strings.Repeat("ab", 32)
+	if _, _, _, err := e.st.PutVideoVersion(store.VideoVersion{ProjectID: a.ProjectID, ThreadID: a.ID, Title: "Cut", Author: a.ID,
+		Content: `{"sbvideo":1}`, Files: []string{gone}}); err == nil || !strings.Contains(err.Error(), "no longer stored") {
+		t.Fatalf("a version naming a file that went: %v", err)
+	}
+	if arts, _, _ := e.st.ListArtifacts(a.ProjectID, store.ArtifactFilter{}); len(arts) != 0 {
+		t.Errorf("it left an artifact: %v", arts)
+	}
+	shot := putBlob(t, e, a, "shot.png", testPNG)
+	late := time.Now().Add(2 * heldBlobGrace)
+	if !e.st.RenewHold(a.ID, shot, late.UnixMilli()) {
+		t.Fatal("a held file's hold wasn't renewed")
+	}
+	if orphans, _ := e.st.SweepHolds(time.Now().Add(heldBlobGrace + time.Minute).UnixMilli()); len(orphans) != 0 {
+		t.Errorf("a renewed hold was swept: %v", orphans)
+	}
+	if e.st.RenewHold(a.ID, gone, late.UnixMilli()) {
+		t.Error("a hold nobody has was renewed")
+	}
+	orphans, _ := e.st.SweepHolds(late.Add(time.Minute).UnixMilli())
+	e.removeBlobs(orphans)
+	if out, isErr := ctlTool(t, e, a, "attach", map[string]any{"sha": shot, "path": "/work/shot.png"}); !isErr || !strings.Contains(out, "send it again") {
+		t.Errorf("attach after its hold went: %v %s", isErr, out)
+	}
+}
+
+// An Office file too large to hold in memory gets no preview (and isn't read for one).
+func TestNoPreviewOfAHugeDocument(t *testing.T) {
+	e := newTestEngine(t)
+	a, _ := twoChats(t, e)
+	f := (&fakeRender{out: pdfOut(fakePDF("x"), 1)}).install(e)
+	size := int64(maxPreviewSource + 1)
+	u, err := e.StartUpload(a.ID, "huge.docx", size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.WriteUpload(u.ID, 0, io.MultiReader(strings.NewReader("PK\x03\x04"), io.LimitReader(zeros{}, size-4)), -1); err != nil {
+		t.Fatal(err)
+	}
+	att, err := e.CompleteUpload(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		p, err := e.st.BlobPreview(att.SHA)
+		if err == nil && p.State == store.PreviewFailed {
+			if !strings.Contains(p.Error, "over 50 MB") {
+				t.Errorf("why: %q", p.Error)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the preview never failed: %+v %v", p, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if f.n() != 0 {
+		t.Error("the document was read for the converter")
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/osutil"
@@ -122,30 +123,30 @@ func spoolTo(dir, prefix string, r io.Reader, n int64) (*spool, error) {
 	return &spool{path: p, sha: hex.EncodeToString(h.Sum(nil)), size: got, head: hw.head}, nil
 }
 
-// keepSpool moves a synced file into blobs/<sha> (or drops it: those bytes are stored
-// already) and writes its rows with write, together under blobMu: a delete of the same bytes
-// elsewhere (removeBlobs) settles before or after, never between. If write fails, a file put
-// in place now for a blob nothing else has goes again.
+// keepSpool puts a synced file in place as blobs/<sha> (unless those bytes are stored
+// already), writes its rows with write, and removes the file from the spool, together under
+// blobMu: a delete of the same bytes elsewhere (removeBlobs) settles before or after, never
+// between. The blob is a second name of the file until its rows are written: if write fails
+// (or the server stops there), the spooled file is still where it was, for the caller to try
+// again or remove, and a blob put in place now that nothing else has goes again.
 func (e *Engine) keepSpool(src, sha string, write func() error) error {
 	e.blobMu.Lock()
 	defer e.blobMu.Unlock()
-	dst, moved := e.BlobPath(sha), false
-	if _, err := os.Stat(dst); err == nil {
-		os.Remove(src)
-	} else {
-		if err := os.Rename(src, dst); err != nil {
-			os.Remove(src)
+	dst, placed := e.BlobPath(sha), false
+	if _, err := os.Stat(dst); err != nil {
+		if err := os.Link(src, dst); err != nil {
 			return err
 		}
 		osutil.SyncDir(filepath.Dir(dst))
-		moved = true
+		placed = true
 	}
 	if err := write(); err != nil {
-		if _, berr := e.st.Blob(sha); moved && errors.Is(berr, store.ErrNotFound) {
+		if _, berr := e.st.Blob(sha); placed && errors.Is(berr, store.ErrNotFound) {
 			os.Remove(dst)
 		}
 		return err
 	}
+	os.Remove(src)
 	return nil
 }
 
@@ -164,6 +165,25 @@ func clearSpool(dir string) {
 			_ = os.RemoveAll(filepath.Join(dir, d.Name()))
 		}
 	}
+}
+
+// IdleBody is a request's body read with a deadline that moves with every read: a connection
+// gone quiet (a phone that left the network mid-chunk) ends with an error after uploadIdle
+// instead of holding its upload, or its spooled file, for as long as the kernel keeps the
+// connection. done clears the deadline for the connection's next request.
+func IdleBody(w http.ResponseWriter, body io.Reader) (r io.Reader, done func()) {
+	rc := http.NewResponseController(w)
+	return idleReader{rc, body}, func() { _ = rc.SetReadDeadline(time.Time{}) }
+}
+
+type idleReader struct {
+	rc *http.ResponseController
+	r  io.Reader
+}
+
+func (i idleReader) Read(p []byte) (int, error) {
+	_ = i.rc.SetReadDeadline(time.Now().Add(uploadIdle)) // (not supported: a test's recorder)
+	return i.r.Read(p)
 }
 
 // UploadError is a refusal with its HTTP status (and, for an offset the client must resume
@@ -234,6 +254,7 @@ func (e *Engine) PutRunnerBlob(threadID, name string, r io.Reader, n int64) (*st
 	if err := e.keepSpool(sp.path, sp.sha, func() error {
 		return e.st.HoldBlob(b, t.ID, e.now().Add(heldBlobGrace).UnixMilli())
 	}); err != nil {
+		os.Remove(sp.path)
 		return nil, err
 	}
 	if have, err := e.st.Blob(b.SHA); err == nil { // (the same bytes stored before: their row's)
@@ -262,7 +283,9 @@ func (e *Engine) serveVideoBlob(w http.ResponseWriter, r *http.Request, t *store
 
 // putBlobRoute is ctl PUT /blob?name=: the body is the file, Content-Length long.
 func (e *Engine) putBlobRoute(w http.ResponseWriter, r *http.Request, threadID string) {
-	b, err := e.PutRunnerBlob(threadID, r.URL.Query().Get("name"), r.Body, r.ContentLength)
+	body, done := IdleBody(w, r.Body)
+	defer done()
+	b, err := e.PutRunnerBlob(threadID, r.URL.Query().Get("name"), body, r.ContentLength)
 	if err != nil {
 		writeUploadErr(w, err)
 		return
@@ -293,6 +316,10 @@ func UploadRefusal(err error) (status int, body map[string]any, ok bool) {
 		return ue.Status, body, true
 	case errors.Is(err, store.ErrNotFound):
 		return http.StatusNotFound, map[string]any{"error": "no such upload or chat"}, true
+	case errors.Is(err, syscall.ENOSPC): // (the volume filled while the file was written)
+		return errNoDisk.Status, map[string]any{"error": errNoDisk.Msg}, true
+	case errors.Is(err, os.ErrDeadlineExceeded): // (IdleBody)
+		return http.StatusRequestTimeout, map[string]any{"error": "the upload stalled"}, true
 	}
 	return 0, nil, false
 }
