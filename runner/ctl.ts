@@ -29,6 +29,7 @@ export function ctl(method: string, path: string, body?: unknown, signal?: Abort
         headers: data ? { "content-type": "application/json", "content-length": data.length } : {},
       },
       (res) => {
+        answered = true;
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));
         res.on("end", () => {
@@ -88,6 +89,7 @@ export function ctlDownload(p: string, fd: number): Promise<number> {
       if (res.statusCode !== 200) {
         res.resume();
         res.on("end", () => resolve(res.statusCode ?? 0));
+        res.on("error", reject);
         return;
       }
       const want = Number(res.headers["content-length"] ?? -1);
@@ -119,6 +121,7 @@ export function ctlPutFile(file: string, name: string): Promise<StoredBlob> {
   return new Promise((resolve, reject) => {
     let size: number;
     let src: fs.ReadStream;
+    let answered = false;
     try {
       const fd = fs.openSync(file, fs.constants.O_RDONLY);
       size = fs.fstatSync(fd).size;
@@ -134,6 +137,7 @@ export function ctlPutFile(file: string, name: string): Promise<StoredBlob> {
         headers: { "content-type": "application/octet-stream", "content-length": size },
       },
       (res) => {
+        answered = true;
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));
         res.on("end", () => {
@@ -147,11 +151,19 @@ export function ctlPutFile(file: string, name: string): Promise<StoredBlob> {
         res.on("error", reject);
       },
     );
-    req.on("error", reject);
-    pipeline(src, req).catch((e) => {
-      req.destroy();
-      reject(e);
-    });
+    // The server may refuse a file before it has read it all (too large, no room) and close:
+    // the write then breaks while its answer is on the way. The answer is what the caller
+    // reads, when it comes.
+    const broke = (e: unknown) => {
+      src.destroy();
+      setTimeout(() => {
+        if (answered) return;
+        req.destroy();
+        reject(e);
+      }, 250);
+    };
+    req.on("error", broke);
+    pipeline(src, req).catch(broke);
   });
 }
 
