@@ -216,13 +216,17 @@ export function ordered(words: Word[]): Word[] {
  * side (a window reaches into its neighbours: "and the streams" heard twice).
  */
 export function spliceIn(words: Word[], lo: number, hi: number, nw: Word[]): Word[] {
-  const same = (x: Word, y: Word) => norm(x.w) === norm(y.w) && Math.abs(x.s - y.s) < 1.2;
+  const same = (x: Word, y: Word, near = 1.2) => !!y && norm(x.w) === norm(y.w) && Math.abs(x.s - y.s) < near;
   let a = 0;
-  // the longest run at the new words' start that repeats the words just before lo
-  for (let m = Math.min(nw.length, lo, 6); m > 0; m--) {
-    if (nw.slice(0, m).every((x, i) => same(x, words[lo - m + i]))) {
-      a = m;
-      break;
+  // the longest run at the new words' start that repeats the words just before lo; two or more
+  // words may follow one misheard word ("with months of" after "months of") and lie up to 2.5 s
+  // off (the first decode's times bunch up where it ran words together)
+  find: for (const j of [0, 1]) {
+    for (let m = Math.min(nw.length - j, lo, 6); m > (j ? 1 : 0); m--) {
+      if (nw.slice(j, j + m).every((x, i) => same(x, words[lo - m + i], m >= 2 ? 2.5 : 1.2))) {
+        a = j + m;
+        break find;
+      }
     }
   }
   let b = nw.length;

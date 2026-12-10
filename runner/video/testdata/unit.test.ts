@@ -291,6 +291,15 @@ test("speech: whisper's word order kept; a second listen's overlap with its neig
   const words = W([["and", 39.0, 39.4], ["the", 39.4, 39.8], ["streams", 39.8, 40.5], ["conversations", 40.5, 42.3], ["were", 42.3, 42.6]]);
   const nw = W([["the", 39.5, 39.7], ["streams", 39.9, 40.4], ["of", 40.6, 40.8], ["conversations", 40.8, 41.4]]);
   assert.deepEqual(spliceIn(words, 3, 4, nw).map((w) => w.w), ["and", "the", "streams", "of", "conversations", "were"]);
+  // ... with the first decode's times bunched up (1.4 s off), and after one misheard word
+  const nw2 = W([["and", 40.42, 40.6], ["the", 40.6, 40.79], ["streams", 40.79, 41.25], ["of", 41.56, 41.78], ["conversations", 41.78, 42.33]]);
+  assert.deepEqual(spliceIn(words, 3, 4, nw2).map((w) => w.w), ["and", "the", "streams", "of", "conversations", "were"]);
+  const ws2 = W([["it,", 20.98, 21.32], ["months", 21.32, 21.83], ["of", 21.83, 22.0], ["discussions,", 22.0, 23.3], ["a", 23.89, 24.0]]);
+  const nw3 = W([["with", 21.9, 22.16], ["months", 22.16, 22.39], ["of", 22.93, 23.06], ["discussions", 23.06, 23.31]]);
+  assert.deepEqual(spliceIn(ws2, 3, 4, nw3).map((w) => w.w), ["it,", "months", "of", "discussions", "a"]);
+  // a word really said twice stays ("really really"): one word only counts when it's close in time
+  const ws3 = W([["I", 89.1, 89.2], ["really", 89.2, 89.5], ["look", 91.5, 91.8]]);
+  assert.deepEqual(spliceIn(ws3, 2, 2, W([["really", 90.9, 91.2]])).map((w) => w.w), ["I", "really", "really", "look"]);
   // a false start over two phrases (split at a pause) before the full take
   const env = new Float32Array(2000).fill(-30);
   for (const [a, b] of [[95, 130], [300, 420], [598, 610]]) for (let i = a; i < b; i++) env[i] = -60;
