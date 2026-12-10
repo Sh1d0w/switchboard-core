@@ -112,7 +112,7 @@ export function rangeOf(c: Ctx, a: any, dflt?: { for?: number; whole?: boolean }
     }
     return [from, timeOf(c, y, "to", "phrases")];
   }
-  const noteRange = (v: unknown) => typeof v === "string" && /^N\d+$/.test(v.trim()) && note(c, v.trim()).to;
+  const noteRange = (v: unknown) => isRangeNote(c, v);
   if (a.from !== undefined || a.to !== undefined) {
     if (a.from !== undefined && a.to === undefined && noteRange(a.from)) return [timeOf(c, a.from, "from"), timeOf(c, a.from, "to")];
     const from = a.from === undefined ? 0 : timeOf(c, a.from, "from", "from");
@@ -133,6 +133,9 @@ export function rangeOf(c: Ctx, a: any, dflt?: { for?: number; whole?: boolean }
   return [0, 0];
 }
 
+/** Whether a value names a note that marks a range (its change covers the range). */
+export const isRangeNote = (c: Ctx, v: unknown): boolean => typeof v === "string" && /^N\d+$/.test(v.trim()) && !!note(c, v.trim()).to;
+
 /** The points in the sources a range of the edit is anchored to. */
 export function anchor(c: Ctx, r: [number, number]): { from: Point; to: Point } {
   const from = toSource(c.pl, r[0]).point;
@@ -152,8 +155,8 @@ export const PLACE_NAMES = Object.keys(PLACES);
 
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 
-/** A box [x, y, w, h] in fractions of the frame. */
-export function boxOf(c: Ctx, v: unknown, what = "box", space: Space = "frame"): number[] {
+/** A box [x, y, w, h] in fractions of the frame. at: when the op that takes it starts (a note's mark is read through the camera there). */
+export function boxOf(c: Ctx, v: unknown, what = "box", space: Space = "frame", at?: number): number[] {
   if (Array.isArray(v)) {
     if (v.length !== 4 || v.some((x) => typeof x !== "number" || !isFinite(x))) fail(`${what} must be [x, y, w, h], fractions of the frame (0–1), a note ("N2") or a place (${PLACE_NAMES.join(", ")})`);
     let [x, y, w, h] = v as number[];
@@ -168,9 +171,9 @@ export function boxOf(c: Ctx, v: unknown, what = "box", space: Space = "frame"):
   const s = String(v ?? "").trim();
   if (/^N\d+$/.test(s)) {
     const n = note(c, s);
-    if (n.box) return seen(c, n, n.box, space);
+    if (n.box) return seen(c, n, n.box, space, at);
     const pt = n.point ?? n.tip;
-    if (pt) return seen(c, n, [clamp01(pt[0] - 0.05), clamp01(pt[1] - 0.05), 0.1, 0.1].map(round3), space);
+    if (pt) return seen(c, n, [Math.min(0.9, clamp01(pt[0] - 0.05)), Math.min(0.9, clamp01(pt[1] - 0.05)), 0.1, 0.1].map(round3), space, at);
     fail(`${s} has no mark on the picture (it's a note about a time only): give a box or a place`);
   }
   const p = PLACES[s];
@@ -179,7 +182,7 @@ export function boxOf(c: Ctx, v: unknown, what = "box", space: Space = "frame"):
 }
 
 /** A point [x, y] in fractions: a note's point (an area's centre), a box's centre, or two fractions. */
-export function pointOf(c: Ctx, v: unknown, what = "point", space: Space = "frame"): number[] {
+export function pointOf(c: Ctx, v: unknown, what = "point", space: Space = "frame", at?: number): number[] {
   if (Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === "number" && isFinite(x))) {
     if ((v as number[]).some((q) => q > 1.0001 || q < -0.0001)) fail(`${what}: give fractions of the frame (0–1), not pixels`);
     return (v as number[]).map((x) => round3(clamp01(x)));
@@ -187,16 +190,17 @@ export function pointOf(c: Ctx, v: unknown, what = "point", space: Space = "fram
   if (typeof v === "string" && /^N\d+$/.test(v.trim())) {
     const n = note(c, v.trim());
     const pt = n.point ?? n.tip;
-    if (pt) return seen(c, n, pt, space);
+    if (pt) return seen(c, n, pt, space, at);
   }
-  const b = boxOf(c, v, what, space);
+  const b = boxOf(c, v, what, space, at);
   return [round3(b[0] + b[2] / 2), round3(b[1] + b[3] / 2)];
 }
 
 /**
- * Where a note's mark is to be read: on the "frame" as the edit shows it now at the note's moment
- * (what is drawn over the frame: a callout, a blur, text), on the "picture" (a crop, a reframe's
- * subject) or in the "crop" there now (a zoom's box and point).
+ * Where a note's mark is to be read: on the "frame" as the edit shows it now (what is drawn over
+ * the frame: a callout, a blur, text), on the "picture" (a crop, a reframe's subject) or in the
+ * "crop" there now (a zoom's box and point). Now: when the op starts (a callout the note's words
+ * put at another moment is drawn on the frame of that moment), else the note's moment.
  */
 export type Space = "frame" | "picture" | "crop";
 
@@ -207,13 +211,14 @@ export type Space = "frame" | "picture" | "crop";
  * thing marked, zoomed then or now or neither. A note without its window (a version kept before
  * the camera's path was) is read as it was marked.
  */
-function seen(c: Ctx, n: NoteRef, v: number[], space: Space): number[] {
+function seen(c: Ctx, n: NoteRef, v: number[], space: Space, at?: number): number[] {
   if (!n.on) return v;
   const pic = toPicture({ scale: n.on[0], cx: n.on[1], cy: n.on[2] }, v);
-  const t = n.at ? toEdit(c.pl, n.at) : null;
+  const t = at ?? (n.at ? toEdit(c.pl, n.at) : null);
   if (space === "picture" || t === null) return pic;
   const cam = cameraOf(c.p, c.pl);
-  const out = fromPicture(space === "crop" ? cropAt(cam, t) : windowAt(cam, t), pic);
+  // (just inside the stretch that starts there: an op that starts with a zoom is on its first frame)
+  const out = fromPicture(space === "crop" ? cropAt(cam, t + 1e-4) : windowAt(cam, t + 1e-4), pic);
   // (kept in the frame: what is partly out of it now is moved in)
   const [w, h] = out.length === 4 ? [Math.min(1, out[2]), Math.min(1, out[3])] : [0, 0];
   return [Math.min(clamp01(out[0]), 1 - w), Math.min(clamp01(out[1]), 1 - h), ...(out.length === 4 ? [w, h] : [])];

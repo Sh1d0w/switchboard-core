@@ -277,7 +277,7 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
     const k = graph.length;
     const on = cam.moving.map(([a, b]) => `between(n,${a},${b})`).join("+");
     graph.push(`${cur}split=3[cm${k}a][cm${k}b][cm${k}c];[cm${k}a]${cam.filter}[cm${k}d];[cm${k}b]${cam.blur[0]}[cm${k}e];[cm${k}c]${cam.blur[1]}[cm${k}f];[cm${k}d][cm${k}e][cm${k}f]mix=inputs=3:weights='2 1 1':enable='${on}'[s${k}]`);
-    ids.push(`camera-blur:${cam.filter}`);
+    ids.push(`camera-blur:${cam.filter}:${cam.blur.join(":")}`); // (the samples name the frames that blur: another zoom's blur in the part is another part)
     cur = `[s${k}]`;
   }
   for (const pt of g.patches.filter((x) => within(x.a, x.b))) patch(pt);

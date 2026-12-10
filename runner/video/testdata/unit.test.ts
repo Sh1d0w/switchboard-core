@@ -736,6 +736,10 @@ test("the camera: one curve, scale in log space, a point held still, glides betw
   const fy0 = ffexpr(/y0='([^']+)'/.exec(ff)![1]);
   assert.ok(Math.abs(fx0(90) - (1920 * 0.6 - 959.5 / 2 - 0.5)) < 0.05, `x0 ${fx0(90)}`);
   assert.ok(fx0(170) + 1920 / 2 <= 1920 + 1e-6 && fy0(30) >= -0.5 - 1e-6);
+  // keys far apart (slowed footage): a part that starts between two of them is on the line between them from its first frame
+  const slow = cameraPath([{ id: "s", a: 0, b: 12, scale: 2, cx: 0.5, cy: 0.5, ease: 0, track: [{ t: 0, x: 0.3, y: 0.5 }, { t: 2.4, x: 0.3, y: 0.5 }, { t: 3.2, x: 0.7, y: 0.5 }, { t: 12, x: 0.7, y: 0.5 }] }]);
+  const sx0 = ffexpr(/x0='([^']+)'/.exec(cameraFilter(slow, 1920, 1080, 30, "30", 3, 9)!.filter)![1]);
+  assert.ok(Math.abs(sx0(0) - (1920 * 0.6 - 959.5 / 2 - 0.5)) < 0.05 && Math.abs(sx0(6) - (1920 * 0.7 - 959.5 / 2 - 0.5)) < 0.05, `x0 ${sx0(0)}, ${sx0(6)}`);
   // motion blur: the frames of the moves of a zoom that asks for it
   assert.deepEqual(cameraFilter(cameraPath([{ id: "z", a: 2, b: 7, scale: 1.5, cx: 0.5, cy: 0.5, ease: 0.5, blur: true }]), 1920, 1080, 30, "30", 0, 10)!.moving, [[60, 74], [195, 209]]);
   // (drawn as the open shutter saw it: the path 0.3 of a frame before and after too, on for those frames only)
@@ -797,7 +801,8 @@ test("a note's mark on a zoomed frame is read on the picture, through the camera
   const p = proj(30);
   await applyOps(p, [{ op: "zoom", point: [0.3, 0.4], scale: 1.5, force: true, from: 2, to: 6 }, { op: "zoom", point: [0.7, 0.6], scale: 1.3, from: 7, to: 11 }]);
   // (as a render keeps it, and as it comes back from the version's file)
-  const v = { timeline: JSON.parse(JSON.stringify({ ...timelineOf(p), camera: cameraOf(p, place(p)) })) };
+  const { versionTimeline } = await import("../overlays.ts");
+  const v = { timeline: JSON.parse(JSON.stringify(versionTimeline(p))) };
   const A = { s: 1.5, cx: 1 / 3, cy: 0.4 }; // (kept inside the picture: 0.3 → 1/3)
   const B = { s: 1.3, cx: 1 - 0.5 / 1.3, cy: 0.6 };
   const near = (got: number[], want: number[], what: string) => got.forEach((x, i) => assert.ok(Math.abs(x - want[i]) < 1.5e-3, `${what}: ${got}, not ${want}`));
@@ -887,6 +892,7 @@ test("a mark under a held zoom, a crop or a glide's held framing is fitted to wh
   assert.equal(await widthOf(1.2, 2), 52); // held: the word is 40 px × 1.3
   assert.equal(await widthOf(2.7, 3.3), 52); // in the gap the ops leave: the render holds the framing there
   assert.equal(await widthOf(0.5, 2), null); // the window moves under it: not fitted
+  assert.equal(await widthOf(0.1, 5.9), null); // whole at both its ends, zoomed between them: not one picture either
   p.ops = p.ops.filter((o) => o.op !== "zoom");
   assert.equal(await widthOf(1.2, 2), 40); // the whole picture
   await applyOps(p, [{ op: "crop", box: [0.25, 0.25, 0.5, 0.5] }]);
@@ -1002,4 +1008,131 @@ test("notes: what the agent reads (format 1 and 2 alike): marks as places, exact
     assert.doesNotMatch(text.replace(/"[^"\n]*"/g, ""), /\b(arrow|circle)\b/i, k);
     assert.deepEqual(q.notes!.list.map((n) => [n.mark, n.point, n.box]), [["point", [0.59, 0.31], [0.54, 0.26, 0.1, 0.1]], ["area", null, [0.4, 0.2, 0.38, 0.15]]]);
   }
+});
+
+test("what is drawn a frame at a time shows each step on its own frame, at any rate and from any start (an event's times are hundredths of a second)", async () => {
+  const { textEvents } = await import("../ass.ts");
+  // the script as ffmpeg's ass filter reads it: an event is on from its start (whole ms) until its end
+  const parse = (text: string) =>
+    text.split("\n").filter((l) => l.startsWith("Dialogue: ")).map((l) => {
+      const f = l.slice(10).split(",");
+      const ms = (x: string) => x.split(":").reduce((t, v) => t * 60 + Number(v), 0) * 1000;
+      return { layer: Number(f[0]), a: Math.round(ms(f[1])), b: Math.round(ms(f[2])), style: f[3], text: f.slice(9).join(",") };
+    });
+  const frameMs = (k: number, fps: number) => Math.floor((k * 1000) / fps + 1e-6);
+  for (const fps of [24, 25, 30, 30000 / 1001, 60]) {
+    for (const start of [1, 1 + 0.4 / fps, 2.37, 7 + 0.5 / fps]) {
+      const what = `${fps.toFixed(2)} fps from ${start.toFixed(3)}`;
+      // a title's rise: every frame of it a step further up, none shown twice, none left out
+      const title = parse(script(1920, 1080, textEvents({ text: "Smooth", style: "title", start, end: start + 3 }, 1920, 1080, fps))).filter((e) => e.style === "Title");
+      const steps = Math.round(0.55 * fps);
+      const first = Math.ceil(start * fps - 1e-6);
+      const shown: number[] = [];
+      for (let k = first; k <= first + steps + 2; k++) {
+        const on = title.map((e, i) => (e.a <= frameMs(k, fps) && frameMs(k, fps) < e.b ? i : -1)).filter((i) => i >= 0);
+        assert.equal(on.length, 1, `${what}: ${on.length} events on frame ${k}`);
+        shown.push(on[0]);
+      }
+      assert.equal(title.length, steps + 1);
+      const rising = shown.filter((i) => i < steps);
+      for (let i = 1; i < rising.length; i++) assert.equal(rising[i], rising[i - 1] + 1, `${what}: the rise's frames show steps ${rising}`);
+      // (off the frame grid the first step can fall before the first frame)
+      assert.ok(rising.length >= steps - 1 && rising.at(-1) === steps - 1, `${what}: ${rising.length} frames of ${steps} steps (${rising})`);
+      // a circle drawn on: every frame of it more of the stroke
+      const ink = parse(script(1920, 1080, callout({ id: "c1", shape: "circle", box: [0.4, 0.4, 0.2, 0.2], start, end: start + 3 }, 1920, 1080, fps))).filter((e) => e.layer === 11);
+      const seen: number[] = [];
+      for (let k = first; k < first + ink.length + 2; k++) {
+        const on = ink.map((e, i) => (e.a <= frameMs(k, fps) && frameMs(k, fps) < e.b ? i : -1)).filter((i) => i >= 0);
+        assert.equal(on.length, 1, `${what}: ${on.length} strokes on frame ${k}`);
+        seen.push(on[0]);
+      }
+      const drawing = seen.filter((i) => i < ink.length - 1);
+      for (let i = 1; i < drawing.length; i++) assert.equal(drawing[i], drawing[i - 1] + 1, `${what}: the stroke's frames ${drawing}`);
+      assert.ok(drawing.length >= ink.length - 2, `${what}: ${drawing.length} frames of ${ink.length - 1} states`);
+    }
+  }
+});
+
+test("parts: motion blur on another zoom of the same part is another part (its frames are in the hash)", async () => {
+  const p = proj(20);
+  await applyOps(p, [{ op: "zoom", point: [0.3, 0.4], scale: 1.3, from: 2, to: 6, blur: true }, { op: "zoom", point: [0.7, 0.6], scale: 1.3, from: 10, to: 14 }]);
+  const compiled = () => {
+    const pl = place(p);
+    return compilePart(p, planParts(p, pl)[0], build(p, pl, 1920, 1080), 1920, 1080, false, path.join(work, "g.ass"));
+  };
+  const one = compiled();
+  p.ops[1].blur = true;
+  const two = compiled();
+  const mixOn = (c: { args: string[] }) => /mix=inputs=3:weights='2 1 1':enable='([^']+)'/.exec(c.args[c.args.indexOf("-filter_complex") + 1])![1];
+  assert.equal(mixOn(one).split("+").length, 2); // (the first zoom's move in and its move out)
+  assert.equal(mixOn(two).split("+").length, 4);
+  assert.notEqual(two.key, one.key);
+});
+
+test("the camera: a window is steady only when it is one window all through; a path followed is read through the window at each time", async () => {
+  const { steadyWindow, keysSeen } = await import("../camera.ts");
+  const { cameraOf } = await import("../overlays.ts");
+  const p = proj(30);
+  await applyOps(p, [{ op: "zoom", point: [0.5, 0.5], scale: 1.3, from: 3, to: 6, ease: 0.4 }]);
+  const cam = cameraOf(p, place(p));
+  assert.deepEqual(steadyWindow(cam, 0.5, 2), { scale: 1, cx: 0.5, cy: 0.5 });
+  assert.ok(Math.abs(steadyWindow(cam, 3.6, 5.4)!.scale - 1.3) < 1e-6);
+  assert.equal(steadyWindow(cam, 3, 5), null); // the move in is under it
+  assert.equal(steadyWindow(cam, 1, 8), null); // whole at both ends, the zoom between them
+  assert.equal(steadyWindow(cam, 5.5, 5.9), null); // the move out is under its end (from 5.6)
+  assert.ok(steadyWindow(cam, 5.5, 5.61)); // (its first hundredth of a second moves nothing one can see)
+  assert.deepEqual(steadyWindow([], 0, 30), { scale: 1, cx: 0.5, cy: 0.5 });
+  // a thing followed on the picture, under a window held at 2× about the middle, then (from 1 s) the whole picture
+  const win = (t: number) => (t < 1 ? { scale: 2, cx: 0.5, cy: 0.5 } : { scale: 1, cx: 0.5, cy: 0.5 });
+  assert.deepEqual(keysSeen(win, 0, 1, [{ t: 0, x: 0.5, y: 0.5 }, { t: 0.5, x: 0.6, y: 0.45 }, { t: 1.5, x: 0.6, y: 0.45 }]), [{ t: 0, x: 0.5, y: 0.5 }, { t: 0.5, x: 0.7, y: 0.4 }, { t: 1.5, x: 0.6, y: 0.45 }]);
+  // (at twice the speed a key 1 s into the source is half a second into the edit)
+  assert.deepEqual(keysSeen(win, 0.2, 2, [{ t: 1, x: 0.6, y: 0.5 }]), [{ t: 1, x: 0.7, y: 0.5 }]);
+});
+
+test("notes: a mark is read through the camera where its op starts; a range note's zoom keeps its range; an area is never a line, a point's box stays in the frame", async () => {
+  const { readNotes, loadNotes } = await import("../notes.ts");
+  const { save, dirOf } = await import("../project.ts");
+  const { versionTimeline } = await import("../overlays.ts");
+  const p = proj(30);
+  p.name = "notes-cam";
+  p.artifact = "ar_cam";
+  // the version the user watched: zoomed 1.25× about the middle from 18 to 22 s
+  await applyOps(p, [{ op: "zoom", point: [0.5, 0.5], scale: 1.25, force: true, from: 18, to: 22 }]);
+  save(p);
+  fs.mkdirSync(path.join(dirOf(p.name), "versions"), { recursive: true });
+  fs.writeFileSync(path.join(dirOf(p.name), "versions", "v1.json"), JSON.stringify({ version: 1, artifact: "ar_cam", duration: 30, W: 1920, H: 1080, fps: 30, timeline: versionTimeline(p), ops: p.ops, review: path.join(work, "gone.mp4") }));
+  const head = { artifact: "ar_cam", version: 1, title: "T", duration: 30, width: 1920, height: 1080, fps: 30 };
+  const file = path.join(work, "cam.sbnotes.json");
+  fs.writeFileSync(file, JSON.stringify({ sbnotes: 2, ...head, notes: [
+    { n: 1, at: 5, to: null, mark: "area", area: [0.4, 0.4, 0.2, 0.2], point: null, text: "circle this when the zoom is in" },
+    { n: 2, at: 10, to: 12, mark: "point", area: null, point: [0.995, 0.004], text: "zoom here" },
+    { n: 3, at: 20, to: null, mark: "area", area: [0.3, 0.5, 0.2, 0], point: null, text: "underline" },
+    { n: 4, at: 14, to: null, mark: "area", area: [0.95, 0.2, 0.5, 0.1], point: null, text: "over the edge" },
+  ] }));
+  // an area drawn as a line has a hundredth of the frame to it; one past the edge ends at the edge
+  const read = readNotes("/work/cam.sbnotes.json");
+  assert.deepEqual(read.notes[2].area, [0.3, 0.5, 0.2, 0.01]);
+  assert.deepEqual(read.notes[3].area, [0.95, 0.2, 0.05, 0.1]);
+  const { p: q } = await loadNotes("/work/cam.sbnotes.json", 1);
+  // each mark with the window its version showed there (the version's own camera, through its file)
+  assert.deepEqual(q.notes!.list.map((n) => n.on), [[1, 0.5, 0.5], [1, 0.5, 0.5], [1.25, 0.5, 0.5], [1, 0.5, 0.5]]);
+  assert.deepEqual(q.notes!.list[1].box, [0.9, 0, 0.1, 0.1]); // (a point in the corner: its box inside the frame)
+  const boxAt = async (o: object) => {
+    await applyOps(q, [{ op: "blur", box: "N1", for: 1, ...o }]);
+    return q.ops.pop()!.box as number[];
+  };
+  // on the note's moment the picture is whole: as marked. Put where the zoom is held (the note's words asked), it is where the zoom shows that thing
+  assert.deepEqual(await boxAt({ at: "N1" }), [0.4, 0.4, 0.2, 0.2]);
+  assert.deepEqual(await boxAt({ at: 20 }), [0.375, 0.375, 0.25, 0.25]);
+  // N3 was marked on the zoomed frame: on its own moment it is as marked, where the picture is whole it is smaller
+  await applyOps(q, [{ op: "blur", box: "N3", at: "N3", for: 1 }]);
+  assert.deepEqual(q.ops.pop()!.box, [0.3, 0.5, 0.2, 0.01]);
+  await applyOps(q, [{ op: "blur", box: "N3", at: 5, for: 1 }]);
+  assert.deepEqual(q.ops.pop()!.box, [0.34, 0.5, 0.16, 0.008]);
+  // a zoom on a range note is the range's length, 2 s here, not a moment's stretched to fit its moves; a zoom at a moment is its moves and a good second
+  await applyOps(q, [{ op: "zoom", point: "N2", at: "N2", scale: 1.2 }]);
+  assert.deepEqual(opRange(place(q), q.ops.at(-1)!), [10, 12]);
+  await applyOps(q, [{ op: "zoom", point: [0.5, 0.5], at: 26, scale: 1.2 }]);
+  const r = opRange(place(q), q.ops.at(-1)!)!;
+  assert.ok(Math.abs(r[1] - r[0] - (2 * q.ops.at(-1)!.ease + 1.2)) < 0.002, `${r}`);
 });

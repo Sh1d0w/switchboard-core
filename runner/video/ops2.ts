@@ -10,6 +10,8 @@ import { clock, fail, ffmpeg, round3, run, runBytes, secs } from "./media.ts";
 import { canvas, pictureOf, readSource } from "./ingest.ts";
 import { dirOf, duration, nextId, place, removeRange, splitAt, toSource, toEdit, type Op, type Project, type Seg, type Source } from "./project.ts";
 import { boxOf, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
+import { cropAt, keysSeen, toPicture, windowAt } from "./camera.ts";
+import { cameraOf } from "./overlays.ts";
 import { anchored, colorOf, numIn, oneOf, slice, textOf, type Applied } from "./ops.ts";
 import { byPhrase, envelope, mono16, snapRange } from "./speech.ts";
 import { follow, type TrackKey } from "./track.ts";
@@ -79,6 +81,20 @@ async function stats(src: Source, a: number, b: number): Promise<{ ylow: number;
   if (!got) return null;
   for (const k of Object.keys(acc) as (keyof typeof acc)[]) acc[k] /= got;
   return acc;
+}
+
+/**
+ * followIn for a box given on the frame (a callout, a blur) or in the crop (a zoom). Under a zoom
+ * or a crop the frame isn't the picture: the box is found on the picture through the window at
+ * the op's start, and each place followed is read back through the window at its own time. With
+ * no zoom or crop in the edit it is followIn as it is.
+ */
+export async function followSeen(p: Project, c: Ctx, r: [number, number], box: number[], space: "frame" | "crop"): Promise<{ keys: TrackKey[]; note: string }> {
+  const cam = cameraOf(p, c.pl);
+  if (!cam.length) return followIn(p, c, r, box);
+  const win = (t: number) => (space === "crop" ? cropAt(cam, t) : windowAt(cam, t));
+  const f = await followIn(p, c, r, toPicture(win(r[0] + 1e-4), box).map((x) => Math.max(0, Math.min(1, x))));
+  return { ...f, keys: keysSeen(win, r[0], videoAt(p, c, r[0])?.seg.rate || 1, f.keys) };
 }
 
 /** Follows a box in the source under edit range r (one stretch: a cut ends what can be followed). */
@@ -418,14 +434,14 @@ export async function applyMore(p: Project, name: string, o: any, c: Ctx, out: A
     case "cover": {
       const r = rangeOf(c, o, { whole: true });
       if (o.box === undefined) fail(`give box: what to ${name === "blur" ? "blur" : "cover"} ([x, y, w, h], a note "N2" or a place)`);
-      const box = boxOf(c, o.box);
+      const box = boxOf(c, o.box, "box", "frame", r[0]);
       const how = name === "blur" ? oneOf(o.how, ["blur", "pixelate"], "how", "blur") : oneOf(o.how, ["patch", "color"], "how", "patch");
       const op: Op = { id: nextId(p, name === "blur" ? "b" : "v"), op: name, box, how, ...anchored(c, r) };
       if (name === "cover" && how === "color") op.color = colorOf(o.color) ?? "#000000";
       let note = "";
       if (o.follow) {
         if (how === "patch") fail('a patch can\'t follow: use how "color", or blur, for a thing that moves');
-        const f = await followIn(p, c, r, box);
+        const f = await followSeen(p, c, r, box, "frame");
         op.track = f.keys;
         note = f.note ? ` (${f.note})` : " (following it)";
       }
