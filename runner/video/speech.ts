@@ -36,39 +36,48 @@ export type Heard = { lang: string; words: Word[] };
  * model: turbo (default) or small; vad: skip silences first (without it whisper stretches words
  * over pauses); lang: a code or "auto". The one place the engine is named.
  */
-export async function transcribe(wav: string, o: { model?: "turbo" | "small"; vad?: boolean; lang?: string; prompt?: string; threads?: number; onProgress?: (pct: number) => void; signal?: AbortSignal } = {}): Promise<Heard> {
+export async function transcribe(wav: string, o: TranscribeOpts = {}): Promise<Heard> {
+  return (await transcribeMany([wav], o))[0];
+}
+
+type TranscribeOpts = { model?: "turbo" | "small"; vad?: boolean; lang?: string; prompt?: string; threads?: number; onProgress?: (pct: number) => void; signal?: AbortSignal };
+
+/** Several files decoded one after another by one run of the engine (the model loaded once). */
+export async function transcribeMany(wavs: string[], o: TranscribeOpts = {}): Promise<Heard[]> {
+  if (!wavs.length) return [];
   const model = path.join(MODELS, MODEL_FILES[o.model ?? "turbo"]);
-  const base = `${wav}.${process.pid}.${Date.now()}`;
-  const args = ["-m", model, "-f", wav, "-l", o.lang || "auto", "-ml", "1", "-sow", "-ojf", "-of", base, "-t", String(o.threads ?? 4), "-mc", "0", "-pp", "-np"];
+  const bases = wavs.map((w, i) => `${w}.${process.pid}.${Date.now()}.${i}`);
+  const args = ["-m", model, ...wavs.flatMap((w) => ["-f", w]), ...bases.flatMap((b) => ["-of", b]), "-l", o.lang || "auto", "-ml", "1", "-sow", "-ojf", "-t", String(o.threads ?? 4), "-mc", "0", "-pp", "-np"];
   if (o.vad !== false) args.push("--vad", "-vm", path.join(MODELS, MODEL_FILES.vad), "-vt", "0.35", "-vsd", "250", "-vp", "80");
   args.push("--prompt", o.prompt || PROMPT);
-  await new Promise<void>((resolve, reject) => {
-    const p = spawn(WHISPER, args, { stdio: ["ignore", "ignore", "pipe"], signal: o.signal });
-    let tail = "";
-    p.stderr.on("data", (c: Buffer) => {
-      const s = c.toString();
-      tail = (tail + s).slice(-4000);
-      for (const m of s.matchAll(/progress =\s+(\d+)%/g)) o.onProgress?.(Number(m[1]));
-    });
-    p.on("error", reject);
-    p.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`speech to text failed (${code}): ${tail.trim().split("\n").slice(-3).join(" | ")}`))));
-  });
-  const f = `${base}.json`;
   try {
-    const j = JSON.parse(fs.readFileSync(f, "utf8"));
-    const words: Word[] = [];
-    // (with -ml 1 -sow each segment is a word; its offsets are in the file's time, its tokens' in
-    // VAD-compressed time: the times come from the segment)
-    for (const s of j.transcription ?? []) {
-      const text = String(s.text ?? "").trim();
-      if (!text || /^\[.*\]$/.test(text)) continue;
-      const toks = (s.tokens ?? []).filter((t: any) => !String(t.text).startsWith("[_"));
-      const p = toks.length ? toks.reduce((a: number, t: any) => a + Number(t.p ?? 0), 0) / toks.length : 0;
-      words.push({ w: text, s: round2(s.offsets.from / 1000), e: round2(s.offsets.to / 1000), p: round2(p) });
-    }
-    return { lang: String(j.result?.language ?? o.lang ?? ""), words: joinPieces(words) };
+    await new Promise<void>((resolve, reject) => {
+      const p = spawn(WHISPER, args, { stdio: ["ignore", "ignore", "pipe"], signal: o.signal });
+      let tail = "";
+      p.stderr.on("data", (c: Buffer) => {
+        const s = c.toString();
+        tail = (tail + s).slice(-4000);
+        for (const m of s.matchAll(/progress =\s+(\d+)%/g)) o.onProgress?.(Number(m[1]));
+      });
+      p.on("error", reject);
+      p.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`speech to text failed (${code}): ${tail.trim().split("\n").slice(-3).join(" | ")}`))));
+    });
+    return bases.map((base) => {
+      const j = JSON.parse(fs.readFileSync(`${base}.json`, "utf8"));
+      const words: Word[] = [];
+      // (with -ml 1 -sow each segment is a word; its offsets are in the file's time, its tokens' in
+      // VAD-compressed time: the times come from the segment)
+      for (const s of j.transcription ?? []) {
+        const text = String(s.text ?? "").trim();
+        if (!text || /^\[.*\]$/.test(text)) continue;
+        const toks = (s.tokens ?? []).filter((t: any) => !String(t.text).startsWith("[_"));
+        const p = toks.length ? toks.reduce((a: number, t: any) => a + Number(t.p ?? 0), 0) / toks.length : 0;
+        words.push({ w: text, s: round2(s.offsets.from / 1000), e: round2(s.offsets.to / 1000), p: round2(p) });
+      }
+      return { lang: String(j.result?.language ?? o.lang ?? ""), words: joinPieces(words) };
+    });
   } finally {
-    fs.rmSync(f, { force: true });
+    for (const b of bases) fs.rmSync(`${b}.json`, { force: true });
   }
 }
 
@@ -258,7 +267,7 @@ export function uncovered(E: Env, words: Word[]): [number, number][] {
 const envAt = (E: Env, t: number) => E.env[Math.max(0, Math.min(E.env.length - 1, Math.floor(t * FPS_ENV)))] ?? -120;
 
 /** A start moved back to where speech energy begins (or forward out of silence), with a 60 ms lead-in. */
-export function snapStart(E: Env, t: number, lim = 0.25): number {
+export function snapStart(E: Env, t: number, lim = 0.6): number {
   const thr = thrOf(E) - 4;
   const i = Math.floor(t * FPS_ENV);
   let j = i;
@@ -519,6 +528,48 @@ async function transcribeSource(p: Project, s: Source, prog: (pct: number, what:
       // (the first decode stays)
     } finally {
       fs.rmSync(piece, { force: true });
+    }
+  }
+  // a stretch between pauses with too few words for its speech: whisper drops a phrase said
+  // twice in one window ("I wanted to share … I wanted to share this brief" comes out once) and
+  // spreads the rest over it. Each such stretch is decoded again on its own (one run for all), and
+  // its words taken when there are more of them.
+  {
+    const pauses = silences(E, 0.6);
+    const thr = thrOf(E);
+    const chunks: [number, number][] = [];
+    let at = 0;
+    for (const [a, b] of [...pauses, [s.dur, s.dur] as [number, number]]) {
+      if (a - at >= 0.5 && a - at <= 28) chunks.push([at, a]);
+      at = b;
+    }
+    const sus = chunks.filter(([a, b]) => {
+      let on = 0;
+      for (let i = Math.floor(a * FPS_ENV); i < Math.min(E.env.length, Math.ceil(b * FPS_ENV)); i++) if (E.env[i] > thr) on++;
+      const active = on / FPS_ENV;
+      const n = words.filter((w) => (w.s + w.e) / 2 > a && (w.s + w.e) / 2 < b).length;
+      return active >= 0.6 && n / active < 2.0;
+    }).slice(0, 60);
+    const pieces = sus.map((_, i) => path.join(d, `rate-${process.pid}-${i}.wav`));
+    try {
+      for (let i = 0; i < sus.length; i++) await mono16(wav16, pieces[i], Math.max(0, sus[i][0] - 0.15), sus[i][1] - sus[i][0] + 0.3);
+      const heardAgain = await transcribeMany(pieces, { model, lang: heard.lang || lang, vad: false, prompt }).catch(() => [] as Heard[]);
+      heardAgain.forEach((h, i) => {
+        const [a, b] = sus[i];
+        const off = Math.max(0, a - 0.15);
+        const nw = h.words.map((x) => ({ ...x, s: round2(off + x.s), e: round2(off + x.e), relisten: 1 })).filter((x) => x.e > a - 0.1 && x.s < b + 0.1);
+        let lo = words.findIndex((w) => (w.s + w.e) / 2 > a);
+        if (lo < 0) lo = words.length;
+        let hi = lo;
+        while (hi < words.length && (words[hi].s + words[hi].e) / 2 < b) hi++;
+        const conf = nw.length ? nw.reduce((x, y) => x + (y.p ?? 0), 0) / nw.length : 0;
+        if (nw.length > hi - lo && conf >= 0.4) {
+          words = spliceIn(words, lo, hi, fixWords(nw, sil));
+          relistened++;
+        }
+      });
+    } finally {
+      for (const f of pieces) fs.rmSync(f, { force: true });
     }
   }
   // speech no word covers: whisper drops a phrase said twice ("I wanted to share this … I wanted to
