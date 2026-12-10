@@ -50,8 +50,9 @@ type McpPresetURL struct {
 }
 
 // McpCatalog: the services phase 1 targets. Their endpoints were probed without credentials
-// on 2026-11-28; the Atlassian endpoint isn't settled, so both are offered with what each
-// asks for (and the scopes are shown before the browser opens).
+// (Atlassian, Linear and GitHub on 2026-11-28, ElevenLabs on 2026-12-10); the Atlassian
+// endpoint isn't settled, so both are offered with what each asks for (and the scopes are
+// shown before the browser opens).
 var McpCatalog = []McpPreset{
 	{ID: "atlassian", Name: "Jira and Confluence", URL: "https://mcp.atlassian.com/v1/mcp/authv2", Auth: []string{"oauth"},
 		Notes: "Atlassian's Rovo MCP server. Atlassian's own documents disagree on the endpoint: check the scopes shown before you sign in.",
@@ -65,6 +66,8 @@ var McpCatalog = []McpPreset{
 	{ID: "github", Name: "GitHub", URL: "https://api.githubcopilot.com/mcp/", Auth: []string{"header", "oauth"},
 		Notes:  "GitHub offers no automatic registration: use a personal access token, or a client ID of an OAuth app you registered with the callback below.",
 		Header: "Authorization", Scheme: "bearer", KeyHelp: "GitHub → Settings → Developer settings → Personal access tokens"},
+	{ID: "elevenlabs", Name: "ElevenLabs", URL: "https://api.elevenlabs.io/v1/mcp", Auth: []string{"oauth"},
+		Notes: "ElevenLabs' MCP server: text to speech, voices, sound effects and agents. Sign in in the browser; no client ID of yours is needed."},
 }
 
 // serves: the address is the preset's own (or one of its alternatives).

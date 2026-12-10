@@ -501,7 +501,7 @@ func TestMcpRegistrationPaths(t *testing.T) {
 	}
 	// pre-registered: used as is, on port 33418 only
 	v2 := m.addOAuth(t, f, &McpClientAuth{ID: "my-app"})
-	if _, err := m.e.StartMcpAuth(context.Background(), v2.ID, "http://127.0.0.1:40002/callback"); err == nil || !strings.Contains(err.Error(), "33418") {
+	if _, err := m.e.StartMcpAuth(context.Background(), v2.ID, "http://127.0.0.1:40002/callback"); err == nil || !strings.Contains(err.Error(), "33418") || strings.Contains(err.Error(), "client ID") {
 		t.Errorf("pre-registered on another port: %v", err)
 	}
 	a.clients["my-app"] = []string{cb}
@@ -530,6 +530,164 @@ func TestMcpRegistrationPaths(t *testing.T) {
 	v4 := m.addOAuth(t, f, nil)
 	if _, err := m.e.StartMcpAuth(context.Background(), v4.ID, cb); err == nil || !strings.Contains(err.Error(), "refused to register") {
 		t.Errorf("DCR rejection: %v", err)
+	}
+}
+
+func TestMcpCIMDFlow(t *testing.T) {
+	m := newMcpEnv(t)
+	f, a := fakeOAuthPair(t)
+	a.noDCR, a.cimd = true, true // ElevenLabs' shape: no registration endpoint, metadata documents offered
+	v := m.addOAuth(t, f, nil)
+	_ = m.e.SetProjectMcp(m.p.ID, v.ID, true, nil)
+	st, err := m.e.StartMcpAuth(context.Background(), v.ID, cb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(st.URL)
+	if u.Query().Get("client_id") != mcpClientMetadataURL() {
+		t.Errorf("client_id %q: the metadata document's address", u.Query().Get("client_id"))
+	}
+	// the document lists the fixed callback only: another port is refused, and the refusal
+	// must not say "client ID" (both apps read that substring as "enter a client ID")
+	if _, err := m.e.StartMcpAuth(context.Background(), v.ID, "http://127.0.0.1:40003/callback"); err == nil || !strings.Contains(err.Error(), "33418") || strings.Contains(err.Error(), "client ID") {
+		t.Errorf("CIMD sign-in on another port: %v", err)
+	}
+	s := m.signIn(t, a, v.ID, cb)
+	c := readClient(s)
+	if c.How != "cimd" || c.ClientID != mcpClientMetadataURL() || c.Issuer != a.issuer() || c.RedirectURI != cb {
+		t.Errorf("client: %+v", c)
+	}
+	a.mu.Lock()
+	tr := a.tokenReqs[len(a.tokenReqs)-1]
+	a.mu.Unlock()
+	if tr.Get("client_id") != mcpClientMetadataURL() || tr.Get("code_verifier") == "" {
+		t.Errorf("token request: %v", tr)
+	}
+	// renewing works with the document's address as the client ID
+	f.mu.Lock()
+	f.tokens = map[string]bool{}
+	f.mu.Unlock()
+	if _, err := m.call(t, "mcp_call", `{"server":"tracker","tool":"get_issue","arguments":{"id":"1"}}`); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	tr = a.tokenReqs[len(a.tokenReqs)-1]
+	a.mu.Unlock()
+	if tr.Get("grant_type") != "refresh_token" || tr.Get("client_id") != mcpClientMetadataURL() {
+		t.Errorf("refresh request: %v", tr)
+	}
+	// the document's address can move: SB_MCP_CLIENT_METADATA_URL is read at every sign-in,
+	// and a stored CIMD client is stamped again from it even with the same issuer
+	t.Setenv("SB_MCP_CLIENT_METADATA_URL", "https://plane.example/doc-a.json")
+	if sA := m.signIn(t, a, v.ID, cb); readClient(sA).ClientID != "https://plane.example/doc-a.json" {
+		t.Errorf("stored client with the override: %+v", readClient(sA))
+	}
+	t.Setenv("SB_MCP_CLIENT_METADATA_URL", "https://plane.example/doc-b.json")
+	if sB := m.signIn(t, a, v.ID, cb); readClient(sB).ClientID != "https://plane.example/doc-b.json" {
+		t.Errorf("stored client not re-stamped from the override: %+v", readClient(sB))
+	}
+	// a later refresh sends the re-stamped address
+	f.mu.Lock()
+	f.tokens = map[string]bool{}
+	f.mu.Unlock()
+	if _, err := m.call(t, "mcp_call", `{"server":"tracker","tool":"get_issue","arguments":{"id":"1"}}`); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	tr = a.tokenReqs[len(a.tokenReqs)-1]
+	a.mu.Unlock()
+	if tr.Get("grant_type") != "refresh_token" || tr.Get("client_id") != "https://plane.example/doc-b.json" {
+		t.Errorf("refresh after re-stamp: %v", tr)
+	}
+	// the document serves every service: a new issuer re-stamps it, it is not an error
+	a2 := newFakeAS(t, f)
+	a2.noDCR, a2.cimd = true, true
+	f.issuer = a2.issuer()
+	s2 := m.signIn(t, a2, v.ID, cb)
+	if c2 := readClient(s2); c2.How != "cimd" || c2.Issuer != a2.issuer() {
+		t.Errorf("CIMD client with a new issuer: %+v", c2)
+	}
+	// a service that registers on its own still registers: no CIMD detour
+	a3 := newFakeAS(t, f)
+	a3.cimd = true
+	f.issuer = a3.issuer()
+	v3 := m.addOAuth(t, f, nil)
+	m.signIn(t, a3, v3.ID, cb)
+	if s3, _ := m.e.st.McpServer(v3.ID); readClient(s3).How != "dcr" {
+		t.Errorf("registration preferred over CIMD: %+v", readClient(s3))
+	}
+	// every token request above (exchanges and refreshes, with and without the override)
+	// came from public clients: no Authorization header and no client_secret was sent
+	a.mu.Lock()
+	authz := append([]string(nil), a.tokenAuth...)
+	reqs := append([]url.Values(nil), a.tokenReqs...)
+	a.mu.Unlock()
+	for i, hz := range authz {
+		if hz != "" {
+			t.Errorf("token request %d sent an Authorization header: %s", i, hz)
+		}
+		if reqs[i].Get("client_secret") != "" {
+			t.Errorf("token request %d sent a client_secret", i)
+		}
+	}
+}
+
+func TestMcpProbeWebpage(t *testing.T) {
+	useMcpLoopback(t)
+	ctx := context.Background()
+	// the service's docs page answering 200 is not a server that needs no sign-in
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<html><head><title>ElevenLabs MCP</title></head><body>a webpage</body></html>"))
+	}))
+	t.Cleanup(page.Close)
+	if _, none, err := discoverMcpAuth(ctx, page.URL+"/mcp", true); err == nil || none || !strings.Contains(err.Error(), "webpage") {
+		t.Errorf("a webpage answering 200: none=%v err=%v", none, err)
+	}
+	// nor is an empty 200
+	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	t.Cleanup(empty.Close)
+	if _, none, err := discoverMcpAuth(ctx, empty.URL+"/mcp", true); err == nil || none {
+		t.Errorf("an empty 200: none=%v err=%v", none, err)
+	}
+	// nor does an event stream that ends without the answer: that is no webpage, and not
+	// "no sign-in needed" either — the answer's failure is said
+	stream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		_, _ = fmt.Fprintf(w, "event: ping\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n\n")
+	}))
+	t.Cleanup(stream.Close)
+	if _, none, err := discoverMcpAuth(ctx, stream.URL+"/mcp", true); err == nil || none || strings.Contains(err.Error(), "webpage") || !strings.Contains(err.Error(), "JSON-RPC") {
+		t.Errorf("an event stream without an answer: none=%v err=%v", none, err)
+	}
+}
+
+func TestMcpClientMetadataURL(t *testing.T) {
+	// the document is served from the Switchboard website (switchboard-website repo,
+	// oauth/client-metadata.json — its client_id must be its own address exactly). The
+	// address Switchboard signs in with is a Client Identifier URL per the CIMD draft:
+	// https, a path other than /, no query, no fragment.
+	u, err := url.Parse(mcpDefaultClientMetadataURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path == "" || u.Path == "/" || u.RawQuery != "" || u.Fragment != "" {
+		t.Errorf("the document's address is not a usable Client Identifier URL: %q (%v)", mcpDefaultClientMetadataURL, err)
+	}
+	// a plane that serves its own copy points SB_MCP_CLIENT_METADATA_URL at it
+	t.Setenv("SB_MCP_CLIENT_METADATA_URL", " https://plane.example/cimd.json ")
+	if got := mcpClientMetadataURL(); got != "https://plane.example/cimd.json" {
+		t.Errorf("the env override: %q", got)
+	}
+	t.Setenv("SB_MCP_CLIENT_METADATA_URL", "  ")
+	if got := mcpClientMetadataURL(); got != mcpDefaultClientMetadataURL {
+		t.Errorf("a blank env must fall back to the default: %q", got)
+	}
+	// an override that is not a usable address falls back to the default (announced in the
+	// log), so a typo cannot become a client ID the service refuses
+	for _, bad := range []string{"http://plane.example/cimd.json", "https://plane.example", "https://plane.example/", "https://plane.example/cimd.json?x=1", "https://plane.example/cimd.json#f"} {
+		t.Setenv("SB_MCP_CLIENT_METADATA_URL", bad)
+		if got := mcpClientMetadataURL(); got != mcpDefaultClientMetadataURL {
+			t.Errorf("override %q must fall back to the default, got %q", bad, got)
+		}
 	}
 }
 
@@ -1414,10 +1572,9 @@ func TestMcpRegistrationSendsLogo(t *testing.T) {
 			}
 		}
 	}
-	if SwitchboardBrand.LogoURI != "https://raw.githubusercontent.com/Sh1d0w/switchboard-core/main/docs/images/logo.png" || SwitchboardBrand.ClientURI != "https://github.com/Sh1d0w/switchboard-core" {
+	if SwitchboardBrand.LogoURI != "https://switchboard.beyond-reality.studio/logo.png" || SwitchboardBrand.ClientURI != "https://github.com/Sh1d0w/switchboard-core" {
 		t.Errorf("brand: %+v", SwitchboardBrand)
 	}
-	if _, err := os.Stat("../../docs/images/logo.png"); err != nil {
-		t.Errorf("the logo_uri's file isn't in the repository: %v", err)
-	}
+	// (the logo's file lives in the switchboard-website repo, served at that address; the
+	// core repository keeps its own copy, embedded by docs/images/logo.go for the GitHub App)
 }

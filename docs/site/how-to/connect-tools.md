@@ -146,6 +146,20 @@ A client ID you registered only works with port 33418 on your computer. If somet
 uses that port, the sign-in stops with "Port 33418 is in use: close what uses it and try
 again".
 
+## Connect ElevenLabs
+
+ElevenLabs' MCP server (`https://api.elevenlabs.io/v1/mcp`) needs no client ID of yours —
+it accepts Switchboard's own client ID (a client ID metadata document), so the browser
+sign-in is the whole way in:
+
+1. **Add a tool server → ElevenLabs** (its address is already filled in), keep **In the
+   browser** and press **Continue**.
+2. Check the scopes it will ask for (text to speech, voice generation, conversational agents
+   and more), then **Continue in browser** and approve in ElevenLabs.
+
+The sign-in comes back to port 33418 on this computer — the address Switchboard's client ID
+is registered for: if something else uses that port, free it and try again.
+
 ## Add any other MCP server
 
 **Add a tool server → Other…**, then give it a **Name** and its **Address**. The address must
@@ -153,9 +167,11 @@ be `https://` and on the public internet: Switchboard refuses addresses on your 
 tailnet or this computer ("This address isn't public"). Then choose how it signs in:
 
 - **In the browser**: Switchboard finds out from the server how to sign in, and registers
-  itself when the service allows it. If it doesn't, you'll see "The service doesn't offer a
-  way to register: enter a client ID": register an app with the service using the callback
-  address shown, and enter its client ID.
+  itself when the service allows it. A service that accepts client ID metadata documents
+  instead of registration (ElevenLabs) needs no client ID from you — Switchboard signs in
+  with its own, through port 33418. Otherwise you'll see "The service doesn't offer a way to
+  register: enter a client ID": register an app with the service using the callback address
+  shown, and enter its client ID.
 - **With a key or token**: choose how it's sent (**Bearer token**, **Basic (user:token)** or
   **Raw value**) and the **Header** (default `Authorization`), then paste the key.
 - **None**: for a server that needs no sign-in.

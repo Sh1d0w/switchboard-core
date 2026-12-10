@@ -270,6 +270,7 @@ type fakeAS struct {
 	path   string // an issuer with a path ("/tenant"), served at the path-inserted URL
 	mcp    *fakeMCP
 	noDCR  bool
+	cimd   bool // offers client ID metadata documents (client_id_metadata_document_supported)
 	dcrErr bool
 	// refuseBrand: a registration with logo_uri or client_uri is refused, "metadata" as
 	// invalid_client_metadata, "named" as invalid_request naming logo_uri, "other" as
@@ -293,6 +294,7 @@ type fakeAS struct {
 	revoked   []string
 	n         atomic.Int32
 	tokenReqs []url.Values
+	tokenAuth []string // the Authorization header of each token request ("" when none)
 }
 
 type fakeCode struct{ challenge, client, redirect, resource string }
@@ -322,6 +324,9 @@ func (a *fakeAS) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if !a.noDCR {
 			m["registration_endpoint"] = a.srv.URL + "/register"
+		}
+		if a.cimd {
+			m["client_id_metadata_document_supported"] = true
 		}
 		_ = json.NewEncoder(w).Encode(m)
 	case "/register":
@@ -362,6 +367,7 @@ func (a *fakeAS) serve(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		a.mu.Lock()
 		a.tokenReqs = append(a.tokenReqs, r.PostForm)
+		a.tokenAuth = append(a.tokenAuth, r.Header.Get("Authorization"))
 		a.mu.Unlock()
 		f := r.PostForm
 		switch f.Get("grant_type") {

@@ -195,13 +195,15 @@ See [Connect Jira, Linear, GitHub and other tools](how-to/connect-tools.md).
 
 - **The dialog stays on "Waiting for the browser…"**: The browser couldn't come back to `http://127.0.0.1:33418/callback` on this computer (you signed in on another device, or something blocked the address). Press **Paste the address instead**, copy the whole address the browser ended on (it starts with `http://127.0.0.1:33418/callback?code=`) and paste it. The page itself may not load; that's fine.
 
-- **`Port 33418 is in use: close what uses it and try again`**: A server with a client ID you registered must sign in through port 33418, the address you registered with the service, and another program has it. Close that program (or a sign-in still waiting in another Switchboard window) and try again. Servers that register on their own (Jira, Linear) fall back to another port.
+- **`Port 33418 is in use: close what uses it and try again`**: A server signing in with a client ID registered for a fixed address — one you registered, or Switchboard's own for services like ElevenLabs — must sign in through port 33418, and another program has it. Close that program (or a sign-in still waiting in another Switchboard window) and try again. Servers that register on their own (Jira, Linear) fall back to another port.
+
+- **`that address answered like a webpage, not an MCP server: …`**: The address is a page of the service's website — often its docs page — not the MCP endpoint. Use the endpoint address the service documents: ElevenLabs', for example, is `https://api.elevenlabs.io/v1/mcp`, not `https://elevenlabs.io/mcp`.
 
 - **`this address isn't public: connected tool servers must be on the public internet`**: The address points at your LAN, your tailnet or this computer (or its name resolves to one). Only servers on the public internet can be added for now.
 
 - **`the address must start with https://`**: Plain `http` isn't accepted. Use the server's `https://` address.
 
-- **`The service doesn't offer a way to register: enter a client ID`**: The service (GitHub, for one) doesn't let apps register themselves. Register an OAuth app with it, with the callback `http://127.0.0.1:33418/callback`, and enter its client ID in the dialog. For GitHub, a personal access token is simpler.
+- **`The service doesn't offer a way to register: enter a client ID`**: The service (GitHub, for one) doesn't let apps register themselves. Register an OAuth app with it, with the callback `http://127.0.0.1:33418/callback`, and enter its client ID in the dialog. For GitHub, a personal access token is simpler. (Services that accept client ID metadata documents instead — ElevenLabs — don't ask for one.)
 
 - **`the service refused to register Switchboard (…): enter a client ID instead`**: The service has a registration endpoint but turned Switchboard away. Register an app by hand, as above.
 
