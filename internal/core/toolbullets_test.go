@@ -172,7 +172,7 @@ func TestToolBulletsMatchTools(t *testing.T) {
 // The tools a skill teaches describe themselves in a few lines and name the skill, which
 // holds what moved out of their descriptions. Every chat that has one of them can load it.
 func TestSkillBackedToolDescriptions(t *testing.T) {
-	skillOf := map[string]string{"record": "record-flows", "motion": "motion-video", "design_kit": "design-canvas"}
+	skillOf := map[string]string{"record": "record-flows", "motion": "motion-video", "design_kit": "design-canvas", "video": "video-edit"}
 	moved := map[string][]string{ // what the descriptions said before, now in the skill
 		"record-flows": {"/sb/runner/browser.ts", `click("#menu")`, "text=Settings", "press(\"Escape\")", "drag(from, to)", "wait(1000)",
 			"close()", "zoom: 2.77", "1080x1920", "xdotool search --sync --onlyvisible --name", "timeout 30", "mousemove", "xdotool type", "xdotool key",
@@ -180,6 +180,8 @@ func TestSkillBackedToolDescriptions(t *testing.T) {
 			"the command failing", "record again", "attach"},
 		"motion-video": {"`new`", "`template`", "`stills`", "`render`", "call `render` again", "sync check", `quality: "draft"`, "music time",
 			"switchboard_attach"},
+		"video-edit": {"`new`", "`transcript`", "`auto`", "`edit`", "`look`", "`render`", "call it again", "`deliver`", "`notes`", "`changes`", "one line per note",
+			"`ask_user`", "phrase ids", "`export`", "switchboard_attach", "never run ffmpeg"},
 		"design-canvas": {"`repo`", "dependencies first", "framework", "colours, fonts, the logo files", "the icon set and the components to copy from",
 			"canvas.built.html", "classes your artboards use", "data-icon", "data-asset", "switchboard_artifact_create", "kind `html`", "`file`"},
 	}

@@ -10,7 +10,8 @@ arguments: optional what the video is, e.g. "a 45 s vertical video for this song
 frame into an MP4 with its sound. You don't write animation code: you pick layouts and fill in
 the words, and every time can be a **music time** ("bar 5", "drop"), so the video lands on the
 music by itself. You can't hear: the music's analysis (tempo, bars, sections, drops) is how you
-know it. Notes the user added after `/motion-video` come first.
+know it. Notes the user added after `/motion-video` come first. Editing footage the user sent (a
+talk, a screen recording: cuts, captions, zooms) is the `video-edit` skill, not this one.
 
 ## 1. Steps
 
