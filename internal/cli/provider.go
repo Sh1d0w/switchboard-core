@@ -5,6 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"net/url"
+	"strconv"
+	"strings"
 )
 
 func modelsCmd(args []string) error {
@@ -151,4 +153,74 @@ func advisorCmd(args []string) error {
 		fmt.Fprintln(cmdOut, "advisor:", out["model"])
 	}
 	return nil
+}
+
+// uploadsCmd shows or sets the largest file, and the most files of one message together, the
+// server takes from the apps (and a file an agent sends out of its container).
+func uploadsCmd(args []string) error {
+	fs := flag.NewFlagSet("uploads", flag.ContinueOnError)
+	maxFile := fs.String("max-file", "", "")
+	maxMessage := fs.String("max-message", "", "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		MaxFile    int64 `json:"max_file"`
+		MaxMessage int64 `json:"max_message"`
+		MaxFiles   int   `json:"max_files"`
+	}
+	switch {
+	case len(pos) == 0 && *maxFile == "" && *maxMessage == "":
+		if err := call("GET", "/settings/uploads", nil, &out); err != nil {
+			return err
+		}
+	case len(pos) == 1 && pos[0] == "set" && (*maxFile != "" || *maxMessage != ""):
+		req := map[string]int64{}
+		for name, v := range map[string]string{"max_file": *maxFile, "max_message": *maxMessage} {
+			if v == "" {
+				continue
+			}
+			n, err := parseByteSize(v)
+			if err != nil {
+				return usagef("swbctl uploads: %v", err)
+			}
+			req[name] = n
+		}
+		if err := call("PUT", "/settings/uploads", req, &out); err != nil {
+			return err
+		}
+	default:
+		return usagef("usage: swbctl uploads [set [--max-file SIZE] [--max-message SIZE]]   (SIZE: bytes, or 500MB, 4GB)")
+	}
+	fmt.Fprintf(cmdOut, "a file: at most %s\na message: at most %d files, %s together\n", byteSize(out.MaxFile), out.MaxFiles, byteSize(out.MaxMessage))
+	return nil
+}
+
+// parseByteSize reads a size: bytes, or a number with MB or GB (binary: 1 GB = 1024 MB).
+func parseByteSize(s string) (int64, error) {
+	t := strings.ToUpper(strings.TrimSpace(s))
+	mul := int64(1)
+	for _, u := range []struct {
+		suffix string
+		mul    int64
+	}{{"GB", 1 << 30}, {"G", 1 << 30}, {"MB", 1 << 20}, {"M", 1 << 20}, {"B", 1}} {
+		if v, ok := strings.CutSuffix(t, u.suffix); ok {
+			t, mul = strings.TrimSpace(v), u.mul
+			break
+		}
+	}
+	f, err := strconv.ParseFloat(t, 64)
+	if err != nil || f <= 0 || f*float64(mul) > 1<<50 {
+		return 0, fmt.Errorf("%q is no size (bytes, or 500MB, 4GB)", s)
+	}
+	return int64(f * float64(mul)), nil
+}
+
+// byteSize says a size in GB or MB.
+func byteSize(n int64) string {
+	if n >= 1<<30 {
+		return strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%.2f", float64(n)/(1<<30)), "0"), ".") + " GB"
+	}
+	return strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%.2f", float64(n)/(1<<20)), "0"), ".") + " MB"
 }
