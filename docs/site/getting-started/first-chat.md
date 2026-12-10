@@ -59,10 +59,11 @@ work, the rest the project's:
 - **Tools**: the [connected tools](../concepts/connected-tools.md) this project's agents get,
   and how many. A red alert means one can't be reached, a yellow one that one needs you to
   sign in again. Dimmed when none are on, unplugged and dimmed when the project has no
-  network. Click it for the list under it, with a way to the project's settings.
+  network. Click it for the list under it, with a way to the project's settings; click it again
+  or press Esc to close the list.
 
-Hover a pill for the details and its shortcut. In a narrow window the pills keep their
-numbers and drop their words.
+Hover a pill for the details and its shortcut (Tools has none). In a narrow window the pills
+keep their numbers and drop their words.
 
 <!-- source: Sh1d0w/switchboard:src/ChatDock.qml; Sh1d0w/switchboard:src/Main.qml (inspect); internal/core/prompts/orchestrator.md:46-58 -->
 
