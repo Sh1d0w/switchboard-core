@@ -215,15 +215,16 @@ export function ordered(words: Word[]): Word[] {
  * words[lo, hi) replaced by a second listen's words, without the words it heard again from either
  * side (a window reaches into its neighbours: "and the streams" heard twice).
  */
-export function spliceIn(words: Word[], lo: number, hi: number, nw: Word[]): Word[] {
+export function spliceIn(words: Word[], lo: number, hi: number, nw: Word[], wide = true): Word[] {
   const same = (x: Word, y: Word, near = 1.2) => !!y && norm(x.w) === norm(y.w) && Math.abs(x.s - y.s) < near;
   let a = 0;
   // the longest run at the new words' start that repeats the words just before lo; two or more
   // words may follow one misheard word ("with months of" after "months of") and lie up to 2.5 s
   // off (the first decode's times bunch up where it ran words together)
-  find: for (const j of [0, 1]) {
+  // (not for a restart's re-decode, wide false: its lead-in is the restart itself, said again)
+  find: for (const j of wide ? [0, 1] : [0]) {
     for (let m = Math.min(nw.length - j, lo, 6); m > (j ? 1 : 0); m--) {
-      if (nw.slice(j, j + m).every((x, i) => same(x, words[lo - m + i], m >= 2 ? 2.5 : 1.2))) {
+      if (nw.slice(j, j + m).every((x, i) => same(x, words[lo - m + i], wide && m >= 2 ? 2.5 : 1.2))) {
         a = j + m;
         break find;
       }
@@ -647,7 +648,7 @@ async function transcribeSource(p: Project, s: Source, prog: (pct: number, what:
         const conf = nw.reduce((x, y) => x + (y.p ?? 0), 0) / nw.length;
         if (nw.length >= hi - lo + 2 && conf >= 0.4) {
           last.e = Math.max(last.s + 0.05, Math.min(last.e, last.s + 0.8, hi < words.length ? words[hi].s : Infinity));
-          words = ordered(spliceIn(words, lo, hi, fixWords(nw, sil)));
+          words = ordered(spliceIn(words, lo, hi, fixWords(nw, sil), false));
           relistened++;
         }
       }

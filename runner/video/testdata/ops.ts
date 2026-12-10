@@ -115,5 +115,12 @@ t("hi-dk", await video({ action: "edit", project: "dk", ops: [
   { op: "callout", shape: "highlight", box: [0.6, 0.4, 0.35, 0.08], from: 0.5, to: 2 },
 ] }));
 out.hiStyles = load("dk").ops.map((o: any) => o.style ?? "marker");
+// rendered: the glow screened onto the dark side (lighter, yellow), the marker multiplied onto the white side (yellow, still light)
+t("render-dk", await until({ action: "render", project: "dk" }));
+const dkf = load("dk").render!.file;
+out.dkGlow = rgbAt(dkf, 1.5, [0.1, 0.42, 0.25, 0.04]);
+out.dkDark = rgbAt(dkf, 1.5, [0.1, 0.7, 0.25, 0.04]);
+out.dkMarker = rgbAt(dkf, 1.5, [0.65, 0.42, 0.25, 0.04]);
+out.dkWhite = rgbAt(dkf, 1.5, [0.65, 0.7, 0.25, 0.04]);
 console.log(JSON.stringify(out));
 process.exit(0);

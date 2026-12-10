@@ -297,6 +297,10 @@ test("speech: whisper's word order kept; a second listen's overlap with its neig
   const ws2 = W([["it,", 20.98, 21.32], ["months", 21.32, 21.83], ["of", 21.83, 22.0], ["discussions,", 22.0, 23.3], ["a", 23.89, 24.0]]);
   const nw3 = W([["with", 21.9, 22.16], ["months", 22.16, 22.39], ["of", 22.93, 23.06], ["discussions", 23.06, 23.31]]);
   assert.deepEqual(spliceIn(ws2, 3, 4, nw3).map((w) => w.w), ["it,", "months", "of", "discussions", "a"]);
+  // a quick restart (a second after the false start) keeps its words when spliced as a restart
+  const fs4 = W([["I", 0.6, 0.7], ["wanted", 0.7, 0.95], ["to", 1.3, 1.5], ["share", 1.5, 1.7]]);
+  const re4 = W([["I", 2.9, 3.0], ["wanted", 3.0, 3.2], ["to", 3.2, 3.3], ["share", 3.3, 3.5], ["this", 3.5, 3.7], ["brief", 3.7, 4.0]]);
+  assert.deepEqual(spliceIn(fs4, 4, 4, re4, false).map((w) => w.w), ["I", "wanted", "to", "share", "I", "wanted", "to", "share", "this", "brief"]);
   // a word really said twice stays ("really really"): one word only counts when it's close in time
   const ws3 = W([["I", 89.1, 89.2], ["really", 89.2, 89.5], ["look", 91.5, 91.8]]);
   assert.deepEqual(spliceIn(ws3, 2, 2, W([["really", 90.9, 91.2]])).map((w) => w.w), ["I", "really", "really", "look"]);
