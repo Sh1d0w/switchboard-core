@@ -418,6 +418,11 @@ func TestVideoDeliverAndRetention(t *testing.T) {
 	_ = e.st.CreateProject(p2)
 	c := &store.Thread{ProjectID: p2.ID, Kind: "chat"}
 	_ = e.st.CreateThread(c)
+	// bytes that aren't an MP4, sent under an MP4's name, aren't taken as the video
+	notMP4 := putBlob(t, e, a, "fake.mp4", []byte("#!/bin/sh\necho not a video at all\n"))
+	if out, isErr := ctlTool(t, e, a, "video_deliver", map[string]any{"artifact": v.ID, "manifest": videoManifestFor(notMP4, rev2, post2)}); !isErr || !strings.Contains(out, "isn't an MP4 file") {
+		t.Fatalf("a script named .mp4 was delivered as the video: %s", out)
+	}
 	if out, isErr := ctlTool(t, e, c, "video_deliver", map[string]any{"artifact": v.ID, "manifest": videoManifestFor(file2, rev2, post2)}); !isErr || !strings.Contains(out, "no file of this project") {
 		t.Errorf("another project's files: %v %s", isErr, out)
 	}
@@ -676,7 +681,7 @@ func TestRunnerBlobsStreamWithFlatMemory(t *testing.T) {
 	defer srv.Close()
 	var sha string
 	grew := heapWatch(func() {
-		req, _ := http.NewRequest("PUT", srv.URL+"/blob?name=big.mp4", io.LimitReader(zeros{}, big))
+		req, _ := http.NewRequest("PUT", srv.URL+"/blob?name=big.mp4", io.MultiReader(bytes.NewReader(fakeMP4(0, 0)), io.LimitReader(zeros{}, big-int64(len(fakeMP4(0, 0))))))
 		req.ContentLength = big
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -691,7 +696,8 @@ func TestRunnerBlobsStreamWithFlatMemory(t *testing.T) {
 		sha = out.SHA
 	})
 	h := sha256.New()
-	_, _ = io.CopyN(h, zeros{}, big)
+	_, _ = h.Write(fakeMP4(0, 0)) // (an MP4's first box, then zeros: it is delivered as a video below)
+	_, _ = io.CopyN(h, zeros{}, big-int64(len(fakeMP4(0, 0))))
 	if sha != hex.EncodeToString(h.Sum(nil)) {
 		t.Fatalf("stored as %s", sha)
 	}

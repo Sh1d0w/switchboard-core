@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"os"
 	"regexp"
 	"strings"
 
@@ -289,6 +291,20 @@ func (e *Engine) videoBlob(projectID string) func(string) (*store.Blob, error) {
 
 // deliverVideo is video_deliver: a version of a video artifact (a new one with no artifact),
 // written as the manifest says once it's checked. It answers {"id", "version"}.
+// isMP4File reports whether a stored file starts as an ISO media file does: a box named ftyp.
+func (e *Engine) isMP4File(sha string) bool {
+	f, err := os.Open(e.BlobPath(sha))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 8)
+	if _, err := io.ReadFull(f, head); err != nil {
+		return false
+	}
+	return string(head[4:8]) == "ftyp"
+}
+
 func (e *Engine) deliverVideo(t *store.Thread, raw json.RawMessage) (string, error) {
 	var req struct {
 		Artifact string          `json:"artifact"`
@@ -304,6 +320,13 @@ func (e *Engine) deliverVideo(t *store.Thread, raw json.RawMessage) (string, err
 	m, err := ParseVideoManifest(req.Manifest, e.videoBlob(t.ProjectID))
 	if err != nil {
 		return "", err
+	}
+	// an MP4 by its bytes, not only by the name it was sent under (a blob's type comes from its
+	// first name: "x.mp4" over any bytes would pass as the video)
+	for _, f := range [][2]string{{"file", m.File.SHA}, {"review", m.Review.SHA}} {
+		if !e.isMP4File(f[1]) {
+			return "", fmt.Errorf("manifest: %s %s isn't an MP4 file (no ftyp box at its start)", f[0], f[1][:12])
+		}
 	}
 	title := store.ArtifactTitle(store.VideoKind, req.Title)
 	if strings.TrimSpace(req.Artifact) == "" && title == "" {
