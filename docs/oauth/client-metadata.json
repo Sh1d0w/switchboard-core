@@ -1,0 +1,22 @@
+{
+  "client_id": "https://cdn.jsdelivr.net/gh/Sh1d0w/switchboard-core@main/docs/oauth/client-metadata.json",
+  "client_name": "Switchboard",
+  "client_uri": "https://github.com/Sh1d0w/switchboard-core",
+  "logo_uri": "https://raw.githubusercontent.com/Sh1d0w/switchboard-core/main/docs/images/logo.png",
+  "application_type": "native",
+  "redirect_uris": [
+    "http://127.0.0.1:33418/callback",
+    "http://localhost:33418/callback"
+  ],
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "token_endpoint_auth_method": "none",
+  "token_endpoint_auth_methods_supported": [
+    "none"
+  ]
+}

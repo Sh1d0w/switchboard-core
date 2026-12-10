@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -530,6 +532,123 @@ func TestMcpRegistrationPaths(t *testing.T) {
 	v4 := m.addOAuth(t, f, nil)
 	if _, err := m.e.StartMcpAuth(context.Background(), v4.ID, cb); err == nil || !strings.Contains(err.Error(), "refused to register") {
 		t.Errorf("DCR rejection: %v", err)
+	}
+}
+
+func TestMcpCIMDFlow(t *testing.T) {
+	m := newMcpEnv(t)
+	f, a := fakeOAuthPair(t)
+	a.noDCR, a.cimd = true, true // ElevenLabs' shape: no registration endpoint, metadata documents offered
+	v := m.addOAuth(t, f, nil)
+	_ = m.e.SetProjectMcp(m.p.ID, v.ID, true, nil)
+	st, err := m.e.StartMcpAuth(context.Background(), v.ID, cb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(st.URL)
+	if u.Query().Get("client_id") != mcpClientMetadataURL() {
+		t.Errorf("client_id %q: the metadata document's address", u.Query().Get("client_id"))
+	}
+	// the document lists the fixed callback only: another port is refused
+	if _, err := m.e.StartMcpAuth(context.Background(), v.ID, "http://127.0.0.1:40003/callback"); err == nil || !strings.Contains(err.Error(), "33418") {
+		t.Errorf("CIMD sign-in on another port: %v", err)
+	}
+	s := m.signIn(t, a, v.ID, cb)
+	c := readClient(s)
+	if c.How != "cimd" || c.ClientID != mcpClientMetadataURL() || c.Issuer != a.issuer() || c.RedirectURI != cb {
+		t.Errorf("client: %+v", c)
+	}
+	a.mu.Lock()
+	tr := a.tokenReqs[len(a.tokenReqs)-1]
+	a.mu.Unlock()
+	if tr.Get("client_id") != mcpClientMetadataURL() || tr.Get("code_verifier") == "" {
+		t.Errorf("token request: %v", tr)
+	}
+	// renewing works with the document's address as the client ID
+	f.mu.Lock()
+	f.tokens = map[string]bool{}
+	f.mu.Unlock()
+	if _, err := m.call(t, "mcp_call", `{"server":"tracker","tool":"get_issue","arguments":{"id":"1"}}`); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	tr = a.tokenReqs[len(a.tokenReqs)-1]
+	a.mu.Unlock()
+	if tr.Get("grant_type") != "refresh_token" || tr.Get("client_id") != mcpClientMetadataURL() {
+		t.Errorf("refresh request: %v", tr)
+	}
+	// the document serves every service: a new issuer re-stamps it, it is not an error
+	a2 := newFakeAS(t, f)
+	a2.noDCR, a2.cimd = true, true
+	f.issuer = a2.issuer()
+	s2 := m.signIn(t, a2, v.ID, cb)
+	if c2 := readClient(s2); c2.How != "cimd" || c2.Issuer != a2.issuer() {
+		t.Errorf("CIMD client with a new issuer: %+v", c2)
+	}
+	// a service that registers on its own still registers: no CIMD detour
+	a3 := newFakeAS(t, f)
+	a3.cimd = true
+	f.issuer = a3.issuer()
+	v3 := m.addOAuth(t, f, nil)
+	m.signIn(t, a3, v3.ID, cb)
+	if s3, _ := m.e.st.McpServer(v3.ID); readClient(s3).How != "dcr" {
+		t.Errorf("registration preferred over CIMD: %+v", readClient(s3))
+	}
+}
+
+func TestMcpProbeWebpage(t *testing.T) {
+	useMcpLoopback(t)
+	ctx := context.Background()
+	// the service's docs page answering 200 is not a server that needs no sign-in
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<html><head><title>ElevenLabs MCP</title></head><body>a webpage</body></html>"))
+	}))
+	t.Cleanup(page.Close)
+	if _, none, err := discoverMcpAuth(ctx, page.URL+"/mcp", true); err == nil || none || !strings.Contains(err.Error(), "webpage") {
+		t.Errorf("a webpage answering 200: none=%v err=%v", none, err)
+	}
+	// nor is an empty 200
+	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	t.Cleanup(empty.Close)
+	if _, none, err := discoverMcpAuth(ctx, empty.URL+"/mcp", true); err == nil || none {
+		t.Errorf("an empty 200: none=%v err=%v", none, err)
+	}
+}
+
+func TestMcpClientMetadataDoc(t *testing.T) {
+	// the document in the repository is the one served at the address used as the client ID:
+	// its client_id must be that address exactly, and list the fixed callback
+	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "oauth", "client-metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		ClientID      string   `json:"client_id"`
+		ClientName    string   `json:"client_name"`
+		AppType       string   `json:"application_type"`
+		RedirectURIs  []string `json:"redirect_uris"`
+		GrantTypes    []string `json:"grant_types"`
+		ResponseTypes []string `json:"response_types"`
+		AuthMethod    string   `json:"token_endpoint_auth_method"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.ClientID != mcpDefaultClientMetadataURL {
+		t.Errorf("the document's client_id is %q: it must be its own address exactly (%q)", doc.ClientID, mcpDefaultClientMetadataURL)
+	}
+	port := strconv.Itoa(McpPreferredCallbackPort)
+	want := []string{"http://127.0.0.1:" + port + "/callback", "http://localhost:" + port + "/callback"}
+	for _, w := range want {
+		if !slices.Contains(doc.RedirectURIs, w) {
+			t.Errorf("the document must list %s in redirect_uris: %v", w, doc.RedirectURIs)
+		}
+	}
+	if doc.ClientName == "" || doc.AppType != "native" || doc.AuthMethod != "none" ||
+		!slices.Contains(doc.GrantTypes, "authorization_code") || !slices.Contains(doc.GrantTypes, "refresh_token") ||
+		!slices.Contains(doc.ResponseTypes, "code") {
+		t.Errorf("document: %+v", doc)
 	}
 }
 
