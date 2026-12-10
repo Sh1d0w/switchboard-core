@@ -227,6 +227,13 @@ func uploadErr(status int, format string, args ...any) error {
 	return &UploadError{Status: status, Msg: fmt.Sprintf(format, args...)}
 }
 
+// errStalled: a request's body sent nothing for uploadIdle and was cut off (IdleBody). A 5xx:
+// the apps ask where the upload is and go on. One wording, wherever the stall is noticed (the
+// client contract quotes it).
+func errStalled() *UploadError {
+	return &UploadError{Status: http.StatusServiceUnavailable, Msg: fmt.Sprintf("the upload stalled: no bytes for %d seconds", int(uploadIdle.Seconds()))}
+}
+
 // errNoDisk: a file wouldn't leave the server its floor of free space.
 var errNoDisk = &UploadError{Status: http.StatusInsufficientStorage, Msg: "not enough disk space on the server"}
 
@@ -404,7 +411,7 @@ func UploadRefusal(err error) (status int, body map[string]any, ok bool) {
 	case errors.Is(err, syscall.ENOSPC): // (the volume filled while the file was written)
 		return errNoDisk.Status, map[string]any{"error": errNoDisk.Msg}, true
 	case errors.Is(err, os.ErrDeadlineExceeded): // (IdleBody; a 5xx: the apps resume after one)
-		return http.StatusServiceUnavailable, map[string]any{"error": "the upload stalled"}, true
+		return errStalled().Status, map[string]any{"error": errStalled().Msg}, true
 	}
 	return 0, nil, false
 }
