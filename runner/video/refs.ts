@@ -97,7 +97,14 @@ export function rangeOf(c: Ctx, a: any, dflt?: { for?: number; whole?: boolean }
   if (a.phrases !== undefined || a.words !== undefined) {
     const ref = String(a.phrases ?? a.words);
     const [x, y] = ref.includes("-") ? ref.split("-") : [ref, ref];
-    return [timeOf(c, x, "from", "phrases"), timeOf(c, y, "to", "phrases")];
+    const from = timeOf(c, x, "from", "phrases");
+    // with for: from where it starts, that long ("circle it at that word, 2.6 s"; for was dropped)
+    if (a.for !== undefined) {
+      const f = Number(a.for);
+      if (!(f > 0)) fail("for must be a number of seconds over 0");
+      return [from, Math.min(duration(c.pl), from + f)];
+    }
+    return [from, timeOf(c, y, "to", "phrases")];
   }
   const noteRange = (v: unknown) => typeof v === "string" && /^N\d+$/.test(v.trim()) && note(c, v.trim()).to;
   if (a.from !== undefined || a.to !== undefined) {
