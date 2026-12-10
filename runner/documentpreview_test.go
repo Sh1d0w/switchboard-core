@@ -38,8 +38,10 @@ func TestAttachSendsTheLooksPDF(t *testing.T) {
 	write("report.docx", 0)
 	write(".scratch/documents/pdf/report.pdf", 0)
 	write("deck.pdf", 0)
-	write("big.pptx", 30<<20)
-	write(".scratch/documents/pdf/big.pdf", 30<<20)
+	write("big.pptx", 0)
+	write(".scratch/documents/pdf/big.pdf", 51<<20) // (over what rides in the call)
+	write("heavy.pptx", 30<<20)                     // (the document is streamed: its own size doesn't count)
+	write(".scratch/documents/pdf/heavy.pdf", 30<<20)
 	write("gone.docx", 0)
 	write("changed.docx", 0)
 	write("unseen.docx", 0)
@@ -48,7 +50,7 @@ import fs from "node:fs";
 import { beforeAttachDocument, previewFor } from "./document.ts";
 const w = ` + "`" + work + "`" + `;
 const pdfOf = { "report.docx": w + "/.scratch/documents/pdf/report.pdf", "deck.pdf": w + "/deck.pdf",
-  "big.pptx": w + "/.scratch/documents/pdf/big.pdf", "gone.docx": w + "/.scratch/documents/pdf/gone.pdf", "changed.docx": w + "/.scratch/documents/pdf/report.pdf" };
+  "big.pptx": w + "/.scratch/documents/pdf/big.pdf", "heavy.pptx": w + "/.scratch/documents/pdf/heavy.pdf", "gone.docx": w + "/.scratch/documents/pdf/gone.pdf", "changed.docx": w + "/.scratch/documents/pdf/report.pdf" };
 const look = (f) => ({ ok: true, pages: 4, unit: "page", facts: "4 pages", shown: "1–4", image: w + "/sheet.png", pdf: pdfOf[f.split("/").pop()] });
 for (const f of Object.keys(pdfOf)) await beforeAttachDocument(w + "/" + f, true, look);
 fs.appendFileSync(w + "/changed.docx", "more");
@@ -76,6 +78,9 @@ console.log(JSON.stringify(out));
 	}
 	if r := got["deck.pdf"]; r == nil || r.PDF != nil || r.Pages != 4 {
 		t.Errorf("a PDF: its page count only: %+v", r)
+	}
+	if r := got["heavy.pptx"]; r == nil || r.PDF == nil || *r.PDF != filepath.Join(work, ".scratch/documents/pdf/heavy.pdf") {
+		t.Errorf("a large document with a PDF that fits: %+v", r)
 	}
 	for _, f := range []string{"big.pptx", "gone.docx", "changed.docx", "unseen.docx", "notes.txt"} {
 		if got[f] != nil {
