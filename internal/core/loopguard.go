@@ -152,7 +152,7 @@ func (e *Engine) loopWatch(rt *threadRT, t *store.Thread, typ string, payload js
 		return
 	}
 	// the same call with the same answer: the agent learnt nothing from it
-	sum := sha256.Sum256([]byte(p.Title + "\x00" + p.Input + "\x00" + p.Output))
+	sum := sha256.Sum256([]byte(p.Title + "\x00" + p.Input + "\x00" + recordHead(p.Output)))
 	l.recent = append(l.recent, string(sum[:]))
 	l.titles = append(l.titles, p.Title)
 	if n := len(l.recent); n > loopWindow {

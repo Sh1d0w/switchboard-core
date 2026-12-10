@@ -394,30 +394,39 @@ func asAdvisorSees(out string) string {
 	return out
 }
 
-// excerpt is what the advisor reads of a tool output: n characters, its start and its end,
+// recordHead is a recorded output up to the record's cut: what a repeat is told by, as it was
+// before the record kept the end too (an end that differs only in timings is no new answer).
+func recordHead(out string) string {
+	if m := recordCut.FindStringSubmatchIndex(out); m != nil {
+		return out[:m[0]]
+	}
+	return out
+}
+
+// outputExcerpt is what the advisor reads of a tool output: n characters, its start and its end,
 // every cut (the record's and this one) marked as the advisor's view, not the agent's, and
 // counted whole (a record's cut inside this one adds what it left out).
-func excerpt(out string, n int) string {
+func outputExcerpt(out string, n int) string {
 	r := []rune(asAdvisorSees(out))
 	if len(r) <= n {
 		return string(r)
 	}
 	head, tail := n*2/3, n/3
-	return string(r[:head]) + fmt.Sprintf(notShown, hiddenIn(string(r[head:len(r)-tail]))) + string(r[len(r)-tail:])
+	return string(r[:head]) + fmt.Sprintf(notShown, cutCount(string(r[head:len(r)-tail]))) + string(r[len(r)-tail:])
 }
 
-// tailExcerpt is the last n characters of a tool output (an error is at the end of it), its
+// outputTail is the last n characters of a tool output (an error is at the end of it), its
 // cuts marked as excerpt's.
-func tailExcerpt(out string, n int) string {
+func outputTail(out string, n int) string {
 	r := []rune(asAdvisorSees(out))
 	if len(r) <= n {
 		return string(r)
 	}
-	return strings.TrimPrefix(fmt.Sprintf(notShown, hiddenIn(string(r[:len(r)-n]))), "\n") + string(r[len(r)-n:])
+	return strings.TrimPrefix(fmt.Sprintf(notShown, cutCount(string(r[:len(r)-n]))), "\n") + string(r[len(r)-n:])
 }
 
-// hiddenIn is how many characters of the agent's output a cut-out part stands for.
-func hiddenIn(part string) int {
+// cutCount is how many characters of the agent's output a cut-out part stands for.
+func cutCount(part string) int {
 	n := len([]rune(part))
 	for _, m := range shownCut.FindAllStringSubmatch(part, -1) {
 		n += atoiOr(m[1]) - len([]rune(m[0]))
@@ -530,7 +539,7 @@ func (e *Engine) recentSteps(t *store.Thread, budget int) (string, string, strin
 			s.key = "tool:" + p.Title + "|" + p.Status
 			title := strings.Join(strings.Fields(p.Title), " ")
 			if p.Status == "failed" {
-				s.text = "FAILED: " + clip(title, 300) + "\n" + tailExcerpt(withoutNote(p.Output), 1500)
+				s.text = "FAILED: " + clip(title, 300) + "\n" + outputTail(withoutNote(p.Output), 1500)
 			} else {
 				s.text = "ran: " + clip(title, 200)
 				s.out = strings.TrimSpace(withoutNote(p.Output))
@@ -646,20 +655,34 @@ func (e *Engine) callsBefore(t *store.Thread, adviceID int64, budget int) string
 	return strings.Join(out, "\n")
 }
 
+var (
+	subjectKeys = []string{"path", "filePath", "file_path", "command", "pattern", "url", "id", "query", "name"}
+	subjectKey  = lazyRegexp(`"(path|filePath|file_path|command|pattern|url|id|query|name)"\s*:\s*"((?:[^"\\]|\\.)*)"`)
+)
+
 // callSubject is what a call was on, from its input: a path, a command, a pattern, an id
 // (never a write's content); else the input's start.
 func callSubject(input string) string {
 	var in map[string]any
-	if json.Unmarshal([]byte(input), &in) != nil {
-		return input
+	if json.Unmarshal([]byte(input), &in) != nil { // (cut for the record: no longer JSON)
+		in = map[string]any{}
+		for _, m := range subjectKey.FindAllStringSubmatch(input, -1) {
+			var v string
+			if json.Unmarshal([]byte(`"`+m[2]+`"`), &v) == nil {
+				in[m[1]] = v
+			}
+		}
 	}
-	for _, k := range []string{"path", "filePath", "file_path", "command", "pattern", "url", "id", "query", "name"} {
+	for _, k := range subjectKeys {
 		if v, ok := in[k].(string); ok && v != "" {
 			return v
 		}
 	}
 	for _, k := range []string{"content", "newString", "oldString", "new_string", "old_string"} {
 		delete(in, k)
+	}
+	if len(in) == 0 {
+		return ""
 	}
 	b, _ := json.Marshal(in)
 	return string(b)
@@ -680,7 +703,7 @@ var (
 // it for one of the latest calls, else its start in a line and any lines that report a failure.
 func stepOutput(out string, full bool) string {
 	if full {
-		return "\n    " + strings.ReplaceAll(excerpt(out, 1500), "\n", "\n    ")
+		return "\n    " + strings.ReplaceAll(outputExcerpt(out, 1500), "\n", "\n    ")
 	}
 	line := strings.Join(strings.Fields(out), " ")
 	if r := []rune(line); len(r) > 160 {

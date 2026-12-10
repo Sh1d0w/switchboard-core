@@ -59,7 +59,7 @@ console.log(JSON.stringify([
   recordOutput(body, 4000),
   recordOutput(body + note, 4000),
   recordOutput("a" + "\u{1F600}".repeat(3000), 4000),
-  recordOutput("a" + note.repeat(10), 4000).length,
+  recordOutput("a" + "\n\n<switchboard-note key=\"k\">" + "n".repeat(5000) + "</switchboard-note>", 4000).length,
 ]));
 `
 	cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script)

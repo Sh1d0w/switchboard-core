@@ -276,7 +276,7 @@ func (p *progress) observe(s toolStep) (stall, bool) {
 	}
 	if !moved && !edit { // (an edit's result is the same few words every time)
 		out := strings.TrimSpace(withoutNote(s.Output))
-		h := hashOf(out)
+		h := hashOf(recordHead(out))
 		p.window = append(p.window, p.outs[h] && !emptyOutput(out)) // (nothing said is no repeat)
 		p.outs[h] = true
 		if n := len(p.window); n > progressWindow {
