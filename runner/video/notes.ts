@@ -179,9 +179,16 @@ export async function loadNotes(file: string, page: number): Promise<{ p: Projec
     for (const t of tiles) fs.rmSync(t.png, { force: true });
   }
   void FONT;
+  // the examples name this review's own notes (a model copies them as they are)
+  const first = nf.notes[0].n;
+  const last = nf.notes[nf.notes.length - 1].n;
+  const ids = first === last ? `N${first}` : `N${first}…N${last}`;
+  const marked = nf.notes.find((n) => n.box || n.tip || n.point);
+  const range = nf.notes.find((n) => n.to !== null);
+  const examples = [`at: "N${first}"`, ...(marked ? [`box: "N${marked.n}"`] : []), ...(range ? [`a range note as from: "N${range.n}"`] : [])].join("; ");
   const text =
     `${nf.notes.length} note${nf.notes.length > 1 ? "s" : ""} on version ${nf.version} of "${nf.title || p.title}" (project ${p.name}). ` +
-    `Use N1…N${nf.notes.length} as a time or a box in edit ops (at: "N2", box: "N2"; a range note as from: "N3").\n\n${lines.join("\n")}` +
+    `Use ${ids} as a time or a box in edit ops (${examples}).\n\n${lines.join("\n")}` +
     (pages > 1 ? `\n\nPage ${pg} of ${pages} of the frames (page: ${pg < pages ? pg + 1 : 1} for more).` : "") +
     `\n\nWhen you deliver, answer every note in changes, one line each: ${nf.notes.map((n) => `{"n": ${n.n}, "status": "done" | "partly" | "skipped", "text": "…"}`).slice(0, 3).join(", ")}${nf.notes.length > 3 ? ", …" : ""}. "partly" and "skipped" say why and what you can do instead.`;
   return { p, text, image };
