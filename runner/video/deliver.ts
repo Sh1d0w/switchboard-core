@@ -9,8 +9,8 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { CTL_PREFIX, SOCK_DIR, ctl } from "../ctl.ts";
-import { fail, mb, run, writeAtomic } from "./media.ts";
-import { dirOf, type Project, type RenderInfo } from "./project.ts";
+import { fail, mb, round3, run, writeAtomic } from "./media.ts";
+import { dirOf, place, toEdit, type Project, type RenderInfo } from "./project.ts";
 
 export type Change = { n: number; status: "done" | "partly" | "skipped"; at: number | null; text: string };
 export type Blob = { sha: string; mime: string; size: number; name: string };
@@ -179,6 +179,15 @@ export async function deliverJob(p: Project, a: DeliverArgs, progress: (stage: s
   };
   got = await sendAll();
   const nb = p.notes && !p.notes.answered ? p.notes : null;
+  // a line without a time gets its note's place in this render (the viewer's chip jumps there): where
+  // it plays now, or for a note on a stretch that was cut, where the cut is
+  const pl = place(p);
+  const noteAt = (n: number): number | null => {
+    const ref = nb?.list.find((x) => x.n === n);
+    if (!ref?.at) return null;
+    const t = toEdit(pl, ref.at, "after", 1) ?? toEdit(pl, ref.at, "before", 1) ?? toEdit(pl, ref.to, "before", 1);
+    return t === null ? null : round3(t);
+  };
   const manifest: any = {
     sbvideo: 1,
     duration: Math.round(r.duration * 1000) / 1000,
@@ -191,7 +200,10 @@ export async function deliverJob(p: Project, a: DeliverArgs, progress: (stage: s
     captions: got.captions ? [{ sha: got.captions.sha, name: got.captions.name, lang: p.captions.lang || undefined }] : [],
     chapters: r.chapters,
     summary: a.summary.slice(0, 2000),
-    changes: a.changes.map((c) => ({ ...c, at: c.at !== null && c.at <= r.duration ? c.at : null })),
+    changes: a.changes.map((c) => {
+      const at = c.at ?? noteAt(c.n);
+      return { ...c, at: at !== null && at <= r.duration ? at : null };
+    }),
     checks: r.checks.map((c) => ({ name: c.name, ok: c.ok, text: c.text })),
     project: p.name,
   };
