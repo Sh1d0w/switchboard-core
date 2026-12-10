@@ -42,13 +42,48 @@ export async function transcribe(wav: string, o: TranscribeOpts = {}): Promise<H
 
 type TranscribeOpts = { model?: "turbo" | "small"; vad?: boolean; lang?: string; prompt?: string; threads?: number; onProgress?: (pct: number) => void; signal?: AbortSignal };
 
-/** Several files decoded one after another by one run of the engine (the model loaded once). */
+/** The engine's audio window for pieces of at most `secs` (50 a second, 1500 = its full 30 s), with 6 s of quiet after them (with less the engine runs on past the last word and repeats itself); 0: the full window. */
+export function audioCtx(secs: number): number {
+  const n = Math.ceil(secs * 50) + 300;
+  return n >= 1500 ? 0 : Math.max(640, n);
+}
+
+/** A 16 kHz mono 16-bit WAV's length in seconds, from its size. */
+const wavSecs = (f: string) => {
+  try {
+    return Math.max(0, fs.statSync(f).size - 44) / 32000;
+  } catch {
+    return 30;
+  }
+};
+
+/**
+ * Several files decoded one after another by one run of the engine (the model loaded once).
+ * Pieces decoded whole (vad: false) get an audio window their own size: the engine otherwise
+ * encodes 30 s for each, however short (measured on 4 CPUs, turbo: 20 s a piece, 5 s for a piece
+ * of 8 s with its window at 512, the same words). Short pieces (10 s and under) run apart from
+ * longer ones, so one long piece doesn't set the window for all.
+ */
 export async function transcribeMany(wavs: string[], o: TranscribeOpts = {}): Promise<Heard[]> {
   if (!wavs.length) return [];
+  if (o.vad !== false) return decode(wavs, o, 0);
+  const lens = wavs.map(wavSecs);
+  const out: Heard[] = new Array(wavs.length);
+  for (const pick of [(l: number) => l <= 10, (l: number) => l > 10]) {
+    const idx = lens.map((l, i) => (pick(l) ? i : -1)).filter((i) => i >= 0);
+    if (!idx.length) continue;
+    const got = await decode(idx.map((i) => wavs[i]), o, audioCtx(Math.max(...idx.map((i) => lens[i]))));
+    idx.forEach((i, k) => (out[i] = got[k]));
+  }
+  return out;
+}
+
+async function decode(wavs: string[], o: TranscribeOpts, ac: number): Promise<Heard[]> {
   const model = path.join(MODELS, MODEL_FILES[o.model ?? "turbo"]);
   const bases = wavs.map((w, i) => `${w}.${process.pid}.${Date.now()}.${i}`);
   const args = ["-m", model, ...wavs.flatMap((w) => ["-f", w]), ...bases.flatMap((b) => ["-of", b]), "-l", o.lang || "auto", "-ml", "1", "-sow", "-ojf", "-t", String(o.threads ?? 4), "-mc", "0", "-pp", "-np"];
   if (o.vad !== false) args.push("--vad", "-vm", path.join(MODELS, MODEL_FILES.vad), "-vt", "0.35", "-vsd", "250", "-vp", "80");
+  if (ac > 0) args.push("-ac", String(ac));
   args.push("--prompt", o.prompt || PROMPT);
   try {
     await new Promise<void>((resolve, reject) => {
