@@ -294,6 +294,7 @@ type fakeAS struct {
 	revoked   []string
 	n         atomic.Int32
 	tokenReqs []url.Values
+	tokenAuth []string // the Authorization header of each token request ("" when none)
 }
 
 type fakeCode struct{ challenge, client, redirect, resource string }
@@ -366,6 +367,7 @@ func (a *fakeAS) serve(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		a.mu.Lock()
 		a.tokenReqs = append(a.tokenReqs, r.PostForm)
+		a.tokenAuth = append(a.tokenAuth, r.Header.Get("Authorization"))
 		a.mu.Unlock()
 		f := r.PostForm
 		switch f.Get("grant_type") {

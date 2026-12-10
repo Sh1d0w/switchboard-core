@@ -1957,7 +1957,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - an `iss` that doesn't match (or is missing when the service promises one) is refused and nothing from the answer is used;
   - "The service doesn't offer a way to register: enter a client ID" lets you enter one in place;
   - a service offering `client_id_metadata_document_supported` and no registration signs in with the metadata document's address as the client ID, and needs port 33418;
-  - an address answering 2xx without a JSON-RPC answer (a docs page) is refused as "answered like a webpage", not taken for a server needing no sign-in.
+  - an address answering 2xx without a JSON-RPC answer (a docs page) is refused as "answered like a webpage", not taken for a server needing no sign-in; an answer that ends without one (a stream closing) is said as "the server answered but sent no JSON-RPC response";
 - **API / events / tools:** API: `POST /mcp/servers/{id}/auth` `{callback_url}`, `POST /mcp/auth/complete`, `DELETE /mcp/auth/{state}`; events: `mcp_servers`.
 - **Desktop:** Add a tool server → In the browser → Continue → Continue in browser; a row's **Sign in** / **Sign in again**.
 - **Parity:** Desktop ✅ · Android ☐ (paste-the-address sign-in) · swbctl ✅ (`mcp connect`, pasting the address)

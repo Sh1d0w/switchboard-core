@@ -501,7 +501,7 @@ func TestMcpRegistrationPaths(t *testing.T) {
 	}
 	// pre-registered: used as is, on port 33418 only
 	v2 := m.addOAuth(t, f, &McpClientAuth{ID: "my-app"})
-	if _, err := m.e.StartMcpAuth(context.Background(), v2.ID, "http://127.0.0.1:40002/callback"); err == nil || !strings.Contains(err.Error(), "33418") {
+	if _, err := m.e.StartMcpAuth(context.Background(), v2.ID, "http://127.0.0.1:40002/callback"); err == nil || !strings.Contains(err.Error(), "33418") || strings.Contains(err.Error(), "client ID") {
 		t.Errorf("pre-registered on another port: %v", err)
 	}
 	a.clients["my-app"] = []string{cb}
@@ -547,8 +547,9 @@ func TestMcpCIMDFlow(t *testing.T) {
 	if u.Query().Get("client_id") != mcpClientMetadataURL() {
 		t.Errorf("client_id %q: the metadata document's address", u.Query().Get("client_id"))
 	}
-	// the document lists the fixed callback only: another port is refused
-	if _, err := m.e.StartMcpAuth(context.Background(), v.ID, "http://127.0.0.1:40003/callback"); err == nil || !strings.Contains(err.Error(), "33418") {
+	// the document lists the fixed callback only: another port is refused, and the refusal
+	// must not say "client ID" (both apps read that substring as "enter a client ID")
+	if _, err := m.e.StartMcpAuth(context.Background(), v.ID, "http://127.0.0.1:40003/callback"); err == nil || !strings.Contains(err.Error(), "33418") || strings.Contains(err.Error(), "client ID") {
 		t.Errorf("CIMD sign-in on another port: %v", err)
 	}
 	s := m.signIn(t, a, v.ID, cb)
@@ -575,6 +576,29 @@ func TestMcpCIMDFlow(t *testing.T) {
 	if tr.Get("grant_type") != "refresh_token" || tr.Get("client_id") != mcpClientMetadataURL() {
 		t.Errorf("refresh request: %v", tr)
 	}
+	// the document's address can move: SB_MCP_CLIENT_METADATA_URL is read at every sign-in,
+	// and a stored CIMD client is stamped again from it even with the same issuer
+	t.Setenv("SB_MCP_CLIENT_METADATA_URL", "https://plane.example/doc-a.json")
+	if sA := m.signIn(t, a, v.ID, cb); readClient(sA).ClientID != "https://plane.example/doc-a.json" {
+		t.Errorf("stored client with the override: %+v", readClient(sA))
+	}
+	t.Setenv("SB_MCP_CLIENT_METADATA_URL", "https://plane.example/doc-b.json")
+	if sB := m.signIn(t, a, v.ID, cb); readClient(sB).ClientID != "https://plane.example/doc-b.json" {
+		t.Errorf("stored client not re-stamped from the override: %+v", readClient(sB))
+	}
+	// a later refresh sends the re-stamped address
+	f.mu.Lock()
+	f.tokens = map[string]bool{}
+	f.mu.Unlock()
+	if _, err := m.call(t, "mcp_call", `{"server":"tracker","tool":"get_issue","arguments":{"id":"1"}}`); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	tr = a.tokenReqs[len(a.tokenReqs)-1]
+	a.mu.Unlock()
+	if tr.Get("grant_type") != "refresh_token" || tr.Get("client_id") != "https://plane.example/doc-b.json" {
+		t.Errorf("refresh after re-stamp: %v", tr)
+	}
 	// the document serves every service: a new issuer re-stamps it, it is not an error
 	a2 := newFakeAS(t, f)
 	a2.noDCR, a2.cimd = true, true
@@ -591,6 +615,20 @@ func TestMcpCIMDFlow(t *testing.T) {
 	m.signIn(t, a3, v3.ID, cb)
 	if s3, _ := m.e.st.McpServer(v3.ID); readClient(s3).How != "dcr" {
 		t.Errorf("registration preferred over CIMD: %+v", readClient(s3))
+	}
+	// every token request above (exchanges and refreshes, with and without the override)
+	// came from public clients: no Authorization header and no client_secret was sent
+	a.mu.Lock()
+	authz := append([]string(nil), a.tokenAuth...)
+	reqs := append([]url.Values(nil), a.tokenReqs...)
+	a.mu.Unlock()
+	for i, hz := range authz {
+		if hz != "" {
+			t.Errorf("token request %d sent an Authorization header: %s", i, hz)
+		}
+		if reqs[i].Get("client_secret") != "" {
+			t.Errorf("token request %d sent a client_secret", i)
+		}
 	}
 }
 
@@ -612,6 +650,17 @@ func TestMcpProbeWebpage(t *testing.T) {
 	if _, none, err := discoverMcpAuth(ctx, empty.URL+"/mcp", true); err == nil || none {
 		t.Errorf("an empty 200: none=%v err=%v", none, err)
 	}
+	// nor does an event stream that ends without the answer: that is no webpage, and not
+	// "no sign-in needed" either — the answer's failure is said
+	stream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		_, _ = fmt.Fprintf(w, "event: ping\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n\n")
+	}))
+	t.Cleanup(stream.Close)
+	if _, none, err := discoverMcpAuth(ctx, stream.URL+"/mcp", true); err == nil || none || strings.Contains(err.Error(), "webpage") || !strings.Contains(err.Error(), "JSON-RPC") {
+		t.Errorf("an event stream without an answer: none=%v err=%v", none, err)
+	}
 }
 
 func TestMcpClientMetadataURL(t *testing.T) {
@@ -631,6 +680,14 @@ func TestMcpClientMetadataURL(t *testing.T) {
 	t.Setenv("SB_MCP_CLIENT_METADATA_URL", "  ")
 	if got := mcpClientMetadataURL(); got != mcpDefaultClientMetadataURL {
 		t.Errorf("a blank env must fall back to the default: %q", got)
+	}
+	// an override that is not a usable address falls back to the default (announced in the
+	// log), so a typo cannot become a client ID the service refuses
+	for _, bad := range []string{"http://plane.example/cimd.json", "https://plane.example", "https://plane.example/", "https://plane.example/cimd.json?x=1", "https://plane.example/cimd.json#f"} {
+		t.Setenv("SB_MCP_CLIENT_METADATA_URL", bad)
+		if got := mcpClientMetadataURL(); got != mcpDefaultClientMetadataURL {
+			t.Errorf("override %q must fall back to the default, got %q", bad, got)
+		}
 	}
 }
 

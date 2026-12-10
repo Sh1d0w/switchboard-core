@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -178,6 +179,11 @@ func probeMcp(ctx context.Context, serverURL string) (status int, challenge map[
 	if x.status == 401 {
 		return 401, parseChallenge(x.header.Get("WWW-Authenticate")), false, nil
 	}
+	if err != nil && x.status >= 200 && x.status < 300 {
+		// (a 2xx whose answer could not be read — a stream closing without the reply — is
+		// neither a webpage nor "no sign-in needed": say what happened)
+		return x.status, nil, false, err
+	}
 	return x.status, nil, x.resp != nil, nil
 }
 
@@ -194,6 +200,9 @@ func discoverMcpAuth(ctx context.Context, serverURL string, fresh bool) (info *m
 	}
 	status, ch, rpc, err := probeMcp(ctx, serverURL)
 	if err != nil {
+		if status >= 200 && status < 300 {
+			return nil, false, fmt.Errorf("the server answered but sent no JSON-RPC response: %v", err)
+		}
 		return nil, false, fmt.Errorf("couldn't reach the server: %v", err)
 	}
 	if status >= 200 && status < 300 {
@@ -365,9 +374,10 @@ func fixedCallbackPort(callback string) bool {
 }
 
 // errFixedCallbackPort: that port is taken, so the sign-in cannot come back to the address
-// the client ID was registered for.
+// the client ID was registered for. The message must not contain "client ID": both apps read
+// that substring as "this service needs a client ID" and switch to the client-ID dialog.
 func errFixedCallbackPort() error {
-	return fmt.Errorf("Port %d is in use: close what uses it and try again (a client ID is registered for http://127.0.0.1:%d/callback)", McpPreferredCallbackPort, McpPreferredCallbackPort)
+	return fmt.Errorf("Port %d is in use: close what uses it and try again (this sign-in comes back only to http://127.0.0.1:%d/callback)", McpPreferredCallbackPort, McpPreferredCallbackPort)
 }
 
 // McpAuthStart is what the app needs to open the browser: the sign-in page, its state, the
@@ -469,9 +479,11 @@ func (e *Engine) CancelMcpAuth(state string) {
 // mcpClientFor is the client to sign in with: the stored one when it still fits (same issuer;
 // a DCR client for this exact callback), else a new registration, else Switchboard's client
 // ID metadata document when the service offers one and no registration. A pre-registered or
-// user-given client whose issuer changed is an error, not reused. Nothing is stored here: the
-// client is saved with the tokens when the sign-in completes, so one that is abandoned never
-// replaces the client the current sign-in's refresh token belongs to.
+// user-given client whose issuer changed is an error, not reused; a stored CIMD client keeps
+// its fixed callback and is stamped again from the document's current address, which
+// SB_MCP_CLIENT_METADATA_URL may have moved. Nothing is stored here: the client is saved with
+// the tokens when the sign-in completes, so one that is abandoned never replaces the client
+// the current sign-in's refresh token belongs to.
 func (e *Engine) mcpClientFor(ctx context.Context, srv *store.McpServer, info *mcpAuthInfo, callback string) (*mcpClientReg, error) {
 	c := readClient(srv)
 	if c.ClientID != "" && c.Issuer != "" && c.Issuer != info.AS.Issuer {
@@ -485,6 +497,9 @@ func (e *Engine) mcpClientFor(ctx context.Context, srv *store.McpServer, info *m
 			return nil, errFixedCallbackPort()
 		}
 		c.Issuer, c.RedirectURI = info.AS.Issuer, callback
+		if c.How == "cimd" {
+			c.ClientID = mcpClientMetadataURL() // the document may have moved: stamp its current address
+		}
 		return &c, nil
 	}
 	if c.ClientID != "" && c.How == "dcr" && c.RedirectURI == callback {
@@ -549,11 +564,21 @@ var SwitchboardBrand = struct{ LogoURI, ClientURI string }{
 // client's details from it.
 const mcpDefaultClientMetadataURL = "https://switchboard.beyond-reality.studio/oauth/client-metadata.json"
 
+// mcpMetadataURLWarned: an unusable override is announced once, not at every sign-in.
+var mcpMetadataURLWarned sync.Once
+
 // mcpClientMetadataURL: the document's address, or SB_MCP_CLIENT_METADATA_URL for a plane
-// that serves its own copy (the copy's client_id must be its own address, exactly).
+// that serves its own copy (the copy's client_id must be its own address, exactly). An
+// override that is not a usable Client Identifier URL is announced loudly and the default
+// is used instead, so a typo cannot become a client ID the service refuses.
 func mcpClientMetadataURL() string {
 	if v := strings.TrimSpace(os.Getenv("SB_MCP_CLIENT_METADATA_URL")); v != "" {
-		return v
+		if u, err := url.Parse(v); err == nil && u.Scheme == "https" && u.Host != "" && u.Path != "" && u.Path != "/" && u.RawQuery == "" && u.Fragment == "" {
+			return v
+		}
+		mcpMetadataURLWarned.Do(func() {
+			log.Printf("!!! SB_MCP_CLIENT_METADATA_URL (%q) is not a usable address: it must be https, with a path to the document and without a query or fragment. The default document is used instead !!!", strings.TrimSpace(os.Getenv("SB_MCP_CLIENT_METADATA_URL")))
+		})
 	}
 	return mcpDefaultClientMetadataURL
 }
