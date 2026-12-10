@@ -222,6 +222,14 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
         })();
       }
       if (o.style !== undefined) op.style = oneOf(o.style, ["marker", "glow"], "style");
+      else if (shape === "highlight") {
+        // a marker's ink is multiplied: on a dark picture (a dark editor, night) it wouldn't show, a glow's does
+        const v = srcAt(p, c, r[0]);
+        if (v && v.kind === "video" && op.box) {
+          const m = await meanColor(v, toSource(c.pl, r[0]).point.t, op.box).catch(() => null);
+          if (m && 0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2] < 90) op.style = "glow";
+        }
+      }
       if (o.color !== undefined) op.color = colorOf(o.color);
       else if (!p.accent && shape !== "spotlight" && op.style !== "glow") {
         // the default yellow on a bright background (a white wall, a light app) doesn't read: red there

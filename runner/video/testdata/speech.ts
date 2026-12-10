@@ -45,11 +45,12 @@ const falseStarts = phs.filter((x) => x.flags.some((f) => f.startsWith("retake->
 out.falseStarts = falseStarts.map((x) => ({ id: x.id, text: x.text, anyKept: x.words.some((w) => keptAt((w.s + w.e) / 2)) }));
 const count = (re: RegExp) => phs.flatMap((x) => x.words).filter((w) => re.test(w.w) && keptAt((w.s + w.e) / 2)).length;
 out.keptTakes = { wanted: count(/^wanted/i), seamless: count(/^seamless/i) };
-// every other word plays, whole
+// every other word plays, whole (to within 50 ms at its ends: whisper's word times are no finer,
+// and a word it ends where the next begins often ends earlier in the sound)
 const dropped: string[] = [];
 for (const x of phs) {
   if (falseStarts.includes(x)) continue;
-  for (const w of x.words) if (!kept(w.s, w.e)) dropped.push(`${x.id} "${w.w}" ${w.s}–${w.e}`);
+  for (const w of x.words) if (!kept(Math.min(w.s + 0.05, (w.s + w.e) / 2), Math.max(w.e - 0.05, (w.s + w.e) / 2))) dropped.push(`${x.id} "${w.w}" ${w.s}–${w.e}`);
 }
 out.droppedWords = dropped;
 out.segs = pl.map((x) => [x.a, x.b]);

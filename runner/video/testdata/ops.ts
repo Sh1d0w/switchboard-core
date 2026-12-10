@@ -107,5 +107,13 @@ t("render4", await until({ action: "render", project: "c4", preset: "shorts" }))
 out.topRow = rgbAt(P().render!.file, 0.5, [0.1, 0.02, 0.8, 0.04]);
 out.dims4 = execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", P().render!.file]).toString().trim();
 out.d3 = d3;
+// a highlight on a dark picture glows (a multiplied marker wouldn't show there); on a light one it's a marker
+ff(["-f", "lavfi", "-i", "color=c=0x101418:s=640x360:r=30:d=3", "-f", "lavfi", "-i", "sine=f=300:d=3", "-vf", "drawbox=x=320:y=0:w=320:h=360:color=white:t=fill", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", path.join(work, "dk.mp4")]);
+t("new-dk", await video({ action: "new", project: "dk", sources: ["/work/dk.mp4"] }));
+t("hi-dk", await video({ action: "edit", project: "dk", ops: [
+  { op: "callout", shape: "highlight", box: [0.05, 0.4, 0.35, 0.08], from: 0.5, to: 2 },
+  { op: "callout", shape: "highlight", box: [0.6, 0.4, 0.35, 0.08], from: 0.5, to: 2 },
+] }));
+out.hiStyles = load("dk").ops.map((o: any) => o.style ?? "marker");
 console.log(JSON.stringify(out));
 process.exit(0);

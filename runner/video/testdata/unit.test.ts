@@ -204,6 +204,12 @@ test("parts: an op at 0:19 changes exactly one part's hash", async () => {
   assert.ok(k3.includes(k2[2]), "the last part was made again");
 });
 
+test("listen-back: the same word as two decodes spell it", async () => {
+  const { sameWord } = await import("../speech.ts");
+  for (const [x, y] of [["discussions", "discussion"], ["organizers", "organizer"], ["wikimedia", "wikimedia"], ["namaskar", "namaskaar"], ["shared", "share"]]) assert.ok(sameWord(x, y), `${x} ~ ${y}`);
+  for (const [x, y] of [["this", "that"], ["to", "too"], ["know", "now"], ["the", "they"], ["strategy", "strategic"], ["event", "evening"]]) assert.ok(!sameWord(x, y), `${x} !~ ${y}`);
+});
+
 test("highlighters: a marker's ink is multiplied onto the picture, a glow's screened, each from its own script", async () => {
   const p = proj(20);
   await applyOps(p, [

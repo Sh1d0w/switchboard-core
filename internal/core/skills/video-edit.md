@@ -50,7 +50,7 @@ decide, and say what you decided. If the user doesn't answer, the recommended op
 
 - **Start on the first real word, end after the last.** No dead air at either end.
 - **Speech:** pauses capped, not deleted (0.15–0.25 s inside a sentence, 0.30–0.45 s between
-  sentences, 0.6–1.0 s at a change of topic: `auto` does this and varies them); false starts and
+  sentences, 0.55–0.85 s at a change of topic: `auto` does this and varies them); false starts and
   earlier takes out (the last complete take wins); fillers out where there's a clear gap each side.
   Never cut meaning; never reorder what someone says so that it says something else.
 - **A talking head over a minute:** a hook from the strongest line in the first 5–15 s (`move` it
@@ -77,7 +77,8 @@ landed (3–20 characters read best). They impress when used with taste:
 - **One accent colour for the whole video** (`{"op":"style","accent":"#FFD400"}` or the brand's).
   Marks pick red by themselves on a bright background when no accent is set.
 - **Dark footage** (night, a dark editor or app): `"style":"glow"`, a white stroke (or `color`)
-  on a soft halo of its own colour. Keep one style for the whole video.
+  on a soft halo of its own colour. Keep one style for the whole video. A highlight is a real
+  marker's ink (dark words under it stay dark); on a dark picture it glows instead by itself.
 - **Mark the thing, not near it:** a circle's or a spotlight's `box` fitted to the thing (the
   loop goes a little outside it); an arrow's `tip` on the thing's edge (it stops just short) with
   room behind it for the shaft and the label.

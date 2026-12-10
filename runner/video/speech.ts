@@ -631,15 +631,18 @@ async function transcribeSource(p: Project, s: Source, prog: (pct: number, what:
         const off = Math.max(0, a - 0.4);
         const nw = again[i].words.map((x) => ({ ...x, s: round2(off + x.s), e: round2(off + x.e), relisten: 1 })).filter((x) => x.e > a - 0.35 && x.s < b + 0.1);
         if (!nw.length) continue;
-        // (compared, and replaced, over the stretch the new words cover: a decode can stop short of the window's end)
+        // (compared, and replaced, over the stretch the new words cover: a decode can stop short of the
+        // window's end, its last word then stretched to the end, so that word counts for at most 0.8 s)
+        const last = nw[nw.length - 1];
         const A = Math.max(a - 0.35, nw[0].s - 0.3);
-        const B = Math.min(b + 0.1, nw[nw.length - 1].e + 0.3);
+        const B = Math.min(b + 0.1, Math.min(last.e, last.s + 0.8) + 0.1);
         let lo = words.findIndex((w) => (w.s + w.e) / 2 > A);
         if (lo < 0) lo = words.length;
         let hi = lo;
         while (hi < words.length && (words[hi].s + words[hi].e) / 2 < B) hi++;
         const conf = nw.reduce((x, y) => x + (y.p ?? 0), 0) / nw.length;
         if (nw.length >= hi - lo + 2 && conf >= 0.4) {
+          last.e = Math.max(last.s + 0.05, Math.min(last.e, last.s + 0.8, hi < words.length ? words[hi].s : Infinity));
           words = ordered(spliceIn(words, lo, hi, fixWords(nw, sil)));
           relistened++;
         }
@@ -726,7 +729,7 @@ export async function doTranscript(args: any, isMail: () => Promise<boolean>): P
 
 const PAUSES = {
   // (inside a sentence, between sentences, at a change of topic: ranges, the value varies within)
-  clean: { in: [0.15, 0.25], sent: [0.3, 0.45], topic: [0.6, 1.0] },
+  clean: { in: [0.15, 0.25], sent: [0.3, 0.45], topic: [0.55, 0.85] },
   tight: { in: [0.1, 0.18], sent: [0.22, 0.32], topic: [0.45, 0.7] },
 } as const;
 
@@ -842,7 +845,8 @@ export function autoEdit(p: Project, goal: "clean" | "tight" | "as-is"): { lines
     }
     // the pause after each span: into the room tone up to the budget, never into the next word
     for (const m of out) {
-      const e = m.pause === Infinity ? m.hi : Math.min(m.e + Math.max(0, m.pause - 0.14), m.hi);
+      // (at least 0.1 s past the snapped end: a word's quiet last sound, an "s", sits under the line)
+      const e = m.pause === Infinity ? m.hi : Math.min(m.e + Math.max(0.1, m.pause - 0.14), m.hi);
       m.e = Math.max(m.s + 3 / p.fps, Math.min(e, s.dur));
       segs.push({ id: `k${segs.length + 1}`, src: s.id, a: round3(m.s), b: round3(m.e) });
     }
@@ -914,6 +918,19 @@ export async function doAuto(args: any, isMail: () => Promise<boolean>): Promise
 
 // ---------------------------------------------------------------- the listen-back check
 
+/** The same word as two decodes spell it: equal, an ending more or less ("discussion"/"discussions"), or one letter apart in a long word. */
+export function sameWord(a: string, b: string): boolean {
+  if (a === b) return true;
+  const n = Math.min(a.length, b.length);
+  if (n >= 4 && Math.abs(a.length - b.length) <= 2 && (a.startsWith(b) || b.startsWith(a))) return true;
+  if (n < 5 || Math.abs(a.length - b.length) > 1) return false;
+  // (one edit apart)
+  let i = 0;
+  while (i < n && a[i] === b[i]) i++;
+  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
+  return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+}
+
 /**
  * No clipped words: the render's sound transcribed again (small, with VAD) and compared with the
  * words the edit keeps. A kept stretch whose first or last word isn't heard is a clipped cut:
@@ -944,7 +961,7 @@ export async function listenBack(p: Project, pl: Placed[], file: string, tmp: st
     if (!prev || prev.b < seg.t0 - 1e-6 || !(prev.a >= seg.t0 - 1e-6)) edges.push({ w: w.w, t: w.a, at: "start" });
     if (!next || next.a >= seg.t1 - 1e-6) edges.push({ w: w.w, t: w.b, at: "end" });
   }
-  const near = (h: Heard, w: string, t: number, off = 0) => h.words.some((x) => norm(x.w) === norm(w) && Math.abs(off + (x.s + x.e) / 2 - t) < 1.2);
+  const near = (h: Heard, w: string, t: number, off = 0) => h.words.some((x) => sameWord(norm(x.w), norm(w)) && Math.abs(off + (x.s + x.e) / 2 - t) < 1.2);
   const missing = edges.filter((e) => norm(e.w).length > 0 && !near(heard, e.w, e.t));
   const confirmed: typeof missing = [];
   for (const m of missing.slice(0, 12)) {
