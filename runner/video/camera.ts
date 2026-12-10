@@ -196,15 +196,17 @@ export function windowAt(segs: CamSeg[], t: number): { scale: number; cx: number
   return { scale: 1 / q, cx, cy };
 }
 
-/** A window as a note keeps it, [scale, cx, cy], or null when it is the whole picture. */
-export const windowKey = (w: { scale: number; cx: number; cy: number }): number[] | null => (w.scale > 1.0005 ? [w.scale, w.cx, w.cy].map((x) => Math.round(x * 1e5) / 1e5) : null);
-/** A box [x, y, w, h] or a point [x, y] marked on the frame a window showed, on the picture (fractions of each). */
-export function toPicture(win: number[] | null | undefined, v: number[]): number[] {
-  if (!win) return v;
-  const [s, cx, cy] = win;
-  const out = [cx + (v[0] - 0.5) / s, cy + (v[1] - 0.5) / s, ...(v.length === 4 ? [v[2] / s, v[3] / s] : [])];
-  return out.map((x) => Math.round(x * 1e4) / 1e4);
+type Win = { scale: number; cx: number; cy: number };
+/** The crop alone at time t (a zoom's centre is given in it): its window on the picture. */
+export function cropAt(segs: CamSeg[], t: number): Win {
+  const c = segs.find((x) => t >= x.a - 1e-9 && t < x.b - 1e-9)?.crop;
+  return c ? { scale: Math.exp(c.L), cx: c.cx, cy: c.cy } : { scale: 1, cx: 0.5, cy: 0.5 };
 }
+/** A box [x, y, w, h] or a point [x, y] on the frame a window showed, on the picture (fractions of each). */
+export const toPicture = (w: Win, v: number[]): number[] => [w.cx + (v[0] - 0.5) / w.scale, w.cy + (v[1] - 0.5) / w.scale, ...(v.length === 4 ? [v[2] / w.scale, v[3] / w.scale] : [])].map(r4);
+/** The other way: a box or a point on the picture, on the frame a window shows. */
+export const fromPicture = (w: Win, v: number[]): number[] => [0.5 + (v[0] - w.cx) * w.scale, 0.5 + (v[1] - w.cy) * w.scale, ...(v.length === 4 ? [v[2] * w.scale, v[3] * w.scale] : [])].map(r4);
+const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
 
 const num = (x: number) => String(Math.round(x * 1e6) / 1e6);
 

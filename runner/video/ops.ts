@@ -6,11 +6,11 @@
 import { byPhrase, snapRange } from "./speech.ts";
 import path from "node:path";
 import { TEXT_LIMITS } from "./ass.ts";
-import { EASE_MIN, easeFor, toPicture, windowAt } from "./camera.ts";
+import { EASE_MIN, easeFor, windowAt } from "./camera.ts";
 import { cameraOf } from "./overlays.ts";
 import { clock, fail, round3, secs } from "./media.ts";
 import { duration, nextId, opRange, place, removeRange, splitAt, tidy, toSource, type Op, type Project, type Seg, type Source } from "./project.ts";
-import { anchor, boxOf, ctxOf, noteOn, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
+import { anchor, boxOf, ctxOf, pointOf, rangeOf, timeOf, type Ctx } from "./refs.ts";
 import { zoomCap } from "./render.ts";
 import { pictureOf, readSource } from "./ingest.ts";
 import { grayFrame, roomOf, windowOf } from "./room.ts";
@@ -177,9 +177,9 @@ async function applyOne(p: Project, name: string, o: any, out: Applied): Promise
       return insert(p, c, o, out);
     case "zoom": {
       const r = rangeOf(c, o, { for: 2 });
-      // (a note's mark made on a zoomed frame is on that frame: a zoom is on the picture)
-      const box = o.box !== undefined ? toPicture(noteOn(c, o.box), boxOf(c, o.box)) : null;
-      const pt = box ? [box[0] + box[2] / 2, box[1] + box[3] / 2] : o.point !== undefined ? toPicture(noteOn(c, o.point), pointOf(c, o.point)) : null;
+      // (a note's mark was made on the frame its version showed: a zoom is given in the crop, refs.ts)
+      const box = o.box !== undefined ? boxOf(c, o.box, "box", "crop") : null;
+      const pt = box ? [box[0] + box[2] / 2, box[1] + box[3] / 2] : o.point !== undefined ? pointOf(c, o.point, "point", "crop") : null;
       if (!pt) fail('give box (what to fill the frame with: [x, y, w, h], a note "N2" or a place) or point');
       const src = srcAt(p, c, r[0]);
       const cap = src && src.kind === "video" ? zoomCap(Math.min(src.w, src.h), Math.min(p.W, p.H)) : 1.3;
