@@ -100,7 +100,11 @@ t("small", await until({ action: "render", project: "c4", preset: "small", max_m
 out.smallSize = fs.statSync(P().render!.file).size;
 // 9:16, the window on the left third
 t("reframe", await video({ action: "edit", project: "c4", ops: [{ op: "reframe", aspect: "9:16", focus: [0.1, 0.2, 0.3, 0.6] }] }));
+out.reframed = { W: P().W, H: P().H, reframe: P().reframe };
 t("render4", await until({ action: "render", project: "c4", preset: "shorts" }));
+// the window is a crop on the left third, not the wide picture fitted over a blurred copy: the
+// top rows are the picture (testsrc2's colours), not a dimmed blur
+out.topRow = rgbAt(P().render!.file, 0.5, [0.1, 0.02, 0.8, 0.04]);
 out.dims4 = execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", P().render!.file]).toString().trim();
 out.d3 = d3;
 console.log(JSON.stringify(out));

@@ -156,7 +156,7 @@ export function callout(c: Callout, W: number, H: number, fps = 30): Ev[] {
     const R8 = Math.round;
     const hole = `m ${R8(cx)} ${R8(cy - bb)} b ${R8(cx - k * a)} ${R8(cy - bb)} ${R8(cx - a)} ${R8(cy - k * bb)} ${R8(cx - a)} ${R8(cy)} b ${R8(cx - a)} ${R8(cy + k * bb)} ${R8(cx - k * a)} ${R8(cy + bb)} ${R8(cx)} ${R8(cy + bb)} b ${R8(cx + k * a)} ${R8(cy + bb)} ${R8(cx + a)} ${R8(cy + k * bb)} ${R8(cx + a)} ${R8(cy)} b ${R8(cx + a)} ${R8(cy - k * bb)} ${R8(cx + k * a)} ${R8(cy - bb)} ${R8(cx)} ${R8(cy - bb)}`;
     const dur = Math.round((c.end - c.start) * 1000);
-    out.push({ layer: 9, start: c.start, end: c.end, style: "Shape", text: `{\\an7\\pos(0,0)\\fad(350,${Math.max(0, Math.min(350, dur - 360))})\\1c&H000000&\\1a\\1a&H58&H48&\\bord0\\shad0\\blur${Math.round(18 * m.unit)}\\p4}${outer} ${hole}{\\p0}` });
+    out.push({ layer: 9, start: c.start, end: c.end, style: "Shape", text: `{\\an7\\pos(0,0)\\fad(350,${Math.max(0, Math.min(350, dur - 360))})\\1c&H000000&\\1a&H60&\\bord0\\shad0\\blur${Math.round(18 * m.unit)}\\p4}${outer} ${hole}{\\p0}` });
     if (c.label) out.push(labelEv(c.label, b.x + b.w / 2, b.y + b.h * 1.2, W, H, c, "below"));
     return out;
   }

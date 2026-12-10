@@ -303,7 +303,8 @@ async function doEdit(args: Args): Promise<Result> {
   update(name, (q) => {
     mergeSources(work, q.sources);
     q.sources = work.sources;
-    for (const k of ["segs", "ops", "counters", "audio", "captions", "replace", "captionText", "accent", "rev"] as const) (q as any)[k] = (work as any)[k];
+    for (const k of EDITED) (q as any)[k] = (work as any)[k];
+    q.rev = work.rev;
   });
   if (res.ingest) startJob(name, "ingest", `ingest:${work.sources.map((s) => s.id).join(",")}`);
   const after = duration(place(work));
@@ -311,6 +312,9 @@ async function doEdit(args: Args): Promise<Result> {
     `${res.lines.join("\n")}\nDuration ${clock(before)} → ${clock(after)}.` + (res.warnings.length ? `\nWarnings:\n${res.warnings.map((w) => `- ${w}`).join("\n")}` : "") + "\nLook at the changed moments (look) before you render.",
   );
 }
+
+/** What an edit changes (and undo puts back): everything but the sources' state, the jobs' results and the rounds of notes. */
+const EDITED = ["segs", "ops", "counters", "audio", "captions", "replace", "captionText", "accent", "W", "H", "aspect", "reframe", "transform", "translations"] as const;
 
 function doUndo(args: Args): Result {
   const name = projectName(args.project);
@@ -323,7 +327,7 @@ function doUndo(args: Args): Result {
   const undone = h.slice(k).map((x) => x.what);
   update(name, (q) => {
     mergeSources(snap, q.sources);
-    for (const kk of ["segs", "ops", "counters", "audio", "captions", "replace", "captionText", "accent", "sources"] as const) (q as any)[kk] = (snap as any)[kk];
+    for (const kk of [...EDITED, "sources"] as const) (q as any)[kk] = (snap as any)[kk];
     q.rev++;
   });
   for (const x of h.slice(k)) fs.rmSync(x.file, { force: true });

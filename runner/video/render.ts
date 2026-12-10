@@ -258,6 +258,8 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
   // colour, then the punch-ins, then patches and pictures over the frame, then the drawn graphics
   const dur = part.n / F;
   const cl = (t: number) => Math.max(-1, Math.min(dur + 1, t)); // (times past the part's ends say the same: kept out of its hash)
+  // what takes the footage's place first (stabilized, repaired, frozen, a dissolve's outgoing clip)
+  for (const l of g.layers.filter((x) => x.inPlace && within(x.a, x.b))) layer(l);
   for (const s of g.shades.filter((x) => within(x.a, x.b))) step(`${s.eq}:enable='between(t,${num(cl(rel(s.a)))},${num(cl(rel(s.b)))})'`, `shade:${s.eq}:${cl(rel(s.a))}:${cl(rel(s.b))}`);
   const zs = g.zooms.filter((z) => within(z.a, z.b));
   if (zs.length) {
@@ -274,15 +276,19 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
     const cx = `(0.5${terms.map((x) => `+(${centre(x.z, "x")})*${x.e}`).join("")})`;
     const cy = `(0.5${terms.map((x) => `+(${centre(x.z, "y")})*${x.e}`).join("")})`;
     step(`scale=w='2*trunc(iw*${Z}/2)':h='2*trunc(ih*${Z}/2)':eval=frame:flags=bicubic,crop=${W}:${H}:x='clip(${cx}*iw-${W}/2,0,iw-${W})':y='clip(${cy}*ih-${H}/2,0,ih-${H})'`, `zoom:${JSON.stringify(zs.map((z) => [z.scale, z.cx, z.cy, z.ease, rel(z.a), rel(z.b), z.track ? centre(z, "x") + centre(z, "y") : ""]))}`);
-    // motion blur while a punch-in moves (three frames blended, only during its eases)
+    // motion blur while a punch-in moves fastest (the middle of each ease): a light blend of the
+    // frames each side, the current one weighted most, so it reads as a camera move, not a ghost.
+    // (tmix holds back the last frame: the stream gets two clones at its end, cut by -frames)
     const moving = zs.filter((z) => z.blur && z.ease > 0.05).map((z) => {
       const e = Math.min(z.ease, (z.b - z.a) / 2);
-      return `between(t,${num(rel(z.a))},${num(rel(z.a) + e)})+between(t,${num(rel(z.b) - e)},${num(rel(z.b))})`;
+      const A = rel(z.a);
+      const B = rel(z.b);
+      return `between(t,${num(A + 0.2 * e)},${num(A + 0.8 * e)})+between(t,${num(B - 0.8 * e)},${num(B - 0.2 * e)})`;
     });
-    if (moving.length) step(`tmix=frames=3:weights='1 2 1':enable='${moving.join("+")}'`, `zblur:${moving.join("+")}`);
+    if (moving.length) step(`tpad=stop=2:stop_mode=clone,tmix=frames=3:weights='1 4 1':enable='${moving.join("+")}'`, `zblur2:${moving.join("+")}`);
   }
   for (const pt of g.patches.filter((x) => within(x.a, x.b))) patch(pt);
-  for (const l of g.layers.filter((x) => within(x.a, x.b))) layer(l);
+  for (const l of g.layers.filter((x) => !x.inPlace && within(x.a, x.b))) layer(l);
   function patch(pt: Patch) {
     const x0 = even(pt.box[0] * W);
     const y0 = even(pt.box[1] * H);
@@ -337,7 +343,18 @@ export function compilePart(p: Project, part: Part, g: Graphics, W: number, H: n
     const push = l.push ? `,scale=w='2*trunc(iw*(1+0.035*(${k0}+n)/${pushN})/2)':h='2*trunc(ih*(1+0.035*(${k0}+n)/${pushN})/2)':eval=frame,crop=${bw}:${bh}` : "";
     let chain: string;
     const fadeOut = l.fadeOut ? `,tpad=stop_mode=clone:stop_duration=${num(dur + 0.2)},fade=t=out:st=0:d=${num(l.b - l.a)}:alpha=1` : "";
-    if (l.as === "cutaway") chain = `${fitChain(`[${idx}:v]`, `[la${k}]`, bw, bh, l.fit, (l.aspect ?? 16 / 9))};[la${k}]fps=${Fa}${push},format=yuva420p${alpha}${fadeOut}`;
+    if (l.inPlace) {
+      // turned and windowed as the footage is (the reframe's focus; a track is in the source's time, which this clip isn't)
+      const tf = p.transform ?? {};
+      const turn = (tf.rotate === 90 ? ",transpose=1" : tf.rotate === 270 ? ",transpose=2" : tf.rotate === 180 ? ",hflip,vflip" : "") + (tf.flip === "horizontal" ? ",hflip" : tf.flip === "vertical" ? ",vflip" : "");
+      const asp = tf.rotate === 90 || tf.rotate === 270 ? 1 / (l.aspect ?? 16 / 9) : (l.aspect ?? 16 / 9);
+      const rf = p.reframe;
+      const win = rf
+        ? `[lt${k}]scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H}:x='clip(${num(rf.focus[0])}*iw-${W}/2,0,iw-${W})':y='clip(${num(rf.focus[1])}*ih-${H}/2,0,ih-${H})',setsar=1[la${k}]`
+        : fitChain(`[lt${k}]`, `[la${k}]`, W, H, l.fit, asp);
+      chain = `[${idx}:v]fps=${Fa},format=yuv420p${turn}[lt${k}];${win};[la${k}]format=yuva420p${alpha}${fadeOut}`;
+      ids.push(`inplace:${turn}:${rf ? rf.focus.join(",") : ""}`);
+    } else if (l.as === "cutaway") chain = `${fitChain(`[${idx}:v]`, `[la${k}]`, bw, bh, l.fit, (l.aspect ?? 16 / 9))};[la${k}]fps=${Fa}${push},format=yuva420p${alpha}${fadeOut}`;
     else if (l.as === "pip") {
       // rounded corners (a mask made once per size) and a soft shadow, the picture filling its box
       const r = Math.round(Math.min(bw, bh) * 0.06);

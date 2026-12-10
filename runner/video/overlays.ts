@@ -25,6 +25,7 @@ export type Layer = {
   push: boolean;
   fadeOut?: boolean; // a dissolve's outgoing clip: fades out over its length
   aspect?: number; // its picture's width / height
+  inPlace?: boolean; // made from the footage itself (stabilized, repaired, frozen, a dissolve's outgoing clip): it takes the footage's place, under the colour, the punch-ins and the graphics, turned and reframed as the footage is
 };
 export type Shade = { id: string; a: number; b: number; eq: string };
 
@@ -84,6 +85,7 @@ export function build(p: Project, pl: Placed[], W: number, H: number): Graphics 
         g.layers.push({
           id: o.id, a, b, file: src.kind === "video" && src.ready && fs.existsSync(src.ready) ? src.ready : src.file, demux: src.kind === "video" && src.ready && fs.existsSync(src.ready) ? "mov" : src.demux, still: src.kind === "image", srcT: o.srcT ?? 0, as: o.as ?? "logo",
           box: o.box, fit: o.fit ?? "fit", opacity: o.opacity ?? 1, push: !!o.push, aspect: src.w / Math.max(1, src.h),
+          inPlace: ["repair", "stabilize", "freeze"].includes(o.made),
         });
         break;
       }
@@ -122,7 +124,7 @@ function transition(p: Project, pl: Placed[], o: Op, t: number, W: number, H: nu
   if (kind === "dissolve" && (!src || src.kind !== "video" || prev.hold || (prev.rate && prev.rate !== 1))) kind = "dip-black"; // (a card or a still before: a dip reads the same)
   if (kind === "dissolve") {
     const file = src!.ready && fs.existsSync(src!.ready) ? src!.ready : src!.file;
-    g.layers.push({ id: o.id, a: t, b: t + len, file, demux: src!.ready && fs.existsSync(src!.ready) ? "mov" : src!.demux, still: false, srcT: prev.b, as: "cutaway", box: [0, 0, 1, 1], fit: (prev.fit as Layer["fit"]) ?? "fill", opacity: 1, push: false, fadeOut: true, aspect: src!.w / Math.max(1, src!.h) });
+    g.layers.push({ id: o.id, a: t, b: t + len, file, demux: src!.ready && fs.existsSync(src!.ready) ? "mov" : src!.demux, still: false, srcT: prev.b, as: "cutaway", box: [0, 0, 1, 1], fit: (prev.fit as Layer["fit"]) ?? "fill", opacity: 1, push: false, fadeOut: true, aspect: src!.w / Math.max(1, src!.h), inPlace: true });
     return;
   }
   const col = kind === "dip-white" ? "&HFFFFFF&" : "&H000000&";
