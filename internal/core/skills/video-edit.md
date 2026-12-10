@@ -34,9 +34,11 @@ install anything. Notes the user added after `/video-edit` come first.
 
 ## 2. When to ask, and when not to
 
-Ask with `ask_user`, once, before editing, at most three questions in one go, each with 2–4
-options and one marked recommended, only when the answer changes the edit and you can't tell from
-the footage or the message:
+Ask with `ask_user` before editing, only when the answer changes the edit and you can't tell from
+the footage or the message. One call asks one question: give it 2–4 `options`, one marked
+`recommended`. Ask at most three, all in the same turn, then end your turn and wait: don't `auto`
+or `edit` on a guess while a question is open (looking, the transcript and a plan are fine
+meanwhile). Ask about:
 - where it will be shown, when the footage could go either way (wide or vertical; long or a short);
 - which of several takes or clips is the one they mean, when you can't tell;
 - words you can't verify: the spelling of a name, a brand, a title to put on screen;
@@ -44,7 +46,9 @@ the footage or the message:
 - music: only use music they sent; ask before leaving it out if they asked for "music".
 
 Don't ask about pauses, fillers, loudness, export settings, caption style or where a zoom goes:
-decide, and say what you decided. If the user doesn't answer, the recommended option is yours.
+decide, and say what you decided. When the user's next message doesn't answer a question (they
+say "just do it", or talk about something else), take your recommended option and say that you
+did. A brief that is clear needs no question at all: most are.
 
 ## 3. What "good" means when nobody told you
 
@@ -72,8 +76,12 @@ decide, and say what you decided. If the user doesn't answer, the recommended op
 Callouts are drawn on like a thick marker (about 1% of the frame's height, swelling mid-stroke and
 tapering at the ends, ragged edges, a thin soft dark edge so yellow reads on a busy picture):
 open loops that overshoot where they began, arrows that arc in and land a two-stroke head last,
-highlights swiped in two see-through passes. A `label` pops in at the stroke's end once it has
-landed (3–20 characters read best). They impress when used with taste:
+highlights swiped in two see-through passes. A `label` is a strip of tape in the mark's colour,
+tied to the stroke by a short line, popping in once the stroke has landed (3–20 characters read
+best). The tool looks at the frame when you add a mark: a circle, box or underline is fitted to
+what is really in its `box` and kept clear of the words beside it, a label and an arrow's tail go
+where the picture is plain, and nothing is drawn in the frame's outer 2%. They impress when used
+with taste:
 - **One accent colour for the whole video** (`{"op":"style","accent":"#FFD400"}` or the brand's).
   Marks pick red by themselves on a bright background when no accent is set.
 - **Dark footage** (night, a dark editor or app): `"style":"glow"`, a white stroke (or `color`)
@@ -82,6 +90,11 @@ landed (3–20 characters read best). They impress when used with taste:
 - **Mark the thing, not near it:** a circle's or a spotlight's `box` fitted to the thing (the
   loop goes a little outside it); an arrow's `tip` on the thing's edge (it stops just short) with
   room behind it for the shaft and the label.
+- **Tight places:** when a mark's result warns that there are only a few pixels between the thing
+  and what is next to it (dense text, a table), the line is drawn thin to pass. A `highlight` or
+  an `underline` reads better there than a circle; `look` at it and choose.
+- **A thing that moves:** `"follow": true` on a callout (or a zoom, a blur): it is tracked from
+  its `box` and the mark and its label move with it. The result says where it was lost, if it was.
 - **One stroke style:** the same shape for the same job (circle a thing, arrow to a place,
   underline words, highlight a line of text, spotlight to isolate one area).
 - **Time a callout to the words** about the thing: `"phrases":"P014"`, or `at` the word
@@ -102,16 +115,20 @@ landed (3–20 characters read best). They impress when used with taste:
 |---|---|
 | "zoom in there" | `zoom` with the note's or the thing's box, as long as the phrase about it lasts |
 | "circle / point at this" | `callout` `circle` or `arrow` (`tip`), 1.6 s or while the words are spoken |
+| "tick this / cross that out / group these lines" | `callout` `check`, `cross`, `bracket`, or `box` (a drawn frame round a thing) |
 | "highlight this line" | `callout` `highlight` (a translucent marker) or `underline` |
 | "focus on this" | `callout` `spotlight` (dims everything else around a soft ellipse fitted to the box) |
-| "add subtitles" | `captions` (`mode`, `style`) |
+| "add a title / a name tag / a big word" | `text` with `style`: `title` (centre, 2–3 s), `lower-third` (`text` the name, `sub` the role), `label`, `keyword` (one or two words, large), `end-card`; a card of its own between clips: `title-card` |
+| "cut the start / the end" | `trim` (`start`, `end`: the times the video should begin and stop) |
+| "add subtitles" | `captions` (`mode`: `burn`, `file`, `both`, `off`; `style`: `clean`, `bold`, `keywords`) |
+| "a caption where nobody speaks" | `caption-add` (`from`, `to`, `text`) |
 | "change the subtitle" | `caption-text` (`phrase`, `text`); a misheard name everywhere: `caption-replace` |
-| "subtitles in Spanish" | `caption-translate` with every phrase's line (you translate; the tool times them) |
+| "subtitles in Spanish" | `caption-translate` with `lang` (`"es"`) and `lines`: `[{"id":"P001","text":"…"}, …]`, every phrase's line (you translate; the tool times them) |
 | "remove this part" | `cut` (`from`/`to` or `phrases`: the edges snap to the sound) |
 | "make it shorter / a 30 s version" | `keep` the strongest phrases, in order, to the length asked |
 | "start with the best bit" | `move` it `before: "start"` |
-| "fix the glitch at 0:41" | `look` around it (`check` lists glitches), then `repair` (`interpolate`, `hold`, `drop`) |
-| "remove this thing" | say the limit (small and still only), offer `cover` (`patch`, `color`), `blur` or `crop`; do the best one |
+| "fix the glitch at 0:41" | `look` around it (`check` lists glitches), then `repair` over the bad frames (`from`/`to`, at most 0.5 s; `how`: `interpolate`, `hold`, `drop`) |
+| "remove this thing" | say the limit (small and still only), offer `cover` (`how`: `patch`, `color`), `blur` or `crop`; do the best one |
 | "blur the face / the plate" | `blur` with its box, `follow: true` when it moves |
 | "put this picture / clip here" | `insert` (`as`: `clip` pushes the rest later, `cutaway` covers the picture while the voice goes on, `pip`) |
 | "add my logo" | `image` (`pos`: `top-right` …, `size`) |
@@ -119,12 +136,12 @@ landed (3–20 characters read best). They impress when used with taste:
 | "speed this up" | `speed` (`rate`, or `ramp: [1, 4]`); speech only when asked |
 | "hold on that frame" | `freeze` (`sound`: `hold` pauses it, `continue` lets it run) |
 | "too dark / colours off" | `color` (`auto: true`, or `exposure`, `contrast`, `saturation`, `warmth`, `tint`; `match` another clip) |
-| "it's shaky" | `stabilize` (`light`, `medium`, `strong`; crops 4–8%) |
+| "it's shaky" | `stabilize` (`strength`: `light`, `medium`, `strong`; crops 4–8%; at most 10 minutes a call) |
 | "too quiet / noisy" | `audio` (`clean`, `denoise`, `loudness`); a cough: `volume` with `mute` |
 | "add this music" | `music` (`volume` dB under the speech, ducked while someone speaks) |
 | "I recorded the sound separately" | `new` with that file too, then `sync` (`source` that recording, `to` the clip) |
 | "add a voice-over" | `voice` (`file`, `at`; `replace: true` mutes the original under it) |
-| "smoother cut here" | `transition` at the cut: `dissolve`, `dip-black`, `dip-white` |
+| "smoother cut here" | `transition` `at` the cut, `kind`: `dissolve`, `dip-black`, `dip-white` |
 | "chapters" | `chapters` (`list` of `at`/`title`, or `auto: true`), then `export` `chapters` for the description |
 
 Times and places come from phrase ids and notes (`P012`, `P012.w3`, `"P012-P015"`, `N2`); a box is
@@ -132,7 +149,8 @@ Times and places come from phrase ids and notes (`P012`, `P012.w3`, `"P012-P015"
 `lower-third`). Don't type coordinates you can point at. Every lasting op takes `from`/`to` (or
 `at` + `for`) and gets an id (`c2`, `z1`): change one with `{"op":"set","id":"c2",…}`, drop it with
 `{"op":"remove","id":"c2"}`, move it with `{"op":"shift","id":"c2","by":0.3}`. `show` lists them;
-`undo` goes back a call.
+`undo` goes back a call. A crop, a colour change, footage put in, music, a voice-over and a
+transition aren't changed with `set`: `remove` it and add it again.
 
 Examples:
 ```json

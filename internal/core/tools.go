@@ -119,7 +119,7 @@ var allTools = []ToolDef{
 			"lines":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "new: the words the video says, short lines in order (a scene each)"},
 			"times":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "stills: the moments, in seconds or music times (\"drop\", \"bar 9\"); default: each scene and drop"},
 			"quality":  map[string]any{"type": "string", "enum": []string{"draft", "final"}, "description": "render: draft (half size, 15 fps: fast, for the timing) or final (default)"}}, "action")},
-	{"video", "Edit the user's videos: cut a talk or screen recording clean (pauses, false starts, retakes), add captions, zooms, hand-drawn callouts, titles and music, " +
+	{"video", "Edit the user's videos: cut a talk or screen recording clean (pauses, false starts, retakes), add captions, zooms (also following a moving thing), hand-drawn callouts, titles and music, put clips and pictures in, fix a glitch, blur a face, reframe to vertical, " +
 		"then render an MP4 and deliver it as a video artifact the user can review with notes. One project a video, changed only by named ops; times can be phrase ids or the user's notes. " +
 		"Load the skill \"video-edit\" first (switchboard_skill video-edit): it has the actions, the ops and how an editor works.",
 		obj(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"new", "probe", "transcript", "look", "notes", "auto", "edit", "show", "undo", "preview", "render", "check", "deliver", "export"}, "description": "What to do (the skill video-edit has each one's arguments)"},
@@ -134,11 +134,13 @@ var allTools = []ToolDef{
 			"box":      map[string]any{"description": "look: a box to draw (or zoom to, with zoom: true): [x, y, w, h] fractions, a note or a place"},
 			"zoom":     map[string]any{"type": "boolean", "description": "look: crop to the box to read small things"},
 			"every":    map[string]any{"type": "number", "description": "look: a frame every this many seconds"},
+			"n":        map[string]any{"type": "integer", "description": "look with from and to: how many frames of the stretch (default 8, at most 12)"},
+			"in":       str("preview: what its times are in: edit (default) or source"),
 			"title":    str("new and deliver: the video's title"),
 			"aspect":   str("new: source (default), 16:9, 9:16, 1:1 or 4:5"),
 			"goal":     str("auto: clean (default), tight or as-is"),
 			"captions": str("auto: also turn captions on in this style: clean, bold or keywords"),
-			"source":   str("transcript: only this source (A, B …)"),
+			"source":   str("transcript, preview: only this source (A, B …)"),
 			"again":    map[string]any{"type": "boolean", "description": "render: render again even when nothing changed"},
 			"find":     str("transcript: only the phrases with these words"),
 			"preset":   str("render: auto (default), youtube, shorts, square, portrait-4x5, small or master"),
