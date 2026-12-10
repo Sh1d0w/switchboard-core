@@ -121,8 +121,9 @@ For a browser sign-in, Switchboard registers itself with the service when the se
 that (dynamic client registration) and you gave no client ID. It sends its name, the callback
 address, and its logo and home page, so the service's sign-in or consent page can show them:
 `logo_uri` is the logo's public PNG
-(`https://raw.githubusercontent.com/Sh1d0w/switchboard-core/main/docs/images/logo.png`),
-`client_uri` is `https://github.com/Sh1d0w/switchboard-core`. A service that refuses them (its
+(`https://switchboard.beyond-reality.studio/logo.png`, served from the Switchboard website,
+the same place as the metadata document), `client_uri` is `https://github.com/Sh1d0w/switchboard-core`.
+A service that refuses them (its
 answer is `invalid_client_metadata`, or a refusal that names the logo or `client_uri`) is asked
 once more without them, so a service that checks the logo's address never stops the sign-in.
 

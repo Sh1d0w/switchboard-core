@@ -550,9 +550,11 @@ func (e *Engine) mcpClientFor(ctx context.Context, srv *store.McpServer, info *m
 
 // SwitchboardBrand is what Switchboard tells an authorization server about itself when it
 // registers (RFC 7591 logo_uri and client_uri), so a sign-in or consent page can show its
-// logo and link to it: the public PNG of the logo in the core repository and the repository.
+// logo and link to it: the logo's public PNG, served from the Switchboard website (the
+// switchboard-website repo, logo.png — the same address as the metadata document's logo_uri),
+// and the core repository.
 var SwitchboardBrand = struct{ LogoURI, ClientURI string }{
-	LogoURI:   "https://raw.githubusercontent.com/Sh1d0w/switchboard-core/main/docs/images/logo.png",
+	LogoURI:   "https://switchboard.beyond-reality.studio/logo.png",
 	ClientURI: "https://github.com/Sh1d0w/switchboard-core",
 }
 

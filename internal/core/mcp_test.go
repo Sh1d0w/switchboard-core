@@ -1572,10 +1572,9 @@ func TestMcpRegistrationSendsLogo(t *testing.T) {
 			}
 		}
 	}
-	if SwitchboardBrand.LogoURI != "https://raw.githubusercontent.com/Sh1d0w/switchboard-core/main/docs/images/logo.png" || SwitchboardBrand.ClientURI != "https://github.com/Sh1d0w/switchboard-core" {
+	if SwitchboardBrand.LogoURI != "https://switchboard.beyond-reality.studio/logo.png" || SwitchboardBrand.ClientURI != "https://github.com/Sh1d0w/switchboard-core" {
 		t.Errorf("brand: %+v", SwitchboardBrand)
 	}
-	if _, err := os.Stat("../../docs/images/logo.png"); err != nil {
-		t.Errorf("the logo_uri's file isn't in the repository: %v", err)
-	}
+	// (the logo's file lives in the switchboard-website repo, served at that address; the
+	// core repository keeps its own copy, embedded by docs/images/logo.go for the GitHub App)
 }
