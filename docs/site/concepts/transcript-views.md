@@ -97,6 +97,9 @@ gives all of it. Every message, yours and the agent's, has a copy button on hove
 | "Switched model" | The chat moved to another model, with a hand-off brief |
 | A dimmed bubble with "Queued" | You wrote while the agent works: it reads your message when its current step ends. **Send now** (or Ctrl+Enter as you send) stops that step so it reads it at once |
 | "Interrupted: the agent reads your message now" | You used Send now: the agent's step was stopped and your message starts its next turn |
+| "Your message reaches the agent when its command ends: …" | You used Send now while the agent ran a command (a build, a test run): the command goes on, and the agent reads your message with its result. **Interrupt anyway** stops it now |
+| "The model couldn't be reached (…). This chat waits for it…" | The chat's model was down: the chat shows "Waiting for the model" and carries on by itself when the model answers again (the server checks every 30 s at first, then up to every 5 min). Nothing to do; Stop ends the wait |
+| "Running bin/test · 2m 10s" under the transcript | The agent runs a command, for that long: a long build is working, not stuck. Its last output lines show under it when the agent streams them |
 
 <!-- source: Sh1d0w/switchboard:src/ContextGauge.qml; Sh1d0w/switchboard:src/ChatPane.qml; docs/STATUS.md "Context and compaction" -->
 

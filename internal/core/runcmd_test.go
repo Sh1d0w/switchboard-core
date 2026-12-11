@@ -112,7 +112,14 @@ func TestAFailedTurnShowsAndIsTold(t *testing.T) {
 	_, _ = e.st.InterjectMail(a.helper.ID, 20)
 	post("error", `{"message":"HTTP 500: boom"}`)
 	post("run_finished", `{"stop_reason":"error"}`)
-	if m := leadMail(); len(m) != 1 || !strings.Contains(m[0].Body, "boom") {
+	told := 0 // (the coordinator also has the user's message relayed: relayToCoordinator)
+	m = leadMail()
+	for _, x := range m {
+		if x.Kind == "system" && strings.Contains(x.Body, "failed") && strings.Contains(x.Body, "boom") {
+			told++
+		}
+	}
+	if told != 1 {
 		t.Fatalf("coordinator's mail after a failed user turn %v", m)
 	}
 

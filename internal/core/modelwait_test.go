@@ -44,7 +44,7 @@ func gatewayStep(t *testing.T, e *Engine, threadID string) int {
 	return rec.Code
 }
 
-func errorEvents(t *testing.T, e *Engine, threadID string) []map[string]any {
+func errorPayloads(t *testing.T, e *Engine, threadID string) []map[string]any {
 	t.Helper()
 	evs, err := e.st.RecentEvents(threadID, []string{"error"}, 50)
 	if err != nil {
@@ -57,18 +57,6 @@ func errorEvents(t *testing.T, e *Engine, threadID string) []map[string]any {
 		out = append(out, p)
 	}
 	return out
-}
-
-// waitUntil polls cond for up to two seconds.
-func waitUntil(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	for range 200 {
-		if cond() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting: %s", what)
 }
 
 // The 2026-12-10 outage: the model server stops, an agent's turn fails on it. The chat waits
@@ -99,7 +87,7 @@ func TestChatWaitsForItsModelAndCarriesOn(t *testing.T) {
 	if cur.Status != "error" {
 		t.Fatalf("status %q, want error", cur.Status)
 	}
-	errs := errorEvents(t, e, th.ID)
+	errs := errorPayloads(t, e, th.ID)
 	if len(errs) != 1 || errs[0]["kind"] != modelWaitKind {
 		t.Fatalf("error events %v", errs)
 	}
@@ -155,7 +143,7 @@ func TestChatWaitsForItsModelAndCarriesOn(t *testing.T) {
 	if !e.parkForModel(cur) {
 		t.Fatal("not parked again")
 	}
-	if errs := errorEvents(t, e, th.ID); len(errs) != 1 {
+	if errs := errorPayloads(t, e, th.ID); len(errs) != 1 {
 		t.Fatalf("a second error row: %v", errs)
 	}
 	down.Store(false)

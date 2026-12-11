@@ -394,7 +394,10 @@ func TestPreviewGoesWithItsDocument(t *testing.T) {
 	if err := e.PostUserMessage(other.ID, "c", store.Grant{}, []store.Attachment{{SHA: doc.SHA, Name: "c.docx"}}); err != nil {
 		t.Fatal(err)
 	}
-	waitPreviewEvent(t, e, other.ID, doc.SHA, store.PreviewReady)
+	// (made: not its event, which the message makes needless when the preview was ready before
+	// it was sent, and a fast render on a loaded machine can be: the CI flake of 2026-12-11)
+	waitPreview(t, e, doc.SHA, store.PreviewReady)
+	waitIdle(t, e)
 	if err := e.DeleteChat(other.ID); err != nil {
 		t.Fatal(err)
 	}
