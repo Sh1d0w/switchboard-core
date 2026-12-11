@@ -336,9 +336,6 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 
 ---
 
-## TRANS: transcript
-
-
 ### CHAT-018 · A chat waits for its model, and failed turns show
 
 - **Behaviour:** When a chat's model can't be reached (its server is down or restarting: the connection is refused or dropped, or the endpoint answers 502, 503 or 504) and the agent's turn fails on it, the chat waits for the model instead of stopping: it shows "Waiting for the model" (an unplug icon, muted, not red, and not under "Needs you"), the transcript says "The model couldn't be reached (…). This chat waits for it and carries on by itself when it answers again.", and the server asks the model's provider every 30 seconds at first, then less often (up to every 5 minutes), for as long as it waits. When the model answers, the agent is told to carry on from where it stopped and starts again by itself; nothing it was asked is lost. A chat that fails again right after (the server answers, its model isn't loaded yet) waits again, longer each time, without another line. Its coordinator isn't told the agent ended (it carries on by itself). Any other failed turn now shows as an error (red, under "Needs you" for a top-level chat), not as idle, and an agent's coordinator hears that its turn failed and why, also when the user had spoken in that turn. Why: on 2026-12-10 the local model server was down for three minutes; four chats failed with "model endpoint unreachable", went idle, and stayed so for six hours until the user asked how they were doing.
@@ -356,6 +353,8 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Desktop:** the activity line under the transcript.
 - **Android:** the activity line under the transcript.
 - **Parity:** Desktop ☐ · Android ☐ · swbctl n/a
+
+## TRANS: transcript
 
 ### TRANS-001 · Streaming answers
 
