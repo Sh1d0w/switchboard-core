@@ -34,7 +34,8 @@ at the end; the changes play at their own speed, and the empty screen between tw
 Pacing only holds what your flow shows: steps with no pause between them (three clicks in a row,
 nothing settling in between) are one change. `browser.ts` pauses 0.7 s after each action while
 recording and types at a readable speed; in your own scripts pause after each step (`sleep 0.7`)
-and longer between tests. `pace: false` records real time, when speed is the point.
+and longer between tests. `pace: false` records real time, when speed is the point: nothing is
+held or cut, and neither `browser.ts` nor Qt Test get the pacing pauses.
 
 Start what the app needs in the background first (its server, a database), and wait for it:
 

@@ -212,7 +212,7 @@ func TestRecordPace(t *testing.T) {
 	work := t.TempDir()
 	script := `
 import { execFileSync } from "node:child_process";
-import { activity, encodeFlow, pace, posterFor, probe } from "./record.ts";
+import { activity, encodeFlow, pace, posterFor, probe, qtDelays } from "./record.ts";
 const d = ` + "`" + work + "`" + `;
 const out = {};
 // 25 fps, 320×240: A 0.6 s, B 0.3 s (a quick change), the empty screen 0.5 s, C 0.6 s
@@ -241,6 +241,14 @@ const longBlank = [...Array(10).fill(f(0.5, 0)), ...Array(40).fill(f(0, 0)), f(0
 const lb = pace(longBlank, 10);
 out.longBlank = lb && { drop: lb.drop, cut: lb.cut, frames: lb.frames.length };
 out.empty = pace(Array(30).fill(f(0, 0)), 10);
+// a sparse page (little drawn, on its own background) for a second between two states is the app,
+// kept when the empty screen's shade is known; the same stretch in that shade is cut
+const g = (drawn, changed, mode) => ({ t: 0, drawn, changed, avg: 50, mode });
+const sparse = (mode) => [...Array(10).fill(g(0.5, 0, 50)), g(0.0001, 0.9, mode), ...Array(9).fill(g(0.0001, 0, mode)), g(0.5, 0.9, 50), ...Array(14).fill(g(0.5, 0, 50))];
+out.sparseCut = pace(sparse(254), 10, 0.7, 1.5, 242)?.cut ?? 0;
+out.rootCut = pace(sparse(242), 10, 0.7, 1.5, 242)?.cut ?? 0;
+// Qt Test's delays: for a paced recording only, and never over the command's own
+out.qt = [qtDelays("./t"), qtDelays("./t", false), qtDelays("QTEST_KEYEVENT_DELAY=5 ./t")].map((e) => Object.keys(e).length);
 // the poster: a video that opens on 1.2 s of black gets a picture of what comes after, not black
 execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x240:r=25:d=1.2,format=yuv420p",
   "-f", "lavfi", "-i", seg("white", 40, 1), "-filter_complex", "[0:v][1:v]concat=n=2:v=1[v]", "-map", "[v]",
@@ -249,6 +257,9 @@ const poster = posterFor(d + "/black-start.mp4", d + "/poster.jpg");
 const pp = poster && probe(poster);
 out.poster = { made: !!poster, kind: pp?.kind, w: pp?.width, drawn: poster ? (await activity(poster, 0))[0]?.drawn : 0 };
 out.noPoster = posterFor(d + "/poster.jpg", d + "/poster2.jpg"); // (a picture isn't a video)
+// a video whose name holds a pattern ffmpeg's image writer would number still gets its poster
+execFileSync("cp", [d + "/black-start.mp4", d + "/a%03d.mp4"]);
+out.patternPoster = !!posterFor(d + "/a%03d.mp4", d + "/a%03d.mp4.poster.jpg");
 console.log(JSON.stringify(out));
 `
 	cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script)
@@ -277,8 +288,12 @@ console.log(JSON.stringify(out));
 			Cut    int
 			Frames int
 		}
-		Empty  *json.RawMessage
-		Poster struct {
+		Empty         *json.RawMessage
+		SparseCut     int
+		RootCut       int
+		Qt            []int
+		PatternPoster bool
+		Poster        struct {
 			Made  bool
 			Kind  string
 			W     int
@@ -318,6 +333,15 @@ console.log(JSON.stringify(out));
 	}
 	if out.Empty != nil && string(*out.Empty) != "null" {
 		t.Errorf("an empty recording got a plan: %s", *out.Empty)
+	}
+	if out.SparseCut != 0 || out.RootCut != 1 {
+		t.Errorf("a sparse page of the app: %d cut (want 0); the empty screen: %d cut (want 1)", out.SparseCut, out.RootCut)
+	}
+	if len(out.Qt) != 3 || out.Qt[0] != 2 || out.Qt[1] != 0 || out.Qt[2] != 0 {
+		t.Errorf("Qt Test delays (paced, real time, the command's own): %v, want [2 0 0]", out.Qt)
+	}
+	if !out.PatternPoster {
+		t.Error("a video with %03d in its name got no poster")
 	}
 	if p := out.Poster; !p.Made || p.Kind != "image" || p.W != 320 || p.Drawn < 0.01 {
 		t.Errorf("poster of a video opening on black: %+v", p)

@@ -196,11 +196,13 @@ async function handle(msg: any) {
               if (pv) args.preview_pages = pv.pages;
               // a video's poster: the apps show it in the player before it plays (never fatal)
               if (/\.(mp4|webm|mov|mkv)$/i.test(real)) {
+                const tmp = path.join(process.env.SB_WORK_DIR || "/work", ".scratch", "recordings", ".look", path.basename(real) + ".poster.jpg");
                 try {
                   const { posterFor } = await import("./record.ts");
-                  const jpg = posterFor(real, path.join(process.env.SB_WORK_DIR || "/work", ".scratch", "recordings", ".look", path.basename(real) + ".poster.jpg"));
+                  const jpg = posterFor(real, tmp);
                   if (jpg) args.poster_sha = (await ctlPutFile(jpg, path.basename(real).replace(/\.[^.]+$/, "") + "-poster.jpg")).sha;
                 } catch {}
+                fs.rmSync(tmp, { force: true }); // (the server has it: nothing of it stays in the workspace)
               }
             }
           } catch (e: any) {

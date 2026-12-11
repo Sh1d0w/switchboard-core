@@ -24,8 +24,8 @@ export type OpenOptions = {
   width?: number; // the page's size (default: the recorded screen's, else 1280×800)
   height?: number;
   pointer?: boolean; // move the screen's pointer to each click, with a ring where it lands (default: only while recording)
-  slowMo?: number; // ms to pause after each action (default 700 while recording: the viewer sees each result; else 0)
-  typeDelay?: number; // ms between typed letters (default 90 while recording: readable; else 45)
+  slowMo?: number; // ms to pause after each action (default 700 while recording: the viewer sees each result; 350 in a recording in real time, pace: false; else 0)
+  typeDelay?: number; // ms between typed letters (default 90 while recording, paced: readable; else 45)
   dark?: boolean; // prefers-color-scheme: dark
   mobile?: boolean; // a phone: touch, and device scale 2 (width/height default 390×844)
   headless?: boolean; // headless even on a screen (a video's frames are rendered, not recorded)
@@ -37,7 +37,7 @@ export type OpenOptions = {
 
 type Target = string | { x: number; y: number };
 
-const SECTION_MS = 1500; // a page opened while recording stays this long before the next step (record.ts SECTION_HOLD)
+const SECTION_MS = 1500; // a page opened in a paced recording stays this long before the next step (record.ts SECTION_HOLD)
 
 const CHROMIUM = ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"].find((p) => fs.existsSync(p)) ?? "chromium";
 
@@ -136,13 +136,15 @@ export class Page {
   private pointer: boolean;
   private slowMo: number;
   private typeDelay: number;
-  constructor(cdp: CDP, proc: ChildProcess, dir: string, pointer: boolean, slowMo: number, typeDelay = 45) {
+  private sectionMs: number; // (0: not a paced recording, a new page gets the pause of any action)
+  constructor(cdp: CDP, proc: ChildProcess, dir: string, pointer: boolean, slowMo: number, typeDelay = 45, sectionMs = 0) {
     this.cdp = cdp;
     this.proc = proc;
     this.dir = dir;
     this.pointer = pointer;
     this.slowMo = slowMo;
     this.typeDelay = typeDelay;
+    this.sectionMs = sectionMs;
     cdp.on((method, p) => {
       if (method === "Runtime.exceptionThrown") this.errors.push("exception: " + (p.exceptionDetails?.exception?.description ?? p.exceptionDetails?.text ?? "?").split("\n")[0]);
       else if (method === "Runtime.consoleAPICalled" && p.type === "error")
@@ -162,9 +164,9 @@ export class Page {
     }
     await loaded;
     await this.settle();
-    // (a new page is a new section: it shows longer than a step's result, like the recorder's
-    // hold before the next window)
-    if (this.slowMo) await sleep(Math.max(this.slowMo, SECTION_MS));
+    // (a new page is a new section: in a paced recording it shows longer than a step's result,
+    // like the recorder's hold before the next window; never outside one, whatever slowMo is)
+    if (this.slowMo && this.sectionMs) await sleep(Math.max(this.slowMo, this.sectionMs));
   }
 
   /** Run JavaScript in the page and return its (JSON) value. A function is called with args. */
@@ -447,8 +449,10 @@ export async function open(url: string, opts: OpenOptions = {}): Promise<Page> {
   const width = opts.width ?? (opts.mobile ? 390 : screen?.width ?? 1280);
   const height = opts.height ?? (opts.mobile ? 844 : screen?.height ?? 800);
   const pointer = opts.pointer ?? recording;
-  const slowMo = opts.slowMo ?? (recording ? 700 : 0);
-  const typeDelay = opts.typeDelay ?? (recording ? 90 : 45);
+  // (switchboard_record with pace: false sets SB_RECORD_PACE=0: real time, the pauses as they were before pacing)
+  const paced = recording && process.env.SB_RECORD_PACE !== "0";
+  const slowMo = opts.slowMo ?? (paced ? 700 : recording ? 350 : 0);
+  const typeDelay = opts.typeDelay ?? (paced ? 90 : 45);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sb-browser-"));
   const args = [
     `--user-data-dir=${dir}`,
@@ -476,7 +480,7 @@ export async function open(url: string, opts: OpenOptions = {}): Promise<Page> {
   const proc = spawn(CHROMIUM, args, { stdio: ["ignore", "ignore", "pipe"], env: process.env });
   browsers.set(proc, dir);
   try {
-    return await start(proc, dir, url, opts, { width, height, pointer, slowMo, typeDelay });
+    return await start(proc, dir, url, opts, { width, height, pointer, slowMo, typeDelay, sectionMs: paced ? SECTION_MS : 0 });
   } catch (e) {
     killBrowser(proc); // (a page that didn't open: no browser left behind)
     throw e;
@@ -522,8 +526,8 @@ for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const)
     process.exit(128 + (sig === "SIGHUP" ? 1 : sig === "SIGINT" ? 2 : 15));
   });
 
-async function start(proc: ChildProcess, dir: string, url: string, opts: OpenOptions, o: { width: number; height: number; pointer: boolean; slowMo: number; typeDelay: number }): Promise<Page> {
-  const { width, height, pointer, slowMo, typeDelay } = o;
+async function start(proc: ChildProcess, dir: string, url: string, opts: OpenOptions, o: { width: number; height: number; pointer: boolean; slowMo: number; typeDelay: number; sectionMs: number }): Promise<Page> {
+  const { width, height, pointer, slowMo, typeDelay, sectionMs } = o;
   let stderr = "";
   proc.stderr!.on("data", (d) => (stderr = (stderr + d).slice(-4000)));
   // the port Chromium chose, in its profile
@@ -543,7 +547,7 @@ async function start(proc: ChildProcess, dir: string, url: string, opts: OpenOpt
   const tab = targets.find((t) => t.type === "page");
   if (!tab) throw new Error("Chromium has no page open");
   const cdp = await CDP.connect(tab.webSocketDebuggerUrl);
-  const page = new Page(cdp, proc, dir, pointer, slowMo, typeDelay);
+  const page = new Page(cdp, proc, dir, pointer, slowMo, typeDelay, sectionMs);
   await cdp.send("Page.enable");
   await cdp.send("Runtime.enable");
   await cdp.send("Log.enable");

@@ -235,7 +235,8 @@ export function posterFor(file: string, out: string): string | null {
   const scale = p.width >= p.height ? `min(${POSTER_SIDE}\\,iw):-2` : `-2:min(${POSTER_SIDE}\\,ih)`;
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.rmSync(out, { force: true });
-  const enc = run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-ss", at.toFixed(3), "-i", file, "-frames:v", "1", "-vf", `scale=${scale}`, "-q:v", "4", out]);
+  const enc = run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-ss", at.toFixed(3), "-i", file, "-frames:v", "1", "-update", "1", "-vf", `scale=${scale}`, "-q:v", "4", out]);
+  // (-update: one picture under this very name, whatever it holds: a % in a video's name isn't a sequence's pattern)
   return enc.code === 0 && fs.existsSync(out) && fs.statSync(out).size > 0 ? out : null;
 }
 
@@ -338,11 +339,15 @@ export type PacePlan = {
   from: number; // s: the video before pacing
 };
 
-/** pace plans a paced video from a recording's frames (null: nothing to change, or nothing drawn). */
-export function pace(frames: Frame[], fps: number, step = STEP_HOLD, section = SECTION_HOLD): PacePlan | null {
+/**
+ * pace plans a paced video from a recording's frames (null: nothing to change, or nothing drawn).
+ * empty: the empty screen's shade (a frame's mode) when it is known: a frame with little drawn on
+ * another background is the app (a sparse page, a splash), kept, as encodeFlow's trim keeps it.
+ */
+export function pace(frames: Frame[], fps: number, step = STEP_HOLD, section = SECTION_HOLD, empty?: number): PacePlan | null {
   const n = frames.length;
   if (n < fps / 2 || fps <= 0) return null;
-  const blank = (f: Frame) => f.drawn < DRAWN;
+  const blank = (f: Frame) => f.drawn < DRAWN && (empty === undefined || Math.abs(f.mode - empty) < 4);
   if (frames.every(blank)) return null; // (an empty recording stays as it is: the look says so)
   // the empty stretches: cut out, or (a long one, which may be the point) cut to BLANK_KEEP
   const drop: [number, number][] = [];
@@ -450,7 +455,9 @@ export function encodeFlow(raw: string, out: string, frames: Frame[], fps: numbe
   const trimmed = first >= 0 && last - first >= fps / 2;
   const trim = trimmed ? `trim=start_frame=${first}:end_frame=${last + 1},setpts=PTS-STARTPTS,` : "";
   const kept = trimmed ? frames.slice(first, last + 1).map((f, i) => ({ ...f, t: i / fps })) : frames;
-  let plan = paced ? pace(kept, fps) : null;
+  // (the empty screen's shade: the capture's first frame, when nothing is drawn on it yet)
+  const empty = frames.length > 0 && frames[0].drawn < DRAWN ? frames[0].mode : undefined;
+  let plan = paced ? pace(kept, fps, STEP_HOLD, SECTION_HOLD, empty) : null;
   if (plan && paceFilter(plan, fps).length > 100_000) plan = null; // (a screen flickering for minutes: an argument's at most 128 KB)
   const enc = run(
     "nice",
@@ -487,7 +494,9 @@ type Args = { command?: unknown; name?: unknown; size?: unknown; fps?: unknown; 
 // Qt 6 waits these before each event sent to a widget (keys) and each mouse event of a QML
 // TestCase; to a QWindow (QTest::mouseClick(&view…) on a QQuickView) it only spaces the
 // events' timestamps: a test like that pauses itself while SB_RECORDING is set.
-function qtDelays(command: string): Record<string, string> {
+// Only for a paced recording: real time (pace: false) is the flow at its own speed.
+export function qtDelays(command: string, paced = true): Record<string, string> {
+  if (!paced) return {};
   const set = (k: string) => !!process.env[k] || new RegExp(`\\b${k}=`).test(command);
   if (["QTEST_EVENT_DELAY", "QTEST_MOUSEEVENT_DELAY", "QTEST_KEYEVENT_DELAY"].some(set)) return {};
   return { QTEST_MOUSEEVENT_DELAY: "300", QTEST_KEYEVENT_DELAY: "40" };
@@ -641,7 +650,8 @@ export async function record(a: Args, isMail: () => Promise<boolean> = async () 
       env: {
         ...process.env, DISPLAY: disp, SB_RECORD_SIZE: `${w}x${h}`, SB_RECORDING: "1",
         QT_QPA_PLATFORM: "xcb", GDK_BACKEND: "x11", SDL_VIDEODRIVER: "x11", ELECTRON_OZONE_PLATFORM_HINT: "x11", WAYLAND_DISPLAY: "",
-        ...qtDelays(command),
+        ...qtDelays(command, a.pace !== false),
+        ...(a.pace === false ? { SB_RECORD_PACE: "0" } : {}), // (browser.ts: no pacing pauses either)
       },
     }));
     fs.closeSync(logFd);
