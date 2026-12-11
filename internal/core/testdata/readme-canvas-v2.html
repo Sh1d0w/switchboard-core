@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-TS6bdau2g3nmlis/ok5Ea+aqC5OboOygZliY16AIvKM='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-d0FKvjlimp8sEtm61bOyFiU73GwBydkf50s6CiMTI/I='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="switchboard-theme" content="app">
@@ -599,17 +599,21 @@
   // page's background (html's, else body's) is the window's, painted under all of it and not on
   // the element it was set on (a browser's "propagation": a design's body background filled the
   // window in its flat preview, and only body's own box in the canvas, the rest white), over
-  // the window's own colour in the page's colour scheme. What it sets on the page's own
-  // elements is a sheet's (the canvas's layer), not a style="" of theirs. Every artboard is
-  // read, then every one written: one pass of style and layout for the canvas, not one an
-  // artboard (so fitFrames too).
+  // the window's own colour in the page's colour scheme; and so is its overflow (html's, else
+  // body's: body { overflow-x: hidden } makes the window clip, and body stays a plain box whose
+  // margins collapse and whose longer content shows; here body itself scrolled). What it sets
+  // on the page's own elements is a sheet's (the canvas's layer), not a style="" of theirs.
+  // Every artboard is read, then every one written: one pass of style and layout for the
+  // canvas, not one an artboard (so fitFrames too).
   var SVG_LEN = ['width', 'height', 'font-size', 'stroke-width'], SVG_UNIT = ['rem', 'vw', 'vh', 'vmin', 'vmax'];
   var svgLenSel = SVG_LEN.map(function (a) { return SVG_UNIT.map(function (u) { return '[' + a + '$="' + u + '" i]'; }).join(','); }).join(',');
   function startPages(list) {
     var got = list.map(function (b) {
       var hs = getComputedStyle(b.page), bs = getComputedStyle(b.pageBody), from = painted(hs) ? hs : painted(bs) ? bs : null;
+      var open = function (cs) { return cs.overflowX === 'visible' && cs.overflowY === 'visible'; };
       return {
         rem: hs.fontSize, dark: /dark/.test(hs.colorScheme), from: !from ? '' : from === hs ? 'sb-html' : 'sb-body',
+        over: !open(hs) ? 'sb-html' : !open(bs) ? 'sb-body' : '',
         bg: from && { color: from.backgroundColor, image: from.backgroundImage, repeat: from.backgroundRepeat, position: from.backgroundPosition,
           size: from.backgroundSize, blend: from.backgroundBlendMode, origin: from.backgroundOrigin, fixed: /fixed/.test(from.backgroundAttachment) }
       };
@@ -617,7 +621,8 @@
     list.forEach(function (b, i) {
       var g = got[i], f = b.frame.style, sr = b.el.shadowRoot;
       b.rem = parseFloat(g.rem) || 16;
-      b.own = sheet('@layer sb-ua{sb-html{--sb-rem:' + b.rem + 'px}' + (g.from ? g.from + '{background:none!important}' : '') + '}');
+      b.own = sheet('@layer sb-ua{sb-html{--sb-rem:' + b.rem + 'px}' + (g.from ? g.from + '{background:none!important}' : '') +
+        (g.over ? g.over + '{overflow:visible!important}' : '') + '}');
       if (b.own) sr.adoptedStyleSheets = sr.adoptedStyleSheets.concat([b.own]);
       // (the window's own colour is under the page's background, as under a page's: one that
       // doesn't cover it, a picture alone or a colour one sees through, shows it, not the canvas)
@@ -700,7 +705,9 @@
     var sr = ab.attachShadow({ mode: 'open' });
     var w = Math.max(240, Math.min(3840, parseInt(ab.getAttribute('data-width'), 10) || 1440));
     var own = [];
-    Array.prototype.forEach.call(ab.querySelectorAll('style'), function (st) { own.push(st.textContent); st.parentNode.removeChild(st); });
+    // (its own <style>s are read into its sheet and left where they are, empty: on the page
+    // they are elements among the others, and section > * + * counts them)
+    Array.prototype.forEach.call(ab.querySelectorAll('style'), function (st) { own.push(st.textContent); st.textContent = ''; });
     var ownSheet = own.length ? sheet(shadowCSS(own.join('\n'))) : null;
     var dark = (ab.getAttribute('data-theme') || '').toLowerCase() === 'dark';
     sr.adoptedStyleSheets = [rootSheet, dark ? rootDarkSheet : null, designSheet, ownSheet, baseSheet].filter(Boolean);
@@ -1281,7 +1288,9 @@
     for (var i = 0; i < rs.length; i++) if (rs[i].indexOf('--sb-') === 0) vars += rs[i] + ':' + rs.getPropertyValue(rs[i]) + ';';
     // (the wrapper is an element of its own name with no class or style, as the frame is in the
     // canvas: a design's div {…} or [style] {…} isn't for it, and no rule of the design's moves it)
-    css = hoisted + '\n' + css + '\n@layer sb-ua{sb-host{all:initial!important;display:block!important}}sb-host{' + vars + '}' +
+    // (nor the picture's own root: a design's :first-child { margin-top: … } is its <svg>'s too)
+    css = hoisted + '\n' + css + '\n@layer sb-ua{sb-host{all:initial!important;display:block!important}' +
+      ':root,:root>foreignObject{margin:0!important;padding:0!important;border:0!important}}sb-host{' + vars + '}' +
       'sb-host .sb-frame{box-shadow:none;border-radius:0;overflow:hidden}';
     var clone = xmlSafe(b.frame.cloneNode(true));
     var labs = clone.querySelector(':scope > .sb-labs');
