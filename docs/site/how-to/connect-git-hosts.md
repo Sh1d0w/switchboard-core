@@ -176,8 +176,8 @@ curl -s -H 'Content-Type: application/json' \
 
 ## Use it in a project
 
-In **Project settings → General → Repositories → Add repository**, choose **From GitHub** or **From
-GitLab** and search. Switchboard clones the repository on the control plane (a read-only
+In **Project settings → General → Repositories → Add repository**, pick a connected account — or
+**Add from URL** — and search. Switchboard clones the repository on the control plane (a read-only
 **upstream** copy, refreshed before every turn at most once a minute) and hands each chat its
 own copy.
 

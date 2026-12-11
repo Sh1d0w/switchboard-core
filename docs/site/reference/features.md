@@ -1371,8 +1371,8 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Behaviour:** A repository URL may be a local path (plain or `file://`) inside a local folder, symlinks resolved and no `..`; or `https://`, `ssh://` or `user@host:path` (no `#`, `?`, `%` or `\`) on a public host (no loopback, private, link-local, CGNAT/tailnet or reserved address, no `.local`/`.internal`-style, single-label or numeric name) or on a private git host. Anything else is refused. Clones, fetches and pushes check again, resolve the host and pin git to the checked address, allow only the `https` and `ssh` protocols (`file` only for an allowed local path), follow no redirects, fetch no submodules, and never use the server user's SSH agent or keys, SSH or git config, credential helpers or `.netrc`: authenticated access is only through a connection, whose token goes to its own host.
 - **Acceptance:** saving a project with a refused URL shows the server's error naming the repository and the reason (ending with what to do when a folder or host would allow it); a public `https://` URL and a local path inside a folder are accepted; an `ssh://` URL that needs a key fails to clone with a message saying keys aren't used.
 - **API / events / tools:** API: `POST /projects`, `PATCH /projects/{id}` (errors), `GET`/`PUT /settings/repositories`; events: `warning` (a fetch that failed).
-- **Desktop:** Project settings → General → Add repository → Git URL (the hint says what's accepted).
-- **Parity:** Desktop ✅ · Android ☐ (the Git URL hint) · swbctl ✅
+- **Desktop:** Project settings → General → Add repository → Add from URL (the hint says what's accepted).
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅
 
 ### GIT-012 · A new agent's checkout is local and quick
 
