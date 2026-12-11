@@ -29,8 +29,11 @@ const fail = (id: unknown, code: number, message: string) => send({ jsonrpc: "2.
 const MAX_IMAGE = 50 * 1024 * 1024; // (upload_image: base64 in the call; attach streams, and the server says its limit)
 
 function attachable(p: string, max = Infinity): string {
-  const real = fs.realpathSync(path.resolve("/work", p));
-  if (real !== "/work" && !real.startsWith("/work/")) throw new Error("attach only works for files under /work");
+  // (the agent's paths say /work; tests point the workspace elsewhere with SB_WORK_DIR)
+  const root = fs.realpathSync(process.env.SB_WORK_DIR || "/work");
+  const asked = path.resolve("/work", p);
+  const real = fs.realpathSync(asked === "/work" || asked.startsWith("/work/") ? path.join(root, asked.slice("/work".length)) : asked);
+  if (real !== root && !real.startsWith(root + "/")) throw new Error("attach only works for files under /work");
   const st = fs.statSync(real);
   if (!st.isFile()) throw new Error(`${p} is not a file`);
   if (st.size > max) throw new Error("file too large (max 50 MB)");
@@ -195,7 +198,7 @@ async function handle(msg: any) {
               if (/\.(mp4|webm|mov|mkv)$/i.test(real)) {
                 try {
                   const { posterFor } = await import("./record.ts");
-                  const jpg = posterFor(real, path.join("/work/.scratch/recordings/.look", path.basename(real) + ".poster.jpg"));
+                  const jpg = posterFor(real, path.join(process.env.SB_WORK_DIR || "/work", ".scratch", "recordings", ".look", path.basename(real) + ".poster.jpg"));
                   if (jpg) args.poster_sha = (await ctlPutFile(jpg, path.basename(real).replace(/\.[^.]+$/, "") + "-poster.jpg")).sha;
                 } catch {}
               }

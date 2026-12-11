@@ -2,7 +2,11 @@ package runner
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"image/jpeg"
 	"io"
 	"net"
 	"net/http"
@@ -10,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -142,5 +147,166 @@ func TestMCPDesignKitAndFile(t *testing.T) {
 	}
 	if text, isErr := call(6, "artifact_create", map[string]any{"title": "x", "kind": "html", "file": "/work/.scratch/pipe.html"}); !isErr || !strings.Contains(text, "isn't a file") {
 		t.Fatalf("a pipe: %v %s", isErr, text)
+	}
+}
+
+// attach on a video (one that didn't come from record: it opens on black) streams the video and
+// a poster of its first frame that shows something to the server (PUT /blob), and names the
+// poster's blob with the call (poster_sha); a picture gets none, and a poster_sha the agent
+// passes itself never reaches the server.
+func TestMCPAttachVideoPoster(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed (it is in the chat image)", tool)
+		}
+	}
+	dir := t.TempDir()
+	sock, work := filepath.Join(dir, "sock"), filepath.Join(dir, "work")
+	for _, d := range []string{sock, filepath.Join(work, ".scratch")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vid := filepath.Join(work, ".scratch", "flow.mp4")
+	if b, err := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=320x240:r=25:d=1",
+		"-f", "lavfi", "-i", "testsrc=s=320x240:r=25:d=1.5", "-filter_complex", "[0][1]concat=n=2:v=1",
+		"-pix_fmt", "yuv420p", "-c:v", "libx264", vid).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v %s", err, b)
+	}
+	pic := filepath.Join(work, ".scratch", "shot.png")
+	if b, err := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=320x240", "-frames:v", "1", pic).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v %s", err, b)
+	}
+
+	// the chat's control socket: the blobs it stored by sha, and the tool calls it got
+	type stored struct {
+		name string
+		data []byte
+	}
+	var mu sync.Mutex
+	blobs := map[string]stored{}
+	got := make(chan map[string]any, 8)
+	ln, err := net.Listen("unix", filepath.Join(sock, "ctl.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/blob"):
+			b, _ := io.ReadAll(r.Body)
+			sum := sha256.Sum256(b)
+			sha := hex.EncodeToString(sum[:])
+			mu.Lock()
+			blobs[sha] = stored{r.URL.Query().Get("name"), b}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"sha": sha, "size": len(b), "name": r.URL.Query().Get("name"), "mime": http.DetectContentType(b)})
+		case r.URL.Path == "/tool":
+			var body map[string]any
+			b, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(b, &body)
+			got <- body
+			_, _ = w.Write([]byte(`{"text":"Shown to the user."}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", "mcp.ts")
+	cmd.Env = append(os.Environ(), "SB_SOCK_DIR="+sock, "SB_WORK_DIR="+work)
+	in, _ := cmd.StdinPipe()
+	out, _ := cmd.StdoutPipe()
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = in.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	lines := bufio.NewScanner(out)
+	lines.Buffer(make([]byte, 1<<20), 64<<20)
+	id := 0
+	// attach until it goes to the server (the first call of an unseen file is the look at it)
+	attach := func(path string, extra map[string]any) map[string]any {
+		t.Helper()
+		last := ""
+		for try := 0; try < 3; try++ {
+			id++
+			args := map[string]any{"path": path, "caption": "c"}
+			for k, v := range extra {
+				args[k] = v
+			}
+			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": map[string]any{"name": "attach", "arguments": args}})
+			_, _ = in.Write(append(b, '\n'))
+			done := make(chan bool, 1)
+			go func() { done <- lines.Scan() }()
+			select {
+			case ok := <-done:
+				if !ok {
+					t.Fatalf("attach %s: no answer", path)
+				}
+			case <-time.After(60 * time.Second):
+				t.Fatalf("attach %s: no answer in 60 s", path)
+			}
+			select {
+			case body := <-got:
+				a, _ := body["args"].(map[string]any)
+				return a
+			default: // (the look: attach again)
+				last = lines.Text()
+			}
+		}
+		t.Fatalf("attach %s never reached the server: %.600s", path, last)
+		return nil
+	}
+
+	args := attach("/work/.scratch/flow.mp4", map[string]any{"poster_sha": strings.Repeat("f", 64)})
+	vsha, _ := args["sha"].(string)
+	psha, _ := args["poster_sha"].(string)
+	mu.Lock()
+	v, p := blobs[vsha], blobs[psha]
+	mu.Unlock()
+	if v.name != "flow.mp4" || len(v.data) == 0 {
+		t.Fatalf("the video wasn't streamed: %v", args)
+	}
+	if psha == "" || psha == strings.Repeat("f", 64) || p.name != "flow-poster.jpg" || http.DetectContentType(p.data) != "image/jpeg" {
+		t.Fatalf("no poster of its own: %v (stored as %q, %d bytes)", args, p.name, len(p.data))
+	}
+	// the poster is a frame that shows something: not the black second it opens on
+	img, err := jpeg.Decode(bytes.NewReader(p.data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bright int
+	bnds := img.Bounds()
+	for y := bnds.Min.Y; y < bnds.Max.Y; y += 4 {
+		for x := bnds.Min.X; x < bnds.Max.X; x += 4 {
+			if r, g, b, _ := img.At(x, y).RGBA(); r+g+b > 3*0x4000 {
+				bright++
+			}
+		}
+	}
+	if bnds.Dx() != 320 || bright < 100 {
+		t.Fatalf("the poster is %dx%d with %d bright samples: black, not the first drawn frame", bnds.Dx(), bnds.Dy(), bright)
+	}
+	// a picture: no poster, and the agent's own poster_sha doesn't go through
+	if args := attach("/work/.scratch/shot.png", map[string]any{"poster_sha": strings.Repeat("e", 64)}); args["poster_sha"] != nil || args["sha"] == nil {
+		t.Fatalf("a picture went with %v", args)
+	}
+	// a file outside the workspace is refused in the container (absolute, relative, by a link)
+	_ = os.Symlink("/etc/hostname", filepath.Join(work, ".scratch", "out.png"))
+	for _, p := range []string{"/etc/hostname", "../../etc/hostname", "/work/../etc/hostname", "/work/.scratch/out.png"} {
+		id++
+		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": map[string]any{"name": "attach", "arguments": map[string]any{"path": p}}})
+		_, _ = in.Write(append(b, '\n'))
+		if !lines.Scan() || !strings.Contains(lines.Text(), `"isError":true`) {
+			t.Fatalf("attach %s wasn't refused: %s", p, lines.Text())
+		}
+	}
+	if len(got) != 0 {
+		t.Fatal("a file outside the workspace reached the server")
 	}
 }
