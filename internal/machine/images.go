@@ -164,24 +164,41 @@ func (a *Agent) pullImage(ctx context.Context, p *core.ImagePull) (ref string, p
 	if _, err := core.Docker(ctx, "image", "inspect", "--format", "{{.Id}}", ref); err != nil {
 		pulled = true
 		start := time.Now()
-		cmd := exec.CommandContext(ctx, "docker", "pull", ref) // (its plain output: layer by layer, for a start's progress)
-		cmd.Env = a.reg.env
-		pr, pw := io.Pipe()
-		cmd.Stdout, cmd.Stderr = pw, pw
+		// One download at a time on a machine, whatever the image: a project's image is built
+		// on the base image, so two pulls at once fetch the same layers, and Docker's containerd
+		// image store (a new install's default) fails one of them ("failed commit on ref …:
+		// rename … no such file or directory"). The line is the bandwidth's anyway.
+		pl := a.lock("pull")
+		pl.Lock()
+		defer pl.Unlock()
 		prog := progressOf(ctx)
 		l := &layerCount{}
 		if prog != nil {
 			l = &prog.layers // (one count for the start's downloads)
 		}
-		prog.report(core.PhasePulling, len(l.done), len(l.seen))
-		out := make(chan string, 1)
-		go func() {
-			out <- pullLayers(pr, l, func(done, total int) { prog.report(core.PhasePulling, done, total) })
-		}()
-		err := cmd.Run()
-		pw.Close()
-		last := <-out
-		if err != nil {
+		var last string
+		for attempt := 0; ; attempt++ {
+			cmd := exec.CommandContext(ctx, "docker", "pull", ref) // (its plain output: layer by layer, for a start's progress)
+			cmd.Env = a.reg.env
+			pr, pw := io.Pipe()
+			cmd.Stdout, cmd.Stderr = pw, pw
+			prog.report(core.PhasePulling, len(l.done), len(l.seen))
+			out := make(chan string, 1)
+			go func() {
+				out <- pullLayers(pr, l, func(done, total int) { prog.report(core.PhasePulling, done, total) })
+			}()
+			err := cmd.Run()
+			pw.Close()
+			last = <-out
+			if err == nil {
+				break
+			}
+			// a layer another pull (a docker pull by hand, say) committed meanwhile: once more,
+			// fetching only what's still missing
+			if attempt == 0 && ctx.Err() == nil && pullRaced(last) {
+				log.Printf("pulling %s: a layer was committed meanwhile, trying again", p.Repo)
+				continue
+			}
 			return "", false, fmt.Errorf("pulling the image from the control plane: %v: %s", err, last)
 		}
 		l.pulled()
@@ -205,6 +222,12 @@ func (a *Agent) pullImage(ctx context.Context, p *core.ImagePull) (ref string, p
 	}
 	a.notePulled(p.Repo, p.Digest)
 	return ref, pulled, nil
+}
+
+// pullRaced: a pull failed because the same layer was being written by another pull (the
+// containerd image store's commit of a blob another ingest already moved into place).
+func pullRaced(out string) bool {
+	return strings.Contains(out, "failed commit on ref") && strings.Contains(out, "no such file or directory")
 }
 
 // mustPull: a start's images aren't all here yet (it downloads one first).
