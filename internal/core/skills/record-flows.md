@@ -28,12 +28,13 @@ show. Keep it short: 5–30 s. Pause about 1 s on every state the viewer must re
 `sleep 1`), between steps and between tests: the viewer should see each result before the next
 step starts. Don't rush through it, and don't leave long idle stretches.
 
-`switchboard_record` paces the video for viewing too: each settled state stays on screen at least
-1 s before the next change, the changes play at their own speed, and the empty screen between two
-windows (one test's window closing, the next one's opening) is cut. Pacing only holds what your
-flow shows: a step that never pauses (three clicks in a row, with nothing settling in between) is
-one change, so pause between steps yourself. `pace: false` records real time, when speed is the
-point.
+`switchboard_record` paces the video for viewing too: the state after each step stays on screen at
+least 0.7 s, 1.5 s before the next window (one test's window closing, the next one's opening) and
+at the end; the changes play at their own speed, and the empty screen between two windows is cut.
+Pacing only holds what your flow shows: steps with no pause between them (three clicks in a row,
+nothing settling in between) are one change. `browser.ts` pauses 0.7 s after each action while
+recording and types at a readable speed; in your own scripts pause after each step (`sleep 0.7`)
+and longer between tests. `pace: false` records real time, when speed is the point.
 
 Start what the app needs in the background first (its server, a database), and wait for it:
 
@@ -114,11 +115,12 @@ Always put `timeout` on a wait (`xdotool search --sync`): an app that fails to s
 recording until its time is up. Read the app's own output after a failed run.
 
 - **Qt**: `QT_QPA_PLATFORM` is set to `xcb` for you (offscreen draws nothing on screen).
-- **Qt tests as the flow** (`./tests/app_tests someTest otherTest`): `QTEST_EVENT_DELAY=100` is set
-  unless you set it. Qt waits it before each key sent to a widget and each mouse event of a QML
-  `TestCase`, but not for events sent to a window (`QTest::mouseClick(&view, …)` on a
-  `QQuickView`): there, pause in the test while recording, e.g.
-  `if (qEnvironmentVariableIsSet("SB_RECORDING")) QTest::qWait(1000);` after each step.
+- **Qt tests as the flow** (`./tests/app_tests someTest otherTest`): `QTEST_MOUSEEVENT_DELAY=300`
+  and `QTEST_KEYEVENT_DELAY=40` are set unless you set a Qt Test delay. Qt waits them before each
+  mouse event of a QML `TestCase` and each key sent to a widget, but not for events sent to a
+  window (`QTest::mouseClick(&view, …)` on a `QQuickView`): there, pause in the test while
+  recording, e.g. `if (qEnvironmentVariableIsSet("SB_RECORDING")) QTest::qWait(700);` after each
+  step.
 - **Android**: the emulator's window records like any other (`emulator -avd X -gpu swiftshader_indirect
   -no-boot-anim &`, then `adb wait-for-device`; it needs `/dev/kvm`). Without a window, record the device
   itself: `adb shell screenrecord --time-limit 30 /sdcard/flow.mp4` while `adb shell input tap X Y`,

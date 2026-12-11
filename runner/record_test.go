@@ -195,9 +195,10 @@ console.log(JSON.stringify(out));
 
 // Pacing (record.ts pace, encodeFlow), without a screen: a clip made by ffmpeg of what a test run
 // records (a state, a quick change, the window closing to the empty screen, the next window, a
-// last state) comes out with each state held at least 1 s and the empty stretch cut, every frame
-// drawn; with pacing off it keeps its length. The plan alone: a long empty stretch is cut to the
-// hold, a script that already waits 1 s gets nothing added, an empty recording is left alone.
+// last state) comes out with each step's state held at least 0.7 s, 1.5 s before the next window
+// and at the end, the empty stretch cut, every frame drawn; with pacing off it keeps its length.
+// The plan alone: a long empty stretch is cut to 1 s, a script that already waits gets nothing
+// added, an empty recording is left alone.
 func TestRecordPace(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -232,10 +233,10 @@ out.paced.decoded = done.length;
 out.paced.blank = done.filter((f) => f.drawn < 0.00035).length;
 const real = encodeFlow(d + "/raw.mkv", d + "/real.mp4", frames, 25, false);
 out.real = { ok: real.ok, plan: real.plan, dur: probe(d + "/real.mp4")?.duration };
-// the plan alone, on made-up frames (10 fps): drawn, a change at 0 and 5
+// the plan alone, on made-up frames (10 fps): drawn, a change at 0 and 1 s
 const f = (drawn, changed) => ({ t: 0, drawn, changed, avg: 50, mode: 50 });
-const steady = [f(0.5, 0), ...Array(9).fill(f(0.5, 0)), f(0.5, 0.2), ...Array(9).fill(f(0.5, 0))];
-out.steady = pace(steady, 10); // (each state 1 s already: nothing to do)
+const steady = [f(0.5, 0), ...Array(9).fill(f(0.5, 0)), f(0.5, 0.2), ...Array(14).fill(f(0.5, 0))];
+out.steady = pace(steady, 10); // (1 s after the first step, 1.5 s at the end already: nothing to do)
 const longBlank = [...Array(10).fill(f(0.5, 0)), ...Array(40).fill(f(0, 0)), f(0.5, 0.9), ...Array(9).fill(f(0.5, 0))];
 const lb = pace(longBlank, 10);
 out.longBlank = lb && { drop: lb.drop, cut: lb.cut, frames: lb.frames.length };
@@ -281,9 +282,10 @@ console.log(JSON.stringify(out));
 	if !p.OK || p.Cut != 1 || p.Holds != 2 || p.End == 0 {
 		t.Errorf("paced: %+v", p)
 	}
-	// A 0.6 → 1 s, B 0.3 → 1 s, the empty 0.5 s cut, C 0.6 → 1 s: 3 s
-	if p.Planned != 75 || p.Decoded != p.Planned || p.Dur < 2.9 || p.Dur > 3.15 {
-		t.Errorf("paced: %d frames planned, %d in the video, %.2f s; want 75, 75, 3 s", p.Planned, p.Decoded, p.Dur)
+	// A 0.6 → 0.7 s, B 0.3 → 1.5 s (the next window follows), the empty 0.5 s cut, C 0.6 → 1.5 s:
+	// 3.7 s (25 fps: 18 + 38 + 38 frames)
+	if p.Planned != 94 || p.Decoded != p.Planned || p.Dur < 3.6 || p.Dur > 3.85 {
+		t.Errorf("paced: %d frames planned, %d in the video, %.2f s; want 94, 94, 3.76 s", p.Planned, p.Decoded, p.Dur)
 	}
 	if p.Blank != 0 {
 		t.Errorf("paced: %d empty frames left", p.Blank)
@@ -294,8 +296,9 @@ console.log(JSON.stringify(out));
 	if out.Steady != nil && string(*out.Steady) != "null" {
 		t.Errorf("states already held 1 s got a plan: %s", *out.Steady)
 	}
-	// 4 s of empty screen: cut to the hold (1 s), not out: a long blank may be the point
-	if lb := out.LongBlank; lb == nil || lb.Cut != 1 || len(lb.Drop) != 1 || lb.Drop[0] != [2]int{20, 49} || lb.Frames != 30 {
+	// 4 s of empty screen: cut to 1 s, not out: a long blank may be the point (and the last
+	// state, 1 s, held to 1.5 s)
+	if lb := out.LongBlank; lb == nil || lb.Cut != 1 || len(lb.Drop) != 1 || lb.Drop[0] != [2]int{20, 49} || lb.Frames != 35 {
 		t.Errorf("a long empty stretch: %+v", out.LongBlank)
 	}
 	if out.Empty != nil && string(*out.Empty) != "null" {

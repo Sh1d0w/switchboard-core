@@ -10,7 +10,7 @@
 // first (lookAt) and sends it only when called again.
 //
 // Pacing: a flow a script drives runs faster than anyone can follow. The finished video holds each
-// settled state at least HOLD and cuts the empty screen between two windows (pace, below), unless
+// settled state (0.7 s after a step, 1.5 s before the next window) and cuts the empty screen between two windows (pace, below), unless
 // the agent asks for real time (pace: false).
 //
 // Speed: ffmpeg captures with x264's ultrafast preset at a low priority (nice 10, 2 threads) into
@@ -269,14 +269,18 @@ function summarizeTimes(ts: number[]): string {
 // the next within milliseconds, and between two tests the window closes, so the empty screen
 // flashes before the next one opens (the user, 2026-12-11: "it is too fast and jumpy … a small
 // delay between the different tests so the reviewer can see what's happening"). The paced video
-// holds every settled state for at least HOLD, plays the changes themselves at their own speed,
+// holds the state after every step for at least STEP_HOLD (SECTION_HOLD before the screen changes
+// over to the next window, and at the end), plays the changes themselves at their own speed,
 // and cuts the empty stretches between two windows. One ffmpeg pass: frames dropped by number
 // (select), retimed with each hold's offset (setpts), the gaps filled by repeating the held frame
 // (fps), the end held (tpad). Constant memory: nothing is buffered beyond a frame.
 
-export const HOLD = 1.0; // s: the least time a settled state stays on screen in a paced video
+// (the user, 2026-12-11: "not too much but at least I can see what's happening")
+export const STEP_HOLD = 0.7; // s: the least time the state after each step (a click, a key, a typed word) stays on screen
+export const SECTION_HOLD = 1.5; // s: the same before the screen changes over (one test's window closing, the next opening), and at the end
 const STEP_GAP = 0.25; // s: changes closer than this are one step (typing, a glide, an animation); a still this long ends it
-const BLANK_CUT = 2.0; // s: an empty stretch up to this long (a window closing, the next opening) is cut out; a longer one is cut to HOLD
+const BLANK_CUT = 2.0; // s: an empty stretch up to this long (a window closing, the next opening) is cut out
+const BLANK_KEEP = 1.0; // s: what's left of a longer one (a blank screen that lasts may be the bug)
 const MAX_ADDED = 90; // s: the holds add at most this much
 
 export type PacePlan = {
@@ -290,12 +294,12 @@ export type PacePlan = {
 };
 
 /** pace plans a paced video from a recording's frames (null: nothing to change, or nothing drawn). */
-export function pace(frames: Frame[], fps: number, hold = HOLD): PacePlan | null {
+export function pace(frames: Frame[], fps: number, step = STEP_HOLD, section = SECTION_HOLD): PacePlan | null {
   const n = frames.length;
   if (n < fps / 2 || fps <= 0) return null;
   const blank = (f: Frame) => f.drawn < DRAWN;
   if (frames.every(blank)) return null; // (an empty recording stays as it is: the look says so)
-  // the empty stretches: cut out, or (a long one, which may be the point) cut to `hold`
+  // the empty stretches: cut out, or (a long one, which may be the point) cut to BLANK_KEEP
   const drop: [number, number][] = [];
   const cutBefore = new Set<number>(); // input frames right after a cut: the next state appears
   let cut = 0;
@@ -307,7 +311,7 @@ export function pace(frames: Frame[], fps: number, hold = HOLD): PacePlan | null
     let j = i;
     while (j + 1 < n && blank(frames[j + 1])) j++;
     const len = j - i + 1;
-    const keep = len / fps > BLANK_CUT ? Math.round(hold * fps) : 0;
+    const keep = len / fps > BLANK_CUT ? Math.round(BLANK_KEEP * fps) : 0;
     if (keep < len) {
       drop.push([i + keep, j]);
       if (j + 1 < n) cutBefore.add(j + 1);
@@ -332,15 +336,18 @@ export function pace(frames: Frame[], fps: number, hold = HOLD): PacePlan | null
     if (s && !cutBefore.has(kept[k]) && (k - s[1]) / fps < STEP_GAP) s[1] = k;
     else steps.push([k, k]);
   }
-  // each state from a step's last change to the next step's first is on screen at least `hold`:
-  // topped up, never added to (a script that already waits 1 s gets nothing more)
-  const need = Math.round(hold * fps);
+  // each state from a step's last change to the next step's first is on screen at least `step`,
+  // `section` before a cut and at the end: topped up, never added to (a script that already
+  // waits gets nothing more)
+  const stepFrames = Math.round(step * fps);
+  const need = Math.round(section * fps);
   const holds: { at: number; frames: number }[] = [];
   let budget = Math.round(MAX_ADDED * fps);
   for (let s = 0; s + 1 < steps.length && budget > 0; s++) {
     const shown = steps[s + 1][0] - steps[s][1];
-    if (shown < need) {
-      const f = Math.min(need - shown, budget);
+    const want = cutBefore.has(kept[steps[s + 1][0]]) ? need : stepFrames;
+    if (shown < want) {
+      const f = Math.min(want - shown, budget);
       holds.push({ at: steps[s + 1][0] - 1, frames: f });
       budget -= f;
     }
@@ -413,7 +420,7 @@ export function encodeFlow(raw: string, out: string, frames: Frame[], fps: numbe
 // What pacing did, for the agent (its timeline isn't the command's).
 function paceNote(p: PacePlan): string {
   const what = [
-    ...(p.holds.length || p.end ? [`each settled state held at least ${HOLD} s`] : []),
+    ...(p.holds.length || p.end ? [`the state after each step held at least ${STEP_HOLD} s, ${SECTION_HOLD} s before the next window and at the end`] : []),
     ...(p.cut ? [`${p.cut} empty ${p.cut === 1 ? "stretch" : "stretches"} between windows cut`] : []),
   ];
   return `Paced for viewing (${what.join(", ")}; ${p.from.toFixed(1)} s in real time). Pass pace: false for real time.`;
@@ -428,12 +435,18 @@ const shade = (avg: number) => (avg < 30 ? "black" : avg > 225 ? "white" : "grey
 type Args = { command?: unknown; name?: unknown; size?: unknown; fps?: unknown; timeout_seconds?: unknown; show_pointer?: unknown; window_manager?: unknown; pace?: unknown };
 // (show_pointer false: leave the pointer out of the video; pace false: real time, nothing held or cut)
 
-// Qt Test's default delay between simulated events, ms (QTEST_EVENT_DELAY), unless the command
-// sets its own. Qt 6 waits it before each key event sent to a widget and before each mouse event
-// of a QML TestCase; to a QWindow (a QQuickView) it only spaces the events' timestamps: a test
-// on a window paces itself (qWait between steps while SB_RECORDING is set). A key click is two
-// events: 2 × 100 ms stays under STEP_GAP, so a typed word is one step, not a hold per letter.
-const QT_EVENT_DELAY = "100";
+// Qt Test's delays for simulated events while recording, ms, unless the environment or the
+// command sets any of them: each mouse event (a click is a press and a release) waits 300, so a
+// click's result shows before the next; each key event 40, so typing runs ~12 letters a second
+// (two events a letter: under STEP_GAP, a typed word stays one step, not a hold per letter).
+// Qt 6 waits these before each event sent to a widget (keys) and each mouse event of a QML
+// TestCase; to a QWindow (QTest::mouseClick(&view…) on a QQuickView) it only spaces the
+// events' timestamps: a test like that pauses itself while SB_RECORDING is set.
+function qtDelays(command: string): Record<string, string> {
+  const set = (k: string) => !!process.env[k] || new RegExp(`\\b${k}=`).test(command);
+  if (["QTEST_EVENT_DELAY", "QTEST_MOUSEEVENT_DELAY", "QTEST_KEYEVENT_DELAY"].some(set)) return {};
+  return { QTEST_MOUSEEVENT_DELAY: "300", QTEST_KEYEVENT_DELAY: "40" };
+}
 
 // A display no X server holds: a lock left by a dead one (its pid gone) doesn't count.
 function freeDisplay(from = 90): number {
@@ -583,7 +596,7 @@ export async function record(a: Args, isMail: () => Promise<boolean> = async () 
       env: {
         ...process.env, DISPLAY: disp, SB_RECORD_SIZE: `${w}x${h}`, SB_RECORDING: "1",
         QT_QPA_PLATFORM: "xcb", GDK_BACKEND: "x11", SDL_VIDEODRIVER: "x11", ELECTRON_OZONE_PLATFORM_HINT: "x11", WAYLAND_DISPLAY: "",
-        QTEST_EVENT_DELAY: process.env.QTEST_EVENT_DELAY || QT_EVENT_DELAY, // (one the command sets wins)
+        ...qtDelays(command),
       },
     }));
     fs.closeSync(logFd);

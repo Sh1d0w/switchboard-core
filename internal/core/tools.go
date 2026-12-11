@@ -86,7 +86,7 @@ var allTools = []ToolDef{
 	{"record", "Record a video of a flow in your app (a drawer opening, a form, a bug's steps): how it behaves, where a screenshot shows how it looks. " +
 		"command starts the app on a virtual screen of its own (DISPLAY is set: a web page through /sb/runner/browser.ts, any app that opens a window through xdotool), drives it and ends: the recording stops with it. " +
 		"Load the skill \"record-flows\" first (switchboard_skill record-flows): it has the recipes. " +
-		"The video is paced for viewing: each settled state is held at least 1 s and the empty screen between two windows is cut (pace: false for real time). " +
+		"The video is paced for viewing: the state after each step is held at least 0.7 s (1.5 s before the next window and at the end) and the empty screen between two windows is cut (pace: false for real time). " +
 		"Returns the MP4, its last frame at full size and a sheet of its frames with checks: look at them, fix and record again until the whole flow shows cleanly, then attach it.",
 		obj(map[string]any{"command": str("Shell command that starts and drives the app, e.g. node /work/.scratch/flow.mjs"),
 			"name":            str("File name for the video, e.g. drawer-open-close (no extension)"),
@@ -95,7 +95,7 @@ var allTools = []ToolDef{
 			"timeout_seconds": map[string]any{"type": "integer", "description": "Stop recording after this long even if the command still runs (default 120, at most 200)"},
 			"show_pointer":    map[string]any{"type": "boolean", "description": "Draw the pointer in the video (default true)"},
 			"window_manager":  map[string]any{"type": "boolean", "description": "Run a window manager on the screen (default true: each window fills the screen and has the keyboard focus); false for an app that manages its own windows"},
-			"pace":            map[string]any{"type": "boolean", "description": "Pace the video for viewing (default true: each settled state stays on screen at least 1 s before the next change, changes play at their own speed, the empty screen between two windows is cut); false for real time, e.g. to show how fast something is"}}, "command")},
+			"pace":            map[string]any{"type": "boolean", "description": "Pace the video for viewing (default true: the state after each step stays on screen at least 0.7 s, 1.5 s before the next window and at the end; changes play at their own speed; the empty screen between two windows is cut); false for real time, e.g. to show how fast something is"}}, "command")},
 	{"graphic", "Make still graphics as PNGs: app store screenshots (your app's screen in a phone, browser or laptop with a headline and numbered notes), a store feature graphic or a social card, " +
 		"an infographic (stats, a flow, a timeline, a comparison, bars) or a diagram of a system (users, browsers, phones, servers, databases, clouds, agents and arrows between them). " +
 		"You write a short source (settings, a # title, a subtitle, fenced blocks; pages split by ---) and this draws it in Switchboard's design and tells you what doesn't fit. " +
