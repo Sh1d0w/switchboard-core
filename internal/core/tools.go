@@ -86,7 +86,6 @@ var allTools = []ToolDef{
 	{"record", "Record a video of a flow in your app (a drawer opening, a form, a bug's steps): how it behaves, where a screenshot shows how it looks. " +
 		"command starts the app on a virtual screen of its own (DISPLAY is set: a web page through /sb/runner/browser.ts, any app that opens a window through xdotool), drives it and ends: the recording stops with it. " +
 		"Load the skill \"record-flows\" first (switchboard_skill record-flows): it has the recipes. " +
-		"The video is paced for viewing: the state after each step is held at least 0.7 s (1.5 s before the next window and at the end) and the empty screen between two windows is cut (pace: false for real time). " +
 		"Returns the MP4, its last frame at full size and a sheet of its frames with checks: look at them, fix and record again until the whole flow shows cleanly, then attach it.",
 		obj(map[string]any{"command": str("Shell command that starts and drives the app, e.g. node /work/.scratch/flow.mjs"),
 			"name":            str("File name for the video, e.g. drawer-open-close (no extension)"),
