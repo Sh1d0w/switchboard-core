@@ -77,6 +77,7 @@ type Engine struct {
 	uncommittedAsked sync.Map
 	checks           workspaceChecks // workspace checks under way, cancelled by a delete (done.go)
 	strand           strandWatch     // chats with waiting messages and nothing to start them (stranded.go)
+	mwait            modelWaits      // chats waiting for a model that couldn't be reached (modelwait.go)
 	starts           workspaceChecks // starts under way, given up by a delete, Stop or Done (startChat)
 	phases           startPhases     // where each start under way is, for the apps (startphase.go)
 	proofAsks        sync.Map        // chat id → times proofGate refused its report (helperwork.go)

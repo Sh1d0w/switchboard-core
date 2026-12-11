@@ -219,9 +219,11 @@ func (e *Engine) tellParent(t *store.Thread, body string) {
 // coordinator doesn't wait in a loop any more, so without this it would never hear of it and
 // the user would be left waiting. (A report, a word to it, more mail on the way, a turn the
 // user spoke in, a question or approval waiting for the user, or a timer of its own says the
-// agent isn't stuck.)
-func (e *Engine) endedSilently(rt *threadRT, t *store.Thread, userTurn bool) {
-	if t.Kind != "sub" || t.ParentID == "" || t.DoneBy != "" || userTurn || e.isTidy(t) || e.reportedSinceTask(t) {
+// agent isn't stuck.) failure: the turn failed, with this error: the coordinator hears it, even
+// after a turn the user spoke in (a failed turn answered nobody: on 2026-12-10 an agent the user
+// had nudged failed on its model, and its coordinator never heard of it).
+func (e *Engine) endedSilently(rt *threadRT, t *store.Thread, userTurn bool, failure string) {
+	if t.Kind != "sub" || t.ParentID == "" || t.DoneBy != "" || userTurn && failure == "" || e.isTidy(t) || e.reportedSinceTask(t) {
 		return
 	}
 	if waiting, _ := e.st.WaitingForUser(t.ID); waiting {
@@ -257,6 +259,12 @@ func (e *Engine) endedSilently(rt *threadRT, t *store.Thread, userTurn bool) {
 		e.tellParent(t, fmt.Sprintf("[Switchboard] Your consult agent %s ended its turn without reporting to you or writing to you.%s Its last words: %s. "+
 			"Ask it what's left or to report (switchboard_send_message); if it's stuck, tell the user, who can end it. Left idle for %d minutes without reporting, it ends by itself.",
 			e.agentLabel(t.ID), why, last, int(consultIdleEnd.get().Minutes())))
+		return
+	}
+	if failure != "" {
+		e.tellParent(t, fmt.Sprintf("[Switchboard] Your agent %s's turn failed before it reported to you: «%s».%s Its last words: %s. "+
+			"Send it a message to start it again and carry on (switchboard_send_message), or tell the user if it keeps failing.",
+			e.agentLabel(t.ID), stateLine(failure, 300), why, last))
 		return
 	}
 	e.tellParent(t, fmt.Sprintf("[Switchboard] Your agent %s ended its turn without reporting to you or writing to you.%s Its last words: %s. "+

@@ -571,6 +571,16 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			// whether the model's endpoint answers (modelwait.go): a 502, 503 or 504 is a server
+			// in front of it, or the model's own, saying it can't serve now; anything else is it
+			switch resp.StatusCode {
+			case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+				g.e.modelUnreachable(g.threadID, pv.ID, "the endpoint answered "+resp.Status)
+			default:
+				if resp.StatusCode < 500 {
+					g.e.modelAnswered(g.threadID, pv.ID)
+				}
+			}
 			if capT != nil { // the images' retry is over: its copies of the bodies go here
 				if estimate != nil && capT.resent != nil { // (answered with fewer images: that body's split)
 					estimate = classifyAsync(pv.Kind, capT.resent) // (the first body's classification is dropped)
@@ -620,8 +630,11 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 		FlushInterval: -1,
 		Transport:     transport,
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			log.Printf("gateway %s: %v", g.threadID, err)
+			if gatewayUnreachable(r, err) { // (not the chat's own request going away: modelwait.go)
+				g.e.modelUnreachable(g.threadID, pv.ID, stateLine(err.Error(), 200))
+			}
 			http.Error(w, "model endpoint unreachable: "+err.Error(), http.StatusBadGateway)
 		},
 	}

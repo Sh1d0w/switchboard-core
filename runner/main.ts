@@ -240,6 +240,15 @@ function toolText(content: any[] | undefined): string {
     .join("\n");
 }
 
+// runningTail: the last lines of a running command's output so far ("" when none came yet).
+function runningTail(t: any): string | undefined {
+  const out = toolText(t.content) || String(t.rawOutput?.output ?? t.rawOutput?.metadata?.output ?? t.rawOutput?.stdout ?? "");
+  if (!out.trim()) return undefined;
+  const lines = out.replace(/\r\n?/g, "\n").trimEnd().split("\n").slice(-12);
+  const s = lines.join("\n");
+  return s.length > 1500 ? s.slice(-1500) : s;
+}
+
 function onUpdate(u: any) {
   if (!u || replaying || startedByItself(u)) return;
   switch (u.sessionUpdate) {
@@ -267,6 +276,9 @@ function onUpdate(u: any) {
         status: t.status,
         input: clip(JSON.stringify(t.rawInput ?? {}), 2000),
         output: done ? recordOutput(toolText(t.content) || String(t.rawOutput?.output ?? ""), 4000) : undefined,
+        // a running shell command's output so far, as OpenCode streams it: its last lines (the
+        // apps show them under the command, so a long build doesn't look stuck)
+        tail: !done && t.kind === "execute" ? runningTail(t) : undefined,
         ...(done && t.kind === "execute" ? shellResult(t.rawOutput) : {}), // exit, timed_out
       };
       if (done) {

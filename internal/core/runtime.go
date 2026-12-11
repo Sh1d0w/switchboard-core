@@ -81,6 +81,10 @@ type threadRT struct {
 	// interrupting: the user's Send now cancelled this turn for their queued messages, which
 	// wait for the next one (interrupt.go)
 	interrupting bool
+	// cmd: the shell command its agent runs now (runcmd.go); turnError: the runner's error in
+	// this turn (a failed turn's, told to its coordinator: endedSilently)
+	cmd       *RunningCommand
+	turnError string
 	// handMu: handing the user's mail over mid-turn (/interject, wait_for_messages) and Send
 	// now's check that some waits, one at a time: a message taken meanwhile isn't left behind
 	// by a turn cancelled for it
@@ -1246,7 +1250,8 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 		if n == 0 {
 			e.resumePreviews() // (documents' previews a restart stopped: previews.go)
 		}
-		e.sweepStranded() // (before docker is asked: it needs only the database)
+		e.sweepStranded()   // (before docker is asked: it needs only the database)
+		e.sweepModelWaits() // (chats waiting for a model that couldn't be reached: modelwait.go)
 		e.sweepHeld()
 		e.sweepFreeSlots()
 		if n%8 == 0 { // every 2 minutes: how the open pull requests stand (pulls.go)

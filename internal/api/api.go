@@ -419,6 +419,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		}
 		for i := range ts {
 			ts[i].Pending = pending[ts[i].ID]
+			ts[i].ModelWait = a.e.ModelWaitOf(ts[i].ID)
 		}
 		writeJSON(w, 200, nonNil(ts))
 		return nil
@@ -540,6 +541,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		}
 		for i := range ts {
 			ts[i].Pending, ts[i].Queued = pending[ts[i].ID], queued[ts[i].ID]
+			ts[i].ModelWait = a.e.ModelWaitOf(ts[i].ID)
 		}
 		writeJSON(w, 200, nonNil(ts))
 		return nil
@@ -602,7 +604,11 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if n, err := a.st.PendingMail(t.ID); err == nil {
 			t.Pending = n
 		}
+		t.ModelWait = a.e.ModelWaitOf(t.ID)
 		resp := map[string]any{"thread": t, "todos": todos}
+		if c := a.e.RunningCommandOf(t.ID); c != nil { // the shell command its agent runs (runcmd.go)
+			resp["command"] = c
+		}
 		if s, ok := a.e.Stats(t.ID); ok {
 			resp["stats"] = s
 		}
@@ -728,18 +734,29 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if !req.Now {
 			return ok(w, nil)
 		}
-		_, err := a.e.Interrupt(r.PathValue("id"))
+		_, err := a.e.SendNow(r.PathValue("id"), false)
 		return ok(w, err)
 	})
 	// Send now for the messages already queued: the chat's current step is stopped and they
 	// start its next turn at once. {"interrupted": false}: it wasn't working, or the agent
-	// took them meanwhile.
+	// took them meanwhile. While its agent runs a shell command, they wait for the command
+	// instead ({"deferred": true, "command": …}: they go to the agent as soon as it ends), unless
+	// the body says {"force": true} (runcmd.go).
 	h("POST /api/v1/threads/{id}/interrupt", func(w http.ResponseWriter, r *http.Request) error {
-		done, err := a.e.Interrupt(r.PathValue("id"))
+		var req struct {
+			Force bool `json:"force"`
+		}
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil && err != io.EOF {
+				writeJSON(w, 400, map[string]string{"error": "bad request"})
+				return nil
+			}
+		}
+		res, err := a.e.SendNow(r.PathValue("id"), req.Force)
 		if err != nil {
 			return err
 		}
-		writeJSON(w, 200, map[string]bool{"interrupted": done})
+		writeJSON(w, 200, res)
 		return nil
 	})
 	// A file removed from the message being written: gone from the server at once.

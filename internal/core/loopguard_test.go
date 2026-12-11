@@ -94,7 +94,7 @@ func TestLoopGuardWarnsThenStops(t *testing.T) {
 	if errs := loopErrors(t, a.e, h); len(errs) != 1 || !strings.Contains(errs[0], "Switchboard stopped this turn") || !strings.Contains(errs[0], "even after it was told") {
 		t.Errorf("the chat doesn't say why: %q", errs)
 	}
-	a.e.endedSilently(rt, h, false)
+	a.e.endedSilently(rt, h, false, "")
 	if n, _ := a.e.st.PendingMail(a.lead.ID); n != 1 {
 		t.Error("an 'ended silently' note came on top of the stop note")
 	}

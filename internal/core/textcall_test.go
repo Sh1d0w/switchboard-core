@@ -72,7 +72,7 @@ func TestTextCallAgentIsntReportedSilent(t *testing.T) {
 	e.Emit(h.ProjectID, h.ID, "run_started", map[string]any{"mail_ids": []int64{}}, false)
 	e.Emit(h.ProjectID, h.ID, "assistant_text", map[string]string{"text": `{"name":"todowrite","args":{"todos":[]}}`}, false)
 	e.textCallEnded(h, "end_turn")
-	e.endedSilently(rt, h, false)
+	e.endedSilently(rt, h, false, "")
 	mails, _ := e.st.TakeMail(a.lead.ID, 10, false)
 	for _, m := range mails {
 		if strings.Contains(m.Body, "ended its turn without reporting") {
@@ -85,7 +85,7 @@ func TestTextCallAgentIsntReportedSilent(t *testing.T) {
 	// without the guard's message, the same silent end is reported
 	e.Emit(h.ProjectID, h.ID, "run_started", map[string]any{"mail_ids": []int64{}}, false)
 	e.Emit(h.ProjectID, h.ID, "assistant_text", map[string]string{"text": "Looking into it."}, false)
-	e.endedSilently(rt, h, false)
+	e.endedSilently(rt, h, false, "")
 	mails, _ = e.st.TakeMail(a.lead.ID, 10, false)
 	if len(mails) == 0 || !strings.Contains(mails[len(mails)-1].Body, "ended its turn without reporting") {
 		t.Fatalf("a silent end wasn't reported: %+v", mails)

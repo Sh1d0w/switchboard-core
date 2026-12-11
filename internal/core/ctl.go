@@ -226,6 +226,10 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				// it stays in its own context, and is neither stored nor sent to the apps.
 				continue
 			}
+			switch ev.Type { // the command at work and the turn's error (runcmd.go)
+			case "run_started", "run_finished", "error", "tool_progress", "tool_call":
+				ev.Payload = e.trackRunner(rt, ev.Type, ev.Payload)
+			}
 			var run struct {
 				Compact bool `json:"compact"` // the runner's compaction turn (contextactions.go)
 			}
@@ -285,6 +289,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					e.refreshDone(t.ID)
 				}
 				e.setStatus(t, "running")
+				e.unpark(t.ID) // (it no longer waits for its model: modelwait.go)
 				// new work: unsaved work found before, or the user's choice to discard what
 				// was there, says nothing about it
 				if ok, _ := e.st.ForgetDiskOnTurn(t.ID); ok {
@@ -312,12 +317,29 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				rt.busy, rt.lastWork, rt.noteTurn = false, time.Now(), false
 				after := rt.afterTurn
 				rt.afterTurn = ""
+				turnError := rt.turnError
 				rt.mu.Unlock()
+				// a turn that failed (not one the user's Send now ended): an error the apps show,
+				// and its coordinator is told why; or, when its model couldn't be reached, it
+				// waits for the model and carries on by itself (modelwait.go)
+				failed := fin.StopReason == "error" && !interrupted
+				if !failed {
+					turnError = ""
+				} else if turnError == "" {
+					turnError = "its turn ended in an error"
+				}
 				e.releaseHeld(t.ID) // (what it told its coordinator mid-turn starts the coordinator's turn now)
 				if cur, err := thread(); err == nil && after != "" && cur.Status == "running" {
 					e.setStatus(cur, after) // it reported during the turn (reportStatus)
+				} else if err == nil && cur.Status == "running" && failed && e.parkForModel(cur) {
+					// it waits for its model: nothing ended silently, its coordinator isn't told
+					// (it carries on by itself, and the coordinator usually waits on the same model)
 				} else if err == nil && cur.Status == "running" {
-					e.setStatus(cur, "idle")
+					if failed {
+						e.setStatus(cur, "error")
+					} else {
+						e.setStatus(cur, "idle")
+					}
 					rt.mu.Lock()
 					told := rt.toldParent
 					rt.mu.Unlock()
@@ -328,7 +350,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					if !interrupted { // (the user redirected it: nothing ended silently, nothing to resume)
 						e.textCallEnded(cur, fin.StopReason)
 						e.toolDenialEnded(cur, fin.StopReason) // (it said it lacks a tool it has: tooldenial.go)
-						e.endedSilently(rt, cur, userTurn)
+						e.endedSilently(rt, cur, userTurn, turnError)
 					}
 				}
 				// a consult agent ends after its report's turn; the chat that asked one is

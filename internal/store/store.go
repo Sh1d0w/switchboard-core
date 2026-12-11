@@ -1098,6 +1098,15 @@ type Thread struct {
 	// summary of the chat that asked it), "working" (its runner was started in that chat's
 	// container) or "ended" (freed; the chat is a read-only archive). core/consult.go
 	Consult string `json:"consult,omitempty"`
+	// ModelWait: the chat waits for its model, which couldn't be reached, and carries on by
+	// itself when it answers (filled by the API, not stored: core/modelwait.go); nil otherwise
+	ModelWait *ModelWait `json:"model_wait,omitempty"`
+}
+
+// ModelWait: since when a chat waits for its model (ms), and the error it failed with.
+type ModelWait struct {
+	Since int64  `json:"since"`
+	Error string `json:"error"`
 }
 
 const threadCols = `id,project_id,parent_id,kind,role,title,model_id,status,branch,session_id,created,updated,archived,machine_id,done_by,disk,automation,repos,effort,consult`
