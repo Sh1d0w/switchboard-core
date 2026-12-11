@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -24,15 +25,19 @@ import (
 // The gateway (net.go) sees each request to the model: one that couldn't connect, or that the
 // endpoint answered with 502, 503 or 504, marks the provider down and the chat as having
 // failed on it; any other answer marks the provider up. A turn that then ends in an error waits
-// for its model (park): status "error", with an error event of kind "model_unreachable" (what
-// the apps show, and what a restart reads back). Every Reconcile tick probes the providers that
-// parked chats wait for (a GET of its model list, backing off from 30 s to 5 min, for as long as
-// they wait), and a provider that answers wakes its chats with a note to carry on. The failed
-// turn's message is already in the agent's session (OpenCode keeps it before it asks the model),
-// so nothing is sent again. A chat that fails the same way right after it was woken (the port
-// answers, the model isn't loaded yet) waits again, longer each time, without another row.
-// A parked agent doesn't tell its coordinator: it carries on by itself, and the coordinator
-// usually waits on the same model.
+// for its model (park): status "error", one error event of kind "model_unreachable" (what the
+// apps show; the runner's own error row for it is held back: ctl.go), and the wait kept in the
+// settings (modelWaitKey: what a restart reads back). Every Reconcile tick probes the providers
+// that parked chats wait for (a GET of its model list, backing off from 30 s to 5 min, for as
+// long as they wait), and a provider that answers wakes its chats with a note to carry on. The
+// failed turn's message is already in the agent's session (OpenCode keeps it before it asks the
+// model), so nothing is sent again. A chat that fails the same way right after it was woken (the
+// port answers, the model isn't loaded yet) waits again, longer each time, without another row;
+// after modelResumeLimit wakes without its model answering once, it fails for good (a model the
+// endpoint can't serve while its model list answers: the probe can't tell). A parked agent
+// doesn't tell its coordinator: it carries on by itself, and counts as at work for it
+// (helpersAtWork, activeAgents). Consult agents and memory tidies don't wait: they fail as before
+// (their asker or the next tidy takes it from there).
 
 const (
 	modelProbeFirst  = 30 * time.Second
@@ -40,8 +45,10 @@ const (
 	modelFailFresh   = 10 * time.Minute // a failure the gateway saw counts for a turn ending this soon after
 	modelResumeFirst = 30 * time.Second // a chat that failed again right after its wake waits this long more, doubling
 	modelResumeMax   = 10 * time.Minute
+	modelResumeLimit = 6                // wakes without the model answering once, before the chat fails for good
 	modelProbeWait   = 10 * time.Second // a probe's own timeout
 	modelWaitKind    = "model_unreachable"
+	modelWaitKey     = "model_wait/" // + chat id: the wait, kept (parkedRecord)
 )
 
 type modelFail struct {
@@ -52,17 +59,25 @@ type modelFail struct {
 
 type providerDown struct {
 	since   time.Time
-	text    string
 	next    time.Time // the next probe
 	delay   time.Duration
 	probing bool
 }
 
+// parkedChat is a waiting chat; parkedRecord its copy in the settings.
 type parkedChat struct {
 	provider  string
 	since     time.Time
 	text      string
 	notBefore time.Time // not woken before this (a chat that failed again right after a wake)
+}
+
+type parkedRecord struct {
+	Provider  string `json:"provider"`
+	Since     int64  `json:"since"`
+	Error     string `json:"error"`
+	NotBefore int64  `json:"not_before,omitempty"`
+	Resumes   int    `json:"resumes,omitempty"`
 }
 
 type modelWaits struct {
@@ -71,7 +86,7 @@ type modelWaits struct {
 	providers map[string]*providerDown // provider id → down, as far as Switchboard knows
 	parked    map[string]*parkedChat   // chat id → waiting for its model
 	resumes   map[string]int           // chat id → wakes since its model last answered it
-	loaded    bool                     // the waiting chats were read back from the store (after a start)
+	loaded    bool                     // the waiting chats were read back from the settings (after a start)
 }
 
 func (w *modelWaits) init() {
@@ -89,6 +104,14 @@ func gatewayUnreachable(r *http.Request, err error) bool {
 	return r.Context().Err() == nil && !errors.Is(err, context.Canceled)
 }
 
+// unreachableText: the transport's error as the chat shows it ("EOF" alone says nothing).
+func unreachableText(err error) string {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "the connection was closed before it answered"
+	}
+	return stateLine(err.Error(), 200)
+}
+
 // modelUnreachable: the gateway couldn't reach the chat's model.
 func (e *Engine) modelUnreachable(threadID, providerID, text string) {
 	now := e.now()
@@ -98,7 +121,7 @@ func (e *Engine) modelUnreachable(threadID, providerID, text string) {
 	w.init()
 	w.failed[threadID] = modelFail{at: now, provider: providerID, text: text}
 	if w.providers[providerID] == nil {
-		w.providers[providerID] = &providerDown{since: now, text: text, delay: modelProbeFirst, next: now.Add(modelProbeFirst)}
+		w.providers[providerID] = &providerDown{since: now, delay: modelProbeFirst, next: now.Add(modelProbeFirst)}
 	}
 }
 
@@ -115,9 +138,36 @@ func (e *Engine) modelAnswered(threadID, providerID string) {
 	delete(w.resumes, threadID)
 }
 
+// modelFailedFresh: the chat's model couldn't be reached moments ago (the runner's error for its
+// turn is about to come: ctl.go holds it back, as the wait says it).
+func (e *Engine) modelFailedFresh(threadID string) bool {
+	w := &e.mwait
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	f, ok := w.failed[threadID]
+	return ok && e.now().Sub(f.at) <= modelFailFresh
+}
+
+// turnStarted: a turn of the chat started (ctl.go's run_started): it no longer waits, and a
+// failure from before is no longer its turn's.
+func (e *Engine) turnStarted(threadID string) {
+	w := &e.mwait
+	w.mu.Lock()
+	delete(w.failed, threadID)
+	_, was := w.parked[threadID]
+	delete(w.parked, threadID)
+	w.mu.Unlock()
+	if was {
+		_ = e.st.DeleteSettings(modelWaitKey + threadID)
+	}
+}
+
 // parkForModel: a turn of t's ended in an error. When its model couldn't be reached just before,
 // the chat waits for it (true); otherwise the error is the chat's own (false).
 func (e *Engine) parkForModel(t *store.Thread) bool {
+	if isConsult(t) || e.isTidy(t) {
+		return false
+	}
 	now := e.now()
 	pv := e.providerID(t)
 	w := &e.mwait
@@ -133,27 +183,49 @@ func (e *Engine) parkForModel(t *store.Thread) bool {
 		pv = f.provider
 	}
 	n := w.resumes[t.ID]
+	if n >= modelResumeLimit { // woken that often, and it never got an answer: it fails for good
+		delete(w.resumes, t.ID)
+		w.mu.Unlock()
+		log.Printf("chat %s: its model (%s) still fails after %d wakes: it fails", t.ID, pv, n)
+		return false
+	}
 	again := n > 0 // (woken for it already: the model's port answers, the model doesn't yet)
 	p := &parkedChat{provider: pv, since: now, text: f.text}
 	if again {
 		p.notBefore = now.Add(min(modelResumeFirst<<min(n-1, 5), modelResumeMax))
 	}
+	// parked before the status changes: the status event's readers (automations.go) and the
+	// sweep (which leaves a running chat alone) see it waiting
 	w.parked[t.ID] = p
 	if w.providers[pv] == nil { // (a chat on another provider than the one that failed: probe its own)
-		w.providers[pv] = &providerDown{since: now, text: f.text, delay: modelProbeFirst, next: now.Add(modelProbeFirst)}
+		w.providers[pv] = &providerDown{since: now, delay: modelProbeFirst, next: now.Add(modelProbeFirst)}
 	}
 	w.mu.Unlock()
+	e.keepParked(t.ID, p, n)
 	if !again {
 		msg := fmt.Sprintf("The model couldn't be reached (%s). This chat waits for it and carries on by itself when it answers again.", stateLine(f.text, 300))
-		e.Emit(t.ProjectID, t.ID, "error", map[string]any{"message": msg, "kind": modelWaitKind, "provider": pv}, false)
+		e.Emit(t.ProjectID, t.ID, "error", map[string]any{"message": msg, "kind": modelWaitKind, "provider": pv, "error": f.text}, false)
 	}
 	log.Printf("chat %s: its model (%s) can't be reached: waiting for it", t.ID, pv)
 	e.setStatus(t, "error")
 	return true
 }
 
+// keepParked writes the wait to the settings (a restart reads it back: loadParked).
+func (e *Engine) keepParked(id string, p *parkedChat, resumes int) {
+	r := parkedRecord{Provider: p.provider, Since: p.since.UnixMilli(), Error: p.text, Resumes: resumes}
+	if !p.notBefore.IsZero() {
+		r.NotBefore = p.notBefore.UnixMilli()
+	}
+	b, _ := json.Marshal(r)
+	if err := e.st.SetSetting(modelWaitKey+id, string(b)); err != nil {
+		log.Printf("chat %s: keeping its wait for the model: %v", id, err)
+	}
+}
+
 // ModelWaitOf: what a waiting chat shows (the thread's model_wait; nil: it isn't waiting).
 func (e *Engine) ModelWaitOf(threadID string) *store.ModelWait {
+	e.loadParked()
 	w := &e.mwait
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -164,13 +236,19 @@ func (e *Engine) ModelWaitOf(threadID string) *store.ModelWait {
 	return &store.ModelWait{Since: p.since.UnixMilli(), Error: p.text}
 }
 
-// unpark: the chat no longer waits (a turn started: the user's message, its wake; or it was
-// stopped, marked done, archived or deleted).
+// unpark: the chat no longer waits (stopped, marked done, archived or deleted; a turn's start
+// is turnStarted).
 func (e *Engine) unpark(threadID string) {
 	w := &e.mwait
 	w.mu.Lock()
+	_, was := w.parked[threadID]
 	delete(w.parked, threadID)
+	delete(w.resumes, threadID)
+	delete(w.failed, threadID)
 	w.mu.Unlock()
+	if was {
+		_ = e.st.DeleteSettings(modelWaitKey + threadID)
+	}
 }
 
 // providerID: the provider of the chat's model now ("" when it has none).
@@ -182,8 +260,7 @@ func (e *Engine) providerID(t *store.Thread) string {
 	return m.ProviderID
 }
 
-// loadParked reads the waiting chats back after a start: a chat with status "error" whose last
-// error (after its last turn's start) was its model's.
+// loadParked reads the waiting chats back after a start (once).
 func (e *Engine) loadParked() {
 	w := &e.mwait
 	w.mu.Lock()
@@ -193,36 +270,35 @@ func (e *Engine) loadParked() {
 	if loaded {
 		return
 	}
-	ts, err := e.st.Threads("")
+	keys, err := e.st.SettingKeys(modelWaitKey + "*")
 	if err != nil {
 		w.mu.Lock()
-		w.loaded = false // (again next tick)
+		w.loaded = false // (again next time)
 		w.mu.Unlock()
 		return
 	}
 	now := e.now()
-	for i := range ts {
-		t := &ts[i]
-		if t.Status != "error" || t.Archived || t.DoneBy != "" {
+	for _, k := range keys {
+		id := strings.TrimPrefix(k, modelWaitKey)
+		var r parkedRecord
+		if json.Unmarshal([]byte(e.st.Setting(k)), &r) != nil || r.Provider == "" {
+			_ = e.st.DeleteSettings(k)
 			continue
 		}
-		evs, err := e.st.RecentEvents(t.ID, []string{"error", "run_started"}, 1)
-		if err != nil || len(evs) == 0 || evs[len(evs)-1].Type != "error" {
-			continue
-		}
-		var p struct{ Message, Kind, Provider string }
-		if json.Unmarshal(evs[len(evs)-1].Payload, &p) != nil || p.Kind != modelWaitKind {
-			continue
-		}
-		pv := e.providerID(t)
-		if pv == "" {
-			pv = p.Provider
+		p := &parkedChat{provider: r.Provider, since: time.UnixMilli(r.Since), text: r.Error}
+		if r.NotBefore > 0 {
+			p.notBefore = time.UnixMilli(r.NotBefore)
 		}
 		w.mu.Lock()
 		w.init()
-		w.parked[t.ID] = &parkedChat{provider: pv, since: time.UnixMilli(evs[len(evs)-1].TS), text: p.Message}
-		if w.providers[pv] == nil { // (probed at once: up or down, nothing is known of it since the start)
-			w.providers[pv] = &providerDown{since: now, delay: modelProbeFirst, next: now}
+		if w.parked[id] == nil {
+			w.parked[id] = p
+			if r.Resumes > 0 {
+				w.resumes[id] = r.Resumes
+			}
+		}
+		if w.providers[r.Provider] == nil { // (probed at once: nothing is known of it since the start)
+			w.providers[r.Provider] = &providerDown{since: now, delay: modelProbeFirst, next: now}
 		}
 		w.mu.Unlock()
 	}
@@ -238,17 +314,31 @@ func (e *Engine) sweepModelWaits() {
 	for id := range w.parked {
 		ids = append(ids, id)
 	}
+	gone := make([]string, 0)
+	for id := range w.resumes {
+		if w.parked[id] == nil {
+			gone = append(gone, id)
+		}
+	}
 	w.mu.Unlock()
-	if len(ids) == 0 {
-		return
+	for _, id := range gone { // (wakes counted for chats deleted since)
+		if _, err := e.st.Thread(id); errors.Is(err, store.ErrNotFound) {
+			w.mu.Lock()
+			delete(w.resumes, id)
+			delete(w.failed, id)
+			w.mu.Unlock()
+		}
 	}
 	now := e.now()
-	var wake []string
+	wake := map[string]*parkedChat{}
 	for _, id := range ids {
 		t, err := e.st.Thread(id)
-		if err != nil || t.Status != "error" || t.Archived || t.DoneBy != "" {
-			e.unpark(id) // (deleted, stopped, done, archived, or at work again)
+		switch {
+		case errors.Is(err, store.ErrNotFound) || err == nil && (t.Archived || t.DoneBy != "" || t.Status == "stopped" || t.Status == "done" || t.Status == "idle"):
+			e.unpark(id) // (deleted, stopped, done, archived, or woken another way)
 			continue
+		case err != nil || t.Status != "error":
+			continue // (running or starting: a park in the middle of setting its status, or a turn whose start unparks it)
 		}
 		pv := e.providerID(t) // (the user may have picked another model meanwhile)
 		w.mu.Lock()
@@ -258,14 +348,15 @@ func (e *Engine) sweepModelWaits() {
 		}
 		if p != nil && w.providers[p.provider] == nil && !now.Before(p.notBefore) {
 			delete(w.parked, id) // its model answered: wake it
-			wake = append(wake, id)
+			wake[id] = p
 		}
 		w.mu.Unlock()
 	}
-	for _, id := range wake {
-		e.resumeParked(id)
+	for id, p := range wake {
+		e.resumeParked(id, p)
 	}
-	// the providers parked chats wait for, probed when due
+	// the providers parked chats wait for, probed when due; the others are forgotten (a later
+	// outage starts afresh)
 	w.mu.Lock()
 	wanted := map[string]bool{}
 	for _, p := range w.parked {
@@ -273,7 +364,10 @@ func (e *Engine) sweepModelWaits() {
 	}
 	var due []string
 	for pv, d := range w.providers {
-		if wanted[pv] && !d.probing && !now.Before(d.next) {
+		switch {
+		case !wanted[pv] && !d.probing:
+			delete(w.providers, pv)
+		case wanted[pv] && !d.probing && !now.Before(d.next):
 			d.probing = true
 			due = append(due, pv)
 		}
@@ -329,10 +423,12 @@ var modelProbeClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-// resumeParked wakes a chat whose model answers again, with a note to carry on.
-func (e *Engine) resumeParked(id string) {
+// resumeParked wakes a chat whose model answers again (p: its wait, taken off), with a note to
+// carry on.
+func (e *Engine) resumeParked(id string, p *parkedChat) {
 	t, err := e.st.Thread(id)
 	if err != nil || t.Status != "error" {
+		e.unpark(id)
 		return
 	}
 	w := &e.mwait
@@ -347,9 +443,16 @@ func (e *Engine) resumeParked(id string) {
 		body = "[Switchboard] The model answers again. Carry on from where you stopped."
 	}
 	if err := e.st.PutMail(&store.Mail{ThreadID: id, FromThread: "system", Kind: "system", Body: body}); err != nil {
-		log.Printf("chat %s: waking it for its model: %v", id, err)
+		log.Printf("chat %s: waking it for its model: %v (it waits on)", id, err)
+		w.mu.Lock()
+		w.resumes[id]--
+		if w.parked[id] == nil {
+			w.parked[id] = p // (the next tick tries again)
+		}
+		w.mu.Unlock()
 		return
 	}
+	_ = e.st.DeleteSettings(modelWaitKey + id)
 	log.Printf("chat %s: its model answers again: waking it", id)
 	e.setStatus(t, "idle") // (not "error": the stranded sweep starts it should this wake not)
 	e.wake(id)

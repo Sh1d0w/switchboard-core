@@ -9,7 +9,7 @@ import (
 
 // A Send now while the agent's shell command runs waits for the command: the turn isn't
 // cancelled, the messages stay queued, and the agent takes them with the command's result.
-// force ends the turn at once as before. The command's tool_progress gets its since, and the
+// Without defer it ends the turn at once as before. The command's tool_progress gets its since, and the
 // chat shows the command while it runs.
 func TestSendNowWaitsForARunningCommand(t *testing.T) {
 	a, rt, post, interject := interruptSetup(t)
@@ -26,7 +26,7 @@ func TestSendNowWaitsForARunningCommand(t *testing.T) {
 	if err := a.e.PostUserMessage(a.helper.ID, "are you stuck?", store.Grant{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.e.SendNow(a.helper.ID, false)
+	res, err := a.e.SendNow(a.helper.ID, true)
 	if err != nil || res.Interrupted || !res.Deferred || res.Command == nil || res.Command.ID != "c1" {
 		t.Fatalf("send now %+v %v", res, err)
 	}
@@ -50,12 +50,12 @@ func TestSendNowWaitsForARunningCommand(t *testing.T) {
 		t.Fatalf("interjection %q", got)
 	}
 
-	// force: the turn ends at once, command or not
+	// without defer (Interrupt anyway; a released app's Send now): the turn ends at once
 	post("tool_progress", `{"id":"c2","title":"make -j","kind":"execute","status":"in_progress"}`)
 	if err := a.e.PostUserMessage(a.helper.ID, "stop that", store.Grant{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	res, err = a.e.SendNow(a.helper.ID, true)
+	res, err = a.e.SendNow(a.helper.ID, false)
 	if err != nil || !res.Interrupted || res.Deferred {
 		t.Fatalf("forced send now %+v %v", res, err)
 	}
@@ -85,7 +85,23 @@ func TestAFailedTurnShowsAndIsTold(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// a control: a turn the user spoke in that just ends tells the coordinator nothing
 	give()
+	if err := e.PostUserMessage(a.helper.ID, "hi", store.Grant{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = e.st.InterjectMail(a.helper.ID, 20)
+	_ = e.st.SetThreadStatus(a.helper.ID, "running")
+	post("run_finished", `{"stop_reason":"end_turn"}`)
+	for _, x := range leadMail() {
+		if x.Kind == "system" {
+			t.Fatalf("a user's turn that ended well was told: %v", x.Body)
+		}
+	}
+	post("run_started", `{"mail_ids":[]}`)
+	rt.mu.Lock()
+	rt.busy = true
+	rt.mu.Unlock()
 	_ = e.st.SetThreadStatus(a.helper.ID, "running")
 	post("error", `{"message":"HTTP 400: context length exceeded"}`)
 	post("run_finished", `{"stop_reason":"error"}`)
@@ -128,5 +144,36 @@ func TestAFailedTurnShowsAndIsTold(t *testing.T) {
 	post("run_finished", `{"stop_reason":"end_turn"}`)
 	if h, _ := e.st.Thread(a.helper.ID); h.Status == "error" {
 		t.Fatal("a turn that ended well left the error")
+	}
+}
+
+// What counts as a running command: in_progress only (a pending call may wait for the user's
+// permission), never a call the chat has had (OpenCode's history sent again), each of several
+// at once until its own end, and a call's end clears it even when the end itself is a replay.
+func TestRunningCommandsTracked(t *testing.T) {
+	a, rt, post, _ := interruptSetup(t)
+	e := a.e
+	post("tool_progress", `{"id":"p1","title":"rm -rf build","kind":"execute","status":"pending"}`)
+	if e.RunningCommandOf(a.helper.ID) != nil {
+		t.Fatal("a pending call counted")
+	}
+	post("tool_call", `{"id":"old","title":"make","kind":"execute","status":"completed"}`)
+	post("tool_progress", `{"id":"old","title":"make","kind":"execute","status":"in_progress"}`)
+	if e.RunningCommandOf(a.helper.ID) != nil {
+		t.Fatal("a replayed call counted")
+	}
+	post("tool_progress", `{"id":"x1","title":"make -j","kind":"execute","status":"in_progress"}`)
+	post("tool_progress", `{"id":"x2","title":"npm test","kind":"execute","status":"in_progress"}`)
+	post("tool_call", `{"id":"x2","title":"npm test","kind":"execute","status":"completed"}`)
+	if c := e.RunningCommandOf(a.helper.ID); c == nil || c.ID != "x1" {
+		t.Fatalf("after one of two ended: %+v", c)
+	}
+	// its end sent again (a replay, dropped from the transcript) still ends it
+	rt.mu.Lock()
+	rt.calls.add("x1")
+	rt.mu.Unlock()
+	post("tool_call", `{"id":"x1","title":"make -j","kind":"execute","status":"completed"}`)
+	if c := e.RunningCommandOf(a.helper.ID); c != nil {
+		t.Fatalf("still running: %+v", c)
 	}
 }

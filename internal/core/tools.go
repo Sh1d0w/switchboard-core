@@ -998,7 +998,7 @@ func (e *Engine) helpersAtWork(t *store.Thread) ([]store.Thread, bool) {
 	}
 	pending, _ := e.st.PendingMailCounts() // (one query, not one per agent: this runs on every wake of a wait)
 	for _, k := range kids {
-		if e.busy(k.ID) || working(&k) || (pending[k.ID] > 0 && k.Status != "error") || e.busyHelpers(k.ID, 1) {
+		if e.busy(k.ID) || working(&k) || (pending[k.ID] > 0 && k.Status != "error") || e.busyHelpers(k.ID, 1) || e.ModelWaitOf(k.ID) != nil { // (waiting for its model, it carries on by itself: modelwait.go)
 			return kids, true
 		}
 	}
@@ -1036,7 +1036,11 @@ func (e *Engine) waitSummary(t *store.Thread) string {
 			archived++
 			continue
 		}
-		s = append(s, fmt.Sprintf("%s%s: %s", k.ID, roleTag(k.Role), k.Status))
+		status := k.Status
+		if e.ModelWaitOf(k.ID) != nil {
+			status = "waiting for its model (it carries on by itself when the model answers)"
+		}
+		s = append(s, fmt.Sprintf("%s%s: %s", k.ID, roleTag(k.Role), status))
 	}
 	if archived > 0 {
 		s = append(s, fmt.Sprintf("%d finished and archived", archived))

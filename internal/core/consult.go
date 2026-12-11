@@ -383,7 +383,7 @@ func (e *Engine) awaitHandover(id string) {
 			return
 		case time.Now().After(deadline):
 			why = fmt.Sprintf("it didn't hand over within %d minutes", int(consultHandoverWait.get().Minutes()))
-		case asker.Status == "error":
+		case asker.Status == "error" && e.ModelWaitOf(asker.ID) == nil: // (waiting for its model, it carries on: modelwait.go)
 			why = "its chat failed"
 		case e.userStopped(asker):
 			why = "the user stopped it"

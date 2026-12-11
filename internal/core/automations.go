@@ -734,6 +734,9 @@ func (e *Engine) runOver(threadID string) string {
 // the automation says (a run that needs the user is never archived), and the user is told
 // as its notify setting says.
 func (e *Engine) statusChanged(threadID, status string) {
+	if status == "error" && e.ModelWaitOf(threadID) != nil {
+		status = "running" // (it waits for its model and carries on by itself: modelwait.go)
+	}
 	v, ok := e.runChats.Load(threadID)
 	if !ok {
 		// one of a run's helpers finished: the run may be over now

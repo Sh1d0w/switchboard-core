@@ -6,10 +6,11 @@ import "encoding/json"
 // for the user's Send now. On 2026-12-10 the user sent "are you stuck?" five times to an agent
 // whose test build took eight minutes with nothing new in the chat, and each Send now killed the
 // build (the turn's cancel stops its command), so the time was lost and the agent started again.
-// Now a Send now while a shell command runs waits for the command: the user's message goes to
-// the agent as soon as it ends (the step after a tool call takes the agent's mail: /interject),
-// and the turn goes on. The user can still end it at once (force), or Stop the chat. The apps
-// show the command and how long it has run (the tool_progress's since, and GET /threads/{id}'s
+// Now an app's Send now while a shell command runs can wait for the command (defer: the apps
+// that know it ask for it; released ones keep the old Send now): the user's message goes to the
+// agent as soon as it ends (the step after a tool call takes the agent's mail: /interject), and
+// the turn goes on. "Interrupt anyway" is the plain Send now, and Stop still stops. The apps show
+// the command and how long it has run (the tool_progress's since, and GET /threads/{id}'s
 // command), so it doesn't look stuck.
 
 // RunningCommand is the shell command an agent is running.
@@ -19,16 +20,19 @@ type RunningCommand struct {
 	Since int64  `json:"since"` // ms
 }
 
-// trackRunner notes what a runner event says of the turn: the shell command at work, and the
-// turn's error (the runner's "error" event before a failed run_finished). It returns the payload
-// to pass on: a running shell call's tool_progress gets its since.
+// trackRunner notes what a runner event says of the turn: the shell commands at work, and the
+// turn's error (the runner's first "error" event before a failed run_finished: an error after
+// it, "branch not published", is a consequence). It returns the payload to pass on: a running
+// shell call's tool_progress gets its since. Only in_progress counts as running (a pending call
+// may wait for the user's permission: Send now then cancels as before), and a call the chat has
+// had already is OpenCode's history sent again (replayed.go), never a running one.
 func (e *Engine) trackRunner(rt *threadRT, typ string, payload json.RawMessage) json.RawMessage {
 	switch typ {
 	case "run_started", "run_finished":
 		rt.mu.Lock()
-		rt.cmd = nil
+		rt.cmds = nil
 		if typ == "run_started" {
-			rt.turnError = ""
+			rt.turnError, rt.heldError = "", nil
 		}
 		rt.mu.Unlock()
 	case "error":
@@ -37,7 +41,9 @@ func (e *Engine) trackRunner(rt *threadRT, typ string, payload json.RawMessage) 
 		}
 		if json.Unmarshal(payload, &p) == nil && p.Message != "" {
 			rt.mu.Lock()
-			rt.turnError = p.Message
+			if rt.turnError == "" {
+				rt.turnError = p.Message
+			}
 			rt.mu.Unlock()
 		}
 	case "tool_progress", "tool_call":
@@ -52,27 +58,31 @@ func (e *Engine) trackRunner(rt *threadRT, typ string, payload json.RawMessage) 
 		}
 		rt.mu.Lock()
 		defer rt.mu.Unlock()
-		done := typ == "tool_call" || p.Status == "completed" || p.Status == "failed"
-		if done {
-			if rt.cmd != nil && rt.cmd.ID == p.ID {
-				rt.cmd = nil
+		if typ == "tool_call" || p.Status != "in_progress" {
+			if typ == "tool_call" || p.Status == "completed" || p.Status == "failed" {
+				delete(rt.cmds, p.ID)
 			}
 			return payload
 		}
-		if p.Kind != "execute" {
+		if p.Kind != "execute" || rt.calls != nil && rt.calls.ids[p.ID] {
 			return payload
 		}
-		if rt.cmd == nil || rt.cmd.ID != p.ID {
-			rt.cmd = &RunningCommand{ID: p.ID, Since: e.now().UnixMilli()}
+		c := rt.cmds[p.ID]
+		if c == nil {
+			if rt.cmds == nil {
+				rt.cmds = map[string]*RunningCommand{}
+			}
+			c = &RunningCommand{ID: p.ID, Since: e.now().UnixMilli()}
+			rt.cmds[p.ID] = c
 		}
 		if p.Title != "" {
-			rt.cmd.Title = p.Title
+			c.Title = p.Title
 		}
 		var m map[string]any
 		if json.Unmarshal(payload, &m) != nil || m == nil {
 			return payload
 		}
-		m["since"] = rt.cmd.Since
+		m["since"] = c.Since
 		if b, err := json.Marshal(m); err == nil {
 			return b
 		}
@@ -80,7 +90,8 @@ func (e *Engine) trackRunner(rt *threadRT, typ string, payload json.RawMessage) 
 	return payload
 }
 
-// RunningCommandOf: the shell command the chat's agent is running now (nil: none).
+// RunningCommandOf: the shell command the chat's agent is running now (nil: none; several: the
+// one running longest).
 func (e *Engine) RunningCommandOf(threadID string) *RunningCommand {
 	rt := e.liveRuntime(threadID)
 	if rt == nil {
@@ -88,10 +99,19 @@ func (e *Engine) RunningCommandOf(threadID string) *RunningCommand {
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.cmd == nil || !rt.busy {
+	if !rt.busy {
 		return nil
 	}
-	c := *rt.cmd
+	var first *RunningCommand // (several at once: the one running longest)
+	for _, c := range rt.cmds {
+		if first == nil || c.Since < first.Since || c.Since == first.Since && c.ID < first.ID {
+			first = c
+		}
+	}
+	if first == nil {
+		return nil
+	}
+	c := *first
 	return &c
 }
 
@@ -104,10 +124,10 @@ type SendNowResult struct {
 	Command     *RunningCommand `json:"command,omitempty"`
 }
 
-// SendNow is the user's Send now: while the agent runs a shell command (and the user didn't
-// force it) the messages wait for the command instead of ending it; otherwise Interrupt.
-func (e *Engine) SendNow(threadID string, force bool) (SendNowResult, error) {
-	if !force {
+// SendNow is the user's Send now: with defer, while the agent runs a shell command, the
+// messages wait for the command instead of ending it; otherwise Interrupt.
+func (e *Engine) SendNow(threadID string, deferToCommand bool) (SendNowResult, error) {
+	if deferToCommand {
 		if c := e.RunningCommandOf(threadID); c != nil {
 			t, err := e.st.Thread(threadID)
 			if err != nil {

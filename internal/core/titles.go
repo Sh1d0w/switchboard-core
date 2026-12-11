@@ -241,6 +241,9 @@ func (e *Engine) SetArchived(threadID string, archived bool) error {
 	if t.Consult == consultEnded && !archived { // (a read-only archive: consult.go)
 		return errConsultEnded
 	}
+	if archived {
+		defer e.unpark(threadID) // (no longer waiting for its model: modelwait.go)
+	}
 	// (a chat brought back also forgets a done mark and what was known of its disk)
 	if t.Archived == archived && (archived || t.Disk == "" && t.DoneBy == "") {
 		return nil

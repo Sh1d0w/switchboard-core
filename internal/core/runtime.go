@@ -81,10 +81,13 @@ type threadRT struct {
 	// interrupting: the user's Send now cancelled this turn for their queued messages, which
 	// wait for the next one (interrupt.go)
 	interrupting bool
-	// cmd: the shell command its agent runs now (runcmd.go); turnError: the runner's error in
-	// this turn (a failed turn's, told to its coordinator: endedSilently)
-	cmd       *RunningCommand
+	// cmds: the shell commands its agent runs now, by call (runcmd.go); turnError: the runner's
+	// first error in this turn (a failed turn's, told to its coordinator: endedSilently);
+	// heldError: the runner's error event held back while its model couldn't be reached (the
+	// wait says it, modelwait.go; emitted after all when the turn doesn't wait: ctl.go)
+	cmds      map[string]*RunningCommand
 	turnError string
+	heldError json.RawMessage
 	// handMu: handing the user's mail over mid-turn (/interject, wait_for_messages) and Send
 	// now's check that some waits, one at a time: a message taken meanwhile isn't left behind
 	// by a turn cancelled for it
@@ -1417,7 +1420,7 @@ func (e *Engine) reconcileOne(ctx context.Context, id string, rt *threadRT, runn
 		}
 		e.StopContainer(id)
 		e.Emit(t.ProjectID, t.ID, "container", map[string]string{"state": "paused", "reason": "idle"}, false)
-		if t.Status != "done" {
+		if t.Status != "done" && t.Status != "error" { // (an error stays one, and a chat waiting for its model waits on: modelwait.go)
 			e.setStatus(t, "stopped")
 		}
 	}
@@ -1593,6 +1596,7 @@ func (e *Engine) Stop(threadID string, tree bool) error {
 	}
 	_ = e.stopMail(t)     // (its agents' reports and messages stay, for its next turn)
 	e.starts.giveUp(t.ID) // (a start under way: the user stopped it)
+	e.unpark(t.ID)        // (no longer waiting for its model: modelwait.go)
 	e.st.EndGrant(t.ID)
 	e.denyPermissions(t.ID)
 	e.declineMcpApprovals(t.ID) // its connected-tool calls waiting for the user (mcp.go)

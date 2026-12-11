@@ -183,6 +183,8 @@ func (e *Engine) MarkDone(ctx context.Context, id, by string, discard bool) (*Do
 	if t.Kind == "orchestrator" && t.ParentID == "" {
 		return nil, ErrMainChat
 	}
+	// (no longer waiting for its model: modelwait.go)
+	defer e.unpark(id)
 	if isConsult(t) { // a consult agent marked done ends (it has no disk of its own: consult.go)
 		if openConsult(t) {
 			e.endConsult(t.ID, outcomeCancelled, "it was marked done")

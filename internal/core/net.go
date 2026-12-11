@@ -633,7 +633,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			log.Printf("gateway %s: %v", g.threadID, err)
 			if gatewayUnreachable(r, err) { // (not the chat's own request going away: modelwait.go)
-				g.e.modelUnreachable(g.threadID, pv.ID, stateLine(err.Error(), 200))
+				g.e.modelUnreachable(g.threadID, pv.ID, unreachableText(err))
 			}
 			http.Error(w, "model endpoint unreachable: "+err.Error(), http.StatusBadGateway)
 		},

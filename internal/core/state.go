@@ -79,7 +79,7 @@ func (e *Engine) activeAgents(projectID string) (int, error) {
 	}
 	n := 0
 	for _, x := range threads {
-		if x.Kind == "sub" && x.Consult == "" && (x.Status == "running" || x.Status == "starting") && e.endingTurnAs(x.ID) == "" { // (consult agents don't count: D11, consult.go)
+		if x.Kind == "sub" && x.Consult == "" && (x.Status == "running" || x.Status == "starting" || e.ModelWaitOf(x.ID) != nil) && e.endingTurnAs(x.ID) == "" { // (consult agents don't count: D11, consult.go; one waiting for its model does: modelwait.go)
 			n++
 		}
 	}

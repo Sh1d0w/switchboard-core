@@ -57,7 +57,11 @@ func (e *Engine) teamStatus(t *store.Thread) (string, error) {
 		b.WriteString("No agent is at work.\n\n")
 	}
 	for _, h := range active {
-		fmt.Fprintf(&b, "## %s%s: %s, for %s", h.ID, roleTag(firstNonEmpty(h.Role, h.Kind)), h.Status, since(h.Updated))
+		status := h.Status
+		if e.ModelWaitOf(h.ID) != nil {
+			status = "waiting for its model (it couldn't be reached: the agent carries on by itself when it answers; don't start another for its work)"
+		}
+		fmt.Fprintf(&b, "## %s%s: %s, for %s", h.ID, roleTag(firstNonEmpty(h.Role, h.Kind)), status, since(h.Updated))
 		if h.ParentID != t.ID {
 			fmt.Fprintf(&b, " (started by %s)", h.ParentID)
 		}

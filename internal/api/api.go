@@ -700,6 +700,8 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			// Now: Send now (Ctrl+Enter while the agent works): its current step is stopped and
 			// this message starts its next turn at once (core/interrupt.go)
 			Now bool `json:"now"`
+			// Defer: with now, a shell command the agent runs ends first (runcmd.go)
+			Defer bool `json:"defer"`
 			// ClientID: the client's own id for this message (up to 64 characters): the same
 			// one sent again with the same text within 10 minutes isn't posted again, and
 			// answers {"ok":true,"duplicate":true}; with another text it's 409 (sentonce.go)
@@ -734,17 +736,17 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if !req.Now {
 			return ok(w, nil)
 		}
-		_, err := a.e.SendNow(r.PathValue("id"), false)
+		_, err := a.e.SendNow(r.PathValue("id"), req.Defer)
 		return ok(w, err)
 	})
 	// Send now for the messages already queued: the chat's current step is stopped and they
 	// start its next turn at once. {"interrupted": false}: it wasn't working, or the agent
-	// took them meanwhile. While its agent runs a shell command, they wait for the command
-	// instead ({"deferred": true, "command": …}: they go to the agent as soon as it ends), unless
-	// the body says {"force": true} (runcmd.go).
+	// took them meanwhile. With {"defer": true} (the apps that know it), while its agent runs a
+	// shell command, they wait for the command instead ({"deferred": true, "command": …}: they go
+	// to the agent as soon as it ends; runcmd.go).
 	h("POST /api/v1/threads/{id}/interrupt", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
-			Force bool `json:"force"`
+			Defer bool `json:"defer"`
 		}
 		if r.ContentLength != 0 {
 			if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil && err != io.EOF {
@@ -752,7 +754,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 				return nil
 			}
 		}
-		res, err := a.e.SendNow(r.PathValue("id"), req.Force)
+		res, err := a.e.SendNow(r.PathValue("id"), req.Defer)
 		if err != nil {
 			return err
 		}

@@ -217,6 +217,9 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					}
 				}
 			}
+			if ev.Type == "tool_call" { // (a call's end, sent again or not, ends it as a running command: runcmd.go)
+				e.trackRunner(rt, ev.Type, ev.Payload)
+			}
 			if e.replayedCall(rt, t, ev.Type, ev.Payload) { // (history OpenCode sent again: replayed.go)
 				continue
 			}
@@ -227,8 +230,18 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				continue
 			}
 			switch ev.Type { // the command at work and the turn's error (runcmd.go)
-			case "run_started", "run_finished", "error", "tool_progress", "tool_call":
+			case "run_started", "run_finished", "error", "tool_progress":
 				ev.Payload = e.trackRunner(rt, ev.Type, ev.Payload)
+			}
+			if ev.Type == "error" && e.modelFailedFresh(t.ID) && !isConsult(t) && !e.isTidy(t) {
+				// the runner's "agent error" for a model that couldn't be reached: held back, as
+				// the chat's wait says it once (modelwait.go); shown after all should it not wait
+				rt.mu.Lock()
+				if rt.heldError == nil {
+					rt.heldError = ev.Payload
+				}
+				rt.mu.Unlock()
+				continue
 			}
 			var run struct {
 				Compact bool `json:"compact"` // the runner's compaction turn (contextactions.go)
@@ -289,7 +302,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					e.refreshDone(t.ID)
 				}
 				e.setStatus(t, "running")
-				e.unpark(t.ID) // (it no longer waits for its model: modelwait.go)
+				e.turnStarted(t.ID) // (it no longer waits for its model: modelwait.go)
 				// new work: unsaved work found before, or the user's choice to discard what
 				// was there, says nothing about it
 				if ok, _ := e.st.ForgetDiskOnTurn(t.ID); ok {
@@ -317,7 +330,8 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				rt.busy, rt.lastWork, rt.noteTurn = false, time.Now(), false
 				after := rt.afterTurn
 				rt.afterTurn = ""
-				turnError := rt.turnError
+				turnError, held := rt.turnError, rt.heldError
+				rt.heldError = nil
 				rt.mu.Unlock()
 				// a turn that failed (not one the user's Send now ended): an error the apps show,
 				// and its coordinator is told why; or, when its model couldn't be reached, it
@@ -329,9 +343,14 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					turnError = "its turn ended in an error"
 				}
 				e.releaseHeld(t.ID) // (what it told its coordinator mid-turn starts the coordinator's turn now)
-				if cur, err := thread(); err == nil && after != "" && cur.Status == "running" {
+				cur, err := thread()
+				parked := err == nil && after == "" && cur.Status == "running" && failed && e.parkForModel(cur)
+				if !parked && held != nil { // (it doesn't wait after all: its error shows as it came)
+					e.Emit(t.ProjectID, t.ID, "error", held, false)
+				}
+				if err == nil && after != "" && cur.Status == "running" {
 					e.setStatus(cur, after) // it reported during the turn (reportStatus)
-				} else if err == nil && cur.Status == "running" && failed && e.parkForModel(cur) {
+				} else if parked {
 					// it waits for its model: nothing ended silently, its coordinator isn't told
 					// (it carries on by itself, and the coordinator usually waits on the same model)
 				} else if err == nil && cur.Status == "running" {

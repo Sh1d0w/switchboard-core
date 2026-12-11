@@ -130,6 +130,9 @@ func TestLeadRemindedToUpdateTodos(t *testing.T) {
 	if note.Kind != "system" {
 		t.Fatalf("not woken: %s %q", note.Kind, note.Body)
 	}
+	// the note's wake starts the coordinator, which fails here (the tree has no model): let that
+	// settle first, or its "error" can land after the status set below (a load flake, 2026-12-11)
+	eventually(t, "the wake's start to fail", func() bool { return d.thread(t, d.main.ID).Status == "error" })
 	main := d.thread(t, d.main.ID)
 	before, _ := d.e.st.PendingMail(main.ID) // (the note, in flight)
 	d.e.leadTodosLeftOpen(main, "end_turn")  // the turn hasn't started with it yet: nothing
