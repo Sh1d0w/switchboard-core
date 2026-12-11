@@ -142,8 +142,8 @@ there (no pull needed) and a small tie-break for cheaper machines. With one cand
 stays there: its workspace, uncommitted work and agent session live on that machine. See
 [Where a chat runs](../concepts/placement.md) for the details.
 
-The chat header shows **on `<machine>`** when a chat runs elsewhere; hover it to see why it
-started there.
+The chat header's **•••** menu shows **on `<machine>`** under **Where it runs** when a chat
+runs elsewhere; hover it to see why it started there.
 
 ## Labels: send projects to the right machines
 

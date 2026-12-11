@@ -100,6 +100,33 @@ from the GitLab list.
    transcript shows meanwhile). Scroll up: near the top, dots show and the earlier messages
    join above without the rows in sight moving. Open another chat and come back: it shows at once.
 
+## 4a. The chat header
+
+One row: the title, the status pill (the state's word; hover it for what it's doing), the
+speed ("58 tok/s"; hover it for the context panel), then the model chip (the model and the
+effort in effect), the gear and **•••**.
+
+1. Widen the window: the effort shows in the model chip and the timers chip (when the chat
+   has timers) in the bar. Narrow it to 900 px: both leave for **•••** (**Model & effort…**
+   shows the level, **Timers** the count and opens the list); the title elides first, and
+   hovering it shows it whole; the gear and ••• never clip.
+2. At a width where the bar just stays roomy, let the chat go from Idle to Stopped or Error,
+   and its speed change: the bar keeps its form (nothing jumps in or out).
+3. Open **•••**: **Views** (Pull requests, Artifacts, Memory, Skills, Connected tools, with
+   counts, trouble in red or yellow as on the dock's pills, and their keys), **This chat**
+   (Model & effort…, Project settings…, and Stop / Mark done / End while they apply) and
+   **Where it runs** (the machine, and the branch: an agent's own, or the coordinator's
+   "plans and delegates · base sb/main"). Each row does what its pill or button does.
+4. Stop from ••• in an agent reads "Stop", **Ctrl+.**; in the coordinator or a plain chat
+   "Stop chat and its agents", **Ctrl+Shift+>**, and stops its agents too.
+5. Hover **on `<machine>`** in a chat the server placed: "Started here: …" (long reasons
+   wrap); in one that wasn't placed, no tip.
+6. Keyboard: open •••, **↓** lights the first row, **↓/↑** move, **Enter** runs it, **Esc**
+   closes. With a screen reader the model chip reads "Model: …, reasoning effort: …".
+7. With the plan's pill at the dock's end and a narrow chat, the dock goes bare: Artifacts,
+   Memory, Skills and Tools leave it together (they're in •••); Changes and the request's
+   number and glyph stay.
+
 ## 4b. The dock's views (no side panel)
 
 Each pill under the chat's header opens its view over the window; its key again closes it,
@@ -216,8 +243,9 @@ the task on B (verified with a stand-in provider that always answers 429).
 
 ## 7c. Context and compaction
 
-- The chat header shows a gauge: context used / the model's context size, and the last
-  answer's tokens per second (hover for time to first token and compactions so far).
+- The chat header shows the last answer's tokens per second ("58 tok/s"); hover it for the
+  context panel: context used / the model's context size, where it goes, time to first token
+  and compactions so far. (Android shows the gauge with used / size in its top bar.)
 - Every model has a context size: what the endpoint reports, or yours (Settings → Models →
   the `ctx` chip). Unknown sizes default to 128k and show `ctx ?` / `128k?`.
 - When the conversation nears the limit (context + room for the reply), the agent
@@ -365,7 +393,7 @@ section list becomes a rail of icons), `SB_SHOT_THEME` a folder with `theme/colo
 another theme (a light one, say), and `SB_SHOT_WAIT` how long to wait for the server's answers.
 Run them with `QT_QPA_PLATFORM=offscreen` on a machine without a display.
 
-A chat's timers (the header's chip, its list, the transcript's lines) have a live check of their
+A chat's timers (the header's chip, or at a narrow header ••• → Timers, its list, the transcript's lines) have a live check of their
 own, which **cancels a timer**: run it only against a scratch server (its own `-data`, `-run`
 and port, with a `docker` stub first on its `PATH` so its sweeps never reach your Docker). Give
 it a chat with at least two timers, one due within a few minutes (insert rows into the

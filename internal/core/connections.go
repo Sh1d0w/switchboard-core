@@ -815,17 +815,29 @@ func (e *Engine) Repos(ctx context.Context, connID, q string) ([]RepoInfo, error
 	if err != nil {
 		return nil, err
 	}
-	conns.mu.Lock()
-	cached, ok := conns.repos[connID]
-	conns.mu.Unlock()
-	all := cached.list
-	if !ok || time.Since(cached.fetched) > time.Minute {
-		if all, err = e.fetchRepos(ctx, c); err != nil {
-			return nil, err
-		}
+	cache := func() ([]RepoInfo, bool) {
 		conns.mu.Lock()
-		conns.repos[connID] = cachedRepos{all, time.Now()}
-		conns.mu.Unlock()
+		defer conns.mu.Unlock()
+		cached, ok := conns.repos[connID]
+		return cached.list, ok && time.Since(cached.fetched) <= time.Minute
+	}
+	all, fresh := cache()
+	if !fresh {
+		// One listing at a time per connection: requests that come together (a picker
+		// counting every account as it opens) wait for the first and take its answer,
+		// rather than each paging through the host (and its rate limit).
+		l := e.lock("repos:" + connID)
+		l.Lock()
+		if all, fresh = cache(); !fresh {
+			if all, err = e.fetchRepos(ctx, c); err != nil {
+				l.Unlock()
+				return nil, err
+			}
+			conns.mu.Lock()
+			conns.repos[connID] = cachedRepos{all, time.Now()}
+			conns.mu.Unlock()
+		}
+		l.Unlock()
 	}
 	q = strings.ToLower(strings.TrimSpace(q))
 	out := make([]RepoInfo, 0, len(all))
