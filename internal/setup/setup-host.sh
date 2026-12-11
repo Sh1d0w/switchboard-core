@@ -106,6 +106,7 @@ auth_url() { # the first sign-in link in a file
 }
 with_approval() {
   out="$TMP/approval.out"
+  : >"$out" # (there before the first look: the command may not have opened it yet, and grep would say so on stderr)
   "$@" >"$out" 2>&1 &
   pid=$! sent="" n=0 held=""
   while kill -0 "$pid" 2>/dev/null && [ $n -lt 600 ]; do
