@@ -101,12 +101,31 @@ func startCDP(t *testing.T, browser string) *cdp {
 			}
 		}
 	}()
+	// The browser is asked to close and given time to: its other processes end with it, and none
+	// is still writing to the profile when the test's directory is removed. Killed only if it
+	// doesn't.
 	t.Cleanup(func() {
+		gone := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(gone) }()
+		_ = c.send(map[string]any{"id": 1 << 30, "method": "Browser.close"})
+		select {
+		case <-gone:
+		case <-time.After(10 * time.Second):
+			_ = cmd.Process.Kill()
+			<-gone
+		}
 		inW.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		outR.Close()
 	})
 	return c
+}
+
+func (c *cdp) send(msg map[string]any) error {
+	b, _ := json.Marshal(msg)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, err := c.w.Write(append(b, 0))
+	return err
 }
 
 func (c *cdp) call(session, method string, params any, out any) error {
@@ -120,8 +139,7 @@ func (c *cdp) call(session, method string, params any, out any) error {
 	if session != "" {
 		msg["sessionId"] = session
 	}
-	b, _ := json.Marshal(msg)
-	if _, err := c.w.Write(append(b, 0)); err != nil {
+	if err := c.send(msg); err != nil {
 		return err
 	}
 	select {
@@ -181,14 +199,24 @@ func (c *cdp) shot(file string, vw, vh int, prep string) (image.Image, map[strin
 	if err := c.call(s, "Emulation.setDeviceMetricsOverride", map[string]any{"width": vw, "height": vh, "deviceScaleFactor": 1, "mobile": false}, nil); err != nil {
 		return nil, nil, err
 	}
+	// (events from before the page: the empty tab's own load is not this page's)
+	for drained := false; !drained; {
+		select {
+		case <-c.events:
+		default:
+			drained = true
+		}
+	}
 	if err := c.call(s, "Page.navigate", map[string]any{"url": "file://" + file}, nil); err != nil {
 		return nil, nil, err
 	}
 	if err := c.waitEvent(s, "Page.loadEventFired", 60*time.Second); err != nil {
 		return nil, nil, err
 	}
-	// the load, then the fonts and pictures, then two frames
+	// the load, then the fonts and pictures, then two frames (what a size observer and the
+	// canvas's own next frame do is done by then; a tab that draws no frames goes on after 400 ms)
 	const settle = `new Promise(function (ok) {
+	  function frames() { return Promise.race([new Promise(function (r) { requestAnimationFrame(function () { requestAnimationFrame(r); }); }), new Promise(function (r) { setTimeout(r, 400); })]); }
 	  function cap(p) { return Promise.race([p, new Promise(function (r) { setTimeout(r, 5000); })]); }
 	  function go() { cap(document.fonts ? document.fonts.ready : Promise.resolve()).then(function () {
 	    var imgs = Array.prototype.slice.call(document.images);
@@ -197,7 +225,7 @@ func (c *cdp) shot(file string, vw, vh int, prep string) (image.Image, map[strin
 	    return Promise.race([new Promise(function (r) { setTimeout(r, 5000); }),
 	      Promise.all(imgs.map(function (i) { return (i.complete ? Promise.resolve() : new Promise(function (r) { i.onload = i.onerror = r; }))
 	        .then(function () { return i.decode ? i.decode().catch(function () {}) : 0; }); }))]); // (decoding="async": decoded, so it is painted)
-	  }).then(function () { setTimeout(function () { ok(true); }, 400); }); }
+	  }).then(frames).then(function () { setTimeout(function () { ok(true); }, 60); }); }
 	  if (document.readyState === 'complete') go(); else addEventListener('load', go);
 	})`
 	var res struct {
@@ -271,22 +299,24 @@ func flatArtboards(src string) map[string]string {
 // desktop's Tokyo Night, with the app's own font.
 const canvasAppHead = `<!doctype html><html data-sb-theme="dark"><head><meta charset="utf-8"><style id="sb-theme">:root{color-scheme:dark;--sb-bg:#1a1b26;--sb-surface:#16161e;--sb-surface-2:#1f2030;--sb-line:#292e42;--sb-text:#c0caf5;--sb-strong:#c0caf5;--sb-muted:#565f89;--sb-accent:#7aa2f7;--sb-on-accent:#10131f;--sb-accent-soft:rgba(122,162,247,0.14);--sb-ok:#9ece6a;--sb-warn:#e0af68;--sb-bad:#f7768e;--sb-info:#7dcfff;--sb-magenta:#bb9af7;--sb-blue:#7aa2f7;--sb-orange:#ff9e64;--sb-radius:6px;--sb-font:"Adwaita Sans", system-ui, sans-serif;--sb-mono:ui-monospace, monospace;--sb-font-size:13px}</style>`
 
-// the flat page's box: the document as tall as its content (its body's margins too), at least a
-// fixed-height screen's height
+// the flat page's box: the document as tall as its content (its body's margins too) and as far as
+// it scrolls (what a full-page screenshot takes), at least a fixed-height screen's height
 const flatBox = `(function () { var still = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}'; var st = document.createElement('style'); st.textContent = still; document.head.appendChild(st);
-  var r = document.documentElement.getBoundingClientRect(), h = Math.ceil(r.height);
+  var r = document.documentElement.getBoundingClientRect(), h = Math.ceil(r.height - 0.001), sh = document.documentElement.scrollHeight;
+  if (sh > window.innerHeight) h = Math.max(h, sh);
   var fixed = +(document.querySelector('.artboard') || {getAttribute: function () { return 0; }}).getAttribute('data-height') || 0;
   return { x: 0, y: 0, w: document.documentElement.clientWidth, h: fixed > 0 ? Math.max(fixed, h) : h }; })()`
 
 // the artboard's frame alone in the canvas, at full size where the page starts: the rest of the
 // page hidden, the frame's rounded corners, shadow, caption and region numbers off (the canvas's
-// own, not the design's)
+// own, not the design's). The artboard keeps a transform, as the canvas's zoomed world gives it
+// one: a fixed box that isn't held in the artboard's window is placed by the artboard there.
 func canvasBox(id string) string {
 	return `(function () { var ab = Array.prototype.filter.call(document.querySelectorAll('.artboard'), function (a) { return a.getAttribute('data-artboard') === ` + strconv.Quote(id) + `; })[0];
   Array.prototype.forEach.call(document.body.children, function (c) { c.style.setProperty('display', 'none', 'important'); });
   document.body.appendChild(ab);
   document.documentElement.style.cssText = 'overflow:visible;height:auto;background:#808080'; document.body.style.cssText = 'overflow:visible;height:auto;margin:0;padding:0;background:#808080';
-  ab.style.cssText = 'display:block;position:absolute;left:0;top:0;margin:0;padding:0;transform:none;width:auto;height:auto';
+  ab.style.cssText = 'display:block;position:absolute;left:0;top:0;margin:0;padding:0;transform:translate(0);width:auto;height:auto';
   var sr = ab.shadowRoot, sh = new CSSStyleSheet();
   var still = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}';
   sh.replaceSync(still + '.sb-cap,.sb-labs{display:none!important}.sb-frame{border-radius:0!important;box-shadow:none!important;margin:0!important}');
@@ -480,7 +510,8 @@ func compareCanvas(t *testing.T, c *cdp, name, page, dir string, snap bool) []fl
 		if err != nil {
 			t.Fatalf("%s %s flat: %v", name, id, err)
 		}
-		ci, _, err := c.shot(canvasFile, w+200, vh, canvasBox(id))
+		// (in a window of another size than the artboard's: nothing may go by the canvas's own)
+		ci, _, err := c.shot(canvasFile, w+200, vh+173, canvasBox(id))
 		if err != nil {
 			t.Fatalf("%s %s canvas: %v", name, id, err)
 		}
@@ -490,7 +521,7 @@ func compareCanvas(t *testing.T, c *cdp, name, page, dir string, snap bool) []fl
 		var sd *image.RGBA
 		var si image.Image
 		if snap {
-			si, err = c.snapshotOf(canvasFile, w+200, vh, id)
+			si, err = c.snapshotOf(canvasFile, w+200, vh+173, id)
 			if err != nil {
 				t.Fatalf("%s %s copied: %v", name, id, err)
 			}
@@ -572,6 +603,16 @@ func TestCanvasArtboardsLookAsTheirPages(t *testing.T) {
 <section class="artboard" data-artboard="I" data-title="I · a breakpoint in rem, the root's size apart" data-width="640"><style>html { font-size: 10px } .bp { height: 20px; background: #c33 } @media (min-width: 40rem) { .bp { background: #3a3 } } @media (min-width: 41rem) { .bp { height: 60px } }</style><div class="bp" data-region="I1" data-label="Bar"></div></section>
 <section class="artboard" data-artboard="J" data-title="J · a page taller than its fixed window" data-width="400" data-height="200"><style>body { margin: 0; background: #eef } .tall { height: 300px; border-bottom: 6px solid #36c }</style><div class="tall" data-region="J1" data-label="Tall">Scrolls in its window</div></section>
 <section class="artboard" data-artboard="G" data-title="G · rules on the artboard itself" data-width="400" style="padding: 6px; border: 3px solid #f80"><style>.artboard { font: 18px serif; color: #333; background: #ffe } section.artboard[data-artboard="G"] p { letter-spacing: 2px }</style><p data-region="G1" data-label="Text">On the artboard</p></section>
+<section class="artboard" data-artboard="K" data-title="K · the page's html and body are no div, nor the canvas's own boxes" data-width="400"><style>div { padding: 5px; border: 2px solid #c33 } span { display: block; height: 9px; background: #c33 } [class] { border-left: 3px solid #0a0 } [style] { border-right: 4px solid #00c } * + * { margin-top: 21px } :last-child { padding-bottom: 5px } body > :first-child { margin-top: 13px } :host(.artboard) { display: none } :host-context(body) .card { background: #f00 }</style><div class="card" data-region="K1" data-label="Card">A div</div></section>
+<section class="artboard" data-artboard="L" data-title="L · :root over html, wherever; an SVG's size in rem" data-width="400"><style>:root { font-size: 20px } html { font-size: 10px } html:root .remmed { border-left: 1rem solid #333 }</style><div class="remmed" data-region="L1" data-label="Box"></div><svg width="5rem" height="1.5rem"><rect width="100%" height="100%" fill="#369"/></svg></section>
+<section class="artboard" data-artboard="M" data-title="M · nested rules; a root font size in rem, said roundabout" data-width="400" data-height="300"><style>html:not(.x) { --fs: 1.25rem; font-size: var(--fs) } body { margin: 0 } .n { height: 50vh; width: 10rem; background: #c93; &:hover { color: red } border-bottom: 0.5rem solid #333; .in & { margin-left: 5vw } @media (min-width: 20rem) { padding-top: 1rem } }</style><div class="in"><div class="n" data-region="M1" data-label="Box">2em wide text</div></div></section>
+<section class="artboard" data-artboard="N" data-title="N · strings, names and comments are left as they are" data-width="400"><style>.g { display: grid; grid-template-areas: "nav body"; grid-template-columns: 100px 1fr } .g .a { grid-area: nav; background: #fcc } .g .b { grid-area: body ; background: #ccf }
+.s::before { content: "the body is 100vh; html { } /* 2rem" } .s::after { content: " */ }" } .v { --space-2rem: 40px; width: var(--space-2rem); height: 20px; background: #c3c; animation: body 1s }
+html>body { border-top: 4px solid #393 } [data-kind="html body"] { color: #a00 } @keyframes body { from { opacity: 1 } to { opacity: 1 } } .w-\[10vw\] { width: 10vw; height: 1rem; background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='4' height='4' fill='%23c33'/></svg>") #eee }</style><div class="g" data-region="N1" data-label="Grid"><div class="a">nav</div><div class="b" data-kind="html body">body</div></div><p class="s"></p><div class="v"></div><div class="w-[10vw]"></div></section>
+<section class="artboard" data-artboard="O" data-title="O · a gradient on a page shorter than its window" data-width="400" data-height="320"><style>body { margin: 0; background: linear-gradient(#f00, #00f) }</style><div style="height: 120px" data-region="O1" data-label="Short">Short</div></section>
+<section class="artboard" data-artboard="P" data-title="P · fixed boxes and a fixed background in a longer page" data-width="400" data-height="300"><style>body { margin: 0; background: linear-gradient(#fc9, #9cf) fixed } .bar { position: fixed; left: 0; right: 0; bottom: 0; height: 40px; background: #333 } .tall { height: 500px; border-left: 8px solid #393 }</style><div class="tall" data-region="P1" data-label="Tall">Tall</div><div class="bar"></div></section>
+<section class="artboard" data-artboard="Q" data-title="Q · a page as tall as its window, with more in it" data-width="400" data-height="200"><style>html, body { height: 100%; margin: 0 } .tall { height: 350px; background: linear-gradient(#eee, #999) }</style><div class="tall" data-region="Q1" data-label="Tall">Tall</div></section>
+<section class="artboard" data-artboard="R" data-title="R · html's own margin, border and padding" data-width="400" data-height="300"><style>html { margin: 20px; padding: 10px; border: 5px solid #c33; background: #eef url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><rect width='40' height='40' fill='%23393'/></svg>") no-repeat right 10px bottom 10px } body { background: #cfc } .abs { position: absolute; top: 0; left: 0; width: 30px; height: 30px; background: #c33 }</style><div class="card" data-region="R1" data-label="Card">Card</div><div class="abs"></div></section>
 </body></html>`
 	for _, r := range compareCanvas(t, c, "synthetic", src, os.Getenv("SB_CANVAS_OUT"), true) {
 		if r.Flat.Dx() != r.Board.Dx() || r.Flat.Dy() != r.Board.Dy() || r.Diff > 8 {

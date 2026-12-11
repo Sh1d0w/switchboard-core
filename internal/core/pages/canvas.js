@@ -47,16 +47,19 @@
   // there as the same HTML and CSS draws as a page of its own at the artboard's width: the
   // agent's flat preview, and the website or app it designs (2026-12-11: an agent's screenshots
   // of its design were right, and the canvas the user reviewed wasn't). So the root is laid out
-  // as a page is: the frame is the window (vw, vh and breakpoints are its), .sb-icb the page's
-  // initial containing block (as tall as the window: what absolute boxes and html's height: 100%
-  // go by), .sb-html its <html>, .sb-body its <body> (with the browser's 8px margin), and in it
-  // the artboard's own <section> with its tag, classes, id, style and data- attributes. Inside a
-  // shadow root :root, html and body match nothing, and @font-face and @property only work at
-  // document level: the design is rewritten for that (:root, html and a bare :host -> .sb-html,
-  // body -> .sb-body; rem -> the design's root font size, which a shadow root's rem isn't: it is
-  // the canvas page's) and those rules are hoisted.
-  // An artboard starts where a page of its own does: the browser's defaults (ROOT_CSS, at no
-  // specificity, so any rule of the design's wins over them, as over the browser's own), not
+  // as a page is: the frame is the window (vw, vh and breakpoints are its), <sb-icb> the page's
+  // initial containing block (as tall as the window: what absolute and fixed boxes and html's
+  // height: 100% go by), <sb-html> its <html>, with <sb-head> and <sb-body> (its <body>, with the
+  // browser's 8px margin) in it, and in that the artboard's own <section> with its tag, classes,
+  // id, style and data- attributes. Inside a shadow root :root, html and body match nothing, and
+  // @font-face and @property only work at document level: the design is rewritten for that
+  // (shadowCSS) and those rules are hoisted.
+  // The stand-ins are elements of their own names with no class or style on them, and so are the
+  // canvas's own boxes (the caption, the frame): a design's div {…}, span {…} or [class] reaches
+  // none of them, as it reaches no html or body, and html {…} weighs what a type selector does
+  // (:root {…} wins over it, wherever it is written). <sb-head> is why body is no :first-child
+  // here either (* + * reaches a page's body).
+  // An artboard starts where a page of its own does: the browser's defaults (ROOT_CSS), not
   // what the canvas's page has around it. A shadow root keeps rules out, not inheritance: the
   // app's theme (:root{color-scheme:dark}, which the apps write into a page that asks for it, as
   // this one does for its bar) reached every artboard, and a <button> or <select> the design gave
@@ -64,25 +67,37 @@
   // white; the page's own text colour and 12px font reached whatever the design left unset. The
   // html stand-in starts from all: initial. A dark artboard (data-theme="dark") starts as a
   // page in the dark scheme. The page's background is html's, else body's, painted over the
-  // whole window (the frame) as a browser paints a page's (fitFrame).
+  // whole window (the frame) as a browser paints a page's (startPages).
   // (the app's theme, which the apps give the page as --sb-* variables, and which a page of its
   // own doesn't have: a design's var(--sb-font, serif) is its serif)
   var THEME_VARS = ['bg', 'surface', 'surface-2', 'line', 'text', 'strong', 'muted', 'accent', 'on-accent', 'accent-soft', 'ok', 'warn', 'bad',
     'info', 'magenta', 'blue', 'orange', 'radius', 'font', 'mono', 'font-size'];
-  // (in a cascade layer of their own, the first: a design's rules in its own layers, Tailwind's
-  // preflight in @layer base, win over them too, as over the browser's; an unlayered rule would
-  // win over every layered one)
+  // (in a cascade layer of their own, the first: a design's rules, in its own layers too
+  // (Tailwind's preflight in @layer base), win over what is plain here, as over the browser's;
+  // an unlayered rule would win over every layered one. And what is !important here no rule of
+  // the design's can change, its own !important neither: the window is no element of the page's
+  // (* {…} and :first-child reach <sb-icb>), nor are the frame's edges.)
   var ROOT_CSS = '@layer sb-ua{:host{color-scheme:light;color:CanvasText;font:initial}' +
-    ':where(.sb-icb){display:block;position:relative;height:var(--sb-vh)}' +
-    ':where(.sb-html){all:initial;display:flow-root;color-scheme:light;' + THEME_VARS.map(function (v) { return '--sb-' + v + ':initial'; }).join(';') + '}' +
-    ':where(.sb-body){display:block;margin:8px}}',
-    ROOT_DARK_CSS = '@layer sb-ua{:host{color-scheme:dark}:where(.sb-html){color-scheme:dark}}';
+    // (contain: fixed boxes are placed in the window, as absolute ones with no positioned box
+    // around them; and html's margin stays inside it)
+    'sb-icb{all:initial!important;display:block!important;position:relative!important;height:var(--sb-vh)!important;contain:layout!important}' +
+    'sb-head{display:none!important}' +
+    'sb-html{all:initial;display:flow-root;color-scheme:light;' + THEME_VARS.map(function (v) { return '--sb-' + v + ':initial'; }).join(';') + '}' +
+    'sb-body{display:block;margin:8px}' +
+    '.sb-frame,.sb-labs,.sb-bg{margin:0!important;border:0!important;outline:0!important}.sb-frame,.sb-labs{padding:0!important}}',
+    ROOT_DARK_CSS = '@layer sb-ua{:host{color-scheme:dark}sb-html{color-scheme:dark}}';
   // (the canvas's own: the caption, the frame, the regions' numbers; never the design's boxes)
   var BASE_CSS =
-    ':host{display:block}.sb-cap,.sb-cap *,.sb-frame,.sb-labs,.sb-lab{box-sizing:border-box}' +
+    ':host{display:block}.sb-cap,.sb-cap *,.sb-frame,.sb-labs,.sb-lab,.sb-bg{box-sizing:border-box}' +
     '.sb-cap{display:flex;gap:8px;align-items:baseline;margin:0 0 10px;font:600 13px/1.3 var(--sb-font,system-ui,sans-serif);color:var(--sb-strong,#a9b1d6)}' +
     '.sb-cap .w{font:500 11px var(--sb-mono,ui-monospace,monospace);color:var(--sb-muted,#565f89)}' +
-    '.sb-frame{container:sb/inline-size;--sb-dark:0;position:relative;overflow:clip;overflow-clip-margin:14px;background:#fff;border-radius:6px;box-shadow:0 0 0 1px rgba(0,0,0,.25),0 10px 30px rgba(0,0,0,.28)}' +
+    // (isolation: the page's own stacking context, as a page's root is: the page's background
+    // (.sb-bg) is under all of it. --sb-pick: the app's accent for a picked region's outline,
+    // which is inside the page, where the app's theme is reset)
+    '.sb-frame{display:block;container:sb/inline-size;--sb-dark:0;--sb-pick:var(--sb-accent,#7aa2f7);position:relative;isolation:isolate;overflow:clip;overflow-clip-margin:14px;background:#fff;border-radius:6px;box-shadow:0 0 0 1px rgba(0,0,0,.25),0 10px 30px rgba(0,0,0,.28)}' +
+    // The page's background pictures (a gradient too), where a browser paints a page's: over
+    // the whole window, placed and sized by html's box (its content box here: fitFrames).
+    '.sb-bg{position:absolute;top:0;right:0;bottom:0;left:0;z-index:-1;pointer-events:none;background-origin:content-box;background-clip:border-box}' +
     // The regions' numbers sit in a layer of their own over the design, placed from the regions'
     // boxes (placeLabels): a number drawn inside its region was cut off by any overflow the
     // design clips (a card's rounded corners, the region's own overflow:hidden). (A region is
@@ -93,52 +108,99 @@
     'background:var(--sb-accent,#7aa2f7);color:var(--sb-on-accent,#10131f);pointer-events:none}' +
     '.sb-lab.sb-sel{background:var(--sb-bg,#1a1b26);color:var(--sb-accent,#7aa2f7);box-shadow:inset 0 0 0 2px var(--sb-accent,#7aa2f7)}' +
     '.sb-lab.sb-off{display:none}' +
-    '[data-region].sb-sel{outline:3px solid var(--sb-accent,#7aa2f7);outline-offset:4px}' +
-    '[data-region].sb-flash{outline:3px solid var(--sb-accent,#7aa2f7);outline-offset:10px;transition:outline-offset .4s}';
+    '[data-region].sb-sel{outline:3px solid var(--sb-pick,#7aa2f7);outline-offset:4px}' +
+    '[data-region].sb-flash{outline:3px solid var(--sb-pick,#7aa2f7);outline-offset:10px;transition:outline-offset .4s}';
   var hoisted = '';
+  // shadowCSS: a design's CSS for an artboard's shadow root, where it must mean what it means on
+  // the page. It is read as CSS is, not as text: comments, strings, url()s, escaped characters
+  // (.md\:w-\[50vw\]) and [attribute] selectors are set aside first (maskCSS) and put back as
+  // they were, so nothing in them is rewritten (content: "the body is 100vh" stays a text;
+  // grid-template-areas: "nav body" its names) and none of them hides where a rule ends (a ; in a
+  // data: URL, a } in a string). What is left is cut at ; { and }: what ends at a { is a rule's
+  // selector or an at-rule, anything else a declaration, at any depth (nested rules too).
+  //   selectors     :root and a bare :host (Tailwind writes it beside :root) -> <sb-html>, at a
+  //                 class's weight; html -> sb-html and body -> sb-body, at a type's. :host(…) and
+  //                 :host-context(…) match nothing, as on a page (here they would reach the
+  //                 artboard itself, in the canvas's page).
+  //   declarations  rem -> the page's root font size (--sb-rem: a shadow root's rem is the
+  //                 canvas page's); vh, vw, vmin, vmax (and the d, s, l ones; vi, vb) -> the
+  //                 artboard's window.
+  //   @media        breakpoints and dark mode follow the artboard, not the window it's shown in.
+  //   @font-face, @property   hoisted to the document, whole; @import dropped (the server
+  //                 refuses a design with one).
+  var CSS_STR = '"(?:[^"\\\\\\n]|\\\\[\\s\\S])*"?|\'(?:[^\'\\\\\\n]|\\\\[\\s\\S])*\'?';
+  var CSS_TOK = new RegExp('\\/\\*[\\s\\S]*?(?:\\*\\/|$)|' + CSS_STR + '|(?<![-\\w])url\\(\\s*(?!["\'\\s])(?:[^)\\\\]|\\\\[\\s\\S])*\\)?|\\\\[\\s\\S]|' +
+    '\\[(?:[^\\]"\'\\\\]|' + CSS_STR + '|\\\\[\\s\\S])*\\]?|[\\uE000-\\uE003]', 'gi');
+  // (an escaped character stands for a letter of a name:  n ; the others for a
+  // thing of its own:  n ; a comment stays a comment, empty)
+  function maskCSS(css, kept) {
+    return css.replace(CSS_TOK, function (m) {
+      var c = m.charAt(0);
+      if (c === '/') return '/**/';
+      kept.push(m);
+      return c === '\\' ? '' + (kept.length - 1) + '' : '' + (kept.length - 1) + '';
+    });
+  }
+  function unmaskCSS(css, kept) { return css.replace(/[](\d+)[]/g, function (m, i) { return kept[+i]; }); }
+  function closeOf(t, open) {
+    var re = /[{}]/g, d = 0, m;
+    re.lastIndex = open;
+    while ((m = re.exec(t))) { d += m[0] === '{' ? 1 : -1; if (!d) return m.index; }
+    return -1;
+  }
   function shadowCSS(css) {
-    // (comments first: one could hide what follows it from the rewrites, or hold an "@import")
-    css = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@import[^;{}]*;/g, '')
-      .replace(/@font-face\s*\{[^}]*\}/g, function (m) { hoisted += m + '\n'; return ''; })
-      .replace(/@property\s+[\w-]+\s*\{[^}]*\}/g, function (m) { hoisted += m + '\n'; return ''; });
-    // breakpoints and dark mode follow the artboard, not the window it's shown in
-    css = css.replace(/@media([^{;]*)\{/g, function (m, q) {
-      var c = q.replace(/\bonly\s+|\bscreen\s+and\s+|^\s*screen\s*$/g, '').trim();
-      if (/^\(\s*prefers-color-scheme\s*:\s*dark\s*\)$/i.test(c)) return '@container sb style(--sb-dark: 1) {';
-      if (/^\(\s*prefers-color-scheme\s*:\s*light\s*\)$/i.test(c)) return '@container sb style(--sb-dark: 0) {';
-      // (a breakpoint in rem or em is in the browser's 16px, as a media query's: the canvas
-      // page's root and the artboard's own font size are neither)
-      if (c && /^(\(\s*(min-width|max-width|width)\b[^()]*\)|\(\s*[\d.]+(px|rem|em)\s*[<>]=?\s*width[^()]*\)|\s+|and)+$/i.test(c)) {
-        return '@container sb ' + c.replace(/(\d*\.?\d+)r?em\b/g, function (m2, n) { return (parseFloat(n) * 16) + 'px'; }) + ' {';
-      }
-      return m;
-    });
-    // the page's elements: :root, html (and a bare :host, which Tailwind writes beside them) are
-    // .sb-html, body .sb-body
-    css = css.replace(/(^|[,{}\s(])(:root|html|body|:host)(?=[\s,{.:\[#>~+)]|$)/g, function (m, pre, sel) { return pre + (sel === 'body' ? '.sb-body' : '.sb-html'); });
-    // viewport units and rem, in declarations' values only (never a selector: .min-h-\[100vh\])
-    // and not inside a url(); a rule of the root's own font size takes rem as the browser's
-    // 16px, as a page's does (rule by rule: a selector and its declarations)
-    return css.replace(/([^{}]*)\{([^{}]*)\}/g, function (rule, sel, decls) {
-      var root = /(^|,)\s*\.sb-html\s*(?=,|$)/.test(sel); // (the root's own rule, not one of what is in it)
-      return sel + '{' + pageUnits('{' + decls, root).slice(1) + '}';
+    var kept = [], t = maskCSS(css, kept), out = '', at = 0, cut = /[;{}]/g, m;
+    while (at < t.length) {
+      cut.lastIndex = at; m = cut.exec(t);
+      var end = m ? m.index : t.length, item = t.slice(at, end), ch = m ? m[0] : '';
+      var name = ((/^(?:\s|\/\*\*\/)*@([-\w]+)/.exec(item) || [])[1] || '').toLowerCase();
+      at = end + 1;
+      if (ch === '{' && (name === 'font-face' || name === 'property')) {
+        var close = closeOf(t, end);
+        if (close >= 0) hoisted += unmaskCSS(t.slice(end - item.length, close + 1), kept).trim() + '\n';
+        at = close < 0 ? t.length : close + 1;
+      } else if (ch === '{') out += (name === 'media' ? mediaRule(item) : name ? item : pageSelector(item)) + ch;
+      else if (name) out += name === 'import' ? (ch === '}' ? ch : '') : item + ch;
+      else out += pageUnits(item) + ch;
+    }
+    return unmaskCSS(out, kept);
+  }
+  function mediaRule(item) {
+    var c = item.replace(/^[\s\S]*?@media/i, '').replace(/\/\*\*\//g, ' ').replace(/\bonly\s+|\bscreen\s+and\s+|^\s*screen\s*$/gi, '').trim();
+    if (/^\(\s*prefers-color-scheme\s*:\s*dark\s*\)$/i.test(c)) return '@container sb style(--sb-dark: 1) ';
+    if (/^\(\s*prefers-color-scheme\s*:\s*light\s*\)$/i.test(c)) return '@container sb style(--sb-dark: 0) ';
+    // (a breakpoint in rem or em is in the browser's 16px, as a media query's: the canvas
+    // page's root and the artboard's own font size are neither)
+    if (c && /^(\(\s*(min-width|max-width|width)\b[^()]*\)|\(\s*[\d.]+(px|rem|em)\s*[<>]=?\s*width[^()]*\)|\s+|and)+$/i.test(c)) {
+      return '@container sb ' + c.replace(/(\d*\.?\d+)r?em\b/gi, function (m2, n) { return (parseFloat(n) * 16) + 'px'; }) + ' ';
+    }
+    return item;
+  }
+  var ROOT_SEL = ':where(sb-html):nth-child(n)'; // (the one <sb-html>, at a pseudo-class's weight: :root's)
+  function pageSelector(s) {
+    return s.replace(/:host(?:-context)?\(/gi, ':not(*):is(')
+      .replace(/:(?:root|host)(?![-\w(])/gi, ROOT_SEL)
+      .replace(/(^|[\s,>+~(\/])(html|body)(?![-\w])/gi, function (m, pre, el) { return pre + 'sb-' + el.toLowerCase(); });
+  }
+  // pageUnits: a declaration (masked: "prop: value") with the page's units. A number with its
+  // unit only: not a name that holds one (var(--space-2rem), #1e2rem).
+  var UNIT = /(^|[^-\w.#])([-+]?(?:\d+\.?\d*|\.\d+))((?:d|s|l)?v(?:h|w|min|max|i|b)|rem)(?![-\w])/gi;
+  function pageUnits(d) {
+    var c = d.indexOf(':');
+    if (c < 0) return d;
+    return d.slice(0, c + 1) + d.slice(c + 1).replace(UNIT, function (m, pre, n, u) {
+      u = u.toLowerCase().replace(/^[dsl](?=v)/, '');
+      if (u === 'rem') return pre + 'calc(' + n + ' * var(--sb-rem,16px))';
+      if (u === 'vmin' || u === 'vmax') return pre + 'calc(' + n + ' * ' + u.slice(1) + '(var(--sb-vw), var(--sb-vh)) / 100)';
+      return pre + 'calc(' + n + ' * var(--sb-v' + (u === 'vw' || u === 'vi' ? 'w' : 'h') + ') / 100)';
     });
   }
-  // pageUnits: declarations ("{a: 1rem; b: 2vh"…, each after a { or a ;) with the page's units:
-  // vh, vw, vmin, vmax the frame's, rem the page's root font size (its own font size: the
-  // browser's 16px, root)
-  function pageUnits(decls, root) {
-    return decls.replace(/([{;]\s*)([-\w]+)(\s*:)([^;{}]*)/g, function (m, pre, prop, colon, val) {
-      var rem = root && /^font(-size)?$/i.test(prop) ? '16px' : 'var(--sb-rem,16px)';
-      return pre + prop + colon + val.replace(/(url\([^)]*\))|(-?\d*\.?\d+)(?:(?:d|s|l)?v(h|w|min|max)|(rem))\b/g, function (m2, url, n, v, r) {
-        if (url) return url;
-        if (r) return 'calc(' + n + ' * ' + rem + ')';
-        if (v === 'min' || v === 'max') return 'calc(' + n + ' * ' + v + '(var(--sb-vw), var(--sb-vh)) / 100)';
-        return 'calc(' + n + ' * var(--sb-v' + v + ') / 100)';
-      });
-    });
+  // (a style="" attribute: declarations, with no rule around them)
+  var unitRe = /\d(?:(?:d|s|l)?v(?:h|w|min|max|i|b)|rem)(?![-\w])/i;
+  function styleUnits(st) {
+    var kept = [];
+    return unmaskCSS(maskCSS(st, kept).split(';').map(pageUnits).join(';'), kept);
   }
-  var unitRe = /\d(?:(?:d|s|l)?v(?:h|w|min|max)|rem)\b/;
   function sheet(css) {
     try { var sh = new CSSStyleSheet(); sh.replaceSync(css); return sh; } catch (e) { return null; }
   }
@@ -170,38 +232,108 @@
     });
   }
   function painted(cs) { return cs.backgroundImage !== 'none' || !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(cs.backgroundColor); }
-  // fitFrame lays an artboard's page out as a browser lays a page out in its window: rem is the
-  // page's root font size; the page's background (html's, else body's) is the window's, painted
-  // under all of it and not on the element it was set on (a browser's "propagation": a design's
-  // body background filled the window in its flat preview, and only body's own box in the
-  // canvas, the rest white); with none, the window's own colour in the page's colour scheme; the
-  // artboard is as tall as its page, a fixed-height screen at least as tall as its window (the
-  // whole page, as a full-page screenshot has it: nothing below the window is lost). first:
-  // once, when it's built (the background), then whenever the page's size changes.
-  function fitFrame(b, first) {
-    if (first) {
-      var rem = getComputedStyle(b.page).fontSize;
-      b.page.style.setProperty('--sb-rem', rem);
-      var hs = getComputedStyle(b.page), bs = getComputedStyle(b.pageBody), from = painted(hs) ? b.page : painted(bs) ? b.pageBody : null;
-      var f = b.frame.style;
-      if (from) {
-        var cs = from === b.page ? hs : bs;
-        f.backgroundColor = cs.backgroundColor; f.backgroundImage = cs.backgroundImage;
-        f.backgroundRepeat = cs.backgroundRepeat; f.backgroundPosition = cs.backgroundPosition;
-        f.backgroundSize = cs.backgroundSize; f.backgroundOrigin = 'border-box';
-        from.style.setProperty('background', 'none', 'important');
-      } else {
-        f.colorScheme = /dark/.test(hs.colorScheme) ? 'dark' : 'light';
-        f.backgroundColor = 'Canvas';
-        f.backgroundColor = getComputedStyle(b.frame).backgroundColor; // (a colour, for the picture: snapshot)
+  // startPages starts the artboards' pages as a browser starts a page in its window, once they
+  // are all built: rem is the page's root font size (measured with rem at the browser's 16px,
+  // as html's own font size has it: --sb-rem must not come round to it again); the
+  // page's background (html's, else body's) is the window's, painted under all of it and not on
+  // the element it was set on (a browser's "propagation": a design's body background filled the
+  // window in its flat preview, and only body's own box in the canvas, the rest white), over
+  // the window's own colour in the page's colour scheme. What it sets on the page's own
+  // elements is a sheet's (the canvas's layer), not a style="" of theirs. Every artboard is
+  // read, then every one written: one pass of style and layout for the canvas, not one an
+  // artboard (so fitFrames too).
+  var SVG_LEN = ['width', 'height', 'font-size', 'stroke-width'], SVG_UNIT = ['rem', 'vw', 'vh', 'vmin', 'vmax'];
+  var svgLenSel = SVG_LEN.map(function (a) { return SVG_UNIT.map(function (u) { return '[' + a + '$="' + u + '" i]'; }).join(','); }).join(',');
+  function startPages(list) {
+    var got = list.map(function (b) {
+      var hs = getComputedStyle(b.page), bs = getComputedStyle(b.pageBody), from = painted(hs) ? hs : painted(bs) ? bs : null;
+      return {
+        rem: hs.fontSize, dark: /dark/.test(hs.colorScheme), from: !from ? '' : from === hs ? 'sb-html' : 'sb-body',
+        bg: from && { color: from.backgroundColor, image: from.backgroundImage, repeat: from.backgroundRepeat, position: from.backgroundPosition,
+          size: from.backgroundSize, blend: from.backgroundBlendMode, origin: from.backgroundOrigin, fixed: /fixed/.test(from.backgroundAttachment) }
+      };
+    });
+    list.forEach(function (b, i) {
+      var g = got[i], f = b.frame.style, sr = b.el.shadowRoot;
+      b.rem = parseFloat(g.rem) || 16;
+      b.own = sheet('@layer sb-ua{sb-html{--sb-rem:' + b.rem + 'px}' + (g.from ? g.from + '{background:none!important}' : '') + '}');
+      if (b.own) sr.adoptedStyleSheets = sr.adoptedStyleSheets.concat([b.own]);
+      // (the window's own colour is under the page's background, as under a page's: one that
+      // doesn't cover it, a picture alone or a colour one sees through, shows it, not the canvas)
+      f.colorScheme = g.dark ? 'dark' : 'light';
+      f.backgroundColor = 'Canvas';
+      if (g.bg) {
+        if (!/^(transparent|rgba\(0, 0, 0, 0\))$/.test(g.bg.color)) f.backgroundImage = 'linear-gradient(' + g.bg.color + ',' + g.bg.color + ')';
+        if (g.bg.image !== 'none') {
+          var bg = document.createElement('sb-bg'), s = bg.style;
+          bg.className = 'sb-bg';
+          s.backgroundImage = g.bg.image; s.backgroundRepeat = g.bg.repeat; s.backgroundPosition = g.bg.position;
+          s.backgroundSize = g.bg.size; s.backgroundBlendMode = g.bg.blend;
+          // (a fixed background is the window's own: it is drawn in the window, the first of a
+          // longer page, as a picture of the whole page has it)
+          if (g.bg.fixed) s.backgroundClip = 'content-box';
+          b.frame.insertBefore(bg, b.frame.firstChild);
+          b.bg = bg; b.bgOrigin = g.bg.fixed ? 'fixed' : g.bg.origin.split(',')[0].trim();
+        }
       }
-    }
-    var ps = getComputedStyle(b.page);
-    // (a page's height in whole pixels, up: its last line of pixels shows; a fixed-height screen
-    // at least its window's, and all of a page taller than that: what it would scroll to)
-    var tall = Math.ceil((parseFloat(ps.height) || b.page.offsetHeight) + (parseFloat(ps.marginTop) || 0) + (parseFloat(ps.marginBottom) || 0));
-    if (b.h) tall = Math.max(b.h, tall);
-    if (b.frame.style.height !== tall + 'px') b.frame.style.height = tall + 'px';
+      // (an SVG's width="1.5rem": an attribute takes no calc(), so it is the pixels now)
+      Array.prototype.forEach.call(b.body.querySelectorAll(svgLenSel), function (el) {
+        if (!(el instanceof SVGElement)) return;
+        SVG_LEN.forEach(function (a) {
+          var m = /^\s*([-+]?(?:\d+\.?\d*|\.\d+))(rem|vw|vh|vmin|vmax)\s*$/i.exec(el.getAttribute(a) || '');
+          if (!m) return;
+          var u = m[2].toLowerCase(), one = u === 'rem' ? b.rem : (u === 'vw' ? b.w : u === 'vh' ? b.vh : u === 'vmin' ? Math.min(b.w, b.vh) : Math.max(b.w, b.vh)) / 100;
+          el.setAttribute(a, String(Math.round(parseFloat(m[1]) * one * 1000) / 1000));
+        });
+      });
+    });
+    // (a colour, for the picture: snapshot. And a root font size that went by rem in a way
+    // --sb-rem has now changed, html:not(.x) { font-size: 1.25rem }, is held at what it was:
+    // only then, as a held size is no keyword's: a monospace page's "medium" is 13px, and 16px
+    // again in what is set in another font)
+    var now = list.map(function (b) { return [getComputedStyle(b.frame).backgroundColor, parseFloat(getComputedStyle(b.page).fontSize) || 16]; });
+    list.forEach(function (b, i) {
+      b.frame.style.backgroundColor = now[i][0];
+      if (b.own && Math.abs(now[i][1] - b.rem) > 0.001) { try { b.own.insertRule('@layer sb-ua{sb-html{font-size:' + b.rem + 'px!important}}', b.own.cssRules.length); } catch (e) {} }
+    });
+    fitFrames(list);
+  }
+  // fitFrames: an artboard is as tall as its page, a fixed-height screen at least as tall as its
+  // window: the whole page, as a full-page screenshot has it, with what reaches out under html's
+  // box (a page as tall as its window, height: 100%, whose content is longer; a box placed lower)
+  // as far as the page would scroll. In whole pixels, up: its last line of pixels shows. And the
+  // page's background pictures are placed by html's box, as a browser places them (a gradient on
+  // a page shorter than its window ends with the page and starts again, as there). When an
+  // artboard is built, then whenever its page's size changes.
+  function fitFrames(list) {
+    var got = list.map(function (b) {
+      var ps = getComputedStyle(b.page), num = function (k) { return parseFloat(ps[k]) || 0; };
+      var inner = ps.boxSizing !== 'border-box';
+      var o = { mt: num('marginTop'), ml: num('marginLeft'), mb: num('marginBottom'),
+        bt: num('borderTopWidth'), br: num('borderRightWidth'), bb: num('borderBottomWidth'), bl: num('borderLeftWidth'),
+        pt: num('paddingTop'), pr: num('paddingRight'), pb: num('paddingBottom'), pl: num('paddingLeft') };
+      o.h = num('height') + (inner ? o.pt + o.pb + o.bt + o.bb : 0);
+      o.w = num('width') + (inner ? o.pl + o.pr + o.bl + o.br : 0);
+      if (!o.h && !o.w) { o.h = b.page.offsetHeight; o.w = b.page.offsetWidth; } // (an inline html: no computed size)
+      o.scroll = b.icb.scrollHeight;
+      return o;
+    });
+    list.forEach(function (b, i) {
+      var o = got[i], tall = Math.max(o.mt + o.h + o.mb, o.scroll > b.vh ? o.scroll : 0, b.h);
+      tall = Math.max(1, Math.ceil(tall - 0.001));
+      if (b.frame.style.height !== tall + 'px') b.frame.style.height = tall + 'px';
+      if (!b.bg) return;
+      // the box the pictures are placed in: html's (its padding box, or what its
+      // background-origin says), the window for a fixed background; as the layer's content box
+      var k = b.bgOrigin, top = 0, left = 0, right = 0, bottom = Math.max(0, tall - b.vh);
+      if (k !== 'fixed') {
+        var e = k === 'border-box' ? 0 : 1, c = k === 'content-box' ? 1 : 0;
+        top = o.mt + e * o.bt + c * o.pt; left = o.ml + e * o.bl + c * o.pl;
+        right = b.w - (o.ml + o.w) + e * o.br + c * o.pr; bottom = tall - (o.mt + o.h) + e * o.bb + c * o.pb;
+      }
+      var pad = [top, right, bottom, left].map(function (v) { return Math.max(0, Math.round(v * 1000) / 1000) + 'px'; }).join(' ');
+      if (b.bgPad !== pad) { b.bgPad = pad; b.bg.style.setProperty('padding', pad, 'important'); }
+    });
   }
   Array.prototype.forEach.call(document.querySelectorAll('.artboard'), function (ab) {
     var sr = ab.attachShadow({ mode: 'open' });
@@ -212,30 +344,31 @@
     var dark = (ab.getAttribute('data-theme') || '').toLowerCase() === 'dark';
     sr.adoptedStyleSheets = [rootSheet, dark ? rootDarkSheet : null, designSheet, ownSheet, baseSheet].filter(Boolean);
     var entry = { id: ab.getAttribute('data-artboard'), title: ab.getAttribute('data-title') || ab.getAttribute('data-artboard'), el: ab, frame: null };
-    var cap = document.createElement('div'); cap.className = 'sb-cap';
-    var ct = document.createElement('span'); ct.textContent = entry.title;
-    var cw = document.createElement('span'); cw.className = 'w'; cw.textContent = w + ' px';
+    // (the canvas's own boxes are no div or span: see ROOT_CSS)
+    var cap = document.createElement('sb-cap'); cap.className = 'sb-cap';
+    var ct = document.createElement('sb-t'); ct.textContent = entry.title;
+    var cw = document.createElement('sb-t'); cw.className = 'w'; cw.textContent = w + ' px';
     cap.appendChild(ct); cap.appendChild(cw);
-    var frame = document.createElement('div'); frame.className = 'sb-frame'; frame.style.width = w + 'px';
+    var frame = document.createElement('sb-frame'); frame.className = 'sb-frame'; frame.style.width = w + 'px';
     var h = parseInt(ab.getAttribute('data-height'), 10);
     // (a fixed-height screen is a window that tall, any other as tall as its page: fitFrame)
     if (h > 0) frame.style.height = h + 'px';
     frame.style.setProperty('--sb-vw', w + 'px');
-    frame.style.setProperty('--sb-vh', (h > 0 ? h : w <= 480 ? 844 : 900) + 'px');
+    var vh = h > 0 ? h : w <= 480 ? 844 : 900;
+    frame.style.setProperty('--sb-vh', vh + 'px');
     if (dark) frame.style.setProperty('--sb-dark', '1');
-    // the page: its initial containing block, <html> and <body>, then the artboard's own <section>
-    // (the artboard is its root's host, which the design's rules can't reach from inside: this
-    // one stands in for it, so .artboard, section.artboard and .artboard[data-artboard="B"] rules
-    // land as on the page; not a region's marks: the artboard is no region of itself)
-    var icb = document.createElement('div'); icb.className = 'sb-icb';
-    var page = document.createElement('div'); page.className = 'sb-html';
-    var pageBody = document.createElement('div'); pageBody.className = 'sb-body';
+    // the page: its initial containing block, <html>, <head> and <body>, then the artboard's own
+    // <section> (the artboard is its root's host, which the design's rules can't reach from
+    // inside: this one stands in for it, so .artboard, section.artboard and
+    // .artboard[data-artboard="B"] rules land as on the page; not a region's marks: the artboard
+    // is no region of itself)
+    var icb = document.createElement('sb-icb'), page = document.createElement('sb-html'), pageBody = document.createElement('sb-body');
     var body = document.createElement('section'); // (the server takes only <section> artboards)
     Array.prototype.forEach.call(ab.attributes, function (a) {
       if (!/^data-(region|label)$|^data-sb-/.test(a.name)) body.setAttribute(a.name, a.value);
     });
     ab.removeAttribute('style'); // (the design's, on its stand-in: the host is the canvas's)
-    icb.appendChild(page); page.appendChild(pageBody); pageBody.appendChild(body);
+    icb.appendChild(page); page.appendChild(document.createElement('sb-head')); page.appendChild(pageBody); pageBody.appendChild(body);
     // (the hidden copies of the SVG definitions it uses sit in its root after its content, not
     // among it: what the artboard has itself comes first, and a copy is no region)
     // (every list in the artboard is filled, wherever it is: a copy an artboard's own markup
@@ -247,19 +380,18 @@
     // (style="" attributes too, the artboard's own among them)
     [body].concat(Array.prototype.slice.call(body.querySelectorAll('[style]'))).forEach(function (el) {
       var st = el.getAttribute('style');
-      if (st && unitRe.test(st)) el.setAttribute('style', pageUnits(';' + st, false).slice(1));
+      if (st && unitRe.test(st)) el.setAttribute('style', styleUnits(st));
     });
     frame.appendChild(icb);
-    var labs = document.createElement('div'); labs.className = 'sb-labs';
+    var labs = document.createElement('sb-labs'); labs.className = 'sb-labs';
     frame.appendChild(labs);
-    entry.frame = frame; entry.body = body; entry.page = page; entry.pageBody = pageBody; entry.h = h > 0 ? h : 0;
-    entry.labs = labs; entry.copies = copies; entry.w = w;
+    entry.frame = frame; entry.body = body; entry.icb = icb; entry.page = page; entry.pageBody = pageBody;
+    entry.h = h > 0 ? h : 0; entry.vh = vh; entry.labs = labs; entry.copies = copies; entry.w = w;
     sr.appendChild(cap); sr.appendChild(frame);
     copies.forEach(function (d) { sr.appendChild(d); });
     boards.push(entry);
-    fitFrame(entry, true);
     Array.prototype.forEach.call(body.querySelectorAll('[data-region]'), function (r) {
-      var lab = document.createElement('span'); lab.className = 'sb-lab sb-off';
+      var lab = document.createElement('sb-lab'); lab.className = 'sb-lab sb-off';
       lab.textContent = r.getAttribute('data-region');
       labs.appendChild(lab);
       regionEls.push({ id: r.getAttribute('data-region'), el: r, board: entry.id, lab: lab, frame: frame, clips: null });
@@ -275,6 +407,7 @@
   Array.prototype.slice.call(tabs.children).sort(function (a, b) { return a.textContent < b.textContent ? -1 : 1; })
     .forEach(function (t) { tabs.appendChild(t); });
   if (defsStore) world.removeChild(defsStore);
+  startPages(boards);
 
   // The regions' numbers where their regions are, in the artboard's own pixels: the layer zooms
   // with the artboard, so a pan or a zoom moves nothing here. Measured again when an artboard's
@@ -325,8 +458,12 @@
     ['scroll', 'load', 'toggle', 'transitionend', 'animationend'].forEach(function (ev) { b.el.shadowRoot.addEventListener(ev, labelsSoon, { capture: true, passive: true }); });
   });
   if (window.ResizeObserver) {
+    var byPage = new Map();
+    boards.forEach(function (b) { byPage.set(b.page, b); });
     var labRO = new ResizeObserver(function (es) {
-      es.forEach(function (e) { boards.forEach(function (b) { if (b.page === e.target) fitFrame(b, false); }); });
+      var fit = [];
+      es.forEach(function (e) { var b = byPage.get(e.target); if (b && fit.indexOf(b) < 0) fit.push(b); });
+      if (fit.length) fitFrames(fit);
       labelsSoon();
     });
     boards.forEach(function (b) { labRO.observe(b.page); labRO.observe(b.body); });
@@ -774,11 +911,14 @@
     // the design's CSS as the artboard has it, with its root (:host) on the picture's wrapper
     var css = (sr.adoptedStyleSheets || []).map(function (sh) {
       try { return [].map.call(sh.cssRules, function (r) { return r.cssText; }).join('\n'); } catch (e) { return ''; }
-    }).join('\n').replace(/:host\(([^()]*)\)/g, '.sb-host$1').replace(/:host\b/g, '.sb-host');
-    css = hoisted + '\n' + css + '\n.sb-host{display:block;margin:0}.sb-host .sb-frame{box-shadow:none;border-radius:0;overflow:hidden;margin:0}';
-    // the app's theme, which a design may use too
+    }).join('\n').replace(/:host\(([^()]*)\)/g, 'sb-host$1').replace(/:host\b/g, 'sb-host');
+    // the app's theme, which the canvas's own boxes use
     var vars = '', rs = getComputedStyle(document.documentElement);
     for (var i = 0; i < rs.length; i++) if (rs[i].indexOf('--sb-') === 0) vars += rs[i] + ':' + rs.getPropertyValue(rs[i]) + ';';
+    // (the wrapper is an element of its own name with no class or style, as the frame is in the
+    // canvas: a design's div {…} or [style] {…} isn't for it, and no rule of the design's moves it)
+    css = hoisted + '\n' + css + '\n@layer sb-ua{sb-host{all:initial!important;display:block!important}}sb-host{' + vars + '}' +
+      'sb-host .sb-frame{box-shadow:none;border-radius:0;overflow:hidden}';
     var clone = xmlSafe(b.frame.cloneNode(true));
     var labs = clone.querySelector(':scope > .sb-labs');
     if (labs) clone.removeChild(labs);
@@ -787,8 +927,8 @@
     var defs = b.copies.map(function (d) { return ser.serializeToString(xmlSafe(d.cloneNode(true))); }).join('');
     var svgNS = nsOf('<svg></svg>'), htmlNS = document.documentElement.namespaceURI;
     var svg = '<svg xmlns="' + svgNS + '" width="' + w + '" height="' + h + '"><foreignObject x="0" y="0" width="' + w + '" height="' + h + '">' +
-      '<div xmlns="' + htmlNS + '" class="sb-host" style="' + xmlText(vars).replace(/"/g, '&quot;') + '"><style>' + xmlText(css) + '</style>' +
-      defs + ser.serializeToString(clone) + '</div></foreignObject></svg>';
+      '<sb-host xmlns="' + htmlNS + '"><style>' + xmlText(css) + '</style>' +
+      defs + ser.serializeToString(clone) + '</sb-host></foreignObject></svg>';
     // (characters XML has no place for, and half a surrogate pair, which no URL can carry)
     svg = svg.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '$1');
     var foot = brand ? 44 : 0;

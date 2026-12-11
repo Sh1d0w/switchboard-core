@@ -38,7 +38,7 @@ const canvasProbe = `<script>setTimeout(function () {
   Array.prototype.forEach.call(document.querySelectorAll('.artboard'), function (ab) {
     var sr = ab.shadowRoot, o = {};
     if (sr) ['button', 'p', 'select'].forEach(function (sel) {
-      var el = sr.querySelector('.sb-body ' + sel);
+      var el = sr.querySelector('sb-body ' + sel);
       if (!el) return;
       var c = getComputedStyle(el);
       o[sel] = { color: c.color, background: c.backgroundColor, size: c.fontSize, scheme: c.colorScheme };
@@ -166,7 +166,7 @@ section.artboard[data-artboard="B"] p{font-size:23px}</style></head><body>
 	const probe = `<script>setTimeout(function () {
   var out = { check: (document.getElementById('check') || {}).textContent || '', boards: {} };
   Array.prototype.forEach.call(document.querySelectorAll('.artboard'), function (ab) {
-    var body = ab.shadowRoot.querySelector('.sb-body > section.artboard'), p = body.querySelector('p'), c = getComputedStyle(p), fr = ab.shadowRoot.querySelector('.sb-frame');
+    var body = ab.shadowRoot.querySelector('sb-body > section.artboard'), p = body.querySelector('p'), c = getComputedStyle(p), fr = ab.shadowRoot.querySelector('.sb-frame');
     out.boards[ab.getAttribute('data-artboard')] = { family: c.fontFamily, size: c.fontSize, color: c.color,
       background: getComputedStyle(body).backgroundColor, frame: fr.offsetHeight, page: getComputedStyle(fr).backgroundColor,
       regions: ab.shadowRoot.querySelectorAll('[data-region]').length };
