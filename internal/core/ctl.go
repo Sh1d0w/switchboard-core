@@ -233,15 +233,19 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			case "run_started", "run_finished", "error", "tool_progress":
 				ev.Payload = e.trackRunner(rt, ev.Type, ev.Payload)
 			}
-			if ev.Type == "error" && e.modelFailedFresh(t.ID) && !isConsult(t) && !e.isTidy(t) {
+			if ev.Type == "error" && agentError(ev.Payload) && rt.isBusy() && e.modelFailedFresh(t.ID) && !isConsult(t) && !e.isTidy(t) {
 				// the runner's "agent error" for a model that couldn't be reached: held back, as
-				// the chat's wait says it once (modelwait.go); shown after all should it not wait
+				// the chat's wait says it once (modelwait.go); shown after all should it not wait.
+				// Its other errors ("branch not published") show as they come.
 				rt.mu.Lock()
-				if rt.heldError == nil {
+				held := rt.heldError == nil
+				if held {
 					rt.heldError = ev.Payload
 				}
 				rt.mu.Unlock()
-				continue
+				if held {
+					continue
+				}
 			}
 			var run struct {
 				Compact bool `json:"compact"` // the runner's compaction turn (contextactions.go)
@@ -266,7 +270,12 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				rt.mu.Lock()
 				from := rt.compactFrom
 				rt.compacting, rt.compactFrom, rt.lastWork = false, "", time.Now()
+				held := rt.heldError
+				rt.heldError = nil
 				rt.mu.Unlock()
+				if held != nil { // (a compaction doesn't wait for its model: its error shows)
+					e.Emit(t.ProjectID, t.ID, "error", held, false)
+				}
 				if t.Status == "running" { // (stopped meanwhile: it stays so)
 					e.setStatus(t, cmp.Or(from, "idle"))
 				}
@@ -925,4 +934,13 @@ func (e *Engine) anyInFlight(ids []int64) bool {
 		}
 	}
 	return false
+}
+
+// agentError: the runner's error event is its turn's own failure ("agent error: …", main.ts),
+// not a consequence of it ("branch not published") or another of its notices.
+func agentError(payload json.RawMessage) bool {
+	var p struct {
+		Message string `json:"message"`
+	}
+	return json.Unmarshal(payload, &p) == nil && strings.HasPrefix(p.Message, "agent error:")
 }

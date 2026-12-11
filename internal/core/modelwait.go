@@ -34,7 +34,9 @@ import (
 // model), so nothing is sent again. A chat that fails the same way right after it was woken (the
 // port answers, the model isn't loaded yet) waits again, longer each time, without another row;
 // after modelResumeLimit wakes without its model answering once, it fails for good (a model the
-// endpoint can't serve while its model list answers: the probe can't tell). A parked agent
+// endpoint can't serve while its model list answers: the probe can't tell), and after
+// modelWaitMax of waiting (a model server gone for good). A model server that hangs rather than
+// refusing isn't a wait: OpenCode gives the request up itself, a plain failed turn. A parked agent
 // doesn't tell its coordinator: it carries on by itself, and counts as at work for it
 // (helpersAtWork, activeAgents). Consult agents and memory tidies don't wait: they fail as before
 // (their asker or the next tidy takes it from there).
@@ -46,6 +48,7 @@ const (
 	modelResumeFirst = 30 * time.Second // a chat that failed again right after its wake waits this long more, doubling
 	modelResumeMax   = 10 * time.Minute
 	modelResumeLimit = 6                // wakes without the model answering once, before the chat fails for good
+	modelWaitMax     = 6 * time.Hour    // the longest a chat waits (a model server gone for good: a changed URL), then it fails for good
 	modelProbeWait   = 10 * time.Second // a probe's own timeout
 	modelWaitKind    = "model_unreachable"
 	modelWaitKey     = "model_wait/" // + chat id: the wait, kept (parkedRecord)
@@ -86,6 +89,9 @@ type modelWaits struct {
 	providers map[string]*providerDown // provider id → down, as far as Switchboard knows
 	parked    map[string]*parkedChat   // chat id → waiting for its model
 	resumes   map[string]int           // chat id → wakes since its model last answered it
+	waitSince map[string]time.Time     // chat id → when its wait began (kept across its wakes until its model answers it)
+	resuming  map[string]bool          // chat id → woken for its model, its turn not begun yet (automations.go)
+	loadMu    sync.Mutex               // one read-back at a time; loaded under it
 	loaded    bool                     // the waiting chats were read back from the settings (after a start)
 }
 
@@ -95,6 +101,8 @@ func (w *modelWaits) init() {
 		w.providers = map[string]*providerDown{}
 		w.parked = map[string]*parkedChat{}
 		w.resumes = map[string]int{}
+		w.waitSince = map[string]time.Time{}
+		w.resuming = map[string]bool{}
 	}
 }
 
@@ -136,6 +144,7 @@ func (e *Engine) modelAnswered(threadID, providerID string) {
 	delete(w.providers, providerID)
 	delete(w.failed, threadID)
 	delete(w.resumes, threadID)
+	delete(w.waitSince, threadID)
 }
 
 // modelFailedFresh: the chat's model couldn't be reached moments ago (the runner's error for its
@@ -151,9 +160,11 @@ func (e *Engine) modelFailedFresh(threadID string) bool {
 // turnStarted: a turn of the chat started (ctl.go's run_started): it no longer waits, and a
 // failure from before is no longer its turn's.
 func (e *Engine) turnStarted(threadID string) {
+	e.loadParked() // (a wait read back after a restart is ended here too)
 	w := &e.mwait
 	w.mu.Lock()
 	delete(w.failed, threadID)
+	delete(w.resuming, threadID)
 	_, was := w.parked[threadID]
 	delete(w.parked, threadID)
 	w.mu.Unlock()
@@ -190,7 +201,11 @@ func (e *Engine) parkForModel(t *store.Thread) bool {
 		return false
 	}
 	again := n > 0 // (woken for it already: the model's port answers, the model doesn't yet)
-	p := &parkedChat{provider: pv, since: now, text: f.text}
+	since := now
+	if s, ok := w.waitSince[t.ID]; ok && again {
+		since = s // (the same wait goes on)
+	}
+	p := &parkedChat{provider: pv, since: since, text: f.text}
 	if again {
 		p.notBefore = now.Add(min(modelResumeFirst<<min(n-1, 5), modelResumeMax))
 	}
@@ -239,12 +254,15 @@ func (e *Engine) ModelWaitOf(threadID string) *store.ModelWait {
 // unpark: the chat no longer waits (stopped, marked done, archived or deleted; a turn's start
 // is turnStarted).
 func (e *Engine) unpark(threadID string) {
+	e.loadParked() // (a wait read back after a restart is ended here too)
 	w := &e.mwait
 	w.mu.Lock()
 	_, was := w.parked[threadID]
 	delete(w.parked, threadID)
 	delete(w.resumes, threadID)
 	delete(w.failed, threadID)
+	delete(w.waitSince, threadID)
+	delete(w.resuming, threadID)
 	w.mu.Unlock()
 	if was {
 		_ = e.st.DeleteSettings(modelWaitKey + threadID)
@@ -260,23 +278,28 @@ func (e *Engine) providerID(t *store.Thread) string {
 	return m.ProviderID
 }
 
-// loadParked reads the waiting chats back after a start (once).
-func (e *Engine) loadParked() {
+// modelResuming: the chat was woken for its model and its turn hasn't begun (its "idle" in
+// between isn't the end of its work: automations.go).
+func (e *Engine) modelResuming(threadID string) bool {
 	w := &e.mwait
 	w.mu.Lock()
-	loaded := w.loaded
-	w.loaded = true
-	w.mu.Unlock()
-	if loaded {
+	defer w.mu.Unlock()
+	return w.resuming[threadID]
+}
+
+// loadParked reads the waiting chats back after a start (once; a caller meanwhile waits for it).
+func (e *Engine) loadParked() {
+	w := &e.mwait
+	w.loadMu.Lock()
+	defer w.loadMu.Unlock()
+	if w.loaded {
 		return
 	}
 	keys, err := e.st.SettingKeys(modelWaitKey + "*")
 	if err != nil {
-		w.mu.Lock()
-		w.loaded = false // (again next time)
-		w.mu.Unlock()
-		return
+		return // (again next time)
 	}
+	defer func() { w.loaded = true }()
 	now := e.now()
 	for _, k := range keys {
 		id := strings.TrimPrefix(k, modelWaitKey)
@@ -340,9 +363,16 @@ func (e *Engine) sweepModelWaits() {
 		case err != nil || t.Status != "error":
 			continue // (running or starting: a park in the middle of setting its status, or a turn whose start unparks it)
 		}
-		pv := e.providerID(t) // (the user may have picked another model meanwhile)
 		w.mu.Lock()
 		p := w.parked[id]
+		w.mu.Unlock()
+		if p != nil && now.Sub(p.since) > modelWaitMax {
+			e.giveUpWait(t, p)
+			continue
+		}
+		pv := e.providerID(t) // (the user may have picked another model meanwhile)
+		w.mu.Lock()
+		p = w.parked[id]
 		if p != nil && pv != "" && pv != p.provider {
 			p.provider = pv
 		}
@@ -429,6 +459,7 @@ func (e *Engine) resumeParked(id string, p *parkedChat) {
 	t, err := e.st.Thread(id)
 	if err != nil || t.Status != "error" {
 		e.unpark(id)
+		_ = e.st.DeleteSettings(modelWaitKey + id) // (off the map already: unpark didn't see it)
 		return
 	}
 	w := &e.mwait
@@ -436,6 +467,8 @@ func (e *Engine) resumeParked(id string, p *parkedChat) {
 	w.init()
 	w.resumes[id]++
 	n := w.resumes[id]
+	w.waitSince[id] = p.since
+	w.resuming[id] = true
 	w.mu.Unlock()
 	body := "[Switchboard] Your last turn ended early: the model couldn't be reached. It answers again now. " +
 		"Carry on from where you stopped (what you were working on is above); nothing you were asked is lost."
@@ -446,6 +479,7 @@ func (e *Engine) resumeParked(id string, p *parkedChat) {
 		log.Printf("chat %s: waking it for its model: %v (it waits on)", id, err)
 		w.mu.Lock()
 		w.resumes[id]--
+		delete(w.resuming, id)
 		if w.parked[id] == nil {
 			w.parked[id] = p // (the next tick tries again)
 		}
@@ -456,4 +490,18 @@ func (e *Engine) resumeParked(id string, p *parkedChat) {
 	log.Printf("chat %s: its model answers again: waking it", id)
 	e.setStatus(t, "idle") // (not "error": the stranded sweep starts it should this wake not)
 	e.wake(id)
+}
+
+// giveUpWait: the chat waited modelWaitMax for its model: it fails for good (its coordinator is
+// told, as of any failed turn).
+func (e *Engine) giveUpWait(t *store.Thread, p *parkedChat) {
+	e.unpark(t.ID)
+	msg := fmt.Sprintf("The model hasn't answered for %s (%s): this chat stopped waiting for it. Send a message to try again.",
+		modelWaitMax, stateLine(p.text, 200))
+	log.Printf("chat %s: its model (%s) didn't answer for %s: it stops waiting", t.ID, p.provider, modelWaitMax)
+	e.Emit(t.ProjectID, t.ID, "error", map[string]string{"message": msg}, false)
+	if t.Kind == "sub" && t.ParentID != "" && t.DoneBy == "" && !e.isTidy(t) && !e.reportedSinceTask(t) {
+		e.tellParent(t, fmt.Sprintf("[Switchboard] Your agent %s stopped waiting for its model, which hasn't answered for %s: %s. "+
+			"Tell the user; send it a message to try again once its model is back.", e.agentLabel(t.ID), modelWaitMax, stateLine(p.text, 200)))
+	}
 }

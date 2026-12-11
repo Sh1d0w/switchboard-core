@@ -388,3 +388,106 @@ func TestWakesAreCappedAndConsultsDontWait(t *testing.T) {
 		t.Fatal("a consult agent waits")
 	}
 }
+
+// An automation's chat that waits for its model is still at work: its run doesn't end when it
+// parks, nor at the "idle" its wake passes through before its turn begins.
+func TestAutomationRunOutlivesTheWait(t *testing.T) {
+	e, p, _ := autoProject(t)
+	x := newAuto(t, e, store.Automation{ProjectID: p.ID, Name: "nightly", Mode: "chat", Notify: "never", After: "archive"})
+	th, run, err := e.RunAutomation(x.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.statusChanged(th.ID, "starting")
+	e.statusChanged(th.ID, "running")
+	e.mwait.mu.Lock()
+	e.mwait.init()
+	e.mwait.parked[th.ID] = &parkedChat{provider: "pv", since: time.Now(), text: "refused"}
+	e.mwait.mu.Unlock()
+	e.statusChanged(th.ID, "error")
+	if r, _ := e.st.Run(run.ID); r.Status != "running" {
+		t.Fatalf("parked: run %s", r.Status)
+	}
+	e.mwait.mu.Lock()
+	delete(e.mwait.parked, th.ID)
+	e.mwait.resuming[th.ID] = true
+	e.mwait.mu.Unlock()
+	e.statusChanged(th.ID, "idle")
+	if r, _ := e.st.Run(run.ID); r.Status != "running" {
+		t.Fatalf("woken: run %s", r.Status)
+	}
+	if cur, _ := e.st.Thread(th.ID); cur.Archived {
+		t.Fatal("archived while it carries on")
+	}
+	e.turnStarted(th.ID)
+	e.statusChanged(th.ID, "running")
+	e.statusChanged(th.ID, "idle")
+	if r, _ := e.st.Run(run.ID); r.Status != "done" {
+		t.Fatalf("after its turn: run %s", r.Status)
+	}
+}
+
+// The runner's other errors in a turn whose model failed show as they come (only its own
+// "agent error" is held back for the wait).
+func TestOtherRunnerErrorsShowDuringAnOutage(t *testing.T) {
+	a, _, post, _ := interruptSetup(t)
+	deadProvider(t, a)
+	_ = a.e.st.SetThreadStatus(a.helper.ID, "running")
+	a.e.modelUnreachable(a.helper.ID, a.e.providerID(a.helper), "refused")
+	post("error", `{"message":"agent error: HTTP 502: model endpoint unreachable"}`)
+	post("error", `{"message":"branch not published: app (no remote)"}`)
+	post("run_finished", `{"stop_reason":"error"}`)
+	var msgs []string
+	for _, p := range errorPayloads(t, a.e, a.helper.ID) {
+		msgs = append(msgs, fmt.Sprint(p["kind"], ":", p["message"]))
+	}
+	if len(msgs) != 2 || !strings.Contains(msgs[0], "branch not published") || !strings.HasPrefix(msgs[1], modelWaitKind) {
+		t.Fatalf("error rows %q", msgs)
+	}
+}
+
+// A provider that answers 502, 503 or 504 is down; another answer says it's up.
+func TestUpstreamGatewayErrorsAreUnreachable(t *testing.T) {
+	var code atomic.Int32
+	code.Store(503)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.WriteHeader(int(code.Load()))
+		_, _ = io.WriteString(w, `{"error":"x"}`)
+	}))
+	t.Cleanup(srv.Close)
+	e, th := breakdownSetup(t, KindCompatible, srv.URL+"/v1", 100_000)
+	gatewayStep(t, e, th.ID)
+	if !e.modelFailedFresh(th.ID) {
+		t.Fatal("a 503 didn't count as unreachable")
+	}
+	code.Store(400)
+	gatewayStep(t, e, th.ID)
+	if e.modelFailedFresh(th.ID) {
+		t.Fatal("a 400 still counted as unreachable")
+	}
+}
+
+// A chat that waited modelWaitMax stops waiting: an error says so, its coordinator is told.
+func TestAWaitEnds(t *testing.T) {
+	a, _, post, _ := interruptSetup(t)
+	e := a.e
+	deadProvider(t, a)
+	parkThroughRunner(t, a, post)
+	now := time.Now().Add(modelWaitMax + time.Minute)
+	e.clock = func() time.Time { return now }
+	e.sweepModelWaits()
+	if e.ModelWaitOf(a.helper.ID) != nil || e.st.Setting(modelWaitKey+a.helper.ID) != "" {
+		t.Fatal("still waiting")
+	}
+	if h, _ := e.st.Thread(a.helper.ID); h.Status != "error" {
+		t.Fatalf("status %s", h.Status)
+	}
+	errs := errorPayloads(t, e, a.helper.ID)
+	if len(errs) != 2 || !strings.Contains(fmt.Sprint(errs[1]["message"]), "stopped waiting") {
+		t.Fatalf("error rows %v", errs)
+	}
+	if m, _ := e.st.InterjectMail(a.lead.ID, 20); len(m) != 1 || !strings.Contains(m[0].Body, "stopped waiting") {
+		t.Fatalf("coordinator's mail %v", m)
+	}
+}

@@ -737,6 +737,9 @@ func (e *Engine) statusChanged(threadID, status string) {
 	if status == "error" && e.ModelWaitOf(threadID) != nil {
 		status = "running" // (it waits for its model and carries on by itself: modelwait.go)
 	}
+	if status == "idle" && e.modelResuming(threadID) {
+		return // (woken for its model, its turn about to begin: its work isn't over)
+	}
 	v, ok := e.runChats.Load(threadID)
 	if !ok {
 		// one of a run's helpers finished: the run may be over now
