@@ -114,8 +114,11 @@ An agent shows you a file it made with `switchboard_attach(path, caption)`; the 
 under `/work`. Agents keep such files in `/work/.scratch`, which isn't checked for unsaved work;
 an attached file elsewhere in `/work` doesn't hold the workspace either, since Switchboard
 keeps a copy. Images show as thumbnails with their caption under them (click for the viewer;
-download them as your own pictures, above), videos play in place (they load when you click),
-and other files appear as cards.
+download them as your own pictures, above), videos play in place (they show a picture of their
+first frame and load when you click; **Download** saves the file, **Enlarge** opens a large
+player, fullscreen on the desktop with F), and other files appear as cards. A video an agent
+recorded of a flow is paced so you can follow it: each step's result stays on screen a moment
+before the next, and the blank screen between two windows is cut.
 
 For your safety the app opens only inert files directly (images, PDF, text). Anything else
 is saved and its folder shown, rather than opened.
