@@ -301,6 +301,8 @@ func TestSweepGuests(t *testing.T) {
 // tick skips it: Reconcile). The runtime of a consult that ended is dropped.
 func TestSweepGuestsLocal(t *testing.T) {
 	e, opus, _, agent := consultSetup(t)
+	// (the last endConsult's consult_end: nothing here answers it, so it waits all of consultEndWait)
+	consultEndWait.setFor(t, 100*time.Millisecond)
 	hold := e.lock("start:" + agent.ID) // (its host never really starts here: the messages' wakes find a start under way)
 	hold.Lock()
 	t.Cleanup(hold.Unlock)
