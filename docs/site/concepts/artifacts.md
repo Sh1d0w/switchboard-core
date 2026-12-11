@@ -298,7 +298,10 @@ you sent on that part and add a follow-up; a part with many comments shows the l
 can't be sent, the pop-up says why and offers **Retry**, with your text still in it; if you had put
 the pop-up away meanwhile, it comes back on its part to say so. If you had left the canvas (closed
 the view, opened another artifact, left the screen), a notice says "Comment on A3 not sent: …"
-and the comment waits on its part for when you come back. While a comment is on its way the
+and the comment waits on its part for when you come back. Reopening does not bring the pop-up back
+on its own: on the desktop a quiet cue at the bottom of the view ("A comment on A3 wasn't sent —
+click to open it") points at the waiting comment, and clicking it — or the part — opens the pop-up
+again with your text, the why and **Retry**. While a comment is on its way the
 view's close button waits for it. A Retry is never posted twice, even when the first try reached
 the server and only its answer was lost. Esc again leaves comment mode, and
 once more closes the view. The agent revises the canvas and keeps the numbers, so the pins stay on
