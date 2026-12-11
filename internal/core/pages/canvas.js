@@ -207,7 +207,6 @@
   var designEl = document.getElementById('sb-design');
   var designSheet = designEl ? sheet(shadowCSS(designEl.textContent)) : null, baseSheet = sheet(BASE_CSS);
   var rootSheet = sheet(ROOT_CSS), rootDarkSheet = sheet(ROOT_DARK_CSS);
-  if (hoisted) { var hs = document.createElement('style'); hs.textContent = hoisted; document.head.appendChild(hs); }
   // The server sends the SVG definitions the artboards share once (an inert <template>), and
   // each artboard's hidden copy as the list of those it holds (data-sb-refs): they are put back
   // here, before anything reads them. (Each artboard's copy was half the page.)
@@ -351,7 +350,7 @@
     cap.appendChild(ct); cap.appendChild(cw);
     var frame = document.createElement('sb-frame'); frame.className = 'sb-frame'; frame.style.width = w + 'px';
     var h = parseInt(ab.getAttribute('data-height'), 10);
-    // (a fixed-height screen is a window that tall, any other as tall as its page: fitFrame)
+    // (a fixed-height screen is a window that tall, any other as tall as its page: fitFrames)
     if (h > 0) frame.style.height = h + 'px';
     frame.style.setProperty('--sb-vw', w + 'px');
     var vh = h > 0 ? h : w <= 480 ? 844 : 900;
@@ -407,6 +406,9 @@
   Array.prototype.slice.call(tabs.children).sort(function (a, b) { return a.textContent < b.textContent ? -1 : 1; })
     .forEach(function (t) { tabs.appendChild(t); });
   if (defsStore) world.removeChild(defsStore);
+  // (once every artboard's own <style> is read too: an @font-face or @property in one was kept
+  // for its picture only, and never reached the document; before the pages are measured)
+  if (hoisted) { var hs = document.createElement('style'); hs.textContent = hoisted; document.head.appendChild(hs); }
   startPages(boards);
 
   // The regions' numbers where their regions are, in the artboard's own pixels: the layer zooms

@@ -108,7 +108,8 @@ also the `<head>` lines).
   (body's 8px margin, `content-box`, 16px `rem` unless your `html` sets a font size, black text on
   white, light form controls; white on dark for a dark one), never the app's theme. So reset what
   you'd reset on the real page (`body { margin: 0 }`) and set every colour it shows; a background
-  on `html` or `body` fills the artboard, as it fills a window.
+  on `html` or `body` fills the artboard, as it fills a window, and a `position: fixed` box (a
+  tab bar) sits in the artboard's window: the top `data-height` of a longer page.
 - **Groups** make rows: `data-group="Current"` for how it is today, `"Proposed"` (or the
   direction's name) for the change, with an optional `data-group-note` of one sentence. For a
   change to an existing screen, show **Current next to Proposed**.
@@ -126,7 +127,7 @@ also the `<head>` lines).
   `<style>` outside the artboards (an `@font-face`) applies to every artboard, after the design.
 - **Markup and CSS only**: no `<script>` and no `onclick=`-style handlers (menus and tabs are drawn in the state that matters, or
   as two artboards), no `iframe`, `object`, `embed`, `meta` or `base`, no `javascript:` links
-  (the save refuses all of these), no `position: fixed`, nothing loaded from the network (no
+  (the save refuses all of these), nothing loaded from the network (no
   `@import`, no remote `src`; design_kit embeds the images and fonts), no lorem ipsum. Links
   (`<a href>`) are fine. A canvas is at most 2 MB: design_kit says what it's made of when it's over.
 
