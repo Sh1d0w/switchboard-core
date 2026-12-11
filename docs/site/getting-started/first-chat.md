@@ -23,7 +23,8 @@ Type a task and press **Enter** (Shift+Enter for a new line), or click a suggest
 
 What you'll see:
 
-- The **status pill** under the title says what the chat is doing (Working, Ready…).
+- The **status pill** beside the title says how the chat stands (Working, Idle…); hover it
+  on the desktop for what it's doing right now.
 - The coordinator writes a **plan** as a todo list. It appears in the plan panel at the top
   right and ticks off live.
 - It starts **agents**. Each shows as a card in the chat with its role, model, task and

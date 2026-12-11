@@ -89,9 +89,10 @@ gives all of it. Every message, yours and the agent's, has a copy button on hove
 
 | You see | What it is |
 |---|---|
-| Status pill under the title | What the chat is doing: Working, Ready, Stopped… |
-| The branch next to it | The chat's branch, `sb/<chat id>` |
-| Context gauge | Context used / the model's context size, and the last answer's tokens per second (hover for time to first token and compactions) |
+| Status pill beside the title | How the chat stands: Working, Idle, Stopped… (desktop: hover it for what it's doing) |
+| The branch | The chat's branch, `sb/<chat id>`: on the desktop in the header's **•••** menu, under **Where it runs**; on Android next to the status pill |
+| "58 tok/s" (desktop) / the context gauge (Android) | The last answer's tokens per second; hover it (tap the gauge on Android) for context used / the model's context size, where it goes, time to first token and compactions |
+| **•••** in the header (desktop) | The views (Pull requests, Artifacts, Memory, Skills, Connected tools), this chat's routes (Model & effort, Project settings, Timers, Stop, Mark done, End) and where it runs, with their keys |
 | "Context compacted at N tokens" | The agent summarised the conversation to stay within the model's context; expand to read the summary |
 | "Context cleared: the agent starts afresh from here" | You ran `/clear`: the agent's context begins again at this line, and so does the chat shown (the earlier conversation stays on the server as the record, not on screen) |
 | "Switched model" | The chat moved to another model, with a hand-off brief |
@@ -101,7 +102,7 @@ gives all of it. Every message, yours and the agent's, has a copy button on hove
 | "The model couldn't be reached (…). This chat waits for it…" | The chat's model was down: the chat shows "Waiting for the model" and carries on by itself when the model answers again (the server checks every 30 s at first, then up to every 5 min). Nothing to do; Stop ends the wait |
 | "Running bin/test · 2m 10s" under the transcript | The agent runs a command, for that long: a long build is working, not stuck. Its last output lines show under it when the agent streams them |
 
-<!-- source: Sh1d0w/switchboard:src/ContextGauge.qml; Sh1d0w/switchboard:src/ChatPane.qml; docs/STATUS.md "Context and compaction" -->
+<!-- source: Sh1d0w/switchboard:src/ContextGauge.qml; Sh1d0w/switchboard:src/ChatPane.qml:114-409; Sh1d0w/switchboard:src/OverflowMenu.qml; docs/STATUS.md "Context and compaction" -->
 
 The exact folding rules, for anyone building another client, are in the
 [client contract](../reference/client-contract.md).
