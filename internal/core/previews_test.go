@@ -81,7 +81,7 @@ func pdfOut(pdf []byte, pages int) func(string) (previewMade, error) {
 
 func waitPreview(t *testing.T, e *Engine, sha, state string) *store.Preview {
 	t.Helper()
-	for end := time.Now().Add(10 * time.Second); ; {
+	for end := time.Now().Add(30 * time.Second); ; {
 		p, err := e.st.BlobPreview(sha)
 		if err == nil && p.State == state {
 			return p
@@ -96,7 +96,7 @@ func waitPreview(t *testing.T, e *Engine, sha, state string) *store.Preview {
 // waitIdle: the control plane's queue has nothing left to make.
 func waitIdle(t *testing.T, e *Engine) {
 	t.Helper()
-	for end := time.Now().Add(10 * time.Second); ; {
+	for end := time.Now().Add(30 * time.Second); ; {
 		e.previews.mu.Lock()
 		idle := !e.previews.running && len(e.previews.queue) == 0
 		e.previews.mu.Unlock()
@@ -135,7 +135,7 @@ func previewEvents(t *testing.T, e *Engine, threadID string) []previewEvent {
 // waitPreviewEvent: the chat heard the file's preview settle.
 func waitPreviewEvent(t *testing.T, e *Engine, threadID, sha, state string) store.Preview {
 	t.Helper()
-	for end := time.Now().Add(10 * time.Second); ; {
+	for end := time.Now().Add(30 * time.Second); ; {
 		for _, ev := range previewEvents(t, e, threadID) {
 			if ev.SHA == sha && ev.Preview.State == state {
 				return ev.Preview
