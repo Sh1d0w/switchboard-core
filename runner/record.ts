@@ -455,7 +455,8 @@ export function encodeFlow(raw: string, out: string, frames: Frame[], fps: numbe
   const trimmed = first >= 0 && last - first >= fps / 2;
   const trim = trimmed ? `trim=start_frame=${first}:end_frame=${last + 1},setpts=PTS-STARTPTS,` : "";
   const kept = trimmed ? frames.slice(first, last + 1).map((f, i) => ({ ...f, t: i / fps })) : frames;
-  // (the empty screen's shade: the capture's first frame, when nothing is drawn on it yet)
+  // (the empty screen's shade: the capture's first frame, taken before the command starts, when
+  // nothing is drawn on it, the shade the trim above goes by; else any frame with nothing drawn is empty)
   const empty = frames.length > 0 && frames[0].drawn < DRAWN ? frames[0].mode : undefined;
   let plan = paced ? pace(kept, fps, STEP_HOLD, SECTION_HOLD, empty) : null;
   if (plan && paceFilter(plan, fps).length > 100_000) plan = null; // (a screen flickering for minutes: an argument's at most 128 KB)

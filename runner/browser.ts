@@ -136,7 +136,7 @@ export class Page {
   private pointer: boolean;
   private slowMo: number;
   private typeDelay: number;
-  private sectionMs: number; // (0: not a paced recording, a new page gets the pause of any action)
+  private sectionMs: number; // (0: not a paced recording, a new page gets no pause of its own)
   constructor(cdp: CDP, proc: ChildProcess, dir: string, pointer: boolean, slowMo: number, typeDelay = 45, sectionMs = 0) {
     this.cdp = cdp;
     this.proc = proc;

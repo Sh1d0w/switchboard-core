@@ -247,6 +247,20 @@ const g = (drawn, changed, mode) => ({ t: 0, drawn, changed, avg: 50, mode });
 const sparse = (mode) => [...Array(10).fill(g(0.5, 0, 50)), g(0.0001, 0.9, mode), ...Array(9).fill(g(0.0001, 0, mode)), g(0.5, 0.9, 50), ...Array(14).fill(g(0.5, 0, 50))];
 out.sparseCut = pace(sparse(254), 10, 0.7, 1.5, 242)?.cut ?? 0;
 out.rootCut = pace(sparse(242), 10, 0.7, 1.5, 242)?.cut ?? 0;
+// the same through the encode, as a recording comes: the empty screen first (0.4 s), A, the empty
+// screen (0.5 s: cut), a page of the app with nothing on it yet (0.5 s, its own background: kept),
+// C, the empty screen
+const bare = "color=c=0x223344:s=320x240:r=25:d=0.5,format=yuv420p";
+execFileSync("ffmpeg", ["-loglevel", "error", "-y",
+  "-f", "lavfi", "-i", blank(0.4), "-f", "lavfi", "-i", seg("white", 20, 0.6), "-f", "lavfi", "-i", blank(0.5),
+  "-f", "lavfi", "-i", bare, "-f", "lavfi", "-i", seg("white", 100, 0.6), "-f", "lavfi", "-i", blank(0.3),
+  "-filter_complex", "[0:v][1:v][2:v][3:v][4:v][5:v]concat=n=6:v=1[v]", "-map", "[v]",
+  "-c:v", "libx264", "-preset", "ultrafast", "-crf", "17", d + "/raw2.mkv"]);
+const frames2 = await activity(d + "/raw2.mkv", 25);
+const paced2 = encodeFlow(d + "/raw2.mkv", d + "/paced2.mp4", frames2, 25, true);
+const done2 = await activity(d + "/paced2.mp4", 25);
+out.opensEmpty = { ok: paced2.ok, cut: paced2.plan?.cut ?? 0, bare: done2.filter((f) => f.drawn < 0.00035 && f.mode < 100).length,
+  empty: done2.filter((f) => f.drawn < 0.00035 && f.mode > 200).length };
 // Qt Test's delays: for a paced recording only, and never over the command's own
 out.qt = [qtDelays("./t"), qtDelays("./t", false), qtDelays("QTEST_KEYEVENT_DELAY=5 ./t")].map((e) => Object.keys(e).length);
 // the poster: a video that opens on 1.2 s of black gets a picture of what comes after, not black
@@ -293,7 +307,11 @@ console.log(JSON.stringify(out));
 		RootCut       int
 		Qt            []int
 		PatternPoster bool
-		Poster        struct {
+		OpensEmpty    struct {
+			OK               bool
+			Cut, Bare, Empty int
+		}
+		Poster struct {
 			Made  bool
 			Kind  string
 			W     int
@@ -336,6 +354,10 @@ console.log(JSON.stringify(out));
 	}
 	if out.SparseCut != 0 || out.RootCut != 1 {
 		t.Errorf("a sparse page of the app: %d cut (want 0); the empty screen: %d cut (want 1)", out.SparseCut, out.RootCut)
+	}
+	// (the bare page: its 0.5 s, 12 or 13 frames, topped up to a step's 0.7 s)
+	if o := out.OpensEmpty; !o.OK || o.Cut != 1 || o.Bare < 12 || o.Empty != 0 {
+		t.Errorf("a recording that opens on the empty screen: %+v, want 1 cut, the app's bare page kept (12 frames or more), no empty frame", o)
 	}
 	if len(out.Qt) != 3 || out.Qt[0] != 2 || out.Qt[1] != 0 || out.Qt[2] != 0 {
 		t.Errorf("Qt Test delays (paced, real time, the command's own): %v, want [2 0 0]", out.Qt)
