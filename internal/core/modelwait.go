@@ -253,7 +253,11 @@ func (e *Engine) ModelWaitOf(threadID string) *store.ModelWait {
 
 // unpark: the chat no longer waits (stopped, marked done, archived or deleted; a turn's start
 // is turnStarted).
-func (e *Engine) unpark(threadID string) {
+func (e *Engine) unpark(threadID string) { e.endWait(threadID, true) }
+
+// endWait ends the chat's wait; announce: a chat left in "error" gets a status event without
+// model_wait (a Stop, about to set its own status, doesn't announce).
+func (e *Engine) endWait(threadID string, announce bool) {
 	e.loadParked() // (a wait read back after a restart is ended here too)
 	w := &e.mwait
 	w.mu.Lock()
@@ -264,8 +268,12 @@ func (e *Engine) unpark(threadID string) {
 	delete(w.waitSince, threadID)
 	delete(w.resuming, threadID)
 	w.mu.Unlock()
-	if was {
-		_ = e.st.DeleteSettings(modelWaitKey + threadID)
+	if !was {
+		return
+	}
+	_ = e.st.DeleteSettings(modelWaitKey + threadID)
+	if t, err := e.st.Thread(threadID); announce && err == nil && t.Status == "error" {
+		e.emitStatus(t) // (its wait is over and its status stays: the apps hear it, without model_wait)
 	}
 }
 

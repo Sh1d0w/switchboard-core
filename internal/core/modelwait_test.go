@@ -491,3 +491,59 @@ func TestAWaitEnds(t *testing.T) {
 		t.Fatalf("coordinator's mail %v", m)
 	}
 }
+
+// statusPayloads: the chat's status events, oldest first.
+func statusPayloads(t *testing.T, e *Engine, threadID string) []map[string]any {
+	t.Helper()
+	evs, err := e.st.RecentEvents(threadID, []string{"status"}, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []map[string]any
+	for _, ev := range evs {
+		var p map[string]any
+		_ = json.Unmarshal(ev.Payload, &p)
+		out = append(out, p)
+	}
+	return out
+}
+
+// The apps hear a wait in the status event: "error" with model_wait when it begins, "error"
+// without it when it ends and the status stays (the 6-hour give-up, archiving); a Stop doesn't
+// send that extra one (its "stopped" says it).
+func TestStatusEventsCarryTheWait(t *testing.T) {
+	for _, end := range []string{"give up", "archive", "stop"} {
+		a, _, post, _ := interruptSetup(t)
+		e := a.e
+		deadProvider(t, a)
+		parkThroughRunner(t, a, post)
+		st := statusPayloads(t, e, a.helper.ID)
+		if last := st[len(st)-1]; last["status"] != "error" || last["model_wait"] == nil {
+			t.Fatalf("%s: the park's status %v", end, last)
+		}
+		n := len(st)
+		switch end {
+		case "give up":
+			now := time.Now().Add(modelWaitMax + time.Minute)
+			e.clock = func() time.Time { return now }
+			e.sweepModelWaits()
+		case "archive":
+			if err := e.SetArchived(a.helper.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			e.sweepModelWaits()
+		case "stop":
+			if err := e.Stop(a.helper.ID, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		st = statusPayloads(t, e, a.helper.ID)
+		want := "error"
+		if end == "stop" {
+			want = "stopped"
+		}
+		if len(st) != n+1 || st[n]["status"] != want || st[n]["model_wait"] != nil {
+			t.Fatalf("%s: status events after the wait %v", end, st[n:])
+		}
+	}
+}

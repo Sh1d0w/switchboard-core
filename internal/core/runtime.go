@@ -346,6 +346,11 @@ func (e *Engine) emitStatus(t *store.Thread) {
 	if q, err := e.st.QueuedEvents(t.ID); err == nil { // (the apps' "Queued" bubbles, set again: interrupt.go)
 		p["queued"] = nonNilEvents(q[t.ID])
 	}
+	if t.Status == "error" {
+		if w := e.ModelWaitOf(t.ID); w != nil {
+			p["model_wait"] = w // (it waits for its model: modelwait.go)
+		}
+	}
 	e.Emit(t.ProjectID, t.ID, "status", p, false)
 }
 
@@ -1594,9 +1599,9 @@ func (e *Engine) Stop(threadID string, tree bool) error {
 		}
 		return nil
 	}
-	_ = e.stopMail(t)     // (its agents' reports and messages stay, for its next turn)
-	e.starts.giveUp(t.ID) // (a start under way: the user stopped it)
-	e.unpark(t.ID)        // (no longer waiting for its model: modelwait.go)
+	_ = e.stopMail(t)      // (its agents' reports and messages stay, for its next turn)
+	e.starts.giveUp(t.ID)  // (a start under way: the user stopped it)
+	e.endWait(t.ID, false) // (no longer waiting for its model: modelwait.go; "stopped" follows)
 	e.st.EndGrant(t.ID)
 	e.denyPermissions(t.ID)
 	e.declineMcpApprovals(t.ID) // its connected-tool calls waiting for the user (mcp.go)

@@ -300,7 +300,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **API / events / tools:** API: `POST /threads/{id}/messages` with `"now": true` (and `"defer": true`); `POST /threads/{id}/interrupt` `{defer}` → `{interrupted, deferred, command}`; `GET /threads` and `GET /threads/{id}`: the chat's `queued` (event ids). Events: `user_message` (`queued`), `interjected` (`events`), `interrupted` (`by`, `events`), `interrupt_deferred` (`events`, `command`), `run_started` and `status` (`queued`: the events still waiting).
 - **Desktop:** the user's bubble (MessageDelegate), the composer (Ctrl+Enter, key hints), the keyboard help.
 - **Android:** the user's bubble (Rows), the composer (a hardware keyboard's Ctrl+Enter).
-- **Parity:** Desktop ◐ (Send now waiting for a command: in progress) · Android ◐ (same) · swbctl n/a
+- **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
 ### CHAT-015 · How long a chat took to start
 
@@ -343,16 +343,16 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **API / events / tools:** API: `GET /threads`, `GET /threads/{id}`: the chat's `model_wait` (`since`, `error`). Events: `error` (`kind` `model_unreachable`, `provider`), `status` (`error`, then `idle`/`running` when it carries on), `run_finished` (`stop_reason` `error`).
 - **Desktop:** the sidebar row and the chat header's status, the transcript line (MessageDelegate).
 - **Android:** the chat list row and the chat's status, the transcript line (Rows).
-- **Parity:** Desktop ☐ · Android ☐ · swbctl n/a (server: the wait and the resume)
+- **Parity:** Desktop ✅ · Android ✅ · swbctl n/a (server: the wait and the resume)
 
 ### CHAT-019 · A running command shows how long it has run
 
 - **Behaviour:** While an agent runs a shell command, the chat's activity line says what it runs and for how long ("Running bin/test · 2m 10s", ticking), so a long build or test run doesn't look stuck. (No output shows before the command ends: the agent's tool doesn't send any while it runs.) A chat opened mid-command shows it too. Why: on 2026-12-10 an agent's test builds took about eight minutes each with nothing new on screen, and the user took them for a stuck agent.
 - **Acceptance:** a command running longer than a few seconds shows its title and a ticking time from its start (the server's clock, so a skewed phone clock doesn't change it); a call waiting for the user's permission doesn't show as running; it goes when the command ends, the turn ends, or the chat stops; opening the chat mid-command shows them from the chat record.
 - **API / events / tools:** API: `GET /threads/{id}`: `command` (`id`, `title`, `since`). Events: `tool_progress` (`since` for `kind` `execute`), `tool_call`.
-- **Desktop:** the activity line under the transcript.
-- **Android:** the activity line under the transcript.
-- **Parity:** Desktop ☐ · Android ☐ · swbctl n/a
+- **Desktop:** the activity line under the transcript and the live work row.
+- **Android:** the activity line under the transcript and the live work row.
+- **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
 ## TRANS: transcript
 
