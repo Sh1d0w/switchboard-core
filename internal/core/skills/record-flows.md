@@ -25,7 +25,15 @@ layout or the wrong state sent as proof costs the user a round trip.
 
 Write down the steps the user asked about, in order, from a clean start, and what each one should
 show. Keep it short: 5–30 s. Pause about 1 s on every state the viewer must read (`wait(1000)`,
-`sleep 1`); don't rush through it, and don't leave long idle stretches.
+`sleep 1`), between steps and between tests: the viewer should see each result before the next
+step starts. Don't rush through it, and don't leave long idle stretches.
+
+`switchboard_record` paces the video for viewing too: each settled state stays on screen at least
+1 s before the next change, the changes play at their own speed, and the empty screen between two
+windows (one test's window closing, the next one's opening) is cut. Pacing only holds what your
+flow shows: a step that never pauses (three clicks in a row, with nothing settling in between) is
+one change, so pause between steps yourself. `pace: false` records real time, when speed is the
+point.
 
 Start what the app needs in the background first (its server, a database), and wait for it:
 
@@ -106,6 +114,11 @@ Always put `timeout` on a wait (`xdotool search --sync`): an app that fails to s
 recording until its time is up. Read the app's own output after a failed run.
 
 - **Qt**: `QT_QPA_PLATFORM` is set to `xcb` for you (offscreen draws nothing on screen).
+- **Qt tests as the flow** (`./tests/app_tests someTest otherTest`): `QTEST_EVENT_DELAY=100` is set
+  unless you set it. Qt waits it before each key sent to a widget and each mouse event of a QML
+  `TestCase`, but not for events sent to a window (`QTest::mouseClick(&view, …)` on a
+  `QQuickView`): there, pause in the test while recording, e.g.
+  `if (qEnvironmentVariableIsSet("SB_RECORDING")) QTest::qWait(1000);` after each step.
 - **Android**: the emulator's window records like any other (`emulator -avd X -gpu swiftshader_indirect
   -no-boot-anim &`, then `adb wait-for-device`; it needs `/dev/kvm`). Without a window, record the device
   itself: `adb shell screenrecord --time-limit 30 /sdcard/flow.mp4` while `adb shell input tap X Y`,
@@ -115,8 +128,9 @@ recording until its time is up. Read the app's own output after a failed run.
 
 ## 4. Look at it, fix, repeat
 
-`switchboard_record` answers with a sheet of frames (time in each corner: the start, every change,
-the end) and checks: a blank screen, nothing moving, the command failing, the page's errors.
+`switchboard_record` answers with a sheet of frames (time in each corner, on the paced video's
+clock: the start, every change, the end) and checks: a blank screen, nothing moving, the command
+failing, the page's errors.
 **Look at every frame.** Does it show the whole flow the user asked about, start to end, every
 step readable? Anything broken (blank or error screen, cut-off or overlapping layout, missing
 icons or fonts, the wrong state, a stuck spinner, a step that didn't happen)? Then fix the script

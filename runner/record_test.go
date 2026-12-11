@@ -193,6 +193,116 @@ console.log(JSON.stringify(out));
 	}
 }
 
+// Pacing (record.ts pace, encodeFlow), without a screen: a clip made by ffmpeg of what a test run
+// records (a state, a quick change, the window closing to the empty screen, the next window, a
+// last state) comes out with each state held at least 1 s and the empty stretch cut, every frame
+// drawn; with pacing off it keeps its length. The plan alone: a long empty stretch is cut to the
+// hold, a script that already waits 1 s gets nothing added, an empty recording is left alone.
+func TestRecordPace(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed (it is in the chat image)", tool)
+		}
+	}
+	work := t.TempDir()
+	script := `
+import { execFileSync } from "node:child_process";
+import { activity, encodeFlow, pace, probe } from "./record.ts";
+const d = ` + "`" + work + "`" + `;
+const out = {};
+// 25 fps, 320×240: A 0.6 s, B 0.3 s (a quick change), the empty screen 0.5 s, C 0.6 s
+const seg = (c, x, s) => ` + "`" + `color=c=0x223344:s=320x240:r=25:d=${s},drawbox=x=${x}:y=60:w=120:h=60:c=${c}:t=fill,format=yuv420p` + "`" + `;
+const blank = (s) => ` + "`" + `color=c=0xf2f2f2:s=320x240:r=25:d=${s},format=yuv420p` + "`" + `;
+execFileSync("ffmpeg", ["-loglevel", "error", "-y",
+  "-f", "lavfi", "-i", seg("white", 20, 0.6), "-f", "lavfi", "-i", seg("yellow", 160, 0.3),
+  "-f", "lavfi", "-i", blank(0.5), "-f", "lavfi", "-i", seg("white", 100, 0.6),
+  "-filter_complex", "[0:v][1:v][2:v][3:v]concat=n=4:v=1[v]", "-map", "[v]",
+  "-c:v", "libx264", "-preset", "ultrafast", "-crf", "17", d + "/raw.mkv"]);
+const frames = await activity(d + "/raw.mkv", 25);
+out.rawFrames = frames.length;
+const paced = encodeFlow(d + "/raw.mkv", d + "/paced.mp4", frames, 25, true);
+out.paced = { ok: paced.ok, err: paced.err, cut: paced.plan?.cut, holds: paced.plan?.holds.length, end: paced.plan?.end,
+  planned: paced.frames.length, dur: probe(d + "/paced.mp4")?.duration };
+const done = await activity(d + "/paced.mp4", 25);
+out.paced.decoded = done.length;
+out.paced.blank = done.filter((f) => f.drawn < 0.00035).length;
+const real = encodeFlow(d + "/raw.mkv", d + "/real.mp4", frames, 25, false);
+out.real = { ok: real.ok, plan: real.plan, dur: probe(d + "/real.mp4")?.duration };
+// the plan alone, on made-up frames (10 fps): drawn, a change at 0 and 5
+const f = (drawn, changed) => ({ t: 0, drawn, changed, avg: 50, mode: 50 });
+const steady = [f(0.5, 0), ...Array(9).fill(f(0.5, 0)), f(0.5, 0.2), ...Array(9).fill(f(0.5, 0))];
+out.steady = pace(steady, 10); // (each state 1 s already: nothing to do)
+const longBlank = [...Array(10).fill(f(0.5, 0)), ...Array(40).fill(f(0, 0)), f(0.5, 0.9), ...Array(9).fill(f(0.5, 0))];
+const lb = pace(longBlank, 10);
+out.longBlank = lb && { drop: lb.drop, cut: lb.cut, frames: lb.frames.length };
+out.empty = pace(Array(30).fill(f(0, 0)), 10);
+console.log(JSON.stringify(out));
+`
+	cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script)
+	cmd.Dir = "."
+	b, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, b)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	var out struct {
+		RawFrames int
+		Paced     struct {
+			OK                                       bool
+			Err                                      string
+			Cut, Holds, End, Planned, Decoded, Blank int
+			Dur                                      float64
+		}
+		Real struct {
+			OK   bool
+			Plan *json.RawMessage
+			Dur  float64
+		}
+		Steady    *json.RawMessage
+		LongBlank *struct {
+			Drop   [][2]int
+			Cut    int
+			Frames int
+		}
+		Empty *json.RawMessage
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &out); err != nil {
+		t.Fatalf("output: %v\n%s", err, b)
+	}
+	t.Logf("%s", lines[len(lines)-1])
+	if out.RawFrames < 49 || out.RawFrames > 52 { // (2 s at 25 fps, give or take a segment's rounding)
+		t.Fatalf("the clip has %d frames, want about 50", out.RawFrames)
+	}
+	p := out.Paced
+	if !p.OK || p.Cut != 1 || p.Holds != 2 || p.End == 0 {
+		t.Errorf("paced: %+v", p)
+	}
+	// A 0.6 → 1 s, B 0.3 → 1 s, the empty 0.5 s cut, C 0.6 → 1 s: 3 s
+	if p.Planned != 75 || p.Decoded != p.Planned || p.Dur < 2.9 || p.Dur > 3.15 {
+		t.Errorf("paced: %d frames planned, %d in the video, %.2f s; want 75, 75, 3 s", p.Planned, p.Decoded, p.Dur)
+	}
+	if p.Blank != 0 {
+		t.Errorf("paced: %d empty frames left", p.Blank)
+	}
+	if !out.Real.OK || (out.Real.Plan != nil && string(*out.Real.Plan) != "null") || out.Real.Dur < 1.9 || out.Real.Dur > 2.1 {
+		t.Errorf("real time: %+v", out.Real)
+	}
+	if out.Steady != nil && string(*out.Steady) != "null" {
+		t.Errorf("states already held 1 s got a plan: %s", *out.Steady)
+	}
+	// 4 s of empty screen: cut to the hold (1 s), not out: a long blank may be the point
+	if lb := out.LongBlank; lb == nil || lb.Cut != 1 || len(lb.Drop) != 1 || lb.Drop[0] != [2]int{20, 49} || lb.Frames != 30 {
+		t.Errorf("a long empty stretch: %+v", out.LongBlank)
+	}
+	if out.Empty != nil && string(*out.Empty) != "null" {
+		t.Errorf("an empty recording got a plan: %s", *out.Empty)
+	}
+}
+
 func mustAbs(t *testing.T, p string) string {
 	a, err := filepath.Abs(p)
 	if err != nil {

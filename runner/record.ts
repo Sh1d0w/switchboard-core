@@ -9,6 +9,10 @@
 // checking it, and they're broken"): `attach` shows the agent a picture or a video's frames
 // first (lookAt) and sends it only when called again.
 //
+// Pacing: a flow a script drives runs faster than anyone can follow. The finished video holds each
+// settled state at least HOLD and cuts the empty screen between two windows (pace, below), unless
+// the agent asks for real time (pace: false).
+//
 // Speed: ffmpeg captures with x264's ultrafast preset at a low priority (nice 10, 2 threads) into
 // Matroska, which stays readable if anything is killed midway; the finished MP4 is encoded once,
 // at the end, with veryfast. A screen of 1280×800 at 25 fps costs about one core while recording.
@@ -259,14 +263,177 @@ function summarizeTimes(ts: number[]): string {
   return bursts.slice(0, 15).join(", ") + (bursts.length > 15 ? ` and ${bursts.length - 15} more` : "");
 }
 
+// ---- pacing ----
+//
+// A flow driven by a script or a test runs at machine speed: each click's result is replaced by
+// the next within milliseconds, and between two tests the window closes, so the empty screen
+// flashes before the next one opens (the user, 2026-12-11: "it is too fast and jumpy … a small
+// delay between the different tests so the reviewer can see what's happening"). The paced video
+// holds every settled state for at least HOLD, plays the changes themselves at their own speed,
+// and cuts the empty stretches between two windows. One ffmpeg pass: frames dropped by number
+// (select), retimed with each hold's offset (setpts), the gaps filled by repeating the held frame
+// (fps), the end held (tpad). Constant memory: nothing is buffered beyond a frame.
+
+export const HOLD = 1.0; // s: the least time a settled state stays on screen in a paced video
+const STEP_GAP = 0.25; // s: changes closer than this are one step (typing, a glide, an animation); a still this long ends it
+const BLANK_CUT = 2.0; // s: an empty stretch up to this long (a window closing, the next opening) is cut out; a longer one is cut to HOLD
+const MAX_ADDED = 90; // s: the holds add at most this much
+
+export type PacePlan = {
+  drop: [number, number][]; // frame ranges (inclusive) left out, by the frame's number in the input
+  holds: { at: number; frames: number }[]; // after kept frame `at` (its number among the kept), repeat it this many more frames
+  end: number; // frames the last one is repeated
+  frames: Frame[]; // the paced video's frames, on its own timeline (for the look: no second decode)
+  cut: number; // empty stretches cut
+  added: number; // s added by the holds, net of what was cut
+  from: number; // s: the video before pacing
+};
+
+/** pace plans a paced video from a recording's frames (null: nothing to change, or nothing drawn). */
+export function pace(frames: Frame[], fps: number, hold = HOLD): PacePlan | null {
+  const n = frames.length;
+  if (n < fps / 2 || fps <= 0) return null;
+  const blank = (f: Frame) => f.drawn < DRAWN;
+  if (frames.every(blank)) return null; // (an empty recording stays as it is: the look says so)
+  // the empty stretches: cut out, or (a long one, which may be the point) cut to `hold`
+  const drop: [number, number][] = [];
+  const cutBefore = new Set<number>(); // input frames right after a cut: the next state appears
+  let cut = 0;
+  for (let i = 0; i < n; ) {
+    if (!blank(frames[i])) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < n && blank(frames[j + 1])) j++;
+    const len = j - i + 1;
+    const keep = len / fps > BLANK_CUT ? Math.round(hold * fps) : 0;
+    if (keep < len) {
+      drop.push([i + keep, j]);
+      if (j + 1 < n) cutBefore.add(j + 1);
+      cut++;
+    }
+    i = j + 1;
+  }
+  const kept: number[] = [];
+  for (let i = 0, d = 0; i < n; i++) {
+    while (d < drop.length && drop[d][1] < i) d++;
+    if (d < drop.length && i >= drop[d][0]) continue;
+    kept.push(i);
+  }
+  if (kept.length < 2) return null;
+  // steps: changes on the kept timeline, split by a still of STEP_GAP and at every cut. The first
+  // frame counts as a change (the app appeared), so the start state is held like any other.
+  const isChange = (k: number) => k === 0 || cutBefore.has(kept[k]) || frames[kept[k]].changed >= CHANGED;
+  const steps: [number, number][] = []; // [first change, last change], kept numbers
+  for (let k = 0; k < kept.length; k++) {
+    if (!isChange(k)) continue;
+    const s = steps.at(-1);
+    if (s && !cutBefore.has(kept[k]) && (k - s[1]) / fps < STEP_GAP) s[1] = k;
+    else steps.push([k, k]);
+  }
+  // each state from a step's last change to the next step's first is on screen at least `hold`:
+  // topped up, never added to (a script that already waits 1 s gets nothing more)
+  const need = Math.round(hold * fps);
+  const holds: { at: number; frames: number }[] = [];
+  let budget = Math.round(MAX_ADDED * fps);
+  for (let s = 0; s + 1 < steps.length && budget > 0; s++) {
+    const shown = steps[s + 1][0] - steps[s][1];
+    if (shown < need) {
+      const f = Math.min(need - shown, budget);
+      holds.push({ at: steps[s + 1][0] - 1, frames: f });
+      budget -= f;
+    }
+  }
+  const end = Math.max(0, Math.min(need - (kept.length - steps.at(-1)![1]), budget));
+  if (!drop.length && !holds.length && !end) return null;
+  // the paced timeline's frames: a repeated frame changes nothing; a frame after a cut changed all
+  const out: Frame[] = [];
+  const push = (f: Frame, changed: number) => out.push({ ...f, t: out.length / fps, changed });
+  let h = 0;
+  kept.forEach((i, k) => {
+    push(frames[i], k > 0 && cutBefore.has(i) ? Math.max(frames[i].changed, 0.5) : k === 0 ? 0 : frames[i].changed);
+    if (h < holds.length && holds[h].at === k) {
+      for (let r = 0; r < holds[h].frames; r++) push(frames[i], 0);
+      h++;
+    }
+  });
+  for (let r = 0; r < end; r++) push(frames[kept.at(-1)!], 0);
+  const added = (out.length - n) / fps;
+  return { drop, holds, end, frames: out, cut, added, from: n / fps };
+}
+
+// A sum ffmpeg's expressions can parse: a flat chain of a hundred terms is too deep for them
+// (measured, ffmpeg 7–9: 90 parse, 100 don't), so groups of at most 32, nested.
+function sum(terms: string[]): string {
+  if (terms.length <= 32) return `(${terms.join("+") || "0"})`;
+  const groups: string[] = [];
+  for (let i = 0; i < terms.length; i += 32) groups.push(sum(terms.slice(i, i + 32)));
+  return sum(groups);
+}
+
+// The plan as filters, after the trim (frame numbers count from the trim's first).
+export function paceFilter(p: PacePlan, fps: number): string {
+  const parts: string[] = [];
+  if (p.drop.length) parts.push(`select='not${sum(p.drop.map(([a, b]) => `between(n,${a},${b})`))}'`);
+  // (N: the frame's number among the kept; each hold shifts every later frame)
+  parts.push(`setpts='(N+${sum(p.holds.map((x) => `gte(N,${x.at + 1})*${x.frames}`))})/(${fps}*TB)'`, `fps=${fps}`);
+  if (p.end) parts.push(`tpad=stop_mode=clone:stop=${p.end}`);
+  return parts.join(",") + ",";
+}
+
+export type Encoded = { ok: boolean; err: string; frames: Frame[]; plan: PacePlan | null };
+
+// encodeFlow makes the finished MP4 from a raw capture and its frames: from the moment the
+// screen first shows something to the last (the app closed at the end leaves an empty screen),
+// paced unless asked for real time, encoded once for size.
+export function encodeFlow(raw: string, out: string, frames: Frame[], fps: number, paced = true): Encoded {
+  // (a frame shows the app when something is drawn, or when its background isn't the empty
+  // screen's: a white page covering the grey root is the app, however little it shows yet)
+  const shows = (f: Frame) => f.drawn >= DRAWN || (frames.length > 0 && Math.abs(f.mode - frames[0].mode) >= 4);
+  const first = frames.findIndex(shows);
+  let last = -1;
+  for (let i = frames.length - 1; i >= 0; i--) if (shows(frames[i])) { last = i; break; }
+  // (by frame number: a capture's timestamps can drift from index ÷ fps)
+  const trimmed = first >= 0 && last - first >= fps / 2;
+  const trim = trimmed ? `trim=start_frame=${first}:end_frame=${last + 1},setpts=PTS-STARTPTS,` : "";
+  const kept = trimmed ? frames.slice(first, last + 1).map((f, i) => ({ ...f, t: i / fps })) : frames;
+  let plan = paced ? pace(kept, fps) : null;
+  if (plan && paceFilter(plan, fps).length > 100_000) plan = null; // (a screen flickering for minutes: an argument's at most 128 KB)
+  const enc = run(
+    "nice",
+    ["-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", raw, "-vf", `${trim}${plan ? paceFilter(plan, fps) : ""}format=yuv420p`,
+      "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-profile:v", "high", "-threads", "2",
+      "-movflags", "+faststart", "-an", out],
+    240_000,
+  );
+  return { ok: enc.code === 0, err: enc.err.trim().slice(-500), frames: plan ? plan.frames : kept, plan };
+}
+
+// What pacing did, for the agent (its timeline isn't the command's).
+function paceNote(p: PacePlan): string {
+  const what = [
+    ...(p.holds.length || p.end ? [`each settled state held at least ${HOLD} s`] : []),
+    ...(p.cut ? [`${p.cut} empty ${p.cut === 1 ? "stretch" : "stretches"} between windows cut`] : []),
+  ];
+  return `Paced for viewing (${what.join(", ")}; ${p.from.toFixed(1)} s in real time). Pass pace: false for real time.`;
+}
+
 const kb = (n: number) => `${Math.max(1, Math.round(n / 1024))} KB`;
 const mb = (n: number) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : kb(n));
 const shade = (avg: number) => (avg < 30 ? "black" : avg > 225 ? "white" : "grey");
 
 // ---- recording ----
 
-type Args = { command?: unknown; name?: unknown; size?: unknown; fps?: unknown; timeout_seconds?: unknown; show_pointer?: unknown; window_manager?: unknown };
-// (show_pointer false: leave the pointer out of the video)
+type Args = { command?: unknown; name?: unknown; size?: unknown; fps?: unknown; timeout_seconds?: unknown; show_pointer?: unknown; window_manager?: unknown; pace?: unknown };
+// (show_pointer false: leave the pointer out of the video; pace false: real time, nothing held or cut)
+
+// Qt Test's default delay between simulated events, ms (QTEST_EVENT_DELAY), unless the command
+// sets its own. Qt 6 waits it before each key event sent to a widget and before each mouse event
+// of a QML TestCase; to a QWindow (a QQuickView) it only spaces the events' timestamps: a test
+// on a window paces itself (qWait between steps while SB_RECORDING is set). A key click is two
+// events: 2 × 100 ms stays under STEP_GAP, so a typed word is one step, not a hold per letter.
+const QT_EVENT_DELAY = "100";
 
 // A display no X server holds: a lock left by a dead one (its pid gone) doesn't count.
 function freeDisplay(from = 90): number {
@@ -416,6 +583,7 @@ export async function record(a: Args, isMail: () => Promise<boolean> = async () 
       env: {
         ...process.env, DISPLAY: disp, SB_RECORD_SIZE: `${w}x${h}`, SB_RECORDING: "1",
         QT_QPA_PLATFORM: "xcb", GDK_BACKEND: "x11", SDL_VIDEODRIVER: "x11", ELECTRON_OZONE_PLATFORM_HINT: "x11", WAYLAND_DISPLAY: "",
+        QTEST_EVENT_DELAY: process.env.QTEST_EVENT_DELAY || QT_EVENT_DELAY, // (one the command sets wins)
       },
     }));
     fs.closeSync(logFd);
@@ -457,37 +625,22 @@ export async function record(a: Args, isMail: () => Promise<boolean> = async () 
     const tail = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").slice(-25).join("\n") : "";
     if (!fs.existsSync(raw) || fs.statSync(raw).size === 0)
       return { text: `Nothing was recorded. ${why || `The command ended (exit ${code}) after ${secs} s.`}${tail ? `\nIts output (${log}):\n${tail}` : ""}`, isError: true };
-    // the finished MP4: from the moment the screen first shows something to the last (the app
-    // closed at the end leaves an empty screen), encoded once for size
+    // the finished MP4: trimmed to the app, paced (unless real time was asked for), encoded once
     const frames = await activity(raw, fps);
-    // (a frame shows the app when something is drawn, or when its background isn't the empty
-    // screen's: a white page covering the grey root is the app, however little it shows yet)
-    const shows = (f: Frame) => f.drawn >= DRAWN || (frames.length > 0 && Math.abs(f.mode - frames[0].mode) >= 4);
-    const first = frames.findIndex(shows);
-    let last = -1;
-    for (let i = frames.length - 1; i >= 0; i--) if (shows(frames[i])) { last = i; break; }
-    // (by frame number: a capture's timestamps can drift from index ÷ fps)
-    const trim = first >= 0 && last - first >= fps / 2 ? [`trim=start_frame=${first}:end_frame=${last + 1},setpts=PTS-STARTPTS,`] : [""];
-    const enc = run(
-      "nice",
-      ["-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", raw, "-vf", `${trim[0]}format=yuv420p`,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-profile:v", "high", "-threads", "2",
-        "-movflags", "+faststart", "-an", out],
-      240_000,
-    );
-    if (enc.code !== 0) return { text: `couldn't encode the MP4: ${enc.err.trim().slice(-500)}`, isError: true };
+    const enc = encodeFlow(raw, out, frames, fps, a.pace !== false);
+    if (!enc.ok) return { text: `couldn't encode the MP4: ${enc.err}`, isError: true };
     fs.rmSync(raw, { force: true });
     // the last frame at full size: where things are on screen (coordinates for xdotool), the end state
     const lastPng = path.join(dir, `${name}.last.png`);
     const lastOk = run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-sseof", "-0.2", "-i", out, "-frames:v", "1", "-update", "1", lastPng]).code === 0;
-    // (this pass's frames, from the trim on: the look doesn't decode the video again)
-    const kept = first >= 0 && trim[0] ? frames.slice(first, last + 1).map((f, i) => ({ ...f, t: i / fps })) : frames;
-    const look = await lookAt(out, path.join(dir, ".look"), kept.length ? kept : undefined);
+    // (this pass's frames, trimmed and paced: the look doesn't decode the video again)
+    const look = await lookAt(out, path.join(dir, ".look"), enc.frames.length ? enc.frames : undefined);
     if (look.ok && look.image) seen.add(sha(out)); // (shown, and fine: attach sends it at once)
     const failed = code !== 0 && code !== null;
     const lines = [
       `Recorded ${out} (${look.facts}; the command ran ${secs} s${failed ? `, exit ${code}` : ""}).` +
         (lastOk ? ` Its last frame at full size (${w}×${h}, the screen's own coordinates): ${lastPng}.` : ""),
+      ...(enc.plan ? [paceNote(enc.plan)] : []),
       ...(why ? [`Recording ${why}.`] : []),
       ...(failed ? [`Your command failed (exit ${code}): the video may show the failure, not the flow. Its output (${log}):\n${tail}`] : []),
       ...(!failed && /Page errors \(/.test(tail) ? [`The page logged errors while recording (${log}):\n${tail.slice(tail.indexOf("Page errors ("))}`] : []),
