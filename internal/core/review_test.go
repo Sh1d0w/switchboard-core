@@ -177,7 +177,14 @@ func TestReviewDraftsSendAsOneUserMessage(t *testing.T) {
 	}
 
 	// the coordinator hears one line, not the code
-	lm := takeAll(t, e, f.lead.ID)
+	// (the review starts the agent, which has no model in this test: on a busy machine its
+	// "couldn't run" notice can reach the coordinator first; it isn't what is checked here)
+	var lm []store.Mail
+	for _, m := range takeAll(t, e, f.lead.ID) {
+		if m.Kind != "system" || !strings.Contains(m.Body, "couldn't run") {
+			lm = append(lm, m)
+		}
+	}
 	if len(lm) != 1 || lm[0].Kind != store.NoteMail { // (with its next turn: it isn't woken for it)
 		t.Fatalf("coordinator mail: %+v", lm)
 	}
