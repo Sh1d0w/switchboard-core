@@ -483,6 +483,7 @@ func runnerGit(t *testing.T, e *Engine, work, repos, branch, base, js string) st
 	reposJSON, _ := json.Marshal([]repoSpec{{Name: "app", Base: base}})
 	out, err := testDocker(t, "run", "--rm", "--network", "none", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 		"-e", "HOME=/tmp", "-e", "SB_THREAD=t", "-e", "SB_BRANCH="+branch, "-e", "SB_REPOS="+string(reposJSON),
+		"-e", "SB_PUBLISHED_RETRY_MS=1", // (no control socket here: publishBranches' report to it fails 3 times, 2 s apart otherwise)
 		"-v", runner+":/sb/runner:ro", "-v", repos+":/sb/repos", "-v", work+":/work", "-v", dir+":/t:ro", image, "node", "/t/t.mjs")
 	if err != nil {
 		t.Fatal(err)

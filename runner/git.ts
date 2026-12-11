@@ -6,6 +6,8 @@ import path from "node:path";
 import { ctl } from "./ctl.ts";
 
 const BRANCH = process.env.SB_BRANCH ?? "";
+// the pause before what was published is told again (tests set it lower: they have no control socket)
+const PUBLISHED_RETRY_MS = Number(process.env.SB_PUBLISHED_RETRY_MS) || 2000;
 // git_name/git_email: who the agent's commits there are by (Switchboard decides: a repository
 // reached through a GitHub App commits as the app's bot; empty, the chat's own identity below)
 const REPOS: { name: string; base?: string; upstream?: boolean; git_name?: string; git_email?: string }[] = JSON.parse(process.env.SB_REPOS || "[]");
@@ -395,7 +397,7 @@ export async function publishBranches(): Promise<string[]> {
       // (a machine's control plane away a moment: 502; again shortly)
       const r = await ctl("POST", "/published", { tips }).catch(() => null);
       if (r && r.status < 500) break;
-      await new Promise((res) => setTimeout(res, 2000));
+      await new Promise((res) => setTimeout(res, PUBLISHED_RETRY_MS));
     }
   }
   return problems;
