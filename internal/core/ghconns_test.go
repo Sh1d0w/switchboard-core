@@ -373,3 +373,48 @@ func TestTokenProbeAndUpdate(t *testing.T) {
 		t.Error("an update brought a deleted connection back")
 	}
 }
+
+// Listings of one connection that come together share one walk of the host: a picker asking
+// every account at once as it opens doesn't page through GitHub once per request.
+func TestReposComeTogetherFetchOnce(t *testing.T) {
+	e := newTestEngine(t)
+	ctx := context.Background()
+	var lists atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user":
+			_, _ = w.Write([]byte(`{"login":"me"}`))
+		case "/user/repos":
+			lists.Add(1)
+			time.Sleep(200 * time.Millisecond) // (the others arrive while it's on the way)
+			_, _ = w.Write([]byte(`[{"name":"app","full_name":"me/app","clone_url":"https://github.com/me/app.git"}]`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	old := githubAPI
+	githubAPI = srv.URL
+	t.Cleanup(func() { githubAPI = old; srv.Close() })
+	c, err := e.ConnectGitHubToken(ctx, "Mine", "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 5)
+	for i := 0; i < 5; i++ {
+		go func() {
+			repos, err := e.Repos(ctx, c.ID, "")
+			if err == nil && (len(repos) != 1 || repos[0].FullName != "me/app") {
+				err = errors.New("wrong list")
+			}
+			errs <- err
+		}()
+	}
+	for i := 0; i < 5; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := lists.Load(); n != 1 {
+		t.Fatalf("the host was listed %d times for 5 requests that came together", n)
+	}
+}
