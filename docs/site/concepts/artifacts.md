@@ -232,7 +232,7 @@ background on `html` or `body` over the whole artboard, `vh` and `vmin` the artb
 colours only the bar and the backdrop around the artboards). A dark artboard
 (`data-theme="dark"`) starts from the browser's dark colours, and a design that sets
 `color-scheme` itself is drawn with that. A fixed-height artboard (`data-height`) is a window
-that tall: what is below it doesn't show. So the canvas looks as the website or app will, and as
+that tall (its `vh`), and at least that tall: a page longer than it shows whole. So the canvas looks as the website or app will, and as
 an agent's screenshot of the same file.
 An icon sprite beside the artboards, and styles outside them, reach every artboard. You pan a
 canvas as you scroll a page (a finger, the wheel, a trackpad, or a mouse drag, which glides on

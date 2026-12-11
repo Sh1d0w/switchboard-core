@@ -276,7 +276,7 @@ const canvasAppHead = `<!doctype html><html data-sb-theme="dark"><head><meta cha
 const flatBox = `(function () { var still = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}'; var st = document.createElement('style'); st.textContent = still; document.head.appendChild(st);
   var r = document.documentElement.getBoundingClientRect(), h = Math.ceil(r.height);
   var fixed = +(document.querySelector('.artboard') || {getAttribute: function () { return 0; }}).getAttribute('data-height') || 0;
-  return { x: 0, y: 0, w: document.documentElement.clientWidth, h: fixed > 0 ? fixed : h }; })()`
+  return { x: 0, y: 0, w: document.documentElement.clientWidth, h: fixed > 0 ? Math.max(fixed, h) : h }; })()`
 
 // the artboard's frame alone in the canvas, at full size where the page starts: the rest of the
 // page hidden, the frame's rounded corners, shadow, caption and region numbers off (the canvas's
@@ -359,12 +359,14 @@ func boardAttr(bd canvasBoard, name string) string {
 }
 
 // snapshotOf: the artboard's picture as the app copies it (window.sbCanvas.snapshot), at the
-// artboard's own size (it is drawn at twice that: each 2x2 pixels averaged)
+// artboard's own size (it is drawn at twice that, or less for a large one: each pixel the
+// average of the picture's pixels it covers)
 func (c *cdp) snapshotOf(file string, vw, vh int, id string) (image.Image, error) {
 	_, box, err := c.shot(file, vw, vh, `new Promise(function (ok, fail) {
   var tok = window.sbCanvas.snapshot(`+strconv.Quote(id)+`, {});
   (function poll() { var r = window.sbCanvas.snapshotResult(tok); if (!r) return setTimeout(poll, 50);
-    if (!r.ok) return fail(new Error(r.error)); ok({x: 0, y: 0, w: 1, h: 1, data: r.data}); })();
+    if (!r.ok) return fail(new Error(r.error)); var f = document.querySelector('.artboard[data-artboard=' + JSON.stringify(`+strconv.Quote(id)+`) + ']').shadowRoot.querySelector('.sb-frame');
+    ok({x: 0, y: 0, w: 1, h: 1, data: r.data, fw: f.offsetWidth, fh: f.offsetHeight}); })();
 })`)
 	if err != nil {
 		return nil, err
@@ -378,22 +380,37 @@ func (c *cdp) snapshotOf(file string, vw, vh int, id string) (image.Image, error
 	if err != nil {
 		return nil, err
 	}
+	fw, _ := box["fw"].(float64)
+	fh, _ := box["fh"].(float64)
 	r := big.Bounds()
-	out := image.NewRGBA(image.Rect(0, 0, r.Dx()/2, r.Dy()/2))
-	for y := 0; y < r.Dy()/2; y++ {
-		for x := 0; x < r.Dx()/2; x++ {
+	if fw < 1 || fh < 1 {
+		return nil, fmt.Errorf("no frame: %v", box["fw"])
+	}
+	kx, ky := float64(r.Dx())/fw, float64(r.Dy())/fh
+	out := image.NewRGBA(image.Rect(0, 0, int(fw), int(fh)))
+	for y := 0; y < int(fh); y++ {
+		for x := 0; x < int(fw); x++ {
+			x0, x1 := int(float64(x)*kx), max(int(float64(x)*kx)+1, int(float64(x+1)*kx))
+			y0, y1 := int(float64(y)*ky), max(int(float64(y)*ky)+1, int(float64(y+1)*ky))
 			var sum [4]uint32
-			for _, d := range [][2]int{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
-				cr, cg, cb, ca := big.At(r.Min.X+2*x+d[0], r.Min.Y+2*y+d[1]).RGBA()
-				sum[0] += cr >> 8
-				sum[1] += cg >> 8
-				sum[2] += cb >> 8
-				sum[3] += ca >> 8
+			n := uint32(0)
+			for sy := y0; sy < min(y1, r.Dy()); sy++ {
+				for sx := x0; sx < min(x1, r.Dx()); sx++ {
+					cr, cg, cb, ca := big.At(r.Min.X+sx, r.Min.Y+sy).RGBA()
+					sum[0] += cr >> 8
+					sum[1] += cg >> 8
+					sum[2] += cb >> 8
+					sum[3] += ca >> 8
+					n++
+				}
 			}
-			out.Pix[out.PixOffset(x, y)+0] = uint8(sum[0] / 4)
-			out.Pix[out.PixOffset(x, y)+1] = uint8(sum[1] / 4)
-			out.Pix[out.PixOffset(x, y)+2] = uint8(sum[2] / 4)
-			out.Pix[out.PixOffset(x, y)+3] = uint8(sum[3] / 4)
+			if n == 0 {
+				continue
+			}
+			o := out.PixOffset(x, y)
+			for i := range 4 {
+				out.Pix[o+i] = uint8(sum[i] / n)
+			}
 		}
 	}
 	return out, nil
@@ -551,6 +568,9 @@ func TestCanvasArtboardsLookAsTheirPages(t *testing.T) {
 <section class="artboard" data-artboard="D" data-title="D · absolute to the page, vmin, vh" data-width="390" data-height="500"><div class="mid" data-region="D1" data-label="Box"><div class="abs"></div></div></section>
 <section class="artboard" data-artboard="E" data-title="E · a dark page" data-theme="dark" data-width="360"><p data-region="E1" data-label="Text">Dark by default</p><button>Button</button></section>
 <section class="artboard" data-artboard="F" data-title="F · html's height and its background" data-width="400" data-height="260"><style>html, body { height: 100% } html { background: linear-gradient(#fdd, #ddf) } .fill { height: 50%; background: #0a0 }</style><div class="fill" data-region="F1" data-label="Half"></div></section>
+<section class="artboard" data-artboard="H" data-title="H · the app's theme isn't the page's" data-width="400"><p style="font-family: var(--sb-font, serif); color: var(--sb-accent, rgb(160, 0, 0)); padding: var(--sb-radius, 4px)" data-region="H1" data-label="Text">The page's own fallbacks</p></section>
+<section class="artboard" data-artboard="I" data-title="I · a breakpoint in rem, the root's size apart" data-width="640"><style>html { font-size: 10px } .bp { height: 20px; background: #c33 } @media (min-width: 40rem) { .bp { background: #3a3 } } @media (min-width: 41rem) { .bp { height: 60px } }</style><div class="bp" data-region="I1" data-label="Bar"></div></section>
+<section class="artboard" data-artboard="J" data-title="J · a page taller than its fixed window" data-width="400" data-height="200"><style>body { margin: 0; background: #eef } .tall { height: 300px; border-bottom: 6px solid #36c }</style><div class="tall" data-region="J1" data-label="Tall">Scrolls in its window</div></section>
 <section class="artboard" data-artboard="G" data-title="G · rules on the artboard itself" data-width="400" style="padding: 6px; border: 3px solid #f80"><style>.artboard { font: 18px serif; color: #333; background: #ffe } section.artboard[data-artboard="G"] p { letter-spacing: 2px }</style><p data-region="G1" data-label="Text">On the artboard</p></section>
 </body></html>`
 	for _, r := range compareCanvas(t, c, "synthetic", src, os.Getenv("SB_CANVAS_OUT"), true) {

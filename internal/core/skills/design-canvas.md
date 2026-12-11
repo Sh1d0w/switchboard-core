@@ -100,9 +100,9 @@ also the `<head>` lines).
 
 - **One `<section class="artboard">` per screen**: `data-artboard` is one capital letter (A, B,
   C…), `data-title` its caption, `data-width` its design width in px (1440 desktop, 768 tablet,
-  390 phone; default 1440), `data-height` only for a fixed-height screen (an app window, that
-  tall: what is below it is cut off; its outer element fills it with `height: 100vh`, `vh` being
-  the artboard's, or the rest of the window shows the page's background under it),
+  390 phone; default 1440), `data-height` only for a fixed-height screen (an app window that
+  tall: its outer element fills it with `height: 100vh`, `vh` being the artboard's, or the rest
+  of the window shows the page's background under it; a page taller than it shows whole),
   `data-theme="dark"` for a dark one. **An artboard is drawn exactly as a page of its own** with
   your CSS and that `<section>` in its `<body>`, at the artboard's width: the browser's defaults
   (body's 8px margin, `content-box`, 16px `rem` unless your `html` sets a font size, black text on

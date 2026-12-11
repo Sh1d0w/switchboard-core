@@ -65,12 +65,16 @@
   // html stand-in starts from all: initial. A dark artboard (data-theme="dark") starts as a
   // page in the dark scheme. The page's background is html's, else body's, painted over the
   // whole window (the frame) as a browser paints a page's (fitFrame).
+  // (the app's theme, which the apps give the page as --sb-* variables, and which a page of its
+  // own doesn't have: a design's var(--sb-font, serif) is its serif)
+  var THEME_VARS = ['bg', 'surface', 'surface-2', 'line', 'text', 'strong', 'muted', 'accent', 'on-accent', 'accent-soft', 'ok', 'warn', 'bad',
+    'info', 'magenta', 'blue', 'orange', 'radius', 'font', 'mono', 'font-size'];
   // (in a cascade layer of their own, the first: a design's rules in its own layers, Tailwind's
   // preflight in @layer base, win over them too, as over the browser's; an unlayered rule would
   // win over every layered one)
   var ROOT_CSS = '@layer sb-ua{:host{color-scheme:light;color:CanvasText;font:initial}' +
     ':where(.sb-icb){display:block;position:relative;height:var(--sb-vh)}' +
-    ':where(.sb-html){all:initial;display:flow-root;color-scheme:light}' +
+    ':where(.sb-html){all:initial;display:flow-root;color-scheme:light;' + THEME_VARS.map(function (v) { return '--sb-' + v + ':initial'; }).join(';') + '}' +
     ':where(.sb-body){display:block;margin:8px}}',
     ROOT_DARK_CSS = '@layer sb-ua{:host{color-scheme:dark}:where(.sb-html){color-scheme:dark}}';
   // (the canvas's own: the caption, the frame, the regions' numbers; never the design's boxes)
@@ -102,7 +106,11 @@
       var c = q.replace(/\bonly\s+|\bscreen\s+and\s+|^\s*screen\s*$/g, '').trim();
       if (/^\(\s*prefers-color-scheme\s*:\s*dark\s*\)$/i.test(c)) return '@container sb style(--sb-dark: 1) {';
       if (/^\(\s*prefers-color-scheme\s*:\s*light\s*\)$/i.test(c)) return '@container sb style(--sb-dark: 0) {';
-      if (c && /^(\(\s*(min-width|max-width|width)\b[^()]*\)|\(\s*[\d.]+(px|rem|em)\s*[<>]=?\s*width[^()]*\)|\s+|and)+$/i.test(c)) return '@container sb ' + c + ' {';
+      // (a breakpoint in rem or em is in the browser's 16px, as a media query's: the canvas
+      // page's root and the artboard's own font size are neither)
+      if (c && /^(\(\s*(min-width|max-width|width)\b[^()]*\)|\(\s*[\d.]+(px|rem|em)\s*[<>]=?\s*width[^()]*\)|\s+|and)+$/i.test(c)) {
+        return '@container sb ' + c.replace(/(\d*\.?\d+)r?em\b/g, function (m2, n) { return (parseFloat(n) * 16) + 'px'; }) + ' {';
+      }
       return m;
     });
     // the page's elements: :root, html (and a bare :host, which Tailwind writes beside them) are
@@ -166,9 +174,10 @@
   // page's root font size; the page's background (html's, else body's) is the window's, painted
   // under all of it and not on the element it was set on (a browser's "propagation": a design's
   // body background filled the window in its flat preview, and only body's own box in the
-  // canvas, the rest white); with none, the window's own colour in the page's colour scheme; a
-  // screen not of a fixed height is as tall as its page. first: once, when it's built (the
-  // background), then whenever the page's size changes.
+  // canvas, the rest white); with none, the window's own colour in the page's colour scheme; the
+  // artboard is as tall as its page, a fixed-height screen at least as tall as its window (the
+  // whole page, as a full-page screenshot has it: nothing below the window is lost). first:
+  // once, when it's built (the background), then whenever the page's size changes.
   function fitFrame(b, first) {
     if (first) {
       var rem = getComputedStyle(b.page).fontSize;
@@ -187,12 +196,12 @@
         f.backgroundColor = getComputedStyle(b.frame).backgroundColor; // (a colour, for the picture: snapshot)
       }
     }
-    if (!b.h) {
-      var ps = getComputedStyle(b.page);
-      // (a page's height in whole pixels, up: its last line of pixels shows)
-      var tall = Math.ceil((parseFloat(ps.height) || b.page.offsetHeight) + (parseFloat(ps.marginTop) || 0) + (parseFloat(ps.marginBottom) || 0));
-      if (b.frame.style.height !== tall + 'px') b.frame.style.height = tall + 'px';
-    }
+    var ps = getComputedStyle(b.page);
+    // (a page's height in whole pixels, up: its last line of pixels shows; a fixed-height screen
+    // at least its window's, and all of a page taller than that: what it would scroll to)
+    var tall = Math.ceil((parseFloat(ps.height) || b.page.offsetHeight) + (parseFloat(ps.marginTop) || 0) + (parseFloat(ps.marginBottom) || 0));
+    if (b.h) tall = Math.max(b.h, tall);
+    if (b.frame.style.height !== tall + 'px') b.frame.style.height = tall + 'px';
   }
   Array.prototype.forEach.call(document.querySelectorAll('.artboard'), function (ab) {
     var sr = ab.attachShadow({ mode: 'open' });
@@ -209,8 +218,7 @@
     cap.appendChild(ct); cap.appendChild(cw);
     var frame = document.createElement('div'); frame.className = 'sb-frame'; frame.style.width = w + 'px';
     var h = parseInt(ab.getAttribute('data-height'), 10);
-    // (a fixed-height screen is a window that tall: what is below it doesn't show, as in a page
-    // of that window's; any other is as tall as its page, fitFrame)
+    // (a fixed-height screen is a window that tall, any other as tall as its page: fitFrame)
     if (h > 0) frame.style.height = h + 'px';
     frame.style.setProperty('--sb-vw', w + 'px');
     frame.style.setProperty('--sb-vh', (h > 0 ? h : w <= 480 ? 844 : 900) + 'px');
