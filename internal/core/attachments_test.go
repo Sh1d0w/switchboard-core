@@ -145,7 +145,7 @@ func TestImageSizesForTheApps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.showMedia(th, blob, "", "", nil)
+	e.showMedia(th, blob, "", "", nil, "")
 	evs, _ := e.st.RecentEvents(th.ID, []string{"media"}, 1)
 	var p struct{ W, H int }
 	if len(evs) != 1 || json.Unmarshal(evs[0].Payload, &p) != nil || p.W != 300 || p.H != 200 {

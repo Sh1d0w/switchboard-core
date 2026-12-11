@@ -212,7 +212,7 @@ func TestRecordPace(t *testing.T) {
 	work := t.TempDir()
 	script := `
 import { execFileSync } from "node:child_process";
-import { activity, encodeFlow, pace, probe } from "./record.ts";
+import { activity, encodeFlow, pace, posterFor, probe } from "./record.ts";
 const d = ` + "`" + work + "`" + `;
 const out = {};
 // 25 fps, 320×240: A 0.6 s, B 0.3 s (a quick change), the empty screen 0.5 s, C 0.6 s
@@ -241,6 +241,14 @@ const longBlank = [...Array(10).fill(f(0.5, 0)), ...Array(40).fill(f(0, 0)), f(0
 const lb = pace(longBlank, 10);
 out.longBlank = lb && { drop: lb.drop, cut: lb.cut, frames: lb.frames.length };
 out.empty = pace(Array(30).fill(f(0, 0)), 10);
+// the poster: a video that opens on 1.2 s of black gets a picture of what comes after, not black
+execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x240:r=25:d=1.2,format=yuv420p",
+  "-f", "lavfi", "-i", seg("white", 40, 1), "-filter_complex", "[0:v][1:v]concat=n=2:v=1[v]", "-map", "[v]",
+  "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", d + "/black-start.mp4"]);
+const poster = posterFor(d + "/black-start.mp4", d + "/poster.jpg");
+const pp = poster && probe(poster);
+out.poster = { made: !!poster, kind: pp?.kind, w: pp?.width, drawn: poster ? (await activity(poster, 0))[0]?.drawn : 0 };
+out.noPoster = posterFor(d + "/poster.jpg", d + "/poster2.jpg"); // (a picture isn't a video)
 console.log(JSON.stringify(out));
 `
 	cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script)
@@ -269,7 +277,14 @@ console.log(JSON.stringify(out));
 			Cut    int
 			Frames int
 		}
-		Empty *json.RawMessage
+		Empty  *json.RawMessage
+		Poster struct {
+			Made  bool
+			Kind  string
+			W     int
+			Drawn float64
+		}
+		NoPoster *string
 	}
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &out); err != nil {
 		t.Fatalf("output: %v\n%s", err, b)
@@ -303,6 +318,12 @@ console.log(JSON.stringify(out));
 	}
 	if out.Empty != nil && string(*out.Empty) != "null" {
 		t.Errorf("an empty recording got a plan: %s", *out.Empty)
+	}
+	if p := out.Poster; !p.Made || p.Kind != "image" || p.W != 320 || p.Drawn < 0.01 {
+		t.Errorf("poster of a video opening on black: %+v", p)
+	}
+	if out.NoPoster != nil {
+		t.Errorf("a picture got a poster: %s", *out.NoPoster)
 	}
 }
 

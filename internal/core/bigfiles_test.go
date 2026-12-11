@@ -508,6 +508,61 @@ func TestHeldBlobsAndStreamedAttach(t *testing.T) {
 	}
 }
 
+// A video attached with the poster the runner streamed just before: the media event names it
+// with its size, the hold on it is used up, and it stays with the event after the holds are swept.
+// A poster that isn't a picture, or one this chat doesn't hold, is left out; a picture gets none.
+func TestStreamedAttachPoster(t *testing.T) {
+	e := newTestEngine(t)
+	a, b := twoChats(t, e)
+	media := func(c *store.Thread) map[string]any {
+		evs, _ := e.st.Events(c.ProjectID, c.ID, 0, 100)
+		var m map[string]any
+		for _, ev := range evs {
+			if ev.Type == "media" {
+				m = nil
+				_ = json.Unmarshal(ev.Payload, &m)
+			}
+		}
+		return m
+	}
+	vid := putBlob(t, e, a, "flow.mp4", fakeMP4(7, 100))
+	poster := putBlob(t, e, a, "flow-poster.png", testPNG)
+	if out, isErr := ctlTool(t, e, a, "attach", map[string]any{"sha": vid, "path": "/work/flow.mp4", "poster_sha": poster}); isErr {
+		t.Fatal(out)
+	}
+	p, _ := media(a)["poster"].(map[string]any)
+	if p == nil || p["sha"] != poster || p["w"] != float64(40) || p["h"] == nil {
+		t.Errorf("poster: %v", media(a))
+	}
+	if e.st.HeldBy(a.ID, poster) {
+		t.Error("attach left the poster's hold")
+	}
+	orphans, err := e.st.SweepHolds(time.Now().Add(heldBlobGrace + time.Minute).UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.removeBlobs(orphans)
+	if _, err := os.Stat(e.BlobPath(poster)); err != nil {
+		t.Error("the poster went with the holds")
+	}
+	// not a picture; held by another chat; on a picture
+	vid2 := putBlob(t, e, a, "two.mp4", fakeMP4(8, 100))
+	notPic := putBlob(t, e, a, "x.mp4", fakeMP4(9, 100))
+	if out, isErr := ctlTool(t, e, a, "attach", map[string]any{"sha": vid2, "path": "/work/two.mp4", "poster_sha": notPic}); isErr || media(a)["poster"] != nil {
+		t.Errorf("a poster that's a video: %v %s %v", isErr, out, media(a))
+	}
+	vid3 := putBlob(t, e, a, "three.mp4", fakeMP4(10, 100))
+	theirs := putBlob(t, e, b, "theirs.png", pngOf(30, 20))
+	if out, isErr := ctlTool(t, e, a, "attach", map[string]any{"sha": vid3, "path": "/work/three.mp4", "poster_sha": theirs}); isErr || media(a)["poster"] != nil {
+		t.Errorf("another chat's poster: %v %s %v", isErr, out, media(a))
+	}
+	shot := putBlob(t, e, a, "shot.png", testPNG)
+	pic := putBlob(t, e, a, "p.png", pngOf(30, 20))
+	if out, isErr := ctlTool(t, e, a, "attach", map[string]any{"sha": shot, "path": "/work/shot.png", "poster_sha": pic}); isErr || media(a)["poster"] != nil {
+		t.Errorf("a picture with a poster: %v %s %v", isErr, out, media(a))
+	}
+}
+
 // The manifest's checks, one refusal each.
 func TestVideoManifestChecks(t *testing.T) {
 	blobs := map[string]*store.Blob{}

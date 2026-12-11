@@ -37,11 +37,17 @@ func (e *Engine) topChat(t *store.Thread) *store.Thread {
 // top-level chat as well, attributed to the helper (from, role, title), so the user sees a
 // helper's screenshots where they talk to the coordinator. It says where the file is shown.
 // A document has its preview (and the path it was attached from, for the user's comments on
-// its pages: previews.go).
-func (e *Engine) showMedia(t *store.Thread, blob *store.Blob, caption, attached string, preview *store.Preview) string {
+// its pages: previews.go); a video its poster when the runner made one (posterSHA, a picture of
+// an early frame the apps show before it plays: its blob stays while the event names it).
+func (e *Engine) showMedia(t *store.Thread, blob *store.Blob, caption, attached string, preview *store.Preview, posterSHA string) string {
 	media := map[string]any{"sha": blob.SHA, "mime": blob.Mime, "name": blob.Name, "size": blob.Size, "caption": caption}
 	if w, h := e.imageSize(blob.SHA); w > 0 { // (room for it before it loads: the transcript doesn't jump)
 		media["w"], media["h"] = w, h
+	}
+	if strings.HasPrefix(blob.Mime, "video/") && store.ValidBlobSHA(posterSHA) {
+		if mime, w, h := e.blobImage(posterSHA); mime == "image/jpeg" || mime == "image/png" {
+			media["poster"] = map[string]any{"sha": posterSHA, "w": w, "h": h}
+		}
 	}
 	if preview != nil {
 		media["preview"] = preview

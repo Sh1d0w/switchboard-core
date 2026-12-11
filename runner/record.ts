@@ -206,6 +206,51 @@ function fit(file: string, p: Probe, out: string): string | undefined {
   return r.code === 0 && fs.existsSync(out) ? out : undefined; // (always a PNG: it's sent as image/png)
 }
 
+// ---- the poster ----
+
+const POSTER_SIDE = 960; // px: the poster's longest side (the apps show the inline player at most 560 wide)
+const POSTER_LOOK = 10; // s: how far into the video a first drawn frame is looked for
+
+/**
+ * posterFor makes a video's poster: a JPEG of an early frame that shows something (a black or
+ * empty start skipped: the first frame drawn, half a second on, so a window has finished
+ * painting), for the apps' inline player before it plays. null when it isn't a video or nothing
+ * was drawn in its first seconds (then its first frame).
+ */
+export function posterFor(file: string, out: string): string | null {
+  const p = probe(file);
+  if (!p || p.kind !== "video" || p.duration <= 0) return null;
+  const rate = 4;
+  const r = spawnSync("nice", ["-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error", "-t", String(POSTER_LOOK), "-i", file,
+    "-vf", `fps=${rate},scale=${AW}:${AH}:flags=area,format=gray`, "-f", "rawvideo", "-pix_fmt", "gray", "-"], { timeout: 60_000, maxBuffer: 64 << 20 });
+  const size = AW * AH;
+  const buf = r.stdout ?? Buffer.alloc(0);
+  let first = -1;
+  for (let i = 0; (i + 1) * size <= buf.length; i++)
+    if (drawnShare(buf.subarray(i * size, (i + 1) * size)) >= DRAWN) {
+      first = i;
+      break;
+    }
+  const at = first < 0 ? 0 : Math.max(0, Math.min(first / rate + 0.5, p.duration - 0.1));
+  const scale = p.width >= p.height ? `min(${POSTER_SIDE}\\,iw):-2` : `-2:min(${POSTER_SIDE}\\,ih)`;
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.rmSync(out, { force: true });
+  const enc = run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-ss", at.toFixed(3), "-i", file, "-frames:v", "1", "-vf", `scale=${scale}`, "-q:v", "4", out]);
+  return enc.code === 0 && fs.existsSync(out) && fs.statSync(out).size > 0 ? out : null;
+}
+
+// The share of a grey frame's pixels away from its commonest shade (activity's `drawn`).
+function drawnShare(f: Uint8Array): number {
+  const hist = new Uint32Array(64);
+  for (let i = 0; i < f.length; i++) hist[f[i] >> 2]++;
+  let mode = 0;
+  for (let b = 1; b < 64; b++) if (hist[b] > hist[mode]) mode = b;
+  const m = mode * 4 + 2;
+  let away = 0;
+  for (let i = 0; i < f.length; i++) if (Math.abs(f[i] - m) > 12) away++;
+  return away / f.length;
+}
+
 // problems: what's wrong with it for the user (blank, tiny, too short, a codec the apps may not
 // play); hard: unreadable, nothing to send at all.
 export type Look = { ok: boolean; hard?: boolean; problems: string[]; notes: string[]; facts: string; image?: string; probe?: Probe };

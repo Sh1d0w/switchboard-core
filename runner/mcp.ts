@@ -172,7 +172,7 @@ async function handle(msg: any) {
         if (REPO_TOOLS.has(name) && !String(args.repo ?? "").trim()) args.branch_repos = await branchRepos().catch(() => []);
         if (name === "advise") args.workspace = await workspaceChanges().catch((e) => `(couldn't read: ${e?.message ?? e})`);
         if (name === "attach" || name === "upload_image") {
-          delete args.preview_b64, delete args.preview_pages, delete args.sha, delete args.data_b64; // (only the runner fills them in)
+          delete args.preview_b64, delete args.preview_pages, delete args.sha, delete args.data_b64, delete args.poster_sha; // (only the runner fills them in)
           try {
             const real = attachable(String(args.path ?? ""), name === "attach" ? Infinity : MAX_IMAGE);
             // a picture or video is looked at before it's sent (into the chat or a pull request:
@@ -191,6 +191,14 @@ async function handle(msg: any) {
               const pv = (await import("./document.ts")).previewFor(real);
               if (pv?.pdf) args.preview_b64 = fs.readFileSync(pv.pdf).toString("base64");
               if (pv) args.preview_pages = pv.pages;
+              // a video's poster: the apps show it in the player before it plays (never fatal)
+              if (/\.(mp4|webm|mov|mkv)$/i.test(real)) {
+                try {
+                  const { posterFor } = await import("./record.ts");
+                  const jpg = posterFor(real, path.join("/work/.scratch/recordings/.look", path.basename(real) + ".poster.jpg"));
+                  if (jpg) args.poster_sha = (await ctlPutFile(jpg, path.basename(real).replace(/\.[^.]+$/, "") + "-poster.jpg")).sha;
+                } catch {}
+              }
             }
           } catch (e: any) {
             return reply(id, { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true });

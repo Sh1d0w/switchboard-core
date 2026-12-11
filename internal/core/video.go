@@ -480,7 +480,7 @@ func (e *Engine) runnerTool(t *store.Thread, name string, raw json.RawMessage) (
 		if _, streamed := a["sha"]; !streamed || !e.offers(t, "attach") {
 			return "", false, nil
 		}
-		out, err := e.attachStreamed(t, s("sha"), s("path"), s("caption"), s("preview_b64"), int(num(a["preview_pages"])))
+		out, err := e.attachStreamed(t, s("sha"), s("path"), s("caption"), s("preview_b64"), int(num(a["preview_pages"])), s("poster_sha"))
 		return out, true, err
 	case "artifact_read":
 		ar, err := e.st.Artifact(s("id"), 0)
@@ -504,7 +504,7 @@ func (e *Engine) offers(t *store.Thread, name string) bool {
 
 // attachStreamed is attach for a file the runner sent with PUT /blob first: shown as a file
 // the agent attached (showMedia), the base64 route's behaviour without its size cap.
-func (e *Engine) attachStreamed(t *store.Thread, sha, attached, caption, previewB64 string, pages int) (string, error) {
+func (e *Engine) attachStreamed(t *store.Thread, sha, attached, caption, previewB64 string, pages int, posterSHA string) (string, error) {
 	// (held for this call from now: a sweep can't take the file before the media event names it)
 	if !store.ValidBlobSHA(sha) || !e.st.RenewHold(t.ID, sha, e.now().Add(heldBlobGrace).UnixMilli()) {
 		return "", fmt.Errorf("could not read %s: send it again", attached)
@@ -518,8 +518,17 @@ func (e *Engine) attachStreamed(t *store.Thread, sha, attached, caption, preview
 	}
 	// a document's pages for the apps: the PDF the runner made for its look, else one made here
 	preview := e.agentPreview(blob, e.blobHead(sha), previewB64, pages)
-	out := e.showMedia(t, blob, caption, attached, preview) // (a helper's: in the main chat too)
-	orphans, err := e.st.ReleaseHold(t.ID, sha)             // (the media event refers to it now)
+	// a video's poster, streamed by the runner just before: held by this chat, or it's left out
+	if posterSHA != "" && (posterSHA == sha || !store.ValidBlobSHA(posterSHA) || !e.st.RenewHold(t.ID, posterSHA, e.now().Add(heldBlobGrace).UnixMilli())) {
+		posterSHA = ""
+	}
+	out := e.showMedia(t, blob, caption, attached, preview, posterSHA) // (a helper's: in the main chat too)
+	orphans, err := e.st.ReleaseHold(t.ID, sha)                        // (the media event refers to it now)
 	e.removeBlobs(orphans)
+	if posterSHA != "" {
+		if orphans, perr := e.st.ReleaseHold(t.ID, posterSHA); perr == nil {
+			e.removeBlobs(orphans)
+		}
+	}
 	return out, err
 }
