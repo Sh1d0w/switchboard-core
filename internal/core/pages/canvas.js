@@ -48,7 +48,8 @@
   // browser's defaults (ROOT_CSS), the app's design (#sb-design, shared by every artboard), the
   // artboard's own <style>, then the canvas's badges. Inside a shadow root :root, html and body match nothing, and
   // @font-face and @property only work at document level: the design is rewritten for
-  // that (:root/html -> :host, body -> .sb-body) and those rules are hoisted.
+  // that (:root/html -> :host, body -> .sb-body) and those rules are hoisted; .artboard rules
+  // land on the artboard's content box (.sb-body, which carries its tag, classes and data-).
   // An artboard starts where a page of its own would: the browser's defaults, not what the
   // canvas's page has around it. A shadow root keeps rules out, not inheritance: the app's theme
   // (:root{color-scheme:dark}, which the apps write into a page that asks for it, as this one does
@@ -147,7 +148,18 @@
     frame.style.setProperty('--sb-vw', w + 'px');
     frame.style.setProperty('--sb-vh', (h > 0 ? h : w <= 480 ? 844 : 900) + 'px');
     if (dark) { frame.style.setProperty('--sb-dark', '1'); frame.style.background = '#0b0d12'; }
-    var body = document.createElement('div'); body.className = 'sb-body';
+    // The artboard itself is its root's host, which the design's rules can't reach from inside:
+    // its content box stands in for it, as the same element (its tag, classes and data-
+    // attributes), so .artboard, section.artboard and .artboard[data-artboard="B"] rules land
+    // (a design's font on .artboard reached nothing, and the text fell back to serif). Not its
+    // id (one per page), nor a region's marks (the artboard is no region of itself).
+    var body = document.createElement(/^(section|div|article|main)$/.test(ab.localName) ? ab.localName : 'div');
+    body.className = ab.className ? 'sb-body ' + ab.className : 'sb-body';
+    Array.prototype.forEach.call(ab.attributes, function (a) {
+      if (/^data-/.test(a.name) && !/^data-(region|label|sb-)/.test(a.name)) body.setAttribute(a.name, a.value);
+    });
+    // (and it fills a fixed-height screen, as a page's body its window: its background too)
+    if (h > 0) body.style.minHeight = h + 'px';
     // (the hidden copies of the SVG definitions it uses sit in its root after its content, not
     // among it: what the artboard has itself comes first, and a copy is no region)
     // (every list in the artboard is filled, wherever it is: a copy an artboard's own markup

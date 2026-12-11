@@ -111,7 +111,8 @@ also the `<head>` lines).
   to twelve per desktop artboard. Ids stay stable across revisions: never renumber.
 - **Responsive CSS works**: the app's breakpoints (`sm:`, `lg:`, `@media (min-width…)`) follow
   the artboard's width, not the window, so a 390 px artboard shows the phone layout of the same
-  markup. `vh`/`vw` are the artboard's, and `:root` and `body` rules apply to each artboard.
+  markup. `vh`/`vw` are the artboard's, and `:root`, `body` and `.artboard` rules apply to each
+  artboard (a font or background set on `.artboard` holds).
 - **Icon sprites work**: `<svg><use href="#i-search"/></svg>` with the `<symbol id="i-search">`s
   (or gradients, a shared `<path id>`) in an `<svg>` beside the artboards (or in any one): each
   artboard gets the ones it uses. A

@@ -144,3 +144,81 @@ func TestCanvasArtboardsDontInheritTheAppTheme(t *testing.T) {
 		})
 	}
 }
+
+// A design's rules for the artboard itself (.artboard, section.artboard, with its data-
+// attributes) hold inside its shadow root, where the artboard is the host they can't reach: a
+// design that set its font and background on .artboard drew its text in the browser's serif.
+// A fixed-height artboard's background fills it, as a page's body fills its window. A class
+// that only starts like it (.artboard-x) is not it.
+func TestCanvasArtboardRulesHold(t *testing.T) {
+	browser := canvasBrowser(t)
+	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Rules</title>
+<style id="design">.artboard{font-family:monospace;font-size:21px;color:rgb(0,128,0);background:rgb(1,2,3)}
+section.artboard[data-artboard="B"] p{font-size:23px}
+.artboard-x p,.artboard-x{font-size:30px}</style></head><body>
+<section class="artboard" data-artboard="A" data-title="A · Plain" data-width="320" data-height="400"><div data-region="A1" data-label="Text"><p>Text</p></div></section>
+<section class="artboard" data-artboard="B" data-title="B · By its letter" data-width="320"><div data-region="B1" data-label="Text"><p>Text</p></div></section>
+</body></html>`
+	page := expandCanvas(src)
+	if !strings.Contains(page, canvasCSPMeta) {
+		t.Fatal("the built page has no policy to take out")
+	}
+	const probe = `<script>setTimeout(function () {
+  var out = { check: (document.getElementById('check') || {}).textContent || '', boards: {} };
+  Array.prototype.forEach.call(document.querySelectorAll('.artboard'), function (ab) {
+    var body = ab.shadowRoot.querySelector('.sb-body'), p = body.querySelector('p'), c = getComputedStyle(p);
+    out.boards[ab.getAttribute('data-artboard')] = { family: c.fontFamily, size: c.fontSize, color: c.color,
+      background: getComputedStyle(body).backgroundColor, height: Math.round(body.getBoundingClientRect().height / (ab.shadowRoot.querySelector('.sb-frame').getBoundingClientRect().width / 320)),
+      regions: ab.shadowRoot.querySelectorAll('[data-region]').length };
+  });
+  var pre = document.createElement('pre'); pre.id = 'probe'; pre.textContent = JSON.stringify(out);
+  document.body.appendChild(pre);
+}, 1000);</script>`
+	page = strings.Replace(page, canvasCSPMeta, "", 1) + probe
+	dir := t.TempDir()
+	file := filepath.Join(dir, "canvas.html")
+	if err := os.WriteFile(file, []byte(page), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, browser, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+		"--user-data-dir="+filepath.Join(dir, "profile"), "--virtual-time-budget=8000", "--dump-dom", "file://"+file)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	dom, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", browser, err, stderr.String())
+	}
+	m := canvasProbeRe.FindSubmatch(dom)
+	if m == nil {
+		t.Fatalf("the page's probe didn't run: %d bytes of DOM\n%s", len(dom), stderr.String())
+	}
+	type board struct {
+		Family, Size, Color, Background string
+		Height, Regions                 int
+	}
+	var got struct {
+		Check  string
+		Boards map[string]board
+	}
+	if err := json.Unmarshal([]byte(html.UnescapeString(string(m[1]))), &got); err != nil {
+		t.Fatalf("the probe's answer: %v: %s", err, m[1])
+	}
+	if got.Check != "PASS" {
+		t.Errorf("the page's own check: %q", got.Check)
+	}
+	a, b := got.Boards["A"], got.Boards["B"]
+	if a.Family != "monospace" || a.Size != "21px" || a.Color != "rgb(0, 128, 0)" || a.Background != "rgb(1, 2, 3)" {
+		t.Errorf("artboard A: %+v; want .artboard's monospace 21px rgb(0, 128, 0) on rgb(1, 2, 3)", a)
+	}
+	if a.Height < 400 {
+		t.Errorf("artboard A's content box is %d px high; want its data-height, 400", a.Height)
+	}
+	if b.Family != "monospace" || b.Size != "23px" {
+		t.Errorf("artboard B: %+v; want monospace at section.artboard[data-artboard=\"B\"]'s 23px", b)
+	}
+	if a.Regions != 1 || b.Regions != 1 {
+		t.Errorf("regions per artboard: A %d, B %d; want 1 each (the artboard is no region)", a.Regions, b.Regions)
+	}
+}
