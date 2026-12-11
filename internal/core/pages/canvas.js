@@ -58,7 +58,7 @@
   // page's own text colour and 12px font reached whatever the design left unset. This sheet comes
   // first in every artboard's root, so what the design says of its own :root, html or body (a
   // color-scheme of its own too) still wins. A dark artboard (data-theme="dark") starts dark.
-  var ROOT_CSS = ':host{color-scheme:light;color:CanvasText;font:initial}', ROOT_DARK_CSS = ':host{color-scheme:dark}';
+  var ROOT_CSS = ':host{color-scheme:light;color:CanvasText;font:initial}.sb-body{display:flow-root}', ROOT_DARK_CSS = ':host{color-scheme:dark}';
   var BASE_CSS =
     ':host{display:block}*,*::before,*::after{box-sizing:border-box}' +
     '.sb-cap{display:flex;gap:8px;align-items:baseline;margin:0 0 10px;font:600 13px/1.3 var(--sb-font,system-ui,sans-serif);color:var(--sb-strong,#a9b1d6)}' +
@@ -153,12 +153,14 @@
     // attributes), so .artboard, section.artboard and .artboard[data-artboard="B"] rules land
     // (a design's font on .artboard reached nothing, and the text fell back to serif). Not its
     // id (one per page), nor a region's marks (the artboard is no region of itself).
-    var body = document.createElement(/^(section|div|article|main)$/.test(ab.localName) ? ab.localName : 'div');
+    var body = document.createElement('section'); // (the server takes only <section> artboards)
     body.className = ab.className ? 'sb-body ' + ab.className : 'sb-body';
     Array.prototype.forEach.call(ab.attributes, function (a) {
-      if (/^data-/.test(a.name) && !/^data-(region|label|sb-)/.test(a.name)) body.setAttribute(a.name, a.value);
+      if (/^data-/.test(a.name) && !/^data-(region|label)$|^data-sb-/.test(a.name)) body.setAttribute(a.name, a.value);
     });
-    // (and it fills a fixed-height screen, as a page's body its window: its background too)
+    // (and it fills a fixed-height screen, as a page's body its window: its background too; a
+    // first child's margin stays inside it, ROOT_CSS's flow-root, so the frame's own background
+    // shows nowhere and the screen keeps its height)
     if (h > 0) body.style.minHeight = h + 'px';
     // (the hidden copies of the SVG definitions it uses sit in its root after its content, not
     // among it: what the artboard has itself comes first, and a copy is no region)
