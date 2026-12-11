@@ -721,7 +721,16 @@ func oauthReady(t *testing.T) (*mcpEnv, *fakeMCP, *fakeAS, *store.McpServer) {
 	return m, f, a, s
 }
 
+// quickMcpRefresh shortens the pauses before a failed refresh is tried again (1 s and 5 s).
+func quickMcpRefresh(t *testing.T) {
+	t.Helper()
+	old := mcpRefreshWaits
+	mcpRefreshWaits = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { mcpRefreshWaits = old })
+}
+
 func TestMcpRefresh(t *testing.T) {
+	quickMcpRefresh(t) // (the 5xx below is tried 3 times)
 	m, f, a, s := oauthReady(t)
 	// get_issue is read-only on a catalog server: allowed by default
 	pol, _ := m.e.st.McpPolicies(m.p.ID, s.ID)
@@ -1362,6 +1371,7 @@ func TestMcpPreamble(t *testing.T) {
 // abandoned sign-in doesn't replace the client the tokens belong to; a secret with characters
 // JSON escapes is still found; a new address forgets the tool choices.
 func TestMcpReviewRegressions(t *testing.T) {
+	quickMcpRefresh(t) // (the token endpoint's 404 below is tried 3 times)
 	m := newMcpEnv(t)
 	f := newFakeMCP(t)
 	f.legacy, f.jsonErrors = true, true

@@ -872,6 +872,10 @@ func onlyTo(serverURL, name, value string) func(http.Header) {
 	return func(h http.Header) { h.Set(name, value) }
 }
 
+// mcpRefreshWaits: the pauses before a refresh is tried again, the last only in the background
+// (the weekly keep-alive). Tests shorten them.
+var mcpRefreshWaits = []time.Duration{time.Second, 5 * time.Second, 30 * time.Second}
+
 // mcpRefresh renews a server's access token, once at a time per server: a caller that waited
 // for another's refresh uses its result. The rotated refresh token is sealed before the new
 // access token is used. invalid_grant, or no refresh token, means signing in again; network
@@ -911,9 +915,9 @@ func (e *Engine) mcpRefresh(ctx context.Context, id, failed string, background b
 		e.mcpNeedsAuth(srv.ID, "The sign-in's registration changed")
 		return "", errNeedsAuth{srv.Name}
 	}
-	waits := []time.Duration{time.Second, 5 * time.Second}
+	waits := mcpRefreshWaits[:len(mcpRefreshWaits)-1]
 	if background {
-		waits = append(waits, 30*time.Second)
+		waits = mcpRefreshWaits
 	}
 	var tok *tokenResponse
 	for attempt := 0; ; attempt++ {
