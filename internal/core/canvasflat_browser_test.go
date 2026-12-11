@@ -1,0 +1,565 @@
+package core
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// A design looks the same on the canvas as it does as a page of its own: each artboard, drawn in
+// the canvas (the page expandCanvas builds, in the apps' themed sandbox), is the same picture,
+// pixel for pixel, as its HTML and CSS drawn as a standalone page at the artboard's width (the
+// agent's own flat preview, and what the website or app it designs looks like). On 2026-12-10 an
+// agent's screenshots of its design were right and the canvas the user reviewed wasn't.
+//
+// The pictures are taken over the DevTools protocol on a pipe (--remote-debugging-pipe: no
+// websocket, no dependency): the page's viewport is the artboard's (so vh, breakpoints and the
+// page's own height are the artboard's), and the screenshot is the artboard's box, beyond the
+// viewport too.
+
+// cdp is a DevTools protocol connection to a headless Chromium over its pipe.
+type cdp struct {
+	cmd    *exec.Cmd
+	w      *os.File
+	mu     sync.Mutex
+	id     int
+	wait   map[int]chan cdpMsg
+	events chan cdpMsg
+	done   chan struct{}
+}
+
+type cdpMsg struct {
+	ID        int             `json:"id"`
+	Method    string          `json:"method"`
+	Params    json.RawMessage `json:"params"`
+	Result    json.RawMessage `json:"result"`
+	Error     *struct{ Message string }
+	SessionID string `json:"sessionId"`
+}
+
+func startCDP(t *testing.T, browser string) *cdp {
+	t.Helper()
+	inR, inW, err := os.Pipe() // the browser reads commands from fd 3
+	if err != nil {
+		t.Fatal(err)
+	}
+	outR, outW, err := os.Pipe() // and writes answers to fd 4
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(browser, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+		"--hide-scrollbars", "--force-device-scale-factor=1", "--font-render-hinting=none", "--disable-lcd-text",
+		"--user-data-dir="+filepath.Join(dir, "profile"), "--remote-debugging-pipe", "about:blank")
+	cmd.ExtraFiles = []*os.File{inR, outW}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	inR.Close()
+	outW.Close()
+	c := &cdp{cmd: cmd, w: inW, wait: map[int]chan cdpMsg{}, events: make(chan cdpMsg, 4096), done: make(chan struct{})}
+	go func() {
+		defer close(c.done)
+		r := bufio.NewReaderSize(outR, 1<<20)
+		for {
+			b, err := r.ReadBytes(0)
+			if err != nil {
+				return
+			}
+			var m cdpMsg
+			if json.Unmarshal(bytes.TrimSuffix(b, []byte{0}), &m) != nil {
+				continue
+			}
+			if m.ID != 0 {
+				c.mu.Lock()
+				ch := c.wait[m.ID]
+				delete(c.wait, m.ID)
+				c.mu.Unlock()
+				if ch != nil {
+					ch <- m
+				}
+				continue
+			}
+			select {
+			case c.events <- m:
+			default:
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		inW.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	return c
+}
+
+func (c *cdp) call(session, method string, params any, out any) error {
+	c.mu.Lock()
+	c.id++
+	id := c.id
+	ch := make(chan cdpMsg, 1)
+	c.wait[id] = ch
+	c.mu.Unlock()
+	msg := map[string]any{"id": id, "method": method, "params": params}
+	if session != "" {
+		msg["sessionId"] = session
+	}
+	b, _ := json.Marshal(msg)
+	if _, err := c.w.Write(append(b, 0)); err != nil {
+		return err
+	}
+	select {
+	case m := <-ch:
+		if m.Error != nil {
+			return fmt.Errorf("%s: %s", method, m.Error.Message)
+		}
+		if out != nil {
+			return json.Unmarshal(m.Result, out)
+		}
+		return nil
+	case <-time.After(60 * time.Second):
+		return fmt.Errorf("%s: no answer", method)
+	case <-c.done:
+		return fmt.Errorf("%s: the browser went away", method)
+	}
+}
+
+// waitEvent waits for an event of the session (others are dropped).
+func (c *cdp) waitEvent(session, method string, d time.Duration) error {
+	end := time.After(d)
+	for {
+		select {
+		case m := <-c.events:
+			if m.SessionID == session && m.Method == method {
+				return nil
+			}
+		case <-end:
+			return fmt.Errorf("no %s", method)
+		case <-c.done:
+			return fmt.Errorf("%s: the browser went away", method)
+		}
+	}
+}
+
+// shot loads a page in a tab of the given viewport, runs prep (a script whose promise answers the
+// box to take, {x, y, w, h}), and takes that box.
+func (c *cdp) shot(file string, vw, vh int, prep string) (image.Image, map[string]any, error) {
+	var tgt struct{ TargetID string }
+	if err := c.call("", "Target.createTarget", map[string]any{"url": "about:blank"}, &tgt); err != nil {
+		return nil, nil, err
+	}
+	defer c.call("", "Target.closeTarget", map[string]any{"targetId": tgt.TargetID}, nil)
+	var att struct{ SessionID string }
+	if err := c.call("", "Target.attachToTarget", map[string]any{"targetId": tgt.TargetID, "flatten": true}, &att); err != nil {
+		return nil, nil, err
+	}
+	s := att.SessionID
+	for _, m := range []string{"Page.enable", "Runtime.enable"} {
+		if err := c.call(s, m, map[string]any{}, nil); err != nil {
+			return nil, nil, err
+		}
+	}
+	_ = c.call(s, "Page.bringToFront", map[string]any{}, nil)
+	_ = c.call(s, "Emulation.setFocusEmulationEnabled", map[string]any{"enabled": true}, nil)
+	_ = c.call(s, "Page.setBypassCSP", map[string]any{"enabled": true}, nil)
+	if err := c.call(s, "Emulation.setDeviceMetricsOverride", map[string]any{"width": vw, "height": vh, "deviceScaleFactor": 1, "mobile": false}, nil); err != nil {
+		return nil, nil, err
+	}
+	if err := c.call(s, "Page.navigate", map[string]any{"url": "file://" + file}, nil); err != nil {
+		return nil, nil, err
+	}
+	if err := c.waitEvent(s, "Page.loadEventFired", 60*time.Second); err != nil {
+		return nil, nil, err
+	}
+	// the load, then the fonts and pictures, then two frames
+	const settle = `new Promise(function (ok) {
+	  function cap(p) { return Promise.race([p, new Promise(function (r) { setTimeout(r, 5000); })]); }
+	  function go() { cap(document.fonts ? document.fonts.ready : Promise.resolve()).then(function () {
+	    var imgs = Array.prototype.slice.call(document.images);
+	    document.querySelectorAll('.artboard').forEach(function (ab) { if (ab.shadowRoot) imgs = imgs.concat(Array.prototype.slice.call(ab.shadowRoot.querySelectorAll('img'))); });
+	    imgs.forEach(function (i) { if (i.loading === 'lazy') i.loading = 'eager'; }); // (both pictures alike: one below the fold loads)
+	    return Promise.race([new Promise(function (r) { setTimeout(r, 5000); }),
+	      Promise.all(imgs.map(function (i) { return (i.complete ? Promise.resolve() : new Promise(function (r) { i.onload = i.onerror = r; }))
+	        .then(function () { return i.decode ? i.decode().catch(function () {}) : 0; }); }))]); // (decoding="async": decoded, so it is painted)
+	  }).then(function () { setTimeout(function () { ok(true); }, 400); }); }
+	  if (document.readyState === 'complete') go(); else addEventListener('load', go);
+	})`
+	var res struct {
+		Result           struct{ Value json.RawMessage }
+		ExceptionDetails *struct {
+			Text      string
+			Exception struct{ Description string }
+		}
+	}
+	eval := func(expr string) error {
+		res.ExceptionDetails = nil
+		if err := c.call(s, "Runtime.evaluate", map[string]any{"expression": expr, "awaitPromise": true, "returnByValue": true}, &res); err != nil {
+			return err
+		}
+		if res.ExceptionDetails != nil {
+			return fmt.Errorf("%s %s", res.ExceptionDetails.Text, res.ExceptionDetails.Exception.Description)
+		}
+		return nil
+	}
+	if err := eval(settle); err != nil {
+		return nil, nil, err
+	}
+	if err := eval(prep); err != nil {
+		return nil, nil, err
+	}
+	var box map[string]any
+	if err := json.Unmarshal(res.Result.Value, &box); err != nil {
+		return nil, nil, fmt.Errorf("the page's box: %v (%s)", err, res.Result.Value)
+	}
+	if err := eval(settle); err != nil {
+		return nil, nil, err
+	}
+	num := func(k string) float64 { f, _ := box[k].(float64); return f }
+	if num("w") < 1 || num("h") < 1 {
+		return nil, box, fmt.Errorf("an empty box: %v", box)
+	}
+	var cap struct{ Data string }
+	if err := c.call(s, "Page.captureScreenshot", map[string]any{"format": "png", "captureBeyondViewport": true,
+		"clip": map[string]any{"x": num("x"), "y": num("y"), "width": num("w"), "height": num("h"), "scale": 1}}, &cap); err != nil {
+		return nil, box, err
+	}
+	b, err := base64.StdEncoding.DecodeString(cap.Data)
+	if err != nil {
+		return nil, box, err
+	}
+	img, err := png.Decode(bytes.NewReader(b))
+	return img, box, err
+}
+
+// flatArtboards: each artboard of a canvas source as the page of its own it stands for: the
+// design's CSS (as the canvas styles it with), the artboard's <section> with the SVG definitions
+// it uses, in a body; a dark artboard (data-theme="dark") in a dark page.
+func flatArtboards(src string) map[string]string {
+	boards := canvasBoards(src)
+	design := canvasPageDesign(src, boards)
+	defs, _ := canvasDefs(src)
+	cssRefs := canvasCSSRefs(design)
+	out := map[string]string{}
+	for _, bd := range boards {
+		head := `<!doctype html><html><head><meta charset="utf-8">`
+		if strings.EqualFold(boardAttr(bd, "data-theme"), "dark") {
+			head += `<meta name="color-scheme" content="dark">`
+		}
+		out[bd.id] = head + "<style>\n" + design + "\n</style></head><body>\n" + canvasWithDefs(bd.html, defs, cssRefs) + "\n</body></html>\n"
+	}
+	return out
+}
+
+// canvasAppHead: the head the apps' sandboxes open a page that asks for their theme with
+// (Sh1d0w/switchboard:src/previewsandbox.cpp themed; switchboard-android Sandbox.kt head): the
+// desktop's Tokyo Night, with the app's own font.
+const canvasAppHead = `<!doctype html><html data-sb-theme="dark"><head><meta charset="utf-8"><style id="sb-theme">:root{color-scheme:dark;--sb-bg:#1a1b26;--sb-surface:#16161e;--sb-surface-2:#1f2030;--sb-line:#292e42;--sb-text:#c0caf5;--sb-strong:#c0caf5;--sb-muted:#565f89;--sb-accent:#7aa2f7;--sb-on-accent:#10131f;--sb-accent-soft:rgba(122,162,247,0.14);--sb-ok:#9ece6a;--sb-warn:#e0af68;--sb-bad:#f7768e;--sb-info:#7dcfff;--sb-magenta:#bb9af7;--sb-blue:#7aa2f7;--sb-orange:#ff9e64;--sb-radius:6px;--sb-font:"Adwaita Sans", system-ui, sans-serif;--sb-mono:ui-monospace, monospace;--sb-font-size:13px}</style>`
+
+// the flat page's box: the document as tall as its content (its body's margins too), at least a
+// fixed-height screen's height
+const flatBox = `(function () { var still = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}'; var st = document.createElement('style'); st.textContent = still; document.head.appendChild(st);
+  var r = document.documentElement.getBoundingClientRect(), h = Math.ceil(r.height);
+  var fixed = +(document.querySelector('.artboard') || {getAttribute: function () { return 0; }}).getAttribute('data-height') || 0;
+  return { x: 0, y: 0, w: document.documentElement.clientWidth, h: fixed > 0 ? fixed : h }; })()`
+
+// the artboard's frame alone in the canvas, at full size where the page starts: the rest of the
+// page hidden, the frame's rounded corners, shadow, caption and region numbers off (the canvas's
+// own, not the design's)
+func canvasBox(id string) string {
+	return `(function () { var ab = Array.prototype.filter.call(document.querySelectorAll('.artboard'), function (a) { return a.getAttribute('data-artboard') === ` + strconv.Quote(id) + `; })[0];
+  Array.prototype.forEach.call(document.body.children, function (c) { c.style.setProperty('display', 'none', 'important'); });
+  document.body.appendChild(ab);
+  document.documentElement.style.cssText = 'overflow:visible;height:auto;background:#808080'; document.body.style.cssText = 'overflow:visible;height:auto;margin:0;padding:0;background:#808080';
+  ab.style.cssText = 'display:block;position:absolute;left:0;top:0;margin:0;padding:0;transform:none;width:auto;height:auto';
+  var sr = ab.shadowRoot, sh = new CSSStyleSheet();
+  var still = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}';
+  sh.replaceSync(still + '.sb-cap,.sb-labs{display:none!important}.sb-frame{border-radius:0!important;box-shadow:none!important;margin:0!important}');
+  sr.adoptedStyleSheets = sr.adoptedStyleSheets.concat([sh]);
+  var f = sr.querySelector('.sb-frame').getBoundingClientRect();
+  return { x: f.left, y: f.top, w: f.width, h: f.height }; })()`
+}
+
+// pixelDiff: how many pixels of the two pictures' common part differ (by more than tol in a
+// channel), the picture of where (the flat one dimmed, the differences red), and the sizes.
+func pixelDiff(a, b image.Image, tol int) (int, *image.RGBA) {
+	ab, bb := a.Bounds(), b.Bounds()
+	w, h := max(ab.Dx(), bb.Dx()), max(ab.Dy(), bb.Dy())
+	out := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(out, out.Bounds(), &image.Uniform{color.RGBA{255, 0, 255, 255}}, image.Point{}, draw.Src) // (outside one of them)
+	n := 0
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			inA, inB := x < ab.Dx() && y < ab.Dy(), x < bb.Dx() && y < bb.Dy()
+			if !inA || !inB {
+				n++
+				continue
+			}
+			r1, g1, b1, _ := a.At(ab.Min.X+x, ab.Min.Y+y).RGBA()
+			r2, g2, b2, _ := b.At(bb.Min.X+x, bb.Min.Y+y).RGBA()
+			d := max(absDiff(r1, r2), absDiff(g1, g2), absDiff(b1, b2)) >> 8
+			if int(d) > tol {
+				n++
+				out.Set(x, y, color.RGBA{255, 0, 0, 255})
+			} else {
+				out.Set(x, y, color.RGBA{uint8(r1 >> 9), uint8(g1 >> 9), uint8(b1 >> 9), 255})
+			}
+		}
+	}
+	return n, out
+}
+
+func absDiff(a, b uint32) uint32 {
+	if a > b {
+		return a - b
+	}
+	return b - a
+}
+
+// sideBySide: flat | canvas | differences, on grey.
+func sideBySide(imgs ...image.Image) *image.RGBA {
+	w, h := 0, 0
+	for _, im := range imgs {
+		w += im.Bounds().Dx() + 16
+		h = max(h, im.Bounds().Dy())
+	}
+	out := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(out, out.Bounds(), &image.Uniform{color.RGBA{60, 60, 60, 255}}, image.Point{}, draw.Src)
+	x := 0
+	for _, im := range imgs {
+		draw.Draw(out, image.Rect(x, 0, x+im.Bounds().Dx(), im.Bounds().Dy()), im, im.Bounds().Min, draw.Src)
+		x += im.Bounds().Dx() + 16
+	}
+	return out
+}
+
+// boardAttr: an attribute of the artboard's own <section> tag.
+func boardAttr(bd canvasBoard, name string) string {
+	end := strings.IndexByte(bd.html, '>')
+	if end < 0 {
+		return ""
+	}
+	v, _ := tagAttr(strings.TrimPrefix(bd.html[:end], "<section"), name)
+	return v
+}
+
+// snapshotOf: the artboard's picture as the app copies it (window.sbCanvas.snapshot), at the
+// artboard's own size (it is drawn at twice that: each 2x2 pixels averaged)
+func (c *cdp) snapshotOf(file string, vw, vh int, id string) (image.Image, error) {
+	_, box, err := c.shot(file, vw, vh, `new Promise(function (ok, fail) {
+  var tok = window.sbCanvas.snapshot(`+strconv.Quote(id)+`, {});
+  (function poll() { var r = window.sbCanvas.snapshotResult(tok); if (!r) return setTimeout(poll, 50);
+    if (!r.ok) return fail(new Error(r.error)); ok({x: 0, y: 0, w: 1, h: 1, data: r.data}); })();
+})`)
+	if err != nil {
+		return nil, err
+	}
+	data, _ := box["data"].(string)
+	b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(data, "data:image/png;base64,"))
+	if err != nil {
+		return nil, err
+	}
+	big, err := png.Decode(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	r := big.Bounds()
+	out := image.NewRGBA(image.Rect(0, 0, r.Dx()/2, r.Dy()/2))
+	for y := 0; y < r.Dy()/2; y++ {
+		for x := 0; x < r.Dx()/2; x++ {
+			var sum [4]uint32
+			for _, d := range [][2]int{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
+				cr, cg, cb, ca := big.At(r.Min.X+2*x+d[0], r.Min.Y+2*y+d[1]).RGBA()
+				sum[0] += cr >> 8
+				sum[1] += cg >> 8
+				sum[2] += cb >> 8
+				sum[3] += ca >> 8
+			}
+			out.Pix[out.PixOffset(x, y)+0] = uint8(sum[0] / 4)
+			out.Pix[out.PixOffset(x, y)+1] = uint8(sum[1] / 4)
+			out.Pix[out.PixOffset(x, y)+2] = uint8(sum[2] / 4)
+			out.Pix[out.PixOffset(x, y)+3] = uint8(sum[3] / 4)
+		}
+	}
+	return out, nil
+}
+
+type flatResult struct {
+	ID          string
+	Flat, Board image.Rectangle
+	Diff        int
+	Pct         float64
+	// the picture the app copies (snap): its size and how far it is from the canvas's
+	Copy     image.Rectangle
+	CopyDiff int
+	CopyPct  float64
+}
+
+// compareCanvas draws every artboard of a canvas page (or source) flat and in the canvas, and
+// says how far apart they are; with dir, the pictures go there (<name>_<id>.png: flat | canvas |
+// differences).
+func compareCanvas(t *testing.T, c *cdp, name, page, dir string, snap bool) []flatResult {
+	t.Helper()
+	src := page
+	if canvasPageDesignRe.MatchString(page) { // (a built page: its source, CSS and pictures in place)
+		s, err := keepDesign(compactCanvas(page), page)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		src = s
+	}
+	work := t.TempDir()
+	built := strings.Replace(expandCanvas(src), canvasCSPMeta, "", 1)
+	canvasFile := filepath.Join(work, "canvas.html")
+	if err := os.WriteFile(canvasFile, []byte(canvasAppHead+built), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	flats := flatArtboards(src)
+	ids := make([]string, 0, len(flats))
+	for id := range flats {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var out []flatResult
+	for _, id := range ids {
+		var bd canvasBoard
+		for _, b := range canvasBoards(src) {
+			if b.id == id {
+				bd = b
+			}
+		}
+		w, _ := strconv.Atoi(boardAttr(bd, "data-width"))
+		if w <= 0 {
+			w = 1440
+		}
+		w = max(240, min(3840, w))
+		vh, _ := strconv.Atoi(boardAttr(bd, "data-height"))
+		if vh <= 0 {
+			vh = 900
+			if w <= 480 {
+				vh = 844
+			}
+		}
+		ff := filepath.Join(work, "flat_"+id+".html")
+		if err := os.WriteFile(ff, []byte(flats[id]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fi, _, err := c.shot(ff, w, vh, flatBox)
+		if err != nil {
+			t.Fatalf("%s %s flat: %v", name, id, err)
+		}
+		ci, _, err := c.shot(canvasFile, w+200, vh, canvasBox(id))
+		if err != nil {
+			t.Fatalf("%s %s canvas: %v", name, id, err)
+		}
+		n, d := pixelDiff(fi, ci, 24)
+		total := max(fi.Bounds().Dx(), ci.Bounds().Dx()) * max(fi.Bounds().Dy(), ci.Bounds().Dy())
+		r := flatResult{ID: id, Flat: fi.Bounds(), Board: ci.Bounds(), Diff: n, Pct: 100 * float64(n) / float64(max(total, 1))}
+		var sd *image.RGBA
+		var si image.Image
+		if snap {
+			si, err = c.snapshotOf(canvasFile, w+200, vh, id)
+			if err != nil {
+				t.Fatalf("%s %s copied: %v", name, id, err)
+			}
+			r.Copy = si.Bounds()
+			r.CopyDiff, sd = pixelDiff(ci, si, 48) // (averaged from twice the size: edges are softer)
+			r.CopyPct = 100 * float64(r.CopyDiff) / float64(max(1, max(ci.Bounds().Dx(), si.Bounds().Dx())*max(ci.Bounds().Dy(), si.Bounds().Dy())))
+		}
+		out = append(out, r)
+		if dir != "" && si != nil {
+			if f, err := os.Create(filepath.Join(dir, name+"_"+id+"_copy.png")); err == nil {
+				_ = png.Encode(f, sideBySide(ci, si, sd))
+				f.Close()
+			}
+		}
+		if dir != "" {
+			f, err := os.Create(filepath.Join(dir, name+"_"+id+".png"))
+			if err == nil {
+				_ = png.Encode(f, sideBySide(fi, ci, d))
+				f.Close()
+			}
+		}
+	}
+	return out
+}
+
+// Real canvases (SB_CANVAS_DIR: artifacts as GET /artifacts/{id} answers them, *.json, or built
+// pages, *.html), drawn flat and in the canvas; SB_CANVAS_OUT keeps the pictures. Not run
+// otherwise: the canvases are someone's designs, not the repository's.
+func TestRealCanvasesLookAsTheirPages(t *testing.T) {
+	dir := os.Getenv("SB_CANVAS_DIR")
+	if dir == "" {
+		t.Skip("SB_CANVAS_DIR not set")
+	}
+	c := startCDP(t, canvasBrowser(t))
+	files, _ := filepath.Glob(filepath.Join(dir, "*"))
+	outDir := os.Getenv("SB_CANVAS_OUT")
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		page := string(b)
+		if strings.HasSuffix(f, ".json") {
+			var a struct{ Content string }
+			if json.Unmarshal(b, &a) != nil || a.Content == "" {
+				continue
+			}
+			page = a.Content
+		} else if !strings.HasSuffix(f, ".html") {
+			continue
+		}
+		name := strings.TrimSuffix(filepath.Base(f), filepath.Ext(f))
+		for _, r := range compareCanvas(t, c, name, page, outDir, os.Getenv("SB_CANVAS_COPY") != "") {
+			t.Logf("%s %s: flat %dx%d, canvas %dx%d, %d px differ (%.2f%%); copied %dx%d, %.2f%% from the canvas", name, r.ID, r.Flat.Dx(), r.Flat.Dy(), r.Board.Dx(), r.Board.Dy(), r.Diff, r.Pct, r.Copy.Dx(), r.Copy.Dy(), r.CopyPct)
+		}
+	}
+}
+
+// Every way an artboard drew otherwise than its page, each in an artboard of its own, drawn flat
+// and in the canvas: the same picture (a few pixels of antialiasing aside).
+func TestCanvasArtboardsLookAsTheirPages(t *testing.T) {
+	c := startCDP(t, canvasBrowser(t))
+	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Pages</title>
+<style id="design">
+@layer base { *, ::before, ::after { box-sizing: border-box; margin: 0; padding: 0; } html, :host { line-height: 1.5; font-family: monospace; } }
+.card { width: 200px; padding: 10px; border: 4px solid #345; background: #def; }
+.abs { position: absolute; right: 0; bottom: 0; width: 40px; height: 40px; background: #c33; }
+.mid { width: 30vmin; height: 10vh; background: #3a3; }
+</style>
+<style>.remmed { width: 10rem; height: 2rem; background: #93c; }</style>
+</head><body>
+<section class="artboard" data-artboard="A" data-title="A · no reset: body's margin, content-box" data-width="400"><div class="card" data-region="A1" data-label="Card"><p style="margin:12px 0">Text in a card</p></div></section>
+<section class="artboard" data-artboard="B" data-title="B · body's background fills the page" data-width="400" data-height="300"><style>body { background: rgb(20, 30, 60); color: #eee; margin: 0 }</style><h1 data-region="B1" data-label="Title">Short page</h1></section>
+<section class="artboard" data-artboard="C" data-title="C · the root's font size and rem" data-width="400"><style>html { font-size: 14px }</style><div class="remmed" data-region="C1" data-label="Box"></div><p style="font-size:1.5rem">One and a half rem</p></section>
+<section class="artboard" data-artboard="D" data-title="D · absolute to the page, vmin, vh" data-width="390" data-height="500"><div class="mid" data-region="D1" data-label="Box"><div class="abs"></div></div></section>
+<section class="artboard" data-artboard="E" data-title="E · a dark page" data-theme="dark" data-width="360"><p data-region="E1" data-label="Text">Dark by default</p><button>Button</button></section>
+<section class="artboard" data-artboard="F" data-title="F · html's height and its background" data-width="400" data-height="260"><style>html, body { height: 100% } html { background: linear-gradient(#fdd, #ddf) } .fill { height: 50%; background: #0a0 }</style><div class="fill" data-region="F1" data-label="Half"></div></section>
+<section class="artboard" data-artboard="G" data-title="G · rules on the artboard itself" data-width="400" style="padding: 6px; border: 3px solid #f80"><style>.artboard { font: 18px serif; color: #333; background: #ffe } section.artboard[data-artboard="G"] p { letter-spacing: 2px }</style><p data-region="G1" data-label="Text">On the artboard</p></section>
+</body></html>`
+	for _, r := range compareCanvas(t, c, "synthetic", src, os.Getenv("SB_CANVAS_OUT"), true) {
+		if r.Flat.Dx() != r.Board.Dx() || r.Flat.Dy() != r.Board.Dy() || r.Diff > 8 {
+			t.Errorf("artboard %s: flat %dx%d, in the canvas %dx%d, %d pixels differ (%.2f%%)", r.ID, r.Flat.Dx(), r.Flat.Dy(), r.Board.Dx(), r.Board.Dy(), r.Diff, r.Pct)
+		}
+		// (the picture copies it: the same, but for the softer edges of a picture drawn at twice the size)
+		if r.Copy.Dx() != r.Board.Dx() || r.Copy.Dy() != r.Board.Dy() || r.CopyPct > 2 {
+			t.Errorf("artboard %s copied as a picture: %dx%d, %d pixels differ from the canvas's (%.2f%%)", r.ID, r.Copy.Dx(), r.Copy.Dy(), r.CopyDiff, r.CopyPct)
+		}
+	}
+}

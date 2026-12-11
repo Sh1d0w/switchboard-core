@@ -100,11 +100,15 @@ also the `<head>` lines).
 
 - **One `<section class="artboard">` per screen**: `data-artboard` is one capital letter (A, B,
   C…), `data-title` its caption, `data-width` its design width in px (1440 desktop, 768 tablet,
-  390 phone; default 1440), `data-height` only for a fixed-height screen (an app window: its outer
-  element then fills it with `height: 100vh`, `vh` being the artboard's, or the rest of the
-  artboard shows empty under it), `data-theme="dark"` for a dark one. An artboard starts from the
-  browser's defaults (black text on white, light form controls; white on dark for a dark one),
-  never the app's theme: set every colour it shows.
+  390 phone; default 1440), `data-height` only for a fixed-height screen (an app window, that
+  tall: what is below it is cut off; its outer element fills it with `height: 100vh`, `vh` being
+  the artboard's, or the rest of the window shows the page's background under it),
+  `data-theme="dark"` for a dark one. **An artboard is drawn exactly as a page of its own** with
+  your CSS and that `<section>` in its `<body>`, at the artboard's width: the browser's defaults
+  (body's 8px margin, `content-box`, 16px `rem` unless your `html` sets a font size, black text on
+  white, light form controls; white on dark for a dark one), never the app's theme. So reset what
+  you'd reset on the real page (`body { margin: 0 }`) and set every colour it shows; a background
+  on `html` or `body` fills the artboard, as it fills a window.
 - **Groups** make rows: `data-group="Current"` for how it is today, `"Proposed"` (or the
   direction's name) for the change, with an optional `data-group-note` of one sentence. For a
   change to an existing screen, show **Current next to Proposed**.
@@ -113,9 +117,9 @@ also the `<head>` lines).
   to twelve per desktop artboard. Ids stay stable across revisions: never renumber.
 - **Responsive CSS works**: the app's breakpoints (`sm:`, `lg:`, `@media (min-width…)`) follow
   the artboard's width, not the window, so a 390 px artboard shows the phone layout of the same
-  markup. `vh`/`vw` are the artboard's, and `:root`, `body` and `.artboard` rules apply to each
-  artboard (a font or background set on `.artboard` holds; its size and place come from
-  `data-width`/`data-height`, so no width, margin, position or display on `.artboard`).
+  markup. `vh`, `vw`, `vmin` and `vmax` are the artboard's, and `:root`, `html`, `body` and
+  `.artboard` rules apply to each artboard as on its page (a font or background set on
+  `.artboard` holds; its width and height come from `data-width`/`data-height`).
 - **Icon sprites work**: `<svg><use href="#i-search"/></svg>` with the `<symbol id="i-search">`s
   (or gradients, a shared `<path id>`) in an `<svg>` beside the artboards (or in any one): each
   artboard gets the ones it uses. A
@@ -156,6 +160,7 @@ also the `<head>` lines).
   numbers, the real logo and icons. Nothing grey stands in for a picture or an icon.
 - design_kit's answer listed no "NOT found"; every artboard has regions, each with a label.
 - A screenshot you take shows your file, not the canvas: the canvas is built from the file you
-  save, so anything only your screenshot script adds (icons, fonts, CSS) is missing there. Save
-  the file you looked at.
+  save and draws each artboard as that file's page would be drawn, so anything only your
+  screenshot script adds (icons, fonts, CSS, a width or a reset) is missing there. Save the file
+  you looked at.
 - One artboard per state that matters (empty, filled, error) only when the change is about it.

@@ -225,10 +225,15 @@ An agent draws a canvas as a short **source**: one `<section class="artboard">` 
 numbered regions), plus the design's CSS. Switchboard checks the source and builds the canvas
 page around it; each artboard keeps its own CSS in a shadow root, and the app's breakpoints
 follow the artboard's width, so a 390 px artboard shows the phone layout of the same markup.
-An artboard is drawn as a page of its own would be, whatever the app's theme: the browser's light
-colours and default font under whatever its CSS sets (the theme colours only the bar and the
-backdrop around the artboards). A dark artboard (`data-theme="dark"`) starts from the browser's
-dark colours, and a design that sets `color-scheme` itself is drawn with that.
+An artboard is drawn exactly as a page of its own would be, its CSS and its `<section>` in a
+`<body>` at the artboard's width, whatever the app's theme: the browser's light colours, default
+font and body margin under whatever its CSS sets, `rem` from its own `html` font size, a
+background on `html` or `body` over the whole artboard, `vh` and `vmin` the artboard's (the theme
+colours only the bar and the backdrop around the artboards). A dark artboard
+(`data-theme="dark"`) starts from the browser's dark colours, and a design that sets
+`color-scheme` itself is drawn with that. A fixed-height artboard (`data-height`) is a window
+that tall: what is below it doesn't show. So the canvas looks as the website or app will, and as
+an agent's screenshot of the same file.
 An icon sprite beside the artboards, and styles outside them, reach every artboard. You pan a
 canvas as you scroll a page (a finger, the wheel, a trackpad, or a mouse drag, which glides on
 when you let go), well past the artboards, on a dotted backdrop, and zoom with two fingers or

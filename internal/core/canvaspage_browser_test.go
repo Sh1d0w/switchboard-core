@@ -148,8 +148,9 @@ func TestCanvasArtboardsDontInheritTheAppTheme(t *testing.T) {
 // A design's rules for the artboard itself (.artboard, section.artboard, with its data-
 // attributes) hold inside its shadow root, where the artboard is the host they can't reach: a
 // design that set its font and background on .artboard drew its text in the browser's serif.
-// A fixed-height artboard's background fills it, as a page's body fills its window, and a first
-// child's margin (a bare <p>) neither shows the frame above it nor makes the screen taller.
+// A fixed-height artboard is a window that tall; what the page has around the artboard (its
+// html and body, the page's white) is as on a page of its own (TestCanvasArtboardsLookAsTheirPages
+// draws both and compares them).
 func TestCanvasArtboardRulesHold(t *testing.T) {
 	browser := canvasBrowser(t)
 	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Rules</title>
@@ -165,9 +166,9 @@ section.artboard[data-artboard="B"] p{font-size:23px}</style></head><body>
 	const probe = `<script>setTimeout(function () {
   var out = { check: (document.getElementById('check') || {}).textContent || '', boards: {} };
   Array.prototype.forEach.call(document.querySelectorAll('.artboard'), function (ab) {
-    var body = ab.shadowRoot.querySelector('.sb-body'), p = body.querySelector('p'), c = getComputedStyle(p);
+    var body = ab.shadowRoot.querySelector('.sb-body > section.artboard'), p = body.querySelector('p'), c = getComputedStyle(p), fr = ab.shadowRoot.querySelector('.sb-frame');
     out.boards[ab.getAttribute('data-artboard')] = { family: c.fontFamily, size: c.fontSize, color: c.color,
-      background: getComputedStyle(body).backgroundColor, frame: ab.shadowRoot.querySelector('.sb-frame').offsetHeight, top: body.offsetTop,
+      background: getComputedStyle(body).backgroundColor, frame: fr.offsetHeight, page: getComputedStyle(fr).backgroundColor,
       regions: ab.shadowRoot.querySelectorAll('[data-region]').length };
   });
   var pre = document.createElement('pre'); pre.id = 'probe'; pre.textContent = JSON.stringify(out);
@@ -194,8 +195,8 @@ section.artboard[data-artboard="B"] p{font-size:23px}</style></head><body>
 		t.Fatalf("the page's probe didn't run: %d bytes of DOM\n%s", len(dom), stderr.String())
 	}
 	type board struct {
-		Family, Size, Color, Background string
-		Frame, Top, Regions             int
+		Family, Size, Color, Background, Page string
+		Frame, Regions                        int
 	}
 	var got struct {
 		Check  string
@@ -211,8 +212,8 @@ section.artboard[data-artboard="B"] p{font-size:23px}</style></head><body>
 	if a.Family != "monospace" || a.Size != "21px" || a.Color != "rgb(0, 128, 0)" || a.Background != "rgb(1, 2, 3)" {
 		t.Errorf("artboard A: %+v; want .artboard's monospace 21px rgb(0, 128, 0) on rgb(1, 2, 3)", a)
 	}
-	if a.Frame != 400 || a.Top != 0 {
-		t.Errorf("artboard A: frame %d px high, its content box %d px down; want its data-height, 400, from the top", a.Frame, a.Top)
+	if a.Frame != 400 || a.Page != "rgb(255, 255, 255)" {
+		t.Errorf("artboard A: frame %d px high on %s; want its data-height, 400, on a page's white", a.Frame, a.Page)
 	}
 	if b.Family != "monospace" || b.Size != "23px" {
 		t.Errorf("artboard B: %+v; want monospace at section.artboard[data-artboard=\"B\"]'s 23px", b)
