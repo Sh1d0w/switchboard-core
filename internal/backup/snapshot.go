@@ -77,7 +77,8 @@ func snapshotRepoOnce(parent *os.Root, name, dst string) error {
 	c := &copier{root: root, dst: dst}
 	head, err := c.small("HEAD")
 	if err != nil {
-		return fmt.Errorf("not a repository (no HEAD): %w", err)
+		// (%v: git never takes HEAD away, so it's no busy repository to try again 8 times, 14 s)
+		return fmt.Errorf("not a repository (no HEAD): %v", err)
 	}
 	if err := c.put("HEAD", head); err != nil {
 		return err
