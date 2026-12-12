@@ -36,7 +36,7 @@ func newRig(t *testing.T, idle time.Duration) *rig {
 	r := &rig{f: chatvmtest.New(), dir: t.TempDir(), ctx: context.Background()}
 	exe, _ := os.Executable()
 	m, err := chatvm.New(chatvm.Config{Dir: filepath.Join(r.dir, "vm"), Program: exe, Units: r.f, Dial: r.f.Dial,
-		IdleAfter: idle, MemMB: 4096, CPUs: 2, Machine: "testbox",
+		IdleAfter: idle, UnservedAfter: idle, MemMB: 4096, CPUs: 2, Machine: "testbox",
 		Gone: func(th string) { r.mu.Lock(); r.gone = append(r.gone, th); r.mu.Unlock() },
 		Note: func(th, text string) { r.mu.Lock(); r.notes = append(r.notes, th+": "+text); r.mu.Unlock() },
 		Build: func(ctx context.Context, _, out string, _ func(string)) error {
@@ -468,8 +468,8 @@ func TestStopWhilePreparing(t *testing.T) {
 }
 
 // §3.8: a VM no chat serves (its chat's container went without a word, or its restart never
-// came back) stops by the idle rule's time, by its chat, even with containers running; one
-// a chat serves keeps running while its containers do.
+// came back) stops after UnservedAfter, by its chat, even with containers running; one a chat
+// serves keeps running while its containers do.
 func TestUnattachedStops(t *testing.T) {
 	r := newRig(t, 50*time.Millisecond)
 	ping(t, r.attach(t, "t1"), "/_ping")
@@ -498,7 +498,7 @@ func TestAdoptedUnattachedStops(t *testing.T) {
 	ping(t, r.attach(t, "t1"), "/_ping")
 	r.f.Containers[r.m.UnitName("t1")] = 1
 	exe, _ := os.Executable()
-	m2, err := chatvm.New(chatvm.Config{Dir: filepath.Join(r.dir, "vm"), Program: exe, Units: r.f, Dial: r.f.Dial, MemMB: 4096, CPUs: 2, IdleAfter: 50 * time.Millisecond})
+	m2, err := chatvm.New(chatvm.Config{Dir: filepath.Join(r.dir, "vm"), Program: exe, Units: r.f, Dial: r.f.Dial, MemMB: 4096, CPUs: 2, IdleAfter: time.Hour, UnservedAfter: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}

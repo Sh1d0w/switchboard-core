@@ -61,21 +61,22 @@ const (
 )
 
 const (
-	agentPort    = 1024 // the guest agent's vsock port
-	diskSize     = 256 << 30
-	maxPorts     = 64               // published ports a VM's status lists
-	maxConns     = 128              // connections at once on one chat's docker.sock
-	maxEgress    = 512              // connections at once from one VM to its chat's egress proxy
-	maxMirror    = 64               // and to the registry cache
-	maxReason    = 200              // characters of a guest's own words in a reason
-	tickParallel = 8                // guests asked for their stats at once
-	prepareWait  = 10 * time.Minute // a Docker call waits this long for a preparation, then says to run it again
-	bootTimeout  = 90 * time.Second
-	statsEvery   = 10 * time.Second
-	stopGrace    = 10 * time.Second
-	defaultIdle  = 10 * time.Minute
-	defaultMemMB = 12 << 10
-	minMemMB     = 4 << 10
+	agentPort       = 1024 // the guest agent's vsock port
+	diskSize        = 256 << 30
+	maxPorts        = 64               // published ports a VM's status lists
+	maxConns        = 128              // connections at once on one chat's docker.sock
+	maxEgress       = 512              // connections at once from one VM to its chat's egress proxy
+	maxMirror       = 64               // and to the registry cache
+	maxReason       = 200              // characters of a guest's own words in a reason
+	tickParallel    = 8                // guests asked for their stats at once
+	prepareWait     = 10 * time.Minute // a Docker call waits this long for a preparation, then says to run it again
+	bootTimeout     = 90 * time.Second
+	statsEvery      = 10 * time.Second
+	stopGrace       = 10 * time.Second
+	defaultIdle     = 10 * time.Minute
+	defaultUnserved = 30 * time.Minute
+	defaultMemMB    = 12 << 10
+	minMemMB        = 4 << 10
 )
 
 // Owner is who a chat's files and VM run as.
@@ -93,7 +94,10 @@ type Config struct {
 	SubUID, SubGID int
 	MemMB, CPUs    int           // each VM's (0: the defaults, within the machine's)
 	IdleAfter      time.Duration // 0: 10 minutes
-	Machine        string        // this machine's name, in the words agents see
+	// UnservedAfter is how long a VM with containers running outlives its chat's socket (0: 30
+	// minutes, as long as a chat's restart may take: its new container serves it again)
+	UnservedAfter time.Duration
+	Machine       string // this machine's name, in the words agents see
 	// Egress is a chat's egress proxy (the one its container uses): the VM's only way out.
 	Egress func(thread string) http.Handler
 	// Changed is told of every change of a VM (its status), and Gone of one whose disk went.
@@ -183,6 +187,9 @@ type Manager struct {
 func New(cfg Config) (*Manager, error) {
 	if cfg.IdleAfter == 0 {
 		cfg.IdleAfter = defaultIdle
+	}
+	if cfg.UnservedAfter == 0 {
+		cfg.UnservedAfter = max(defaultUnserved, cfg.IdleAfter)
 	}
 	cfg.MemMB, cfg.CPUs = vmSize(cfg.MemMB, cfg.CPUs)
 	if cfg.Units == nil {
@@ -424,7 +431,7 @@ func (m *Manager) Release(thread string) {
 	if v := m.vms[thread]; v != nil && v.ln != nil {
 		v.ln.Close()
 		v.ln = nil
-		v.used = time.Now() // (the idle rule's time from here: tickOne)
+		v.used = time.Now() // (its time without a chat from here: tickOne)
 	}
 }
 
@@ -1370,7 +1377,8 @@ func (m *Manager) tickOne(ctx context.Context, v *vm) {
 	v.stats, v.statsAt = st, time.Now()
 	// Containers keep a VM running only while a chat serves its socket: one no chat serves
 	// (its chat's container went without a word, or a restart of it never came back; a VM an
-	// earlier run left whose chat doesn't run any more) stops by the idle rule's time.
+	// earlier run left whose chat doesn't run any more) stops once that has lasted
+	// UnservedAfter (a restart that builds an image takes a while, and gets its VM back).
 	if st.Containers > 0 && v.ln != nil {
 		v.used = time.Now()
 	}
@@ -1384,15 +1392,16 @@ func (m *Manager) tickOne(ctx context.Context, v *vm) {
 }
 
 // idleLocked: the idle rule stops v now, and as whom (m.mu held): no call and no container
-// for the rule's time, or no chat serving it for that long (by its chat, then).
+// for the rule's time, or containers but no chat serving it for UnservedAfter (by its chat,
+// then).
 func (m *Manager) idleLocked(v *vm) (bool, string) {
-	if v.conns != 0 || time.Since(v.used) < m.cfg.IdleAfter {
+	if v.conns != 0 {
 		return false, ""
 	}
 	if v.stats.Containers == 0 {
-		return true, ByIdle
+		return time.Since(v.used) >= m.cfg.IdleAfter, ByIdle
 	}
-	return v.ln == nil, ByChat
+	return v.ln == nil && time.Since(v.used) >= m.cfg.UnservedAfter, ByChat
 }
 
 // ---------- lists ----------
@@ -1408,8 +1417,12 @@ func (m *Manager) statusOf(v *vm) Status {
 	if v.state == Running || v.state == Starting || v.state == Stopping {
 		s.MemLimit = int64(m.cfg.MemMB) << 20
 		s.MemUsed = cgroupMemory(v.cgroup)
-		if v.state == Running && v.conns == 0 && (v.stats.Containers == 0 || v.ln == nil) {
+		switch {
+		case v.state != Running || v.conns != 0:
+		case v.stats.Containers == 0:
 			s.IdleAt = v.used.Add(m.cfg.IdleAfter)
+		case v.ln == nil:
+			s.IdleAt = v.used.Add(m.cfg.UnservedAfter)
 		}
 	} else {
 		s.StartedAt = time.Time{}
