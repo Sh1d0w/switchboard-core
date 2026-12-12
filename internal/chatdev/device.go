@@ -34,14 +34,15 @@ func (m *Manager) Attach(thread, project, sockDir string, owner Owner) error {
 		return errors.New("bad chat id")
 	}
 	path := filepath.Join(sockDir, adbSock)
-	// (a socket still served goes first: its listener's close removes its file, which would
-	// otherwise be the new one's)
+	// One step under the lock, so two attaches of a chat can't cross: a listener's close
+	// removes its path by name, which crossed would be the other's new file. (A socket still
+	// served goes first for the same reason.)
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if d := m.devs[thread]; d != nil && d.ln != nil {
 		d.ln.Close()
 		d.ln = nil
 	}
-	m.mu.Unlock()
 	_ = os.Remove(path)
 	ln, err := listenUnix(path)
 	if err != nil {
@@ -57,13 +58,8 @@ func (m *Manager) Attach(thread, project, sockDir string, owner Owner) error {
 			return err
 		}
 	}
-	m.mu.Lock()
 	d := m.devLocked(thread)
-	if d.ln != nil {
-		d.ln.Close()
-	}
 	d.ln, d.sockDir, d.project, d.owner = ln, sockDir, project, owner
-	m.mu.Unlock()
 	go m.accept(d, ln)
 	return nil
 }
@@ -660,6 +656,10 @@ func (m *Manager) Forget(ctx context.Context, thread string) error {
 		d.ln.Close()
 		d.ln = nil
 	}
+	// (marked before its stop: a start that comes between the stop and the removal waits too;
+	// one already under way is ended by the stop)
+	done := m.freeingLocked(thread)
+	defer done()
 	m.mu.Unlock()
 	_, dirErr := os.Stat(m.chatDir(thread))
 	_, stateErr := os.Stat(m.statePath(thread))
@@ -673,11 +673,8 @@ func (m *Manager) Forget(ctx context.Context, thread string) error {
 	}
 	m.mu.Lock()
 	delete(m.devs, thread)
-	done := m.freeingLocked(thread)
 	m.mu.Unlock()
-	err := m.remove(thread)
-	done()
-	if err != nil {
+	if err := m.remove(thread); err != nil {
 		return err
 	}
 	if (dirErr == nil || stateErr == nil || d != nil) && m.cfg.Gone != nil {

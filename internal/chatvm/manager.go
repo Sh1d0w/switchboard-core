@@ -425,14 +425,15 @@ func (m *Manager) Attach(thread, project, sockDir, work string, owner Owner) err
 		return ErrRootChat
 	}
 	path := filepath.Join(sockDir, "docker.sock")
-	// (a socket still served goes first: its listener's close removes its file, which would
-	// otherwise be the new one's)
+	// One step under the lock, so two attaches of a chat can't cross: a listener's close
+	// removes its path by name, which crossed would be the other's new file. (A socket still
+	// served goes first for the same reason.)
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if v := m.vms[thread]; v != nil && v.ln != nil {
 		v.ln.Close()
 		v.ln = nil
 	}
-	m.mu.Unlock()
 	_ = os.Remove(path)
 	ln, err := net.Listen("unix", path)
 	if err != nil {
@@ -448,13 +449,8 @@ func (m *Manager) Attach(thread, project, sockDir, work string, owner Owner) err
 			return err
 		}
 	}
-	m.mu.Lock()
 	v := m.vmLocked(thread)
-	if v.ln != nil {
-		v.ln.Close()
-	}
 	v.ln, v.sock, v.project, v.work, v.owner = ln, path, project, work, owner
-	m.mu.Unlock()
 	go m.accept(v, ln)
 	return nil
 }

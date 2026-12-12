@@ -655,3 +655,32 @@ func TestReattachKeepsTheSocket(t *testing.T) {
 		t.Fatalf("after attaching again: %d %s", code, body)
 	}
 }
+
+// Attaches of one chat that cross (two starts of its container at once) leave the socket of
+// the one that came last, served: neither's close removes the other's new file.
+func TestAttachesAtOnceKeepTheSocket(t *testing.T) {
+	r := newRig(t, time.Hour)
+	sock := r.attach(t, "t1")
+	work := filepath.Join(r.dir, "work", "t1")
+	for range 50 {
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := r.m.Attach("t1", "p1", filepath.Dir(sock), work, chatvm.Owner{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		c, err := net.Dial("unix", sock)
+		if err != nil {
+			t.Fatalf("after attaches at once: %v", err)
+		}
+		c.Close()
+	}
+	if code, body := ping(t, sock, "/_ping"); code != 200 {
+		t.Fatalf("after attaches at once: %d %s", code, body)
+	}
+}

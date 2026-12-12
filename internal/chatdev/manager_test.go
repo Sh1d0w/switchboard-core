@@ -779,3 +779,93 @@ func TestStartWaitsForAFree(t *testing.T) {
 		t.Fatalf("a start while freeing, given up: %v", err)
 	}
 }
+
+// Attaches of one chat that cross (two starts of its container at once) leave the socket of
+// the one that came last, served: neither's close removes the other's new file.
+func TestAttachesAtOnceKeepTheSocket(t *testing.T) {
+	r := newRig(t)
+	sock := filepath.Join(t.TempDir(), "sock")
+	_ = os.MkdirAll(sock, 0o700)
+	for range 50 {
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := r.m.Attach("tatonce0001", "pj1", sock, Owner{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		c, err := net.Dial("unix", filepath.Join(sock, adbSock))
+		if err != nil {
+			t.Fatalf("after attaches at once: %v", err)
+		}
+		c.Close()
+	}
+}
+
+// gatedUnits is Units whose nth Stop waits at a gate (in: it got there).
+type gatedUnits struct {
+	Units
+	mu   sync.Mutex
+	n    int
+	at   int
+	in   chan struct{}
+	gate chan struct{}
+}
+
+func (u *gatedUnits) Stop(ctx context.Context, name string) error {
+	u.mu.Lock()
+	u.n++
+	wait := u.n == u.at
+	u.mu.Unlock()
+	if wait {
+		close(u.in)
+		<-u.gate
+	}
+	return u.Units.Stop(ctx, name)
+}
+
+// A start that comes while a device is being forgotten, after its stop and before its files
+// go, waits for them to be gone too (it would boot from the folder being removed).
+func TestStartWaitsForAForget(t *testing.T) {
+	r := newRig(t)
+	const th = "tforget0001"
+	r.attach(th)
+	if _, err := r.m.Start(context.Background(), th, "pj1", StartOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	// (Forget's own stop of the unit, after the device's: the device says stopped by then)
+	g := &gatedUnits{Units: r.m.units, at: 2, in: make(chan struct{}), gate: make(chan struct{})}
+	r.m.units = g
+	forgot := make(chan error, 1)
+	go func() { forgot <- r.m.Forget(context.Background(), th) }()
+	select {
+	case <-g.in:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the forget never got to its unit's stop")
+	}
+	started := func() int { r.f.mu.Lock(); defer r.f.mu.Unlock(); return len(r.f.Started) }
+	before := started()
+	errc := make(chan error, 1)
+	go func() { _, err := r.m.Start(context.Background(), th, "pj1", StartOpts{}); errc <- err }()
+	time.Sleep(300 * time.Millisecond)
+	if n := started(); n != before {
+		t.Fatalf("started while it was being forgotten: %d, before %d", n, before)
+	}
+	close(g.gate)
+	if err := <-forgot; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-errc; err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := r.m.Get(th); s.State != Running {
+		t.Fatalf("%+v", s)
+	}
+	if _, err := os.Stat(r.m.chatDir(th)); err != nil {
+		t.Fatalf("the device started after the forget has no folder: %v", err)
+	}
+}
