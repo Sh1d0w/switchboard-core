@@ -154,13 +154,21 @@ On a tailnet with Tailnet Lock, sign the machine before you run the command: unt
 can't reach the server. `tailscale lock status` on the machine prints the `tailscale lock sign`
 command to run on a signing device.
 
-<!-- source: internal/api/machines.go (POST /machines); internal/api/network.go (machineCreated); internal/cli (machine add); internal/setup/setup-host.sh (machine) -->
+<!-- source: internal/api/machines.go (POST /machines); internal/api/network.go (machineCreated); internal/cli (machine add); internal/setup/setup-host.sh (machine); internal/core/machineapi.go (bye); internal/machine/agent.go (bye) -->
 
 ## How the pool works
 
 - **Machines dial the control plane**; nothing dials them. Commands (start, stop, config,
   memory, policy) arrive on a 20-second long poll. A machine that hasn't polled for 45
-  seconds is offline.
+  seconds is offline. A machine whose service stops or restarts (`systemctl --user stop` or
+  `restart switchboard-machine`, a reboot) says so as it goes and is offline at once: no new
+  chat is placed on it in the meantime. A new chat goes to another machine, or waits up to a
+  minute for one when none fits; a chat whose home it is waits for it. Its running chats
+  aren't taken for stopped (their containers keep running): a restart's agent reports them
+  again within seconds and the machine is back online. The goodbye is best effort (3
+  seconds at most at the stop): a machine that is killed, loses power or can't reach the
+  server falls under the 45 seconds. (Its self-update after a server update re-execs at once
+  and says hello again, with no goodbye.)
 - **Tailscale stays current on its own.** The setup turns on Tailscale's auto-update, and a
   tailscale restart on a machine is a few seconds' blip the agent absorbs (it reconnects on
   its own; running chats keep going). Don't update a machine while its setup is running, and

@@ -224,7 +224,7 @@ func (e *Engine) readStorage(id string) (*StorageScan, error) {
 		return s, nil
 	}
 	if !e.machineOnline(id) {
-		return nil, unavailable("the machine is offline: it hasn't reported in for a while")
+		return nil, unavailable(e.offlineWhy(id))
 	}
 	// (the machine's walk has a 40 s budget, Docker's sizes up to a minute)
 	ctx, cancel := context.WithTimeout(e.bgCtx, 2*time.Minute)
