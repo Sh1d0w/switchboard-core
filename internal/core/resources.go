@@ -1119,8 +1119,7 @@ func (e *Engine) dockerPreamble(p *store.Project, t *store.Thread) string {
 	return "- Docker: `docker`, `docker compose` and `docker buildx` work, in a small VM of your own (started by your first " +
 		"docker command: seconds, or a few minutes the first time on a machine; stopped after 10 minutes unused, its images and volumes kept). " +
 		"`/work` is shared with it at the same path, so `-v /work/...` binds work. Its containers reach the network only as you do " +
-		"(the proxy is set in them). Ports they publish aren't forwarded to your shell yet: reach a service from the VM " +
-		"(`docker exec`, or `docker run --network container:<name> ...`).\n"
+		"(the proxy is set in them). Ports they publish (`-p 8080:80`) are reachable from your shell at `localhost:<port>` while they run.\n"
 }
 
 // DockerSwitched follows a project's Docker for agents switch. Off: its chats' sockets go and

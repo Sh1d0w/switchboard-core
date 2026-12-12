@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -62,6 +63,8 @@ const (
 	agentPort    = 1024 // the guest agent's vsock port
 	diskSize     = 256 << 30
 	maxPorts     = 64               // published ports a VM's status lists
+	maxConns     = 128              // connections at once on one chat's docker.sock
+	tickParallel = 8                // guests asked for their stats at once
 	prepareWait  = 10 * time.Minute // a Docker call waits this long for a preparation, then says to run it again
 	bootTimeout  = 90 * time.Second
 	statsEvery   = 10 * time.Second
@@ -138,6 +141,7 @@ type vm struct {
 	started, used, ended  time.Time
 	conns                 int
 	stats                 GuestStats
+	statsAt               time.Time
 	cgroup                string
 	boot                  chan struct{} // closed when a start in progress ends
 	bootErr               error
@@ -386,12 +390,24 @@ func (m *Manager) Detach(ctx context.Context, thread, by string) {
 }
 
 func (m *Manager) accept(v *vm, ln net.Listener) {
+	sem := make(chan struct{}, maxConns) // (a chat can't hold this process's resources without end)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		go m.serveConn(v, c)
+		select {
+		case sem <- struct{}{}:
+		default:
+			_ = c.SetWriteDeadline(time.Now().Add(time.Second))
+			httpError(c, http.StatusServiceUnavailable, fmt.Sprintf("too many Docker connections at once (%d): end some, then run the command again", maxConns))
+			c.Close()
+			continue
+		}
+		go func() {
+			defer func() { <-sem }()
+			m.serveConn(v, c)
+		}()
 	}
 }
 
@@ -404,6 +420,102 @@ func httpError(c net.Conn, code int, msg string) {
 // prepPath is the shims' call: get Docker ready, with its steps as lines of text.
 const prepPath = "/_switchboard/prepare"
 
+// The runner's calls (runner/dockerports.ts): the ports the VM's containers publish (it
+// listens on each in the chat's container), and a connection to one.
+const (
+	portsPath = "/_switchboard/ports" // GET ?known=<ports, comma-separated>: answers when they differ (or after portsWait)
+	portPath  = "/_switchboard/port/" // CONNECT <port>: then the connection itself
+	portsWait = 50 * time.Second
+)
+
+// livePorts is the ports v's containers publish now (no VM running: none), from its stats
+// at most a couple of seconds old.
+func (m *Manager) livePorts(v *vm) []uint16 {
+	m.mu.Lock()
+	running, fresh := v.state == Running, time.Since(v.statsAt) < 2*time.Second
+	ports := slices.Clone(v.stats.Ports)
+	m.mu.Unlock()
+	if !running {
+		return []uint16{}
+	}
+	if !fresh {
+		if st, err := m.guestStats(v); err == nil {
+			m.mu.Lock()
+			v.stats, v.statsAt = st, time.Now()
+			m.mu.Unlock()
+			ports = slices.Clone(st.Ports)
+		}
+	}
+	slices.Sort(ports)
+	if ports == nil {
+		ports = []uint16{}
+	}
+	return ports
+}
+
+func (m *Manager) servePorts(v *vm, c net.Conn, br *bufio.Reader) {
+	req, err := http.ReadRequest(br)
+	_ = c.SetReadDeadline(time.Time{})
+	if err != nil {
+		return
+	}
+	var known []uint16
+	for _, f := range strings.Split(req.URL.Query().Get("known"), ",") {
+		if n, err := strconv.ParseUint(f, 10, 16); err == nil {
+			known = append(known, uint16(n))
+		}
+	}
+	slices.Sort(known)
+	gone := make(chan struct{}) // (the runner hung up: stop asking)
+	go func() {
+		_, _ = br.ReadByte()
+		close(gone)
+	}()
+	ports := m.livePorts(v)
+	for end := time.Now().Add(portsWait); slices.Equal(ports, known) && time.Now().Before(end); ports = m.livePorts(v) {
+		select {
+		case <-gone:
+			return
+		case <-m.closed:
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+	b, _ := json.Marshal(map[string][]uint16{"ports": ports})
+	_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(b), b)
+}
+
+// servePort connects the chat to a port the VM's containers publish (only those, and only
+// while the VM runs: a connection doesn't start it). It counts as use while it lasts.
+func (m *Manager) servePort(v *vm, c net.Conn, br *bufio.Reader) {
+	req, err := http.ReadRequest(br)
+	_ = c.SetReadDeadline(time.Time{})
+	if err != nil {
+		return
+	}
+	n, err := strconv.ParseUint(strings.TrimPrefix(req.RequestURI, portPath), 10, 16)
+	m.mu.Lock()
+	ok := err == nil && v.state == Running && slices.Contains(v.stats.Ports, uint16(n))
+	m.mu.Unlock()
+	if !ok {
+		fmt.Fprintf(c, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		return
+	}
+	m.use(v, +1)
+	defer m.use(v, -1)
+	g, err := m.dialGuest(v, "dial "+strconv.FormatUint(n, 10))
+	if err != nil {
+		fmt.Fprintf(c, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		return
+	}
+	if _, err := io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+		g.Close()
+		return
+	}
+	splice(c, g, br, nil)
+}
+
 func (m *Manager) serveConn(v *vm, c net.Conn) {
 	defer c.Close()
 	br := bufio.NewReaderSize(c, 4096)
@@ -412,8 +524,15 @@ func (m *Manager) serveConn(v *vm, c net.Conn) {
 	if err != nil {
 		return
 	}
-	if string(first) == "GET "+prepPath {
+	switch {
+	case string(first) == "GET "+prepPath:
 		m.servePrepare(v, c, br) // (its request read under the deadline above)
+		return
+	case strings.HasPrefix(string(first), "GET "+portsPath):
+		m.servePorts(v, c, br)
+		return
+	case strings.HasPrefix("CONNECT "+portPath, string(first)): // (the peek is shorter than the path)
+		m.servePort(v, c, br)
 		return
 	}
 	_ = c.SetReadDeadline(time.Time{})
@@ -1059,37 +1178,50 @@ func (m *Manager) tick(ctx context.Context) {
 		}
 	}
 	m.mu.Unlock()
+	// (a few at once: one guest slow to answer doesn't hold the others' rules back)
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, tickParallel)
 	for _, v := range run {
-		st, err := m.guestStats(v)
-		if err != nil {
-			if ok, _ := m.units.Active(ctx, m.UnitName(v.thread)); !ok {
-				m.mu.Lock()
-				v.state, v.by, v.ended = Failed, ByError, time.Now()
-				v.reason = "the VM stopped by itself" + m.consoleTail(v)
-				if memoryKilled(v.cgroup) {
-					v.reason = fmt.Sprintf("it ran out of its %d GB of memory", m.cfg.MemMB>>10)
-				}
-				m.mu.Unlock()
-				m.changed(v)
-				if m.cfg.Note != nil {
-					m.cfg.Note(v.thread, "Docker stopped: "+v.reason)
-				}
-			}
-			continue
-		}
-		m.mu.Lock()
-		v.stats = st
-		if st.Containers > 0 {
-			v.used = time.Now()
-		}
-		idle := v.conns == 0 && st.Containers == 0 && time.Since(v.used) >= m.cfg.IdleAfter
-		m.mu.Unlock()
-		if idle {
-			_ = m.Stop(ctx, v.thread, ByIdle)
-			continue
-		}
-		m.changed(v)
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() { <-sem; wg.Done() }()
+			m.tickOne(ctx, v)
+		}()
 	}
+	wg.Wait()
+}
+
+func (m *Manager) tickOne(ctx context.Context, v *vm) {
+	st, err := m.guestStats(v)
+	if err != nil {
+		if ok, _ := m.units.Active(ctx, m.UnitName(v.thread)); !ok {
+			m.mu.Lock()
+			v.state, v.by, v.ended = Failed, ByError, time.Now()
+			v.reason = "the VM stopped by itself" + m.consoleTail(v)
+			if memoryKilled(v.cgroup) {
+				v.reason = fmt.Sprintf("it ran out of its %d GB of memory", m.cfg.MemMB>>10)
+			}
+			m.mu.Unlock()
+			m.changed(v)
+			if m.cfg.Note != nil {
+				m.cfg.Note(v.thread, "Docker stopped: "+v.reason)
+			}
+		}
+		return
+	}
+	m.mu.Lock()
+	v.stats, v.statsAt = st, time.Now()
+	if st.Containers > 0 {
+		v.used = time.Now()
+	}
+	idle := v.conns == 0 && st.Containers == 0 && time.Since(v.used) >= m.cfg.IdleAfter
+	m.mu.Unlock()
+	if idle {
+		_ = m.Stop(ctx, v.thread, ByIdle)
+		return
+	}
+	m.changed(v)
 }
 
 // ---------- lists ----------

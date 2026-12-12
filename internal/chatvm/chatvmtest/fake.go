@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 )
@@ -28,8 +30,11 @@ type VMs struct {
 	Started  []string // units started, in order
 	Stopped  []string // units stopped
 	FailBoot bool     // starts fail as a VM that exits at once
-	// Containers is what each guest says runs in it (by unit)
+	// Containers is what each guest says runs in it (by unit), Ports what its containers
+	// publish, StatsDelay how long it takes to say so
 	Containers map[string]int
+	Ports      map[string][]uint16
+	StatsDelay map[string]time.Duration
 }
 
 type guest struct {
@@ -38,7 +43,8 @@ type guest struct {
 
 // New makes the fake.
 func New() *VMs {
-	return &VMs{active: map[string]bool{}, guests: map[uint32]*guest{}, Containers: map[string]int{}}
+	return &VMs{active: map[string]bool{}, guests: map[uint32]*guest{}, Containers: map[string]int{},
+		Ports: map[string][]uint16{}, StatsDelay: map[string]time.Duration{}}
 }
 
 func (f *VMs) Start(ctx context.Context, name string, s chatvm.UnitSpec) error {
@@ -119,9 +125,30 @@ func (f *VMs) Dial(ctx context.Context, cid, port uint32) (net.Conn, error) {
 	if g == nil {
 		return nil, errors.New("fake: connection refused")
 	}
-	a, b := net.Pipe()
+	a, b, err := socketPair() // (real sockets: they close one way at a time, as vsock does)
+	if err != nil {
+		return nil, err
+	}
 	go f.serve(g, b)
 	return a, nil
+}
+
+func socketPair() (net.Conn, net.Conn, error) {
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	var cs [2]net.Conn
+	for i, fd := range fds {
+		f := os.NewFile(uintptr(fd), "fake-guest")
+		c, err := net.FileConn(f)
+		f.Close()
+		if err != nil {
+			return nil, nil, err
+		}
+		cs[i] = c
+	}
+	return cs[0], cs[1], nil
 }
 
 func (f *VMs) serve(g *guest, c net.Conn) {
@@ -138,13 +165,21 @@ func (f *VMs) serve(g *guest, c net.Conn) {
 	switch fl[1] {
 	case "stats":
 		f.mu.Lock()
-		n := f.Containers[g.unit]
+		n, ports, delay := f.Containers[g.unit], append([]uint16{}, f.Ports[g.unit]...), f.StatsDelay[g.unit]
 		f.mu.Unlock()
-		b, _ := json.Marshal(chatvm.GuestStats{Containers: n, Ports: []uint16{}, MemUsed: 1 << 20})
+		time.Sleep(delay)
+		b, _ := json.Marshal(chatvm.GuestStats{Containers: n, Ports: ports, MemUsed: 1 << 20})
 		_, _ = c.Write(append(b, '\n'))
 	case "shutdown":
 		_, _ = io.WriteString(c, "OK\n")
 		f.Crash(g.unit)
+	case "dial": // (a published port: it answers "PORT <n>: " and echoes)
+		_, _ = io.WriteString(c, "OK\n")
+		_, _ = io.WriteString(c, "PORT "+get(fl, 2)+": ")
+		_, _ = io.Copy(c, br)
+		if hc, ok := c.(interface{ CloseWrite() error }); ok {
+			_ = hc.CloseWrite()
+		}
 	case "docker":
 		_, _ = io.WriteString(c, "OK\n")
 		req, err := http.ReadRequest(br)
@@ -172,4 +207,25 @@ func Image(dir string) error {
 		}
 	}
 	return nil
+}
+
+func get(f []string, i int) string {
+	if i < len(f) {
+		return f[i]
+	}
+	return ""
+}
+
+// SetPorts sets what a unit's guest says its containers publish.
+func (f *VMs) SetPorts(unit string, ports ...uint16) {
+	f.mu.Lock()
+	f.Ports[unit] = ports
+	f.mu.Unlock()
+}
+
+// SetStatsDelay makes a unit's guest slow to give its stats.
+func (f *VMs) SetStatsDelay(unit string, d time.Duration) {
+	f.mu.Lock()
+	f.StatsDelay[unit] = d
+	f.mu.Unlock()
 }

@@ -61,12 +61,13 @@ drop it at their next turn. On again: each chat gets it when its container next 
   the proxy for a compose service's name, or a container's address, on a network the asking
   container is on, stays in the VM. Tools that ignore the proxy settings reach each other
   directly, as on any Docker network.
+- Ports the containers publish (`docker run -p 8080:80`, a compose file's `ports:`) reachable
+  from the chat's shell at `localhost:8080`, as with Docker on one's own computer, while they
+  run. A port something in the chat's container already listens on is left to it.
 - Its images, containers, volumes and build cache on a disk of its own, kept while the chat
   lives: a stopped VM starts again with everything there.
 
-Not yet: ports the containers publish aren't forwarded to the chat's shell (reach a service
-with `docker exec`, or from another container); there's no shared image cache between chats
-(each pulls its own); and no Docker for agents on machines without KVM.
+Not yet: no Docker for agents on machines without KVM.
 
 ## What runs, and stopping it
 
