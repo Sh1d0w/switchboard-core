@@ -205,6 +205,10 @@ func StopUnitsOf(ctx context.Context, dir string) int {
 	return stopUnitsOf(ctx, dir, kinds...)
 }
 
+// OtherOwner is the user dir belongs to when this process runs as root and dir is another
+// user's (an uninstall run with sudo for an install that ran as that user); "" otherwise.
+func OtherOwner(dir string) string { return otherOwner(dir, os.Geteuid()) }
+
 // otherOwner is the user dir belongs to (its name, or its uid where it has none) when root
 // (euid 0) asks about another user's folder; "" otherwise.
 func otherOwner(dir string, euid int) string {

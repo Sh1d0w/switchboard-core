@@ -3,6 +3,7 @@ package machine
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -88,5 +89,24 @@ func TestUninstallKnowsTheOldNames(t *testing.T) {
 	os.WriteFile(other, nil, 0o755)
 	if _, ok := ownBinary(other, home); ok {
 		t.Error("claimed another file")
+	}
+}
+
+// Run as root (sudo) for an install that ran as another user, the uninstall asks that user's
+// manager (root's own --user never reaches it); otherwise this user's own.
+func TestUninstallUserCtl(t *testing.T) {
+	if got := UserCtl(""); !slices.Equal(got, []string{"--user"}) {
+		t.Fatalf("own: %v", got)
+	}
+	if got := UserCtl("sbm"); !slices.Equal(got, []string{"--machine=sbm@.host", "--user"}) {
+		t.Fatalf("another's: %v", got)
+	}
+	if o, h := InstallOwner(""); o != "" || h != "" {
+		t.Fatalf("no data folder: %q %q", o, h)
+	}
+	if os.Geteuid() != 0 { // (only root acts for another user)
+		if o, _ := InstallOwner(t.TempDir()); o != "" {
+			t.Fatalf("not root: %q", o)
+		}
 	}
 }

@@ -1638,7 +1638,10 @@ mesh is fine) from `~/.config/switchboard-machine/env`.
   containers, images, data, token, unit and binary (the binary stays when this computer's own
   server, `switchboard.service`, runs it too). Docker and the network stay, and so does the
   `sb-chat` user an agent that ran as root made. It's for a machine
-  whose server is gone; removing a machine in the app does the same by itself.
+  whose server is gone; removing a machine in the app does the same by itself. Run with
+  `sudo` for an install that ran as another user (`-data` that user's folder), it acts for that
+  user: its service and Android device units through that user's manager, its files in that
+  user's home.
 - `machine setup --kvm` (as root) sets this computer up for
   [Docker for agents](../how-to/docker-for-agents.md#machines-that-cant-run-it): it installs
   QEMU, virtiofsd and the subordinate id tools (apt, dnf or pacman), loads `vhost_vsock` now and

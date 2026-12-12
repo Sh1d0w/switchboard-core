@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,6 +50,13 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 	}
 	confHome := osutil.XDGDir(os.Getenv, "XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	cacheHome := osutil.XDGDir(os.Getenv, "XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	// run as root (sudo) for an install that ran as another user: that user's home, files and
+	// user manager, not root's
+	owner, ownerHome := InstallOwner(dataDir)
+	if owner != "" {
+		home = ownerHome
+		confHome, cacheHome = filepath.Join(home, ".config"), filepath.Join(home, ".cache")
+	}
 	userServer, anyServer := serverHere(confHome)
 
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
@@ -185,7 +193,7 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 		} else {
 			// (the running agent stays loaded until it exits; RestartPreventExitStatus=3 keeps it down)
 			rctx, rcancel := context.WithTimeout(ctx, 30*time.Second)
-			if out, err := runCmd(rctx, "systemctl", "--user", "daemon-reload"); err != nil {
+			if out, err := runCmd(rctx, "systemctl", append(UserCtl(owner), "daemon-reload")...); err != nil {
 				fail("systemctl --user daemon-reload", fmt.Errorf("%v: %s", err, out))
 			}
 			rcancel()
@@ -194,6 +202,10 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 	}
 	if exe, err := os.Executable(); err == nil {
 		bin, ours := ownBinary(exe, home)
+		if owner != "" { // (this program isn't that user's: its binary is the one in its home)
+			bin = hostsvc.BinPath(home)
+			ours = exists(bin)
+		}
 		if !ours {
 			return done, errors.Join(errs...)
 		}
@@ -209,6 +221,36 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 		}
 	}
 	return done, errors.Join(errs...)
+}
+
+// InstallOwner is the user whose install dataDir is, with that user's home, when this runs as
+// root (sudo) for an install that ran as another user; "" otherwise (this user's own).
+func InstallOwner(dataDir string) (owner, home string) {
+	if dataDir == "" {
+		return "", ""
+	}
+	o := chatdev.OtherOwner(dataDir)
+	if o == "" {
+		return "", ""
+	}
+	u, err := user.Lookup(o)
+	if err != nil {
+		u, err = user.LookupId(o)
+	}
+	if err != nil || !filepath.IsAbs(u.HomeDir) || filepath.Clean(u.HomeDir) == "/" {
+		return "", ""
+	}
+	return o, u.HomeDir
+}
+
+// UserCtl is systemctl's arguments for the user manager of the install's owner: this user's
+// own (--user), or another user's when root acts for it (--machine=<user>@.host --user: root's
+// own --user never reaches it).
+func UserCtl(owner string) []string {
+	if owner == "" {
+		return []string{"--user"}
+	}
+	return []string{"--machine=" + owner + "@.host", "--user"}
 }
 
 // legacyServerUnit and legacyBin are the control plane's unit and the binary from before the

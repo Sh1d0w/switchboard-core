@@ -90,8 +90,12 @@ func MachineUninstall(args []string) error {
 	if fs.NArg() > 0 {
 		return usageErr("swbctl machine uninstall takes -data and -run only, not %q", fs.Arg(0))
 	}
-	if out, err := exec.Command("systemctl", "--user", "stop", "switchboard-machine").CombinedOutput(); err != nil {
-		if s := strings.TrimSpace(string(out)); !strings.Contains(s, "not loaded") && !strings.Contains(s, "not found") {
+	// (run with sudo for an install that ran as another user: that user's manager runs it)
+	owner, _ := machine.InstallOwner(*data)
+	if out, err := exec.Command("systemctl", append(machine.UserCtl(owner), "stop", "switchboard-machine")...).CombinedOutput(); err != nil {
+		// (another user's manager that doesn't run runs no service of theirs either)
+		if s := strings.TrimSpace(string(out)); !strings.Contains(s, "not loaded") && !strings.Contains(s, "not found") &&
+			!(owner != "" && strings.Contains(s, "Failed to connect to bus")) {
 			// (uninstalling under a running machine service would race it)
 			return fmt.Errorf("couldn't stop the service switchboard-machine, so nothing was removed: %v: %s", err, s)
 		}
