@@ -221,6 +221,8 @@ var migrations = []struct{ add, then string }{
 	{`ALTER TABLE projects ADD COLUMN build_machine_name TEXT NOT NULL DEFAULT ''`, ""},
 	{`ALTER TABLE projects ADD COLUMN build_seconds INTEGER NOT NULL DEFAULT 0`, ""},
 	{`ALTER TABLE projects ADD COLUMN build_reason TEXT NOT NULL DEFAULT ''`, ""},
+	// Docker for agents: "off" turns it off for the project's chats ("": on, the default)
+	{`ALTER TABLE projects ADD COLUMN docker TEXT NOT NULL DEFAULT ''`, ""},
 }
 
 type Store struct {
@@ -854,12 +856,14 @@ type Project struct {
 	DefaultEffort string `json:"default_effort"`
 	// DefaultAgentModel: the model agents start on when spawn_agent names none ("": the
 	// model of the chat that starts them).
-	DefaultAgentModel string   `json:"default_agent_model"`
-	Allow             []string `json:"allow"` // restricted: domains, *.wildcards, or @presets
-	Image             string   `json:"image"`
-	ImageHash         string   `json:"image_hash"`
-	BuildStatus       string   `json:"build_status"`
-	BuildLog          string   `json:"build_log,omitempty"`
+	DefaultAgentModel string `json:"default_agent_model"`
+	// Docker: "off" when its agents may not run Docker ("": on; internal/chatvm)
+	Docker      string   `json:"docker"`
+	Allow       []string `json:"allow"` // restricted: domains, *.wildcards, or @presets
+	Image       string   `json:"image"`
+	ImageHash   string   `json:"image_hash"`
+	BuildStatus string   `json:"build_status"`
+	BuildLog    string   `json:"build_log,omitempty"`
 	// BuildMachine (its id) and BuildMachineName: the machine that built the image last; with
 	// BuildSeconds, how long that took (0: not known, or it was there already)
 	BuildMachine     string `json:"build_machine,omitempty"`
@@ -871,13 +875,13 @@ type Project struct {
 	Created     int64  `json:"created"`
 }
 
-const projectCols = `id,name,repos,bootstrap,start_hook,env,default_model,network,allow,image,image_hash,build_status,build_log,created,permission,machine_labels,fallback_model,advisor,default_effort,default_agent_model,build_machine,build_machine_name,build_seconds,build_reason`
+const projectCols = `id,name,repos,bootstrap,start_hook,env,default_model,network,allow,image,image_hash,build_status,build_log,created,permission,machine_labels,fallback_model,advisor,default_effort,default_agent_model,build_machine,build_machine_name,build_seconds,build_reason,docker`
 
 func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
 	var p Project
 	var env, repos, allow, labels string
 	if err := sc.Scan(&p.ID, &p.Name, &repos, &p.Bootstrap, &p.StartHook, &env, &p.DefaultModel, &p.Network, &allow, &p.Image, &p.ImageHash, &p.BuildStatus, &p.BuildLog, &p.Created, &p.Permission, &labels, &p.FallbackModel, &p.Advisor, &p.DefaultEffort, &p.DefaultAgentModel,
-		&p.BuildMachine, &p.BuildMachineName, &p.BuildSeconds, &p.BuildReason); err != nil {
+		&p.BuildMachine, &p.BuildMachineName, &p.BuildSeconds, &p.BuildReason, &p.Docker); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(labels), &p.MachineLabels)
@@ -918,9 +922,9 @@ func (s *Store) CreateProject(p *Project) error {
 	repos, _ := json.Marshal(nonNilRepos(p.Repos))
 	allow, _ := json.Marshal(nonNilStrings(p.Allow))
 	labels, _ := json.Marshal(nonNilStrings(p.MachineLabels))
-	_, err := s.db.Exec(`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.db.Exec(`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		p.ID, p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Created, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel,
-		p.BuildMachine, p.BuildMachineName, p.BuildSeconds, p.BuildReason)
+		p.BuildMachine, p.BuildMachineName, p.BuildSeconds, p.BuildReason, p.Docker)
 	return err
 }
 
@@ -931,8 +935,8 @@ func (s *Store) UpdateProject(p *Project) error {
 	repos, _ := json.Marshal(nonNilRepos(p.Repos))
 	allow, _ := json.Marshal(nonNilStrings(p.Allow))
 	labels, _ := json.Marshal(nonNilStrings(p.MachineLabels))
-	_, err := s.db.Exec(`UPDATE projects SET name=?,repos=?,bootstrap=?,start_hook=?,env=?,default_model=?,network=?,allow=?,image=?,image_hash=?,build_status=?,build_log=?,permission=?,machine_labels=?,fallback_model=?,advisor=?,default_effort=?,default_agent_model=? WHERE id=?`,
-		p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel, p.ID)
+	_, err := s.db.Exec(`UPDATE projects SET name=?,repos=?,bootstrap=?,start_hook=?,env=?,default_model=?,network=?,allow=?,image=?,image_hash=?,build_status=?,build_log=?,permission=?,machine_labels=?,fallback_model=?,advisor=?,default_effort=?,default_agent_model=?,docker=? WHERE id=?`,
+		p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel, p.Docker, p.ID)
 	return err
 }
 
@@ -1129,6 +1133,16 @@ type Thread struct {
 	// ModelWait: the chat waits for its model, which couldn't be reached, and carries on by
 	// itself when it answers (filled by the API, not stored: core/modelwait.go); nil otherwise
 	ModelWait *ModelWait `json:"model_wait,omitempty"`
+	// Resources: the chat's resources that aren't stopped (kind and state), for the places
+	// that show them without asking (filled by the API and on thread events, not stored:
+	// core/resources.go); none: absent
+	Resources []ResourceSummary `json:"resources,omitempty"`
+}
+
+// ResourceSummary is one of a chat's resources on its row: kind ("docker") and state.
+type ResourceSummary struct {
+	Kind  string `json:"kind"`
+	State string `json:"state"`
 }
 
 // ModelWait: since when a chat waits for its model (ms), and the error it failed with.

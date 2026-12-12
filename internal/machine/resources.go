@@ -1,0 +1,230 @@
+package machine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+)
+
+// Chat resources on this machine (core/resources.go): its chats' Docker VMs, run by a
+// chatvm.Manager, and reported to the control plane on each change (a second later, so a
+// burst is one report) and every minute: the whole list, the VM image, what this machine
+// can run, and the transcript notes and failed preparations since the last report.
+
+type resReports struct {
+	mu     sync.Mutex
+	gone   []string
+	notes  []core.ResourceNote
+	failed []string
+	kick   chan struct{}
+}
+
+// startVMs starts the manager (nil when it can't: the chats run without Docker).
+func (a *Agent) startVMs(ctx context.Context) {
+	exe, err := os.Executable()
+	if err != nil {
+		log.Printf("docker for agents: %v", err)
+		return
+	}
+	a.rep.kick = make(chan struct{}, 1)
+	cfg := chatvm.Config{
+		Dir: filepath.Join(a.DataDir, "vm"), Program: exe,
+		Egress: func(t string) http.Handler {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if ch := a.chats[t]; ch != nil {
+				return ch.egress
+			}
+			return nil
+		},
+		Changed: func(chatvm.Status) { a.kickReport() },
+		Gone: func(t string) {
+			a.rep.mu.Lock()
+			a.rep.gone = append(a.rep.gone, core.ResourceID(t, core.KindDocker))
+			a.rep.mu.Unlock()
+			a.kickReport()
+		},
+		Note: func(t, text string) {
+			a.rep.mu.Lock()
+			if len(a.rep.notes) < 100 {
+				a.rep.notes = append(a.rep.notes, core.ResourceNote{ThreadID: t, Text: text})
+			}
+			a.rep.mu.Unlock()
+			a.kickReport()
+		},
+		Build: chatvm.DockerBuild,
+	}
+	if os.Geteuid() == 0 {
+		cfg.User, cfg.Group = core.ChatUserName, core.ChatUserName
+		cfg.SubUID, cfg.SubGID = chatvm.EnsureSubIDs(core.ChatUserName)
+	}
+	m, err := chatvm.New(cfg)
+	if err != nil {
+		log.Printf("docker for agents: %v", err)
+		return
+	}
+	a.vms = m
+	go m.Run(ctx)
+	go a.reportResources(ctx)
+}
+
+func (a *Agent) kickReport() {
+	select {
+	case a.rep.kick <- struct{}{}:
+	default:
+	}
+}
+
+// reportResources sends the reports until ctx ends; the capability is probed again every
+// 10 minutes.
+func (a *Agent) reportResources(ctx context.Context) {
+	a.vms.Recheck()
+	full := time.NewTicker(time.Minute)
+	defer full.Stop()
+	for n := 1; ; n++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.rep.kick:
+			select { // (a burst of changes: one report)
+			case <-time.After(time.Second):
+			case <-ctx.Done():
+				return
+			}
+		case <-full.C:
+			if n%10 == 0 {
+				a.vms.Recheck()
+			}
+		}
+		if err := a.sendResources(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("docker for agents: report: %v", err)
+		}
+	}
+}
+
+// resourceReport is what this machine holds now.
+func (a *Agent) resourceReport() core.MachineResourceReport {
+	var rep core.MachineResourceReport
+	rep.Full = true
+	for _, s := range a.vms.List() {
+		rep.Resources = append(rep.Resources, core.VMResource("", "", s))
+	}
+	if rep.Resources == nil {
+		rep.Resources = []core.Resource{}
+	}
+	rep.Shared = core.VMShared(a.vms, "", "")
+	c := a.vms.Capability()
+	rep.Capability = core.Capability{Docker: &core.DockerCapability{Tier: c.Tier, Reason: c.Reason, Fix: c.Fix}}
+	return rep
+}
+
+func (a *Agent) sendResources(ctx context.Context) error {
+	if a.vms == nil {
+		return nil
+	}
+	rep := a.resourceReport()
+	a.rep.mu.Lock()
+	rep.Gone, rep.Notes, rep.Failed = a.rep.gone, a.rep.notes, a.rep.failed
+	a.rep.gone, a.rep.notes, a.rep.failed = nil, nil, nil
+	a.rep.mu.Unlock()
+	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	code, body, err := a.post(rctx, "/machine/v1/resources", rep, nil)
+	if err == nil && code == http.StatusNotFound {
+		return nil // (a control plane from before resources: nothing to tell it)
+	}
+	if err == nil && code/100 != 2 {
+		err = fmt.Errorf("%d %s", code, body)
+	}
+	if err != nil { // (the gone ids and notes go with the next one)
+		a.rep.mu.Lock()
+		a.rep.gone = append(rep.Gone, a.rep.gone...)
+		a.rep.notes = append(rep.Notes, a.rep.notes...)
+		a.rep.failed = append(rep.Failed, a.rep.failed...)
+		a.rep.mu.Unlock()
+	}
+	return err
+}
+
+// resource runs the control plane's "resource" command: stop, free or forget a chat's
+// Docker, or prepare, set up again, or remove the VM image.
+func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
+	var p struct {
+		ThreadID string `json:"thread_id"`
+		Kind     string `json:"kind"`
+		Action   string `json:"action"`
+		By       string `json:"by"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return err
+	}
+	if p.Kind != core.KindDocker {
+		return fmt.Errorf("unknown kind %q", p.Kind)
+	}
+	if a.vms == nil {
+		return errors.New("Docker for agents isn't running on this machine")
+	}
+	switch p.Action {
+	case "stop", "free", "forget":
+		if !validID(p.ThreadID) {
+			return errors.New("bad chat id")
+		}
+	}
+	var err error
+	switch p.Action {
+	case "stop":
+		by := p.By
+		if by != chatvm.ByUser && by != chatvm.ByChat && by != chatvm.ByAgent {
+			by = chatvm.ByUser
+		}
+		err = a.vms.Stop(ctx, p.ThreadID, by)
+	case "free":
+		err = a.vms.Free(p.ThreadID)
+	case "forget":
+		err = a.vms.Forget(ctx, p.ThreadID)
+	case "prepare", "setup":
+		if p.Action == "setup" {
+			a.vms.Recheck()
+		}
+		go func() {
+			pctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+			defer cancel()
+			done := make(chan struct{})
+			go func() { // (the build's progress in reports)
+				t := time.NewTicker(2 * time.Second)
+				defer t.Stop()
+				for {
+					select {
+					case <-done:
+						return
+					case <-t.C:
+						a.kickReport()
+					}
+				}
+			}()
+			if err := a.vms.Prepare(pctx); err != nil {
+				a.rep.mu.Lock()
+				a.rep.failed = append(a.rep.failed, err.Error())
+				a.rep.mu.Unlock()
+			}
+			close(done)
+			a.kickReport()
+		}()
+	case "remove_image":
+		err = a.vms.RemoveImage()
+	default:
+		return fmt.Errorf("unknown action %q", p.Action)
+	}
+	a.kickReport()
+	return err
+}

@@ -7,18 +7,37 @@
 # vsock (sb-guest, which is swbctl itself, handed in on a seed disk at each boot).
 #
 # Pinned by digest, as the base image is. Docker is the static release from
-# download.docker.com, checked against its SHA-256 (Debian's docker.io doesn't honour the
-# containerd image store's registry mirrors for every registry). To move on, change the
-# version and both sums together.
+# download.docker.com (Debian's docker.io doesn't honour the containerd image store's registry
+# mirrors for every registry), with Compose and Buildx from their GitHub releases, each CPU's
+# file checked against its SHA-256: the daemon runs in the guest; the command and its plugins
+# go to the chats (client/, mounted at /sb/docker). To move on, change a version and both of
+# its sums together, to a release at least 7 days old.
 ARG DEBIAN=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 FROM ${DEBIAN} AS docker
-ARG DOCKER=29.10.2
-ADD --checksum=sha256:6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9 https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER}.tgz /tmp/docker-amd64.tgz
-ADD --checksum=sha256:99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f https://download.docker.com/linux/static/stable/aarch64/docker-${DOCKER}.tgz /tmp/docker-arm64.tgz
-RUN case "$(uname -m)" in x86_64) a=amd64 ;; aarch64) a=arm64 ;; *) exit 1 ;; esac \
- && mkdir -p /out && tar -xzf /tmp/docker-$a.tgz -C /out --strip-components=1 \
-      docker/dockerd docker/containerd docker/containerd-shim-runc-v2 docker/runc docker/docker-init docker/docker-proxy docker/ctr
+ARG DOCKER=29.10.2 COMPOSE=5.8.1 BUILDX=0.39.1
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN set -e; case "$(uname -m)" in \
+      x86_64) d=x86_64 ds=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9 \
+              c=x86_64 cs=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359 \
+              b=amd64 bs=903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4 ;; \
+      aarch64) d=aarch64 ds=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f \
+               c=aarch64 cs=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce \
+               b=arm64 bs=05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8 ;; \
+      *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac; \
+    curl -fsSLo /tmp/docker.tgz "https://download.docker.com/linux/static/stable/$d/docker-${DOCKER}.tgz"; \
+    echo "$ds  /tmp/docker.tgz" | sha256sum -c -; \
+    curl -fsSLo /tmp/compose "https://github.com/docker/compose/releases/download/v${COMPOSE}/docker-compose-linux-$c"; \
+    echo "$cs  /tmp/compose" | sha256sum -c -; \
+    curl -fsSLo /tmp/buildx "https://github.com/docker/buildx/releases/download/v${BUILDX}/buildx-v${BUILDX}.linux-$b"; \
+    echo "$bs  /tmp/buildx" | sha256sum -c -; \
+    mkdir -p /out /client/plugins; \
+    tar -xzf /tmp/docker.tgz -C /out --strip-components=1 \
+      docker/dockerd docker/containerd docker/containerd-shim-runc-v2 docker/runc docker/docker-init docker/docker-proxy docker/ctr; \
+    tar -xzf /tmp/docker.tgz -C /client --strip-components=1 docker/docker; \
+    install -m 0755 /tmp/compose /client/plugins/docker-compose; \
+    install -m 0755 /tmp/buildx /client/plugins/docker-buildx; \
+    rm /tmp/docker.tgz /tmp/compose /tmp/buildx
 
 FROM ${DEBIAN} AS rootfs
 RUN mkdir -p /etc/initramfs-tools/conf.d \
@@ -42,11 +61,12 @@ RUN chmod 0755 /usr/local/sbin/sb-guest-start \
 FROM ${DEBIAN} AS pack
 RUN apt-get update && apt-get install -y --no-install-recommends e2fsprogs tar && rm -rf /var/lib/apt/lists/*
 COPY --from=rootfs / /rootfs
+COPY --from=docker /client /img/client
 RUN mkdir -p /out /img && cp -L /rootfs/vmlinuz /img/vmlinuz && cp -L /rootfs/initrd.img /img/initrd.img \
  && rm -rf /rootfs/boot/* /rootfs/vmlinuz* /rootfs/initrd.img* /rootfs/.dockerenv \
  && mkfs.ext4 -q -L sbroot -U 0b5b0a5e-0000-4000-8000-000000000001 \
       -E hash_seed=0b5b0a5e-0000-4000-8000-000000000002,root_owner=0:0 -d /rootfs /img/root.img 2G \
- && tar -S -cf /out/guest.tar -C /img vmlinuz initrd.img root.img
+ && tar -S -cf /out/guest.tar -C /img vmlinuz initrd.img root.img client
 
 FROM scratch
 COPY --from=pack /out/guest.tar /guest.tar

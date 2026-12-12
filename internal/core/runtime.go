@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"log"
 	"net"
 	"net/http"
@@ -278,6 +279,13 @@ func (e *Engine) runtimeOn(threadID, machine string) (*threadRT, error) {
 				log.Printf("socket %s: %v", path, err)
 			}
 		}()
+	}
+	if t, err := e.st.Thread(threadID); err == nil && e.vms != nil && !leanChat(t) && !isConsult(t) { // Docker for agents (resources.go)
+		if p, err := e.st.Project(t.ProjectID); err == nil && dockerOn(p) {
+			if err := e.vms.Attach(threadID, p.ID, dir, filepath.Join(e.threadDir(threadID), "work"), chatvm.Owner(owner)); err != nil {
+				log.Printf("chat %s: docker.sock: %v", threadID, err)
+			}
+		}
 	}
 	e.rts[threadID] = rt
 	e.goBG(e.machinesChanged) // its machine's load
@@ -589,6 +597,9 @@ type ChatSpec struct {
 	Policy       NetPolicy         `json:"policy"`
 	// Fresh: the chat moved here; any workspace and home left from an earlier stay are stale
 	Fresh bool `json:"fresh,omitempty"`
+	// Docker: its agents may run Docker (Docker for agents, internal/chatvm): the machine
+	// serves docker.sock and mounts the Docker command (an older control plane sends none)
+	Docker bool `json:"docker,omitempty"`
 	// Lean: a project's orchestrator: no repositories, no checkout (leanChat)
 	Lean bool `json:"lean,omitempty"`
 	// Only: the chat sees just Repos (an automation's choice), and only their upstream copies
@@ -623,6 +634,7 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 	if lean {
 		spec.Image.Bootstrap, spec.Lean = "", true
 	}
+	spec.Docker = dockerOn(p) && !lean && !isConsult(t) // (the machine checks what it can run)
 	secs, _ := e.st.Secrets(p.ID)
 	if !lean { // (first: the project's own variables override them)
 		spec.Env = append(spec.Env, cacheEnv()...)
@@ -696,6 +708,7 @@ type ChatPaths struct {
 	Container                                                                string // the container's name (chatContainerName; "": sb-<thread>)
 	Cache                                                                    string // the project's package caches (caches.go; "": none)
 	Owner                                                                    Owner  // who the chat runs as (projectOwner: chatuser.go; unset: this process's user)
+	Docker                                                                   string // the Docker command's folder (chatvm's pub, mounted at /sb/docker; "": Docker is off)
 }
 
 // owner is who the chat runs as: Owner, or this process's user when it isn't set (a zero
@@ -760,6 +773,10 @@ func containerArgs(spec *ChatSpec, paths ChatPaths, host, image string, uid, gid
 		"-v", paths.Sock + ":/sb/sock:ro", // (sockets connect read-only; nothing in there is the agent's to write: the host's runtime tmpfs)
 		"-v", paths.Runner + ":/sb/runner:ro",
 		"-v", paths.Memory + ":/sb/memory:ro"}
+	if paths.Docker != "" { // Docker for agents: the command, and the chat's Docker at /sb/sock/docker.sock (internal/chatvm)
+		args = append(args, "-v", paths.Docker+":/sb/docker:ro", "-e", "DOCKER_HOST=unix:///sb/sock/docker.sock",
+			"-e", "DOCKER_CONFIG=/sb/docker/config")
+	}
 	if paths.Skills != "" { // (the folder, not each skill: a skill added later shows up in running chats)
 		if err := os.MkdirAll(paths.Skills, 0o755); err == nil {
 			args = append(args, "-v", paths.Skills+":/sb/skills:ro")
@@ -1125,6 +1142,9 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 	}
 	paths.Cleaner = e.images.BaseTag()
 	paths.Owner = projectOwner(e.reposDir(p.ID))
+	if e.vms != nil && dockerOn(p) && !spec.Lean {
+		paths.Docker = e.vms.PubDir()
+	}
 	if paths.Identity, err = HostIdentity(e.cfg.DataDir); err != nil {
 		return err
 	}
@@ -1217,6 +1237,11 @@ func (e *Engine) StopContainer(threadID string) {
 		_ = e.command(nil, rt.machine, "stop", map[string]string{"thread_id": threadID})
 	} else {
 		_ = removeChatContainer(context.Background(), threadID, e.hostLabel(), filepath.Join(e.threadDir(threadID), "work"))
+		if e.vms != nil { // its Docker stops with it, its disk kept (resources.go)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			e.vms.Detach(ctx, threadID, chatvm.ByChat)
+			cancel()
+		}
 	}
 	e.dropRuntime(threadID)
 	_ = e.st.RequeueMail(threadID)

@@ -631,6 +631,7 @@ func (e *Engine) reapMachines() {
 			_ = e.st.SetSetting("remove_machine:"+m.ID, "")
 			e.machineConns.Delete(m.ID)
 			e.forgetMachine(m.ID)
+			e.machineGoneResources(m.ID) // (its uninstall stops its VMs and removes their disks)
 			log.Printf("machine %s (%s) removed from the pool", m.ID, m.Name)
 			e.machinesChanged()
 		}

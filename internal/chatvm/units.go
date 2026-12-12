@@ -53,17 +53,18 @@ func (u systemdUnits) Start(ctx context.Context, name string, s UnitSpec) error 
 		// QEMU and virtiofsd as the chat's user, in a sandbox: no network (the VM has none;
 		// vsock isn't a network namespace's), a read-only system, only the KVM and vsock
 		// devices, and the folders it needs bound in at fixed paths (the data folder itself
-		// stays out of reach). virtiofsd maps the guest's users with newuidmap, which is
-		// setuid: the unit keeps CAP_SETUID and CAP_SETGID in its bounding set for it, and
-		// nothing else.
+		// stays out of reach). Measured on Debian 13 (systemd 257): virtiofsd maps the guest's
+		// users with newuidmap (setuid root) and then needs its user namespace's capabilities,
+		// so the unit can't narrow the capability bounding set, nor set ProtectKernelTunables,
+		// ProtectKernelLogs, ProtectHostname or RestrictSUIDSGID (each breaks the mapping).
+		// QEMU denies itself new privileges (-sandbox elevateprivileges=deny) and virtiofsd
+		// runs under its own seccomp filter.
 		args = append(args, "-p", "User="+s.User, "-p", "Group="+s.Group,
 			"-p", "PrivateNetwork=yes", "-p", "PrivateTmp=yes", "-p", "PrivateIPC=yes",
-			"-p", "ProtectSystem=strict", "-p", "ProtectHome=yes", "-p", "ProtectKernelTunables=yes",
-			"-p", "ProtectKernelModules=yes", "-p", "ProtectKernelLogs=yes", "-p", "ProtectControlGroups=yes",
-			"-p", "ProtectClock=yes", "-p", "ProtectHostname=yes", "-p", "LockPersonality=yes",
-			"-p", "RestrictRealtime=yes", "-p", "RestrictSUIDSGID=yes", "-p", "RemoveIPC=yes",
+			"-p", "ProtectSystem=strict", "-p", "ProtectHome=yes", "-p", "ProtectControlGroups=yes",
+			"-p", "ProtectKernelModules=yes", "-p", "ProtectClock=yes", "-p", "ProtectProc=invisible",
+			"-p", "LockPersonality=yes", "-p", "RestrictRealtime=yes", "-p", "RemoveIPC=yes",
 			"-p", "RestrictAddressFamilies=AF_UNIX AF_VSOCK",
-			"-p", "CapabilityBoundingSet=CAP_SETUID CAP_SETGID",
 			"-p", "DevicePolicy=closed", "-p", "DeviceAllow=/dev/kvm rw", "-p", "DeviceAllow=/dev/vhost-vsock rw",
 			"-p", "UMask=0077")
 		if len(s.Groups) > 0 {

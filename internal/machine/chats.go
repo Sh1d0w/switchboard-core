@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"io"
 	"log"
 	"net"
@@ -28,7 +29,8 @@ type chat struct {
 	saved    savedChat
 	mu       sync.Mutex // guards saved.Policy
 	servers  []*http.Server
-	starting bool // its container is being started (guarded by Agent.mu)
+	starting bool         // its container is being started (guarded by Agent.mu)
+	egress   http.Handler // its egress proxy (its Docker's VM goes out through it too: resources.go)
 }
 
 // savedChat is kept (on the tmpfs run dir) while a chat runs, so its sockets come back when
@@ -39,6 +41,7 @@ type savedChat struct {
 	Branch    string         `json:"branch"`
 	Repos     []string       `json:"repos"`
 	Policy    core.NetPolicy `json:"policy"`
+	Docker    bool           `json:"docker,omitempty"` // Docker for agents (resources.go)
 }
 
 // skillsDir is this machine's copy of a project's skills, mounted at /sb/skills in its chats.
@@ -140,11 +143,15 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 	}
 	paths := a.paths(spec.ThreadID, spec.ProjectID)
 	paths.Owner = owner
+	docker := spec.Docker && a.vms != nil
+	if docker {
+		paths.Docker = a.vms.PubDir()
+	}
 	if err := core.WriteChatFiles(spec, paths); err != nil {
 		return nil, err
 	}
 	defer os.Remove(paths.EnvFile)
-	saved := savedChat{ThreadID: spec.ThreadID, ProjectID: spec.ProjectID, Branch: spec.Branch, Repos: spec.Repos, Policy: spec.Policy}
+	saved := savedChat{ThreadID: spec.ThreadID, ProjectID: spec.ProjectID, Branch: spec.Branch, Repos: spec.Repos, Policy: spec.Policy, Docker: docker}
 	if err := a.serve(saved, true); err != nil {
 		return nil, err
 	}
@@ -195,6 +202,11 @@ func (a *Agent) stop(threadID string) {
 		for _, s := range ch.servers {
 			s.Close()
 		}
+	}
+	if a.vms != nil { // its Docker stops with it, its disk kept
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		a.vms.Detach(ctx, threadID, chatvm.ByChat)
+		cancel()
 	}
 	_ = os.RemoveAll(p.Sock)
 	_ = os.RemoveAll(p.Secrets)
@@ -299,6 +311,7 @@ func (a *Agent) serve(s savedChat, starting bool) error {
 		defer cancel()
 		_, _, _ = a.post(ctx, "/machine/v1/t/"+s.ThreadID+"/egress", map[string]string{"host": host, "reason": reason}, nil)
 	})
+	ch.egress = egress
 	for name, h := range map[string]http.Handler{"gw.sock": gw, "ctl.sock": a.ctl(s), "egress.sock": egress} {
 		path := filepath.Join(dir, name)
 		_ = os.Remove(path)
@@ -324,6 +337,11 @@ func (a *Agent) serve(s savedChat, starting bool) error {
 	a.mu.Lock()
 	a.chats[s.ThreadID] = ch
 	a.mu.Unlock()
+	if s.Docker && a.vms != nil { // its Docker's socket (resources.go)
+		if err := a.vms.Attach(s.ThreadID, s.ProjectID, dir, a.paths(s.ThreadID, s.ProjectID).Work, chatvm.Owner(owner)); err != nil {
+			log.Printf("chat %s: docker.sock: %v", s.ThreadID, err)
+		}
+	}
 	return nil
 }
 

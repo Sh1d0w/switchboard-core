@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"io"
 	"log"
 	"net/http"
@@ -125,7 +126,32 @@ func (e *Engine) MachineAPI() http.Handler {
 		}
 		e.machineGC(m.ID) // drop what was deleted or finished while it was away
 		e.machinesChanged()
+		if e.ResourceSettings().DockerKeep { // "New machines set it up" (resources.go: a no-op where it's there)
+			id := m.ID
+			e.goBG(func() {
+				time.Sleep(5 * time.Second) // (after its first report: it says what it can run)
+				if c := e.capabilityOf(id); c.Docker != nil && c.Docker.Tier == chatvm.TierVM && e.machineOnline(id) {
+					_ = e.prepareOn(id, KindDocker)
+				}
+			})
+		}
 		writeJSON(w, 200, map[string]any{"machine_id": m.ID, "name": m.Name})
+	}))
+
+	// What the machine's chats hold beside their containers (resources.go): every resource,
+	// its shared items and what it can run, on each change and every minute.
+	mux.HandleFunc("POST /machine/v1/resources", auth(func(w http.ResponseWriter, r *http.Request, m *store.Machine) {
+		var rep MachineResourceReport
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&rep); err != nil {
+			http.Error(w, "bad report", http.StatusBadRequest)
+			return
+		}
+		if len(rep.Resources) > 5000 || len(rep.Shared) > 100 || len(rep.Notes) > 100 || len(rep.Gone) > 5000 || len(rep.Failed) > 10 {
+			http.Error(w, "report too large", http.StatusBadRequest)
+			return
+		}
+		e.machineResourceReport(m, rep)
+		w.WriteHeader(http.StatusNoContent)
 	}))
 
 	// The machine's long poll: it reports what runs there and gets its commands.

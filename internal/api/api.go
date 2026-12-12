@@ -429,6 +429,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		for i := range ts {
 			ts[i].Pending = pending[ts[i].ID]
 			ts[i].ModelWait = a.e.ModelWaitOf(ts[i].ID)
+			ts[i].Resources = a.e.ResourceSummary(ts[i].ID)
 		}
 		writeJSON(w, 200, nonNil(ts))
 		return nil
@@ -551,6 +552,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		for i := range ts {
 			ts[i].Pending, ts[i].Queued = pending[ts[i].ID], queued[ts[i].ID]
 			ts[i].ModelWait = a.e.ModelWaitOf(ts[i].ID)
+			ts[i].Resources = a.e.ResourceSummary(ts[i].ID)
 		}
 		writeJSON(w, 200, nonNil(ts))
 		return nil
@@ -614,6 +616,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			t.Pending = n
 		}
 		t.ModelWait = a.e.ModelWaitOf(t.ID)
+		t.Resources = a.e.ResourceSummary(t.ID)
 		resp := map[string]any{"thread": t, "todos": todos}
 		if c := a.e.RunningCommandOf(t.ID); c != nil { // the shell command its agent runs (runcmd.go)
 			resp["command"] = c
@@ -1148,6 +1151,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	root := http.NewServeMux()
 	a.connectRoutes(root)
 	a.machineRoutes(h, root)
+	a.resourceRoutes(h)
 	a.skillRoutes(h)
 	a.mcpRoutes(h) // connected tools (mcp.go)
 	root.Handle("/", a.guard(gzipJSON(mux)))
@@ -1323,6 +1327,8 @@ type projectReq struct {
 	DefaultEffort *string `json:"default_effort"`
 	// the model agents start on when none is named; "" the model of the chat that starts them
 	DefaultAgentModel *string `json:"default_agent_model"`
+	// Docker for agents: "on" (the default) or "off"
+	Docker *string `json:"docker"`
 }
 
 func (req projectReq) apply(p *store.Project, st *store.Store) error {
@@ -1384,6 +1390,16 @@ func (req projectReq) apply(p *store.Project, st *store.Store) error {
 			}
 		}
 		p.FallbackModel = *req.FallbackModel
+	}
+	if req.Docker != nil {
+		switch v := strings.TrimSpace(*req.Docker); v {
+		case "on", "":
+			p.Docker = ""
+		case "off":
+			p.Docker = "off"
+		default:
+			return fmt.Errorf("docker: on or off, not %q", v)
+		}
 	}
 	if req.DefaultAgentModel != nil {
 		v := strings.TrimSpace(*req.DefaultAgentModel)

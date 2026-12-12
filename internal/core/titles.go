@@ -250,5 +250,8 @@ func (e *Engine) SetArchived(threadID string, archived bool) error {
 	}
 	t.Archived, t.Disk, t.DoneBy = archived, "", ""
 	e.Emit(t.ProjectID, t.ID, "thread", t, false)
+	if archived { // its Docker stops at once; its disk goes with its workspace (resources.go)
+		e.goBG(func() { e.stopChatResources(t.ID, ByChat) })
+	}
 	return nil
 }

@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"log"
 	"net/url"
 	"os"
@@ -38,6 +39,12 @@ type Config struct {
 }
 
 type Engine struct {
+	// vms: this server's own chats' Docker VMs (resources.go; nil when it couldn't start), res
+	// what each machine reported of its chats' resources, prepFails the preparations that
+	// failed in a row per machine (a notice at three)
+	vms         *chatvm.Manager
+	res         resBook
+	prepFails   sync.Map
 	reconcileMu sync.Mutex // one reconcileRuns pass at a time (automations.go)
 	// repoFlagged: repositories a chat's start refused for what their host resolved to
 	// (project id + "\x00" + repo name → message), shown in project settings (repopolicy.go)
@@ -206,6 +213,7 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	if err := e.ensureLocalMachine(); err != nil {
 		return nil, err
 	}
+	e.startVMs() // (Docker for agents: resources.go; RunResources runs it)
 	var err error
 	if e.instance, err = instanceID(cfg.DataDir); err != nil {
 		return nil, err
@@ -320,6 +328,19 @@ func (e *Engine) Emit(projectID, threadID, typ string, payload any, ephemeral bo
 }
 
 func (e *Engine) newEvent(projectID, threadID, typ string, payload any, ephemeral bool) *store.Event {
+	if typ == "thread" { // its resources that run, as GET /threads has them (resources.go)
+		switch t := payload.(type) {
+		case *store.Thread:
+			if t != nil {
+				c := *t
+				c.Resources = e.ResourceSummary(t.ID)
+				payload = &c
+			}
+		case store.Thread:
+			t.Resources = e.ResourceSummary(t.ID)
+			payload = t
+		}
+	}
 	var raw json.RawMessage
 	switch p := payload.(type) {
 	case json.RawMessage:

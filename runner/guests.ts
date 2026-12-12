@@ -32,10 +32,17 @@ export const guestFlush = (id: string) => path.join(os.tmpdir(), `sb-runner-flus
 
 const BIN = path.join(path.dirname(new URL(import.meta.url).pathname), "bin");
 
+// Docker for agents: the docker command, mounted when the project has it on (Switchboard's
+// internal/chatvm): after the image's own, so a project's image may bring its own.
+const DOCKER_BIN = "/sb/docker/bin";
+
 // The PATH every agent process runs with: the runner's git first (bin/git: one writer at a
-// time, and a consult agent's git refuses what would stage, commit or move the checkout).
-export function agentPath(p = process.env.PATH ?? ""): string {
-  return p.split(":").includes(BIN) ? p : `${BIN}:${p}`;
+// time, and a consult agent's git refuses what would stage, commit or move the checkout),
+// and Docker for agents' command last when it's there.
+export function agentPath(p = process.env.PATH ?? "", docker = fs.existsSync(DOCKER_BIN)): string {
+  let out = p.split(":").includes(BIN) ? p : `${BIN}:${p}`;
+  if (docker && !out.split(":").includes(DOCKER_BIN)) out = `${out}:${DOCKER_BIN}`;
+  return out;
 }
 
 // gitGuard: a consult's git guard (bin/git writes it: its system config, which refuses ref

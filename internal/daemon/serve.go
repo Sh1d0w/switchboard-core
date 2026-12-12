@@ -135,6 +135,7 @@ func Serve(args []string) error {
 	eng.Restore()
 	go eng.StartWebSearch() // the built-in SearXNG, when it's in use
 	go eng.Reconcile(ctx, *idle)
+	go eng.RunResources(ctx) // Docker for agents: this server's chats' VMs
 	go eng.RunAutomations(ctx)
 	go eng.RunMemoryTidies(ctx)
 	go eng.RunMcpKeepAlive(ctx) // connected tools' sign-ins, renewed weekly

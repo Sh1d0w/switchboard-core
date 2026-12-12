@@ -37,8 +37,8 @@ type Seed struct {
 var exeSum struct {
 	sync.Mutex
 	path, sum string
-	size     int64
-	mtime    int64
+	size      int64
+	mtime     int64
 }
 
 // programSum is the sha256 of the program at path (cached while its size and time stay).

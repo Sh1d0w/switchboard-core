@@ -1,0 +1,474 @@
+package chatvm
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/images"
+)
+
+// The guest image: built on each machine from images/vm (Docker's build, as the base image
+// is), once per change of that folder. <Dir>/images/<ImageID>/ holds vmlinuz, initrd.img,
+// root.img (a sparse 2 GB ext4) and client/ (the Docker command and its compose and buildx
+// plugins, for the chats); .complete marks a finished one.
+
+// ImageID names this build's guest image: its definition's files and the CPU.
+var ImageID = func() string {
+	h := sha256.New()
+	h.Write([]byte(runtime.GOARCH + "\x00"))
+	var names []string
+	_ = fs.WalkDir(images.VM, ".", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			names = append(names, p)
+		}
+		return nil
+	})
+	sort.Strings(names)
+	for _, n := range names {
+		b, _ := fs.ReadFile(images.VM, n)
+		h.Write([]byte(n + "\x00"))
+		h.Write(b)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
+}()
+
+func (m *Manager) imageDir() string { return filepath.Join(m.cfg.Dir, "images", ImageID) }
+
+// image is the guest image's folder, "" while it isn't built.
+func (m *Manager) image() (string, error) {
+	d := m.imageDir()
+	if _, err := os.Stat(filepath.Join(d, ".complete")); err == nil {
+		return d, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return "", nil
+}
+
+// ImageReady: this machine has the guest image.
+func (m *Manager) ImageReady() bool {
+	d, _ := m.image()
+	return d != ""
+}
+
+// ImageSize is what the guest image takes here (0: not built).
+func (m *Manager) ImageSize() int64 {
+	d, _ := m.image()
+	if d == "" {
+		return 0
+	}
+	var n int64
+	_ = filepath.WalkDir(d, func(p string, e fs.DirEntry, err error) error {
+		if err == nil && !e.IsDir() {
+			n += allocated(p)
+		}
+		return nil
+	})
+	return n
+}
+
+type prepJob struct {
+	done chan struct{}
+	err  error
+	mu   sync.Mutex
+	text string
+	n    int64
+	at   time.Time
+}
+
+func (j *prepJob) progress() Progress {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return Progress{Step: "image", Text: j.text, Done: j.n, Unit: "steps"}
+}
+
+// Prepare builds the guest image if it's missing (one build at a time; callers share it),
+// and waits for it.
+func (m *Manager) Prepare(ctx context.Context) error {
+	if m.ImageReady() {
+		return nil
+	}
+	if c := m.Capability(); c.Tier != TierVM {
+		return errors.New(c.Reason)
+	}
+	j := m.prepare()
+	select {
+	case <-j.done:
+		return j.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Preparing is the build in progress (nil: none).
+func (m *Manager) Preparing() *Progress {
+	m.mu.Lock()
+	j := m.prep
+	m.mu.Unlock()
+	if j == nil {
+		return nil
+	}
+	select {
+	case <-j.done:
+		return nil
+	default:
+	}
+	p := j.progress()
+	return &p
+}
+
+func (m *Manager) prepare() *prepJob {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.prep != nil {
+		select {
+		case <-m.prep.done:
+			if m.prep.err == nil {
+				return m.prep
+			}
+		default:
+			return m.prep
+		}
+	}
+	j := &prepJob{done: make(chan struct{}), text: "Building the VM image on " + m.machine(), at: time.Now()}
+	m.prep = j
+	go func() {
+		j.err = m.build(context.Background(), j)
+		close(j.done)
+	}()
+	return j
+}
+
+// build builds the guest image into its folder.
+func (m *Manager) build(ctx context.Context, j *prepJob) error {
+	if m.cfg.Build == nil {
+		return errors.New("this machine can't build images")
+	}
+	if d, _ := m.image(); d != "" {
+		return nil
+	}
+	root := filepath.Join(m.cfg.Dir, "images")
+	tmp, err := os.MkdirTemp(root, ".build-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	ctxDir, out, img := filepath.Join(tmp, "context"), filepath.Join(tmp, "out"), filepath.Join(tmp, "image")
+	if err := copyFS(images.VM, "vm", ctxDir); err != nil {
+		return err
+	}
+	for _, d := range []string{out, img} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+	}
+	steps := 0
+	err = m.cfg.Build(ctx, ctxDir, out, func(line string) {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		if strings.HasPrefix(line, "#") && strings.Contains(line, " DONE ") {
+			steps++
+			j.n = int64(steps)
+		}
+		j.text = fmt.Sprintf("Building the VM image on %s (%d steps done)", m.machine(), steps)
+	})
+	if err != nil {
+		return err
+	}
+	// (GNU tar keeps root.img sparse: it is stored that way)
+	cmd := exec.CommandContext(ctx, "tar", "-xSf", filepath.Join(out, "guest.tar"), "-C", img)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("unpacking the VM image: %v: %s", err, strings.TrimSpace(string(b)))
+	}
+	for _, f := range []string{"vmlinuz", "initrd.img", "root.img", "client/docker"} {
+		if _, err := os.Stat(filepath.Join(img, f)); err != nil {
+			return fmt.Errorf("the VM image lacks %s", f)
+		}
+	}
+	// readable by the chats' user (the VM's unit reads it; the folders above are ours)
+	if err := filepath.WalkDir(img, func(p string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		mode := os.FileMode(0o644)
+		if e.IsDir() || strings.Contains(p, "/client/") {
+			mode = 0o755
+		}
+		return os.Chmod(p, mode)
+	}); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(img, ".complete"), nil, 0o644); err != nil {
+		return err
+	}
+	final := m.imageDir()
+	_ = os.RemoveAll(final)
+	if err := os.Rename(img, final); err != nil {
+		return err
+	}
+	if err := m.publishClient(final); err != nil {
+		return err
+	}
+	m.pruneImages()
+	return nil
+}
+
+// pruneImages removes other versions' guest images no VM runs from.
+func (m *Manager) pruneImages() {
+	ents, _ := os.ReadDir(filepath.Join(m.cfg.Dir, "images"))
+	for _, e := range ents {
+		if e.Name() == ImageID || strings.HasPrefix(e.Name(), ".build-") {
+			continue
+		}
+		if m.anyRunning() {
+			return // (a VM may be reading an older one: the next build or Sweep takes it)
+		}
+		_ = os.RemoveAll(filepath.Join(m.cfg.Dir, "images", e.Name()))
+	}
+}
+
+func (m *Manager) anyRunning() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, v := range m.vms {
+		if v.state != Stopped && v.state != Failed {
+			return true
+		}
+	}
+	return false
+}
+
+// RemoveImage removes the guest image (refused while a VM runs).
+func (m *Manager) RemoveImage() error {
+	if m.anyRunning() {
+		return ErrRunning
+	}
+	_ = os.RemoveAll(filepath.Join(m.PubDir(), "clients", ImageID))
+	_ = os.Remove(filepath.Join(m.PubDir(), "cli"))
+	return os.RemoveAll(m.imageDir())
+}
+
+func copyFS(src fs.FS, sub, dst string) error {
+	return fs.WalkDir(src, sub, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(sub, p)
+		out := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(out, 0o755)
+		}
+		b, err := fs.ReadFile(src, p)
+		if err != nil {
+			return err
+		}
+		mode := os.FileMode(0o644)
+		if strings.HasSuffix(p, "-start") {
+			mode = 0o755
+		}
+		return os.WriteFile(out, b, mode)
+	})
+}
+
+// ---------- what the chats mount: /sb/docker ----------
+
+// The shims: `docker` and `docker-compose` in a chat run the real Docker command once this
+// machine has it; before that, they ask Switchboard (the chat's docker.sock) to get Docker
+// ready, print its steps, and go on. Node is in every chat's image (the runner's).
+const dockerShim = `#!/bin/sh
+# Docker for agents (Switchboard): the chat's Docker runs in a small VM of its own, started
+# by the first call. This runs the Docker command once it is there.
+cli=/sb/docker/cli/docker
+if [ ! -x "$cli" ] || [ ! -S /sb/sock/docker.sock ]; then
+  /sb/docker/bin/sb-docker-ready || exit 1
+fi
+exec "$cli" "$@"
+`
+
+const composeShim = `#!/bin/sh
+exec /sb/docker/bin/docker compose "$@"
+`
+
+const readyShim = `#!/usr/bin/env node
+// Asks Switchboard to get this chat's Docker ready (its first call on this machine
+// builds the VM's image: minutes, once), printing the steps; exits 0 once it is.
+const http = require("http");
+const fs = require("fs");
+if (!fs.existsSync("/sb/sock/docker.sock")) {
+  console.error("Docker for agents is off for this project (or this chat started before it was turned on).");
+  process.exit(1);
+}
+const req = http.get({ socketPath: "/sb/sock/docker.sock", path: "/_switchboard/prepare" }, (res) => {
+  let buf = "", ok = false;
+  res.setEncoding("utf8");
+  res.on("data", (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      if (line === "ready") ok = true;
+      else if (line.startsWith("failed: ") || line.startsWith("waiting: ")) console.error(line.replace(/^\w+: /, ""));
+      else if (line) console.error(line);
+    }
+  });
+  res.on("end", () => process.exit(ok ? 0 : 1));
+});
+req.on("error", (e) => { console.error("Docker for agents: " + e.message); process.exit(1); });
+`
+
+// writePub writes the shims (each start of the manager: they belong to this build) and
+// points cli at the guest image's client when there is one.
+func (m *Manager) writePub() error {
+	bin := filepath.Join(m.PubDir(), "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		return err
+	}
+	_ = os.Chmod(m.PubDir(), 0o755)
+	for name, body := range map[string]string{"docker": dockerShim, "docker-compose": composeShim, "sb-docker-ready": readyShim} {
+		if err := writeAtomic(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			return err
+		}
+	}
+	cfg := filepath.Join(m.PubDir(), "config")
+	if err := os.MkdirAll(cfg, 0o755); err != nil {
+		return err
+	}
+	if err := writeAtomic(filepath.Join(cfg, "config.json"), []byte(clientConfig), 0o644); err != nil {
+		return err
+	}
+	if d, _ := m.image(); d != "" {
+		return m.publishClient(d)
+	}
+	return nil
+}
+
+// clientConfig is the Docker command's configuration in the chats: the containers it creates
+// and builds it runs get the VM's proxy (their only way out), and the compose and buildx
+// plugins are found.
+const clientConfig = `{
+  "proxies": {"default": {"httpProxy": "http://198.18.0.1:3128", "httpsProxy": "http://198.18.0.1:3128", "noProxy": "localhost,127.0.0.0/8,::1"}},
+  "cliPluginsExtraDirs": ["/sb/docker/cli/plugins"]
+}
+`
+
+// publishClient copies the image's client into pub/clients/<id> and points pub/cli at it
+// (a link swapped at once: running chats see the new one).
+func (m *Manager) publishClient(img string) error {
+	dst := filepath.Join(m.PubDir(), "clients", ImageID)
+	if _, err := os.Stat(filepath.Join(dst, ".complete")); err != nil {
+		tmp := dst + ".new"
+		_ = os.RemoveAll(tmp)
+		if err := copyDir(filepath.Join(img, "client"), tmp); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(tmp, ".complete"), nil, 0o644); err != nil {
+			return err
+		}
+		_ = os.RemoveAll(dst)
+		if err := os.Rename(tmp, dst); err != nil {
+			return err
+		}
+	}
+	link := filepath.Join(m.PubDir(), "cli")
+	tmpLink := link + ".new"
+	_ = os.Remove(tmpLink)
+	if err := os.Symlink(filepath.Join("clients", ImageID), tmpLink); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpLink, link); err != nil {
+		return err
+	}
+	ents, _ := os.ReadDir(filepath.Join(m.PubDir(), "clients"))
+	for _, e := range ents {
+		if e.Name() != ImageID {
+			_ = os.RemoveAll(filepath.Join(m.PubDir(), "clients", e.Name()))
+		}
+	}
+	return nil
+}
+
+func copyDir(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		out := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(out, 0o755)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		in, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(f, in); err != nil {
+			f.Close()
+			return err
+		}
+		return f.Close()
+	})
+}
+
+func writeAtomic(path string, b []byte, mode os.FileMode) error {
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, b, mode); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// DockerBuild is Config.Build on this machine's Docker: `docker build --output` of the
+// guest image's definition, its plain progress lines to progress.
+func DockerBuild(ctx context.Context, contextDir, out string, progress func(string)) error {
+	cmd := exec.CommandContext(ctx, "docker", "build", "--progress=plain", "--output", "type=local,dest="+out, contextDir)
+	cmd.Env = append(os.Environ(), "DOCKER_BUILDKIT=1")
+	pr, pw := io.Pipe()
+	cmd.Stdout, cmd.Stderr = pw, pw
+	var tail []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sc := bufio.NewScanner(pr)
+		sc.Buffer(make([]byte, 64<<10), 1<<20)
+		for sc.Scan() {
+			l := sc.Text()
+			progress(l)
+			tail = append(tail, l)
+			if len(tail) > 15 {
+				tail = tail[1:]
+			}
+		}
+	}()
+	err := cmd.Run()
+	pw.Close()
+	<-done
+	if err != nil {
+		return fmt.Errorf("%v: %s", err, strings.Join(tail, "\n"))
+	}
+	return nil
+}

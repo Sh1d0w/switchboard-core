@@ -1,0 +1,1004 @@
+package core
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
+)
+
+// Chat resources (docs/site/concepts/resources.md): what a chat holds on its machine beside
+// its container, today its Docker (Docker for agents: a small VM of its own, internal/chatvm).
+// The machine that runs them is their source of truth: this server's own chats' from its
+// manager (e.vms), a machine's from its reports (/machine/v1/resources), kept here per
+// machine. The apps read them through the lists below and follow them with events:
+// resource (the whole object, on each change and every 10 s while one runs), resource_gone
+// (its disk went), resource_shared (a machine-wide item: the VM image), and the stored
+// resource_note (the transcript's system lines).
+
+const KindDocker = "docker"
+
+// resBook is what each machine reported last.
+type resBook struct {
+	mu sync.Mutex
+	m  map[string]*machineRes
+}
+
+type machineRes struct {
+	res    map[string]Resource // by id
+	shared []SharedItem
+	cap    Capability
+	at     time.Time
+}
+
+func (b *resBook) get(machineID string) *machineRes {
+	if b.m == nil {
+		b.m = map[string]*machineRes{}
+	}
+	r := b.m[machineID]
+	if r == nil {
+		r = &machineRes{res: map[string]Resource{}}
+		b.m[machineID] = r
+	}
+	return r
+}
+
+// ResourceID is a resource's id: its chat and kind.
+func ResourceID(thread, kind string) string { return thread + "/" + kind }
+
+// ---------- this server's own VMs ----------
+
+// startVMs makes the manager of this server's own chats' VMs (Run starts it).
+func (e *Engine) startVMs() {
+	exe, err := os.Executable()
+	if err != nil {
+		log.Printf("docker for agents: %v", err)
+		return
+	}
+	cfg := chatvm.Config{
+		Dir: filepath.Join(e.cfg.DataDir, "vm"), Program: exe, Machine: e.localMachineName(),
+		Egress: func(t string) http.Handler {
+			if e.liveRuntime(t) == nil {
+				return nil
+			}
+			return e.egressFor(t)
+		},
+		Changed: func(s chatvm.Status) {
+			e.resourceChanged(store.LocalMachine, e.vmResource(store.LocalMachine, e.localMachineName(), s))
+		},
+		Gone:  func(t string) { e.resourceGone(store.LocalMachine, ResourceID(t, KindDocker)) },
+		Note:  e.resourceNote,
+		Build: chatvm.DockerBuild,
+	}
+	if os.Geteuid() == 0 {
+		cfg.User, cfg.Group = ChatUserName, ChatUserName
+		cfg.SubUID, cfg.SubGID = chatvm.EnsureSubIDs(ChatUserName)
+	}
+	m, err := chatvm.New(cfg)
+	if err != nil {
+		log.Printf("docker for agents: %v", err)
+		return
+	}
+	e.vms = m
+}
+
+func (e *Engine) localMachineName() string {
+	if m, err := e.st.Machine(store.LocalMachine); err == nil && m.Name != "" {
+		return m.Name
+	}
+	return "this server"
+}
+
+// dockerOn: the project lets its agents run Docker.
+func dockerOn(p *store.Project) bool { return p == nil || p.Docker != "off" }
+
+// RunResources runs this server's VMs (their egress, the idle rule, adopting those a
+// restart left running) and, every 10 minutes, the capability probe and the sweep of VMs of
+// chats that are gone. It returns when ctx ends.
+func (e *Engine) RunResources(ctx context.Context) {
+	if e.vms == nil {
+		return
+	}
+	go e.vms.Run(ctx)
+	e.capabilityChanged(store.LocalMachine, toCapability(e.vms.Recheck()))
+	tick := time.NewTicker(10 * time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		e.capabilityChanged(store.LocalMachine, toCapability(e.vms.Recheck()))
+		e.sweepVMs(ctx)
+	}
+}
+
+// sweepVMs frees the VMs of this server's chats that are gone or freed (a chat's disk
+// follows its workspace: reclaim and delete free it too; this catches what a crash left).
+func (e *Engine) sweepVMs(ctx context.Context) {
+	if e.vms == nil {
+		return
+	}
+	freed := e.vms.Sweep(ctx, func(t string) bool {
+		th, err := e.st.Thread(t)
+		if err != nil {
+			return !errors.Is(err, store.ErrNotFound) // (a read error: kept, asked again next time)
+		}
+		return e.liveRuntime(t) != nil || (th.Disk != diskFreed && !th.Archived) || (th.Archived && !finished(th))
+	})
+	if len(freed) > 0 {
+		log.Printf("docker for agents: freed the disks of %d chats that are gone", len(freed))
+	}
+}
+
+func toCapability(c chatvm.Capability) Capability {
+	return Capability{Docker: &DockerCapability{Tier: c.Tier, Reason: c.Reason, Fix: c.Fix}}
+}
+
+// vmResource is a VM's status as a resource of the chat on machineID.
+func (e *Engine) vmResource(machineID, machineName string, s chatvm.Status) Resource {
+	return VMResource(machineID, machineName, s)
+}
+
+// VMResource is a VM's status as a resource (machines report them so).
+func VMResource(machineID, machineName string, s chatvm.Status) Resource {
+	r := Resource{ID: ResourceID(s.Thread, KindDocker), Kind: KindDocker, ThreadID: s.Thread, ProjectID: s.Project,
+		MachineID: machineID, Machine: machineName, State: s.State, Reason: s.Reason, By: s.By,
+		StartedAt: ms(s.StartedAt), LastUsedAt: ms(s.LastUsed), StoppedAt: ms(s.StoppedAt), CPUs: s.CPUs,
+		Disk:   ResDisk{Own: s.DiskOwn},
+		Detail: &DockerDetail{Tier: chatvm.TierVM, Containers: s.Containers, Ports: slices.Clone(s.Ports)}}
+	if r.Detail.Ports == nil {
+		r.Detail.Ports = []uint16{}
+	}
+	if s.Progress != nil {
+		r.Progress = &ResProgress{Step: s.Progress.Step, Text: s.Progress.Text, Done: s.Progress.Done, Total: s.Progress.Total, Unit: s.Progress.Unit, Steps: s.Progress.Steps, Took: s.Progress.Took}
+	}
+	if s.State == ResRunning || s.State == ResStarting || s.State == ResStopping {
+		r.Memory = &ResMemory{Used: s.MemUsed, Limit: s.MemLimit}
+		mins := int(s.IdleAfter.Minutes())
+		r.Stops = &ResStops{Rule: "idle", AfterS: int(s.IdleAfter.Seconds()), At: ms(s.IdleAt),
+			Text: fmt.Sprintf("after %d min without Docker use, or with its chat", mins)}
+	}
+	if r.CPUs == 0 || r.State == ResStopped || r.State == ResFailed {
+		r.CPUs = 0
+	}
+	return r
+}
+
+func ms(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
+}
+
+// ---------- the book: what each machine holds ----------
+
+// resourceChanged records a resource and tells the apps (its chat's and project's streams).
+func (e *Engine) resourceChanged(machineID string, r Resource) {
+	e.res.mu.Lock()
+	mr := e.res.get(machineID)
+	prev, had := mr.res[r.ID]
+	mr.res[r.ID] = r
+	e.res.mu.Unlock()
+	r.Now = time.Now().UnixMilli()
+	e.Emit(r.ProjectID, r.ThreadID, "resource", r, true)
+	if !had || prev.State != r.State {
+		e.resourceStateChanged(machineID, prev, r, had)
+	}
+}
+
+// resourceStateChanged: a start that worked takes back the machine's notice of a cause it
+// fixed (a capability notice leaves when the capability comes back).
+func (e *Engine) resourceStateChanged(machineID string, prev, r Resource, had bool) {
+	if r.State == ResRunning {
+		e.clearResourceNotices(machineID, r.Kind, "")
+	}
+}
+
+// resourceGone drops a resource whose disk went.
+func (e *Engine) resourceGone(machineID, id string) {
+	e.res.mu.Lock()
+	mr := e.res.get(machineID)
+	r, had := mr.res[id]
+	delete(mr.res, id)
+	e.res.mu.Unlock()
+	thread, kind, _ := strings.Cut(id, "/")
+	project := r.ProjectID
+	if !had {
+		if t, err := e.st.Thread(thread); err == nil {
+			project = t.ProjectID
+		}
+	}
+	e.Emit(project, thread, "resource_gone", map[string]string{"id": id, "kind": kind, "thread_id": thread, "machine_id": machineID}, true)
+}
+
+// resourceNote is a system line in a chat's transcript about its resources (stored).
+func (e *Engine) resourceNote(thread, text string) {
+	t, err := e.st.Thread(thread)
+	if err != nil {
+		return
+	}
+	e.Emit(t.ProjectID, t.ID, "resource_note", map[string]string{"kind": KindDocker, "text": clip(text, 500)}, false)
+}
+
+// resourcesOf is every resource the book holds, this server's own from its manager.
+func (e *Engine) resourcesOf(match func(Resource) bool) []Resource {
+	var out []Resource
+	if e.vms != nil {
+		name := e.localMachineName()
+		for _, s := range e.vms.List() {
+			if r := e.vmResource(store.LocalMachine, name, s); match(r) {
+				out = append(out, r)
+			}
+		}
+	}
+	e.res.mu.Lock()
+	for mid, mr := range e.res.m {
+		if mid == store.LocalMachine {
+			continue
+		}
+		stale := time.Since(mr.at) > 3*time.Minute
+		for _, r := range mr.res {
+			r.Stale = stale
+			if match(r) {
+				out = append(out, r)
+			}
+		}
+	}
+	e.res.mu.Unlock()
+	now := time.Now().UnixMilli()
+	for i := range out {
+		out[i].Now = now
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ThreadID != out[j].ThreadID {
+			return out[i].ThreadID < out[j].ThreadID
+		}
+		return out[i].Kind < out[j].Kind
+	})
+	return out
+}
+
+// sharedOf is the machine-wide items (the VM image) of machineID ("": every machine's).
+func (e *Engine) sharedOf(machineID string) []SharedItem {
+	var out []SharedItem
+	if (machineID == "" || machineID == store.LocalMachine) && e.vms != nil {
+		out = append(out, e.localShared()...)
+	}
+	e.res.mu.Lock()
+	for mid, mr := range e.res.m {
+		if mid == store.LocalMachine || (machineID != "" && mid != machineID) {
+			continue
+		}
+		for _, s := range mr.shared {
+			s.Stale = time.Since(mr.at) > 3*time.Minute
+			out = append(out, s)
+		}
+	}
+	e.res.mu.Unlock()
+	return out
+}
+
+// localShared is this server's VM image, as a shared item.
+func (e *Engine) localShared() []SharedItem {
+	return VMShared(e.vms, store.LocalMachine, e.localMachineName())
+}
+
+// VMShared is a manager's VM image as a shared item (none while not built nor building).
+func VMShared(m *chatvm.Manager, machineID, machineName string) []SharedItem {
+	it := SharedItem{ID: "docker-image", Kind: "docker-image", MachineID: machineID, Machine: machineName}
+	switch p := m.Preparing(); {
+	case p != nil:
+		it.State, it.Progress = "preparing", &ResProgress{Step: "image", Text: p.Text, Done: p.Done, Unit: "steps"}
+	case m.ImageReady():
+		it.State, it.Disk = "ready", m.ImageSize()
+	default:
+		return nil
+	}
+	for _, s := range m.List() {
+		if s.State == ResRunning || s.State == ResStarting {
+			it.UsedBy++
+		}
+	}
+	return []SharedItem{it}
+}
+
+func (e *Engine) capabilityOf(machineID string) Capability {
+	if machineID == store.LocalMachine {
+		if e.vms == nil {
+			return Capability{Docker: &DockerCapability{Tier: chatvm.TierNone, Reason: "Docker for agents couldn't start on this server"}}
+		}
+		return toCapability(e.vms.Capability())
+	}
+	e.res.mu.Lock()
+	defer e.res.mu.Unlock()
+	if mr := e.res.m[machineID]; mr != nil && mr.cap.Docker != nil {
+		return mr.cap
+	}
+	return Capability{Docker: &DockerCapability{Tier: chatvm.TierNone, Reason: "this machine runs an older Switchboard: update it to run Docker for agents"}}
+}
+
+// ResourceSummary is a chat's resources that aren't stopped, for its row.
+func (e *Engine) ResourceSummary(thread string) []store.ResourceSummary {
+	var out []store.ResourceSummary
+	for _, r := range e.resourcesOf(func(r Resource) bool { return r.ThreadID == thread && r.State != ResStopped }) {
+		out = append(out, store.ResourceSummary{Kind: r.Kind, State: r.State})
+	}
+	return out
+}
+
+// ThreadResources is a chat's resources (tree: its agents' too).
+func (e *Engine) ThreadResources(thread string, tree bool) ([]Resource, error) {
+	t, err := e.st.Thread(thread)
+	if err != nil {
+		return nil, err
+	}
+	ids := map[string]bool{t.ID: true}
+	if tree {
+		all, err := e.subtree(t)
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range all {
+			ids[x.ID] = true
+		}
+	}
+	return nonNilRes(e.resourcesOf(func(r Resource) bool { return ids[r.ThreadID] })), nil
+}
+
+func nonNilRes(r []Resource) []Resource {
+	if r == nil {
+		return []Resource{}
+	}
+	return r
+}
+
+func nonNilShared(s []SharedItem) []SharedItem {
+	if s == nil {
+		return []SharedItem{}
+	}
+	return s
+}
+
+// MachineReadiness is one machine's line in a project's readiness list.
+type MachineReadiness struct {
+	MachineID  string     `json:"machine_id"`
+	Machine    string     `json:"machine"`
+	Online     bool       `json:"online"`
+	Capability Capability `json:"capability"`
+	// Prepared per kind: "ready" (nothing to download), "preparing", "missing" (first use
+	// prepares it), "" (can't run there)
+	Prepared map[string]string `json:"prepared"`
+}
+
+// ProjectResourceList is GET /projects/{id}/resources.
+type ProjectResourceList struct {
+	Resources []Resource         `json:"resources"`
+	Shared    []SharedItem       `json:"shared"`
+	Totals    ResTotals          `json:"totals"`
+	Machines  []MachineReadiness `json:"machines"`
+}
+
+// ProjectResources is a project's resources, the shared items they read, and its machines'
+// readiness.
+func (e *Engine) ProjectResources(projectID string) (*ProjectResourceList, error) {
+	if _, err := e.st.Project(projectID); err != nil {
+		return nil, err
+	}
+	rs := e.resourcesOf(func(r Resource) bool { return r.ProjectID == projectID })
+	machines := e.projectMachines(projectID)
+	var sh []SharedItem
+	for _, m := range machines {
+		sh = append(sh, e.sharedOf(m.MachineID)...)
+	}
+	return &ProjectResourceList{Resources: nonNilRes(rs), Shared: nonNilShared(sh), Totals: Totals(rs, sh), Machines: machines}, nil
+}
+
+// projectMachines: the machines the project's chats may run on (its labels), online or
+// not, this server first.
+func (e *Engine) projectMachines(projectID string) []MachineReadiness {
+	p, _ := e.st.Project(projectID)
+	ms, _ := e.st.Machines()
+	var out []MachineReadiness
+	for _, m := range ms {
+		if p != nil && !hasLabels(m.Labels, p.MachineLabels) {
+			continue
+		}
+		online := m.ID == store.LocalMachine || e.machineOnline(m.ID)
+		c := e.capabilityOf(m.ID)
+		mr := MachineReadiness{MachineID: m.ID, Machine: m.Name, Online: online, Capability: c, Prepared: map[string]string{}}
+		if c.Docker != nil && c.Docker.Tier == chatvm.TierVM {
+			mr.Prepared[KindDocker] = "missing"
+			for _, s := range e.sharedOf(m.ID) {
+				if s.Kind == "docker-image" {
+					mr.Prepared[KindDocker] = map[string]string{"ready": "ready", "preparing": "preparing"}[s.State]
+				}
+			}
+		}
+		out = append(out, mr)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].MachineID == store.LocalMachine && out[j].MachineID != store.LocalMachine
+	})
+	return out
+}
+
+func hasLabels(have, want []string) bool {
+	for _, w := range want {
+		if !slices.Contains(have, w) {
+			return false
+		}
+	}
+	return true
+}
+
+// MachineResourceList is GET /machines/{id}/resources.
+type MachineResourceList struct {
+	Resources  []Resource   `json:"resources"`
+	Shared     []SharedItem `json:"shared"`
+	Totals     ResTotals    `json:"totals"`
+	Capability Capability   `json:"capability"`
+}
+
+// MachineResources is what runs and is kept on one machine.
+func (e *Engine) MachineResources(machineID string) (*MachineResourceList, error) {
+	if _, err := e.st.Machine(machineID); err != nil {
+		return nil, err
+	}
+	rs := e.resourcesOf(func(r Resource) bool { return r.MachineID == machineID })
+	sh := e.sharedOf(machineID)
+	return &MachineResourceList{Resources: nonNilRes(rs), Shared: nonNilShared(sh), Totals: Totals(rs, sh), Capability: e.capabilityOf(machineID)}, nil
+}
+
+// AllResources is GET /resources: every machine's.
+func (e *Engine) AllResources() map[string]any {
+	rs := e.resourcesOf(func(Resource) bool { return true })
+	sh := e.sharedOf("")
+	return map[string]any{"resources": nonNilRes(rs), "shared": nonNilShared(sh), "totals": Totals(rs, sh)}
+}
+
+// ---------- actions ----------
+
+// resErr is an error the API answers with its own status (Is: store.ErrNotFound → 404,
+// store.ErrConflict → 409).
+type resErr struct {
+	msg string
+	is  error
+}
+
+func (e resErr) Error() string        { return e.msg }
+func (e resErr) Is(target error) bool { return target == e.is }
+
+// ErrNoResource: the chat has no such resource.
+var ErrNoResource error = resErr{"this chat has no such resource", store.ErrNotFound}
+
+// resourceOf finds a chat's resource of a kind.
+func (e *Engine) resourceOf(thread, kind string) (Resource, error) {
+	if kind != KindDocker {
+		return Resource{}, fmt.Errorf("unknown kind %q", kind)
+	}
+	rs := e.resourcesOf(func(r Resource) bool { return r.ThreadID == thread && r.Kind == kind })
+	if len(rs) == 0 {
+		return Resource{}, ErrNoResource
+	}
+	return rs[0], nil
+}
+
+// StopResource stops a chat's resource (its disk is kept). by: user or agent. A user's stop
+// is told to the agent with its next tool result.
+func (e *Engine) StopResource(ctx context.Context, thread, kind, by string) error {
+	r, err := e.resourceOf(thread, kind)
+	if err != nil {
+		return err
+	}
+	if r.MachineID == store.LocalMachine {
+		err = e.vms.Stop(ctx, thread, by)
+	} else {
+		err = e.command(ctx, r.MachineID, "resource", map[string]string{"thread_id": thread, "kind": kind, "action": "stop", "by": by})
+	}
+	if err == nil && by == ByUser {
+		e.tellAgentStopped(thread)
+	}
+	return err
+}
+
+// tellAgentStopped tells a chat's agent the user stopped its Docker, with its next tool
+// result (or its next turn).
+func (e *Engine) tellAgentStopped(thread string) {
+	t, err := e.st.Thread(thread)
+	if err != nil {
+		return
+	}
+	// (a note: it starts no turn; the runner hands it over with the next tool result)
+	_ = e.st.PutMail(&store.Mail{ThreadID: t.ID, FromThread: "system", Kind: store.NoteMail,
+		Body: "[Switchboard] The user stopped your Docker (its VM; the images and volumes on its disk are kept). Start it again, with your next docker command, only if you still need it."})
+}
+
+// ErrResourceRunning: a running resource's disk can't be freed.
+var ErrResourceRunning error = resErr{"it runs: stop it first", store.ErrConflict}
+
+// FreeResource frees a stopped resource's disk.
+func (e *Engine) FreeResource(ctx context.Context, thread, kind string) error {
+	r, err := e.resourceOf(thread, kind)
+	if err != nil {
+		return err
+	}
+	if r.State != ResStopped && r.State != ResFailed {
+		return ErrResourceRunning
+	}
+	if r.MachineID == store.LocalMachine {
+		if err := e.vms.Free(thread); errors.Is(err, chatvm.ErrRunning) {
+			return ErrResourceRunning
+		} else if err != nil {
+			return err
+		}
+		return nil
+	}
+	return e.command(ctx, r.MachineID, "resource", map[string]string{"thread_id": thread, "kind": kind, "action": "free"})
+}
+
+// StopAllResources stops every resource of a project, or of a machine, disks kept. It
+// returns how many it stopped.
+func (e *Engine) StopAllResources(ctx context.Context, projectID, machineID string) (int, error) {
+	rs := e.resourcesOf(func(r Resource) bool {
+		return (projectID == "" || r.ProjectID == projectID) && (machineID == "" || r.MachineID == machineID) &&
+			r.State != ResStopped && r.State != ResFailed
+	})
+	n := 0
+	var first error
+	for _, r := range rs {
+		if err := e.StopResource(ctx, r.ThreadID, r.Kind, ByUser); err != nil && first == nil {
+			first = err
+		} else if err == nil {
+			n++
+		}
+	}
+	return n, first
+}
+
+// PrepareProject prepares Docker on the project's machines (or those named) that can run
+// it: the VM image (the project's warm disk comes with the image cache). Progress comes as
+// resource_shared events; it returns at once.
+func (e *Engine) PrepareProject(projectID, kind string, machines []string) ([]string, error) {
+	if kind != KindDocker {
+		return nil, fmt.Errorf("unknown kind %q", kind)
+	}
+	if _, err := e.st.Project(projectID); err != nil {
+		return nil, err
+	}
+	var started []string
+	for _, m := range e.projectMachines(projectID) {
+		if len(machines) > 0 && !slices.Contains(machines, m.MachineID) {
+			continue
+		}
+		if !m.Online || m.Capability.Docker == nil || m.Capability.Docker.Tier != chatvm.TierVM {
+			continue
+		}
+		if err := e.prepareOn(m.MachineID, kind); err == nil {
+			started = append(started, m.MachineID)
+		}
+	}
+	if started == nil {
+		started = []string{}
+	}
+	return started, nil
+}
+
+// prepareOn starts a preparation on one machine (a no-op where it's ready or under way).
+func (e *Engine) prepareOn(machineID, kind string) error {
+	if machineID == store.LocalMachine {
+		if e.vms == nil {
+			return errors.New("Docker for agents isn't running on this server")
+		}
+		e.goBG(func() {
+			ctx, cancel := context.WithTimeout(e.bgCtx, time.Hour)
+			defer cancel()
+			done := make(chan struct{})
+			go func() { // (progress as resource_shared events while it builds)
+				t := time.NewTicker(2 * time.Second)
+				defer t.Stop()
+				for {
+					select {
+					case <-done:
+						return
+					case <-t.C:
+						e.sharedChanged(store.LocalMachine)
+					}
+				}
+			}()
+			err := e.vms.Prepare(ctx)
+			close(done)
+			e.sharedChanged(store.LocalMachine)
+			if err != nil {
+				log.Printf("docker for agents: preparing: %v", err)
+				e.preparationFailed(store.LocalMachine, err)
+			}
+		})
+		return nil
+	}
+	return e.command(nil, machineID, "resource", map[string]string{"kind": kind, "action": "prepare"})
+}
+
+// sharedChanged sends a machine's shared items (resource_shared).
+func (e *Engine) sharedChanged(machineID string) {
+	for _, s := range e.sharedOf(machineID) {
+		e.Emit("", "", "resource_shared", s, true)
+	}
+}
+
+// SetupMachine is Set up again: probe the machine at once, and prepare the kind there.
+func (e *Engine) SetupMachine(machineID, kind string) (Capability, error) {
+	if kind != KindDocker {
+		return Capability{}, fmt.Errorf("unknown kind %q", kind)
+	}
+	if _, err := e.st.Machine(machineID); err != nil {
+		return Capability{}, err
+	}
+	if machineID == store.LocalMachine {
+		if e.vms == nil {
+			return e.capabilityOf(machineID), nil
+		}
+		c := toCapability(e.vms.Recheck())
+		e.capabilityChanged(machineID, c)
+		if c.Docker.Tier == chatvm.TierVM {
+			_ = e.prepareOn(machineID, kind)
+		}
+		return c, nil
+	}
+	if !e.machineOnline(machineID) {
+		return e.capabilityOf(machineID), errors.New("the machine is offline")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := e.command(ctx, machineID, "resource", map[string]string{"kind": kind, "action": "setup"}); err != nil {
+		return e.capabilityOf(machineID), err
+	}
+	return e.capabilityOf(machineID), nil
+}
+
+// RemoveShared removes a machine's shared item (the VM image; refused while a VM runs).
+func (e *Engine) RemoveShared(machineID, item string) error {
+	if item != "docker-image" {
+		return fmt.Errorf("unknown item %q", item)
+	}
+	if _, err := e.st.Machine(machineID); err != nil {
+		return err
+	}
+	if machineID == store.LocalMachine {
+		if e.vms == nil {
+			return nil
+		}
+		if err := e.vms.RemoveImage(); errors.Is(err, chatvm.ErrRunning) {
+			return ErrResourceRunning
+		} else if err != nil {
+			return err
+		}
+		e.Emit("", "", "resource_shared", SharedItem{ID: item, Kind: item, MachineID: machineID, Machine: e.localMachineName(), State: "removed"}, true)
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return e.command(ctx, machineID, "resource", map[string]string{"kind": KindDocker, "action": "remove_image"})
+}
+
+// ---------- set up ahead (Settings → Docker & devices) ----------
+
+const dockerKeepKey = "resources_docker_keep"
+
+// ResourceSettings are the keep lists: Docker's "new machines set it up".
+type ResourceSettings struct {
+	DockerKeep bool `json:"docker_keep"`
+}
+
+func (e *Engine) ResourceSettings() ResourceSettings {
+	return ResourceSettings{DockerKeep: e.st.Setting(dockerKeepKey) == "1"}
+}
+
+func (e *Engine) SetResourceSettings(s ResourceSettings) error {
+	v := ""
+	if s.DockerKeep {
+		v = "1"
+	}
+	return e.st.SetSetting(dockerKeepKey, v)
+}
+
+// SetupMachineLine is a machine's row in Settings → Docker & devices.
+type SetupMachineLine struct {
+	MachineID  string           `json:"machine_id"`
+	Machine    string           `json:"machine"`
+	Online     bool             `json:"online"`
+	Capability DockerCapability `json:"capability"`
+	State      string           `json:"state"` // ready | preparing | missing | cant
+	Bytes      int64            `json:"bytes"`
+	Items      []SharedItem     `json:"items"`
+}
+
+// ResourceSetup is GET /resources/setup: per kind, the keep setting and each machine's
+// state.
+func (e *Engine) ResourceSetup() map[string]any {
+	ms, _ := e.st.Machines()
+	var lines []SetupMachineLine
+	for _, m := range ms {
+		c := e.capabilityOf(m.ID)
+		l := SetupMachineLine{MachineID: m.ID, Machine: m.Name, Online: m.ID == store.LocalMachine || e.machineOnline(m.ID), Capability: *c.Docker, State: "cant", Items: []SharedItem{}}
+		if c.Docker.Tier == chatvm.TierVM {
+			l.State = "missing"
+			for _, s := range e.sharedOf(m.ID) {
+				l.Items = append(l.Items, s)
+				l.Bytes += s.Disk
+				if s.Kind == "docker-image" {
+					l.State = map[string]string{"ready": "ready", "preparing": "preparing"}[s.State]
+				}
+			}
+		}
+		lines = append(lines, l)
+	}
+	sort.SliceStable(lines, func(i, j int) bool {
+		return lines[i].MachineID == store.LocalMachine && lines[j].MachineID != store.LocalMachine
+	})
+	if lines == nil {
+		lines = []SetupMachineLine{}
+	}
+	return map[string]any{"docker": map[string]any{"keep": e.ResourceSettings().DockerKeep, "machines": lines}}
+}
+
+// SetupAhead sets the kind up on every machine that can run it (or those named).
+func (e *Engine) SetupAhead(kind string, machines []string) ([]string, error) {
+	if kind != KindDocker {
+		return nil, fmt.Errorf("unknown kind %q", kind)
+	}
+	ms, _ := e.st.Machines()
+	started := []string{}
+	for _, m := range ms {
+		if len(machines) > 0 && !slices.Contains(machines, m.ID) {
+			continue
+		}
+		if m.ID != store.LocalMachine && !e.machineOnline(m.ID) {
+			continue
+		}
+		if c := e.capabilityOf(m.ID); c.Docker == nil || c.Docker.Tier != chatvm.TierVM {
+			continue
+		}
+		if err := e.prepareOn(m.ID, kind); err == nil {
+			started = append(started, m.ID)
+		}
+	}
+	return started, nil
+}
+
+// ---------- notices ----------
+
+// capabilityChanged records a machine's capability; a lost one makes an inbox notice when
+// it's something the user can fix (once per machine and cause), a regained one takes it
+// back.
+func (e *Engine) capabilityChanged(machineID string, c Capability) {
+	e.res.mu.Lock()
+	mr := e.res.get(machineID)
+	prev := mr.cap
+	mr.cap = c
+	e.res.mu.Unlock()
+	if c.Docker == nil {
+		return
+	}
+	if c.Docker.Tier == chatvm.TierVM {
+		e.clearResourceNotices(machineID, KindDocker, "")
+		return
+	}
+	if c.Docker.Fix != "" && (prev.Docker == nil || prev.Docker.Reason != c.Docker.Reason) {
+		e.resourceNotice(machineID, KindDocker, "capability", "Docker for agents can't run on "+cmp.Or(e.machineName(machineID), machineID), c.Docker.Reason)
+	}
+}
+
+// preparationFailed: a preparation that failed three times in a row makes a notice.
+func (e *Engine) preparationFailed(machineID string, err error) {
+	key := "resfail:" + machineID
+	n, _ := e.prepFails.LoadOrStore(key, new(int))
+	p := n.(*int)
+	*p++
+	if *p >= 3 {
+		*p = 0
+		e.resourceNotice(machineID, KindDocker, "prepare", "Docker for agents couldn't be prepared on "+cmp.Or(e.machineName(machineID), machineID), clip(err.Error(), 300))
+	}
+}
+
+func noticeKey(machineID, kind, cause string) string {
+	return "resnotice:" + machineID + ":" + kind + ":" + cause
+}
+
+// resourceNotice puts one notice per machine, kind and cause in the inbox (kind
+// "resource", no chat).
+func (e *Engine) resourceNotice(machineID, kind, cause, title, text string) {
+	key := noticeKey(machineID, kind, cause)
+	if id := e.st.Setting(key); id != "" {
+		if it, err := e.st.InboxItem(id); err == nil && it.Answered == 0 {
+			return
+		}
+	}
+	body, _ := json.Marshal(map[string]string{"action": "resource_notice", "machine_id": machineID, "kind": kind, "cause": cause, "title": title, "text": text})
+	it := &store.InboxItem{Kind: "resource", Body: string(body)}
+	if e.st.PutInbox(it) != nil {
+		return
+	}
+	_ = e.st.SetSetting(key, it.ID)
+	e.Emit("", "", "resource_notice", map[string]string{"id": it.ID, "machine_id": machineID, "kind": kind, "cause": cause, "title": title, "text": text}, false)
+}
+
+// clearResourceNotices takes a machine's notices of a kind (cause "": all of them) out of
+// the inbox: the cause went.
+func (e *Engine) clearResourceNotices(machineID, kind, cause string) {
+	causes := []string{cause}
+	if cause == "" {
+		causes = []string{"capability", "prepare"}
+	}
+	for _, c := range causes {
+		key := noticeKey(machineID, kind, c)
+		id := e.st.Setting(key)
+		if id == "" {
+			continue
+		}
+		_ = e.st.SetSetting(key, "")
+		if it, err := e.st.InboxItem(id); err == nil && it.Answered == 0 {
+			if _, err := e.st.AnswerInbox(id, "resolved"); err == nil {
+				e.Emit("", "", "inbox_resolved", map[string]string{"id": id}, true)
+			}
+		}
+	}
+}
+
+// ---------- machines' reports ----------
+
+// MachineResourceReport is what a machine reports (POST /machine/v1/resources): every
+// resource it holds, its shared items and capability, and transcript notes since the last.
+type MachineResourceReport struct {
+	Resources  []Resource     `json:"resources"`
+	Shared     []SharedItem   `json:"shared"`
+	Capability Capability     `json:"capability"`
+	Gone       []string       `json:"gone,omitempty"` // ids whose disk went
+	Notes      []ResourceNote `json:"notes,omitempty"`
+	Failed     []string       `json:"failed,omitempty"` // preparations that failed (their reasons)
+	Full       bool           `json:"full"`             // the whole list (not only changes)
+}
+
+// ResourceNote is a transcript line a machine asks for.
+type ResourceNote struct {
+	ThreadID string `json:"thread_id"`
+	Text     string `json:"text"`
+}
+
+// machineResourceReport takes a machine's report: only its chats' resources are kept.
+func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceReport) {
+	known := map[string]bool{}
+	for _, r := range rep.Resources {
+		t, err := e.st.Thread(r.ThreadID)
+		if err != nil || r.Kind != KindDocker || r.ID != ResourceID(r.ThreadID, r.Kind) || e.homeMachine(t) != m.ID {
+			continue // (only its own chats': a chat that moved away is forgotten there)
+		}
+		r.MachineID, r.Machine, r.ProjectID = m.ID, m.Name, t.ProjectID
+		r.Reason, r.Stale, r.Now = clip(r.Reason, 500), false, 0
+		if r.Progress != nil {
+			r.Progress.Text = clip(r.Progress.Text, 300)
+		}
+		known[r.ID] = true
+		e.res.mu.Lock()
+		prev, had := e.res.get(m.ID).res[r.ID]
+		e.res.mu.Unlock()
+		if !had || !sameRes(prev, r) {
+			e.resourceChanged(m.ID, r)
+		} else {
+			e.res.mu.Lock()
+			e.res.get(m.ID).res[r.ID] = r
+			e.res.mu.Unlock()
+		}
+	}
+	var gone []string
+	e.res.mu.Lock()
+	mr := e.res.get(m.ID)
+	mr.at = time.Now()
+	if rep.Full {
+		for id := range mr.res {
+			if !known[id] {
+				gone = append(gone, id)
+			}
+		}
+	}
+	for i := range rep.Shared {
+		rep.Shared[i].MachineID, rep.Shared[i].Machine = m.ID, m.Name
+		rep.Shared[i].Reason = clip(rep.Shared[i].Reason, 500)
+	}
+	sharedChanged := !slices.EqualFunc(mr.shared, rep.Shared, func(a, b SharedItem) bool {
+		return a.ID == b.ID && a.State == b.State && a.Disk == b.Disk && (a.Progress == nil) == (b.Progress == nil) && (a.Progress == nil || a.Progress.Text == b.Progress.Text)
+	})
+	mr.shared = rep.Shared
+	e.res.mu.Unlock()
+	for _, id := range append(gone, rep.Gone...) {
+		e.resourceGone(m.ID, id)
+	}
+	if sharedChanged {
+		for _, s := range rep.Shared {
+			e.Emit("", "", "resource_shared", s, true)
+		}
+	}
+	if rep.Capability.Docker != nil {
+		e.capabilityChanged(m.ID, rep.Capability)
+	}
+	for _, n := range rep.Notes {
+		if t, err := e.st.Thread(n.ThreadID); err == nil && e.homeMachine(t) == m.ID {
+			e.resourceNote(n.ThreadID, n.Text)
+		}
+	}
+	for _, f := range rep.Failed {
+		e.preparationFailed(m.ID, errors.New(f))
+	}
+}
+
+func sameRes(a, b Resource) bool {
+	a.Now, b.Now, a.Stale, b.Stale = 0, 0, false, false
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}
+
+// machineGoneResources drops what a removed machine reported.
+func (e *Engine) machineGoneResources(machineID string) {
+	e.res.mu.Lock()
+	mr := e.res.m[machineID]
+	delete(e.res.m, machineID)
+	e.res.mu.Unlock()
+	if mr == nil {
+		return
+	}
+	for id := range mr.res {
+		thread, kind, _ := strings.Cut(id, "/")
+		e.Emit(mr.res[id].ProjectID, thread, "resource_gone", map[string]string{"id": id, "kind": kind, "thread_id": thread, "machine_id": machineID}, true)
+	}
+}
+
+// stopChatResources stops a chat's resources wherever they run (its disks kept).
+func (e *Engine) stopChatResources(thread, by string) {
+	ctx, cancel := context.WithTimeout(e.bgCtx, time.Minute)
+	defer cancel()
+	for _, r := range e.resourcesOf(func(r Resource) bool { return r.ThreadID == thread && r.State != ResStopped && r.State != ResFailed }) {
+		var err error
+		if r.MachineID == store.LocalMachine {
+			err = e.vms.Stop(ctx, thread, by)
+		} else {
+			err = e.command(ctx, r.MachineID, "resource", map[string]string{"thread_id": thread, "kind": r.Kind, "action": "stop", "by": by})
+		}
+		if err != nil {
+			log.Printf("chat %s: stopping its %s: %v", thread, r.Kind, err)
+		}
+	}
+}
+
+// freeChatResources frees a chat's resources' disks wherever they are (a workspace kept for
+// its unsaved work doesn't keep them: they hold nothing the repositories need).
+func (e *Engine) freeChatResources(thread string) {
+	ctx, cancel := context.WithTimeout(e.bgCtx, time.Minute)
+	defer cancel()
+	for _, r := range e.resourcesOf(func(r Resource) bool { return r.ThreadID == thread }) {
+		var err error
+		if r.MachineID == store.LocalMachine {
+			err = e.vms.Forget(ctx, thread)
+		} else {
+			err = e.command(ctx, r.MachineID, "resource", map[string]string{"thread_id": thread, "kind": r.Kind, "action": "forget"})
+		}
+		if err != nil {
+			log.Printf("chat %s: freeing its %s: %v", thread, r.Kind, err)
+		}
+	}
+}

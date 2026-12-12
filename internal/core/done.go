@@ -153,6 +153,7 @@ func (e *Engine) keepWork(t *store.Thread, mark int64, why string, parent bool, 
 	if !e.setDisk(t.ID, diskKept) {
 		return false // brought back meanwhile
 	}
+	e.goBG(func() { e.freeChatResources(t.ID) }) // (the workspace is kept, not its Docker's disk: resources.go)
 	e.Emit(t.ProjectID, t.ID, "error", map[string]string{"message": why}, false)
 	shown := map[string]bool{t.ID: true}
 	tell := also

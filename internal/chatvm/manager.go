@@ -1,0 +1,1266 @@
+package chatvm
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/vsock"
+)
+
+// Docker for agents: each chat that runs `docker` gets a small VM of its own (no network
+// device; its pulls and its containers' traffic go through the chat's egress proxy over
+// vsock), started by its first Docker call and stopped when idle or with its chat. The
+// Manager runs them on one machine: the server's own chats or a machine agent's.
+//
+// On the host, per chat: <Dir>/chats/<thread>/ (the chat's user's: its disk, seed and run
+// folder) and <Dir>/state/<thread>.json (this process's: the VM's vsock id and token); the
+// chat's socket folder gets docker.sock. Machine-wide: <Dir>/images/<id>/ (the guest image)
+// and <Dir>/pub/ (mounted read-only in every chat container at /sb/docker: the Docker
+// command, and the shims that get Docker ready on first use).
+
+// Resource states (as core.Resource's).
+const (
+	Preparing = "preparing"
+	Starting  = "starting"
+	Running   = "running"
+	Stopping  = "stopping"
+	Stopped   = "stopped"
+	Failed    = "failed"
+)
+
+// Who stopped a VM.
+const (
+	ByIdle    = "idle"
+	ByChat    = "chat"
+	ByUser    = "user"
+	ByAgent   = "agent"
+	ByMachine = "machine"
+	ByError   = "error"
+)
+
+const (
+	agentPort    = 1024 // the guest agent's vsock port
+	diskSize     = 256 << 30
+	prepareWait  = 10 * time.Minute // a Docker call waits this long for a preparation, then says to run it again
+	bootTimeout  = 90 * time.Second
+	statsEvery   = 10 * time.Second
+	stopGrace    = 10 * time.Second
+	defaultIdle  = 10 * time.Minute
+	defaultMemMB = 12 << 10
+	minMemMB     = 4 << 10
+)
+
+// Owner is who a chat's files and VM run as.
+type Owner struct{ UID, GID int }
+
+// Config is a Manager's.
+type Config struct {
+	Dir     string // where the VMs' files go (0700, this process's)
+	Program string // this program (the launcher and the guest agent: swbctl)
+	Units   Units  // nil: systemd's
+	// User and Group name the chats' user for the units (system units, as root); SubUID and
+	// SubGID start its 65535 subordinate ids (0: guest users other than root can't own files
+	// in /work).
+	User, Group    string
+	SubUID, SubGID int
+	MemMB, CPUs    int           // each VM's (0: the defaults, within the machine's)
+	IdleAfter      time.Duration // 0: 10 minutes
+	Machine        string        // this machine's name, in the words agents see
+	// Egress is a chat's egress proxy (the one its container uses): the VM's only way out.
+	Egress func(thread string) http.Handler
+	// Changed is told of every change of a VM (its status), and Gone of one whose disk went.
+	Changed func(Status)
+	Gone    func(thread string)
+	// Note is a line for a chat's transcript (resource_note).
+	Note func(thread, text string)
+	// Build builds the guest image (Docker's build, on this machine) into out: a folder that
+	// gets guest.tar. Lines of its output go to progress.
+	Build func(ctx context.Context, contextDir, out string, progress func(line string)) error
+}
+
+// Status is one chat's VM as the resource lists show it.
+type Status struct {
+	Thread, Project     string
+	State, Reason, By   string
+	Progress            *Progress
+	StartedAt, LastUsed time.Time
+	StoppedAt           time.Time
+	MemUsed, MemLimit   int64
+	CPUs                int
+	DiskOwn             int64
+	Containers          int
+	Ports               []uint16
+	IdleAfter           time.Duration
+	IdleAt              time.Time // when the idle rule stops it (zero: not while something runs)
+}
+
+// Progress is a preparation's step.
+type Progress struct {
+	Step, Text  string
+	Done, Total int64
+	Unit        string
+	Steps       []string
+	Took        map[string]int64
+}
+
+type vm struct {
+	thread, project, work string
+	owner                 Owner
+	sock                  string // the chat's docker.sock ("" while no chat serves it)
+	ln                    net.Listener
+	state, reason, by     string
+	progress              *Progress
+	cid                   uint32
+	token                 string
+	started, used, ended  time.Time
+	conns                 int
+	stats                 GuestStats
+	cgroup                string
+	boot                  chan struct{} // closed when a start in progress ends
+	bootErr               error
+}
+
+// Manager runs the chats' VMs on this machine.
+type Manager struct {
+	cfg      Config
+	units    Units
+	mu       sync.Mutex
+	vms      map[string]*vm
+	egressLn *vsock.Listener
+	egress   uint32
+	prep     *prepJob
+	cap      Capability
+	capAt    time.Time
+	closed   chan struct{}
+}
+
+// New makes a Manager; Run starts its loops.
+func New(cfg Config) (*Manager, error) {
+	if cfg.IdleAfter == 0 {
+		cfg.IdleAfter = defaultIdle
+	}
+	cfg.MemMB, cfg.CPUs = vmSize(cfg.MemMB, cfg.CPUs)
+	if cfg.Units == nil {
+		cfg.Units = systemdUnits{user: os.Geteuid() != 0}
+	}
+	for _, d := range []string{cfg.Dir, filepath.Join(cfg.Dir, "chats"), filepath.Join(cfg.Dir, "state"), filepath.Join(cfg.Dir, "images")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	m := &Manager{cfg: cfg, units: cfg.Units, vms: map[string]*vm{}, closed: make(chan struct{})}
+	if err := m.writePub(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// PubDir is the folder chat containers mount read-only at /sb/docker.
+func (m *Manager) PubDir() string { return filepath.Join(m.cfg.Dir, "pub") }
+
+// IdleAfter is the idle rule's time.
+func (m *Manager) IdleAfter() time.Duration { return m.cfg.IdleAfter }
+
+// vmSize: 12 GB and 6 CPUs, or what a smaller machine allows (at least 4 GB).
+func vmSize(memMB, cpus int) (int, int) {
+	if memMB <= 0 {
+		memMB = defaultMemMB
+		if total := hostMemMB(); total > 0 && total*3/4 < memMB {
+			memMB = total * 3 / 4
+		}
+	}
+	memMB = max(memMB, minMemMB)
+	if cpus <= 0 {
+		cpus = min(6, numCPU())
+	}
+	return memMB, cpus
+}
+
+// Run serves the VMs' egress and stops idle ones, until ctx ends. It adopts the VMs a
+// previous run left running (their state files), and stops units nothing knows.
+func (m *Manager) Run(ctx context.Context) {
+	if err := m.listenEgress(); err != nil {
+		log.Printf("docker for agents: egress: %v", err)
+	}
+	m.adopt(ctx)
+	t := time.NewTicker(statsEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			close(m.closed)
+			if m.egressLn != nil {
+				m.egressLn.Close()
+			}
+			return
+		case <-t.C:
+			m.tick(ctx)
+		}
+	}
+}
+
+// ---------- state files ----------
+
+type savedVM struct {
+	Thread, Project, Work string
+	UID, GID              int
+	CID                   uint32
+	Token                 string
+	Started               time.Time
+}
+
+var threadRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+func validThread(t string) bool { return threadRe.MatchString(t) }
+
+func (m *Manager) chatDir(t string) string   { return filepath.Join(m.cfg.Dir, "chats", t) }
+func (m *Manager) statePath(t string) string { return filepath.Join(m.cfg.Dir, "state", t+".json") }
+func unitName(t string) string               { return unitPrefix + t }
+
+func (m *Manager) save(v *vm) error {
+	b, _ := json.Marshal(savedVM{Thread: v.thread, Project: v.project, Work: v.work, UID: v.owner.UID, GID: v.owner.GID, CID: v.cid, Token: v.token, Started: v.started})
+	tmp := m.statePath(v.thread) + ".new"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, m.statePath(v.thread))
+}
+
+// adopt takes over the VMs still running from before (an agent restart or update), and
+// stops units of chats this machine has no state for.
+func (m *Manager) adopt(ctx context.Context) {
+	names, err := m.units.List(ctx)
+	if err != nil {
+		log.Printf("docker for agents: units: %v", err)
+	}
+	for _, n := range names {
+		t := strings.TrimPrefix(n, unitPrefix)
+		b, err := os.ReadFile(m.statePath(t))
+		var s savedVM
+		if err != nil || json.Unmarshal(b, &s) != nil || s.Thread != t {
+			log.Printf("docker for agents: stopping %s (no chat of it here)", n)
+			_ = m.units.Stop(ctx, n)
+			continue
+		}
+		if ok, _ := m.units.Active(ctx, n); !ok {
+			continue
+		}
+		m.mu.Lock()
+		v := m.vmLocked(t)
+		v.project, v.work, v.owner, v.cid, v.token, v.started, v.used = s.Project, s.Work, Owner{s.UID, s.GID}, s.CID, s.Token, s.Started, time.Now()
+		v.state = Running
+		m.mu.Unlock()
+		m.changed(v)
+	}
+	// the stopped ones with a disk: listed as stopped
+	ents, _ := os.ReadDir(filepath.Join(m.cfg.Dir, "state"))
+	for _, e := range ents {
+		t, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok || !validThread(t) {
+			continue
+		}
+		m.mu.Lock()
+		if _, there := m.vms[t]; !there {
+			var s savedVM
+			if b, err := os.ReadFile(m.statePath(t)); err == nil && json.Unmarshal(b, &s) == nil {
+				v := m.vmLocked(t)
+				v.project, v.work, v.owner, v.cid, v.token = s.Project, s.Work, Owner{s.UID, s.GID}, s.CID, s.Token
+				v.state, v.by = Stopped, ByMachine
+				if fi, err := os.Stat(m.statePath(t)); err == nil {
+					v.ended = fi.ModTime()
+				}
+			}
+		}
+		m.mu.Unlock()
+	}
+}
+
+func (m *Manager) vmLocked(t string) *vm {
+	v := m.vms[t]
+	if v == nil {
+		v = &vm{thread: t, state: Stopped}
+		m.vms[t] = v
+	}
+	return v
+}
+
+// ---------- the chat's socket ----------
+
+// Attach serves docker.sock in a chat's socket folder (sockDir, which its container mounts
+// at /sb/sock): its first Docker call starts the chat's VM. work is the chat's workspace
+// (shared with the VM at the same path the chat sees it: /work), owner who the chat runs as.
+func (m *Manager) Attach(thread, project, sockDir, work string, owner Owner) error {
+	if !validThread(thread) {
+		return errors.New("bad chat id")
+	}
+	path := filepath.Join(sockDir, "docker.sock")
+	_ = os.Remove(path)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		ln.Close()
+		return err
+	}
+	if os.Geteuid() == 0 {
+		if err := os.Lchown(path, owner.UID, owner.GID); err != nil {
+			ln.Close()
+			return err
+		}
+	}
+	m.mu.Lock()
+	v := m.vmLocked(thread)
+	if v.ln != nil {
+		v.ln.Close()
+	}
+	v.ln, v.sock, v.project, v.work, v.owner = ln, path, project, work, owner
+	m.mu.Unlock()
+	go m.accept(v, ln)
+	return nil
+}
+
+// Detach stops serving a chat's socket and stops its VM (the chat stopped; its disk is
+// kept).
+func (m *Manager) Detach(ctx context.Context, thread, by string) {
+	m.mu.Lock()
+	v := m.vms[thread]
+	if v != nil && v.ln != nil {
+		v.ln.Close()
+		v.ln = nil
+	}
+	m.mu.Unlock()
+	if v != nil {
+		_ = m.Stop(ctx, thread, by)
+	}
+}
+
+func (m *Manager) accept(v *vm, ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go m.serveConn(v, c)
+	}
+}
+
+// httpError answers a Docker client with Docker's error shape, which it prints as it is.
+func httpError(c net.Conn, code int, msg string) {
+	b, _ := json.Marshal(map[string]string{"message": msg})
+	fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", code, http.StatusText(code), len(b), b)
+}
+
+// prepPath is the shims' call: get Docker ready, with its steps as lines of text.
+const prepPath = "/_switchboard/prepare"
+
+func (m *Manager) serveConn(v *vm, c net.Conn) {
+	defer c.Close()
+	br := bufio.NewReaderSize(c, 4096)
+	_ = c.SetReadDeadline(time.Now().Add(time.Minute))
+	first, err := br.Peek(len("GET " + prepPath))
+	if err != nil {
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	if string(first) == "GET "+prepPath {
+		m.servePrepare(v, c, br)
+		return
+	}
+	m.use(v, +1)
+	defer m.use(v, -1)
+	ctx, cancel := context.WithTimeout(context.Background(), prepareWait)
+	err = m.ensure(ctx, v)
+	cancel()
+	if err != nil {
+		code := http.StatusServiceUnavailable
+		httpError(c, code, err.Error())
+		return
+	}
+	g, err := m.dialGuest(v, "docker")
+	if err != nil {
+		httpError(c, http.StatusServiceUnavailable, "Docker's VM doesn't answer: "+err.Error())
+		return
+	}
+	splice(c, g, br, nil)
+}
+
+// servePrepare answers the shims' first call: the steps as they happen, then "ready" or
+// "failed: <why>" (or, after prepareWait, "waiting").
+func (m *Manager) servePrepare(v *vm, c net.Conn, br *bufio.Reader) {
+	if _, err := http.ReadRequest(br); err != nil {
+		return
+	}
+	fmt.Fprint(c, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n")
+	m.use(v, +1)
+	defer m.use(v, -1)
+	ctx, cancel := context.WithTimeout(context.Background(), prepareWait)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- m.ensure(ctx, v) }()
+	last := ""
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-done:
+			switch {
+			case err == nil:
+				fmt.Fprintln(c, "ready")
+			case errors.Is(err, context.DeadlineExceeded):
+				fmt.Fprintln(c, "waiting: Docker is still being prepared on "+m.machine()+"; run the command again to keep waiting")
+			default:
+				fmt.Fprintln(c, "failed: "+err.Error())
+			}
+			return
+		case <-tick.C:
+			if line := m.stepLine(v); line != "" && line != last {
+				last = line
+				if _, err := fmt.Fprintln(c, line); err != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (m *Manager) machine() string {
+	if m.cfg.Machine != "" {
+		return m.cfg.Machine
+	}
+	return "this machine"
+}
+
+func (m *Manager) stepLine(v *vm) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v.progress == nil {
+		return ""
+	}
+	return v.progress.Text
+}
+
+func (m *Manager) use(v *vm, d int) {
+	m.mu.Lock()
+	v.conns += d
+	v.used = time.Now()
+	m.mu.Unlock()
+}
+
+// ---------- start and stop ----------
+
+// ensure starts the chat's VM, or waits for its start in progress.
+func (m *Manager) ensure(ctx context.Context, v *vm) error {
+	for {
+		m.mu.Lock()
+		switch {
+		case v.state == Running:
+			m.mu.Unlock()
+			return nil
+		case v.boot != nil:
+			ch := v.boot
+			m.mu.Unlock()
+			select {
+			case <-ch:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			m.mu.Lock()
+			err := v.bootErr
+			m.mu.Unlock()
+			if err != nil {
+				return err
+			}
+			continue
+		case v.state == Stopping:
+			m.mu.Unlock()
+			select {
+			case <-time.After(200 * time.Millisecond):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			continue
+		}
+		if c := m.Capability(); c.Tier != TierVM {
+			m.mu.Unlock()
+			return fmt.Errorf("Docker can't run on %s: %s", m.machine(), c.Reason)
+		}
+		if v.work == "" || v.ln == nil {
+			m.mu.Unlock()
+			return errors.New("the chat isn't running here")
+		}
+		v.boot, v.bootErr = make(chan struct{}), nil
+		ch := v.boot
+		m.mu.Unlock()
+		// (the start goes on if the call that asked for it gives up: the next one finds it)
+		go func() {
+			err := m.start(context.WithoutCancel(ctx), v)
+			m.mu.Lock()
+			v.boot, v.bootErr = nil, err
+			if err != nil {
+				v.state, v.reason, v.by, v.progress, v.ended = Failed, err.Error(), ByError, nil, time.Now()
+			}
+			m.mu.Unlock()
+			close(ch)
+			m.changed(v)
+			if err != nil && m.cfg.Note != nil {
+				m.cfg.Note(v.thread, "Docker couldn't start on "+m.machine()+": "+err.Error())
+			}
+		}()
+	}
+}
+
+func (m *Manager) setState(v *vm, state string, p *Progress) {
+	m.mu.Lock()
+	v.state, v.progress = state, p
+	if state == Starting || state == Preparing {
+		v.reason, v.by = "", ""
+	}
+	m.mu.Unlock()
+	m.changed(v)
+}
+
+// start prepares what's missing and boots the VM.
+func (m *Manager) start(ctx context.Context, v *vm) error {
+	t0 := time.Now()
+	img, err := m.image()
+	if err != nil {
+		return err
+	}
+	if img == "" { // first use on this machine: the guest image is built (shared with Prepare)
+		steps := []string{"image", "disk", "start"}
+		m.setState(v, Preparing, &Progress{Step: "image", Text: "Building the VM image on " + m.machine(), Unit: "steps", Steps: steps})
+		job := m.prepare()
+		stop := context.AfterFunc(ctx, func() {})
+		for done := false; !done; {
+			select {
+			case <-job.done:
+				done = true
+			case <-ctx.Done():
+				stop()
+				return ctx.Err()
+			case <-time.After(time.Second):
+				p := job.progress()
+				m.mu.Lock()
+				if v.progress != nil {
+					cp := *v.progress
+					cp.Text, cp.Done, cp.Total = p.Text, p.Done, p.Total
+					v.progress = &cp
+				}
+				m.mu.Unlock()
+				m.changed(v)
+			}
+		}
+		stop()
+		if job.err != nil {
+			return fmt.Errorf("the VM image couldn't be built: %v", job.err)
+		}
+		if img, err = m.image(); err != nil || img == "" {
+			return errors.New("the VM image isn't there after its build")
+		}
+	}
+	m.setState(v, Starting, nil)
+	if err := m.boot(ctx, v, img); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	v.state, v.started, v.used, v.progress = Running, time.Now(), time.Now(), nil
+	m.mu.Unlock()
+	if took := time.Since(t0); took > 10*time.Second && m.cfg.Note != nil {
+		m.cfg.Note(v.thread, fmt.Sprintf("Docker was prepared on %s in %s; this happens once", m.machine(), took.Round(time.Second)))
+	}
+	return nil
+}
+
+// boot starts the chat's VM unit and waits for its guest agent.
+func (m *Manager) boot(ctx context.Context, v *vm, img string) error {
+	dir := m.chatDir(v.thread)
+	run := filepath.Join(dir, "run")
+	for _, d := range []string{dir, run} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return err
+		}
+	}
+	disk := filepath.Join(dir, "disk.qcow2")
+	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) {
+		if err := CreateQcow2(disk, diskSize, "", ""); err != nil {
+			return err
+		}
+	}
+	token := make([]byte, 32)
+	_, _ = rand.Read(token)
+	m.mu.Lock()
+	v.token = hex.EncodeToString(token)
+	m.mu.Unlock()
+	seed := filepath.Join(dir, "seed.img")
+	if err := WriteSeed(seed, m.cfg.Program, Seed{Token: v.token, Work: "/work", EgressPort: m.egress, AgentPort: agentPort}); err != nil {
+		return err
+	}
+	if os.Geteuid() == 0 {
+		for _, p := range []string{dir, run, disk, seed} {
+			if err := os.Lchown(p, v.owner.UID, v.owner.GID); err != nil {
+				return err
+			}
+		}
+	}
+	unit := unitName(v.thread)
+	_ = m.units.Stop(ctx, unit) // (a failed one's leftovers)
+	var lastErr error
+	for range 3 { // (a vsock id another VM of this computer holds: another one)
+		cid := randomCID()
+		m.mu.Lock()
+		v.cid = cid
+		m.mu.Unlock()
+		if err := m.save(v); err != nil {
+			return err
+		}
+		spec, us := m.launchSpec(v, img, cid)
+		b, _ := json.Marshal(spec)
+		if err := os.WriteFile(filepath.Join(run, "spec.json"), b, 0o644); err != nil {
+			return err
+		}
+		if os.Geteuid() == 0 {
+			_ = os.Lchown(filepath.Join(run, "spec.json"), v.owner.UID, v.owner.GID)
+		}
+		if err := m.units.Start(ctx, unit, us); err != nil {
+			return err
+		}
+		if lastErr = m.waitGuest(ctx, v, unit); lastErr == nil {
+			m.mu.Lock()
+			v.cgroup = unitCgroup(ctx, m.units, unit)
+			m.mu.Unlock()
+			return nil
+		}
+		_ = m.units.Stop(ctx, unit)
+		if !strings.Contains(lastErr.Error(), "exited") {
+			break
+		}
+	}
+	return lastErr
+}
+
+func randomCID() uint32 {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return 10000 + binary.BigEndian.Uint32(b[:])%(1<<30)
+}
+
+// launchSpec is the VM's launch spec and unit, with the paths the unit sees.
+func (m *Manager) launchSpec(v *vm, img string, cid uint32) (LaunchSpec, UnitSpec) {
+	dir := m.chatDir(v.thread)
+	s := LaunchSpec{CID: cid, MemMB: m.cfg.MemMB, CPUs: m.cfg.CPUs, UID: v.owner.UID, GID: v.owner.GID, SubUID: m.cfg.SubUID, SubGID: m.cfg.SubGID}
+	us := UnitSpec{MemoryMax: int64(m.cfg.MemMB+768) << 20, CPUQuotaPct: 100 * m.cfg.CPUs}
+	prog := m.cfg.Program
+	if os.Geteuid() == 0 {
+		// a system unit as the chat's user: the folders it needs bound in at fixed paths (the
+		// data folder above them is this process's alone)
+		s.Kernel, s.Initrd, s.Root = "/sbvm/image/vmlinuz", "/sbvm/image/initrd.img", "/sbvm/image/root.img"
+		s.Data, s.Seed, s.Run, s.Work = "/sbvm/chat/disk.qcow2", "/sbvm/chat/seed.img", "/sbvm/chat/run", "/sbvm/work"
+		us.User, us.Group = m.cfg.User, m.cfg.Group
+		us.Groups = kvmGroups()
+		us.ROBinds = [][2]string{{img, "/sbvm/image"}, {prog, "/sbvm/swbctl"}}
+		us.Binds = [][2]string{{dir, "/sbvm/chat"}, {v.work, "/sbvm/work"}}
+		prog = "/sbvm/swbctl"
+	} else {
+		s.Kernel, s.Initrd, s.Root = filepath.Join(img, "vmlinuz"), filepath.Join(img, "initrd.img"), filepath.Join(img, "root.img")
+		s.Data, s.Seed, s.Run, s.Work = filepath.Join(dir, "disk.qcow2"), filepath.Join(dir, "seed.img"), filepath.Join(dir, "run"), v.work
+	}
+	us.Argv = []string{prog, "vm", "launch", filepath.Join(s.Run, "spec.json")}
+	return s, us
+}
+
+// kvmGroups: the groups that own /dev/kvm and /dev/vhost-vsock (the unit's user joins them).
+func kvmGroups() []string {
+	var out []string
+	for _, d := range []string{"/dev/kvm", "/dev/vhost-vsock"} {
+		if fi, err := os.Stat(d); err == nil {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Gid != 0 {
+				if name := groupName(int(st.Gid)); name != "" && !containsStr(out, name) {
+					out = append(out, name)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func containsStr(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) waitGuest(ctx context.Context, v *vm, unit string) error {
+	deadline := time.Now().Add(bootTimeout)
+	for time.Now().Before(deadline) {
+		if ok, _ := m.units.Active(ctx, unit); !ok {
+			return fmt.Errorf("the VM exited while starting%s", m.consoleTail(v))
+		}
+		if st, err := m.guestStats(v); err == nil {
+			m.mu.Lock()
+			v.stats = st
+			m.mu.Unlock()
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("Docker didn't start in its VM in %s%s", bootTimeout, m.consoleTail(v))
+}
+
+// consoleTail is the end of the VM's console, for a failed start's reason.
+func (m *Manager) consoleTail(v *vm) string {
+	b, err := os.ReadFile(filepath.Join(m.chatDir(v.thread), "run", "console.log"))
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-20; i-- {
+		if strings.Contains(lines[i], "sb-guest:") {
+			return " (" + strings.TrimSpace(lines[i][strings.Index(lines[i], "sb-guest:"):]) + ")"
+		}
+	}
+	return ""
+}
+
+func (m *Manager) dialGuest(v *vm, op string) (net.Conn, error) {
+	m.mu.Lock()
+	cid, token := v.cid, v.token
+	m.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := vsock.Dial(ctx, cid, agentPort)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := fmt.Fprintf(c, "%s %s\n", token, op); err != nil {
+		c.Close()
+		return nil, err
+	}
+	if op == "stats" {
+		return c, nil
+	}
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	line, err := readLine(c)
+	_ = c.SetReadDeadline(time.Time{})
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	if line != "OK" {
+		c.Close()
+		return nil, errors.New(strings.TrimPrefix(line, "ERR "))
+	}
+	return c, nil
+}
+
+// readLine reads one line byte by byte (nothing past it: the rest is the stream's).
+func readLine(r io.Reader) (string, error) {
+	var b []byte
+	one := make([]byte, 1)
+	for len(b) < 4096 {
+		if _, err := io.ReadFull(r, one); err != nil {
+			return "", err
+		}
+		if one[0] == '\n' {
+			return string(b), nil
+		}
+		b = append(b, one[0])
+	}
+	return "", errors.New("line too long")
+}
+
+func (m *Manager) guestStats(v *vm) (GuestStats, error) {
+	var st GuestStats
+	c, err := m.dialGuest(v, "stats")
+	if err != nil {
+		return st, err
+	}
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	err = json.NewDecoder(io.LimitReader(c, 1<<20)).Decode(&st)
+	return st, err
+}
+
+// Stop stops a chat's VM (its disk is kept): the guest powers off, then the unit goes.
+func (m *Manager) Stop(ctx context.Context, thread, by string) error {
+	m.mu.Lock()
+	v := m.vms[thread]
+	if v == nil || v.state == Stopped || v.state == Failed && v.boot == nil {
+		m.mu.Unlock()
+		return nil
+	}
+	boot := v.boot
+	m.mu.Unlock()
+	if boot != nil { // (a start in progress finishes first: then it's stopped)
+		select {
+		case <-boot:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	m.mu.Lock()
+	was := v.state
+	v.state = Stopping
+	m.mu.Unlock()
+	m.changed(v)
+	if was == Running {
+		if c, err := m.dialGuest(v, "shutdown"); err == nil {
+			c.Close()
+			unit := unitName(thread)
+			for end := time.Now().Add(stopGrace); time.Now().Before(end); {
+				if ok, _ := m.units.Active(ctx, unit); !ok {
+					break
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+		}
+	}
+	err := m.units.Stop(ctx, unitName(thread))
+	m.mu.Lock()
+	v.state, v.by, v.ended, v.stats, v.cgroup = Stopped, by, time.Now(), GuestStats{}, ""
+	v.reason = stopReason(by, m.cfg.IdleAfter)
+	m.mu.Unlock()
+	m.changed(v)
+	if m.cfg.Note != nil && by != ByAgent && by != ByChat && by != ByMachine {
+		m.cfg.Note(thread, "Docker was stopped: "+v.reason)
+	}
+	return err
+}
+
+func stopReason(by string, idle time.Duration) string {
+	switch by {
+	case ByIdle:
+		return fmt.Sprintf("no Docker use for %d min", int(idle.Minutes()))
+	case ByUser:
+		return "you stopped it"
+	case ByAgent:
+		return "the agent stopped it"
+	case ByChat:
+		return "the chat stopped"
+	case ByMachine:
+		return "the machine stopped it"
+	}
+	return ""
+}
+
+// ErrRunning: a running VM's disk can't be freed.
+var ErrRunning = errors.New("Docker runs for this chat: stop it first")
+
+// Free removes a stopped VM's disk.
+func (m *Manager) Free(thread string) error {
+	if !validThread(thread) {
+		return errors.New("bad chat id")
+	}
+	m.mu.Lock()
+	v := m.vms[thread]
+	if v != nil && v.state != Stopped && v.state != Failed {
+		m.mu.Unlock()
+		return ErrRunning
+	}
+	if v != nil && v.boot != nil {
+		m.mu.Unlock()
+		return ErrRunning
+	}
+	attached := v != nil && v.ln != nil
+	if v != nil && !attached {
+		delete(m.vms, thread)
+	}
+	m.mu.Unlock()
+	if err := m.remove(thread); err != nil {
+		return err
+	}
+	if m.cfg.Gone != nil {
+		m.cfg.Gone(thread)
+	}
+	return nil
+}
+
+func (m *Manager) remove(thread string) error {
+	if err := os.RemoveAll(m.chatDir(thread)); err != nil {
+		return err
+	}
+	if err := os.Remove(m.statePath(thread)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Forget stops a chat's VM and frees its disk: the chat is done, deleted or moved away.
+func (m *Manager) Forget(ctx context.Context, thread string) error {
+	if !validThread(thread) {
+		return errors.New("bad chat id")
+	}
+	m.mu.Lock()
+	v := m.vms[thread]
+	m.mu.Unlock()
+	if v != nil {
+		m.mu.Lock()
+		if v.ln != nil {
+			v.ln.Close()
+			v.ln = nil
+		}
+		m.mu.Unlock()
+		_ = m.Stop(ctx, thread, ByChat)
+	} else {
+		_ = m.units.Stop(ctx, unitName(thread)) // (a unit nothing tracks: stopped all the same)
+	}
+	_, statErr := os.Stat(m.chatDir(thread))
+	_, stateErr := os.Stat(m.statePath(thread))
+	m.mu.Lock()
+	delete(m.vms, thread)
+	m.mu.Unlock()
+	if err := m.remove(thread); err != nil {
+		return err
+	}
+	if (statErr == nil || stateErr == nil || v != nil) && m.cfg.Gone != nil {
+		m.cfg.Gone(thread)
+	}
+	return nil
+}
+
+// Sweep stops the VMs and frees the disks of chats keep doesn't hold (the server's list of
+// chats this machine serves, and the chats it keeps: the regular sweep). It returns what it
+// freed.
+func (m *Manager) Sweep(ctx context.Context, keep func(thread string) bool) []string {
+	var out []string
+	seen := map[string]bool{}
+	names, _ := m.units.List(ctx)
+	for _, n := range names {
+		seen[strings.TrimPrefix(n, unitPrefix)] = true
+	}
+	for _, sub := range []string{"chats", "state"} {
+		ents, _ := os.ReadDir(filepath.Join(m.cfg.Dir, sub))
+		for _, e := range ents {
+			seen[strings.TrimSuffix(e.Name(), ".json")] = true
+		}
+	}
+	m.mu.Lock()
+	for t := range m.vms {
+		seen[t] = true
+	}
+	m.mu.Unlock()
+	for t := range seen {
+		if !validThread(t) || keep(t) {
+			continue
+		}
+		if err := m.Forget(ctx, t); err == nil {
+			out = append(out, t)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// StopAll stops every VM (project "": all of them), disks kept.
+func (m *Manager) StopAll(ctx context.Context, project, by string) int {
+	m.mu.Lock()
+	var ts []string
+	for t, v := range m.vms {
+		if (project == "" || v.project == project) && v.state != Stopped && v.state != Failed {
+			ts = append(ts, t)
+		}
+	}
+	m.mu.Unlock()
+	for _, t := range ts {
+		_ = m.Stop(ctx, t, by)
+	}
+	return len(ts)
+}
+
+// tick: memory and containers of running VMs, and the idle rule.
+func (m *Manager) tick(ctx context.Context) {
+	m.mu.Lock()
+	var run []*vm
+	for _, v := range m.vms {
+		if v.state == Running {
+			run = append(run, v)
+		}
+	}
+	m.mu.Unlock()
+	for _, v := range run {
+		st, err := m.guestStats(v)
+		if err != nil {
+			if ok, _ := m.units.Active(ctx, unitName(v.thread)); !ok {
+				m.mu.Lock()
+				v.state, v.by, v.ended = Failed, ByError, time.Now()
+				v.reason = "the VM stopped by itself" + m.consoleTail(v)
+				if memoryKilled(v.cgroup) {
+					v.reason = fmt.Sprintf("it ran out of its %d GB of memory", m.cfg.MemMB>>10)
+				}
+				m.mu.Unlock()
+				m.changed(v)
+				if m.cfg.Note != nil {
+					m.cfg.Note(v.thread, "Docker stopped: "+v.reason)
+				}
+			}
+			continue
+		}
+		m.mu.Lock()
+		v.stats = st
+		if st.Containers > 0 {
+			v.used = time.Now()
+		}
+		idle := v.conns == 0 && st.Containers == 0 && time.Since(v.used) >= m.cfg.IdleAfter
+		m.mu.Unlock()
+		if idle {
+			_ = m.Stop(ctx, v.thread, ByIdle)
+			continue
+		}
+		m.changed(v)
+	}
+}
+
+// ---------- lists ----------
+
+func (m *Manager) statusOf(v *vm) Status {
+	s := Status{Thread: v.thread, Project: v.project, State: v.state, Reason: v.reason, By: v.by,
+		StartedAt: v.started, LastUsed: v.used, StoppedAt: v.ended, CPUs: m.cfg.CPUs,
+		Containers: v.stats.Containers, Ports: v.stats.Ports, IdleAfter: m.cfg.IdleAfter}
+	if v.progress != nil {
+		p := *v.progress
+		s.Progress = &p
+	}
+	if v.state == Running || v.state == Starting || v.state == Stopping {
+		s.MemLimit = int64(m.cfg.MemMB) << 20
+		s.MemUsed = cgroupMemory(v.cgroup)
+		if v.state == Running && v.conns == 0 && v.stats.Containers == 0 {
+			s.IdleAt = v.used.Add(m.cfg.IdleAfter)
+		}
+	} else {
+		s.StartedAt = time.Time{}
+	}
+	s.DiskOwn = allocated(filepath.Join(m.chatDir(v.thread), "disk.qcow2"))
+	return s
+}
+
+// List is every chat's VM this machine knows (running, or stopped with its disk).
+func (m *Manager) List() []Status {
+	m.mu.Lock()
+	vs := make([]*vm, 0, len(m.vms))
+	for _, v := range m.vms {
+		vs = append(vs, v)
+	}
+	m.mu.Unlock()
+	var out []Status
+	for _, v := range vs {
+		m.mu.Lock()
+		has := v.state != Stopped || v.ln != nil
+		m.mu.Unlock()
+		if !has { // stopped without a disk: nothing to list
+			if _, err := os.Stat(m.chatDir(v.thread)); err != nil {
+				continue
+			}
+		}
+		m.mu.Lock()
+		s := m.statusOf(v)
+		m.mu.Unlock()
+		if s.State == Stopped && s.DiskOwn == 0 {
+			if _, err := os.Stat(m.chatDir(v.thread)); err != nil {
+				continue
+			}
+		}
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Thread < out[j].Thread })
+	return out
+}
+
+// Get is one chat's VM (false: none).
+func (m *Manager) Get(thread string) (Status, bool) {
+	m.mu.Lock()
+	v := m.vms[thread]
+	m.mu.Unlock()
+	if v == nil {
+		return Status{}, false
+	}
+	for _, s := range m.List() {
+		if s.Thread == thread {
+			return s, true
+		}
+	}
+	return Status{}, false
+}
+
+func (m *Manager) changed(v *vm) {
+	if m.cfg.Changed == nil {
+		return
+	}
+	m.mu.Lock()
+	s := m.statusOf(v)
+	m.mu.Unlock()
+	m.cfg.Changed(s)
+}
+
+// allocated is what a file takes on disk (its blocks, not its length: the disk is sparse).
+func allocated(path string) int64 {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return st.Blocks * 512
+	}
+	return fi.Size()
+}
+
+// unitCgroup is the unit's control group folder (for its memory).
+func unitCgroup(ctx context.Context, u Units, unit string) string {
+	su, ok := u.(systemdUnits)
+	if !ok {
+		return ""
+	}
+	out, err := su.ctl(ctx, "show", "-p", "ControlGroup", "--value", unit+".service")
+	if err != nil || !strings.HasPrefix(out, "/") {
+		return ""
+	}
+	return filepath.Join("/sys/fs/cgroup", out)
+}
+
+func cgroupMemory(cg string) int64 {
+	if cg == "" {
+		return 0
+	}
+	b, err := os.ReadFile(filepath.Join(cg, "memory.current"))
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	return n
+}
+
+func memoryKilled(cg string) bool {
+	if cg == "" {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(cg, "memory.events"))
+	if err != nil {
+		return false
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(l); len(f) == 2 && f[0] == "oom_kill" && f[1] != "0" {
+			return true
+		}
+	}
+	return false
+}
+
+// ---------- egress ----------
+
+type ctxKey struct{}
+
+// listenEgress serves the VMs' egress on one vsock port: a connection's peer is a VM, and its
+// vsock id says whose chat it is; a connection from any other id is refused.
+func (m *Manager) listenEgress() error {
+	portFile := filepath.Join(m.cfg.Dir, "egress-port")
+	var port uint32
+	if b, err := os.ReadFile(portFile); err == nil {
+		if n, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 32); err == nil {
+			port = uint32(n)
+		}
+	}
+	var ln *vsock.Listener
+	var err error
+	for try := 0; try < 20; try++ {
+		if port == 0 || try > 0 {
+			var b [2]byte
+			_, _ = rand.Read(b[:])
+			port = 20000 + uint32(binary.BigEndian.Uint16(b[:]))%20000
+		}
+		if ln, err = vsock.Listen(vsock.CIDAny, port); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return err
+	}
+	_ = os.WriteFile(portFile, []byte(strconv.FormatUint(uint64(port), 10)), 0o600)
+	m.egressLn, m.egress = ln, port
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t, _ := r.Context().Value(ctxKey{}).(string)
+			var h http.Handler
+			if m.cfg.Egress != nil {
+				h = m.cfg.Egress(t)
+			}
+			if h == nil {
+				http.Error(w, "no network for this chat", http.StatusForbidden)
+				return
+			}
+			h.ServeHTTP(w, r)
+		}),
+		ReadHeaderTimeout: 30 * time.Second,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(ctx, ctxKey{}, m.threadOfConn(c))
+		},
+	}
+	go func() { _ = srv.Serve(egressListener{ln, m}) }()
+	return nil
+}
+
+func (m *Manager) threadOfConn(c net.Conn) string {
+	vc, ok := c.(*vsock.Conn)
+	if !ok {
+		return ""
+	}
+	return m.threadOfCID(vc.Peer().CID)
+}
+
+func (m *Manager) threadOfCID(cid uint32) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for t, v := range m.vms {
+		if v.cid == cid && (v.state == Running || v.state == Starting) {
+			return t
+		}
+	}
+	return ""
+}
+
+// egressListener drops connections from vsock ids that aren't a running VM of this manager
+// (another program's VM on this computer).
+type egressListener struct {
+	ln *vsock.Listener
+	m  *Manager
+}
+
+func (l egressListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.ln.AcceptVsock()
+		if err != nil {
+			return nil, err
+		}
+		if l.m.threadOfCID(c.Peer().CID) == "" {
+			c.Close()
+			continue
+		}
+		return c, nil
+	}
+}
+func (l egressListener) Close() error   { return l.ln.Close() }
+func (l egressListener) Addr() net.Addr { return l.ln.Addr() }

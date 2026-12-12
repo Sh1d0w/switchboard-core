@@ -85,8 +85,15 @@ func (e *Engine) forgetChatMemos(id string) {
 	forgetNotices(id)
 }
 
-// removeChatFiles removes a chat's files on this computer.
+// removeChatFiles removes a chat's files on this computer (its Docker's disk too).
 func (e *Engine) removeChatFiles(id string) {
+	if e.vms != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if err := e.vms.Forget(ctx, id); err != nil {
+			log.Printf("cleanup %s: docker: %v", id, err)
+		}
+		cancel()
+	}
 	for _, p := range []string{e.threadDir(id), e.sockDir(id), filepath.Join(e.cfg.RunDir, "s", id), filepath.Join(e.cfg.RunDir, "s", id+".env")} {
 		if err := RemoveTree(p, e.images.BaseTag()); err != nil {
 			log.Printf("cleanup %s: %v", p, err)

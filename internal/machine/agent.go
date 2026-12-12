@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"io"
 	"log"
 	"net/http"
@@ -70,6 +71,9 @@ type Agent struct {
 	prunedCache time.Time      // Docker's build cache was last pruned (images.go; guarded by mu)
 	sweptCaches time.Time      // the kept projects' package caches were last capped (gc; guarded by mu)
 	workers     sync.WaitGroup // the commands' workers (enqueue)
+
+	vms *chatvm.Manager // its chats' Docker VMs (resources.go; nil: none here)
+	rep resReports
 }
 
 var (
@@ -159,6 +163,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.startRegistryProxy(ctx); err != nil {
 		return fmt.Errorf("the image registry's proxy: %v", err)
 	}
+	a.startVMs(ctx) // Docker for agents (resources.go)
 	// the commands' context: ended (and their workers waited for) before an uninstall, so no
 	// chat starts under it
 	var wcancel context.CancelFunc
@@ -332,6 +337,10 @@ func (a *Agent) enqueue(ctx context.Context, c core.MachineCommand) {
 		key = "build"
 	case "clean": // one at a time with gc: they remove the same things
 		key = "gc"
+	case "resource": // a chat's (with its other commands), or the machine's (prepare, set up)
+		if p.ThreadID == "" {
+			key = "resource"
+		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -532,6 +541,13 @@ func (a *Agent) gc(threads, projects []string, since time.Time) ([]string, int64
 	// old one stayed for good (2 GB a version: found on a worker 2026-12-06)
 	core.PruneOldBases(a.storageOpts()) // (its own: another Switchboard on this Docker may use its own)
 	a.pruneBuildCache()
+	if a.vms != nil { // the Docker disks of chats this machine no longer holds (resources.go)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		for _, t := range a.vms.Sweep(ctx, func(t string) bool { return keep[t] || a.inUse(t) || a.touchedSince(t, since) }) {
+			removed = append(removed, "freed the Docker disk of chat "+t)
+		}
+		cancel()
+	}
 	return removed, freed
 }
 
@@ -564,6 +580,11 @@ func (a *Agent) removeAll() {
 	a.mu.Unlock()
 	for id := range running {
 		a.stop(id)
+	}
+	if a.vms != nil { // every VM stopped and its disk removed (the data folder goes next)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		a.vms.Sweep(ctx, func(string) bool { return false })
+		cancel()
 	}
 }
 
@@ -693,7 +714,12 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 			l := a.lock("chat:" + p.ThreadID)
 			l.Lock()
 			a.stop(p.ThreadID)
-			if c.Type == "forget" { // the chat moved to another machine
+			if c.Type == "forget" { // the chat moved to another machine, or was freed
+				if a.vms != nil {
+					if verr := a.vms.Forget(ctx, p.ThreadID); verr != nil {
+						log.Printf("chat %s: docker: %v", p.ThreadID, verr)
+					}
+				}
 				err = core.RemoveTree(filepath.Join(a.DataDir, "threads", p.ThreadID), a.images.BaseTag())
 				a.pushed.Range(func(k, _ any) bool {
 					if strings.HasPrefix(k.(string), p.ThreadID+"/") {
@@ -749,6 +775,8 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 			data, err = a.storage(ctx)
 		case "clean": // one of the clean-ups the storage view offers (checked again here)
 			data, err = a.clean(ctx, c.Payload, a.arrived(c.ID))
+		case "resource": // a chat's Docker: stop, free, forget; the VM image (resources.go)
+			err = a.resource(ctx, c.Payload)
 		default:
 			err = fmt.Errorf("unknown command %q", c.Type)
 		}
