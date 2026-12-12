@@ -1,6 +1,6 @@
 ---
 name: android-device
-description: Run, test and show an Android app on your own Android emulator: start it with switchboard_device_start, then adb from your shell (install, instrumentation tests, logcat, input, screenshots, screen recordings, reaching your dev server), and stop it when done
+description: Run, test and show an Android app on your own Android emulator: start it with switchboard_device_start, then adb from your shell (install, instrumentation tests, logcat, input, screenshots, screen recordings, reaching your dev server), and stop it with switchboard_device_stop as soon as you're done testing
 arguments: optional what to run, e.g. "the app's instrumentation tests"
 ---
 
@@ -60,11 +60,18 @@ adb reverse tcp:8080 tcp:8080     # the device's localhost:8080 is your containe
   `adb pull /sdcard/flow.mp4` and attach it (the record-flows skill: what makes a good one).
 - The user can watch the device's screen live from the chat's resources (view only).
 
-## 5. Keep it tidy
+## 5. Stop it when you're done testing
 
+The device holds up to 8 GB of the machine's memory, which other chats need.
+
+- **Call `switchboard_device_stop` as soon as you're done testing on it**, and always before you
+  report, hand over or finish your turn with the work done. Don't leave it for the idle rule.
+  Its apps and data are kept: starting it again later (about 20 s) is cheap, so stop it even
+  if you might need it again. `wipe: true` frees its apps and data too; `fresh: true` on a
+  start begins from a clean device.
 - `switchboard_device_status`: its state, what stops it, the versions ready on this machine.
-- `switchboard_device_stop` when you are done: it frees the machine's memory. Its apps and data
-  are kept for the next start; `wipe: true` frees them too, `fresh: true` on a start begins
-  from a clean device.
-- It stops by itself after 20 minutes without adb use, and with your chat. If it ran out of
-  memory, the next start says so: test with fewer apps open, or stop and start it.
+- It also stops by itself: after 5 minutes without adb use while you aren't working (20
+  minutes during your turn), and with your chat. A stopped device is normal: start it again
+  when you need it.
+- If it ran out of its memory (a long, heavy session), it failed with that reason: start it
+  again, its apps and data are kept.

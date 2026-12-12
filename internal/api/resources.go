@@ -181,8 +181,9 @@ func (a *API) resourceRoutes(h func(pattern string, fn func(w http.ResponseWrite
 	})
 	h("PUT /api/v1/settings/resources", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
-			DockerKeep  *bool `json:"docker_keep"`
-			AndroidKeep []int `json:"android_keep"`
+			DockerKeep          *bool `json:"docker_keep"`
+			AndroidKeep         []int `json:"android_keep"`
+			AndroidIdleQuietMin *int  `json:"android_idle_quiet_min"`
 		}
 		if err := decode(r, &req); err != nil {
 			return err
@@ -193,6 +194,9 @@ func (a *API) resourceRoutes(h func(pattern string, fn func(w http.ResponseWrite
 		}
 		if req.AndroidKeep != nil {
 			s.AndroidKeep = req.AndroidKeep
+		}
+		if req.AndroidIdleQuietMin != nil {
+			s.AndroidIdleQuietMin = *req.AndroidIdleQuietMin
 		}
 		if err := a.e.SetResourceSettings(s); err != nil {
 			return err

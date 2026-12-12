@@ -1,6 +1,7 @@
 package chatdev
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -459,6 +460,11 @@ func (m *Manager) waitBoot(ctx context.Context, d *device, unit string) error {
 // Stop stops a chat's device (its disk is kept): the launcher powers the guest off cleanly,
 // then the unit goes.
 func (m *Manager) Stop(ctx context.Context, thread, by string) error {
+	return m.StopWhy(ctx, thread, by, "")
+}
+
+// StopWhy is Stop with the reason told ("": the one by gives).
+func (m *Manager) StopWhy(ctx context.Context, thread, by, why string) error {
 	m.mu.Lock()
 	d := m.devs[thread]
 	if d == nil || (d.state == Stopped || d.state == Failed) && d.boot == nil {
@@ -488,8 +494,8 @@ func (m *Manager) Stop(ctx context.Context, thread, by string) error {
 	m.mu.Unlock()
 	m.changed(d)
 	unit := m.UnitName(thread)
+	reason := cmp.Or(why, stopReason(by, m.cfg.IdleAfter))
 	if was == Running {
-		reason := stopReason(by, m.cfg.IdleAfter)
 		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		req, _ := http.NewRequestWithContext(rctx, http.MethodPost, "http://device/stop?by="+url.QueryEscape(by)+"&reason="+url.QueryEscape(reason), nil)
 		if resp, err := m.ctlClient(thread).Do(req); err == nil {
@@ -507,7 +513,7 @@ func (m *Manager) Stop(ctx context.Context, thread, by string) error {
 	m.stopEgress(d)
 	m.mu.Lock()
 	d.state, d.by, d.ended, d.cgroup, d.progress = Stopped, by, time.Now(), "", nil
-	d.reason = stopReason(by, m.cfg.IdleAfter)
+	d.reason = reason
 	m.mu.Unlock()
 	m.changed(d)
 	if m.cfg.Note != nil && by != ByAgent && by != ByChat && by != ByMachine {

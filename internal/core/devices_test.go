@@ -488,3 +488,189 @@ func TestScreenUploadEndsWithViewer(t *testing.T) {
 		t.Fatal("the upload outlived its viewer")
 	}
 }
+
+// The three tools reach every working chat of a project with devices on (a plain chat, an
+// agent of the coordinator's), never the coordinator; their words and the start's answer ask
+// the agent to stop the device as soon as it's done testing.
+func TestDeviceToolsReachAndAskToStop(t *testing.T) {
+	e := newTestEngine(t)
+	fakeDevs(t, e)
+	th := devChat(t, e)
+	names := func(c *store.Thread) map[string]string {
+		m := map[string]string{}
+		for _, d := range e.toolsFor(c) {
+			m[d.Name] = d.Description
+		}
+		return m
+	}
+	lead := &store.Thread{ProjectID: th.ProjectID, Kind: "orchestrator", Title: "lead"}
+	if err := e.st.CreateThread(lead); err != nil {
+		t.Fatal(err)
+	}
+	sub := &store.Thread{ProjectID: th.ProjectID, Kind: "sub", ParentID: lead.ID, Title: "agent"}
+	if err := e.st.CreateThread(sub); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []*store.Thread{th, sub} {
+		n := names(c)
+		for _, tool := range []string{"device_start", "device_status", "device_stop"} {
+			if _, ok := n[tool]; !ok {
+				t.Fatalf("%s: no %s", c.Kind, tool)
+			}
+		}
+		if !strings.Contains(n["device_stop"], "as soon as you're done testing") || !strings.Contains(n["device_start"], "switchboard_device_stop") {
+			t.Fatalf("%s: the words don't ask to stop it: %q / %q", c.Kind, n["device_start"], n["device_stop"])
+		}
+	}
+	if _, ok := names(lead)["device_stop"]; ok {
+		t.Fatal("the coordinator has the device tools")
+	}
+	a, err := devTool(t, e, th, "device_start", `{}`)
+	if err != nil || !strings.Contains(a.Note, "switchboard_device_stop") || !strings.Contains(a.Stops, "5 min while you aren't working") {
+		t.Fatalf("start's answer: %+v %v", a, err)
+	}
+}
+
+// A turn ends with the device running: one note for the next turn, once per start; a stop
+// before it's read takes it back; a new start is reminded again.
+func TestDeviceTurnEndReminder(t *testing.T) {
+	e := newTestEngine(t)
+	fakeDevs(t, e)
+	th := devChat(t, e)
+	e.deviceTurnEnded(th) // (no device: nothing)
+	if m, _ := e.st.TakeMail(th.ID, 10, false); len(m) != 0 {
+		t.Fatalf("a note without a device: %+v", m)
+	}
+	if _, err := devTool(t, e, th, "device_start", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	e.deviceTurnEnded(th)
+	e.deviceTurnEnded(th) // (the next turn's end: not again)
+	m, _ := e.st.TakeMail(th.ID, 10, false)
+	if len(m) != 1 || m[0].Kind != store.NoteMail || !strings.HasPrefix(m[0].Body, "[Switchboard] Your Android device is still running") ||
+		!strings.Contains(m[0].Body, "stop it with switchboard_device_stop if you're done testing") {
+		t.Fatalf("reminder: %+v", m)
+	}
+	if _, err := devTool(t, e, th, "device_stop", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond) // (a new start: a new start time)
+	if _, err := devTool(t, e, th, "device_start", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	e.deviceTurnEnded(th)
+	if _, err := devTool(t, e, th, "device_stop", `{}`); err != nil { // (stopped before the next turn read it)
+		t.Fatal(err)
+	}
+	if m, _ := e.st.TakeMail(th.ID, 10, false); len(m) != 0 {
+		t.Fatalf("a reminder of a stopped device: %+v", m)
+	}
+}
+
+// The quiet rule: while the chat isn't working, a device stops after the setting's minutes
+// without adb use, counted from the turn's end; during a turn it doesn't; 0 turns it off.
+func TestDeviceQuietIdle(t *testing.T) {
+	e := newTestEngine(t)
+	fakeDevs(t, e)
+	th := devChat(t, e)
+	if s := e.ResourceSettings(); s.AndroidIdleQuietMin != 5 {
+		t.Fatalf("default: %+v", s)
+	}
+	if _, err := devTool(t, e, th, "device_start", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	rt := e.liveRuntime(th.ID)
+	setBusy := func(b bool) { rt.mu.Lock(); rt.busy = b; rt.mu.Unlock() }
+	running := func() bool { r, _ := oneRes(t, e, th.ID); return r.State == ResRunning }
+	now := time.Now()
+	setBusy(true)
+	e.quietIdle(context.Background(), now.Add(15*time.Minute)) // (in a turn: the launcher's 20-minute rule only)
+	if !running() {
+		t.Fatal("stopped during a turn")
+	}
+	setBusy(false)
+	e.devTurnEnded.Store(th.ID, now.Add(15*time.Minute)) // (the turn ended then)
+	e.quietIdle(context.Background(), now.Add(19*time.Minute))
+	if !running() {
+		t.Fatal("stopped 4 min after the turn")
+	}
+	s := e.ResourceSettings()
+	s.AndroidIdleQuietMin = 0
+	if err := e.SetResourceSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	e.quietIdle(context.Background(), now.Add(60*time.Minute))
+	if !running() {
+		t.Fatal("stopped with the rule off")
+	}
+	s.AndroidIdleQuietMin = 5
+	if err := e.SetResourceSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	e.quietIdle(context.Background(), now.Add(21*time.Minute))
+	r, _ := oneRes(t, e, th.ID)
+	if r.State != ResStopped || r.By != ByIdle || r.Reason != QuietIdleReason(5) || r.Disk.Own == 0 {
+		t.Fatalf("quiet stop: %+v", r)
+	}
+	if m, _ := e.st.TakeMail(th.ID, 10, false); len(m) != 0 { // (an ordinary stop: the agent starts it again when it needs it)
+		t.Fatalf("agent mail: %+v", m)
+	}
+	if a, err := devTool(t, e, th, "device_start", `{}`); err != nil || a.State != chatdev.Running {
+		t.Fatalf("start again: %+v %v", a, err)
+	}
+	s.AndroidIdleQuietMin = MaxAndroidQuietMin + 1
+	if err := e.SetResourceSettings(s); err == nil {
+		t.Fatal("an out-of-range setting was taken")
+	}
+}
+
+// The user stops the chat: its device stops at once (disk kept).
+func TestDeviceStopsWithChatStop(t *testing.T) {
+	e := newTestEngine(t)
+	fakeDevs(t, e)
+	th := devChat(t, e)
+	if _, err := devTool(t, e, th, "device_start", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Stop(th.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	waitRes(t, e, th.ID, func(r Resource, ok bool) bool { return ok && r.State == ResStopped && r.By == ByChat && r.Disk.Own > 0 })
+}
+
+// The quiet rule on a pool machine's device: the machine is asked to stop it, by idle, with
+// the rule's minutes (its reason's words are the machine's: QuietIdleReason).
+func TestDeviceQuietIdleOnMachine(t *testing.T) {
+	e := newTestEngine(t)
+	m, _, err := e.st.CreateMachine("m1", nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &store.Project{Name: "rp", Android: "on"}
+	_ = e.st.CreateProject(p)
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", MachineID: m.ID}
+	_ = e.st.CreateThread(th)
+	old := time.Now().Add(-time.Hour).UnixMilli()
+	e.machineResourceReport(m, MachineResourceReport{Full: true, Resources: []Resource{{ID: ResourceID(th.ID, KindAndroid), Kind: KindAndroid,
+		ThreadID: th.ID, ProjectID: p.ID, State: ResRunning, StartedAt: old, LastUsedAt: old, Device: &DeviceDetail{API: 35}}}})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	go e.quietIdle(ctx, time.Now())
+	c := e.conn(m.ID)
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		c.mu.Lock()
+		q := append([]MachineCommand(nil), c.queue...)
+		c.mu.Unlock()
+		for _, cmd := range q {
+			if cmd.Type == "resource" {
+				var got map[string]string
+				_ = json.Unmarshal(cmd.Payload, &got)
+				if got["action"] != "stop" || got["by"] != ByIdle || got["quiet_min"] != "5" || got["thread_id"] != th.ID || got["kind"] != KindAndroid {
+					t.Fatalf("command: %v", got)
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("no stop asked of the machine")
+}

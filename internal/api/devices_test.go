@@ -3,10 +3,12 @@ package api
 import (
 	"bufio"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,5 +120,47 @@ func TestScreenRoute(t *testing.T) {
 	}
 	if !ok {
 		t.Fatal("viewers that went still count")
+	}
+}
+
+// The quiet rule's setting through PUT /settings/resources: 5 by default, kept when another
+// field is sent alone, 0 to turn it off, out of range refused.
+func TestAndroidQuietSetting(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	e, err := core.New(core.Config{DataDir: dir, RunDir: filepath.Join(dir, "run"), UID: os.Getuid(), GID: os.Getgid()}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	srv := httptest.NewServer(New(e, "https://box.example.ts.net", nil))
+	defer srv.Close()
+	put := func(body string) (int, string) {
+		req, _ := http.NewRequest("PUT", srv.URL+"/api/v1/settings/resources", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Switchboard-Client-Api", "2")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if e.ResourceSettings().AndroidIdleQuietMin != 5 {
+		t.Fatal("default")
+	}
+	if code, b := put(`{"android_idle_quiet_min": 0}`); code != 200 || !strings.Contains(b, `"android_idle_quiet_min":0`) {
+		t.Fatalf("0: %d %s", code, b)
+	}
+	if code, b := put(`{"docker_keep": true}`); code != 200 || !strings.Contains(b, `"android_idle_quiet_min":0`) {
+		t.Fatalf("kept: %d %s", code, b)
+	}
+	if code, _ := put(`{"android_idle_quiet_min": 500}`); code != 400 {
+		t.Fatalf("out of range: %d", code)
 	}
 }

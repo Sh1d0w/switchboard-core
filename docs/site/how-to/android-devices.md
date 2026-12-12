@@ -67,7 +67,9 @@ Three tools and a skill (`android-device`, loaded on demand):
   version up yet downloads it first: the tool answers "still preparing" after a few minutes
   and the agent calls it again.
 - `switchboard_device_status`: its state and what stops it.
-- `switchboard_device_stop`: stop it (apps and data kept; `wipe` frees them).
+- `switchboard_device_stop`: stop it (apps and data kept; `wipe` frees them). Agents are told
+  to stop it as soon as they're done testing, and reminded once if a turn ends with it still
+  running.
 
 Then plain `adb` from its shell: the device is `emulator-5554` in `adb devices`, with no
 `adb connect`. `adb reverse tcp:8080 tcp:8080` lets the device reach a server the agent runs
@@ -92,8 +94,8 @@ four people can watch one device; nothing is captured while nobody watches.
 |---|---|---|
 | The agent stops it | stops | kept (`wipe`: freed) |
 | You press **Stop** | stops; the agent is told | kept |
-| No adb use for 20 minutes | stops | kept |
-| The chat's container stops (idle, or you stop the chat) | stops with it | kept |
+| No adb use for 5 minutes while the chat isn't working (Settings → Docker & devices: **Stop an idle device after**), or 20 minutes during a turn | stops | kept |
+| You stop the chat, or its container stops (idle) | stops with it, at once | kept |
 | The chat restarts on a new image | keeps running | kept |
 | The chat is archived | stops | freed with the workspace |
 | The chat is done or deleted | stops | freed |

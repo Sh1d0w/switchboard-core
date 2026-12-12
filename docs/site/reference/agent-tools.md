@@ -196,6 +196,14 @@ The chat's own Android emulator ([Android devices for agents](../how-to/android-
 | `device_status` | none | | |
 | `device_stop` | `wipe` | boolean | Also free its disk (its apps and data). |
 
+**Stop it when done.** A device holds up to 8 GB of the machine's memory. `device_stop`'s description, `device_start`'s (and its answer, in one line) and the skill ask the agent to stop it as soon as it's done testing and before it reports, hands over or finishes. Then, so a forgotten device costs little:
+
+- at the end of a turn with the device still running, the next turn gets one note, once per start of the device (never each turn): `[Switchboard] Your Android device is still running (3.4 GB): stop it with switchboard_device_stop if you're done testing.` (dropped if the device stops before the note is read);
+- while the chat isn't working (no turn under way), a device without adb use stops after 5 minutes (counted from the later of its last adb use and the turn's end; Settings → Docker & devices, `android_idle_quiet_min`, 0 to turn it off); during a turn, after 20 minutes without adb use;
+- the chat's own end stops it at once: the user's Stop, done, archived, deleted.
+
+A stopped device is ordinary: the next `device_start` brings it back with its apps and data (about 20 seconds).
+
 **Returns.** `device_start` waits until the device has booted (about 20 seconds; up to 4 minutes) and answers `Android 15 (API 35) Phone 720x1600 is running as emulator-5554: use adb from your shell …`, with what stops it. A first use on a machine that hasn't set the version up yet answers `still preparing: … call switchboard_device_start again in a few minutes` while the download goes on. It is refused, with why, when the project's switch is off, the Android SDK licence isn't accepted in Settings, the machine can't run devices (no KVM, missing packages), or the machine's **Android devices at once** is reached (with the chats holding them). `device_status` gives the state, the stop rule, and the versions ready on this machine. Another version or shape than the running device's is refused (stop it first); a stopped device started with another version or shape (or after its system image's pin moved) starts fresh, and the answer says its apps and data went.
 
 <!-- source: internal/core/devices.go (deviceTools, deviceTool, RunDeviceRequest), internal/core/skills/android-device.md -->
