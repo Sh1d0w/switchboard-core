@@ -71,7 +71,7 @@ date.
 - **The move never leaves a computer without a Docker**: Docker's installer is downloaded and
   its repository checked before anything is stopped or removed ("nothing was changed" when
   either fails), and if Docker CE then doesn't install, the distribution's packages are
-  installed again and started, and the step fails saying so.
+  installed again and started, and the step fails saying whether that Docker runs again.
 - **An update that can't be installed** (a held `docker-ce`, apt locked by another run) doesn't
   fail the setup while Docker still answers: the step says "the update to N couldn't be
   installed (…); Docker was left as it is".

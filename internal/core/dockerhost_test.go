@@ -22,7 +22,10 @@ func TestDockerNotices(t *testing.T) {
 		{DockerHost{Version: "29.1.0", Source: "ce"}, "", []string{"Docker's live-restore is off: chats stop whenever Docker restarts or updates. Set up again turns it on"}, true},
 		{DockerHost{Version: "29.1.0", Source: "ce", Rootless: true}, "", nil, false},
 		{DockerHost{Version: "29.1.0", Source: "other"}, "", nil, false},
-		{DockerHost{Version: "27.5.1", Source: "distro", Package: "docker", LiveRestore: true}, "x", []string{"Docker 27.5.1 can't clean Switchboard's build cache (x), so it keeps growing: Set up again updates Docker"}, false},
+		// (an rpm distribution's package named docker isn't Arch's: it moves to Docker CE)
+		{DockerHost{Version: "25.0.3", Source: "distro", Package: "docker", LiveRestore: true}, "", []string{"Docker 25.0.3 is the distribution's (docker), older than Docker CE: Set up again installs Docker CE"}, true},
+		{DockerHost{Version: "27.5.1", Source: "distro", Package: "docker", Pacman: true}, "", []string{"Docker's live-restore is off: chats stop whenever Docker restarts or updates. Set up again turns it on"}, true},
+		{DockerHost{Version: "27.5.1", Source: "distro", Package: "docker", Pacman: true, LiveRestore: true}, "x", []string{"Docker 27.5.1 can't clean Switchboard's build cache (x), so it keeps growing: Set up again updates Docker"}, false},
 	} {
 		got := dockerNotices(&tc.h, tc.prune, "/usr/local/bin/swbctl")
 		var texts []string

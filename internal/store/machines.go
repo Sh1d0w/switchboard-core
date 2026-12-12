@@ -52,6 +52,10 @@ type DockerHost struct {
 	// Docker Desktop, a snap…), "" (unknown)
 	Source  string `json:"source,omitempty"`
 	Package string `json:"package,omitempty"` // the package dockerd came with
+	// Pacman: that package is pacman's (Arch's docker is the setup's choice there, where an
+	// rpm distribution's package of the same name is one the setup moves to Docker CE). Read
+	// on the computer itself, for its notices: never sent.
+	Pacman bool `json:"-"`
 	// Latest is Docker CE's newest version the package manager knows of, when it's newer
 	// than this one (an update Set up again would install)
 	Latest      string         `json:"latest,omitempty"`

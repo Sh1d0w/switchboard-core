@@ -100,7 +100,7 @@ func readDockerHost(ctx context.Context) *DockerHost {
 		return nil
 	}
 	h := &DockerHost{Version: f[0], LiveRestore: f[1] == "true", Rootless: strings.Contains(f[2], "rootless")}
-	h.Package, h.Source = dockerPackage(ctx)
+	h.Package, h.Source, h.Pacman = dockerPackage(ctx)
 	if h.Source == "ce" {
 		h.Latest = newerCE(ctx, h.Version)
 	}
@@ -108,7 +108,7 @@ func readDockerHost(ctx context.Context) *DockerHost {
 }
 
 // dockerPackage is the package dockerd came with, and what kind it is.
-func dockerPackage(ctx context.Context) (pkg, source string) {
+func dockerPackage(ctx context.Context) (pkg, source string, pacman bool) {
 	bin, err := exec.LookPath("dockerd")
 	if err != nil {
 		for _, p := range []string{"/usr/bin/dockerd", "/usr/sbin/dockerd"} {
@@ -119,7 +119,7 @@ func dockerPackage(ctx context.Context) (pkg, source string) {
 		}
 	}
 	if bin == "" {
-		return "", "other" // (Docker Desktop, a snap, a remote DOCKER_HOST: not this computer's dockerd)
+		return "", "other", false // (Docker Desktop, a snap, a remote DOCKER_HOST: not this computer's dockerd)
 	}
 	if r, err := filepath.EvalSymlinks(bin); err == nil {
 		bin = r
@@ -138,10 +138,14 @@ func dockerPackage(ctx context.Context) (pkg, source string) {
 		pkg = strings.TrimSpace(strings.SplitN(o, ":", 2)[0])
 	} else if o := try("rpm", "-qf", "--qf", "%{NAME}", bin); o != "" && !strings.Contains(o, " ") {
 		pkg = o
+		// (as the setup: an rpm distribution's Docker is moved only where dnf can do it)
+		if _, err := exec.LookPath("dnf"); err != nil && packageSource(pkg) == "distro" {
+			return pkg, "other", false
+		}
 	} else if o := try("pacman", "-Qqo", bin); o != "" {
-		pkg = o
+		pkg, pacman = o, true
 	}
-	return pkg, packageSource(pkg)
+	return pkg, packageSource(pkg), pacman
 }
 
 func packageSource(pkg string) string {
@@ -218,20 +222,20 @@ func dockerNotices(h *DockerHost, pruneErr, exe string) []DockerNotice {
 	var out []DockerNotice
 	fix := func(text string) DockerNotice {
 		n := DockerNotice{Text: text, Docs: DockerDocs}
-		if h.Source == "ce" || (h.Source == "distro" && h.Package != "docker") { // (Arch: pacman's)
+		if h.Source == "ce" || (h.Source == "distro" && !h.Pacman) { // (Arch: pacman's)
 			n.Command = dockerFixCommand(exe)
 		}
 		return n
 	}
 	switch {
-	case h.Source == "distro" && h.Package != "docker": // (Arch's package is the setup's choice there)
+	case h.Source == "distro" && !h.Pacman: // (Arch's package is the setup's choice there)
 		out = append(out, fix(fmt.Sprintf("Docker %s is the distribution's (%s), older than Docker CE: Set up again installs Docker CE", h.Version, h.Package)))
 	case h.Latest != "":
 		out = append(out, fix(fmt.Sprintf("Docker %s: an update is available (%s): Set up again", h.Version, h.Latest)))
 	}
 	if !h.LiveRestore && !h.Rootless && h.Source != "other" {
 		n := fix("Docker's live-restore is off: chats stop whenever Docker restarts or updates. Set up again turns it on")
-		if h.Source == "distro" && h.Package == "docker" { // (Arch: the step turns it on there too)
+		if h.Source == "distro" && h.Pacman { // (Arch: the step turns it on there too)
 			n.Command = dockerFixCommand(exe)
 		}
 		out = append(out, n)

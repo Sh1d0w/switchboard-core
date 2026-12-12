@@ -327,6 +327,9 @@ distro_back() {
   if command -v apt-get >/dev/null 2>&1; then as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $1 >/dev/null 2>&1 || true
   else as_root dnf install -y -q $1 >/dev/null 2>&1 || true; fi
   as_root systemctl start containerd.service docker.service >/dev/null 2>&1 || as_root systemctl start docker.service >/dev/null 2>&1 || true
+  # (said as it went: BACK is the failure line's last sentence)
+  if dk info >/dev/null 2>&1; then BACK="The distribution's Docker ($1) runs again."
+  else BACK="The distribution's Docker ($1) couldn't be started again: this computer has no working Docker until it is installed (sudo systemctl status docker)."; fi
 }
 # ce_failed LOG NEW: Docker CE's update didn't install (a held package, a lock, a broken
 # repository). A Docker that still answers is left as it is, and said; one that doesn't fails
@@ -368,9 +371,9 @@ case "$SRC" in
       # (removed, not purged: /var/lib/docker, its images and volumes, stays for Docker CE)
       # shellcheck disable=SC2086 # (RM: package names, split on purpose)
       if command -v apt-get >/dev/null 2>&1; then as_root env DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq $RM >/dev/null 2>&1
-      else as_root dnf remove -y -q $RM >/dev/null 2>&1; fi || { distro_back "$RM"; fail docker "Couldn't remove the distribution's Docker ($RM): it was started again."; }
+      else as_root dnf remove -y -q $RM >/dev/null 2>&1; fi || { distro_back "$RM"; fail docker "Couldn't remove the distribution's Docker. $BACK"; }
       # (Docker CE didn't install: the distribution's Docker comes back, rather than none)
-      run_docker || { distro_back "$RM"; fail docker "Docker's installer failed: $(tail -1 "$TMP/get-docker.log"). The distribution's Docker ($RM) was put back (see: curl -fsSL https://get.docker.com | sudo sh)."; }
+      run_docker || { distro_back "$RM"; fail docker "Docker's installer failed: $(tail -1 "$TMP/get-docker.log" | cut -c1-200). $BACK"; }
       docker_restart
       CHANGED=1 DOCKER_TEXT="Moved to Docker CE $(docker_version) (from ${SRC#distro }; images and volumes kept)"
     fi ;;
@@ -422,7 +425,7 @@ live_restore() {
   [ "$SRC" = other ] && ! as_root test -e "$DJ" && ! systemctl cat docker >/dev/null 2>&1 && { LR="live-restore left to you: this Docker isn't the system's service"; return 0; }
   # (set on dockerd's command line too, Docker refuses to start: "specified both as a flag
   # and in the configuration file")
-  if ps -eo args= 2>/dev/null | grep -E '(^|/)dockerd( |$)' | grep -q -- '--live-restore'; then LR="live-restore left to you: it is set on dockerd's command line (its service), which a setting in $DJ would clash with"; return 0; fi
+  if pgrep -a -x dockerd 2>/dev/null | grep -q -- '--live-restore'; then LR="live-restore left to you: it is set on dockerd's command line (its service), which a setting in $DJ would clash with"; return 0; fi
   if as_root test -s "$DJ"; then
     as_root cat "$DJ" >"$TMP/daemon.in" 2>/dev/null || { LR="live-restore off: $DJ can't be read"; return 0; }
     merged=""

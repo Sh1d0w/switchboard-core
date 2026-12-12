@@ -309,7 +309,7 @@ func TestScriptDockerMoveKeepsADocker(t *testing.T) {
 	debian(t, h, "docker.io", "containerd", "runc")
 	h.sb.Switch(t, "serve/get-docker.sh", "#!/bin/sh\necho 'E: Unable to locate package docker-ce' >&2\nexit 100\n")
 	s := h.dockerStepFails(t)
-	if !strings.Contains(s, "Unable to locate package docker-ce") || !strings.Contains(s, "(docker.io containerd runc) was put back") {
+	if !strings.Contains(s, "Unable to locate package docker-ce") || !strings.Contains(s, "The distribution's Docker (docker.io containerd runc) runs again.") {
 		t.Fatalf("docker: %q", s)
 	}
 	apt := h.sb.Log("apt")
@@ -325,6 +325,76 @@ func TestScriptDockerMoveKeepsADocker(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(h.sb.Fake, "dpkg", p)); err != nil {
 			t.Fatalf("%s not put back", p)
 		}
+	}
+}
+
+// When the distribution's Docker can't be brought back either, the step says that this
+// computer has no working Docker, not that it runs again.
+func TestScriptDockerMoveSaysWhenNoDockerIsLeft(t *testing.T) {
+	h := newHarness(t)
+	h.sb.InstallDocker(t)
+	debian(t, h, "docker.io")
+	h.sb.Switch(t, "serve/get-docker.sh", "#!/bin/sh\nrm -f \"$SB_FAKE_BIN/docker\"\necho 'E: broken' >&2\nexit 100\n")
+	h.sb.WriteBin(t, "apt-get", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SB_FAKE/apt.log\"\ncase \"$1\" in install) exit 100 ;; esac\nexit 0\n")
+	s := h.dockerStepFails(t)
+	if !strings.Contains(s, "couldn't be started again: this computer has no working Docker") || strings.Contains(s, "runs again") {
+		t.Fatalf("docker: %q", s)
+	}
+}
+
+// live-restore set on dockerd's command line is left there (Docker refuses to start with it
+// in its settings too), and settings Docker's own check refuses with it added aren't written.
+func TestScriptLiveRestoreFlagAndValidate(t *testing.T) {
+	orig := "{\"log-driver\": \"local\"}\n"
+	h := newHarness(t)
+	h.sb.InstallDocker(t)
+	h.sb.Switch(t, "nopasswd", "")
+	h.sb.WriteDaemonJSON(t, orig)
+	h.sb.WriteBin(t, "pgrep", "#!/bin/sh\necho '812 /usr/bin/dockerd -H fd:// --live-restore --containerd=/run/containerd/containerd.sock'\n")
+	s := h.dockerStep(t)
+	if !strings.HasPrefix(s, "skip ") || !strings.Contains(s, "live-restore left to you: it is set on dockerd's command line") {
+		t.Fatalf("docker: %q", s)
+	}
+	if h.sb.Read("etc/docker/daemon.json") != orig {
+		t.Fatalf("daemon.json: %q", h.sb.Read("etc/docker/daemon.json"))
+	}
+
+	dockerd := `#!/bin/sh
+case "$1" in
+--help) echo '      --validate   Validate daemon configuration and exit' ;;
+--validate)
+  printf '%s\n' "$*" >> "$SB_FAKE/dockerd.log"
+  if [ -f "$SB_FAKE/dockerd-refuses" ]; then echo 'unable to configure the Docker daemon with file: the following directives are specified both as a flag and in the configuration file: log-driver' >&2; exit 1; fi
+  echo 'configuration OK' ;;
+esac
+`
+	h = newHarness(t)
+	h.sb.InstallDocker(t)
+	h.sb.Switch(t, "nopasswd", "")
+	h.sb.WriteDaemonJSON(t, orig)
+	h.sb.Switch(t, "merged", "{\n  \"log-driver\": \"local\",\n  \"live-restore\": true\n}\n")
+	h.sb.WriteBin(t, "dockerd", dockerd)
+	h.sb.Switch(t, "dockerd-refuses", "")
+	s = h.dockerStep(t)
+	if !strings.HasPrefix(s, "skip ") || !strings.Contains(s, "live-restore off: ") || !strings.Contains(s, "Docker doesn't accept it with live-restore added") || !strings.Contains(s, "both as a flag") {
+		t.Fatalf("docker: %q", s)
+	}
+	if h.sb.Read("etc/docker/daemon.json") != orig || strings.Contains(h.sb.Log("systemctl"), "reload docker") {
+		t.Fatalf("wrote settings Docker refuses: %q\n%s", h.sb.Read("etc/docker/daemon.json"), h.sb.Log("systemctl"))
+	}
+
+	// (accepted: written)
+	h = newHarness(t)
+	h.sb.InstallDocker(t)
+	h.sb.Switch(t, "nopasswd", "")
+	h.sb.WriteDaemonJSON(t, orig)
+	h.sb.Switch(t, "merged", "{\n  \"log-driver\": \"local\",\n  \"live-restore\": true\n}\n")
+	h.sb.WriteBin(t, "dockerd", dockerd)
+	if s := h.dockerStep(t); s != "ok Docker 29.1.0; live-restore on" {
+		t.Fatalf("docker: %q\n%s", s, h.sb.Logs())
+	}
+	if !strings.Contains(h.sb.Log("dockerd"), "--validate --config-file") || !strings.Contains(h.sb.Read("etc/docker/daemon.json"), "live-restore") {
+		t.Fatalf("dockerd:\n%s", h.sb.Log("dockerd"))
 	}
 }
 
