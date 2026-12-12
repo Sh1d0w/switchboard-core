@@ -219,7 +219,7 @@ swbctl network check [serve's network flags]        whether serve would start wi
   swbctl docker-config update [--move-docker-anyway]   as root: the setup's Docker step on this computer
                                                        (Docker CE, kept up to date, live-restore on;
                                                        --move-docker-anyway: though containers that
-                                                       aren't Switchboard's run, which it stops)`, dockerConfigEntry},
+                                                       aren't Switchboard's run: the restart may stop them)`, dockerConfigEntry},
 		{"uploads", "The server (on its own computer)", `swbctl uploads [set [--max-file SIZE] [--max-message SIZE]]
                                                      the largest file, and message, the server at SB_ADDR
                                                        takes (default 4GB and 8GB; SIZE: bytes, 500MB, 4GB)`, plain(uploadsCmd)},

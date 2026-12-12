@@ -288,7 +288,7 @@ others_gone() {
 }
 # held_for TEXT: the step's words when containers that aren't Switchboard's (O) hold a restart
 # of Docker back
-held_for() { WAITS=1 DOCKER_TEXT="$1 restarts Docker, which would stop containers that aren't Switchboard's: $O. Stop them and set up again, or set up again with --move-docker-anyway (it stops them)"; }
+held_for() { WAITS=1 DOCKER_TEXT="$1 restarts Docker, which can stop containers that aren't Switchboard's: $O. Stop them and set up again, or set up again with --move-docker-anyway (the restart may stop them)"; }
 docker_version() { dk version --format '{{.Server.Version}}' 2>/dev/null || dk --version 2>/dev/null | sed -n 's/^Docker version \([^,]*\).*/\1/p'; }
 # ce_missing: the packages of CE_PKGS not installed (a plugin an older install lacks)
 ce_missing() {

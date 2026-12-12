@@ -282,7 +282,7 @@ The server (on its own computer)
   swbctl docker-config update [--move-docker-anyway]   as root: the setup's Docker step on this computer
                                                        (Docker CE, kept up to date, live-restore on;
                                                        --move-docker-anyway: though containers that
-                                                       aren't Switchboard's run, which it stops)
+                                                       aren't Switchboard's run: the restart may stop them)
 
 Releases and updates
   swbctl server update [--to VERSION|latest] [--from DIR | --binary FILE] [--json]
@@ -1423,7 +1423,7 @@ output:   --json [--schema 1] | --plain | --no-input | --no-color
 
 `--move-docker-anyway`: the move from a distribution's Docker to Docker CE, or a Docker CE
 update that restarts Docker without keeping containers, goes ahead though containers that
-aren't Switchboard's run on it (the restart stops them). Without it, the Docker step waits and
+aren't Switchboard's run on it (the restart may stop them; the step names those it did). Without it, the Docker step waits and
 names them. Chats running still make it wait.
 
 Sets Switchboard up: a server on this computer, a server on another computer over SSH, or a

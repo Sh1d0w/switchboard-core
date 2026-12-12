@@ -37,7 +37,7 @@ const setupUsage = `usage:
                        [--name N | --token-stdin] [--plain-ok]
 answers:  --yes --sudo-stdin --token-stdin --sign-here --no-open
 docker:   --move-docker-anyway   move to (or update) Docker CE though containers that
-                                 aren't Switchboard's run (Docker's restart stops them)
+                                 aren't Switchboard's run (Docker's restart may stop them)
 output:   --json [--schema 1] | --plain | --no-input | --no-color
 `
 

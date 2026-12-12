@@ -476,7 +476,7 @@ func TestScriptDockerWaitsForOthers(t *testing.T) {
 	h.sb.InstallDocker(t)
 	debian(t, h, "docker.io")
 	h.sb.Switch(t, "docker-ps-all", others)
-	want := "skip Docker 29.1.0 is the distribution's (docker.io): the move to Docker CE restarts Docker, which would stop containers that aren't Switchboard's: web, db. Stop them and set up again, or set up again with --move-docker-anyway (it stops them); live-restore on"
+	want := "skip Docker 29.1.0 is the distribution's (docker.io): the move to Docker CE restarts Docker, which can stop containers that aren't Switchboard's: web, db. Stop them and set up again, or set up again with --move-docker-anyway (the restart may stop them); live-restore on"
 	if s := run(h, false); s != want {
 		t.Fatalf("move, others running:\n got %q\nwant %q", s, want)
 	}
@@ -521,7 +521,7 @@ func TestScriptDockerWaitsForOthers(t *testing.T) {
 		fmt.Fprintf(&many, " c%d\n", i)
 	}
 	h.sb.Switch(t, "docker-ps-all", many.String())
-	if s := run(h, false); !strings.HasPrefix(s, "skip Docker 29.1.0: the update to 29.2.0 restarts Docker, which would stop containers that aren't Switchboard's: c0, c1, c2, c3, c4, c5, c6, c7, c8, c9 and 2 more. Stop them") {
+	if s := run(h, false); !strings.HasPrefix(s, "skip Docker 29.1.0: the update to 29.2.0 restarts Docker, which can stop containers that aren't Switchboard's: c0, c1, c2, c3, c4, c5, c6, c7, c8, c9 and 2 more. Stop them") {
 		t.Fatalf("minor update, others running: %q", s)
 	}
 	if strings.Contains(h.sb.Log("apt"), "install") {
