@@ -188,7 +188,9 @@ A **project** has these fields:
 | `allow` | For `restricted`: domains, `*.` wildcards or `@presets` |
 | `permission` | `auto` (the container is the sandbox) or `ask` (commands and edits wait for you) |
 | `machine_labels` | Chats run only on machines with all of these labels |
-| `image`, `image_hash`, `build_status`, `build_log` | The built image (read only) |
+| `image`, `image_hash`, `build_status`, `build_log` | The built image (read only). `build_status`: `ready`, `building`, `failed` or `none` (not built) |
+| `build_machine`, `build_machine_name`, `build_seconds` | Where the last build ran and how long it took (read only; absent before the first build that records them). `build_machine` is `local` for the server itself |
+| `build_reason` | Why there's no build (read only): `no_machine` (with `build_status` `none`) when no machine was online to build the image; it's built when one comes back. Absent otherwise |
 
 `POST /api/v1/projects` takes any of the settable fields above and answers `201` with the project. `network` defaults to `open`. Without `default_model`, the first model that can use tools is picked. Once there is a default model, the project's main chat is created too.
 
@@ -218,7 +220,7 @@ Errors read `repository <name>: <reason>`; when allowing a folder or host would 
 
 `DELETE /api/v1/projects/{id}` answers `{"ok": true}` at once and deletes in the background: all chats, containers, repositories, memory, secrets, schedules and the image, here and on every machine. Apps hear of it through the `project_deleted` event.
 
-`POST /api/v1/projects/{id}/build` answers `200` `{"status": "ready"}` when the image is already up to date, or `202` `{"status": "building"}` when a build started. Add `?force=1` to rebuild anyway. Build output arrives as `build_log` events.
+`POST /api/v1/projects/{id}/build` answers `200` `{"status": "ready"}` when the image is already up to date, `202` `{"status": "building"}` when a build started, or `202` `{"status": "none", "reason": "no_machine"}` when no machine is online to build it (it's built when one comes back). Add `?force=1` to rebuild anyway (a new image: the project's Rebuild count goes up, so every machine builds it again). The build runs on one machine: the server itself when the project's chats run there, else a pool machine that ran the project before, else the one with the most room. Build output arrives as `build_log` events, and the `build` events name the machine.
 
 `POST /api/v1/projects/{id}/main` answers the main chat (a thread object) and warms it up, so the next message doesn't wait for a container. It fails if the project has no default model.
 
@@ -1081,11 +1083,11 @@ Each machine gets one token when you add it (`POST /api/v1/machines`): `sbm_` pl
 | `GET` | `/machine/v1/binary` | Download the control plane's own binary: the program it runs (`/proc/self/exe`), even if the file at its path was replaced since |
 | `GET` | `/machine/v1/binary.sig` | The release's manifest and signature for that binary (the `swbctl.sig` form: `{"manifest": "<base64>", "signature": "<line>"}`), found among the `swbctl.sig`, `swbctl.prev.sig` and `swbctl.old.sig` kept beside the server's binary by the one that matches the running build; `404` when none does (a development build, or the signature wasn't kept). A machine that isn't a development build runs the binary only when it checks out, and the machine installer checks its first download against it |
 | `POST` | `/machine/v1/hello` | Register on connect: report host facts and build |
-| `POST` | `/machine/v1/poll` | Long poll: report running chats (`running`; `old_runner`: those whose container runs an older runner; `images`: chat id → its container's image label, `switchboard.image`), receive commands |
+| `POST` | `/machine/v1/poll` | Long poll: report running chats (`running`; `old_runner`: those whose container runs an older runner; `images`: chat id → its container's image label, `switchboard.image`), receive commands (`start`, which answers the image it started from and whether it built it; `build`: build a project's image ahead or to check a script, `{build_id, project_id, image, base}`, answering `{tag, hash, built, seconds}`) |
 | `POST` | `/machine/v1/results/{id}` | Return a command's result |
 | `POST` | `/machine/v1/start-progress` | A start's progress on the machine, for the apps: `thread_id`, `phase` (`pulling` with `done`/`total` layers, `building`, or `workspace`). Counted only for a start under way on that machine, and not after its container is up; `204` |
 | `GET` | `/machine/v1/base` | The base image to pull (`repo`, `digest`, `id`, `tag`) for the machine's git work and clean-ups; `204` for a machine that builds its own (another kind of CPU than the server); `202` while the control plane builds or pushes it: ask again |
-| `GET`, `HEAD` | `/machine/v1/registry/v2/…` | The image registry, read-only (the machine's loopback proxy forwards its Docker's pulls here) |
+| `GET`, `HEAD` | `/machine/v1/registry/v2/…` | The image registry, read-only, the base image only (the machine's loopback proxy forwards its Docker's pulls here) |
 | `POST` | `/machine/v1/t/{tid}/call` | Forward a chat runner's control call |
 | `PUT` | `/machine/v1/t/{tid}/blobs?name=` | Stream a file out of the chat's container (an `attach` or a video delivery), up to the server's file limit |
 | `GET` | `/machine/v1/t/{tid}/blobs/{sha}` | Stream a file of one of the chat's project's videos back to the chat |
@@ -1096,7 +1098,7 @@ Each machine gets one token when you add it (`POST /api/v1/machines`): `sbm_` pl
 | `GET` | `/machine/v1/p/{pid}/repos/{repo}/bundle` | Fetch project branches the machine lacks |
 | `GET` | `/machine/v1/p/{pid}/repos/{repo}/upstream` | Fetch the upstream copy's branches |
 | `GET` | `/machine/v1/p/{pid}/memory` | Read the project's memory files |
-| `POST` | `/machine/v1/p/{pid}/log` | Send image build log lines (a machine that builds its own images) |
+| `POST` | `/machine/v1/p/{pid}/log` | Send image build log lines `{lines, build_id}`: a build the control plane asked of this machine (`build_id`, its `build` command's), or a chat's start of that project there (no `build_id`); `403` otherwise. The control plane masks the project's secrets in them |
 
 `GET /machine/install.sh` (listed under [Machines](#machines)) needs no token: the script asks for one.
 

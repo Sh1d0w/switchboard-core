@@ -31,7 +31,7 @@ secret has a **scope** that decides who can read it:
 |---|---|---|
 | **Chat** | The agent, as an environment variable | API keys the code under test needs, a test database URL |
 | **Start** | Only the [start hook](bootstrap-script.md#the-start-hook); deleted before the agent runs | Licence keys, credentials the agent shouldn't hold |
-| **Build** | Only the [bootstrap script](bootstrap-script.md#secrets-in-the-build), as a BuildKit secret at `/run/secrets/NAME`, on the control plane where images are built (never sent to machines, except one with another kind of CPU than the server, which builds its own) | Private registry tokens |
+| **Build** | Only the [bootstrap script](bootstrap-script.md#secrets-in-the-build), as a BuildKit secret at `/run/secrets/NAME`, on the machine that builds the project's image (a pool machine that runs or checks the project, or the server for chats on it), for the build only. Changing its value builds the image again | Private registry tokens |
 
 ```sh
 swbctl project secret <project-id> STRIPE_TEST_KEY --scope chat               # asks for the value, without echo

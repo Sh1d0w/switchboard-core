@@ -267,10 +267,10 @@ These also update the inbox.
 
 | Type | When | Payload | Stored | Clients |
 |---|---|---|---|---|
-| `project` | A project was created or its settings changed. | The whole project record: `id`, `name`, `repos`, `bootstrap`, `start_hook`, `env`, `default_model`, `network`, `permission`, `machine_labels`, `fallback_model`, `advisor`, `default_effort`, `default_agent_model`, `allow`, `image`, `image_hash`, `build_status`, `build_log`, `created`. | yes | app |
+| `project` | A project was created or its settings changed. | The whole project record: `id`, `name`, `repos`, `bootstrap`, `start_hook`, `env`, `default_model`, `network`, `permission`, `machine_labels`, `fallback_model`, `advisor`, `default_effort`, `default_agent_model`, `allow`, `image`, `image_hash`, `build_status`, `build_log`, `build_machine`, `build_machine_name`, `build_seconds`, `build_reason`, `created`. | yes | app |
 | `project_deleted` | A project was deleted. | `id`. | yes (older servers: no) | app |
 | `archive_deleted` | A bulk delete of archived chats (`POST /api/v1/projects/{id}/archive/delete`) finished. Each deleted chat also sends `thread_deleted`. | `deleted` (how many chats went, agents included), `skipped` (array of `id`, `reason`: chats that changed meanwhile, or failed). | no | app (a notice when some weren't deleted) |
-| `build` | The project's image build started, failed or finished. | `status`: `building`; `failed` with `error`; or `ready` with `hash`, `image`, `seconds`. | yes | app, swbctl |
+| `build` | The project's image build started, failed or finished, or couldn't start. | `status`: `building`; `failed` with `error`; `ready` with `hash`, `image`, `seconds` (how long it took), `built` (false: it was there already); or `none` with `reason` `no_machine` (no machine online to build it). `building`, `failed` and `ready` carry `machine` and `machine_name` (where it runs: `local` for the server itself). | yes | app, swbctl |
 | `build_log` | One line of build output, from this computer or from a machine. | `text`. | no | app (build log), swbctl |
 | `machines` | A machine was added, changed or removed, came online, or its load changed (a chat's container started or stopped on it). | `null`. | no | app (reloads the machine list) |
 | `connection` | A GitHub connection was set up or its installation changed. | `kind` (`github`), and `id` once a connection was made. | no | app (reloads connections) |

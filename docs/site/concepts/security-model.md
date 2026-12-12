@@ -109,8 +109,11 @@ flowchart LR
   names of the build secrets, not their values, and the end of the last build log with
   secrets masked as a safety net, not a guarantee) and propose a new one, but it runs as root
   when the image is built and can read the build secrets, so the card shows the diff and you
-  approve exactly that script. The image is built from it first, and it's saved only if the
-  build succeeds and the script and build secrets' names are still the ones the agent saw.
+  approve exactly that script. The image is built from it first (on one machine), and it's
+  saved only if the build succeeds and the script and build secrets' names are still the
+  ones the agent saw. With no machine online to build it, the approved script is saved
+  unbuilt, and the settings say so; it's built when a machine comes back, before any chat
+  runs on it.
 - **Deleting artifacts** works only in a turn your own message started.
 - Optional **ask mode** puts every command and file edit behind your approval.
 
@@ -216,10 +219,11 @@ talk to them.
 - **Secrets** are write-only in the app and masked in every transcript. Their scope decides
   who sees them: **Chat** (the agent), **Start** (only the start hook; deleted before the
   agent runs), **Build** (only the bootstrap build, as BuildKit secrets, never in image
-  layers). Images are built on the control plane, so build secrets stay there, except for a
-  machine with another kind of CPU than the server, which builds its own images.
+  layers). Project images are built on the machines that run the project's chats, so the
+  build secrets go to those machines for each build (written to a private folder for the
+  build only, never to the machine's disk for longer, never in the build log).
 
-<!-- source: internal/store/vault.go; internal/daemon/serve.go; internal/core/env.go:36-45; internal/core/images.go:126-140; internal/core/imageshare.go (shareChatImage); runner/main.ts:231-266 -->
+<!-- source: internal/store/vault.go; internal/daemon/serve.go; internal/core/env.go:36-45; internal/core/images.go:126-140; internal/core/imageshare.go (shareBase); internal/core/workerbuilds.go (buildRemote); runner/main.ts:231-266 -->
 
 **Containers on Docker's bridge can reach the mesh.** SearXNG and image builds run on the
 server's Docker bridge; Docker masquerades them, so they can connect to other devices on the
@@ -247,13 +251,19 @@ so (`SB_PLAIN_OK=1`, never to a name), and everything exchanged is validated on 
 
 ### The image registry
 
-Images are built on the control plane only. Machines pull them from its image registry,
-which the server serves itself (data in `<data>/registry`), so no machine can change the
-image another machine runs, and build secrets never leave the control plane.
+The base image is built on the control plane only. Machines pull it from its image
+registry, which the server serves itself (data in `<data>/registry`), and build each
+project's image on it themselves, with the project's build secrets. No machine can change
+the image another machine runs: each builds and runs its own, and none pushes anywhere.
 
 - **Reading:** machines read it at `/machine/v1/registry/v2/…` with their machine token: the
-  base image, and a project's image only while a chat of that project lives on that
-  machine; another project's image gets `403`. Nothing can be written there.
+  base image only; anything else gets `403`. Nothing can be written there.
+- **Building:** a machine builds a project's image when one of its chats starts, or when
+  the control plane asks it to (a saved script, Rebuild, a changed build secret, or building
+  ahead on a machine that ran the project before). It receives the build secrets for that
+  build only, and streams the build's log back; the control plane masks the secrets in it
+  before it's stored or shown. A machine can post build log lines only for a build the
+  control plane asked of it, or for a project whose chat it runs.
 - **Pushing:** only the control plane pushes, through a second listener on `127.0.0.1` (a
   random port) that needs a password created at each start. Only the control plane's own
   `docker` commands use it, through a private Docker config in its runtime directory.
@@ -264,16 +274,16 @@ image another machine runs, and build secrets never leave the control plane.
   (`insecure-registries`) and no certificates.
 - **Agents can reach neither listener.** Their containers have no network, and their egress
   proxy refuses local and private addresses.
-- **Exception:** a machine with another kind of CPU than the server can't run its images. It
-  builds its own, as before, and receives the project's build secrets to do so.
+- **Exception:** a machine with another kind of CPU than the server can't run its base
+  image. It builds that too, at a chat's start.
 
-<!-- source: internal/core/machineapi.go; internal/store/machines.go; internal/core/registry.go (Handler); internal/core/imageshare.go (pusher, machineSharesImages); internal/machine/images.go (startRegistryProxy) -->
+<!-- source: internal/core/machineapi.go; internal/core/workerbuilds.go; internal/store/machines.go; internal/core/registry.go (Handler); internal/core/imageshare.go (pusher, machineSharesImages); internal/machine/images.go (startRegistryProxy) -->
 
 ## Worth knowing
 
 - **A machine receives the Start and Chat secrets of the chats it runs** (never provider
-  keys or Git credentials, and build secrets only when it has another kind of CPU than the
-  server and builds its own images). Give sensitive projects a label
+  keys or Git credentials), and the **build secrets of the projects whose images it builds**
+  (those it runs chats of, or was asked to check a script on). Give sensitive projects a label
   that only trusted machines have.
 - **The run line is a check on mistakes, not on a hostile agent.** The agent's shell runs as
   the same user as the runner in its container, so a deliberately hostile agent could send

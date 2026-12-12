@@ -24,43 +24,59 @@ what leaves it is guarded.
   about 2.5 GB unpacked and about 950 MB compressed. Its tag is a hash of the Dockerfile, so
   changing it makes a new base. The server builds it in the background when it starts.
 - **A project image** `switchboard/p-<project>:<hash>` is the base plus the project's
-  bootstrap script, run once as root. Its tag is a hash of the base image, the script and the
-  names of the build secrets, so an unchanged project reuses its image. Older images of the
-  same project are removed after a newer build.
+  bootstrap script, run once as root. Its tag is a hash of the base image, the script, the
+  names of the build secrets and the image's mark (below), so an unchanged project reuses its
+  image. Older images of the same project are removed after a newer build.
 
 The runner (Switchboard's code inside the container) is mounted read-only, not baked in, so
 it updates without rebuilding images.
 
 <!-- source: images/base/Dockerfile; internal/core/images.go:15-159; internal/core/env.go:97-123; internal/daemon/serve.go -->
 
-### Built once, on the server
+### Built on the machine that runs it
 
-Images are built on the control plane only, never on the machines. When a chat starts on
-another machine, the control plane builds the project's image if it needs to (as for a chat
-on the server), puts it and the base image in its own **image registry**, and the start
-names both by digest. The machine pulls them, and Docker fetches only the layers it lacks.
+The **base image** is built once, on the control plane, and shared: the control plane puts
+it in its own **image registry**, and a machine pulls it from there by digest (Docker fetches
+only the layers it lacks; the base comes once per Switchboard version). A **project's image**
+is built on each machine from that base, with the project's bootstrap script, so a slow
+`apt-get` or a large toolchain never runs on the control plane for chats that live elsewhere.
 
-- A machine that already has that exact image fetches nothing. A second chat of the same
-  project on the same machine starts in seconds, with no transfer.
-- A start is slow only after a new image was built, and only the new layers travel: a
-  changed bootstrap script moves just the project's layer, and the base comes once per
-  Switchboard version.
+- A machine that already has the project's current image starts its chats at once. A second
+  chat of the same project on the same machine starts in seconds.
+- **Saving a script builds it once, on one machine**, to check it: one that ran the project
+  before, else the one with the most room. Its log streams to the project's settings as it
+  runs, and the settings then say where and how long it took ("Built on GMKtec M3 · 2 min").
+  **Rebuild** and a changed build secret do the same.
+- **Machines that ran the project before build its new image ahead** (once it changed), one
+  build at a time on a machine, so their next chat doesn't wait for it. A machine that's
+  offline builds it when it's back, or at its next chat's start.
+- **No machine online:** the script is saved, and the settings say it isn't built yet because
+  no machine is online; it's built as soon as one is.
 - While a chat starts, it shows where it is: the header's pill says the state, and its tooltip
-  (desktop) or tap (Android) names the step ("Building image", "Downloading image 3/7"…), and once the start lasts, a card under the transcript
-  lists each step with its time: the image checked or built, sent to the machine, the
-  repositories, the machine's download (layer by layer), the workspace, the agent. The first
-  start after a Switchboard update or a new bootstrap script builds the project's image
-  again, so it can take a few minutes; the card says so. Later starts reuse the image.
-- Build secrets never leave the control plane. Start and Chat secrets still go to the machine
-  that runs the chat.
+  (desktop) or tap (Android) names the step ("Downloading image 3/7", "Building image"…), and
+  once the start lasts, a card under the transcript lists
+  each step with its time: the start sent to the machine, the repositories, the base image's
+  download (layer by layer), the project image's build, the workspace, the agent. The first
+  start after a Switchboard update or a new bootstrap script on a machine that hasn't built
+  it ahead builds the project's image there, so it can take a few minutes; the card says so.
+- A machine keeps only the project images it uses: after a build, its older images of that
+  project go.
+- **Build secrets go to the machine that builds**, only for the build (BuildKit secrets,
+  never in a layer or the build log; the log is masked as well). Start and Chat secrets go to
+  the machine that runs the chat, as before.
+- Whether an image is current is told by a mark the control plane makes from the build
+  secrets' values and the Rebuild count (an HMAC with a key only the server has, never a
+  plain hash of a value): a changed value or Rebuild makes a new image everywhere.
 - **Exception:** a machine with another kind of CPU than the server (say, an arm64 server and
-  an x86-64 machine) can't run the server's images. It builds its own, as before, and
-  receives the project's build secrets for that.
+  an x86-64 machine) can't use the server's base image. It builds its base and project images
+  itself, at a chat's start.
 
-The registry is part of the server (`swbctl serve`) itself; its data is in `<data>/registry`. Machines
-read it with their machine token: the base image, and a project's image only while a chat of
-that project lives on that machine. Only the control plane pushes to it. See
-[Security model → Pool machines](security-model.md#pool-machines).
+The registry is part of the server (`swbctl serve`) itself; its data is in `<data>/registry`.
+Machines read it with their machine token, the base image only. Only the control plane pushes
+to it. A chat on the control plane itself (this computer) uses an image built here, as
+before. See [Security model → Pool machines](security-model.md#pool-machines).
+
+<!-- source: internal/core/workerbuilds.go (BuildProjectImage, buildMachine, prewarm, imageMarkOf); internal/core/imageshare.go (publishBase, shareBase, buildMark, currentImage); internal/machine/images.go (projectImage, build); internal/core/registry.go -->
 
 ### When a project's image changes
 
@@ -77,8 +93,10 @@ an update):
   restarts.
 
 Containers from before this label existed are restarted once, on their next message.
+After the update that moved project builds to the machines, a chat on a pool machine (with
+the server's kind of CPU) is restarted once the same way, on an image its machine built.
 
-<!-- source: internal/core/imageshare.go (shareChatImage, machineSharesImages, staleImage); internal/core/registry.go; internal/core/runnerrenew.go (renewRunner); internal/machine/images.go (chatImage, pullImage) -->
+<!-- source: internal/core/imageshare.go (shareBase, currentImage, machineSharesImages, staleImage); internal/core/registry.go; internal/core/runnerrenew.go (renewRunner); internal/machine/images.go (chatImage, projectImage, pullImage) -->
 
 ## Inside a chat's container
 

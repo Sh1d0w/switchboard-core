@@ -17,12 +17,14 @@ import (
 // The steps, in order:
 //
 //	machine    waiting for the chat's machine to come online
-//	image      the project's image: checked, built when it changed (a build already under way waits)
-//	sending    the image into the control plane's registry, for the chat's machine
+//	image      the project's image: checked, built when it changed (a build already under way
+//	           waits); on another machine only checked (it builds its own)
+//	sending    the base image into the control plane's registry, for the chat's machine (once
+//	           a version)
 //	repos      the project's repositories fetched
-//	pulling    the machine downloads the image (done/total: its layers)
-//	building   or, on a machine with another kind of CPU (it can't run the server's images),
-//	           the machine builds the image itself, in the download's place
+//	pulling    the machine downloads the base image (done/total: its layers), when it lacks it
+//	building   the machine builds the project's image (on the base it pulled; a machine with
+//	           another kind of CPU builds the base too), when it lacks it
 //	workspace  the workspace made ready and the container started (on a machine, first its
 //	           copies of the project's repositories: done/total, bytes)
 //	agent      the container is up; the agent starts in it

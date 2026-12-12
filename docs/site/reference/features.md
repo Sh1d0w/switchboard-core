@@ -1157,11 +1157,11 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### PROJ-003 · Build the project image
 
-- **Behaviour:** Show build status (ready · hash, building, failed, not built) and the log (Show log; open by itself while a build runs or after one failed); Rebuild.
-- **Acceptance:** the status follows build events live and Rebuild forces a new build.
-- **API / events / tools:** API: `POST /projects/{id}/build`; events: `build`, `build_log`.
+- **Behaviour:** Show build status (ready, building, failed, not built) and the log (Show log; open by itself while a build runs or after one failed); Rebuild. A ready image says where and how long it took ("Built on GMKtec M3 · 2 min", with its hash); a build under way says on which machine ("Building on GMKtec M3…"). With no machine online to build it, it says "Not built yet: no machine is online" and that it's built when one comes back (`build_reason: no_machine`).
+- **Acceptance:** the status follows build events live and Rebuild forces a new build; the machine and duration show after a build on a pool machine (and on the server itself); with every machine offline, Rebuild and a saved script show the no-machine state, and the build runs and shows when a machine comes back.
+- **API / events / tools:** API: `POST /projects/{id}/build` (`202 {"status":"none","reason":"no_machine"}` with no machine online); project fields `build_machine`, `build_machine_name`, `build_seconds`, `build_reason`; events: `build` (`machine`, `machine_name`, `seconds`, `reason`), `build_log`.
 - **Desktop:** Project settings → Image → Rebuild.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`project build`)
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`project build`)
 
 ### PROJ-004 · Scheduled runs (replaced by Automations)
 
@@ -1458,29 +1458,30 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Status:** shipped; see the `PLACE-*` items under Placement below.
 - **Parity:** n/a (server)
 
-### MACH-006 · Images are built on the server and pulled by machines
+### MACH-006 · Project images are built on the machines that run them
 
 - **Behaviour:**
-  - Images are built once, on the control plane, never on the machines. When a chat starts on another machine, the control plane builds the project's image if needed (as for a chat on the server), puts it and the base image in its own image registry (served by the server itself, in `<data>/registry`), and the start names both by digest. The machine pulls them through a read-only, password-protected proxy on its loopback; Docker fetches only the layers it lacks.
-  - A machine that already has that exact image (digest) fetches nothing: a second chat of the same project on the same machine starts in seconds, with no transfer. A start is slow only after a new image was built, and only the new layers travel (a bootstrap change moves just the project's layer; the base comes once per Switchboard version).
-  - Build secrets never leave the control plane. Start and Chat secrets still go to the machine that runs the chat.
-  - A machine with another kind of CPU than the server can't run its images: it builds its own, as before, and receives the build secrets for that.
-  - A machine reads the base image, and a project's image only while a chat of that project lives there; only the control plane pushes (loopback listener, a password made at each start).
-  - Every chat container is labelled with its image (`switchboard.image`). When a project's image is built again (new bootstrap script, Rebuild, a new base after an update), running chats keep running; an idle chat on the older image is restarted on the new one when it's next given work, before the message is handed over (the same rule as for an older runner). A chat in the middle of a turn is never interrupted. A failed build changes nothing: the project keeps its last good image and no chat restarts. A container from before the label is restarted once, on its next message.
-  - Clean-up: the registry keeps each repository's current image, and the previous one for an hour after it's replaced; the hourly sweep removes the rest (older builds, deleted projects). Machines keep only each project's current pulled image (and remove the images they built themselves, once they pull), checked every 10 minutes. Switchboard's own Docker build cache goes too: a project build's right after the build (built or failed: builds don't use it, and on the containerd image store it's a full copy of the image's layer), the base image's once unused for a day, every hour, on the server and on machines; other build cache on the same Docker is left alone.
-  - The apps keep showing the build state and log (PROJ-003) as before. A chat waiting for a build, a push or a machine's download shows it as its start's steps (CHAT-016).
+  - The base image is built once, on the control plane, and put in its own image registry (served by the server itself, in `<data>/registry`); a start on another machine names it by digest, and the machine pulls it through a read-only, password-protected proxy on its loopback (Docker fetches only the layers it lacks). The machine then builds the project's image on it (bootstrap script, build secrets as BuildKit secrets) and the chat runs on that. A lean chat (a project's main chat) runs the base image. The start's steps show the download, then the build (CHAT-016).
+  - Saving a bootstrap script, **Rebuild** and a changed build secret build the image once on one machine to check it: the one the change came from when it's a pool machine, else one that ran the project before, else the one with the most room. Its log streams to the control plane (masked) as the project's build log; the project records the machine and how long it took (PROJ-003). An agent's proposed script (approval card) is built the same way before it's saved.
+  - Machines that ran the project before (a warm mark for an older image), online, active and with the project's labels, build its new image ahead, one build at a time on each machine; changes while one waits are built once. A machine offline then builds it when it's back, or at its next chat's start.
+  - No machine online: the build waits (`build_status: none`, `build_reason: no_machine`); an approved script is saved unbuilt. The first machine back builds it.
+  - Whether an image is current is told by a mark of the build secrets' values and the Rebuild count (HMAC-SHA256 with a random key the server keeps; never a plain hash of a value), in the image's key, its tag and the container's label: a changed value or Rebuild makes a new image everywhere.
+  - Every chat container is labelled with its image (`switchboard.image`). When a project's image changes (new bootstrap script, a build secret's value, Rebuild, a new base after an update), running chats keep running; an idle chat on the older image is restarted on the new one when it's next given work, before the message is handed over. A chat mid-turn is never interrupted. A failed build changes nothing: no chat restarts. After the update to machine builds, a chat on a pool machine is restarted once that way.
+  - A machine with another kind of CPU than the server builds its base image too, at a chat's start (no builds ahead or checks there).
+  - Clean-up: a machine keeps each project's newest image it built and removes older ones after a build; the images it pulled from servers before go once it built its own. The control plane keeps a project's image only while that project's chats run on it, removes the rest at its hourly sweep, keeps only the base in its registry (earlier bases for an hour), and prunes its project-build cache. Switchboard's own Docker build cache goes as before.
 - **Acceptance:**
-  - a chat on a pool machine starts without a build there, and its project's build secrets never reach that machine;
-  - a second chat of the same project on the same machine starts with nothing fetched;
-  - after a bootstrap change, only the project's layer is fetched; the base layers aren't;
-  - a machine with another kind of CPU than the server builds the image itself (with the build secrets), as before;
-  - a machine can't read a project's image unless a chat of that project lives on it (`403`), and can't push;
-  - after a rebuild, a running chat keeps going, and its next message (while idle) reaches it in a container on the new image; a chat mid-turn isn't interrupted;
-  - a failed build restarts no chat and the project keeps its last good image;
-  - a replaced image stays in the registry for an hour, then goes with the hourly sweep; a deleted project's images go too.
-- **API / events / tools:** machine routes only: `POST /machine/v1/poll` (`images`), `GET /machine/v1/base`, `/machine/v1/registry/`, `POST /machine/v1/start-progress` (see the [REST API](rest-api.md#machine-agent-api-internal)); events: `build`, `build_log` as before, `start_phase` (CHAT-016).
-- **Desktop:** nothing new (Project settings → Image as before).
-- **Parity:** Desktop n/a (server) · Android n/a (server) · swbctl n/a (server)
+  - a chat on a same-CPU pool machine starts from the pulled base and an image built there; nothing project-specific is pushed to or pulled from the registry;
+  - a second chat of the same project on the same machine starts with nothing fetched or built;
+  - saving a script builds it on one machine, its log streams live (secrets masked) and the project says "Built on <machine> · <duration>"; a failing build is the project's failed build;
+  - after a change, machines that ran the project build it ahead, one at a time each, and an offline one catches up when it's back;
+  - with no machine online, Rebuild and a saved script say so; the approval card still saves an approved script;
+  - changing a build secret's value or Rebuild changes the image; the mark contains neither the value nor its plain hash;
+  - a machine can read only the base image from the registry (`403` otherwise), and can't push; a machine can post build log lines only for a build asked of it or a project it runs;
+  - after a new image, a running chat keeps going and its next message (while idle) reaches it on the new image; a chat mid-turn isn't interrupted;
+  - the control plane's project images, registry entries and build cache for projects it doesn't run go at its sweep.
+- **API / events / tools:** machine routes: `POST /machine/v1/poll` (commands `start`, `build`), `GET /machine/v1/base`, `/machine/v1/registry/`, `POST /machine/v1/p/{id}/log` (`build_id`), `POST /machine/v1/start-progress` (see the [REST API](rest-api.md#machine-agent-api-internal)); events: `build` (`machine`, `machine_name`, `seconds`, `reason`), `build_log`, `start_phase` (CHAT-016).
+- **Desktop:** Project settings → Image: the machine and duration, and the no-machine state (PROJ-003).
+- **Parity:** Desktop ✅ (PROJ-003) · Android ✅ (PROJ-003) · swbctl n/a (server)
 
 ### MACH-007 · A machine's storage, item by item, with clean-ups
 

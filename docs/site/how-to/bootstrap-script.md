@@ -72,14 +72,17 @@ How it runs:
 - It runs **as root** in a Docker build (`FROM` the base image), then chats run as your
   user, with `HOME=/home/sb`. Install tools system-wide (`/usr/local/bin`), not into root's
   home.
-- The image is tagged by a hash of the base image, the script and the names of the build
-  secrets. Same inputs, same image: it's reused across chats and restarts.
-- Building happens on the control plane (the server), never on the machines: a machine that
-  runs a chat of the project pulls the image from the server, and Docker fetches only the
-  layers it lacks (see [Containers → Built once, on the server](../concepts/containers.md#built-once-on-the-server)).
-  A machine with another kind of CPU than the server is the exception: it builds its own.
-  The log shows in project settings ("Building…", "Image ready · `<hash>`", "Last build
-  failed"). Every build runs the script from scratch, without Docker's cache, so the log
+- The image is tagged by a hash of the base image, the script, the names of the build
+  secrets and a mark of their values and of **Rebuild** (an HMAC with a key only the server
+  has). Same inputs, same image: it's reused across chats and restarts; a changed secret
+  value builds it again.
+- Building happens on the machine that runs the project's chats, from the base image it
+  pulls from the server (see [Containers → Built on the machine that runs it](../concepts/containers.md#built-on-the-machine-that-runs-it)).
+  Saving the script builds it once on one machine to check it (one that ran the project
+  before, else the one with the most room), and the machines that ran the project before
+  build it ahead. The log shows in project settings ("Building on GMKtec M3…", "Built on
+  GMKtec M3 · 2 min", "Last build failed"). With no machine online it says "Not built yet:
+  no machine is online", and builds as soon as one comes back. Every build runs the script from scratch, without Docker's cache, so the log
   always shows everything it did (a cached step would replay nothing, and could hide an
   earlier failure). **Rebuild** builds again even when the script hasn't changed
   (`swbctl project build <id> --force`).
@@ -89,12 +92,13 @@ How it runs:
 - After each build, the project's older images and the untagged ones a rebuild leaves are
   removed; old base images go when a new base is built. Every hour a sweep also removes images
   no project needs any more (built from an earlier script or base), and the server's image
-  registry keeps each project's current image (and the one before it for an hour). Machines
-  keep only each project's current pulled image. An image a running chat still uses stays
+  registry keeps only the base image. Each machine keeps only each project's newest image it
+  built, and the server keeps a project's image only while its chats run on the server
+  itself. An image a running chat still uses stays
   until a later sweep. Docker's build cache from these builds is removed right after each
   build (builds don't use it).
 
-<!-- source: internal/core/images.go (Project, aptError), internal/core/env.go (pruneImages, pruneDangling, sweepImages, PruneBuildCache); internal/core/imageshare.go (shareChatImage, staleImage, sweepRegistry); internal/machine/images.go (tidyPulled); Sh1d0w/switchboard:src/ProjectDialog.qml; internal/cli -->
+<!-- source: internal/core/images.go (Project, aptError), internal/core/env.go (pruneImages, pruneDangling, sweepImages, PruneBuildCache); internal/core/imageshare.go (shareBase, staleImage, sweepRegistry); internal/core/workerbuilds.go; internal/machine/images.go (projectImage, build, tidyPulled); Sh1d0w/switchboard:src/ProjectDialog.qml; internal/cli -->
 
 From the terminal:
 
@@ -126,11 +130,14 @@ npm config delete //registry.npmjs.org/:_authToken --location=global
 
 **Never write a secret inline in the script**: the script itself is copied into the image.
 
-Build secrets stay on the control plane, where images are built. The one exception is a
-machine with another kind of CPU than the server: it builds the image itself and receives
-the build secrets for that.
+Build secrets go to the machine that builds the image (the one a chat of the project starts
+on, the one that checks a saved script, or one that builds it ahead), for that build only:
+they're written to a private folder for the build and removed after it, and the build's log
+is masked before it's stored or shown. Give a project whose build secrets are sensitive a
+label only trusted machines have (see [Add machines](add-machines.md)). Changing a build
+secret's value builds the image again, everywhere.
 
-<!-- source: internal/core/images.go:126-145; internal/core/imageshare.go (shareChatImage, machineSharesImages) -->
+<!-- source: internal/core/images.go:126-145; internal/core/workerbuilds.go (imageMarkOf, buildRemote); internal/core/imageshare.go (shareBase, machineSharesImages) -->
 
 ## The start hook
 

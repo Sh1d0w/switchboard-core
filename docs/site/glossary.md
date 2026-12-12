@@ -74,9 +74,10 @@ tags: [reference, glossary]
 
 - **Hand-off brief**: The recent conversation given to an agent when its chat switches model or machine.
 
-- **Image registry**: The store of built images that the server serves itself (in `<data>/registry`). Images are built
-  once, on the control plane, and machines pull them from it by digest; only the layers a machine lacks travel. See
-  [Containers](concepts/containers.md#built-once-on-the-server).
+- **Image registry**: The store of the base image that the server serves itself (in `<data>/registry`). The base is
+  built once, on the control plane, and machines pull it from there by digest; only the layers a machine lacks travel.
+  Each machine builds the projects' images on it. See
+  [Containers](concepts/containers.md#built-on-the-machine-that-runs-it).
 
 - **Integrator**: An agent that merges other agents' branches, runs the tests, and (with permission) pushes
   or opens the PR.
