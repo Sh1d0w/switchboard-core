@@ -366,7 +366,7 @@ The server also offers `GET /projects/{id}/events?since=` (5000 at a time) and `
 
 ### Event types
 
-There are 60 event types: 49 from the control plane (48 emitted now, and `relayed` from older servers only) and 11 more relayed from the chat's runner. (The runner also sends `session`, which the server stores on the chat and doesn't emit.) "Stored: no" means ephemeral.
+There are 62 event types: 51 from the control plane (50 emitted now, and `relayed` from older servers only) and 11 more relayed from the chat's runner. (The runner also sends `session`, which the server stores on the chat and doesn't emit.) "Stored: no" means ephemeral.
 
 In the last column, **state** is what the desktop updates, **tidy** is the default transcript and **debug** is the transcript with **Show every tool call and thought** on. Where only one transcript is named, both views show the same.
 
@@ -419,6 +419,8 @@ In the last column, **state** is what the desktop updates, **tidy** is the defau
 | `interjected` | no | `mail_ids`, `kinds` (each message's mail kind: `user`, `agent`, `report`, …), `events` (newer servers: the `user_message` event ids of the user's messages among them) | With `events`: those bubbles lose "Queued" and get the mark below. Without (older servers): for each `user` in `kinds`, the newest of your bubbles not marked yet gets a small muted "✓ Reached the agent mid-task" under it (a check icon), in both views; no row of its own, so a run of steps stays one line. Other agents' messages have rows of their own. Live only (not stored), so the mark is gone after a reload. |
 | `inbox_resolved` | no | `id` | The server closed an inbox item itself (a sign-in item when its server signs in again; a question its agent closed with `close_question`, or still open when its chat was stopped or marked done: answered, with an empty `answer`). Reloads the inbox and the connected tool servers. |
 | `machines` | no | none | Reloads the machine list (one load at a time, one more after). |
+| `resource` | no | `resource` (a chat resource: section 4, "Chat resources"); `state` `gone` when it was deleted | Updates the resource in the chat's, the project's and the machine's lists (adds it, or drops it when `gone`). Additive (no level). |
+| `resource_shared` | no | `shared` (a machine's shared item: the sandbox image, a project's prepared disk); `state` `gone` when removed | Updates the shared items and the totals of the lists showing them. Additive (no level). |
 | `models` | no | `provider_id` | A model's capability test began or ended (often the server's own, in the background): reload the models (`GET /models`), whose `untested` and `testing` flags change. |
 | `mcp_auth` | yes | `id` (inbox item), `server_id`, `server_name`, `reason` | Project-level. Reloads the inbox and the connected tool servers (section 4, "Needs you"). |
 | `mcp_call` | yes | `server` (slug), `server_id`, `server_name`, `tool`, `policy` (`allow`, `ask`, `automation`, `off`), `outcome` (`ok`, `tool_error`, `refused`, `declined`, `failed`, `unknown`, `stale`), `ms`, `approval_id` | Debug: a system line with the plug icon, "Jira · getJiraIssue · 412 ms", plus " · " and the outcome when it isn't `ok` ("the tool reported an error", "refused", "declined", "not run: the tool changed", "no answer in time", "failed"). With `policy` `automation` the line also shows in the tidy view, ending " · ran without asking: this automation may". |
@@ -508,6 +510,7 @@ curl -s -X POST $S/api/v1/inbox/ib_1a2b3c4d5e/answer -H 'Content-Type: applicati
 | Health and version | `GET /health`, `GET /whoami` | Section 1 |
 | Update the server | `PUT /server/update/swbctl`, and `PUT /server/update/swbctl.sig` for a release-build server (raw bytes, 512 MB max, 1 MB for the signature; `switchboardd` and `sbctl`, an older app's uploads, are refused with "this app is older than the server: update the app"; any other name with 400 "an update carries swbctl (and its release's swbctl.sig) only"), `POST /server/update` `{version}` (202; 400 when the signature doesn't fit, or for a release older than a release-build server), `POST /server/restart` (202). Every refusal carries a stable `code` beside `error` (`trial_open`, `older_than_server`, `unordered_version`, `unsigned`, `manifest_mismatch`, `untrusted_key`, …; the list is in the REST reference, "Refusal codes"): map by `code`, fall back to the text for a server from before the codes, and show a general sentence for a code you don't know | The desktop (**Update server**: `swbctl` and `swbctl.sig` from `swbctl release fetch`) and `swbctl server update` |
 | Live events | `GET /stream`, `GET /last_event` | Section 2 |
+| Chat resources (Docker for agents) | `GET /threads/{id}/resources`, `POST /threads/{id}/resources/{kind}/stop`, `DELETE /threads/{id}/resources/{kind}`, `GET /projects/{id}/resources`, `GET /machines/{id}/resources`, `GET /resources`, `POST /projects/{id}/resources/docker/prepare`; projects' `docker`, machines' `docker` | Additive (no level): gate on machines' `docker`. Section 4, "Chat resources" |
 | Project events (unused by desktop) | `GET /projects/{id}/events?since=`, `GET /projects/{id}/last_event` | |
 | Sidebar | `GET /projects`, `GET /threads` (all chats, with `pending`), `GET /inbox`, `GET /pending-spawns`, `DELETE /pending-spawns/{id}` | Pending spawns: section 4, "The sidebar" |
 | Open a project | `GET /projects/{id}` → `{project, secrets}`, `GET /projects/{id}/artifacts?limit=1000`, `GET /projects/{id}/pulls`, `POST /projects/{id}/main` | `main` returns the project's main chat, creating it on first use, and warms it up. A main chat the app already knows opens at once, `main` going out beside it. Its error is shown as "This project can't start its agent yet: …" with **Open project settings**. |
@@ -1670,6 +1673,67 @@ API level 2. `@model` in an agent's chat or a plain chat asks that model as a co
 <!-- source: internal/core/consult.go; Sh1d0w/switchboard:src/chatmodel.cpp (consult); Sh1d0w/switchboard:src/MessageDelegate.qml (consultC); Sh1d0w/switchboard:src/ChatPane.qml (isConsult) -->
 
 <!-- source: internal/core/mentions.go; internal/core/runtime.go (PostUserMessageWith); .claude/specs/model-mentions-effort-tier.md -->
+
+### Chat resources (Docker for agents)
+
+Additive within API level 2 (Android still compares the level by equality, so it isn't raised): a client knows the server has chat resources when `GET /machines` items carry `docker`, and shows none of this otherwise. A **chat resource** is something heavy a chat holds on its machine beside its container: today one kind, `docker` (a small virtual machine that runs the chat's own Docker: [Docker for agents](../how-to/docker-for-agents.md)); later kinds (an Android device, …) use the same object, calls and events, so a client written against this section shows them without changes, using `kind` only for its icon and title (unknown kind: a generic icon and the kind as text).
+
+A chat has at most one resource of each kind. A resource exists from its first use until its disk is deleted; while it is stopped it still holds disk.
+
+**The resource object** (every size in bytes, every time in milliseconds since the epoch):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | `<kind>:<thread_id>`, stable for the resource's life |
+| `kind` | string | `docker` |
+| `thread_id`, `project_id` | string | Its chat and project |
+| `machine_id`, `machine` | string | Where it runs (`local` and the server's own name for the control plane's computer) |
+| `state` | string | `preparing` (its machine downloads or builds what it needs first: see `progress`), `starting`, `running`, `stopping`, `stopped` (not running; its disk is kept), `failed` (see `reason`) |
+| `reason` | string, optional | `failed`: why, one sentence to show as is. `stopped`: why it stopped ("Stopped 10 minutes after the last Docker command", "The chat stopped", "Stopped by you", "The machine restarted") |
+| `progress` | object, optional | `preparing` only: `{step, text, done, total, unit}`. `step` is `packages`, `image` (the machine's Docker sandbox image) or `disk` (the project's prepared disk); `text` is the line to show ("Downloading the Docker sandbox"); `unit` is `bytes` or `steps`; `total` 0 is not known yet (show `done` alone, or an indeterminate bar). Show bytes as "340 MB of 1.2 GB" |
+| `started_at` | int, optional | When it last started |
+| `last_used_at` | int, optional | Its last Docker command (or a container of it running) |
+| `stopped_at` | int, optional | `stopped`: when |
+| `memory` | object, optional | `{used, limit}`: the memory it takes on its machine now (`used`; 0 when stopped) and at most (`limit`) |
+| `cpus` | int, optional | CPUs it may use |
+| `disk` | object | `{own, shared, shared_id}`: `own` is what this chat alone holds (its writable disk: its images, volumes, build cache), freed by deleting it; `shared` is the project's prepared disk it builds on (`shared_id`, one of the `shared` items below), counted once for the project and not freed by deleting this one. Show "own" as the chat's; "shared" as "+ X shared with the project" |
+| `stops` | object, optional | When it stops on its own: `{rule, after_s, at, text}`. `rule` `idle` (after `after_s` seconds without a Docker command and with no container running), `chat` (when the chat stops). `at`: the time it stops if nothing happens (absent when not known, e.g. a container runs). `text` is the line to show ("Stops 10 min after the last Docker command") |
+| `detail` | object, optional | Kind-specific facts; `docker`: `{containers, ports}` (containers running, and the TCP ports they publish, which the chat reaches on `localhost`) |
+| `stale` | bool, optional | Its machine is offline or hasn't reported since the server started: the rest is the last known state (show it dimmed, "as of <time>", no actions) |
+
+**Shared items** are what a machine holds for many chats: `{id, kind, project_id, machine_id, machine, state, reason, progress, disk, used_by, prepared_at}`, `kind` `docker-image` (the machine's Docker sandbox image, for every project) or `docker-disk` (a project's prepared disk), `state` `preparing` (with `progress`), `ready` or `failed` (`reason`), `disk` its size on disk, `used_by` how many resources build on it now.
+
+**Calls** (all under `/api/v1`):
+
+| Call | Answer |
+|---|---|
+| `GET /threads/{id}/resources` | `{resources: [...]}` (empty when it has none) |
+| `POST /threads/{id}/resources/{kind}/stop` | `202 {resource}`: stops it, keeping its disk; the `resource` events follow. `404` no such resource. A stopped one answers `200` as it is. The chat's next Docker command starts it again |
+| `DELETE /threads/{id}/resources/{kind}` | `202 {}`: deletes its disk ("Free space"), then a `resource` event with `state` `gone`. `409 {error}` unless it is `stopped` or `failed` ("Stop it first") |
+| `GET /projects/{id}/resources` | `{resources, shared, totals}` of the project, on every machine |
+| `GET /machines/{id}/resources` | `{resources, shared, totals}` on that machine (`local`: the server's own computer) |
+| `GET /resources` | `{resources, shared, totals}`, everything |
+| `POST /projects/{id}/resources/docker/prepare` | `202 {machines: [{machine_id, machine, state, reason}]}`: **Prepare now**. Each machine the project's chats may run on, and that can run Docker for agents, downloads or builds the sandbox image and the project's prepared disk now (`state` `preparing`), so its chats don't wait at their first Docker command; one that can't says why (`state` `unavailable`, `reason`). Progress comes as `resource_shared` events. `409 {error}` when the project has Docker for agents off |
+
+`totals` is `{running, resources, memory_used, memory_limit, disk_own, disk_shared}`: resources running and in all, memory taken now and at most (running ones), the chats' own disks, and the shared items' disks (each once).
+
+**Project setting.** A project's `docker` is `on` or `off` (`GET`/`PATCH /projects/{id}`; a server without chat resources has no field: hide the setting). `on` (the default) gives its chats Docker for agents on machines that can run it, downloading what it needs at first use; `off` gives them no Docker, and stops and deletes the project's resources.
+
+**Machines.** Each machine in `GET /machines` has `docker` `{tier, reason}`: `tier` `vm` (Docker for agents in a virtual machine per chat), `none` (`reason` says why: "This machine has no hardware virtualisation (KVM)", "Update this machine", …), and later `compose` (a lighter, compose-only Docker where KVM is missing). A server without chat resources has no field: show nothing.
+
+**Events** (ephemeral, `stored: no`; both carry `project_id`, and `resource` its `thread_id`):
+
+- `resource` `{resource}`: a resource appeared or changed (state, progress, memory, disk). `resource.state` `gone`: it no longer exists (its disk was deleted). Memory and disk figures change about once a minute; state changes come at once.
+- `resource_shared` `{shared}`: a shared item appeared or changed; `shared.state` `gone`: removed.
+
+**What a client shows** (the panel's place is the client's: the desktop and Android designs say where):
+
+- In the chat: its resources, each with its state, `reason` or `progress`, memory "used of limit", CPUs, disk "own + shared", `stops.text`, and **Stop** (`running`, `starting`, `preparing`) and, once stopped, **Free space** (the delete; confirm with the size it frees: `disk.own`).
+- A project's and a machine's list, from `GET …/resources`, live from the events, with the `totals` as a summary line ("2 running · 6.1 GB memory · 14 GB disk").
+- A chat's start steps are unchanged: the sandbox starts at the chat's first Docker command, not with the chat. While a resource is `preparing` or `starting`, the chat shows it as a row in its resource panel (and the agent's Docker command waits, or fails at once with the same text while the sandbox image downloads).
+- A machine's storage report (`GET /machines/{id}/storage`) has the resources' disks and the shared items as items of kind `docker-disk` (a chat's), `docker-prepared` (a project's prepared disk) and `docker-image`, with the clean-ups `free` (a stopped chat's disk) and `remove` (a shared item nobody uses).
+
+<!-- source: internal/core/resources.go; internal/api/resources.go; internal/chatvm -->
 
 ### Preferences kept on the device
 
