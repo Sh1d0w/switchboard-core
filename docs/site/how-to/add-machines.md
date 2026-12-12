@@ -129,6 +129,11 @@ command to run on a signing device.
   [Containers → Built once, on the server](../concepts/containers.md#built-once-on-the-server).
 - **Repositories:** the control plane's copies stay the source of truth. A machine fetches
   the branches it lacks before a prompt and sends its chat's branch back after each turn.
+  A project's first chat on a machine brings its repositories over whole, which for a large
+  repository takes minutes on a slow link: the chat's start shows "Copying repositories
+  20/21" and the bytes received. Each repository's history crosses once (the machine keeps
+  two copies, the project's and the upstream one, and fills the first from the second), and
+  later starts fetch only what's new.
 - **The network policy** is enforced on the machine and pushed to it when it changes.
 
 <!-- source: internal/core/machines.go:31-34; internal/core/machineapi.go:75-95; Sh1d0w/switchboard:src/MachinesPane.qml (outdatedText); Sh1d0w/switchboard:src/DashboardPage.qml (machineOffline); internal/core/imageshare.go (shareChatImage, machineSharesImages); internal/machine/images.go; internal/machine/agent.go (reconnects); internal/setup/setup-host.sh (Tailscale auto-update); docs/STATUS.md "Machines (a pool to run chats on)" -->
