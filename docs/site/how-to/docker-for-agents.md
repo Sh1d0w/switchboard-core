@@ -1,6 +1,6 @@
 ---
 title: Docker for agents
-description: Let agents run docker, docker compose and docker buildx in a small VM of each chat's own, and see, stop and free what runs.
+description: Let agents run docker, docker compose and docker buildx in a small VM of each chat's own (or, on a machine without KVM, a rootless engine of its own), and see, stop and free what runs.
 sidebar_position: 6.2
 tags: [how-to, docker, resources, machines]
 ---
@@ -54,7 +54,52 @@ It installs QEMU, virtiofsd and the subordinate id tools with the system's packa
 without a login (`loginctl enable-linger`: the VMs are its user units). It changes nothing
 else. A machine
 with no `/dev/kvm` can't be fixed this way: turn on virtualisation in its firmware, or run
-the project's chats elsewhere.
+the project's chats elsewhere, or turn on [Docker without a VM](#docker-without-a-vm) for it.
+
+## Docker without a VM
+
+A machine without KVM (most VPSes, some cloud machines) can't run the VMs. Its owner can turn on
+**Docker without a VM (weaker isolation)** for it, in the machine's view (**Settings →
+Machines**) or in **Settings → Docker & devices**. It's off by default and never turns on by
+itself; until it's on, the machine says "no KVM" and offers it.
+
+Once on, each chat's Docker is a **rootless Docker engine of its own**, started the same way
+(its first `docker` command) and stopped by the same rules, with the same `docker`,
+`docker compose` and `docker buildx`, `/work` at the same path, the same proxy as the only way
+out and its ports at `localhost`. The first use on a machine fetches Docker's engine (a minute
+or two, once) instead of building a VM's image.
+
+What it needs:
+
+- Switchboard installed **as root** (the engines run as the `sb-chat` user; only root removes
+  what their user namespaces leave behind);
+- systemd 254 or later, cgroup v2, and Linux on x86-64;
+- `newuidmap` and `newgidmap` (the `uidmap` package), `ip` and `iptables`;
+- user namespaces its user may use (Ubuntu 24.04 and later restrict them with
+  `kernel.apparmor_restrict_unprivileged_userns`: the machine says so, and it can't run there
+  until that's allowed);
+- Docker, which fetches the engine.
+
+How it differs from a VM: the engine shares the machine's kernel. It runs as the `sb-chat`
+user inside its own user, mount, network and process namespaces, in a systemd unit that sees
+nothing of the server's data but its chat's folder and workspace. Its containers' root is
+`sb-chat` on the machine, never root; `--privileged` and `--network host` stay inside the
+engine. What it gives up:
+
+- a container's own memory limit (`docker run -m`, a compose file's `mem_limit`) isn't applied:
+  the engine's memory as a whole is (the same as a VM's);
+- the containers get no AppArmor profile (Docker's seccomp profile and the user namespace
+  stay);
+- there's no disk quota per chat: an engine's images and volumes take what they use on the
+  machine's disk (shown, and freed, as a VM's disk is);
+- a kernel bug reachable from a container reaches the machine itself, where in a VM it reaches
+  only the VM.
+
+Agents in such a chat are told it's Docker without a VM, with these limits.
+
+Turning it off stops the chats' engines at once (each chat gets a line saying so); their data
+is kept until the chats are done. A machine that gets KVM later runs VMs again: a chat's
+engine data is removed when its VM first starts.
 
 ## Turn it on or off for a project
 
@@ -155,7 +200,9 @@ machine's **Storage → Build cache → Clear** and the hourly tidy-up remove it
 
 | The agent sees | Why, and what to do |
 |---|---|
-| `Docker for agents can't run on this machine: no /dev/kvm …` | The machine has no hardware virtualisation. Run the project's chats elsewhere ([labels](add-machines.md)). |
+| `Docker for agents can't run on this machine: no KVM: no /dev/kvm …` | The machine has no hardware virtualisation. Turn on [Docker without a VM](#docker-without-a-vm) for it, or run the project's chats elsewhere ([labels](add-machines.md)). |
+| `… Docker without a VM can't run either: <why>` | The machine has no KVM, and the compose tier's needs aren't met either (see [Docker without a VM](#docker-without-a-vm)). |
+| `Docker's engine exited while starting (…)` | Docker without a VM: the engine's own words follow. The engine's log is `<data>/vm/chats/<chat>/run/dockerd.log` on that machine. A start that failed isn't tried again for 10 seconds. |
 | `… qemu isn't installed` / `virtiofsd isn't installed` | Run the [setup command](#machines-that-cant-run-it), then **Check again**. |
 | `… Switchboard's user can't open /dev/kvm` | The same command (it adds that user to the `kvm` group), then **Check again**. |
 | `… <user>'s own systemd isn't running` | Switchboard runs as your user and its VMs are that user's systemd units: the same command turns on lingering for it (`loginctl enable-linger <user>`), then **Check again**. |
@@ -167,4 +214,4 @@ machine's **Storage → Build cache → Clear** and the hourly tidy-up remove it
 A cause only you can fix also puts a notice in **Needs you**, once per machine, which goes
 away when it's fixed.
 
-<!-- source: internal/chatvm (manager.go, capability.go, image.go, launch_linux.go, units.go); internal/core/resources.go; internal/machine/resources.go -->
+<!-- source: internal/chatvm (manager.go, capability.go, image.go, launch_linux.go, units.go, compose.go, engine_linux.go); internal/core/resources.go; internal/machine/resources.go -->
