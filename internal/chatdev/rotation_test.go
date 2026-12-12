@@ -212,24 +212,19 @@ func TestDeviceRotationPoll(t *testing.T) {
 	r.f.mu.Lock()
 	got := append([]string(nil), r.f.Rotations...)
 	r.f.mu.Unlock()
-	var rs []string
-	for _, g := range got {
-		f := strings.Fields(g)
-		rs = append(rs, f[0])
-		if len(f) != 3 {
-			t.Errorf("no adb use handed back: %q", g)
+	// every question is told as it starts and as it ends (the nonsense and the error end
+	// without an answer: the last good one stays), never two at once
+	for i, g := range got {
+		if want := i%2 == 0; (g == "ask") != want {
+			t.Fatalf("told out of turn at %d: %v", i, got)
+		}
+		if g != "ask" && !strings.Contains("0 1 2 3 none", g) {
+			t.Errorf("told %q", g)
 		}
 	}
-	joined := strings.Join(rs, ",")
-	for _, r := range rs {
-		if !strings.Contains("0 1 2 3 none", r) {
-			t.Errorf("told %q (%s)", r, joined)
-		}
-	}
-	// (the first good answer, the last; the nonsense and the error told as no rotation, their
-	// adb use still handed back)
-	if !strings.HasPrefix(joined, "1,") || !strings.Contains(joined, "3") || !strings.Contains(joined, "none") {
-		t.Errorf("rotations told: %s", joined)
+	joined := strings.Join(got, ",")
+	if !strings.HasPrefix(joined, "ask,1,") || !strings.Contains(joined, ",3") || !strings.Contains(joined, ",none") || len(got)%2 != 0 {
+		t.Errorf("told: %s", joined)
 	}
 }
 
@@ -243,22 +238,37 @@ func waitFor(t *testing.T, ok func() bool) {
 	t.Fatal("timed out")
 }
 
-// The rotation question's adb use is handed back; a use before it, or none, stays.
-func TestTakeBackADB(t *testing.T) {
-	var last atomic.Int64
-	last.Store(5000) // touched by the question (asked at 4000), the chat's last use 1000
-	takeBackADB(&last, 1000, 4000)
-	if last.Load() != 1000 {
-		t.Fatalf("the question's use stayed: %d", last.Load())
+// The manager's question's adb use isn't the chat's: while it runs the use from before is
+// reported, and at its end what it used is taken back; the chat's own use before it stays.
+func TestADBUseQuestion(t *testing.T) {
+	var u adbUse
+	u.touch(1000) // the chat's last use
+	u.begin(4000)
+	u.touch(4100) // the question's own bytes, through the relay
+	if got := u.reported(4150); got != 1000 {
+		t.Fatalf("reported during the question: %d", got)
 	}
-	last.Store(3000) // nothing since the question started: the chat's own use stays
-	takeBackADB(&last, 1000, 4000)
-	if last.Load() != 3000 {
-		t.Fatalf("an earlier use was taken back: %d", last.Load())
+	u.end(4200)
+	if got := u.reported(4300); got != 1000 {
+		t.Fatalf("after the question: %d", got)
 	}
-	takeBackADB(&last, -1, 1) // (nonsense: nothing)
-	takeBackADB(&last, 10, 0)
-	if last.Load() != 3000 {
-		t.Fatalf("%d", last.Load())
+	u.touch(5000) // the chat again
+	u.begin(6000) // a question that used nothing
+	u.end(6100)
+	if got := u.reported(6200); got != 5000 {
+		t.Fatalf("the chat's own use was taken back: %d", got)
+	}
+	u.begin(7000) // a question never ended: over after askFor
+	u.touch(7100)
+	if got := u.reported(7000 + askFor.Milliseconds() + 1); got != 7100 {
+		t.Fatalf("a question never ended hid the use: %d", got)
+	}
+	u.end(7000 + askFor.Milliseconds() + 2) // (too late: nothing taken back)
+	if got := u.reported(20000); got != 7100 {
+		t.Fatalf("a late end took the use back: %d", got)
+	}
+	u.end(30000) // (no question: nothing)
+	if got := u.reported(30000); got != 7100 {
+		t.Fatalf("%d", got)
 	}
 }
