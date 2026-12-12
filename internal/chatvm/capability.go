@@ -101,6 +101,15 @@ func probe(chatUser string) Capability {
 	if _, err := exec.LookPath("systemd-run"); err != nil {
 		return Capability{Tier: TierNone, Reason: "this machine has no systemd"}
 	}
+	if os.Geteuid() != 0 { // (the VMs are its user units: its own systemd must run)
+		if err := exec.Command("systemctl", "--user", "show-environment").Run(); err != nil {
+			who := "Switchboard's user"
+			if u, err := user.Current(); err == nil {
+				who = u.Username
+			}
+			return Capability{Tier: TierNone, Reason: who + "'s own systemd isn't running (it runs the VMs): loginctl enable-linger " + who, Fix: "kvm"}
+		}
+	}
 	if os.Geteuid() == 0 && chatUser != "" {
 		if _, err := user.Lookup(chatUser); err != nil {
 			return Capability{Tier: TierNone, Reason: "the chats' user " + chatUser + " is missing"}

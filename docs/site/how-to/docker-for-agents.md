@@ -49,8 +49,10 @@ sudo ~/.local/bin/swbctl machine setup --kvm --user <the user Switchboard runs a
 ```
 
 It installs QEMU, virtiofsd and the subordinate id tools with the system's package manager
-(apt, dnf or pacman), loads `vhost_vsock` now and at every boot, and adds the user to the
-`kvm` group (its service picks that up when it restarts). It changes nothing else. A machine
+(apt, dnf or pacman), loads `vhost_vsock` now and at every boot, adds the user to the
+`kvm` group (its service picks that up when it restarts) and keeps its own systemd running
+without a login (`loginctl enable-linger`: the VMs are its user units). It changes nothing
+else. A machine
 with no `/dev/kvm` can't be fixed this way: turn on virtualisation in its firmware, or run
 the project's chats elsewhere.
 
@@ -145,6 +147,7 @@ VM runs from it).
 | `Docker for agents can't run on this machine: no /dev/kvm …` | The machine has no hardware virtualisation. Run the project's chats elsewhere ([labels](add-machines.md)). |
 | `… qemu isn't installed` / `virtiofsd isn't installed` | Run the [setup command](#machines-that-cant-run-it), then **Check again**. |
 | `… Switchboard's user can't open /dev/kvm` | The same command (it adds that user to the `kvm` group), then **Check again**. |
+| `… <user>'s own systemd isn't running` | Switchboard runs as your user and its VMs are that user's systemd units: the same command turns on lingering for it (`loginctl enable-linger <user>`), then **Check again**. |
 | `docker: command not found` | The project has Docker for agents off, or the chat's container started before it was turned on: it gets Docker when its container next starts (after it has been idle for 30 minutes), or start a new chat. |
 | `Docker for agents is off for this project …` | The project's Docker for agents was turned off while the chat ran. |
 | The command waits, then `Docker is still being prepared …` | The machine builds the VM's image (a few minutes, once): run the command again. |

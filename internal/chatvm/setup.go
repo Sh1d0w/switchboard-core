@@ -39,7 +39,8 @@ var vmPackages = map[string][]string{
 }
 
 // SetupKVM is `swbctl machine setup --kvm [--user U]`, as root: the VM packages, the
-// vhost_vsock module (now and at boot), and the service's user in the kvm group. Each step
+// vhost_vsock module (now and at boot), and the service's user in the kvm group, with its own
+// systemd running without a login (lingering: the VMs are its user units). Each step
 // says what it did on out.
 func SetupKVM(out io.Writer, serviceUser string) error {
 	if os.Geteuid() != 0 {
@@ -95,6 +96,10 @@ func SetupKVM(out io.Writer, serviceUser string) error {
 			}
 		}
 		fmt.Fprintf(out, "added %s to the kvm group (it takes effect when its service restarts: systemctl --user restart the Switchboard unit, or log in again)\n", serviceUser)
+		if b, err := exec.Command("loginctl", "enable-linger", serviceUser).CombinedOutput(); err != nil {
+			return fmt.Errorf("loginctl enable-linger %s: %v: %s", serviceUser, err, lastLines(b))
+		}
+		fmt.Fprintf(out, "%s's own systemd runs without a login (it runs the VMs)\n", serviceUser)
 	}
 	fmt.Fprintln(out, "done: press Check again in Switchboard")
 	return nil

@@ -1614,8 +1614,8 @@ mesh is fine) from `~/.config/switchboard-machine/env`.
 - `machine setup --kvm` (as root) sets this computer up for
   [Docker for agents](../how-to/docker-for-agents.md#machines-that-cant-run-it): it installs
   QEMU, virtiofsd and the subordinate id tools (apt, dnf or pacman), loads `vhost_vsock` now and
-  at every boot (`/etc/modules-load.d/switchboard-vm.conf`), and adds `--user` to the `kvm`
-  group. The apps show it, with this computer's path to swbctl, where a machine can't run
+  at every boot (`/etc/modules-load.d/switchboard-vm.conf`), adds `--user` to the `kvm`
+  group and turns on lingering for it (its own systemd, which runs the VMs, without a login). The apps show it, with this computer's path to swbctl, where a machine can't run
   Docker for agents for a cause it fixes. It changes nothing else, and does nothing on a
   computer without `/dev/kvm`.
 
