@@ -23,8 +23,8 @@ of kind `android` beside its container. How to use it: [Android devices for agen
 - **What an emulator that was broken out of could reach.** The emulator runs an agent's
   apps, so the unit is drawn for the case that the guest gets out of it. On a root install
   it would be the chats' user in the unit: no network, no capabilities, a read-only system,
-  its own device folder to write, and Switchboard's data and runtime folders out of its
-  sight (the other chats' devices, workspaces, sockets and secrets are the same user's; the
+  its own device folder to write, and Switchboard's data and runtime folders and the host's
+  `/run` (D-Bus, Docker's socket) out of its sight (the other chats' devices, workspaces, sockets and secrets are the same user's; the
   unit sees only its own device, the shared images and its network's socket). Switchboard reaches into that folder (the launcher's
   control and adb sockets, its last word, the console log) without following any link in it,
   and takes a socket only if it is that user's own, so a link planted there can't make the
