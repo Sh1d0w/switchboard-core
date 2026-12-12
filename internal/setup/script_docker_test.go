@@ -528,6 +528,17 @@ func TestScriptDockerWaitsForOthers(t *testing.T) {
 		t.Fatalf("updated while others ran:\n%s", h.sb.Log("apt"))
 	}
 
+	// --move-docker-anyway: the update goes ahead and names what its restart stopped, past
+	// the first 10 named before it too (c11 is one of the "2 more")
+	h.sb.Switch(t, "docker-names", "c0\nc1\nc2\nc3\nc4\nc5\nc6\nc7\nc8\nc9\nc10\n")
+	if s := run(h, true); s != "ok Updated Docker CE to 29.1.0; stopped by the restart: c11; live-restore on" {
+		t.Fatalf("minor update anyway: %q\n%s", s, h.sb.Logs())
+	}
+	h.sb.Switch(t, "docker-names", "")
+	if s := run(h, true); s != "ok Updated Docker CE to 29.1.0; stopped by the restart: c0, c1, c2, c3, c4, c5, c6, c7, c8, c9 and 2 more; live-restore on" {
+		t.Fatalf("minor update anyway, all stopped: %q\n%s", s, h.sb.Logs())
+	}
+
 	// a patch update with live-restore on keeps them running: it goes ahead
 	h = newHarness(t)
 	h.sb.InstallDocker(t)

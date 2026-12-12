@@ -30,7 +30,7 @@ set -eu
 # --move-docker-anyway (anywhere among the arguments): the move to Docker CE, or an update
 # that restarts Docker, goes ahead though containers that aren't Switchboard's run (Docker's
 # restart stops them)
-MOVE_ANYWAY=""
+MOVE_ANYWAY="" OA=""
 for a in "$@"; do
   shift
   if [ "$a" = --move-docker-anyway ]; then MOVE_ANYWAY=1; else set -- "$@" "$a"; fi
@@ -281,10 +281,22 @@ chats_are() { if [ "$1" = 1 ]; then echo "1 chat is"; else echo "$1 chats are"; 
 others_running() {
   dk ps --format '{{.Label "switchboard"}} {{.Names}}' 2>/dev/null | awk '$1 != "1" {n++; if (n <= 10) l = l (l == "" ? "" : ", ") $NF} END {if (n > 10) l = l " and " (n - 10) " more"; print l}'
 }
-# others_gone LIST: which of LIST (others_running's names, before a restart) no longer run
-# (live-restore can keep containers through a restart; the step says which it didn't)
+# others_names: every running container that isn't Switchboard's, one name a line (what a
+# restart that goes ahead is checked against afterwards: others_running names the first 10)
+others_names() { dk ps --format '{{.Label "switchboard"}} {{.Names}}' 2>/dev/null | awk '$1 != "1" {print $NF}'; }
+# others_gone NAMES: which of NAMES (others_names, before a restart) no longer run, as
+# others_running says them (live-restore can keep containers through a restart; the step says
+# which it didn't)
 others_gone() {
-  dk ps --format '{{.Names}}' 2>/dev/null | awk -v list="$1" 'BEGIN {sub(/ and [0-9]+ more$/, "", list); n = split(list, a, /, /)} {now[$0] = 1} END {for (i = 1; i <= n; i++) if (a[i] != "" && !(a[i] in now)) l = l (l == "" ? "" : ", ") a[i]; print l}'
+  dk ps --format '{{.Names}}' >"$TMP/running-now" 2>/dev/null || :
+  printf '%s\n' "$1" | awk -v f="$TMP/running-now" 'BEGIN {while ((getline x < f) > 0) now[x] = 1} $0 != "" && !($0 in now) {n++; if (n <= 10) l = l (l == "" ? "" : ", ") $0} END {if (n > 10) l = l " and " (n - 10) " more"; print l}'
+}
+# said_gone: after a restart that went ahead though containers that aren't Switchboard's ran
+# (OA: their names before it), the step says which of them it stopped, or that none
+said_gone() {
+  [ -n "$OA" ] || return 0
+  G="$(others_gone "$OA")"
+  if [ -n "$G" ]; then DOCKER_TEXT="$DOCKER_TEXT; stopped by the restart: $G"; else DOCKER_TEXT="$DOCKER_TEXT; containers that aren't Switchboard's kept running"; fi
 }
 # held_for TEXT: the step's words when containers that aren't Switchboard's (O) hold a restart
 # of Docker back
@@ -379,7 +391,7 @@ case "$SRC" in
     as_root systemctl enable --now docker >/dev/null 2>&1 || true
     CHANGED=1 DOCKER_TEXT="Installed Docker $(docker_version)" ;;
   "distro "*)
-    N="$(chats_running)" O="$(others_running)"
+    N="$(chats_running)" O="$(others_running)" OA="$(others_names)"
     if [ "$N" -gt 0 ]; then
       WAITS=1 DOCKER_TEXT="Docker $(docker_version) is the distribution's (${SRC#distro }): $(chats_are "$N") running: the move to Docker CE waits until they stop (Set up again then)"
     elif [ -n "$O" ] && [ -z "$MOVE_ANYWAY" ]; then
@@ -400,15 +412,12 @@ case "$SRC" in
       run_docker || { distro_back "$RM"; fail docker "Docker's installer failed: $(tail -1 "$TMP/get-docker.log" | cut -c1-200). $BACK"; }
       docker_restart
       CHANGED=1 DOCKER_TEXT="Moved to Docker CE $(docker_version) (from ${SRC#distro }; images and volumes kept)"
-      if [ -n "$O" ]; then
-        G="$(others_gone "$O")"
-        if [ -n "$G" ]; then DOCKER_TEXT="$DOCKER_TEXT; stopped by the restart: $G"; else DOCKER_TEXT="$DOCKER_TEXT; containers that aren't Switchboard's kept running"; fi
-      fi
+      said_gone
     fi ;;
   ce)
     NEW="$(ce_update)" CE_MISSING="$(ce_missing)"
     if [ -n "$NEW" ]; then
-      N="$(chats_running)" V="$(docker_version)" O="$(others_running)"
+      N="$(chats_running)" V="$(docker_version)" O="$(others_running)" OA="$(others_names)"
       # a patch release (29.10.0 → 29.10.2), containerd.io on its release line, with
       # live-restore on, keeps the chats running through it (measured: the same process, its
       # ports, exec and logs; Docker supports live-restore across patch releases only), so it
@@ -435,6 +444,7 @@ case "$SRC" in
         if ce_install $CE_PKGS >"$TMP/ce.log" 2>&1; then
           docker_restart
           CHANGED=1 DOCKER_TEXT="Updated Docker CE to $(docker_version)"
+          said_gone # (--move-docker-anyway: which of the containers that aren't Switchboard's it stopped)
         else ce_failed "$TMP/ce.log" "$NEW"; fi
       fi
     elif [ -n "$CE_MISSING" ]; then
