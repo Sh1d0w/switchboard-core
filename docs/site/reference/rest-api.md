@@ -190,7 +190,7 @@ A **project** has these fields:
 | `machine_labels` | Chats run only on machines with all of these labels |
 | `image`, `image_hash`, `build_status`, `build_log` | The built image (read only). `build_status`: `ready`, `building`, `failed` or `none` (not built) |
 | `build_machine`, `build_machine_name`, `build_seconds` | Where the last build ran and how long it took (read only; absent before the first build that records them). `build_machine` is `local` for the server itself |
-| `build_reason` | Why there's no build (read only): `no_machine` (with `build_status` `none`) when no machine was online to build the image; it's built when one comes back. Absent otherwise |
+| `build_reason` | Why there's no build (read only): `no_machine` (with `build_status` `none`) when no machine was online to build the image; it's built when one comes back. `interrupted` (with `none`) when the server stopped during the build; it's built when a machine comes online, at the project's next chat start, or with Rebuild. Absent otherwise |
 
 `POST /api/v1/projects` takes any of the settable fields above and answers `201` with the project. `network` defaults to `open`. Without `default_model`, the first model that can use tools is picked. Once there is a default model, the project's main chat is created too.
 
