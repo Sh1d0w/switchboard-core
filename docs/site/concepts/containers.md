@@ -45,8 +45,8 @@ names both by digest. The machine pulls them, and Docker fetches only the layers
 - A start is slow only after a new image was built, and only the new layers travel: a
   changed bootstrap script moves just the project's layer, and the base comes once per
   Switchboard version.
-- While a chat starts, it shows where it is: the header's pill names the step ("Building
-  image", "Downloading image 3/7"…), and once the start lasts, a card under the transcript
+- While a chat starts, it shows where it is: the header's pill says the state, and its tooltip
+  (desktop) or tap (Android) names the step ("Building image", "Downloading image 3/7"…), and once the start lasts, a card under the transcript
   lists each step with its time: the image checked or built, sent to the machine, the
   repositories, the machine's download (layer by layer), the workspace, the agent. The first
   start after a Switchboard update or a new bootstrap script builds the project's image

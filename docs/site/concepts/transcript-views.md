@@ -89,10 +89,10 @@ gives all of it. Every message, yours and the agent's, has a copy button on hove
 
 | You see | What it is |
 |---|---|
-| Status pill beside the title | How the chat stands: Working, Idle, Stopped… (desktop: hover it for what it's doing) |
-| The branch | The chat's branch, `sb/<chat id>`: on the desktop in the header's **•••** menu, under **Where it runs**; on Android next to the status pill |
-| "58 tok/s" (desktop) / the context gauge (Android) | The last answer's tokens per second; hover it (tap the gauge on Android) for context used / the model's context size, where it goes, time to first token and compactions |
-| **•••** in the header (desktop) | The views (Pull requests, Artifacts, Memory, Skills, Connected tools), this chat's routes (Model & effort, Project settings, Timers, Stop, Mark done, End) and where it runs, with their keys |
+| Status pill in the header | How the chat stands: Working, Idle, Stopped… (desktop: hover it for what it's doing; Android: tap it) |
+| The branch | The chat's branch, `sb/<chat id>`: in the header's **•••** menu (desktop) or **•••** sheet (Android), under **Where it runs** |
+| "58 tok/s" | The last answer's tokens per second; hover it (desktop) or tap it (Android) for context used / the model's context size, where it goes, time to first token and compactions |
+| **•••** in the header | The views (Pull requests, Artifacts, Memory, Skills, Connected tools), this chat's routes (Model & effort, Project settings, Timers, Stop, Mark done, End — and Changes on Android) and where it runs; the desktop's rows carry their keys |
 | "Context compacted at N tokens" | The agent summarised the conversation to stay within the model's context; expand to read the summary |
 | "Context cleared: the agent starts afresh from here" | You ran `/clear`: the agent's context begins again at this line, and so does the chat shown (the earlier conversation stays on the server as the record, not on screen) |
 | "Switched model" | The chat moved to another model, with a hand-off brief |
