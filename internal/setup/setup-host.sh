@@ -216,19 +216,171 @@ step git run "git"
 if command -v git >/dev/null && command -v curl >/dev/null; then step git skip "git and curl are there"
 else pkg_install git curl ca-certificates >/dev/null 2>&1 || fail git "Couldn't install git and curl (no apt, dnf or pacman?)."; step git ok "Installed git and curl"; fi
 
-# Docker's own script (get.docker.com) has no Arch branch: with pacman, Arch's package
-step docker run "Docker"
-if command -v docker >/dev/null; then step docker skip "Docker is there"
-else
-  if command -v pacman >/dev/null; then
-    pkg_install docker >/dev/null 2>&1 || fail docker "Couldn't install Docker (see: sudo pacman -S docker)."
-  else
-    curl -fsSL https://get.docker.com -o "$TMP/get-docker.sh" || fail docker "Couldn't download Docker's installer."
-    as_root sh "$TMP/get-docker.sh" >/dev/null 2>&1 || fail docker "Docker's installer failed (see: curl -fsSL https://get.docker.com | sudo sh)."
+# ---- Docker ----
+# Docker CE, from Docker's own repository (its script, get.docker.com, sets the repository up
+# and installs docker-ce, docker-ce-cli, containerd.io and the buildx and compose plugins); on
+# Arch, Arch's package (get.docker.com has no Arch branch), kept up to date by pacman. A
+# distribution's own Docker (docker.io, moby-engine…) is replaced by Docker CE, and Docker CE
+# is updated, only while no chat runs: that restarts Docker. Images, volumes and containers
+# stay (/var/lib/docker). Then live-restore is turned on: chats keep running while Docker
+# restarts or updates (switchboard-core: docs/site/how-to/add-machines.md, "Docker").
+ETC="${SB_TEST_ETC:-/etc}" # (the tests' own /etc)
+DJ="$ETC/docker/daemon.json"
+CE_PKGS="docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
+# what a distribution's Docker comes as (Docker's own uninstall lists): removed before Docker CE
+DISTRO_PKGS="docker.io docker-doc docker-compose docker-compose-v2 docker-buildx podman-docker containerd runc moby-engine moby-cli moby-buildx moby-compose moby-containerd moby-runc docker docker-client docker-client-latest docker-common docker-latest docker-latest-logrotate docker-logrotate docker-engine"
+# dk: docker as this user, or as root while the user can't use it yet
+dk() { if docker info >/dev/null 2>&1; then docker "$@"; else as_root docker "$@"; fi; }
+# docker_source: none, ce, distro <package>, arch, snap or other (a static install, Docker
+# Desktop…: left as it is)
+docker_source() {
+  command -v docker >/dev/null 2>&1 || { echo none; return; }
+  if command -v snap >/dev/null 2>&1 && snap list docker >/dev/null 2>&1; then echo snap; return; fi
+  if command -v pacman >/dev/null 2>&1 && pacman -Qq docker >/dev/null 2>&1; then echo arch; return; fi
+  if command -v dpkg-query >/dev/null 2>&1; then
+    dpkg-query -W -f='${Status}\n' docker-ce 2>/dev/null | grep -q 'ok installed' && { echo ce; return; }
+    for p in docker.io moby-engine docker-engine; do
+      dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -q 'ok installed' && { echo "distro $p"; return; }
+    done
   fi
-  as_root systemctl enable --now docker >/dev/null 2>&1 || true
-  step docker ok "Installed Docker"
+  if command -v rpm >/dev/null 2>&1; then
+    rpm -q docker-ce >/dev/null 2>&1 && { echo ce; return; }
+    for p in moby-engine docker docker-engine; do rpm -q "$p" >/dev/null 2>&1 && { echo "distro $p"; return; }; done
+  fi
+  echo other
+}
+# installed_of LIST: the packages of LIST installed here
+installed_of() {
+  for p in $1; do
+    if command -v dpkg-query >/dev/null 2>&1; then dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -q 'ok installed' && printf '%s ' "$p"
+    elif command -v rpm >/dev/null 2>&1; then rpm -q "$p" >/dev/null 2>&1 && printf '%s ' "$p"; fi
+  done
+  return 0
+}
+# chats_running: how many of Switchboard's chat containers run on this Docker
+chats_running() { dk ps -q --filter label=switchboard.thread 2>/dev/null | grep -c . || true; }
+docker_version() { dk version --format '{{.Server.Version}}' 2>/dev/null || dk --version 2>/dev/null | sed -n 's/^Docker version \([^,]*\).*/\1/p'; }
+# ce_missing: the packages of CE_PKGS not installed (a plugin an older install lacks)
+ce_missing() {
+  for p in $CE_PKGS; do case " $(installed_of "$p") " in *" $p "*) ;; *) printf ' %s' "$p" ;; esac; done
+  return 0
+}
+# ce_update: Docker CE's newer version in its repository ("" when none)
+ce_update() {
+  if command -v apt-get >/dev/null 2>&1; then
+    as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+    apt-cache policy docker-ce 2>/dev/null | awk '/Installed:/{i=$2} /Candidate:/{c=$2} END{if (c != "" && c != "(none)" && c != i) print c}' | sed 's/^[0-9]*://; s/[-~].*//'
+  elif command -v dnf >/dev/null 2>&1; then
+    as_root dnf -q check-update docker-ce 2>/dev/null | awk '$1 ~ /^docker-ce\./{print $2}' | sed 's/^[0-9]*://; s/-.*//'
+  fi
+}
+ce_install() { # PACKAGES: installs or updates them from Docker's repository
+  if command -v apt-get >/dev/null 2>&1; then as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"
+  else as_root dnf install -y -q "$@" && as_root dnf upgrade -y -q "$@"; fi
+}
+get_docker() { # Docker's script: its repository, then Docker CE
+  curl -fsSL https://get.docker.com -o "$TMP/get-docker.sh" || fail docker "Couldn't download Docker's installer."
+  as_root sh "$TMP/get-docker.sh" >"$TMP/get-docker.log" 2>&1 || fail docker "Docker's installer failed: $(tail -1 "$TMP/get-docker.log") (see: curl -fsSL https://get.docker.com | sudo sh)."
+}
+
+step docker run "Docker"
+SRC="$(docker_source)" DOCKER_TEXT="" WAITS="" CHANGED=""
+# (root first, out of the command substitutions below: asking for the password ends this run)
+case "$SRC" in
+  none) ;;
+  ce|distro*) as_root true ;;
+  *) docker info >/dev/null 2>&1 || as_root true ;;
+esac
+case "$SRC" in
+  none)
+    if command -v pacman >/dev/null; then
+      pkg_install docker docker-buildx docker-compose >/dev/null 2>&1 || pkg_install docker >/dev/null 2>&1 || fail docker "Couldn't install Docker (see: sudo pacman -S docker)."
+    else
+      get_docker
+    fi
+    as_root systemctl enable --now docker >/dev/null 2>&1 || true
+    CHANGED=1 DOCKER_TEXT="Installed Docker $(docker_version)" ;;
+  "distro "*)
+    N="$(chats_running)"
+    if [ "$N" -gt 0 ]; then
+      WAITS=1 DOCKER_TEXT="Docker $(docker_version) is the distribution's (${SRC#distro }): $N chats are running: the move to Docker CE waits until they stop (Set up again then)"
+    else
+      RM="$(installed_of "$DISTRO_PKGS")"
+      # (removed, not purged: /var/lib/docker, its images and volumes, stays for Docker CE)
+      # shellcheck disable=SC2086 # (RM: package names, split on purpose)
+      if command -v apt-get >/dev/null 2>&1; then as_root env DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq $RM >/dev/null 2>&1
+      else as_root dnf remove -y -q $RM >/dev/null 2>&1; fi || fail docker "Couldn't remove the distribution's Docker ($RM)."
+      get_docker
+      as_root systemctl enable --now docker >/dev/null 2>&1 || true
+      CHANGED=1 DOCKER_TEXT="Moved to Docker CE $(docker_version) (from ${SRC#distro }; images and volumes kept)"
+    fi ;;
+  ce)
+    NEW="$(ce_update)" CE_MISSING="$(ce_missing)"
+    if [ -n "$NEW" ]; then
+      N="$(chats_running)"
+      if [ "$N" -gt 0 ]; then
+        WAITS=1 DOCKER_TEXT="Docker $(docker_version): $N chats are running: the update to $NEW waits until they stop (Set up again then)"
+        # shellcheck disable=SC2086 # (package names)
+        [ -z "$CE_MISSING" ] || { ce_install $CE_MISSING >/dev/null 2>&1 && DOCKER_TEXT="$DOCKER_TEXT; added$CE_MISSING"; }
+      else
+        # shellcheck disable=SC2086 # (package names)
+        ce_install $CE_PKGS >"$TMP/ce.log" 2>&1 || fail docker "Couldn't update Docker CE: $(tail -1 "$TMP/ce.log")."
+        CHANGED=1 DOCKER_TEXT="Updated Docker CE to $(docker_version)"
+      fi
+    elif [ -n "$CE_MISSING" ]; then
+      # shellcheck disable=SC2086 # (package names)
+      ce_install $CE_MISSING >"$TMP/ce.log" 2>&1 || fail docker "Couldn't install$CE_MISSING: $(tail -1 "$TMP/ce.log")."
+      CHANGED=1 DOCKER_TEXT="Docker CE $(docker_version), added$CE_MISSING"
+    fi ;;
+esac
+# live-restore: chats keep running while Docker restarts. Not in swarm mode (Docker refuses
+# both), not for rootless Docker or a snap (their own settings, which this leaves alone).
+# daemon.json's other settings stay as they are (swbctl docker-config); one that isn't JSON is
+# left alone and said. LR: what to say; LR_LATER: no swbctl here yet to merge with (a machine
+# set up for the first time): done again once the machine's swbctl is installed.
+live_restore() {
+  LR="" LR_LATER=""
+  docker info >/dev/null 2>&1 || as_root true
+  [ "$(dk info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)" = true ] && { LR="live-restore on"; return 0; }
+  case "$(dk info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null)" in
+    active|pending) LR="live-restore off: this Docker is in swarm mode, which can't have it"; return 0 ;;
+  esac
+  dk info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless && { LR="live-restore left to you: rootless Docker (its own ~/.config/docker/daemon.json)"; return 0; }
+  [ "$SRC" = snap ] && { LR="live-restore left to you: Docker from a snap (its own settings)"; return 0; }
+  [ "$SRC" = other ] && ! as_root test -e "$DJ" && ! systemctl cat docker >/dev/null 2>&1 && { LR="live-restore left to you: this Docker isn't the system's service"; return 0; }
+  if as_root test -s "$DJ"; then
+    as_root cat "$DJ" >"$TMP/daemon.in" 2>/dev/null || { LR="live-restore off: $DJ can't be read"; return 0; }
+    merged=""
+    for b in "$HERE/swbctl" "$HOME/.local/bin/swbctl"; do
+      [ -x "$b" ] || continue
+      if "$b" docker-config live-restore "$TMP/daemon.in" >"$TMP/daemon.json" 2>"$TMP/daemon.err"; then merged=1; break; fi
+      grep -q "isn't readable" "$TMP/daemon.err" && { LR="live-restore off: $DJ was left alone, it isn't valid JSON ($(tail -1 "$TMP/daemon.err" | sed 's/^error: //')): fix it, then Set up again"; return 0; }
+    done
+    [ -n "$merged" ] || { LR_LATER=1; return 0; }
+    cmp -s "$TMP/daemon.in" "$TMP/daemon.json" || {
+      as_root cp -p "$DJ" "$DJ.before-switchboard" 2>/dev/null || true
+      as_root install -m 644 "$TMP/daemon.json" "$DJ" || { LR="live-restore off: couldn't write $DJ"; return 0; }
+    }
+  else
+    printf '{\n  "live-restore": true\n}\n' >"$TMP/daemon.json"
+    as_root mkdir -p "$ETC/docker" && as_root install -m 644 "$TMP/daemon.json" "$DJ" || { LR="live-restore off: couldn't write $DJ"; return 0; }
+  fi
+  # (a reload: running containers are untouched; live-restore is one of the settings a reload takes)
+  as_root systemctl reload docker >/dev/null 2>&1 || as_root pkill -HUP -x dockerd >/dev/null 2>&1 || true
+  n=0
+  while [ "$(dk info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)" != true ]; do
+    n=$((n + 1)); [ $n -ge 10 ] && { LR="live-restore set in $DJ, but Docker didn't take it on reload (sudo journalctl -u docker): it will at Docker's next restart"; return 0; }
+    sleep 1
+  done
+  LR="live-restore on" CHANGED=1
+}
+live_restore
+if [ -z "$DOCKER_TEXT" ]; then
+  DOCKER_TEXT="Docker $(docker_version)"
+  [ "$SRC" != ce ] || DOCKER_TEXT="$DOCKER_TEXT (Docker CE, up to date)"
 fi
+[ -z "$LR" ] || DOCKER_TEXT="$DOCKER_TEXT; $LR"
+if [ -n "$CHANGED" ] && [ -z "$WAITS" ]; then step docker ok "$DOCKER_TEXT"; else step docker skip "$DOCKER_TEXT"; fi
 
 # Joining the docker group takes effect at the next login. Until then the services run
 # under sg docker, so nothing has to restart the user's session.
@@ -456,6 +608,12 @@ if [ "$MODE" = machine ]; then
   else sh "$TMP/sb-machine.sh" "$SERVER" >"$TMP/sb-machine.log" 2>&1; fi || { unset SB_TOKEN; tail -3 "$TMP/sb-machine.log" | sed 's/^/  /'; fail agent "The machine installer from $SERVER failed."; }
   unset SB_TOKEN; TOKEN=""
   step agent ok "Connected to $SERVER"
+fi
+# live-restore, when the docker step had no swbctl to merge daemon.json with (now installed)
+if [ -n "${LR_LATER:-}" ]; then
+  live_restore
+  [ -n "$LR" ] || LR="live-restore left to you: no swbctl here to merge $DJ with (Set up again)"
+  if [ -n "$CHANGED" ] && [ -z "$WAITS" ]; then step docker ok "$DOCKER_TEXT; $LR"; else step docker skip "$DOCKER_TEXT; $LR"; fi
 fi
 # Keeping Tailscale up to date comes last: by then nothing of the setup still depends on the
 # SSH session, so a tailscaled restart acting on the pref cannot break it (the docs' "don't

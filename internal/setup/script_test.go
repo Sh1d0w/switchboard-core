@@ -46,7 +46,7 @@ func TestScriptServerOnArch(t *testing.T) {
 		t.Fatalf("sudo never got the password on its stdin")
 	}
 	steps := stepTexts(ev)
-	if steps["docker"] != "ok Installed Docker" || !strings.Contains(h.sb.Log("pacman"), "-S --noconfirm --needed docker") {
+	if steps["docker"] != "ok Installed Docker 29.1.0; live-restore on" || !strings.Contains(h.sb.Log("pacman"), "-S --noconfirm --needed docker docker-buildx docker-compose") {
 		t.Fatalf("docker: %q\n%s", steps["docker"], h.sb.Logs())
 	}
 	if h.sb.Read("fake/get-docker.log") != "" || strings.Contains(h.sb.Log("curl"), "get.docker.com") {
@@ -98,7 +98,7 @@ func TestScriptServerOnDebianKeepsANewerInstall(t *testing.T) {
 		t.Fatalf("%v\n%s", err, h.sb.Logs())
 	}
 	steps := stepTexts(ev)
-	if steps["docker"] != "ok Installed Docker" || h.sb.Read("fake/get-docker.log") == "" {
+	if steps["docker"] != "ok Installed Docker 29.1.0; live-restore on" || h.sb.Read("fake/get-docker.log") == "" {
 		t.Fatalf("docker: %q\n%s", steps["docker"], h.sb.Logs())
 	}
 	if steps["install"] != "ok Running 9.1.0 (newer than this swbctl's 0.2.0, so kept)" {

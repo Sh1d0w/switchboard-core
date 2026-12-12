@@ -1503,7 +1503,6 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Desktop:** Settings → Machines → ⓘ → Storage. **Android:** Machines → a machine's Storage (or Usage → Storage).
 - **Parity:** Desktop ✅ · Android ✅ · swbctl ☐
 
-
 ### MACH-008 · Agents never run as root
 
 - **Behaviour:** Chat containers (and the git containers that write what chats write) run as the user Switchboard runs as, or, where the control plane or a machine agent runs as root, as the `sb-chat` system user, which it makes at start (`useradd --system`, no login, no home). A root install's older chats keep running as root until they stop; a project's files are handed to `sb-chat` once none of its older containers runs, and a chat's workspace and home when it next starts (a hand-over cut short is done again; it waits for a git container writing the files, and the starting chat's own older container goes first). Git in the containers reads the upstream copies, which stay the server's own. Each container carries `switchboard.user`.
@@ -1511,6 +1510,15 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **API / events / tools:** none.
 - **Desktop:** nothing to show.
 - **Parity:** Desktop n/a (server) · Android n/a (server) · swbctl n/a (server)
+
+### MACH-009 · Docker CE, kept up to date, with live-restore
+
+- **Behaviour:** Setup and **Set up again** install Docker CE from Docker's repository (Arch: its own package), move a distribution's Docker (`docker.io`, `moby-engine`) to Docker CE, update Docker CE and add missing plugins, and turn on Docker's live-restore (merged into `/etc/docker/daemon.json`, applied with a reload). Changing Docker waits while chats run ("N chats are running: the update waits until they stop"). Each machine reports its Docker (version, Docker CE or the distribution's, a newer version, live-restore) and says what Set up again would fix.
+- **Acceptance:** a Debian with `docker.io` ends with Docker CE and its images; with chats running nothing is removed and the step says why; a daemon.json with other settings keeps them, in order; one that isn't JSON is left alone; swarm mode is left alone; `docker info` says live-restore is on afterwards; a container keeps running through a Docker CE update with live-restore on (measured).
+- **API / events / tools:** `docker` on `GET /machines`, `docker_host` on `GET /machines/{id}/usage`; `swbctl docker-config live-restore`.
+- **Desktop:** the machine's Docker line and its notices with Set up again.
+- **Parity:** Desktop ☐ · Android ☐ · swbctl ✅ (`setup`, `docker-config`)
+- **Status:** in review
 
 ---
 

@@ -33,6 +33,8 @@ const fakeSwbctl = `#!/bin/sh
 case "$1 $2" in
   "version --compare") case "$3" in 9.*) echo newer ;; *) echo older ;; esac ;;
   "version ") echo 0.2.0 ;;
+  "docker-config live-restore") # (SB_FAKE/merged: the merged settings; none: not JSON)
+    if [ -f "$SB_FAKE/merged" ]; then cat "$SB_FAKE/merged"; else echo "error: $3 isn't readable: it isn't a JSON object" >&2; exit 1; fi ;;
   "install-self "*)
     printf '%s\n' "$*" >> "$SB_FAKE/install-self.log"
     cp "$0" "$2.new" && mv "$2.new" "$2" || exit 1

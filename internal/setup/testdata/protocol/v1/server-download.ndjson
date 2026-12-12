@@ -13,7 +13,7 @@
 {"type":"step","id":"git","state":"run","text":"git"}
 {"type":"step","id":"git","state":"skip","text":"git and curl are there"}
 {"type":"step","id":"docker","state":"run","text":"Docker"}
-{"type":"step","id":"docker","state":"skip","text":"Docker is there"}
+{"type":"step","id":"docker","state":"skip","text":"Docker 29.1.0; live-restore on"}
 {"type":"step","id":"docker-access","state":"run","text":"Docker access for me"}
 {"type":"step","id":"docker-access","state":"skip","text":"me can use Docker"}
 {"type":"step","id":"tailscale","state":"skip","text":"This computer only: reach it over an SSH tunnel"}

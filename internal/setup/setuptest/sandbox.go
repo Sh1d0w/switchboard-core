@@ -19,7 +19,7 @@ import (
 )
 
 // Tools from the system the scripts may use (symlinked into the sandbox's bin).
-var Tools = []string{"sh", "cat", "cp", "mv", "rm", "mkdir", "chmod", "sed", "grep", "tr", "head", "tail",
+var Tools = []string{"sh", "awk", "cat", "cp", "mv", "rm", "mkdir", "chmod", "sed", "grep", "tr", "head", "tail",
 	"mktemp", "dirname", "basename", "id", "install", "sleep", "env", "sort", "wc", "touch", "ls", "true",
 	"false", "cut", "date", "printf", "readlink", "stat", "kill", "test", "[", "timeout", "sha256sum", "cmp", "setsid", "mkfifo"}
 
@@ -85,6 +85,7 @@ esac
 		"SB_FAKE_BIN":     s.Bin,
 		"SB_FAKE_REMOTE":  s.Remote,
 		"SB_FAKE_RUN":     filepath.Join(d, "run-remote"),
+		"SB_TEST_ETC":     filepath.Join(d, "etc"), // (setup-host.sh's /etc: Docker's daemon.json)
 		"LANG":            "C.UTF-8",
 		"TERM":            "dumb",
 	}
@@ -128,10 +129,39 @@ func (s *Sandbox) Switch(t testing.TB, name, content string) {
 }
 
 // DockerFake is a docker whose `docker info` works.
-const DockerFake = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SB_FAKE/docker.log\"\nexit 0\n"
+// DockerFake is a docker: its version is SB_FAKE/docker-version (default 29.1.0); live-restore
+// is on when the sandbox's daemon.json says so; SB_FAKE/swarm is its swarm state;
+// SB_FAKE/docker-ps the chats' containers running.
+const DockerFake = `#!/bin/sh
+printf '%s\n' "$*" >> "$SB_FAKE/docker.log"
+case "$1 $3" in
+  "info {{.LiveRestoreEnabled}}") grep -q '"live-restore": true' "$SB_TEST_ETC/docker/daemon.json" 2>/dev/null && echo true || echo false ;;
+  "info {{.Swarm.LocalNodeState}}") cat "$SB_FAKE/swarm" 2>/dev/null || echo inactive ;;
+  "info {{.SecurityOptions}}") echo "[name=seccomp,profile=builtin]" ;;
+  "version {{.Server.Version}}") cat "$SB_FAKE/docker-version" 2>/dev/null || echo 29.1.0 ;;
+  "ps "*) cat "$SB_FAKE/docker-ps" 2>/dev/null ;;
+esac
+exit 0
+`
 
 // InstallDocker puts the fake docker on the PATH.
-func (s *Sandbox) InstallDocker(t testing.TB) { s.WriteBin(t, "docker", DockerFake) }
+// (with live-restore on already, as the setup leaves it: nothing to do as root)
+func (s *Sandbox) InstallDocker(t testing.TB) {
+	s.WriteBin(t, "docker", DockerFake)
+	s.WriteDaemonJSON(t, "{\n  \"live-restore\": true\n}\n")
+}
+
+// WriteDaemonJSON writes the sandbox's /etc/docker/daemon.json.
+func (s *Sandbox) WriteDaemonJSON(t testing.TB, body string) {
+	t.Helper()
+	p := filepath.Join(s.Dir, "etc", "docker", "daemon.json")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // Remove takes a fake off the PATH (pacman, to be a Debian).
 func (s *Sandbox) Remove(name string) { os.Remove(filepath.Join(s.Bin, name)) }

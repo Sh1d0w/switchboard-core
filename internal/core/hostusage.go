@@ -35,6 +35,9 @@ type HostUsage struct {
 	Memory   MemUsage     `json:"memory"`
 	Disks    []DiskUsage  `json:"disks"`
 	Docker   *DockerUsage `json:"docker,omitempty"` // nil: Docker didn't answer
+	// DockerHost is the Docker itself (version, where it came from, what Set up again would
+	// change), from a reading of the last ten minutes; nil: Docker didn't answer
+	DockerHost *DockerHost `json:"docker_host,omitempty"`
 }
 
 type CPUUsage struct {
@@ -164,6 +167,24 @@ func (e *Engine) readLoad(ctx context.Context, id string) (*HostUsage, error) {
 	return u, err
 }
 
+// noteDockerHost keeps a machine's Docker from a reading of its usage or load.
+func (e *Engine) noteDockerHost(id string, u *HostUsage) {
+	if u != nil && u.DockerHost != nil {
+		e.dockerSeen.Store(id, u.DockerHost)
+	}
+}
+
+// machineDocker is a machine's Docker: its last reading, or what it said at hello.
+func (e *Engine) machineDocker(m *store.Machine) *DockerHost {
+	if m.ID == store.LocalMachine {
+		return ReadDockerHost()
+	}
+	if v, ok := e.dockerSeen.Load(m.ID); ok {
+		return v.(*DockerHost)
+	}
+	return m.Info.Docker
+}
+
 // askUsage asks another machine for its usage ("usage") or its load ("load").
 func (e *Engine) askUsage(id, typ string) (*HostUsage, error) {
 	if !e.machineOnline(id) {
@@ -188,6 +209,7 @@ func (e *Engine) askUsage(id, typ string) (*HostUsage, error) {
 		return nil, fmt.Errorf("the machine sent an unreadable answer")
 	}
 	u.tidy()
+	e.noteDockerHost(id, &u)
 	return &u, nil
 }
 
@@ -212,6 +234,7 @@ func (u *HostUsage) tidy() {
 		d.Used, d.Free = min(d.Used, d.Total), min(d.Free, d.Total)
 		d.Percent = min(max(0, d.Percent), 100)
 	}
+	u.DockerHost = tidyDockerHost(u.DockerHost)
 	if u.Docker != nil {
 		dk := u.Docker
 		dk.Root = clip(dk.Root, 300)
@@ -245,6 +268,7 @@ func CollectHostUsage(ctx context.Context, dataDir, hostLabel string) (*HostUsag
 		dockerRootCache.set(root)
 	}
 	u.Disks = hostDisks(dataDir, root)
+	u.DockerHost = ReadDockerHost()
 	return u, nil
 }
 
@@ -256,6 +280,7 @@ func CollectHostLoad(ctx context.Context, dataDir string) (*HostUsage, error) {
 		return nil, err
 	}
 	u.Disks = hostDisks(dataDir, dockerRootCache.get(ctx))
+	u.DockerHost = ReadDockerHost()
 	return u, nil
 }
 

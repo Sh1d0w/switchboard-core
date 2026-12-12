@@ -39,6 +39,25 @@ type MachineInfo struct {
 	// (core.TailscaleVersion); empty when there is none, it can't be read, or the machine
 	// is not on Tailscale. The control plane reads its own for "This machine".
 	TailscaleVersion string `json:"tailscale_version,omitempty"`
+	// Docker is its Docker when it said hello (the machines list shows a newer reading)
+	Docker *DockerHost `json:"docker,omitempty"`
+}
+
+// DockerHost is the Docker a computer runs chats with: its version, where it came from, and
+// what Set up again would change there (Notices, for the machines list): core.ReadDockerHost.
+type DockerHost struct {
+	Version string `json:"version"`
+	// Source: "ce" (Docker's own packages), "distro" (the distribution's: Debian's and
+	// Ubuntu's docker.io, Fedora's moby-engine, Arch's docker), "other" (a static install,
+	// Docker Desktop, a snap…), "" (unknown)
+	Source  string `json:"source,omitempty"`
+	Package string `json:"package,omitempty"` // the package dockerd came with
+	// Latest is Docker CE's newest version the package manager knows of, when it's newer
+	// than this one (an update Set up again would install)
+	Latest      string   `json:"latest,omitempty"`
+	LiveRestore bool     `json:"live_restore"`
+	Rootless    bool     `json:"rootless,omitempty"`
+	Notices     []string `json:"notices,omitempty"`
 }
 
 const machineCols = `id,name,labels,capacity,state,info,created,last_seen,price`

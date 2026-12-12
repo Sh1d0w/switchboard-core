@@ -983,6 +983,7 @@ func SweepProjectCache(dir, cleaner string) (int64, error) {
 // returns what Docker says that freed.
 func PruneSwitchboardBuildCache(ctx context.Context) (int64, error) {
 	out, err := docker(ctx, "builder", "prune", "-a", "-f", "--filter", "description~="+switchboardBuildSteps)
+	notePrune(err)
 	if err != nil {
 		return 0, err
 	}

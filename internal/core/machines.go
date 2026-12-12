@@ -410,6 +410,9 @@ type MachineView struct {
 	Capability Capability `json:"capability"`
 	// Resources: the totals of what runs and is kept there (resources.go)
 	Resources ResTotals `json:"resources"`
+	// Docker is its Docker: version, source, and what Set up again would change (notices);
+	// absent until a reading
+	Docker *DockerHost `json:"docker,omitempty"`
 }
 
 // ensureLocalMachine makes this computer a member of the pool (New calls it), so it can be
@@ -435,7 +438,7 @@ func (e *Engine) Machines() ([]MachineView, error) {
 		rs := e.resourcesOf(func(r Resource) bool { return r.MachineID == id })
 		out = append(out, MachineView{Machine: m, Online: e.machineOnline(m.ID), Running: e.machineLoad(m.ID),
 			Removing: e.st.Setting("remove_machine:"+m.ID) == "1", Disk: e.machineDisk(m.ID), Outdated: e.conn(m.ID).outdatedState(),
-			Capability: e.capabilityOf(m.ID), Resources: Totals(rs, e.sharedOf(m.ID))})
+			Capability: e.capabilityOf(m.ID), Resources: Totals(rs, e.sharedOf(m.ID)), Docker: e.machineDocker(&m)})
 	}
 	return out, nil
 }

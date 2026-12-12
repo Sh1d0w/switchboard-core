@@ -112,6 +112,8 @@ func (e *Engine) MachineAPI() http.Handler {
 			return
 		}
 		e.conn(m.ID).setOutdated(nil) // (machinesChanged below)
+		req.Info.Docker = tidyDockerHost(req.Info.Docker)
+		e.dockerSeen.Delete(m.ID) // (what it said now is newer)
 		_ = e.st.MachineSeen(m.ID, req.Info)
 		e.conn(m.ID).booted(clip(req.Boot, 64))
 		// The agent (re)started: its chats' network policies may have changed meanwhile.

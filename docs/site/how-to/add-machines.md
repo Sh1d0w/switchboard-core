@@ -47,7 +47,38 @@ run more chats at once, or to give some projects bigger hardware.
 
 See [Choose the server's network](networks.md).
 
-<!-- source: internal/setup/setup-host.sh; internal/api/network.go (machineCreated, plainOK); internal/machine/agent.go (secureServer); internal/api/assets/install-machine.sh -->
+### Docker: Docker CE, kept up to date, with live-restore
+
+The setup (and **Set up again**) installs **Docker CE** from Docker's own repository
+(`docker-ce`, `docker-ce-cli`, `containerd.io` and the buildx and compose plugins), with
+Docker's installer, on Debian, Ubuntu, Fedora and the other distributions it supports; on
+Arch it installs Arch's `docker` package (with buildx and compose), which pacman keeps up to
+date.
+
+- **A distribution's own Docker** (Debian's and Ubuntu's `docker.io`, Fedora's `moby-engine`)
+  is older than Docker CE, and some of its builds can't clean Switchboard's build cache. The
+  setup removes it (removed, not purged: images, volumes and containers in `/var/lib/docker`
+  stay) and installs Docker CE in its place.
+- **Docker CE with an update**: the setup installs it, and any plugin an older install lacks.
+- Both restart Docker, which stops the chats' containers, so they **wait while chats run**:
+  the step says "N chats are running: the update waits until they stop", and **Set up again**
+  does it once they have.
+- A Docker from a snap, Docker Desktop, or a static install is left as it is.
+
+It then turns on Docker's **live-restore**, so containers keep running while Docker
+restarts or updates: it adds `"live-restore": true` to `/etc/docker/daemon.json`, keeping
+every other setting as it is (the file as it was is kept as `daemon.json.before-switchboard`),
+and applies it with a reload, which leaves running containers alone. It is left off, and the
+step says why, when the file isn't valid JSON (fix it, then **Set up again**), when Docker
+runs in swarm mode (which can't have it), and for a rootless Docker or a snap (their own
+settings).
+
+**Settings → Machines** shows each machine's Docker version and where it came from, and says
+when something is to be done: "Docker 26.1.5 is the distribution's (docker.io), older than
+Docker CE: Set up again installs Docker CE", "an update is available (29.2.1): Set up again",
+"live-restore is off", or that Docker can't clean Switchboard's build cache.
+
+<!-- source: internal/setup/setup-host.sh; internal/api/network.go (machineCreated, plainOK); internal/machine/agent.go (secureServer); internal/api/assets/install-machine.sh; internal/core/dockerhost.go; internal/cli/setupcmd.go (docker-config) -->
 
 ## Add a machine from the app
 

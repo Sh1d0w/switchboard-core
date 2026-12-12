@@ -213,6 +213,9 @@ swbctl restore -list [-config FILE]
 		{"backup-reset", "The server (on its own computer)", `swbctl backup-reset [-data DIR]                     turn backups off and forget their key (a lost key)`, daemonEntry(daemon.BackupReset)},
 		{"network", "The server (on its own computer)", `swbctl network                                      how the server at SB_ADDR is reached
 swbctl network check [serve's network flags]        whether serve would start with them (url=, sources= lines)`, networkEntry},
+		{"docker-config", "The server (on its own computer)", `swbctl docker-config live-restore [<daemon.json>]   Docker's settings (default /etc/docker/daemon.json)
+                                                       with live-restore on, on stdout, the rest kept
+                                                       (how the setup turns it on)`, dockerConfigEntry},
 		{"uploads", "The server (on its own computer)", `swbctl uploads [set [--max-file SIZE] [--max-message SIZE]]
                                                      the largest file, and message, the server at SB_ADDR
                                                        takes (default 4GB and 8GB; SIZE: bytes, 500MB, 4GB)`, plain(uploadsCmd)},

@@ -168,6 +168,34 @@ const switchboardBuildSteps = `(/sb/bootstrap\.sh|npm.install.-g.opencode-ai@|ri
 
 var pruneFailed atomic.Bool
 
+// pruneErr is why the last prune of Switchboard's build cache failed ("" once one works):
+// a notice on the machine (dockerNotices), not only a line in the log.
+var pruneErr atomic.Value
+
+// notePrune keeps a prune's outcome: a failure is logged once and shown until one works.
+func notePrune(err error) {
+	if err == nil {
+		pruneErr.Store("")
+		return
+	}
+	msg := strings.TrimSpace(err.Error())
+	if i := strings.LastIndex(msg, "\n"); i >= 0 {
+		msg = strings.TrimSpace(msg[i+1:])
+	}
+	if strings.Contains(err.Error(), "description~") { // ("invalid filter 'description~'", "failed to parse prune filters [description~=…")
+		msg = "its build cache can't be filtered by description"
+	}
+	pruneErr.Store(msg)
+	if !pruneFailed.Swap(true) { // (once: a Docker without BuildKit's filters says so every hour)
+		log.Printf("build cache: %v", err)
+	}
+}
+
+func pruneFailure() string {
+	s, _ := pruneErr.Load().(string)
+	return s
+}
+
 // PruneAllBuildCache removes all of Switchboard's build cache, however recent (a machine
 // uninstalling itself).
 func PruneAllBuildCache(ctx context.Context) error {
@@ -185,10 +213,8 @@ func PruneAllBuildCache(ctx context.Context) error {
 // it was current: 7 GiB on a control plane with three projects' images, 2026-12-06).
 func PruneBuildCache(ctx context.Context) {
 	out, err := docker(ctx, "builder", "prune", "-a", "-f", "--filter", "until="+buildCacheAge, "--filter", "description~="+switchboardBuildSteps)
+	notePrune(err)
 	if err != nil {
-		if !pruneFailed.Swap(true) { // (once: a Docker without BuildKit's filters says so every hour)
-			log.Printf("build cache: %v", err)
-		}
 		return
 	}
 	if i := strings.LastIndex(out, "Total:"); i >= 0 && strings.TrimSpace(strings.TrimPrefix(out[i:], "Total:")) != "0B" {
@@ -212,9 +238,8 @@ var bootstrapPrunes sync.WaitGroup
 func pruneBootstrapCache() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if _, err := docker(ctx, "builder", "prune", "-a", "-f", "--filter", "description~="+bootstrapSteps); err != nil && !pruneFailed.Swap(true) {
-		log.Printf("build cache: %v", err)
-	}
+	_, err := docker(ctx, "builder", "prune", "-a", "-f", "--filter", "description~="+bootstrapSteps)
+	notePrune(err)
 }
 
 func pruneDangling(owner string) {
