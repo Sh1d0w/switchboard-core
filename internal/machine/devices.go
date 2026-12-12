@@ -31,7 +31,26 @@ func (a *Agent) startDevices(ctx context.Context) {
 	if a.rep.kick == nil {
 		a.rep.kick = make(chan struct{}, 1)
 	}
-	cfg := chatdev.Config{
+	cfg := a.deviceConfig(exe)
+	if os.Geteuid() == 0 {
+		cfg.User, cfg.Group = core.ChatUserName, core.ChatUserName
+	}
+	m, err := chatdev.New(cfg)
+	if err != nil {
+		log.Printf("android devices: %v", err)
+		return
+	}
+	a.devs = m
+	go m.Run(ctx)
+	if a.vms == nil { // (the reports run with the VMs' otherwise)
+		go a.reportResources(ctx)
+	}
+}
+
+// deviceConfig is this machine's device manager's: its reports, notes and egress, and the
+// screen's rotation asked of the chat's container on this machine's Docker (its host label).
+func (a *Agent) deviceConfig(exe string) chatdev.Config {
+	return chatdev.Config{
 		Dir: filepath.Join(a.DataDir, "android"), Program: exe,
 		Egress:  a.deviceEgress,
 		Changed: func(chatdev.Status) { a.kickReport() },
@@ -51,19 +70,6 @@ func (a *Agent) startDevices(ctx context.Context) {
 			a.kickReport()
 		},
 		Rotation: func(ctx context.Context, t string) (int, error) { return core.DeviceRotation(ctx, a.hostLabel(), t) },
-	}
-	if os.Geteuid() == 0 {
-		cfg.User, cfg.Group = core.ChatUserName, core.ChatUserName
-	}
-	m, err := chatdev.New(cfg)
-	if err != nil {
-		log.Printf("android devices: %v", err)
-		return
-	}
-	a.devs = m
-	go m.Run(ctx)
-	if a.vms == nil { // (the reports run with the VMs' otherwise)
-		go a.reportResources(ctx)
 	}
 }
 

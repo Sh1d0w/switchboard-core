@@ -261,6 +261,13 @@ func (f *FakeUnits) Cgroup(ctx context.Context, name string) string { return "" 
 // Running lists the units that run now.
 func (f *FakeUnits) Running() []string { n, _ := f.List(context.Background()); return n }
 
+// RotationsTold is a copy of Rotations.
+func (f *FakeUnits) RotationsTold() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.Rotations...)
+}
+
 // ADB says something on a chat's adb socket (in sockDir) and returns the fake adbd's answer.
 func ADB(sockDir, say string) (string, error) {
 	c, err := net.DialTimeout("unix", filepath.Join(sockDir, adbSock), 2*time.Second)
