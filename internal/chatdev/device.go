@@ -388,6 +388,10 @@ func (m *Manager) start(ctx context.Context, d *device, im SystemImage, prof Pro
 		return err
 	}
 	_ = os.Chmod(dir, 0o711)
+	unit := m.UnitName(d.thread)
+	// (a failed one's leftovers; before the folder is touched: nothing of the units' user
+	// runs on it while it is remade and handed over)
+	_ = m.units.Stop(ctx, unit)
 	var saved savedDev
 	if b, err := os.ReadFile(m.statePath(d.thread)); err == nil {
 		_ = json.Unmarshal(b, &saved)
@@ -425,8 +429,6 @@ func (m *Manager) start(ctx context.Context, d *device, im SystemImage, prof Pro
 	if err := m.serveEgress(d); err != nil {
 		return fmt.Errorf("the device's network: %w", err)
 	}
-	unit := m.UnitName(d.thread)
-	_ = m.units.Stop(ctx, unit) // (a failed one's leftovers)
 	netDir := ""
 	if exists(filepath.Join(m.netDir(d.thread), egressSock)) {
 		netDir = m.netDir(d.thread)
