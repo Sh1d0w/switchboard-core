@@ -167,7 +167,7 @@ func (e *Engine) readLoad(ctx context.Context, id string) (*HostUsage, error) {
 // askUsage asks another machine for its usage ("usage") or its load ("load").
 func (e *Engine) askUsage(id, typ string) (*HostUsage, error) {
 	if !e.machineOnline(id) {
-		return nil, unavailable("the machine is offline: it hasn't reported in for a while")
+		return nil, unavailable(e.offlineWhy(id))
 	}
 	// an online machine answers within a second; one that just went away isn't noticed as
 	// offline for up to a minute

@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
@@ -48,8 +49,9 @@ type Agent struct {
 	runnerDir string
 	identity  string // the machine-id file all chat containers here share
 
-	boot     string // this process, for the control plane
-	instance string // this data directory's own id: with the machine id, it labels the containers
+	boot     string      // this process, for the control plane
+	greeted  atomic.Bool // this process said hello and was taken (so its goodbye counts)
+	instance string      // this data directory's own id: with the machine id, it labels the containers
 
 	mu       sync.Mutex
 	id       string                           // this machine's id (persisted: it labels the containers)
@@ -212,8 +214,10 @@ func (a *Agent) Run(ctx context.Context) error {
 // hello brings it back. Best effort: a control plane that doesn't hear it takes the machine
 // offline after a while without polls, as before.
 func (a *Agent) bye() {
-	if a.machineID() == "" {
-		return // (never connected)
+	if !a.greeted.Load() {
+		// (this process never connected: the control plane knows no boot of it, and a stop
+		// while it can't be reached mustn't wait for it)
+		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -263,6 +267,7 @@ func (a *Agent) session(ctx context.Context) error {
 			return err
 		}
 	}
+	a.greeted.Store(true)
 	log.Printf("connected to %s as %q (%s)", a.Server, hello.Name, hello.MachineID)
 	running, err := core.RunningChats(ctx, a.hostLabel(), a.DataDir)
 	if err != nil {
@@ -283,7 +288,7 @@ func (a *Agent) session(ctx context.Context) error {
 		var cmds []core.MachineCommand
 		pctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 		_, _, err = a.post(pctx, "/machine/v1/poll", map[string]any{"running": a.report(running, served), "acked": acked,
-			"old_runner": oldRunner, "images": images}, &cmds)
+			"old_runner": oldRunner, "images": images, "boot": a.boot}, &cmds)
 		cancel()
 		if err != nil {
 			return err

@@ -334,7 +334,7 @@ func (e *Engine) consultsSupported(host *store.Thread) error {
 	if host.MachineID == "" || host.MachineID == store.LocalMachine {
 		return nil
 	}
-	if !e.machineOnline(host.MachineID) {
+	if !e.machineReady(e.bgCtx, host.MachineID) { // (restarting: back within seconds)
 		return errors.New("this chat's machine is offline: a consult agent runs in its container, there")
 	}
 	return nil

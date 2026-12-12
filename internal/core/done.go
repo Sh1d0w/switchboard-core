@@ -692,7 +692,7 @@ func (e *Engine) workspaceStatus(ctx context.Context, t *store.Thread, tips map[
 		if _, err := e.st.Machine(m); errors.Is(err, store.ErrNotFound) {
 			return nil, nil // the machine was removed, and its copies with it
 		}
-		if !e.machineOnline(m) {
+		if !e.machineReady(ctx, m) { // (restarting: back within seconds)
 			return nil, fmt.Errorf("its machine is offline")
 		}
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)

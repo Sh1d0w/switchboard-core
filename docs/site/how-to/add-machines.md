@@ -107,8 +107,10 @@ command to run on a signing device.
   chat is placed on it in the meantime. A new chat goes to another machine, or waits up to a
   minute for one when none fits; a chat whose home it is waits for it. Its running chats
   aren't taken for stopped (their containers keep running): a restart's agent reports them
-  again within seconds and the machine is back online. (Its self-update after a server
-  update re-execs at once and says hello again, with no goodbye.)
+  again within seconds and the machine is back online. The goodbye is best effort (3
+  seconds at most at the stop): a machine that is killed, loses power or can't reach the
+  server falls under the 45 seconds. (Its self-update after a server update re-execs at once
+  and says hello again, with no goodbye.)
 - **Tailscale stays current on its own.** The setup turns on Tailscale's auto-update, and a
   tailscale restart on a machine is a few seconds' blip the agent absorbs (it reconnects on
   its own; running chats keep going). Don't update a machine while its setup is running, and

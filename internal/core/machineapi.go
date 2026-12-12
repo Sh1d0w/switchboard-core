@@ -112,8 +112,10 @@ func (e *Engine) MachineAPI() http.Handler {
 		}
 		e.conn(m.ID).setOutdated(nil) // (machinesChanged below)
 		_ = e.st.MachineSeen(m.ID, req.Info)
-		if e.conn(m.ID).hello(clip(req.Boot, 64)) { // (back from a stop or restart it said: its waiting chats go on)
-			e.goBG(func() { e.wakeChatsOn(m.ID) })
+		if e.conn(m.ID).hello(clip(req.Boot, 64)) {
+			// back from a stop or restart it said. A quick one never read as gone quiet
+			// (machinePolled), so what waits for a machine coming online is started here
+			e.machineBack(m.ID)
 		}
 		// The agent (re)started: its chats' network policies may have changed meanwhile.
 		sent := map[string]bool{}
@@ -156,12 +158,18 @@ func (e *Engine) MachineAPI() http.Handler {
 			Acked   []string          `json:"acked"`      // the commands of its last poll's answer
 			Old     []string          `json:"old_runner"` // running chats whose container runs an older runner
 			Images  map[string]string `json:"images"`     // running chats' images (switchboard.image)
+			Boot    string            `json:"boot"`       // the agent process polling (hello's)
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			http.Error(w, "bad poll", http.StatusBadRequest)
 			return
 		}
 		c := e.machinePolled(m.ID, req.Running)
+		if c.polledBy(clip(req.Boot, 64)) {
+			log.Printf("machine %s (%s): another agent process still serves it: online again", m.ID, m.Name)
+			e.machinesChanged()
+			e.machineBack(m.ID)
+		}
 		e.machineRunners(m.ID, req.Running, req.Old, req.Images) // (restarted when next given work: runnerrenew.go)
 		c.ack(req.Acked)
 		e.reconcileMachine(m, req.Running)
@@ -427,10 +435,17 @@ func (e *Engine) machinePolled(id string, running []string) *machineConn {
 	c.mu.Unlock()
 	if !wasOnline {
 		e.machinesChanged()
-		e.goBG(func() { e.wakeChatsOn(id) })
-		e.goBG(func() { e.machineBackOnline(id) }) // (the images it's behind on: workerbuilds.go)
+		e.machineBack(id)
 	}
 	return c
+}
+
+// machineBack starts what waited for a machine that is online again (it went quiet and polls
+// again, or its agent said goodbye and says hello): its chats with waiting messages, and the
+// images it's behind on (workerbuilds.go).
+func (e *Engine) machineBack(id string) {
+	e.goBG(func() { e.wakeChatsOn(id) })
+	e.goBG(func() { e.machineBackOnline(id) })
 }
 
 // wakeChatsOn starts the chats with waiting messages that waited for their machine.

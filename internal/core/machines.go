@@ -206,6 +206,10 @@ func (e *Engine) conn(machineID string) *machineConn {
 func (c *machineConn) booted(boot string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.bootedLocked(boot)
+}
+
+func (c *machineConn) bootedLocked(boot string) {
 	if c.boot != "" && c.boot != boot {
 		for id := range c.inflight {
 			if ch := c.waiters[id]; ch != nil {
@@ -221,11 +225,11 @@ func (c *machineConn) booted(boot string) {
 }
 
 // hello records the agent process saying hello (booted) and ends a goodbye's offline, saying
-// whether there was one.
+// whether there was one. One step: a goodbye can't fall between the two.
 func (c *machineConn) hello(boot string) (wasLeaving bool) {
-	c.booted(boot)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.bootedLocked(boot)
 	wasLeaving, c.leaving = c.leaving, false
 	return wasLeaving
 }
@@ -233,15 +237,43 @@ func (c *machineConn) hello(boot string) (wasLeaving bool) {
 // bye records the agent process saying it's stopping (a service stop or restart): offline at
 // once, not after machineOffline without a poll, so no new work is placed on it meanwhile. Only
 // the process that said hello last can say it (an old one's late goodbye can't take a new one
-// offline). It says whether the machine read online until then.
+// offline). It says whether the apps showed the machine online until then (they hear now:
+// machinesChanged).
 func (c *machineConn) bye(boot string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if boot == "" || boot != c.boot || c.leaving {
 		return false
 	}
-	c.leaving, c.shown = true, false // (the apps hear it now: machinesChanged)
-	return time.Since(c.lastPoll) < machineOffline
+	// (shown too: a machine gone quiet whose apps haven't heard yet, Reconcile, would never be
+	// said otherwise)
+	was := c.shown || time.Since(c.lastPoll) < machineOffline
+	c.leaving, c.shown = true, false
+	return was
+}
+
+// polledBy: a poll from the agent process boot. One from another process than the one that
+// said goodbye means an agent still serves this machine (two were running with its token, a
+// hand-started one beside the service, and the one that said hello last stopped): the goodbye
+// is over, or the machine would read offline for as long as the other polls. It says whether
+// it ended one. A late poll of the process that left (the same boot) ends nothing, nor does
+// one that doesn't say who it is.
+func (c *machineConn) polledBy(boot string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.leaving || boot == "" || boot == c.boot {
+		return false
+	}
+	c.leaving = false
+	return true
+}
+
+// restarting: its agent said it's stopping and it polled lately: a restart is back within
+// seconds (a stop reads offline for good once machineOffline passes).
+func (c *machineConn) restarting() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.leaving && time.Since(c.lastPoll) < machineOffline
 }
 
 // polledSince: the machine has reported in after t (so its running list includes a
@@ -457,6 +489,14 @@ func (e *Engine) machineOnline(id string) bool {
 	return id == store.LocalMachine || e.conn(id).available()
 }
 
+// offlineWhy words an offline machine for the apps (its usage, its storage).
+func (e *Engine) offlineWhy(id string) string {
+	if e.conn(id).restarting() {
+		return "the machine is offline: its service is stopping or restarting"
+	}
+	return "the machine is offline: it hasn't reported in for a while"
+}
+
 // machineLoad counts the chats live on a machine (running or starting).
 func (e *Engine) machineLoad(id string) int {
 	e.mu.Lock()
@@ -564,6 +604,22 @@ func (e *Engine) awaitMachine(ctx context.Context, id string, d time.Duration) b
 		}
 	}
 	return false
+}
+
+// restartWait: how long work for a chat already on a machine (its start there, its workspace's
+// check, a consult in its container) waits for a machine whose agent said it's stopping. A
+// restart is back in about a second; a stop isn't, and the work fails as for any offline
+// machine.
+var restartWait = 10 * time.Second
+
+// machineReady: the machine is online, or its agent is restarting and came back within
+// restartWait. For work on what is already there: before the goodbye such work was queued and
+// taken by the restart's new process, and it mustn't fail for the second a restart takes.
+func (e *Engine) machineReady(ctx context.Context, id string) bool {
+	if e.machineOnline(id) {
+		return true
+	}
+	return e.conn(id).restarting() && e.awaitMachine(ctx, id, restartWait)
 }
 
 // CreateMachine adds a machine to the pool and returns the token it connects with.
@@ -680,7 +736,7 @@ func (e *Engine) reapMachines() {
 // syncs the repositories and memory from here, and runs the container. It returns the image
 // the machine started it from (nil: a machine that doesn't say).
 func (e *Engine) startRemote(ctx context.Context, t *store.Thread, p *store.Project, spec *ChatSpec) (*BuildResult, error) {
-	if !e.machineOnline(t.MachineID) {
+	if !e.machineReady(ctx, t.MachineID) { // (a goodbye since it was placed: a restart is waited for)
 		return nil, fmt.Errorf("its machine is offline")
 	}
 	rt, err := e.runtimeOn(t.ID, t.MachineID)
