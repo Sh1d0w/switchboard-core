@@ -55,7 +55,7 @@ func (u systemdUnits) unitArgs(name string, s UnitSpec) []string {
 		"-p", "Type=exec", "-p", "KillMode=mixed", "-p", "TimeoutStopSec=45",
 		// (a stop's SIGTERM goes to the launcher alone, which powers the guest off cleanly
 		// within 35 s; then the whole group is killed. The kernel's OOM kill takes the
-		// emulator, the biggest; the launcher stays to say why.)
+		// emulator, at the top score; the launcher stays to say why.)
 		"-p", "OOMPolicy=continue",
 		"-p", "MemoryMax=" + strconv.FormatInt(s.MemoryMax, 10), "-p", "MemorySwapMax=0",
 		"-p", fmt.Sprintf("CPUQuota=%d%%", s.CPUQuotaPct), "-p", "TasksMax=512", "-p", "IOWeight=50",
@@ -69,7 +69,12 @@ func (u systemdUnits) unitArgs(name string, s UnitSpec) []string {
 	// loopback networking). Port 53 for the relay's DNS: the `+` step sets the unit's own
 	// network namespace's unprivileged port start to 0 (the host's stays as it is), so the
 	// unit needs no capability.
-	args = append(args, "-p", "User="+s.User, "-p", "Group="+s.Group,
+	// The launcher is never the kernel's choice in an out-of-memory kill (it starts the
+	// emulator at the top score, startOOMFirst): measured, a cap lowered under a running
+	// device killed the emulator, then netsimd, then the launcher, before the emulator's
+	// memory was given back, and the device failed without its reason. (A user manager can't
+	// lower a score: there the launcher stays at its own, under the emulator's.)
+	args = append(args, "-p", "OOMScoreAdjust=-1000", "-p", "User="+s.User, "-p", "Group="+s.Group,
 		"-p", "NoNewPrivileges=yes", "-p", "CapabilityBoundingSet=",
 		"-p", "PrivateNetwork=yes", "-p", "PrivateTmp=yes", "-p", "PrivateIPC=yes",
 		"-p", "ProtectSystem=strict", "-p", "ProtectHome=yes",
