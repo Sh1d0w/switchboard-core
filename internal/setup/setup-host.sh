@@ -257,8 +257,10 @@ installed_of() {
   done
   return 0
 }
-# chats_running: how many of Switchboard's chat containers run on this Docker
+# chats_running: how many of Switchboard's chat containers run on this Docker; chats_are N:
+# "1 chat is" / "N chats are"
 chats_running() { dk ps -q --filter label=switchboard.thread 2>/dev/null | grep -c . || true; }
+chats_are() { if [ "$1" = 1 ]; then echo "1 chat is"; else echo "$1 chats are"; fi; }
 docker_version() { dk version --format '{{.Server.Version}}' 2>/dev/null || dk --version 2>/dev/null | sed -n 's/^Docker version \([^,]*\).*/\1/p'; }
 # ce_missing: the packages of CE_PKGS not installed (a plugin an older install lacks)
 ce_missing() {
@@ -303,7 +305,7 @@ case "$SRC" in
   "distro "*)
     N="$(chats_running)"
     if [ "$N" -gt 0 ]; then
-      WAITS=1 DOCKER_TEXT="Docker $(docker_version) is the distribution's (${SRC#distro }): $N chats are running: the move to Docker CE waits until they stop (Set up again then)"
+      WAITS=1 DOCKER_TEXT="Docker $(docker_version) is the distribution's (${SRC#distro }): $(chats_are "$N") running: the move to Docker CE waits until they stop (Set up again then)"
     else
       RM="$(installed_of "$DISTRO_PKGS")"
       # (removed, not purged: /var/lib/docker, its images and volumes, stays for Docker CE)
@@ -319,7 +321,7 @@ case "$SRC" in
     if [ -n "$NEW" ]; then
       N="$(chats_running)"
       if [ "$N" -gt 0 ]; then
-        WAITS=1 DOCKER_TEXT="Docker $(docker_version): $N chats are running: the update to $NEW waits until they stop (Set up again then)"
+        WAITS=1 DOCKER_TEXT="Docker $(docker_version): $(chats_are "$N") running: the update to $NEW waits until they stop (Set up again then)"
         # shellcheck disable=SC2086 # (package names)
         [ -z "$CE_MISSING" ] || { ce_install $CE_MISSING >/dev/null 2>&1 && DOCKER_TEXT="$DOCKER_TEXT; added$CE_MISSING"; }
       else

@@ -68,7 +68,8 @@ func TestScriptDockerMovesToCE(t *testing.T) {
 	}
 }
 
-// Chats running: the move waits (it restarts Docker), and the step says why.
+// Chats running: the move waits (it restarts Docker), and the step says why (one chat: "1 chat
+// is running").
 func TestScriptDockerWaitsForChats(t *testing.T) {
 	h := newHarness(t)
 	h.sb.InstallDocker(t)
@@ -83,6 +84,10 @@ func TestScriptDockerWaitsForChats(t *testing.T) {
 	}
 	if !strings.Contains(h.sb.Log("docker"), "ps -q --filter label=switchboard.thread") {
 		t.Fatalf("docker:\n%s", h.sb.Log("docker"))
+	}
+	h.sb.Switch(t, "docker-ps", "a1\n")
+	if s := h.dockerStep(t); !strings.Contains(s, ": 1 chat is running: the move to Docker CE waits") {
+		t.Fatalf("one chat: %q", s)
 	}
 }
 
