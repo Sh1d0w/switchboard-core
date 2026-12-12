@@ -260,6 +260,8 @@ Machines
   swbctl machine check                                can this computer reach SB_SERVER as the service would
   swbctl machine uninstall [-data DIR] [-run DIR]     remove what Switchboard put here as a machine
                                                        (for a machine whose server is gone)
+sudo swbctl machine setup --kvm [--user U]          what Docker for agents needs here: QEMU, virtiofsd,
+                                                       the vsock module, U in the kvm group
 
 The server (on its own computer)
   swbctl serve [-addr 127.0.0.1:7777] [-public-url URL]... [-listen-iface IF]... [-allow-cidr CIDR]...
@@ -1583,12 +1585,13 @@ swbctl machine rm "$MACHINE" --now
 
 ### This computer as a machine
 
-<!-- source: internal/daemon/machine.go, internal/machine/agent.go, internal/machine/route.go, internal/machine/uninstall.go -->
+<!-- source: internal/daemon/machine.go, internal/machine/agent.go, internal/machine/route.go, internal/machine/uninstall.go, internal/chatvm/setup.go -->
 
 ```text
 swbctl machine serve [-data DIR] [-run DIR]
 swbctl machine check
 swbctl machine uninstall [-data DIR] [-run DIR]
+sudo swbctl machine setup --kvm [--user U]
 ```
 
 These run on a pool machine, not through the API. The machine's installer writes a user unit,
@@ -1608,6 +1611,13 @@ mesh is fine) from `~/.config/switchboard-machine/env`.
   server, `switchboard.service`, runs it too). Docker and the network stay, and so does the
   `sb-chat` user an agent that ran as root made. It's for a machine
   whose server is gone; removing a machine in the app does the same by itself.
+- `machine setup --kvm` (as root) sets this computer up for
+  [Docker for agents](../how-to/docker-for-agents.md#machines-that-cant-run-it): it installs
+  QEMU, virtiofsd and the subordinate id tools (apt, dnf or pacman), loads `vhost_vsock` now and
+  at every boot (`/etc/modules-load.d/switchboard-vm.conf`), and adds `--user` to the `kvm`
+  group. The apps show it, with this computer's path to swbctl, where a machine can't run
+  Docker for agents for a cause it fixes. It changes nothing else, and does nothing on a
+  computer without `/dev/kvm`.
 
 ## Usage
 
@@ -1846,6 +1856,7 @@ Every command the program dispatches, with the REST call it makes:
 | `machine serve` | the machine protocol under `/machine/v1/` |
 | `machine check` | `GET /api/v1/health` on `SB_SERVER`, the way the machine service connects |
 | `machine uninstall` | none |
+| `machine setup` | none |
 | `restore` | none (the backup storage) |
 | `backup-reset` | none |
 | `network` | `GET /api/v1/whoami` |
