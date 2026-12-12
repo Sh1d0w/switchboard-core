@@ -1949,19 +1949,24 @@ func Git(ctx context.Context, dir string, args ...string) (string, error) {
 }
 
 // ownSockets hands a chat's socket directory and its sockets to o (the chat connects to them).
+// Unlike chatOwns, it hands them back to this process's user too: they may have been made
+// for the chats' user before the start found that the project's older chats still run as
+// this process's (ClaimProject).
 func ownSockets(dir string, o Owner) error {
-	if err := chatOwns(o, dir); err != nil {
-		return err
+	if !chatIsOther() {
+		return nil // (everything here is this process's, as the chats are)
 	}
 	names, err := filepath.Glob(filepath.Join(dir, "*.sock"))
 	if err != nil {
 		return err
 	}
-	return chatOwns(o, names...)
+	for _, p := range append([]string{dir}, names...) {
+		if err := os.Lchown(p, o.UID, o.GID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
-
-// OwnSockets is ownSockets, for the machine agent.
-func OwnSockets(dir string, o Owner) error { return ownSockets(dir, o) }
 
 // claimProject hands the project's files here to the chats' user once none of its older
 // containers runs here (ClaimProject; except: the chat starting, whose container goes).

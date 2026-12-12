@@ -299,3 +299,26 @@ func TestWriteChatFilesHandsOver(t *testing.T) {
 		}
 	}
 }
+
+// A chat's sockets made for the chats' user go back to this process's user when its project's
+// older chats still run as that (the start's ClaimProject said so after they were made).
+func TestOwnSocketsHandsBack(t *testing.T) {
+	g := otherGroup(t)
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "gw.sock")
+	if err := os.WriteFile(sock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ownSockets(dir, Owner{os.Getuid(), g}); err != nil {
+		t.Fatal(err)
+	}
+	if gidOf(t, sock) != g || gidOf(t, dir) != g {
+		t.Fatal("not handed to the chats' user")
+	}
+	if err := ownSockets(dir, procOwner()); err != nil {
+		t.Fatal(err)
+	}
+	if gidOf(t, sock) != os.Getgid() || gidOf(t, dir) != os.Getgid() {
+		t.Fatal("not handed back to this process's user")
+	}
+}
