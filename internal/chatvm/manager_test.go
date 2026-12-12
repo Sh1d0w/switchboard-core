@@ -357,3 +357,17 @@ func TestBadThread(t *testing.T) {
 		t.Fatal("freed a bad id")
 	}
 }
+
+// §3.8: the chat's container is made again (a new image or runner): its VM keeps running,
+// and the new container's socket reaches it.
+func TestReleaseKeepsVM(t *testing.T) {
+	r := newRig(t, time.Hour)
+	ping(t, r.attach(t, "t1"), "/_ping")
+	r.m.Release("t1")
+	if s := r.state(t, "t1"); s.State != chatvm.Running {
+		t.Fatalf("%+v", s)
+	}
+	if code, _ := ping(t, r.attach(t, "t1"), "/_ping"); code != 200 || len(r.f.Started) != 1 {
+		t.Fatalf("after re-attach: %d, starts %v", code, r.f.Started)
+	}
+}

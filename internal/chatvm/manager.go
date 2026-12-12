@@ -346,6 +346,18 @@ func (m *Manager) Attach(thread, project, sockDir, work string, owner Owner) err
 	return nil
 }
 
+// Release stops serving a chat's socket and leaves its VM to the idle rule: the chat's
+// container is being made again (a restart on a new image or runner), and Attach serves the
+// new one's socket.
+func (m *Manager) Release(thread string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v := m.vms[thread]; v != nil && v.ln != nil {
+		v.ln.Close()
+		v.ln = nil
+	}
+}
+
 // Detach stops serving a chat's socket and stops its VM (the chat stopped; its disk is
 // kept).
 func (m *Manager) Detach(ctx context.Context, thread, by string) {

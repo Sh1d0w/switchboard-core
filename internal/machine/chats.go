@@ -106,7 +106,7 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 	if !labelRe.MatchString(spec.ImageID) || !labelRe.MatchString(spec.Image.Mark) {
 		return nil, fmt.Errorf("bad image label")
 	}
-	a.stop(spec.ThreadID) // a container left from before goes first (and its secrets with it)
+	a.stopChat(spec.ThreadID, true) // a container left from before goes first (and its secrets with it; its Docker is left to its idle rule: the new one serves it)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 	prog := &startProgress{a: a, threadID: spec.ThreadID}
@@ -187,7 +187,11 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 }
 
 // stop removes a chat's container, sockets and secrets (its workspace stays).
-func (a *Agent) stop(threadID string) {
+func (a *Agent) stop(threadID string) { a.stopChat(threadID, false) }
+
+// stopChat stops a chat's container; its Docker stops too unless restart (its next container
+// is being made: the VM is left to its idle rule, and the new one is served it).
+func (a *Agent) stopChat(threadID string, restart bool) {
 	a.mu.Lock() // let go first: from now on it isn't reported running
 	ch := a.chats[threadID]
 	delete(a.chats, threadID)
@@ -203,7 +207,9 @@ func (a *Agent) stop(threadID string) {
 			s.Close()
 		}
 	}
-	if a.vms != nil { // its Docker stops with it, its disk kept
+	if a.vms != nil && restart {
+		a.vms.Release(threadID)
+	} else if a.vms != nil { // its Docker stops with it, its disk kept
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		a.vms.Detach(ctx, threadID, chatvm.ByChat)
 		cancel()

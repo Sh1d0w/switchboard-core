@@ -496,6 +496,9 @@ func (e *Engine) startChat(threadID string, warm bool) {
 			}
 			switch _, err := e.st.Machine(home); {
 			case home == store.LocalMachine:
+				if e.vms != nil { // (its Docker's disk stays with the work it was for)
+					_ = e.vms.Forget(ctx, t.ID)
+				}
 				td := e.threadDir(t.ID)
 				_ = RemoveTree(filepath.Join(td, "work"), e.images.BaseTag())
 				_ = RemoveTree(filepath.Join(td, "home"), e.images.BaseTag())
