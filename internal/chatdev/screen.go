@@ -129,6 +129,8 @@ type screenHub struct {
 	viewers      map[*viewer]struct{}
 	cancel       context.CancelFunc
 	meta         ScreenMeta
+	last         []byte // the last frame record sent (a viewer joining gets it at once)
+	gen          int    // the capture's generation (one ending on its own clears only itself)
 	ended        *ScreenEnd
 	now          func() time.Time
 	captureCalls int // (tests: how many shots were taken)
@@ -166,10 +168,14 @@ func (h *screenHub) watch(ctx context.Context, w io.Writer, flush func()) error 
 	h.viewers[v] = struct{}{}
 	if h.cancel == nil {
 		cctx, cancel := context.WithCancel(context.Background())
-		h.cancel = cancel
-		go h.capture(cctx)
+		h.gen++
+		h.cancel, h.last = cancel, nil
+		go h.capture(cctx, h.gen)
 	}
 	h.metaChangedLocked()
+	if h.last != nil { // (a still screen sends nothing new: the newcomer gets what the others see)
+		v.slot <- h.last
+	}
 	h.mu.Unlock()
 	defer h.leave(v)
 
@@ -217,7 +223,7 @@ func (h *screenHub) leave(v *viewer) {
 	delete(h.viewers, v)
 	if len(h.viewers) == 0 && h.cancel != nil {
 		h.cancel() // (nobody watches: no capture)
-		h.cancel = nil
+		h.cancel, h.last = nil, nil
 		return
 	}
 	h.metaChangedLocked()
@@ -253,6 +259,9 @@ func (h *screenHub) metaChangedLocked() {
 func (h *screenHub) offer(rec []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if rec[0] == recFrame {
+		h.last = rec
+	}
 	for v := range h.viewers {
 		select {
 		case v.slot <- rec:
@@ -287,7 +296,7 @@ func (h *screenHub) end(r stopReq) {
 }
 
 // capture polls the screen while someone watches.
-func (h *screenHub) capture(ctx context.Context) {
+func (h *screenHub) capture(ctx context.Context, gen int) {
 	var lastSum uint64
 	lastChange := h.now()
 	tokens := float64(capBits) // (the bucket starts full: one second's worth)
@@ -307,6 +316,12 @@ func (h *screenHub) capture(ctx context.Context) {
 		}
 		if err != nil {
 			if fails++; fails >= 3 { // (the viewers' streams end; a new viewer tries again)
+				h.mu.Lock()
+				if h.cancel != nil && h.gen == gen {
+					h.cancel()
+					h.cancel, h.last = nil, nil
+				}
+				h.mu.Unlock()
 				b, _ := json.Marshal(ScreenEnd{Reason: "can't read the device's screen", By: "error"})
 				h.offer(record(recEnd, b))
 				return

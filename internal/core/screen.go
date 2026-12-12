@@ -156,11 +156,12 @@ func copyRecords(ctx context.Context, src io.Reader, w ScreenFlusher) error {
 func (e *Engine) ScreenUpload(ctx context.Context, m *store.Machine, thread, sid string, body io.Reader) error {
 	e.screens.mu.Lock()
 	sw, ok := e.screens.m[sid]
+	ok = ok && sw.thread == thread && sw.machine == m.ID
 	if ok {
 		delete(e.screens.m, sid) // (one upload per stream)
 	}
 	e.screens.mu.Unlock()
-	if !ok || sw.thread != thread || sw.machine != m.ID {
+	if !ok {
 		return errors.New("no viewer waits for this stream")
 	}
 	up := screenUpload{body: body, done: make(chan struct{})}

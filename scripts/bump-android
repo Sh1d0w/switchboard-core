@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Moves the Android pins (internal/chatdev/android.lock): the emulator, platform-tools and the
+Google APIs x86_64 system images Switchboard downloads for agents' Android devices.
+
+  scripts/bump-android [--emulator latest|<build>] [--tools latest|<version>]
+                       [--api <level>[:<revision>] ...] [--default <level>]
+
+Reads Google's repository lists (dl.google.com, over HTTPS), downloads every archive that
+changes into a temporary folder, checks it against the SHA-1 the list gives, and writes its
+size and SHA-256 into the lock: the machines then refuse any file that differs. Without
+--api the lock keeps its versions at their newest revision. Nothing else moves the pins:
+review the diff, then boot each new image once on a KVM machine (docs/site/how-to/
+android-devices.md, "Moving the pins") before committing it.
+"""
+import argparse, hashlib, json, os, re, shutil, sys, tempfile, urllib.request
+import xml.etree.ElementTree as ET
+
+BASE = "https://dl.google.com/android/repository/"
+REPO = BASE + "repository2-3.xml"
+IMAGES = BASE + "sys-img/google_apis/sys-img2-3.xml"
+LOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "internal", "chatdev", "android.lock")
+NAMES = {33: "Android 13", 34: "Android 14", 35: "Android 15", 36: "Android 16", 37: "Android 17"}
+
+
+def fetch_xml(url):
+    with urllib.request.urlopen(url, timeout=60) as r:
+        return ET.fromstring(r.read())
+
+
+def local(tag):
+    return tag.rsplit("}", 1)[-1]
+
+
+def child(el, name):
+    for c in el:
+        if local(c.tag) == name:
+            return c
+    return None
+
+
+def linux_archive(pkg):
+    """The package's Linux x86_64 archive: (url, size, sha1)."""
+    arcs = child(pkg, "archives")
+    for a in arcs if arcs is not None else []:
+        hos = child(a, "host-os")
+        if hos is not None and hos.text != "linux":
+            continue
+        arch = child(a, "host-arch")
+        if arch is not None and arch.text not in ("x64", "x86_64"):
+            continue
+        c = child(a, "complete")
+        url = child(c, "url").text
+        sha1 = child(c, "checksum").text
+        return url, int(child(c, "size").text), sha1
+    raise SystemExit(f"{pkg.get('path')}: no Linux archive")
+
+
+def revision(pkg):
+    r = child(pkg, "revision")
+    parts = [child(r, k) for k in ("major", "minor", "micro")]
+    return tuple(int(p.text) if p is not None else 0 for p in parts)
+
+
+def stable(pkg):
+    ch = child(pkg, "channelRef")
+    return ch is None or ch.get("ref") == "channel-0"
+
+
+def download(url, size, sha1, tmp):
+    """Downloads url, checks its size and SHA-1, returns its SHA-256."""
+    path = os.path.join(tmp, "dl")
+    h1, h256, n = hashlib.sha1(), hashlib.sha256(), 0
+    print(f"  downloading {url} ({size >> 20} MB)", file=sys.stderr)
+    with urllib.request.urlopen(url, timeout=120) as r, open(path, "wb") as f:
+        while True:
+            b = r.read(1 << 20)
+            if not b:
+                break
+            n += len(b)
+            if n > size:
+                raise SystemExit(f"{url}: larger than the list says")
+            h1.update(b)
+            h256.update(b)
+            f.write(b)
+    os.remove(path)
+    if n != size or h1.hexdigest() != sha1:
+        raise SystemExit(f"{url}: size or SHA-1 differs from Google's list: not pinned")
+    return h256.hexdigest()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--emulator", default="latest")
+    ap.add_argument("--tools", default="latest")
+    ap.add_argument("--api", action="append", default=[], help="<level>[:<revision>]; repeat; replaces the lock's list")
+    ap.add_argument("--default", type=int)
+    args = ap.parse_args()
+    lock = json.load(open(LOCK))
+    repo = fetch_xml(REPO)
+    tmp = tempfile.mkdtemp(prefix="bump-android-")
+    try:
+        # the emulator (stable channel) and platform-tools
+        def pick(path, want, ver_of):
+            pkgs = [p for p in repo if local(p.tag) == "remotePackage" and p.get("path") == path and stable(p)]
+            if want != "latest":
+                pkgs = [p for p in pkgs if ver_of(p) == want]
+            if not pkgs:
+                raise SystemExit(f"{path} {want}: not in Google's list")
+            return max(pkgs, key=revision)
+
+        emu = pick("emulator", args.emulator, lambda p: re.search(r"(\d+)\.zip$", linux_archive(p)[0]).group(1))
+        url, size, sha1 = linux_archive(emu)
+        build = re.search(r"(\d+)\.zip$", url).group(1)
+        version = ".".join(map(str, revision(emu)))
+        if lock["emulator"].get("sha1") != sha1:
+            lock["emulator"] = {"version": version, "build": build, "url": BASE + url, "size": size,
+                                "sha256": download(BASE + url, size, sha1, tmp), "sha1": sha1}
+        tools = pick("platform-tools", args.tools, lambda p: ".".join(map(str, revision(p))))
+        url, size, sha1 = linux_archive(tools)
+        if lock["platform_tools"].get("sha1") != sha1:
+            lock["platform_tools"] = {"version": ".".join(map(str, revision(tools))), "url": BASE + url, "size": size,
+                                      "sha256": download(BASE + url, size, sha1, tmp), "sha1": sha1}
+
+        # the system images
+        imgs = fetch_xml(IMAGES)
+        wanted = [a.split(":") for a in args.api] or [[str(i["api"])] for i in lock["images"]]
+        old = {i["api"]: i for i in lock["images"]}
+        out = []
+        for w in wanted:
+            api = int(w[0])
+            pkgs = [p for p in imgs if local(p.tag) == "remotePackage" and stable(p)
+                    and p.get("path") == f"system-images;android-{api};google_apis;x86_64"]
+            if len(w) > 1:
+                pkgs = [p for p in pkgs if revision(p)[0] == int(w[1])]
+            if not pkgs:
+                raise SystemExit(f"API {api}: no stable Google APIs x86_64 image in Google's list")
+            p = max(pkgs, key=revision)
+            url, size, sha1 = linux_archive(p)
+            if api in old and old[api].get("sha1") == sha1:
+                out.append(old[api])
+                continue
+            out.append({"api": api, "name": NAMES.get(api, f"Android API {api}"), "revision": revision(p)[0],
+                        "url": BASE + "sys-img/google_apis/" + url, "size": size,
+                        "sha256": download(BASE + "sys-img/google_apis/" + url, size, sha1, tmp), "sha1": sha1})
+        lock["images"] = sorted(out, key=lambda i: i["api"])
+        if args.default:
+            lock["default_api"] = args.default
+        if lock["default_api"] not in {i["api"] for i in lock["images"]}:
+            raise SystemExit(f"the default API {lock['default_api']} isn't pinned (--default)")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    with open(LOCK + ".new", "w") as f:
+        f.write(json.dumps(lock, indent=2) + "\n")
+    os.replace(LOCK + ".new", LOCK)
+    print("wrote " + os.path.relpath(LOCK), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

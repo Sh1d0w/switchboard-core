@@ -534,13 +534,13 @@ func (m *Manager) Forget(ctx context.Context, thread string) error {
 		d.ln = nil
 	}
 	m.mu.Unlock()
-	if d != nil {
-		_ = m.Stop(ctx, thread, ByChat)
-	} else {
-		_ = m.units.Stop(ctx, m.UnitName(thread)) // (a unit nothing tracks: stopped all the same)
-	}
 	_, dirErr := os.Stat(m.chatDir(thread))
 	_, stateErr := os.Stat(m.statePath(thread))
+	if d != nil {
+		_ = m.Stop(ctx, thread, ByChat)
+	} else if dirErr == nil || stateErr == nil {
+		_ = m.units.Stop(ctx, m.UnitName(thread)) // (a unit nothing tracks: stopped all the same; the sweep finds others)
+	}
 	m.mu.Lock()
 	delete(m.devs, thread)
 	m.mu.Unlock()
