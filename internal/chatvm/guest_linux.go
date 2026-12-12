@@ -1,0 +1,313 @@
+package chatvm
+
+import (
+	"bufio"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/vsock"
+)
+
+// The guest agent (`swbctl vm guest`), inside a chat's Docker VM, as root: it mounts the
+// chat's disk and workspace, starts Docker, relays the guest's proxy traffic to the host, and
+// answers the host on its vsock port. Every connection starts with one line, "<token> <op>
+// [arg]": docker (then the Docker API), dial <port> (a published port), stats, shutdown.
+
+const (
+	dataDev     = "/dev/disk/by-id/virtio-sbdata"
+	proxyAddr   = "198.18.0.1" // (the dummy sbproxy address containers reach the proxy at)
+	guestDocker = "/run/docker.sock"
+)
+
+// Guest runs the guest agent until the guest powers off.
+func Guest(seedPath string) error {
+	log.SetFlags(0)
+	log.SetPrefix("sb-guest: ")
+	s, err := ReadSeed(seedPath)
+	if err != nil {
+		return err
+	}
+	if err := guestMounts(s); err != nil {
+		return err
+	}
+	if err := run("ip", "link", "set", "lo", "up"); err != nil {
+		return err
+	}
+	if err := run("ip", "link", "add", "sbproxy", "type", "dummy"); err != nil {
+		return err
+	}
+	if err := run("ip", "addr", "add", proxyAddr+"/32", "dev", "sbproxy"); err != nil {
+		return err
+	}
+	if err := run("ip", "link", "set", "sbproxy", "up"); err != nil {
+		return err
+	}
+	for _, a := range []string{"127.0.0.1:3128", proxyAddr + ":3128"} {
+		ln, err := net.Listen("tcp", a)
+		if err != nil {
+			return err
+		}
+		go forwardToHost(ln, s.EgressPort)
+	}
+	ln, err := vsock.Listen(vsock.CIDAny, s.AgentPort)
+	if err != nil {
+		return err
+	}
+	if err := run("systemctl", "start", "docker.service"); err != nil {
+		return err
+	}
+	if err := waitDocker(context.Background(), time.Minute); err != nil {
+		return err
+	}
+	log.Printf("ready")
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		go serveHost(c, s)
+	}
+}
+
+func run(name string, args ...string) error {
+	if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// guestMounts: the chat's disk (made at its first boot) for Docker's state, and the chat's
+// workspace over virtiofs at the chat's own path.
+func guestMounts(s Seed) error {
+	var dev string
+	for range 100 {
+		if _, err := os.Stat(dataDev); err == nil {
+			dev = dataDev
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if dev == "" {
+		return errors.New("the chat's disk isn't there")
+	}
+	if !isExt4(dev) {
+		if err := run("mkfs.ext4", "-q", "-L", "sbdata", "-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard", dev); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll("/var/lib/sb", 0o700); err != nil {
+		return err
+	}
+	if err := run("mount", "-o", "discard,noatime", dev, "/var/lib/sb"); err != nil {
+		return err
+	}
+	for _, d := range []string{"docker", "containerd"} {
+		if err := os.MkdirAll("/var/lib/sb/"+d, 0o710); err != nil {
+			return err
+		}
+		if err := run("mount", "--bind", "/var/lib/sb/"+d, "/var/lib/"+d); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(s.Work, 0o755); err != nil {
+		return err
+	}
+	return run("mount", "-t", "virtiofs", "work", s.Work)
+}
+
+// isExt4: the device holds an ext4 (or ext2/3) file system (its superblock's magic).
+func isExt4(dev string) bool {
+	f, err := os.Open(dev)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b := make([]byte, 2)
+	if _, err := f.ReadAt(b, 1024+56); err != nil {
+		return false
+	}
+	return b[0] == 0x53 && b[1] == 0xEF
+}
+
+// forwardToHost sends each connection to the host's egress proxy over vsock.
+func forwardToHost(ln net.Listener, port uint32) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			v, err := vsock.Dial(ctx, vsock.CIDHost, port)
+			cancel()
+			if err != nil {
+				c.Close()
+				return
+			}
+			splice(c, v, nil, nil)
+		}()
+	}
+}
+
+func waitDocker(ctx context.Context, d time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	for {
+		if c, err := (&net.Dialer{}).DialContext(ctx, "unix", guestDocker); err == nil {
+			c.Close()
+			if _, err := dockerGet(ctx, "/_ping"); err == nil {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("Docker didn't start in the VM")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+var guestClient = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "unix", guestDocker)
+}}}
+
+func dockerGet(ctx context.Context, path string) ([]byte, error) {
+	req, _ := http.NewRequestWithContext(ctx, "GET", "http://docker"+path, nil)
+	resp, err := guestClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("%s: %s", path, resp.Status)
+	}
+	return b, err
+}
+
+// GuestStats is what the guest tells the host about itself.
+type GuestStats struct {
+	Containers int      `json:"containers"` // running
+	Ports      []uint16 `json:"ports"`      // TCP ports its containers publish
+	MemUsed    int64    `json:"mem_used"`   // bytes (total less available)
+}
+
+func guestStats(ctx context.Context) GuestStats {
+	var st GuestStats
+	if b, err := dockerGet(ctx, "/containers/json"); err == nil {
+		var cs []struct {
+			Ports []struct {
+				PublicPort uint16 `json:"PublicPort"`
+				Type       string `json:"Type"`
+			} `json:"Ports"`
+		}
+		_ = json.Unmarshal(b, &cs)
+		st.Containers = len(cs)
+		seen := map[uint16]bool{}
+		for _, c := range cs {
+			for _, p := range c.Ports {
+				if p.Type == "tcp" && p.PublicPort != 0 && !seen[p.PublicPort] {
+					seen[p.PublicPort] = true
+					st.Ports = append(st.Ports, p.PublicPort)
+				}
+			}
+		}
+	}
+	if b, err := os.ReadFile("/proc/meminfo"); err == nil {
+		var total, avail int64
+		for _, l := range strings.Split(string(b), "\n") {
+			f := strings.Fields(l)
+			if len(f) >= 2 {
+				n, _ := strconv.ParseInt(f[1], 10, 64)
+				switch f[0] {
+				case "MemTotal:":
+					total = n * 1024
+				case "MemAvailable:":
+					avail = n * 1024
+				}
+			}
+		}
+		st.MemUsed = total - avail
+	}
+	return st
+}
+
+func serveHost(c net.Conn, s Seed) {
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	br := bufio.NewReaderSize(c, 4096)
+	line, err := br.ReadString('\n')
+	if err != nil {
+		c.Close()
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	f := strings.Fields(line)
+	if len(f) < 2 || subtle.ConstantTimeCompare([]byte(f[0]), []byte(s.Token)) != 1 {
+		c.Close()
+		return
+	}
+	switch f[1] {
+	case "docker":
+		d, err := net.Dial("unix", guestDocker)
+		if err != nil {
+			fmt.Fprintf(c, "ERR %v\n", err)
+			c.Close()
+			return
+		}
+		if _, err := io.WriteString(c, "OK\n"); err != nil {
+			c.Close()
+			d.Close()
+			return
+		}
+		splice(c, d, br, nil)
+	case "dial":
+		port, err := strconv.ParseUint(get(f, 2), 10, 16)
+		if err != nil || port == 0 {
+			c.Close()
+			return
+		}
+		d, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.FormatUint(port, 10)), 5*time.Second)
+		if err != nil {
+			fmt.Fprintf(c, "ERR %v\n", err)
+			c.Close()
+			return
+		}
+		if _, err := io.WriteString(c, "OK\n"); err != nil {
+			c.Close()
+			d.Close()
+			return
+		}
+		splice(c, d, br, nil)
+	case "stats":
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		b, _ := json.Marshal(guestStats(ctx))
+		cancel()
+		_, _ = c.Write(append(b, '\n'))
+		c.Close()
+	case "shutdown":
+		_, _ = io.WriteString(c, "OK\n")
+		c.Close()
+		_ = exec.Command("systemctl", "--no-block", "poweroff").Run()
+	default:
+		c.Close()
+	}
+}
+
+func get(f []string, i int) string {
+	if i < len(f) {
+		return f[i]
+	}
+	return ""
+}

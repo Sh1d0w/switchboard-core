@@ -1,0 +1,118 @@
+package chatvm
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
+)
+
+// Units runs the VMs as transient systemd units: a reboot leaves none running, and stopping
+// one ends everything it started (its control group).
+type Units interface {
+	Start(ctx context.Context, name string, s UnitSpec) error
+	Stop(ctx context.Context, name string) error
+	Active(ctx context.Context, name string) (bool, error)
+	List(ctx context.Context) ([]string, error) // the loaded sb-vm-* units
+}
+
+// UnitSpec is a VM unit: its program, user, limits and the paths it sees (Binds: host path
+// → path in the unit, read-write; ROBinds read-only).
+type UnitSpec struct {
+	Argv           []string
+	User, Group    string // "": the unit manager's user (a user unit)
+	Groups         []string
+	MemoryMax      int64
+	CPUQuotaPct    int
+	Binds, ROBinds [][2]string
+}
+
+const unitPrefix = "sb-vm-"
+
+// systemdUnits is Units on systemd: system units (as root, with the chat's user and a
+// sandbox), or the agent's user manager's units otherwise.
+type systemdUnits struct{ user bool }
+
+func (u systemdUnits) ctl(ctx context.Context, args ...string) (string, error) {
+	if u.user {
+		args = append([]string{"--user"}, args...)
+	}
+	out, err := exec.CommandContext(ctx, "systemctl", args...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func (u systemdUnits) Start(ctx context.Context, name string, s UnitSpec) error {
+	args := []string{"--unit=" + name, "--collect", "--quiet",
+		"-p", "Type=exec", "-p", "KillMode=control-group", "-p", "TimeoutStopSec=10",
+		"-p", "MemoryMax=" + strconv.FormatInt(s.MemoryMax, 10), "-p", "MemorySwapMax=0",
+		"-p", fmt.Sprintf("CPUQuota=%d%%", s.CPUQuotaPct), "-p", "TasksMax=512", "-p", "LimitCORE=0"}
+	if u.user {
+		args = append([]string{"--user"}, args...)
+	} else {
+		// QEMU and virtiofsd as the chat's user, in a sandbox: no network (the VM has none;
+		// vsock isn't a network namespace's), a read-only system, only the KVM and vsock
+		// devices, and the folders it needs bound in at fixed paths (the data folder itself
+		// stays out of reach). virtiofsd maps the guest's users with newuidmap, which is
+		// setuid: the unit keeps CAP_SETUID and CAP_SETGID in its bounding set for it, and
+		// nothing else.
+		args = append(args, "-p", "User="+s.User, "-p", "Group="+s.Group,
+			"-p", "PrivateNetwork=yes", "-p", "PrivateTmp=yes", "-p", "PrivateIPC=yes",
+			"-p", "ProtectSystem=strict", "-p", "ProtectHome=yes", "-p", "ProtectKernelTunables=yes",
+			"-p", "ProtectKernelModules=yes", "-p", "ProtectKernelLogs=yes", "-p", "ProtectControlGroups=yes",
+			"-p", "ProtectClock=yes", "-p", "ProtectHostname=yes", "-p", "LockPersonality=yes",
+			"-p", "RestrictRealtime=yes", "-p", "RestrictSUIDSGID=yes", "-p", "RemoveIPC=yes",
+			"-p", "RestrictAddressFamilies=AF_UNIX AF_VSOCK",
+			"-p", "CapabilityBoundingSet=CAP_SETUID CAP_SETGID",
+			"-p", "DevicePolicy=closed", "-p", "DeviceAllow=/dev/kvm rw", "-p", "DeviceAllow=/dev/vhost-vsock rw",
+			"-p", "UMask=0077")
+		if len(s.Groups) > 0 {
+			args = append(args, "-p", "SupplementaryGroups="+strings.Join(s.Groups, " "))
+		}
+		for _, b := range s.Binds {
+			args = append(args, "-p", "BindPaths="+b[0]+":"+b[1])
+		}
+		for _, b := range s.ROBinds {
+			args = append(args, "-p", "BindReadOnlyPaths="+b[0]+":"+b[1])
+		}
+	}
+	args = append(args, "--")
+	args = append(args, s.Argv...)
+	out, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("systemd-run: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (u systemdUnits) Stop(ctx context.Context, name string) error {
+	out, err := u.ctl(ctx, "stop", name+".service")
+	if err != nil && !strings.Contains(out, "not loaded") {
+		return fmt.Errorf("systemctl stop %s: %v: %s", name, err, out)
+	}
+	return nil
+}
+
+func (u systemdUnits) Active(ctx context.Context, name string) (bool, error) {
+	out, _ := u.ctl(ctx, "is-active", name+".service")
+	switch out {
+	case "active", "activating", "deactivating", "reloading":
+		return true, nil
+	}
+	return false, nil
+}
+
+func (u systemdUnits) List(ctx context.Context) ([]string, error) {
+	out, err := u.ctl(ctx, "list-units", "--all", "--plain", "--no-legend", "--no-pager", unitPrefix+"*")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) > 0 && strings.HasPrefix(f[0], unitPrefix) && strings.HasSuffix(f[0], ".service") {
+			names = append(names, strings.TrimSuffix(f[0], ".service"))
+		}
+	}
+	return names, nil
+}

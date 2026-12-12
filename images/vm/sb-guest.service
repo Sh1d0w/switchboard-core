@@ -1,0 +1,15 @@
+[Unit]
+Description=Switchboard guest agent
+After=local-fs.target systemd-udevd.service
+DefaultDependencies=no
+
+[Service]
+ExecStart=/usr/local/sbin/sb-guest-start
+Restart=no
+StandardOutput=journal+console
+StandardError=journal+console
+# (a failed agent leaves nothing to talk to: the guest powers off, and the host sees it stop)
+ExecStopPost=/bin/systemctl --no-block poweroff
+
+[Install]
+WantedBy=multi-user.target

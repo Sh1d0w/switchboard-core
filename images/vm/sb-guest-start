@@ -1,0 +1,16 @@
+#!/bin/sh
+# Starts the guest agent: swbctl itself, from the seed disk the host writes at each boot
+# (internal/chatvm/seed.go): a 4096-byte header line "SBSEED1 <length> <sha256>", then the
+# program. The agent reads its settings from the same header.
+set -eu
+seed=/dev/disk/by-id/virtio-sbseed
+for _ in $(seq 100); do [ -e "$seed" ] && break; sleep 0.05; done
+read -r magic len sum _ <<EOH
+$(head -c 4096 "$seed" | head -n 1)
+EOH
+[ "$magic" = SBSEED1 ] || { echo "sb-guest: no seed" >&2; exit 1; }
+mkdir -p /run/sb && chmod 0700 /run/sb
+tail -c +4097 "$seed" | head -c "$len" > /run/sb/swbctl
+echo "$sum  /run/sb/swbctl" | sha256sum -c --quiet - || { echo "sb-guest: the seed's program doesn't match its sum" >&2; exit 1; }
+chmod 0700 /run/sb/swbctl
+exec /run/sb/swbctl vm guest --seed "$seed"
