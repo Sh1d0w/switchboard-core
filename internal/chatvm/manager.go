@@ -1298,6 +1298,9 @@ func (m *Manager) Free(thread string) error {
 		v.state, v.progress = Stopping, nil
 	}
 	m.mu.Unlock()
+	if v != nil {
+		m.closeLns(v) // (a failed engine's sockets: their folder goes)
+	}
 	err := m.remove(thread)
 	if attached {
 		m.mu.Lock()
@@ -1339,6 +1342,7 @@ func (m *Manager) Forget(ctx context.Context, thread string) error {
 		}
 		m.mu.Unlock()
 		_ = m.Stop(ctx, thread, ByChat)
+		m.closeLns(v) // (a failed engine's sockets: Stop had nothing to stop)
 	} else {
 		_ = m.units.Stop(ctx, m.UnitName(thread)) // (a unit nothing tracks: stopped all the same)
 	}
@@ -1449,6 +1453,7 @@ func (m *Manager) tickOne(ctx context.Context, v *vm) {
 			}
 			v.reason, v.stats, v.cgroup = reason, GuestStats{}, ""
 			m.mu.Unlock()
+			m.closeLns(v) // (an engine's egress and registry cache sockets: nothing is left to use them)
 			m.changed(v)
 			if m.cfg.Note != nil {
 				m.cfg.Note(v.thread, "Docker stopped: "+reason)
@@ -1460,7 +1465,20 @@ func (m *Manager) tickOne(ctx context.Context, v *vm) {
 	compose, measured := v.tier == TierCompose, v.diskAt
 	m.mu.Unlock()
 	if compose && time.Since(measured) >= time.Minute {
-		m.measureDisk(v)
+		// (not in the tick's way: the walk is of a folder the chat fills, and the tick waits
+		// for every chat's part before the next one's rules are looked at)
+		m.mu.Lock()
+		v.diskAt = time.Now()
+		m.mu.Unlock()
+		go func() {
+			m.measureDisk(v)
+			m.mu.Lock()
+			here := m.vms[v.thread] == v
+			m.mu.Unlock()
+			if here {
+				m.changed(v)
+			}
+		}()
 	}
 	m.mu.Lock()
 	v.stats, v.statsAt = st, time.Now()
