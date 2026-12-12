@@ -479,8 +479,8 @@ func (e *Engine) recordBuild(p *store.Project, key string, b imageBuild) bool {
 	switch {
 	case b.built:
 		cur.BuildSeconds = int(b.res.Took.Seconds())
-	case cur.BuildMachine != b.machine || cur.BuildStatus != "ready":
-		cur.BuildSeconds = 0 // (it was there already: how long it took isn't known)
+	case cur.BuildMachine != b.machine || cur.BuildStatus != "ready" || cur.Image != b.res.Tag:
+		cur.BuildSeconds = 0 // (it was there already: how long it took isn't known; another image's time isn't its)
 	}
 	cur.Image, cur.ImageHash, cur.BuildStatus, cur.BuildReason = b.res.Tag, b.res.Hash, "ready", ""
 	cur.BuildMachine, cur.BuildMachineName = b.machine, b.machineName

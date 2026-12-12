@@ -551,6 +551,13 @@ func TestSettleStartBuild(t *testing.T) {
 	if q.BuildStatus != "ready" || q.BuildMachine != m.ID || q.BuildSeconds != 7 || q.BuildReason != "" || !e.ImageUpToDate(p.ID) {
 		t.Fatalf("settled: %+v", q)
 	}
+	// an image that was there already, another than the recorded one: the time isn't its
+	if !e.recordBuild(q, key, imageBuild{res: ImageResult{Tag: "switchboard/p-x:0"}, machine: m.ID, machineName: "box"}) {
+		t.Fatal("not recorded")
+	}
+	if q, _ = e.st.Project(p.ID); q.BuildSeconds != 0 || q.Image != "switchboard/p-x:0" {
+		t.Fatalf("another image kept the last build's time: %+v", q)
+	}
 	q.BuildStatus = "building"
 	_ = e.st.SetProjectBuild(q)
 	_ = e.Rebuild(p.ID)
