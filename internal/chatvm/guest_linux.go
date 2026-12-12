@@ -27,9 +27,17 @@ import (
 // [arg]": docker (then the Docker API), dial <port> (a published port), stats, shutdown.
 
 const (
-	dataDev     = "/dev/disk/by-id/virtio-sbdata"
-	proxyAddr   = "198.18.0.1" // (the dummy sbproxy address containers reach the proxy at)
+	dataDev   = "/dev/disk/by-id/virtio-sbdata"
+	proxyAddr = "198.18.0.1" // (the dummy sbproxy address containers reach the proxy at)
+)
+
+// The guest agent's ways out, which the compose tier's engine agent (engine_linux.go) sets
+// to its own: Docker's socket, the host's ports (vsock in a VM, unix sockets beside an
+// engine), and what shutdown does.
+var (
 	guestDocker = "/run/docker.sock"
+	dialHost    = func(ctx context.Context, port uint32) (net.Conn, error) { return vsock.Dial(ctx, vsock.CIDHost, port) }
+	guestOff    = func() { _ = exec.Command("systemctl", "--no-block", "poweroff").Run() }
 )
 
 // Guest runs the guest agent until the guest powers off.
@@ -43,6 +51,32 @@ func Guest(seedPath string) error {
 	if err := guestMounts(s); err != nil {
 		return err
 	}
+	if err := guestNetwork(s); err != nil {
+		return err
+	}
+	ln, err := vsock.Listen(vsock.CIDAny, s.AgentPort)
+	if err != nil {
+		return err
+	}
+	if err := run("systemctl", "start", "docker.service"); err != nil {
+		return err
+	}
+	if err := waitDocker(context.Background(), time.Minute); err != nil {
+		return err
+	}
+	log.Printf("ready")
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		go serveHost(c, s)
+	}
+}
+
+// guestNetwork: loopback up, the proxy's dummy address, and the relays of the proxy and the
+// registry cache to the host.
+func guestNetwork(s Seed) error {
 	if err := run("ip", "link", "set", "lo", "up"); err != nil {
 		return err
 	}
@@ -69,24 +103,7 @@ func Guest(seedPath string) error {
 			go forwardPlain(ln, s.MirrorPort)
 		}
 	}
-	ln, err := vsock.Listen(vsock.CIDAny, s.AgentPort)
-	if err != nil {
-		return err
-	}
-	if err := run("systemctl", "start", "docker.service"); err != nil {
-		return err
-	}
-	if err := waitDocker(context.Background(), time.Minute); err != nil {
-		return err
-	}
-	log.Printf("ready")
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			return err
-		}
-		go serveHost(c, s)
-	}
+	return nil
 }
 
 func run(name string, args ...string) error {
@@ -169,7 +186,7 @@ func forwardPlain(ln net.Listener, port uint32) {
 		}
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			v, err := vsock.Dial(ctx, vsock.CIDHost, port)
+			v, err := dialHost(ctx, port)
 			cancel()
 			if err != nil {
 				c.Close()
@@ -203,7 +220,7 @@ func relayProxy(c net.Conn, port uint32) {
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	v, err := vsock.Dial(ctx, vsock.CIDHost, port)
+	v, err := dialHost(ctx, port)
 	cancel()
 	if err != nil {
 		c.Close()
@@ -432,7 +449,7 @@ func serveHost(c net.Conn, s Seed) {
 	case "shutdown":
 		_, _ = io.WriteString(c, "OK\n")
 		c.Close()
-		_ = exec.Command("systemctl", "--no-block", "poweroff").Run()
+		guestOff()
 	default:
 		c.Close()
 	}
