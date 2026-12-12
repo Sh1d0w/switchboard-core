@@ -478,7 +478,7 @@ Apart from the idle stop, which has a `swbctl serve` flag, you can't change thes
 | Container memory limit | 8 GB | `internal/core/runtime.go:451` |
 | Container process limit | 2,048 | `internal/core/runtime.go:451` |
 | Container security | `--network none`, all capabilities dropped, `no-new-privileges`, runs as your user | `internal/core/runtime.go:445-451` |
-| Docker for agents: each chat's VM | 12 GB of memory and 6 CPUs at most (three quarters of a smaller machine's memory, never under 4 GB); its disk up to 256 GB, as used | `internal/chatvm/manager.go` |
+| Docker for agents: each chat's VM | 20 GB of memory and 6 CPUs at most (three quarters of a smaller machine's memory, never under 4 GB); its disk up to 256 GB, as used | `internal/chatvm/manager.go` |
 | Docker for agents: a VM stops after | 10 minutes without a Docker command and with no container running; at once when its chat stops | `internal/chatvm/manager.go` |
 | Docker for agents: a first command waits for the VM image's build | 10 minutes, then says to run it again (the build goes on) | `internal/chatvm/manager.go` |
 | Android devices: each device | 8 GB of memory (no swap) and 4 CPUs at most; its disk as used. The emulator's own memory grows under heavy use (measured: 4.3 GB after boot, then 30 to 40 MB a minute under a continuous test and UI loop, about 7 GB after 48 minutes; the growth is in the emulator's host process, with or without anyone watching the screen). Past 8 GB the kernel ends the emulator: the device fails with "the emulator ran out of the device's 8 GB of memory", is not started again by itself, keeps its apps and data, and the agent is told it can start it again | `internal/chatdev/manager.go` |

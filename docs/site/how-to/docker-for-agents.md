@@ -173,7 +173,7 @@ The machine also frees, every 10 minutes, the disks of chats that are gone.
 
 ## Sizes
 
-Each VM may use **12 GB of memory and 6 CPUs**, or three quarters of a smaller machine's
+Each VM may use **20 GB of memory and 6 CPUs**, or three quarters of a smaller machine's
 memory (never under 4 GB). That is a limit, not a reservation: an idle VM holds about
 650 MB, and memory the containers give back is returned to the machine. Its disk grows with
 what it holds, up to 256 GB. The machine's VM image takes about 1 GB.

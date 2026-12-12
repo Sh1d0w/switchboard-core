@@ -78,7 +78,7 @@ const (
 	stopGrace       = 10 * time.Second
 	defaultIdle     = 10 * time.Minute
 	defaultUnserved = 30 * time.Minute
-	defaultMemMB    = 12 << 10
+	defaultMemMB    = 20 << 10
 	minMemMB        = 4 << 10
 )
 
@@ -251,7 +251,7 @@ func (m *Manager) PubDir() string { return filepath.Join(m.cfg.Dir, "pub") }
 // IdleAfter is the idle rule's time.
 func (m *Manager) IdleAfter() time.Duration { return m.cfg.IdleAfter }
 
-// vmSize: 12 GB and 6 CPUs, or what a smaller machine allows (at least 4 GB).
+// vmSize: 20 GB and 6 CPUs, or what a smaller machine allows (at least 4 GB).
 func vmSize(memMB, cpus int) (int, int) {
 	if memMB <= 0 {
 		memMB = defaultMemMB
