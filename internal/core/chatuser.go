@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,7 +93,9 @@ func ResolveChatUser() (uid, gid int) {
 }
 
 // EnsureChatUser makes the sb-chat system user (no login, no home, its own group) when it
-// isn't there. Only as root.
+// isn't there. Only as root. A group of that name left without its user is taken as its
+// group; a useradd that failed (the account files are locked while another program changes
+// them: a control plane and a machine agent starting together) is tried again.
 func EnsureChatUser() error {
 	if _, err := user.Lookup(ChatUserName); err == nil {
 		return nil
@@ -108,18 +111,43 @@ func EnsureChatUser() error {
 			return fmt.Errorf("there is no %s user, and no useradd to make it", ChatUserName)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "--system", "--user-group", "--no-create-home",
-		"--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", ChatUserName).CombinedOutput()
-	if err != nil {
-		if _, lerr := user.Lookup(ChatUserName); lerr == nil { // (made meanwhile)
+	var last error
+	for try := 0; try < ensureUserTries; try++ {
+		if try > 0 {
+			time.Sleep(ensureUserWait)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		out, err := exec.CommandContext(ctx, bin, chatUserArgs()...).CombinedOutput()
+		cancel()
+		if _, lerr := user.Lookup(ChatUserName); lerr == nil { // (made, here or meanwhile)
+			if err == nil {
+				log.Printf("made the %s system user: chats run as it, not as root", ChatUserName)
+			}
 			return nil
 		}
-		return fmt.Errorf("making the %s user: %v: %s", ChatUserName, err, strings.TrimSpace(string(out)))
+		if err == nil {
+			err = errors.New("useradd made no such user")
+		}
+		last = fmt.Errorf("making the %s user: %v: %s", ChatUserName, err, strings.TrimSpace(string(out)))
 	}
-	log.Printf("made the %s system user: chats run as it, not as root", ChatUserName)
-	return nil
+	return last
+}
+
+// ensureUserTries and ensureUserWait: how often and how far apart useradd is tried (tests
+// shorten the wait).
+var ensureUserTries, ensureUserWait = 3, 2 * time.Second
+
+// chatUserArgs is useradd's command line for the sb-chat user: a system account with no
+// home, no login shell and no password, in a group of its own (the one of its name when that
+// is there already: useradd refuses to make a second).
+func chatUserArgs() []string {
+	args := []string{"--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin"}
+	if _, err := user.LookupGroup(ChatUserName); err == nil {
+		args = append(args, "--gid", ChatUserName)
+	} else {
+		args = append(args, "--user-group")
+	}
+	return append(args, ChatUserName)
 }
 
 // chatIsOther: chats run as another user than this process, so what they write must be
@@ -164,11 +192,15 @@ func chatReads(dirs ...string) error {
 	return nil
 }
 
-// mkdirChatReads is os.MkdirAll(dir, 0o700) whose new directories (dir and the parents it
-// made) the chat user may read (chatReads).
+// mkdirChatReads is os.MkdirAll(dir, 0o700) whose directory the chat user may read
+// (chatReads): dir itself, also when it was there (one from before chats had a user of their
+// own is 0700 still, and a project whose chats all run on machines never passes
+// writeChatFiles here, which opens a chat's), and the parents it made; not parents that
+// were there.
 func mkdirChatReads(dir string) error {
+	dir = filepath.Clean(dir)
 	var made []string
-	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
+	for d := filepath.Dir(dir); ; d = filepath.Dir(d) {
 		if _, err := os.Lstat(d); err == nil || d == filepath.Dir(d) {
 			break
 		}
@@ -177,7 +209,7 @@ func mkdirChatReads(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return chatReads(made...)
+	return chatReads(append(made, dir)...)
 }
 
 // chatOwnsTree hands a tree to o, once per owner: the files a chat (or its git) made while
@@ -360,7 +392,7 @@ func projectOwner(reposDir string) Owner {
 
 // claims keeps ClaimProject's checks and walks one at a time per project, and counts the
 // starts under way that run as a project's older user (their containers aren't there yet for
-// projectRunsOther to see).
+// projectRunsOther to see) and the git containers that do (gitRuns).
 var claims = struct {
 	sync.Mutex
 	locks   map[string]*sync.Mutex
@@ -386,6 +418,7 @@ func claimLock(reposDir string) *sync.Mutex {
 // who the starting chat runs as, and done, to call once its container was made (or its
 // start failed).
 func ClaimProject(reposDir string, dirs []string, othersRunning func() (bool, error)) (o Owner, done func(), err error) {
+	reposDir = filepath.Clean(reposDir)
 	l := claimLock(reposDir)
 	l.Lock()
 	defer l.Unlock()
@@ -410,7 +443,10 @@ func ClaimProject(reposDir string, dirs []string, othersRunning func() (bool, er
 	claims.Unlock()
 	busy, err := othersRunning()
 	if err == nil && !busy && !starting {
-		for _, d := range append([]string{reposDir}, dirs...) {
+		// The copies go last: their marker is what says the project was handed over
+		// (projectOwner), so a hand-over cut short (an error, a crash) is done again from
+		// the start, not taken for done with the caches still the old user's.
+		for _, d := range append(slices.Clone(dirs), reposDir) {
 			if err = chatOwnsTree(o, d, d+".owner"); err != nil {
 				err = fmt.Errorf("handing %s to the chats' user: %v", d, err)
 				break
@@ -426,19 +462,7 @@ func ClaimProject(reposDir string, dirs []string, othersRunning func() (bool, er
 	if err != nil {
 		return cur, done, err
 	}
-	claims.Lock()
-	claims.pending[reposDir]++
-	claims.Unlock()
-	var once sync.Once
-	return cur, func() {
-		once.Do(func() {
-			claims.Lock()
-			if claims.pending[reposDir]--; claims.pending[reposDir] <= 0 {
-				delete(claims.pending, reposDir)
-			}
-			claims.Unlock()
-		})
-	}, nil
+	return cur, claimPending(reposDir), nil
 }
 
 // threadOwner is who a chat's container runs as: the owner of its workspace, handed to the
@@ -450,10 +474,49 @@ func threadOwner(work string) Owner {
 		return chatTarget()
 	}
 	st := fi.Sys().(*syscall.Stat_t)
-	if o := (Owner{int(st.Uid), int(st.Gid)}); o == chatTarget() || o == procOwner() || o.UID == 0 {
+	// (uid 0 only where this process is root: elsewhere a workspace Docker made as root is
+	// no reason to run anything as root, and couldn't be handed sockets anyway)
+	if o := (Owner{int(st.Uid), int(st.Gid)}); o == chatTarget() || o == procOwner() || o.UID == 0 && os.Getuid() == 0 {
 		return o
 	}
 	return chatTarget()
+}
+
+// gitRuns is who a git container over a project's copies of the repositories runs as
+// (projectOwner), and done, to call when it ended. It waits for a hand-over of the project
+// under way, and one that runs as the project's older user holds the next hand-over off
+// until it ended (as an older chat's start does: ClaimProject), so what it writes isn't
+// left behind as the old user's in a tree already handed over.
+func gitRuns(reposDir string) (o Owner, done func()) {
+	if !chatIsOther() {
+		return procOwner(), func() {}
+	}
+	reposDir = filepath.Clean(reposDir)
+	l := claimLock(reposDir)
+	l.Lock()
+	defer l.Unlock()
+	if o = projectOwner(reposDir); o == chatTarget() {
+		return o, func() {}
+	}
+	return o, claimPending(reposDir)
+}
+
+// claimPending counts one more start or git container that runs as a project's older user;
+// the function it returns takes it off again (once).
+func claimPending(reposDir string) func() {
+	claims.Lock()
+	claims.pending[reposDir]++
+	claims.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			claims.Lock()
+			if claims.pending[reposDir]--; claims.pending[reposDir] <= 0 {
+				delete(claims.pending, reposDir)
+			}
+			claims.Unlock()
+		})
+	}
 }
 
 // ThreadOwner and ProjectOwner are threadOwner and projectOwner, for the machine agent.

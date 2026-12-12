@@ -227,6 +227,24 @@ func projectRunsOther(ctx context.Context, host, dataDir, projectID, except stri
 	return false, nil
 }
 
+// retireOlder removes a chat's running container on host when it runs as another user than
+// o. For a chat that is starting, before its project's files are handed to o (ClaimProject):
+// its container is replaced anyway, but one of an older runner is still up then, with
+// whatever the agent left running in it, and what that wrote while the files changed hands
+// would stay its old user's in a tree taken for handed over.
+func retireOlder(ctx context.Context, host, dataDir, threadID string, o Owner) error {
+	boxes, err := hostChats(ctx, host, dataDir, false)
+	if err != nil {
+		return err
+	}
+	for _, b := range boxes {
+		if b.Thread == threadID && b.User != o.Flag() {
+			return removeChatContainer(ctx, threadID, host, chatWork(dataDir, threadID))
+		}
+	}
+	return nil
+}
+
 // ProjectRunsOther is projectRunsOther, for the machine agent.
 func ProjectRunsOther(ctx context.Context, host, dataDir, projectID, except string, o Owner) (bool, error) {
 	return projectRunsOther(ctx, host, dataDir, projectID, except, o)

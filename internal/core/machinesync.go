@@ -237,15 +237,28 @@ func (e *Engine) serveBundle(w http.ResponseWriter, r *http.Request, p *store.Pr
 			return
 		}
 	}
-	f, err := os.Open(filepath.Join(out, "x.bundle"))
+	f, err := OpenRegular(filepath.Join(out, "x.bundle"))
 	if err != nil { // nothing new after all
 		w.WriteHeader(http.StatusOK)
 		return
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() {
-		_, _ = io.Copy(w, f)
+	_, _ = io.Copy(w, f)
+}
+
+// OpenRegular opens a file a git container wrote into a directory handed to it (a bundle),
+// only when it is a regular file: a link put there instead is never followed (the directory
+// is the container's user's, and this process may be root).
+func OpenRegular(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
 	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return f, nil
 }
 
 // The container scripts. A hostile repository config can't make git run anything or reach
@@ -270,6 +283,17 @@ const (
 	gitSafe = `env ` + gitSafeEnv + ` ` + gitSafeArgs
 	// gitSafeFetch is gitSafe with only the file protocol on (for a clean repository's fetch).
 	gitSafeFetch = `env ` + gitSafeEnv + ` GIT_ALLOW_PROTOCOL=file ` + gitSafeArgs + ` -c protocol.file.allow=always`
+	// gitSafeFetchAny is gitSafeFetch for a source another user owns: the host-only upstream
+	// copy (/up), which is this process's while git runs as the chats' user where the two
+	// differ (a root install: chatuser.go). Git's upload-pack refuses a repository of another
+	// user's ("dubious ownership") unless safe.directory allows it, and reads that only from
+	// a system or user config file, never from -c or the environment of the fetch that
+	// started it: the fetch's user config is a file with that one setting (fetchSafe, written
+	// by fetch). What upload-pack would run from a repository's config it takes from those
+	// files only too (uploadpack.packObjectsHook), so the source's config stays unread for
+	// anything that runs.
+	gitSafeFetchAny = `env ` + gitSafeEnv + ` GIT_CONFIG_GLOBAL=` + fetchSafe + ` GIT_ALLOW_PROTOCOL=file ` + gitSafeArgs + ` -c protocol.file.allow=always`
+	fetchSafe       = `/tmp/fetch.gitconfig`
 
 	// gitFetch defines fetch, run in a mirror: fetch <source> <refspec>... brings the objects
 	// into the mirror's object store through a clean repository in /tmp, whose refs the
@@ -279,12 +303,13 @@ const (
 	// The mirror's branch tips that it has are refs there too (refs/have/*), so a fetch
 	// asks for and checks only what's new.
 	gitFetch = `fetch() {
-  fr=/tmp/fetch.git; rm -rf "$fr"
+  fr=/tmp/fetch.git; rm -rf "$fr" ` + fetchSafe + `
+  printf '[safe]\n\tdirectory = *\n' > ` + fetchSafe + `
   ` + gitSafe + ` init -q --bare --object-format="$(` + gitSafe + ` rev-parse --show-object-format)" "$fr" >/dev/null
   ` + gitSafe + ` for-each-ref --format='%(objectname)' refs/heads 2>/dev/null |
     GIT_DIR="$fr" GIT_OBJECT_DIRECTORY="$PWD/objects" ` + gitSafe + ` cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null |
     awk '$2 == "commit" && $1 ~ /^[0-9a-f]+$/ { print $1 " refs/have/" NR }' > "$fr/packed-refs" || :
-  GIT_DIR="$fr" GIT_OBJECT_DIRECTORY="$PWD/objects" ` + gitSafeFetch + ` fetch -q --no-tags --no-write-fetch-head "$@"
+  GIT_DIR="$fr" GIT_OBJECT_DIRECTORY="$PWD/objects" ` + gitSafeFetchAny + ` fetch -q --no-tags --no-write-fetch-head "$@"
 }
 fetched() { GIT_DIR=/tmp/fetch.git GIT_OBJECT_DIRECTORY="$PWD/objects" ` + gitSafe + ` rev-parse -q --verify "$1^{commit}" 2>/dev/null || true; }
 `
@@ -431,7 +456,9 @@ func GitContainerMounts(ctx context.Context, image string, reposDir string, rw b
 	if rw {
 		mode = ""
 	}
-	cmd := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", projectOwner(reposDir).Flag(), // (as the project's chats: chatuser.go)
+	owner, done := gitRuns(reposDir) // (as the project's chats: chatuser.go)
+	defer done()
+	cmd := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", owner.Flag(),
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "1g",
 		"--label", "switchboard=1", "-e", "HOME=/tmp", "-e", "GIT_ALLOW_PROTOCOL=", "-e", "GIT_NO_LAZY_FETCH=1",
 		"-v", reposDir + ":/sb/repos" + mode}

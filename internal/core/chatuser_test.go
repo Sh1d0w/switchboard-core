@@ -2,7 +2,9 @@ package core
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -251,6 +253,20 @@ func TestChatReads(t *testing.T) {
 	if fi, _ := os.Stat(base); fi.Mode().Perm() != 0o700 {
 		t.Fatalf("the existing parent changed to %v", fi.Mode().Perm())
 	}
+	// and a directory that was there (from before chats had their own user) is opened itself
+	old := filepath.Join(base, "upstream")
+	if err := os.Mkdir(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := mkdirChatReads(old); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(old); fi.Mode().Perm() != 0o755 {
+		t.Errorf("a directory from before: %v, want 0755", fi.Mode().Perm())
+	}
+	if fi, _ := os.Stat(base); fi.Mode().Perm() != 0o700 {
+		t.Fatalf("its parent changed to %v", fi.Mode().Perm())
+	}
 	// chatReadsTree: every directory of a tree this user owns
 	mem := filepath.Join(dir, "memory")
 	if err := os.MkdirAll(filepath.Join(mem, "notes", "x"), 0o700); err != nil {
@@ -320,5 +336,156 @@ func TestOwnSocketsHandsBack(t *testing.T) {
 	}
 	if gidOf(t, sock) != os.Getgid() || gidOf(t, dir) != os.Getgid() {
 		t.Fatal("not handed back to this process's user")
+	}
+}
+
+// A hand-over cut short (here: one of the trees can't be walked) isn't taken for done: the
+// project stays its old user's, so the next start hands all of it over again. The marker
+// beside the copies, which decides, is written last.
+func TestClaimProjectCutShort(t *testing.T) {
+	g := otherGroup(t)
+	dir := t.TempDir()
+	repos, cache := filepath.Join(dir, "repos"), filepath.Join(dir, "cache")
+	if err := os.MkdirAll(filepath.Join(repos, "app.git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cache, nil, 0o600); err != nil { // (not a directory: its walk fails)
+		t.Fatal(err)
+	}
+	idle := func() (bool, error) { return false, nil }
+	if o, _, err := ClaimProject(repos, []string{cache}, idle); err == nil || o != procOwner() {
+		t.Fatalf("a hand-over that failed: %v %v, want an error and the old user", o, err)
+	}
+	if projectOwner(repos) != procOwner() {
+		t.Fatal("the project counts as handed over though its caches weren't")
+	}
+	if err := os.Remove(cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(cache, "npm"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if o, _, err := ClaimProject(repos, []string{cache}, idle); err != nil || o != chatTarget() {
+		t.Fatalf("the next start: %v %v, want the chat user", o, err)
+	}
+	for _, p := range []string{filepath.Join(repos, "app.git"), filepath.Join(cache, "npm")} {
+		if gidOf(t, p) != g {
+			t.Errorf("%s wasn't handed over", p)
+		}
+	}
+}
+
+// A git container that runs in a project's copies as its older user holds the hand-over off
+// until it ended: what it writes meanwhile would stay the old user's.
+func TestGitRunsHoldsTheHandOver(t *testing.T) {
+	otherGroup(t)
+	dir := t.TempDir()
+	repos := filepath.Join(dir, "repos")
+	if err := os.MkdirAll(filepath.Join(repos, "app.git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	idle := func() (bool, error) { return false, nil }
+	o, done := gitRuns(repos + "/") // (however the path is written)
+	if o != procOwner() {
+		t.Fatalf("git in a project from before runs as %v, want its old user", o)
+	}
+	if o, d, err := ClaimProject(repos, nil, idle); err != nil || o != procOwner() {
+		t.Fatalf("handed over (%v, %v) while git ran as the old user", o, err)
+	} else {
+		d()
+	}
+	done()
+	done() // (once only)
+	if o, _, err := ClaimProject(repos, nil, idle); err != nil || o != chatTarget() {
+		t.Fatalf("after it ended: %v %v, want the chat user", o, err)
+	}
+	if o, done := gitRuns(repos); o != chatTarget() {
+		t.Fatalf("git in a handed-over project runs as %v", o)
+	} else {
+		done()
+	}
+}
+
+// useradd is tried again when it fails (the account files are locked while another program
+// changes them), and a group of the user's name that is there already is used.
+func TestEnsureChatUserTriesAgain(t *testing.T) {
+	if _, err := user.Lookup(ChatUserName); err == nil {
+		t.Skip("this computer has the " + ChatUserName + " user")
+	}
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	script := "#!/bin/sh\necho \"$*\" >> " + calls + "\necho 'cannot lock /etc/passwd; try again later.' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "useradd"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	wait := ensureUserWait
+	ensureUserWait = 0
+	t.Cleanup(func() { ensureUserWait = wait })
+	err := EnsureChatUser()
+	if err == nil || !strings.Contains(err.Error(), "cannot lock") {
+		t.Fatalf("got %v, want useradd's own words", err)
+	}
+	b, _ := os.ReadFile(calls)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != ensureUserTries {
+		t.Fatalf("useradd ran %d times, want %d", len(lines), ensureUserTries)
+	}
+	for _, want := range []string{"--system", "--no-create-home", "--shell /usr/sbin/nologin", ChatUserName} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("useradd %s: no %s", lines[0], want)
+		}
+	}
+	if _, err := user.LookupGroup(ChatUserName); err != nil && !strings.Contains(lines[0], "--user-group") {
+		t.Errorf("useradd %s: no group of its own", lines[0])
+	}
+}
+
+// A bundle is opened only when it is a regular file: a link in its place is not followed.
+func TestOpenRegular(t *testing.T) {
+	dir := t.TempDir()
+	secret, bundle, link := filepath.Join(dir, "secret"), filepath.Join(dir, "x.bundle"), filepath.Join(dir, "link.bundle")
+	for _, p := range []string{secret, bundle} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(secret, link); err != nil {
+		t.Fatal(err)
+	}
+	f, err := OpenRegular(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	for _, p := range []string{link, dir, filepath.Join(dir, "none")} {
+		if f, err := OpenRegular(p); err == nil {
+			f.Close()
+			t.Errorf("%s was opened", p)
+		}
+	}
+}
+
+// The checkouts a lean chat's workspace held are set aside in a folder the chat's user can
+// read: the look for unsaved work in them runs as that user, and a folder of this process's
+// alone made it call every checkout unsaved.
+func TestSetAsideCheckoutsAreTheChats(t *testing.T) {
+	g := otherGroup(t)
+	work := filepath.Join(t.TempDir(), "work")
+	if err := os.MkdirAll(filepath.Join(work, "app", ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := chatOwns(chatTarget(), work); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setAsideCheckouts(work, ""); err != nil {
+		t.Fatal(err)
+	}
+	aside := work + "-before-lean"
+	if _, err := os.Stat(filepath.Join(aside, "app", ".git")); err != nil {
+		t.Fatalf("the checkout wasn't set aside: %v", err)
+	}
+	if gidOf(t, aside) != g {
+		t.Fatal("the folder the checkouts were set aside in isn't the chat's user's")
 	}
 }

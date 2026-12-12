@@ -449,7 +449,7 @@ func (a *Agent) exportBranch(ctx context.Context, pid, repo, ref, out string) (s
 
 func (a *Agent) upload(ctx context.Context, path, tip, file string) error {
 	var body io.Reader = http.NoBody
-	if f, err := os.Open(file); err == nil {
+	if f, err := core.OpenRegular(file); err == nil { // (written by the export's container: never a link followed)
 		defer f.Close()
 		body = f
 	}

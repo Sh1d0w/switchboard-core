@@ -286,7 +286,9 @@ uninstalls itself:
 - its service (`switchboard-machine`) and its binary (`~/.local/bin/swbctl`).
 
 It leaves Docker, Tailscale (or your mesh), git and curl, the docker group membership and
-lingering alone. When the same Docker also serves a control plane or another machine agent
+lingering alone, and the `sb-chat` user an agent that ran as root made (a control plane or
+another agent on the computer may run its chats as it; `userdel sb-chat` removes it once
+none does). When the same Docker also serves a control plane or another machine agent
 (or a control plane is enabled there for the same user), only this agent's containers and images go.
 The base image, the build cache and (if the control plane runs as the same user, from
 `switchboard.service`) the binary stay. The agent logs what it removed (`journalctl --user -u switchboard-machine`) and exits.

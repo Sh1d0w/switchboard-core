@@ -324,7 +324,10 @@ type acceptedCheck struct {
 }
 
 // acceptedScript: IN when tip is in one of the given commits (in the mirror) or in a branch
-// or tag of the upstream copy; OUT otherwise (also when anything is odd).
+// or tag of the upstream copy; OUT otherwise (also when anything is odd). The upstream copy
+// is named by GIT_DIR, not entered: it is this process's, and git, which runs as the chats'
+// user, refuses to find a repository of another user's by itself (a root install:
+// chatuser.go), which answered OUT for everything merged upstream.
 const acceptedScript = `repo="$1"; tip="$2"; shift 2
 G="` + gitSafe + `"
 if cd "/sb/repos/$repo.git" 2>/dev/null; then
@@ -332,8 +335,9 @@ if cd "/sb/repos/$repo.git" 2>/dev/null; then
     if $G merge-base --is-ancestor "$tip" "$anc" 2>/dev/null; then echo IN; exit 0; fi
   done
 fi
-if cd "/up/$repo.git" 2>/dev/null && $G cat-file -e "$tip^{commit}" 2>/dev/null; then
-  if [ -n "$($G for-each-ref --contains "$tip" --count=1 --format=x refs/heads refs/tags 2>/dev/null)" ]; then echo IN; exit 0; fi
+up="/up/$repo.git"
+if [ -d "$up" ] && GIT_DIR="$up" $G cat-file -e "$tip^{commit}" 2>/dev/null; then
+  if [ -n "$(GIT_DIR="$up" $G for-each-ref --contains "$tip" --count=1 --format=x refs/heads refs/tags 2>/dev/null)" ]; then echo IN; exit 0; fi
 fi
 echo OUT`
 

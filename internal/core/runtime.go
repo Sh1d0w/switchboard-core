@@ -961,6 +961,9 @@ func setAsideCheckouts(work, image string) ([]string, error) {
 		if err := os.MkdirAll(aside, 0o700); err != nil {
 			return nil, err
 		}
+		if err := chatOwns(threadOwner(work), aside); err != nil { // (the check below runs as the chat's user, and reads it)
+			return nil, err
+		}
 		name := de.Name()
 		if _, err := os.Lstat(filepath.Join(aside, name)); err == nil { // (set aside before, without a marker)
 			name = fmt.Sprintf("%s-%d", name, time.Now().UnixNano())
@@ -2001,9 +2004,14 @@ func ownSockets(dir string, o Owner) error {
 }
 
 // claimProject hands the project's files here to the chats' user once none of its older
-// containers runs here (ClaimProject; except: the chat starting, whose container goes).
+// containers runs here (ClaimProject; except: the chat starting, whose own older container
+// goes first: retireOlder).
 func (e *Engine) claimProject(ctx context.Context, p *store.Project, except string) (Owner, func(), error) {
 	return ClaimProject(e.reposDir(p.ID), []string{filepath.Join(e.projectDir(p.ID), "cache")}, func() (bool, error) {
-		return projectRunsOther(ctx, e.hostLabel(), e.cfg.DataDir, p.ID, except, chatTarget())
+		busy, err := projectRunsOther(ctx, e.hostLabel(), e.cfg.DataDir, p.ID, except, chatTarget())
+		if err != nil || busy || except == "" {
+			return busy, err
+		}
+		return false, retireOlder(ctx, e.hostLabel(), e.cfg.DataDir, except, chatTarget())
 	})
 }
