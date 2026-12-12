@@ -1,0 +1,649 @@
+package chatdev
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// ---------- the chat's socket ----------
+
+// Attach serves adb.sock in a chat's socket folder (sockDir, which its container mounts at
+// /sb/sock): the chat's runner listens on 127.0.0.1:5555 and connects each connection
+// through it, so the chat's own adb server finds the device as emulator-5554. While the
+// device doesn't run, a connection is closed at once. owner: who the chat runs as.
+func (m *Manager) Attach(thread, project, sockDir string, owner Owner) error {
+	if !validThread(thread) {
+		return errors.New("bad chat id")
+	}
+	path := filepath.Join(sockDir, adbSock)
+	_ = os.Remove(path)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		ln.Close()
+		return err
+	}
+	if os.Geteuid() == 0 {
+		if err := os.Lchown(path, owner.UID, owner.GID); err != nil {
+			ln.Close()
+			return err
+		}
+	}
+	m.mu.Lock()
+	d := m.devLocked(thread)
+	if d.ln != nil {
+		d.ln.Close()
+	}
+	d.ln, d.sockDir, d.project, d.owner = ln, sockDir, project, owner
+	m.mu.Unlock()
+	go m.accept(d, ln)
+	return nil
+}
+
+func (m *Manager) accept(d *device, ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		m.mu.Lock()
+		ok := d.state == Running && d.conns < maxSockConns
+		if ok {
+			d.conns++
+		}
+		m.mu.Unlock()
+		if !ok {
+			c.Close()
+			continue
+		}
+		go func() {
+			defer func() {
+				m.mu.Lock()
+				d.conns--
+				m.mu.Unlock()
+			}()
+			m.relayADB(d, c)
+		}()
+	}
+}
+
+// relayADB connects one of the chat's adb connections to its device's adbd (through the
+// launcher, which counts the bytes as use).
+func (m *Manager) relayADB(d *device, c net.Conn) {
+	defer c.Close()
+	up, err := net.DialTimeout("unix", filepath.Join(m.runDir(d.thread), adbSock), 5*time.Second)
+	if err != nil {
+		return
+	}
+	defer up.Close()
+	m.mu.Lock()
+	d.used = time.Now()
+	m.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(up, c)
+		closeWrite(up)
+		close(done)
+	}()
+	_, _ = io.Copy(c, up)
+	closeWrite(c)
+	<-done
+}
+
+// Release stops serving a chat's socket and leaves its device to the idle rule: the chat's
+// container is being made again (a restart on a new image or runner), and Attach serves the
+// new one's socket.
+func (m *Manager) Release(thread string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if d := m.devs[thread]; d != nil && d.ln != nil {
+		d.ln.Close()
+		d.ln = nil
+	}
+}
+
+// Detach stops serving a chat's socket and stops its device (the chat stopped, or its
+// project turned devices off; its disk is kept).
+func (m *Manager) Detach(ctx context.Context, thread, by string) {
+	m.Release(thread)
+	_ = m.Stop(ctx, thread, by)
+}
+
+// ---------- the device's network ----------
+
+// serveEgress serves the device's egress socket (net/egress.sock, in a folder of this
+// process's that the unit has read-only): the chat's network policy, through cfg.Egress. A
+// chat without network gets no socket: the relay then refuses everything.
+func (m *Manager) serveEgress(d *device) error {
+	m.stopEgress(d)
+	if m.cfg.Egress == nil {
+		return nil
+	}
+	h := m.cfg.Egress(d.thread)
+	if h == nil {
+		return nil
+	}
+	dir := m.netDir(d.thread)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	_ = os.Chmod(dir, 0o755)
+	path := filepath.Join(dir, egressSock)
+	_ = os.Remove(path)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	if err := m.ownSocket(path); err != nil {
+		ln.Close()
+		return err
+	}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second}
+	m.mu.Lock()
+	d.egress = srv
+	m.mu.Unlock()
+	go func() { _ = srv.Serve(ln) }()
+	return nil
+}
+
+// ownSocket: only the units' user (and this process) may connect.
+func (m *Manager) ownSocket(path string) error {
+	if !m.system {
+		return os.Chmod(path, 0o600)
+	}
+	uid, gid, err := lookupUser(m.cfg.User)
+	if err != nil {
+		return err
+	}
+	if err := os.Lchown(path, uid, gid); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
+}
+
+func (m *Manager) stopEgress(d *device) {
+	m.mu.Lock()
+	srv := d.egress
+	d.egress = nil
+	m.mu.Unlock()
+	if srv != nil {
+		srv.Close()
+	}
+}
+
+// ---------- starting ----------
+
+// StartOpts is what the agent asked for.
+type StartOpts struct {
+	API     int
+	Profile string
+	Fresh   bool // start from the base again: this chat's apps and data go
+	Limit   int  // devices at once on this machine (0: no limit)
+	// Holder names a chat for a refusal ("Fix login"); nil: its id.
+	Holder func(thread string) string
+}
+
+// ErrLimit: the machine runs as many devices as it may.
+type ErrLimit struct{ Machine, Holders string }
+
+func (e ErrLimit) Error() string {
+	return fmt.Sprintf("%s runs as many Android devices as it may already (%s); try later or ask the user", e.Machine, e.Holders)
+}
+
+// ErrOther: the chat's device runs with another version or shape.
+var ErrOther = errors.New("this chat's device runs with another API level or shape: stop it first (switchboard_device_stop)")
+
+// Start starts the chat's device (or answers at once if it runs as asked), preparing what
+// it needs first. The chat must be attached (its socket served).
+func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts) (Status, error) {
+	if !validThread(thread) {
+		return Status{}, errors.New("bad chat id")
+	}
+	if o.Profile == "" {
+		o.Profile = DefaultProfile
+	}
+	if o.API == 0 {
+		o.API = pins.DefaultAPI
+	}
+	im, ok := pins.Image(o.API)
+	if !ok {
+		return Status{}, fmt.Errorf("API level %d isn't offered here (offered: %s)", o.API, sortedAPIs())
+	}
+	prof, ok := ProfileByID(o.Profile)
+	if !ok {
+		return Status{}, fmt.Errorf("unknown shape %q (phone, phone_hd, tablet)", o.Profile)
+	}
+	if c := m.Capability(); c.Tier != TierDevice {
+		return Status{}, errors.New("Android devices can't run on " + m.machine() + ": " + c.Reason)
+	}
+	for {
+		m.mu.Lock()
+		d := m.devLocked(thread)
+		if project != "" {
+			d.project = project
+		}
+		if b := d.boot; b != nil { // (a start under way: wait for it, then look again)
+			m.mu.Unlock()
+			select {
+			case <-b:
+				continue
+			case <-ctx.Done():
+				return Status{}, ctx.Err()
+			}
+		}
+		if d.state == Running || d.state == Stopping {
+			same := d.api == o.API && d.profile == o.Profile && !o.Fresh
+			state := d.state
+			m.mu.Unlock()
+			if state == Stopping {
+				select {
+				case <-time.After(time.Second):
+					continue
+				case <-ctx.Done():
+					return Status{}, ctx.Err()
+				}
+			}
+			if !same {
+				if o.Fresh && d.api == o.API && d.profile == o.Profile {
+					return Status{}, errors.New("the device runs: stop it first to start it fresh")
+				}
+				return Status{}, ErrOther
+			}
+			s, _ := m.Get(thread)
+			return s, nil
+		}
+		if o.Limit > 0 {
+			var holders []string
+			for t, x := range m.devs {
+				if t != thread && (x.state == Running || x.state == Starting || x.state == Preparing || x.state == Stopping) {
+					holders = append(holders, t)
+				}
+			}
+			if len(holders) >= o.Limit {
+				m.mu.Unlock()
+				sort.Strings(holders)
+				for i, h := range holders {
+					if o.Holder != nil {
+						holders[i] = o.Holder(h)
+					}
+				}
+				return Status{}, ErrLimit{Machine: m.machine(), Holders: strings.Join(holders, ", ")}
+			}
+		}
+		d.boot, d.bootErr = make(chan struct{}), nil
+		d.state, d.reason, d.by, d.progress = Preparing, "", "", nil
+		m.mu.Unlock()
+		err := m.start(ctx, d, im, prof, o.Fresh)
+		m.mu.Lock()
+		close(d.boot)
+		d.boot, d.bootErr = nil, err
+		if err != nil {
+			d.state, d.by, d.reason, d.progress, d.ended = Failed, ByError, clip(err.Error(), 400), nil, time.Now()
+		}
+		m.mu.Unlock()
+		m.changed(d)
+		if err != nil {
+			return Status{}, err
+		}
+		s, _ := m.Get(thread)
+		return s, nil
+	}
+}
+
+func clip(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+func (m *Manager) start(ctx context.Context, d *device, im SystemImage, prof Profile, fresh bool) error {
+	m.changed(d)
+	id := BaseID(im, prof.ID)
+	if !m.Ready(im.API, prof.ID) {
+		err := m.Prepare(ctx, im.API, prof.ID, func(p Progress) {
+			m.mu.Lock()
+			d.progress = &p
+			m.mu.Unlock()
+			m.changed(d)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	m.lastUse["android-emulator"], m.lastUse[fmt.Sprintf("android-%d", im.API)] = time.Now(), time.Now()
+	d.state, d.progress = Starting, nil
+	m.mu.Unlock()
+	m.changed(d)
+	t0 := time.Now()
+	dir := m.chatDir(d.thread)
+	if err := os.MkdirAll(dir, 0o711); err != nil {
+		return err
+	}
+	_ = os.Chmod(dir, 0o711)
+	var saved savedDev
+	if b, err := os.ReadFile(m.statePath(d.thread)); err == nil {
+		_ = json.Unmarshal(b, &saved)
+	}
+	dev := m.devDir(d.thread)
+	note := ""
+	if exists(dev) && (fresh || saved.Base != id) {
+		if !fresh {
+			note = "The Android device was made fresh: its Android version, shape or system image changed; the apps and data on the old one are gone."
+		}
+		if err := os.RemoveAll(dev); err != nil {
+			return err
+		}
+	}
+	if !exists(dev) {
+		view := dev
+		if m.system {
+			view = viewDev
+		}
+		base := m.baseDir(id)
+		if err := thinCopy(base, m.viewOfShared(base), dev, view, im.API, prof); err != nil {
+			_ = os.RemoveAll(dev)
+			return fmt.Errorf("the device's disk: %w", err)
+		}
+		if err := m.ownDevice(dev); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	d.api, d.profile, d.base, d.started, d.used = im.API, prof.ID, id, time.Now(), time.Now()
+	m.mu.Unlock()
+	if err := m.save(d); err != nil {
+		return err
+	}
+	if err := m.serveEgress(d); err != nil {
+		return fmt.Errorf("the device's network: %w", err)
+	}
+	unit := m.UnitName(d.thread)
+	_ = m.units.Stop(ctx, unit) // (a failed one's leftovers)
+	netDir := ""
+	if exists(filepath.Join(m.netDir(d.thread), egressSock)) {
+		netDir = m.netDir(d.thread)
+	}
+	spec := LaunchSpec{Mode: "device", API: im.API, Profile: prof.ID, BootS: int(bootTimeout.Seconds())}
+	us, err := m.unitFor(&spec, unit, dev, netDir, im)
+	if err != nil {
+		return err
+	}
+	_ = os.Remove(filepath.Join(m.runDir(d.thread), stateFile))
+	if err := m.units.Start(ctx, unit, us); err != nil {
+		m.stopEgress(d)
+		return err
+	}
+	d.cgroup = m.units.Cgroup(ctx, unit)
+	if err := m.waitBoot(ctx, d, unit); err != nil {
+		_ = m.units.Stop(context.Background(), unit)
+		m.stopEgress(d)
+		return err
+	}
+	m.mu.Lock()
+	d.state, d.bootMs, d.used = Running, time.Since(t0).Milliseconds(), time.Now()
+	m.mu.Unlock()
+	if note != "" && m.cfg.Note != nil {
+		m.cfg.Note(d.thread, note)
+	}
+	return nil
+}
+
+// waitBoot waits for the launcher to say the device booted (or why it didn't).
+func (m *Manager) waitBoot(ctx context.Context, d *device, unit string) error {
+	deadline := time.Now().Add(bootTimeout + 30*time.Second)
+	for time.Now().Before(deadline) {
+		if st, err := m.launcherStatus(ctx, d.thread); err == nil && st.Booted && st.State == "running" {
+			return nil
+		}
+		if ok, _ := m.units.Active(ctx, unit); !ok {
+			ls := m.lastState(d.thread)
+			if ls.Reason != "" {
+				return errors.New(ls.Reason)
+			}
+			return errors.New("the device's unit ended while it started" + consoleHint(filepath.Join(m.runDir(d.thread), consoleLog)))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("the device didn't boot in %s", bootTimeout)
+}
+
+// ---------- stopping and freeing ----------
+
+// Stop stops a chat's device (its disk is kept): the launcher powers the guest off cleanly,
+// then the unit goes.
+func (m *Manager) Stop(ctx context.Context, thread, by string) error {
+	m.mu.Lock()
+	d := m.devs[thread]
+	if d == nil || (d.state == Stopped || d.state == Failed) && d.boot == nil {
+		m.mu.Unlock()
+		return nil
+	}
+	boot := d.boot
+	m.mu.Unlock()
+	if boot != nil { // (a start in progress finishes first: then it's stopped)
+		select {
+		case <-boot:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	m.mu.Lock()
+	was := d.state
+	if was == Stopped || was == Failed {
+		m.mu.Unlock()
+		return nil
+	}
+	d.state = Stopping
+	m.mu.Unlock()
+	m.changed(d)
+	unit := m.UnitName(thread)
+	if was == Running {
+		reason := stopReason(by, m.cfg.IdleAfter)
+		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		req, _ := http.NewRequestWithContext(rctx, http.MethodPost, "http://device/stop?by="+url.QueryEscape(by)+"&reason="+url.QueryEscape(reason), nil)
+		if resp, err := m.ctlClient(thread).Do(req); err == nil {
+			resp.Body.Close()
+			for end := time.Now().Add(stopWait); time.Now().Before(end); {
+				if ok, _ := m.units.Active(ctx, unit); !ok {
+					break
+				}
+				time.Sleep(300 * time.Millisecond)
+			}
+		}
+		cancel()
+	}
+	err := m.units.Stop(ctx, unit)
+	m.stopEgress(d)
+	m.mu.Lock()
+	d.state, d.by, d.ended, d.cgroup, d.progress = Stopped, by, time.Now(), "", nil
+	d.reason = stopReason(by, m.cfg.IdleAfter)
+	m.mu.Unlock()
+	m.changed(d)
+	if m.cfg.Note != nil && by != ByAgent && by != ByChat && by != ByMachine {
+		m.cfg.Note(thread, "The Android device was stopped: "+d.reason)
+	}
+	return err
+}
+
+// Free removes a stopped device's disk.
+func (m *Manager) Free(thread string) error {
+	if !validThread(thread) {
+		return errors.New("bad chat id")
+	}
+	m.mu.Lock()
+	d := m.devs[thread]
+	if d != nil && (d.boot != nil || d.state != Stopped && d.state != Failed) {
+		m.mu.Unlock()
+		return ErrRunning
+	}
+	if d != nil && d.ln == nil {
+		delete(m.devs, thread)
+	} else if d != nil {
+		d.api, d.profile, d.base = 0, "", ""
+	}
+	m.mu.Unlock()
+	if err := m.remove(thread); err != nil {
+		return err
+	}
+	if m.cfg.Gone != nil {
+		m.cfg.Gone(thread)
+	}
+	return nil
+}
+
+func (m *Manager) remove(thread string) error {
+	if err := os.RemoveAll(m.chatDir(thread)); err != nil {
+		return err
+	}
+	_ = os.Remove(m.shared("specs", m.UnitName(thread)+".json"))
+	if err := os.Remove(m.statePath(thread)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Forget stops a chat's device and frees its disk: the chat is done, deleted or moved away.
+func (m *Manager) Forget(ctx context.Context, thread string) error {
+	if !validThread(thread) {
+		return errors.New("bad chat id")
+	}
+	m.mu.Lock()
+	d := m.devs[thread]
+	if d != nil && d.ln != nil {
+		d.ln.Close()
+		d.ln = nil
+	}
+	m.mu.Unlock()
+	if d != nil {
+		_ = m.Stop(ctx, thread, ByChat)
+	} else {
+		_ = m.units.Stop(ctx, m.UnitName(thread)) // (a unit nothing tracks: stopped all the same)
+	}
+	_, dirErr := os.Stat(m.chatDir(thread))
+	_, stateErr := os.Stat(m.statePath(thread))
+	m.mu.Lock()
+	delete(m.devs, thread)
+	m.mu.Unlock()
+	if err := m.remove(thread); err != nil {
+		return err
+	}
+	if (dirErr == nil || stateErr == nil || d != nil) && m.cfg.Gone != nil {
+		m.cfg.Gone(thread)
+	}
+	return nil
+}
+
+// Sweep stops the devices and frees the disks of chats keep doesn't hold (the server's list
+// of chats this machine serves and keeps). It returns what it freed.
+func (m *Manager) Sweep(ctx context.Context, keep func(thread string) bool) []string {
+	seen := map[string]bool{}
+	names, _ := m.units.List(ctx)
+	for _, n := range names {
+		if t, mine := strings.CutPrefix(n, m.unitPre); mine && !strings.HasPrefix(t, "base-") {
+			seen[t] = true
+		}
+	}
+	for _, sub := range []string{"chats", "state"} {
+		ents, _ := os.ReadDir(filepath.Join(m.cfg.Dir, sub))
+		for _, e := range ents {
+			seen[strings.TrimSuffix(e.Name(), ".json")] = true
+		}
+	}
+	m.mu.Lock()
+	for t := range m.devs {
+		seen[t] = true
+	}
+	m.mu.Unlock()
+	var out []string
+	for t := range seen {
+		if !validThread(t) || keep(t) {
+			continue
+		}
+		if err := m.Forget(ctx, t); err == nil {
+			out = append(out, t)
+		}
+	}
+	sort.Strings(out)
+	m.Tidy()
+	return out
+}
+
+// StopAll stops every device (project "": all of them), disks kept.
+func (m *Manager) StopAll(ctx context.Context, project, by string) int {
+	m.mu.Lock()
+	var ts []string
+	for t, d := range m.devs {
+		if (project == "" || d.project == project) && d.state != Stopped && d.state != Failed {
+			ts = append(ts, t)
+		}
+	}
+	m.mu.Unlock()
+	for _, t := range ts {
+		_ = m.Stop(ctx, t, by)
+	}
+	return len(ts)
+}
+
+// ---------- the screen ----------
+
+// ErrNotRunning: the chat's device doesn't run.
+var ErrNotRunning = errors.New("the device isn't running")
+
+// Screen streams the device's screen records to w (flush after each) until ctx ends or the
+// stream does. Nothing from the caller reaches the launcher but the request itself.
+func (m *Manager) Screen(ctx context.Context, thread string, w io.Writer, flush func()) error {
+	m.mu.Lock()
+	d := m.devs[thread]
+	running := d != nil && d.state == Running
+	m.mu.Unlock()
+	if !running {
+		return ErrNotRunning
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://device/screen", nil)
+	c := m.ctlClient(thread)
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ErrNotRunning
+	}
+	for {
+		typ, p, err := ReadRecord(resp.Body)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		if err := WriteRecord(w, typ, p); err != nil {
+			return err
+		}
+		if flush != nil {
+			flush()
+		}
+		if typ == recEnd {
+			return nil
+		}
+	}
+}
