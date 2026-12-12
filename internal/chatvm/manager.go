@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -71,6 +72,7 @@ const (
 	tickParallel    = 8                // guests asked for their stats at once
 	prepareWait     = 10 * time.Minute // a Docker call waits this long for a preparation, then says to run it again
 	bootTimeout     = 90 * time.Second
+	failPause       = 10 * time.Second // a failed start stands this long before a call starts it again
 	statsEvery      = 10 * time.Second
 	stopGrace       = 10 * time.Second
 	defaultIdle     = 10 * time.Minute
@@ -79,12 +81,12 @@ const (
 	minMemMB        = 4 << 10
 )
 
-// BuildSpec is one build of the guest image: its definition's folder (Context), the folder
-// that gets guest.tar (Out), and whether none of the build cache is used (NoCache: a build
+// BuildSpec is one build of the guest image: its definition's folder (Context), the stage to
+// build (Target: "" the VM's), the folder that gets guest.tar (Out), and whether none of the build cache is used (NoCache: a build
 // from the cache gave a damaged image, or the last build failed).
 type BuildSpec struct {
-	Context, Out string
-	NoCache      bool
+	Context, Target, Out string
+	NoCache              bool
 }
 
 // Owner is who a chat's files and VM run as.
@@ -113,9 +115,12 @@ type Config struct {
 	Gone    func(thread string)
 	// Note is a line for a chat's transcript (resource_note).
 	Note func(thread, text string)
-	// Build builds the guest image (Docker's build, on this machine) as spec says. Lines of
-	// its output go to progress.
+	// Build builds the guest image (Docker's build, on this machine) as spec says (Target
+	// "sbvm-engine" is the compose tier's). Lines of its output go to progress.
 	Build func(ctx context.Context, spec BuildSpec, progress func(line string)) error
+	// Hide are folders the compose tier's engines don't see (the data folder of the server or
+	// machine agent: other chats' workspaces, which are the same user's); Dir is always hidden.
+	Hide []string
 	// CacheMax is how much the registry cache keeps (0: 20 GiB)
 	CacheMax int64
 	// Dial reaches a guest's agent (nil: over vsock; tests give their fake guests')
@@ -125,6 +130,7 @@ type Config struct {
 // Status is one chat's VM as the resource lists show it.
 type Status struct {
 	Thread, Project     string
+	Tier                string // TierVM or TierCompose
 	State, Reason, By   string
 	Progress            *Progress
 	StartedAt, LastUsed time.Time
@@ -161,10 +167,15 @@ type vm struct {
 	stats                 GuestStats
 	statsAt               time.Time
 	cgroup                string
+	tier                  string         // what it runs as: TierVM, or TierCompose (an engine unit)
+	lns                   []net.Listener // a compose engine's egress and registry cache sockets
+	disk                  int64          // a compose engine's data folder (DiskOwn), measured at diskAt
+	diskAt                time.Time
 	boot                  chan struct{}      // closed when a start in progress ends
 	cancelStart           context.CancelFunc // ends the start in progress (a Stop while it prepares)
 	stopBy                string             // who stopped the start in progress
 	bootErr               error
+	startFailed           time.Time // when its last start failed (a crash after a start isn't one)
 }
 
 // Manager runs the chats' VMs on this machine.
@@ -184,6 +195,7 @@ type Manager struct {
 	scratch    bool // (the last build failed: the next one is built from scratch)
 	cap        Capability
 	capAt      time.Time
+	compose    atomic.Bool // the capability says compose: images and starts are the engine's
 	closed     chan struct{}
 	adoptOnce  sync.Once   // (adopt runs before the first start: a start stops what its unit name still runs)
 	egressConn connLimiter // connections at once per VM on the egress port, and on the cache's
@@ -289,6 +301,7 @@ type savedVM struct {
 	CID                   uint32
 	Token                 string
 	Started               time.Time
+	Tier                  string `json:",omitempty"` // "": TierVM
 }
 
 var threadRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -304,7 +317,7 @@ func (m *Manager) statePath(t string) string { return filepath.Join(m.cfg.Dir, "
 func (m *Manager) UnitName(t string) string { return m.unitPre + t }
 
 func (m *Manager) save(v *vm) error {
-	b, _ := json.Marshal(savedVM{Thread: v.thread, Project: v.project, Work: v.work, UID: v.owner.UID, GID: v.owner.GID, CID: v.cid, Token: v.token, Started: v.started})
+	b, _ := json.Marshal(savedVM{Thread: v.thread, Project: v.project, Work: v.work, UID: v.owner.UID, GID: v.owner.GID, CID: v.cid, Token: v.token, Started: v.started, Tier: v.tier})
 	tmp := m.statePath(v.thread) + ".new"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
@@ -345,8 +358,13 @@ func (m *Manager) adopt(ctx context.Context) {
 		if v.ln == nil { // (a chat attached already keeps what it said)
 			v.project, v.work, v.owner = s.Project, s.Work, Owner{s.UID, s.GID}
 		}
-		v.state = Running
+		v.state, v.tier = Running, tierOf(s.Tier)
 		m.mu.Unlock()
+		if v.tier == TierCompose { // (its egress and registry cache sockets, again: they were this process's)
+			if err := m.relisten(v); err != nil {
+				log.Printf("docker for agents: %s: %v", n, err)
+			}
+		}
 		m.changed(v)
 	}
 	// the stopped ones with a disk: listed as stopped
@@ -362,7 +380,7 @@ func (m *Manager) adopt(ctx context.Context) {
 			if b, err := os.ReadFile(m.statePath(t)); err == nil && json.Unmarshal(b, &s) == nil {
 				v := m.vmLocked(t)
 				v.project, v.work, v.owner, v.cid, v.token = s.Project, s.Work, Owner{s.UID, s.GID}, s.CID, s.Token
-				v.state, v.by, v.progress = Stopped, ByMachine, nil
+				v.state, v.by, v.progress, v.tier = Stopped, ByMachine, nil, tierOf(s.Tier)
 				if fi, err := os.Stat(m.statePath(t)); err == nil {
 					v.ended = fi.ModTime()
 				}
@@ -780,9 +798,16 @@ func (m *Manager) ensure(ctx context.Context, v *vm) error {
 			}
 			continue
 		}
-		if c.Tier != TierVM {
+		if !Runs(c.Tier) {
 			m.mu.Unlock()
 			return fmt.Errorf("Docker can't run on %s: %s", m.machine(), c.Reason)
+		}
+		if v.state == Failed && v.by == ByError && v.ended.Equal(v.startFailed) && time.Since(v.ended) < failPause {
+			// (a start that failed a moment ago isn't tried again at once: a client that
+			// retries, as Docker's does, would start it over and over)
+			why := v.reason
+			m.mu.Unlock()
+			return errors.New(why)
 		}
 		if v.work == "" || v.ln == nil {
 			m.mu.Unlock()
@@ -806,6 +831,7 @@ func (m *Manager) ensure(ctx context.Context, v *vm) error {
 				v.state, v.by, v.reason, v.progress, v.ended = Stopped, by, stopReason(by, m.cfg.IdleAfter), nil, time.Now()
 			case err != nil:
 				v.state, v.reason, v.by, v.progress, v.ended = Failed, err.Error(), ByError, nil, time.Now()
+				v.startFailed = v.ended
 			}
 			m.mu.Unlock()
 			close(ch)
@@ -838,7 +864,7 @@ func (m *Manager) start(ctx context.Context, v *vm) error {
 	steps, took := []string{"start"}, map[string]int64{}
 	if img == "" { // first use on this machine: the guest image is built (shared with Prepare)
 		steps = []string{"image", "start"}
-		m.setState(v, Preparing, &Progress{Step: "image", Text: "Building the VM image on " + m.machine(), Unit: "steps", Steps: steps, Took: map[string]int64{}})
+		m.setState(v, Preparing, &Progress{Step: "image", Text: m.buildText(), Unit: "steps", Steps: steps, Took: map[string]int64{}})
 		job := m.prepare()
 		for done := false; !done; {
 			select {
@@ -859,15 +885,19 @@ func (m *Manager) start(ctx context.Context, v *vm) error {
 			}
 		}
 		if job.err != nil {
-			return job.err // ("the VM image build failed: …")
+			return job.err // ("… build failed: …")
 		}
 		if img, err = m.image(); err != nil || img == "" {
-			return errors.New("the VM image isn't there after its build")
+			return fmt.Errorf("%s isn't there after its build", m.imageWord())
 		}
 		took["image"] = time.Since(t0).Milliseconds()
 	}
 	t1 := time.Now()
-	m.setState(v, Starting, &Progress{Step: "start", Text: "Starting the VM on " + m.machine(), Unit: "steps", Steps: steps, Took: maps.Clone(took),
+	startText := "Starting the VM on " + m.machine()
+	if m.compose.Load() {
+		startText = "Starting Docker on " + m.machine()
+	}
+	m.setState(v, Starting, &Progress{Step: "start", Text: startText, Unit: "steps", Steps: steps, Took: maps.Clone(took),
 		Done: int64(len(steps) - 1), Total: int64(len(steps))})
 	if err := m.boot(ctx, v, img); err != nil {
 		return err
@@ -884,10 +914,25 @@ func (m *Manager) start(ctx context.Context, v *vm) error {
 	return nil
 }
 
-// boot starts the chat's VM unit and waits for its guest agent.
+// boot starts the chat's VM unit (or, in the compose tier, its engine's) and waits for its
+// guest agent.
 func (m *Manager) boot(ctx context.Context, v *vm, img string) error {
+	if m.compose.Load() {
+		return m.bootEngine(ctx, v, img)
+	}
+	m.closeLns(v)
+	m.mu.Lock()
+	v.tier = TierVM
+	m.mu.Unlock()
 	dir := m.chatDir(v.thread)
 	run := filepath.Join(dir, "run")
+	// (an engine's leftovers, from when this machine ran the compose tier: Docker's data of
+	// another kind than the VM's disk)
+	for _, p := range []string{"data", "sock", "engine.json"} {
+		if err := os.RemoveAll(filepath.Join(dir, p)); err != nil {
+			return err
+		}
+	}
 	// The chat's folder stays this process's (root's), so what it writes there (the spec, the
 	// seed) can't be swapped for a link by the VM's user; only run/ (the console, sockets,
 	// the root disk's snapshot) and the disk file are that user's.
@@ -1019,7 +1064,7 @@ func (m *Manager) waitGuest(ctx context.Context, v *vm, unit string) error {
 	deadline := time.Now().Add(bootTimeout)
 	for time.Now().Before(deadline) {
 		if ok, err := m.units.Active(ctx, unit); !ok && err == nil { // (an error: systemd didn't say)
-			return fmt.Errorf("the VM exited while starting%s", m.consoleTail(v))
+			return fmt.Errorf("%s exited while starting%s", v.what(), m.consoleTail(v))
 		}
 		if st, err := m.guestStats(v); err == nil {
 			m.mu.Lock()
@@ -1033,7 +1078,7 @@ func (m *Manager) waitGuest(ctx context.Context, v *vm, unit string) error {
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	return fmt.Errorf("Docker didn't start in its VM in %s%s", bootTimeout, m.consoleTail(v))
+	return fmt.Errorf("Docker didn't start in %s%s", bootTimeout, m.consoleTail(v))
 }
 
 // consoleTail is the end of the VM's console, for a failed start's reason.
@@ -1076,11 +1121,17 @@ func guestWords(s string) string {
 
 func (m *Manager) dialGuest(v *vm, op string) (net.Conn, error) {
 	m.mu.Lock()
-	cid, token := v.cid, v.token
+	cid, token, tier := v.cid, v.token, v.tier
 	m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := m.dial(ctx, cid, agentPort)
+	var c net.Conn
+	var err error
+	if tier == TierCompose {
+		c, err = m.dialEngine(ctx, v)
+	} else {
+		c, err = m.dial(ctx, cid, agentPort)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1193,6 +1244,8 @@ func (m *Manager) stop(ctx context.Context, thread, by string, only func(*vm) bo
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	err := m.units.Stop(sctx, m.UnitName(thread))
 	cancel()
+	m.closeLns(v)
+	m.measureDisk(v)
 	m.mu.Lock()
 	v.state, v.by, v.ended, v.stats, v.cgroup, v.progress = Stopped, by, time.Now(), GuestStats{}, "", nil
 	v.reason = stopReason(by, m.cfg.IdleAfter)
@@ -1245,6 +1298,9 @@ func (m *Manager) Free(thread string) error {
 		v.state, v.progress = Stopping, nil
 	}
 	m.mu.Unlock()
+	if v != nil {
+		m.closeLns(v) // (a failed engine's sockets: their folder goes)
+	}
 	err := m.remove(thread)
 	if attached {
 		m.mu.Lock()
@@ -1286,6 +1342,7 @@ func (m *Manager) Forget(ctx context.Context, thread string) error {
 		}
 		m.mu.Unlock()
 		_ = m.Stop(ctx, thread, ByChat)
+		m.closeLns(v) // (a failed engine's sockets: Stop had nothing to stop)
 	} else {
 		_ = m.units.Stop(ctx, m.UnitName(thread)) // (a unit nothing tracks: stopped all the same)
 	}
@@ -1390,18 +1447,38 @@ func (m *Manager) tickOne(ctx context.Context, v *vm) {
 				return
 			}
 			v.state, v.by, v.ended, v.progress = Failed, ByError, time.Now(), nil
-			reason := "the VM stopped by itself" + tail
+			reason := v.what() + " stopped by itself" + tail
 			if memoryKilled(v.cgroup) {
 				reason = fmt.Sprintf("it ran out of its %d GB of memory", m.cfg.MemMB>>10)
 			}
 			v.reason, v.stats, v.cgroup = reason, GuestStats{}, ""
 			m.mu.Unlock()
+			m.closeLns(v) // (an engine's egress and registry cache sockets: nothing is left to use them)
 			m.changed(v)
 			if m.cfg.Note != nil {
 				m.cfg.Note(v.thread, "Docker stopped: "+reason)
 			}
 		}
 		return
+	}
+	m.mu.Lock()
+	compose, measured := v.tier == TierCompose, v.diskAt
+	m.mu.Unlock()
+	if compose && time.Since(measured) >= time.Minute {
+		// (not in the tick's way: the walk is of a folder the chat fills, and the tick waits
+		// for every chat's part before the next one's rules are looked at)
+		m.mu.Lock()
+		v.diskAt = time.Now()
+		m.mu.Unlock()
+		go func() {
+			m.measureDisk(v)
+			m.mu.Lock()
+			here := m.vms[v.thread] == v
+			m.mu.Unlock()
+			if here {
+				m.changed(v)
+			}
+		}()
 	}
 	m.mu.Lock()
 	v.stats, v.statsAt = st, time.Now()
@@ -1437,7 +1514,7 @@ func (m *Manager) idleLocked(v *vm) (bool, string) {
 // ---------- lists ----------
 
 func (m *Manager) statusOf(v *vm) Status {
-	s := Status{Thread: v.thread, Project: v.project, State: v.state, Reason: v.reason, By: v.by,
+	s := Status{Thread: v.thread, Project: v.project, Tier: tierOf(v.tier), State: v.state, Reason: v.reason, By: v.by,
 		StartedAt: v.started, LastUsed: v.used, StoppedAt: v.ended, CPUs: m.cfg.CPUs,
 		Containers: v.stats.Containers, Ports: v.stats.Ports, IdleAfter: m.cfg.IdleAfter}
 	if v.progress != nil {
@@ -1459,6 +1536,9 @@ func (m *Manager) statusOf(v *vm) Status {
 		s.StartedAt = time.Time{}
 	}
 	s.DiskOwn = allocated(filepath.Join(m.chatDir(v.thread), "disk.qcow2"))
+	if v.tier == TierCompose {
+		s.DiskOwn = v.disk
+	}
 	return s
 }
 
@@ -1600,18 +1680,7 @@ func (m *Manager) listenEgress() error {
 	}
 	m.egressLn, m.egress = ln, port
 	srv := &http.Server{
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			t, _ := r.Context().Value(ctxKey{}).(string)
-			var h http.Handler
-			if m.cfg.Egress != nil {
-				h = m.cfg.Egress(t)
-			}
-			if h == nil {
-				http.Error(w, "no network for this chat", http.StatusForbidden)
-				return
-			}
-			h.ServeHTTP(w, r)
-		}),
+		Handler:           m.egressHandler(),
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
@@ -1620,6 +1689,22 @@ func (m *Manager) listenEgress() error {
 	}
 	go func() { _ = srv.Serve(egressListener{ln, m, &m.egressConn}) }()
 	return nil
+}
+
+// egressHandler is the chats' egress: the proxy of the chat its connection's context names.
+func (m *Manager) egressHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t, _ := r.Context().Value(ctxKey{}).(string)
+		var h http.Handler
+		if m.cfg.Egress != nil && t != "" {
+			h = m.cfg.Egress(t)
+		}
+		if h == nil {
+			http.Error(w, "no network for this chat", http.StatusForbidden)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // listenPort listens on a vsock port of this machine's, the one portFile names when it's free

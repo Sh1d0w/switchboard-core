@@ -398,6 +398,50 @@ func TestTidyCapability(t *testing.T) {
 	if d := tidyCapability(Capability{Docker: &DockerCapability{Tier: "vm", Command: "sudo /x/swbctl machine setup --kvm --user u; rm -rf /"}}).Docker; d.Command != "" {
 		t.Fatalf("%+v", d)
 	}
+	// the offer of Docker without a VM: only "compose", and only with tier none
+	if d := tidyCapability(Capability{Docker: &DockerCapability{Tier: "none", Reason: "no KVM", Offer: "compose",
+		Docs: chatvm.DocsURL + "#docker-without-a-vm"}}).Docker; d.Offer != "compose" || d.Docs == "" {
+		t.Fatalf("offer: %+v", d)
+	}
+	for _, c := range []DockerCapability{{Tier: "none", Offer: "vm"}, {Tier: "none", Offer: "<script>"}, {Tier: "compose", Offer: "compose"}, {Tier: "vm", Offer: "compose"}} {
+		if d := tidyCapability(Capability{Docker: &c}).Docker; d.Offer != "" {
+			t.Fatalf("%+v kept its offer", c)
+		}
+	}
+	if d := toCapability(chatvm.Capability{Tier: "none", Offer: "compose"}).Docker; d.Offer != "compose" {
+		t.Fatalf("toCapability lost the offer: %+v", d)
+	}
+}
+
+// A compose tier chat's resource says so; a VM's (or an older machine's, which says nothing) vm.
+func TestVMResourceTier(t *testing.T) {
+	if r := VMResource("m1", "box", chatvm.Status{Thread: "t1", Tier: chatvm.TierCompose, State: "running"}); r.Detail.Tier != "compose" {
+		t.Fatalf("%+v", r.Detail)
+	}
+	if r := VMResource("m1", "box", chatvm.Status{Thread: "t1", State: "running"}); r.Detail.Tier != "vm" {
+		t.Fatalf("%+v", r.Detail)
+	}
+}
+
+// An agent whose chat runs on a machine in the compose tier is told so, with its limits.
+func TestDockerPreambleCompose(t *testing.T) {
+	e := newTestEngine(t)
+	th := &store.Thread{ID: "tpreamble02", Kind: "chat"}
+	e.mu.Lock()
+	e.rts[th.ID] = &threadRT{machine: "mc_compose01"}
+	e.mu.Unlock()
+	defer func() { e.mu.Lock(); delete(e.rts, th.ID); e.mu.Unlock() }()
+	e.capabilityChanged("mc_compose01", Capability{Docker: &DockerCapability{Tier: chatvm.TierVM}})
+	if p := e.dockerPreamble(&store.Project{}, th); !strings.Contains(p, "small VM of your own") {
+		t.Fatalf("vm: %q", p)
+	}
+	e.capabilityChanged("mc_compose01", Capability{Docker: &DockerCapability{Tier: chatvm.TierCompose}})
+	p := e.dockerPreamble(&store.Project{}, th)
+	for _, want := range []string{"without a VM", "memory limit", "AppArmor", "no disk quota", "`-v /work/...`"} {
+		if !strings.Contains(p, want) {
+			t.Fatalf("compose: no %q in %q", want, p)
+		}
+	}
 }
 
 // What a machine says of its chats' resources is bounded before the apps and the events get

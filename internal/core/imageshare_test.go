@@ -226,6 +226,7 @@ func TestBuildCachePruneMatchesOnlySwitchboardSteps(t *testing.T) {
 		"[sbvm-rootfs  6/10] COPY sb-guest-start /usr/local/sbin/sb-guest-start",
 		"[sbvm-rootfs 12/14] COPY sb-guest-start /usr/local/sbin/sb-guest-start",
 		"[sbvm-pack   7/100] COPY --from=sbvm-rootfs / /rootfs",
+		"[sbvm-engine 1/1] COPY --from=sbvm-engine-pack /pack/guest.tar /guest.tar",
 	} {
 		if !re.MatchString(d) {
 			t.Errorf("not pruned: %q", d)

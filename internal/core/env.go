@@ -164,7 +164,7 @@ const buildCacheAge = 24 * time.Hour
 // parser refuses them, so "." stands for each; no braces or commas either, which it splits on.)
 // A step's number is padded to its stage's count ("[sbvm-rootfs  6/10]": up to two spaces of
 // padding before a stage reaches 1000 steps), hence "..?.?" before it.
-const switchboardBuildSteps = `(/sb/bootstrap\.sh|npm.install.-g.opencode-ai@|ripgrep.procps.less.jq|chromium.ffmpeg.imagemagick|mkdir.-p./home/sb./sb|/out/opencode|SBVM_IMAGE=1|sbvm-(docker|rootfs|pack|out)..?.?[0-9]+/[0-9])`
+const switchboardBuildSteps = `(/sb/bootstrap\.sh|npm.install.-g.opencode-ai@|ripgrep.procps.less.jq|chromium.ffmpeg.imagemagick|mkdir.-p./home/sb./sb|/out/opencode|SBVM_IMAGE=1|sbvm-(docker|rootfs|pack|out|engine-pack|engine)..?.?[0-9]+/[0-9])`
 
 var pruneFailed atomic.Bool
 

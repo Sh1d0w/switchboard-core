@@ -343,6 +343,11 @@ func TestBootFails(t *testing.T) {
 	if s := r.state(t, "t1"); s.State != chatvm.Failed {
 		t.Fatalf("%+v", s)
 	}
+	// (the next call, at once, says the same without starting it again: Docker's client retries)
+	n := len(r.f.Started)
+	if code, body := ping(t, sock, "/_ping"); code != 503 || !strings.Contains(body, "exited while starting") || len(r.f.Started) != n {
+		t.Fatalf("again: %d %q, %d starts then %d", code, body, n, len(r.f.Started))
+	}
 }
 
 // Docker's attach and exec keep the stream after the request: the relay passes both ways.

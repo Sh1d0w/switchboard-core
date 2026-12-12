@@ -86,6 +86,22 @@ func TestResourceRoutes(t *testing.T) {
 	if code, out := do(t, h, "GET", "/api/v1/machines", "", ""); code != 200 {
 		t.Fatalf("machines: %d %v", code, out)
 	}
+	// Docker without a VM: off by default, set and read back, kept
+	if code, ms := doList(t, h, "/api/v1/machines"); code != 200 || ms[0]["docker_no_vm"] != false {
+		t.Fatalf("docker_no_vm default: %d %v", code, ms)
+	}
+	if code, out := do(t, h, "PATCH", "/api/v1/machines/local", "", `{"docker_no_vm":true}`); code != 200 || out["docker_no_vm"] != true {
+		t.Fatalf("docker_no_vm on: %d %v", code, out)
+	}
+	if m, err := st.Machine(store.LocalMachine); err != nil || !m.DockerNoVM {
+		t.Fatalf("not kept: %+v %v", m, err)
+	}
+	if code, out := do(t, h, "PATCH", "/api/v1/machines/local", "", `{"name":"box"}`); code != 200 || out["docker_no_vm"] != true {
+		t.Fatalf("another field changed it: %d %v", code, out)
+	}
+	if code, out := do(t, h, "PATCH", "/api/v1/machines/local", "", `{"docker_no_vm":false}`); code != 200 || out["docker_no_vm"] != false {
+		t.Fatalf("docker_no_vm off: %d %v", code, out)
+	}
 
 	if code, out := do(t, h, "PATCH", "/api/v1/projects/"+pid, "", `{"docker":"off"}`); code != 200 || out["docker"] != "off" {
 		t.Fatalf("switch off: %d %v", code, out)

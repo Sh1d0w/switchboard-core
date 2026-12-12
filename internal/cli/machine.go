@@ -13,6 +13,7 @@ import (
 )
 
 const machineUsage = "usage: swbctl machine add <name> [--label L]... [--capacity N] | list | drain <id> | resume <id> | rm <id> [--now]\n" +
+	"       swbctl machine docker-no-vm <id> on|off   (Docker for agents without a VM where it has no KVM: weaker isolation)\n" +
 	"       swbctl machine serve [-data DIR] [-run DIR] | check | uninstall [-data DIR] [-run DIR]   (this computer as one of a server's machines)\n" +
 	"       sudo swbctl machine setup --kvm [--user U]   (what Docker for agents needs here)"
 
@@ -36,7 +37,7 @@ func machineEntry(_ context.Context, _ *Env, args []string) error {
 }
 
 func machineCmd(args []string) error {
-	if err := flaglessSub("machine", &args, "list", "drain", "resume"); err != nil {
+	if err := flaglessSub("machine", &args, "list", "drain", "resume", "docker-no-vm"); err != nil {
 		return err
 	}
 	if len(args) == 0 {
@@ -107,6 +108,25 @@ func machineCmd(args []string) error {
 		}
 		state := map[string]string{"drain": "draining", "resume": "active"}[args[0]]
 		return call("PATCH", "/machines/"+args[1], map[string]string{"state": state}, nil)
+	case "docker-no-vm":
+		if len(args) != 3 || args[2] != "on" && args[2] != "off" {
+			return usagef("swbctl machine docker-no-vm <id> on|off")
+		}
+		var m struct {
+			DockerNoVM *bool `json:"docker_no_vm"`
+		}
+		if err := call("PATCH", "/machines/"+url.PathEscape(args[1]), map[string]bool{"docker_no_vm": args[2] == "on"}, &m); err != nil {
+			return err
+		}
+		if m.DockerNoVM == nil {
+			return fmt.Errorf("this server has no Docker without a VM: update it")
+		}
+		if *m.DockerNoVM {
+			fmt.Fprintln(cmdOut, "Docker without a VM is on for that machine: where it has no KVM, each chat's Docker runs as a rootless engine of its own (weaker isolation than a VM).")
+		} else {
+			fmt.Fprintln(cmdOut, "Docker without a VM is off for that machine: its chats' engines stop.")
+		}
+		return nil
 	case "rm":
 		fs := flag.NewFlagSet("machine rm", flag.ContinueOnError)
 		nowFlag := fs.Bool("now", false, "stop its chats instead of waiting for them")

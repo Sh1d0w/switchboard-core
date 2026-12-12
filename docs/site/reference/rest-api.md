@@ -802,7 +802,7 @@ A **machine** in the list is `{id, name, labels, capacity, state, info, created,
 
 The token is shown this once; the server keeps only its hash. Run the install command on the new machine and give it the token. `plain_ok` is `true` when the server's main address is one of its mesh listeners' IP addresses: the install command then runs the installer with `SB_PLAIN_OK=1` (`… | SB_PLAIN_OK=1 sh -s -- <server>`), which lets the machine reach it over plain http on the mesh; a client that sets a machine up itself passes it on.
 
-`PATCH /api/v1/machines/{id}` takes any of `{"name", "labels", "capacity", "state"}`. `capacity` is 1 to 256; labels are lower-cased and de-duplicated. Setting `state` back to `active` cancels a pending removal.
+`PATCH /api/v1/machines/{id}` takes any of `{"name", "labels", "capacity", "state", "price", "docker_no_vm"}`. `capacity` is 1 to 256; labels are lower-cased and de-duplicated. Setting `state` back to `active` cancels a pending removal. `docker_no_vm` (bool, off by default) turns on [Docker without a VM](../how-to/docker-for-agents.md#docker-without-a-vm) where the machine has no KVM; turning it off stops the machine's compose engines.
 
 `GET /api/v1/machines/{id}/usage` answers `{taken, hostname, os, kernel, arch, uptime_s, cpu, memory, disks, docker}`. It answers `503` when the machine can't be read now (offline, restarting, out of date, or not Linux).
 

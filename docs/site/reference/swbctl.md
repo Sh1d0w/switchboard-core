@@ -254,6 +254,8 @@ Machines
   the pool, through the server's API:
   swbctl machine add <name> [--label L]... [--capacity N]   another computer to run chats on
   swbctl machine list | drain <id> | resume <id> | rm <id> [--now]  (drain pauses it; rm drains, then uninstalls it from the machine; --now doesn't wait)
+  swbctl machine docker-no-vm <id> on|off            Docker for agents without a VM where it has no KVM
+                                                       (weaker isolation; off by default)
   this computer, as one of a server's machines:
   swbctl machine serve [-data DIR] [-run DIR]         the machine service (SB_SERVER, SB_TOKEN, SB_PLAIN_OK
                                                        from the environment; exit 3: removed from the pool)
@@ -1578,6 +1580,19 @@ swbctl machine resume <id>
 These set a machine's state with `PATCH /api/v1/machines/{id}`. `drain` sets it to `draining`, so
 it takes no new chats. `resume` sets it back to `active`, which also cancels a pending removal.
 
+### swbctl machine docker-no-vm
+
+<!-- source: internal/cli/machine.go, internal/api/machines.go, internal/core/machines.go (applyNoVM) -->
+
+```text
+swbctl machine docker-no-vm <id> on|off
+```
+
+This turns [Docker without a VM](../how-to/docker-for-agents.md#docker-without-a-vm) on or off for a
+machine (`local`: the server's own computer) with `PATCH /api/v1/machines/{id}` `{"docker_no_vm"}`.
+On a machine without KVM, each chat's Docker then runs as a rootless engine of its own, with weaker
+isolation than a VM; it's off by default. Off stops the machine's engines at once.
+
 ### swbctl machine rm
 
 <!-- source: internal/cli, internal/api/machines.go:99-108, internal/core/machines.go:418-425 -->
@@ -1928,7 +1943,7 @@ Every command the program dispatches, with the REST call it makes:
 | `project mcp calls` | `GET /api/v1/projects/{id}/mcp/calls` |
 | `machine add` | `POST /api/v1/machines` |
 | `machine list` | `GET /api/v1/machines` |
-| `machine drain`, `machine resume` | `PATCH /api/v1/machines/{id}` |
+| `machine drain`, `machine resume`, `machine docker-no-vm` | `PATCH /api/v1/machines/{id}` |
 | `machine rm` | `DELETE /api/v1/machines/{id}` |
 
 ## `swbctl advisor`

@@ -20,6 +20,7 @@ These apply to every project on the server. They are stored in the server's data
 | Model providers (name, kind, address, API key) | none | Settings → Models → Add a provider | `POST /api/v1/providers`, `swbctl provider add` |
 | Default advisor (the model agents and plain chats consult) | none | Settings → Models → Advisor; per project: Project settings → Models → Advisor | `PUT /api/v1/settings/advisor` with `model`; `advisor` on `PATCH /projects/{id}`. See [The advisor](../concepts/advisor.md) |
 | Docker for agents: new machines set it up | off | Settings → Docker & devices | `PUT /api/v1/settings/resources` with `docker_keep` |
+| Docker without a VM (weaker isolation), per machine without KVM | off | Settings → Machines (the machine), Settings → Docker & devices | `PATCH /api/v1/machines/{id}` with `docker_no_vm` ([how-to](../how-to/docker-for-agents.md#docker-without-a-vm)) |
 | Memory search embedding model | none (keyword search only) | Settings → Models → Memory search | `PUT /api/v1/memory-search` with `embedding_model` |
 | Delete archived chats after (retention) | `0` (never) | Settings → Chat → Delete archived chats after | `PUT /api/v1/settings/retention` with `days` |
 | Git connections (GitHub, GitLab) | none | Settings → Connections | `POST /api/v1/connections/github`, `POST /api/v1/connections/gitlab` |

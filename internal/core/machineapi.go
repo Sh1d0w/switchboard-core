@@ -126,13 +126,14 @@ func (e *Engine) MachineAPI() http.Handler {
 				}
 			}
 		}
-		e.machineGC(m.ID) // drop what was deleted or finished while it was away
+		_ = e.command(nil, m.ID, "resource", noVMPayload(m.DockerNoVM)) // (its Docker without a VM, as the owner set it)
+		e.machineGC(m.ID)                                               // drop what was deleted or finished while it was away
 		e.machinesChanged()
 		if e.ResourceSettings().DockerKeep { // "New machines set it up" (resources.go: a no-op where it's there)
 			id := m.ID
 			e.goBG(func() {
 				time.Sleep(5 * time.Second) // (after its first report: it says what it can run)
-				if c := e.capabilityOf(id); c.Docker != nil && c.Docker.Tier == chatvm.TierVM && e.machineOnline(id) {
+				if c := e.capabilityOf(id); c.Docker != nil && chatvm.Runs(c.Docker.Tier) && e.machineOnline(id) {
 					_ = e.prepareOn(id, KindDocker)
 				}
 			})

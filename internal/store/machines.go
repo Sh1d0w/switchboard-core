@@ -16,15 +16,18 @@ import (
 const LocalMachine = "local"
 
 type Machine struct {
-	ID       string      `json:"id"`
-	Name     string      `json:"name"`
-	Labels   []string    `json:"labels"`
-	Capacity int         `json:"capacity"` // chats it runs at once before others are preferred
-	State    string      `json:"state"`    // active | draining
-	Price    float64     `json:"price"`    // what it costs per hour, in the user's currency (0: nothing extra)
-	Info     MachineInfo `json:"info"`     // what it reported when it connected
-	Created  int64       `json:"created"`
-	LastSeen int64       `json:"last_seen"`
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Labels   []string `json:"labels"`
+	Capacity int      `json:"capacity"` // chats it runs at once before others are preferred
+	State    string   `json:"state"`    // active | draining
+	Price    float64  `json:"price"`    // what it costs per hour, in the user's currency (0: nothing extra)
+	// DockerNoVM: Docker for agents runs without a VM (the compose tier, weaker isolation)
+	// where the machine has no KVM; its owner turns it on (off by default)
+	DockerNoVM bool        `json:"docker_no_vm"`
+	Info       MachineInfo `json:"info"` // what it reported when it connected
+	Created    int64       `json:"created"`
+	LastSeen   int64       `json:"last_seen"`
 }
 
 type MachineInfo struct {
@@ -72,12 +75,12 @@ type DockerNotice struct {
 	Docs    string `json:"docs,omitempty"`
 }
 
-const machineCols = `id,name,labels,capacity,state,info,created,last_seen,price`
+const machineCols = `id,name,labels,capacity,state,info,created,last_seen,price,docker_no_vm`
 
 func scanMachine(sc interface{ Scan(...any) error }) (*Machine, error) {
 	var m Machine
 	var labels, info string
-	if err := sc.Scan(&m.ID, &m.Name, &labels, &m.Capacity, &m.State, &info, &m.Created, &m.LastSeen, &m.Price); err != nil {
+	if err := sc.Scan(&m.ID, &m.Name, &labels, &m.Capacity, &m.State, &info, &m.Created, &m.LastSeen, &m.Price, &m.DockerNoVM); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(labels), &m.Labels)
@@ -140,12 +143,12 @@ func (s *Store) Machines() ([]Machine, error) {
 	return out, rows.Err()
 }
 
-// UpdateMachine sets a machine's name, labels, capacity, state and price.
+// UpdateMachine sets a machine's name, labels, capacity, state, price and Docker without a VM.
 func (s *Store) UpdateMachine(m *Machine) error {
 	lj, _ := json.Marshal(m.Labels)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.Exec(`UPDATE machines SET name=?, labels=?, capacity=?, state=?, price=? WHERE id=?`, m.Name, string(lj), m.Capacity, m.State, m.Price, m.ID)
+	res, err := s.db.Exec(`UPDATE machines SET name=?, labels=?, capacity=?, state=?, price=?, docker_no_vm=? WHERE id=?`, m.Name, string(lj), m.Capacity, m.State, m.Price, m.DockerNoVM, m.ID)
 	if err != nil {
 		return err
 	}

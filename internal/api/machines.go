@@ -56,6 +56,8 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 			Capacity *int      `json:"capacity"`
 			State    *string   `json:"state"`
 			Price    *float64  `json:"price"` // per hour; 0: costs nothing extra
+			// Docker without a VM where the machine has no KVM (the compose tier)
+			DockerNoVM *bool `json:"docker_no_vm"`
 		}
 		if err := decode(r, &req); err != nil {
 			return err
@@ -76,6 +78,9 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		}
 		if req.Price != nil {
 			m.Price = *req.Price
+		}
+		if req.DockerNoVM != nil {
+			m.DockerNoVM = *req.DockerNoVM
 		}
 		if err := a.e.UpdateMachine(m); err != nil {
 			return err

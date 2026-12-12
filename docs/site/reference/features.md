@@ -1623,6 +1623,15 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Parity:** Desktop ◐ (switchboard#102, in review) · Android ◐ (switchboard-android#56, in review) · swbctl ☐
 - **Status:** in review
 
+### RES-012 · Docker without a VM (the compose tier)
+
+- **Behaviour:** A machine without KVM reads capability `none` ("no KVM …") with `offer` `compose` where it could run Docker without a VM. Its owner turns on **Docker without a VM (weaker isolation)** for it (the machine's `docker_no_vm`, off by default, never automatic), in the machine's view or Settings → Docker & devices; its capability then reads `compose`, and each chat's Docker is a rootless Docker engine of its own (RootlessKit, in a sandboxed system unit as `sb-chat`, its network only the chat's egress proxy and the registry cache) with the same commands, `/work`, proxy, ports, stop rules and resource views as a VM. Its agents are told it's Docker without a VM, with its limits (no per-container memory limits, no AppArmor profile, no disk quota). Turning it off stops the machine's engines at once, each chat told; their data is kept until the chats are done. Root installs only.
+- **Acceptance:** without KVM, `offer` `compose` until it's turned on, then `compose`; a chat's `docker run`, a compose stack with a `/work` bind mount, a pull through the cache and `-p 8080:80` at `localhost:8080` work; a `--privileged --pid=host --network host -v /:/h` container sees none of the server's data, no home folder, no other process of `sb-chat`, not the server's API on loopback and not the machine's Docker; stopping leaves no process; a server restart adopts a running engine; off stops the engines with a note.
+- **API / events / tools:** `docker_no_vm` on `GET /machines` and `PATCH /machines/{id}`; `capability.docker.offer`; `detail.tier` `compose`; events `machines`, `resource`, `resource_note`.
+- **Desktop:** the switch in the machine's view and in Settings → Docker & devices, with its sentence and **Learn more**; "Docker (no VM)" where a VM reads "Docker (VM)".
+- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Status:** in review
+
 ### How the apps' parity lines map
 
 The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, ••• row and `resource_note` lines: RES-002; the coordinator's chip and sheet, Overview section and kind icons: RES-008; the first-use card: RES-009; Project settings → Docker & devices: RES-003; the machine sheet's Resources tab, Usage tile and Storage, and the machine rows: RES-004; Settings → Docker & devices: RES-005; the Needs you notice: RES-006; ports: RES-010; the image cache: RES-011.

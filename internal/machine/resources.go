@@ -39,6 +39,7 @@ func (a *Agent) startVMs(ctx context.Context) {
 	a.rep.kick = make(chan struct{}, 1)
 	cfg := chatvm.Config{
 		Dir: filepath.Join(a.DataDir, "vm"), Program: exe,
+		Hide: []string{a.DataDir, a.RunDir}, // (the compose tier's engines: every chat's workspace, sockets and secrets are the same user's)
 		Egress: func(t string) http.Handler {
 			a.mu.Lock()
 			defer a.mu.Unlock()
@@ -121,8 +122,7 @@ func (a *Agent) resourceReport() core.MachineResourceReport {
 		rep.Resources = []core.Resource{}
 	}
 	rep.Shared = core.VMShared(a.vms, "", "")
-	c := a.vms.Capability()
-	rep.Capability = core.Capability{Docker: &core.DockerCapability{Tier: c.Tier, Reason: c.Reason, Fix: c.Fix, Docs: c.Docs, Command: c.Command}}
+	rep.Capability = core.ToCapability(a.vms.Capability())
 	return rep
 }
 
@@ -179,6 +179,7 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 		Kind     string `json:"kind"`
 		Action   string `json:"action"`
 		By       string `json:"by"`
+		On       bool   `json:"on"` // novm: Docker without a VM
 	}
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return err
@@ -207,6 +208,8 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 		a.vms.Detach(ctx, p.ThreadID, chatvm.ByUser)
 	case "free":
 		err = a.vms.Free(p.ThreadID)
+	case "novm": // the owner's Docker without a VM (the compose tier where there's no KVM)
+		_, err = a.vms.SetNoVM(ctx, p.On)
 	case "forget":
 		err = a.vms.Forget(ctx, p.ThreadID)
 	case "prepare", "setup":

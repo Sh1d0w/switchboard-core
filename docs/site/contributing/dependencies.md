@@ -103,4 +103,26 @@ by the user (2026-12-09). How it's kept as safe as a Debian package:
 - **Its dependencies are Debian's**: lxml, Pillow, XlsxWriter and typing_extensions, from the
   layer above. The build imports all of them and fails if one is missing.
 
-<!-- source: go.mod; internal/ui/imports_test.go; internal/cli/tuiview.go, tuiview_notui.go; .github/workflows/ci.yml; images/base/Dockerfile -->
+## Docker for agents: what each machine builds and needs
+
+Each machine builds what its chats' Docker runs from `images/vm/Dockerfile`, with its own Docker,
+once per change of that folder ([Docker for agents](../how-to/docker-for-agents.md)). Every
+download is one exact release, checked against its SHA-256 for each CPU in the Dockerfile; to
+move one on, change its version and both of its sums together, to a release at least 7 days old.
+
+| What | From | Why | Target |
+|---|---|---|---|
+| Debian trixie-slim (by digest) and its packages: the kernel, systemd, iptables, iproute2, e2fsprogs | Debian | the VM's root disk and kernel | default (the VM) |
+| Docker 29.10.2 (`docker-29.10.2.tgz`: dockerd, containerd, runc, docker-proxy, docker-init, the CLI) | Docker's static releases | the daemon (in the VM, or the engine), the `docker` command (for the chats) | both |
+| Docker Compose 5.8.1, Buildx 0.39.1 | their GitHub releases | the command's plugins, for the chats | both |
+| RootlessKit (`docker-rootless-extras-29.10.2.tgz`, only `rootlesskit` from it) | Docker's static releases | the compose tier's engine: its user, mount, network and process namespaces ([Docker without a VM](../how-to/docker-for-agents.md#docker-without-a-vm)) | `engine` |
+
+RootlessKit was approved by the user for the compose tier (2026-12-12), from Docker's own
+release of the same version as the daemon rather than a separate project's.
+
+The machine's own packages, which Switchboard never installs silently: QEMU (`qemu-system-x86`)
+and virtiofsd for VMs, installed by `swbctl machine setup --kvm` when its owner runs it; the
+subordinate id tools (`uidmap`: `newuidmap`, `newgidmap`) for a root install's VMs and for the
+compose tier, which also uses the machine's `ip`, `iptables` and `unshare` (its probe).
+
+<!-- source: go.mod; internal/ui/imports_test.go; internal/cli/tuiview.go, tuiview_notui.go; .github/workflows/ci.yml; images/base/Dockerfile; images/vm/Dockerfile; internal/chatvm/setup.go, capability.go -->
