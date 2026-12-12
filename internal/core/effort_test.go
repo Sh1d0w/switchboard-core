@@ -213,7 +213,7 @@ func TestGatewayEffortAndTier(t *testing.T) {
 	if up := last(); up != `{"model":"anthropic/claude-opus-5.5","messages":[],"reasoning":{"enabled":false},"service_tier":"flex"}` {
 		t.Errorf("side request: %s", up)
 	}
-	if code := send(`{"model":"anthropic/claude-opus-5.5","messages":[],"service_tier":"priority"}`); code != http.StatusForbidden {
+	if code := send(`{"model":"anthropic/claude-opus-5.5","messages":[],"service_tier":"priority"}`); code != http.StatusBadRequest {
 		t.Errorf("the agent's own tier: %d", code)
 	}
 
@@ -298,7 +298,7 @@ func TestGatewayAnthropicEffort(t *testing.T) {
 	for _, b := range []string{`{"model":"claude-opus-5-5","service_tier":"priority","messages":[]}`, `{"model":"claude-opus-5-5","Speed":"fast","messages":[]}`} {
 		rec := httptest.NewRecorder()
 		gw.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/messages", strings.NewReader(b)))
-		if rec.Code != http.StatusForbidden {
+		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d", b, rec.Code)
 		}
 	}

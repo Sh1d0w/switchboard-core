@@ -88,7 +88,8 @@ func (a *Agent) syncProject(ctx context.Context, pid string, repos []string, pro
 			// once for each copy: gigabytes for a large repository).
 			var ue *url.Error
 			what, err := repo, a.syncUpstream(ctx, pid, repo, count) // (the control plane gone: named by the repository)
-			if up := err; !errors.As(up, &ue) { // (the control plane not answering: the copy would wait out the same)
+			// (the control plane not answering: the copy would wait out the same)
+			if up := err; !errors.As(up, &ue) {
 				what, err = repo, a.syncRepo(ctx, pid, repo, mirror, skip, up == nil, count)
 				if err == nil && up != nil {
 					what, err = repo+" upstream", up

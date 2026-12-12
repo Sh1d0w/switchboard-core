@@ -2,6 +2,8 @@ package core
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -132,6 +134,46 @@ func TestSameBaseTextForEveryModel(t *testing.T) {
 	// (chatOn's chat is a coordinator: its own base text)
 	if got[0] != prompt("base-lean") || got[1] != got[0] || got[2] != got[0] {
 		t.Errorf("build's prompt differs by model or isn't Switchboard's base text: %q", got)
+	}
+}
+
+// OpenCode's OpenRouter package copies options it doesn't know into the request body, and
+// the gateway refuses fields it doesn't forward: an OpenRouter chat's config has no
+// includeUsage (its package asks for usage itself), the others' keep it (measured against
+// OpenCode 2.4.3: only the OpenRouter package sent it on).
+func TestOpenRouterConfigSendsNoUnknownOption(t *testing.T) {
+	for _, k := range []struct {
+		kind, url string
+		want      bool
+	}{{KindOpenRouter, "https://openrouter.ai/api/v1", false}, {"openai-compatible", "http://127.0.0.1:1/v1", true}, {KindAnthropic, "https://api.anthropic.com", true}} {
+		e := newTestEngine(t)
+		th := chatOn(t, e, k.kind, k.url, "k")
+		p, _ := e.st.Project(th.ProjectID)
+		files, err := e.agentFiles(p, th)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg struct {
+			Provider map[string]struct {
+				Options map[string]any `json:"options"`
+			} `json:"provider"`
+		}
+		if err := json.Unmarshal([]byte(files["opencode.json"]), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		o := cfg.Provider["sb"].Options
+		if _, has := o["includeUsage"]; has != k.want || o["apiKey"] != "switchboard" || o["baseURL"] == "" {
+			t.Errorf("%s: options %v", k.kind, o)
+		}
+	}
+	// the request it makes otherwise: the gateway refuses the field with a 400 (a 403 would
+	// read as a failed key in OpenCode: "Authentication required")
+	e := newTestEngine(t)
+	th := chatOn(t, e, KindOpenRouter, "http://127.0.0.1:1/api/v1", "k")
+	rec := httptest.NewRecorder()
+	newGateway(e, th.ID).ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"m1","messages":[],"includeUsage":true}`)))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "includeUsage") {
+		t.Errorf("%d %s", rec.Code, rec.Body)
 	}
 }
 

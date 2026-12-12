@@ -231,9 +231,8 @@ func (e *Engine) agentFiles(p *store.Project, t *store.Thread) (map[string]strin
 				// the gateway (socket-forwarded to 127.0.0.1:4000) swaps in the real key
 				"npm":  k.npm,
 				"name": "Switchboard",
-				// includeUsage: compatible servers then report tokens in streams (the gateway meters them)
 				// (a consult agent's through its host's: consultRoute)
-				"options": map[string]any{"baseURL": "http://127.0.0.1:4000" + consultBase(t) + k.prefix, "apiKey": "switchboard", "includeUsage": true},
+				"options": sdkOptions(pv, "http://127.0.0.1:4000"+consultBase(t)+k.prefix),
 				"models":  ocModels,
 			},
 		},
@@ -276,6 +275,18 @@ func (e *Engine) agentFiles(p *store.Project, t *store.Thread) (map[string]strin
 		hook = "#!/usr/bin/env bash\nset -euo pipefail\n" + p.StartHook + "\n"
 	}
 	return map[string]string{"opencode.json": string(b), "AGENTS.md": e.renderPreamble(p, t, m), "start.sh": hook}, nil
+}
+
+// sdkOptions are the options of the chat's provider package. includeUsage: compatible
+// servers then report tokens in streams (the gateway meters them). Not OpenRouter's: its
+// package asks for usage itself (usage: {include: true}) and copies options it doesn't know
+// into the request, where the gateway refuses any field it doesn't forward (request.go).
+func sdkOptions(pv *store.Provider, baseURL string) map[string]any {
+	o := map[string]any{"baseURL": baseURL, "apiKey": "switchboard"}
+	if pv.Kind != KindOpenRouter {
+		o["includeUsage"] = true
+	}
+	return o
 }
 
 func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Model) string {

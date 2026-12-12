@@ -206,7 +206,7 @@ func TestOpenRouterGateway(t *testing.T) {
 	} {
 		rec := httptest.NewRecorder()
 		gw.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(b)))
-		if rec.Code != http.StatusForbidden {
+		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d", b, rec.Code)
 		}
 	}

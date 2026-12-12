@@ -493,7 +493,9 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			err = req.check(pv.Kind, m.Name, openNetwork)
 		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusForbidden)
+			// 400, not 403: OpenCode reads a 401 or 403 as the provider's key failing and
+			// shows "Authentication required", not the reason
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		main := r.Header.Get("X-Opencode-Parent-Session-Id") == ""
