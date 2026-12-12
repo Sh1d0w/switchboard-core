@@ -15,6 +15,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -199,13 +200,14 @@ type egressProxy struct {
 	policy   func() (NetPolicy, error) // the policy now (it can change while a chat runs)
 	report   func(host, reason string) // a refusal, for the chat to show
 	tr       *http.Transport           // plain-HTTP forwarding; dials through policyDial
+	idle     time.Duration             // halfCloseIdle (tests shorten it)
 	mu       sync.Mutex
 	reported map[string]time.Time // host -> last report (rate limit)
 }
 
 // NewEgressProxy makes a chat's egress proxy.
 func NewEgressProxy(policy func() (NetPolicy, error), report func(host, reason string)) http.Handler {
-	x := &egressProxy{policy: policy, report: report, reported: map[string]time.Time{}}
+	x := &egressProxy{policy: policy, report: report, reported: map[string]time.Time{}, idle: halfCloseIdle}
 	x.tr = &http.Transport{
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			p, err := x.policy()
@@ -288,11 +290,36 @@ func (x *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host := r.URL.Hostname()
 	// A client that ends its sending side once its request is out (busybox wget does, for
 	// an https URL through a proxy) still waits for the answer: the server's reading that
-	// end mustn't cancel the request. The answer's writing stops when the client is gone.
-	// (A context of its own that can end: without one, the reverse proxy would cancel on
-	// the connection's close notice instead, which that end also sets off.)
-	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	// end mustn't cancel the request. (A context of its own that can end: without one, the
+	// reverse proxy would cancel on the connection's close notice instead, which that end
+	// also sets off.) Once the client's end is seen, the request lasts while its answer
+	// moves: an upstream that sends nothing for x.idle is given up, so a client that
+	// left altogether isn't waited for (writing to it ends the rest).
+	client := r.Context()
+	ctx, cancel := context.WithCancel(context.WithoutCancel(client))
 	defer cancel()
+	aw := &movingWriter{ResponseWriter: w}
+	aw.touch()
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-client.Done():
+		}
+		t := time.NewTicker(x.idle / 4)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if aw.idle() > x.idle {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
 	r = r.WithContext(ctx)
 	rp := &httputil.ReverseProxy{
 		Rewrite:   func(pr *httputil.ProxyRequest) { pr.Out.URL = r.URL; pr.Out.Host = r.URL.Host },
@@ -301,7 +328,26 @@ func (x *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			x.fail(w, host, err)
 		},
 	}
-	rp.ServeHTTP(w, r)
+	rp.ServeHTTP(aw, r)
+}
+
+// halfCloseIdle: how long a request whose client has ended its side waits for more of its
+// answer (egressProxy.ServeHTTP).
+const halfCloseIdle = time.Minute
+
+// movingWriter is a ResponseWriter that notes when its answer last moved.
+type movingWriter struct {
+	http.ResponseWriter
+	last atomic.Int64 // unix nanoseconds
+}
+
+func (m *movingWriter) touch()                      { m.last.Store(time.Now().UnixNano()) }
+func (m *movingWriter) idle() time.Duration         { return time.Since(time.Unix(0, m.last.Load())) }
+func (m *movingWriter) Unwrap() http.ResponseWriter { return m.ResponseWriter }
+func (m *movingWriter) WriteHeader(code int)        { m.touch(); m.ResponseWriter.WriteHeader(code) }
+func (m *movingWriter) Write(b []byte) (int, error) {
+	m.touch()
+	return m.ResponseWriter.Write(b)
 }
 
 func (x *egressProxy) connect(w http.ResponseWriter, r *http.Request, p NetPolicy) {
