@@ -23,6 +23,7 @@ import (
 	"time"
 
 	logo "github.com/Sh1d0w/switchboard-core/docs/images"
+	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -1329,6 +1330,11 @@ type projectReq struct {
 	DefaultAgentModel *string `json:"default_agent_model"`
 	// Docker for agents: "on" or "off" (set explicitly), "" (back to the default, on)
 	Docker *string `json:"docker"`
+	// Android devices for agents: "on" or "off" (the default); the API level (0: the
+	// default) and the shape ("": the default)
+	Android        *string `json:"android"`
+	AndroidAPI     *int    `json:"android_api"`
+	AndroidProfile *string `json:"android_profile"`
 }
 
 func (req projectReq) apply(p *store.Project, st *store.Store) error {
@@ -1390,6 +1396,28 @@ func (req projectReq) apply(p *store.Project, st *store.Store) error {
 			}
 		}
 		p.FallbackModel = *req.FallbackModel
+	}
+	if req.Android != nil {
+		switch v := strings.TrimSpace(*req.Android); v {
+		case "on":
+			p.Android = "on"
+		case "off", "":
+			p.Android = ""
+		default:
+			return fmt.Errorf("android: on or off, not %q", v)
+		}
+	}
+	if req.AndroidAPI != nil {
+		if _, ok := chatdev.Pins().Image(*req.AndroidAPI); !ok && *req.AndroidAPI != 0 {
+			return fmt.Errorf("android_api: %d isn't offered (offered: %v)", *req.AndroidAPI, chatdev.Pins().APIs())
+		}
+		p.AndroidAPI = *req.AndroidAPI
+	}
+	if req.AndroidProfile != nil {
+		if _, ok := chatdev.ProfileByID(*req.AndroidProfile); !ok && *req.AndroidProfile != "" {
+			return fmt.Errorf("android_profile: phone, phone_hd or tablet, not %q", *req.AndroidProfile)
+		}
+		p.AndroidProfile = *req.AndroidProfile
 	}
 	if req.Docker != nil {
 		switch v := strings.TrimSpace(*req.Docker); v {
@@ -1511,7 +1539,7 @@ func (a *API) patchProject(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	permission, advisor, agentModel, docker := p.Permission, p.Advisor, p.DefaultAgentModel, p.Docker
+	permission, advisor, agentModel, docker, android := p.Permission, p.Advisor, p.DefaultAgentModel, p.Docker, p.Android
 	before := p.Repos
 	if err := req.apply(p, a.st); err != nil {
 		return err
@@ -1529,6 +1557,9 @@ func (a *API) patchProject(w http.ResponseWriter, r *http.Request) error {
 	a.e.ProjectUpdated(p)
 	if p.Docker != docker {
 		a.e.DockerSwitched(p)
+	}
+	if p.Android != android {
+		a.e.AndroidSwitched(p)
 	}
 	// running chats switch modes, or learn of their advisor (its tool and instructions), after
 	// their current turn

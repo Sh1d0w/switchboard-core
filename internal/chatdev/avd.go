@@ -22,10 +22,11 @@ import (
 
 // Profile is a device shape.
 type Profile struct {
-	ID            string `json:"id"`   // phone | phone_hd | tablet
-	Name          string `json:"name"` // "Phone"
-	Width, Height int
-	Density       int
+	ID      string `json:"id"`   // phone | phone_hd | tablet
+	Name    string `json:"name"` // "Phone"
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	Density int    `json:"density"`
 }
 
 // Profiles are the device shapes offered (the first is the default).

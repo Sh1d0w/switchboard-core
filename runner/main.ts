@@ -16,6 +16,7 @@ import { recordOutput, shellResult } from "./toolcall.ts";
 import { mayTouchFiles, WorkTree } from "./tree.ts";
 import { FLUSH_SOCK, Outbox } from "./outbox.ts";
 import { forwardDockerPorts } from "./dockerports.ts";
+import { relayADB } from "./adbrelay.ts";
 
 // ---------- local forwarders ----------
 
@@ -583,6 +584,7 @@ async function main() {
     await sleep(1000);
   }
   if (!GUEST) void forwardDockerPorts().catch(() => {}); // (Docker for agents' published ports, on localhost)
+  if (!GUEST) void relayADB().catch(() => {}); // (the chat's Android device, at 127.0.0.1:5555)
   // how long each step of the start took: one "ready" line in the chat (Switchboard adds its
   // own part, before this container ran)
   const took: Record<string, number> = { repos: JSON.parse(process.env.SB_REPOS || "[]").length };

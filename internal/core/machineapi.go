@@ -154,6 +154,16 @@ func (e *Engine) MachineAPI() http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
+	// A machine's upload of a chat's device's screen, for the viewer waiting for it
+	// (screen.go): it returns when the viewer is done.
+	mux.HandleFunc("POST /machine/v1/t/{tid}/screen/{sid}", auth(func(w http.ResponseWriter, r *http.Request, m *store.Machine) {
+		if err := e.ScreenUpload(r.Context(), m, r.PathValue("tid"), r.PathValue("sid"), r.Body); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
 	// The machine's long poll: it reports what runs there and gets its commands.
 	mux.HandleFunc("POST /machine/v1/poll", auth(func(w http.ResponseWriter, r *http.Request, m *store.Machine) {
 		var req struct {
@@ -337,9 +347,13 @@ func (e *Engine) MachineAPI() http.Handler {
 	}))
 
 	mux.HandleFunc("POST /machine/v1/t/{tid}/egress", chat(func(w http.ResponseWriter, r *http.Request, m *store.Machine, t *store.Thread, rt *threadRT) {
-		var req struct{ Host, Reason string }
+		var req struct{ Host, Reason, Via string }
 		if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req) == nil {
-			e.egressBlocked(t.ID, clip(req.Host, 255), clip(req.Reason, 500))
+			if req.Via == "device" { // (its Android device's: devices.go)
+				e.egressBlockedVia(t.ID, clip(req.Host, 255), clip(req.Reason, 500), "device")
+			} else {
+				e.egressBlocked(t.ID, clip(req.Host, 255), clip(req.Reason, 500))
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))

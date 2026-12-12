@@ -2,8 +2,12 @@ package chatdev
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -144,4 +148,20 @@ func (u systemdUnits) Cgroup(ctx context.Context, name string) string {
 		return ""
 	}
 	return "/sys/fs/cgroup" + out
+}
+
+// StopUnitsOf stops every unit of the devices kept in dir (an uninstall, with no manager
+// running): it returns how many.
+func StopUnitsOf(ctx context.Context, dir string) int {
+	u := systemdUnits{user: os.Geteuid() != 0}
+	sum := sha256.Sum256([]byte(filepath.Clean(dir)))
+	pre := unitPrefix + hex.EncodeToString(sum[:3]) + "-"
+	names, _ := u.List(ctx)
+	n := 0
+	for _, name := range names {
+		if strings.HasPrefix(name, pre) && u.Stop(ctx, name) == nil {
+			n++
+		}
+	}
+	return n
 }
