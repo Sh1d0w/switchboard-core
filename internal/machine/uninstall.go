@@ -52,12 +52,17 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 	cacheHome := osutil.XDGDir(os.Getenv, "XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	// run as root (sudo) for an install that ran as another user: that user's home, files and
 	// user manager, not root's
+	ownConf := confHome
 	owner, ownerHome := InstallOwner(dataDir)
 	if owner != "" {
 		home = ownerHome
 		confHome, cacheHome = filepath.Join(home, ".config"), filepath.Join(home, ".cache")
 	}
 	userServer, anyServer := serverHere(confHome)
+	if owner != "" { // (a control plane of root's own shares this Docker too)
+		_, rootAny := serverHere(ownConf)
+		anyServer = anyServer || rootAny
+	}
 
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
