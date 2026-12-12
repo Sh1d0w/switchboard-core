@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -684,4 +685,97 @@ func TestDeviceLastWordIsChecked(t *testing.T) {
 		t.Fatalf("an unknown by: %s by %q, reason of %d bytes", s.State, s.By, len(s.Reason))
 	}
 	_ = r.m.Forget(context.Background(), th)
+}
+
+// A chat attached again while its socket is still served keeps the new socket: the old
+// listener's close removed its file.
+func TestReattachKeepsTheSocket(t *testing.T) {
+	r := newRig(t)
+	sock := filepath.Join(t.TempDir(), "sock")
+	_ = os.MkdirAll(sock, 0o700)
+	for range 2 {
+		if err := r.m.Attach("treatt00001", "pj1", sock, Owner{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := net.Dial("unix", filepath.Join(sock, adbSock))
+	if err != nil {
+		t.Fatalf("after attaching again: %v", err)
+	}
+	c.Close()
+}
+
+// A base's first boot needs the memory cap as a device does: where the unit's control group
+// shows none, the build fails with the reason and its unit is stopped.
+func TestBaseNeedsItsMemoryCap(t *testing.T) {
+	r := newRig(t)
+	cg := t.TempDir()
+	u := cgroupUnits{FakeUnits: r.f, dir: cg}
+	m, err := New(Config{Dir: r.dir, Program: "/bin/true", Units: u, Machine: "test machine"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	im := Pins().Images[0]
+	for _, c := range []struct {
+		max string
+		ok  bool
+	}{{"max\n", false}, {"8589934592\n", true}} {
+		if err := os.WriteFile(filepath.Join(cg, "memory.max"), []byte(c.max), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r.f.mu.Lock()
+		r.f.Stopped = nil
+		r.f.mu.Unlock()
+		err := m.buildBase(context.Background(), im, DefaultProfile, "capbase-"+strings.TrimSpace(c.max))
+		if c.ok != (err == nil) || !c.ok && !strings.Contains(err.Error(), "memory limit") {
+			t.Fatalf("memory.max %q: %v", c.max, err)
+		}
+		r.f.mu.Lock()
+		stopped := len(r.f.Stopped)
+		r.f.mu.Unlock()
+		if stopped == 0 {
+			t.Fatalf("memory.max %q: its unit wasn't stopped", c.max)
+		}
+	}
+}
+
+// A start that comes while the device's files are being freed (Free or Forget between its
+// check and its removal) waits until they're gone, then starts from a fresh folder: it never
+// boots from a folder being removed.
+func TestStartWaitsForAFree(t *testing.T) {
+	r := newRig(t)
+	const th = "tfree000001"
+	r.attach(th)
+	r.m.mu.Lock()
+	done1, done2 := r.m.freeingLocked(th), r.m.freeingLocked(th) // (two frees at once)
+	r.m.mu.Unlock()
+	errc := make(chan error, 1)
+	go func() { _, err := r.m.Start(context.Background(), th, "pj1", StartOpts{}); errc <- err }()
+	time.Sleep(200 * time.Millisecond)
+	started := func() int { r.f.mu.Lock(); defer r.f.mu.Unlock(); return len(r.f.Started) }
+	if n := started(); n != 0 {
+		t.Fatalf("started while its files were going: %d", n)
+	}
+	done1()
+	time.Sleep(200 * time.Millisecond)
+	if n := started(); n != 0 {
+		t.Fatalf("started while the other free still ran: %d", n)
+	}
+	done2()
+	if err := <-errc; err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := r.m.Get(th); s.State != Running {
+		t.Fatalf("%+v", s)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	r.m.mu.Lock()
+	done := r.m.freeingLocked(th)
+	r.m.mu.Unlock()
+	defer done()
+	_ = r.m.Stop(context.Background(), th, ByAgent)
+	if _, err := r.m.Start(ctx, th, "pj1", StartOpts{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a start while freeing, given up: %v", err)
+	}
 }

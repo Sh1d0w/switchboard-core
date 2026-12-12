@@ -19,6 +19,10 @@ import (
 	"time"
 )
 
+// noMemoryCap is why a device (or a base's first boot) isn't run where its unit's memory
+// limit isn't applied.
+const noMemoryCap = "this machine's systemd doesn't apply the device's memory limit to Switchboard's units (the memory controller isn't delegated to its user): the device wasn't started"
+
 // ---------- the chat's socket ----------
 
 // Attach serves adb.sock in a chat's socket folder (sockDir, which its container mounts at
@@ -30,6 +34,14 @@ func (m *Manager) Attach(thread, project, sockDir string, owner Owner) error {
 		return errors.New("bad chat id")
 	}
 	path := filepath.Join(sockDir, adbSock)
+	// (a socket still served goes first: its listener's close removes its file, which would
+	// otherwise be the new one's)
+	m.mu.Lock()
+	if d := m.devs[thread]; d != nil && d.ln != nil {
+		d.ln.Close()
+		d.ln = nil
+	}
+	m.mu.Unlock()
 	_ = os.Remove(path)
 	ln, err := listenUnix(path)
 	if err != nil {
@@ -259,6 +271,15 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 	}
 	for {
 		m.mu.Lock()
+		if f := m.freeing[thread]; f != nil { // (its files are going: start once they're gone)
+			m.mu.Unlock()
+			select {
+			case <-f.gone:
+				continue
+			case <-ctx.Done():
+				return Status{}, ctx.Err()
+			}
+		}
 		d := m.devLocked(thread)
 		if project != "" {
 			d.project = project
@@ -451,7 +472,7 @@ func (m *Manager) start(ctx context.Context, d *device, im SystemImage, prof Pro
 		// no device runs without its cap)
 		_ = m.units.Stop(context.Background(), unit)
 		m.stopEgress(d)
-		return errors.New("this machine's systemd doesn't apply the device's memory limit to Switchboard's units (the memory controller isn't delegated to its user): the device wasn't started")
+		return errors.New(noMemoryCap)
 	}
 	m.mu.Lock()
 	d.cgroup = cg
@@ -576,14 +597,45 @@ func (m *Manager) Free(thread string) error {
 	} else if d != nil {
 		d.api, d.profile, d.base = 0, "", ""
 	}
+	done := m.freeingLocked(thread)
 	m.mu.Unlock()
-	if err := m.remove(thread); err != nil {
+	err := m.remove(thread)
+	done()
+	if err != nil {
 		return err
 	}
 	if m.cfg.Gone != nil {
 		m.cfg.Gone(thread)
 	}
 	return nil
+}
+
+// freeingLocked marks a chat's device files as going (m.mu held): a Start waits until every
+// returned func has said they're gone, so it never boots from a folder being removed.
+func (m *Manager) freeingLocked(thread string) func() {
+	if m.freeing == nil {
+		m.freeing = map[string]*freeMark{}
+	}
+	f := m.freeing[thread]
+	if f == nil {
+		f = &freeMark{gone: make(chan struct{})}
+		m.freeing[thread] = f
+	}
+	f.n++
+	return func() {
+		m.mu.Lock()
+		if f.n--; f.n == 0 {
+			delete(m.freeing, thread)
+			close(f.gone)
+		}
+		m.mu.Unlock()
+	}
+}
+
+// freeMark: n frees of a chat's device files under way; gone closes when the last ends.
+type freeMark struct {
+	n    int
+	gone chan struct{}
 }
 
 func (m *Manager) remove(thread string) error {
@@ -621,8 +673,11 @@ func (m *Manager) Forget(ctx context.Context, thread string) error {
 	}
 	m.mu.Lock()
 	delete(m.devs, thread)
+	done := m.freeingLocked(thread)
 	m.mu.Unlock()
-	if err := m.remove(thread); err != nil {
+	err := m.remove(thread)
+	done()
+	if err != nil {
 		return err
 	}
 	if (dirErr == nil || stateErr == nil || d != nil) && m.cfg.Gone != nil {
@@ -758,7 +813,9 @@ const rotationEvery = 2 * time.Second
 
 // RotationBound is how long a rotation question may run in the chat before it ends itself
 // (Config.Rotation's own bound). Measured: about 0.1 s alone, 2.2 s when it meets the agent's
-// own adb at the device.
+// own adb at the device. So a turn shows within rotationEvery, or up to rotationEvery +
+// RotationBound (about 6 s) while the agent's adb is busy: the contract says both
+// (client-contract.md, "The live screen").
 const RotationBound = 4 * time.Second
 
 // watchStarted counts a stream of a chat's screen; the first starts its rotation poll.

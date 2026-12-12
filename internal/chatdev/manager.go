@@ -159,6 +159,7 @@ type Manager struct {
 	closed   chan struct{}
 	watch    map[string]*rotationPoll // chat → its device's rotation poll, while watched
 	rotEvery time.Duration            // how often it asks (rotationEvery; tests: less)
+	freeing  map[string]*freeMark     // chat → its device's files going (Free, Forget)
 	uidOnce  sync.Once
 	uid      int // the units' user (unitUID)
 }

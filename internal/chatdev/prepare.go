@@ -594,10 +594,16 @@ func (m *Manager) buildBase(ctx context.Context, im SystemImage, profile, id str
 	if err != nil {
 		return err
 	}
+	// (also when the start fails: one cut short may have made the unit all the same)
+	defer func() { _ = m.units.Stop(context.Background(), unit) }()
 	if err := m.units.Start(ctx, unit, us); err != nil {
 		return err
 	}
-	defer func() { _ = m.units.Stop(context.Background(), unit) }()
+	if !memoryCapped(m.units.Cgroup(ctx, unit), us.MemoryMax) {
+		// (as for a device: a user manager without the memory controller applies no cap, and
+		// the base's emulator runs a full first boot)
+		return errors.New(noMemoryCap)
+	}
 	deadline := time.Now().Add(20 * time.Minute)
 	for {
 		if ok, _ := m.units.Active(ctx, unit); !ok {

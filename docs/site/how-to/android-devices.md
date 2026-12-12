@@ -91,8 +91,8 @@ machine itself.
 A running device's row in the chat's resources has **Watch**: its screen live, scaled to
 your window, with how many are watching. You can't tap or type into it (view only). Up to
 four people can watch one device; nothing is captured while nobody watches. When an app
-turns the screen (a game in landscape), the picture turns with it, upright, within about
-2 seconds.
+turns the screen (a game in landscape), the picture turns with it, upright, usually within
+2 seconds; while the agent's own adb is busy with the device it can take up to about 6.
 
 ## What stops it, and what is kept
 

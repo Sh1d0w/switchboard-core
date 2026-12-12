@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -47,6 +46,8 @@ func (u systemdUnits) ctl(ctx context.Context, args ...string) (string, error) {
 	if u.user {
 		args = append([]string{"--user"}, args...)
 	}
+	// (never a password prompt: a stop this process may not do is refused)
+	args = append([]string{"--no-ask-password"}, args...)
 	out, err := exec.CommandContext(ctx, "systemctl", args...).CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
@@ -80,6 +81,10 @@ func (u systemdUnits) unitArgs(name string, s UnitSpec) []string {
 		"-p", "NoNewPrivileges=yes", "-p", "CapabilityBoundingSet=",
 		"-p", "PrivateNetwork=yes", "-p", "PrivateTmp=yes", "-p", "PrivateIPC=yes",
 		"-p", "ProtectSystem=strict", "-p", "ProtectHome=yes",
+		// (the host's /run: its sockets, D-Bus's and systemd's among them, which any user may
+		// open; the emulator and the launcher need nothing there, measured: boot, adb and the
+		// network through the relay as before)
+		"-p", "TemporaryFileSystem=/run",
 		"-p", "DevicePolicy=closed", "-p", "DeviceAllow=/dev/kvm rw",
 		"-p", "ProtectKernelTunables=yes", "-p", "ProtectKernelModules=yes", "-p", "ProtectKernelLogs=yes",
 		"-p", "ProtectControlGroups=yes", "-p", "ProtectClock=yes", "-p", "RestrictNamespaces=yes",
@@ -167,16 +172,26 @@ func (u systemdUnits) Cgroup(ctx context.Context, name string) string {
 }
 
 // StopUnitsOf stops every unit of the devices kept in dir (an uninstall, with no manager
-// running): it returns how many.
+// running), system and user units alike (a root install's are system units, another's its
+// user's; an install may have run both ways over time): it returns how many. A kind this
+// process can't see or stop (another user's system units) is passed over.
 func StopUnitsOf(ctx context.Context, dir string) int {
-	u := systemdUnits{user: os.Geteuid() != 0}
+	return stopUnitsOf(ctx, dir, systemdUnits{}, systemdUnits{user: true})
+}
+
+func stopUnitsOf(ctx context.Context, dir string, kinds ...Units) int {
 	sum := sha256.Sum256([]byte(filepath.Clean(dir)))
 	pre := unitPrefix + hex.EncodeToString(sum[:3]) + "-"
-	names, _ := u.List(ctx)
 	n := 0
-	for _, name := range names {
-		if strings.HasPrefix(name, pre) && u.Stop(ctx, name) == nil {
-			n++
+	for _, u := range kinds {
+		names, err := u.List(ctx)
+		if err != nil {
+			continue
+		}
+		for _, name := range names {
+			if strings.HasPrefix(name, pre) && u.Stop(ctx, name) == nil {
+				n++
+			}
 		}
 	}
 	return n

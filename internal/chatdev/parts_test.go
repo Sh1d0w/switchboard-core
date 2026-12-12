@@ -393,7 +393,7 @@ func TestUnitArgs(t *testing.T) {
 		Hide:  []string{"/d", "/run/sb"},
 		Binds: [][2]string{{"/d/dev", "/sbdev/dev"}}, ROBinds: [][2]string{{"/d/shared", "/sbdev/shared"}}}), " ")
 	// (the other chats' devices, workspaces, sockets and secrets are the same user's: out of sight)
-	for _, want := range []string{"TemporaryFileSystem=/d:ro", "TemporaryFileSystem=/run/sb:ro"} {
+	for _, want := range []string{"TemporaryFileSystem=/d:ro", "TemporaryFileSystem=/run/sb:ro", "TemporaryFileSystem=/run -p"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("the unit lacks %q", want)
 		}
@@ -430,5 +430,50 @@ func TestPins(t *testing.T) {
 	}
 	if !allowedHost(l.Emulator.URL) || !allowedHost(l.PlatformTools.URL) {
 		t.Error("a pin points outside Google's repository")
+	}
+}
+
+// listUnits is Units listing names, recording stops (and refusing them, or the list).
+type listUnits struct {
+	names           []string
+	stopped         []string
+	listErr, refuse bool
+}
+
+func (u *listUnits) Start(context.Context, string, UnitSpec) error { return nil }
+func (u *listUnits) Stop(_ context.Context, name string) error {
+	if u.refuse {
+		return errors.New("access denied")
+	}
+	u.stopped = append(u.stopped, name)
+	return nil
+}
+func (u *listUnits) Active(context.Context, string) (bool, error) { return false, nil }
+func (u *listUnits) List(context.Context) ([]string, error) {
+	if u.listErr {
+		return nil, errors.New("no user manager")
+	}
+	return u.names, nil
+}
+func (u *listUnits) Cgroup(context.Context, string) string { return "" }
+
+// An uninstall stops the folder's device units of both kinds, system and user, and only
+// those (another install's prefix is left); a kind it can't list or stop is passed over.
+func TestStopUnitsOfBothKinds(t *testing.T) {
+	dir := "/var/lib/sb/android"
+	sum := sha256.Sum256([]byte(dir))
+	pre := unitPrefix + hex.EncodeToString(sum[:3]) + "-"
+	other := unitPrefix + "ffffff-tother00001"
+	sys := &listUnits{names: []string{pre + "tsys0000001", other}}
+	user := &listUnits{names: []string{pre + "tuser000001", pre + "tuser000002"}}
+	if n := stopUnitsOf(context.Background(), dir, sys, user); n != 3 {
+		t.Fatalf("stopped %d", n)
+	}
+	if len(sys.stopped) != 1 || sys.stopped[0] != pre+"tsys0000001" || len(user.stopped) != 2 {
+		t.Fatalf("system %v, user %v", sys.stopped, user.stopped)
+	}
+	refused, gone := &listUnits{names: []string{pre + "tsys0000001"}, refuse: true}, &listUnits{listErr: true}
+	if n := stopUnitsOf(context.Background(), dir, refused, gone, user); n != 2 {
+		t.Fatalf("with a kind refused and one unlisted: %d", n)
 	}
 }
