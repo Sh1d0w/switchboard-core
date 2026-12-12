@@ -15,8 +15,23 @@ of kind `android` beside its container. How to use it: [Android devices for agen
   device as a transient systemd unit, `sb-dev-<id>-<chat>`: the launcher (`swbctl device
   launch`) and the emulator under it. As root, the unit runs as the chats' user with no
   capabilities, a read-only system, private `/tmp`, only `/dev/kvm` and an empty network
-  namespace; otherwise Switchboard's user runs it in a user and network namespace of its own.
-  Memory is capped at 8 GB (no swap), CPU at 4 cores. A reboot leaves no device running.
+  namespace; otherwise Switchboard's user runs it in a user and network namespace of its own
+  (see below: that is all of its sandbox there).
+  Memory is capped at 8 GB (no swap), CPU at 4 cores, and a device isn't started where the
+  unit's control group shows the cap wasn't applied (a user manager without the memory
+  controller). A reboot leaves no device running.
+- **What an emulator that was broken out of could reach.** The emulator runs an agent's
+  apps, so the unit is drawn for the case that the guest gets out of it. On a root install
+  it would be the chats' user in the unit: no network, no capabilities, a read-only system,
+  its own device folder to write. Switchboard reaches into that folder (the launcher's
+  control and adb sockets, its last word, the console log) without following any link in it,
+  and takes a socket only if it is that user's own, so a link planted there can't make the
+  server connect the chat's adb, or its own calls, to another socket of the machine. **On an
+  install that doesn't run as root** the unit has the memory and CPU limits and the empty
+  network namespace, and nothing else: the emulator runs as Switchboard's own user, which
+  owns the server's data, so an emulator that was broken out of is that user (without a
+  network of its own). A root install is the one to use where agents test apps you
+  don't trust.
 - **Memory over time.** A booted device holds about 4.3 GB (3 GB of it the guest's RAM). Under
   continuous heavy use (instrumentation tests and random UI input without pause) the
   emulator's own host-side memory grows by 30 to 40 MB a minute, with or without anyone
