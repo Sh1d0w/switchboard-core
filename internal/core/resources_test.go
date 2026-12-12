@@ -643,3 +643,31 @@ func TestDockerSwitchedOffNotLive(t *testing.T) {
 		t.Fatalf("a stopped VM's reason changed: %+v", r) // (nothing to stop: it stays as it was)
 	}
 }
+
+// A chat whose project's Docker was turned off while its machine was away: the detach sent
+// when the machine is back names the switch as the reason too (not the user's own Stop).
+func TestDockerStillOffNamesTheSwitch(t *testing.T) {
+	e := newTestEngine(t)
+	got := make(chan map[string]string, 1)
+	m, _ := fakeMachine(t, e, "m1", func(cmd MachineCommand) (any, error) {
+		if cmd.Type == "resource" {
+			var c map[string]string
+			_ = json.Unmarshal(cmd.Payload, &c)
+			got <- c
+		}
+		return nil, nil
+	})
+	p := &store.Project{Name: "rp", Docker: "off"}
+	_ = e.st.CreateProject(p)
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", MachineID: m.ID}
+	_ = e.st.CreateThread(th)
+	e.dockerStillOff(m.ID, th.ID)
+	select {
+	case c := <-got:
+		if c["thread_id"] != th.ID || c["kind"] != KindDocker || c["action"] != "detach" || c["why"] != chatvm.WhySwitchedOff {
+			t.Fatalf("%v", c)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no detach was sent")
+	}
+}
