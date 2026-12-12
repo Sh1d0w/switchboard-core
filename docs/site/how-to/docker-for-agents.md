@@ -111,8 +111,9 @@ engine data is removed when its VM first starts.
 
 Docker for agents is **on** for every project by default. **Project settings → Docker &
 devices** has the switch. Off: the project's agents get no Docker; running chats lose it at
-once (their VMs stop, their disks are kept until the chats are done) and their instructions
-drop it at their next turn. On again: each chat gets it when its container next starts.
+once (their VMs stop with the reason "Docker for agents was turned off for this project",
+their disks are kept until the chats are done), each agent whose Docker ran is told, and their
+instructions drop it at their next turn. On again: each chat gets it when its container next starts.
 
 ## What the agent gets
 

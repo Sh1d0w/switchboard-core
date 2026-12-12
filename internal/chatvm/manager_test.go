@@ -641,3 +641,17 @@ func TestStopUnserved(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+// A chat attached again while its socket is still served (a new container's start before the
+// old one's end was seen) keeps the new socket: the old listener's close removed its file.
+func TestReattachKeepsTheSocket(t *testing.T) {
+	r := newRig(t, time.Hour)
+	sock := r.attach(t, "t1")
+	sock2 := r.attach(t, "t1")
+	if sock != sock2 {
+		t.Fatal(sock, sock2)
+	}
+	if code, body := ping(t, sock, "/_ping"); code != 200 {
+		t.Fatalf("after attaching again: %d %s", code, body)
+	}
+}

@@ -186,6 +186,9 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 		Action   string `json:"action"`
 		By       string `json:"by"`
 		On       bool   `json:"on"` // novm: Docker without a VM
+		// Why names a stop's own reason (chatvm.WhySwitchedOff: the project's switch was turned
+		// off; an unknown name is none: the reason by gives)
+		Why string `json:"why"`
 	}
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return err
@@ -212,9 +215,13 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 		if by != chatvm.ByUser && by != chatvm.ByChat && by != chatvm.ByAgent {
 			by = chatvm.ByUser
 		}
-		err = a.vms.Stop(ctx, p.ThreadID, by)
+		why := ""
+		if by == chatvm.ByUser {
+			why = chatvm.StopReasonOf(p.Why)
+		}
+		err = a.vms.StopWhy(ctx, p.ThreadID, by, why)
 	case "detach": // (its project turned Docker off: no socket until its next start)
-		a.vms.Detach(ctx, p.ThreadID, chatvm.ByUser)
+		a.vms.DetachWhy(ctx, p.ThreadID, chatvm.ByUser, chatvm.StopReasonOf(p.Why))
 	case "free":
 		err = a.vms.Free(p.ThreadID)
 	case "novm": // the owner's Docker without a VM (the compose tier where there's no KVM)

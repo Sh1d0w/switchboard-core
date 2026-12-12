@@ -1596,7 +1596,7 @@ func (e *Engine) dockerOff(p *store.Project) {
 		if machine != store.LocalMachine {
 			remote[machine] = append(remote[machine], id)
 		} else if e.vms != nil {
-			e.vms.Detach(ctx, id, ByUser)
+			e.vms.DetachWhy(ctx, id, ByUser, chatvm.SwitchedOffReason)
 			off.detached.Store(id, true)
 		}
 	}
@@ -1605,7 +1605,7 @@ func (e *Engine) dockerOff(p *store.Project) {
 			remote[r.MachineID] = nil
 		}
 	}
-	if _, err := e.stopAll(ctx, p.ID, store.LocalMachine, KindDocker, offNote, "", off.tell); err != nil { // (chats not running: their VMs too)
+	if _, err := e.stopAll(ctx, p.ID, store.LocalMachine, KindDocker, offNote, chatvm.WhySwitchedOff, off.tell); err != nil { // (chats not running: their VMs too)
 		log.Printf("project %s: stopping its Docker: %v", p.ID, err)
 	}
 	var wg sync.WaitGroup
@@ -1614,13 +1614,13 @@ func (e *Engine) dockerOff(p *store.Project) {
 		go func() {
 			defer wg.Done()
 			for _, id := range ids {
-				if err := e.command(ctx, machine, "resource", map[string]string{"thread_id": id, "kind": KindDocker, "action": "detach"}); err != nil {
+				if err := e.command(ctx, machine, "resource", map[string]string{"thread_id": id, "kind": KindDocker, "action": "detach", "why": chatvm.WhySwitchedOff}); err != nil {
 					log.Printf("chat %s: turning its Docker off: %v", id, err)
 					return // (its other chats would wait the same; the machine's next reconnect detaches them)
 				}
 				off.detached.Store(id, true)
 			}
-			if _, err := e.stopAll(ctx, p.ID, machine, KindDocker, offNote, "", off.tell); err != nil {
+			if _, err := e.stopAll(ctx, p.ID, machine, KindDocker, offNote, chatvm.WhySwitchedOff, off.tell); err != nil {
 				log.Printf("project %s: stopping its Docker on %s: %v", p.ID, machine, err)
 			}
 		}()

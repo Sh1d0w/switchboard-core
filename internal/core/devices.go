@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
+	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -900,7 +901,7 @@ func (e *Engine) localStop(ctx context.Context, thread, kind, by, why string) er
 	if e.vms == nil {
 		return nil
 	}
-	return e.vms.Stop(ctx, thread, by)
+	return e.vms.StopWhy(ctx, thread, by, chatvm.StopReasonOf(why))
 }
 
 func (e *Engine) localFree(thread, kind string) error {

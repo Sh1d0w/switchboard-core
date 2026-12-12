@@ -2,6 +2,7 @@ package chatvm
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -174,6 +175,7 @@ type vm struct {
 	boot                  chan struct{}      // closed when a start in progress ends
 	cancelStart           context.CancelFunc // ends the start in progress (a Stop while it prepares)
 	stopBy                string             // who stopped the start in progress
+	stopWhy               string             // and why, when told ("": the reason stopBy gives)
 	bootErr               error
 	startFailed           time.Time // when its last start failed (a crash after a start isn't one)
 }
@@ -423,6 +425,14 @@ func (m *Manager) Attach(thread, project, sockDir, work string, owner Owner) err
 		return ErrRootChat
 	}
 	path := filepath.Join(sockDir, "docker.sock")
+	// (a socket still served goes first: its listener's close removes its file, which would
+	// otherwise be the new one's)
+	m.mu.Lock()
+	if v := m.vms[thread]; v != nil && v.ln != nil {
+		v.ln.Close()
+		v.ln = nil
+	}
+	m.mu.Unlock()
 	_ = os.Remove(path)
 	ln, err := net.Listen("unix", path)
 	if err != nil {
@@ -465,6 +475,12 @@ func (m *Manager) Release(thread string) {
 // Detach stops serving a chat's socket and stops its VM (the chat stopped; its disk is
 // kept).
 func (m *Manager) Detach(ctx context.Context, thread, by string) {
+	m.DetachWhy(ctx, thread, by, "")
+}
+
+// DetachWhy is Detach with the reason told ("": the one by gives): the project turned its
+// Docker off (SwitchedOffReason).
+func (m *Manager) DetachWhy(ctx context.Context, thread, by, why string) {
 	m.mu.Lock()
 	v := m.vms[thread]
 	if v != nil && v.ln != nil {
@@ -473,8 +489,25 @@ func (m *Manager) Detach(ctx context.Context, thread, by string) {
 	}
 	m.mu.Unlock()
 	if v != nil {
-		_ = m.Stop(ctx, thread, by)
+		_ = m.StopWhy(ctx, thread, by, why)
 	}
+}
+
+// SwitchedOffReason is why a chat's Docker stopped when its project's Docker for agents switch
+// was turned off (by: user, as the switch is the user's; the reason tells it from the user's
+// own Stop, "you stopped it").
+const SwitchedOffReason = "Docker for agents was turned off for this project"
+
+// WhySwitchedOff is SwitchedOffReason's name in a machine's "resource" command (`why`): a
+// machine takes the reason's name, never its words, from the control plane.
+const WhySwitchedOff = "switch_off"
+
+// StopReasonOf is the reason a named why stands for ("": none, the one `by` gives).
+func StopReasonOf(why string) string {
+	if why == WhySwitchedOff {
+		return SwitchedOffReason
+	}
+	return ""
 }
 
 // Unserve stops serving a chat's socket, at once (its container went by itself);
@@ -491,7 +524,7 @@ func (m *Manager) Unserve(thread string) {
 
 // StopUnserved: see Unserve.
 func (m *Manager) StopUnserved(ctx context.Context, thread, by string) error {
-	return m.stop(ctx, thread, by, func(v *vm) bool { return v.ln == nil })
+	return m.stop(ctx, thread, by, "", func(v *vm) bool { return v.ln == nil })
 }
 
 func (m *Manager) accept(v *vm, ln net.Listener) {
@@ -816,19 +849,19 @@ func (m *Manager) ensure(ctx context.Context, v *vm) error {
 		// (the start goes on if the call that asked for it gives up: the next one finds it;
 		// a Stop ends it)
 		sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		v.boot, v.bootErr, v.cancelStart, v.stopBy = make(chan struct{}), nil, cancel, ""
+		v.boot, v.bootErr, v.cancelStart, v.stopBy, v.stopWhy = make(chan struct{}), nil, cancel, "", ""
 		ch := v.boot
 		m.mu.Unlock()
 		go func() {
 			err := m.start(sctx, v)
 			cancel()
 			m.mu.Lock()
-			by := v.stopBy
+			by, why := v.stopBy, v.stopWhy
 			v.boot, v.bootErr, v.cancelStart = nil, err, nil
 			switch {
 			case err != nil && by != "": // stopped while it started: stopped, not failed
 				v.bootErr = errors.New("Docker was stopped while it started")
-				v.state, v.by, v.reason, v.progress, v.ended = Stopped, by, stopReason(by, m.cfg.IdleAfter), nil, time.Now()
+				v.state, v.by, v.reason, v.progress, v.ended = Stopped, by, cmp.Or(why, stopReason(by, m.cfg.IdleAfter)), nil, time.Now()
 			case err != nil:
 				v.state, v.reason, v.by, v.progress, v.ended = Failed, err.Error(), ByError, nil, time.Now()
 				v.startFailed = v.ended
@@ -1190,12 +1223,17 @@ func (m *Manager) guestStats(v *vm) (GuestStats, error) {
 
 // Stop stops a chat's VM (its disk is kept): the guest powers off, then the unit goes.
 func (m *Manager) Stop(ctx context.Context, thread, by string) error {
-	return m.stop(ctx, thread, by, nil)
+	return m.stop(ctx, thread, by, "", nil)
+}
+
+// StopWhy is Stop with the reason told ("": the one by gives).
+func (m *Manager) StopWhy(ctx context.Context, thread, by, why string) error {
+	return m.stop(ctx, thread, by, why, nil)
 }
 
 // stop is Stop; with only, it stops the VM only if only still holds once nothing else can
 // change it (the idle rule: a call that came since the tick's look keeps it).
-func (m *Manager) stop(ctx context.Context, thread, by string, only func(*vm) bool) error {
+func (m *Manager) stop(ctx context.Context, thread, by, why string, only func(*vm) bool) error {
 	m.mu.Lock()
 	v := m.vms[thread]
 	if v == nil || v.state == Stopped || v.state == Failed && v.boot == nil {
@@ -1208,7 +1246,7 @@ func (m *Manager) stop(ctx context.Context, thread, by string, only func(*vm) bo
 	}
 	if boot := v.boot; boot != nil {
 		if v.cancelStart != nil { // a start in progress ends now (the shared image build goes on)
-			v.stopBy = by
+			v.stopBy, v.stopWhy = by, why
 			v.cancelStart()
 		}
 		m.mu.Unlock()
@@ -1248,7 +1286,7 @@ func (m *Manager) stop(ctx context.Context, thread, by string, only func(*vm) bo
 	m.measureDisk(v)
 	m.mu.Lock()
 	v.state, v.by, v.ended, v.stats, v.cgroup, v.progress = Stopped, by, time.Now(), GuestStats{}, "", nil
-	v.reason = stopReason(by, m.cfg.IdleAfter)
+	v.reason = cmp.Or(why, stopReason(by, m.cfg.IdleAfter))
 	m.mu.Unlock()
 	m.changed(v)
 	if m.cfg.Note != nil && by != ByAgent && by != ByChat && by != ByMachine {
@@ -1492,7 +1530,7 @@ func (m *Manager) tickOne(ctx context.Context, v *vm) {
 	idle, by := m.idleLocked(v)
 	m.mu.Unlock()
 	if idle {
-		_ = m.stop(ctx, v.thread, by, func(v *vm) bool { ok, _ := m.idleLocked(v); return ok && v.state == Running })
+		_ = m.stop(ctx, v.thread, by, "", func(v *vm) bool { ok, _ := m.idleLocked(v); return ok && v.state == Running })
 		return
 	}
 	m.changed(v)

@@ -322,6 +322,10 @@ func TestDockerSwitchedOff(t *testing.T) {
 	if v, _ := e.dockerChats.Load(th.ID); v != false {
 		t.Fatal("not recorded")
 	}
+	// (the row says why, in the switch's own words: not the user's Stop)
+	if r.By != ByUser || r.Reason != chatvm.SwitchedOffReason {
+		t.Fatalf("stopped by the switch: %+v", r)
+	}
 	// its agent is told once (its detach stopped the VM, before the stop-all)
 	ms, _ := e.st.TakeMail(th.ID, 10, true)
 	if len(ms) != 1 || !strings.Contains(ms[0].Body, "Docker for agents was turned off") {
@@ -616,5 +620,26 @@ func TestDockerSwitchedOffNote(t *testing.T) {
 	mail, _ := e.st.TakeMail(th.ID, 10, false)
 	if len(mail) != 1 || !strings.Contains(mail[0].Body, "Docker for agents was turned off") || strings.Contains(mail[0].Body, "Start it again") {
 		t.Fatalf("agent told: %+v", mail)
+	}
+}
+
+// A chat that isn't live when its project's Docker is turned off: the stop-all stops its VM
+// for the switch too, and a later Stop of the user's own says "you stopped it".
+func TestDockerSwitchedOffNotLive(t *testing.T) {
+	e := newTestEngine(t)
+	fakeVMs(t, e)
+	th := resChat(t, e)
+	p, _ := e.st.Project(th.ProjectID)
+	p.Docker = "off"
+	e.dockerOff(p)
+	r, ok := oneRes(t, e, th.ID)
+	if !ok || r.State != ResStopped || r.By != ByUser || r.Reason != chatvm.SwitchedOffReason {
+		t.Fatalf("%v %+v", ok, r)
+	}
+	if err := e.StopResource(context.Background(), th.ID, KindDocker, ByUser); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := oneRes(t, e, th.ID); r.Reason != chatvm.SwitchedOffReason {
+		t.Fatalf("a stopped VM's reason changed: %+v", r) // (nothing to stop: it stays as it was)
 	}
 }
