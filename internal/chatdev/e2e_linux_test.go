@@ -114,14 +114,14 @@ func TestE2E(t *testing.T) {
 	start(chatdev.StartOpts{})
 
 	// adb from the chat side: devices, install, the network tests
-	out := chat("adb devices; adb shell getprop ro.build.version.sdk")
+	out := chat("adb devices; for i in $(seq 1 20); do adb devices | grep -q 'emulator-5554	device' && break; sleep 0.5; done; echo waited $i; adb devices; adb shell getprop ro.build.version.sdk")
 	if !strings.Contains(out, "emulator-5554\tdevice") {
 		t.Fatal("no emulator-5554 in adb devices")
 	}
 	apks := os.Getenv("SB_ANDROID_E2E_APKS")
 	if apks != "" {
 		for end := time.Now().Add(60 * time.Second); time.Now().Before(end); time.Sleep(2 * time.Second) {
-			if strings.Contains(chat(`adb shell cmd wifi status | head -1`), "connected to") {
+			if strings.Contains(chat(`adb shell cmd wifi status`), "connected to") {
 				break
 			}
 		}
@@ -129,7 +129,7 @@ func TestE2E(t *testing.T) {
 		if !strings.Contains(out, "OK (5 tests)") {
 			t.Error("the instrumentation tests (network by name, refused hosts) didn't pass")
 		}
-		out = chat("adb reverse tcp:8099 tcp:8099 && (printf 'HTTP/1.0 200 OK\\r\\n\\r\\nfrom the chat' | timeout 20 nc -l -p 8099 -q 1 >/dev/null & sleep 1; adb shell 'echo -e \"GET / HTTP/1.0\\r\\n\\r\\n\" | nc -w 5 127.0.0.1 8099'); adb reverse --remove-all")
+		out = chat("adb reverse tcp:8099 tcp:8099 && (timeout 20 python3 -c 'import socket;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind((\"127.0.0.1\",8099));s.listen(1);c,_=s.accept();print(\"chat side: a connection\",flush=True);c.recv(4096);c.sendall(b\"HTTP/1.0 200 OK\\r\\n\\r\\nfrom the chat\");c.close()' & sleep 1; adb reverse --list; adb shell '(printf \"GET / HTTP/1.0\\r\\n\\r\\n\"; sleep 3) | toybox nc -w 5 127.0.0.1 8099; echo rc=$?'); adb reverse --remove-all")
 		if !strings.Contains(out, "from the chat") {
 			t.Error("adb reverse: the device didn't reach the chat's port")
 		}
@@ -169,7 +169,24 @@ func TestE2E(t *testing.T) {
 	logf("frame %v", img.Bounds())
 	_ = os.WriteFile(filepath.Join(dir, "frame.jpg"), first, 0o644)
 
-	// the agent stops it: the disk is kept, the app is there at the next start
+	// the agent stops it: the disk is kept, the app is there at the next start. An adb server
+	// the chat started before keeps running through it (as in a real container) and must
+	// see the device again without the agent's help.
+	flag := t.TempDir()
+	_ = os.Chmod(flag, 0o777)
+	long := exec.Command(os.Getenv("SB_ANDROID_E2E_CHAT"), "bash", "-c", `adb devices; touch `+flag+`/up; while [ ! -e `+flag+`/again ]; do sleep 0.5; done
+for i in $(seq 1 60); do adb devices | grep -q 'emulator-5554	device' && break; sleep 0.5; done; echo "seen after $i"; adb devices; adb shell getprop sys.boot_completed`)
+	long.Env = append(os.Environ(), "SOCK="+filepath.Join(sock, "adb.sock"))
+	var longOut bytes.Buffer
+	long.Stdout, long.Stderr = &longOut, &longOut
+	if err := long.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(flag, "up")); err == nil {
+			break
+		}
+	}
 	if err := m.Stop(ctx, th, chatdev.ByAgent); err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +194,12 @@ func TestE2E(t *testing.T) {
 	logf("stopped; unit %s", unitState(unit))
 	if apks != "" {
 		start(chatdev.StartOpts{})
+		_ = os.WriteFile(filepath.Join(flag, "again"), nil, 0o644)
+		_ = long.Wait()
+		logf("the chat's long-lived adb server:\n%s", longOut.String())
+		if !strings.Contains(longOut.String(), "emulator-5554\tdevice") {
+			t.Error("a running adb server didn't see the device after its restart")
+		}
 		if !strings.Contains(chat("adb shell pm list packages com.example.sbspike"), "package:com.example.sbspike") {
 			t.Error("the app didn't survive a stop and start")
 		}

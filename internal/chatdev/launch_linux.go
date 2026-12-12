@@ -187,11 +187,15 @@ func (l *launcher) main() error {
 		}
 		return l.fail(bootFailure(err, l.consoleTail()), err)
 	}
-	l.set(func(s *launchState) { s.State, s.Booted, s.BootMs = "running", true, time.Since(boot).Milliseconds() })
 	if l.spec.Mode == "base" {
+		l.set(func(s *launchState) { s.State, s.Booted, s.BootMs = "running", true, time.Since(boot).Milliseconds() })
 		return l.makeBase()
 	}
-	go l.joinWiFi(context.Background())
+	// Wi-Fi before "running": the emulator's adb port takes one connection at a time (a new
+	// one drops the last), so the launcher's own adb use must end before the chat's starts,
+	// and the agent's first command then has the network.
+	l.joinWiFi(context.Background())
+	l.set(func(s *launchState) { s.State, s.Booted, s.BootMs = "running", true, time.Since(boot).Milliseconds() })
 	return l.serve()
 }
 
@@ -500,21 +504,31 @@ func (l *launcher) requestStop(by, reason string) {
 }
 
 // joinWiFi: a thin copy joins its base's Wi-Fi by itself (the base connected it once);
-// should it not within 20 s, it's asked to.
+// should it not within about 10 s, it's asked to; after about 30 s the device is offered
+// without it (the agent's network tests then say so).
 func (l *launcher) joinWiFi(ctx context.Context) {
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 30; i++ {
+		select {
+		case <-l.exited:
+			return
+		default:
+		}
+		if r, ok := l.stopRequested(); ok { // (put back: serve acts on it)
+			l.stopReq <- r
+			return
+		}
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		out, err := adbShell(cctx, adbAddr, "cmd wifi status")
 		cancel()
 		if err == nil && strings.Contains(out, "connected to") {
 			return
 		}
-		if i >= 10 && i%3 == 1 {
+		if i == 10 || i == 20 {
 			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			_, _ = adbShell(cctx, adbAddr, "cmd wifi connect-network AndroidWifi open")
 			cancel()
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(time.Second)
 	}
 }
 
