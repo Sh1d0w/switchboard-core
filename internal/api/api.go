@@ -1511,7 +1511,7 @@ func (a *API) patchProject(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	permission, advisor, agentModel := p.Permission, p.Advisor, p.DefaultAgentModel
+	permission, advisor, agentModel, docker := p.Permission, p.Advisor, p.DefaultAgentModel, p.Docker
 	before := p.Repos
 	if err := req.apply(p, a.st); err != nil {
 		return err
@@ -1527,6 +1527,9 @@ func (a *API) patchProject(w http.ResponseWriter, r *http.Request) error {
 	}
 	a.e.Emit(p.ID, "", "project", p, false)
 	a.e.ProjectUpdated(p)
+	if p.Docker != docker {
+		a.e.DockerSwitched(p)
+	}
 	// running chats switch modes, or learn of their advisor (its tool and instructions), after
 	// their current turn
 	if p.Permission != permission || p.Advisor != advisor {

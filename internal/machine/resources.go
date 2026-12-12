@@ -156,8 +156,9 @@ func (a *Agent) sendResources(ctx context.Context) error {
 	return err
 }
 
-// resource runs the control plane's "resource" command: stop, free or forget a chat's
-// Docker, or prepare, set up again, or remove the VM image.
+// resource runs the control plane's "resource" command: stop, free, forget or detach (no
+// Docker until its next start) a chat's Docker, or prepare, set up again, or remove the VM
+// image.
 func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 	var p struct {
 		ThreadID string `json:"thread_id"`
@@ -175,7 +176,7 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 		return errors.New("Docker for agents isn't running on this machine")
 	}
 	switch p.Action {
-	case "stop", "free", "forget":
+	case "stop", "free", "forget", "detach":
 		if !validID(p.ThreadID) {
 			return errors.New("bad chat id")
 		}
@@ -188,6 +189,8 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 			by = chatvm.ByUser
 		}
 		err = a.vms.Stop(ctx, p.ThreadID, by)
+	case "detach": // (its project turned Docker off: no socket until its next start)
+		a.vms.Detach(ctx, p.ThreadID, chatvm.ByUser)
 	case "free":
 		err = a.vms.Free(p.ThreadID)
 	case "forget":

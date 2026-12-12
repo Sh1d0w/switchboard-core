@@ -389,6 +389,11 @@ type MachineView struct {
 	// Outdated: it runs another build and was told to update itself; with self_update false
 	// (another CPU) it can't: "outdated: update it by hand" (absent while it fits)
 	Outdated *MachineOutdated `json:"outdated,omitempty"`
+	// Capability: what it can run beside its chats (resources.go; an older machine: docker
+	// tier none, "update it"). Its presence is how apps know the server has chat resources.
+	Capability Capability `json:"capability"`
+	// Resources: the totals of what runs and is kept there (resources.go)
+	Resources ResTotals `json:"resources"`
 }
 
 // ensureLocalMachine makes this computer a member of the pool (New calls it), so it can be
@@ -410,8 +415,11 @@ func (e *Engine) Machines() ([]MachineView, error) {
 		if m.ID == store.LocalMachine {
 			m.Info.TailscaleVersion = e.localTailscaleVersion() // read here: it never says hello
 		}
+		id := m.ID
+		rs := e.resourcesOf(func(r Resource) bool { return r.MachineID == id })
 		out = append(out, MachineView{Machine: m, Online: e.machineOnline(m.ID), Running: e.machineLoad(m.ID),
-			Removing: e.st.Setting("remove_machine:"+m.ID) == "1", Disk: e.machineDisk(m.ID), Outdated: e.conn(m.ID).outdatedState()})
+			Removing: e.st.Setting("remove_machine:"+m.ID) == "1", Disk: e.machineDisk(m.ID), Outdated: e.conn(m.ID).outdatedState(),
+			Capability: e.capabilityOf(m.ID), Resources: Totals(rs, e.sharedOf(m.ID))})
 	}
 	return out, nil
 }

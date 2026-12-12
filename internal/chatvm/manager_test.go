@@ -46,14 +46,8 @@ func newRig(t *testing.T, idle time.Duration) *rig {
 		t.Fatal(err)
 	}
 	r.m = m
-	img := filepath.Join(r.dir, "vm", "images", chatvm.ImageID)
-	if err := os.MkdirAll(filepath.Join(img, "client"), 0o755); err != nil {
+	if err := chatvmtest.Image(filepath.Join(r.dir, "vm")); err != nil {
 		t.Fatal(err)
-	}
-	for _, f := range []string{"vmlinuz", "initrd.img", "root.img", "client/docker", ".complete"} {
-		if err := os.WriteFile(filepath.Join(img, f), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
 	}
 	return r
 }

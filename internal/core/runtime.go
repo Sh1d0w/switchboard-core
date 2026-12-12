@@ -623,6 +623,8 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 			return nil, err
 		}
 	}
+	docker := dockerOn(p) && !leanChat(t) && !isConsult(t) // (the machine checks what it can run)
+	e.dockerChats.Store(t.ID, docker)                      // (before its config: the preamble says so)
 	files, err := e.agentFiles(p, t)
 	if err != nil {
 		return nil, err
@@ -634,7 +636,7 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 	if lean {
 		spec.Image.Bootstrap, spec.Lean = "", true
 	}
-	spec.Docker = dockerOn(p) && !lean && !isConsult(t) // (the machine checks what it can run)
+	spec.Docker = docker
 	secs, _ := e.st.Secrets(p.ID)
 	if !lean { // (first: the project's own variables override them)
 		spec.Env = append(spec.Env, cacheEnv()...)

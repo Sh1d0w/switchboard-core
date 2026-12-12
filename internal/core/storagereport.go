@@ -33,6 +33,10 @@ type StorageReport struct {
 	Chats         []StorageChat     `json:"chats"`
 	Other         []StorageOther    `json:"other"`
 	ForeignImages []StorageForeign  `json:"foreign_images"`
+	// Resources (additive): Docker for agents' disks here, from the resource lists
+	// (resources.go): each chat's (clean-up kind resource_disk) and the VM image
+	// (resource_shared)
+	Resources []StorageResource `json:"resources"`
 }
 
 type StorageTotals struct {
@@ -42,6 +46,7 @@ type StorageTotals struct {
 	Chats       int64 `json:"chats"`
 	Other       int64 `json:"other"`
 	Reclaimable int64 `json:"reclaimable"`
+	Resources   int64 `json:"resources"` // (additive: also in none of the others)
 }
 
 // CleanOption is whether an item's clean-up is offered: what it means (note), or why not.
@@ -144,7 +149,12 @@ func (e *Engine) MachineStorage(ctx context.Context, id string, refresh bool) (*
 	if err != nil {
 		return nil, err
 	}
-	return e.storageReport(id, s), nil
+	rep := e.storageReport(id, s)
+	rep.Resources = e.storageResources(id)
+	for _, r := range rep.Resources {
+		rep.Totals.Resources += r.Size
+	}
+	return rep, nil
 }
 
 func (e *Engine) storageScan(ctx context.Context, id string) (*StorageScan, error) {
@@ -523,6 +533,8 @@ func (e *Engine) CleanStorage(ctx context.Context, mid, kind, id string) (*Clean
 	switch kind {
 	case "tidy", "build_cache": // (need no report: they work when a scan is slow or failing)
 		return e.runClean(ctx, mid, kind, id)
+	case "resource_disk", "resource_shared": // (resources.go: from the lists, not the scan)
+		return e.cleanResource(ctx, mid, kind, id)
 	case "image", "project", "project_cache", "chat_cache":
 	default:
 		return nil, fmt.Errorf("unknown clean-up %q", kind)

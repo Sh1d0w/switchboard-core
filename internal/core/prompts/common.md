@@ -35,6 +35,7 @@ The user reads this chat between other things: make every message worth reading.
 
 {{WORKSPACE}}
 - Network: {{NETWORK}}
+{{DOCKER}}
 {{VISION}}
 
 ## Switchboard tools (prefixed `switchboard_`)

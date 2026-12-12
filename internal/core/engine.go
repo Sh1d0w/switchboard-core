@@ -43,6 +43,7 @@ type Engine struct {
 	// what each machine reported of its chats' resources, prepFails the preparations that
 	// failed in a row per machine (a notice at three)
 	vms         *chatvm.Manager
+	dockerChats sync.Map // whether each chat's container started with Docker for agents (chatSpec)
 	res         resBook
 	prepFails   sync.Map
 	reconcileMu sync.Mutex // one reconcileRuns pass at a time (automations.go)

@@ -63,10 +63,20 @@ func ResourceID(thread, kind string) string { return thread + "/" + kind }
 
 // startVMs makes the manager of this server's own chats' VMs (Run starts it).
 func (e *Engine) startVMs() {
-	exe, err := os.Executable()
+	cfg, err := e.vmConfig()
+	if err == nil {
+		e.vms, err = chatvm.New(cfg)
+	}
 	if err != nil {
 		log.Printf("docker for agents: %v", err)
-		return
+	}
+}
+
+// vmConfig is the manager's configuration: this server's chats, their egress, the events.
+func (e *Engine) vmConfig() (chatvm.Config, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return chatvm.Config{}, err
 	}
 	cfg := chatvm.Config{
 		Dir: filepath.Join(e.cfg.DataDir, "vm"), Program: exe, Machine: e.localMachineName(),
@@ -87,12 +97,7 @@ func (e *Engine) startVMs() {
 		cfg.User, cfg.Group = ChatUserName, ChatUserName
 		cfg.SubUID, cfg.SubGID = chatvm.EnsureSubIDs(ChatUserName)
 	}
-	m, err := chatvm.New(cfg)
-	if err != nil {
-		log.Printf("docker for agents: %v", err)
-		return
-	}
-	e.vms = m
+	return cfg, nil
 }
 
 func (e *Engine) localMachineName() string {
@@ -1001,4 +1006,132 @@ func (e *Engine) freeChatResources(thread string) {
 			log.Printf("chat %s: freeing its %s: %v", thread, r.Kind, err)
 		}
 	}
+}
+
+// ---------- the storage view ----------
+
+// StorageResource is a resource's disk, or a shared item, in a machine's storage report.
+type StorageResource struct {
+	ID       string      `json:"id"`        // resource_disk: <chat>/<kind>; resource_shared: the item's id
+	Clean    string      `json:"clean"`     // its clean-up kind: resource_disk | resource_shared
+	Kind     string      `json:"kind"`      // docker | docker-image
+	ThreadID string      `json:"thread_id"` // (resource_disk)
+	Title    string      `json:"title"`
+	Project  string      `json:"project"`
+	State    string      `json:"state"` // a chat's: running | stopped | done | archived | unknown; an item's: ready | preparing
+	Size     int64       `json:"size"`
+	Option   CleanOption `json:"clean_option"`
+}
+
+func (e *Engine) storageResources(mid string) []StorageResource {
+	out := []StorageResource{}
+	for _, r := range e.resourcesOf(func(r Resource) bool { return r.MachineID == mid }) {
+		it := StorageResource{ID: r.ID, Clean: "resource_disk", Kind: r.Kind, ThreadID: r.ThreadID, Project: r.ProjectID, Size: r.Disk.Own, State: "unknown"}
+		if t, err := e.st.Thread(r.ThreadID); err == nil {
+			it.Title, it.State = t.Title, "stopped"
+			switch {
+			case t.DoneBy != "":
+				it.State = "done"
+			case t.Archived:
+				it.State = "archived"
+			}
+		}
+		if r.State != ResStopped && r.State != ResFailed {
+			it.State, it.Option = "running", cleanNo("its Docker runs: stop it first")
+		} else {
+			it.Option = cleanOK("Free? Its images, containers and volumes go")
+		}
+		out = append(out, it)
+	}
+	for _, s := range e.sharedOf(mid) {
+		it := StorageResource{ID: s.ID, Clean: "resource_shared", Kind: s.Kind, Title: "Docker for agents' VM image", State: s.State, Size: s.Disk}
+		if s.UsedBy > 0 || s.State == "preparing" {
+			it.Option = cleanNo("a chat's Docker runs from it")
+		} else {
+			it.Option = cleanOK("Remove? Built again on next use (minutes)")
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+// cleanResource is the storage view's clean-up of a resource's disk or a shared item.
+func (e *Engine) cleanResource(ctx context.Context, mid, kind, id string) (*CleanResult, error) {
+	for _, it := range e.storageResources(mid) {
+		if it.Clean != kind || it.ID != id {
+			continue
+		}
+		if !it.Option.ok() {
+			return nil, &CleanRefused{it.Option.refusal()}
+		}
+		var err error
+		if kind == "resource_disk" {
+			thread, rkind, _ := strings.Cut(id, "/")
+			err = e.FreeResource(ctx, thread, rkind)
+		} else {
+			err = e.RemoveShared(mid, id)
+		}
+		if errors.Is(err, ErrResourceRunning) {
+			return nil, &CleanRefused{"it runs: stop it first"}
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &CleanResult{Freed: it.Size, Done: "freed " + HumanBytes(it.Size)}, nil
+	}
+	return nil, &CleanRefused{"it isn't on this machine any more"}
+}
+
+// dockerPreamble is the agent's line about Docker for agents ("" when it has none: its
+// project has it off, or its container started without it and hasn't started again).
+func (e *Engine) dockerPreamble(p *store.Project, t *store.Thread) string {
+	if !dockerOn(p) || leanChat(t) || isConsult(t) {
+		return ""
+	}
+	if v, ok := e.dockerChats.Load(t.ID); ok && !v.(bool) {
+		return ""
+	}
+	return "- Docker: `docker`, `docker compose` and `docker buildx` work, in a small VM of your own (started by your first " +
+		"docker command: seconds, or a few minutes the first time on a machine; stopped after 10 minutes unused, its images and volumes kept). " +
+		"`/work` is shared with it at the same path, so `-v /work/...` binds work. Its containers reach the network only as you do " +
+		"(the proxy is set in them). Ports they publish aren't forwarded to your shell yet: reach a service from the VM " +
+		"(`docker exec`, or `docker run --network container:<name> ...`).\n"
+}
+
+// DockerSwitched follows a project's Docker for agents switch. Off: its chats' sockets go and
+// their VMs stop (disks kept until the chats are done), and the agents' instructions lose the
+// line at their next turn. On: each chat gets it at its container's next start.
+func (e *Engine) DockerSwitched(p *store.Project) {
+	if !dockerOn(p) {
+		e.goBG(func() { e.dockerOff(p) })
+	}
+}
+
+func (e *Engine) dockerOff(p *store.Project) {
+	ctx, cancel := context.WithTimeout(e.bgCtx, time.Minute)
+	defer cancel()
+	e.mu.Lock()
+	live := map[string]string{} // chat -> machine
+	for id, rt := range e.rts {
+		live[id] = rt.machine
+	}
+	e.mu.Unlock()
+	for id, machine := range live {
+		t, err := e.st.Thread(id)
+		if err != nil || t.ProjectID != p.ID {
+			continue
+		}
+		e.dockerChats.Store(id, false)
+		if machine == store.LocalMachine {
+			if e.vms != nil {
+				e.vms.Detach(ctx, id, ByUser)
+			}
+		} else if err := e.command(ctx, machine, "resource", map[string]string{"thread_id": id, "kind": KindDocker, "action": "detach"}); err != nil {
+			log.Printf("chat %s: turning its Docker off: %v", id, err)
+		}
+	}
+	if _, err := e.StopAllResources(ctx, p.ID, ""); err != nil { // (chats not running: their VMs too)
+		log.Printf("project %s: stopping its Docker: %v", p.ID, err)
+	}
+	e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID })
 }

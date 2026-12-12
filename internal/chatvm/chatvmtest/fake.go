@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -156,4 +157,19 @@ func (f *VMs) serve(g *guest, c net.Conn) {
 		}
 		fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
 	}
+}
+
+// Image puts a stand-in for the built guest image in a manager's directory (Config.Dir), so
+// a test's first Docker call boots at once instead of building it.
+func Image(dir string) error {
+	img := filepath.Join(dir, "images", chatvm.ImageID)
+	if err := os.MkdirAll(filepath.Join(img, "client"), 0o755); err != nil {
+		return err
+	}
+	for _, f := range []string{"vmlinuz", "initrd.img", "root.img", "client/docker", ".complete"} {
+		if err := os.WriteFile(filepath.Join(img, f), []byte("x"), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
