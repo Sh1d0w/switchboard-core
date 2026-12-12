@@ -237,15 +237,28 @@ func (e *Engine) serveBundle(w http.ResponseWriter, r *http.Request, p *store.Pr
 			return
 		}
 	}
-	f, err := os.Open(filepath.Join(out, "x.bundle"))
+	f, err := OpenRegular(filepath.Join(out, "x.bundle"))
 	if err != nil { // nothing new after all
 		w.WriteHeader(http.StatusOK)
 		return
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() {
-		_, _ = io.Copy(w, f)
+	_, _ = io.Copy(w, f)
+}
+
+// OpenRegular opens a file a git container wrote into a directory handed to it (a bundle),
+// only when it is a regular file: a link put there instead is never followed (the directory
+// is the container's user's, and this process may be root).
+func OpenRegular(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
 	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return f, nil
 }
 
 // The container scripts. A hostile repository config can't make git run anything or reach

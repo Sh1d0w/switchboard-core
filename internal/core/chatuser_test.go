@@ -440,3 +440,28 @@ func TestEnsureChatUserTriesAgain(t *testing.T) {
 		t.Errorf("useradd %s: no group of its own", lines[0])
 	}
 }
+
+// A bundle is opened only when it is a regular file: a link in its place is not followed.
+func TestOpenRegular(t *testing.T) {
+	dir := t.TempDir()
+	secret, bundle, link := filepath.Join(dir, "secret"), filepath.Join(dir, "x.bundle"), filepath.Join(dir, "link.bundle")
+	for _, p := range []string{secret, bundle} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(secret, link); err != nil {
+		t.Fatal(err)
+	}
+	f, err := OpenRegular(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	for _, p := range []string{link, dir, filepath.Join(dir, "none")} {
+		if f, err := OpenRegular(p); err == nil {
+			f.Close()
+			t.Errorf("%s was opened", p)
+		}
+	}
+}
