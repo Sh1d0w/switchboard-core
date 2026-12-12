@@ -128,8 +128,8 @@ API: `PATCH /api/v1/models/{id}` with `price_in`, `price_cached`, `price_out` an
 
 ## Switch a chat's model
 
-Click the model chip in the chat header (on the desktop, or press **Ctrl+K**, or open the header's
-**•••** menu → **Model & effort…**) and pick another model. The chip shows the model and, for a
+Click the model chip in the chat header, press **Ctrl+K** on the desktop, or open the header's
+**•••** menu (Android: **•••** sheet) → **Model & effort…**, and pick another model. The chip shows the model and, for a
 model with effort levels, the level in effect; the picker sets both (see
 [Reasoning effort](agent-model.md#reasoning-effort)).
 
