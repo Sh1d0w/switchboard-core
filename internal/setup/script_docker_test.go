@@ -68,8 +68,8 @@ func TestScriptDockerMovesToCE(t *testing.T) {
 	}
 	// the old daemon stopped before its package goes, the new one started after
 	sys := h.sb.Log("systemctl")
-	stop, restart := strings.Index(sys, "stop docker.socket docker.service"), strings.Index(sys, "restart docker.service")
-	if stop < 0 || restart < stop {
+	stop, restart := strings.Index(sys, "stop docker.socket docker.service containerd.service"), strings.Index(sys, "restart docker.service")
+	if stop < 0 || restart < stop || !strings.Contains(sys, "restart containerd.service") {
 		t.Fatalf("systemctl:\n%s", sys)
 	}
 }

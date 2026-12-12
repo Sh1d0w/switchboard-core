@@ -283,7 +283,8 @@ ce_install() { # PACKAGES: installs or updates them from Docker's repository
 # docker_restart: the new Docker's daemon running (no chat runs: that's waited for)
 docker_restart() {
   as_root systemctl daemon-reload >/dev/null 2>&1 || true
-  as_root systemctl enable docker.service >/dev/null 2>&1 || true
+  as_root systemctl enable containerd.service docker.service >/dev/null 2>&1 || true
+  as_root systemctl restart containerd.service >/dev/null 2>&1 || true # (Docker's containerd.io: its own shims)
   as_root systemctl restart docker.service >/dev/null 2>&1 || fail docker "Docker didn't start again (sudo systemctl status docker)."
   n=0
   until dk info >/dev/null 2>&1; do n=$((n + 1)); [ $n -ge 30 ] && fail docker "Docker doesn't answer after its update (sudo systemctl status docker)."; sleep 1; done
@@ -316,9 +317,10 @@ case "$SRC" in
       WAITS=1 DOCKER_TEXT="Docker $(docker_version) is the distribution's (${SRC#distro }): $(chats_are "$N") running: the move to Docker CE waits until they stop (Set up again then)"
     else
       RM="$(installed_of "$DISTRO_PKGS")"
-      # stopped first: removing the package can leave its dockerd running, over Docker CE's
-      # files (measured on Debian 13: the old daemon kept serving, without its docker-proxy)
-      as_root systemctl stop docker.socket docker.service >/dev/null 2>&1 || true
+      # stopped first: removing the packages can leave their dockerd and containerd running,
+      # over Docker CE's files (measured on Debian 13: the old daemon kept serving, without
+      # its docker-proxy, and the old containerd refused Docker CE's shim)
+      as_root systemctl stop docker.socket docker.service containerd.service >/dev/null 2>&1 || true
       # (removed, not purged: /var/lib/docker, its images and volumes, stays for Docker CE)
       # shellcheck disable=SC2086 # (RM: package names, split on purpose)
       if command -v apt-get >/dev/null 2>&1; then as_root env DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq $RM >/dev/null 2>&1
