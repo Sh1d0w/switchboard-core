@@ -465,3 +465,27 @@ func TestOpenRegular(t *testing.T) {
 		}
 	}
 }
+
+// The checkouts a lean chat's workspace held are set aside in a folder the chat's user can
+// read: the look for unsaved work in them runs as that user, and a folder of this process's
+// alone made it call every checkout unsaved.
+func TestSetAsideCheckoutsAreTheChats(t *testing.T) {
+	g := otherGroup(t)
+	work := filepath.Join(t.TempDir(), "work")
+	if err := os.MkdirAll(filepath.Join(work, "app", ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := chatOwns(chatTarget(), work); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setAsideCheckouts(work, ""); err != nil {
+		t.Fatal(err)
+	}
+	aside := work + "-before-lean"
+	if _, err := os.Stat(filepath.Join(aside, "app", ".git")); err != nil {
+		t.Fatalf("the checkout wasn't set aside: %v", err)
+	}
+	if gidOf(t, aside) != g {
+		t.Fatal("the folder the checkouts were set aside in isn't the chat's user's")
+	}
+}

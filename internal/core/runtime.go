@@ -937,6 +937,9 @@ func setAsideCheckouts(work, image string) ([]string, error) {
 		if err := os.MkdirAll(aside, 0o700); err != nil {
 			return nil, err
 		}
+		if err := chatOwns(threadOwner(work), aside); err != nil { // (the check below runs as the chat's user, and reads it)
+			return nil, err
+		}
 		name := de.Name()
 		if _, err := os.Lstat(filepath.Join(aside, name)); err == nil { // (set aside before, without a marker)
 			name = fmt.Sprintf("%s-%d", name, time.Now().UnixNano())
