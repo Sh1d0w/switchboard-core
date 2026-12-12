@@ -857,7 +857,8 @@ type Project struct {
 	// DefaultAgentModel: the model agents start on when spawn_agent names none ("": the
 	// model of the chat that starts them).
 	DefaultAgentModel string `json:"default_agent_model"`
-	// Docker: "off" when its agents may not run Docker ("": on; internal/chatvm)
+	// Docker: "off" when its agents may not run Docker ("": on, the default; internal/chatvm).
+	// In JSON: "on" or "off", with docker_default (MarshalJSON)
 	Docker      string   `json:"docker"`
 	Allow       []string `json:"allow"` // restricted: domains, *.wildcards, or @presets
 	Image       string   `json:"image"`
@@ -876,6 +877,34 @@ type Project struct {
 }
 
 const projectCols = `id,name,repos,bootstrap,start_hook,env,default_model,network,allow,image,image_hash,build_status,build_log,created,permission,machine_labels,fallback_model,advisor,default_effort,default_agent_model,build_machine,build_machine_name,build_seconds,build_reason,docker`
+
+// MarshalJSON writes the project with its effective Docker setting: "on" or "off", and
+// docker_default when it's the default (the apps show it without guessing).
+func (p Project) MarshalJSON() ([]byte, error) {
+	type plain Project
+	def := p.Docker == ""
+	if def {
+		p.Docker = "on"
+	}
+	return json.Marshal(struct {
+		plain
+		DockerDefault bool `json:"docker_default"`
+	}{plain(p), def})
+}
+
+// UnmarshalJSON reads what MarshalJSON writes ("on": the default's stored "").
+func (p *Project) UnmarshalJSON(b []byte) error {
+	type plain Project
+	var x plain
+	if err := json.Unmarshal(b, &x); err != nil {
+		return err
+	}
+	if x.Docker == "on" {
+		x.Docker = ""
+	}
+	*p = Project(x)
+	return nil
+}
 
 func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
 	var p Project
