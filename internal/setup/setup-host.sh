@@ -280,6 +280,14 @@ ce_install() { # PACKAGES: installs or updates them from Docker's repository
   if command -v apt-get >/dev/null 2>&1; then as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"
   else as_root dnf install -y -q "$@" && as_root dnf upgrade -y -q "$@"; fi
 }
+# docker_restart: the new Docker's daemon running (no chat runs: that's waited for)
+docker_restart() {
+  as_root systemctl daemon-reload >/dev/null 2>&1 || true
+  as_root systemctl enable docker.service >/dev/null 2>&1 || true
+  as_root systemctl restart docker.service >/dev/null 2>&1 || fail docker "Docker didn't start again (sudo systemctl status docker)."
+  n=0
+  until dk info >/dev/null 2>&1; do n=$((n + 1)); [ $n -ge 30 ] && fail docker "Docker doesn't answer after its update (sudo systemctl status docker)."; sleep 1; done
+}
 get_docker() { # Docker's script: its repository, then Docker CE
   curl -fsSL https://get.docker.com -o "$TMP/get-docker.sh" || fail docker "Couldn't download Docker's installer."
   as_root sh "$TMP/get-docker.sh" >"$TMP/get-docker.log" 2>&1 || fail docker "Docker's installer failed: $(tail -1 "$TMP/get-docker.log") (see: curl -fsSL https://get.docker.com | sudo sh)."
@@ -308,12 +316,15 @@ case "$SRC" in
       WAITS=1 DOCKER_TEXT="Docker $(docker_version) is the distribution's (${SRC#distro }): $(chats_are "$N") running: the move to Docker CE waits until they stop (Set up again then)"
     else
       RM="$(installed_of "$DISTRO_PKGS")"
+      # stopped first: removing the package can leave its dockerd running, over Docker CE's
+      # files (measured on Debian 13: the old daemon kept serving, without its docker-proxy)
+      as_root systemctl stop docker.socket docker.service >/dev/null 2>&1 || true
       # (removed, not purged: /var/lib/docker, its images and volumes, stays for Docker CE)
       # shellcheck disable=SC2086 # (RM: package names, split on purpose)
       if command -v apt-get >/dev/null 2>&1; then as_root env DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq $RM >/dev/null 2>&1
       else as_root dnf remove -y -q $RM >/dev/null 2>&1; fi || fail docker "Couldn't remove the distribution's Docker ($RM)."
       get_docker
-      as_root systemctl enable --now docker >/dev/null 2>&1 || true
+      docker_restart
       CHANGED=1 DOCKER_TEXT="Moved to Docker CE $(docker_version) (from ${SRC#distro }; images and volumes kept)"
     fi ;;
   ce)
@@ -327,6 +338,7 @@ case "$SRC" in
       else
         # shellcheck disable=SC2086 # (package names)
         ce_install $CE_PKGS >"$TMP/ce.log" 2>&1 || fail docker "Couldn't update Docker CE: $(tail -1 "$TMP/ce.log")."
+        docker_restart
         CHANGED=1 DOCKER_TEXT="Updated Docker CE to $(docker_version)"
       fi
     elif [ -n "$CE_MISSING" ]; then

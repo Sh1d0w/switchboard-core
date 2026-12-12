@@ -66,6 +66,12 @@ func TestScriptDockerMovesToCE(t *testing.T) {
 	if h.sb.Read("fake/get-docker.log") == "" {
 		t.Fatal("Docker CE not installed")
 	}
+	// the old daemon stopped before its package goes, the new one started after
+	sys := h.sb.Log("systemctl")
+	stop, restart := strings.Index(sys, "stop docker.socket docker.service"), strings.Index(sys, "restart docker.service")
+	if stop < 0 || restart < stop {
+		t.Fatalf("systemctl:\n%s", sys)
+	}
 }
 
 // Chats running: the move waits (it restarts Docker), and the step says why (one chat: "1 chat
@@ -104,6 +110,9 @@ func TestScriptDockerCEUpdate(t *testing.T) {
 	}
 	if !strings.Contains(h.sb.Log("apt"), "install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin") {
 		t.Fatalf("apt:\n%s", h.sb.Log("apt"))
+	}
+	if !strings.Contains(h.sb.Log("systemctl"), "restart docker.service") {
+		t.Fatalf("not restarted after the update:\n%s", h.sb.Log("systemctl"))
 	}
 
 	h = newHarness(t)
