@@ -496,3 +496,36 @@ func TestDeviceSweepStrayUnit(t *testing.T) {
 		t.Fatal("the stray unit runs")
 	}
 }
+
+// A stop with its own reason (the project's switch turned off) keeps it also when it cancels
+// a start: the device reads stopped for that reason, not for the one `by` gives.
+func TestDeviceStopWhyDuringStart(t *testing.T) {
+	r := newRig(t)
+	r.f.Hold = make(chan struct{})
+	r.attach("tslow000003")
+	errc := make(chan error, 1)
+	go func() { _, err := r.m.Start(context.Background(), "tslow000003", "pj1", StartOpts{}); errc <- err }()
+	r.waitState("tslow000003", Starting)
+	r.m.DetachWhy(context.Background(), "tslow000003", ByUser, SwitchedOffReason)
+	if s, _ := r.m.Get("tslow000003"); s.State != Stopped || s.By != ByUser || s.Reason != SwitchedOffReason {
+		t.Fatalf("stopped while starting: %+v", s)
+	}
+	if err := <-errc; err == nil {
+		t.Fatal("the cancelled start said it started")
+	}
+	// (and a running one: the reason, and the transcript's line with it)
+	r.attach("tslow000003")
+	close(r.f.Hold) // (the next one boots)
+	if _, err := r.m.Start(context.Background(), "tslow000003", "pj1", StartOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.m.DetachWhy(context.Background(), "tslow000003", ByUser, SwitchedOffReason)
+	if s, _ := r.m.Get("tslow000003"); s.State != Stopped || s.By != ByUser || s.Reason != SwitchedOffReason {
+		t.Fatalf("stopped while running: %+v", s)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.notes) == 0 || !strings.Contains(r.notes[len(r.notes)-1], SwitchedOffReason) || strings.Contains(strings.Join(r.notes, "\n"), "you stopped it") {
+		t.Fatalf("notes: %v", r.notes)
+	}
+}

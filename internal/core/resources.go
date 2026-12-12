@@ -778,19 +778,26 @@ func (e *Engine) resourceOf(thread, kind string) (Resource, error) {
 // StopResource stops a chat's resource (its disk is kept). by: user or agent. A user's stop
 // is told to the agent with its next tool result.
 func (e *Engine) StopResource(ctx context.Context, thread, kind, by string) error {
-	return e.stopResource(ctx, thread, kind, by, stoppedNoteOf(kind))
+	return e.stopResource(ctx, thread, kind, by, stoppedNoteOf(kind), "")
 }
 
-// stopResource is StopResource; note is what a user's stop tells the agent.
-func (e *Engine) stopResource(ctx context.Context, thread, kind, by, note string) error {
+// stopResource is StopResource; note is what a user's stop tells the agent, why names the
+// resource's own stop reason ("": the one by gives; chatdev.WhySwitchedOff: its project's
+// switch was turned off, so its row doesn't read "you stopped it". A machine gets the name,
+// never the words; one older than the name stops it with by's reason).
+func (e *Engine) stopResource(ctx context.Context, thread, kind, by, note, why string) error {
 	r, err := e.resourceOf(thread, kind)
 	if err != nil {
 		return err
 	}
 	if r.MachineID == store.LocalMachine {
-		err = e.localStop(ctx, thread, kind, by)
+		err = e.localStop(ctx, thread, kind, by, why)
 	} else {
-		err = e.command(ctx, r.MachineID, "resource", map[string]string{"thread_id": thread, "kind": kind, "action": "stop", "by": by})
+		cmd := map[string]string{"thread_id": thread, "kind": kind, "action": "stop", "by": by}
+		if why != "" {
+			cmd["why"] = why
+		}
+		err = e.command(ctx, r.MachineID, "resource", cmd)
 	}
 	if err == nil && by == ByUser {
 		e.tellAgent(thread, note)
@@ -852,12 +859,13 @@ func (e *Engine) FreeResource(ctx context.Context, thread, kind string) error {
 // StopAllResources stops every resource of a project, or of a machine, disks kept. It
 // returns how many it stopped.
 func (e *Engine) StopAllResources(ctx context.Context, projectID, machineID string) (int, error) {
-	return e.stopAll(ctx, projectID, machineID, "", "", nil)
+	return e.stopAll(ctx, projectID, machineID, "", "", "", nil)
 }
 
 // stopAll is StopAllResources for one kind ("": every kind), each agent told note ("": the
-// kind's stopped note); told (nil: none) gets each chat told.
-func (e *Engine) stopAll(ctx context.Context, projectID, machineID, kind, note string, told func(thread string)) (int, error) {
+// kind's stopped note), each resource stopped for why (stopResource); told (nil: none) gets
+// each chat told.
+func (e *Engine) stopAll(ctx context.Context, projectID, machineID, kind, note, why string, told func(thread string)) (int, error) {
 	rs := e.resourcesOf(func(r Resource) bool {
 		return (projectID == "" || r.ProjectID == projectID) && (machineID == "" || r.MachineID == machineID) &&
 			(kind == "" || r.Kind == kind) && r.State != ResStopped && r.State != ResFailed
@@ -869,7 +877,7 @@ func (e *Engine) stopAll(ctx context.Context, projectID, machineID, kind, note s
 		if say == "" {
 			say = stoppedNoteOf(r.Kind)
 		}
-		if err := e.stopResource(ctx, r.ThreadID, r.Kind, ByUser, say); err != nil && first == nil {
+		if err := e.stopResource(ctx, r.ThreadID, r.Kind, ByUser, say, why); err != nil && first == nil {
 			first = err
 		} else if err == nil {
 			n++
@@ -1402,7 +1410,7 @@ func (e *Engine) stopChatResources(thread, by string) {
 	for _, r := range e.resourcesOf(func(r Resource) bool { return r.ThreadID == thread && r.State != ResStopped && r.State != ResFailed }) {
 		var err error
 		if r.MachineID == store.LocalMachine {
-			err = e.localStop(ctx, thread, r.Kind, by)
+			err = e.localStop(ctx, thread, r.Kind, by, "")
 		} else {
 			err = e.command(ctx, r.MachineID, "resource", map[string]string{"thread_id": thread, "kind": r.Kind, "action": "stop", "by": by})
 		}
@@ -1597,7 +1605,7 @@ func (e *Engine) dockerOff(p *store.Project) {
 			remote[r.MachineID] = nil
 		}
 	}
-	if _, err := e.stopAll(ctx, p.ID, store.LocalMachine, KindDocker, offNote, off.tell); err != nil { // (chats not running: their VMs too)
+	if _, err := e.stopAll(ctx, p.ID, store.LocalMachine, KindDocker, offNote, "", off.tell); err != nil { // (chats not running: their VMs too)
 		log.Printf("project %s: stopping its Docker: %v", p.ID, err)
 	}
 	var wg sync.WaitGroup
@@ -1612,7 +1620,7 @@ func (e *Engine) dockerOff(p *store.Project) {
 				}
 				off.detached.Store(id, true)
 			}
-			if _, err := e.stopAll(ctx, p.ID, machine, KindDocker, offNote, off.tell); err != nil {
+			if _, err := e.stopAll(ctx, p.ID, machine, KindDocker, offNote, "", off.tell); err != nil {
 				log.Printf("project %s: stopping its Docker on %s: %v", p.ID, machine, err)
 			}
 		}()

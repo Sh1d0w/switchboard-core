@@ -120,11 +120,34 @@ func (m *Manager) Release(thread string) {
 	}
 }
 
-// Detach stops serving a chat's socket and stops its device (the chat stopped, or its
-// project turned devices off; its disk is kept).
+// Detach stops serving a chat's socket and stops its device (the chat stopped; its disk is
+// kept).
 func (m *Manager) Detach(ctx context.Context, thread, by string) {
+	m.DetachWhy(ctx, thread, by, "")
+}
+
+// DetachWhy is Detach with the reason told ("": the one by gives): the project turned its
+// devices off (SwitchedOffReason).
+func (m *Manager) DetachWhy(ctx context.Context, thread, by, why string) {
 	m.Release(thread)
-	_ = m.Stop(ctx, thread, by)
+	_ = m.StopWhy(ctx, thread, by, why)
+}
+
+// SwitchedOffReason is why a device stopped when its project's Android devices switch was
+// turned off (by: user, as the switch is the user's; the reason tells it from the user's own
+// Stop, "you stopped it").
+const SwitchedOffReason = "Android devices were turned off for this project"
+
+// WhySwitchedOff is SwitchedOffReason's name in a machine's "resource" command (`why`): a
+// machine takes the reason's name, never its words, from the control plane.
+const WhySwitchedOff = "switch_off"
+
+// StopReasonOf is the reason a named why stands for ("": none, the one `by` gives).
+func StopReasonOf(why string) string {
+	if why == WhySwitchedOff {
+		return SwitchedOffReason
+	}
+	return ""
 }
 
 // ---------- the device's network ----------
@@ -293,7 +316,7 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 		// waits for it. A stop, the chat's end or the device being forgotten cancel it.
 		boot := make(chan struct{})
 		bctx, cancel := context.WithTimeout(context.Background(), startTimeout)
-		d.boot, d.bootErr, d.cancelBoot, d.stopBy = boot, nil, cancel, ""
+		d.boot, d.bootErr, d.cancelBoot, d.stopBy, d.stopWhy = boot, nil, cancel, "", ""
 		d.state, d.reason, d.by, d.progress = Preparing, "", "", nil
 		m.mu.Unlock()
 		go func() {
@@ -303,7 +326,7 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 			d.boot, d.bootErr, d.cancelBoot = nil, err, nil
 			switch {
 			case err != nil && cancelled: // (stopped while it started: Stop records who)
-				d.state, d.by, d.reason, d.progress, d.ended = Stopped, d.stopBy, stopReason(d.stopBy, m.cfg.IdleAfter), nil, time.Now()
+				d.state, d.by, d.reason, d.progress, d.ended = Stopped, d.stopBy, cmp.Or(d.stopWhy, stopReason(d.stopBy, m.cfg.IdleAfter)), nil, time.Now()
 			case err != nil:
 				d.state, d.by, d.reason, d.progress, d.ended = Failed, ByError, clip(err.Error(), 400), nil, time.Now()
 			}
@@ -477,7 +500,7 @@ func (m *Manager) StopWhy(ctx context.Context, thread, by, why string) error {
 	}
 	boot := d.boot
 	if boot != nil && d.cancelBoot != nil { // (a start in progress is cancelled: it ends stopped, by this)
-		d.stopBy = by
+		d.stopBy, d.stopWhy = by, why
 		d.cancelBoot()
 	}
 	m.mu.Unlock()

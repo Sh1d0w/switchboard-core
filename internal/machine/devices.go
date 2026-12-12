@@ -145,6 +145,9 @@ func (a *Agent) androidResource(ctx context.Context, payload json.RawMessage) er
 		API      string `json:"api"`
 		Profile  string `json:"profile"`
 		QuietMin string `json:"quiet_min"` // (a stop by idle while the chat wasn't working: its minutes)
+		// Why names a stop's own reason (chatdev.WhySwitchedOff: the project's switch was turned
+		// off; an unknown name is none: the reason by gives)
+		Why string `json:"why"`
 	}
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return err
@@ -175,9 +178,12 @@ func (a *Agent) androidResource(ctx context.Context, payload json.RawMessage) er
 		} else if by != chatdev.ByUser && by != chatdev.ByChat && by != chatdev.ByAgent {
 			by = chatdev.ByUser
 		}
+		if by == chatdev.ByUser {
+			why = chatdev.StopReasonOf(p.Why)
+		}
 		err = a.devs.StopWhy(ctx, p.ThreadID, by, why)
-	case "detach":
-		a.devs.Detach(ctx, p.ThreadID, chatdev.ByUser)
+	case "detach": // (its project turned Android devices off: no socket until its next start)
+		a.devs.DetachWhy(ctx, p.ThreadID, chatdev.ByUser, chatdev.StopReasonOf(p.Why))
 	case "free":
 		err = a.devs.Free(p.ThreadID)
 	case "forget":

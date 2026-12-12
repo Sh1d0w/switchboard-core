@@ -131,7 +131,7 @@ func TestDeviceUserStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, _ := oneRes(t, e, th.ID)
-	if r.State != ResStopped || r.By != ByUser || r.Disk.Own == 0 {
+	if r.State != ResStopped || r.By != ByUser || r.Reason != "you stopped it" || r.Disk.Own == 0 {
 		t.Fatalf("stopped: %+v", r)
 	}
 	mail, _ := e.st.TakeMail(th.ID, 10, false)
@@ -226,6 +226,23 @@ func TestDeviceProjectSwitch(t *testing.T) {
 	}
 	if !strings.Contains(told, "Android devices were turned off") || strings.Contains(told, "Start it again") {
 		t.Fatalf("the agent was told %q", told)
+	}
+	// (the row and the transcript say why, in the switch's own words: not the user's Stop)
+	if r, err := e.resourceOf(th.ID, KindAndroid); err != nil || r.By != ByUser || r.Reason != chatdev.SwitchedOffReason {
+		t.Fatalf("stopped by the switch: %+v, %v", r, err)
+	}
+	evs, _ := e.st.Events(th.ProjectID, th.ID, 0, 1000)
+	noted := false
+	for _, ev := range evs {
+		if ev.Type == "resource_note" {
+			if strings.Contains(string(ev.Payload), "you stopped it") {
+				t.Fatalf("the transcript says the user stopped it: %s", ev.Payload)
+			}
+			noted = noted || strings.Contains(string(ev.Payload), chatdev.SwitchedOffReason)
+		}
+	}
+	if !noted {
+		t.Fatalf("no transcript line with the switch's reason: %+v", evs)
 	}
 	if has() {
 		t.Fatal("tools with devices off")
@@ -890,5 +907,103 @@ func TestDeviceSurvivesReportAndSummary(t *testing.T) {
 	}
 	if s := sum(th.ID); s != "android:running " {
 		t.Errorf("this server's device in its chat's row: %q", s)
+	}
+}
+
+// The project's switch turned off while a device still starts (preparing or booting): the
+// start is cancelled and the device reads stopped for the switch, not "you stopped it".
+func TestDeviceProjectSwitchWhileStarting(t *testing.T) {
+	e := newTestEngine(t)
+	f := fakeDevs(t, e)
+	th := devChat(t, e)
+	f.Hold = make(chan struct{})
+	defer close(f.Hold)
+	errc := make(chan error, 1)
+	go func() { _, err := devTool(t, e, th, "device_start", `{}`); errc <- err }()
+	waitRes(t, e, th.ID, func(r Resource, ok bool) bool { return ok && r.State == ResStarting })
+	p := mustProject(t, e, th.ProjectID)
+	p.Android = ""
+	if err := e.st.UpdateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	e.AndroidSwitched(p)
+	waitRes(t, e, th.ID, func(r Resource, ok bool) bool { return ok && r.State == ResStopped })
+	if r, err := e.resourceOf(th.ID, KindAndroid); err != nil || r.By != ByUser || r.Reason != chatdev.SwitchedOffReason {
+		t.Fatalf("stopped by the switch while starting: %+v, %v", r, err)
+	}
+	if err := <-errc; err == nil {
+		t.Fatal("the cancelled start said it started")
+	}
+	if n := f.Running(); len(n) != 0 {
+		t.Fatalf("units run: %v", n)
+	}
+}
+
+// A machine's chats: the switch's detach and the stop of a device whose chat isn't live both
+// name the reason (why: switch_off), which the machine turns into its words; the user's own
+// Stop names none.
+func TestDeviceProjectSwitchOnMachine(t *testing.T) {
+	e := newTestEngine(t)
+	var mu sync.Mutex
+	got := map[string]map[string]string{} // thread/action → the command
+	m, _ := fakeMachine(t, e, "m1", func(cmd MachineCommand) (any, error) {
+		if cmd.Type == "resource" {
+			var c map[string]string
+			_ = json.Unmarshal(cmd.Payload, &c)
+			mu.Lock()
+			got[c["thread_id"]+"/"+c["action"]] = c
+			mu.Unlock()
+		}
+		return nil, nil
+	})
+	p := &store.Project{Name: "rp", Android: "on"}
+	_ = e.st.CreateProject(p)
+	live := &store.Thread{ProjectID: p.ID, Kind: "chat", MachineID: m.ID}
+	_ = e.st.CreateThread(live)
+	idle := &store.Thread{ProjectID: p.ID, Kind: "chat", MachineID: m.ID}
+	_ = e.st.CreateThread(idle)
+	e.mu.Lock()
+	e.rts[live.ID] = &threadRT{id: live.ID, ch: make(chan struct{}), machine: m.ID}
+	e.mu.Unlock()
+	t.Cleanup(func() { e.mu.Lock(); delete(e.rts, live.ID); e.mu.Unlock() })
+	now := time.Now().UnixMilli()
+	e.machineResourceReport(m, MachineResourceReport{Full: true, Resources: []Resource{
+		{ID: ResourceID(live.ID, KindAndroid), Kind: KindAndroid, ThreadID: live.ID, State: ResRunning, StartedAt: now, LastUsedAt: now, Device: &DeviceDetail{API: 35}},
+		{ID: ResourceID(idle.ID, KindAndroid), Kind: KindAndroid, ThreadID: idle.ID, State: ResRunning, StartedAt: now, LastUsedAt: now, Device: &DeviceDetail{API: 35}}}})
+	cmd := func(key string) map[string]string {
+		mu.Lock()
+		defer mu.Unlock()
+		return got[key]
+	}
+	if err := e.StopResource(context.Background(), idle.ID, KindAndroid, ByUser); err != nil {
+		t.Fatal(err)
+	}
+	if c := cmd(idle.ID + "/stop"); c == nil || c["by"] != ByUser || c["why"] != "" {
+		t.Fatalf("the user's own stop: %v", c)
+	}
+	mu.Lock()
+	clear(got)
+	mu.Unlock()
+	p.Android = ""
+	if err := e.st.UpdateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	e.AndroidSwitched(p)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		d, s, s2 := cmd(live.ID+"/detach"), cmd(idle.ID+"/stop"), cmd(live.ID+"/stop")
+		if d != nil && s != nil && s2 != nil {
+			if d["why"] != chatdev.WhySwitchedOff || d["kind"] != KindAndroid {
+				t.Fatalf("detach: %v", d)
+			}
+			for _, c := range []map[string]string{s, s2} {
+				if c["why"] != chatdev.WhySwitchedOff || c["by"] != ByUser {
+					t.Fatalf("stop: %v", c)
+				}
+			}
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("commands: detach %v, stops %v %v", d, s, s2)
+		}
 	}
 }

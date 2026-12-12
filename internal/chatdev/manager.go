@@ -131,6 +131,7 @@ type device struct {
 	bootErr           error
 	cancelBoot        context.CancelFunc // cancels the start in progress
 	stopBy            string             // who stopped it while it started
+	stopWhy           string             // and why, when told ("": the reason stopBy gives)
 	conns             int
 }
 

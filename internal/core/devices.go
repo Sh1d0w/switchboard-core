@@ -662,7 +662,9 @@ func (e *Engine) androidPreamble(p *store.Project, t *store.Thread) string {
 }
 
 // AndroidSwitched follows a project's Android devices switch. Off: its chats' sockets go and
-// their devices stop (disks kept until the chats are done), the tools go at the next turn.
+// their devices stop (disks kept until the chats are done; by the user, for
+// chatdev.SwitchedOffReason: not "you stopped it", the user's own Stop), the tools go at the
+// next turn.
 // On: each chat gets them at its container's next start.
 func (e *Engine) AndroidSwitched(p *store.Project) {
 	if androidOn(p) {
@@ -687,16 +689,16 @@ func (e *Engine) AndroidSwitched(p *store.Project) {
 			e.androidChats.Store(id, false)
 			if machine == store.LocalMachine {
 				if e.devs != nil {
-					e.devs.Detach(ctx, id, ByUser)
+					e.devs.DetachWhy(ctx, id, ByUser, chatdev.SwitchedOffReason)
 					off.detached.Store(id, true)
 				}
-			} else if err := e.command(ctx, machine, "resource", map[string]string{"thread_id": id, "kind": KindAndroid, "action": "detach"}); err != nil {
+			} else if err := e.command(ctx, machine, "resource", map[string]string{"thread_id": id, "kind": KindAndroid, "action": "detach", "why": chatdev.WhySwitchedOff}); err != nil {
 				log.Printf("chat %s: turning its Android device off: %v", id, err)
 			} else {
 				off.detached.Store(id, true)
 			}
 		}
-		if _, err := e.stopAll(ctx, p.ID, "", KindAndroid, androidOffNote, off.tell); err != nil {
+		if _, err := e.stopAll(ctx, p.ID, "", KindAndroid, androidOffNote, chatdev.WhySwitchedOff, off.tell); err != nil {
 			log.Printf("project %s: stopping its Android devices: %v", p.ID, err)
 		}
 		e.finishSwitchedOff(off, androidOffNote)
@@ -886,12 +888,13 @@ func (r *Resource) UnmarshalJSON(b []byte) error {
 
 // ---------- this server's resources, by kind ----------
 
-func (e *Engine) localStop(ctx context.Context, thread, kind, by string) error {
+// localStop stops a chat's resource on this server (why: stopResource; a device's only).
+func (e *Engine) localStop(ctx context.Context, thread, kind, by, why string) error {
 	if kind == KindAndroid {
 		if e.devs == nil {
 			return nil
 		}
-		return e.devs.Stop(ctx, thread, by)
+		return e.devs.StopWhy(ctx, thread, by, chatdev.StopReasonOf(why))
 	}
 	if e.vms == nil {
 		return nil

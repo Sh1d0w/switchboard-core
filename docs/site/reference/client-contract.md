@@ -1765,6 +1765,7 @@ A chat's **Android device** is a resource of kind `android`: an Android emulator
 - `progress.step` while `preparing`: `emulator` (downloading adb and the emulator), `image` (the system image), `base` (the version's fresh device, booted once); `steps` lists them in order.
 - `stops.rule` `idle`: after `after_s` seconds without adb use (20 minutes during a turn), or with its chat; while the chat isn't working, after `android_idle_quiet_min` minutes (`by` `idle`, the reason says so).
 - `by` `idle`: no adb use for 20 minutes; `error` with `reason` such as "the emulator ran out of the device's 8 GB of memory" (it is not started again on its own: the agent starts it).
+- `by` `user` has two reasons: "you stopped it" (the user's **Stop**, or Stop all) and "Android devices were turned off for this project" (the project's switch turned off: `PATCH /projects/{id}` `{android: ""}`). Show `reason` as it comes, as for every resource, and fall back to `by`'s own words only when it is empty: both apps do, so they need nothing for it. The transcript's `resource_note` and the live screen's `E` record carry the same reason. A machine on an older Switchboard than its control plane still says "you stopped it" for the switch.
 - `disk.shared_id`: `android-<api>`.
 
 **Shared items** of a machine: `android-emulator` (the emulator and adb) and `android-system` (one per API level: its system image and fresh devices) with `api`, `profiles` (the shapes whose fresh device is made), `last_used_at` (a device's last start from it), `kept` (Settings keeps it ready) and `disks` (chats' device disks that build on it). One not kept, with no disk on it, no chat here of a project whose devices use it, and unused for 14 days is removed by the tidy (every 10 minutes, and at once when the machine is low on disk).
@@ -1777,7 +1778,7 @@ A chat's **Android device** is a resource of kind `android`: an Android emulator
 
 | Call | Answer |
 |---|---|
-| `PATCH /projects/{id}` `{android, android_api, android_profile}` | `android` `on` or `""` (off, the default); `android_api` a pinned level (0: the server's default), `android_profile` a shape. Off: running devices stop at once, disks kept until the chats are done; on: a running chat gets the tools at its container's next start |
+| `PATCH /projects/{id}` `{android, android_api, android_profile}` | `android` `on` or `""` (off, the default); `android_api` a pinned level (0: the server's default), `android_profile` a shape. Off: running devices stop at once (`by` `user`, `reason` "Android devices were turned off for this project"), disks kept until the chats are done; on: a running chat gets the tools at its container's next start |
 | `POST /projects/{id}/resources/android/prepare` (`{machines?}`) | Prepare now: the project's version and shape on its machines that can run devices |
 | `GET /resources/setup` | `android`: `{keep, versions, machines, license, license_accepted, profiles}`; `versions` `[{api, name, download, default?}]`; `machines` `[{machine_id, machine, online, capability, bytes, items, versions}]` (`capability` nested as everywhere: `{android: {tier, …}}`), `versions` per API level `ready`, `preparing`, `failed`, `missing` or `cant` |
 | `POST /resources/setup` (`{kind: "android", accept_license?, apis?, machines?}`) | Set up these versions (default: the kept ones) on every machine that can |
