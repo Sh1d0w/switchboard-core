@@ -135,13 +135,15 @@ func copyRecords(ctx context.Context, src io.Reader, w ScreenFlusher) error {
 			return nil
 		}
 		typ, p, err := chatdev.ReadRecord(src)
-		if err != nil {
+		switch {
+		case ctx.Err() != nil:
 			return nil
-		}
-		switch typ {
-		case 'M', 'F', 'K', 'E':
-		default:
-			return nil // (not a record this stream has: it's cut)
+		case err != nil, typ != 'M' && typ != 'F' && typ != 'K' && typ != 'E':
+			// (cut, or not a record this stream has: the viewer still gets an end record)
+			if err := chatdev.WriteRecord(w, 'E', chatdev.StreamCutEnd); err != nil {
+				return err
+			}
+			return w.Flush()
 		}
 		if err := chatdev.WriteRecord(w, typ, p); err != nil {
 			return err
