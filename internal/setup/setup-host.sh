@@ -399,7 +399,7 @@ live_restore() {
     }
   else
     printf '{\n  "live-restore": true\n}\n' >"$TMP/daemon.json"
-    as_root mkdir -p "$ETC/docker" && as_root install -m 644 "$TMP/daemon.json" "$DJ" || { LR="live-restore off: couldn't write $DJ"; return 0; }
+    if ! { as_root mkdir -p "$ETC/docker" && as_root install -m 644 "$TMP/daemon.json" "$DJ"; }; then LR="live-restore off: couldn't write $DJ"; return 0; fi
   fi
   # (a reload: running containers are untouched; live-restore is one of the settings a reload takes)
   as_root systemctl reload docker >/dev/null 2>&1 || as_root pkill -HUP -x dockerd >/dev/null 2>&1 || true
