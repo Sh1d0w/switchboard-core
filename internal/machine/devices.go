@@ -50,6 +50,7 @@ func (a *Agent) startDevices(ctx context.Context) {
 			a.rep.mu.Unlock()
 			a.kickReport()
 		},
+		Rotation: func(ctx context.Context, t string) (int, error) { return core.DeviceRotation(ctx, a.hostLabel(), t) },
 	}
 	if os.Geteuid() == 0 {
 		cfg.User, cfg.Group = core.ChatUserName, core.ChatUserName

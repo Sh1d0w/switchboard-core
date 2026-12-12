@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,6 +34,8 @@ type FakeUnits struct {
 	Hold chan struct{}
 	// Captures counts the screen frames the fake launchers made
 	Captures int
+	// Rotations: what POST /rotation was told, in order ("r before since")
+	Rotations []string
 }
 
 type fakeLauncher struct {
@@ -62,7 +65,7 @@ func (f *FakeUnits) Start(ctx context.Context, name string, s UnitSpec) error {
 	if err := os.MkdirAll(run, 0o700); err != nil {
 		return err
 	}
-	l := &fakeLauncher{name: name, run: run, done: make(chan struct{}),
+	l := &fakeLauncher{name: name, run: run, done: make(chan struct{}), lastADB: time.Now(), // (as the launcher: its start counts as use)
 		st: launchState{State: "running", Booted: true, StartedAt: time.Now().UnixMilli(), Width: 720, Height: 1600, Version: "fake"}}
 	f.mu.Lock()
 	f.Started = append(f.Started, name)
@@ -134,6 +137,13 @@ func (f *FakeUnits) Start(ctx context.Context, name string, s UnitSpec) error {
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		go f.end(name, launchState{State: "stopped", By: r.URL.Query().Get("by"), Reason: r.URL.Query().Get("reason")})
+	})
+	mux.HandleFunc("POST /rotation", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		f.mu.Lock()
+		f.Rotations = append(f.Rotations, strings.TrimSpace(q.Get("r")+" "+q.Get("before")+" "+q.Get("since")))
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /screen", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", ScreenType)

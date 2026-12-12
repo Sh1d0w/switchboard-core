@@ -9,7 +9,10 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"regexp"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -118,6 +121,69 @@ func encodeJPEG(f frame) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
+// Upright frames. The emulator's getScreenshot is the display's buffer in the device's
+// natural orientation: an app or a setting that turns the screen (a game in landscape,
+// user_rotation) is drawn sideways in it, and the screenshot's own rotation only follows the
+// emulator's virtual sensor. The guest's rotation comes from the chat's own adb server (the
+// manager asks while someone watches: Config.Rotation, POST /rotation on ctl.sock) and the
+// capture turns each frame upright before encoding it.
+
+// rotationRe finds the guest's rotation in `dumpsys window displays`.
+var rotationRe = regexp.MustCompile(`mCurrentRotation=ROTATION_(0|90|180|270)\b`)
+
+// ParseRotation reads the guest's display rotation (0, 1, 2, 3 for 0°, 90°, 180°, 270°) from
+// what the chat's adb answered; it's the chat's to forge, so anything else is no answer.
+func ParseRotation(out string) (int, bool) {
+	m := rotationRe.FindStringSubmatch(out)
+	if m == nil {
+		return 0, false
+	}
+	deg, _ := strconv.Atoi(m[1])
+	return deg / 90, true
+}
+
+// rotateFrame turns a frame drawn for the guest's rotation r upright: Android's ROTATION_90
+// lays the picture on its side clockwise in the buffer, so it's turned back counter-clockwise
+// (ROTATION_270 the other way, ROTATION_180 upside down). The frame's Rotation is set to r.
+func rotateFrame(f frame, r int) frame {
+	if r <= 0 || r > 3 || f.W <= 0 || f.H <= 0 || len(f.Pix) != f.W*f.H*4 {
+		return f
+	}
+	w, h := f.W, f.H
+	out := frame{W: w, H: h, Rotation: r, Pix: make([]byte, len(f.Pix))}
+	if r != 2 {
+		out.W, out.H = h, w
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			var dx, dy int
+			switch r {
+			case 1: // counter-clockwise
+				dx, dy = y, w-1-x
+			case 2:
+				dx, dy = w-1-x, h-1-y
+			case 3: // clockwise
+				dx, dy = h-1-y, x
+			}
+			si, di := (y*w+x)*4, (dy*out.W+dx)*4
+			copy(out.Pix[di:di+4], f.Pix[si:si+4])
+		}
+	}
+	return out
+}
+
+// takeBackADB undoes the adb use the manager's rotation question made: last (the relay's last
+// use, unix ms) touched at or after since goes back to before, the last use before the
+// question. A chat's own use in that moment is lost with it (under a second).
+func takeBackADB(last *atomic.Int64, before, since int64) {
+	if before < 0 || since <= 0 {
+		return
+	}
+	if cur := last.Load(); cur >= since && before < cur {
+		last.CompareAndSwap(cur, before)
+	}
+}
+
 // shot is what the capture loop reads (the emulator's getScreenshot; tests replace it).
 type shot func(ctx context.Context, w, h int) (frame, error)
 
@@ -133,7 +199,9 @@ type screenHub struct {
 	gen          int    // the capture's generation (one ending on its own clears only itself)
 	ended        *ScreenEnd
 	now          func() time.Time
-	captureCalls int // (tests: how many shots were taken)
+	captureCalls int           // (tests: how many shots were taken)
+	rot          atomic.Int32  // the guest's display rotation, 0..3 (setRotation)
+	rotChanged   chan struct{} // (one waiting: the capture takes the next frame at once)
 }
 
 type viewer struct {
@@ -144,7 +212,19 @@ type viewer struct {
 }
 
 func newScreenHub(s shot, devW, devH int) *screenHub {
-	return &screenHub{shot: s, devW: devW, devH: devH, viewers: map[*viewer]struct{}{}, now: time.Now}
+	return &screenHub{shot: s, devW: devW, devH: devH, viewers: map[*viewer]struct{}{}, now: time.Now, rotChanged: make(chan struct{}, 1)}
+}
+
+// setRotation is the guest's display rotation (0..3; anything else is ignored). A change
+// makes the capture send the next frame at once, upright, with its new size in an M record.
+func (h *screenHub) setRotation(r int) {
+	if r < 0 || r > 3 || h.rot.Swap(int32(r)) == int32(r) {
+		return
+	}
+	select {
+	case h.rotChanged <- struct{}{}:
+	default:
+	}
 }
 
 var errTooMany = &ScreenEnd{Reason: "4 are watching already", By: "limit"}
@@ -327,6 +407,9 @@ func (h *screenHub) capture(ctx context.Context, gen int) {
 				return
 			}
 		} else if fails = 0; f.W > 0 {
+			if (f.W > f.H) == (h.devW > h.devH) { // (still drawn as the device stands: turned here)
+				f = rotateFrame(f, int(h.rot.Load()))
+			}
 			h.mu.Lock()
 			if f.W != h.meta.Width || f.H != h.meta.Height || f.Rotation != h.meta.Rotation {
 				h.meta.Width, h.meta.Height, h.meta.Rotation = f.W, f.H, f.Rotation
@@ -365,6 +448,8 @@ func (h *screenHub) capture(ctx context.Context, gen int) {
 		case <-ctx.Done():
 			return
 		case <-time.After(wait):
+		case <-h.rotChanged: // (turned: the next frame now, and quickly for a while)
+			lastSum, lastChange = 0, h.now()
 		}
 	}
 }

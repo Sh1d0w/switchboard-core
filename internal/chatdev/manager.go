@@ -75,6 +75,10 @@ type Config struct {
 	// LibPath: a folder of the emulator's host libraries besides the system's (its
 	// x86_64-linux-gnu layout; "": the system's only). The units must be able to read it.
 	LibPath string
+	// Rotation asks the chat's own adb server for its device's display rotation (0..3: the
+	// manager checks; ParseRotation reads the answer). Asked at most every 2 s while someone
+	// watches the screen, never otherwise. nil: frames as the emulator gives them.
+	Rotation func(ctx context.Context, thread string) (int, error)
 }
 
 // Status is one chat's device as the resource lists show it.
@@ -146,6 +150,14 @@ type Manager struct {
 	cap     Capability
 	capAt   time.Time
 	closed  chan struct{}
+	watch   map[string]*rotationPoll // chat → its device's rotation poll, while watched
+}
+
+// rotationPoll asks for a watched device's rotation; it runs while n streams are open.
+type rotationPoll struct {
+	n      int
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 // New makes a Manager; Run starts its loops.

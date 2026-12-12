@@ -347,7 +347,7 @@ func (l *launcher) startEmulator() error {
 	cmd.Stdout, cmd.Stderr = pw, pw
 	go keepLog(pr, out, filepath.Join(l.run, consoleLog))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-	if err := cmd.Start(); err != nil {
+	if err := startOOMFirst(cmd); err != nil {
 		pw.Close()
 		return err
 	}
@@ -361,6 +361,28 @@ func (l *launcher) startEmulator() error {
 }
 
 const logMax = 512 << 10
+
+// oomAdjMu: the launcher's oom_score_adj is raised only around one start at a time.
+var oomAdjMu sync.Mutex
+
+// startOOMFirst starts cmd with the kernel's OOM score raised to the most (1000) for it and
+// everything it starts (the emulator's qemu, netsimd…), so that when the unit runs out of
+// memory the kernel kills the emulator and the launcher stays to say why (measured: a cap
+// lowered under the running emulator also killed the launcher, at the same score, and the
+// device failed as "stopped by itself"). The launcher's own score is raised just for the
+// fork and put back: no privilege is needed to raise it, nor to lower it back to where it was.
+func startOOMFirst(cmd *exec.Cmd) error {
+	oomAdjMu.Lock()
+	defer oomAdjMu.Unlock()
+	const f = "/proc/self/oom_score_adj"
+	was, err := os.ReadFile(f)
+	if err != nil || os.WriteFile(f, []byte("1000"), 0) != nil {
+		return cmd.Start() // (no /proc or not allowed: as before)
+	}
+	err = cmd.Start()
+	_ = os.WriteFile(f, was, 0)
+	return err
+}
 
 // keepLog writes the emulator's output into path, keeping at most logMax (the previous half
 // in path.1): the emulator mustn't fill the disk.
