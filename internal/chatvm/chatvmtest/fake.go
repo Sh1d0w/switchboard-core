@@ -35,6 +35,8 @@ type VMs struct {
 	Containers map[string]int
 	Ports      map[string][]uint16
 	StatsDelay map[string]time.Duration
+	activeErr  error           // Active's error (FailActive)
+	noStats    map[string]bool // guests that don't answer stats (FailStats)
 }
 
 type guest struct {
@@ -92,7 +94,28 @@ func (f *VMs) Stop(ctx context.Context, name string) error {
 func (f *VMs) Active(ctx context.Context, name string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.activeErr != nil {
+		return false, f.activeErr
+	}
 	return f.active[name], nil
+}
+
+// FailActive makes Active fail with err (nil: it answers again), as systemctl does when it
+// can't ask systemd.
+func (f *VMs) FailActive(err error) {
+	f.mu.Lock()
+	f.activeErr = err
+	f.mu.Unlock()
+}
+
+// FailStats makes a unit's guest hang up on a stats call.
+func (f *VMs) FailStats(unit string, fail bool) {
+	f.mu.Lock()
+	if f.noStats == nil {
+		f.noStats = map[string]bool{}
+	}
+	f.noStats[unit] = fail
+	f.mu.Unlock()
 }
 
 func (f *VMs) List(ctx context.Context) ([]string, error) {
@@ -166,7 +189,11 @@ func (f *VMs) serve(g *guest, c net.Conn) {
 	case "stats":
 		f.mu.Lock()
 		n, ports, delay := f.Containers[g.unit], append([]uint16{}, f.Ports[g.unit]...), f.StatsDelay[g.unit]
+		fail := f.noStats[g.unit]
 		f.mu.Unlock()
+		if fail {
+			return
+		}
 		time.Sleep(delay)
 		b, _ := json.Marshal(chatvm.GuestStats{Containers: n, Ports: ports, MemUsed: 1 << 20})
 		_, _ = c.Write(append(b, '\n'))

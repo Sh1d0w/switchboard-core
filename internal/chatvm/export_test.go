@@ -17,3 +17,8 @@ func PretendRootForTests() func() {
 }
 func WithHelpForTests(c Capability) Capability              { return withHelp(c) }
 func UserSystemdCheckForTests(err error) (Capability, bool) { return userSystemdCheck(err) }
+func GuestWordsForTests(s string) string                    { return guestWords(s) }
+func ConnLimiterForTests(max int) (take func(uint32) bool, give func(uint32)) {
+	l := &connLimiter{max: max}
+	return l.take, l.give
+}

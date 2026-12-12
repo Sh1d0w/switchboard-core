@@ -109,10 +109,15 @@ func (u systemdUnits) Stop(ctx context.Context, name string) error {
 }
 
 func (u systemdUnits) Active(ctx context.Context, name string) (bool, error) {
-	out, _ := u.ctl(ctx, "is-active", name+".service")
+	out, err := u.ctl(ctx, "is-active", name+".service")
 	switch out {
 	case "active", "activating", "deactivating", "reloading":
 		return true, nil
+	case "inactive", "failed", "unknown": // (its answers for a unit that doesn't run, with exit status 3)
+		return false, nil
+	}
+	if err != nil { // (it didn't say: ctx ended, systemctl couldn't run or reach systemd)
+		return false, fmt.Errorf("systemctl is-active %s: %v: %s", name, err, out)
 	}
 	return false, nil
 }

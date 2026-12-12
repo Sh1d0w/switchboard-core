@@ -466,3 +466,144 @@ func TestStopWhilePreparing(t *testing.T) {
 		t.Fatalf("a unit started: %v", f.Started)
 	}
 }
+
+// §3.8: a VM no chat serves (its chat's container went without a word, or its restart never
+// came back) stops by the idle rule's time, by its chat, even with containers running; one
+// a chat serves keeps running while its containers do.
+func TestUnattachedStops(t *testing.T) {
+	r := newRig(t, 50*time.Millisecond)
+	ping(t, r.attach(t, "t1"), "/_ping")
+	ping(t, r.attach(t, "t2"), "/_ping")
+	r.f.Containers[r.m.UnitName("t1")] = 2
+	r.f.Containers[r.m.UnitName("t2")] = 2
+	r.m.Release("t1")
+	chatvm.TickForTests(r.m, r.ctx)
+	if s := r.state(t, "t1"); s.State != chatvm.Running || s.IdleAt.IsZero() {
+		t.Fatalf("stopped before the rule's time, or no time given: %+v", s)
+	}
+	time.Sleep(100 * time.Millisecond)
+	chatvm.TickForTests(r.m, r.ctx)
+	if s := r.state(t, "t1"); s.State != chatvm.Stopped || s.By != chatvm.ByChat || !r.disk("t1") {
+		t.Fatalf("a VM no chat serves: %+v", s)
+	}
+	if s := r.state(t, "t2"); s.State != chatvm.Running {
+		t.Fatalf("a served VM with containers: %+v", s)
+	}
+}
+
+// An adopted VM whose chat never comes back stops too (its chat's container died while the
+// server was down), and reads its memory from its unit as a started one does.
+func TestAdoptedUnattachedStops(t *testing.T) {
+	r := newRig(t, time.Hour)
+	ping(t, r.attach(t, "t1"), "/_ping")
+	r.f.Containers[r.m.UnitName("t1")] = 1
+	exe, _ := os.Executable()
+	m2, err := chatvm.New(chatvm.Config{Dir: filepath.Join(r.dir, "vm"), Program: exe, Units: r.f, Dial: r.f.Dial, MemMB: 4096, CPUs: 2, IdleAfter: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatvm.AdoptForTests(m2, r.ctx)
+	time.Sleep(100 * time.Millisecond)
+	chatvm.TickForTests(m2, r.ctx)
+	if s, _ := m2.Get("t1"); s.State != chatvm.Stopped || s.By != chatvm.ByChat {
+		t.Fatalf("%+v", s)
+	}
+	if a, _ := r.f.Active(r.ctx, r.m.UnitName("t1")); a {
+		t.Fatal("its unit still runs")
+	}
+}
+
+// A Docker call that comes before the VMs of an earlier run are taken over finds its chat's
+// VM running: it isn't stopped and started again (its containers would go with it).
+func TestCallBeforeAdopt(t *testing.T) {
+	r := newRig(t, time.Hour)
+	ping(t, r.attach(t, "t1"), "/_ping")
+	exe, _ := os.Executable()
+	m2, err := chatvm.New(chatvm.Config{Dir: filepath.Join(r.dir, "vm"), Program: exe, Units: r.f, Dial: r.f.Dial, MemMB: 4096, CPUs: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := ping(t, r.attach2(t, m2, "t1"), "/_ping"); code != 200 {
+		t.Fatal(code)
+	}
+	if len(r.f.Started) != 1 || len(r.f.Stopped) != 0 {
+		t.Fatalf("starts %v, stops %v", r.f.Started, r.f.Stopped)
+	}
+}
+
+// systemd not answering (the caller's wait ended, systemctl failed) isn't a VM that died.
+func TestActiveErrorIsNotACrash(t *testing.T) {
+	r := newRig(t, time.Hour)
+	sock := r.attach(t, "t1")
+	ping(t, sock, "/_ping")
+	r.f.SetStatsDelay(r.m.UnitName("t1"), 0)
+	r.f.FailStats(r.m.UnitName("t1"), true)
+	r.f.FailActive(errors.New("systemctl: context canceled"))
+	chatvm.TickForTests(r.m, r.ctx)
+	if s := r.state(t, "t1"); s.State != chatvm.Running {
+		t.Fatalf("%+v", s)
+	}
+	r.f.FailActive(nil)
+	r.f.FailStats(r.m.UnitName("t1"), false)
+	chatvm.TickForTests(r.m, r.ctx)
+	if s := r.state(t, "t1"); s.State != chatvm.Running || len(r.notes) != 0 {
+		t.Fatalf("%+v, notes %v", s, r.notes)
+	}
+}
+
+// Free disk on a stopped VM whose chat still runs: a Docker call that comes while its folder
+// goes waits, then starts on a new disk (never from the folder being removed).
+func TestFreeThenCall(t *testing.T) {
+	r := newRig(t, time.Hour)
+	sock := r.attach(t, "t1")
+	ping(t, sock, "/_ping")
+	if err := r.m.Stop(r.ctx, "t1", chatvm.ByUser); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(2)
+		go func() { defer wg.Done(); _ = r.m.Free("t1") }()
+		go func() {
+			defer wg.Done()
+			c, err := net.Dial("unix", sock)
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			_, _ = io.WriteString(c, "GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
+			_, _ = http.ReadResponse(bufio.NewReader(c), nil)
+		}()
+	}
+	wg.Wait()
+	if s, ok := r.m.Get("t1"); ok && s.State == chatvm.Running && !r.disk("t1") {
+		t.Fatalf("runs without its disk: %+v", s)
+	}
+	if s, ok := r.m.Get("t1"); ok && s.State == chatvm.Stopping {
+		t.Fatalf("left stopping: %+v", s)
+	}
+}
+
+// What a guest writes on its console reaches a reason short and printable.
+func TestGuestWords(t *testing.T) {
+	got := chatvm.GuestWordsForTests("sb-guest: \x1b[31mboom\x00‮ " + strings.Repeat("x", 5000))
+	if strings.ContainsAny(got, "\x1b\x00‮") || len([]rune(got)) > 201 || !strings.HasPrefix(got, "sb-guest: [31mboom") {
+		t.Fatalf("%q", got)
+	}
+}
+
+// A VM's connections to the host's ports are counted per VM: one past its share is refused,
+// and a closed one gives its place back.
+func TestConnLimiter(t *testing.T) {
+	take, give := chatvm.ConnLimiterForTests(2)
+	if !take(7) || !take(7) || take(7) {
+		t.Fatal("the third of 2")
+	}
+	if !take(8) {
+		t.Fatal("another VM's first")
+	}
+	give(7)
+	if !take(7) || take(7) {
+		t.Fatal("after one closed")
+	}
+}

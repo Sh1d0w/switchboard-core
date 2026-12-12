@@ -65,6 +65,9 @@ const (
 	diskSize     = 256 << 30
 	maxPorts     = 64               // published ports a VM's status lists
 	maxConns     = 128              // connections at once on one chat's docker.sock
+	maxEgress    = 512              // connections at once from one VM to its chat's egress proxy
+	maxMirror    = 64               // and to the registry cache
+	maxReason    = 200              // characters of a guest's own words in a reason
 	tickParallel = 8                // guests asked for their stats at once
 	prepareWait  = 10 * time.Minute // a Docker call waits this long for a preparation, then says to run it again
 	bootTimeout  = 90 * time.Second
@@ -169,6 +172,9 @@ type Manager struct {
 	cap        Capability
 	capAt      time.Time
 	closed     chan struct{}
+	adoptOnce  sync.Once   // (adopt runs before the first start: a start stops what its unit name still runs)
+	egressConn connLimiter // connections at once per VM on the egress port, and on the cache's
+	mirrorConn connLimiter
 	// dial reaches a guest's agent (vsock; tests: their fake guests)
 	dial func(ctx context.Context, cid, port uint32) (net.Conn, error)
 }
@@ -190,7 +196,16 @@ func New(cfg Config) (*Manager, error) {
 	sum := sha256.Sum256([]byte(filepath.Clean(cfg.Dir)))
 	m := &Manager{cfg: cfg, units: cfg.Units, vms: map[string]*vm{}, closed: make(chan struct{}), dial: cfg.Dial,
 		unitPre: unitPrefix + hex.EncodeToString(sum[:3]) + "-"}
+	m.egressConn, m.mirrorConn = connLimiter{max: maxEgress}, connLimiter{max: maxMirror}
 	m.mirror = newMirror(m)
+	// (a build a crash or a kill left half done: nothing builds before New returns)
+	if ents, err := os.ReadDir(filepath.Join(cfg.Dir, "images")); err == nil {
+		for _, e := range ents {
+			if strings.HasPrefix(e.Name(), ".build-") {
+				_ = os.RemoveAll(filepath.Join(cfg.Dir, "images", e.Name()))
+			}
+		}
+	}
 	if m.dial == nil {
 		m.dial = func(ctx context.Context, cid, port uint32) (net.Conn, error) { return vsock.Dial(ctx, cid, port) }
 	}
@@ -230,7 +245,7 @@ func (m *Manager) Run(ctx context.Context) {
 	if err := m.listenMirror(); err != nil {
 		log.Printf("docker for agents: registry cache: %v", err)
 	}
-	m.adopt(ctx)
+	m.adoptOnce.Do(func() { m.adopt(ctx) })
 	t := time.NewTicker(statsEvery)
 	defer t.Stop()
 	for {
@@ -303,9 +318,17 @@ func (m *Manager) adopt(ctx context.Context) {
 		if ok, _ := m.units.Active(ctx, n); !ok {
 			continue
 		}
+		cg := unitCgroup(ctx, m.units, n)
 		m.mu.Lock()
 		v := m.vmLocked(t)
-		v.project, v.work, v.owner, v.cid, v.token, v.started, v.used = s.Project, s.Work, Owner{s.UID, s.GID}, s.CID, s.Token, s.Started, time.Now()
+		if v.boot != nil || v.state != Stopped { // (started since: it is this run's)
+			m.mu.Unlock()
+			continue
+		}
+		v.cid, v.token, v.started, v.used, v.cgroup = s.CID, s.Token, s.Started, time.Now(), cg
+		if v.ln == nil { // (a chat attached already keeps what it said)
+			v.project, v.work, v.owner = s.Project, s.Work, Owner{s.UID, s.GID}
+		}
 		v.state = Running
 		m.mu.Unlock()
 		m.changed(v)
@@ -401,6 +424,7 @@ func (m *Manager) Release(thread string) {
 	if v := m.vms[thread]; v != nil && v.ln != nil {
 		v.ln.Close()
 		v.ln = nil
+		v.used = time.Now() // (the idle rule's time from here: tickOne)
 	}
 }
 
@@ -655,6 +679,9 @@ func (m *Manager) use(v *vm, d int) {
 
 // ensure starts the chat's VM, or waits for its start in progress.
 func (m *Manager) ensure(ctx context.Context, v *vm) error {
+	// (what an earlier run left running is taken over first: a start stops whatever still
+	// runs under its unit's name, with the chat's containers in it)
+	m.adoptOnce.Do(func() { m.adopt(context.WithoutCancel(ctx)) })
 	for {
 		c := m.Capability() // (before the lock: it takes it)
 		m.mu.Lock()
@@ -924,7 +951,7 @@ func containsStr(l []string, s string) bool {
 func (m *Manager) waitGuest(ctx context.Context, v *vm, unit string) error {
 	deadline := time.Now().Add(bootTimeout)
 	for time.Now().Before(deadline) {
-		if ok, _ := m.units.Active(ctx, unit); !ok {
+		if ok, err := m.units.Active(ctx, unit); !ok && err == nil { // (an error: systemd didn't say)
 			return fmt.Errorf("the VM exited while starting%s", m.consoleTail(v))
 		}
 		if st, err := m.guestStats(v); err == nil {
@@ -958,10 +985,26 @@ func (m *Manager) consoleTail(v *vm) string {
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	for i := len(lines) - 1; i >= 0 && i >= len(lines)-20; i-- {
 		if strings.Contains(lines[i], "sb-guest:") {
-			return " (" + strings.TrimSpace(lines[i][strings.Index(lines[i], "sb-guest:"):]) + ")"
+			return " (" + guestWords(lines[i][strings.Index(lines[i], "sb-guest:"):]) + ")"
 		}
 	}
 	return ""
+}
+
+// guestWords is a line the guest wrote, fit to show: the guest is the chat's own, and what it
+// writes on its console is whatever runs in it, so it is kept short and to printable text.
+func guestWords(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == 0xfffd || (r >= 0x80 && r < 0xa0) || r == 0x2028 || r == 0x2029 || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(s, ""))
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > maxReason {
+		s = string(r[:maxReason]) + "…"
+	}
+	return s
 }
 
 func (m *Manager) dialGuest(v *vm, op string) (net.Conn, error) {
@@ -1023,31 +1066,41 @@ func (m *Manager) guestStats(v *vm) (GuestStats, error) {
 	if len(st.Ports) > maxPorts { // (the guest's say: bounded before it goes in events and reports)
 		st.Ports = st.Ports[:maxPorts]
 	}
+	st.Containers = min(max(st.Containers, 0), 1<<20)
 	return st, err
 }
 
 // Stop stops a chat's VM (its disk is kept): the guest powers off, then the unit goes.
 func (m *Manager) Stop(ctx context.Context, thread, by string) error {
+	return m.stop(ctx, thread, by, nil)
+}
+
+// stop is Stop; with only, it stops the VM only if only still holds once nothing else can
+// change it (the idle rule: a call that came since the tick's look keeps it).
+func (m *Manager) stop(ctx context.Context, thread, by string, only func(*vm) bool) error {
 	m.mu.Lock()
 	v := m.vms[thread]
 	if v == nil || v.state == Stopped || v.state == Failed && v.boot == nil {
 		m.mu.Unlock()
 		return nil
 	}
-	boot := v.boot
-	if boot != nil && v.cancelStart != nil { // a start in progress ends now (the shared image build goes on)
-		v.stopBy = by
-		v.cancelStart()
+	if only != nil && !only(v) {
+		m.mu.Unlock()
+		return nil
 	}
-	m.mu.Unlock()
-	if boot != nil { // (it ends promptly: then whatever it left is stopped)
-		select {
+	if boot := v.boot; boot != nil {
+		if v.cancelStart != nil { // a start in progress ends now (the shared image build goes on)
+			v.stopBy = by
+			v.cancelStart()
+		}
+		m.mu.Unlock()
+		select { // (it ends promptly: then whatever it left is stopped)
 		case <-boot:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+		m.mu.Lock()
 	}
-	m.mu.Lock()
 	was := v.state
 	v.state, v.progress = Stopping, nil
 	m.mu.Unlock()
@@ -1064,7 +1117,11 @@ func (m *Manager) Stop(ctx context.Context, thread, by string) error {
 			}
 		}
 	}
-	err := m.units.Stop(ctx, m.UnitName(thread))
+	// (the unit goes whatever became of the caller's wait: a VM left running as "stopped"
+	// would run on unseen)
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	err := m.units.Stop(sctx, m.UnitName(thread))
+	cancel()
 	m.mu.Lock()
 	v.state, v.by, v.ended, v.stats, v.cgroup, v.progress = Stopped, by, time.Now(), GuestStats{}, "", nil
 	v.reason = stopReason(by, m.cfg.IdleAfter)
@@ -1113,9 +1170,17 @@ func (m *Manager) Free(thread string) error {
 	attached := v != nil && v.ln != nil
 	if v != nil && !attached {
 		delete(m.vms, thread)
+	} else if attached { // (a Docker call that comes now waits: it mustn't boot from the folder going)
+		v.state, v.progress = Stopping, nil
 	}
 	m.mu.Unlock()
-	if err := m.remove(thread); err != nil {
+	err := m.remove(thread)
+	if attached {
+		m.mu.Lock()
+		v.state = Stopped
+		m.mu.Unlock()
+	}
+	if err != nil {
 		return err
 	}
 	if m.cfg.Gone != nil {
@@ -1245,33 +1310,55 @@ func (m *Manager) tick(ctx context.Context) {
 func (m *Manager) tickOne(ctx context.Context, v *vm) {
 	st, err := m.guestStats(v)
 	if err != nil {
-		if ok, _ := m.units.Active(ctx, m.UnitName(v.thread)); !ok {
+		// (only when systemd says the unit is gone: a question it didn't answer isn't a crash)
+		if ok, aerr := m.units.Active(ctx, m.UnitName(v.thread)); !ok && aerr == nil {
+			tail := m.consoleTail(v) // (a file read: not under the lock)
 			m.mu.Lock()
-			v.state, v.by, v.ended, v.progress = Failed, ByError, time.Now(), nil
-			v.reason = "the VM stopped by itself" + m.consoleTail(v)
-			if memoryKilled(v.cgroup) {
-				v.reason = fmt.Sprintf("it ran out of its %d GB of memory", m.cfg.MemMB>>10)
+			if v.state != Running || m.vms[v.thread] != v { // (stopped or started again meanwhile)
+				m.mu.Unlock()
+				return
 			}
+			v.state, v.by, v.ended, v.progress = Failed, ByError, time.Now(), nil
+			reason := "the VM stopped by itself" + tail
+			if memoryKilled(v.cgroup) {
+				reason = fmt.Sprintf("it ran out of its %d GB of memory", m.cfg.MemMB>>10)
+			}
+			v.reason, v.stats, v.cgroup = reason, GuestStats{}, ""
 			m.mu.Unlock()
 			m.changed(v)
 			if m.cfg.Note != nil {
-				m.cfg.Note(v.thread, "Docker stopped: "+v.reason)
+				m.cfg.Note(v.thread, "Docker stopped: "+reason)
 			}
 		}
 		return
 	}
 	m.mu.Lock()
 	v.stats, v.statsAt = st, time.Now()
-	if st.Containers > 0 {
+	// Containers keep a VM running only while a chat serves its socket: one no chat serves
+	// (its chat's container went without a word, or a restart of it never came back; a VM an
+	// earlier run left whose chat doesn't run any more) stops by the idle rule's time.
+	if st.Containers > 0 && v.ln != nil {
 		v.used = time.Now()
 	}
-	idle := v.conns == 0 && st.Containers == 0 && time.Since(v.used) >= m.cfg.IdleAfter
+	idle, by := m.idleLocked(v)
 	m.mu.Unlock()
 	if idle {
-		_ = m.Stop(ctx, v.thread, ByIdle)
+		_ = m.stop(ctx, v.thread, by, func(v *vm) bool { ok, _ := m.idleLocked(v); return ok && v.state == Running })
 		return
 	}
 	m.changed(v)
+}
+
+// idleLocked: the idle rule stops v now, and as whom (m.mu held): no call and no container
+// for the rule's time, or no chat serving it for that long (by its chat, then).
+func (m *Manager) idleLocked(v *vm) (bool, string) {
+	if v.conns != 0 || time.Since(v.used) < m.cfg.IdleAfter {
+		return false, ""
+	}
+	if v.stats.Containers == 0 {
+		return true, ByIdle
+	}
+	return v.ln == nil, ByChat
 }
 
 // ---------- lists ----------
@@ -1287,7 +1374,7 @@ func (m *Manager) statusOf(v *vm) Status {
 	if v.state == Running || v.state == Starting || v.state == Stopping {
 		s.MemLimit = int64(m.cfg.MemMB) << 20
 		s.MemUsed = cgroupMemory(v.cgroup)
-		if v.state == Running && v.conns == 0 && v.stats.Containers == 0 {
+		if v.state == Running && v.conns == 0 && (v.stats.Containers == 0 || v.ln == nil) {
 			s.IdleAt = v.used.Add(m.cfg.IdleAfter)
 		}
 	} else {
@@ -1329,20 +1416,34 @@ func (m *Manager) List() []Status {
 	return out
 }
 
-// Get is one chat's VM (false: none).
+// Get is one chat's VM (false: none, or stopped with no disk: nothing to list).
 func (m *Manager) Get(thread string) (Status, bool) {
 	m.mu.Lock()
 	v := m.vms[thread]
-	m.mu.Unlock()
 	if v == nil {
+		m.mu.Unlock()
 		return Status{}, false
 	}
-	for _, s := range m.List() {
-		if s.Thread == thread {
-			return s, true
+	s := m.statusOf(v)
+	m.mu.Unlock()
+	if s.State == Stopped {
+		if _, err := os.Stat(m.chatDir(thread)); err != nil {
+			return Status{}, false
 		}
 	}
-	return Status{}, false
+	return s, true
+}
+
+// State is one chat's VM's state alone (false: none): what the chats' rows show, asked for
+// every row of a list and with every chat's event, so nothing is read from disk for it.
+func (m *Manager) State(thread string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v := m.vms[thread]
+	if v == nil {
+		return "", false
+	}
+	return v.state, true
 }
 
 func (m *Manager) changed(v *vm) {
@@ -1439,7 +1540,7 @@ func (m *Manager) listenEgress() error {
 			return context.WithValue(ctx, ctxKey{}, m.threadOfConn(c))
 		},
 	}
-	go func() { _ = srv.Serve(egressListener{ln, m}) }()
+	go func() { _ = srv.Serve(egressListener{ln, m, &m.egressConn}) }()
 	return nil
 }
 
@@ -1472,11 +1573,13 @@ func listenPort(portFile string) (*vsock.Listener, uint32, error) {
 }
 
 func (m *Manager) threadOfConn(c net.Conn) string {
-	vc, ok := c.(*vsock.Conn)
-	if !ok {
-		return ""
+	switch vc := c.(type) {
+	case *vsock.Conn:
+		return m.threadOfCID(vc.Peer().CID)
+	case *vmConn:
+		return m.threadOfCID(vc.Peer().CID)
 	}
-	return m.threadOfCID(vc.Peer().CID)
+	return ""
 }
 
 func (m *Manager) threadOfCID(cid uint32) string {
@@ -1491,10 +1594,12 @@ func (m *Manager) threadOfCID(cid uint32) string {
 }
 
 // egressListener drops connections from vsock ids that aren't a running VM of this manager
-// (another program's VM on this computer).
+// (another program's VM on this computer), and those past a VM's share (lim): a guest can't
+// hold this process's descriptors and goroutines without end.
 type egressListener struct {
-	ln *vsock.Listener
-	m  *Manager
+	ln  *vsock.Listener
+	m   *Manager
+	lim *connLimiter
 }
 
 func (l egressListener) Accept() (net.Conn, error) {
@@ -1503,11 +1608,54 @@ func (l egressListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		if l.m.threadOfCID(c.Peer().CID) == "" {
+		cid := c.Peer().CID
+		if l.m.threadOfCID(cid) == "" || !l.lim.take(cid) {
 			c.Close()
 			continue
 		}
-		return c, nil
+		return &vmConn{Conn: c, done: func() { l.lim.give(cid) }}, nil
+	}
+}
+
+// vmConn is a VM's connection that gives its place back when it closes.
+type vmConn struct {
+	*vsock.Conn
+	once sync.Once
+	done func()
+}
+
+func (c *vmConn) Close() error {
+	c.once.Do(c.done)
+	return c.Conn.Close()
+}
+
+// connLimiter counts connections per vsock id, max at once each.
+type connLimiter struct {
+	max int
+	mu  sync.Mutex
+	n   map[uint32]int
+}
+
+func (l *connLimiter) take(cid uint32) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.n == nil {
+		l.n = map[uint32]int{}
+	}
+	if l.n[cid] >= l.max {
+		return false
+	}
+	l.n[cid]++
+	return true
+}
+
+func (l *connLimiter) give(cid uint32) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.n[cid] <= 1 {
+		delete(l.n, cid)
+	} else {
+		l.n[cid]--
 	}
 }
 func (l egressListener) Close() error   { return l.ln.Close() }
