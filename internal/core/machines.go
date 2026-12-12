@@ -346,6 +346,8 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string) {
 		if rt := e.liveRuntime(id); rt != nil {
 			if rt.machine != m.ID {
 				_ = e.command(nil, m.ID, "stop", map[string]string{"thread_id": id})
+			} else {
+				e.dockerStillOff(m.ID, id)
 			}
 			continue
 		}
@@ -368,7 +370,21 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string) {
 		if p, err := e.st.Project(t.ProjectID); err == nil { // its policy may have changed meanwhile
 			_ = e.command(nil, m.ID, "policy", policyPayload(p))
 		}
+		e.dockerStillOff(m.ID, id)
 		log.Printf("machine %s: chat %s carries on", m.Name, id)
+	}
+}
+
+// dockerStillOff: a chat of a project whose Docker was turned off while its machine was away
+// loses its Docker now (the machine's answer to the switch got lost).
+func (e *Engine) dockerStillOff(machineID, threadID string) {
+	t, err := e.st.Thread(threadID)
+	if err != nil {
+		return
+	}
+	if p, err := e.st.Project(t.ProjectID); err == nil && !dockerOn(p) {
+		e.dockerChats.Store(threadID, false)
+		_ = e.command(nil, machineID, "resource", map[string]string{"thread_id": threadID, "kind": KindDocker, "action": "detach"})
 	}
 }
 

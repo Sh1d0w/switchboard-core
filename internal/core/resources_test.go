@@ -319,3 +319,64 @@ func TestDockerSwitchedOff(t *testing.T) {
 		t.Fatal("not recorded")
 	}
 }
+
+// A machine that's online but doesn't answer doesn't hold up turning off this server's own
+// VMs (each machine gets its own wait).
+func TestDockerSwitchedOffSilentMachine(t *testing.T) {
+	e := newTestEngine(t)
+	fakeVMs(t, e)
+	th := resChat(t, e)
+	far := &store.Thread{ProjectID: th.ProjectID, Kind: "chat", Title: "on a machine"}
+	if err := e.st.CreateThread(far); err != nil {
+		t.Fatal(err)
+	}
+	c := e.conn("mc_silent")
+	c.mu.Lock()
+	c.lastPoll = time.Now()
+	c.mu.Unlock()
+	e.mu.Lock()
+	e.rts[far.ID] = &threadRT{id: far.ID, ch: make(chan struct{}), machine: "mc_silent"}
+	e.mu.Unlock()
+	p, _ := e.st.Project(th.ProjectID)
+	p.Docker = "off"
+	go e.dockerOff(p)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if r, ok := oneRes(t, e, th.ID); ok && r.State == ResStopped {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("this server's VM waits for the silent machine")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if v, _ := e.dockerChats.Load(far.ID); v != false {
+		t.Fatal("the machine's chat not recorded")
+	}
+}
+
+// A machine back after the switch was turned off: its chats of that project lose Docker.
+func TestDockerOffOnReconnect(t *testing.T) {
+	e := newTestEngine(t)
+	p := &store.Project{Name: "res", Docker: "off"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", Title: "on a machine", MachineID: "mc_back"}
+	if err := e.st.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	e.rts[th.ID] = &threadRT{id: th.ID, ch: make(chan struct{}), machine: "mc_back"}
+	e.mu.Unlock()
+	e.reconcileMachine(&store.Machine{ID: "mc_back", Name: "back"}, []string{th.ID})
+	c := e.conn("mc_back")
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, q := range c.queue {
+		if q.Type == "resource" && strings.Contains(string(q.Payload), `"detach"`) && strings.Contains(string(q.Payload), th.ID) {
+			return
+		}
+	}
+	t.Fatalf("no detach: %+v", c.queue)
+}

@@ -1188,22 +1188,45 @@ func (e *Engine) dockerOff(p *store.Project) {
 		live[id] = rt.machine
 	}
 	e.mu.Unlock()
+	// (machines in parallel, after this server's own: one that doesn't answer waits out the
+	// minute without holding up the rest)
+	remote := map[string][]string{} // machine -> its running chats
 	for id, machine := range live {
 		t, err := e.st.Thread(id)
 		if err != nil || t.ProjectID != p.ID {
 			continue
 		}
 		e.dockerChats.Store(id, false)
-		if machine == store.LocalMachine {
-			if e.vms != nil {
-				e.vms.Detach(ctx, id, ByUser)
-			}
-		} else if err := e.command(ctx, machine, "resource", map[string]string{"thread_id": id, "kind": KindDocker, "action": "detach"}); err != nil {
-			log.Printf("chat %s: turning its Docker off: %v", id, err)
+		if machine != store.LocalMachine {
+			remote[machine] = append(remote[machine], id)
+		} else if e.vms != nil {
+			e.vms.Detach(ctx, id, ByUser)
 		}
 	}
-	if _, err := e.StopAllResources(ctx, p.ID, ""); err != nil { // (chats not running: their VMs too)
+	for _, r := range e.resourcesOf(func(r Resource) bool { return r.ProjectID == p.ID && r.MachineID != store.LocalMachine }) {
+		if _, ok := remote[r.MachineID]; !ok {
+			remote[r.MachineID] = nil
+		}
+	}
+	if _, err := e.StopAllResources(ctx, p.ID, store.LocalMachine); err != nil { // (chats not running: their VMs too)
 		log.Printf("project %s: stopping its Docker: %v", p.ID, err)
 	}
+	var wg sync.WaitGroup
+	for machine, ids := range remote {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for _, id := range ids {
+				if err := e.command(ctx, machine, "resource", map[string]string{"thread_id": id, "kind": KindDocker, "action": "detach"}); err != nil {
+					log.Printf("chat %s: turning its Docker off: %v", id, err)
+					return // (its other chats would wait the same; the machine's next reconnect detaches them)
+				}
+			}
+			if _, err := e.StopAllResources(ctx, p.ID, machine); err != nil {
+				log.Printf("project %s: stopping its Docker on %s: %v", p.ID, machine, err)
+			}
+		}()
+	}
 	e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID })
+	wg.Wait()
 }
