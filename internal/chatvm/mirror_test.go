@@ -270,9 +270,22 @@ func TestMirrorEndless(t *testing.T) {
 func TestMirrorRegistryNames(t *testing.T) {
 	reg, _ := testRegistry(t, map[string]string{})
 	m, _ := testMirror(t, reg)
-	for _, ns := range []string{".", "..", "a/b", "..%2Fx", "a..b", "-a", "a b", ""} {
+	for _, ns := range []string{".", "..", "a/b", "..%2Fx", "a..b", "-a", "a b"} {
 		if code, _ := mget(m, "t1", "/v2/lib/pub/blobs/"+digestOf("x")+"?ns="+url.QueryEscape(ns), ""); code != 404 {
 			t.Errorf("ns %q: %d", ns, code)
 		}
+	}
+}
+
+// Docker Hub's mirror (registry-mirrors) is asked without ns: it is Docker Hub's content.
+func TestMirrorDockerHub(t *testing.T) {
+	layer := "hub layer"
+	reg, _ := testRegistry(t, map[string]string{digestOf(layer): layer})
+	m, _ := testMirror(t, reg)
+	if code, body := mget(m, "t1", "/v2/lib/pub/blobs/"+digestOf(layer), ""); code != 200 || body != layer {
+		t.Fatalf("%d %q", code, body)
+	}
+	if _, ok := m.mirror.lookup("p1", "docker.io", digestOf(layer)); !ok {
+		t.Fatal("not kept as Docker Hub's")
 	}
 }

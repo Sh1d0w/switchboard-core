@@ -1328,7 +1328,9 @@ func (e *Engine) AnswerInboxAlways(id, answer string, always bool) error {
 		return err
 	}
 	answer = it.Answer
-	if it.Kind == "automation" || it.Kind == "mcp_auth" { // a notice (an automation couldn't start, a sign-in to renew): read, nothing to deliver
+	// a notice (an automation couldn't start, a sign-in to renew, a machine's resources need
+	// the user): read, nothing to deliver; nor is there anything for an item of no chat
+	if it.Kind == "automation" || it.Kind == "mcp_auth" || it.Kind == "resource" || it.ThreadID == "" {
 		return nil
 	}
 	if it.Kind == "approval" {

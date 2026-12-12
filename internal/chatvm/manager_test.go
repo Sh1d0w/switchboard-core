@@ -115,8 +115,18 @@ func TestFirstCallStartsVM(t *testing.T) {
 	if !r.disk("t1") || len(r.f.Started) != 1 || r.f.Started[0] != r.m.UnitName("t1") {
 		t.Fatalf("disk %v, units %v", r.disk("t1"), r.f.Started)
 	}
+	// its start's steps stay, each with its time, while it runs (the first-use card)
+	if p := s.Progress; p == nil || len(p.Steps) != 1 || p.Steps[0] != "start" || p.Done != 1 || p.Total != 1 || p.Took["start"] < 0 || len(p.Took) != 1 {
+		t.Fatalf("progress once running: %+v", s.Progress)
+	}
 	if code, _ := ping(t, sock, "/_ping"); code != 200 || len(r.f.Started) != 1 { // (running: no second start)
 		t.Fatalf("second call: %d, units %v", code, r.f.Started)
+	}
+	if err := r.m.Stop(r.ctx, "t1", chatvm.ByUser); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.state(t, "t1"); s.Progress != nil {
+		t.Fatalf("progress after a stop: %+v", s.Progress)
 	}
 }
 
@@ -399,5 +409,60 @@ func TestAttachRootChat(t *testing.T) {
 	defer r.mu.Unlock()
 	if len(r.notes) != 1 || !strings.Contains(r.notes[0], "runs as root") {
 		t.Fatalf("notes: %q", r.notes)
+	}
+}
+
+// Stop while the chat's Docker is still being prepared (the VM image builds) answers at once:
+// the start ends, stopped by the user (not failed); the image's build goes on for the others.
+func TestStopWhilePreparing(t *testing.T) {
+	t.Cleanup(chatvm.SetProbeForTests(chatvm.Capability{Tier: chatvm.TierVM}))
+	f := chatvmtest.New()
+	dir := t.TempDir()
+	exe, _ := os.Executable()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	m, err := chatvm.New(chatvm.Config{Dir: filepath.Join(dir, "vm"), Program: exe, Units: f, Dial: f.Dial, IdleAfter: time.Hour, MemMB: 1024, CPUs: 1,
+		Build: func(ctx context.Context, _, _ string, _ func(string)) error {
+			select { // (a build that takes long)
+			case <-release:
+			case <-ctx.Done():
+			}
+			return errors.New("not built in tests")
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &rig{f: f, dir: dir, m: m, ctx: context.Background()}
+	sock := r.attach(t, "t1")
+	go func() { // (the first call: it waits for the start, which the stop ends)
+		if c, err := net.Dial("unix", sock); err == nil {
+			defer c.Close()
+			_, _ = io.WriteString(c, "GET /_ping HTTP/1.1\r\nHost: d\r\n\r\n")
+			_, _ = io.Copy(io.Discard, c)
+		}
+	}()
+	for end := time.Now().Add(5 * time.Second); ; {
+		if s, ok := m.Get("t1"); ok && s.State == chatvm.Preparing {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("never preparing")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	t0 := time.Now()
+	if err := m.Stop(ctx, "t1", chatvm.ByUser); err != nil {
+		t.Fatalf("stop: %v after %s", err, time.Since(t0))
+	}
+	if s, ok := m.Get("t1"); ok && (s.State != chatvm.Stopped || s.By != chatvm.ByUser || s.Progress != nil) { // (no disk yet: not listed)
+		t.Fatalf("after the stop: %+v", s)
+	}
+	if time.Since(t0) > 2*time.Second {
+		t.Fatalf("the stop took %s", time.Since(t0))
+	}
+	if len(f.Started) != 0 {
+		t.Fatalf("a unit started: %v", f.Started)
 	}
 }

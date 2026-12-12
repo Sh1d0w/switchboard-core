@@ -1,1 +1,1 @@
-{"log-driver": "local", "features": {"containerd-snapshotter": true}}
+{"log-driver": "local", "features": {"containerd-snapshotter": true}, "registry-mirrors": ["http://127.0.0.1:31998"]}

@@ -215,6 +215,7 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 					}
 				}
 			}()
+			a.vms.RetryPrepare() // (asked for: a failed build is tried again now)
 			if err := a.vms.Prepare(pctx); err != nil {
 				a.rep.mu.Lock()
 				a.rep.failed = append(a.rep.failed, err.Error())

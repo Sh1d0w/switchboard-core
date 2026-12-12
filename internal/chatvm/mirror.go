@@ -97,6 +97,9 @@ func (mr *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	m := mirrorPathRe.FindStringSubmatch(r.URL.Path)
 	ns := r.URL.Query().Get("ns")
+	if ns == "" { // (Docker Hub's mirror, images/vm/daemon.json's registry-mirrors: asked without it)
+		ns = "docker.io"
+	}
 	if m == nil || !registryRe.MatchString(ns) || methodOther(r) {
 		http.NotFound(w, r)
 		return

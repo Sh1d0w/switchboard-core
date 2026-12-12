@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -145,7 +146,9 @@ type vm struct {
 	stats                 GuestStats
 	statsAt               time.Time
 	cgroup                string
-	boot                  chan struct{} // closed when a start in progress ends
+	boot                  chan struct{}      // closed when a start in progress ends
+	cancelStart           context.CancelFunc // ends the start in progress (a Stop while it prepares)
+	stopBy                string             // who stopped the start in progress
 	bootErr               error
 }
 
@@ -320,7 +323,7 @@ func (m *Manager) adopt(ctx context.Context) {
 			if b, err := os.ReadFile(m.statePath(t)); err == nil && json.Unmarshal(b, &s) == nil {
 				v := m.vmLocked(t)
 				v.project, v.work, v.owner, v.cid, v.token = s.Project, s.Work, Owner{s.UID, s.GID}, s.CID, s.Token
-				v.state, v.by = Stopped, ByMachine
+				v.state, v.by, v.progress = Stopped, ByMachine, nil
 				if fi, err := os.Stat(m.statePath(t)); err == nil {
 					v.ended = fi.ModTime()
 				}
@@ -691,21 +694,29 @@ func (m *Manager) ensure(ctx context.Context, v *vm) error {
 			m.mu.Unlock()
 			return errors.New("the chat isn't running here")
 		}
-		v.boot, v.bootErr = make(chan struct{}), nil
+		// (the start goes on if the call that asked for it gives up: the next one finds it;
+		// a Stop ends it)
+		sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		v.boot, v.bootErr, v.cancelStart, v.stopBy = make(chan struct{}), nil, cancel, ""
 		ch := v.boot
 		m.mu.Unlock()
-		// (the start goes on if the call that asked for it gives up: the next one finds it)
 		go func() {
-			err := m.start(context.WithoutCancel(ctx), v)
+			err := m.start(sctx, v)
+			cancel()
 			m.mu.Lock()
-			v.boot, v.bootErr = nil, err
-			if err != nil {
+			by := v.stopBy
+			v.boot, v.bootErr, v.cancelStart = nil, err, nil
+			switch {
+			case err != nil && by != "": // stopped while it started: stopped, not failed
+				v.bootErr = errors.New("Docker was stopped while it started")
+				v.state, v.by, v.reason, v.progress, v.ended = Stopped, by, stopReason(by, m.cfg.IdleAfter), nil, time.Now()
+			case err != nil:
 				v.state, v.reason, v.by, v.progress, v.ended = Failed, err.Error(), ByError, nil, time.Now()
 			}
 			m.mu.Unlock()
 			close(ch)
 			m.changed(v)
-			if err != nil && m.cfg.Note != nil {
+			if err != nil && by == "" && m.cfg.Note != nil {
 				m.cfg.Note(v.thread, "Docker couldn't start on "+m.machine()+": "+err.Error())
 			}
 		}()
@@ -729,9 +740,11 @@ func (m *Manager) start(ctx context.Context, v *vm) error {
 	if err != nil {
 		return err
 	}
+	// the steps of this start, each one's time once done (the first-use card shows them)
+	steps, took := []string{"start"}, map[string]int64{}
 	if img == "" { // first use on this machine: the guest image is built (shared with Prepare)
-		steps := []string{"image", "disk", "start"}
-		m.setState(v, Preparing, &Progress{Step: "image", Text: "Building the VM image on " + m.machine(), Unit: "steps", Steps: steps})
+		steps = []string{"image", "start"}
+		m.setState(v, Preparing, &Progress{Step: "image", Text: "Building the VM image on " + m.machine(), Unit: "steps", Steps: steps, Took: map[string]int64{}})
 		job := m.prepare()
 		for done := false; !done; {
 			select {
@@ -744,7 +757,7 @@ func (m *Manager) start(ctx context.Context, v *vm) error {
 				m.mu.Lock()
 				if v.progress != nil {
 					cp := *v.progress
-					cp.Text, cp.Done, cp.Total = p.Text, p.Done, p.Total
+					cp.Text, cp.Done, cp.Total = p.Text, p.Done, p.Total // (the image's own steps while it builds)
 					v.progress = &cp
 				}
 				m.mu.Unlock()
@@ -757,13 +770,19 @@ func (m *Manager) start(ctx context.Context, v *vm) error {
 		if img, err = m.image(); err != nil || img == "" {
 			return errors.New("the VM image isn't there after its build")
 		}
+		took["image"] = time.Since(t0).Milliseconds()
 	}
-	m.setState(v, Starting, nil)
+	t1 := time.Now()
+	m.setState(v, Starting, &Progress{Step: "start", Text: "Starting the VM on " + m.machine(), Unit: "steps", Steps: steps, Took: maps.Clone(took),
+		Done: int64(len(steps) - 1), Total: int64(len(steps))})
 	if err := m.boot(ctx, v, img); err != nil {
 		return err
 	}
+	took["start"] = time.Since(t1).Milliseconds()
 	m.mu.Lock()
-	v.state, v.started, v.used, v.progress = Running, time.Now(), time.Now(), nil
+	// (running, its start's steps stay with their times until its next change of state)
+	v.state, v.started, v.used = Running, time.Now(), time.Now()
+	v.progress = &Progress{Step: "start", Text: "Started", Unit: "steps", Steps: steps, Took: took, Done: int64(len(steps)), Total: int64(len(steps))}
 	m.mu.Unlock()
 	if took := time.Since(t0); took > 10*time.Second && m.cfg.Note != nil {
 		m.cfg.Note(v.thread, fmt.Sprintf("Docker was prepared on %s in %s; this happens once", m.machine(), took.Round(time.Second)))
@@ -1016,8 +1035,12 @@ func (m *Manager) Stop(ctx context.Context, thread, by string) error {
 		return nil
 	}
 	boot := v.boot
+	if boot != nil && v.cancelStart != nil { // a start in progress ends now (the shared image build goes on)
+		v.stopBy = by
+		v.cancelStart()
+	}
 	m.mu.Unlock()
-	if boot != nil { // (a start in progress finishes first: then it's stopped)
+	if boot != nil { // (it ends promptly: then whatever it left is stopped)
 		select {
 		case <-boot:
 		case <-ctx.Done():
@@ -1026,7 +1049,7 @@ func (m *Manager) Stop(ctx context.Context, thread, by string) error {
 	}
 	m.mu.Lock()
 	was := v.state
-	v.state = Stopping
+	v.state, v.progress = Stopping, nil
 	m.mu.Unlock()
 	m.changed(v)
 	if was == Running {
@@ -1043,7 +1066,7 @@ func (m *Manager) Stop(ctx context.Context, thread, by string) error {
 	}
 	err := m.units.Stop(ctx, m.UnitName(thread))
 	m.mu.Lock()
-	v.state, v.by, v.ended, v.stats, v.cgroup = Stopped, by, time.Now(), GuestStats{}, ""
+	v.state, v.by, v.ended, v.stats, v.cgroup, v.progress = Stopped, by, time.Now(), GuestStats{}, "", nil
 	v.reason = stopReason(by, m.cfg.IdleAfter)
 	m.mu.Unlock()
 	m.changed(v)
@@ -1224,7 +1247,7 @@ func (m *Manager) tickOne(ctx context.Context, v *vm) {
 	if err != nil {
 		if ok, _ := m.units.Active(ctx, m.UnitName(v.thread)); !ok {
 			m.mu.Lock()
-			v.state, v.by, v.ended = Failed, ByError, time.Now()
+			v.state, v.by, v.ended, v.progress = Failed, ByError, time.Now(), nil
 			v.reason = "the VM stopped by itself" + m.consoleTail(v)
 			if memoryKilled(v.cgroup) {
 				v.reason = fmt.Sprintf("it ran out of its %d GB of memory", m.cfg.MemMB>>10)

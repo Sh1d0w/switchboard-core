@@ -204,6 +204,18 @@ func (e *Engine) resourceChanged(machineID string, r Resource) {
 	e.Emit(r.ProjectID, r.ThreadID, "resource", r, true)
 	if !had || prev.State != r.State {
 		e.resourceStateChanged(machineID, prev, r, had)
+		e.summaryChanged(r.ThreadID)
+	}
+}
+
+// summaryChanged sends a chat's thread event: its resources summary (which rides on it)
+// changed. (Emit fills the summary in.)
+func (e *Engine) summaryChanged(thread string) {
+	if thread == "" {
+		return
+	}
+	if t, err := e.st.Thread(thread); err == nil {
+		e.Emit(t.ProjectID, t.ID, "thread", t, false)
 	}
 }
 
@@ -230,6 +242,9 @@ func (e *Engine) resourceGone(machineID, id string) {
 		}
 	}
 	e.Emit(project, thread, "resource_gone", map[string]string{"id": id, "kind": kind, "thread_id": thread, "machine_id": machineID}, true)
+	if had && r.State != ResStopped {
+		e.summaryChanged(thread)
+	}
 }
 
 // resourceNote is a system line in a chat's transcript about its resources (stored).
@@ -324,6 +339,11 @@ func VMShared(m *chatvm.Manager, machineID, machineName string) []SharedItem {
 	case m.ImageReady():
 		it.State, it.Disk = "ready", m.ImageSize()
 		out = append(out, it)
+	default:
+		if why := m.PrepareFailed(); why != "" { // (Set up again / Prepare now tries again)
+			it.State, it.Reason = "failed", why
+			out = append(out, it)
+		}
 	}
 	if n := m.CacheSize(); n > 0 {
 		out = append(out, SharedItem{ID: "docker-cache", Kind: "docker-cache", MachineID: machineID, Machine: machineName, State: "ready", Disk: n, UsedBy: running})
@@ -647,6 +667,7 @@ func (e *Engine) prepareOn(machineID, kind string) error {
 					}
 				}
 			}()
+			e.vms.RetryPrepare() // (asked for: a failed build is tried again now)
 			err := e.vms.Prepare(ctx)
 			close(done)
 			e.sharedChanged(store.LocalMachine)
@@ -755,13 +776,13 @@ func (e *Engine) SetResourceSettings(s ResourceSettings) error {
 
 // SetupMachineLine is a machine's row in Settings → Docker & devices.
 type SetupMachineLine struct {
-	MachineID  string           `json:"machine_id"`
-	Machine    string           `json:"machine"`
-	Online     bool             `json:"online"`
-	Capability DockerCapability `json:"capability"`
-	State      string           `json:"state"` // ready | preparing | missing | cant
-	Bytes      int64            `json:"bytes"`
-	Items      []SharedItem     `json:"items"`
+	MachineID  string       `json:"machine_id"`
+	Machine    string       `json:"machine"`
+	Online     bool         `json:"online"`
+	Capability Capability   `json:"capability"` // ({docker: {…}}, as everywhere)
+	State      string       `json:"state"`      // ready | preparing | failed | missing | cant
+	Bytes      int64        `json:"bytes"`
+	Items      []SharedItem `json:"items"`
 }
 
 // ResourceSetup is GET /resources/setup: per kind, the keep setting and each machine's
@@ -771,7 +792,7 @@ func (e *Engine) ResourceSetup() map[string]any {
 	var lines []SetupMachineLine
 	for _, m := range ms {
 		c := e.capabilityOf(m.ID)
-		l := SetupMachineLine{MachineID: m.ID, Machine: m.Name, Online: m.ID == store.LocalMachine || e.machineOnline(m.ID), Capability: *c.Docker, State: "cant", Items: []SharedItem{}}
+		l := SetupMachineLine{MachineID: m.ID, Machine: m.Name, Online: m.ID == store.LocalMachine || e.machineOnline(m.ID), Capability: c, State: "cant", Items: []SharedItem{}}
 		if c.Docker.Tier == chatvm.TierVM {
 			l.State = "missing"
 			for _, s := range e.sharedOf(m.ID) {
@@ -1016,6 +1037,9 @@ func (e *Engine) machineGoneResources(machineID string) {
 	for id := range mr.res {
 		thread, kind, _ := strings.Cut(id, "/")
 		e.Emit(mr.res[id].ProjectID, thread, "resource_gone", map[string]string{"id": id, "kind": kind, "thread_id": thread, "machine_id": machineID}, true)
+		if mr.res[id].State != ResStopped {
+			e.summaryChanged(thread)
+		}
 	}
 }
 

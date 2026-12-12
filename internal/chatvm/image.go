@@ -117,6 +117,42 @@ func (m *Manager) Prepare(ctx context.Context) error {
 }
 
 // Preparing is the build in progress (nil: none).
+// PrepareFailed is why the last build of the VM image failed ("" when it didn't, or the
+// image is there): shown as a failed shared item, with Try again.
+func (m *Manager) PrepareFailed() string {
+	m.mu.Lock()
+	j := m.prep
+	m.mu.Unlock()
+	if j == nil || m.ImageReady() {
+		return ""
+	}
+	select {
+	case <-j.done:
+		if j.err != nil {
+			return j.err.Error()
+		}
+	default:
+	}
+	return ""
+}
+
+// RetryPrepare lets the next preparation start at once after a failed one (the user asked:
+// Set up again, Prepare now), not after the pause a chat's start keeps to.
+func (m *Manager) RetryPrepare() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.prep == nil {
+		return
+	}
+	select {
+	case <-m.prep.done:
+		if m.prep.err != nil {
+			m.prep = nil
+		}
+	default:
+	}
+}
+
 func (m *Manager) Preparing() *Progress {
 	m.mu.Lock()
 	j := m.prep
@@ -266,6 +302,15 @@ func (m *Manager) RemoveImage() error {
 	if m.anyRunning() {
 		return ErrRunning
 	}
+	m.mu.Lock()
+	if m.prep != nil {
+		select {
+		case <-m.prep.done: // (a build that ended: the next use builds again)
+			m.prep = nil
+		default:
+		}
+	}
+	m.mu.Unlock()
 	_ = os.RemoveAll(filepath.Join(m.PubDir(), "clients", ImageID))
 	_ = os.Remove(filepath.Join(m.PubDir(), "cli"))
 	return os.RemoveAll(m.imageDir())
