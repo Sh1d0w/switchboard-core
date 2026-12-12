@@ -241,7 +241,7 @@ func dockerNotices(h *DockerHost, pruneErr, exe string) []DockerNotice {
 		out = append(out, n)
 	}
 	if pruneErr != "" {
-		out = append(out, fix(fmt.Sprintf("Docker %s can't clean Switchboard's build cache (%s), so it keeps growing: Set up again updates Docker", h.Version, pruneErr)))
+		out = append(out, fix(fmt.Sprintf("Switchboard's build cache couldn't be pruned on Docker %s (%s), so it keeps growing: Set up again updates Docker", h.Version, pruneErr)))
 	}
 	return out
 }

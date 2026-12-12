@@ -1,0 +1,717 @@
+ID:           08ug2q8dhbqia0q3t1krf01wh
+Created at:   2026-12-12 09:58:20.144962957 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         0B
+Description:  local source for context
+Usage count:  12
+Last used:    3 minutes ago
+Type:         source.local
+
+ID:           3mt1my3ghihk7qk8ksdqy887q
+Parents:
+ - 8iac7sk48rk06ea751l6r1uy9
+Created at:   2026-12-12 08:55:44.658895623 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         0B
+Description:  mount / from exec /bin/sh -c whisper-cli --help 2>&1 | grep -q -- '--vad-model' && ls -l /opt/whisper/models
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           c4a3gb1bwfin421anwb3sx04t
+Created at:   2026-12-12 08:50:19.626972601 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         0B
+Description:  pulled from docker.io/library/node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+Usage count:  2
+Last used:    3 hours ago
+Type:         regular
+
+ID:           dzb2pozpobhxej7nvdg4vz3q6
+Parents:
+ - c4a3gb1bwfin421anwb3sx04t
+Created at:   2026-12-12 08:50:19.667083201 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         0B
+Description:  pulled from docker.io/library/node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           fr25yf1lgmd61ooe75tiun077
+Created at:   2026-12-12 09:30:19.849113156 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         0B
+Description:  local source for context
+Usage count:  5
+Last used:    2 hours ago
+Type:         source.local
+
+ID:           fsygqpodkjz68wwimnllotv2z
+Parents:
+ - taako45manph5v88hbb94n098
+Created at:   2026-12-12 08:55:45.62161074 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         0B
+Description:  [stage-3 14/14] WORKDIR /work
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           pw7p3mj0iea3idj0a5i3a4tid
+Parents:
+ - dzb2pozpobhxej7nvdg4vz3q6
+Created at:   2026-12-12 08:50:19.740931408 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         0B
+Description:  pulled from docker.io/library/node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           s7om5wocwoxvl33h6mki2vt6k
+Created at:   2026-12-12 08:50:05.170256376 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         0B
+Description:  local source for context
+Usage count:  1
+Last used:    3 hours ago
+Type:         source.local
+
+ID:           sz3uid3zj4nee37n7m5fbhwiw
+Parents:
+ - xk0dqmnv95fjxthb3ercj207s
+Created at:   2026-12-12 08:50:19.853202295 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         0B
+Description:  pulled from docker.io/library/node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           wk8f6s8kxxxw09c981f5zv7k5
+Created at:   2026-12-12 08:55:53.292576135 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         0B
+Description:  local source for context
+Usage count:  9
+Last used:    2 hours ago
+Type:         source.local
+
+ID:           xk0dqmnv95fjxthb3ercj207s
+Parents:
+ - pw7p3mj0iea3idj0a5i3a4tid
+Created at:   2026-12-12 08:50:19.796856959 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         0B
+Description:  pulled from docker.io/library/node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           f7sqk3wygx7rsb7x71tndu9uz
+Parents:
+ - 3mt1my3ghihk7qk8ksdqy887q
+Created at:   2026-12-12 08:55:45.05363105 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         27B
+Description:  mount / from exec /bin/sh -c printf '%s\n' 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/00switchboard  && chown root:root /var/cache/apt/archives/partial
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           r5eesmklgq5odke81m51ikzx9
+Parents:
+ - h66hvgew9wygcbqnrh9wssdmn
+Created at:   2026-12-12 08:57:02.41632318 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         70B
+Description:  [rootfs 7/9] COPY daemon.json /etc/docker/daemon.json
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           ashk0q4xallgdnoquuymbo7rc
+Parents:
+ - c4a3gb1bwfin421anwb3sx04t
+Created at:   2026-12-12 08:55:53.999727703 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         102B
+Description:  mount / from exec /bin/sh -c mkdir -p /etc/initramfs-tools/conf.d  && printf '%s\n' virtio_mmio virtio_pci virtio_blk virtiofs vmw_vsock_virtio_transport virtio_balloon ext4 > /etc/initramfs-tools/modules  && echo RESUME=none > /etc/initramfs-tools/conf.d/resume
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           rjolkdkmt1441cwv6mpn5t8v9
+Parents:
+ - h66hvgew9wygcbqnrh9wssdmn
+Created at:   2026-12-12 09:13:19.53118834 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         118B
+Description:  [rootfs 7/9] COPY daemon.json /etc/docker/daemon.json
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           lbwciprgpfd1vbt2wlorvsltz
+Parents:
+ - r5eesmklgq5odke81m51ikzx9
+Created at:   2026-12-12 08:57:02.553892227 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         257B
+Description:  [rootfs 8/9] COPY hosts.toml /etc/docker/certs.d/_default/hosts.toml
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           ip2oqh89u0nf30qn0ea4cczyl
+Parents:
+ - rjolkdkmt1441cwv6mpn5t8v9
+Created at:   2026-12-12 09:13:19.656886615 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         339B
+Description:  [rootfs 8/9] COPY hosts.toml /etc/docker/certs.d/_default/hosts.toml
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           h66hvgew9wygcbqnrh9wssdmn
+Parents:
+ - vwu664s3y1khb0qcsz5j1v90p
+Created at:   2026-12-12 08:57:02.283372486 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         927B
+Description:  [rootfs 6/9] COPY sb-guest-start /usr/local/sbin/sb-guest-start
+Usage count:  2
+Last used:    3 hours ago
+Type:         regular
+
+ID:           vwu664s3y1khb0qcsz5j1v90p
+Parents:
+ - 8w1k6jx7mxzf1oahafj0uqxdn
+Created at:   2026-12-12 08:57:02.159474106 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         1.347kB
+Description:  [rootfs 5/9] COPY containerd.service docker.service sb-guest.service /etc/systemd/system/
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           fliekrto43m954bka2rt73n8x
+Created at:   2026-12-12 09:30:19.933083927 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         2.731kB
+Description:  local source for context
+Usage count:  5
+Last used:    2 hours ago
+Type:         source.local
+
+ID:           sxfjxdn75ut1ee3hehnpwia9z
+Created at:   2026-12-12 08:55:53.459461773 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         2.731kB
+Description:  local source for context
+Usage count:  12
+Last used:    3 minutes ago
+Type:         source.local
+
+ID:           roeb8lfgr74hj0m5nnhzgsapo
+Parents:
+ - lbwciprgpfd1vbt2wlorvsltz
+Created at:   2026-12-12 08:57:02.65502862 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         3.074kB
+Description:  mount / from exec /bin/sh -c chmod 0755 /usr/local/sbin/sb-guest-start  && systemctl mask getty@tty1.service console-getty.service serial-getty@ttyS0.service systemd-timesyncd.service       apt-daily.timer apt-daily-upgrade.timer e2scrub_all.timer fstrim.timer systemd-networkd-wait-online.service  && systemctl enable sb-guest.service  && echo sbvm > /etc/hostname && mkdir -p /work /var/lib/docker /var/lib/containerd  && groupadd -r docker
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           sjluu60y1swln4ao5ry6txb8d
+Parents:
+ - ip2oqh89u0nf30qn0ea4cczyl
+Created at:   2026-12-12 09:13:19.760284209 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         3.074kB
+Description:  mount / from exec /bin/sh -c chmod 0755 /usr/local/sbin/sb-guest-start  && systemctl mask getty@tty1.service console-getty.service serial-getty@ttyS0.service systemd-timesyncd.service       apt-daily.timer apt-daily-upgrade.timer e2scrub_all.timer fstrim.timer systemd-networkd-wait-online.service  && systemctl enable sb-guest.service  && echo sbvm > /etc/hostname && mkdir -p /work /var/lib/docker /var/lib/containerd  && groupadd -r docker
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           icw0if9dm7rjpdd5f004ovdt4
+Parents:
+ - rspiissaw7ixnk8gqabrwc0rc
+Created at:   2026-12-12 08:54:27.99902581 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         4.003kB
+Description:  [stage-3  4/14] COPY <<EOF /etc/fonts/conf.d/60-switchboard-weights.conf
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           ye21oln8m20w2l6unt6hbgarc
+Created at:   2026-12-12 08:50:05.345265338 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         4.003kB
+Description:  [internal] preparing inline document
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           gwoy4n494fdaddofguy1ae3q2
+Created at:   2026-12-12 09:30:19.71157668 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         4.942kB
+Description:  local source for dockerfile
+Usage count:  5
+Last used:    2 hours ago
+Type:         source.local
+
+ID:           qc6188f1ysuwjfu6slknkavug
+Created at:   2026-12-12 08:55:51.862121104 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         4.942kB
+Description:  local source for dockerfile
+Usage count:  21
+Last used:    3 minutes ago
+Type:         source.local
+
+ID:           z1y1m4bzbk43eg5k631z4csah
+Created at:   2026-12-12 08:50:03.107729687 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         15.6kB
+Description:  local source for dockerfile
+Usage count:  1
+Last used:    3 hours ago
+Type:         source.local
+
+ID:           8iac7sk48rk06ea751l6r1uy9
+Parents:
+ - ykeixikrycowolxm6qwcabz6s
+Created at:   2026-12-12 08:55:44.310288867 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         2.292MB
+Description:  [stage-3 10/14] COPY --from=whisper /out/whisper-cli /usr/local/bin/whisper-cli
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           cso2bpt4j0qjbscr17k19tori
+Parents:
+ - sbx6f57rvw6i4zzox3utw0dkt
+Created at:   2026-12-12 08:55:42.633375631 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         2.494MB
+Description:  mount / from exec /bin/sh -c node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/pptx.whl", Buffer.from(b)))'       "https://files.pythonhosted.org/packages/py3/p/python-pptx/python_pptx-${PPTX}-py3-none-any.whl"  && echo "${PPTX_SHA256}  /tmp/pptx.whl" | sha256sum -c -  && site="$(python3 -c 'import site; print(site.getsitepackages()[0])')"  && case "$site" in /usr/local/lib/python3*/dist-packages) ;; *) echo "unexpected site dir: $site" >&2; exit 1 ;; esac  && mkdir -p "$site" && python3 -m zipfile -e /tmp/pptx.whl "$site" && rm /tmp/pptx.whl  && python3 -m compileall -q "$site/pptx"  && python3 -I -c 'import pptx, pptx.chart.data, pptx.util, PIL, xlsxwriter, lxml, docx, pypdf; print("python-pptx", pptx.__version__)'
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           utu4bkhapewr8v3oo1itb7n17
+Parents:
+ - c4a3gb1bwfin421anwb3sx04t
+Created at:   2026-12-12 08:56:04.470192389 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         2.912MB
+Description:  mount / from exec /bin/sh -c apt-get update && apt-get install -y --no-install-recommends e2fsprogs tar && rm -rf /var/lib/apt/lists/*
+Usage count:  2
+Last used:    3 hours ago
+Type:         regular
+
+ID:           taako45manph5v88hbb94n098
+Parents:
+ - f7sqk3wygx7rsb7x71tndu9uz
+Created at:   2026-12-12 08:55:45.464369231 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         8.914MB
+Description:  mount / from exec /bin/sh -c mkdir -p /home/sb /sb && chmod 1777 /home/sb  && git config --system safe.directory '*'  && git config --system init.defaultBranch main  && opencode --version
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           yx81jfsstdc66gk19ihspoho9
+Parents:
+ - c4a3gb1bwfin421anwb3sx04t
+Created at:   2026-12-12 08:56:10.034095318 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         24.26MB
+Description:  mount / from exec /bin/sh -c apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           tih8rzwsmnwk68wbpdch5k70m
+Parents:
+ - sz3uid3zj4nee37n7m5fbhwiw
+Created at:   2026-12-12 08:50:35.851235626 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         24.39MB
+Description:  mount / from exec /bin/sh -c apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           z06yjgq2ttw6dgc5eo83bgkrw
+Parents:
+ - tyakuw7bxlxiss3dl13brdv2x
+Created at:   2026-12-12 08:51:17.753268257 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         42.65MB
+Description:  mount / from exec /bin/sh -c curl -fsSL -o /tmp/whisper.tgz "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v${WHISPER}.tar.gz"  && echo "${WHISPER_SHA256}  /tmp/whisper.tgz" | sha256sum -c -  && mkdir /src && tar -xzf /tmp/whisper.tgz -C /src --strip-components=1 && rm /tmp/whisper.tgz  && case "$(uname -m)" in       x86_64) cpu="-DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON" ;;       aarch64) cpu="" ;;       *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac  && cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF $cpu       -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_SDL2=OFF -DWHISPER_CURL=OFF  && cmake --build /build --target whisper-cli -j "$(nproc)"  && mkdir -p /out && install -m 0755 -s /build/bin/whisper-cli /out/whisper-cli  && /out/whisper-cli --help >/dev/null 2>&1
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           pe79lelwp8ps7rbnq92f4shxe
+Parents:
+ - icw0if9dm7rjpdd5f004ovdt4
+Created at:   2026-12-12 08:54:47.485742408 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         85.42MB
+Description:  mount / from exec /bin/sh -c apt-get update  && apt-get install -y --no-install-recommends       fonts-inter fonts-montserrat fonts-lato fonts-open-sans fonts-manrope fonts-sora fonts-bebas-neue       fonts-league-spartan fonts-comfortaa fonts-jetbrains-mono fonts-courier-prime fonts-noto-color-emoji  && fc-cache -f  && rm -rf /var/lib/apt/lists/*
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           btnszfga154j0no0jrlezppqn
+Parents:
+ - ia72dw9ko64q6nrx9y5baa2k0
+Created at:   2026-12-12 09:13:22.995803258 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         136.6MB
+Description:  [pack 4/5] COPY --from=docker /client /img/client
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           hzd21fhfkf0q8a47l0snj0hzc
+Parents:
+ - 4e48ldsestob8tvs2rmg3u3h4
+Created at:   2026-12-12 08:57:05.214279662 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         136.6MB
+Description:  [pack 4/5] COPY --from=docker /client /img/client
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           8w1k6jx7mxzf1oahafj0uqxdn
+Parents:
+ - ezww4s3v0106c383qyclmoewx
+Created at:   2026-12-12 08:57:02.013177266 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         192.4MB
+Description:  [rootfs 4/9] COPY --from=docker /out/ /usr/local/bin/
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           ezww4s3v0106c383qyclmoewx
+Parents:
+ - ashk0q4xallgdnoquuymbo7rc
+Created at:   2026-12-12 08:56:59.108775597 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         214.2MB
+Description:  mount / from exec /bin/sh -c apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends       "linux-image-$(dpkg --print-architecture)" initramfs-tools systemd systemd-sysv udev kmod       iptables ca-certificates e2fsprogs iproute2 procps  && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           ia30jd2hyoh57hr4iuep2runz
+Parents:
+ - cso2bpt4j0qjbscr17k19tori
+Created at:   2026-12-12 08:55:43.029077048 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         275.7MB
+Description:  [stage-3  8/14] COPY --from=opencode /out/opencode /usr/local/bin/opencode
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           p4vwn0gjxgz7p4silbkeek73h
+Parents:
+ - sz3uid3zj4nee37n7m5fbhwiw
+Created at:   2026-12-12 08:50:20.050002834 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         284.6MB
+Description:  mount / from exec /bin/sh -c case "$(uname -m)" in       x86_64) v=x64-baseline sum=1bf509e8055b00693bf14d1623fd74712a7c6c107565e2acf38044944e7535d7 ;;       aarch64) v=arm64 sum=6c7390a391917b0c241a1530b2efb40ac7255d9a2c49dd363f5c7dc8178adaeb ;;       *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac  && node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/opencode.tgz", Buffer.from(b)))'       "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE}/opencode-linux-$v.tar.gz"  && echo "$sum  /tmp/opencode.tgz" | sha256sum -c -  && mkdir -p /out && tar -xzf /tmp/opencode.tgz -C /out opencode && chmod 0755 /out/opencode && rm /tmp/opencode.tgz  && /out/opencode --version
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           pl7bwltpwe1k2wwtxfbd7cu6k
+Parents:
+ - yx81jfsstdc66gk19ihspoho9
+Created at:   2026-12-12 08:57:01.503469977 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         329MB
+Description:  mount / from exec /bin/sh -c set -e; case "$(uname -m)" in       x86_64) d=x86_64 ds=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9               c=x86_64 cs=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359               b=amd64 bs=903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4 ;;       aarch64) d=aarch64 ds=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f                c=aarch64 cs=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce                b=arm64 bs=05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8 ;;       *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac;     curl -fsSLo /tmp/docker.tgz "https://download.docker.com/linux/static/stable/$d/docker-${DOCKER}.tgz";     echo "$ds  /tmp/docker.tgz" | sha256sum -c -;     curl -fsSLo /tmp/compose "https://github.com/docker/compose/releases/download/v${COMPOSE}/docker-compose-linux-$c";     echo "$cs  /tmp/compose" | sha256sum -c -;     curl -fsSLo /tmp/buildx "https://github.com/docker/buildx/releases/download/v${BUILDX}/buildx-v${BUILDX}.linux-$b";     echo "$bs  /tmp/buildx" | sha256sum -c -;     mkdir -p /out /client/plugins;     tar -xzf /tmp/docker.tgz -C /out --strip-components=1       docker/dockerd docker/containerd docker/containerd-shim-runc-v2 docker/runc docker/docker-init docker/docker-proxy docker/ctr;     tar -xzf /tmp/docker.tgz -C /client --strip-components=1 docker/docker;     install -m 0755 /tmp/compose /client/plugins/docker-compose;     install -m 0755 /tmp/buildx /client/plugins/docker-buildx;     rm /tmp/docker.tgz /tmp/compose /tmp/buildx
+Usage count:  3
+Last used:    39 minutes ago
+Type:         regular
+
+ID:           tyakuw7bxlxiss3dl13brdv2x
+Parents:
+ - sz3uid3zj4nee37n7m5fbhwiw
+Created at:   2026-12-12 08:51:17.637682229 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         350.8MB
+Description:  mount / from exec /bin/sh -c apt-get update  && apt-get install -y --no-install-recommends ca-certificates curl cmake g++ make  && rm -rf /var/lib/apt/lists/*
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           aeewlpii4ta9c2ascxxuwpwqu
+Created at:   2026-12-12 11:18:05.85206907 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         353.8MB
+Description:  [engine 1/1] COPY --from=engine-pack /pack/guest.tar /guest.tar
+Usage count:  9
+Last used:    21 minutes ago
+Type:         regular
+
+ID:           sbx6f57rvw6i4zzox3utw0dkt
+Parents:
+ - pe79lelwp8ps7rbnq92f4shxe
+Created at:   2026-12-12 08:55:41.570303891 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         383.1MB
+Description:  mount / from exec /bin/sh -c apt-get update  && apt-get install -y --no-install-recommends       libreoffice-writer-nogui libreoffice-impress-nogui poppler-utils qpdf       python3-docx python3-pypdf python3-lxml python3-pil python3-xlsxwriter python3-typing-extensions       fonts-crosextra-carlito fonts-crosextra-caladea  && soffice --version  && rm -rf /var/lib/apt/lists/*
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           rspiissaw7ixnk8gqabrwc0rc
+Parents:
+ - ybc24ic9cr6kc79je0cyits4z
+Created at:   2026-12-12 08:54:27.861951098 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         423.3MB
+Description:  mount / from exec /bin/sh -c apt-get update  && apt-get install -y --no-install-recommends       git ca-certificates curl ripgrep procps less jq unzip xz-utils python3 make g++ iproute2 net-tools       xdotool x11-utils x11-xserver-utils matchbox-window-manager fonts-liberation  && rm -rf /var/lib/apt/lists/*
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           4e48ldsestob8tvs2rmg3u3h4
+Parents:
+ - utu4bkhapewr8v3oo1itb7n17
+Created at:   2026-12-12 08:57:04.860718422 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         475.5MB
+Description:  [pack 3/5] COPY --from=rootfs / /rootfs
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           ia72dw9ko64q6nrx9y5baa2k0
+Parents:
+ - utu4bkhapewr8v3oo1itb7n17
+Created at:   2026-12-12 09:13:22.661327324 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       false
+Size:         475.5MB
+Description:  [pack 3/5] COPY --from=rootfs / /rootfs
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           1ja7cu6a3evequ9w0bxfqdun5
+Created at:   2026-12-12 08:57:07.69740108 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         641.9MB
+Description:  [stage-3 1/1] COPY --from=pack /out/guest.tar /guest.tar
+Usage count:  2
+Last used:    3 hours ago
+Type:         regular
+
+ID:           qbgoqdo4pj7ga07fvlyo5bop8
+Created at:   2026-12-12 09:13:25.498143827 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         641.9MB
+Description:  [stage-3 1/1] COPY --from=pack /out/guest.tar /guest.tar
+Usage count:  15
+Last used:    3 minutes ago
+Type:         regular
+
+ID:           kik5jtvlmga0omnmjvy6hqtnj
+Parents:
+ - pl7bwltpwe1k2wwtxfbd7cu6k
+Created at:   2026-12-12 11:18:03.314042724 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         707.6MB
+Description:  mount / from exec /bin/sh -c set -e; case "$(uname -m)" in       x86_64) r=x86_64 rs=6d5c1ca19b94d47a7fe07af0156fb1a228728880d2a45baaa013afa39bf2d200 ;;       aarch64) r=aarch64 rs=9cdadfde2a77c27308ed06d0b610e9ddaf8b21449cb38f99f674020de91fc932 ;;       *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac;     curl -fsSLo /tmp/extras.tgz "https://download.docker.com/linux/static/stable/$r/docker-rootless-extras-${DOCKER}.tgz";     echo "$rs  /tmp/extras.tgz" | sha256sum -c -;     mkdir -p /img/engine /pack; cp /out/* /img/engine/; cp -r /client /img/client;     tar -xzf /tmp/extras.tgz -C /img/engine --strip-components=1 docker-rootless-extras/rootlesskit;     chmod 0755 /img/engine/*; tar -cf /pack/guest.tar -C /img engine client; rm /tmp/extras.tgz
+Usage count:  1
+Last used:    39 minutes ago
+Type:         regular
+
+ID:           oh7fg2wgztck4gbfgh86us0uv
+Parents:
+ - tih8rzwsmnwk68wbpdch5k70m
+Created at:   2026-12-12 08:50:35.954738126 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         765MB
+Description:  mount / from exec /bin/sh -c mkdir -p /out  && curl -fsSL -o /out/ggml-large-v3-turbo-q5_0.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/${MODELS_REV}/ggml-large-v3-turbo-q5_0.bin"  && curl -fsSL -o /out/ggml-small-q5_1.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/${MODELS_REV}/ggml-small-q5_1.bin"  && curl -fsSL -o /out/ggml-silero-v5.1.2.bin "https://huggingface.co/ggml-org/whisper-vad/resolve/${VAD_REV}/ggml-silero-v5.1.2.bin"  && printf '%s\n'       "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2  /out/ggml-large-v3-turbo-q5_0.bin"       "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb  /out/ggml-small-q5_1.bin"       "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf  /out/ggml-silero-v5.1.2.bin"     | sha256sum -c -  && chmod 0644 /out/*.bin
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           ykeixikrycowolxm6qwcabz6s
+Parents:
+ - ia30jd2hyoh57hr4iuep2runz
+Created at:   2026-12-12 08:55:44.145837285 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         765MB
+Description:  [stage-3  9/14] COPY --from=speech-models /out/ /opt/whisper/models/
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           ybc24ic9cr6kc79je0cyits4z
+Parents:
+ - sz3uid3zj4nee37n7m5fbhwiw
+Created at:   2026-12-12 08:53:33.548807752 +0000 UTC
+Mutable:      false
+Reclaimable:  true
+Shared:       true
+Size:         983.5MB
+Description:  mount / from exec /bin/sh -c apt-get update  && apt-get install -y --no-install-recommends       chromium ffmpeg imagemagick scrot xvfb xauth x11-apps dbus-x11 fonts-dejavu  && rm -rf /var/lib/apt/lists/*
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           na95tvq50itokpp17k0o05jsi
+Parents:
+ - btnszfga154j0no0jrlezppqn
+Created at:   2026-12-12 09:13:23.123587945 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         2.838GB
+Description:  mount / from exec /bin/sh -c mkdir -p /out /img && cp -L /rootfs/vmlinuz /img/vmlinuz && cp -L /rootfs/initrd.img /img/initrd.img  && rm -rf /rootfs/boot/* /rootfs/vmlinuz* /rootfs/initrd.img* /rootfs/.dockerenv  && mkfs.ext4 -q -L sbroot -U 0b5b0a5e-0000-4000-8000-000000000001       -E hash_seed=0b5b0a5e-0000-4000-8000-000000000002,root_owner=0:0 -d /rootfs /img/root.img 2G  && tar -S -cf /out/guest.tar -C /img vmlinuz initrd.img root.img client
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+ID:           qnik2083zu253zcwwk9s79156
+Parents:
+ - hzd21fhfkf0q8a47l0snj0hzc
+Created at:   2026-12-12 08:57:05.311323114 +0000 UTC
+Mutable:      true
+Reclaimable:  true
+Shared:       false
+Size:         2.838GB
+Description:  mount / from exec /bin/sh -c mkdir -p /out /img && cp -L /rootfs/vmlinuz /img/vmlinuz && cp -L /rootfs/initrd.img /img/initrd.img  && rm -rf /rootfs/boot/* /rootfs/vmlinuz* /rootfs/initrd.img* /rootfs/.dockerenv  && mkfs.ext4 -q -L sbroot -U 0b5b0a5e-0000-4000-8000-000000000001       -E hash_seed=0b5b0a5e-0000-4000-8000-000000000002,root_owner=0:0 -d /rootfs /img/root.img 2G  && tar -S -cf /out/guest.tar -C /img vmlinuz initrd.img root.img client
+Usage count:  1
+Last used:    3 hours ago
+Type:         regular
+
+Shared:		2.93GB
+Private:	11.48GB
+Reclaimable:	14.41GB
+Total:		14.41GB

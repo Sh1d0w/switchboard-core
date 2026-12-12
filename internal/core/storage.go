@@ -982,15 +982,9 @@ func SweepProjectCache(dir, cleaner string) (int64, error) {
 // PruneSwitchboardBuildCache removes all of Switchboard's build cache (its own steps only) and
 // returns what Docker says that freed.
 func PruneSwitchboardBuildCache(ctx context.Context) (int64, error) {
-	out, err := docker(ctx, "builder", "prune", "-a", "-f", "--filter", "description~="+switchboardBuildSteps)
+	n, err := pruneMatching(ctx, switchboardBuildSteps, 0)
 	notePrune(err)
-	if err != nil {
-		return 0, err
-	}
-	if i := strings.LastIndex(out, "Total:"); i >= 0 {
-		return int64(parseDockerSize(strings.TrimSpace(out[i+len("Total:"):]))), nil
-	}
-	return 0, nil
+	return n, err
 }
 
 // FreeBytes is the space free on the filesystems of paths, each filesystem once (a clean-up's

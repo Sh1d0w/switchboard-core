@@ -1,0 +1,96 @@
+ID:		n44ysip6v0map5nf79z02a70l
+Created at:	2026-12-12 11:55:46.742051877 +0000 UTC
+Mutable:	true
+Reclaimable:	true
+Shared:		false
+Size:		164B
+Description:	local source for dockerfile
+Usage count:	1
+Last used:	Less than a second ago
+Type:		source.local
+
+ID:		s6e6eorpfhpeh9lm59y0fe4bg
+Parent:		es7zavvpoywc433msnapd42j4
+Created at:	2026-12-12 11:55:53.853769666 +0000 UTC
+Mutable:	false
+Reclaimable:	true
+Shared:		true
+Size:		23B
+Description:	[3/5] COPY bootstrap.sh /sb/bootstrap.sh
+Usage count:	1
+Last used:	Less than a second ago
+Type:		regular
+
+ID:		12d5a3pjgqp1hdg9jzdpnprms
+Created at:	2026-12-12 11:55:48.716178845 +0000 UTC
+Mutable:	true
+Reclaimable:	true
+Shared:		false
+Size:		23B
+Description:	local source for context
+Usage count:	1
+Last used:	Less than a second ago
+Type:		source.local
+
+ID:		s7l2bzhtkd6m2m0dap6fumqnv
+Parent:		wlko9vgo0tl837vw4ib6goq0i
+Created at:	2026-12-12 11:55:54.470647278 +0000 UTC
+Mutable:	false
+Reclaimable:	true
+Shared:		true
+Size:		15B
+Description:	mount / from exec /bin/sh -c echo users-own-step > /y
+Usage count:	1
+Last used:	Less than a second ago
+Type:		regular
+
+ID:		wlko9vgo0tl837vw4ib6goq0i
+Parent:		s6e6eorpfhpeh9lm59y0fe4bg
+Created at:	2026-12-12 11:55:54.160688395 +0000 UTC
+Mutable:	false
+Reclaimable:	true
+Shared:		true
+Size:		3B
+Description:	mount / from exec /bin/sh -c sh /sb/bootstrap.sh && echo boot
+Usage count:	1
+Last used:	Less than a second ago
+Type:		regular
+
+ID:		zd0k4hpr7uuniqyxu10mbj886
+Created at:	2026-12-12 11:55:53.370573617 +0000 UTC
+Mutable:	false
+Reclaimable:	true
+Shared:		true
+Size:		0B
+Description:	pulled from docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+Usage count:	1
+Last used:	Less than a second ago
+Type:		regular
+
+ID:		shhxkn6f5k3mum71w00i729hb
+Created at:	2026-12-12 11:55:48.550281536 +0000 UTC
+Mutable:	true
+Reclaimable:	true
+Shared:		false
+Size:		0B
+Description:	local source for context
+Usage count:	1
+Last used:	Less than a second ago
+Type:		source.local
+
+ID:		es7zavvpoywc433msnapd42j4
+Parent:		zd0k4hpr7uuniqyxu10mbj886
+Created at:	2026-12-12 11:55:53.706574055 +0000 UTC
+Mutable:	false
+Reclaimable:	true
+Shared:		true
+Size:		0B
+Description:	mount / from exec /bin/sh -c mkdir -p /home/sb /sb && echo base
+Usage count:	1
+Last used:	Less than a second ago
+Type:		regular
+
+Shared:		41B
+Private:	187B
+Reclaimable:	228B
+Total:		228B

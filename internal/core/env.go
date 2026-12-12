@@ -154,7 +154,7 @@ func pruneAllButNewest(repo, owner string) {
 }
 
 // buildCacheAge: Switchboard's build cache unused this long is removed (PruneBuildCache).
-const buildCacheAge = "24h"
+const buildCacheAge = 24 * time.Hour
 
 // switchboardBuildSteps matches the build cache records of Switchboard's own build steps (Docker
 // describes each by its command): a project's bootstrap script, the base image's steps,
@@ -182,9 +182,6 @@ func notePrune(err error) {
 	if i := strings.LastIndex(msg, "\n"); i >= 0 {
 		msg = strings.TrimSpace(msg[i+1:])
 	}
-	if strings.Contains(err.Error(), "description~") { // ("invalid filter 'description~'", "failed to parse prune filters [description~=…")
-		msg = "its build cache can't be filtered by description"
-	}
 	pruneErr.Store(msg)
 	if !pruneFailed.Swap(true) { // (once: a Docker without BuildKit's filters says so every hour)
 		log.Printf("build cache: %v", err)
@@ -199,7 +196,7 @@ func pruneFailure() string {
 // PruneAllBuildCache removes all of Switchboard's build cache, however recent (a machine
 // uninstalling itself).
 func PruneAllBuildCache(ctx context.Context) error {
-	_, err := docker(ctx, "builder", "prune", "-a", "-f", "--filter", "description~="+switchboardBuildSteps)
+	_, err := pruneMatching(ctx, switchboardBuildSteps, 0)
 	return err
 }
 
@@ -212,13 +209,10 @@ func PruneAllBuildCache(ctx context.Context) error {
 // prune without -a never removes those (a project's current image kept a copy as long as
 // it was current: 7 GiB on a control plane with three projects' images, 2026-12-06).
 func PruneBuildCache(ctx context.Context) {
-	out, err := docker(ctx, "builder", "prune", "-a", "-f", "--filter", "until="+buildCacheAge, "--filter", "description~="+switchboardBuildSteps)
+	n, err := pruneMatching(ctx, switchboardBuildSteps, buildCacheAge)
 	notePrune(err)
-	if err != nil {
-		return
-	}
-	if i := strings.LastIndex(out, "Total:"); i >= 0 && strings.TrimSpace(strings.TrimPrefix(out[i:], "Total:")) != "0B" {
-		log.Printf("removed Switchboard's build cache unused for a day (%s)", strings.TrimSpace(out[i:]))
+	if err == nil && n > 0 {
+		log.Printf("removed Switchboard's build cache unused for a day (%s)", humanSize(n))
 	}
 }
 
@@ -238,7 +232,7 @@ var bootstrapPrunes sync.WaitGroup
 func pruneBootstrapCache() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	_, err := docker(ctx, "builder", "prune", "-a", "-f", "--filter", "description~="+bootstrapSteps)
+	_, err := pruneMatching(ctx, bootstrapSteps, 0)
 	notePrune(err)
 }
 

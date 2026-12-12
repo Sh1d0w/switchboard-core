@@ -56,8 +56,9 @@ Arch it installs Arch's `docker` package (with buildx and compose), which pacman
 date.
 
 - **A distribution's own Docker** (Debian's and Ubuntu's `docker.io`, Fedora's `moby-engine`)
-  is older than Docker CE, and some of its builds can't clean Switchboard's build cache. The
-  setup removes it (removed, not purged: images, volumes and containers in `/var/lib/docker`
+  is older than Docker CE (Debian 13's `docker.io` 26.1.5 with buildx 0.13 can't prune the
+  build cache by its steps' descriptions: Switchboard then lists its records and prunes its own
+  one by one, which works but is slower). The setup removes it (removed, not purged: images, volumes and containers in `/var/lib/docker`
   stay) and installs Docker CE in its place.
 - **Docker CE with an update**: the setup installs it, and any plugin an older install lacks.
 - Both restart Docker (and its containerd). The move, and an update to a new minor or major
@@ -102,7 +103,7 @@ waits and reasons, `--move-docker-anyway` as above; nothing else is changed).
 **Settings → Machines** shows each machine's Docker version and where it came from, and says
 when something is to be done, with that command to copy: "Docker 26.1.5 is the distribution's (docker.io), older than
 Docker CE: Set up again installs Docker CE", "an update is available (29.2.1): Set up again",
-"live-restore is off", or that Docker can't clean Switchboard's build cache.
+"live-restore is off", or that Switchboard's build cache couldn't be pruned (with why).
 
 <!-- source: internal/setup/setup-host.sh (docker step, docker_restart); internal/api/network.go (machineCreated, plainOK); internal/machine/agent.go (secureServer); internal/api/assets/install-machine.sh; internal/core/dockerhost.go; internal/cli/setupcmd.go (docker-config) -->
 

@@ -25,7 +25,7 @@ func TestDockerNotices(t *testing.T) {
 		// (an rpm distribution's package named docker isn't Arch's: it moves to Docker CE)
 		{DockerHost{Version: "25.0.3", Source: "distro", Package: "docker", LiveRestore: true}, "", []string{"Docker 25.0.3 is the distribution's (docker), older than Docker CE: Set up again installs Docker CE"}, true},
 		{DockerHost{Version: "27.5.1", Source: "distro", Package: "docker", Pacman: true}, "", []string{"Docker's live-restore is off: chats stop whenever Docker restarts or updates. Set up again turns it on"}, true},
-		{DockerHost{Version: "27.5.1", Source: "distro", Package: "docker", Pacman: true, LiveRestore: true}, "x", []string{"Docker 27.5.1 can't clean Switchboard's build cache (x), so it keeps growing: Set up again updates Docker"}, false},
+		{DockerHost{Version: "27.5.1", Source: "distro", Package: "docker", Pacman: true, LiveRestore: true}, "x", []string{"Switchboard's build cache couldn't be pruned on Docker 27.5.1 (x), so it keeps growing: Set up again updates Docker"}, false},
 	} {
 		got := dockerNotices(&tc.h, tc.prune, "/usr/local/bin/swbctl")
 		var texts []string
@@ -66,11 +66,11 @@ func TestDockerPackageSource(t *testing.T) {
 	}
 }
 
-// A Docker whose BuildKit can't filter by description: said in words, once per reading.
+// A prune that failed: its last line, shown until one works.
 func TestPruneFailure(t *testing.T) {
 	defer notePrune(nil)
-	notePrune(errors.New("docker builder: exit status 1: ERROR: rpc error: code = Unknown desc = failed to parse prune filters [description~==(/sb/x)]: filters: parse"))
-	if got := pruneFailure(); got != "its build cache can't be filtered by description" {
+	notePrune(errors.New("listing the build cache: docker buildx: exit status 1:\nERROR: no builder"))
+	if got := pruneFailure(); got != "ERROR: no builder" {
 		t.Fatalf("%q", got)
 	}
 	notePrune(nil)
