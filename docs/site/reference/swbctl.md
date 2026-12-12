@@ -1605,7 +1605,8 @@ mesh is fine) from `~/.config/switchboard-machine/env`.
 - `machine check` says whether this computer can reach `SB_SERVER` the way the service would.
 - `machine uninstall` stops the service and removes what Switchboard put here as a machine: its
   containers, images, data, token, unit and binary (the binary stays when this computer's own
-  server, `switchboard.service`, runs it too). Docker and the network stay. It's for a machine
+  server, `switchboard.service`, runs it too). Docker and the network stay, and so does the
+  `sb-chat` user an agent that ran as root made. It's for a machine
   whose server is gone; removing a machine in the app does the same by itself.
 
 ## Usage

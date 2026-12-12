@@ -143,10 +143,11 @@ The container runs with:
 
 - `--network none`: no network interface at all. Models are reached through `gw.sock`, the
   internet (per your policy) through `egress.sock`, and Switchboard through `ctl.sock`.
-- never root: your user's uid and gid, or, where the server or machine agent runs as root,
+- not root: your user's uid and gid, or, where the server or machine agent runs as root,
   the `sb-chat` system user's (no login, no home, no sudo, its own group), which it makes at
-  start with `useradd` when it isn't there; plus `--cap-drop ALL`, `no-new-privileges`, and
-  `--init`. The chat's workspace and home, and the project's repository copies and package
+  start with `useradd` when it isn't there (tried three times: the account files may be
+  locked); plus `--cap-drop ALL`, `no-new-privileges`, and `--init`. The one exception is
+  below: a root install where that user can't be made. The chat's workspace and home, and the project's repository copies and package
   caches, belong to that user; what it only reads (config, memory, upstream copies) is
   opened to it, inside Switchboard's own private (0700) data folder. Each container is
   labelled with its user (`switchboard.user`).
@@ -155,9 +156,19 @@ The container runs with:
   project's files are handed to `sb-chat` (once; a `.owner` marker beside each folder
   records it) at the first start of one of its chats when none of the project's older
   containers runs any more, and until then its new chats run as root too, so a busy older
-  chat never finds its files taken away. A chat's own workspace and home are handed over when
-  it next starts. Where `sb-chat` can't be made (no `useradd`), chats run as root, still
-  without capabilities, and the log says why.
+  chat never finds its files taken away (nor a git container of Switchboard's that is
+  writing them: the hand-over waits for it). A chat's own workspace and home are handed over
+  when it next starts; a chat that starts again while its older container is still up (an
+  older runner's, replaced at its next message) has that container removed before the
+  project's files change hands. A hand-over cut short is done again at the next start: the
+  marker beside the repository copies is written last. Where `sb-chat` can't be made (no
+  `useradd`, or it fails), chats run as root, still without capabilities, and the log says
+  why; the next start of the server or agent tries again.
+
+  The upstream copies stay the server's own (host git fetches them with your credentials)
+  and are only read by chats and by the git containers, which run as the chats' user: git
+  there is told it may read a repository of another user's (`safe.directory`), for those
+  read-only copies alone.
 
   As a plain user, an agent can't `apt-get install` in the chat: packages belong in the
   bootstrap script, which runs as root when the image is built (a chat that runs as root
@@ -170,7 +181,7 @@ The container runs with:
   `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`, and proxy variables pointing at the egress proxy
   (unless the network is off).
 
-<!-- source: internal/core/runtime.go:440-452,370-395; internal/core/chatuser.go (ResolveChatUser, EnsureChatUser, ClaimProject, threadOwner) -->
+<!-- source: internal/core/runtime.go (containerArgs, writeChatFiles); internal/core/chatuser.go (ResolveChatUser, EnsureChatUser, ClaimProject, gitRuns, threadOwner); internal/core/containers.go (projectRunsOther); internal/core/machinesync.go (gitSafeFetchAny) -->
 
 Config files are written by the host into a host-only folder and mounted read-only. Why:
 the agent can write its home, and a link it left there must not lead the host to write

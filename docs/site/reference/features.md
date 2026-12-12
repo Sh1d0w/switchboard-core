@@ -1506,8 +1506,8 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### MACH-008 · Agents never run as root
 
-- **Behaviour:** Chat containers (and the git containers that write what chats write) run as the user Switchboard runs as, or, where the control plane or a machine agent runs as root, as the `sb-chat` system user, which it makes at start (`useradd --system`, no login, no home). A root install's older chats keep running as root until they stop; a project's files are handed to `sb-chat` once none of its older containers runs, and a chat's workspace and home when it next starts. Each container carries `switchboard.user`.
-- **Acceptance:** on a root machine, a new chat's `id -u` is not 0 and its files on the host belong to `sb-chat`; a busy chat from before the update keeps working until it stops.
+- **Behaviour:** Chat containers (and the git containers that write what chats write) run as the user Switchboard runs as, or, where the control plane or a machine agent runs as root, as the `sb-chat` system user, which it makes at start (`useradd --system`, no login, no home). A root install's older chats keep running as root until they stop; a project's files are handed to `sb-chat` once none of its older containers runs, and a chat's workspace and home when it next starts (a hand-over cut short is done again; it waits for a git container writing the files, and the starting chat's own older container goes first). Git in the containers reads the upstream copies, which stay the server's own. Each container carries `switchboard.user`.
+- **Acceptance:** on a root machine, a new chat's `id -u` is not 0 and its files on the host belong to `sb-chat`; a busy chat from before the update keeps working until it stops; with a repository that has a remote, a new chat starts from the remote's latest commit and a branch merged there counts as accepted.
 - **API / events / tools:** none.
 - **Desktop:** nothing to show.
 - **Parity:** Desktop n/a (server) · Android n/a (server) · swbctl n/a (server)
