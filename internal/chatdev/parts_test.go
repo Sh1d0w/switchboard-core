@@ -394,7 +394,7 @@ func TestUnitArgs(t *testing.T) {
 	for _, want := range []string{"PrivateNetwork=yes", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "DeviceAllow=/dev/kvm rw",
 		"DevicePolicy=closed", "KillMode=mixed", "OOMPolicy=continue", "MemorySwapMax=0", "ProtectHome=yes", "ProtectSystem=strict",
 		"ExecStartPre=+/usr/sbin/sysctl -q -w net.ipv4.ip_unprivileged_port_start=0", "BindPaths=/d/dev:/sbdev/dev",
-		"BindReadOnlyPaths=/d/shared:/sbdev/shared", "SupplementaryGroups=kvm", "User=sb-chat"} {
+		"BindReadOnlyPaths=/d/shared:/sbdev/shared", "SupplementaryGroups=kvm", "User=sb-chat", "OOMScoreAdjust=-1000"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("the unit lacks %q", want)
 		}
@@ -403,7 +403,7 @@ func TestUnitArgs(t *testing.T) {
 		t.Error("RestrictSUIDSGID breaks a fresh device's first boot (spike S4)")
 	}
 	user := strings.Join(systemdUnits{user: true}.unitArgs("sb-dev-x", UnitSpec{MemoryMax: 1}), " ")
-	if !strings.HasPrefix(user, "--user") || strings.Contains(user, "User=") {
+	if !strings.HasPrefix(user, "--user") || strings.Contains(user, "User=") || strings.Contains(user, "OOMScoreAdjust") {
 		t.Fatalf("a user unit: %s", user)
 	}
 }
