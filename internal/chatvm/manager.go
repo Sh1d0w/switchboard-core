@@ -1449,6 +1449,7 @@ func (m *Manager) statusOf(v *vm) Status {
 		s.MemUsed = cgroupMemory(v.cgroup)
 		switch {
 		case v.state != Running || v.conns != 0:
+		case v.statsAt.IsZero(): // (its containers not read yet, just started or adopted: which rule is unknown)
 		case v.stats.Containers == 0:
 			s.IdleAt = v.used.Add(m.cfg.IdleAfter)
 		case v.ln == nil:
