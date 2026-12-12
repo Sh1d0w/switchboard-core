@@ -63,11 +63,11 @@ func Guest(seedPath string) error {
 		go forwardToHost(ln, s.EgressPort)
 	}
 	if s.MirrorPort != 0 { // (the registry cache: containerd's mirror for every registry, hosts.toml)
-		ln, err := net.Listen("tcp", "127.0.0.1:5000")
-		if err != nil {
-			return err
+		if ln, err := net.Listen("tcp", MirrorAddr); err != nil {
+			log.Printf("registry cache: %v (pulls go to the registries)", err)
+		} else {
+			go forwardPlain(ln, s.MirrorPort)
 		}
-		go forwardPlain(ln, s.MirrorPort)
 	}
 	ln, err := vsock.Listen(vsock.CIDAny, s.AgentPort)
 	if err != nil {

@@ -27,7 +27,9 @@ import (
 // like the proxy). Content is kept by its digest, checked as it arrives:
 //
 //   - public: what the registry gives without a login, shared by every chat of the machine;
-//   - project: what a login was needed for, kept for that project's chats only.
+//   - project: what a login was needed for, kept for that project's chats only;
+//
+// each by the registry it came from (a chat gets only what its policy lets it fetch).
 //
 // A request for a registry the chat's network policy refuses is refused, cached or not.
 // Tags are always asked of the registry (they move); what they point at is served from the
@@ -54,7 +56,6 @@ type mirror struct {
 	tls *tls.Config // (tests: their registry's certificate)
 
 	mu     sync.Mutex
-	public map[string]bool       // "<registry>/<name>": pulled without a login
 	tokens map[string]tokenEntry // "<registry>/<name>": an anonymous pull token
 	size   int64                 // -1: not counted yet
 }
@@ -69,13 +70,13 @@ func newMirror(m *Manager) *mirror {
 	if max == 0 {
 		max = defaultCacheMax
 	}
-	return &mirror{m: m, dir: filepath.Join(m.cfg.Dir, "cache"), max: max, public: map[string]bool{}, tokens: map[string]tokenEntry{}, size: -1}
+	return &mirror{m: m, dir: filepath.Join(m.cfg.Dir, "cache"), max: max, tokens: map[string]tokenEntry{}, size: -1}
 }
 
 var (
 	mirrorPathRe = regexp.MustCompile(`^/v2/([a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*)/(manifests|blobs)/([A-Za-z0-9_.:+-]{1,200})$`)
 	digestRe     = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
-	registryRe   = regexp.MustCompile(`^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$`)
+	registryRe   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*(:[0-9]{1,5})?$`) // (a host name or address, a port: never "." nor "..")
 	projectRe    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
 
@@ -121,7 +122,7 @@ func (mr *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if digestRe.MatchString(ref) {
-		if p, ok := mr.lookup(project, ref); ok {
+		if p, ok := mr.lookup(project, ns, ref); ok {
 			mr.serveFile(w, r, p, ref)
 			return
 		}
@@ -137,14 +138,18 @@ func methodOther(r *http.Request) bool {
 	return r.Method != http.MethodGet && r.Method != http.MethodHead
 }
 
-// tiers is where content may be found for a project's chat: public first.
-func (mr *mirror) tiers(project string) []string {
-	return []string{filepath.Join(mr.dir, "public"), filepath.Join(mr.dir, "projects", project)}
+// tier is where a registry's content is kept: public ("") or a project's.
+func (mr *mirror) tier(project, ns string) string {
+	if project == "" {
+		return filepath.Join(mr.dir, "public", ns)
+	}
+	return filepath.Join(mr.dir, "projects", project, ns)
 }
 
-func (mr *mirror) lookup(project, digest string) (string, bool) {
+// lookup finds a registry's content for a project's chat: public first.
+func (mr *mirror) lookup(project, ns, digest string) (string, bool) {
 	hexd := strings.TrimPrefix(digest, "sha256:")
-	for _, tier := range mr.tiers(project) {
+	for _, tier := range []string{mr.tier("", ns), mr.tier(project, ns)} {
 		p := filepath.Join(tier, hexd)
 		if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() {
 			now := time.Now()
@@ -229,14 +234,15 @@ func (mr *mirror) fetch(w http.ResponseWriter, r *http.Request, d UpstreamDialer
 			}
 		}
 	}
+	// Anything but an answer sends Docker to the registry itself (a 404 always does): a login
+	// that's for the registry, its own error messages, its own retries.
 	if err != nil {
-		http.Error(w, "registry: "+err.Error(), http.StatusBadGateway)
+		http.Error(w, "registry: "+err.Error(), http.StatusNotFound)
 		return
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		// a login is needed: Docker goes to the registry itself (its login is for it)
-		http.Error(w, "this needs the registry's login", http.StatusNotFound)
+	if resp.StatusCode >= 400 {
+		http.Error(w, "registry: "+resp.Status, http.StatusNotFound)
 		return
 	}
 	for _, h := range []string{"Content-Type", "Content-Length", "Docker-Content-Digest", "Content-Range", "Accept-Ranges", "Etag", "Last-Modified"} {
@@ -249,18 +255,13 @@ func (mr *mirror) fetch(w http.ResponseWriter, r *http.Request, d UpstreamDialer
 		_, _ = io.Copy(w, resp.Body)
 		return
 	}
-	if public {
-		mr.mu.Lock()
-		mr.public[key] = true
-		mr.mu.Unlock()
-	}
 	digest := ref
 	if !digestRe.MatchString(digest) {
 		digest = resp.Header.Get("Docker-Content-Digest") // (a tag's manifest: kept by what it is)
 	}
-	tier := filepath.Join(mr.dir, "projects", project)
+	tier := mr.tier(project, ns)
 	if public {
-		tier = filepath.Join(mr.dir, "public")
+		tier = mr.tier("", ns)
 	}
 	mr.keep(w, resp, tier, digest)
 }
@@ -282,12 +283,13 @@ func (mr *mirror) keep(w io.Writer, resp *http.Response, tier, digest string) {
 	}
 	defer os.Remove(tmp.Name())
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(w, tmp, h), resp.Body)
+	kept := &capWriter{w: io.MultiWriter(tmp, h), left: mr.max / 4}
+	n, err := io.Copy(io.MultiWriter(w, kept), resp.Body)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
-	if err != nil || "sha256:"+hex.EncodeToString(h.Sum(nil)) != digest {
-		return // (not all of it, or not what it says: not kept)
+	if err != nil || kept.over || "sha256:"+hex.EncodeToString(h.Sum(nil)) != digest {
+		return // (not all of it, too big, or not what it says: not kept)
 	}
 	dst := filepath.Join(tier, strings.TrimPrefix(digest, "sha256:"))
 	if ct := resp.Header.Get("Content-Type"); ct != "" && ct != "application/octet-stream" && len(ct) < 200 {
@@ -296,6 +298,28 @@ func (mr *mirror) keep(w io.Writer, resp *http.Response, tier, digest string) {
 	if os.Rename(tmp.Name(), dst) == nil {
 		mr.added(n)
 	}
+}
+
+// capWriter takes up to left bytes, then drops the rest (the answer still goes on in full).
+type capWriter struct {
+	w    io.Writer
+	left int64
+	over bool
+}
+
+func (c *capWriter) Write(b []byte) (int, error) {
+	if c.over {
+		return len(b), nil
+	}
+	if int64(len(b)) > c.left {
+		c.over = true
+		return len(b), nil
+	}
+	c.left -= int64(len(b))
+	if _, err := c.w.Write(b); err != nil {
+		c.over = true
+	}
+	return len(b), nil
 }
 
 func (mr *mirror) token(key string) string {
@@ -427,7 +451,7 @@ func (m *Manager) CacheSize() int64 { return m.mirror.Size() }
 // RemoveCache empties the registry cache (images the VMs already have stay on their disks).
 func (m *Manager) RemoveCache() error {
 	m.mirror.mu.Lock()
-	m.mirror.public, m.mirror.tokens, m.mirror.size = map[string]bool{}, map[string]tokenEntry{}, -1
+	m.mirror.tokens, m.mirror.size = map[string]tokenEntry{}, -1
 	m.mirror.mu.Unlock()
 	return os.RemoveAll(m.mirror.dir)
 }

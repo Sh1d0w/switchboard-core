@@ -142,18 +142,27 @@ type NetPolicy struct {
 
 // policyDial resolves host, refuses non-public addresses, and dials the checked IP
 // (so a DNS answer cannot change between the check and the connection).
+// allows tells whether the policy lets a chat reach host by name (its addresses are checked
+// when dialing: policyDial).
+func (p NetPolicy) allows(host string) error {
+	switch p.Network {
+	case "none":
+		return denied("network access is disabled for this project")
+	case "restricted":
+		if !hostAllowed(host, p.Allow) {
+			return denied("%s is not in this project's allowlist", host)
+		}
+	}
+	return nil
+}
+
 func policyDial(ctx context.Context, p NetPolicy, hostport string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(hostport)
 	if err != nil {
 		return nil, err
 	}
-	switch p.Network {
-	case "none":
-		return nil, denied("network access is disabled for this project")
-	case "restricted":
-		if !hostAllowed(host, p.Allow) {
-			return nil, denied("%s is not in this project's allowlist", host)
-		}
+	if err := p.allows(host); err != nil {
+		return nil, err
 	}
 	var addrs []netip.Addr
 	if a, err := netip.ParseAddr(host); err == nil {
@@ -346,13 +355,7 @@ func (x *egressProxy) Allowed(host string) error {
 	if err != nil {
 		return denied("unknown chat")
 	}
-	switch {
-	case p.Network == "none":
-		err = denied("network access is disabled for this project")
-	case p.Network == "restricted" && !hostAllowed(host, p.Allow):
-		err = denied("%s is not in this project's allowlist", host)
-	}
-	if err != nil {
+	if err = p.allows(host); err != nil {
 		x.refused(host, err)
 	}
 	return err

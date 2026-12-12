@@ -28,6 +28,10 @@ const (
 )
 
 // Seed is a guest's settings.
+// MirrorAddr is where the registry cache is in the guest (images/vm/hosts.toml): a port
+// nobody publishes, on loopback (the daemon's NO_PROXY).
+const MirrorAddr = "127.0.0.1:31998"
+
 type Seed struct {
 	Token      string `json:"token"`       // asked of every connection to the guest agent
 	Work       string `json:"work"`        // where the chat's workspace is mounted (the chat's own path: binds of it work)

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -117,6 +118,11 @@ func mget(m *Manager, thread, path, auth string) (int, string) {
 	return rec.Code, rec.Body.String()
 }
 
+// mgetNS asks for a path of registry ns (its connections still go to the test registry).
+func mgetNS(m *Manager, thread, path, ns string) (int, string) {
+	return mget(m, thread, path+"?ns="+ns, "")
+}
+
 type nopUnits struct{}
 
 func (nopUnits) Start(context.Context, string, UnitSpec) error { return nil }
@@ -163,6 +169,11 @@ func TestMirror(t *testing.T) {
 	if code, _ := mget(m, "t3", priv, ""); code != 404 { // (another project: never)
 		t.Fatalf("private, another project: %d", code)
 	}
+	// kept by registry: the same digest asked of another registry is that registry's to give
+	before = *hits
+	if code, _ := mgetNS(m, "t3", "/v2/lib/pub/blobs/"+digestOf(pubLayer), "other.example:1"); code != 200 || *hits == before {
+		t.Fatalf("served another registry's content from the cache: %d, %d registry calls", code, *hits-before)
+	}
 	// policy: refused, cached or not
 	chats["t3"].denied = true
 	if code, _ := mget(m, "t3", pub, ""); code != 403 {
@@ -172,14 +183,14 @@ func TestMirror(t *testing.T) {
 	wrong := "/v2/lib/pub/blobs/sha256:" + strings.Repeat("0", 64) + ns
 	blobs["sha256:"+strings.Repeat("0", 64)] = "not this"
 	mget(m, "t1", wrong, "")
-	if _, ok := m.mirror.lookup("p1", "sha256:"+strings.Repeat("0", 64)); ok {
+	if _, ok := m.mirror.lookup("p1", reg.Listener.Addr().String(), "sha256:"+strings.Repeat("0", 64)); ok {
 		t.Fatal("kept content that isn't its digest's")
 	}
 	// a project removed: its content goes
 	if err := m.ForgetProject("p1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := m.mirror.lookup("p1", digestOf(privLayer)); ok {
+	if _, ok := m.mirror.lookup("p1", reg.Listener.Addr().String(), digestOf(privLayer)); ok {
 		t.Fatal("the project's content stayed")
 	}
 	if m.CacheSize() == 0 {
@@ -211,10 +222,10 @@ func TestMirrorLimit(t *testing.T) {
 	if n := m.CacheSize(); n > 450 {
 		t.Fatalf("over the limit: %d", n)
 	}
-	if _, ok := m.mirror.lookup("p1", strings.TrimPrefix(paths[4], "/v2/lib/pub/blobs/")); !ok {
+	if _, ok := m.mirror.lookup("p1", reg.Listener.Addr().String(), strings.TrimPrefix(paths[4], "/v2/lib/pub/blobs/")); !ok {
 		t.Fatal("the newest went")
 	}
-	all, _ := filepath.Glob(filepath.Join(m.mirror.dir, "public", "*"))
+	all, _ := filepath.Glob(filepath.Join(m.mirror.tier("", reg.Listener.Addr().String()), "*"))
 	var files []string
 	for _, f := range all {
 		if !strings.Contains(filepath.Base(f), ".") {
@@ -224,7 +235,44 @@ func TestMirrorLimit(t *testing.T) {
 	if len(files) != 4 {
 		t.Fatalf("%d kept", len(files))
 	}
-	if _, ok := m.mirror.lookup("p1", strings.TrimPrefix(paths[0], "/v2/lib/pub/blobs/")); ok {
+	if _, ok := m.mirror.lookup("p1", reg.Listener.Addr().String(), strings.TrimPrefix(paths[0], "/v2/lib/pub/blobs/")); ok {
 		t.Fatal("the oldest stayed")
+	}
+}
+
+// An answer without a length that goes on and on is passed on, never kept past the limit.
+func TestMirrorEndless(t *testing.T) {
+	reg := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Docker-Content-Digest", digestOf("x"))
+		chunk := strings.Repeat("y", 1000)
+		for range 50 { // (chunked: no length given)
+			_, _ = io.WriteString(w, chunk)
+			w.(http.Flusher).Flush()
+		}
+	}))
+	t.Cleanup(reg.Close)
+	m, _ := testMirror(t, reg)
+	m.mirror.max = 4000 // (keeps at most 1000)
+	code, body := mget(m, "t1", "/v2/lib/pub/blobs/"+digestOf("x")+"?ns="+reg.Listener.Addr().String(), "")
+	if code != 200 || len(body) != 50000 {
+		t.Fatalf("%d, %d bytes", code, len(body))
+	}
+	if n := m.CacheSize(); n != 0 {
+		t.Fatalf("kept %d bytes", n)
+	}
+	parts, _ := filepath.Glob(filepath.Join(m.mirror.dir, "public", "*", ".part-*"))
+	if len(parts) != 0 {
+		t.Fatalf("left %v", parts)
+	}
+}
+
+// A registry's name is a folder of the cache: nothing else gets through.
+func TestMirrorRegistryNames(t *testing.T) {
+	reg, _ := testRegistry(t, map[string]string{})
+	m, _ := testMirror(t, reg)
+	for _, ns := range []string{".", "..", "a/b", "..%2Fx", "a..b", "-a", "a b", ""} {
+		if code, _ := mget(m, "t1", "/v2/lib/pub/blobs/"+digestOf("x")+"?ns="+url.QueryEscape(ns), ""); code != 404 {
+			t.Errorf("ns %q: %d", ns, code)
+		}
 	}
 }
