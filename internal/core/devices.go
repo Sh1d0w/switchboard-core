@@ -79,6 +79,7 @@ func (e *Engine) startDevices() {
 	}
 	cfg := chatdev.Config{
 		Dir: filepath.Join(e.cfg.DataDir, "android"), Program: exe, Machine: e.localMachineName(),
+		Hide:   []string{e.cfg.DataDir, e.cfg.RunDir}, // (as the compose tier's engines: every chat's workspace, sockets and secrets are the same user's)
 		Egress: func(t string) http.Handler { return e.deviceEgress(t) },
 		Changed: func(s chatdev.Status) {
 			e.resourceChanged(store.LocalMachine, DeviceResource(store.LocalMachine, e.localMachineName(), s, e.viewers(s.Thread)))

@@ -710,6 +710,7 @@ func (m *Manager) unitFor(spec *LaunchSpec, name, dev, netDir string, im SystemI
 		spec.Image = m.viewOfShared(m.imageDir(im))
 		us.User, us.Group = m.cfg.User, m.cfg.Group
 		us.Groups = kvmGroups()
+		us.Hide = append([]string{m.cfg.Dir}, m.cfg.Hide...)
 		us.ROBinds = [][2]string{{m.shared(), viewShared}, {prog, viewProg}}
 		us.Binds = [][2]string{{dev, viewDev}}
 		if netDir != "" {

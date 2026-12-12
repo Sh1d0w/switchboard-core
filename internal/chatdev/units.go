@@ -23,8 +23,10 @@ type Units interface {
 }
 
 // UnitSpec is a device unit: its program, user, limits and the paths it sees (Binds: host
-// path → path in the unit, read-write; ROBinds read-only).
+// path → path in the unit, read-write; ROBinds read-only; Hide: folders it sees empty, a
+// system unit's only).
 type UnitSpec struct {
+	Hide           []string
 	Argv           []string
 	User, Group    string // "": the unit manager's user (a user unit)
 	Groups         []string
@@ -89,6 +91,15 @@ func (u systemdUnits) unitArgs(name string, s UnitSpec) []string {
 	}
 	if len(s.Groups) > 0 {
 		args = append(args, "-p", "SupplementaryGroups="+strings.Join(s.Groups, " "))
+	}
+	// Every device's unit is the same user, which is also the chats' own: without this an
+	// emulator that was broken out of would read the other chats' device disks, workspaces
+	// and secrets and connect to their sockets (another device's adb and control, another
+	// chat's network way out), all the same user's and all in its sight, read-only or not.
+	// The unit sees those folders empty; what it needs of them is bound under /sbdev (binds
+	// are taken from the machine's own view, hidden here or not).
+	for _, h := range s.Hide {
+		args = append(args, "-p", "TemporaryFileSystem="+h+":ro")
 	}
 	for _, b := range s.Binds {
 		args = append(args, "-p", "BindPaths="+b[0]+":"+b[1])

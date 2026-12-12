@@ -390,7 +390,14 @@ func TestThinCopy(t *testing.T) {
 func TestUnitArgs(t *testing.T) {
 	args := strings.Join(systemdUnits{}.unitArgs("sb-dev-x", UnitSpec{User: "sb-chat", Group: "sb-chat", Groups: []string{"kvm"},
 		MemoryMax: 7 << 30, CPUQuotaPct: 400, Sysctl: "/usr/sbin/sysctl",
+		Hide:  []string{"/d", "/run/sb"},
 		Binds: [][2]string{{"/d/dev", "/sbdev/dev"}}, ROBinds: [][2]string{{"/d/shared", "/sbdev/shared"}}}), " ")
+	// (the other chats' devices, workspaces, sockets and secrets are the same user's: out of sight)
+	for _, want := range []string{"TemporaryFileSystem=/d:ro", "TemporaryFileSystem=/run/sb:ro"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("the unit lacks %q", want)
+		}
+	}
 	for _, want := range []string{"PrivateNetwork=yes", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "DeviceAllow=/dev/kvm rw",
 		"DevicePolicy=closed", "KillMode=mixed", "OOMPolicy=continue", "MemorySwapMax=0", "ProtectHome=yes", "ProtectSystem=strict",
 		"ExecStartPre=+/usr/sbin/sysctl -q -w net.ipv4.ip_unprivileged_port_start=0", "BindPaths=/d/dev:/sbdev/dev",
@@ -403,7 +410,7 @@ func TestUnitArgs(t *testing.T) {
 		t.Error("RestrictSUIDSGID breaks a fresh device's first boot (spike S4)")
 	}
 	user := strings.Join(systemdUnits{user: true}.unitArgs("sb-dev-x", UnitSpec{MemoryMax: 1}), " ")
-	if !strings.HasPrefix(user, "--user") || strings.Contains(user, "User=") || strings.Contains(user, "OOMScoreAdjust") {
+	if !strings.HasPrefix(user, "--user") || strings.Contains(user, "User=") || strings.Contains(user, "OOMScoreAdjust") || strings.Contains(user, "TemporaryFileSystem") {
 		t.Fatalf("a user unit: %s", user)
 	}
 }

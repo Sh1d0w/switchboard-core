@@ -52,6 +52,7 @@ func (a *Agent) startDevices(ctx context.Context) {
 func (a *Agent) deviceConfig(exe string) chatdev.Config {
 	return chatdev.Config{
 		Dir: filepath.Join(a.DataDir, "android"), Program: exe,
+		Hide:    []string{a.DataDir, a.RunDir}, // (as the compose tier's engines: every chat's workspace, sockets and secrets are the same user's)
 		Egress:  a.deviceEgress,
 		Changed: func(chatdev.Status) { a.kickReport() },
 		Gone: func(t string) {

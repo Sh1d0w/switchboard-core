@@ -74,8 +74,13 @@ type Config struct {
 	// Note is a line for a chat's transcript (resource_note).
 	Note func(thread, text string)
 	// LibPath: a folder of the emulator's host libraries besides the system's (its
-	// x86_64-linux-gnu layout; "": the system's only). The units must be able to read it.
+	// x86_64-linux-gnu layout; "": the system's only). The units must be able to read it
+	// (so: not beneath Dir or a folder of Hide).
 	LibPath string
+	// Hide are folders a root install's units see empty, besides Dir: the data and runtime
+	// folders of the server or agent (every chat's workspace, sockets and secrets are the
+	// units' user's too).
+	Hide []string
 	// Rotation asks the chat's own adb server for its device's display rotation (0..3: the
 	// manager checks; ParseRotation reads the answer). Asked at most every 2 s while someone
 	// watches the screen, never otherwise. nil: frames as the emulator gives them.
