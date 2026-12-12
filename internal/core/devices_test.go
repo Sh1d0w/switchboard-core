@@ -450,9 +450,9 @@ func TestDeviceReportViewers(t *testing.T) {
 	v, _ := e.screenViewers.LoadOrStore(th.ID, &viewerCount{})
 	v.(*viewerCount).n.Store(2)
 	e.machineResourceReport(m, MachineResourceReport{Full: true, Resources: []Resource{{ID: ResourceID(th.ID, KindAndroid), Kind: KindAndroid,
-		ThreadID: th.ID, State: ResRunning, Detail: &DockerDetail{Tier: "x"}, Device: &DeviceDetail{API: 35, Viewers: 0, Name: strings.Repeat("n", 500)}}}})
+		ThreadID: th.ID, State: ResRunning, Detail: &DockerDetail{Tier: "x"}, Device: &DeviceDetail{API: 35, Viewers: 0, Name: strings.Repeat("n", 500), Width: -5, Height: 1 << 30, BootMs: -1}}}})
 	r, ok := oneRes(t, e, th.ID)
-	if !ok || r.Device == nil || r.Device.Viewers != 2 || len(r.Device.Name) > 45 || r.Detail != nil {
+	if !ok || r.Device == nil || r.Device.Viewers != 2 || len(r.Device.Name) > 45 || r.Detail != nil || r.Device.Width != 0 || r.Device.Height != 16384 || r.Device.BootMs != 0 {
 		t.Fatalf("%+v %+v", r, r.Device)
 	}
 }
@@ -788,5 +788,87 @@ func TestDeviceLowDiskFreesDone(t *testing.T) {
 		if r, err := e.resourceOf(th.ID, KindAndroid); err != nil || r.State != want {
 			t.Errorf("%s: %v %v, want %s", th.Title, r.State, err, want)
 		}
+	}
+}
+
+// A machine's Android device and its shared items pass the report's filters with their own
+// fields (the device detail, profiles, disks, by), and the chats' rows show the device: a
+// machine's and this server's own.
+func TestDeviceSurvivesReportAndSummary(t *testing.T) {
+	e := newTestEngine(t)
+	m, _, _ := e.st.CreateMachine("m1", nil, 2)
+	p := &store.Project{Name: "rp", Android: "on"}
+	_ = e.st.CreateProject(p)
+	var ths []*store.Thread
+	for range 3 {
+		th := &store.Thread{ProjectID: p.ID, Kind: "chat", MachineID: m.ID}
+		_ = e.st.CreateThread(th)
+		ths = append(ths, th)
+	}
+	res := []Resource{
+		{ID: ResourceID(ths[0].ID, KindAndroid), Kind: KindAndroid, ThreadID: ths[0].ID, State: ResRunning, Device: &DeviceDetail{API: 35, Profile: "phone", Width: 720, Height: 1600}},
+		{ID: ResourceID(ths[1].ID, KindAndroid), Kind: KindAndroid, ThreadID: ths[1].ID, State: ResFailed, By: ByError, Reason: "the emulator ran out of the device's 8 GB of memory", Device: &DeviceDetail{API: 35}},
+		{ID: ResourceID(ths[2].ID, KindAndroid), Kind: KindAndroid, ThreadID: ths[2].ID, State: ResStopped, By: ByIdle, Device: &DeviceDetail{API: 34}},
+	}
+	shared := []SharedItem{
+		{ID: "android-emulator", Kind: "android-emulator", State: "ready", Disk: 1 << 30, UsedBy: 1},
+		{ID: "android-35", Kind: "android-system", State: "ready", API: 35, Profiles: []string{"phone"}, Disks: 2, LastUsedAt: 1},
+		{ID: "android-34", Kind: "android-system", State: "preparing", API: 34, Progress: &ResProgress{Step: "download", Done: 1, Total: 2}},
+	}
+	e.machineResourceReport(m, MachineResourceReport{Full: true, Resources: res, Shared: shared,
+		Capability: Capability{Android: &AndroidCapability{Tier: "device"}}})
+	got := map[string]Resource{}
+	for _, r := range e.resourcesOf(func(r Resource) bool { return r.Kind == KindAndroid }) {
+		got[r.ThreadID] = r
+	}
+	if r := got[ths[0].ID]; r.State != ResRunning || r.Device == nil || r.Device.Width != 720 || r.MachineID != m.ID {
+		t.Errorf("running: %+v", r)
+	}
+	if r := got[ths[1].ID]; r.State != ResFailed || r.By != ByError || !strings.Contains(r.Reason, "8 GB") {
+		t.Errorf("failed: %+v", r)
+	}
+	if r := got[ths[2].ID]; r.State != ResStopped || r.By != ByIdle {
+		t.Errorf("stopped: %+v", r)
+	}
+	items := map[string]SharedItem{}
+	for _, s := range e.sharedOf(m.ID) {
+		items[s.ID] = s
+	}
+	if s := items["android-35"]; s.Kind != "android-system" || s.API != 35 || len(s.Profiles) != 1 || s.Disks != 2 {
+		t.Errorf("android-35: %+v", s)
+	}
+	if s := items["android-34"]; s.State != "preparing" || s.Progress == nil {
+		t.Errorf("android-34: %+v", s)
+	}
+	if s := items["android-emulator"]; s.Kind != "android-emulator" || s.UsedBy != 1 {
+		t.Errorf("emulator: %+v", s)
+	}
+	if c := e.capabilityOf(m.ID); c.Android == nil || c.Android.Tier != "device" {
+		t.Errorf("capability: %+v", c)
+	}
+	sum := func(th string) string {
+		var b strings.Builder
+		for _, s := range e.ResourceSummary(th) {
+			b.WriteString(s.Kind + ":" + s.State + " ")
+		}
+		return b.String()
+	}
+	if s := sum(ths[0].ID); s != "android:running " {
+		t.Errorf("a machine's running device in its chat's row: %q", s)
+	}
+	if s := sum(ths[1].ID); s != "android:failed " {
+		t.Errorf("failed: %q", s)
+	}
+	if s := sum(ths[2].ID); s != "" {
+		t.Errorf("a stopped device isn't in the row: %q", s)
+	}
+	// this server's own device
+	fakeDevs(t, e)
+	th := devChat(t, e)
+	if _, err := devTool(t, e, th, "device_start", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if s := sum(th.ID); s != "android:running " {
+		t.Errorf("this server's device in its chat's row: %q", s)
 	}
 }

@@ -547,7 +547,7 @@ func (e *Engine) dockerCapabilityOf(machineID string) Capability {
 }
 
 // resourceKinds: the kinds a chat can hold, in the order its row lists them.
-var resourceKinds = []string{KindDocker}
+var resourceKinds = []string{KindDocker, KindAndroid}
 
 // ResourceSummary is a chat's resources that aren't stopped, for its row. It is asked for
 // every row of GET /threads and with every thread event, so it reads states only: this
@@ -558,6 +558,12 @@ func (e *Engine) ResourceSummary(thread string) []store.ResourceSummary {
 	for _, kind := range resourceKinds {
 		if kind == KindDocker && e.vms != nil {
 			if st, ok := e.vms.State(thread); ok && st != ResStopped {
+				out = append(out, store.ResourceSummary{Kind: kind, State: st})
+				continue
+			}
+		}
+		if kind == KindAndroid && e.devs != nil {
+			if st, ok := e.devs.State(thread); ok && st != ResStopped {
 				out = append(out, store.ResourceSummary{Kind: kind, State: st})
 				continue
 			}
@@ -1189,6 +1195,8 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 			if r.Device != nil { // (who watches is known here, not there)
 				d := *r.Device
 				d.Name, d.Profile, d.Serial, d.Viewers = clip(d.Name, 40), clip(d.Profile, 20), clip(d.Serial, 40), e.viewers(r.ThreadID)
+				d.API, d.Width, d.Height, d.Density = min(max(d.API, 0), 1000), min(max(d.Width, 0), 16384), min(max(d.Height, 0), 16384), min(max(d.Density, 0), 2000)
+				d.BootMs = min(max(d.BootMs, 0), int64(time.Hour/time.Millisecond))
 				r.Device = &d
 			}
 		} else {
