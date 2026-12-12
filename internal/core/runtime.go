@@ -60,6 +60,7 @@ type threadRT struct {
 	machine string       // where the container runs: store.LocalMachine or a machine id
 	started time.Time    // when its runtime was made (a machine may take a while to report it)
 	ctl, gw http.Handler // the chat's control and model APIs (served on local sockets, or for a machine)
+	egress  http.Handler // its egress proxy here (local chats: its container's and its Docker VM's)
 
 	oldRunner, renewing bool   // its container runs an older runner; a restart for that is due (runnerrenew.go)
 	image               string // its container's image (its switchboard.image label: staleImage)
@@ -247,10 +248,11 @@ func (e *Engine) runtimeOn(threadID, machine string) (*threadRT, error) {
 	if err := chatOwns(owner, dir); err != nil {
 		return nil, err
 	}
+	rt.egress = e.egressFor(threadID)
 	handlers := map[string]http.Handler{
 		"gw.sock":     rt.gw,
 		"ctl.sock":    rt.ctl,
-		"egress.sock": e.egressFor(threadID),
+		"egress.sock": rt.egress,
 	}
 	for name, h := range handlers {
 		path := filepath.Join(dir, name)

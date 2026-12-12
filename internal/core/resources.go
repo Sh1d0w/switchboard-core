@@ -80,11 +80,11 @@ func (e *Engine) vmConfig() (chatvm.Config, error) {
 	}
 	cfg := chatvm.Config{
 		Dir: filepath.Join(e.cfg.DataDir, "vm"), Program: exe, Machine: e.localMachineName(),
-		Egress: func(t string) http.Handler {
-			if e.liveRuntime(t) == nil {
-				return nil
+		Egress: func(t string) http.Handler { // (the chat's own: one transport, one refusal throttle)
+			if rt := e.liveRuntime(t); rt != nil && rt.egress != nil {
+				return rt.egress
 			}
-			return e.egressFor(t)
+			return nil
 		},
 		Changed: func(s chatvm.Status) {
 			e.resourceChanged(store.LocalMachine, e.vmResource(store.LocalMachine, e.localMachineName(), s))
@@ -931,6 +931,11 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 			}
 		}
 	}
+	for _, id := range rep.Gone { // (only what this machine had: it can't speak for other chats)
+		if _, had := mr.res[id]; had && !slices.Contains(gone, id) {
+			gone = append(gone, id)
+		}
+	}
 	for i := range rep.Shared {
 		rep.Shared[i].MachineID, rep.Shared[i].Machine = m.ID, m.Name
 		rep.Shared[i].Reason = clip(rep.Shared[i].Reason, 500)
@@ -950,7 +955,7 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 	for _, s := range removed {
 		e.Emit("", "", "resource_shared", s, true)
 	}
-	for _, id := range append(gone, rep.Gone...) {
+	for _, id := range gone {
 		e.resourceGone(m.ID, id)
 	}
 	if sharedChanged {

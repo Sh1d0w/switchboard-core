@@ -112,7 +112,7 @@ func TestFirstCallStartsVM(t *testing.T) {
 	if s.State != chatvm.Running || s.StartedAt.IsZero() || s.MemLimit != 4096<<20 || s.CPUs != 2 {
 		t.Fatalf("after the call: %+v", s)
 	}
-	if !r.disk("t1") || len(r.f.Started) != 1 || r.f.Started[0] != "sb-vm-t1" {
+	if !r.disk("t1") || len(r.f.Started) != 1 || r.f.Started[0] != r.m.UnitName("t1") {
 		t.Fatalf("disk %v, units %v", r.disk("t1"), r.f.Started)
 	}
 	if code, _ := ping(t, sock, "/_ping"); code != 200 || len(r.f.Started) != 1 { // (running: no second start)
@@ -191,7 +191,7 @@ func TestIdleStop(t *testing.T) {
 	sock2 := r.attach(t, "t2")
 	ping(t, sock, "/_ping")
 	ping(t, sock2, "/_ping")
-	r.f.Containers["sb-vm-t2"] = 1
+	r.f.Containers[r.m.UnitName("t2")] = 1
 	time.Sleep(100 * time.Millisecond)
 	chatvm.TickForTests(r.m, r.ctx)
 	if s := r.state(t, "t1"); s.State != chatvm.Stopped || s.By != chatvm.ByIdle || !r.disk("t1") {
@@ -230,7 +230,7 @@ func TestForgetFreesAll(t *testing.T) {
 	if _, ok := r.m.Get("t1"); ok || r.disk("t1") || len(r.gone) != 1 {
 		t.Fatalf("after forget: disk %v gone %v", r.disk("t1"), r.gone)
 	}
-	if active, _ := r.f.Active(r.ctx, "sb-vm-t1"); active {
+	if active, _ := r.f.Active(r.ctx, r.m.UnitName("t1")); active {
 		t.Fatal("unit still active")
 	}
 	if _, err := os.Stat(filepath.Join(r.dir, "vm", "state", "t1.json")); !os.IsNotExist(err) {
@@ -245,7 +245,8 @@ func TestSweep(t *testing.T) {
 	ping(t, r.attach(t, "t1"), "/_ping")
 	ping(t, r.attach(t, "t2"), "/_ping")
 	r.m.Stop(r.ctx, "t2", chatvm.ByUser)
-	r.f.Run("sb-vm-t9") // a unit no chat has
+	r.f.Run(r.m.UnitName("t9")) // a unit no chat has
+	r.f.Run("sb-vm-0a0b0c-t5")  // another server's
 	os.MkdirAll(filepath.Join(r.dir, "vm", "chats", "t8"), 0o700)
 	freed := r.m.Sweep(r.ctx, func(th string) bool { return th == "t1" })
 	if strings.Join(freed, ",") != "t2,t8,t9" {
@@ -254,8 +255,11 @@ func TestSweep(t *testing.T) {
 	if !r.disk("t1") || r.disk("t2") {
 		t.Fatal("wrong disks")
 	}
-	if a, _ := r.f.Active(r.ctx, "sb-vm-t9"); a {
+	if a, _ := r.f.Active(r.ctx, r.m.UnitName("t9")); a {
 		t.Fatal("stray unit runs")
+	}
+	if a, _ := r.f.Active(r.ctx, "sb-vm-0a0b0c-t5"); !a {
+		t.Fatal("another server's unit stopped")
 	}
 	if s := r.state(t, "t1"); s.State != chatvm.Running {
 		t.Fatal("kept VM stopped")
@@ -266,7 +270,8 @@ func TestSweep(t *testing.T) {
 func TestAdopt(t *testing.T) {
 	r := newRig(t, time.Hour)
 	ping(t, r.attach(t, "t1"), "/_ping")
-	r.f.Run("sb-vm-t7")
+	r.f.Run(r.m.UnitName("t7"))
+	r.f.Run("sb-vm-0a0b0c-t6") // another server's, on the same computer
 	exe, _ := os.Executable()
 	m2, err := chatvm.New(chatvm.Config{Dir: filepath.Join(r.dir, "vm"), Program: exe, Units: r.f, Dial: r.f.Dial, MemMB: 4096, CPUs: 2})
 	if err != nil {
@@ -276,8 +281,11 @@ func TestAdopt(t *testing.T) {
 	if s, ok := m2.Get("t1"); !ok || s.State != chatvm.Running {
 		t.Fatalf("not adopted: %+v", s)
 	}
-	if a, _ := r.f.Active(r.ctx, "sb-vm-t7"); a {
+	if a, _ := r.f.Active(r.ctx, r.m.UnitName("t7")); a {
 		t.Fatal("unknown unit left running")
+	}
+	if a, _ := r.f.Active(r.ctx, "sb-vm-0a0b0c-t6"); !a {
+		t.Fatal("another server's unit stopped")
 	}
 	// it answers the adopted VM's chat once the chat's socket is served again
 	if code, _ := ping(t, r.attach2(t, m2, "t1"), "/_ping"); code != 200 || len(r.f.Started) != 1 {
@@ -300,7 +308,7 @@ func TestCrash(t *testing.T) {
 	r := newRig(t, time.Hour)
 	sock := r.attach(t, "t1")
 	ping(t, sock, "/_ping")
-	r.f.Crash("sb-vm-t1")
+	r.f.Crash(r.m.UnitName("t1"))
 	chatvm.TickForTests(r.m, r.ctx)
 	if s := r.state(t, "t1"); s.State != chatvm.Failed || s.By != chatvm.ByError || !r.disk("t1") {
 		t.Fatalf("%+v", s)

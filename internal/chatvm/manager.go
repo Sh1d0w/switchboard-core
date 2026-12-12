@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -31,8 +32,8 @@ import (
 // vsock), started by its first Docker call and stopped when idle or with its chat. The
 // Manager runs them on one machine: the server's own chats or a machine agent's.
 //
-// On the host, per chat: <Dir>/chats/<thread>/ (the chat's user's: its disk, seed and run
-// folder) and <Dir>/state/<thread>.json (this process's: the VM's vsock id and token); the
+// On the host, per chat: <Dir>/chats/<thread>/ (this process's, with the launch spec and the
+// seed; the disk file and run/ in it are the chat's user's) and <Dir>/state/<thread>.json (this process's: the VM's vsock id and token); the
 // chat's socket folder gets docker.sock. Machine-wide: <Dir>/images/<id>/ (the guest image)
 // and <Dir>/pub/ (mounted read-only in every chat container at /sb/docker: the Docker
 // command, and the shims that get Docker ready on first use).
@@ -60,6 +61,7 @@ const (
 const (
 	agentPort    = 1024 // the guest agent's vsock port
 	diskSize     = 256 << 30
+	maxPorts     = 64               // published ports a VM's status lists
 	prepareWait  = 10 * time.Minute // a Docker call waits this long for a preparation, then says to run it again
 	bootTimeout  = 90 * time.Second
 	statsEvery   = 10 * time.Second
@@ -145,6 +147,7 @@ type vm struct {
 type Manager struct {
 	cfg      Config
 	units    Units
+	unitPre  string // its units' names: sb-vm-<its folder's tag>-<thread>
 	mu       sync.Mutex
 	vms      map[string]*vm
 	egressLn *vsock.Listener
@@ -171,7 +174,9 @@ func New(cfg Config) (*Manager, error) {
 			return nil, err
 		}
 	}
-	m := &Manager{cfg: cfg, units: cfg.Units, vms: map[string]*vm{}, closed: make(chan struct{}), dial: cfg.Dial}
+	sum := sha256.Sum256([]byte(filepath.Clean(cfg.Dir)))
+	m := &Manager{cfg: cfg, units: cfg.Units, vms: map[string]*vm{}, closed: make(chan struct{}), dial: cfg.Dial,
+		unitPre: unitPrefix + hex.EncodeToString(sum[:3]) + "-"}
 	if m.dial == nil {
 		m.dial = func(ctx context.Context, cid, port uint32) (net.Conn, error) { return vsock.Dial(ctx, cid, port) }
 	}
@@ -241,7 +246,11 @@ func validThread(t string) bool { return threadRe.MatchString(t) }
 
 func (m *Manager) chatDir(t string) string   { return filepath.Join(m.cfg.Dir, "chats", t) }
 func (m *Manager) statePath(t string) string { return filepath.Join(m.cfg.Dir, "state", t+".json") }
-func unitName(t string) string               { return unitPrefix + t }
+
+// UnitName is the unit of a chat's VM. Its prefix names this manager's folder: servers and
+// machine agents sharing one computer's systemd (a test server beside a machine agent) each
+// keep to their own units.
+func (m *Manager) UnitName(t string) string { return m.unitPre + t }
 
 func (m *Manager) save(v *vm) error {
 	b, _ := json.Marshal(savedVM{Thread: v.thread, Project: v.project, Work: v.work, UID: v.owner.UID, GID: v.owner.GID, CID: v.cid, Token: v.token, Started: v.started})
@@ -260,7 +269,10 @@ func (m *Manager) adopt(ctx context.Context) {
 		log.Printf("docker for agents: units: %v", err)
 	}
 	for _, n := range names {
-		t := strings.TrimPrefix(n, unitPrefix)
+		t, mine := strings.CutPrefix(n, m.unitPre)
+		if !mine { // (another server's or agent's on this computer)
+			continue
+		}
 		b, err := os.ReadFile(m.statePath(t))
 		var s savedVM
 		if err != nil || json.Unmarshal(b, &s) != nil || s.Thread != t {
@@ -400,11 +412,11 @@ func (m *Manager) serveConn(v *vm, c net.Conn) {
 	if err != nil {
 		return
 	}
-	_ = c.SetReadDeadline(time.Time{})
 	if string(first) == "GET "+prepPath {
-		m.servePrepare(v, c, br)
+		m.servePrepare(v, c, br) // (its request read under the deadline above)
 		return
 	}
+	_ = c.SetReadDeadline(time.Time{})
 	m.use(v, +1)
 	defer m.use(v, -1)
 	ctx, cancel := context.WithTimeout(context.Background(), prepareWait)
@@ -429,7 +441,9 @@ func (m *Manager) serveConn(v *vm, c net.Conn) {
 // servePrepare answers the shims' first call: the steps as they happen, then "ready" or
 // "failed: <why>" (or, after prepareWait, "waiting").
 func (m *Manager) servePrepare(v *vm, c net.Conn, br *bufio.Reader) {
-	if _, err := http.ReadRequest(br); err != nil {
+	_, err := http.ReadRequest(br)
+	_ = c.SetReadDeadline(time.Time{})
+	if err != nil {
 		return
 	}
 	fmt.Fprint(c, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n")
@@ -615,13 +629,14 @@ func (m *Manager) start(ctx context.Context, v *vm) error {
 func (m *Manager) boot(ctx context.Context, v *vm, img string) error {
 	dir := m.chatDir(v.thread)
 	run := filepath.Join(dir, "run")
-	for _, d := range []string{dir, run} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			return err
-		}
+	// The chat's folder stays this process's (root's), so what it writes there (the spec, the
+	// seed) can't be swapped for a link by the VM's user; only run/ (the console, sockets,
+	// the root disk's snapshot) and the disk file are that user's.
+	if err := os.MkdirAll(run, 0o700); err != nil {
+		return err
 	}
 	disk := filepath.Join(dir, "disk.qcow2")
-	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(disk); errors.Is(err, os.ErrNotExist) {
 		if err := CreateQcow2(disk, diskSize, "", ""); err != nil {
 			return err
 		}
@@ -636,13 +651,25 @@ func (m *Manager) boot(ctx context.Context, v *vm, img string) error {
 		return err
 	}
 	if os.Geteuid() == 0 {
-		for _, p := range []string{dir, run, disk, seed} {
+		if err := os.Lchown(dir, 0, 0); err != nil {
+			return err
+		}
+		if err := os.Chmod(dir, 0o711); err != nil { // (its user goes through to its files)
+			return err
+		}
+		if err := os.Lchown(seed, 0, v.owner.GID); err != nil {
+			return err
+		}
+		if err := os.Chmod(seed, 0o640); err != nil {
+			return err
+		}
+		for _, p := range []string{run, disk} {
 			if err := os.Lchown(p, v.owner.UID, v.owner.GID); err != nil {
 				return err
 			}
 		}
 	}
-	unit := unitName(v.thread)
+	unit := m.UnitName(v.thread)
 	_ = m.units.Stop(ctx, unit) // (a failed one's leftovers)
 	var lastErr error
 	for range 3 { // (a vsock id another VM of this computer holds: another one)
@@ -655,11 +682,8 @@ func (m *Manager) boot(ctx context.Context, v *vm, img string) error {
 		}
 		spec, us := m.launchSpec(v, img, cid)
 		b, _ := json.Marshal(spec)
-		if err := os.WriteFile(filepath.Join(run, "spec.json"), b, 0o644); err != nil {
+		if err := writeAtomic(filepath.Join(dir, "spec.json"), b, 0o644); err != nil {
 			return err
-		}
-		if os.Geteuid() == 0 {
-			_ = os.Lchown(filepath.Join(run, "spec.json"), v.owner.UID, v.owner.GID)
 		}
 		if err := m.units.Start(ctx, unit, us); err != nil {
 			return err
@@ -704,7 +728,7 @@ func (m *Manager) launchSpec(v *vm, img string, cid uint32) (LaunchSpec, UnitSpe
 		s.Kernel, s.Initrd, s.Root = filepath.Join(img, "vmlinuz"), filepath.Join(img, "initrd.img"), filepath.Join(img, "root.img")
 		s.Data, s.Seed, s.Run, s.Work = filepath.Join(dir, "disk.qcow2"), filepath.Join(dir, "seed.img"), filepath.Join(dir, "run"), v.work
 	}
-	us.Argv = []string{prog, "vm", "launch", filepath.Join(s.Run, "spec.json")}
+	us.Argv = []string{prog, "vm", "launch", filepath.Join(filepath.Dir(s.Run), "spec.json")}
 	return s, us
 }
 
@@ -755,10 +779,17 @@ func (m *Manager) waitGuest(ctx context.Context, v *vm, unit string) error {
 
 // consoleTail is the end of the VM's console, for a failed start's reason.
 func (m *Manager) consoleTail(v *vm) string {
-	b, err := os.ReadFile(filepath.Join(m.chatDir(v.thread), "run", "console.log"))
-	if err != nil {
+	f, err := os.OpenFile(filepath.Join(m.chatDir(v.thread), "run", "console.log"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil { // (run/ is the VM's user's: no link followed, no fifo waited on)
 		return ""
 	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return ""
+	} else if st.Size() > 64<<10 {
+		_, _ = f.Seek(st.Size()-64<<10, io.SeekStart)
+	}
+	b, _ := io.ReadAll(io.LimitReader(f, 64<<10))
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	for i := len(lines) - 1; i >= 0 && i >= len(lines)-20; i-- {
 		if strings.Contains(lines[i], "sb-guest:") {
@@ -824,6 +855,9 @@ func (m *Manager) guestStats(v *vm) (GuestStats, error) {
 	defer c.Close()
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	err = json.NewDecoder(io.LimitReader(c, 1<<20)).Decode(&st)
+	if len(st.Ports) > maxPorts { // (the guest's say: bounded before it goes in events and reports)
+		st.Ports = st.Ports[:maxPorts]
+	}
 	return st, err
 }
 
@@ -852,7 +886,7 @@ func (m *Manager) Stop(ctx context.Context, thread, by string) error {
 	if was == Running {
 		if c, err := m.dialGuest(v, "shutdown"); err == nil {
 			c.Close()
-			unit := unitName(thread)
+			unit := m.UnitName(thread)
 			for end := time.Now().Add(stopGrace); time.Now().Before(end); {
 				if ok, _ := m.units.Active(ctx, unit); !ok {
 					break
@@ -861,7 +895,7 @@ func (m *Manager) Stop(ctx context.Context, thread, by string) error {
 			}
 		}
 	}
-	err := m.units.Stop(ctx, unitName(thread))
+	err := m.units.Stop(ctx, m.UnitName(thread))
 	m.mu.Lock()
 	v.state, v.by, v.ended, v.stats, v.cgroup = Stopped, by, time.Now(), GuestStats{}, ""
 	v.reason = stopReason(by, m.cfg.IdleAfter)
@@ -948,7 +982,7 @@ func (m *Manager) Forget(ctx context.Context, thread string) error {
 		m.mu.Unlock()
 		_ = m.Stop(ctx, thread, ByChat)
 	} else {
-		_ = m.units.Stop(ctx, unitName(thread)) // (a unit nothing tracks: stopped all the same)
+		_ = m.units.Stop(ctx, m.UnitName(thread)) // (a unit nothing tracks: stopped all the same)
 	}
 	_, statErr := os.Stat(m.chatDir(thread))
 	_, stateErr := os.Stat(m.statePath(thread))
@@ -972,7 +1006,9 @@ func (m *Manager) Sweep(ctx context.Context, keep func(thread string) bool) []st
 	seen := map[string]bool{}
 	names, _ := m.units.List(ctx)
 	for _, n := range names {
-		seen[strings.TrimPrefix(n, unitPrefix)] = true
+		if t, mine := strings.CutPrefix(n, m.unitPre); mine {
+			seen[t] = true
+		}
 	}
 	for _, sub := range []string{"chats", "state"} {
 		ents, _ := os.ReadDir(filepath.Join(m.cfg.Dir, sub))
@@ -1026,7 +1062,7 @@ func (m *Manager) tick(ctx context.Context) {
 	for _, v := range run {
 		st, err := m.guestStats(v)
 		if err != nil {
-			if ok, _ := m.units.Active(ctx, unitName(v.thread)); !ok {
+			if ok, _ := m.units.Active(ctx, m.UnitName(v.thread)); !ok {
 				m.mu.Lock()
 				v.state, v.by, v.ended = Failed, ByError, time.Now()
 				v.reason = "the VM stopped by itself" + m.consoleTail(v)
@@ -1235,6 +1271,7 @@ func (m *Manager) listenEgress() error {
 			h.ServeHTTP(w, r)
 		}),
 		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, ctxKey{}, m.threadOfConn(c))
 		},

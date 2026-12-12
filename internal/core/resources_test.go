@@ -244,6 +244,21 @@ func TestMachineResourceReport(t *testing.T) {
 	if rs, _ := e.ThreadResources(theirs.ID, false); len(rs) != 0 {
 		t.Fatal("took another machine's chat")
 	}
+	// a machine can't say another machine's resources are gone
+	e.machineResourceReport(other, MachineResourceReport{Resources: []Resource{res(theirs, KindDocker)}})
+	sub := e.hub.Subscribe(p.ID)
+	defer e.hub.Unsubscribe(sub)
+	e.machineResourceReport(m, MachineResourceReport{Gone: []string{ResourceID(theirs.ID, KindDocker)}})
+	if rs, _ := e.ThreadResources(theirs.ID, false); len(rs) != 1 {
+		t.Fatal("another machine's resource dropped")
+	}
+	select {
+	case ev := <-sub.C:
+		if ev.Type == "resource_gone" {
+			t.Fatalf("gone for another machine's chat: %s", ev.Payload)
+		}
+	case <-time.After(200 * time.Millisecond):
+	}
 	e.machineResourceReport(m, MachineResourceReport{Full: true})
 	if l, _ := e.MachineResources(m.ID); len(l.Resources) != 0 {
 		t.Fatalf("full report kept %+v", l.Resources)

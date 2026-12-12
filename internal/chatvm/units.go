@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Units runs the VMs as transient systemd units: a reboot leaves none running, and stopping
@@ -67,6 +68,9 @@ func (u systemdUnits) Start(ctx context.Context, name string, s UnitSpec) error 
 			"-p", "RestrictAddressFamilies=AF_UNIX AF_VSOCK",
 			"-p", "DevicePolicy=closed", "-p", "DeviceAllow=/dev/kvm rw", "-p", "DeviceAllow=/dev/vhost-vsock rw",
 			"-p", "UMask=0077")
+		if systemdVersion() >= 257 { // (its own process ids: the chats' processes, run as the same user, out of sight)
+			args = append(args, "-p", "PrivatePIDs=yes")
+		}
 		if len(s.Groups) > 0 {
 			args = append(args, "-p", "SupplementaryGroups="+strings.Join(s.Groups, " "))
 		}
@@ -122,3 +126,17 @@ func (u systemdUnits) List(ctx context.Context) ([]string, error) {
 	}
 	return names, nil
 }
+
+// systemdVersion is the host's systemd's version (0 when unknown).
+var systemdVersion = sync.OnceValue(func() int {
+	out, err := exec.Command("systemctl", "--version").Output()
+	if err != nil {
+		return 0
+	}
+	f := strings.Fields(string(out))
+	if len(f) < 2 || f[0] != "systemd" {
+		return 0
+	}
+	n, _ := strconv.Atoi(f[1])
+	return n
+})
