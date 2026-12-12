@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -241,7 +242,11 @@ func TestSkillsAPI(t *testing.T) {
 	if code, _ := do(t, h, "PUT", base+"/bootstrap", "", `{"description":"Ours","body":"Our way."}`); code != 200 {
 		t.Fatalf("save: %d", code)
 	}
-	if l := list(); len(l) != len(sysSkills)+1 || l[0]["source"] != "project" || l[0]["overrides"] != true || l[1]["shadowed"] != true {
+	// (listed by name, the project's own before the built-in it overrides)
+	l := list()
+	i := slices.IndexFunc(l, func(s map[string]any) bool { return s["name"] == "bootstrap" })
+	if len(l) != len(sysSkills)+1 || i < 0 || i+1 >= len(l) || l[i]["source"] != "project" || l[i]["overrides"] != true ||
+		l[i+1]["name"] != "bootstrap" || l[i+1]["shadowed"] != true {
 		t.Errorf("override: %v", l)
 	}
 	if code, s := do(t, h, "GET", base+"/bootstrap", "", ""); code != 200 || s["body"] != "Our way.\n" || s["updated_by"] != "user" {
