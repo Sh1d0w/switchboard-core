@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -34,7 +33,8 @@ type FakeUnits struct {
 	Hold chan struct{}
 	// Captures counts the screen frames the fake launchers made
 	Captures int
-	// Rotations: what POST /rotation was told, in order ("r before since"; r "none": no rotation)
+	// Rotations: what POST /rotation was told, in order ("ask": a question starts; 0..3 an
+	// answer; "none": one without an answer)
 	Rotations []string
 }
 
@@ -143,10 +143,13 @@ func (f *FakeUnits) Start(ctx context.Context, name string, s UnitSpec) error {
 		q := r.URL.Query()
 		f.mu.Lock()
 		rv := q.Get("r")
-		if !q.Has("r") {
+		switch {
+		case q.Has("ask"):
+			rv = "ask"
+		case !q.Has("r"):
 			rv = "none"
 		}
-		f.Rotations = append(f.Rotations, strings.TrimSpace(rv+" "+q.Get("before")+" "+q.Get("since")))
+		f.Rotations = append(f.Rotations, rv)
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	})

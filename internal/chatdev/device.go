@@ -758,34 +758,33 @@ func (m *Manager) watchEnded(thread string) {
 // the launcher. Its answer is the chat's (untrusted): only 0..3 counts, and a
 // failed or slow question keeps the last good value. The frames never wait for it (the
 // launcher's capture runs on its own). The question goes through the device's adb relay, so
-// the launcher is told what the last adb use was before it: watching isn't the chat's use.
+// the launcher is told when it starts and ends: watching isn't the chat's use (adbUse).
 func (m *Manager) pollRotation(ctx context.Context, thread string, done chan struct{}) {
 	defer close(done)
 	every := m.rotEvery
+	post := func(q string) { // (not ctx's: a question's end goes also when the last viewer has)
+		pctx, pcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer pcancel()
+		req, _ := http.NewRequestWithContext(pctx, http.MethodPost, "http://device/rotation?"+q, nil)
+		if resp, err := m.ctlClient(thread).Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}
 	for {
-		before, berr := m.launcherStatus(ctx, thread)
-		since := time.Now().UnixMilli()
-		qctx, cancel := context.WithTimeout(ctx, every*3/4)
+		post("ask=1")
+		// (past the 2 s the question ends itself in after in the chat, core.DeviceRotation: so
+		// none of its adb use comes after its end)
+		qctx, cancel := context.WithTimeout(ctx, every+time.Second)
 		r, err := m.cfg.Rotation(qctx, thread)
 		cancel()
 		if ctx.Err() != nil {
+			post("") // (the question ends: its adb use handed back)
 			return
 		}
-		q := url.Values{}
 		if err == nil && r >= 0 && r <= 3 {
-			q.Set("r", strconv.Itoa(r))
-		}
-		if berr == nil && before.LastADB > 0 { // (a failed question may have used adb too)
-			q.Set("before", strconv.FormatInt(before.LastADB, 10))
-			q.Set("since", strconv.FormatInt(since, 10))
-		}
-		if len(q) > 0 { // (every time: the launcher takes a rotation it has already as nothing new)
-			pctx, pcancel := context.WithTimeout(ctx, 2*time.Second)
-			req, _ := http.NewRequestWithContext(pctx, http.MethodPost, "http://device/rotation?"+q.Encode(), nil)
-			if resp, err := m.ctlClient(thread).Do(req); err == nil {
-				resp.Body.Close()
-			}
-			pcancel()
+			post("r=" + strconv.Itoa(r)) // (every time: the launcher takes one it has as nothing new)
+		} else {
+			post("")
 		}
 		select {
 		case <-ctx.Done():

@@ -79,7 +79,7 @@ type launcher struct {
 	emu     *exec.Cmd
 	exited  chan struct{}
 	exitErr error
-	lastADB atomic.Int64 // unix ms
+	adb     adbUse       // the last adb use
 	lastAgt atomic.Int64 // unix ms: the machine agent was last on ctl.sock
 	stopReq chan stopReq
 	g       *grpcClient
@@ -116,7 +116,7 @@ func Launch(specPath string) error {
 	l := &launcher{spec: s, run: filepath.Join(s.Dev, "run"), exited: make(chan struct{}), stopReq: make(chan stopReq, 4)}
 	now := time.Now().UnixMilli()
 	l.st = launchState{State: "starting", StartedAt: now}
-	l.lastADB.Store(now)
+	l.adb.touch(now)
 	l.lastAgt.Store(now)
 	err = l.main()
 	l.closeListeners()
@@ -137,7 +137,7 @@ func (l *launcher) state() launchState {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	s := l.st
-	s.LastADB = l.lastADB.Load()
+	s.LastADB = l.adb.reported(time.Now().UnixMilli())
 	return s
 }
 
@@ -267,10 +267,10 @@ func (l *launcher) serveADB(ln net.Listener) {
 				return
 			}
 			defer up.Close()
-			l.lastADB.Store(time.Now().UnixMilli())
+			l.adb.touch(time.Now().UnixMilli())
 			touch := func(n int) {
 				if n > 0 {
-					l.lastADB.Store(time.Now().UnixMilli())
+					l.adb.touch(time.Now().UnixMilli())
 				}
 			}
 			done := make(chan struct{})
@@ -704,7 +704,7 @@ func (l *launcher) serve() error {
 			return l.stop(r)
 		case <-tick.C:
 			now := time.Now()
-			if l.spec.IdleS > 0 && now.Sub(time.UnixMilli(l.lastADB.Load())) > time.Duration(l.spec.IdleS)*time.Second {
+			if l.spec.IdleS > 0 && now.Sub(time.UnixMilli(l.adb.reported(now.UnixMilli()))) > time.Duration(l.spec.IdleS)*time.Second {
 				return l.stop(stopReq{by: ByIdle, reason: fmt.Sprintf("no adb use for %d min", l.spec.IdleS/60)})
 			}
 			if l.spec.AgentS > 0 && now.Sub(time.UnixMilli(l.lastAgt.Load())) > time.Duration(l.spec.AgentS)*time.Second {

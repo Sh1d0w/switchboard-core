@@ -96,9 +96,18 @@ func (e *Engine) startDevices() {
 	}
 }
 
-// rotationCmd is what the chat's adb runs for its device's display rotation: one line of
-// `dumpsys window displays` (the device's shell filters it), which chatdev.ParseRotation reads.
-var rotationCmd = []string{"/sb/android/bin/adb", "-e", "shell", "dumpsys window displays | grep -m1 mCurrentRotation"}
+// rotationAdb is the chat's adb (its container's path; tests: a stand-in).
+var rotationAdb = "/sb/android/bin/adb"
+
+// rotationCmd is what runs in the chat's container for its device's display rotation: its
+// adb, for one line of `dumpsys window displays` (the device's shell filters it), which
+// chatdev.ParseRotation reads. It ends itself after 2 s (killed): a killed `docker exec`
+// leaves its process running in the container (measured), and a hung or forged adb mustn't
+// pile up there. Plain sh, sleep and kill: any chat image has them.
+func rotationCmd() []string {
+	return []string{"sh", "-c", `"$@" & p=$!; (sleep 2; kill -9 $p 2>/dev/null) & k=$!; wait $p; s=$?; kill $k 2>/dev/null; exit $s`, "sh",
+		rotationAdb, "-e", "shell", "dumpsys window displays | grep -m1 mCurrentRotation"}
+}
 
 // DeviceRotation asks a chat's own adb server, in its container on this host (docker exec as
 // the container's user, with its environment), for its Android device's display rotation
@@ -113,7 +122,7 @@ func DeviceRotation(ctx context.Context, host, thread string) (int, error) {
 	if id, _, _ = strings.Cut(id, "\n"); err != nil || id == "" {
 		return 0, fmt.Errorf("the chat's container isn't running: %v", err)
 	}
-	cmd := exec.CommandContext(ctx, "docker", append([]string{"exec", id}, rotationCmd...)...)
+	cmd := exec.CommandContext(ctx, "docker", append([]string{"exec", id}, rotationCmd()...)...)
 	cmd.WaitDelay = time.Second
 	out := &capBuf{max: 4 << 10}
 	cmd.Stdout = out

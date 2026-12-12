@@ -172,16 +172,52 @@ func rotateFrame(f frame, r int) frame {
 	return out
 }
 
-// takeBackADB undoes the adb use the manager's rotation question made: last (the relay's last
-// use, unix ms) touched at or after since goes back to before, the last use before the
-// question. A chat's own use in that moment is lost with it (under a second).
-func takeBackADB(last *atomic.Int64, before, since int64) {
-	if before < 0 || since <= 0 {
-		return
+// adbUse is a device's last adb use (unix ms), less the manager's own rotation questions:
+// they go through the device's adb relay like the chat's adb, but watching isn't the chat's
+// use (the quiet rule). The manager says when a question starts (begin) and ends (end);
+// meanwhile the use reported is the one from before it, and at its end any use since its
+// start is taken back. A chat's own use in that moment (under a second) is lost with it. A
+// question not ended within askFor counts as over.
+type adbUse struct {
+	last      atomic.Int64
+	mu        sync.Mutex
+	askAt     int64 // ms; 0: no question
+	askBefore int64
+}
+
+const askFor = 10 * time.Second
+
+func (u *adbUse) touch(ms int64) { u.last.Store(ms) }
+
+func (u *adbUse) begin(now int64) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.askAt, u.askBefore = now, u.last.Load()
+}
+
+func (u *adbUse) asking(now int64) bool {
+	return u.askAt > 0 && now >= u.askAt && now-u.askAt < askFor.Milliseconds()
+}
+
+func (u *adbUse) end(now int64) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.asking(now) {
+		if cur := u.last.Load(); cur >= u.askAt && u.askBefore < cur {
+			u.last.CompareAndSwap(cur, u.askBefore)
+		}
 	}
-	if cur := last.Load(); cur >= since && before < cur {
-		last.CompareAndSwap(cur, before)
+	u.askAt = 0
+}
+
+// reported is the last use as the launcher tells it (status, its idle rule).
+func (u *adbUse) reported(now int64) int64 {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.asking(now) {
+		return u.askBefore
 	}
+	return u.last.Load()
 }
 
 // shot is what the capture loop reads (the emulator's getScreenshot; tests replace it).

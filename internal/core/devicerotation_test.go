@@ -4,8 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // DeviceRotation asks the chat's container (found by its thread and host labels) and reads
@@ -43,10 +46,50 @@ esac
 	}
 	b, _ := os.ReadFile(log)
 	if !strings.Contains(string(b), "ps -q --filter label=switchboard.thread=tchat000001 --filter label=switchboard.host=host1") ||
-		!strings.Contains(string(b), "exec c0ffee /sb/android/bin/adb -e shell") {
+		!strings.Contains(string(b), "exec c0ffee sh -c") || !strings.Contains(string(b), "/sb/android/bin/adb -e shell dumpsys window displays") {
 		t.Errorf("docker was asked:\n%s", b)
 	}
 	if _, err := DeviceRotation(context.Background(), "host1", "../x"); err == nil {
 		t.Error("a bad chat id was asked for")
+	}
+}
+
+// A hung adb in the chat's container ends by itself within 2 s (a killed docker exec would
+// leave it there): the stand-in docker runs the command as the container would.
+func TestDeviceRotationHungAdb(t *testing.T) {
+	dir := t.TempDir()
+	pidf := filepath.Join(dir, "adb.pid")
+	adb := filepath.Join(dir, "adb")
+	if err := os.WriteFile(adb, []byte("#!/bin/sh\necho $$ > "+pidf+"\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+case "$1" in
+ps) echo c0ffee ;;
+exec) shift 2; exec "$@" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	old := rotationAdb
+	rotationAdb = adb
+	defer func() { rotationAdb = old }()
+	t0 := time.Now()
+	if _, err := DeviceRotation(context.Background(), "host1", "tchat000001"); err == nil {
+		t.Fatal("a hung adb answered")
+	}
+	if d := time.Since(t0); d > 4*time.Second {
+		t.Fatalf("took %v", d)
+	}
+	b, err := os.ReadFile(pidf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	time.Sleep(100 * time.Millisecond)
+	if pid <= 0 || syscall.Kill(pid, 0) == nil {
+		t.Fatalf("the hung adb (%d) is still there", pid)
 	}
 }
