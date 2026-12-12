@@ -2,6 +2,7 @@ package chatvm_test
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,5 +74,20 @@ func TestCapabilityHelp(t *testing.T) {
 	}
 	if c := chatvm.WithHelpForTests(chatvm.Capability{Tier: chatvm.TierVM}); c.Docs != "" || c.Command != "" {
 		t.Fatalf("vm: %+v", c)
+	}
+}
+
+// A non-root install whose user's own systemd doesn't answer: tier none, with the reason and
+// the setup command (which turns on lingering), not a failure at each start.
+func TestCapabilityUserSystemd(t *testing.T) {
+	if _, ok := chatvm.UserSystemdCheckForTests(nil); !ok {
+		t.Fatal("answering systemd refused")
+	}
+	c, ok := chatvm.UserSystemdCheckForTests(errors.New("exit status 1"))
+	if ok || c.Tier != chatvm.TierNone || c.Fix != "kvm" || !strings.Contains(c.Reason, "own systemd isn't running") || !strings.Contains(c.Reason, "loginctl enable-linger") {
+		t.Fatalf("%+v", c)
+	}
+	if c := chatvm.WithHelpForTests(c); !strings.Contains(c.Command, "machine setup --kvm") {
+		t.Fatalf("no command: %+v", c)
 	}
 }

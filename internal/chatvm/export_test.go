@@ -15,4 +15,5 @@ func PretendRootForTests() func() {
 	runningAsRoot = func() bool { return true }
 	return func() { runningAsRoot = prev }
 }
-func WithHelpForTests(c Capability) Capability { return withHelp(c) }
+func WithHelpForTests(c Capability) Capability              { return withHelp(c) }
+func UserSystemdCheckForTests(err error) (Capability, bool) { return userSystemdCheck(err) }

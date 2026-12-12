@@ -2,6 +2,7 @@ package chatvm
 
 import (
 	"bufio"
+	"context"
 	"os"
 	"os/exec"
 	"os/user"
@@ -102,12 +103,8 @@ func probe(chatUser string) Capability {
 		return Capability{Tier: TierNone, Reason: "this machine has no systemd"}
 	}
 	if os.Geteuid() != 0 { // (the VMs are its user units: its own systemd must run)
-		if err := exec.Command("systemctl", "--user", "show-environment").Run(); err != nil {
-			who := "Switchboard's user"
-			if u, err := user.Current(); err == nil {
-				who = u.Username
-			}
-			return Capability{Tier: TierNone, Reason: who + "'s own systemd isn't running (it runs the VMs): loginctl enable-linger " + who, Fix: "kvm"}
+		if c, ok := userSystemdCheck(userSystemd()); !ok {
+			return c
 		}
 	}
 	if os.Geteuid() == 0 && chatUser != "" {
@@ -119,6 +116,26 @@ func probe(chatUser string) Capability {
 		return Capability{Tier: TierNone, Reason: "Docker isn't installed (it builds the VM's image)"}
 	}
 	return Capability{Tier: TierVM}
+}
+
+// userSystemd asks the user's own systemd (non-root installs: the VMs are its units).
+var userSystemd = func() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "systemctl", "--user", "show-environment").Run()
+}
+
+// userSystemdCheck: with the user's systemd not answering (err), tier none, saying why and
+// what fixes it (setup --kvm --user turns on lingering).
+func userSystemdCheck(err error) (Capability, bool) {
+	if err == nil {
+		return Capability{}, true
+	}
+	who := "Switchboard's user"
+	if u, err := user.Current(); err == nil {
+		who = u.Username
+	}
+	return Capability{Tier: TierNone, Reason: who + "'s own systemd isn't running (it runs the VMs): loginctl enable-linger " + who, Fix: "kvm"}, false
 }
 
 func hostMemMB() int {
