@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -82,9 +83,10 @@ func (e *Engine) startDevices() {
 		Changed: func(s chatdev.Status) {
 			e.resourceChanged(store.LocalMachine, DeviceResource(store.LocalMachine, e.localMachineName(), s, e.viewers(s.Thread)))
 		},
-		Gone:   func(t string) { e.resourceGone(store.LocalMachine, ResourceID(t, KindAndroid)) },
-		Shared: func() { e.sharedChanged(store.LocalMachine) },
-		Note:   e.deviceNote,
+		Gone:     func(t string) { e.resourceGone(store.LocalMachine, ResourceID(t, KindAndroid)) },
+		Shared:   func() { e.sharedChanged(store.LocalMachine) },
+		Note:     e.deviceNote,
+		Rotation: func(ctx context.Context, t string) (int, error) { return DeviceRotation(ctx, e.hostLabel(), t) },
 	}
 	if os.Geteuid() == 0 {
 		cfg.User, cfg.Group = ChatUserName, ChatUserName
@@ -92,6 +94,50 @@ func (e *Engine) startDevices() {
 	if e.devs, err = chatdev.New(cfg); err != nil {
 		log.Printf("android devices: %v", err)
 	}
+}
+
+// rotationCmd is what the chat's adb runs for its device's display rotation: one line of
+// `dumpsys window displays` (the device's shell filters it), which chatdev.ParseRotation reads.
+var rotationCmd = []string{"/sb/android/bin/adb", "-e", "shell", "dumpsys window displays | grep -m1 mCurrentRotation"}
+
+// DeviceRotation asks a chat's own adb server, in its container on this host (docker exec as
+// the container's user, with its environment), for its Android device's display rotation
+// (0..3): the live screen's frames are turned upright by it. The chat's adb already holds the
+// device's one adb connection, so the question goes the way the agent's own adb does. What
+// comes back is the chat's to forge: only 4 KB of it is read, and only a rotation counts.
+func DeviceRotation(ctx context.Context, host, thread string) (int, error) {
+	if !validThreadID(thread) {
+		return 0, errors.New("not a chat")
+	}
+	id, err := docker(ctx, "ps", "-q", "--filter", "label=switchboard.thread="+thread, "--filter", "label=switchboard.host="+host)
+	if id, _, _ = strings.Cut(id, "\n"); err != nil || id == "" {
+		return 0, fmt.Errorf("the chat's container isn't running: %v", err)
+	}
+	cmd := exec.CommandContext(ctx, "docker", append([]string{"exec", id}, rotationCmd...)...)
+	cmd.WaitDelay = time.Second
+	out := &capBuf{max: 4 << 10}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil && out.Len() == 0 {
+		return 0, err
+	}
+	r, ok := chatdev.ParseRotation(out.String())
+	if !ok {
+		return 0, errors.New("no rotation in adb's answer")
+	}
+	return r, nil
+}
+
+// capBuf keeps the first max bytes written to it and takes (drops) the rest.
+type capBuf struct {
+	strings.Builder
+	max int
+}
+
+func (b *capBuf) Write(p []byte) (int, error) {
+	if room := b.max - b.Len(); room > 0 {
+		b.Builder.Write(p[:min(room, len(p))])
+	}
+	return len(p), nil
 }
 
 // deviceEgress is a device's way out on this server: its chat's network policy as it is at

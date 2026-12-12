@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -678,6 +679,8 @@ func (m *Manager) Screen(ctx context.Context, thread string, w io.Writer, flush 
 	if !running {
 		return ErrNotRunning
 	}
+	m.watchStarted(thread)
+	defer m.watchEnded(thread)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://device/screen", nil)
 	c := m.ctlClient(thread)
 	resp, err := c.Do(req)
@@ -704,6 +707,87 @@ func (m *Manager) Screen(ctx context.Context, thread string, w io.Writer, flush 
 		}
 		if typ == recEnd {
 			return nil
+		}
+	}
+}
+
+// rotationEvery: how often a watched device's rotation is asked for.
+var rotationEvery = 2 * time.Second
+
+// watchStarted counts a stream of a chat's screen; the first starts its rotation poll.
+func (m *Manager) watchStarted(thread string) {
+	if m.cfg.Rotation == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.watch == nil {
+		m.watch = map[string]*rotationPoll{}
+	}
+	p := m.watch[thread]
+	if p == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		p = &rotationPoll{cancel: cancel, done: make(chan struct{})}
+		m.watch[thread] = p
+		go m.pollRotation(ctx, thread, p.done)
+	}
+	p.n++
+}
+
+// watchEnded: the last stream's end stops the poll.
+func (m *Manager) watchEnded(thread string) {
+	if m.cfg.Rotation == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p := m.watch[thread]; p != nil {
+		if p.n--; p.n <= 0 {
+			p.cancel()
+			delete(m.watch, thread)
+		}
+	}
+}
+
+// pollRotation asks the chat's adb for its device's rotation every rotationEvery and tells
+// the launcher when it changed. Its answer is the chat's (untrusted): only 0..3 counts, and a
+// failed or slow question keeps the last good value. The frames never wait for it (the
+// launcher's capture runs on its own). The question goes through the device's adb relay, so
+// the launcher is told what the last adb use was before it: watching isn't the chat's use.
+func (m *Manager) pollRotation(ctx context.Context, thread string, done chan struct{}) {
+	defer close(done)
+	sent := -1
+	for {
+		before, berr := m.launcherStatus(ctx, thread)
+		since := time.Now().UnixMilli()
+		qctx, cancel := context.WithTimeout(ctx, rotationEvery*3/4)
+		r, err := m.cfg.Rotation(qctx, thread)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil && r >= 0 && r <= 3 {
+			q := url.Values{"r": {strconv.Itoa(r)}}
+			if berr == nil && before.LastADB > 0 {
+				q.Set("before", strconv.FormatInt(before.LastADB, 10))
+				q.Set("since", strconv.FormatInt(since, 10))
+			}
+			if r != sent || q.Has("before") {
+				pctx, pcancel := context.WithTimeout(ctx, 2*time.Second)
+				req, _ := http.NewRequestWithContext(pctx, http.MethodPost, "http://device/rotation?"+q.Encode(), nil)
+				if resp, err := m.ctlClient(thread).Do(req); err == nil {
+					resp.Body.Close()
+					if resp.StatusCode/100 == 2 {
+						sent = r
+					}
+				}
+				pcancel()
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(rotationEvery):
 		}
 	}
 }
