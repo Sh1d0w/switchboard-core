@@ -293,8 +293,9 @@ func (x *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// end mustn't cancel the request. (A context of its own that can end: without one, the
 	// reverse proxy would cancel on the connection's close notice instead, which that end
 	// also sets off.) Once the client's end is seen, the request lasts while its answer
-	// moves: an upstream that sends nothing for x.idle is given up, so a client that
-	// left altogether isn't waited for (writing to it ends the rest).
+	// moves: an upstream that sends nothing for x.idle is given up, each write is flushed
+	// (so one to a client that left altogether fails), and none lasts more than ten times
+	// x.idle after that.
 	client := r.Context()
 	ctx, cancel := context.WithCancel(context.WithoutCancel(client))
 	defer cancel()
@@ -306,11 +307,17 @@ func (x *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-client.Done():
 		}
+		aw.gone.Store(true) // (each write is flushed from now on: one to a closed connection fails)
+		cap := time.NewTimer(x.idle * 10)
+		defer cap.Stop()
 		t := time.NewTicker(x.idle / 4)
 		defer t.Stop()
 		for {
 			select {
 			case <-ctx.Done():
+				return
+			case <-cap.C: // (however it trickles)
+				cancel()
 				return
 			case <-t.C:
 				if aw.idle() > x.idle {
@@ -339,6 +346,7 @@ const halfCloseIdle = time.Minute
 type movingWriter struct {
 	http.ResponseWriter
 	last atomic.Int64 // unix nanoseconds
+	gone atomic.Bool  // the client's end was seen: flush each write
 }
 
 func (m *movingWriter) touch()                      { m.last.Store(time.Now().UnixNano()) }
@@ -347,7 +355,11 @@ func (m *movingWriter) Unwrap() http.ResponseWriter { return m.ResponseWriter }
 func (m *movingWriter) WriteHeader(code int)        { m.touch(); m.ResponseWriter.WriteHeader(code) }
 func (m *movingWriter) Write(b []byte) (int, error) {
 	m.touch()
-	return m.ResponseWriter.Write(b)
+	n, err := m.ResponseWriter.Write(b)
+	if err == nil && m.gone.Load() {
+		err = http.NewResponseController(m.ResponseWriter).Flush()
+	}
+	return n, err
 }
 
 func (x *egressProxy) connect(w http.ResponseWriter, r *http.Request, p NetPolicy) {

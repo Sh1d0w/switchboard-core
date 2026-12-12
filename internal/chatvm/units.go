@@ -3,6 +3,7 @@ package chatvm
 import (
 	"context"
 	"fmt"
+	"log"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -70,6 +71,10 @@ func (u systemdUnits) Start(ctx context.Context, name string, s UnitSpec) error 
 			"-p", "UMask=0077")
 		if systemdVersion() >= 257 { // (its own process ids: the chats' processes, run as the same user, out of sight)
 			args = append(args, "-p", "PrivatePIDs=yes")
+		} else {
+			oldSystemd.Do(func() {
+				log.Printf("docker for agents: systemd %d is older than 257: the VMs' units see the chats' processes (no PrivatePIDs)", systemdVersion())
+			})
 		}
 		if len(s.Groups) > 0 {
 			args = append(args, "-p", "SupplementaryGroups="+strings.Join(s.Groups, " "))
@@ -126,6 +131,8 @@ func (u systemdUnits) List(ctx context.Context) ([]string, error) {
 	}
 	return names, nil
 }
+
+var oldSystemd sync.Once
 
 // systemdVersion is the host's systemd's version (0 when unknown).
 var systemdVersion = sync.OnceValue(func() int {

@@ -55,7 +55,6 @@ func TestEgressClientGone(t *testing.T) {
 		close(ended)
 	}))
 	defer up.Close()
-	defer up.CloseClientConnections() // (first: a failed test doesn't hang on the stalled one)
 	x := NewEgressProxy(func() (NetPolicy, error) { return NetPolicy{Network: "open"}, nil }, func(string, string) {}).(*egressProxy)
 	x.idle = 200 * time.Millisecond
 	x.tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -63,6 +62,7 @@ func TestEgressClientGone(t *testing.T) {
 	}
 	px := httptest.NewServer(x)
 	defer px.Close()
+	defer up.CloseClientConnections() // (first: a failed test doesn't hang on the stalled one)
 	c, err := net.Dial("tcp", px.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -77,5 +77,49 @@ func TestEgressClientGone(t *testing.T) {
 	case <-ended:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the upstream request outlived its client")
+	}
+}
+
+// A client gone while its upstream trickles bytes: the request ends (a flushed write to the
+// closed connection fails), not when the trickle stops.
+func TestEgressClientGoneTrickle(t *testing.T) {
+	ended := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(ended)
+		w.Header().Set("Content-Length", "1000000") // (a sized answer: the proxy buffers it)
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(50 * time.Millisecond):
+				if _, err := w.Write([]byte("x")); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+			}
+		}
+	}))
+	defer up.Close()
+	x := NewEgressProxy(func() (NetPolicy, error) { return NetPolicy{Network: "open"}, nil }, func(string, string) {}).(*egressProxy)
+	x.idle = time.Hour
+	x.tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", up.Listener.Addr().String())
+	}
+	px := httptest.NewServer(x)
+	defer px.Close()
+	defer up.CloseClientConnections() // (first: a failed test doesn't hang on the stalled one)
+	c, err := net.Dial("tcp", px.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.Write([]byte("GET http://example.test/trickle HTTP/1.1\r\nHost: example.test\r\n\r\n"))
+	time.Sleep(300 * time.Millisecond) // (its headers are held with the first bytes: a sized answer)
+	c.Close()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a trickling upstream kept the request of a client that left")
 	}
 }

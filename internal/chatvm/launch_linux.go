@@ -73,6 +73,8 @@ func qemuArgs(s LaunchSpec) []string {
 	data := fmt.Sprintf(`{"driver":"qcow2","node-name":"data","discard":"unmap","file":{"driver":"file","filename":%s}`, jsonString(s.Data))
 	if s.Backing != "" {
 		data += fmt.Sprintf(`,"backing":{"driver":"raw","read-only":true,"file":{"driver":"file","filename":%s,"read-only":true}}`, jsonString(s.Backing))
+	} else { // (whatever its header says: the disk has no backing file)
+		data += `,"backing":null`
 	}
 	data += "}"
 	return []string{

@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/images"
@@ -82,12 +83,13 @@ func (m *Manager) ImageSize() int64 {
 }
 
 type prepJob struct {
-	done chan struct{}
-	err  error
-	mu   sync.Mutex
-	text string
-	n    int64
-	at   time.Time
+	done  chan struct{}
+	err   error
+	ended time.Time // (when done)
+	mu    sync.Mutex
+	text  string
+	n     int64
+	at    time.Time
 }
 
 func (j *prepJob) progress() Progress {
@@ -131,14 +133,17 @@ func (m *Manager) Preparing() *Progress {
 	return &p
 }
 
+// prepRetry: how long a failed build's failure stands before a call builds again.
+const prepRetry = 30 * time.Second
+
 func (m *Manager) prepare() *prepJob {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.prep != nil {
 		select {
 		case <-m.prep.done:
-			if m.prep.err == nil {
-				return m.prep
+			if m.prep.err == nil || time.Since(m.prep.ended) < prepRetry {
+				return m.prep // (a failure stands for a while: a chat can't keep a build going)
 			}
 		default:
 			return m.prep
@@ -148,6 +153,7 @@ func (m *Manager) prepare() *prepJob {
 	m.prep = j
 	go func() {
 		j.err = m.build(context.Background(), j)
+		j.ended = time.Now()
 		close(j.done)
 	}()
 	return j
@@ -190,12 +196,12 @@ func (m *Manager) build(ctx context.Context, j *prepJob) error {
 		return err
 	}
 	// (GNU tar keeps root.img sparse: it is stored that way)
-	cmd := exec.CommandContext(ctx, "tar", "-xSf", filepath.Join(out, "guest.tar"), "-C", img)
+	cmd := exec.CommandContext(ctx, "tar", "--no-same-owner", "--no-same-permissions", "-xSf", filepath.Join(out, "guest.tar"), "-C", img)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("unpacking the VM image: %v: %s", err, strings.TrimSpace(string(b)))
 	}
 	for _, f := range []string{"vmlinuz", "initrd.img", "root.img", "client/docker"} {
-		if _, err := os.Stat(filepath.Join(img, f)); err != nil {
+		if st, err := os.Lstat(filepath.Join(img, f)); err != nil || !st.Mode().IsRegular() {
 			return fmt.Errorf("the VM image lacks %s", f)
 		}
 	}
@@ -203,6 +209,9 @@ func (m *Manager) build(ctx context.Context, j *prepJob) error {
 	if err := filepath.WalkDir(img, func(p string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if !e.IsDir() && !e.Type().IsRegular() { // (only files and folders: no links followed)
+			return fmt.Errorf("the VM image has %s, not a file", p)
 		}
 		mode := os.FileMode(0o644)
 		if e.IsDir() || strings.Contains(p, "/client/") {
@@ -433,7 +442,16 @@ func copyDir(src, dst string) error {
 
 func writeAtomic(path string, b []byte, mode os.FileMode) error {
 	tmp := path + ".new"
-	if err := os.WriteFile(tmp, b, mode); err != nil {
+	_ = os.Remove(tmp) // (a new file, never through what was there)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
 		return err
 	}
 	if err := os.Chmod(tmp, mode); err != nil {
