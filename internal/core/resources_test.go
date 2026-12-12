@@ -548,3 +548,21 @@ func TestPreparationFailedCount(t *testing.T) {
 		t.Fatalf("%d notices after three in a row", n)
 	}
 }
+
+// Docker for agents turned off: the agent of a chat that isn't running, whose VM still was,
+// is told that, not to start its Docker again with its next command.
+func TestDockerSwitchedOffNote(t *testing.T) {
+	e := newTestEngine(t)
+	fakeVMs(t, e)
+	th := resChat(t, e) // (its VM runs; the chat has no runtime: it isn't running)
+	p, _ := e.st.Project(th.ProjectID)
+	p.Docker = "off"
+	e.dockerOff(p)
+	if r, ok := oneRes(t, e, th.ID); !ok || r.State != ResStopped {
+		t.Fatalf("%v %+v", ok, r)
+	}
+	mail, _ := e.st.TakeMail(th.ID, 10, false)
+	if len(mail) != 1 || !strings.Contains(mail[0].Body, "Docker for agents was turned off") || strings.Contains(mail[0].Body, "Start it again") {
+		t.Fatalf("agent told: %+v", mail)
+	}
+}

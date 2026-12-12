@@ -607,3 +607,32 @@ func TestConnLimiter(t *testing.T) {
 		t.Fatal("after one closed")
 	}
 }
+
+// A chat whose container went by itself loses its socket at once; its VM stops after that
+// unless the chat, started again meanwhile, serves it by then (a late stop never takes the
+// socket and the VM a new container was just given).
+func TestStopUnserved(t *testing.T) {
+	r := newRig(t, time.Hour)
+	sock := r.attach(t, "t1")
+	ping(t, sock, "/_ping")
+	r.m.Unserve("t1")
+	if _, err := net.Dial("unix", sock); err == nil {
+		t.Fatal("the socket still answers")
+	}
+	sock = r.attach(t, "t1") // (the chat started again before the stop came)
+	if err := r.m.StopUnserved(r.ctx, "t1", chatvm.ByChat); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.state(t, "t1"); s.State != chatvm.Running {
+		t.Fatalf("a served VM was stopped: %+v", s)
+	}
+	ping(t, sock, "/_ping")
+
+	r.m.Unserve("t1")
+	if err := r.m.StopUnserved(r.ctx, "t1", chatvm.ByChat); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.state(t, "t1"); s.State != chatvm.Stopped || s.By != chatvm.ByChat || !r.disk("t1") {
+		t.Fatalf("%+v", s)
+	}
+}

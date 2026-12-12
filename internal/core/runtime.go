@@ -1514,10 +1514,13 @@ func (e *Engine) reconcileOne(ctx context.Context, id string, rt *threadRT, runn
 			_ = removeChatContainer(ctx, id, e.hostLabel(), work)
 		}
 		if rt.machine == store.LocalMachine && e.vms != nil { // its Docker stops with it, as with a chat that was stopped (resources.go)
+			// (its socket goes now; the VM stops unless the chat, started again by a message
+			// that came meanwhile, serves it by then)
+			e.vms.Unserve(id)
 			e.goBG(func() {
 				vctx, cancel := context.WithTimeout(e.bgCtx, 30*time.Second)
 				defer cancel()
-				e.vms.Detach(vctx, id, chatvm.ByChat)
+				_ = e.vms.StopUnserved(vctx, id, chatvm.ByChat)
 			})
 		}
 		e.dropRuntime(id)

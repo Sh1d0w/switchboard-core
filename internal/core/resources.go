@@ -685,6 +685,11 @@ func (e *Engine) resourceOf(thread, kind string) (Resource, error) {
 // StopResource stops a chat's resource (its disk is kept). by: user or agent. A user's stop
 // is told to the agent with its next tool result.
 func (e *Engine) StopResource(ctx context.Context, thread, kind, by string) error {
+	return e.stopResource(ctx, thread, kind, by, stoppedNote)
+}
+
+// stopResource is StopResource; note is what a user's stop tells the agent.
+func (e *Engine) stopResource(ctx context.Context, thread, kind, by, note string) error {
 	r, err := e.resourceOf(thread, kind)
 	if err != nil {
 		return err
@@ -695,21 +700,27 @@ func (e *Engine) StopResource(ctx context.Context, thread, kind, by string) erro
 		err = e.command(ctx, r.MachineID, "resource", map[string]string{"thread_id": thread, "kind": kind, "action": "stop", "by": by})
 	}
 	if err == nil && by == ByUser {
-		e.tellAgentStopped(thread)
+		e.tellAgent(thread, note)
 	}
 	return err
 }
 
-// tellAgentStopped tells a chat's agent the user stopped its Docker, with its next tool
-// result (or its next turn).
-func (e *Engine) tellAgentStopped(thread string) {
+const (
+	stoppedNote = "[Switchboard] The user stopped your Docker (its VM; the images and volumes on its disk are kept). Start it again, with your next docker command, only if you still need it."
+	// (Docker for agents turned off: nothing starts it again, so it isn't told to)
+	offNote = "[Switchboard] Docker for agents was turned off for this project: your Docker was stopped (the images and volumes on its disk are kept) and docker commands no longer work in this chat."
+)
+
+// tellAgent tells a chat's agent what the user did to its Docker, with its next tool result
+// (or its next turn).
+func (e *Engine) tellAgent(thread, note string) {
 	t, err := e.st.Thread(thread)
 	if err != nil {
 		return
 	}
 	// (a note: it starts no turn; the runner hands it over with the next tool result)
 	_ = e.st.PutMail(&store.Mail{ThreadID: t.ID, FromThread: "system", Kind: store.NoteMail,
-		Body: "[Switchboard] The user stopped your Docker (its VM; the images and volumes on its disk are kept). Start it again, with your next docker command, only if you still need it."})
+		Body: note})
 }
 
 // ErrResourceRunning: a running resource's disk can't be freed.
@@ -738,6 +749,11 @@ func (e *Engine) FreeResource(ctx context.Context, thread, kind string) error {
 // StopAllResources stops every resource of a project, or of a machine, disks kept. It
 // returns how many it stopped.
 func (e *Engine) StopAllResources(ctx context.Context, projectID, machineID string) (int, error) {
+	return e.stopAll(ctx, projectID, machineID, stoppedNote)
+}
+
+// stopAll is StopAllResources, each agent told note.
+func (e *Engine) stopAll(ctx context.Context, projectID, machineID, note string) (int, error) {
 	rs := e.resourcesOf(func(r Resource) bool {
 		return (projectID == "" || r.ProjectID == projectID) && (machineID == "" || r.MachineID == machineID) &&
 			r.State != ResStopped && r.State != ResFailed
@@ -745,7 +761,7 @@ func (e *Engine) StopAllResources(ctx context.Context, projectID, machineID stri
 	n := 0
 	var first error
 	for _, r := range rs {
-		if err := e.StopResource(ctx, r.ThreadID, r.Kind, ByUser); err != nil && first == nil {
+		if err := e.stopResource(ctx, r.ThreadID, r.Kind, ByUser, note); err != nil && first == nil {
 			first = err
 		} else if err == nil {
 			n++
@@ -1346,7 +1362,7 @@ func (e *Engine) dockerOff(p *store.Project) {
 			remote[r.MachineID] = nil
 		}
 	}
-	if _, err := e.StopAllResources(ctx, p.ID, store.LocalMachine); err != nil { // (chats not running: their VMs too)
+	if _, err := e.stopAll(ctx, p.ID, store.LocalMachine, offNote); err != nil { // (chats not running: their VMs too)
 		log.Printf("project %s: stopping its Docker: %v", p.ID, err)
 	}
 	var wg sync.WaitGroup
@@ -1360,7 +1376,7 @@ func (e *Engine) dockerOff(p *store.Project) {
 					return // (its other chats would wait the same; the machine's next reconnect detaches them)
 				}
 			}
-			if _, err := e.StopAllResources(ctx, p.ID, machine); err != nil {
+			if _, err := e.stopAll(ctx, p.ID, machine, offNote); err != nil {
 				log.Printf("project %s: stopping its Docker on %s: %v", p.ID, machine, err)
 			}
 		}()

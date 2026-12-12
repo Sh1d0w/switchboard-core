@@ -450,6 +450,23 @@ func (m *Manager) Detach(ctx context.Context, thread, by string) {
 	}
 }
 
+// Unserve stops serving a chat's socket, at once (its container went by itself);
+// StopUnserved then stops its VM unless a chat serves it again by then: a chat started anew
+// in between keeps the socket and the VM it was just given.
+func (m *Manager) Unserve(thread string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v := m.vms[thread]; v != nil && v.ln != nil {
+		v.ln.Close()
+		v.ln = nil
+	}
+}
+
+// StopUnserved: see Unserve.
+func (m *Manager) StopUnserved(ctx context.Context, thread, by string) error {
+	return m.stop(ctx, thread, by, func(v *vm) bool { return v.ln == nil })
+}
+
 func (m *Manager) accept(v *vm, ln net.Listener) {
 	sem := make(chan struct{}, maxConns) // (a chat can't hold this process's resources without end)
 	for {
@@ -1141,6 +1158,10 @@ func (m *Manager) stop(ctx context.Context, thread, by string, only func(*vm) bo
 			return ctx.Err()
 		}
 		m.mu.Lock()
+		if only != nil && !only(v) { // (it changed while its start ended)
+			m.mu.Unlock()
+			return nil
+		}
 	}
 	was := v.state
 	v.state, v.progress = Stopping, nil
