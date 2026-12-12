@@ -192,8 +192,11 @@ type adbUse struct {
 
 const (
 	askFor = 10 * time.Second
-	// questionBytes: measured, a question moves under 1 KB (about 3 KB when it starts the
-	// chat's adb server, with the device's banner)
+	// questionBytes: more than a question moves. Its answer is one line (the device's shell
+	// filters it, core's rotationCmd): a few hundred bytes of adb packets over a connection
+	// the chat's adb server already has, and a connection's opening (banners, the key, its
+	// signature) of some 2 KB more when the question is what starts that server. Reckoned
+	// from adb's protocol, not measured on a device.
 	questionBytes = 8 << 10
 )
 
