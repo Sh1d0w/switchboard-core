@@ -670,3 +670,18 @@ func TestDeviceNeedsItsMemoryCap(t *testing.T) {
 		t.Fatal("an unknown control group was judged")
 	}
 }
+
+// The launcher's last word is a file in the unit's own folder: a `by` that isn't a stop's is
+// no stop (the device failed by itself), and a long reason is clipped.
+func TestDeviceLastWordIsChecked(t *testing.T) {
+	r := newRig(t)
+	const th = "tword000001"
+	r.chat(th)
+	r.f.end(r.m.UnitName(th), launchState{State: "stopped", By: "the owner, kindly", Reason: strings.Repeat("x", 5000)})
+	r.m.TickForTests()
+	s, _ := r.m.Get(th)
+	if s.State != Failed || s.By != ByError || len(s.Reason) > 400 {
+		t.Fatalf("an unknown by: %s by %q, reason of %d bytes", s.State, s.By, len(s.Reason))
+	}
+	_ = r.m.Forget(context.Background(), th)
+}

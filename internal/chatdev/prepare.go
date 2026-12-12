@@ -613,14 +613,14 @@ func (m *Manager) buildBase(ctx context.Context, im SystemImage, profile, id str
 		}
 	}
 	var st launchState
-	if f, err := openNoFollow(filepath.Join(build, "run", stateFile)); err == nil {
+	if f, err := openFileBeneath(build, "run", stateFile); err == nil {
 		_ = json.NewDecoder(io64k(f)).Decode(&st)
 		f.Close()
 	}
 	if st.State != "stopped" {
 		r := st.Reason
 		if r == "" {
-			r = "the base device's unit ended without a word" + consoleHint(filepath.Join(build, "run", consoleLog))
+			r = "the base device's unit ended without a word" + consoleHint(build, "run", consoleLog)
 		}
 		return errors.New(r)
 	}
@@ -647,9 +647,10 @@ func (m *Manager) buildBase(ctx context.Context, im SystemImage, profile, id str
 	return os.Rename(build, dir)
 }
 
-// consoleHint is the end of a console log, for a failure.
-func consoleHint(path string) string {
-	f, err := openNoFollow(path)
+// consoleHint is the end of a console log (root/rel…, no link followed below root), for a
+// failure.
+func consoleHint(root string, rel ...string) string {
+	f, err := openFileBeneath(root, rel...)
 	if err != nil {
 		return ""
 	}

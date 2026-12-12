@@ -1,6 +1,7 @@
 package chatdev
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -153,6 +154,8 @@ type Manager struct {
 	closed   chan struct{}
 	watch    map[string]*rotationPoll // chat → its device's rotation poll, while watched
 	rotEvery time.Duration            // how often it asks (rotationEvery; tests: less)
+	uidOnce  sync.Once
+	uid      int // the units' user (unitUID)
 }
 
 // rotationPoll asks for a watched device's rotation; it runs while n streams are open.
@@ -313,11 +316,32 @@ func (m *Manager) adopt(ctx context.Context) {
 
 // ---------- following them ----------
 
+// dialRun connects to a socket in a device's runtime folder (ctl.sock, adb.sock). The folder
+// is its unit's to write: the socket is reached without following any link below the chat's
+// own folder (which only this process writes), and only if it is a socket of the units'
+// user's (beneath_linux.go).
+func (m *Manager) dialRun(ctx context.Context, t, name string) (net.Conn, error) {
+	return dialBeneath(ctx, m.chatDir(t), m.unitUID(), "dev", "run", name)
+}
+
+// unitUID is the user the units run as (-1: unknown, not checked).
+func (m *Manager) unitUID() int {
+	if !m.system {
+		return os.Getuid()
+	}
+	m.uidOnce.Do(func() {
+		m.uid = -1
+		if uid, _, err := lookupUser(m.cfg.User); err == nil {
+			m.uid = uid
+		}
+	})
+	return m.uid
+}
+
 // ctlClient talks to a launcher's ctl.sock.
 func (m *Manager) ctlClient(t string) *http.Client {
-	sock := filepath.Join(m.runDir(t), ctlSock)
 	return &http.Client{Transport: &http.Transport{
-		DialContext:       func(ctx context.Context, _, _ string) (net.Conn, error) { return dialUnix(ctx, sock) },
+		DialContext:       func(ctx context.Context, _, _ string) (net.Conn, error) { return m.dialRun(ctx, t, ctlSock) },
 		DisableKeepAlives: true,
 	}}
 }
@@ -342,7 +366,7 @@ func (m *Manager) launcherStatus(ctx context.Context, t string) (launchState, er
 // lastState is what the launcher wrote last (why it stopped).
 func (m *Manager) lastState(t string) launchState {
 	var st launchState
-	f, err := openNoFollow(filepath.Join(m.runDir(t), stateFile))
+	f, err := openFileBeneath(m.chatDir(t), "dev", "run", stateFile)
 	if err != nil {
 		return st
 	}
@@ -392,14 +416,16 @@ func (m *Manager) ended(ctx context.Context, d *device) {
 		return
 	}
 	d.ended, d.cgroup = time.Now(), ""
+	// (the last word is a file in the unit's own folder: only a known `by`, the reason clipped)
+	ls.Reason = clip(ls.Reason, 400)
 	switch {
-	case ls.State == "stopped" && ls.By != "":
+	case ls.State == "stopped" && knownBy(ls.By):
 		d.state, d.by, d.reason = Stopped, ls.By, ls.Reason
 		if d.reason == "" {
 			d.reason = stopReason(d.by, m.cfg.IdleAfter)
 		}
 	case ls.State == "failed":
-		d.state, d.by, d.reason = Failed, ByError, ls.Reason
+		d.state, d.by, d.reason = Failed, ByError, cmp.Or(ls.Reason, "the device stopped by itself")
 	default:
 		d.state, d.by, d.reason = Failed, ByError, "the device stopped by itself"
 	}
@@ -413,6 +439,15 @@ func (m *Manager) ended(ctx context.Context, d *device) {
 			m.cfg.Note(d.thread, "The Android device was stopped: "+reason)
 		}
 	}
+}
+
+// knownBy: by is one of a stop's (not error's, which is a failure's).
+func knownBy(by string) bool {
+	switch by {
+	case ByIdle, ByUser, ByAgent, ByChat, ByMachine:
+		return true
+	}
+	return false
 }
 
 // FailedNote starts the transcript's line for a device that failed by itself (a crash, out of

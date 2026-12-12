@@ -88,7 +88,7 @@ func (m *Manager) accept(d *device, ln net.Listener) {
 func (m *Manager) relayADB(d *device, c net.Conn) {
 	defer c.Close()
 	dctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	up, err := dialUnix(dctx, filepath.Join(m.runDir(d.thread), adbSock))
+	up, err := m.dialRun(dctx, d.thread, adbSock)
 	cancel()
 	if err != nil {
 		return
@@ -436,7 +436,7 @@ func (m *Manager) start(ctx context.Context, d *device, im SystemImage, prof Pro
 	if err != nil {
 		return err
 	}
-	_ = os.Remove(filepath.Join(m.runDir(d.thread), stateFile))
+	_ = removeBeneath(m.chatDir(d.thread), stateFile, "dev", "run")
 	if err := m.units.Start(ctx, unit, us); err != nil {
 		// (a start cut short, by a stop or the chat's end, may have made the unit all the same)
 		_ = m.units.Stop(context.Background(), unit)
@@ -478,9 +478,9 @@ func (m *Manager) waitBoot(ctx context.Context, d *device, unit string) error {
 		if ok, _ := m.units.Active(ctx, unit); !ok {
 			ls := m.lastState(d.thread)
 			if ls.Reason != "" {
-				return errors.New(ls.Reason)
+				return errors.New(clip(ls.Reason, 400))
 			}
-			return errors.New("the device's unit ended while it started" + consoleHint(filepath.Join(m.runDir(d.thread), consoleLog)))
+			return errors.New("the device's unit ended while it started" + consoleHint(m.chatDir(d.thread), "dev", "run", consoleLog))
 		}
 		select {
 		case <-ctx.Done():
