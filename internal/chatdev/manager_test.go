@@ -529,3 +529,71 @@ func TestDeviceStopWhyDuringStart(t *testing.T) {
 		t.Fatalf("notes: %v", r.notes)
 	}
 }
+
+// slowStartUnits makes each unit, then answers only once the start is cancelled (as
+// systemd-run killed after it had made the unit): the unit is there, the start failed.
+type slowStartUnits struct {
+	*FakeUnits
+	made chan struct{}
+}
+
+func (u slowStartUnits) Start(ctx context.Context, name string, s UnitSpec) error {
+	if err := u.FakeUnits.Start(ctx, name, s); err != nil {
+		return err
+	}
+	if strings.Contains(name, "-base-") {
+		return nil
+	}
+	select {
+	case u.made <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A stop, or the chat's end, that cuts a start short while its unit is being made leaves no
+// unit behind: the cancelled start stops what it made, and a forgotten chat's unit is
+// stopped whatever its device's state says (its folder goes).
+func TestDeviceStopWhileUnitIsMade(t *testing.T) {
+	for _, how := range []string{"stop", "forget"} {
+		t.Run(how, func(t *testing.T) {
+			r := newRig(t)
+			u := slowStartUnits{FakeUnits: r.f, made: make(chan struct{}, 1)}
+			m, err := New(Config{Dir: r.dir, Program: "/bin/true", Units: u, Machine: "test machine"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.m = m
+			const th = "tmade000001"
+			r.attach(th)
+			errc := make(chan error, 1)
+			go func() { _, err := m.Start(context.Background(), th, "pj1", StartOpts{}); errc <- err }()
+			select {
+			case <-u.made:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the unit wasn't made")
+			}
+			if on, _ := r.f.Active(context.Background(), m.UnitName(th)); !on {
+				t.Fatal("the unit doesn't run yet")
+			}
+			if how == "stop" {
+				if err := m.Stop(context.Background(), th, ByUser); err != nil {
+					t.Fatal(err)
+				}
+				r.check(th, false, Stopped, ByUser, true)
+			} else {
+				if err := m.Forget(context.Background(), th); err != nil {
+					t.Fatal(err)
+				}
+				r.check(th, false, "", "", false)
+			}
+			if err := <-errc; err == nil {
+				t.Fatal("the cancelled start said it started")
+			}
+			if n := r.f.Running(); len(n) != 0 {
+				t.Fatalf("units left running: %v", n)
+			}
+		})
+	}
+}

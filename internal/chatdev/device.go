@@ -438,6 +438,8 @@ func (m *Manager) start(ctx context.Context, d *device, im SystemImage, prof Pro
 	}
 	_ = os.Remove(filepath.Join(m.runDir(d.thread), stateFile))
 	if err := m.units.Start(ctx, unit, us); err != nil {
+		// (a start cut short, by a stop or the chat's end, may have made the unit all the same)
+		_ = m.units.Stop(context.Background(), unit)
 		m.stopEgress(d)
 		return err
 	}
@@ -602,8 +604,11 @@ func (m *Manager) Forget(ctx context.Context, thread string) error {
 	_, stateErr := os.Stat(m.statePath(thread))
 	if d != nil {
 		_ = m.Stop(ctx, thread, ByChat)
-	} else if dirErr == nil || stateErr == nil {
-		_ = m.units.Stop(ctx, m.UnitName(thread)) // (a unit nothing tracks: stopped all the same; the sweep finds others)
+	}
+	if d != nil || dirErr == nil || stateErr == nil {
+		// (whatever the device's state says: its folder goes next, and no unit may be left on it;
+		// one nothing tracks is stopped all the same, and the sweep finds others)
+		_ = m.units.Stop(ctx, m.UnitName(thread))
 	}
 	m.mu.Lock()
 	delete(m.devs, thread)
