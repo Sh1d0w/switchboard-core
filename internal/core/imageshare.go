@@ -197,6 +197,9 @@ func (e *Engine) machineSharesImages(machineID string) bool {
 
 // publishBase is the base image (built here if needed) in the registry, as machines pull it.
 func (e *Engine) publishBase(ctx context.Context) (*ImagePull, error) {
+	if e.basePull != nil {
+		return e.basePull(ctx)
+	}
 	base, _, err := e.EnsureBaseImage(ctx, func(string) {})
 	if err != nil {
 		return nil, err

@@ -116,6 +116,8 @@ type Engine struct {
 	prewarmMu     sync.Mutex               // guards prewarms, prewarmFailed
 	prewarms      map[string]*prewarmQueue // machine id -> its builds ahead of its chats
 	prewarmFailed map[string]bool          // "<machine>/<image key>": a build ahead that failed there
+	// basePull is the base image in the registry for a machine (tests: a fake); nil: publishBase
+	basePull func(ctx context.Context) (*ImagePull, error)
 
 	memIndexed sync.Map      // project id -> true once its memory index was built in this process
 	recall     recallState   // memory recalled with messages (memrecall.go)
