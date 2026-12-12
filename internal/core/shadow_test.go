@@ -66,3 +66,28 @@ func TestChatShadowsAgentWritableConfig(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The mount points are the chat's, as whoever it runs as: the chats' user, or this process's
+// user for a project whose older chats still run as that (its container has no capabilities:
+// a home directory of another user's would be closed to it).
+func TestShadowMountPointsOwner(t *testing.T) {
+	g := otherGroup(t)
+	for _, tc := range []struct {
+		owner Owner
+		gid   int
+	}{{Owner{os.Getuid(), g}, g}, {procOwner(), os.Getgid()}} {
+		dir := t.TempDir()
+		paths := ChatPaths{Work: filepath.Join(dir, "work"), Home: filepath.Join(dir, "home"), Cfg: filepath.Join(dir, "cfg"), Owner: tc.owner}
+		for _, d := range []string{paths.Work, paths.Home, paths.Cfg} {
+			_ = os.MkdirAll(d, 0o700)
+		}
+		if err := prepareShadows(paths); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{filepath.Join(paths.Home, ".claude"), filepath.Join(paths.Home, ".claude", "skills"), filepath.Join(paths.Work, "AGENTS.md")} {
+			if got := gidOf(t, p); got != tc.gid {
+				t.Errorf("owner %v: %s has group %d, want %d", tc.owner, p, got, tc.gid)
+			}
+		}
+	}
+}

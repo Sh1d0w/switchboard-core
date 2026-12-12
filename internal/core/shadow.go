@@ -116,7 +116,7 @@ func prepareShadows(paths ChatPaths) error {
 		}
 	}
 	for _, d := range homeParents { // (mounted over themselves: real directories, never links)
-		if err := mountPoint(paths.Home, d, true); err != nil {
+		if err := mountPoint(paths.Home, d, true, paths.owner()); err != nil {
 			return fmt.Errorf("the chat's ~/%s: %v", d, err)
 		}
 	}
@@ -125,7 +125,7 @@ func prepareShadows(paths ChatPaths) error {
 		if after, ok := strings.CutPrefix(m.path, "/home/sb/"); ok {
 			base, rel = paths.Home, after
 		}
-		if err := mountPoint(base, rel, m.dir); err != nil {
+		if err := mountPoint(base, rel, m.dir, paths.owner()); err != nil {
 			return fmt.Errorf("the chat's %s: %v", m.path, err)
 		}
 	}
@@ -133,7 +133,7 @@ func prepareShadows(paths ChatPaths) error {
 }
 
 // mountPoint makes rel (a file, or a directory) under base, replacing links and wrong kinds.
-func mountPoint(base, rel string, dir bool) error {
+func mountPoint(base, rel string, dir bool, o Owner) error {
 	root, err := os.OpenRoot(base)
 	if err != nil {
 		return err
@@ -165,9 +165,8 @@ func mountPoint(base, rel string, dir bool) error {
 		if err != nil {
 			return err
 		}
-		if chatIsOther() { // (in the chat's own directories: its to own, chatuser.go)
-			uid, gid := ChatUser()
-			if err := root.Lchown(p, uid, gid); err != nil {
+		if o != procOwner() { // (in the chat's own directories: its to own, as whoever it runs as: chatuser.go)
+			if err := root.Lchown(p, o.UID, o.GID); err != nil {
 				return err
 			}
 		}
