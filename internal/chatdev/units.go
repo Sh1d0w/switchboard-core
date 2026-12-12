@@ -1,0 +1,147 @@
+package chatdev
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
+)
+
+// Units runs the devices as transient systemd units: a reboot leaves none running, and
+// stopping one ends everything it started (its control group).
+type Units interface {
+	Start(ctx context.Context, name string, s UnitSpec) error
+	Stop(ctx context.Context, name string) error
+	Active(ctx context.Context, name string) (bool, error)
+	List(ctx context.Context) ([]string, error) // the loaded units with the prefix
+	Cgroup(ctx context.Context, name string) string
+}
+
+// UnitSpec is a device unit: its program, user, limits and the paths it sees (Binds: host
+// path → path in the unit, read-write; ROBinds read-only).
+type UnitSpec struct {
+	Argv           []string
+	User, Group    string // "": the unit manager's user (a user unit)
+	Groups         []string
+	MemoryMax      int64
+	CPUQuotaPct    int
+	Binds, ROBinds [][2]string
+	Sysctl         string // the sysctl program (system units: the port-53 step)
+}
+
+const unitPrefix = "sb-dev-"
+
+// systemdUnits is Units on systemd: system units (as root, with the VM user and the sandbox
+// measured in spike S4), or the agent's user manager's units otherwise (the launcher then
+// makes its own user and network namespaces).
+type systemdUnits struct{ user bool }
+
+func (u systemdUnits) ctl(ctx context.Context, args ...string) (string, error) {
+	if u.user {
+		args = append([]string{"--user"}, args...)
+	}
+	out, err := exec.CommandContext(ctx, "systemctl", args...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+// unitArgs are systemd-run's arguments for a device unit.
+func (u systemdUnits) unitArgs(name string, s UnitSpec) []string {
+	args := []string{"--unit=" + name, "--collect", "--quiet",
+		"-p", "Type=exec", "-p", "KillMode=mixed", "-p", "TimeoutStopSec=45",
+		// (a stop's SIGTERM goes to the launcher alone, which powers the guest off cleanly
+		// within 35 s; then the whole group is killed. The kernel's OOM kill takes the
+		// emulator, the biggest; the launcher stays to say why.)
+		"-p", "OOMPolicy=continue",
+		"-p", "MemoryMax=" + strconv.FormatInt(s.MemoryMax, 10), "-p", "MemorySwapMax=0",
+		"-p", fmt.Sprintf("CPUQuota=%d%%", s.CPUQuotaPct), "-p", "TasksMax=512", "-p", "IOWeight=50",
+		"-p", "LimitCORE=0", "-p", "Nice=5"}
+	if u.user {
+		return append([]string{"--user"}, args...)
+	}
+	// Spike S4 (Debian 13, systemd 257, emulator 37.3.10): the emulator boots under all of
+	// these. RestrictSUIDSGID=yes breaks a fresh device's first boot (and NoNewPrivileges
+	// makes it moot); the emulator needs AF_NETLINK besides the inet families (its own
+	// loopback networking). Port 53 for the relay's DNS: the `+` step sets the unit's own
+	// network namespace's unprivileged port start to 0 (the host's stays as it is), so the
+	// unit needs no capability.
+	args = append(args, "-p", "User="+s.User, "-p", "Group="+s.Group,
+		"-p", "NoNewPrivileges=yes", "-p", "CapabilityBoundingSet=",
+		"-p", "PrivateNetwork=yes", "-p", "PrivateTmp=yes", "-p", "PrivateIPC=yes",
+		"-p", "ProtectSystem=strict", "-p", "ProtectHome=yes",
+		"-p", "DevicePolicy=closed", "-p", "DeviceAllow=/dev/kvm rw",
+		"-p", "ProtectKernelTunables=yes", "-p", "ProtectKernelModules=yes", "-p", "ProtectKernelLogs=yes",
+		"-p", "ProtectControlGroups=yes", "-p", "ProtectClock=yes", "-p", "RestrictNamespaces=yes",
+		"-p", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
+		"-p", "LockPersonality=yes", "-p", "SystemCallFilter=@system-service", "-p", "UMask=0077",
+		"-p", "ProtectProc=invisible", "-p", "RestrictRealtime=yes", "-p", "RemoveIPC=yes")
+	if s.Sysctl != "" {
+		args = append(args, "-p", "ExecStartPre=+"+s.Sysctl+" -q -w net.ipv4.ip_unprivileged_port_start=0")
+	}
+	if len(s.Groups) > 0 {
+		args = append(args, "-p", "SupplementaryGroups="+strings.Join(s.Groups, " "))
+	}
+	for _, b := range s.Binds {
+		args = append(args, "-p", "BindPaths="+b[0]+":"+b[1])
+	}
+	for _, b := range s.ROBinds {
+		args = append(args, "-p", "BindReadOnlyPaths="+b[0]+":"+b[1])
+	}
+	return args
+}
+
+func (u systemdUnits) Start(ctx context.Context, name string, s UnitSpec) error {
+	args := append(u.unitArgs(name, s), "--")
+	if !u.user {
+		// (systemd-run looks the program up on the host, where its path inside the unit,
+		// bound in above, doesn't exist: env runs it there)
+		args = append(args, "/usr/bin/env")
+	}
+	args = append(args, s.Argv...)
+	out, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("systemd-run: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (u systemdUnits) Stop(ctx context.Context, name string) error {
+	out, err := u.ctl(ctx, "stop", name+".service")
+	if err != nil && !strings.Contains(out, "not loaded") {
+		return fmt.Errorf("systemctl stop %s: %v: %s", name, err, out)
+	}
+	_, _ = u.ctl(ctx, "reset-failed", name+".service")
+	return nil
+}
+
+func (u systemdUnits) Active(ctx context.Context, name string) (bool, error) {
+	out, _ := u.ctl(ctx, "is-active", name+".service")
+	switch out {
+	case "active", "activating", "deactivating", "reloading":
+		return true, nil
+	}
+	return false, nil
+}
+
+func (u systemdUnits) List(ctx context.Context) ([]string, error) {
+	out, err := u.ctl(ctx, "list-units", "--all", "--plain", "--no-legend", "--no-pager", unitPrefix+"*")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) > 0 && strings.HasPrefix(f[0], unitPrefix) && strings.HasSuffix(f[0], ".service") {
+			names = append(names, strings.TrimSuffix(f[0], ".service"))
+		}
+	}
+	return names, nil
+}
+
+func (u systemdUnits) Cgroup(ctx context.Context, name string) string {
+	out, err := u.ctl(ctx, "show", "-p", "ControlGroup", "--value", name+".service")
+	if err != nil || !strings.HasPrefix(out, "/") {
+		return ""
+	}
+	return "/sys/fs/cgroup" + out
+}

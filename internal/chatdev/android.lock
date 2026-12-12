@@ -1,0 +1,29 @@
+{
+  "emulator": {
+    "version": "37.3.10",
+    "build": "16970787",
+    "url": "https://dl.google.com/android/repository/emulator-linux_x64-16970787.zip",
+    "size": 350068887,
+    "sha256": "a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26",
+    "sha1": "5f7314368fc6c05c937f6991bb4106214dc389e7"
+  },
+  "platform_tools": {
+    "version": "37.0.3",
+    "url": "https://dl.google.com/android/repository/platform-tools_r37.0.3-linux.zip",
+    "size": 9571024,
+    "sha256": "214548146cadb2ca3508143d8a1d4be4c59de5bb837253e3ede89ed74cf450d1",
+    "sha1": "e1579b288a7ae4e9bc28dedec6a154d78b3c04ed"
+  },
+  "default_api": 35,
+  "images": [
+    {
+      "api": 35,
+      "name": "Android 15",
+      "revision": 9,
+      "url": "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-35_r09.zip",
+      "size": 1738815903,
+      "sha256": "c67b9ba0ff5bc0eb6d046871bfa228af14d4d47b02f0cdae94f048e511b7566e",
+      "sha1": "0103e6dab21290c4b9d16550a3ce99476f884eef"
+    }
+  ]
+}

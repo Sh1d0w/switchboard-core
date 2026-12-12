@@ -1,0 +1,355 @@
+package chatdev
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"hash/fnv"
+	"image"
+	"image/jpeg"
+	"io"
+	"sync"
+	"time"
+)
+
+// The live screen, launcher side (design §4, mechanism as measured in spike S5). The
+// emulator's streamScreenshot costs the guest a read-back of every rendered frame (+36 % on a
+// test run, against a 10 % gate), so the launcher polls getScreenshot instead: at most 5 a
+// second while the picture changes, once a second after 3 s without a change, nothing at all
+// without a viewer. A frame identical to the last one sent isn't sent. Frames are JPEG,
+// quality 70, scaled so the long edge is at most 1280 px; a token bucket holds the stream
+// under 4 Mbit/s. One capture serves every viewer; each viewer has a one-frame slot (newest
+// wins), so a slow one skips frames and never falls behind.
+//
+// Records (the wire the apps read, design §4.3): one type byte, a 4-byte big-endian length,
+// the payload. M: JSON meta; F: 8 bytes of time (ms) then a JPEG; K: empty keep-alive;
+// E: JSON {reason, by}, the last.
+
+const (
+	recMeta  = 'M'
+	recFrame = 'F'
+	recKeep  = 'K'
+	recEnd   = 'E'
+
+	maxEdge     = 1280
+	jpegQuality = 70
+	fastEvery   = 200 * time.Millisecond // 5 a second while changing
+	slowEvery   = time.Second            // once still for stillAfter
+	stillAfter  = 3 * time.Second
+	keepEvery   = 5 * time.Second
+	capBits     = 4_000_000 // bits a second
+	maxViewers  = 4         // per device (the control plane enforces it for apps)
+)
+
+// ScreenMeta is the M record.
+type ScreenMeta struct {
+	Width        int `json:"width"`
+	Height       int `json:"height"`
+	Rotation     int `json:"rotation"`
+	DeviceWidth  int `json:"device_width"`
+	DeviceHeight int `json:"device_height"`
+	MaxFPS       int `json:"max_fps"`
+	Viewers      int `json:"viewers"`
+}
+
+// ScreenEnd is the E record.
+type ScreenEnd struct {
+	Reason string `json:"reason"`
+	By     string `json:"by,omitempty"`
+}
+
+// WriteRecord writes one record.
+func WriteRecord(w io.Writer, typ byte, payload []byte) error {
+	var h [5]byte
+	h[0] = typ
+	binary.BigEndian.PutUint32(h[1:], uint32(len(payload)))
+	if _, err := w.Write(h[:]); err != nil {
+		return err
+	}
+	_, err := w.Write(payload)
+	return err
+}
+
+// MaxRecord bounds a record's payload (a frame is far under it).
+const MaxRecord = 4 << 20
+
+// ReadRecord reads one record.
+func ReadRecord(r io.Reader) (byte, []byte, error) {
+	var h [5]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return 0, nil, err
+	}
+	n := binary.BigEndian.Uint32(h[1:])
+	if n > MaxRecord {
+		return 0, nil, io.ErrUnexpectedEOF
+	}
+	b := make([]byte, n)
+	if _, err := io.ReadFull(r, b); err != nil {
+		return 0, nil, err
+	}
+	return h[0], b, nil
+}
+
+// streamSize is the size frames are asked at: the device's, scaled so the long edge is at
+// most maxEdge, even numbers.
+func streamSize(w, h int) (int, int) {
+	if w <= 0 || h <= 0 {
+		return 0, 0
+	}
+	long := max(w, h)
+	if long <= maxEdge {
+		return w &^ 1, h &^ 1
+	}
+	return (w * maxEdge / long) &^ 1, (h * maxEdge / long) &^ 1
+}
+
+// encodeJPEG makes a JPEG of an RGBA frame.
+func encodeJPEG(f frame) ([]byte, error) {
+	img := &image.RGBA{Pix: f.Pix, Stride: f.W * 4, Rect: image.Rect(0, 0, f.W, f.H)}
+	for i := 3; i < len(img.Pix); i += 4 { // (opaque: the emulator's alpha isn't meaningful)
+		img.Pix[i] = 0xff
+	}
+	var b bytes.Buffer
+	b.Grow(128 << 10)
+	if err := jpeg.Encode(&b, img, &jpeg.Options{Quality: jpegQuality}); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+// shot is what the capture loop reads (the emulator's getScreenshot; tests replace it).
+type shot func(ctx context.Context, w, h int) (frame, error)
+
+// screenHub runs one capture for every viewer of the device.
+type screenHub struct {
+	shot         shot
+	devW, devH   int
+	mu           sync.Mutex
+	viewers      map[*viewer]struct{}
+	cancel       context.CancelFunc
+	meta         ScreenMeta
+	ended        *ScreenEnd
+	now          func() time.Time
+	captureCalls int // (tests: how many shots were taken)
+}
+
+type viewer struct {
+	slot   chan []byte // one record (newest wins)
+	meta   chan []byte // meta records (rare, never dropped while there's room)
+	done   chan struct{}
+	closed bool
+}
+
+func newScreenHub(s shot, devW, devH int) *screenHub {
+	return &screenHub{shot: s, devW: devW, devH: devH, viewers: map[*viewer]struct{}{}, now: time.Now}
+}
+
+var errTooMany = &ScreenEnd{Reason: "4 are watching already", By: "limit"}
+
+// watch adds a viewer and streams records to w until ctx ends, the device stops or a write
+// fails. flush is called after each record.
+func (h *screenHub) watch(ctx context.Context, w io.Writer, flush func()) error {
+	v := &viewer{slot: make(chan []byte, 1), meta: make(chan []byte, 8), done: make(chan struct{})}
+	h.mu.Lock()
+	if h.ended != nil {
+		e := *h.ended
+		h.mu.Unlock()
+		b, _ := json.Marshal(e)
+		return WriteRecord(w, recEnd, b)
+	}
+	if len(h.viewers) >= maxViewers {
+		h.mu.Unlock()
+		b, _ := json.Marshal(errTooMany)
+		return WriteRecord(w, recEnd, b)
+	}
+	h.viewers[v] = struct{}{}
+	if h.cancel == nil {
+		cctx, cancel := context.WithCancel(context.Background())
+		h.cancel = cancel
+		go h.capture(cctx)
+	}
+	h.metaChangedLocked()
+	h.mu.Unlock()
+	defer h.leave(v)
+
+	keep := time.NewTicker(keepEvery)
+	defer keep.Stop()
+	write := func(rec []byte) error {
+		if _, err := w.Write(rec); err != nil {
+			return err
+		}
+		if flush != nil {
+			flush()
+		}
+		return nil
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case m := <-v.meta:
+			if err := write(m); err != nil {
+				return err
+			}
+		case f := <-v.slot:
+			if err := write(f); err != nil {
+				return err
+			}
+			if f[0] == recEnd {
+				return nil
+			}
+			keep.Reset(keepEvery)
+		case <-keep.C:
+			if err := write([]byte{recKeep, 0, 0, 0, 0}); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (h *screenHub) leave(v *viewer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.viewers[v]; !ok {
+		return
+	}
+	delete(h.viewers, v)
+	if len(h.viewers) == 0 && h.cancel != nil {
+		h.cancel() // (nobody watches: no capture)
+		h.cancel = nil
+		return
+	}
+	h.metaChangedLocked()
+}
+
+func record(typ byte, payload []byte) []byte {
+	b := make([]byte, 5+len(payload))
+	b[0] = typ
+	binary.BigEndian.PutUint32(b[1:], uint32(len(payload)))
+	copy(b[5:], payload)
+	return b
+}
+
+// metaChangedLocked sends every viewer the current meta.
+func (h *screenHub) metaChangedLocked() {
+	h.meta.Viewers = len(h.viewers)
+	h.meta.DeviceWidth, h.meta.DeviceHeight = h.devW, h.devH
+	h.meta.MaxFPS = int(time.Second / fastEvery)
+	if h.meta.Width == 0 {
+		h.meta.Width, h.meta.Height = streamSize(h.devW, h.devH)
+	}
+	b, _ := json.Marshal(h.meta)
+	rec := record(recMeta, b)
+	for v := range h.viewers {
+		select {
+		case v.meta <- rec:
+		default:
+		}
+	}
+}
+
+// offer gives every viewer the record, replacing a frame it hasn't taken yet.
+func (h *screenHub) offer(rec []byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for v := range h.viewers {
+		select {
+		case v.slot <- rec:
+		default:
+			select {
+			case <-v.slot:
+			default:
+			}
+			select {
+			case v.slot <- rec:
+			default:
+			}
+		}
+	}
+}
+
+// end ends every viewer's stream with the device's reason; later viewers get it at once.
+func (h *screenHub) end(r stopReq) {
+	e := ScreenEnd{Reason: r.reason, By: r.by}
+	if e.Reason == "" {
+		e.Reason = "the device stopped"
+	}
+	b, _ := json.Marshal(e)
+	h.mu.Lock()
+	h.ended = &e
+	if h.cancel != nil {
+		h.cancel()
+		h.cancel = nil
+	}
+	h.mu.Unlock()
+	h.offer(record(recEnd, b))
+}
+
+// capture polls the screen while someone watches.
+func (h *screenHub) capture(ctx context.Context) {
+	var lastSum uint64
+	lastChange := h.now()
+	tokens := float64(capBits) // (the bucket starts full: one second's worth)
+	lastFill := h.now()
+	sw, sh := streamSize(h.devW, h.devH)
+	fails := 0
+	for {
+		t0 := h.now()
+		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		f, err := h.shot(sctx, sw, sh)
+		cancel()
+		h.mu.Lock()
+		h.captureCalls++
+		h.mu.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			if fails++; fails >= 3 { // (the viewers' streams end; a new viewer tries again)
+				b, _ := json.Marshal(ScreenEnd{Reason: "can't read the device's screen", By: "error"})
+				h.offer(record(recEnd, b))
+				return
+			}
+		} else if fails = 0; f.W > 0 {
+			h.mu.Lock()
+			if f.W != h.meta.Width || f.H != h.meta.Height || f.Rotation != h.meta.Rotation {
+				h.meta.Width, h.meta.Height, h.meta.Rotation = f.W, f.H, f.Rotation
+				h.metaChangedLocked()
+			}
+			h.mu.Unlock()
+			hs := fnv.New64a()
+			hs.Write(f.Pix)
+			if sum := hs.Sum64(); sum != lastSum {
+				lastSum, lastChange = sum, h.now()
+				if jp, err := encodeJPEG(f); err == nil {
+					now := h.now()
+					tokens = min(float64(capBits), tokens+now.Sub(lastFill).Seconds()*capBits)
+					lastFill = now
+					if bits := float64(len(jp) * 8); tokens >= bits || tokens == float64(capBits) {
+						tokens -= bits
+						p := make([]byte, 8+len(jp))
+						binary.BigEndian.PutUint64(p, uint64(now.UnixMilli()))
+						copy(p[8:], jp)
+						h.offer(record(recFrame, p))
+					} else {
+						lastSum = 0 // (over the cap: this picture is sent when there's room)
+					}
+				}
+			}
+		}
+		every := fastEvery
+		if h.now().Sub(lastChange) > stillAfter {
+			every = slowEvery
+		}
+		wait := every - h.now().Sub(t0)
+		if wait < 10*time.Millisecond {
+			wait = 10 * time.Millisecond
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
