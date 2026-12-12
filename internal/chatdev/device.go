@@ -755,14 +755,13 @@ func (m *Manager) watchEnded(thread string) {
 }
 
 // pollRotation asks the chat's adb for its device's rotation every m.rotEvery and tells
-// the launcher when it changed. Its answer is the chat's (untrusted): only 0..3 counts, and a
+// the launcher. Its answer is the chat's (untrusted): only 0..3 counts, and a
 // failed or slow question keeps the last good value. The frames never wait for it (the
 // launcher's capture runs on its own). The question goes through the device's adb relay, so
 // the launcher is told what the last adb use was before it: watching isn't the chat's use.
 func (m *Manager) pollRotation(ctx context.Context, thread string, done chan struct{}) {
 	defer close(done)
 	every := m.rotEvery
-	sent := -1
 	for {
 		before, berr := m.launcherStatus(ctx, thread)
 		since := time.Now().UnixMilli()
@@ -772,23 +771,21 @@ func (m *Manager) pollRotation(ctx context.Context, thread string, done chan str
 		if ctx.Err() != nil {
 			return
 		}
+		q := url.Values{}
 		if err == nil && r >= 0 && r <= 3 {
-			q := url.Values{"r": {strconv.Itoa(r)}}
-			if berr == nil && before.LastADB > 0 {
-				q.Set("before", strconv.FormatInt(before.LastADB, 10))
-				q.Set("since", strconv.FormatInt(since, 10))
+			q.Set("r", strconv.Itoa(r))
+		}
+		if berr == nil && before.LastADB > 0 { // (a failed question may have used adb too)
+			q.Set("before", strconv.FormatInt(before.LastADB, 10))
+			q.Set("since", strconv.FormatInt(since, 10))
+		}
+		if len(q) > 0 { // (every time: the launcher takes a rotation it has already as nothing new)
+			pctx, pcancel := context.WithTimeout(ctx, 2*time.Second)
+			req, _ := http.NewRequestWithContext(pctx, http.MethodPost, "http://device/rotation?"+q.Encode(), nil)
+			if resp, err := m.ctlClient(thread).Do(req); err == nil {
+				resp.Body.Close()
 			}
-			if r != sent || q.Has("before") {
-				pctx, pcancel := context.WithTimeout(ctx, 2*time.Second)
-				req, _ := http.NewRequestWithContext(pctx, http.MethodPost, "http://device/rotation?"+q.Encode(), nil)
-				if resp, err := m.ctlClient(thread).Do(req); err == nil {
-					resp.Body.Close()
-					if resp.StatusCode/100 == 2 {
-						sent = r
-					}
-				}
-				pcancel()
-			}
+			pcancel()
 		}
 		select {
 		case <-ctx.Done():

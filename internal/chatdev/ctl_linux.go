@@ -12,8 +12,9 @@ import (
 // ctl.sock: the machine agent's line to the launcher (HTTP over the unix socket, mode 0600 in
 // the device's runtime folder, which only root and the VM user reach). GET /status; POST
 // /stop?by=&reason=; GET /screen streams screen records; POST /rotation?r=0..3 is the guest's
-// display rotation (the frames are turned upright by it), with before=, the last adb use
-// before the manager asked the chat's adb for it (its own question isn't the chat's use). Every request counts as the
+// display rotation (the frames are turned upright by it), with before= and since=: the last
+// adb use before the manager asked the chat's adb for it, and when it asked (its own
+// question isn't the chat's use; without r, only that). Every request counts as the
 // machine agent being there (the launcher stops the device when it hasn't been for AgentS).
 // Nothing a request carries reaches the emulator: /screen takes no parameters.
 
@@ -37,17 +38,21 @@ func (l *launcher) serveCtl(ln net.Listener) {
 	})
 	mux.HandleFunc("POST /rotation", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		rot, err := strconv.Atoi(q.Get("r"))
-		if err != nil || rot < 0 || rot > 3 {
-			http.Error(w, "r is 0, 1, 2 or 3", http.StatusBadRequest)
-			return
+		rot := -1 // (none: only the adb use handed back)
+		if q.Has("r") {
+			n, err := strconv.Atoi(q.Get("r"))
+			if err != nil || n < 0 || n > 3 {
+				http.Error(w, "r is 0, 1, 2 or 3", http.StatusBadRequest)
+				return
+			}
+			rot = n
 		}
 		before, err1 := strconv.ParseInt(q.Get("before"), 10, 64)
 		since, err2 := strconv.ParseInt(q.Get("since"), 10, 64)
 		if err1 == nil && err2 == nil {
 			takeBackADB(&l.lastADB, before, since)
 		}
-		if hub := l.screen(); hub != nil {
+		if hub := l.screen(); hub != nil && rot >= 0 {
 			hub.setRotation(rot)
 		}
 		w.WriteHeader(http.StatusNoContent)
