@@ -73,7 +73,9 @@ What it needs:
 
 - Switchboard installed **as root** (the engines run as the `sb-chat` user; only root removes
   what their user namespaces leave behind);
-- systemd 257 or later (each engine gets process ids of its own), cgroup v2, and Linux on x86-64;
+- systemd 257 or later (each engine gets process ids of its own: `PrivatePIDs`), cgroup v2, and
+  Linux on x86-64. Debian 13 has 257; Ubuntu 24.04 has 255, and there the machine reads "no KVM
+  …; Docker without a VM can't run either: it needs systemd 257 or later (this machine has 255)";
 - `newuidmap` and `newgidmap` (the `uidmap` package), `ip` and `iptables`;
 - user namespaces its user may use (Ubuntu 24.04 and later restrict them with
   `kernel.apparmor_restrict_unprivileged_userns`: the machine says so, and it can't run there
