@@ -121,7 +121,7 @@ func TestMachineSeedTakesUpstreamHistory(t *testing.T) {
 				t.Fatalf("the copy's %s is %q, the control plane's %s", ref, got[ref], sha)
 			}
 		}
-		mustGit(t, copyDir, "fsck", "-q", "--connectivity-only")
+		mustGit(t, copyDir, "fsck", "--connectivity-only")
 		if refs := mustGit(t, copyDir, "for-each-ref", "refs/up", "refs/have"); refs != "" {
 			t.Fatalf("the seed left refs: %s", refs)
 		}
@@ -170,5 +170,5 @@ func TestMachineSeedInAContainer(t *testing.T) {
 		t.Fatalf("the seed printed %q, want %s", out, want)
 	}
 	mustGit(t, filepath.Join(repos, "app.git"), "cat-file", "-e", want+"^{commit}")
-	mustGit(t, filepath.Join(repos, "app.git"), "fsck", "-q", "--connectivity-only")
+	mustGit(t, filepath.Join(repos, "app.git"), "fsck", "--connectivity-only")
 }
