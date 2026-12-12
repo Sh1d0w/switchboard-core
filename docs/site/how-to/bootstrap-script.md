@@ -79,7 +79,7 @@ How it runs:
 - Building happens on the machine that runs the project's chats, from the base image it
   pulls from the server (see [Containers → Built on the machine that runs it](../concepts/containers.md#built-on-the-machine-that-runs-it)).
   Saving the script builds it once on one machine to check it (one that ran the project
-  before, else the one with the most room), and the machines that ran the project before
+  before, else the pool machine with the most room), and the machines that ran the project before
   build it ahead. The log shows in project settings ("Building on GMKtec M3…", "Built on
   GMKtec M3 · 2 min", "Last build failed"). With no machine online it says "Not built yet:
   no machine is online", and builds as soon as one comes back. Every build runs the script from scratch, without Docker's cache, so the log

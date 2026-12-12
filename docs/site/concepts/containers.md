@@ -44,7 +44,7 @@ is built on each machine from that base, with the project's bootstrap script, so
 - A machine that already has the project's current image starts its chats at once. A second
   chat of the same project on the same machine starts in seconds.
 - **Saving a script builds it once, on one machine**, to check it: one that ran the project
-  before, else the one with the most room. Its log streams to the project's settings as it
+  before, else the pool machine with the most room. Its log streams to the project's settings as it
   runs, and the settings then say where and how long it took ("Built on GMKtec M3 · 2 min").
   **Rebuild** and a changed build secret do the same.
 - **Machines that ran the project before build its new image ahead** (once it changed), one

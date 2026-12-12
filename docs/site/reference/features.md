@@ -1161,7 +1161,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** the status follows build events live and Rebuild forces a new build; the machine and duration show after a build on a pool machine (and on the server itself); with every machine offline, Rebuild and a saved script show the no-machine state, and the build runs and shows when a machine comes back.
 - **API / events / tools:** API: `POST /projects/{id}/build` (`202 {"status":"none","reason":"no_machine"}` with no machine online); project fields `build_machine`, `build_machine_name`, `build_seconds`, `build_reason`; events: `build` (`machine`, `machine_name`, `seconds`, `reason`), `build_log`.
 - **Desktop:** Project settings → Image → Rebuild.
-- **Parity:** Desktop ✅ · Android ◐ (status, log and Rebuild ✅; the machine, duration and no-machine state are in switchboard-android#55, written without a compile and not verified yet) · swbctl ✅ (`project build`)
+- **Parity:** Desktop ✅ · Android ✅ (the machine, duration and no-machine state: switchboard-android#55) · swbctl ✅ (`project build`)
 
 ### PROJ-004 · Scheduled runs (replaced by Automations)
 
@@ -1462,7 +1462,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 - **Behaviour:**
   - The base image is built once, on the control plane, and put in its own image registry (served by the server itself, in `<data>/registry`); a start on another machine names it by digest, and the machine pulls it through a read-only, password-protected proxy on its loopback (Docker fetches only the layers it lacks). The machine then builds the project's image on it (bootstrap script, build secrets as BuildKit secrets) and the chat runs on that. A lean chat (a project's main chat) runs the base image. The start's steps show the download, then the build (CHAT-016).
-  - Saving a bootstrap script, **Rebuild** and a changed build secret build the image once on one machine to check it: the one the change came from when it's a pool machine, else one that ran the project before, else the one with the most room. Its log streams to the control plane (masked) as the project's build log; the project records the machine and how long it took (PROJ-003). An agent's proposed script (approval card) is built the same way before it's saved.
+  - Saving a bootstrap script, **Rebuild** and a changed build secret build the image once on one machine to check it: the one the change came from when it's a pool machine, else one that ran the project before, else the pool machine with the most room; the server itself only when it ran the project's chats or is the only active machine (it keeps no image of a project whose chats run elsewhere). Its log streams to the control plane (masked) as the project's build log; the project records the machine and how long it took (PROJ-003). An agent's proposed script (approval card) is built the same way before it's saved.
   - Machines that ran the project before (a warm mark for an older image), online, active and with the project's labels, build its new image ahead, one build at a time on each machine; changes while one waits are built once. A machine offline then builds it when it's back, or at its next chat's start.
   - No machine online: the build waits (`build_status: none`, `build_reason: no_machine`); an approved script is saved unbuilt. The first machine back builds it.
   - A check whose machine goes offline or restarts under it is given to a machine again (twice at most), not counted as the script's failure. A build the server's stop cut reads as not built (`build_reason: interrupted`) at the next start, and is built when a machine comes online, at the next chat's start, or with Rebuild.
@@ -1484,7 +1484,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
   - the control plane's project images, registry entries and build cache for projects it doesn't run go at its sweep.
 - **API / events / tools:** machine routes: `POST /machine/v1/poll` (commands `start`, `build`), `GET /machine/v1/base`, `/machine/v1/registry/`, `POST /machine/v1/p/{id}/log` (`build_id`), `POST /machine/v1/start-progress` (see the [REST API](rest-api.md#machine-agent-api-internal)); events: `build` (`machine`, `machine_name`, `seconds`, `reason`), `build_log`, `start_phase` (CHAT-016).
 - **Desktop:** Project settings → Image: the machine and duration, and the no-machine state (PROJ-003).
-- **Parity:** Desktop ✅ (PROJ-003) · Android ◐ (PROJ-003: switchboard-android#55, not verified yet) · swbctl n/a (server)
+- **Parity:** Desktop ✅ (PROJ-003) · Android ✅ (PROJ-003) · swbctl n/a (server)
 
 ### MACH-007 · A machine's storage, item by item, with clean-ups
 
