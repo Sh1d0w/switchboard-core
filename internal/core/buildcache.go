@@ -84,9 +84,16 @@ func pruneListed(ctx context.Context, pattern string, age time.Duration, now tim
 		return 0, fmt.Errorf("listing the build cache: %w", err)
 	}
 	recs := parseBuildxDU(out)
+	// (a description is a build step's text, a project's Dockerfile can put lines in it that
+	// read as a record of their own: an id listed twice is never pruned, as the real record
+	// is listed too, and an id is only letters and digits, as BuildKit makes them)
+	seen := map[string]int{}
+	for _, r := range recs {
+		seen[r.ID]++
+	}
 	var pick []cacheRecord
 	for _, r := range recs {
-		if r.ID == "" || r.InUse || !re.MatchString(r.Description) {
+		if !cacheID.MatchString(r.ID) || seen[r.ID] > 1 || r.InUse || !re.MatchString(r.Description) {
 			continue
 		}
 		if age > 0 {
@@ -114,6 +121,8 @@ func pruneListed(ctx context.Context, pattern string, age time.Duration, now tim
 	}
 	return freed, first
 }
+
+var cacheID = regexp.MustCompile(`^[a-z0-9]{1,64}$`)
 
 // totalFreed is the "Total:" of a prune's output (0 when none).
 func totalFreed(out string) int64 {

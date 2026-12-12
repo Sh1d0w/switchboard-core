@@ -206,3 +206,25 @@ func TestChildrenFirst(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+// A build step's text (a project's Dockerfile writes it) can carry lines that read as a record
+// of their own, with another record's id: an id listed twice, or one that isn't BuildKit's, is
+// never pruned.
+func TestPruneForgedRecord(t *testing.T) {
+	du := "ID:\t\tuserrecord0000000000000000\nCreated at:\t2026-12-01 10:00:00.0 +0000 UTC\n" +
+		"Size:\t\t1MB\nDescription:\tmount / from exec /bin/sh -c the user's own build\nUsage count:\t1\nLast used:\t3 days ago\nType:\t\tregular\n\n" +
+		"ID:\t\tagentrecord000000000000000\nCreated at:\t2026-12-01 10:00:00.0 +0000 UTC\n" +
+		"Size:\t\t1MB\nDescription:\tmount / from exec /bin/sh -c cat <<X\n" +
+		"Usage count:\t1\nLast used:\t3 days ago\nType:\t\tregular\n\n" +
+		"ID:\t\tuserrecord0000000000000000\nDescription:\tSBVM_IMAGE=1\nLast used:\t3 days ago\n\n" +
+		"ID:\t\tbad,id=x\nDescription:\tSBVM_IMAGE=1\nLast used:\t3 days ago\n\n" +
+		"ID:\t\tsbrecord000000000000000000\nDescription:\tSBVM_IMAGE=1\nX\nUsage count:\t1\nLast used:\t3 days ago\nType:\t\tregular\n"
+	f := &fakeCacheDocker{version: "26.1.5+dfsg1", du: du, refuse: true}
+	withCacheDocker(t, f)
+	if _, err := pruneMatching(context.Background(), switchboardBuildSteps, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.prunedIDs(); !slices.Equal(got, []string{"sbrecord000000000000000000"}) {
+		t.Fatalf("pruned %v", got)
+	}
+}
