@@ -86,9 +86,12 @@ start brings the device back with its apps and data in about 20 seconds.
 
 ## Tidy
 
-Every 10 minutes, and at once when a machine is low on disk: half downloads older than a day,
+When a machine is low on disk, the disks of stopped devices whose chat is done or archived
+go at once (a running device, and a working chat's, stay). Every 10 minutes, and at once
+when a machine is low on disk: half downloads older than a day,
 fresh devices and images of pins that moved (once no disk builds on them), and versions that
-aren't kept ready in Settings, have no chat's device disk on them, and haven't started a
+aren't kept ready in Settings, have no chat's device disk on them, aren't the version of a
+project with devices on that has a live chat on the machine, and haven't started a
 device for 14 days (the last start is stamped in the version's folder, so a restart keeps
 it). Never a kept version, never a live chat's disk.
 

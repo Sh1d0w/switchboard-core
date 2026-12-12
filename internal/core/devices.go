@@ -175,16 +175,70 @@ func (e *Engine) tidyAndroidVersionsAll() {
 	}
 }
 
+// freeDoneDevicesLowDisk frees, on a machine low on disk, the disks of stopped devices whose
+// chat is done or archived (they'd go with the chat later; a running one stays).
+func (e *Engine) freeDoneDevicesLowDisk(machineID string) []string {
+	var freed []string
+	for _, r := range e.resourcesOf(func(r Resource) bool {
+		return r.Kind == KindAndroid && r.MachineID == machineID && (r.State == ResStopped || r.State == ResFailed)
+	}) {
+		t, err := e.st.Thread(r.ThreadID)
+		if err != nil || !(t.Archived || t.Status == "done") || e.inTurn(t) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		err = e.FreeResource(ctx, t.ID, KindAndroid)
+		cancel()
+		if err != nil {
+			log.Printf("android: low on disk: freeing %s's device: %v", t.ID, err)
+			continue
+		}
+		freed = append(freed, t.ID)
+	}
+	if len(freed) > 0 {
+		log.Printf("android: %s is low on disk: freed the device disks of %d done or archived chats", machineID, len(freed))
+	}
+	return freed
+}
+
+// androidAPIsWithChats: the versions of the projects with devices on that have a chat (not
+// archived, not done) on this machine: those stay whatever their last use.
+func (e *Engine) androidAPIsWithChats(machineID string) map[int]bool {
+	out := map[int]bool{}
+	ps, _ := e.st.Projects()
+	for i := range ps {
+		p := &ps[i]
+		if !androidOn(p) {
+			continue
+		}
+		api, _ := projectAndroid(p)
+		if out[api] {
+			continue
+		}
+		ts, _ := e.st.Threads(p.ID)
+		for j := range ts {
+			// (a chat not placed yet counts for this server's own machine)
+			if t := &ts[j]; !t.Archived && t.Status != "done" && (t.MachineID == machineID || t.MachineID == "" && machineID == store.LocalMachine) {
+				out[api] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
 // tidyAndroidVersions removes from a machine the Android versions nobody keeps ready, no
-// device runs or keeps a disk on, and none started from for androidUnusedFor (the regular
+// project with devices on has a chat for here, no device runs or keeps a disk on, and none
+// started from for androidUnusedFor (the regular
 // tidy, and at once when the machine is low on disk). Never a kept one, never under a disk.
 func (e *Engine) tidyAndroidVersions(machineID string) []string {
 	if machineID != store.LocalMachine && !e.machineOnline(machineID) {
 		return nil
 	}
+	inUse := e.androidAPIsWithChats(machineID)
 	var removed []string
 	for _, s := range e.sharedOf(machineID) {
-		if s.Kind != "android-system" || s.MachineID != machineID || s.Kept || s.Stale || s.State != "ready" ||
+		if s.Kind != "android-system" || s.MachineID != machineID || s.Kept || s.Stale || s.State != "ready" || inUse[s.API] ||
 			s.UsedBy > 0 || s.Disks > 0 || s.LastUsedAt == 0 || time.Since(time.UnixMilli(s.LastUsedAt)) < androidUnusedFor {
 			continue
 		}

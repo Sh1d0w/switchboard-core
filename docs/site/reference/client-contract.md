@@ -1767,7 +1767,7 @@ A chat's **Android device** is a resource of kind `android`: an Android emulator
 - `by` `idle`: no adb use for 20 minutes; `error` with `reason` such as "the emulator ran out of the device's 8 GB of memory" (it is not started again on its own: the agent starts it).
 - `disk.shared_id`: `android-<api>`.
 
-**Shared items** of a machine: `android-emulator` (the emulator and adb) and `android-system` (one per API level: its system image and fresh devices) with `api`, `profiles` (the shapes whose fresh device is made), `last_used_at` (a device's last start from it), `kept` (Settings keeps it ready) and `disks` (chats' device disks that build on it). One not kept, with no disk on it and unused for 14 days is removed by the tidy (every 10 minutes, and at once when the machine is low on disk).
+**Shared items** of a machine: `android-emulator` (the emulator and adb) and `android-system` (one per API level: its system image and fresh devices) with `api`, `profiles` (the shapes whose fresh device is made), `last_used_at` (a device's last start from it), `kept` (Settings keeps it ready) and `disks` (chats' device disks that build on it). One not kept, with no disk on it, no chat here of a project whose devices use it, and unused for 14 days is removed by the tidy (every 10 minutes, and at once when the machine is low on disk).
 
 **Capability** `capability.android`: `{tier, reason?, fix?, packages?, limit}`; `tier` `device` or `none` with `reason`; `fix` `kvm` or `packages` (`packages` names the host packages to install: show them with the docs link and **Check again**); `limit` the machine's **Android devices at once** (0: no limit, the default).
 

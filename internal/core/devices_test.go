@@ -681,7 +681,7 @@ func TestAndroidUnusedVersionsTidy(t *testing.T) {
 	e := newTestEngine(t)
 	fakeDevs(t, e)
 	th := devChat(t, e)
-	if err := e.setAndroidKeep([]int{35}); err != nil {
+	if err := e.setAndroidKeep([]int{36}); err != nil { // (35: the project's version, with a chat here)
 		t.Fatal(err)
 	}
 	if _, err := devTool(t, e, th, "device_start", `{"api": 34}`); err != nil {
@@ -705,6 +705,12 @@ func TestAndroidUnusedVersionsTidy(t *testing.T) {
 	for _, api := range chatdev.Pins().APIs() {
 		age(api, 20*24*time.Hour)
 	}
+	if removed := e.tidyAndroidVersions(store.LocalMachine); len(removed) != 0 {
+		t.Fatalf("removed %v: kept, under a disk, or the version of a project with a chat here", removed)
+	}
+	if err := e.setAndroidKeep(nil); err != nil {
+		t.Fatal(err)
+	}
 	removed := e.tidyAndroidVersions(store.LocalMachine)
 	if len(removed) != 1 || removed[0] != "android-36" {
 		t.Fatalf("removed %v", removed)
@@ -727,5 +733,55 @@ func TestAndroidUnusedVersionsTidy(t *testing.T) {
 	age(34, 15*24*time.Hour)
 	if removed := e.tidyAndroidVersions(store.LocalMachine); len(removed) != 1 || removed[0] != "android-34" {
 		t.Fatalf("second tidy: %v", removed)
+	}
+	// (the project's last chat here archived: its version goes too)
+	if err := e.st.SetArchived(th.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if removed := e.tidyAndroidVersions(store.LocalMachine); len(removed) != 1 || removed[0] != "android-35" {
+		t.Fatalf("after the chat's archive: %v", removed)
+	}
+}
+
+// What a machine reports of its Android capability is bounded like Docker's.
+func TestTidyAndroidCapability(t *testing.T) {
+	a := tidyAndroidCapability(AndroidCapability{Tier: "<b>", Reason: strings.Repeat("x", 900), Fix: "rm -rf /", Packages: []string{"libpulse0", "bad; rm", "libx11-xcb1"}, Limit: -3})
+	if a.Tier != chatdev.TierNone || len(a.Reason) > 310 || a.Fix != "" || len(a.Packages) != 2 || a.Limit != 0 {
+		t.Fatalf("%+v", a)
+	}
+	if b := tidyAndroidCapability(AndroidCapability{Tier: chatdev.TierDevice, Fix: "kvm", Limit: 2}); b.Tier != chatdev.TierDevice || b.Fix != "kvm" || b.Limit != 2 {
+		t.Fatalf("%+v", b)
+	}
+}
+
+// Low on disk: a stopped device of an archived chat is freed; a live chat's stopped device and
+// an archived chat's running one stay.
+func TestDeviceLowDiskFreesDone(t *testing.T) {
+	e := newTestEngine(t)
+	fakeDevs(t, e)
+	old, live, running := devChat(t, e), devChat(t, e), devChat(t, e)
+	for _, th := range []*store.Thread{old, live, running} {
+		if _, err := devTool(t, e, th, "device_start", `{}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, th := range []*store.Thread{old, live} {
+		if _, err := devTool(t, e, th, "device_stop", `{}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, th := range []*store.Thread{old, running} {
+		if err := e.st.SetArchived(th.ID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	freed := e.freeDoneDevicesLowDisk(store.LocalMachine)
+	if len(freed) != 1 || freed[0] != old.ID {
+		t.Fatalf("freed %v, want only %s", freed, old.ID)
+	}
+	for th, want := range map[*store.Thread]string{live: ResStopped, running: ResRunning} {
+		if r, err := e.resourceOf(th.ID, KindAndroid); err != nil || r.State != want {
+			t.Errorf("%s: %v %v, want %s", th.Title, r.State, err, want)
+		}
 	}
 }
