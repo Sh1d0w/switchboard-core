@@ -8,7 +8,7 @@ Setting up: 10 steps.
 [run]  git
 [skip] git: git and curl are there
 [run]  Docker
-[skip] Docker: Docker is there
+[skip] Docker: Docker 29.1.0; live-restore on
 [run]  Docker access: Docker access for me
 [skip] Docker access: me can use Docker
 [skip] Network: This computer only: reach it over an SSH tunnel
