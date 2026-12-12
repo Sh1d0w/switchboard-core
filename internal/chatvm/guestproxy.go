@@ -40,6 +40,8 @@ func proxyTarget(line string) (method, host, port, origin string, ok bool) {
 
 // guestContainer is a running container of the VM's Docker, as its list says it.
 type guestContainer struct {
+	ID              string   `json:"Id"`
+	Name            string   `json:"Name"` // (its details' one name)
 	Names           []string `json:"Names"`
 	NetworkSettings struct {
 		Networks map[string]struct {
@@ -48,6 +50,19 @@ type guestContainer struct {
 			DNSNames  []string `json:"DNSNames"`
 		} `json:"Networks"`
 	} `json:"NetworkSettings"`
+}
+
+// srcNetworks is the networks of the container at src.
+func srcNetworks(cs []guestContainer, src net.IP) map[string]bool {
+	nets := map[string]bool{}
+	for _, c := range cs {
+		for name, n := range c.NetworkSettings.Networks {
+			if a := net.ParseIP(n.IPAddress); a != nil && src != nil && a.Equal(src) {
+				nets[name] = true
+			}
+		}
+	}
+	return nets
 }
 
 // localAddr is where host is among the VM's containers, as seen from the container at src:
@@ -65,14 +80,7 @@ func localAddr(cs []guestContainer, src net.IP, host string) (string, bool) {
 		return "", false
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	srcNets := map[string]bool{}
-	for _, c := range cs {
-		for name, n := range c.NetworkSettings.Networks {
-			if a := net.ParseIP(n.IPAddress); a != nil && src != nil && a.Equal(src) {
-				srcNets[name] = true
-			}
-		}
-	}
+	srcNets := srcNetworks(cs, src)
 	for _, c := range cs {
 		for name, n := range c.NetworkSettings.Networks {
 			if !srcNets[name] || name == "bridge" || n.IPAddress == "" { // (the default bridge has no names)

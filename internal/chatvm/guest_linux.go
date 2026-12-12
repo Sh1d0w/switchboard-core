@@ -190,7 +190,10 @@ func relayProxy(c net.Conn, port uint32) {
 	splice(c, v, br, nil)
 }
 
-// lookupLocal asks the VM's Docker where host is, as seen from src (guestproxy.go).
+// lookupLocal asks the VM's Docker where host is, as seen from src (guestproxy.go): its
+// list, then each container's own details for its addresses and the names it answers to on
+// a network (a compose service's name is one of those aliases, which the list leaves out,
+// and a container just started can be in the list without its address yet).
 func lookupLocal(src net.IP, host string) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -201,6 +204,17 @@ func lookupLocal(src net.IP, host string) (string, bool) {
 	var cs []guestContainer
 	if json.Unmarshal(b, &cs) != nil {
 		return "", false
+	}
+	if net.ParseIP(host) == nil {
+		for i := range cs {
+			if b, err := dockerGet(ctx, "/containers/"+cs[i].ID+"/json"); err == nil {
+				var full guestContainer
+				if json.Unmarshal(b, &full) == nil {
+					full.Names = append(cs[i].Names, full.Name)
+					cs[i] = full
+				}
+			}
+		}
 	}
 	return localAddr(cs, src, host)
 }
@@ -219,6 +233,7 @@ func serveLocal(c net.Conn, br *bufio.Reader, method, origin, addr string) {
 	}
 	t, err := net.DialTimeout("tcp", addr, 10*time.Second)
 	if err != nil {
+		log.Printf("proxy: %s: %v", addr, err)
 		io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 		c.Close()
 		return
