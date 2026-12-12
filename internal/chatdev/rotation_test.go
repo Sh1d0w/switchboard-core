@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -87,6 +88,34 @@ func TestParseRotation(t *testing.T) {
 	for _, in := range []string{"", "mCurrentRotation=ROTATION_45", "mCurrentRotation=ROTATION_900", "ROTATION_90", "mCurrentRotation=7", strings.Repeat("x", 1<<16)} {
 		if r, ok := ParseRotation(in); ok {
 			t.Errorf("%.40q: %d accepted", in, r)
+		}
+	}
+}
+
+// Real answers: `dumpsys window displays` on the Google APIs images of API 34, 35 and 36
+// (emulator 37.3.10, Settings on top, user_rotation set), whole, and the one line the
+// device's grep gives the server (the same on all three).
+func TestParseRotationRealDumps(t *testing.T) {
+	for file, want := range map[string]int{
+		"testdata/dumpsys-window-displays-api34-rotation3.txt": 3,
+		"testdata/dumpsys-window-displays-api35-rotation0.txt": 0,
+		"testdata/dumpsys-window-displays-api36-rotation1.txt": 1,
+	} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r, ok := ParseRotation(string(b)); !ok || r != want {
+			t.Errorf("%s: %d %v, want %d", file, r, ok, want)
+		}
+	}
+	for line, want := range map[string]int{
+		"      mCurrentRotation=ROTATION_0\n":   0,
+		"      mCurrentRotation=ROTATION_90\n":  1,
+		"      mCurrentRotation=ROTATION_270\n": 3,
+	} {
+		if r, ok := ParseRotation(line); !ok || r != want {
+			t.Errorf("%q: %d %v", line, r, ok)
 		}
 	}
 }
