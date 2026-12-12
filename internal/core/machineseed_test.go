@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
 	"os"
 	"os/exec"
@@ -144,4 +145,30 @@ func TestMachineSeedTakesUpstreamHistory(t *testing.T) {
 		t.Fatalf("after upstream moved: tips %v, bundle %d bytes", tips, bundle)
 	}
 	check()
+}
+
+// The seed in its container, as a machine runs it: a new copy takes the upstream copy's
+// history (mounted read-only) and the script names the tip it now has.
+func TestMachineSeedInAContainer(t *testing.T) {
+	e, p, _, _, _, _ := baseProject(t)
+	ctx := context.Background()
+	image, _, err := e.EnsureBaseImage(ctx, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := e.upstreamPath(p.ID, "app")
+	want := ReadRefs(up)["refs/heads/main"]
+	if want == "" {
+		t.Fatalf("the upstream copy has %v", ReadRefs(up))
+	}
+	repos := t.TempDir()
+	out, err := GitContainerMounts(ctx, image, e.cfg.UID, e.cfg.GID, repos, true, []string{up + ":/up:ro"}, MachineSeedScript, "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(out); len(got) != 1 || got[0] != want {
+		t.Fatalf("the seed printed %q, want %s", out, want)
+	}
+	mustGit(t, filepath.Join(repos, "app.git"), "cat-file", "-e", want+"^{commit}")
+	mustGit(t, filepath.Join(repos, "app.git"), "fsck", "-q", "--connectivity-only")
 }

@@ -121,7 +121,7 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) error {
 		return err
 	}
 	prog.report(core.PhaseWorkspace, 0, 0)
-	if err := a.syncProject(ctx, spec.ProjectID, spec.Repos); err != nil {
+	if err := a.syncProject(ctx, spec.ProjectID, spec.Repos, prog); err != nil {
 		return err
 	}
 	if err := a.syncMemory(ctx, spec.ProjectID); err != nil {
@@ -251,7 +251,7 @@ func (a *Agent) reattach(ctx context.Context, running map[string]bool) {
 		if err := a.syncSkills(ctx, pid); err != nil {
 			log.Printf("skills of %s: %v", pid, err)
 		}
-		if err := a.syncProject(ctx, pid, repos); err != nil {
+		if err := a.syncProject(ctx, pid, repos, nil); err != nil {
 			log.Printf("repositories of %s: %v", pid, err)
 		}
 	}
@@ -355,7 +355,7 @@ func (a *Agent) ctl(s savedChat) http.Handler {
 		}
 		if (r.URL.Path == "/next" && bytes.Contains(res.Body, []byte(`"type":"prompt"`))) ||
 			(isTool && bytes.Contains(body, []byte(`"wait_for_messages"`))) {
-			if err := a.syncProject(r.Context(), s.ProjectID, s.Repos); err != nil {
+			if err := a.syncProject(r.Context(), s.ProjectID, s.Repos, nil); err != nil {
 				log.Printf("chat %s: syncing: %v", s.ThreadID, err)
 			}
 		}

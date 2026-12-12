@@ -78,6 +78,17 @@ func TestMirrorScriptsAllowNoProtocolTheMirrorTurnsOn(t *testing.T) {
 				t.Error("the import ran the mirror's promisor program")
 			}
 			_ = os.Remove(mark)
+			// a machine's seed from its upstream copy (this mirror standing in for the machine's copy)
+			image, _, err := e.EnsureBaseImage(ctx, func(string) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = GitContainerMounts(ctx, image, e.cfg.UID, e.cfg.GID, e.reposDir(p.ID), true,
+				[]string{e.upstreamPath(p.ID, "app") + ":/up:ro"}, MachineSeedScript, "app")
+			if _, err := os.Stat(mark); err == nil {
+				t.Error("the seed ran the mirror's promisor program")
+			}
+			_ = os.Remove(mark)
 			// the stage export: the chat's branch at a commit whose tree is missing
 			mustGit(t, mirror, "update-ref", "refs/heads/"+h1.Branch, missingTree(t, mirror))
 			// (it sees the mirrors read-only: a program that ran says so, failing to leave its mark)

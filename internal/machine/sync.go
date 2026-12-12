@@ -46,7 +46,9 @@ func (a *Agent) liveBranches(pid string) []string {
 // syncProject brings this machine's copies of a project's repositories (and the upstream
 // copies) up to the control plane's, except the branches of chats running here. The
 // repositories sync at the same time, at most syncers at once.
-func (a *Agent) syncProject(ctx context.Context, pid string, repos []string) error {
+//
+// prog, for a chat's start: the repositories being copied show in its workspace step.
+func (a *Agent) syncProject(ctx context.Context, pid string, repos []string, prog *startProgress) error {
 	l := a.lock("project:" + pid)
 	l.Lock()
 	defer l.Unlock()
@@ -66,7 +68,7 @@ func (a *Agent) syncProject(ctx context.Context, pid string, repos []string) err
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	errs := make([]error, len(repos))
-	count := newSyncCount(progressOf(ctx), len(repos))
+	count := newSyncCount(prog, len(repos))
 	slots := make(chan struct{}, syncers)
 	var wg sync.WaitGroup
 	for i, repo := range repos { // (started in the project's order, syncers at a time)
@@ -102,7 +104,7 @@ func (a *Agent) syncProject(ctx context.Context, pid string, repos []string) err
 		}()
 	}
 	wg.Wait()
-	if count.received() { // (the copying is over: the rest of the workspace)
+	if count.shown() { // (the copying is over: the rest of the workspace)
 		count.prog.report(core.PhaseWorkspace, 0, 0)
 	}
 	cause := context.Cause(ctx) // (the error that stopped the others, if one did)
@@ -122,7 +124,7 @@ const syncers = 4
 
 // syncRepo brings the copy of a repository up to the control plane's; seed: the upstream
 // copy is up to date, so the copy can take the history they share from it first.
-func (a *Agent) syncRepo(ctx context.Context, pid, repo, mirror string, skip []string, seed bool, count *syncCount) error {
+func (a *Agent) syncRepo(ctx context.Context, pid, repo, mirror string, skip []string, seed bool, count *syncCount) (err error) {
 	in, err := os.MkdirTemp(a.spool(), "sync-")
 	if err != nil {
 		return err
@@ -131,8 +133,16 @@ func (a *Agent) syncRepo(ctx context.Context, pid, repo, mirror string, skip []s
 	local := core.ReadRefs(filepath.Join(mirror, repo+".git"))
 	haves := maps.Clone(local)
 	if seed {
-		for i, sha := range a.seed(ctx, pid, repo, mirror) {
+		have, sig := a.seed(ctx, pid, repo, mirror, local)
+		for i, sha := range have {
 			haves["upstream/"+strconv.Itoa(i)] = sha // (only the ids are sent)
+		}
+		if sig != "" { // (kept once the copy synced: a sync that failed seeds again)
+			defer func() {
+				if err == nil {
+					a.seeded.Store(pid+"/"+repo, sig)
+				}
+			}()
 		}
 	}
 	refs, def, err := a.fetchBundle(ctx, "/machine/v1/p/"+pid+"/repos/"+repo+"/bundle", haves, filepath.Join(in, "x.bundle"), count)
@@ -186,36 +196,40 @@ func (a *Agent) syncImage(ctx context.Context) (string, error) {
 // seed gives the copy of a repository (made if new) the commits of its upstream copy, from
 // that copy on this machine: git runs in a container over both (the copy is agent-written;
 // the upstream copy, mounted read-only, is this machine's own). It returns the upstream tips
-// the copy now has, which the control plane then leaves out of the copy's bundle. None when
-// the upstream copy hasn't moved since the last seed (what's new comes in the bundle, as
-// before) or the seed failed (the bundle then carries everything).
-func (a *Agent) seed(ctx context.Context, pid, repo, mirror string) []string {
+// the copy now has, which the control plane then leaves out of the copy's bundle, and what to
+// keep once the copy synced (so the same upstream isn't seeded again). Nothing when the copy's
+// branches already hold every upstream tip, when the upstream copy hasn't moved since the last
+// seed (what's new comes in the bundle, as before), or when the seed failed (the bundle then
+// carries everything).
+func (a *Agent) seed(ctx context.Context, pid, repo, mirror string, local map[string]string) (have []string, sig string) {
 	up := filepath.Join(a.paths("", pid).Upstream, repo+".git")
-	tips := slices.Sorted(maps.Values(core.ReadRefs(up)))
-	if len(tips) == 0 {
-		return nil
+	tips := slices.Compact(slices.Sorted(maps.Values(core.ReadRefs(up))))
+	has := map[string]bool{}
+	for _, sha := range local {
+		has[sha] = true
 	}
-	key, sig := pid+"/"+repo, strings.Join(tips, " ")
-	if v, ok := a.seeded.Load(key); ok && v == sig {
-		return nil
+	if !slices.ContainsFunc(tips, func(sha string) bool { return !has[sha] }) {
+		return nil, "" // (none, or every one a branch of the copy: they're sent as haves already)
+	}
+	sig = strings.Join(tips, " ")
+	if v, ok := a.seeded.Load(pid + "/" + repo); ok && v == sig {
+		return nil, ""
 	}
 	image, err := a.syncImage(ctx)
 	if err != nil {
-		return nil
+		return nil, ""
 	}
 	out, err := core.GitContainerMounts(ctx, image, a.uid, a.gid, mirror, true, []string{up + ":/up:ro"}, core.MachineSeedScript, repo)
 	if err != nil {
 		log.Printf("project %s: %s: taking its upstream copy's history: %v", pid, repo, err)
-		return nil
+		return nil, ""
 	}
-	var have []string
 	for _, sha := range strings.Fields(out) {
 		if core.ValidSHA(sha) {
 			have = append(have, sha)
 		}
 	}
-	a.seeded.Store(key, sig)
-	return have
+	return have, sig
 }
 
 // syncUpstream refreshes the host-only upstream copy.
@@ -296,9 +310,14 @@ func (a *Agent) fetchBundle(ctx context.Context, path string, haves map[string]s
 	return refs, resp.Header.Get("X-Sb-Default"), err
 }
 
+// copyShown: the bytes a start's sync receives before it shows as copying (a few new commits
+// come in a moment and stay "Preparing workspace": the card would only flash). A variable
+// for the tests.
+var copyShown int64 = 16 << 20
+
 // syncCount follows a start's sync of the project's repositories, for its progress: the
-// repositories done and the bytes received. It shows once bytes arrive (a sync with nothing
-// to fetch is over at once: the step stays as it was). Nil-safe: only a start has one.
+// repositories done and the bytes received. It shows once copyShown bytes have arrived.
+// Nil-safe: only a start has one.
 type syncCount struct {
 	prog  *startProgress
 	total int
@@ -333,11 +352,11 @@ func (c *syncCount) repoDone() {
 	c.show()
 }
 
-func (c *syncCount) received() bool { return c != nil && c.bytes.Load() > 0 }
+func (c *syncCount) shown() bool { return c != nil && c.bytes.Load() >= copyShown }
 
 func (c *syncCount) show() {
-	if b := c.bytes.Load(); b > 0 {
-		c.prog.reportRepos(int(c.done.Load()), c.total, b)
+	if c.shown() {
+		c.prog.reportRepos(int(c.done.Load()), c.total, c.bytes.Load())
 	}
 }
 
