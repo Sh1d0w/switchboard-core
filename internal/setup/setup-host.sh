@@ -281,6 +281,11 @@ chats_are() { if [ "$1" = 1 ]; then echo "1 chat is"; else echo "$1 chats are"; 
 others_running() {
   dk ps --format '{{.Label "switchboard"}} {{.Names}}' 2>/dev/null | awk '$1 != "1" {n++; if (n <= 10) l = l (l == "" ? "" : ", ") $NF} END {if (n > 10) l = l " and " (n - 10) " more"; print l}'
 }
+# others_gone LIST: which of LIST (others_running's names, before a restart) no longer run
+# (live-restore can keep containers through a restart; the step says which it didn't)
+others_gone() {
+  dk ps --format '{{.Names}}' 2>/dev/null | awk -v list="$1" 'BEGIN {sub(/ and [0-9]+ more$/, "", list); n = split(list, a, /, /)} {now[$0] = 1} END {for (i = 1; i <= n; i++) if (a[i] != "" && !(a[i] in now)) l = l (l == "" ? "" : ", ") a[i]; print l}'
+}
 # held_for TEXT: the step's words when containers that aren't Switchboard's (O) hold a restart
 # of Docker back
 held_for() { WAITS=1 DOCKER_TEXT="$1 restarts Docker, which would stop containers that aren't Switchboard's: $O. Stop them and set up again, or set up again with --move-docker-anyway (it stops them)"; }
@@ -395,7 +400,10 @@ case "$SRC" in
       run_docker || { distro_back "$RM"; fail docker "Docker's installer failed: $(tail -1 "$TMP/get-docker.log" | cut -c1-200). $BACK"; }
       docker_restart
       CHANGED=1 DOCKER_TEXT="Moved to Docker CE $(docker_version) (from ${SRC#distro }; images and volumes kept)"
-      [ -z "$O" ] || DOCKER_TEXT="$DOCKER_TEXT; stopped by the restart: $O"
+      if [ -n "$O" ]; then
+        G="$(others_gone "$O")"
+        if [ -n "$G" ]; then DOCKER_TEXT="$DOCKER_TEXT; stopped by the restart: $G"; else DOCKER_TEXT="$DOCKER_TEXT; containers that aren't Switchboard's kept running"; fi
+      fi
     fi ;;
   ce)
     NEW="$(ce_update)" CE_MISSING="$(ce_missing)"

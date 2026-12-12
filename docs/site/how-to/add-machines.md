@@ -80,8 +80,8 @@ date.
   update that would stop them, back too: the step names them (the first 10) and says how to
   go on: stop them and **Set up again**, or run the setup again with `--move-docker-anyway`
   (`swbctl setup … --move-docker-anyway`, or `sudo swbctl docker-config update
-  --move-docker-anyway`), which goes ahead and stops them (those with a restart policy come
-  back). A patch update with live-restore on keeps them running, so it doesn't wait for them.
+  --move-docker-anyway`), which goes ahead; the step then names those the restart stopped
+  (live-restore can keep them running through it; those with a restart policy come back). A patch update with live-restore on keeps them running, so it doesn't wait for them.
   Chats still make it wait, flag or not.
 - A Docker from a snap, Docker Desktop, a static install, or an rpm distribution without
   `dnf` is left as it is.

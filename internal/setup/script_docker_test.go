@@ -483,11 +483,22 @@ func TestScriptDockerWaitsForOthers(t *testing.T) {
 	if strings.Contains(h.sb.Log("apt"), "remove") || h.sb.Read("fake/get-docker.log") != "" || strings.Contains(h.sb.Log("systemctl"), "stop docker") {
 		t.Fatalf("changed Docker while others ran:\n%s", h.sb.Logs())
 	}
-	if s := run(h, true); s != "ok Moved to Docker CE 29.1.0 (from docker.io; images and volumes kept); stopped by the restart: web, db; live-restore on" {
+	h.sb.Switch(t, "docker-names", "db\n") // (after the restart: web stopped, db kept by live-restore)
+	if s := run(h, true); s != "ok Moved to Docker CE 29.1.0 (from docker.io; images and volumes kept); stopped by the restart: web; live-restore on" {
 		t.Fatalf("move anyway: %q\n%s", s, h.sb.Logs())
 	}
 	if !strings.Contains(h.sb.Log("ssh"), "--move-docker-anyway") {
 		t.Fatalf("the flag didn't reach the script:\n%s", h.sb.Log("ssh"))
+	}
+
+	// all kept running through it (live-restore): said so
+	h = newHarness(t)
+	h.sb.InstallDocker(t)
+	debian(t, h, "docker.io")
+	h.sb.Switch(t, "docker-ps-all", " web\n")
+	h.sb.Switch(t, "docker-names", "web\n")
+	if s := run(h, true); !strings.HasSuffix(s, "; containers that aren't Switchboard's kept running; live-restore on") {
+		t.Fatalf("kept: %q", s)
 	}
 
 	// only Switchboard's (labelled) running: the move goes ahead
