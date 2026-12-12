@@ -274,6 +274,10 @@ func tidyShared(in []SharedItem, m *store.Machine) []SharedItem {
 	return out
 }
 
+// ToCapability is a machine's capability as the API and machine reports carry it (one
+// conversion for this server's own and the machine agents').
+func ToCapability(c chatvm.Capability) Capability { return toCapability(c) }
+
 func toCapability(c chatvm.Capability) Capability {
 	return Capability{Docker: &DockerCapability{Tier: c.Tier, Reason: c.Reason, Fix: c.Fix, Docs: c.Docs, Command: c.Command, Offer: c.Offer}}
 }

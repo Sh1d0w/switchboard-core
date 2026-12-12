@@ -122,8 +122,7 @@ func (a *Agent) resourceReport() core.MachineResourceReport {
 		rep.Resources = []core.Resource{}
 	}
 	rep.Shared = core.VMShared(a.vms, "", "")
-	c := a.vms.Capability()
-	rep.Capability = core.Capability{Docker: &core.DockerCapability{Tier: c.Tier, Reason: c.Reason, Fix: c.Fix, Docs: c.Docs, Command: c.Command}}
+	rep.Capability = core.ToCapability(a.vms.Capability())
 	return rep
 }
 
