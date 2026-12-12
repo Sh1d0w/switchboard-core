@@ -139,18 +139,19 @@ type Owner struct{ UID, GID int }
 
 // Manager runs a machine's devices.
 type Manager struct {
-	cfg     Config
-	units   Units
-	unitPre string
-	system  bool // system units (as root): paths bound into the unit
-	mu      sync.Mutex
-	devs    map[string]*device
-	jobs    map[string]*prepJob
-	lastUse map[string]time.Time // shared item → its last use (tidy)
-	cap     Capability
-	capAt   time.Time
-	closed  chan struct{}
-	watch   map[string]*rotationPoll // chat → its device's rotation poll, while watched
+	cfg      Config
+	units    Units
+	unitPre  string
+	system   bool // system units (as root): paths bound into the unit
+	mu       sync.Mutex
+	devs     map[string]*device
+	jobs     map[string]*prepJob
+	lastUse  map[string]time.Time // shared item → its last use (tidy)
+	cap      Capability
+	capAt    time.Time
+	closed   chan struct{}
+	watch    map[string]*rotationPoll // chat → its device's rotation poll, while watched
+	rotEvery time.Duration            // how often it asks (rotationEvery; tests: less)
 }
 
 // rotationPoll asks for a watched device's rotation; it runs while n streams are open.
@@ -181,7 +182,7 @@ func New(cfg Config) (*Manager, error) {
 	_ = os.Chmod(filepath.Join(cfg.Dir, "shared"), 0o755)
 	sum := sha256.Sum256([]byte(filepath.Clean(cfg.Dir)))
 	m := &Manager{cfg: cfg, units: cfg.Units, system: system, devs: map[string]*device{}, jobs: map[string]*prepJob{},
-		lastUse: map[string]time.Time{}, closed: make(chan struct{}), unitPre: unitPrefix + hex.EncodeToString(sum[:3]) + "-"}
+		lastUse: map[string]time.Time{}, closed: make(chan struct{}), rotEvery: rotationEvery, unitPre: unitPrefix + hex.EncodeToString(sum[:3]) + "-"}
 	return m, nil
 }
 

@@ -716,8 +716,8 @@ func (m *Manager) Screen(ctx context.Context, thread string, w io.Writer, flush 
 	}
 }
 
-// rotationEvery: how often a watched device's rotation is asked for.
-var rotationEvery = 2 * time.Second
+// rotationEvery: how often a watched device's rotation is asked for (Manager.rotEvery).
+const rotationEvery = 2 * time.Second
 
 // watchStarted counts a stream of a chat's screen; the first starts its rotation poll.
 func (m *Manager) watchStarted(thread string) {
@@ -754,18 +754,19 @@ func (m *Manager) watchEnded(thread string) {
 	}
 }
 
-// pollRotation asks the chat's adb for its device's rotation every rotationEvery and tells
+// pollRotation asks the chat's adb for its device's rotation every m.rotEvery and tells
 // the launcher when it changed. Its answer is the chat's (untrusted): only 0..3 counts, and a
 // failed or slow question keeps the last good value. The frames never wait for it (the
 // launcher's capture runs on its own). The question goes through the device's adb relay, so
 // the launcher is told what the last adb use was before it: watching isn't the chat's use.
 func (m *Manager) pollRotation(ctx context.Context, thread string, done chan struct{}) {
 	defer close(done)
+	every := m.rotEvery
 	sent := -1
 	for {
 		before, berr := m.launcherStatus(ctx, thread)
 		since := time.Now().UnixMilli()
-		qctx, cancel := context.WithTimeout(ctx, rotationEvery*3/4)
+		qctx, cancel := context.WithTimeout(ctx, every*3/4)
 		r, err := m.cfg.Rotation(qctx, thread)
 		cancel()
 		if ctx.Err() != nil {
@@ -792,7 +793,7 @@ func (m *Manager) pollRotation(ctx context.Context, thread string, done chan str
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(rotationEvery):
+		case <-time.After(every):
 		}
 	}
 }

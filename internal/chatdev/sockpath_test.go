@@ -56,3 +56,33 @@ func TestLongSocketPath(t *testing.T) {
 		done()
 	}
 }
+
+// A socket left by a killed process is made anew; a file that isn't a socket is kept.
+func TestListenOverStaleSocket(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), strings.Repeat("deep-folder/", 10))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "adb.sock")
+	old, err := listenUnix(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.(*unixListener).Listener.Close() // (closed without its removal: as a kill leaves it)
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("no stale socket to test with: %v", err)
+	}
+	ln, err := listenUnix(path)
+	if err != nil {
+		t.Fatalf("over a stale socket: %v", err)
+	}
+	ln.Close()
+	plain := filepath.Join(dir, "plain")
+	_ = os.WriteFile(plain, []byte("x"), 0o600)
+	if _, err := listenUnix(plain); err == nil {
+		t.Fatal("bound over a plain file")
+	}
+	if b, _ := os.ReadFile(plain); string(b) != "x" {
+		t.Fatal("a plain file was removed")
+	}
+}

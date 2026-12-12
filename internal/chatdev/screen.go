@@ -282,6 +282,16 @@ func (h *screenHub) watch(ctx context.Context, w io.Writer, flush func()) error 
 				return err
 			}
 		case f := <-v.slot:
+			for pending := true; pending; { // (a frame's meta goes first: a turned frame after its new size)
+				select {
+				case m := <-v.meta:
+					if err := write(m); err != nil {
+						return err
+					}
+				default:
+					pending = false
+				}
+			}
 			if err := write(f); err != nil {
 				return err
 			}

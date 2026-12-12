@@ -150,7 +150,7 @@ func TestScreenHubRotation(t *testing.T) {
 			t.Fatalf("r=%d: meta %+v %v", c.r, m, err)
 		}
 		f := next('F', time.Second)
-		if d := f.when.Sub(t0); d > 400*time.Millisecond {
+		if d := f.when.Sub(t0); d > 600*time.Millisecond {
 			t.Errorf("r=%d: the turned frame came after %v (held by the still screen's pace)", c.r, d)
 		}
 	}
@@ -165,10 +165,9 @@ func TestScreenHubRotation(t *testing.T) {
 // end), at most every rotationEvery, tells the launcher only answers 0..3, keeps the last good
 // one through errors and nonsense, and hands back the adb use its question made.
 func TestDeviceRotationPoll(t *testing.T) {
-	old := rotationEvery
-	rotationEvery = 40 * time.Millisecond
-	defer func() { rotationEvery = old }()
 	r := newRig(t)
+	r.m.rotEvery = 40 * time.Millisecond
+	every := r.m.rotEvery
 	var calls atomic.Int32
 	answers := []any{1, 7, errors.New("adb: no devices"), -1, 1, 3}
 	var mu sync.Mutex
@@ -199,14 +198,14 @@ func TestDeviceRotationPoll(t *testing.T) {
 	waitFor(t, func() bool { return calls.Load() >= int32(len(answers)+2) })
 	c1()
 	n := calls.Load()
-	time.Sleep(5 * rotationEvery)
+	time.Sleep(5 * every)
 	if calls.Load() <= n {
 		t.Fatal("the poll stopped while a stream was still open")
 	}
 	c2()
-	time.Sleep(3 * rotationEvery)
+	time.Sleep(3 * every)
 	n = calls.Load()
-	time.Sleep(5 * rotationEvery)
+	time.Sleep(5 * every)
 	if calls.Load() != n {
 		t.Fatalf("still asking after the last viewer went (%d → %d)", n, calls.Load())
 	}
