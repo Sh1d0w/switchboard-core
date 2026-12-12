@@ -35,6 +35,9 @@ func listenUnix(path string) (net.Listener, error) {
 		return nil, err
 	}
 	defer done()
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {
+		_ = os.Remove(path) // (a socket left by a process that was killed)
+	}
 	ln, err := net.Listen("unix", p)
 	if err != nil {
 		return nil, err

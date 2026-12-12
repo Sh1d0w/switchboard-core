@@ -44,6 +44,7 @@ type fakeLauncher struct {
 	st        launchState
 	lastADB   time.Time
 	done      chan struct{}
+	ended     sync.Once
 }
 
 // NewFakeUnits makes the fake.
@@ -183,19 +184,27 @@ func (f *FakeUnits) Start(ctx context.Context, name string, s UnitSpec) error {
 func (f *FakeUnits) end(name string, st launchState) {
 	f.mu.Lock()
 	l := f.units[name]
-	delete(f.units, name)
 	f.mu.Unlock()
 	if l == nil {
 		return
 	}
-	close(l.done)
-	for _, ln := range l.lns {
-		ln.Close()
-	}
-	b, _ := json.Marshal(st)
-	_ = os.WriteFile(filepath.Join(l.run, stateFile), b, 0o600)
-	_ = os.Remove(filepath.Join(l.run, ctlSock))
-	_ = os.Remove(filepath.Join(l.run, adbSock))
+	// (as a real unit: inactive only once its launcher is gone, sockets and all, so a start
+	// right after never meets the last one's leftovers)
+	l.ended.Do(func() {
+		close(l.done)
+		for _, ln := range l.lns {
+			ln.Close()
+		}
+		b, _ := json.Marshal(st)
+		_ = os.WriteFile(filepath.Join(l.run, stateFile), b, 0o600)
+		_ = os.Remove(filepath.Join(l.run, ctlSock))
+		_ = os.Remove(filepath.Join(l.run, adbSock))
+		f.mu.Lock()
+		if f.units[name] == l {
+			delete(f.units, name)
+		}
+		f.mu.Unlock()
+	})
 }
 
 // TickForTests runs the manager's periodic check once (what Run does every 15 s).
