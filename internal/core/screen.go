@@ -118,7 +118,11 @@ func (e *Engine) WatchScreen(ctx context.Context, thread string, w ScreenFlusher
 	case <-ctx.Done():
 		return nil
 	}
-	defer close(up.done)
+	var once sync.Once
+	finish := func() { once.Do(func() { close(up.done) }) } // (the machine's POST ends: its body with it)
+	defer finish()
+	stop := context.AfterFunc(ctx, finish) // (a viewer that goes ends the upload at once, not at the next record)
+	defer stop()
 	started()
 	return copyRecords(ctx, up.body, w)
 }

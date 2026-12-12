@@ -119,6 +119,8 @@ type device struct {
 	cgroup            string
 	boot              chan struct{} // closed when a start in progress ends
 	bootErr           error
+	cancelBoot        context.CancelFunc // cancels the start in progress
+	stopBy            string             // who stopped it while it started
 	conns             int
 }
 
@@ -257,7 +259,10 @@ func (m *Manager) adopt(ctx context.Context) {
 		d.project, d.api, d.profile, d.base, d.started, d.used = s.Project, s.API, s.Profile, s.Base, s.Started, time.Now()
 		d.state = Running
 		m.mu.Unlock()
-		d.cgroup = m.units.Cgroup(ctx, n)
+		cg := m.units.Cgroup(ctx, n)
+		m.mu.Lock()
+		d.cgroup = cg
+		m.mu.Unlock()
 		if err := m.serveEgress(d); err != nil {
 			log.Printf("android devices: %s: its network: %v", t, err)
 		}

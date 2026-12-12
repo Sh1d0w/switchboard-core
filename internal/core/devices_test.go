@@ -37,6 +37,9 @@ func fakeDevs(t *testing.T, e *Engine) *chatdev.FakeUnits {
 		t.Fatal(err)
 	}
 	e.devs = m
+	if err := e.AcceptAndroidLicense(); err != nil {
+		t.Fatal(err)
+	}
 	return f
 }
 
@@ -368,4 +371,85 @@ func TestScreenHeaders(t *testing.T) {
 		t.Fatalf("%v", rec.Header())
 	}
 	_ = http.StatusOK
+}
+
+// Nothing of Android is downloaded or started before the licence is accepted.
+func TestDeviceLicenseGate(t *testing.T) {
+	e := newTestEngine(t)
+	fakeDevs(t, e)
+	_ = e.st.SetSetting(androidLicenseKey, "")
+	th := devChat(t, e)
+	if _, err := devTool(t, e, th, "device_start", `{}`); err == nil || !strings.Contains(err.Error(), "Settings → Docker & devices") {
+		t.Fatalf("start without the licence: %v", err)
+	}
+	if _, err := e.SetupAheadAndroid(nil, []int{chatdev.Pins().DefaultAPI}); !errors.Is(err, ErrAndroidLicense) || !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("set up without the licence: %v", err)
+	}
+	if _, err := e.PrepareProject(th.ProjectID, KindAndroid, nil); !errors.Is(err, ErrAndroidLicense) {
+		t.Fatalf("prepare without the licence: %v", err)
+	}
+	if setup := e.androidSetup(); setup["license_accepted"] != false || setup["license"] == nil {
+		t.Fatalf("setup card: %v", setup)
+	}
+	if err := e.AcceptAndroidLicense(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devTool(t, e, th, "device_start", `{}`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A machine's report: the viewer count is this server's, the strings clipped.
+func TestDeviceReportViewers(t *testing.T) {
+	e := newTestEngine(t)
+	m, _, _ := e.st.CreateMachine("m1", nil, 2)
+	p := &store.Project{Name: "rp", Android: "on"}
+	_ = e.st.CreateProject(p)
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", MachineID: m.ID}
+	_ = e.st.CreateThread(th)
+	v, _ := e.screenViewers.LoadOrStore(th.ID, &viewerCount{})
+	v.(*viewerCount).n.Store(2)
+	e.machineResourceReport(m, MachineResourceReport{Full: true, Resources: []Resource{{ID: ResourceID(th.ID, KindAndroid), Kind: KindAndroid,
+		ThreadID: th.ID, State: ResRunning, Detail: &DockerDetail{Tier: "x"}, Device: &DeviceDetail{API: 35, Viewers: 0, Name: strings.Repeat("n", 500)}}}})
+	r, ok := oneRes(t, e, th.ID)
+	if !ok || r.Device == nil || r.Device.Viewers != 2 || len(r.Device.Name) > 45 || r.Detail != nil {
+		t.Fatalf("%+v %+v", r, r.Device)
+	}
+}
+
+// A viewer that goes ends the machine's upload at once.
+func TestScreenUploadEndsWithViewer(t *testing.T) {
+	e := newTestEngine(t)
+	m, _, _ := e.st.CreateMachine("m1", nil, 2)
+	p := &store.Project{Name: "rp", Android: "on"}
+	_ = e.st.CreateProject(p)
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", MachineID: m.ID}
+	_ = e.st.CreateThread(th)
+	e.machineResourceReport(m, MachineResourceReport{Full: true, Resources: []Resource{{ID: ResourceID(th.ID, KindAndroid), Kind: KindAndroid,
+		ThreadID: th.ID, State: ResRunning, Device: &DeviceDetail{API: 35}}}})
+	c := e.conn(m.ID)
+	c.mu.Lock()
+	c.lastPoll = time.Now().Add(time.Hour)
+	c.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { _ = e.WatchScreen(ctx, th.ID, &flushBuf{}, func() {}) }()
+	var sid string
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && sid == ""; time.Sleep(10 * time.Millisecond) {
+		e.screens.mu.Lock()
+		for id := range e.screens.m {
+			sid = id
+		}
+		e.screens.mu.Unlock()
+	}
+	pr, pw := io.Pipe() // (a machine that sends nothing more)
+	defer pw.Close()
+	done := make(chan error, 1)
+	go func() { done <- e.ScreenUpload(context.Background(), m, th.ID, sid, pr) }()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the upload outlived its viewer")
+	}
 }

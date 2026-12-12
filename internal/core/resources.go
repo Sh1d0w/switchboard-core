@@ -1153,6 +1153,16 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 		if !tidyResource(&r) {
 			continue
 		}
+		if r.Kind == KindAndroid {
+			r.Detail = nil
+			if r.Device != nil { // (who watches is known here, not there)
+				d := *r.Device
+				d.Name, d.Profile, d.Serial, d.Viewers = clip(d.Name, 40), clip(d.Profile, 20), clip(d.Serial, 40), e.viewers(r.ThreadID)
+				r.Device = &d
+			}
+		} else {
+			r.Device = nil
+		}
 		r.MachineID, r.Machine, r.ProjectID = m.ID, m.Name, t.ProjectID
 		known[r.ID] = true
 		e.res.mu.Lock()
@@ -1183,6 +1193,14 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 		}
 	}
 	rep.Shared = tidyShared(rep.Shared, m)
+	for i := range rep.Shared { // (the android kinds' fields)
+		if len(rep.Shared[i].Profiles) > 8 {
+			rep.Shared[i].Profiles = rep.Shared[i].Profiles[:8]
+		}
+		for j, p := range rep.Shared[i].Profiles {
+			rep.Shared[i].Profiles[j] = clip(p, 20)
+		}
+	}
 	for _, s := range rep.Shared {
 		if s.Kind == "docker-image" && s.State == "ready" { // (prepared: its failures in a row start over)
 			e.prepFails.Delete("resfail:" + m.ID)
