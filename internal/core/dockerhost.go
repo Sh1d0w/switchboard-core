@@ -208,9 +208,9 @@ const DockerDocs = "https://github.com/Sh1d0w/switchboard-core/blob/main/docs/si
 // (`swbctl docker-config update`), for exe (this swbctl).
 func dockerFixCommand(exe string) string { return "sudo " + exe + " docker-config update" }
 
-// fixCommandRe is what a machine may report as a notice's command: that command, for some
+// noticeCommandRe is what a machine may report as a notice's command: that command, for some
 // swbctl of its own (a path of plain characters), nothing else to copy.
-var fixCommandRe = regexp.MustCompile(`^sudo /[A-Za-z0-9._/+-]{1,200} docker-config update$`)
+var noticeCommandRe = regexp.MustCompile(`^sudo /[A-Za-z0-9._/+-]{1,200} docker-config update$`)
 
 // dockerNotices is what the machines list says about a computer's Docker: each one something
 // Set up again (or the command, run on that computer) fixes. exe: this swbctl.
@@ -257,7 +257,7 @@ func tidyDockerHost(h *DockerHost) *DockerHost {
 	for i := range h.Notices {
 		n := &h.Notices[i]
 		n.Text = clip(n.Text, 400)
-		if !fixCommandRe.MatchString(n.Command) { // (the apps offer it to copy: only the one command)
+		if !noticeCommandRe.MatchString(n.Command) { // (the apps offer it to copy: only the one command)
 			n.Command = ""
 		}
 		if n.Docs != DockerDocs {
