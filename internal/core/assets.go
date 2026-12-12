@@ -19,7 +19,10 @@ import (
 // out at start, so a machine needs nothing but the binary.
 
 // ProtocolVersion changes when the control plane and machines stop understanding each other.
-const ProtocolVersion = 3 // 2: images come from the control plane's registry; 3: consult agents (consult_config)
+// 2: images come from the control plane's registry; 3: consult agents (consult_config);
+// 4: machines build their projects' images (the "build" command, a start's image mark and
+// answer; only the base image comes from the registry)
+const ProtocolVersion = 4
 
 // Version identifies this build's runner, base image and protocol: a machine and its control
 // plane must match. RunnerVersion identifies this build's runner alone. Chat containers are
