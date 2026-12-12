@@ -270,7 +270,7 @@ func (l *launcher) serveADB(ln net.Listener) {
 			l.adb.touch(time.Now().UnixMilli())
 			touch := func(n int) {
 				if n > 0 {
-					l.adb.touch(time.Now().UnixMilli())
+					l.adb.used(time.Now().UnixMilli(), n)
 				}
 			}
 			done := make(chan struct{})

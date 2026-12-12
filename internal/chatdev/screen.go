@@ -175,24 +175,41 @@ func rotateFrame(f frame, r int) frame {
 // adbUse is a device's last adb use (unix ms), less the manager's own rotation questions:
 // they go through the device's adb relay like the chat's adb, but watching isn't the chat's
 // use (the quiet rule). The manager says when a question starts (begin) and ends (end);
-// meanwhile the use reported is the one from before it, and at its end any use since its
-// start is taken back. A chat's own use in that moment (under a second) is lost with it. A
-// question not ended within askFor counts as over.
+// meanwhile the use reported is the one from before it, and at its end the use since its
+// start is taken back when it was no more than a question's own (questionBytes each way
+// together: the question is one short shell command and its one line). More than that was the
+// chat's (an install, a test run's output, logcat: a question that meets them takes seconds
+// and they'd be lost with it, question after question) and stays. A chat's own small use in
+// that moment (a tap) is lost with the question. A question not ended within askFor counts as
+// over.
 type adbUse struct {
 	last      atomic.Int64
+	moved     atomic.Int64 // bytes relayed since the question began
 	mu        sync.Mutex
 	askAt     int64 // ms; 0: no question
 	askBefore int64
 }
 
-const askFor = 10 * time.Second
+const (
+	askFor = 10 * time.Second
+	// questionBytes: measured, a question moves under 1 KB (about 3 KB when it starts the
+	// chat's adb server, with the device's banner)
+	questionBytes = 8 << 10
+)
 
 func (u *adbUse) touch(ms int64) { u.last.Store(ms) }
+
+// used is n bytes relayed at ms.
+func (u *adbUse) used(ms int64, n int) {
+	u.last.Store(ms)
+	u.moved.Add(int64(n))
+}
 
 func (u *adbUse) begin(now int64) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.askAt, u.askBefore = now, u.last.Load()
+	u.moved.Store(0)
 }
 
 func (u *adbUse) asking(now int64) bool {
@@ -202,7 +219,7 @@ func (u *adbUse) asking(now int64) bool {
 func (u *adbUse) end(now int64) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.asking(now) {
+	if u.asking(now) && u.moved.Load() <= questionBytes {
 		if cur := u.last.Load(); cur >= u.askAt && u.askBefore < cur {
 			u.last.CompareAndSwap(cur, u.askBefore)
 		}
@@ -214,7 +231,7 @@ func (u *adbUse) end(now int64) {
 func (u *adbUse) reported(now int64) int64 {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.asking(now) {
+	if u.asking(now) && u.moved.Load() <= questionBytes {
 		return u.askBefore
 	}
 	return u.last.Load()

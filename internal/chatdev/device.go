@@ -94,9 +94,9 @@ func (m *Manager) relayADB(d *device, c net.Conn) {
 		return
 	}
 	defer up.Close()
-	m.mu.Lock()
-	d.used = time.Now()
-	m.mu.Unlock()
+	// (the device's last use is the launcher's to say, which knows the manager's own rotation
+	// questions from the chat's use: a connection isn't stamped here, or a viewer whose first
+	// question starts the chat's adb server would count as the chat using its device)
 	done := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(up, c)

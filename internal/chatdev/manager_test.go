@@ -597,3 +597,25 @@ func TestDeviceStopWhileUnitIsMade(t *testing.T) {
 		})
 	}
 }
+
+// A device's last use is its launcher's to say (it tells the chat's adb from the manager's
+// own rotation questions, which travel the same relay): a connection through the chat's
+// socket doesn't count by itself, the launcher's word at the next look does.
+func TestDeviceUseIsTheLaunchers(t *testing.T) {
+	r := newRig(t)
+	const th = "tuse0000001"
+	sock := r.chat(th)
+	before, _ := r.m.Get(th)
+	time.Sleep(20 * time.Millisecond)
+	if out, err := ADB(sock, "hi"); err != nil || out != "adbd:hi" {
+		t.Fatalf("adb: %q %v", out, err)
+	}
+	if s, _ := r.m.Get(th); !s.LastUsed.Equal(before.LastUsed) {
+		t.Fatalf("a connection alone counted as use: %v → %v", before.LastUsed, s.LastUsed)
+	}
+	r.m.TickForTests()
+	if s, _ := r.m.Get(th); !s.LastUsed.After(before.LastUsed) {
+		t.Fatalf("the launcher's word didn't count: %v → %v", before.LastUsed, s.LastUsed)
+	}
+	_ = r.m.Forget(context.Background(), th)
+}

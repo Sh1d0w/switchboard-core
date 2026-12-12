@@ -300,4 +300,25 @@ func TestADBUseQuestion(t *testing.T) {
 	if got := u.reported(30000); got != 7100 {
 		t.Fatalf("%d", got)
 	}
+	// The chat's own adb at work while someone watches (a test run's output, an install): a
+	// question that meets it moves far more than its own few bytes, and the use stays, during
+	// the question and after it, question after question.
+	for at := int64(40000); at < 100000; at += 2000 {
+		u.begin(at)
+		u.used(at+100, 600)    // (the question's own)
+		u.used(at+900, 64<<10) // (the chat's)
+		if got := u.reported(at + 1000); got != at+900 {
+			t.Fatalf("the chat's use hidden during a question: %d, want %d", got, at+900)
+		}
+		u.end(at + 1990)
+		if got := u.reported(at + 1995); got != at+900 {
+			t.Fatalf("the chat's use taken back with a question: %d, want %d", got, at+900)
+		}
+	}
+	u.begin(200000) // (and a question alone, with the adb server's start: still not use)
+	u.used(200100, 3<<10)
+	u.end(200200)
+	if got := u.reported(200300); got != 98900 {
+		t.Fatalf("a question's own bytes counted as use: %d", got)
+	}
 }
