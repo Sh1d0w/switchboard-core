@@ -344,9 +344,23 @@ func (m *Manager) vmLocked(t string) *vm {
 // Attach serves docker.sock in a chat's socket folder (sockDir, which its container mounts
 // at /sb/sock): its first Docker call starts the chat's VM. work is the chat's workspace
 // (shared with the VM at the same path the chat sees it: /work), owner who the chat runs as.
+// ErrRootChat: a chat that runs as root gets no Docker VM (Attach).
+var ErrRootChat = errors.New("the chat runs as root: no Docker for it")
+
+// runningAsRoot: this program runs as root (tests pretend).
+var runningAsRoot = func() bool { return os.Geteuid() == 0 }
+
 func (m *Manager) Attach(thread, project, sockDir, work string, owner Owner) error {
 	if !validThread(thread) {
 		return errors.New("bad chat id")
+	}
+	if runningAsRoot() && owner.UID == 0 {
+		// a chat that still runs as root (its project's older chats do: the hand-over to the
+		// chats' user waits for them): its /work is root's, which a VM never gets to write as
+		if m.cfg.Note != nil {
+			m.cfg.Note(thread, "This chat runs as root because its project's older chats still do, so it has no Docker. Chats of the project started once those stop have it.")
+		}
+		return ErrRootChat
 	}
 	path := filepath.Join(sockDir, "docker.sock")
 	_ = os.Remove(path)

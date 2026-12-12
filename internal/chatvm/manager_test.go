@@ -379,3 +379,25 @@ func TestReleaseKeepsVM(t *testing.T) {
 		t.Fatalf("after re-attach: %d, starts %v", code, r.f.Started)
 	}
 }
+
+// A chat that still runs as root (its project not handed over yet) gets no Docker: its /work
+// is root's. The chat is told why.
+func TestAttachRootChat(t *testing.T) {
+	r := newRig(t, time.Hour)
+	t.Cleanup(chatvm.PretendRootForTests())
+	sock := filepath.Join(r.dir, "sock", "t1")
+	if err := os.MkdirAll(sock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.m.Attach("t1", "p1", sock, filepath.Join(r.dir, "work"), chatvm.Owner{}); !errors.Is(err, chatvm.ErrRootChat) {
+		t.Fatalf("attach: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sock, "docker.sock")); err == nil {
+		t.Fatal("a socket for a root chat")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.notes) != 1 || !strings.Contains(r.notes[0], "runs as root") {
+		t.Fatalf("notes: %q", r.notes)
+	}
+}
