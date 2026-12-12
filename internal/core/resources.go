@@ -337,6 +337,9 @@ func (e *Engine) resourceChanged(machineID string, r Resource) {
 	if !had || prev.State != r.State {
 		e.resourceStateChanged(machineID, prev, r, had)
 		e.summaryChanged(r.ThreadID)
+		if r.Kind == KindAndroid && had && prev.State == ResRunning {
+			e.deviceStoppedNoteDrop(r.ThreadID) // (a reminder that it runs, not read yet: no longer true)
+		}
 	}
 }
 
@@ -1003,16 +1006,22 @@ type ResourceSettings struct {
 	DockerKeep bool `json:"docker_keep"`
 	// AndroidKeep: the Android API levels kept ready on every machine that can run devices
 	AndroidKeep []int `json:"android_keep"`
+	// AndroidIdleQuietMin: a device stops after this long without adb use while its chat
+	// isn't working (0: only the 20-minute rule)
+	AndroidIdleQuietMin int `json:"android_idle_quiet_min"`
 }
 
 func (e *Engine) ResourceSettings() ResourceSettings {
-	return ResourceSettings{DockerKeep: e.st.Setting(dockerKeepKey) == "1", AndroidKeep: nonNilInts(e.androidKeep())}
+	return ResourceSettings{DockerKeep: e.st.Setting(dockerKeepKey) == "1", AndroidKeep: nonNilInts(e.androidKeep()), AndroidIdleQuietMin: e.androidQuietMin()}
 }
 
 func (e *Engine) SetResourceSettings(s ResourceSettings) error {
 	v := ""
 	if s.DockerKeep {
 		v = "1"
+	}
+	if err := e.setAndroidQuietMin(s.AndroidIdleQuietMin); err != nil {
+		return err
 	}
 	if err := e.setAndroidKeep(s.AndroidKeep); err != nil {
 		return err

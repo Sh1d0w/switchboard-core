@@ -138,7 +138,9 @@ func (e *Engine) deviceNote(thread, text string) {
 // RunDevices runs this server's devices, and every 10 minutes the sweep of those of chats
 // that are gone and the tidy. It returns when ctx ends.
 func (e *Engine) RunDevices(ctx context.Context) {
+	go e.runQuietIdle(ctx) // (every machine's devices: devicequiet.go)
 	if e.devs == nil {
+		<-ctx.Done()
 		return
 	}
 	go e.devs.Run(ctx)
@@ -255,13 +257,13 @@ func (e *Engine) SetAndroidLimit(machineID string, n int) error {
 var deviceTools = []ToolDef{
 	{"device_start", "Start your Android emulator (or answer at once when it runs) and wait until it has booted; then use plain adb from your shell: it shows as emulator-5554 in `adb devices` (no adb connect). " +
 		"Load the skill \"android-device\" first (switchboard_skill android-device): it has the recipes. The device runs beside your container, on your machine, and reaches the network only as you do. " +
-		"Its apps and data are kept when it stops (fresh: start from a clean device again). It stops after 20 minutes without adb use, or with your chat.",
+		"Its apps and data are kept when it stops (fresh: start from a clean device again). Stop it with switchboard_device_stop as soon as you're done testing, and before you report or hand over: it holds up to 8 GB of the machine's memory.",
 		obj(map[string]any{
 			"api":     map[string]any{"type": "integer", "description": "Optional: the Android API level (the project's by default; offered: " + apiList() + ")"},
 			"profile": map[string]any{"type": "string", "enum": []string{"phone", "phone_hd", "tablet"}, "description": "Optional: the device's shape (the project's by default): phone 720x1600, phone_hd 1080x2400, tablet 1200x1920"},
 			"fresh":   map[string]any{"type": "boolean", "description": "Optional: start from a clean device: your apps and data on it go"}})},
 	{"device_status", "Your Android emulator's state (running, stopped, preparing…), what stops it, and what this machine has ready.", obj(map[string]any{})},
-	{"device_stop", "Stop your Android emulator (its apps and data are kept; wipe: freed). Stop it when you're done with it.",
+	{"device_stop", "Stop your Android emulator. Call it as soon as you're done testing on the device, and before you report, hand over or finish your work: don't leave it running for the idle rule (it holds up to 8 GB of the machine's memory). Its apps and data are kept for the next start (wipe: freed too).",
 		obj(map[string]any{"wipe": map[string]any{"type": "boolean", "description": "Optional: also free its disk (its apps and data)"}})},
 }
 
@@ -285,6 +287,8 @@ type DeviceRequest struct {
 	Fresh     bool   `json:"fresh,omitempty"`
 	Wipe      bool   `json:"wipe,omitempty"`
 	Limit     int    `json:"limit,omitempty"`
+	// QuietMin: the quiet rule's minutes, for the answer's words (devicequiet.go)
+	QuietMin int `json:"quiet_min,omitempty"`
 	// Holders names the chats a refusal at the limit names (their titles)
 	Holders map[string]string `json:"holders,omitempty"`
 }
@@ -340,13 +344,13 @@ func RunDeviceRequest(ctx context.Context, m *chatdev.Manager, req DeviceRequest
 			}
 			return DeviceAnswer{State: "failed", Error: err.Error()}
 		}
-		return deviceAnswer(s, m)
+		return deviceAnswer(s, m, req.QuietMin)
 	case "status":
 		s, ok := m.Get(req.ThreadID)
 		if !ok {
 			s = chatdev.Status{State: "stopped"}
 		}
-		a := deviceAnswer(s, m)
+		a := deviceAnswer(s, m, req.QuietMin)
 		for _, im := range chatdev.Pins().Images {
 			for _, p := range chatdev.Profiles {
 				if r := m.Ready(im.API, p.ID); r || (p.ID == chatdev.DefaultProfile) {
@@ -378,14 +382,17 @@ func progressText(text string, done, total int64, unit string) string {
 	return text
 }
 
-func deviceAnswer(s chatdev.Status, m *chatdev.Manager) DeviceAnswer {
+func deviceAnswer(s chatdev.Status, m *chatdev.Manager, quietMin int) DeviceAnswer {
 	a := DeviceAnswer{State: s.State, Reason: s.Reason, API: s.API, Profile: s.Profile}
 	if s.State == chatdev.Running {
 		a.Serial, a.Width, a.Height, a.Density = chatdev.Serial, s.Width, s.Height, s.Density
 		a.BootS = float64(s.BootMs/100) / 10
 		a.Uptime = time.Since(s.StartedAt).Round(time.Second).String()
 		a.Stops = fmt.Sprintf("after %d min without adb use, or with your chat", int(m.IdleAfter().Minutes()))
-		a.Note = "Use adb from your shell (adb devices shows emulator-5554)."
+		if quietMin > 0 {
+			a.Stops = fmt.Sprintf("after %d min without adb use during your turn (%d min while you aren't working), or with your chat", int(m.IdleAfter().Minutes()), quietMin)
+		}
+		a.Note = "Use adb from your shell (adb devices shows emulator-5554). Stop it with switchboard_device_stop as soon as you're done testing."
 	}
 	if s.State == chatdev.Failed {
 		a.Note = "It failed by itself (reason). Start it again with switchboard_device_start: its apps and data are kept."
@@ -409,7 +416,7 @@ func (e *Engine) deviceTool(ctx context.Context, rt *threadRT, t *store.Thread, 
 	if err != nil {
 		return "", err
 	}
-	req := DeviceRequest{ThreadID: t.ID, ProjectID: t.ProjectID, Action: strings.TrimPrefix(name, "device_"),
+	req := DeviceRequest{ThreadID: t.ID, ProjectID: t.ProjectID, Action: strings.TrimPrefix(name, "device_"), QuietMin: e.androidQuietMin(),
 		API: cmp.Or(args.API, p.AndroidAPI), Profile: cmp.Or(args.Profile, p.AndroidProfile), Fresh: args.Fresh, Wipe: args.Wipe}
 	machine := store.LocalMachine
 	if rt != nil && rt.machine != "" {
@@ -496,7 +503,7 @@ func (e *Engine) androidPreamble(p *store.Project, t *store.Thread) string {
 		return ""
 	}
 	return "- Android: an Android emulator is available to you: switchboard_device_start, then `adb` from your shell (see the android-device skill). " +
-		"It reaches the network only as you do; stop it (switchboard_device_stop) when you're done.\n"
+		"It reaches the network only as you do. Stop it (switchboard_device_stop) as soon as you're done testing on it: it holds up to 8 GB of the machine's memory.\n"
 }
 
 // AndroidSwitched follows a project's Android devices switch. Off: its chats' sockets go and

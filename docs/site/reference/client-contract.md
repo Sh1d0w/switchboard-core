@@ -1763,7 +1763,7 @@ A chat's **Android device** is a resource of kind `android`: an Android emulator
 
 - `detail` (kind `android`): `{api, name, profile, width, height, density, serial, boot_ms?, viewers}`: the Android API level and its name ("Android 15"), the shape (`phone` 720×1600, `phone_hd` 1080×2400, `tablet` 1200×1920), the screen in pixels and dpi, `serial` (`emulator-5554`), the last boot's time and how many watch its screen now.
 - `progress.step` while `preparing`: `emulator` (downloading adb and the emulator), `image` (the system image), `base` (the version's fresh device, booted once); `steps` lists them in order.
-- `stops.rule` `idle`: after `after_s` seconds without adb use (20 minutes), or with its chat.
+- `stops.rule` `idle`: after `after_s` seconds without adb use (20 minutes during a turn), or with its chat; while the chat isn't working, after `android_idle_quiet_min` minutes (`by` `idle`, the reason says so).
 - `by` `idle`: no adb use for 20 minutes; `error` with `reason` such as "the emulator ran out of the device's 8 GB of memory" (it is not started again on its own: the agent starts it).
 - `disk.shared_id`: `android-<api>`.
 
@@ -1781,7 +1781,7 @@ A chat's **Android device** is a resource of kind `android`: an Android emulator
 | `POST /projects/{id}/resources/android/prepare` (`{machines?}`) | Prepare now: the project's version and shape on its machines that can run devices |
 | `GET /resources/setup` | `android`: `{keep, versions, machines, license, license_accepted, profiles}`; `versions` `[{api, name, download, default?}]`; `machines` `[{machine_id, machine, online, capability, bytes, items, versions}]`, `versions` per API level `ready`, `preparing`, `failed`, `missing` or `cant` |
 | `POST /resources/setup` (`{kind: "android", accept_license?, apis?, machines?}`) | Set up these versions (default: the kept ones) on every machine that can |
-| `GET`/`PUT /settings/resources` | `android_keep`: the API levels kept ready on every machine (a machine that says hello sets them up) |
+| `GET`/`PUT /settings/resources` | `android_keep`: the API levels kept ready on every machine (a machine that says hello sets them up); `android_idle_quiet_min` (0 to 120, default 5; 0: off): a device stops after this long without adb use while its chat isn't working |
 | `DELETE /machines/{id}/resources/shared/android-<api>` | Remove a version from a machine (`409` while a device of it runs; stopped devices on it are freed); `android-emulator` removes every version |
 | `PUT /machines/{id}/resources/android-limit` `{limit}` | The machine's **Android devices at once** (0 to 64; 0: no limit). A start past it is refused to the agent with the chats holding them; three in an hour make a notice (cause `limit`) |
 

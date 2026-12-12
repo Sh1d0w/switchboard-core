@@ -21,7 +21,7 @@ of kind `android` beside its container. How to use it: [Android devices for agen
   continuous heavy use (instrumentation tests and random UI input without pause) the
   emulator's own host-side memory grows by 30 to 40 MB a minute, with or without anyone
   watching the screen (measured with no screen client at all); ordinary sessions end by the
-  20-minute idle rule long before the cap. Past 8 GB the kernel ends the emulator (the unit's
+  idle rules (5 minutes while the chat isn't working, 20 during a turn) long before the cap. Past 8 GB the kernel ends the emulator (the unit's
   `OOMPolicy=continue` keeps the launcher, which reports why): the device is `failed` with
   "the emulator ran out of the device's 8 GB of memory", keeps its apps and data, and the
   agent is told it can start it again (a cold boot, about 20 seconds).
@@ -67,9 +67,22 @@ Three mechanisms, so one failing leaves nothing behind:
    the how-to).
 2. **Self-stop**: the launcher stops the device by its own clock: 20 minutes without adb
    use, or 2 hours with nobody asking for its state (a machine agent that never came back).
+   While the chat isn't working (no turn under way) the control plane stops it sooner: 5
+   minutes without adb use, counted from the later of the last use and the turn's end (the
+   setting `android_idle_quiet_min`; 0: only the 20-minute rule). The user's Stop of the chat,
+   done, archive and delete stop it at once.
 3. **Sweep**: every 10 minutes with the server's list of chats, devices of chats that are
    gone are stopped and their folders removed, and stray units stopped. A restarted machine
    agent adopts the devices still running.
+
+## Agents stop it
+
+Each device holds up to 8 GB of its machine's memory, so agents are asked to stop it as soon
+as they're done testing: `switchboard_device_stop`'s description, `switchboard_device_start`'s
+and its answer, and the `android-device` skill say so (and before a report, a handover or the
+end of the work). A turn that ends with the device still running gets one reminder with the
+next turn's context, once per start of the device. Stopping costs the agent little: the next
+start brings the device back with its apps and data in about 20 seconds.
 
 ## Pins
 

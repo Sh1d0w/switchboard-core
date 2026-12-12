@@ -137,6 +137,7 @@ func (a *Agent) androidResource(ctx context.Context, payload json.RawMessage) er
 		By       string `json:"by"`
 		API      string `json:"api"`
 		Profile  string `json:"profile"`
+		QuietMin string `json:"quiet_min"` // (a stop by idle while the chat wasn't working: its minutes)
 	}
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return err
@@ -161,11 +162,13 @@ func (a *Agent) androidResource(ctx context.Context, payload json.RawMessage) er
 	var err error
 	switch p.Action {
 	case "stop":
-		by := p.By
-		if by != chatdev.ByUser && by != chatdev.ByChat && by != chatdev.ByAgent {
+		by, why := p.By, ""
+		if n, err := strconv.Atoi(p.QuietMin); by == chatdev.ByIdle && err == nil && n >= 1 && n <= core.MaxAndroidQuietMin {
+			why = core.QuietIdleReason(n)
+		} else if by != chatdev.ByUser && by != chatdev.ByChat && by != chatdev.ByAgent {
 			by = chatdev.ByUser
 		}
-		err = a.devs.Stop(ctx, p.ThreadID, by)
+		err = a.devs.StopWhy(ctx, p.ThreadID, by, why)
 	case "detach":
 		a.devs.Detach(ctx, p.ThreadID, chatdev.ByUser)
 	case "free":
