@@ -65,6 +65,7 @@ type Agent struct {
 	gcAt    map[string]time.Time // gc and clean commands waiting: when each arrived
 	locks   sync.Map             // "chat:<id>" / "project:<id>" -> *sync.Mutex
 	cpTips  sync.Map             // project/repo -> the control plane's branch tips at the last sync
+	seeded  sync.Map             // project/repo -> the upstream tips its copy last took (sync.go seed)
 	pushed  sync.Map             // thread/repo -> the branch tip last sent to the control plane
 
 	prunedCache time.Time      // Docker's build cache was last pruned (images.go; guarded by mu)

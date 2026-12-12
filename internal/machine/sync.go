@@ -7,12 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
@@ -61,6 +66,7 @@ func (a *Agent) syncProject(ctx context.Context, pid string, repos []string) err
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	errs := make([]error, len(repos))
+	count := newSyncCount(progressOf(ctx), len(repos))
 	slots := make(chan struct{}, syncers)
 	var wg sync.WaitGroup
 	for i, repo := range repos { // (started in the project's order, syncers at a time)
@@ -74,22 +80,31 @@ func (a *Agent) syncProject(ctx context.Context, pid string, repos []string) err
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			what := repo
-			err := a.syncRepo(ctx, pid, repo, mirror, skip)
-			if err == nil {
-				what, err = repo+" upstream", a.syncUpstream(ctx, pid, repo)
+			defer count.repoDone()
+			// The upstream copy first: the copy then takes the history the two share from it,
+			// here, and the control plane sends only the rest (it came over twice before,
+			// once for each copy: gigabytes for a large repository).
+			var ue *url.Error
+			what, err := repo+" upstream", a.syncUpstream(ctx, pid, repo, count)
+			if up := err; !errors.As(up, &ue) { // (the control plane not answering: the copy would wait out the same)
+				what, err = repo, a.syncRepo(ctx, pid, repo, mirror, skip, up == nil, count)
+				if err == nil && up != nil {
+					what, err = repo+" upstream", up
+				}
 			}
 			if err == nil {
 				return
 			}
 			errs[i] = fmt.Errorf("%s: %w", what, err)
-			var ue *url.Error
 			if errors.As(err, &ue) && ctx.Err() == nil && parent.Err() == nil {
 				stop(errs[i])
 			}
 		}()
 	}
 	wg.Wait()
+	if count.received() { // (the copying is over: the rest of the workspace)
+		count.prog.report(core.PhaseWorkspace, 0, 0)
+	}
 	cause := context.Cause(ctx) // (the error that stopped the others, if one did)
 	for _, err := range errs {  // the first in the project's order, but not one stopped by another's
 		if err != nil && (parent.Err() != nil || cause == nil || !errors.Is(err, context.Canceled) && !errors.Is(err, cause)) {
@@ -105,14 +120,22 @@ func (a *Agent) syncProject(ctx context.Context, pid string, repos []string) err
 // syncers bounds a project's repositories syncing at once.
 const syncers = 4
 
-func (a *Agent) syncRepo(ctx context.Context, pid, repo, mirror string, skip []string) error {
+// syncRepo brings the copy of a repository up to the control plane's; seed: the upstream
+// copy is up to date, so the copy can take the history they share from it first.
+func (a *Agent) syncRepo(ctx context.Context, pid, repo, mirror string, skip []string, seed bool, count *syncCount) error {
 	in, err := os.MkdirTemp(a.spool(), "sync-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(in)
 	local := core.ReadRefs(filepath.Join(mirror, repo+".git"))
-	refs, def, err := a.fetchBundle(ctx, "/machine/v1/p/"+pid+"/repos/"+repo+"/bundle", local, filepath.Join(in, "x.bundle"))
+	haves := maps.Clone(local)
+	if seed {
+		for i, sha := range a.seed(ctx, pid, repo, mirror) {
+			haves["upstream/"+strconv.Itoa(i)] = sha // (only the ids are sent)
+		}
+	}
+	refs, def, err := a.fetchBundle(ctx, "/machine/v1/p/"+pid+"/repos/"+repo+"/bundle", haves, filepath.Join(in, "x.bundle"), count)
 	if err != nil {
 		return err
 	}
@@ -134,10 +157,7 @@ func (a *Agent) syncRepo(ctx context.Context, pid, repo, mirror string, skip []s
 	if !moved && (head == "" || core.ReadHead(filepath.Join(mirror, repo+".git")) == head) {
 		return nil
 	}
-	bl := a.lock("base-image") // (repositories syncing together: one pull or build of it)
-	bl.Lock()
-	image, err := a.baseImage(ctx)
-	bl.Unlock()
+	image, err := a.syncImage(ctx)
 	if err != nil {
 		return err
 	}
@@ -154,8 +174,52 @@ func (a *Agent) syncRepo(ctx context.Context, pid, repo, mirror string, skip []s
 	return err
 }
 
+// syncImage is the image the sync's git runs in (repositories syncing together: one pull or
+// build of it).
+func (a *Agent) syncImage(ctx context.Context) (string, error) {
+	bl := a.lock("base-image")
+	bl.Lock()
+	defer bl.Unlock()
+	return a.baseImage(ctx)
+}
+
+// seed gives the copy of a repository (made if new) the commits of its upstream copy, from
+// that copy on this machine: git runs in a container over both (the copy is agent-written;
+// the upstream copy, mounted read-only, is this machine's own). It returns the upstream tips
+// the copy now has, which the control plane then leaves out of the copy's bundle. None when
+// the upstream copy hasn't moved since the last seed (what's new comes in the bundle, as
+// before) or the seed failed (the bundle then carries everything).
+func (a *Agent) seed(ctx context.Context, pid, repo, mirror string) []string {
+	up := filepath.Join(a.paths("", pid).Upstream, repo+".git")
+	tips := slices.Sorted(maps.Values(core.ReadRefs(up)))
+	if len(tips) == 0 {
+		return nil
+	}
+	key, sig := pid+"/"+repo, strings.Join(tips, " ")
+	if v, ok := a.seeded.Load(key); ok && v == sig {
+		return nil
+	}
+	image, err := a.syncImage(ctx)
+	if err != nil {
+		return nil
+	}
+	out, err := core.GitContainerMounts(ctx, image, a.uid, a.gid, mirror, true, []string{up + ":/up:ro"}, core.MachineSeedScript, repo)
+	if err != nil {
+		log.Printf("project %s: %s: taking its upstream copy's history: %v", pid, repo, err)
+		return nil
+	}
+	var have []string
+	for _, sha := range strings.Fields(out) {
+		if core.ValidSHA(sha) {
+			have = append(have, sha)
+		}
+	}
+	a.seeded.Store(key, sig)
+	return have
+}
+
 // syncUpstream refreshes the host-only upstream copy.
-func (a *Agent) syncUpstream(ctx context.Context, pid, repo string) error {
+func (a *Agent) syncUpstream(ctx context.Context, pid, repo string, count *syncCount) error {
 	dir := filepath.Join(a.paths("", pid).Upstream, repo+".git")
 	tmp, err := os.MkdirTemp(a.spool(), "up-")
 	if err != nil {
@@ -163,7 +227,7 @@ func (a *Agent) syncUpstream(ctx context.Context, pid, repo string) error {
 	}
 	defer os.RemoveAll(tmp)
 	file := filepath.Join(tmp, "x.bundle")
-	refs, def, err := a.fetchBundle(ctx, "/machine/v1/p/"+pid+"/repos/"+repo+"/upstream", core.ReadRefs(dir), file)
+	refs, def, err := a.fetchBundle(ctx, "/machine/v1/p/"+pid+"/repos/"+repo+"/upstream", core.ReadRefs(dir), file, count)
 	if err != nil || len(refs) == 0 {
 		return err // or no upstream (a local-only repository)
 	}
@@ -188,7 +252,7 @@ func (a *Agent) syncUpstream(ctx context.Context, pid, repo string) error {
 
 // fetchBundle asks the control plane for what this copy (haves: its refs) lacks: the
 // branch tips (only well-formed ones are kept), the default branch, and a bundle in file.
-func (a *Agent) fetchBundle(ctx context.Context, path string, haves map[string]string, file string) (map[string]string, string, error) {
+func (a *Agent) fetchBundle(ctx context.Context, path string, haves map[string]string, file string, count *syncCount) (map[string]string, string, error) {
 	q := url.Values{}
 	seen := map[string]bool{}
 	for _, h := range haves {
@@ -225,11 +289,68 @@ func (a *Agent) fetchBundle(ctx context.Context, path string, haves map[string]s
 	if err != nil {
 		return nil, "", err
 	}
-	_, err = io.Copy(f, resp.Body)
+	_, err = io.Copy(f, countingReader{resp.Body, count})
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	return refs, resp.Header.Get("X-Sb-Default"), err
+}
+
+// syncCount follows a start's sync of the project's repositories, for its progress: the
+// repositories done and the bytes received. It shows once bytes arrive (a sync with nothing
+// to fetch is over at once: the step stays as it was). Nil-safe: only a start has one.
+type syncCount struct {
+	prog  *startProgress
+	total int
+	done  atomic.Int32
+	bytes atomic.Int64
+	last  atomic.Int64 // when the progress was last given (Unix ns)
+}
+
+func newSyncCount(p *startProgress, total int) *syncCount {
+	if p == nil {
+		return nil
+	}
+	return &syncCount{prog: p, total: total}
+}
+
+func (c *syncCount) add(n int) {
+	if c == nil || n <= 0 {
+		return
+	}
+	c.bytes.Add(int64(n))
+	now := time.Now().UnixNano()
+	if l := c.last.Load(); now-l >= int64(250*time.Millisecond) && c.last.CompareAndSwap(l, now) {
+		c.show()
+	}
+}
+
+func (c *syncCount) repoDone() {
+	if c == nil {
+		return
+	}
+	c.done.Add(1)
+	c.show()
+}
+
+func (c *syncCount) received() bool { return c != nil && c.bytes.Load() > 0 }
+
+func (c *syncCount) show() {
+	if b := c.bytes.Load(); b > 0 {
+		c.prog.reportRepos(int(c.done.Load()), c.total, b)
+	}
+}
+
+// countingReader counts what's read through it.
+type countingReader struct {
+	r io.Reader
+	c *syncCount
+}
+
+func (r countingReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	r.c.add(n)
+	return n, err
 }
 
 // pushBranch sends a chat's branch to the control plane, in each repository where it moved

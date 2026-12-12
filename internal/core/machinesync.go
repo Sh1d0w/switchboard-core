@@ -325,6 +325,22 @@ done < /in/refs
 [ ! -s /in/head ] || $G symbolic-ref HEAD "$(cat /in/head)" || true
 $G for-each-ref --format='%(refname)' refs/sb-sync | while read -r r; do $G update-ref -d "$r"; done`
 
+	// MachineSeedScript gives a machine's copy (made if new) the commits of its upstream copy
+	// (/up, read-only: the machine's own, never agent-written), through the clean repository
+	// as every fetch here, and prints the upstream tips the copy now has: the control plane
+	// leaves those out of the copy's bundle, so history the two copies share crosses the
+	// network once.
+	MachineSeedScript = `set -e
+repo="$1"
+mkdir -p /sb/repos && cd /sb/repos
+[ -d "$repo.git" ] || ` + gitSafe + ` init -q --bare "$repo.git"
+cd "$repo.git"
+G="` + gitSafe + `"
+` + gitFetch + `
+fetch /up '+refs/heads/*:refs/up/*'
+GIT_DIR=/tmp/fetch.git GIT_OBJECT_DIRECTORY="$PWD/objects" $G for-each-ref --format='%(objectname)' refs/up |
+  while read -r sha; do $G cat-file -e "$sha^{commit}" 2>/dev/null && echo "$sha" || :; done`
+
 	// MachineExportScript bundles a chat's branch for the control plane, minus the commits
 	// it has (/out/not), and prints the branch tip.
 	MachineExportScript = `set -e
@@ -399,6 +415,11 @@ func (e *Engine) importBranch(ctx context.Context, t *store.Thread, repo, tip st
 // GitContainer runs a script in a network-less container over a repositories directory
 // (mounted read-write when rw), with dir mounted at mountAt. It returns stdout.
 func GitContainer(ctx context.Context, image string, uid, gid int, reposDir string, rw bool, dir, mountAt, script string, args ...string) (string, error) {
+	return GitContainerMounts(ctx, image, uid, gid, reposDir, rw, []string{dir + ":" + mountAt}, script, args...)
+}
+
+// GitContainerMounts is GitContainer with any mounts ("host:container[:ro]").
+func GitContainerMounts(ctx context.Context, image string, uid, gid int, reposDir string, rw bool, mounts []string, script string, args ...string) (string, error) {
 	mode := ":ro"
 	if rw {
 		mode = ""
@@ -406,7 +427,10 @@ func GitContainer(ctx context.Context, image string, uid, gid int, reposDir stri
 	cmd := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", fmt.Sprintf("%d:%d", uid, gid),
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "1g",
 		"--label", "switchboard=1", "-e", "HOME=/tmp", "-e", "GIT_ALLOW_PROTOCOL=", "-e", "GIT_NO_LAZY_FETCH=1",
-		"-v", reposDir + ":/sb/repos" + mode, "-v", dir + ":" + mountAt,
-		image, "sh", "-c", script, "sh"}
+		"-v", reposDir + ":/sb/repos" + mode}
+	for _, m := range mounts {
+		cmd = append(cmd, "-v", m)
+	}
+	cmd = append(cmd, image, "sh", "-c", script, "sh")
 	return docker(ctx, append(cmd, args...)...)
 }

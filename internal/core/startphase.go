@@ -23,7 +23,8 @@ import (
 //	pulling    the machine downloads the image (done/total: its layers)
 //	building   or, on a machine with another kind of CPU (it can't run the server's images),
 //	           the machine builds the image itself, in the download's place
-//	workspace  the workspace made ready and the container started
+//	workspace  the workspace made ready and the container started (on a machine, first its
+//	           copies of the project's repositories: done/total, bytes)
 //	agent      the container is up; the agent starts in it
 const (
 	PhaseMachine   = "machine"
@@ -44,8 +45,9 @@ type StartPhase struct {
 	Remote  bool   `json:"remote"`            // on another machine (its image is sent and downloaded)
 	Machine string `json:"machine,omitempty"` // that machine's name
 	Built   bool   `json:"built,omitempty"`   // the image is being built (not only checked)
-	Done    int    `json:"done,omitempty"`    // pulling: layers downloaded
-	Total   int    `json:"total,omitempty"`   // pulling: layers in all (0: not known yet)
+	Done    int    `json:"done,omitempty"`    // pulling: layers downloaded; workspace: repositories copied to the machine
+	Total   int    `json:"total,omitempty"`   // pulling: layers in all (0: not known yet); workspace: repositories (0: none being copied)
+	Bytes   int64  `json:"bytes,omitempty"`   // workspace: bytes of the repositories received so far
 	// ImageBuilt: this start built the project's image (or waited for its build)
 	ImageBuilt bool `json:"image_built,omitempty"`
 	// Took: what each finished step took (ms), by step
@@ -123,7 +125,7 @@ func (e *Engine) moveStart(threadID, phase string, edit func(*StartPhase), fromM
 			}
 			s.Took[s.Phase] += now - s.Since
 		}
-		s.Phase, s.Since, s.Built, s.Done, s.Total = phase, now, false, 0, 0
+		s.Phase, s.Since, s.Built, s.Done, s.Total, s.Bytes = phase, now, false, 0, 0, 0
 	}
 	if edit != nil {
 		edit(s)

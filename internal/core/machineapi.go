@@ -170,6 +170,7 @@ func (e *Engine) MachineAPI() http.Handler {
 			Phase    string `json:"phase"`
 			Done     int    `json:"done"`
 			Total    int    `json:"total"`
+			Bytes    int64  `json:"bytes"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil {
 			http.Error(w, "bad progress", http.StatusBadRequest)
@@ -183,10 +184,16 @@ func (e *Engine) MachineAPI() http.Handler {
 			w.WriteHeader(http.StatusNoContent) // (not starting there: nothing to show)
 			return
 		}
-		done, total := max(0, min(req.Done, 10000)), max(0, min(req.Total, 10000))
+		done, total, bytes := max(0, min(req.Done, 10000)), max(0, min(req.Total, 10000)), max(0, req.Bytes)
 		e.moveStart(req.ThreadID, req.Phase, func(s *StartPhase) { // (late reports are dropped: moveStart)
-			if s.Phase == PhasePulling {
+			switch s.Phase {
+			case PhasePulling:
 				s.Done, s.Total = done, max(total, done)
+			case PhaseWorkspace: // (the repositories being copied there; none: the rest of the step)
+				s.Done, s.Total, s.Bytes = min(done, total), total, bytes
+				if total == 0 {
+					s.Done, s.Bytes = 0, 0
+				}
 			}
 		}, true)
 		w.WriteHeader(http.StatusNoContent)

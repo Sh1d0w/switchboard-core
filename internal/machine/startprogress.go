@@ -53,6 +53,7 @@ type progressReport struct {
 	Phase    string `json:"phase"` // "pulling" | "building" | "workspace"
 	Done     int    `json:"done,omitempty"`
 	Total    int    `json:"total,omitempty"`
+	Bytes    int64  `json:"bytes,omitempty"` // workspace: the repositories' bytes received
 }
 
 type progressKey struct{}
@@ -71,9 +72,22 @@ func (p *startProgress) report(phase string, done, total int) {
 	if p == nil {
 		return
 	}
+	p.queue(&progressReport{ThreadID: p.threadID, Phase: phase, Done: done, Total: total})
+}
+
+// reportRepos: the workspace step while the project's repositories are copied here (those
+// done of all, and the bytes received so far).
+func (p *startProgress) reportRepos(done, total int, bytes int64) {
+	if p == nil {
+		return
+	}
+	p.queue(&progressReport{ThreadID: p.threadID, Phase: core.PhaseWorkspace, Done: done, Total: total, Bytes: bytes})
+}
+
+func (p *startProgress) queue(r *progressReport) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.next = &progressReport{ThreadID: p.threadID, Phase: phase, Done: done, Total: total}
+	p.next = r
 	if !p.sending {
 		p.sending = true
 		go p.send()

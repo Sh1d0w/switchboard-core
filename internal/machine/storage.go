@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
@@ -116,12 +117,14 @@ func (a *Agent) clean(ctx context.Context, raw json.RawMessage, arrived time.Tim
 			}
 			freed += n
 		}
-		a.cpTips.Range(func(k, _ any) bool { // (its mirrors are gone: the next sync fetches all)
-			if strings.HasPrefix(k.(string), p.ID+"/") {
-				a.cpTips.Delete(k)
-			}
-			return true
-		})
+		for _, m := range []*sync.Map{&a.cpTips, &a.seeded} { // (its copies are gone: the next sync fetches all)
+			m.Range(func(k, _ any) bool {
+				if strings.HasPrefix(k.(string), p.ID+"/") {
+					m.Delete(k)
+				}
+				return true
+			})
+		}
 		return &core.CleanResult{Freed: freed, Done: "removed the project's copy and images", RemovedImages: gone}, nil
 	case "project_cache":
 		if !validID(p.ID) {
