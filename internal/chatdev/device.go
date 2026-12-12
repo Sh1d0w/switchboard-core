@@ -30,7 +30,7 @@ func (m *Manager) Attach(thread, project, sockDir string, owner Owner) error {
 	}
 	path := filepath.Join(sockDir, adbSock)
 	_ = os.Remove(path)
-	ln, err := net.Listen("unix", path)
+	ln, err := listenUnix(path)
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,9 @@ func (m *Manager) accept(d *device, ln net.Listener) {
 // launcher, which counts the bytes as use).
 func (m *Manager) relayADB(d *device, c net.Conn) {
 	defer c.Close()
-	up, err := net.DialTimeout("unix", filepath.Join(m.runDir(d.thread), adbSock), 5*time.Second)
+	dctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	up, err := dialUnix(dctx, filepath.Join(m.runDir(d.thread), adbSock))
+	cancel()
 	if err != nil {
 		return
 	}
@@ -145,7 +147,7 @@ func (m *Manager) serveEgress(d *device) error {
 	_ = os.Chmod(dir, 0o755)
 	path := filepath.Join(dir, egressSock)
 	_ = os.Remove(path)
-	ln, err := net.Listen("unix", path)
+	ln, err := listenUnix(path)
 	if err != nil {
 		return err
 	}

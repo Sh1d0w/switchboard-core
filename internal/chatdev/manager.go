@@ -303,10 +303,7 @@ func (m *Manager) adopt(ctx context.Context) {
 func (m *Manager) ctlClient(t string) *http.Client {
 	sock := filepath.Join(m.runDir(t), ctlSock)
 	return &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", sock)
-		},
+		DialContext:       func(ctx context.Context, _, _ string) (net.Conn, error) { return dialUnix(ctx, sock) },
 		DisableKeepAlives: true,
 	}}
 }

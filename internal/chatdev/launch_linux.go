@@ -217,10 +217,7 @@ func (l *launcher) listen() error {
 	var dial func(ctx context.Context) (net.Conn, error)
 	if l.spec.Net != "" {
 		egress := filepath.Join(l.spec.Net, egressSock)
-		dial = func(ctx context.Context) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", egress)
-		}
+		dial = func(ctx context.Context) (net.Conn, error) { return dialUnix(ctx, egress) }
 	}
 	r := newRelay(dial)
 	pc, err := net.ListenPacket("udp", "127.0.0.1:53")
@@ -235,13 +232,13 @@ func (l *launcher) listen() error {
 	}
 	l.lns = append(l.lns, pl)
 	go r.serveProxy(pl)
-	al, err := net.Listen("unix", filepath.Join(l.run, adbSock))
+	al, err := listenUnix(filepath.Join(l.run, adbSock))
 	if err != nil {
 		return err
 	}
 	l.lns = append(l.lns, al)
 	go l.serveADB(al)
-	cl, err := net.Listen("unix", filepath.Join(l.run, ctlSock))
+	cl, err := listenUnix(filepath.Join(l.run, ctlSock))
 	if err != nil {
 		return err
 	}

@@ -30,7 +30,9 @@ type rig struct {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	t.Cleanup(SetProbeForTests(Capability{Tier: TierDevice}))
-	r := &rig{t: t, f: NewFakeUnits(), dir: filepath.Join(t.TempDir(), "android")}
+	// (a deep data folder: every socket's path is past sun_path's 107 bytes, as in a home with a
+	// long path)
+	r := &rig{t: t, f: NewFakeUnits(), dir: filepath.Join(t.TempDir(), strings.Repeat("a-long-home/", 6), "android")}
 	if err := os.MkdirAll(r.dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
