@@ -1,0 +1,63 @@
+package chatvm_test
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+)
+
+// The chat's own Docker configuration gets the VM's settings and keeps its logins; one that
+// isn't JSON is left alone, with why.
+func TestDockerConfigMerge(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	dir := t.TempDir()
+	pub := filepath.Join(dir, "pub")
+	_ = os.MkdirAll(filepath.Join(pub, "config"), 0o755)
+	_ = os.WriteFile(filepath.Join(pub, "config", "config.json"), []byte(chatvm.ClientConfigForTests()), 0o644)
+	shim := filepath.Join(dir, "sb-docker-ready")
+	_ = os.WriteFile(shim, []byte(chatvm.ReadyShimForTests()), 0o755)
+	cfgDir := filepath.Join(dir, "home", ".docker")
+	run := func() (string, error) {
+		cmd := exec.Command(node, shim, "--config")
+		cmd.Env = append(os.Environ(), "SB_DOCKER_PUB="+pub, "DOCKER_CONFIG="+cfgDir)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	// none yet: made, private
+	if out, err := run(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if fi, err := os.Stat(filepath.Join(cfgDir, "config.json")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("made: %v %v", fi, err)
+	}
+	// a login and an old proxy: the login stays, the proxy is the VM's
+	_ = os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(`{"auths":{"ghcr.io":{"auth":"dTpw"}},"proxies":{"default":{"httpProxy":"http://x:1"}}}`), 0o600)
+	if out, err := run(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	b, _ := os.ReadFile(filepath.Join(cfgDir, "config.json"))
+	var got map[string]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"dTpw"`) || !strings.Contains(string(b), "198.18.0.1:3128") || strings.Contains(string(b), "http://x:1") || got["cliPluginsExtraDirs"] == nil {
+		t.Fatalf("merged: %s", b)
+	}
+	// not JSON: refused, left as it was
+	_ = os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte("{oops"), 0o600)
+	out, err := run()
+	if err == nil || !strings.Contains(out, "isn't readable JSON") {
+		t.Fatalf("broken file: %v %s", err, out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(cfgDir, "config.json")); string(b) != "{oops" {
+		t.Fatalf("broken file changed: %s", b)
+	}
+}

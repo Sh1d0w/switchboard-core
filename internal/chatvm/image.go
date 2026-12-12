@@ -300,8 +300,13 @@ func copyFS(src fs.FS, sub, dst string) error {
 // ready, print its steps, and go on. Node is in every chat's image (the runner's).
 const dockerShim = `#!/bin/sh
 # Docker for agents (Switchboard): the chat's Docker runs in a small VM of its own, started
-# by the first call. This runs the Docker command once it is there.
+# by the first call. This runs the Docker command once it is there, with the chat's own
+# configuration (DOCKER_CONFIG, in its home: its logins stay with it) set up for the VM.
 cli=/sb/docker/cli/docker
+cfg="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+if ! grep -qs '198.18.0.1:3128' "$cfg" || ! grep -qs '/sb/docker/cli/plugins' "$cfg"; then
+  /sb/docker/bin/sb-docker-ready --config || exit 1
+fi
 if [ ! -x "$cli" ] || [ ! -S /sb/sock/docker.sock ]; then
   /sb/docker/bin/sb-docker-ready || exit 1
 fi
@@ -315,8 +320,32 @@ exec /sb/docker/bin/docker compose "$@"
 const readyShim = `#!/usr/bin/env node
 // Asks Switchboard to get this chat's Docker ready (its first call on this machine
 // builds the VM's image: minutes, once), printing the steps; exits 0 once it is.
+// With --config: sets the VM's settings (its proxy, the plugins) in the chat's own Docker
+// configuration, keeping everything else there (its logins).
 const http = require("http");
 const fs = require("fs");
+const path = require("path");
+if (process.argv[2] === "--config") {
+  const dir = process.env.DOCKER_CONFIG || path.join(process.env.HOME || "/home/sb", ".docker");
+  const file = path.join(dir, "config.json");
+  let cfg = {};
+  try {
+    cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (e) {
+    if (e.code !== "ENOENT") {
+      console.error("Docker for agents: " + file + " isn't readable JSON (" + e.message + "): fix or remove it");
+      process.exit(1);
+    }
+  }
+  if (cfg === null || typeof cfg !== "object" || Array.isArray(cfg)) cfg = {};
+  const ours = JSON.parse(fs.readFileSync(path.join(process.env.SB_DOCKER_PUB || "/sb/docker", "config", "config.json"), "utf8"));
+  Object.assign(cfg, ours);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = file + "." + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  process.exit(0);
+}
 if (!fs.existsSync("/sb/sock/docker.sock")) {
   console.error("Docker for agents is off for this project (or this chat started before it was turned on).");
   process.exit(1);

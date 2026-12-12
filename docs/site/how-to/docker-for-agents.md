@@ -64,6 +64,10 @@ drop it at their next turn. On again: each chat gets it when its container next 
 - Ports the containers publish (`docker run -p 8080:80`, a compose file's `ports:`) reachable
   from the chat's shell at `localhost:8080`, as with Docker on one's own computer, while they
   run. A port something in the chat's container already listens on is left to it.
+- `docker login` for private registries: the login is saved in the chat's own Docker
+  configuration (`~/.docker/config.json` in its home, `DOCKER_CONFIG`), never seen by other
+  chats or projects, and deleted with the chat. Like everything in the chat's home it is
+  readable by the agent; use a token with only the access the chat needs.
 - Its images, containers, volumes and build cache on a disk of its own, kept while the chat
   lives: a stopped VM starts again with everything there.
 

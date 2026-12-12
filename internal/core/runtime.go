@@ -782,7 +782,7 @@ func containerArgs(spec *ChatSpec, paths ChatPaths, host, image string, uid, gid
 		"-v", paths.Memory + ":/sb/memory:ro"}
 	if paths.Docker != "" { // Docker for agents: the command, and the chat's Docker at /sb/sock/docker.sock (internal/chatvm)
 		args = append(args, "-v", paths.Docker+":/sb/docker:ro", "-e", "DOCKER_HOST=unix:///sb/sock/docker.sock",
-			"-e", "DOCKER_CONFIG=/sb/docker/config")
+			"-e", "DOCKER_CONFIG=/home/sb/.docker") // (the chat's own: its logins stay with it; the shim sets the VM's settings in it)
 	}
 	if paths.Skills != "" { // (the folder, not each skill: a skill added later shows up in running chats)
 		if err := os.MkdirAll(paths.Skills, 0o755); err == nil {
