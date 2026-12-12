@@ -122,6 +122,7 @@ type machineConn struct {
 	running  map[string]bool // chat containers it reported running
 	lastPoll time.Time
 	boot     string // the agent process (a new one has lost what the old one was doing)
+	leaving  bool   // that process said it's stopping (POST /machine/v1/bye): offline until a hello
 	shown    bool   // online as the apps last heard
 	outdated *MachineOutdated
 	refused  time.Time // its last refused hello (outdated expires outdatedFor after it)
@@ -219,6 +220,30 @@ func (c *machineConn) booted(boot string) {
 	c.boot = boot
 }
 
+// hello records the agent process saying hello (booted) and ends a goodbye's offline, saying
+// whether there was one.
+func (c *machineConn) hello(boot string) (wasLeaving bool) {
+	c.booted(boot)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	wasLeaving, c.leaving = c.leaving, false
+	return wasLeaving
+}
+
+// bye records the agent process saying it's stopping (a service stop or restart): offline at
+// once, not after machineOffline without a poll, so no new work is placed on it meanwhile. Only
+// the process that said hello last can say it (an old one's late goodbye can't take a new one
+// offline). It says whether the machine read online until then.
+func (c *machineConn) bye(boot string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if boot == "" || boot != c.boot || c.leaving {
+		return false
+	}
+	c.leaving, c.shown = true, false // (the apps hear it now: machinesChanged)
+	return time.Since(c.lastPoll) < machineOffline
+}
+
 // polledSince: the machine has reported in after t (so its running list includes a
 // container started before t).
 func (c *machineConn) polledSince(t time.Time) bool {
@@ -227,10 +252,20 @@ func (c *machineConn) polledSince(t time.Time) bool {
 	return c.lastPoll.After(t)
 }
 
+// online: the machine polled within machineOffline. What runs there is judged by it (a
+// restarting agent's chats keep running, and its queued commands go to the new process);
+// what may be placed there, and what the apps show, is available.
 func (c *machineConn) online() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return time.Since(c.lastPoll) < machineOffline
+}
+
+// available: online, and its agent hasn't said it's stopping.
+func (c *machineConn) available() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Since(c.lastPoll) < machineOffline && !c.leaving
 }
 
 // isRunning: the machine is online and reported the chat's container running.
@@ -416,8 +451,10 @@ func (e *Engine) Machines() ([]MachineView, error) {
 	return out, nil
 }
 
+// machineOnline: the machine can take work (placement, consults, usage, storage, its tidying):
+// it polled lately and its agent hasn't said it's stopping.
 func (e *Engine) machineOnline(id string) bool {
-	return id == store.LocalMachine || e.conn(id).online()
+	return id == store.LocalMachine || e.conn(id).available()
 }
 
 // machineLoad counts the chats live on a machine (running or starting).

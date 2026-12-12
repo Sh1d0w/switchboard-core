@@ -1392,7 +1392,7 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 		e.reapMachines()
 		e.machineConns.Range(func(_, v any) bool { // a machine went quiet: the apps show it
 			c := v.(*machineConn)
-			on := c.online()
+			on := c.available()
 			c.mu.Lock()
 			flipped := on != c.shown
 			c.shown = on

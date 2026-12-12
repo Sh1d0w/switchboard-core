@@ -20,7 +20,9 @@ A chat's workspace, its uncommitted work and the agent's session live on its hom
 so it always starts there again. It moves only when its machine is drained (**Runs chats**
 off), removed, or loses a label the project needs. It then starts on another machine from
 its branch, with a hand-off brief, and the uncommitted work stays behind. If the home
-machine is offline, the chat waits for it.
+machine is offline, the chat waits for it. A machine whose service is stopping or restarting
+reads offline from that moment (its agent says so as it goes), so a new chat is never placed
+on it then.
 
 Running chats are never moved to even out the load. Only the start of a new chat, or of
 one whose home machine is gone, is a placement.

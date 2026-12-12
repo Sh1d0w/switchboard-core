@@ -112,7 +112,9 @@ func (e *Engine) MachineAPI() http.Handler {
 		}
 		e.conn(m.ID).setOutdated(nil) // (machinesChanged below)
 		_ = e.st.MachineSeen(m.ID, req.Info)
-		e.conn(m.ID).booted(clip(req.Boot, 64))
+		if e.conn(m.ID).hello(clip(req.Boot, 64)) { // (back from a stop or restart it said: its waiting chats go on)
+			e.goBG(func() { e.wakeChatsOn(m.ID) })
+		}
 		// The agent (re)started: its chats' network policies may have changed meanwhile.
 		sent := map[string]bool{}
 		for _, id := range e.chatsOn(m.ID) {
@@ -126,6 +128,25 @@ func (e *Engine) MachineAPI() http.Handler {
 		e.machineGC(m.ID) // drop what was deleted or finished while it was away
 		e.machinesChanged()
 		writeJSON(w, 200, map[string]any{"machine_id": m.ID, "name": m.Name})
+	}))
+
+	// The agent says it's stopping (its service stopped or restarting): the machine is offline at
+	// once, so nothing new is placed there until its next hello. Its chats' containers keep
+	// running meanwhile, as far as the control plane is concerned, for machineOffline: a
+	// restart's new process reports them again (and takes the commands still queued).
+	mux.HandleFunc("POST /machine/v1/bye", auth(func(w http.ResponseWriter, r *http.Request, m *store.Machine) {
+		var req struct {
+			Boot string `json:"boot"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			http.Error(w, "bad goodbye", http.StatusBadRequest)
+			return
+		}
+		if e.conn(m.ID).bye(clip(req.Boot, 64)) {
+			log.Printf("machine %s (%s): its agent is stopping: offline until it says hello again", m.ID, m.Name)
+			e.machinesChanged()
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}))
 
 	// The machine's long poll: it reports what runs there and gets its commands.

@@ -203,7 +203,25 @@ func (a *Agent) Run(ctx context.Context) error {
 			sleep(ctx, 5*time.Second)
 		}
 	}
+	a.bye()
 	return nil
+}
+
+// bye tells the control plane this agent is stopping (its service stopped or restarting), so
+// the machine reads offline at once and no new chat is placed here meanwhile; a restart's
+// hello brings it back. Best effort: a control plane that doesn't hear it takes the machine
+// offline after a while without polls, as before.
+func (a *Agent) bye() {
+	if a.machineID() == "" {
+		return // (never connected)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if status, body, err := a.post(ctx, "/machine/v1/bye", map[string]string{"boot": a.boot}, nil); err != nil || status >= 300 {
+		log.Printf("control plane: couldn't say this machine is stopping (it reads offline after 45 s): %v %s", err, strings.TrimSpace(string(body)))
+		return
+	}
+	log.Print("told the control plane this machine is stopping")
 }
 
 // session says hello, re-attaches the chats still running here, and serves commands. What
