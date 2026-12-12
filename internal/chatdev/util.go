@@ -73,6 +73,21 @@ func cgroupMemory(cg string) int64 {
 	return n
 }
 
+// memoryCapped: the unit in control group cg (a folder; "": unknown) has a memory limit of
+// at most max. False only when the group says it has none, or a larger one: a group that
+// can't be read (none yet, another control group layout) isn't judged.
+func memoryCapped(cg string, max int64) bool {
+	if cg == "" {
+		return true
+	}
+	b, err := os.ReadFile(filepath.Join(cg, "memory.max"))
+	if err != nil {
+		return true
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64) // ("max": none)
+	return err == nil && n <= max
+}
+
 // lookupUser is a user's uid and gid.
 func lookupUser(name string) (int, int, error) {
 	u, err := user.Lookup(name)

@@ -444,6 +444,13 @@ func (m *Manager) start(ctx context.Context, d *device, im SystemImage, prof Pro
 		return err
 	}
 	cg := m.units.Cgroup(ctx, unit)
+	if !memoryCapped(cg, us.MemoryMax) {
+		// (a user manager without the memory controller takes MemoryMax and applies nothing:
+		// no device runs without its cap)
+		_ = m.units.Stop(context.Background(), unit)
+		m.stopEgress(d)
+		return errors.New("this machine's systemd doesn't apply the device's memory limit to Switchboard's units (the memory controller isn't delegated to its user): the device wasn't started")
+	}
 	m.mu.Lock()
 	d.cgroup = cg
 	m.mu.Unlock()

@@ -619,3 +619,54 @@ func TestDeviceUseIsTheLaunchers(t *testing.T) {
 	}
 	_ = r.m.Forget(context.Background(), th)
 }
+
+// cgroupUnits says each unit's control group is dir.
+type cgroupUnits struct {
+	*FakeUnits
+	dir string
+}
+
+func (u cgroupUnits) Cgroup(context.Context, string) string { return u.dir }
+
+// No device runs without its memory cap: where the unit's control group says the limit
+// wasn't applied (a user manager without the memory controller takes MemoryMax and applies
+// nothing), the start fails with the reason and its unit is stopped.
+func TestDeviceNeedsItsMemoryCap(t *testing.T) {
+	r := newRig(t)
+	cg := t.TempDir()
+	m, err := New(Config{Dir: r.dir, Program: "/bin/true", Units: cgroupUnits{FakeUnits: r.f, dir: cg}, Machine: "test machine"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.m = m
+	const th = "tcap0000001"
+	r.attach(th)
+	for _, c := range []struct {
+		max string
+		ok  bool
+	}{{"max\n", false}, {"17179869184\n", false}, {"8589934592\n", true}, {"1073741824\n", true}} {
+		if err := os.WriteFile(filepath.Join(cg, "memory.max"), []byte(c.max), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s, err := m.Start(context.Background(), th, "pj1", StartOpts{})
+		if c.ok {
+			if err != nil || s.State != Running {
+				t.Fatalf("memory.max %q: %+v %v", c.max, s, err)
+			}
+			_ = m.Stop(context.Background(), th, ByAgent)
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "memory limit") {
+			t.Fatalf("memory.max %q: started without its cap: %+v %v", c.max, s, err)
+		}
+		if n := r.f.Running(); len(n) != 0 {
+			t.Fatalf("memory.max %q: units left running: %v", c.max, n)
+		}
+		if s, _ := m.Get(th); s.State != Failed {
+			t.Fatalf("memory.max %q: %+v", c.max, s)
+		}
+	}
+	if !memoryCapped("", 1) || !memoryCapped(filepath.Join(cg, "none"), 1) {
+		t.Fatal("an unknown control group was judged")
+	}
+}
