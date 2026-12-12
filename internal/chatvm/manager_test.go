@@ -1,0 +1,365 @@
+package chatvm_test
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatvm/chatvmtest"
+)
+
+// rig is a manager on fake units and guests, with a built guest image, recording what it
+// told: changes, disks gone, transcript notes.
+type rig struct {
+	m     *chatvm.Manager
+	f     *chatvmtest.VMs
+	dir   string
+	mu    sync.Mutex
+	gone  []string
+	notes []string
+	ctx   context.Context
+}
+
+func newRig(t *testing.T, idle time.Duration) *rig {
+	t.Helper()
+	t.Cleanup(chatvm.SetProbeForTests(chatvm.Capability{Tier: chatvm.TierVM}))
+	r := &rig{f: chatvmtest.New(), dir: t.TempDir(), ctx: context.Background()}
+	exe, _ := os.Executable()
+	m, err := chatvm.New(chatvm.Config{Dir: filepath.Join(r.dir, "vm"), Program: exe, Units: r.f, Dial: r.f.Dial,
+		IdleAfter: idle, MemMB: 4096, CPUs: 2, Machine: "testbox",
+		Gone: func(th string) { r.mu.Lock(); r.gone = append(r.gone, th); r.mu.Unlock() },
+		Note: func(th, text string) { r.mu.Lock(); r.notes = append(r.notes, th+": "+text); r.mu.Unlock() },
+		Build: func(ctx context.Context, _, out string, _ func(string)) error {
+			return errors.New("no builds in tests")
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.m = m
+	img := filepath.Join(r.dir, "vm", "images", chatvm.ImageID)
+	if err := os.MkdirAll(filepath.Join(img, "client"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"vmlinuz", "initrd.img", "root.img", "client/docker", ".complete"} {
+		if err := os.WriteFile(filepath.Join(img, f), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r
+}
+
+// attach serves a chat's docker.sock, as a chat start does.
+func (r *rig) attach(t *testing.T, thread string) string {
+	t.Helper()
+	sock := filepath.Join(r.dir, "sock", thread)
+	work := filepath.Join(r.dir, "work", thread)
+	for _, d := range []string{sock, work} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.m.Attach(thread, "p1", sock, work, chatvm.Owner{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(sock, "docker.sock")
+}
+
+// ping is a Docker call through the chat's socket: its answer's status line and body.
+func ping(t *testing.T, sock, path string) (int, string) {
+	t.Helper()
+	c := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+	}}}
+	resp, err := c.Get("http://docker" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func (r *rig) state(t *testing.T, thread string) chatvm.Status {
+	t.Helper()
+	s, ok := r.m.Get(thread)
+	if !ok {
+		t.Fatalf("no VM of %s", thread)
+	}
+	return s
+}
+
+func (r *rig) disk(thread string) bool {
+	_, err := os.Stat(filepath.Join(r.dir, "vm", "chats", thread, "disk.qcow2"))
+	return err == nil
+}
+
+// The first Docker call starts the chat's VM and goes through to its Docker.
+func TestFirstCallStartsVM(t *testing.T) {
+	r := newRig(t, time.Hour)
+	sock := r.attach(t, "t1")
+	if _, ok := r.m.Get("t1"); ok { // (no disk yet: nothing to list)
+		t.Fatal("listed before any call")
+	}
+	code, body := ping(t, sock, "/_ping")
+	if code != 200 || body != "OK" {
+		t.Fatalf("ping: %d %q", code, body)
+	}
+	s := r.state(t, "t1")
+	if s.State != chatvm.Running || s.StartedAt.IsZero() || s.MemLimit != 4096<<20 || s.CPUs != 2 {
+		t.Fatalf("after the call: %+v", s)
+	}
+	if !r.disk("t1") || len(r.f.Started) != 1 || r.f.Started[0] != "sb-vm-t1" {
+		t.Fatalf("disk %v, units %v", r.disk("t1"), r.f.Started)
+	}
+	if code, _ := ping(t, sock, "/_ping"); code != 200 || len(r.f.Started) != 1 { // (running: no second start)
+		t.Fatalf("second call: %d, units %v", code, r.f.Started)
+	}
+}
+
+// The shims' first call: the steps, then "ready".
+func TestPrepareCall(t *testing.T) {
+	r := newRig(t, time.Hour)
+	sock := r.attach(t, "t1")
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	io.WriteString(c, "GET /_switchboard/prepare HTTP/1.1\r\nHost: docker\r\n\r\n")
+	b, _ := io.ReadAll(c)
+	if !strings.Contains(string(b), "200 OK") || !strings.HasSuffix(strings.TrimSpace(string(b)), "ready") {
+		t.Fatalf("prepare: %q", b)
+	}
+}
+
+// A machine that can't run VMs: the call says why, in Docker's error shape.
+func TestNoCapabilitySaysWhy(t *testing.T) {
+	r := newRig(t, time.Hour)
+	defer chatvm.SetProbeForTests(chatvm.Capability{Tier: chatvm.TierNone, Reason: "no /dev/kvm"})()
+	r.m.Recheck()
+	sock := r.attach(t, "t1")
+	code, body := ping(t, sock, "/_ping")
+	if code != 503 || !strings.Contains(body, "no /dev/kvm") || !strings.Contains(body, `"message"`) {
+		t.Fatalf("%d %q", code, body)
+	}
+	if len(r.f.Started) != 0 {
+		t.Fatal("started a VM")
+	}
+}
+
+// §3.8: the user's Stop keeps the disk; Free removes it, only once stopped.
+func TestUserStopAndFree(t *testing.T) {
+	r := newRig(t, time.Hour)
+	sock := r.attach(t, "t1")
+	ping(t, sock, "/_ping")
+	if err := r.m.Free("t1"); !errors.Is(err, chatvm.ErrRunning) {
+		t.Fatalf("free while running: %v", err)
+	}
+	if err := r.m.Stop(r.ctx, "t1", chatvm.ByUser); err != nil {
+		t.Fatal(err)
+	}
+	s := r.state(t, "t1")
+	if s.State != chatvm.Stopped || s.By != chatvm.ByUser || s.Reason != "you stopped it" || !r.disk("t1") {
+		t.Fatalf("after stop: %+v disk %v", s, r.disk("t1"))
+	}
+	if len(r.f.Stopped) != 1 {
+		t.Fatalf("units stopped: %v", r.f.Stopped)
+	}
+	if len(r.notes) != 1 || !strings.Contains(r.notes[0], "Docker was stopped: you stopped it") {
+		t.Fatalf("notes: %v", r.notes)
+	}
+	if err := r.m.Free("t1"); err != nil {
+		t.Fatal(err)
+	}
+	if r.disk("t1") || len(r.gone) != 1 {
+		t.Fatalf("after free: disk %v gone %v", r.disk("t1"), r.gone)
+	}
+	// the chat is still attached: its next call starts a fresh VM
+	if code, _ := ping(t, sock, "/_ping"); code != 200 || r.state(t, "t1").State != chatvm.Running {
+		t.Fatal("no fresh start after free")
+	}
+}
+
+// §3.8: the idle rule stops a VM nothing used; one with containers running stays.
+func TestIdleStop(t *testing.T) {
+	r := newRig(t, 50*time.Millisecond)
+	sock := r.attach(t, "t1")
+	sock2 := r.attach(t, "t2")
+	ping(t, sock, "/_ping")
+	ping(t, sock2, "/_ping")
+	r.f.Containers["sb-vm-t2"] = 1
+	time.Sleep(100 * time.Millisecond)
+	chatvm.TickForTests(r.m, r.ctx)
+	if s := r.state(t, "t1"); s.State != chatvm.Stopped || s.By != chatvm.ByIdle || !r.disk("t1") {
+		t.Fatalf("idle VM: %+v", s)
+	}
+	if s := r.state(t, "t2"); s.State != chatvm.Running {
+		t.Fatalf("VM with containers: %+v", s)
+	}
+}
+
+// §3.8: the chat stops: its VM stops, its disk is kept.
+func TestChatStopKeepsDisk(t *testing.T) {
+	r := newRig(t, time.Hour)
+	sock := r.attach(t, "t1")
+	ping(t, sock, "/_ping")
+	r.m.Detach(r.ctx, "t1", chatvm.ByChat)
+	if s := r.state(t, "t1"); s.State != chatvm.Stopped || s.By != chatvm.ByChat || !r.disk("t1") {
+		t.Fatalf("%+v", s)
+	}
+	if _, err := net.Dial("unix", sock); err == nil {
+		t.Fatal("the socket still answers")
+	}
+	if len(r.notes) != 0 { // (the chat's own stop is no news)
+		t.Fatalf("notes: %v", r.notes)
+	}
+}
+
+// §3.8: done, delete, moved away: the VM stops and its disk goes.
+func TestForgetFreesAll(t *testing.T) {
+	r := newRig(t, time.Hour)
+	sock := r.attach(t, "t1")
+	ping(t, sock, "/_ping")
+	if err := r.m.Forget(r.ctx, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.m.Get("t1"); ok || r.disk("t1") || len(r.gone) != 1 {
+		t.Fatalf("after forget: disk %v gone %v", r.disk("t1"), r.gone)
+	}
+	if active, _ := r.f.Active(r.ctx, "sb-vm-t1"); active {
+		t.Fatal("unit still active")
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, "vm", "state", "t1.json")); !os.IsNotExist(err) {
+		t.Fatal("state file left")
+	}
+}
+
+// §3.8: the sweep frees what the keep list doesn't hold, units and disks alike, and keeps
+// the rest.
+func TestSweep(t *testing.T) {
+	r := newRig(t, time.Hour)
+	ping(t, r.attach(t, "t1"), "/_ping")
+	ping(t, r.attach(t, "t2"), "/_ping")
+	r.m.Stop(r.ctx, "t2", chatvm.ByUser)
+	r.f.Run("sb-vm-t9") // a unit no chat has
+	os.MkdirAll(filepath.Join(r.dir, "vm", "chats", "t8"), 0o700)
+	freed := r.m.Sweep(r.ctx, func(th string) bool { return th == "t1" })
+	if strings.Join(freed, ",") != "t2,t8,t9" {
+		t.Fatalf("freed %v", freed)
+	}
+	if !r.disk("t1") || r.disk("t2") {
+		t.Fatal("wrong disks")
+	}
+	if a, _ := r.f.Active(r.ctx, "sb-vm-t9"); a {
+		t.Fatal("stray unit runs")
+	}
+	if s := r.state(t, "t1"); s.State != chatvm.Running {
+		t.Fatal("kept VM stopped")
+	}
+}
+
+// §3.8: an agent restart adopts the VMs still running, and stops units nothing knows.
+func TestAdopt(t *testing.T) {
+	r := newRig(t, time.Hour)
+	ping(t, r.attach(t, "t1"), "/_ping")
+	r.f.Run("sb-vm-t7")
+	exe, _ := os.Executable()
+	m2, err := chatvm.New(chatvm.Config{Dir: filepath.Join(r.dir, "vm"), Program: exe, Units: r.f, Dial: r.f.Dial, MemMB: 4096, CPUs: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatvm.AdoptForTests(m2, r.ctx)
+	if s, ok := m2.Get("t1"); !ok || s.State != chatvm.Running {
+		t.Fatalf("not adopted: %+v", s)
+	}
+	if a, _ := r.f.Active(r.ctx, "sb-vm-t7"); a {
+		t.Fatal("unknown unit left running")
+	}
+	// it answers the adopted VM's chat once the chat's socket is served again
+	if code, _ := ping(t, r.attach2(t, m2, "t1"), "/_ping"); code != 200 || len(r.f.Started) != 1 {
+		t.Fatalf("adopted VM: %d, starts %v", code, r.f.Started)
+	}
+}
+
+func (r *rig) attach2(t *testing.T, m *chatvm.Manager, thread string) string {
+	sock := filepath.Join(r.dir, "sock2", thread)
+	os.MkdirAll(sock, 0o700)
+	if err := m.Attach(thread, "p1", sock, filepath.Join(r.dir, "work", thread), chatvm.Owner{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(sock, "docker.sock")
+}
+
+// §3.8: a VM that dies is failed, with the reason and a note; its disk is kept, and the
+// next call starts it again.
+func TestCrash(t *testing.T) {
+	r := newRig(t, time.Hour)
+	sock := r.attach(t, "t1")
+	ping(t, sock, "/_ping")
+	r.f.Crash("sb-vm-t1")
+	chatvm.TickForTests(r.m, r.ctx)
+	if s := r.state(t, "t1"); s.State != chatvm.Failed || s.By != chatvm.ByError || !r.disk("t1") {
+		t.Fatalf("%+v", s)
+	}
+	if len(r.notes) != 1 || !strings.Contains(r.notes[0], "Docker stopped") {
+		t.Fatalf("notes %v", r.notes)
+	}
+	if code, _ := ping(t, sock, "/_ping"); code != 200 {
+		t.Fatal("no restart")
+	}
+}
+
+// A VM that exits while starting: the call fails with the reason; nothing keeps running.
+func TestBootFails(t *testing.T) {
+	r := newRig(t, time.Hour)
+	r.f.FailBoot = true
+	sock := r.attach(t, "t1")
+	code, body := ping(t, sock, "/_ping")
+	if code != 503 || !strings.Contains(body, "exited while starting") {
+		t.Fatalf("%d %q", code, body)
+	}
+	if s := r.state(t, "t1"); s.State != chatvm.Failed {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// Docker's attach and exec keep the stream after the request: the relay passes both ways.
+func TestRelayStream(t *testing.T) {
+	r := newRig(t, time.Hour)
+	sock := r.attach(t, "t1")
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	io.WriteString(c, "GET /containers/json HTTP/1.1\r\nHost: docker\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(b), "/containers/json") {
+		t.Fatalf("%q", b)
+	}
+}
+
+// Only a chat with a valid id gets a socket.
+func TestBadThread(t *testing.T) {
+	r := newRig(t, time.Hour)
+	if err := r.m.Attach("../x", "p", t.TempDir(), t.TempDir(), chatvm.Owner{}); err == nil {
+		t.Fatal("accepted a bad id")
+	}
+	if err := r.m.Free("../x"); err == nil {
+		t.Fatal("freed a bad id")
+	}
+}

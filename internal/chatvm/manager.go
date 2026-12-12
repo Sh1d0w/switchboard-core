@@ -95,6 +95,8 @@ type Config struct {
 	// Build builds the guest image (Docker's build, on this machine) into out: a folder that
 	// gets guest.tar. Lines of its output go to progress.
 	Build func(ctx context.Context, contextDir, out string, progress func(line string)) error
+	// Dial reaches a guest's agent (nil: over vsock; tests give their fake guests')
+	Dial func(ctx context.Context, cid, port uint32) (net.Conn, error)
 }
 
 // Status is one chat's VM as the resource lists show it.
@@ -151,6 +153,8 @@ type Manager struct {
 	cap      Capability
 	capAt    time.Time
 	closed   chan struct{}
+	// dial reaches a guest's agent (vsock; tests: their fake guests)
+	dial func(ctx context.Context, cid, port uint32) (net.Conn, error)
 }
 
 // New makes a Manager; Run starts its loops.
@@ -167,7 +171,10 @@ func New(cfg Config) (*Manager, error) {
 			return nil, err
 		}
 	}
-	m := &Manager{cfg: cfg, units: cfg.Units, vms: map[string]*vm{}, closed: make(chan struct{})}
+	m := &Manager{cfg: cfg, units: cfg.Units, vms: map[string]*vm{}, closed: make(chan struct{}), dial: cfg.Dial}
+	if m.dial == nil {
+		m.dial = func(ctx context.Context, cid, port uint32) (net.Conn, error) { return vsock.Dial(ctx, cid, port) }
+	}
 	if err := m.writePub(); err != nil {
 		return nil, err
 	}
@@ -471,6 +478,7 @@ func (m *Manager) use(v *vm, d int) {
 // ensure starts the chat's VM, or waits for its start in progress.
 func (m *Manager) ensure(ctx context.Context, v *vm) error {
 	for {
+		c := m.Capability() // (before the lock: it takes it)
 		m.mu.Lock()
 		switch {
 		case v.state == Running:
@@ -500,7 +508,7 @@ func (m *Manager) ensure(ctx context.Context, v *vm) error {
 			}
 			continue
 		}
-		if c := m.Capability(); c.Tier != TierVM {
+		if c.Tier != TierVM {
 			m.mu.Unlock()
 			return fmt.Errorf("Docker can't run on %s: %s", m.machine(), c.Reason)
 		}
@@ -754,7 +762,7 @@ func (m *Manager) dialGuest(v *vm, op string) (net.Conn, error) {
 	m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := vsock.Dial(ctx, cid, agentPort)
+	c, err := m.dial(ctx, cid, agentPort)
 	if err != nil {
 		return nil, err
 	}

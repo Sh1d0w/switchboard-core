@@ -175,3 +175,10 @@ func EnsureSubIDs(name string) (uid, gid int) {
 	}
 	return SubIDs(name)
 }
+
+// SetProbeForTests makes Probe answer c (tests of other packages); the returned func undoes it.
+func SetProbeForTests(c Capability) (restore func()) {
+	prev := probeHook
+	probeHook = func() Capability { return c }
+	return func() { probeHook = prev }
+}

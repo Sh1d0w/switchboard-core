@@ -144,7 +144,7 @@ func ReadSeed(path string) (Seed, error) {
 	if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &s); err != nil {
 		return s, fmt.Errorf("the seed's settings: %v", err)
 	}
-	if len(s.Token) < 32 || s.AgentPort == 0 || s.EgressPort == 0 || !strings.HasPrefix(s.Work, "/") {
+	if len(s.Token) < 32 || s.AgentPort == 0 || !strings.HasPrefix(s.Work, "/") { // (EgressPort 0: no way out)
 		return s, errors.New("the seed's settings are incomplete")
 	}
 	return s, nil
