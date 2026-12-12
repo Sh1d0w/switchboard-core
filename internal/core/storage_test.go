@@ -541,8 +541,8 @@ func TestStorageReportGuards(t *testing.T) {
 	if c := img2[pRun.ID+"/project"].Clean; c.OK || !strings.Contains(c.WhyNot, "running") {
 		t.Errorf("running project's image: %+v", c)
 	}
-	if c := img2[pHeld.ID+"/project"].Clean; !c.OK || !strings.Contains(c.Note, "re-pulled") {
-		t.Errorf("a held project's image may go (re-pulled): %+v", c)
+	if c := img2[pHeld.ID+"/project"].Clean; !c.OK || !strings.Contains(c.Note, "built here next time") {
+		t.Errorf("a held project's image may go (built here again): %+v", c)
 	}
 	if c := img2["/base"].Clean; c.OK {
 		t.Error("the current base is never offered")

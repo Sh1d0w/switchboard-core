@@ -386,8 +386,8 @@ func (e *Engine) storageReport(mid string, s *StorageScan) *StorageReport {
 			out.Clean = cleanOK("an earlier build: no chat starts from it now")
 		case local:
 			out.Clean = cleanOK("rebuilt next time a chat of it starts, here or on a machine (takes minutes)")
-		case im.Pulled:
-			out.Clean = cleanOK("re-pulled from the control plane next time a chat of it starts here")
+		case im.Pulled: // (pulled before machines built their own: the next start builds it here)
+			out.Clean = cleanOK("built here next time a chat of it starts (takes minutes)")
 		default:
 			out.Clean = cleanOK("rebuilt next time a chat of it starts here (takes minutes)")
 		}

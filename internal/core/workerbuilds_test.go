@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -629,5 +630,113 @@ func TestBootstrapApprovalWithNoMachine(t *testing.T) {
 	}
 	if outcome != "saved_unbuilt" {
 		t.Fatalf("the card's outcome: %q", outcome)
+	}
+}
+
+// An approved script is built on a pool machine (the proposing chat's) before it's saved: the
+// machine gets the proposed script while the project still has the old one; once it builds, the
+// project has the new script, ready, built there (masked log, its time), up to date, the machine
+// warm. A failing build saves nothing.
+func TestBootstrapApprovalOnAMachine(t *testing.T) {
+	e := newTestEngine(t)
+	fakeBase(e)
+	drainLocal(t, e)
+	p := &store.Project{Name: "bs", Bootstrap: "true\n"}
+	_ = e.st.CreateProject(p)
+	_ = e.st.PutSecret(p.ID, "NPM_TOKEN", "tok-value", "build")
+	api := e.MachineAPI()
+	var tok string
+	var mu sync.Mutex
+	var asked []string // the scripts the machine was asked to build
+	var fail atomic.Bool
+	m, tk := fakeMachine(t, e, "box", func(cmd MachineCommand) (any, error) {
+		if cmd.Type != "build" {
+			return nil, nil
+		}
+		var r BuildRequest
+		_ = json.Unmarshal(cmd.Payload, &r)
+		mu.Lock()
+		asked = append(asked, r.Image.Bootstrap)
+		mu.Unlock()
+		if q, _ := e.st.Project(p.ID); q.Bootstrap == r.Image.Bootstrap {
+			return nil, errors.New("the project has the proposed script already")
+		}
+		body, _ := json.Marshal(map[string]any{"build_id": r.BuildID, "lines": []string{"#5 0.1 installing jq with tok-value"}})
+		req := httptest.NewRequest("POST", "/machine/v1/p/"+p.ID+"/log", strings.NewReader(string(body)))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		api.ServeHTTP(httptest.NewRecorder(), req)
+		if fail.Load() {
+			return nil, errors.New("bootstrap build failed (see build log): exit status 1")
+		}
+		return BuildResult{Tag: "switchboard/p-" + p.ID + ":abc", Hash: "abc", Built: true, Seconds: 30}, nil
+	})
+	tok = tk
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", MachineID: m.ID}
+	_ = e.st.CreateThread(th)
+	outcomes := func() []string {
+		evs, _ := e.st.Events(p.ID, th.ID, 0, 500)
+		var out []string
+		for _, ev := range evs {
+			if ev.Type == "approval_resolved" {
+				var r map[string]any
+				_ = json.Unmarshal(ev.Payload, &r)
+				if o, _ := r["outcome"].(string); o != "" {
+					out = append(out, o)
+				}
+			}
+		}
+		return out
+	}
+
+	next := "apt-get install -y jq\n"
+	if _, err := tool(t, e, th, "project_bootstrap_save", map[string]any{"script": next, "reason": "jq"}); err != nil {
+		t.Fatal(err)
+	}
+	items := bootstrapInbox(t, e)
+	if len(items) != 1 {
+		t.Fatalf("proposals: %+v", items)
+	}
+	if err := e.AnswerInbox(items[0].ID, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	waitMail(t, e, th.ID, "[Approved by the user] Saved the bootstrap script")
+	q, _ := e.st.Project(p.ID)
+	if q.Bootstrap != next || q.BuildStatus != "ready" || q.BuildMachine != m.ID || q.BuildMachineName != "box" || q.BuildSeconds != 30 ||
+		q.Image != "switchboard/p-"+p.ID+":abc" {
+		t.Fatalf("saved: %+v", q)
+	}
+	if !strings.Contains(q.BuildLog, "installing jq") || strings.Contains(q.BuildLog, "tok-value") {
+		t.Fatalf("the build log (masked): %q", q.BuildLog)
+	}
+	if !e.ImageUpToDate(p.ID) || e.st.Setting("warm:"+m.ID+":"+p.ID) != e.imageKey(q) {
+		t.Fatal("not up to date after the approved build, or the machine isn't warm")
+	}
+	mu.Lock()
+	if len(asked) != 1 || asked[0] != next {
+		t.Fatalf("the machine was asked to build %q", asked)
+	}
+	mu.Unlock()
+	if got := outcomes(); !slices.Equal(got, []string{"building", "saved"}) {
+		t.Fatalf("the card's outcomes: %v", got)
+	}
+
+	// a script that doesn't build isn't saved
+	fail.Store(true)
+	if _, err := tool(t, e, th, "project_bootstrap_save", map[string]any{"script": next + "jq --version\n", "reason": "check"}); err != nil {
+		t.Fatal(err)
+	}
+	items = bootstrapInbox(t, e)
+	if len(items) != 1 {
+		t.Fatalf("proposals: %+v", items)
+	}
+	if err := e.AnswerInbox(items[0].ID, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	waitMail(t, e, th.ID, "the image didn't build")
+	if q, _ := e.st.Project(p.ID); q.Bootstrap != next {
+		t.Fatalf("a script that didn't build was saved: %q", q.Bootstrap)
+	}
+	if got := outcomes(); got[len(got)-1] != "build_failed" {
+		t.Fatalf("the card's outcomes: %v", got)
 	}
 }
