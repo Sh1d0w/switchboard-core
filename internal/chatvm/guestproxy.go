@@ -1,0 +1,93 @@
+package chatvm
+
+import (
+	"net"
+	"net/url"
+	"strings"
+)
+
+// The guest's proxy (198.18.0.1:3128, which the containers' HTTP_PROXY names) sends what is
+// for the internet on to the host's egress proxy, and serves itself what is for the VM's
+// own containers: a compose service by its name, or a container's address. The host's proxy
+// couldn't reach those, and a container's proxy settings can't list every service name.
+
+// proxyTarget reads a proxy request's first line: "CONNECT host:port HTTP/1.1", or a request
+// for an absolute URI ("GET http://host[:port]/path HTTP/1.1"). origin is the request line
+// for the server itself (the path form), empty for CONNECT.
+func proxyTarget(line string) (method, host, port, origin string, ok bool) {
+	f := strings.Fields(line)
+	if len(f) != 3 || !strings.HasPrefix(f[2], "HTTP/1.") {
+		return "", "", "", "", false
+	}
+	method = f[0]
+	if method == "CONNECT" {
+		h, p, err := net.SplitHostPort(f[1])
+		if err != nil || h == "" || p == "" {
+			return "", "", "", "", false
+		}
+		return method, h, p, "", true
+	}
+	u, err := url.Parse(f[1])
+	if err != nil || u.Scheme != "http" || u.Hostname() == "" {
+		return "", "", "", "", false
+	}
+	port = u.Port()
+	if port == "" {
+		port = "80"
+	}
+	return method, u.Hostname(), port, method + " " + u.RequestURI() + " " + f[2] + "\r\n", true
+}
+
+// guestContainer is a running container of the VM's Docker, as its list says it.
+type guestContainer struct {
+	Names           []string `json:"Names"`
+	NetworkSettings struct {
+		Networks map[string]struct {
+			IPAddress string   `json:"IPAddress"`
+			Aliases   []string `json:"Aliases"`
+			DNSNames  []string `json:"DNSNames"`
+		} `json:"Networks"`
+	} `json:"NetworkSettings"`
+}
+
+// localAddr is where host is among the VM's containers, as seen from the container at src:
+// a container's address itself, or the address of a container that answers to that name on a
+// network src is on (as Docker's own DNS would answer it there).
+func localAddr(cs []guestContainer, src net.IP, host string) (string, bool) {
+	if ip := net.ParseIP(host); ip != nil {
+		for _, c := range cs {
+			for _, n := range c.NetworkSettings.Networks {
+				if a := net.ParseIP(n.IPAddress); a != nil && a.Equal(ip) {
+					return a.String(), true
+				}
+			}
+		}
+		return "", false
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	srcNets := map[string]bool{}
+	for _, c := range cs {
+		for name, n := range c.NetworkSettings.Networks {
+			if a := net.ParseIP(n.IPAddress); a != nil && src != nil && a.Equal(src) {
+				srcNets[name] = true
+			}
+		}
+	}
+	for _, c := range cs {
+		for name, n := range c.NetworkSettings.Networks {
+			if !srcNets[name] || name == "bridge" || n.IPAddress == "" { // (the default bridge has no names)
+				continue
+			}
+			names := append(append([]string{}, n.DNSNames...), n.Aliases...)
+			for _, cn := range c.Names {
+				names = append(names, strings.TrimPrefix(cn, "/"))
+			}
+			for _, dn := range names {
+				if strings.ToLower(dn) == host {
+					return n.IPAddress, true
+				}
+			}
+		}
+	}
+	return "", false
+}

@@ -115,7 +115,7 @@ VM runs from it).
 | `… qemu isn't installed` / `virtiofsd isn't installed` | Install the packages above, then **Check again**. |
 | `… Switchboard's user can't open /dev/kvm` | Add that user to the `kvm` group, then **Check again**. |
 | `docker: command not found` | The project has Docker for agents off, or the chat's container started before it was turned on: it gets Docker when its container next starts (after it has been idle for 30 minutes), or start a new chat. |
-| `Cannot connect to the Docker daemon` | The project's Docker for agents was turned off while the chat ran. |
+| `Docker for agents is off for this project …` | The project's Docker for agents was turned off while the chat ran. |
 | The command waits, then `Docker is still being prepared …` | The machine builds the VM's image (a few minutes, once): run the command again. |
 
 A cause only you can fix also puts a notice in **Needs you**, once per machine, which goes

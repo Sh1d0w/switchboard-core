@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/textproto"
 	"os"
 	"os/exec"
 	"strconv"
@@ -148,17 +149,107 @@ func forwardToHost(ln net.Listener, port uint32) {
 		if err != nil {
 			return
 		}
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			v, err := vsock.Dial(ctx, vsock.CIDHost, port)
-			cancel()
-			if err != nil {
-				c.Close()
-				return
-			}
-			splice(c, v, nil, nil)
-		}()
+		go relayProxy(c, port)
 	}
+}
+
+// relayProxy serves one proxy connection: to a container of this VM itself (guestproxy.go),
+// or on to the host's egress proxy, which applies the chat's network policy.
+func relayProxy(c net.Conn, port uint32) {
+	br := bufio.NewReaderSize(c, 8192)
+	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
+	line, err := br.ReadSlice('\n')
+	_ = c.SetReadDeadline(time.Time{})
+	if err != nil {
+		c.Close()
+		return
+	}
+	first := string(line)
+	if method, host, p, origin, ok := proxyTarget(first); ok {
+		var src net.IP
+		if ta, ok := c.RemoteAddr().(*net.TCPAddr); ok {
+			src = ta.IP
+		}
+		if addr, local := lookupLocal(src, host); local {
+			serveLocal(c, br, method, origin, net.JoinHostPort(addr, p))
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	v, err := vsock.Dial(ctx, vsock.CIDHost, port)
+	cancel()
+	if err != nil {
+		c.Close()
+		return
+	}
+	if _, err := io.WriteString(v, first); err != nil {
+		c.Close()
+		v.Close()
+		return
+	}
+	splice(c, v, br, nil)
+}
+
+// lookupLocal asks the VM's Docker where host is, as seen from src (guestproxy.go).
+func lookupLocal(src net.IP, host string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b, err := dockerGet(ctx, "/containers/json")
+	if err != nil {
+		return "", false
+	}
+	var cs []guestContainer
+	if json.Unmarshal(b, &cs) != nil {
+		return "", false
+	}
+	return localAddr(cs, src, host)
+}
+
+// serveLocal connects a proxy request to a container here: a CONNECT's tunnel, or the
+// request itself in its path form, with the connection closed after its answer (a client's
+// next request on it may be for another host).
+func serveLocal(c net.Conn, br *bufio.Reader, method, origin, addr string) {
+	tp := textproto.NewReader(br)
+	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
+	h, err := tp.ReadMIMEHeader()
+	_ = c.SetReadDeadline(time.Time{})
+	if err != nil {
+		c.Close()
+		return
+	}
+	t, err := net.DialTimeout("tcp", addr, 10*time.Second)
+	if err != nil {
+		io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+		c.Close()
+		return
+	}
+	if method == "CONNECT" {
+		if _, err := io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+			c.Close()
+			t.Close()
+			return
+		}
+		splice(c, t, br, nil)
+		return
+	}
+	for _, k := range []string{"Proxy-Connection", "Proxy-Authorization", "Connection", "Keep-Alive"} {
+		h.Del(k)
+	}
+	h.Set("Connection", "close")
+	var head strings.Builder
+	head.WriteString(origin)
+	for k, vs := range h {
+		for _, v := range vs {
+			head.WriteString(k + ": " + v + "\r\n")
+		}
+	}
+	head.WriteString("\r\n")
+	if _, err := io.WriteString(t, head.String()); err != nil {
+		c.Close()
+		t.Close()
+		return
+	}
+	splice(c, t, br, nil)
 }
 
 func waitDocker(ctx context.Context, d time.Duration) error {
