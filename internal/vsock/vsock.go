@@ -13,6 +13,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net"
 	"os"
 	"syscall"
@@ -51,6 +53,31 @@ type Conn struct {
 }
 
 var _ net.Conn = (*Conn)(nil)
+
+// Read and Write report errors as a network connection does (*net.OpError): an *os.File's
+// own (*fs.PathError) isn't a net.Error, so net/http took the deadline it sets itself to stop
+// its look for a closed connection for the connection failing, and cancelled every request
+// after a connection's first (the registry cache's pulls, found 2026-12-12).
+func (c *Conn) Read(b []byte) (int, error) {
+	n, err := c.File.Read(b)
+	return n, c.opError("read", err)
+}
+
+func (c *Conn) Write(b []byte) (int, error) {
+	n, err := c.File.Write(b)
+	return n, c.opError("write", err)
+}
+
+func (c *Conn) opError(op string, err error) error {
+	if err == nil || err == io.EOF {
+		return err
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
+	return &net.OpError{Op: op, Net: "vsock", Source: c.local, Addr: c.remote, Err: err}
+}
 
 func (c *Conn) LocalAddr() net.Addr  { return c.local }
 func (c *Conn) RemoteAddr() net.Addr { return c.remote }
