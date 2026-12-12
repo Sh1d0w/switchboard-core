@@ -215,7 +215,9 @@ swbctl restore -list [-config FILE]
 swbctl network check [serve's network flags]        whether serve would start with them (url=, sources= lines)`, networkEntry},
 		{"docker-config", "The server (on its own computer)", `swbctl docker-config live-restore [<daemon.json>]   Docker's settings (default /etc/docker/daemon.json)
                                                        with live-restore on, on stdout, the rest kept
-                                                       (how the setup turns it on)`, dockerConfigEntry},
+                                                       (how the setup turns it on)
+  swbctl docker-config update                          as root: the setup's Docker step on this computer
+                                                       (Docker CE, kept up to date, live-restore on)`, dockerConfigEntry},
 		{"uploads", "The server (on its own computer)", `swbctl uploads [set [--max-file SIZE] [--max-message SIZE]]
                                                      the largest file, and message, the server at SB_ADDR
                                                        takes (default 4GB and 8GB; SIZE: bytes, 500MB, 4GB)`, plain(uploadsCmd)},

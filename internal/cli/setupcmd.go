@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -373,13 +375,18 @@ func copyText(text string) error {
 // /etc/docker/daemon.json; none is an empty one) with live-restore on, on stdout, every other
 // key kept as it is; nothing is written (setup-host.sh puts it in place as root). A file that
 // isn't a JSON object is an error: the setup leaves it alone and says so.
-func dockerConfigEntry(_ context.Context, env *Env, args []string) error {
+// `swbctl docker-config update`, as root: the setup's Docker step on this computer (Docker
+// CE, kept up to date, live-restore on; what the machines' Docker notices give to copy).
+func dockerConfigEntry(ctx context.Context, env *Env, args []string) error {
 	pos, err := parse(flag.NewFlagSet("docker-config", flag.ContinueOnError), args)
 	if err != nil {
 		return err
 	}
+	if len(pos) == 1 && pos[0] == "update" {
+		return dockerUpdate(ctx, env)
+	}
 	if len(pos) < 1 || len(pos) > 2 || pos[0] != "live-restore" {
-		return usagef("usage: swbctl docker-config live-restore [<daemon.json>]")
+		return usagef("usage: swbctl docker-config live-restore [<daemon.json>] | swbctl docker-config update")
 	}
 	path := "/etc/docker/daemon.json"
 	if len(pos) == 2 {
@@ -398,4 +405,45 @@ func dockerConfigEntry(_ context.Context, env *Env, args []string) error {
 	}
 	_, err = env.Stdout.Write(out)
 	return err
+}
+
+// dockerUpdate runs setup-host.sh's Docker step here, saying each step as it goes.
+func dockerUpdate(ctx context.Context, env *Env) error {
+	if os.Geteuid() != 0 {
+		return errors.New("run it as root: sudo swbctl docker-config update")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "sb-docker-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	script := filepath.Join(dir, "setup-host.sh")
+	if err := os.WriteFile(script, setup.Script, 0o700); err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, "sh", script, "docker")
+	cmd.Env = append(os.Environ(), "SB_SWBCTL="+exe)
+	cmd.Stderr = env.Stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	sc := bufio.NewScanner(out)
+	for sc.Scan() {
+		f := strings.SplitN(sc.Text(), " ", 4)
+		if len(f) == 4 && f[0] == "@step" && f[2] != "run" {
+			fmt.Fprintf(env.Stdout, "%s: %s\n", f[2], f[3])
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("the Docker step failed (%v)", err)
+	}
+	return nil
 }

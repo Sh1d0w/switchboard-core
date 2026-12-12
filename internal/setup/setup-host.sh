@@ -7,6 +7,8 @@
 #                                     signature) goes beside it, for its machines to follow it
 #   setup-host.sh machine [network]   a machine in a control plane's pool (the server's address
 #                                     and the machine token come on stdin)
+#   setup-host.sh docker              only this computer's Docker (the Docker step, then stop):
+#                                     `swbctl docker-config update`, as root
 # The network (default tailscale; whoever reaches the server controls it, so never a LAN or
 # the internet):
 #   tailscale                         Tailscale (installed and signed in if needed); tailscale serve
@@ -74,7 +76,7 @@ valid_net() {
   case "$NET$NETARG$NETCIDR" in *"
 "*) return 1 ;; esac # (grep checks line by line)
   case "$MODE/$NET" in
-    server/tailscale|machine/tailscale|server/local|machine/none) [ -z "$NETARG" ] ;;
+    server/tailscale|machine/tailscale|server/local|machine/none|docker/tailscale) [ -z "$NETARG" ] ;;
     server/headscale|machine/headscale) printf '%s' "$NETARG" | grep -Eq '^https://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?/?$' ;;
     server/mesh) printf '%s' "$NETARG" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$' &&
       { [ -z "$NETCIDR" ] || printf '%s' "$NETCIDR" | grep -Eq '^[0-9a-fA-F.:]+/[0-9]{1,3}$'; } ;;
@@ -387,7 +389,7 @@ live_restore() {
   if as_root test -s "$DJ"; then
     as_root cat "$DJ" >"$TMP/daemon.in" 2>/dev/null || { LR="live-restore off: $DJ can't be read"; return 0; }
     merged=""
-    for b in "$HERE/swbctl" "$HOME/.local/bin/swbctl"; do
+    for b in ${SB_SWBCTL:+"$SB_SWBCTL"} "$HERE/swbctl" "$HOME/.local/bin/swbctl"; do
       [ -x "$b" ] || continue
       if "$b" docker-config live-restore "$TMP/daemon.in" >"$TMP/daemon.json" 2>"$TMP/daemon.err"; then merged=1; break; fi
       grep -q "isn't readable" "$TMP/daemon.err" && { LR="live-restore off: $DJ was left alone, it isn't valid JSON ($(tail -1 "$TMP/daemon.err" | sed 's/^error: //')): fix it, then Set up again"; return 0; }
@@ -417,6 +419,7 @@ if [ -z "$DOCKER_TEXT" ]; then
 fi
 [ -z "$LR" ] || DOCKER_TEXT="$DOCKER_TEXT; $LR"
 if [ -n "$CHANGED" ] && [ -z "$WAITS" ]; then step docker ok "$DOCKER_TEXT"; else step docker skip "$DOCKER_TEXT"; fi
+if [ "$MODE" = docker ]; then exit 0; fi # (swbctl docker-config update: the Docker step only)
 
 # Joining the docker group takes effect at the next login. Until then the services run
 # under sg docker, so nothing has to restart the user's session.

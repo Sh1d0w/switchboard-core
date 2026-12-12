@@ -2,6 +2,7 @@ package setup_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -235,5 +236,29 @@ func TestScriptLiveRestore(t *testing.T) {
 	}
 	if daemon(h) != orig {
 		t.Fatalf("changed a swarm's settings: %q", daemon(h))
+	}
+}
+
+// `swbctl docker-config update` runs the script as "docker": the Docker step, then nothing else.
+func TestScriptDockerModeOnly(t *testing.T) {
+	h := newHarness(t)
+	h.sb.InstallDocker(t)
+	debian(t, h, "docker-ce", "docker-ce-cli", "containerd.io", "docker-buildx-plugin", "docker-compose-plugin")
+	h.sb.Switch(t, "apt-installed", "5:29.1.0-1~debian.13~trixie")
+	h.sb.Switch(t, "apt-candidate", "5:29.1.3-1~debian.13~trixie")
+	dir := t.TempDir()
+	script := filepath.Join(dir, "setup-host.sh")
+	if err := os.WriteFile(script, setup.Script, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", script, "docker")
+	cmd.Env = append(h.sb.Env(), "SB_SWBCTL="+filepath.Join(h.sb.Dir, "swbctl-self"))
+	cmd.Stdin = strings.NewReader("\n")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s\n%s", err, out, h.sb.Logs())
+	}
+	if !strings.Contains(string(out), "@step docker ok Updated Docker CE") || strings.Contains(string(out), "@step docker-access") || strings.Contains(string(out), "@step linger") {
+		t.Fatalf("%s", out)
 	}
 }

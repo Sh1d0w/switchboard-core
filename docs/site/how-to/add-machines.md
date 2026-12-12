@@ -78,8 +78,11 @@ step says why, when the file isn't valid JSON (fix it, then **Set up again**), w
 runs in swarm mode (which can't have it), and for a rootless Docker or a snap (their own
 settings).
 
+To run only this step on a computer, as root: `sudo swbctl docker-config update` (the same
+waits and reasons; nothing else is changed).
+
 **Settings → Machines** shows each machine's Docker version and where it came from, and says
-when something is to be done: "Docker 26.1.5 is the distribution's (docker.io), older than
+when something is to be done, with that command to copy: "Docker 26.1.5 is the distribution's (docker.io), older than
 Docker CE: Set up again installs Docker CE", "an update is available (29.2.1): Set up again",
 "live-restore is off", or that Docker can't clean Switchboard's build cache.
 

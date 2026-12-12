@@ -276,6 +276,11 @@ The server (on its own computer)
   swbctl uploads [set [--max-file SIZE] [--max-message SIZE]]
                                                      the largest file, and message, the server at SB_ADDR
                                                        takes (default 4GB and 8GB; SIZE: bytes, 500MB, 4GB)
+  swbctl docker-config live-restore [<daemon.json>]   Docker's settings (default /etc/docker/daemon.json)
+                                                       with live-restore on, on stdout, the rest kept
+                                                       (how the setup turns it on)
+  swbctl docker-config update                          as root: the setup's Docker step on this computer
+                                                       (Docker CE, kept up to date, live-restore on)
 
 Releases and updates
   swbctl server update [--to VERSION|latest] [--from DIR | --binary FILE] [--json]

@@ -54,10 +54,18 @@ type DockerHost struct {
 	Package string `json:"package,omitempty"` // the package dockerd came with
 	// Latest is Docker CE's newest version the package manager knows of, when it's newer
 	// than this one (an update Set up again would install)
-	Latest      string   `json:"latest,omitempty"`
-	LiveRestore bool     `json:"live_restore"`
-	Rootless    bool     `json:"rootless,omitempty"`
-	Notices     []string `json:"notices,omitempty"`
+	Latest      string         `json:"latest,omitempty"`
+	LiveRestore bool           `json:"live_restore"`
+	Rootless    bool           `json:"rootless,omitempty"`
+	Notices     []DockerNotice `json:"notices,omitempty"`
+}
+
+// DockerNotice is one thing to fix about a computer's Docker: what to say, the root command
+// that fixes it on that computer (to copy; "" when there is none), and the how-to's part.
+type DockerNotice struct {
+	Text    string `json:"text"`
+	Command string `json:"command,omitempty"`
+	Docs    string `json:"docs,omitempty"`
 }
 
 const machineCols = `id,name,labels,capacity,state,info,created,last_seen,price`

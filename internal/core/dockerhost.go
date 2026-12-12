@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -17,6 +18,9 @@ import (
 // it when it says hello). The setup installs Docker CE from Docker's own repository (Arch's
 // own package with pacman) and turns on live-restore: internal/setup/setup-host.sh.
 type DockerHost = store.DockerHost
+
+// DockerNotice is one of its notices.
+type DockerNotice = store.DockerNotice
 
 var dockerHostCache struct {
 	sync.Mutex
@@ -69,7 +73,11 @@ func withNotices(h *DockerHost) *DockerHost {
 		return nil
 	}
 	out := *h
-	out.Notices = dockerNotices(&out, pruneFailure())
+	exe, err := os.Executable()
+	if err != nil {
+		exe = "swbctl"
+	}
+	out.Notices = dockerNotices(&out, pruneFailure(), exe)
 	return &out
 }
 
@@ -192,21 +200,44 @@ func versionLess(a, b string) bool {
 	return len(pa) < len(pb)
 }
 
+// DockerDocs is the how-to's part about the setup's Docker (the notices' docs; the docs are
+// read on GitHub: there is no docs site).
+const DockerDocs = "https://github.com/Sh1d0w/switchboard-core/blob/main/docs/site/how-to/add-machines.md#docker-docker-ce-kept-up-to-date-with-live-restore"
+
+// dockerFixCommand is the root command that runs the setup's Docker step on this computer
+// (`swbctl docker-config update`), for exe (this swbctl).
+func dockerFixCommand(exe string) string { return "sudo " + exe + " docker-config update" }
+
+// fixCommandRe is what a machine may report as a notice's command: that command, for some
+// swbctl of its own (a path of plain characters), nothing else to copy.
+var fixCommandRe = regexp.MustCompile(`^sudo /[A-Za-z0-9._/+-]{1,200} docker-config update$`)
+
 // dockerNotices is what the machines list says about a computer's Docker: each one something
-// Set up again fixes.
-func dockerNotices(h *DockerHost, pruneErr string) []string {
-	var out []string
+// Set up again (or the command, run on that computer) fixes. exe: this swbctl.
+func dockerNotices(h *DockerHost, pruneErr, exe string) []DockerNotice {
+	var out []DockerNotice
+	fix := func(text string) DockerNotice {
+		n := DockerNotice{Text: text, Docs: DockerDocs}
+		if h.Source == "ce" || (h.Source == "distro" && h.Package != "docker") { // (Arch: pacman's)
+			n.Command = dockerFixCommand(exe)
+		}
+		return n
+	}
 	switch {
 	case h.Source == "distro" && h.Package != "docker": // (Arch's package is the setup's choice there)
-		out = append(out, fmt.Sprintf("Docker %s is the distribution's (%s), older than Docker CE: Set up again installs Docker CE", h.Version, h.Package))
+		out = append(out, fix(fmt.Sprintf("Docker %s is the distribution's (%s), older than Docker CE: Set up again installs Docker CE", h.Version, h.Package)))
 	case h.Latest != "":
-		out = append(out, fmt.Sprintf("Docker %s: an update is available (%s): Set up again", h.Version, h.Latest))
+		out = append(out, fix(fmt.Sprintf("Docker %s: an update is available (%s): Set up again", h.Version, h.Latest)))
 	}
 	if !h.LiveRestore && !h.Rootless && h.Source != "other" {
-		out = append(out, "Docker's live-restore is off: chats stop whenever Docker restarts or updates. Set up again turns it on")
+		n := fix("Docker's live-restore is off: chats stop whenever Docker restarts or updates. Set up again turns it on")
+		if h.Source == "distro" && h.Package == "docker" { // (Arch: the step turns it on there too)
+			n.Command = dockerFixCommand(exe)
+		}
+		out = append(out, n)
 	}
 	if pruneErr != "" {
-		out = append(out, fmt.Sprintf("Docker %s can't clean Switchboard's build cache (%s), so it keeps growing: Set up again updates Docker", h.Version, pruneErr))
+		out = append(out, fix(fmt.Sprintf("Docker %s can't clean Switchboard's build cache (%s), so it keeps growing: Set up again updates Docker", h.Version, pruneErr)))
 	}
 	return out
 }
@@ -224,7 +255,14 @@ func tidyDockerHost(h *DockerHost) *DockerHost {
 	}
 	h.Notices = h.Notices[:min(len(h.Notices), 6)]
 	for i := range h.Notices {
-		h.Notices[i] = clip(h.Notices[i], 400)
+		n := &h.Notices[i]
+		n.Text = clip(n.Text, 400)
+		if !fixCommandRe.MatchString(n.Command) { // (the apps offer it to copy: only the one command)
+			n.Command = ""
+		}
+		if n.Docs != DockerDocs {
+			n.Docs = ""
+		}
 	}
 	return h
 }
