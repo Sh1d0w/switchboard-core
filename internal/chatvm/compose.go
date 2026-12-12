@@ -43,7 +43,7 @@ func (m *Manager) NoVM() bool {
 
 // SetNoVM turns Docker without a VM on or off, and probes again. Off, the chats' engines
 // stop (their data is kept until their chat goes, or a VM starts for it); it returns how
-// many stopped.
+// many stopped. On changes nothing that runs.
 func (m *Manager) SetNoVM(ctx context.Context, on bool) (int, error) {
 	p := filepath.Join(m.cfg.Dir, noVMFile)
 	var err error
@@ -55,7 +55,8 @@ func (m *Manager) SetNoVM(ctx context.Context, on bool) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if c := m.Recheck(); c.Tier == TierCompose {
+	m.Recheck()
+	if on { // (said again at every connection of a machine: a running engine stays, whatever a probe says now)
 		return 0, nil
 	}
 	return m.stopEngines(ctx, "Docker without a VM was turned off for "+m.machine()), nil
