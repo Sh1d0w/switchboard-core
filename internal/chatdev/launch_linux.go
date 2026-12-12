@@ -593,28 +593,35 @@ func ownCgroup() string {
 	return filepath.Join("/sys/fs/cgroup", path[i+2:])
 }
 
-// ownCgroupOOM: the kernel killed something of this unit for its memory limit.
-func ownCgroupOOM() bool {
-	b, err := os.ReadFile(filepath.Join(ownCgroup(), "memory.events"))
+// oomReason is why the device ended when the kernel killed something of the unit in cg (a
+// cgroup folder) for its memory limit, "" otherwise. The unit has OOMPolicy=continue: the
+// kernel kills the emulator and the launcher stays to say why.
+func oomReason(cg string) string {
+	b, err := os.ReadFile(filepath.Join(cg, "memory.events"))
 	if err != nil {
-		return false
+		return ""
 	}
 	for _, l := range strings.Split(string(b), "\n") {
 		if f := strings.Fields(l); len(f) == 2 && f[0] == "oom_kill" && f[1] != "0" {
-			return true
+			if gb := memGB(cg); gb > 0 {
+				return fmt.Sprintf("the emulator ran out of the device's %d GB of memory", gb)
+			}
+			return "the emulator ran out of the device's memory"
 		}
 	}
-	return false
+	return ""
 }
 
-// unitMemGB is the unit's memory limit in GB, rounded (0: none).
-func unitMemGB() int64 {
-	b, err := os.ReadFile(filepath.Join(ownCgroup(), "memory.max"))
+// memGB is the cgroup's memory limit in GB, rounded (0: none or unreadable).
+func memGB(cg string) int64 {
+	b, err := os.ReadFile(filepath.Join(cg, "memory.max"))
 	if err != nil {
 		return 0
 	}
 	var n int64
-	fmt.Sscan(strings.TrimSpace(string(b)), &n)
+	if _, err := fmt.Sscan(strings.TrimSpace(string(b)), &n); err != nil { // ("max": none)
+		return 0
+	}
 	return (n + 1<<29) >> 30
 }
 
@@ -650,8 +657,8 @@ func (l *launcher) serve() error {
 			if t := l.consoleTail(); t != "" {
 				reason += ": " + t
 			}
-			if ownCgroupOOM() { // (the unit has OOMPolicy=continue: the kernel kills the emulator, this stays to say why)
-				reason = fmt.Sprintf("the emulator ran out of the device's %d GB of memory", unitMemGB())
+			if r := oomReason(ownCgroup()); r != "" {
+				reason = r
 			}
 			return l.fail(reason, nil)
 		case r := <-l.stopReq:

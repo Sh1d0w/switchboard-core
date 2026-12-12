@@ -397,12 +397,16 @@ func (m *Manager) ended(ctx context.Context, d *device) {
 	m.changed(d)
 	if m.cfg.Note != nil {
 		if state == Failed {
-			m.cfg.Note(d.thread, "The Android device failed: "+reason)
+			m.cfg.Note(d.thread, FailedNote+reason)
 		} else {
 			m.cfg.Note(d.thread, "The Android device was stopped: "+reason)
 		}
 	}
 }
+
+// FailedNote starts the transcript's line for a device that failed by itself (a crash, out of
+// memory): the control plane tells the agent too.
+const FailedNote = "The Android device failed: "
 
 func stopReason(by string, idle time.Duration) string {
 	switch by {

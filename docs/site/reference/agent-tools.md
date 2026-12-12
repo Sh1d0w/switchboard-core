@@ -59,6 +59,7 @@ There are three kinds of chat. The **main chat** (kind `orchestrator`, no parent
 | `advise` | no | when the project has an advisor | when the project has an advisor |
 | `skill`, `skill_save`, `skill_import`, `skill_delete` | yes | yes | yes |
 | `wait_for`, `design_kit`, `record`, `motion`, `video`, `graphic` | no (no shell) | yes | yes |
+| `device_start`, `device_status`, `device_stop` | no (no shell) | when the project's Android devices are on | the same |
 | `review_reply` | listed (no branch: never reviewed) | yes | yes |
 | `project_bootstrap` | yes | yes | yes |
 | `project_bootstrap_save` | yes (not in a chat an automation started) | yes (not in a chat an automation started) | yes (not in a chat an automation started, nor an agent of one) |
@@ -182,6 +183,22 @@ The command runs with `DISPLAY`, `SB_RECORDING=1`, `SB_RECORD_SIZE`, and `QT_QPA
 **Pacing** (default; `pace: false` turns it off). A flow a script or a test drives runs faster than anyone can follow: each click's result is replaced within milliseconds, and between two tests the window closes, so the empty screen flashes before the next opens. The paced video, in the same single encode: changes closer than 0.25 s are one step and play at their own speed; the state each step settles into stays on screen at least 0.7 s before the next step, and 1.5 s before the screen changes over to the next window (topped up, never added to: a script that already waits gets nothing more); a stretch of empty screen (less than 0.035 % of the pixels drawn, on the empty screen's own shade: a sparse page of the app on another background stays) of up to 2 s is cut out, and a longer one is cut to 1 s (a blank screen that lasts may be the bug); the last state is held 1.5 s. The holds add at most 90 s. Nothing is paced when every frame is empty (the check says so). The answer says what pacing did (`Paced for viewing (the state after each step held at least 0.7 s, 1.5 s before the next window and at the end, 6 empty stretches between windows cut; 14.5 s in real time). Pass pace: false for real time.`) and the sheet's times are the paced video's. Pacing only holds what the flow shows: steps with no pause between them are one change, so `browser.ts` and the Qt Test delays above pause after each action while recording. Measured on a recording of six Qt tests (14.5 s, 1280×960, 25 fps): 21.7 s paced, the 6 flashes of empty screen between the tests gone; on a ten-step `browser.ts` flow in the chat image, every state stays 0.72–0.92 s, the last 1.7 s. Measured with 40 animated boxes in Chromium: ffmpeg used 14 % of a core, 25 fps with no frame dropped.
 
 <!-- source: internal/core/tools.go:86-97, runner/record.ts, runner/browser.ts, internal/core/skills/record-flows.md -->
+
+### `switchboard_device_start`, `switchboard_device_status`, `switchboard_device_stop`
+
+The chat's own Android emulator ([Android devices for agents](../how-to/android-devices.md)). Offered only in a project with **Android devices** on, to chats with a shell. The system skill `android-device` has the recipes (adb, install and instrumentation tests, logcat, input, the UI's tree, screenshots and screen recordings, `adb reverse`); the tools' descriptions name it.
+
+| Tool | Parameter | Type | Description |
+|---|---|---|---|
+| `device_start` | `api` | integer | The Android API level (the project's by default; offered: 34, 35, 36). |
+| | `profile` | string | `phone` (720×1600), `phone_hd` (1080×2400) or `tablet` (1200×1920); the project's by default. |
+| | `fresh` | boolean | Start from a clean device: its apps and data go. |
+| `device_status` | none | | |
+| `device_stop` | `wipe` | boolean | Also free its disk (its apps and data). |
+
+**Returns.** `device_start` waits until the device has booted (about 20 seconds; up to 4 minutes) and answers `Android 15 (API 35) Phone 720x1600 is running as emulator-5554: use adb from your shell …`, with what stops it. A first use on a machine that hasn't set the version up yet answers `still preparing: … call switchboard_device_start again in a few minutes` while the download goes on. It is refused, with why, when the project's switch is off, the Android SDK licence isn't accepted in Settings, the machine can't run devices (no KVM, missing packages), or the machine's **Android devices at once** is reached (with the chats holding them). `device_status` gives the state, the stop rule, and the versions ready on this machine. Another version or shape than the running device's is refused (stop it first); a stopped device started with another version or shape (or after its system image's pin moved) starts fresh, and the answer says its apps and data went.
+
+<!-- source: internal/core/devices.go (deviceTools, deviceTool, RunDeviceRequest), internal/core/skills/android-device.md -->
 
 ### `switchboard_motion`
 
