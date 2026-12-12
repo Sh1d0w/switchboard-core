@@ -83,4 +83,13 @@ func TestVMImageDefinitionKeepsItsMarks(t *testing.T) {
 	if copies == 0 {
 		t.Fatal("no COPY read from the Dockerfile")
 	}
+	// a stage of 10 or more steps: its one-digit numbers are padded (measured on Docker 29)
+	for _, s := range stages {
+		for _, total := range []int{10, 99, 120} {
+			d := fmt.Sprintf("[%s %*d/%d] COPY a b", s.name, len(fmt.Sprint(total)), 6, total)
+			if !re.MatchString(d) {
+				t.Errorf("a padded step's record isn't matched: %q", d)
+			}
+		}
+	}
 }

@@ -222,6 +222,10 @@ func TestBuildCachePruneMatchesOnlySwitchboardSteps(t *testing.T) {
 		"[sbvm-rootfs 6/9] COPY sb-guest-start /usr/local/sbin/sb-guest-start",
 		"[sbvm-out 1/1] COPY --from=sbvm-pack /out/guest.tar /guest.tar",
 		"[sbvm-pack 3/5] COPY --from=sbvm-rootfs / /rootfs",
+		// (padded to the stage's count, as BuildKit prints it)
+		"[sbvm-rootfs  6/10] COPY sb-guest-start /usr/local/sbin/sb-guest-start",
+		"[sbvm-rootfs 12/14] COPY sb-guest-start /usr/local/sbin/sb-guest-start",
+		"[sbvm-pack   7/100] COPY --from=sbvm-rootfs / /rootfs",
 	} {
 		if !re.MatchString(d) {
 			t.Errorf("not pruned: %q", d)
@@ -233,6 +237,8 @@ func TestBuildCachePruneMatchesOnlySwitchboardSteps(t *testing.T) {
 		"pulled from docker.io/library/node:24-trixie-slim",
 		"[rootfs 6/9] COPY sb-guest-start /usr/local/sbin/sb-guest-start",
 		"mount / from exec /bin/sh -c echo sbvm-image",
+		"[sbvm-rootfs-mine  6/10] COPY a b",
+		"mount / from exec /bin/sh -c echo sbvm-docker 2",
 	} {
 		if re.MatchString(d) {
 			t.Errorf("another build's step is pruned: %q", d)
