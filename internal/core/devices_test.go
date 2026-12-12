@@ -674,3 +674,58 @@ func TestDeviceQuietIdleOnMachine(t *testing.T) {
 	}
 	t.Fatal("no stop asked of the machine")
 }
+
+// The tidy of unused versions: one not kept ready, with no device disk on it, unused for 14
+// days goes; a kept one, one under a stopped device's disk, and one used lately stay.
+func TestAndroidUnusedVersionsTidy(t *testing.T) {
+	e := newTestEngine(t)
+	fakeDevs(t, e)
+	th := devChat(t, e)
+	if err := e.setAndroidKeep([]int{35}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devTool(t, e, th, "device_start", `{"api": 34}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devTool(t, e, th, "device_stop", `{}`); err != nil { // (its disk stays, on 34)
+		t.Fatal(err)
+	}
+	imgDir := func(api int) string {
+		im, _ := chatdev.Pins().Image(api)
+		return filepath.Join(e.cfg.DataDir, "android-test", "shared", "images", im.ImageID(), "x86_64")
+	}
+	age := func(api int, d time.Duration) {
+		p := filepath.Join(imgDir(api), ".last-used")
+		_ = os.WriteFile(p, nil, 0o644)
+		at := time.Now().Add(-d)
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, api := range chatdev.Pins().APIs() {
+		age(api, 20*24*time.Hour)
+	}
+	removed := e.tidyAndroidVersions(store.LocalMachine)
+	if len(removed) != 1 || removed[0] != "android-36" {
+		t.Fatalf("removed %v", removed)
+	}
+	if _, err := os.Stat(imgDir(36)); !os.IsNotExist(err) {
+		t.Fatalf("36 left: %v", err)
+	}
+	for _, api := range []int{34, 35} {
+		if _, err := os.Stat(imgDir(api)); err != nil {
+			t.Fatalf("%d gone: %v", api, err)
+		}
+	}
+	if err := e.FreeResource(context.Background(), th.ID, KindAndroid); err != nil {
+		t.Fatal(err)
+	}
+	age(34, 13*24*time.Hour) // (used 13 days ago: stays)
+	if removed := e.tidyAndroidVersions(store.LocalMachine); len(removed) != 0 {
+		t.Fatalf("removed a version used lately: %v", removed)
+	}
+	age(34, 15*24*time.Hour)
+	if removed := e.tidyAndroidVersions(store.LocalMachine); len(removed) != 1 || removed[0] != "android-34" {
+		t.Fatalf("second tidy: %v", removed)
+	}
+}

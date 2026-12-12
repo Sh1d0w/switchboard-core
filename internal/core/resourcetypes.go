@@ -112,6 +112,7 @@ type SharedItem struct {
 	Profiles   []string `json:"profiles,omitempty"`
 	LastUsedAt int64    `json:"last_used_at,omitempty"`
 	Kept       bool     `json:"kept,omitempty"`
+	Disks      int      `json:"disks,omitempty"` // chats' device disks that build on it (it isn't tidied under them)
 }
 
 // ResTotals sums a list: shared items once each.

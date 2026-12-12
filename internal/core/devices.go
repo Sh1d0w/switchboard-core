@@ -136,15 +136,14 @@ func (e *Engine) deviceNote(thread, text string) {
 }
 
 // RunDevices runs this server's devices, and every 10 minutes the sweep of those of chats
-// that are gone and the tidy. It returns when ctx ends.
+// that are gone and the tidy (every machine's versions unused for 14 days). It returns when
+// ctx ends.
 func (e *Engine) RunDevices(ctx context.Context) {
 	go e.runQuietIdle(ctx) // (every machine's devices: devicequiet.go)
-	if e.devs == nil {
-		<-ctx.Done()
-		return
+	if e.devs != nil {
+		go e.devs.Run(ctx)
+		e.androidCapabilityChanged(store.LocalMachine, e.localAndroidCapability(true))
 	}
-	go e.devs.Run(ctx)
-	e.androidCapabilityChanged(store.LocalMachine, e.localAndroidCapability(true))
 	tick := time.NewTicker(10 * time.Minute)
 	defer tick.Stop()
 	for {
@@ -153,12 +152,50 @@ func (e *Engine) RunDevices(ctx context.Context) {
 			return
 		case <-tick.C:
 		}
-		e.androidCapabilityChanged(store.LocalMachine, e.localAndroidCapability(true))
-		freed := e.devs.Sweep(ctx, e.keepChatResources)
-		if len(freed) > 0 {
-			log.Printf("android devices: freed the disks of %d chats that are gone", len(freed))
+		if e.devs != nil {
+			e.androidCapabilityChanged(store.LocalMachine, e.localAndroidCapability(true))
+			freed := e.devs.Sweep(ctx, e.keepChatResources)
+			if len(freed) > 0 {
+				log.Printf("android devices: freed the disks of %d chats that are gone", len(freed))
+			}
 		}
+		e.tidyAndroidVersionsAll()
 	}
+}
+
+// androidUnusedFor: a version that isn't kept ready (Settings) is removed from a machine
+// this long after a device of it last started there, once no chat's disk builds on it.
+const androidUnusedFor = 14 * 24 * time.Hour
+
+func (e *Engine) tidyAndroidVersionsAll() {
+	e.tidyAndroidVersions(store.LocalMachine)
+	ms, _ := e.st.Machines()
+	for _, m := range ms {
+		e.tidyAndroidVersions(m.ID)
+	}
+}
+
+// tidyAndroidVersions removes from a machine the Android versions nobody keeps ready, no
+// device runs or keeps a disk on, and none started from for androidUnusedFor (the regular
+// tidy, and at once when the machine is low on disk). Never a kept one, never under a disk.
+func (e *Engine) tidyAndroidVersions(machineID string) []string {
+	if machineID != store.LocalMachine && !e.machineOnline(machineID) {
+		return nil
+	}
+	var removed []string
+	for _, s := range e.sharedOf(machineID) {
+		if s.Kind != "android-system" || s.MachineID != machineID || s.Kept || s.Stale || s.State != "ready" ||
+			s.UsedBy > 0 || s.Disks > 0 || s.LastUsedAt == 0 || time.Since(time.UnixMilli(s.LastUsedAt)) < androidUnusedFor {
+			continue
+		}
+		if err := e.removeAndroidShared(machineID, s.ID); err != nil {
+			log.Printf("android: tidying %s on %s: %v", s.ID, machineID, err)
+			continue
+		}
+		log.Printf("android: removed %s from %s: not kept ready, unused for 14 days", s.ID, machineID)
+		removed = append(removed, s.ID)
+	}
+	return removed
 }
 
 // keepChatResources: a chat whose resources' disks are kept (it lives, or its workspace is
@@ -215,7 +252,7 @@ func DeviceShared(m *chatdev.Manager, machineID, machineName string) []SharedIte
 	var out []SharedItem
 	for _, s := range m.Shared() {
 		it := SharedItem{ID: s.ID, Kind: "android-system", MachineID: machineID, Machine: machineName, State: s.State,
-			Reason: s.Reason, Disk: s.Disk, UsedBy: s.UsedBy, API: s.API, Profiles: s.Profiles, LastUsedAt: ms(s.LastUsed)}
+			Reason: s.Reason, Disk: s.Disk, UsedBy: s.UsedBy, API: s.API, Profiles: s.Profiles, LastUsedAt: ms(s.LastUsed), Disks: s.Disks}
 		if s.ID == "android-emulator" {
 			it.Kind = "android-emulator"
 		}

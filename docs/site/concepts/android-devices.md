@@ -84,6 +84,14 @@ end of the work). A turn that ends with the device still running gets one remind
 next turn's context, once per start of the device. Stopping costs the agent little: the next
 start brings the device back with its apps and data in about 20 seconds.
 
+## Tidy
+
+Every 10 minutes, and at once when a machine is low on disk: half downloads older than a day,
+fresh devices and images of pins that moved (once no disk builds on them), and versions that
+aren't kept ready in Settings, have no chat's device disk on them, and haven't started a
+device for 14 days (the last start is stamped in the version's folder, so a restart keeps
+it). Never a kept version, never a live chat's disk.
+
 ## Pins
 
 The emulator, adb and the system images are downloaded only from `dl.google.com`, each
