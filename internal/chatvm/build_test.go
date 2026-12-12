@@ -111,7 +111,7 @@ func TestBuildDamagedRetriesFromScratch(t *testing.T) {
 func TestBuildFailureSaysTryAgain(t *testing.T) {
 	b := newBuildRig(t, "zeros", "zeros", "ok")
 	err := b.m.Prepare(context.Background())
-	if err == nil || !strings.HasPrefix(err.Error(), "the VM image build failed: the VM image's archive is zeros") ||
+	if err == nil || !strings.HasPrefix(err.Error(), "the VM image build failed: the image's archive is zeros") ||
 		!strings.HasSuffix(err.Error(), "Try again builds it from scratch") {
 		t.Fatalf("%v", err)
 	}

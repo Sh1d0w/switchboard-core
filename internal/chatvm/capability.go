@@ -3,20 +3,24 @@ package chatvm
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// What this machine can run: a VM per chat (vm), or nothing (none) with the reason, and
-// what fixes it (Fix: "kvm", the KVM device; "packages", the VM packages; "": nothing the
-// user can do). The no-KVM tier ("compose") comes with its own change.
+// What this machine can run: a VM per chat (vm), a rootless Docker per chat without a VM
+// (compose: machines without KVM whose owner turned it on, engine_linux.go), or nothing
+// (none) with the reason, and what fixes it (Fix: "kvm", the KVM device; "packages", the VM
+// packages; "": nothing the user can do). Offer "compose": none, but the owner can turn on
+// Docker without a VM (weaker isolation) for this machine.
 const (
 	TierVM      = "vm"
 	TierCompose = "compose"
@@ -26,14 +30,20 @@ const (
 // Capability is what the probe found.
 type Capability struct {
 	Tier, Reason, Fix string
+	Offer             string // "compose": the machine setting would give the compose tier
 	// Docs is the how-to page's part about the cause; Command the root command that fixes it
 	// (Fix "kvm" or "packages"), to copy
 	Docs, Command string
+	noKVM         bool // (probe: a VM can't run for want of KVM; the compose tier may)
 }
 
 // withHelp adds the docs and, where a command fixes it, the command.
 func withHelp(c Capability) Capability {
 	if c.Tier == TierVM {
+		return c
+	}
+	if c.Tier == TierCompose || c.Offer == TierCompose {
+		c.Docs = DocsURL + "#docker-without-a-vm"
 		return c
 	}
 	c.Docs = DocsURL + "#machines-that-cant-run-it"
@@ -42,6 +52,9 @@ func withHelp(c Capability) Capability {
 	}
 	return c
 }
+
+// Runs: Docker for agents runs in this tier (a VM or the compose tier's engine).
+func Runs(tier string) bool { return tier == TierVM || tier == TierCompose }
 
 // Probe for tests.
 var probeHook func() Capability
@@ -60,28 +73,51 @@ func (m *Manager) Capability() Capability {
 
 // Recheck probes again (Check again; every agent start; every 10 minutes).
 func (m *Manager) Recheck() Capability {
-	c := Probe(m.cfg.User)
+	c := ProbeWith(m.cfg.User, m.NoVM())
 	m.mu.Lock()
 	m.cap, m.capAt = c, time.Now()
 	m.mu.Unlock()
+	if was := m.compose.Swap(c.Tier == TierCompose); was != (c.Tier == TierCompose) {
+		if d, _ := m.image(); d != "" { // (this tier's client for the chats)
+			_ = m.publishClient(d)
+		}
+	}
 	return c
 }
 
 // Probe checks this machine for a VM per chat: an x86-64 CPU, the KVM and vsock devices
 // (usable by the chats' user), QEMU, virtiofsd, systemd and Docker's build.
-func Probe(chatUser string) Capability {
+func Probe(chatUser string) Capability { return ProbeWith(chatUser, false) }
+
+// ProbeWith is Probe on a machine whose owner turned on Docker without a VM (noVM): where a
+// VM can't run for want of KVM (or an x86-64 CPU), the compose tier when this machine can run
+// it; with noVM off, the offer of it.
+func ProbeWith(chatUser string, noVM bool) Capability {
 	if probeHook != nil {
 		return probeHook()
 	}
-	return withHelp(probe(chatUser))
+	c := baseProbe(chatUser)
+	if c.Tier == TierNone && c.noKVM {
+		if why := composeProbe(chatUser); why != "" {
+			c.Reason += "; Docker without a VM can't run either: " + why
+		} else if noVM {
+			c = Capability{Tier: TierCompose}
+		} else {
+			c.Offer = TierCompose
+		}
+	}
+	c.noKVM = false
+	return withHelp(c)
 }
+
+var baseProbe = probe // (tests: a machine of their own)
 
 func probe(chatUser string) Capability {
 	if runtime.GOARCH != "amd64" {
 		return Capability{Tier: TierNone, Reason: "Docker for agents needs an x86-64 machine for now"}
 	}
 	if _, err := os.Stat("/dev/kvm"); err != nil {
-		return Capability{Tier: TierNone, Reason: "no /dev/kvm (this machine has no hardware virtualisation, or it is off)", Fix: ""}
+		return Capability{Tier: TierNone, Reason: "no KVM: no /dev/kvm (this machine has no hardware virtualisation, or it is off)", noKVM: true}
 	}
 	if _, err := os.Stat("/dev/vhost-vsock"); err != nil {
 		return Capability{Tier: TierNone, Reason: "no /dev/vhost-vsock (the vhost_vsock kernel module isn't loaded)", Fix: "kvm"}
@@ -116,6 +152,85 @@ func probe(chatUser string) Capability {
 		return Capability{Tier: TierNone, Reason: "Docker isn't installed (it builds the VM's image)"}
 	}
 	return Capability{Tier: TierVM}
+}
+
+// composeProbe says why this machine can't run the compose tier ("": it can): Switchboard
+// installed as root (its engines are system units as the chats' user, and only root removes
+// what their user namespaces leave), systemd 254 or later (DelegateSubgroup), cgroup v2, the
+// chats' user with subordinate ids and newuidmap, user namespaces it may use with their
+// capabilities (Ubuntu restricts them through AppArmor), ip and iptables, and Docker for the
+// engine's build.
+var composeProbe = func(chatUser string) string {
+	if os.Geteuid() != 0 {
+		return "it needs Switchboard installed as root"
+	}
+	if _, err := exec.LookPath("systemd-run"); err != nil {
+		return "this machine has no systemd"
+	}
+	if v := systemdVersion(); v < 254 {
+		return fmt.Sprintf("it needs systemd 254 or later (this machine has %d)", v)
+	}
+	if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err != nil {
+		return "it needs cgroup v2"
+	}
+	if chatUser == "" {
+		return "no chats' user"
+	}
+	if _, err := user.Lookup(chatUser); err != nil {
+		return "the chats' user " + chatUser + " is missing"
+	}
+	for _, p := range []string{"newuidmap", "newgidmap"} {
+		if _, err := exec.LookPath(p); err != nil {
+			return p + " isn't installed (the uidmap package)"
+		}
+	}
+	if u, g := SubIDs(chatUser); u <= 0 || g <= 0 {
+		return "the chats' user " + chatUser + " has no subordinate ids (/etc/subuid, /etc/subgid)"
+	}
+	for _, p := range []string{"ip", "iptables"} {
+		if _, err := exec.LookPath(p); err != nil {
+			return p + " isn't installed"
+		}
+	}
+	for _, fb := range [][2]string{{"/proc/sys/kernel/unprivileged_userns_clone", "0"}, {"/proc/sys/user/max_user_namespaces", "0"},
+		{"/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1"}} {
+		f, bad := fb[0], fb[1]
+		if b, err := os.ReadFile(f); err == nil && strings.TrimSpace(string(b)) == bad {
+			return "this machine doesn't let users make user namespaces (" + strings.ReplaceAll(strings.TrimPrefix(f, "/proc/sys/"), "/", ".") + " = " + bad + ")"
+		}
+	}
+	if why := usernsProbe(chatUser); why != "" {
+		return why
+	}
+	if _, err := exec.LookPath("docker"); err != nil {
+		return "Docker isn't installed (it builds the engine)"
+	}
+	return ""
+}
+
+// usernsProbe tries a user namespace as the chats' user, with a mount in it (where AppArmor
+// or a seccomp policy takes the namespace's capabilities away, the mount fails).
+func usernsProbe(chatUser string) string {
+	un, err := exec.LookPath("unshare")
+	if err != nil {
+		return "" // (util-linux's: without it the engine's own start says)
+	}
+	u, err := user.Lookup(chatUser)
+	if err != nil {
+		return "the chats' user " + chatUser + " is missing"
+	}
+	uid, _ := strconv.Atoi(u.Uid)
+	gid, _ := strconv.Atoi(u.Gid)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, un, "--user", "--map-root-user", "--mount", "--", "mount", "-t", "tmpfs", "none", "/mnt")
+	c.Dir = "/"
+	c.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
+	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
+	if out, err := c.CombinedOutput(); err != nil {
+		return "its user can't use a user namespace here (" + clipLine(strings.TrimSpace(string(out))) + ")"
+	}
+	return ""
 }
 
 // userSystemd asks the user's own systemd (non-root installs: the VMs are its units).
@@ -226,4 +341,11 @@ func SetProbeForTests(c Capability) (restore func()) {
 	prev := probeHook
 	probeHook = func() Capability { return c }
 	return func() { probeHook = prev }
+}
+
+func clipLine(s string) string {
+	if len(s) > 300 {
+		return s[:300]
+	}
+	return s
 }

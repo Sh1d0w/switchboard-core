@@ -12,16 +12,21 @@
 # file checked against its SHA-256: the daemon runs in the guest; the command and its plugins
 # go to the chats (client/, mounted at /sb/docker). To move on, change a version and both of
 # its sums together, to a release at least 7 days old.
+#
+# The target "sbvm-engine" is the compose tier's instead (machines without KVM whose owner turned it
+# on): Docker's daemon and RootlessKit, from Docker's static rootless extras of the same
+# release (each CPU's sum checked), with the same client; no kernel, no root disk.
 ARG DEBIAN=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 #
 # Its build cache is Switchboard's to clean (Storage's build cache, the hourly prune): Docker
 # describes each record by its step, so every stage is named sbvm-… (a COPY is "[sbvm-rootfs
 # 6/9] COPY …") and every RUN runs under `env SBVM_IMAGE=1` ("… exec /usr/bin/env
 # SBVM_IMAGE=1 /bin/sh -c …"), the marks internal/core's switchboardBuildSteps matches.
+ARG DOCKER=29.10.2
 
 FROM ${DEBIAN} AS sbvm-docker
 SHELL ["/usr/bin/env", "SBVM_IMAGE=1", "/bin/sh", "-c"]
-ARG DOCKER=29.10.2 COMPOSE=5.8.1 BUILDX=0.39.1
+ARG DOCKER COMPOSE=5.8.1 BUILDX=0.39.1
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN set -e; case "$(uname -m)" in \
       x86_64) d=x86_64 ds=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9 \
@@ -44,6 +49,22 @@ RUN set -e; case "$(uname -m)" in \
     install -m 0755 /tmp/compose /client/plugins/docker-compose; \
     install -m 0755 /tmp/buildx /client/plugins/docker-buildx; \
     rm /tmp/docker.tgz /tmp/compose /tmp/buildx
+
+FROM sbvm-docker AS sbvm-engine-pack
+SHELL ["/usr/bin/env", "SBVM_IMAGE=1", "/bin/sh", "-c"]
+ARG DOCKER
+RUN set -e; case "$(uname -m)" in \
+      x86_64) r=x86_64 rs=6d5c1ca19b94d47a7fe07af0156fb1a228728880d2a45baaa013afa39bf2d200 ;; \
+      aarch64) r=aarch64 rs=9cdadfde2a77c27308ed06d0b610e9ddaf8b21449cb38f99f674020de91fc932 ;; \
+      *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac; \
+    curl -fsSLo /tmp/extras.tgz "https://download.docker.com/linux/static/stable/$r/docker-rootless-extras-${DOCKER}.tgz"; \
+    echo "$rs  /tmp/extras.tgz" | sha256sum -c -; \
+    mkdir -p /img/engine /pack; cp /out/* /img/engine/; cp -r /client /img/client; \
+    tar -xzf /tmp/extras.tgz -C /img/engine --strip-components=1 docker-rootless-extras/rootlesskit; \
+    chmod 0755 /img/engine/*; tar -cf /pack/guest.tar -C /img engine client; rm /tmp/extras.tgz
+
+FROM scratch AS sbvm-engine
+COPY --from=sbvm-engine-pack /pack/guest.tar /guest.tar
 
 FROM ${DEBIAN} AS sbvm-rootfs
 SHELL ["/usr/bin/env", "SBVM_IMAGE=1", "/bin/sh", "-c"]

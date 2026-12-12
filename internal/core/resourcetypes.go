@@ -130,6 +130,9 @@ type DockerCapability struct {
 	// fixes it on that computer, to copy (fix kvm or packages)
 	Docs    string `json:"docs,omitempty"`
 	Command string `json:"command,omitempty"`
+	// Offer "compose": tier none for want of KVM, but the machine can run Docker without a VM
+	// (the compose tier) once its owner turns it on (the machine's docker_no_vm).
+	Offer string `json:"offer,omitempty"`
 }
 
 // ResourceReport is a machine's whole report: its resources, shared items and capability.

@@ -223,6 +223,9 @@ var migrations = []struct{ add, then string }{
 	{`ALTER TABLE projects ADD COLUMN build_reason TEXT NOT NULL DEFAULT ''`, ""},
 	// Docker for agents: "off" turns it off for the project's chats ("": on, the default)
 	{`ALTER TABLE projects ADD COLUMN docker TEXT NOT NULL DEFAULT ''`, ""},
+	// Docker without a VM (the compose tier) on a machine without KVM: its owner's choice, off
+	// by default
+	{`ALTER TABLE machines ADD COLUMN docker_no_vm INTEGER NOT NULL DEFAULT 0`, ""},
 }
 
 type Store struct {

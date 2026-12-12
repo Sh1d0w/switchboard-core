@@ -82,6 +82,7 @@ func (e *Engine) vmConfig() (chatvm.Config, error) {
 	}
 	cfg := chatvm.Config{
 		Dir: filepath.Join(e.cfg.DataDir, "vm"), Program: exe, Machine: e.localMachineName(),
+		Hide: []string{e.cfg.DataDir}, // (the compose tier's engines: every chat's workspace is the same user's)
 		Egress: func(t string) http.Handler { // (the chat's own: one transport, one refusal throttle)
 			if rt := e.liveRuntime(t); rt != nil && rt.egress != nil {
 				return rt.egress
@@ -120,6 +121,9 @@ func (e *Engine) RunResources(ctx context.Context) {
 		return
 	}
 	go e.vms.Run(ctx)
+	if m, err := e.st.Machine(store.LocalMachine); err == nil && m.DockerNoVM != e.vms.NoVM() { // (the store's word)
+		_, _ = e.vms.SetNoVM(ctx, m.DockerNoVM)
+	}
 	e.capabilityChanged(store.LocalMachine, toCapability(e.vms.Recheck()))
 	tick := time.NewTicker(10 * time.Minute)
 	defer tick.Stop()
@@ -175,6 +179,9 @@ func tidyCapability(c Capability) Capability {
 	}
 	if !fixCommandRe.MatchString(d.Command) {
 		d.Command = ""
+	}
+	if d.Offer != chatvm.TierCompose || d.Tier != chatvm.TierNone {
+		d.Offer = ""
 	}
 	return Capability{Docker: &d}
 }
@@ -268,7 +275,7 @@ func tidyShared(in []SharedItem, m *store.Machine) []SharedItem {
 }
 
 func toCapability(c chatvm.Capability) Capability {
-	return Capability{Docker: &DockerCapability{Tier: c.Tier, Reason: c.Reason, Fix: c.Fix, Docs: c.Docs, Command: c.Command}}
+	return Capability{Docker: &DockerCapability{Tier: c.Tier, Reason: c.Reason, Fix: c.Fix, Docs: c.Docs, Command: c.Command, Offer: c.Offer}}
 }
 
 // vmResource is a VM's status as a resource of the chat on machineID.
@@ -282,7 +289,10 @@ func VMResource(machineID, machineName string, s chatvm.Status) Resource {
 		MachineID: machineID, Machine: machineName, State: s.State, Reason: s.Reason, By: s.By,
 		StartedAt: ms(s.StartedAt), LastUsedAt: ms(s.LastUsed), StoppedAt: ms(s.StoppedAt), CPUs: s.CPUs,
 		Disk:   ResDisk{Own: s.DiskOwn},
-		Detail: &DockerDetail{Tier: chatvm.TierVM, Containers: s.Containers, Ports: slices.Clone(s.Ports)}}
+		Detail: &DockerDetail{Tier: s.Tier, Containers: s.Containers, Ports: slices.Clone(s.Ports)}}
+	if r.Detail.Tier != chatvm.TierCompose {
+		r.Detail.Tier = chatvm.TierVM
+	}
 	if r.Detail.Ports == nil {
 		r.Detail.Ports = []uint16{}
 	}
@@ -595,7 +605,7 @@ func (e *Engine) projectMachines(projectID string) []MachineReadiness {
 		online := m.ID == store.LocalMachine || e.machineOnline(m.ID)
 		c := e.capabilityOf(m.ID)
 		mr := MachineReadiness{MachineID: m.ID, Machine: m.Name, Online: online, Capability: c, Prepared: map[string]string{}}
-		if c.Docker != nil && c.Docker.Tier == chatvm.TierVM {
+		if c.Docker != nil && chatvm.Runs(c.Docker.Tier) {
 			mr.Prepared[KindDocker] = "missing"
 			for _, s := range e.sharedOf(m.ID) {
 				if s.Kind == "docker-image" {
@@ -785,7 +795,7 @@ func (e *Engine) PrepareProject(projectID, kind string, machines []string) ([]st
 		if len(machines) > 0 && !slices.Contains(machines, m.MachineID) {
 			continue
 		}
-		if !m.Online || m.Capability.Docker == nil || m.Capability.Docker.Tier != chatvm.TierVM {
+		if !m.Online || m.Capability.Docker == nil || !chatvm.Runs(m.Capability.Docker.Tier) {
 			continue
 		}
 		if err := e.prepareOn(m.MachineID, kind); err == nil {
@@ -857,7 +867,7 @@ func (e *Engine) SetupMachine(machineID, kind string) (Capability, error) {
 		}
 		c := toCapability(e.vms.Recheck())
 		e.capabilityChanged(machineID, c)
-		if c.Docker.Tier == chatvm.TierVM {
+		if chatvm.Runs(c.Docker.Tier) {
 			_ = e.prepareOn(machineID, kind)
 		}
 		return c, nil
@@ -948,7 +958,7 @@ func (e *Engine) ResourceSetup() map[string]any {
 	for _, m := range ms {
 		c := e.capabilityOf(m.ID)
 		l := SetupMachineLine{MachineID: m.ID, Machine: m.Name, Online: m.ID == store.LocalMachine || e.machineOnline(m.ID), Capability: c, State: "cant", Items: []SharedItem{}}
-		if c.Docker.Tier == chatvm.TierVM {
+		if chatvm.Runs(c.Docker.Tier) {
 			l.State = "missing"
 			for _, s := range e.sharedOf(m.ID) {
 				l.Items = append(l.Items, s)
@@ -983,7 +993,7 @@ func (e *Engine) SetupAhead(kind string, machines []string) ([]string, error) {
 		if m.ID != store.LocalMachine && !e.machineOnline(m.ID) {
 			continue
 		}
-		if c := e.capabilityOf(m.ID); c.Docker == nil || c.Docker.Tier != chatvm.TierVM {
+		if c := e.capabilityOf(m.ID); c.Docker == nil || !chatvm.Runs(c.Docker.Tier) {
 			continue
 		}
 		if err := e.prepareOn(m.ID, kind); err == nil {
@@ -1007,7 +1017,7 @@ func (e *Engine) capabilityChanged(machineID string, c Capability) {
 	if c.Docker == nil {
 		return
 	}
-	if c.Docker.Tier == chatvm.TierVM {
+	if chatvm.Runs(c.Docker.Tier) {
 		e.clearResourceNotices(machineID, KindDocker, "")
 		return
 	}
@@ -1318,11 +1328,27 @@ func (e *Engine) dockerPreamble(p *store.Project, t *store.Thread) string {
 	if v, ok := e.dockerChats.Load(t.ID); ok && !v.(bool) {
 		return ""
 	}
+	if rt := e.liveRuntime(t.ID); rt != nil {
+		if c := e.capabilityOf(rt.machine); c.Docker != nil && c.Docker.Tier == chatvm.TierCompose {
+			return composePreamble
+		}
+	}
 	return "- Docker: `docker`, `docker compose` and `docker buildx` work, in a small VM of your own (started by your first " +
 		"docker command: seconds, or a few minutes the first time on a machine; stopped after 10 minutes unused, its images and volumes kept). " +
 		"`/work` is shared with it at the same path, so `-v /work/...` binds work. Its containers reach the network only as you do " +
 		"(the proxy is set in them). Ports they publish (`-p 8080:80`) are reachable from your shell at `localhost:<port>` while they run.\n"
 }
+
+// composePreamble is the Docker line of an agent whose chat runs on a machine in the compose
+// tier (no KVM; its owner turned on Docker without a VM), with that tier's limits.
+const composePreamble = "- Docker: `docker`, `docker compose` and `docker buildx` work, in a Docker engine of your own on this machine " +
+	"without a VM (it has no KVM; its owner turned on Docker without a VM: weaker isolation than a VM). It starts with your first " +
+	"docker command (seconds, or a minute or two the first time on a machine) and stops after 10 minutes unused, its images and volumes kept. " +
+	"`/work` is shared with it at the same path, so `-v /work/...` binds work. Its containers reach the network only as you do " +
+	"(the proxy is set in them). Ports they publish (`-p 8080:80`) are reachable from your shell at `localhost:<port>` while they run. " +
+	"Its limits: a container's own memory limit (`-m`, `mem_limit`) isn't applied (the engine's memory as a whole is limited); " +
+	"no AppArmor profile; `--privileged` and `--network host` stay inside the engine's user namespace (no root on the machine); " +
+	"no disk quota, so remove images and volumes you no longer need.\n"
 
 // DockerSwitched follows a project's Docker for agents switch. Off: its chats' sockets go and
 // their VMs stop (disks kept until the chats are done), and the agents' instructions lose the

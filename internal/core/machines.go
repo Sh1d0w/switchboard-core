@@ -586,13 +586,45 @@ func (e *Engine) UpdateMachine(m *store.Machine) error {
 		return fmt.Errorf("the price per hour is 0 to %d", maxPrice)
 	}
 	m.Labels = CleanLabels(m.Labels)
+	prev, err := e.st.Machine(m.ID)
+	if err != nil {
+		return err
+	}
 	if err := e.st.UpdateMachine(m); err != nil {
 		return err
+	}
+	if prev.DockerNoVM != m.DockerNoVM {
+		id, on := m.ID, m.DockerNoVM
+		e.goBG(func() { e.applyNoVM(id, on) })
 	}
 	if m.State == "active" { // taking it back cancels a removal
 		return e.st.SetSetting("remove_machine:"+m.ID, "")
 	}
 	return nil
+}
+
+// applyNoVM gives a machine its "Docker without a VM" (docker_no_vm): this server's own VMs'
+// manager, or the machine's agent (told again at each of its connections: machineapi.go).
+// Off, its chats' compose engines stop.
+func (e *Engine) applyNoVM(machineID string, on bool) {
+	if machineID == store.LocalMachine {
+		if e.vms == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(e.bgCtx, time.Minute)
+		defer cancel()
+		if _, err := e.vms.SetNoVM(ctx, on); err != nil {
+			log.Printf("docker for agents: docker without a VM: %v", err)
+		}
+		e.capabilityChanged(machineID, toCapability(e.vms.Capability()))
+		e.machinesChanged()
+		return
+	}
+	_ = e.command(nil, machineID, "resource", noVMPayload(on)) // (its next report has the capability)
+}
+
+func noVMPayload(on bool) map[string]any {
+	return map[string]any{"kind": KindDocker, "action": "novm", "on": on}
 }
 
 // RemoveMachine drains a machine: it takes no new chats, its running turns finish (its idle

@@ -9,9 +9,10 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -79,7 +80,8 @@ func Engine(specPath string) error {
 	}
 	// its output (and RootlessKit's, and the inner part's) to run/console.log, as a VM's
 	// console: the host reads its last "sb-guest:" line for a failed start's reason
-	if f, err := os.OpenFile(filepath.Join(run, "console.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0o600); err == nil {
+	// (each start's own: what writes here is short, Docker's log has its own bounded file)
+	if f, err := os.OpenFile(filepath.Join(run, "console.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600); err == nil {
 		_ = unix.Dup2(int(f.Fd()), 1)
 		_ = unix.Dup2(int(f.Fd()), 2)
 		f.Close()
@@ -139,10 +141,6 @@ func EngineInner(specPath string) error {
 		return err
 	}
 	guestDocker = filepath.Join(run, "docker.sock")
-	logf, err := os.OpenFile(filepath.Join(run, "dockerd.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return err
-	}
 	args := []string{"--rootless", "--data-root", filepath.Join(s.Chat, "data"), "--exec-root", filepath.Join(run, "exec"),
 		"-H", "unix://" + guestDocker, "--pidfile", filepath.Join(run, "docker.pid"),
 		"--config-file", "/etc/docker/daemon.json", "--userland-proxy-path", filepath.Join(s.Bin, "docker-proxy"),
@@ -152,28 +150,57 @@ func EngineInner(specPath string) error {
 	}
 	d := exec.Command(filepath.Join(s.Bin, "dockerd"), args...)
 	d.Env = append(engineEnv(s), "HTTP_PROXY=http://127.0.0.1:3128", "HTTPS_PROXY=http://127.0.0.1:3128", "NO_PROXY=localhost,127.0.0.0/8")
-	d.Stdout, d.Stderr = logf, logf
+	for _, e := range os.Environ() { // (RootlessKit's own: its state folder, for dockerd's port driver)
+		if strings.HasPrefix(e, "ROOTLESSKIT_") {
+			d.Env = append(d.Env, e)
+		}
+	}
+	pr, pw, err := os.Pipe() // (its log within consoleMax, the previous half in dockerd.log.1)
+	if err != nil {
+		return err
+	}
+	d.Stdout, d.Stderr = pw, pw
 	if err := d.Start(); err != nil {
 		return err
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- d.Wait() }()
-	var stopping sync.Once
-	guestOff = func() {
-		stopping.Do(func() {
-			_ = d.Process.Signal(syscall.SIGTERM)
-			select {
-			case <-exited:
-			case <-time.After(15 * time.Second):
-				_ = d.Process.Kill()
-			}
-			os.Exit(0)
-		})
+	pw.Close()
+	logged := make(chan struct{})
+	go func() { keepConsole(pr, filepath.Join(run, "dockerd.log")); close(logged) }()
+	exited := make(chan struct{}) // (closed once dockerd is gone; waitErr is why)
+	var waitErr error
+	go func() { waitErr = d.Wait(); close(exited) }()
+	var stopping atomic.Bool
+	guestOff = func() { // the host's shutdown: dockerd stops its containers, then this ends
+		if stopping.Swap(true) {
+			return
+		}
+		_ = d.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-exited:
+		case <-time.After(15 * time.Second):
+			_ = d.Process.Kill()
+		}
+		os.Exit(0)
 	}
+	// (a stop by signal, the unit's: the same)
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	go func() { <-sig; guestOff() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	go func() { // (dockerd gone: no waiting out the two minutes)
+		select {
+		case <-exited:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	err = waitDocker(ctx, 2*time.Minute)
 	cancel()
 	if err != nil {
+		select { // (its last lines)
+		case <-logged:
+		case <-time.After(2 * time.Second):
+		}
 		return fmt.Errorf("Docker didn't start (%s)", lastLog(filepath.Join(run, "dockerd.log")))
 	}
 	agent := filepath.Join(run, "agent.sock")
@@ -184,8 +211,15 @@ func EngineInner(specPath string) error {
 	}
 	_ = os.Chmod(agent, 0o600)
 	go func() {
-		err := <-exited
-		log.Printf("Docker stopped (%v; %s)", err, lastLog(filepath.Join(run, "dockerd.log")))
+		<-exited
+		if stopping.Load() {
+			return // (guestOff ends it)
+		}
+		select { // (its last lines)
+		case <-logged:
+		case <-time.After(2 * time.Second):
+		}
+		log.Printf("Docker stopped (%v; %s)", waitErr, lastLog(filepath.Join(run, "dockerd.log")))
 		os.Exit(1)
 	}()
 	log.Printf("ready")
@@ -220,6 +254,13 @@ func engineConfig(s EngineSpec) error {
 	daemon := `{"log-driver": "local", "features": {"containerd-snapshotter": true}}`
 	if s.Mirror != "" {
 		daemon = `{"log-driver": "local", "features": {"containerd-snapshotter": true}, "registry-mirrors": ["http://` + MirrorAddr + `"]}`
+	}
+	// (RootlessKit's copy of /etc links each of its entries to the host's, read-only: a host
+	// with Docker has /etc/docker, which this namespace replaces with its own)
+	if fi, err := os.Lstat("/etc/docker"); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if err := os.Remove("/etc/docker"); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll("/etc/docker", 0o755); err != nil {
 		return err
@@ -258,11 +299,4 @@ func lastLog(path string) string {
 		return clipLine(lines[len(lines)-1])
 	}
 	return "no log"
-}
-
-func clipLine(s string) string {
-	if len(s) > 300 {
-		return s[:300]
-	}
-	return s
 }

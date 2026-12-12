@@ -195,6 +195,8 @@ swbctl setup machine <ssh-target> [--network tailscale|none] [--server URL] [--n
 		{"machine", "Machines", `the pool, through the server's API:
 swbctl machine add <name> [--label L]... [--capacity N]   another computer to run chats on
 swbctl machine list | drain <id> | resume <id> | rm <id> [--now]  (drain pauses it; rm drains, then uninstalls it from the machine; --now doesn't wait)
+swbctl machine docker-no-vm <id> on|off            Docker for agents without a VM where it has no KVM
+                                                       (weaker isolation; off by default)
 this computer, as one of a server's machines:
 swbctl machine serve [-data DIR] [-run DIR]         the machine service (SB_SERVER, SB_TOKEN, SB_PLAIN_OK
                                                        from the environment; exit 3: removed from the pool)

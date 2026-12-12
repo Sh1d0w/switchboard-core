@@ -28,6 +28,10 @@ type UnitSpec struct {
 	MemoryMax      int64
 	CPUQuotaPct    int
 	Binds, ROBinds [][2]string
+	// Engine: the compose tier's engine (a system unit), not a VM: its own sandbox (engineArgs),
+	// with Hide's folders out of its sight.
+	Engine bool
+	Hide   []string
 }
 
 const unitPrefix = "sb-vm-"
@@ -48,9 +52,11 @@ func (u systemdUnits) Start(ctx context.Context, name string, s UnitSpec) error 
 	args := []string{"--unit=" + name, "--collect", "--quiet",
 		"-p", "Type=exec", "-p", "KillMode=control-group", "-p", "TimeoutStopSec=10",
 		"-p", "MemoryMax=" + strconv.FormatInt(s.MemoryMax, 10), "-p", "MemorySwapMax=0",
-		"-p", fmt.Sprintf("CPUQuota=%d%%", s.CPUQuotaPct), "-p", "TasksMax=512", "-p", "LimitCORE=0"}
+		"-p", fmt.Sprintf("CPUQuota=%d%%", s.CPUQuotaPct), "-p", "TasksMax=" + tasksMax(s), "-p", "LimitCORE=0"}
 	if u.user {
 		args = append([]string{"--user"}, args...)
+	} else if s.Engine {
+		args = append(args, engineArgs(s)...)
 	} else {
 		// QEMU and virtiofsd as the chat's user, in a sandbox: no network (the VM has none;
 		// vsock isn't a network namespace's), a read-only system, only the KVM and vsock
@@ -98,6 +104,47 @@ func (u systemdUnits) Start(ctx context.Context, name string, s UnitSpec) error 
 		return fmt.Errorf("systemd-run: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// tasksMax: a VM's unit runs QEMU and virtiofsd; an engine's, every container's processes.
+func tasksMax(s UnitSpec) string {
+	if s.Engine {
+		return "8192"
+	}
+	return "512"
+}
+
+// engineArgs is the compose tier's engine unit's sandbox, as measured on Debian 13 (systemd
+// 257) with RootlessKit 2 and Docker 29: as the chats' user, with its control group delegated
+// (the engine's leaf in "supervisor": the containers' groups go beside it), a read-only
+// system, no home folders, its own /tmp and no network of its own (RootlessKit makes the
+// engine's: it reaches the egress and registry cache sockets, which are files), none of the
+// host's /run (where D-Bus's, systemd's and others' sockets are), the basic devices only, and
+// the data folders hidden but for its chat's folder and workspace, bound in. newuidmap is setuid, and
+// RootlessKit and Docker need their user namespace's capabilities, mounts and control groups:
+// so no NoNewPrivileges, capability bounds, ProtectControlGroups, ProtectKernelTunables,
+// RestrictNamespaces, address family or system call filters (Docker applies its own seccomp
+// profile to the containers).
+func engineArgs(s UnitSpec) []string {
+	args := []string{"-p", "User=" + s.User, "-p", "Group=" + s.Group,
+		"-p", "Delegate=yes", "-p", "DelegateSubgroup=supervisor",
+		"-p", "PrivateNetwork=yes", "-p", "PrivateTmp=yes", "-p", "PrivateIPC=yes",
+		"-p", "ProtectSystem=strict", "-p", "ProtectHome=yes", "-p", "ProtectKernelModules=yes",
+		// (the host's /run: its sockets, D-Bus's and systemd's among them, which any user may
+		// open; and a /dev of the basic devices only)
+		"-p", "TemporaryFileSystem=/run", "-p", "PrivateDevices=yes",
+		"-p", "ProtectClock=yes", "-p", "LockPersonality=yes", "-p", "RestrictRealtime=yes",
+		"-p", "RemoveIPC=yes", "-p", "UMask=0077"}
+	for _, h := range s.Hide {
+		args = append(args, "-p", "TemporaryFileSystem="+h+":ro")
+	}
+	for _, b := range s.Binds {
+		args = append(args, "-p", "BindPaths="+b[0]+":"+b[1])
+	}
+	for _, b := range s.ROBinds {
+		args = append(args, "-p", "BindReadOnlyPaths="+b[0]+":"+b[1])
+	}
+	return args
 }
 
 func (u systemdUnits) Stop(ctx context.Context, name string) error {

@@ -49,7 +49,25 @@ var ImageID = func() string {
 	return hex.EncodeToString(h.Sum(nil))[:12]
 }()
 
-func (m *Manager) imageDir() string { return filepath.Join(m.cfg.Dir, "images", ImageID) }
+// imageDir is this tier's: the VM's, or the compose tier's engine (<ImageID>-engine).
+func (m *Manager) imageDir() string {
+	if m.compose.Load() {
+		return filepath.Join(m.cfg.Dir, "images", ImageID+engineSuffix)
+	}
+	return filepath.Join(m.cfg.Dir, "images", ImageID)
+}
+
+const engineSuffix = "-engine"
+
+// imageFiles are what a built image must hold: the VM's kernel, initrd and root disk, or the
+// engine's programs; and the client.
+func (m *Manager) imageFiles() []string {
+	if m.compose.Load() {
+		return []string{"engine/dockerd", "engine/containerd", "engine/containerd-shim-runc-v2", "engine/runc",
+			"engine/docker-init", "engine/docker-proxy", "engine/rootlesskit", "client/docker"}
+	}
+	return []string{"vmlinuz", "initrd.img", "root.img", "client/docker"}
+}
 
 // image is the guest image's folder, "" while it isn't built.
 func (m *Manager) image() (string, error) {
@@ -107,7 +125,7 @@ func (m *Manager) Prepare(ctx context.Context) error {
 	if m.ImageReady() {
 		return nil
 	}
-	if c := m.Capability(); c.Tier != TierVM {
+	if c := m.Capability(); !Runs(c.Tier) {
 		return errors.New(c.Reason)
 	}
 	j := m.prepare()
@@ -193,7 +211,7 @@ func (m *Manager) prepare() *prepJob {
 			return m.prep
 		}
 	}
-	j := &prepJob{done: make(chan struct{}), text: "Building the VM image on " + m.machine(), at: time.Now()}
+	j := &prepJob{done: make(chan struct{}), text: m.buildText(), at: time.Now()}
 	if m.scratch { // (Try again, or a chat's call after the pause: from scratch)
 		j.noCache, j.text = true, j.text+" from scratch"
 	}
@@ -225,14 +243,14 @@ func (m *Manager) build(ctx context.Context, j *prepJob) error {
 	err := m.buildOnce(ctx, j, j.noCache)
 	var bad damagedImage
 	if errors.As(err, &bad) && !j.noCache {
-		log.Printf("docker for agents: the VM image built from the cache is damaged (%v): building it again from scratch", err)
+		log.Printf("docker for agents: %s built from the cache is damaged (%v): building it again from scratch", m.imageWord(), err)
 		j.mu.Lock()
-		j.n, j.text = 0, fmt.Sprintf("The VM image built from the cache was damaged (%v): building it again from scratch on %s", err, m.machine())
+		j.n, j.text = 0, fmt.Sprintf("%s built from the cache was damaged (%v): building it again from scratch on %s", upperFirst(m.imageWord()), err, m.machine())
 		j.mu.Unlock()
 		err = m.buildOnce(ctx, j, true)
 	}
 	if err != nil {
-		return fmt.Errorf("the VM image build failed: %v. Try again builds it from scratch", err)
+		return fmt.Errorf("%s build failed: %v. Try again builds it from scratch", m.imageWord(), err)
 	}
 	return nil
 }
@@ -245,6 +263,10 @@ func (e damagedImage) Unwrap() error { return e.error }
 
 // buildOnce runs one build (from scratch: noCache) and puts its image in place.
 func (m *Manager) buildOnce(ctx context.Context, j *prepJob, noCache bool) error {
+	target, files, final := "", m.imageFiles(), m.imageDir()
+	if m.compose.Load() {
+		target = "sbvm-engine"
+	}
 	root := filepath.Join(m.cfg.Dir, "images")
 	tmp, err := os.MkdirTemp(root, ".build-")
 	if err != nil {
@@ -261,11 +283,11 @@ func (m *Manager) buildOnce(ctx context.Context, j *prepJob, noCache bool) error
 		}
 	}
 	steps := 0
-	what := "Building the VM image on " + m.machine()
+	what := m.buildText()
 	if noCache {
 		what += " from scratch"
 	}
-	err = m.cfg.Build(ctx, BuildSpec{Context: ctxDir, Out: out, NoCache: noCache}, func(line string) {
+	err = m.cfg.Build(ctx, BuildSpec{Context: ctxDir, Target: target, Out: out, NoCache: noCache}, func(line string) {
 		j.mu.Lock()
 		defer j.mu.Unlock()
 		if strings.HasPrefix(line, "#") && strings.Contains(line, " DONE ") {
@@ -288,11 +310,11 @@ func (m *Manager) buildOnce(ctx context.Context, j *prepJob, noCache bool) error
 			return ctx.Err()
 		}
 		first, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n") // (tar's first words say what)
-		return damagedImage{fmt.Errorf("unpacking the VM image: %v: %s", err, first)}
+		return damagedImage{fmt.Errorf("unpacking the image: %v: %s", err, first)}
 	}
-	for _, f := range []string{"vmlinuz", "initrd.img", "root.img", "client/docker"} {
+	for _, f := range files {
 		if st, err := os.Lstat(filepath.Join(img, f)); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
-			return damagedImage{fmt.Errorf("the VM image lacks %s", f)}
+			return damagedImage{fmt.Errorf("the image lacks %s", f)}
 		}
 	}
 	// readable by the chats' user (the VM's unit reads it; the folders above are ours)
@@ -304,7 +326,7 @@ func (m *Manager) buildOnce(ctx context.Context, j *prepJob, noCache bool) error
 			return fmt.Errorf("the VM image has %s, not a file", p)
 		}
 		mode := os.FileMode(0o644)
-		if e.IsDir() || strings.Contains(p, "/client/") {
+		if e.IsDir() || strings.Contains(p, "/client/") || strings.Contains(p, "/engine/") {
 			mode = 0o755
 		}
 		return os.Chmod(p, mode)
@@ -314,7 +336,6 @@ func (m *Manager) buildOnce(ctx context.Context, j *prepJob, noCache bool) error
 	if err := os.WriteFile(filepath.Join(img, ".complete"), nil, 0o644); err != nil {
 		return err
 	}
-	final := m.imageDir()
 	_ = os.RemoveAll(final)
 	if err := os.Rename(img, final); err != nil {
 		return err
@@ -331,24 +352,32 @@ func (m *Manager) buildOnce(ctx context.Context, j *prepJob, noCache bool) error
 func wholeArchive(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("the build gave no VM image: %v", err)
+		return fmt.Errorf("the build gave no image: %v", err)
 	}
 	defer f.Close()
 	head := make([]byte, 512)
 	if _, err := io.ReadFull(f, head); err != nil {
-		return fmt.Errorf("the VM image's archive is empty or cut short")
+		return fmt.Errorf("the image's archive is empty or cut short")
 	}
 	if bytes.Count(head, []byte{0}) == len(head) {
-		return fmt.Errorf("the VM image's archive is zeros")
+		return fmt.Errorf("the image's archive is zeros")
 	}
 	return nil
+}
+
+// buildText is what a build of this tier's image says.
+func (m *Manager) buildText() string {
+	if m.compose.Load() {
+		return "Getting Docker ready on " + m.machine()
+	}
+	return "Building the VM image on " + m.machine()
 }
 
 // pruneImages removes other versions' guest images no VM runs from.
 func (m *Manager) pruneImages() {
 	ents, _ := os.ReadDir(filepath.Join(m.cfg.Dir, "images"))
 	for _, e := range ents {
-		if e.Name() == ImageID || strings.HasPrefix(e.Name(), ".build-") {
+		if e.Name() == ImageID || e.Name() == ImageID+engineSuffix || strings.HasPrefix(e.Name(), ".build-") {
 			continue
 		}
 		if m.anyRunning() {
@@ -607,9 +636,13 @@ func writeAtomic(path string, b []byte, mode os.FileMode) error {
 }
 
 // DockerBuild is Config.Build on this machine's Docker: `docker build --output` of the
-// guest image's definition (--no-cache: spec.NoCache), its plain progress lines to progress.
+// guest image's definition (--target: spec.Target; --no-cache: spec.NoCache), its plain
+// progress lines to progress.
 func DockerBuild(ctx context.Context, spec BuildSpec, progress func(string)) error {
 	args := []string{"build", "--progress=plain", "--output", "type=local,dest=" + spec.Out}
+	if spec.Target != "" {
+		args = append(args, "--target", spec.Target)
+	}
 	if spec.NoCache {
 		args = append(args, "--no-cache")
 	}
@@ -640,4 +673,12 @@ func DockerBuild(ctx context.Context, spec BuildSpec, progress func(string)) err
 		return fmt.Errorf("%v: %s", err, strings.Join(tail, "\n"))
 	}
 	return nil
+}
+
+// upperFirst is s with its first letter capital (s starts with ASCII).
+func upperFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
