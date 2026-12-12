@@ -374,6 +374,7 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 	}
 	common := strings.Replace(prompt("common"), "{{WORKSPACE}}\n", prompt(workspace), 1) // (before r: it has placeholders)
 	common = strings.Replace(common, "{{DOCKER}}\n", e.dockerPreamble(p, t), 1)
+	common = strings.Replace(common, "{{ANDROID}}\n", e.androidPreamble(p, t), 1)
 	common = toolBullets(common, have)
 	out := r.Replace(common + "\n" + prompt(kind))
 	if e.CanSpawn(t) { // an agent that can start helpers knows what it can give them

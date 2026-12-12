@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"io"
 	"log"
@@ -41,7 +42,8 @@ type savedChat struct {
 	Branch    string         `json:"branch"`
 	Repos     []string       `json:"repos"`
 	Policy    core.NetPolicy `json:"policy"`
-	Docker    bool           `json:"docker,omitempty"` // Docker for agents (resources.go)
+	Docker    bool           `json:"docker,omitempty"`  // Docker for agents (resources.go)
+	Android   bool           `json:"android,omitempty"` // Android devices (devices.go)
 }
 
 // skillsDir is this machine's copy of a project's skills, mounted at /sb/skills in its chats.
@@ -147,11 +149,14 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 	if docker {
 		paths.Docker = a.vms.PubDir()
 	}
+	if spec.Android && a.devs != nil {
+		paths.Android = a.devs.PubDir()
+	}
 	if err := core.WriteChatFiles(spec, paths); err != nil {
 		return nil, err
 	}
 	defer os.Remove(paths.EnvFile)
-	saved := savedChat{ThreadID: spec.ThreadID, ProjectID: spec.ProjectID, Branch: spec.Branch, Repos: spec.Repos, Policy: spec.Policy, Docker: docker}
+	saved := savedChat{ThreadID: spec.ThreadID, ProjectID: spec.ProjectID, Branch: spec.Branch, Repos: spec.Repos, Policy: spec.Policy, Docker: docker, Android: spec.Android && a.devs != nil}
 	if err := a.serve(saved, true); err != nil {
 		return nil, err
 	}
@@ -212,6 +217,13 @@ func (a *Agent) stopChat(threadID string, restart bool) {
 	} else if a.vms != nil { // its Docker stops with it, its disk kept
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		a.vms.Detach(ctx, threadID, chatvm.ByChat)
+		cancel()
+	}
+	if a.devs != nil && restart {
+		a.devs.Release(threadID)
+	} else if a.devs != nil { // its Android device too
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		a.devs.Detach(ctx, threadID, chatdev.ByChat)
 		cancel()
 	}
 	_ = os.RemoveAll(p.Sock)
@@ -346,6 +358,11 @@ func (a *Agent) serve(s savedChat, starting bool) error {
 	if s.Docker && a.vms != nil { // its Docker's socket (resources.go)
 		if err := a.vms.Attach(s.ThreadID, s.ProjectID, dir, a.paths(s.ThreadID, s.ProjectID).Work, chatvm.Owner(owner)); err != nil {
 			log.Printf("chat %s: docker.sock: %v", s.ThreadID, err)
+		}
+	}
+	if s.Android && a.devs != nil { // its Android device's adb socket (devices.go)
+		if err := a.devs.Attach(s.ThreadID, s.ProjectID, dir, chatdev.Owner(owner)); err != nil {
+			log.Printf("chat %s: adb.sock: %v", s.ThreadID, err)
 		}
 	}
 	return nil

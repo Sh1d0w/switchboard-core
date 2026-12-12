@@ -153,7 +153,7 @@ func (e *Engine) MachineAPI() http.Handler {
 			http.Error(w, "bad report", http.StatusBadRequest)
 			return
 		}
-		if len(rep.Resources) > 5000 || len(rep.Shared) > 100 || len(rep.Notes) > 100 || len(rep.Gone) > 5000 || len(rep.Failed) > 10 {
+		if len(rep.Resources) > 5000 || len(rep.Shared) > 100 || len(rep.Notes) > 100 || len(rep.Gone) > 5000 || len(rep.Failed) > 10 || len(rep.FailedAndroid) > 10 {
 			http.Error(w, "report too large", http.StatusBadRequest)
 			return
 		}
@@ -176,6 +176,16 @@ func (e *Engine) MachineAPI() http.Handler {
 		if e.conn(m.ID).bye(clip(req.Boot, 64)) {
 			log.Printf("machine %s (%s): its agent is stopping: offline until it says hello again", m.ID, m.Name)
 			e.machinesChanged()
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	// A machine's upload of a chat's device's screen, for the viewer waiting for it
+	// (screen.go): it returns when the viewer is done.
+	mux.HandleFunc("POST /machine/v1/t/{tid}/screen/{sid}", auth(func(w http.ResponseWriter, r *http.Request, m *store.Machine) {
+		if err := e.ScreenUpload(r.Context(), m, r.PathValue("tid"), r.PathValue("sid"), r.Body); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -369,9 +379,13 @@ func (e *Engine) MachineAPI() http.Handler {
 	}))
 
 	mux.HandleFunc("POST /machine/v1/t/{tid}/egress", chat(func(w http.ResponseWriter, r *http.Request, m *store.Machine, t *store.Thread, rt *threadRT) {
-		var req struct{ Host, Reason string }
+		var req struct{ Host, Reason, Via string }
 		if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req) == nil {
-			e.egressBlocked(t.ID, clip(req.Host, 255), clip(req.Reason, 500))
+			if req.Via == "device" { // (its Android device's: devices.go)
+				e.egressBlockedVia(t.ID, clip(req.Host, 255), clip(req.Reason, 500), "device")
+			} else {
+				e.egressBlocked(t.ID, clip(req.Host, 255), clip(req.Reason, 500))
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))

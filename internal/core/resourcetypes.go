@@ -27,26 +27,29 @@ const (
 
 // Resource is one chat resource. Sizes in bytes, times in ms since the epoch.
 type Resource struct {
-	ID         string        `json:"id"` // <thread>/<kind>
-	Kind       string        `json:"kind"`
-	ThreadID   string        `json:"thread_id"`
-	ProjectID  string        `json:"project_id"`
-	MachineID  string        `json:"machine_id"`
-	Machine    string        `json:"machine"`
-	State      string        `json:"state"`
-	Reason     string        `json:"reason,omitempty"`
-	By         string        `json:"by,omitempty"`
-	Progress   *ResProgress  `json:"progress,omitempty"`
-	StartedAt  int64         `json:"started_at,omitempty"`
-	LastUsedAt int64         `json:"last_used_at,omitempty"`
-	StoppedAt  int64         `json:"stopped_at,omitempty"`
-	Memory     *ResMemory    `json:"memory,omitempty"`
-	CPUs       int           `json:"cpus,omitempty"`
-	Disk       ResDisk       `json:"disk"`
-	Stops      *ResStops     `json:"stops,omitempty"`
-	Detail     *DockerDetail `json:"detail,omitempty"`
-	Stale      bool          `json:"stale,omitempty"`
-	Now        int64         `json:"now,omitempty"`
+	ID         string       `json:"id"` // <thread>/<kind>
+	Kind       string       `json:"kind"`
+	ThreadID   string       `json:"thread_id"`
+	ProjectID  string       `json:"project_id"`
+	MachineID  string       `json:"machine_id"`
+	Machine    string       `json:"machine"`
+	State      string       `json:"state"`
+	Reason     string       `json:"reason,omitempty"`
+	By         string       `json:"by,omitempty"`
+	Progress   *ResProgress `json:"progress,omitempty"`
+	StartedAt  int64        `json:"started_at,omitempty"`
+	LastUsedAt int64        `json:"last_used_at,omitempty"`
+	StoppedAt  int64        `json:"stopped_at,omitempty"`
+	Memory     *ResMemory   `json:"memory,omitempty"`
+	CPUs       int          `json:"cpus,omitempty"`
+	Disk       ResDisk      `json:"disk"`
+	Stops      *ResStops    `json:"stops,omitempty"`
+	// Detail is the kind's detail: the docker kind's here, the android kind's in Device;
+	// both go out as "detail" (MarshalJSON, devices.go)
+	Detail *DockerDetail `json:"-"`
+	Device *DeviceDetail `json:"-"`
+	Stale  bool          `json:"stale,omitempty"`
+	Now    int64         `json:"now,omitempty"`
 }
 
 // ResProgress is a preparation's step. Unit is "bytes" or "steps"; Total 0: not known yet.
@@ -103,6 +106,12 @@ type SharedItem struct {
 	UsedBy     int          `json:"used_by"`
 	PreparedAt int64        `json:"prepared_at,omitempty"`
 	Stale      bool         `json:"stale,omitempty"`
+	// the android kinds': the API level (android-system), the device shapes whose base device
+	// is made, when a device last used it, and whether Settings keeps it ready
+	API        int      `json:"api,omitempty"`
+	Profiles   []string `json:"profiles,omitempty"`
+	LastUsedAt int64    `json:"last_used_at,omitempty"`
+	Kept       bool     `json:"kept,omitempty"`
 }
 
 // ResTotals sums a list: shared items once each.
@@ -117,7 +126,8 @@ type ResTotals struct {
 
 // Capability is what a machine can run, per kind.
 type Capability struct {
-	Docker *DockerCapability `json:"docker,omitempty"`
+	Docker  *DockerCapability  `json:"docker,omitempty"`
+	Android *AndroidCapability `json:"android,omitempty"`
 }
 
 // DockerCapability: Tier vm (a VM per chat), compose (a compose-only Docker), none (Reason

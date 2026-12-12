@@ -291,6 +291,10 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			}
 		case memoryDeleteTool.Name: // a memory tidy's alone (tidyTools)
 			continue
+		case "device_start", "device_status", "device_stop": // a working chat in a project with Android devices on (devices.go)
+			if !e.androidFor(t) {
+				continue
+			}
 		case adviseTool.Name: // a working chat whose project has an advisor (advisor.go)
 			if _, _, ok := e.advisorFor(t); !ok {
 				continue
@@ -792,6 +796,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 	case "advise":
 		return e.advise(ctx, rt, t, raw)
 
+	case "device_start", "device_status", "device_stop": // (devices.go)
+		return e.deviceTool(ctx, rt, t, name, raw)
 	case "wait_for": // (the runner answers it in the container: runner/waitfor.ts)
 		return "", fmt.Errorf("wait_for runs in your container, and this chat's runner is older: wait with a short sleep and check, this time")
 	case "design_kit": // (runner/designkit.ts)

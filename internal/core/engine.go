@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"log"
 	"net/url"
@@ -44,9 +45,16 @@ type Engine struct {
 	// failed in a row per machine (a notice at three)
 	vms         *chatvm.Manager
 	dockerChats sync.Map // whether each chat's container started with Docker for agents (chatSpec)
-	res         resBook
-	prepFails   sync.Map
-	reconcileMu sync.Mutex // one reconcileRuns pass at a time (automations.go)
+	// devs: this server's own chats' Android devices (devices.go; nil when it couldn't
+	// start); androidChats whether each chat's container started with them; screenViewers
+	// who watches each device (screen.go), screens the streams waiting for a machine's upload
+	devs          *chatdev.Manager
+	androidChats  sync.Map
+	screenViewers sync.Map
+	screens       screenWaits
+	res           resBook
+	prepFails     sync.Map
+	reconcileMu   sync.Mutex // one reconcileRuns pass at a time (automations.go)
 	// repoFlagged: repositories a chat's start refused for what their host resolved to
 	// (project id + "\x00" + repo name → message), shown in project settings (repopolicy.go)
 	repoFlagged sync.Map
@@ -215,7 +223,8 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	if err := e.ensureLocalMachine(); err != nil {
 		return nil, err
 	}
-	e.startVMs() // (Docker for agents: resources.go; RunResources runs it)
+	e.startVMs()     // (Docker for agents: resources.go; RunResources runs it)
+	e.startDevices() // (Android devices: devices.go; RunDevices runs it)
 	var err error
 	if e.instance, err = instanceID(cfg.DataDir); err != nil {
 		return nil, err

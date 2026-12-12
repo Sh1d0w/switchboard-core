@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -601,6 +602,21 @@ func (m *Manager) StopAll(ctx context.Context, project, by string) int {
 		_ = m.Stop(ctx, t, by)
 	}
 	return len(ts)
+}
+
+// RemoveAll stops every device and base build and removes everything this manager holds
+// (the machine left the pool).
+func (m *Manager) RemoveAll(ctx context.Context) {
+	m.Sweep(ctx, func(string) bool { return false })
+	names, _ := m.units.List(ctx)
+	for _, n := range names {
+		if strings.HasPrefix(n, m.unitPre) {
+			_ = m.units.Stop(ctx, n)
+		}
+	}
+	if err := os.RemoveAll(m.cfg.Dir); err != nil {
+		log.Printf("android devices: removing %s: %v", m.cfg.Dir, err)
+	}
 }
 
 // ---------- the screen ----------

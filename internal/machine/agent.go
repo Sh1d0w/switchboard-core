@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"io"
 	"log"
@@ -75,7 +76,9 @@ type Agent struct {
 	workers     sync.WaitGroup // the commands' workers (enqueue)
 
 	vms *chatvm.Manager // its chats' Docker VMs (resources.go; nil: none here)
-	rep resReports
+	// devs: its chats' Android devices (devices.go; nil: none here)
+	devs *chatdev.Manager
+	rep  resReports
 }
 
 var (
@@ -165,7 +168,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.startRegistryProxy(ctx); err != nil {
 		return fmt.Errorf("the image registry's proxy: %v", err)
 	}
-	a.startVMs(ctx) // Docker for agents (resources.go)
+	a.startVMs(ctx)     // Docker for agents (resources.go)
+	a.startDevices(ctx) // Android devices (devices.go)
 	// the commands' context: ended (and their workers waited for) before an uninstall, so no
 	// chat starts under it
 	var wcancel context.CancelFunc
@@ -572,6 +576,13 @@ func (a *Agent) gc(threads, projects []string, since time.Time) ([]string, int64
 		}
 		cancel()
 	}
+	if a.devs != nil { // the Android devices' disks of chats this machine no longer holds
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		for _, t := range a.devs.Sweep(ctx, func(t string) bool { return keep[t] || a.inUse(t) || a.touchedSince(t, since) }) {
+			removed = append(removed, "freed the Android device of chat "+t)
+		}
+		cancel()
+	}
 	return removed, freed
 }
 
@@ -608,6 +619,12 @@ func (a *Agent) removeAll() {
 	if a.vms != nil { // every VM stopped and its disk removed (the data folder goes next)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		a.vms.Sweep(ctx, func(string) bool { return false })
+		cancel()
+	}
+	if a.devs != nil { // every device stopped and its disk removed
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		a.devs.Sweep(ctx, func(string) bool { return false })
+		a.devs.RemoveAll(ctx)
 		cancel()
 	}
 }
@@ -744,6 +761,11 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 						log.Printf("chat %s: docker: %v", p.ThreadID, verr)
 					}
 				}
+				if a.devs != nil {
+					if derr := a.devs.Forget(ctx, p.ThreadID); derr != nil {
+						log.Printf("chat %s: android device: %v", p.ThreadID, derr)
+					}
+				}
 				err = core.RemoveTree(filepath.Join(a.DataDir, "threads", p.ThreadID), a.images.BaseTag())
 				a.pushed.Range(func(k, _ any) bool {
 					if strings.HasPrefix(k.(string), p.ThreadID+"/") {
@@ -799,8 +821,12 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 			data, err = a.storage(ctx)
 		case "clean": // one of the clean-ups the storage view offers (checked again here)
 			data, err = a.clean(ctx, c.Payload, a.arrived(c.ID))
-		case "resource": // a chat's Docker: stop, free, forget; the VM image (resources.go)
+		case "resource": // a chat's Docker or device: stop, free, forget; the VM image, the Android versions (resources.go, devices.go)
 			err = a.resource(ctx, c.Payload)
+		case "device": // an agent's device tool (devices.go)
+			data, err = a.device(ctx, c.Payload)
+		case "screen": // a viewer waits for a device's screen (devices.go)
+			err = a.screen(c.Payload)
 		default:
 			err = fmt.Errorf("unknown command %q", c.Type)
 		}
