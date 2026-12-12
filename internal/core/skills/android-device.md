@@ -18,6 +18,7 @@ start on a machine downloads Android and sets a base device up once (minutes): w
 "preparing", call it again, it waits for it. A start from a stopped device takes about 20 s.
 
 ```sh
+adb wait-for-device               # first: a fresh adb server shows it "offline" for a second
 adb devices                       # emulator-5554  device
 adb shell getprop ro.build.version.sdk
 ```

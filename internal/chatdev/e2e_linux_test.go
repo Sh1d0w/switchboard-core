@@ -102,7 +102,7 @@ func TestE2E(t *testing.T) {
 	}
 	chat := func(cmd string) string {
 		t.Helper()
-		x := exec.Command(os.Getenv("SB_ANDROID_E2E_CHAT"), "bash", "-c", cmd)
+		x := exec.Command(os.Getenv("SB_ANDROID_E2E_CHAT"), "bash", "-c", "timeout 30 adb wait-for-device; "+cmd) // (each command is a fresh adb server, as the skill says)
 		x.Env = append(os.Environ(), "SOCK="+filepath.Join(sock, "adb.sock"))
 		out, err := x.CombinedOutput()
 		logf("chat$ %s\n%s", cmd, out)
