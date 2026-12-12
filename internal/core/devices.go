@@ -1033,12 +1033,12 @@ func (e *Engine) removeAndroidShared(machineID, item string) error {
 
 // AndroidSetupLine is a machine's row in Settings → Docker & devices' Android card.
 type AndroidSetupLine struct {
-	MachineID  string            `json:"machine_id"`
-	Machine    string            `json:"machine"`
-	Online     bool              `json:"online"`
-	Capability AndroidCapability `json:"capability"`
-	Bytes      int64             `json:"bytes"`
-	Items      []SharedItem      `json:"items"`
+	MachineID  string       `json:"machine_id"`
+	Machine    string       `json:"machine"`
+	Online     bool         `json:"online"`
+	Capability Capability   `json:"capability"` // (nested, the same shape everywhere: {docker?, android?})
+	Bytes      int64        `json:"bytes"`
+	Items      []SharedItem `json:"items"`
 	// Versions: each offered API level's state here: ready, preparing, failed, missing, cant
 	Versions map[string]string `json:"versions"`
 }
@@ -1062,13 +1062,11 @@ func (e *Engine) androidSetup() map[string]any {
 	for _, m := range ms {
 		c := e.capabilityOf(m.ID)
 		l := AndroidSetupLine{MachineID: m.ID, Machine: m.Name, Online: m.ID == store.LocalMachine || e.machineOnline(m.ID), Items: []SharedItem{}, Versions: map[string]string{}}
-		if c.Android != nil {
-			l.Capability = *c.Android
-		}
+		l.Capability = Capability{Android: c.Android}
 		for _, v := range versions {
 			l.Versions[strconv.Itoa(v.API)] = "cant"
 		}
-		if l.Capability.Tier == chatdev.TierDevice {
+		if c.Android != nil && c.Android.Tier == chatdev.TierDevice {
 			for _, v := range versions {
 				l.Versions[strconv.Itoa(v.API)] = "missing"
 			}
