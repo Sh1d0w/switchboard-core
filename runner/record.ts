@@ -708,57 +708,90 @@ export async function record(a: Args, isMail: () => Promise<boolean> = async () 
 
 // ---- the Android device's screen ----
 
-const DEVICE_MAX_SECONDS = 175; // (screenrecord's own limit is 180 s)
+// screenrecord stops by itself at 180 s: longer flows are recorded in parts (tests set it shorter)
+const DEVICE_PART_SECONDS = Math.min(170, Math.max(2, Number(process.env.SB_RECORD_DEVICE_PART_S) || 170));
+const DEVICE_BITRATE = 4_000_000;
 
 // recordDevice records the chat's Android device (switchboard_device_start) while the command
 // drives it (adb shell input, an instrumentation test…): `adb shell screenrecord` on the
 // device, pulled when the command ends, then the same MP4, pacing and look as a screen's.
 async function recordDevice(a: Args, command: string, isMail: () => Promise<boolean>): Promise<Result> {
-  const st = run("adb", ["get-state"], 15_000);
+  // (a fresh adb server shows the device offline, or not at all, for a moment)
+  let st = run("adb", ["get-state"], 15_000);
+  for (let i = 0; i < 16 && (st.code !== 0 || st.out.trim() !== "device"); i++) {
+    await sleep(500);
+    st = run("adb", ["get-state"], 15_000);
+  }
   if (st.code !== 0 || st.out.trim() !== "device")
     return { text: `your Android device isn't running (adb get-state: ${(st.out + st.err).trim() || st.code}). Start it with switchboard_device_start, then record.`, isError: true };
-  const timeout = Math.min(DEVICE_MAX_SECONDS, Math.max(5, Math.round(Number(a.timeout_seconds ?? 120)) || 120));
+  const timeout = Math.min(MAX_SECONDS, Math.max(5, Math.round(Number(a.timeout_seconds ?? 120)) || 120));
   const name = (String(a.name ?? "").trim().replace(/\.(mp4|mkv|webm)$/i, "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || `device-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}`).slice(0, 60);
   const dir = path.join(WORK(), ".scratch", "recordings");
   fs.mkdirSync(dir, { recursive: true });
   const raw = path.join(dir, `.${name}.raw.mp4`);
   const out = path.join(dir, `${name}.mp4`);
   const log = path.join(dir, `${name}.log`);
-  const remote = `/sdcard/sb-record-${process.pid}-${Date.now()}.mp4`;
+  const stem = `/sdcard/sb-record-${process.pid}-${Date.now()}`;
+  const parts: string[] = []; // (the device's files: screenrecord stops at 180 s, so a longer flow is recorded in parts and joined)
+  const local: string[] = [];
   busy = true;
   let rec: ChildProcess | null = null;
   let job: ChildProcess | null = null;
-  try {
-    rec = track(spawn("adb", ["shell", "screenrecord", "--bit-rate", "4000000", "--time-limit", String(Math.min(180, timeout + 5)), remote], { stdio: ["ignore", "ignore", "pipe"], detached: true }));
-    let recErr = "";
-    rec.stderr!.on("data", (d) => (recErr = (recErr + d).slice(-2000)));
+  let recErr = "";
+  const startPart = async (): Promise<string> => {
+    const f = `${stem}-${parts.length}.mp4`;
+    parts.push(f);
+    recErr = "";
+    const p = track(spawn("adb", ["shell", "screenrecord", "--bit-rate", String(DEVICE_BITRATE), "--time-limit", String(DEVICE_PART_SECONDS), f], { stdio: ["ignore", "ignore", "pipe"], detached: true }));
+    p.stderr!.on("data", (d) => (recErr = (recErr + d).slice(-2000)));
+    rec = p;
     // (it records once the device's encoder is up: the file appears)
-    const up = await until(() => exited(rec!) || run("adb", ["shell", "ls", remote], 5000).code === 0, 6000);
-    if (!up || exited(rec))
-      return { text: `the device's screen couldn't be recorded: ${recErr.trim() || (exited(rec) ? `screenrecord stopped (${rec.exitCode ?? rec.signalCode})` : "screenrecord wrote nothing in 6 s")}`, isError: true };
+    const up = await until(() => exited(p) || run("adb", ["shell", "ls", f], 5000).code === 0, 6000);
+    if (!up || exited(p)) return recErr.trim() || (exited(p) ? `screenrecord stopped (${p.exitCode ?? p.signalCode})` : "screenrecord wrote nothing in 6 s");
+    return "";
+  };
+  const remoteSize = () => {
+    const r = run("adb", ["shell", "stat", "-c", "%s", parts[parts.length - 1]], 5000);
+    return r.code === 0 ? Number(r.out.trim()) || 0 : 0;
+  };
+  try {
+    const err = await startPart();
+    if (err) return { text: `the device's screen couldn't be recorded: ${err}`, isError: true };
     await sleep(300);
     const logFd = fs.openSync(log, "w");
     const started = Date.now();
     job = track(spawn("bash", ["-c", command], { cwd: WORK(), stdio: ["ignore", logFd, logFd], detached: true, env: { ...process.env, SB_RECORDING: "1", ...(a.pace === false ? { SB_RECORD_PACE: "0" } : {}) } }));
     fs.closeSync(logFd);
     let why = "";
+    let done_ = 0; // (bytes of the finished parts)
     const done = new Promise<void>((r) => job!.once("exit", () => r()));
     const deadline = started + timeout * 1000;
-    let mailCheck = 0;
+    let tick = 0;
     while (!exited(job)) {
       await Promise.race([done, sleep(500)]);
       if (exited(job)) break;
+      tick++;
       if (Date.now() > deadline) {
-        why = `stopped after ${timeout} s (timeout_seconds; a device recording lasts at most ${DEVICE_MAX_SECONDS} s): the command was still running`;
+        why = `stopped after ${timeout} s (timeout_seconds): the command was still running`;
         break;
       }
-      if (++mailCheck % 10 === 0 && (await isMail().catch(() => false))) {
+      if (tick % 10 === 0 && (await isMail().catch(() => false))) {
         why = "stopped: a message arrived for you (it's below). The recording so far is kept";
         break;
       }
-      if (exited(rec)) {
-        why = `the device stopped recording: ${recErr.trim() || "screenrecord ended"}`;
+      if (tick % 6 === 0 && done_ + remoteSize() > MAX_BYTES) {
+        why = "stopped: the recording reached 45 MB. Record a shorter flow";
         break;
+      }
+      if (exited(rec!)) {
+        // a part ended at screenrecord's limit: the next one goes on
+        done_ += remoteSize();
+        const e = await startPart();
+        if (e) {
+          parts.pop();
+          why = `the device stopped recording: ${e}`;
+          break;
+        }
       }
     }
     const code = job.exitCode;
@@ -767,22 +800,37 @@ async function recordDevice(a: Args, command: string, isMail: () => Promise<bool
     await sleep(700); // (the last state stays a moment)
     // SIGINT: screenrecord finishes its file (an MP4 needs its index)
     run("adb", ["shell", "pkill", "-INT", "screenrecord"], 10_000);
-    if (!(await until(() => exited(rec!), 10_000))) stopProc(rec, "SIGKILL");
+    if (!(await until(() => exited(rec!), 10_000))) stopProc(rec!, "SIGKILL");
     stopProc(job, "SIGKILL");
-    const pulled = run("adb", ["pull", remote, raw], 60_000);
-    run("adb", ["shell", "rm", "-f", remote], 10_000);
+    let pullErr = "";
+    for (const [i, f] of parts.entries()) {
+      const l = path.join(dir, `.${name}.part${i}.mp4`);
+      const r = run("adb", ["pull", f, l], 60_000);
+      if (r.code === 0 && fs.existsSync(l) && fs.statSync(l).size > 0) local.push(l);
+      else pullErr = (r.err || r.out).trim() || "no file";
+    }
     const tail = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").slice(-25).join("\n") : "";
-    if (pulled.code !== 0 || !fs.existsSync(raw) || fs.statSync(raw).size === 0)
-      return { text: `Nothing was recorded on the device (${(pulled.err || pulled.out).trim() || "no file"}). ${why || `The command ended (exit ${code}) after ${secs} s.`}${tail ? `\nIts output (${log}):\n${tail}` : ""}`, isError: true };
+    if (!local.length)
+      return { text: `Nothing was recorded on the device (${pullErr || "no file"}). ${why || `The command ended (exit ${code}) after ${secs} s.`}${tail ? `\nIts output (${log}):\n${tail}` : ""}`, isError: true };
+    if (local.length === 1) fs.renameSync(local[0], raw);
+    else {
+      // joined without encoding again (the same encoder and size each time)
+      const list = path.join(dir, `.${name}.parts.txt`);
+      fs.writeFileSync(list, local.map((l) => `file '${l.replace(/'/g, "'\\''")}'`).join("\n") + "\n");
+      const j = run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", raw], 120_000);
+      fs.rmSync(list, { force: true });
+      if (j.code !== 0) return { text: `couldn't join the device's recording parts: ${j.err.trim()}`, isError: true };
+    }
     const p = probe(raw);
     if (!p) return { text: `the device's recording can't be read (${raw})`, isError: true };
     return await finish({ raw, out, dir, name, fps: 25, paced: a.pace !== false, code, secs, why, tail, log, w: p.width, h: p.height, coords: "the device's own pixels, for adb shell input" });
   } catch (e: any) {
     return { text: `record failed: ${e?.message ?? e}`, isError: true };
   } finally {
-    for (const p of [job, rec]) if (p) stopProc(p, "SIGKILL");
-    for (const p of [job, rec]) if (p?.pid) live.delete(p.pid);
-    run("adb", ["shell", "rm", "-f", remote], 10_000);
+    for (const p of [job, rec] as (ChildProcess | null)[]) if (p) stopProc(p, "SIGKILL");
+    for (const p of [job, rec] as (ChildProcess | null)[]) if (p?.pid) live.delete(p.pid);
+    if (parts.length) run("adb", ["shell", "rm", "-f", ...parts], 10_000);
+    for (const l of local) fs.rmSync(l, { force: true });
     busy = false;
   }
 }

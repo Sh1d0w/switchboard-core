@@ -59,7 +59,7 @@ adb reverse tcp:8080 tcp:8080     # the device's localhost:8080 is your containe
 - Screenshot: `adb exec-out screencap -p > shot.png`, look at it, then `switchboard_attach` it.
 - Video: `switchboard_record` with `device: true` and a command that drives the device and
   ends, e.g. `adb shell am start -n com.example/.MainActivity; sleep 2; adb shell input tap 540 1200; sleep 1`
-  (at most 175 s). It records the device's screen, paces and checks the video like any
+  (at most 200 s). It records the device's screen, paces and checks the video like any
   recording and shows you its frames: look at them, then attach it.
 - The user can watch the device's screen live from the chat's resources (view only).
 

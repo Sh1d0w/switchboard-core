@@ -401,18 +401,22 @@ func TestRecordDevice(t *testing.T) {
 DEV=` + dev + `
 [ -f "$DEV/state" ] || { echo "error: no devices/emulators found" >&2; exit 1; }
 case "$1" in
-get-state) cat "$DEV/state" ;;
+get-state) # (offline for the first calls when asked: a fresh adb server)
+  n=$(cat "$DEV/offline" 2>/dev/null || echo 0)
+  if [ "$n" -gt 0 ]; then echo $((n-1)) > "$DEV/offline"; echo "error: device offline" >&2; exit 1; fi
+  cat "$DEV/state" ;;
 pull) cp "$DEV/files/$(basename "$2")" "$3" ;;
 shell)
   shift
   case "$1" in
   screenrecord)
-    out="$DEV/files/$(basename "${@: -1}")"; echo "$*" > "$DEV/args"
-    ffmpeg -loglevel error -re -f lavfi -i "testsrc2=s=360x640:r=25" -t 20 -c:v libx264 -pix_fmt yuv420p -movflags +frag_keyframe+empty_moov "$out" & f=$!
+    out="$DEV/files/$(basename "$6")"; echo "$*" >> "$DEV/args"
+    ffmpeg -loglevel error -re -f lavfi -i "testsrc2=s=360x640:r=25" -t "$5" -c:v libx264 -pix_fmt yuv420p "$out" & f=$!
     echo $f > "$DEV/rec.pid"; trap 'kill -INT $f; wait $f; exit 0' INT TERM; wait $f ;;
   ls) [ -f "$DEV/files/$(basename "$2")" ] ;;
-  pkill) kill -INT "$(cat "$DEV/rec.pid")"; while kill -0 "$(cat "$DEV/rec.pid")" 2>/dev/null; do sleep 0.1; done ;;
-  rm) rm -f "$DEV/files/$(basename "${@: -1}")" ;;
+  stat) s=$(stat -c %s "$DEV/files/$(basename "${@: -1}")" 2>/dev/null) && echo "$s" ;;
+  pkill) p=$(cat "$DEV/rec.pid"); kill -INT "$p" 2>/dev/null; while kill -0 "$p" 2>/dev/null; do sleep 0.1; done ;;
+  rm) shift 2; for f in "$@"; do rm -f "$DEV/files/$(basename "$f")"; done ;;
   input) echo "$*" >> "$DEV/inputs" ;;
   esac ;;
 esac
@@ -425,9 +429,16 @@ esac
 import { record } from "./record.ts";
 import fs from "node:fs";
 const out = {};
+fs.writeFileSync("` + dev + `/offline", "3");
 const r = await record({ device: true, command: "sleep 1.5; adb shell input tap 100 200; sleep 1.5", name: "device-flow", timeout_seconds: 30 });
 out.rec = { text: r.text, isError: r.isError, image: !!r.image };
 out.left = fs.readdirSync("` + dev + `/files");
+// past screenrecord's limit (3 s here): parts, joined
+process.env.SB_RECORD_DEVICE_PART_S = "3";
+const { record: record2 } = await import("./record.ts?parts");
+const long = await record2({ device: true, command: "sleep 7.5", name: "device-long", timeout_seconds: 30, pace: false });
+out.long = { text: long.text, isError: long.isError };
+out.leftLong = fs.readdirSync("` + dev + `/files");
 fs.rmSync("` + dev + `/state");
 const none = await record({ device: true, command: "true" });
 out.none = { text: none.text, isError: none.isError };
@@ -448,7 +459,12 @@ console.log(JSON.stringify(out));
 			IsError, Image bool
 		}
 		Left []string
-		None struct {
+		Long struct {
+			Text    string
+			IsError bool
+		}
+		LeftLong []string
+		None     struct {
 			Text    string
 			IsError bool
 		}
@@ -472,6 +488,19 @@ console.log(JSON.stringify(out));
 	}
 	if len(out.Left) != 0 {
 		t.Errorf("left on the device: %v", out.Left)
+	}
+	// three parts (3 + 3 + the rest), joined: about the command's 7.5 s
+	var secs float64
+	if i := strings.Index(out.Long.Text, ".mp4 ("); i < 0 || out.Long.IsError {
+		t.Errorf("long recording: %+v", out.Long)
+	} else if fmt.Sscanf(out.Long.Text[i+6:], "%f s", &secs); secs < 6.5 {
+		t.Errorf("the joined video is %.1f s: a part is missing (%s)", secs, out.Long.Text)
+	}
+	if args, _ := os.ReadFile(filepath.Join(dev, "args")); strings.Count(string(args), "screenrecord") < 4 {
+		t.Errorf("no parts: %q", args)
+	}
+	if len(out.LeftLong) != 0 {
+		t.Errorf("parts left on the device: %v", out.LeftLong)
 	}
 	if !out.None.IsError || !strings.Contains(out.None.Text, "switchboard_device_start") {
 		t.Errorf("no device: %+v", out.None)
