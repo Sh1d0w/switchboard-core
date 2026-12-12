@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -69,5 +70,51 @@ func TestPruneBuildCacheOnDocker(t *testing.T) {
 			t.Fatalf("listed %v: a day's age: %v", listed, err)
 		}
 		_, _ = pruneListed(ctx, "other-"+tok, 0, time.Now())
+	}
+}
+
+// The VM image's marks (images/vm: RUN under `env SBVM_IMAGE=1`, stages named sbvm-…) are in
+// the descriptions this Docker's buildx lists, so switchboardBuildSteps finds its records, by
+// the filter or the listing. (Only this test's records are pruned: the pattern is narrowed to
+// its token.)
+func TestVMImageMarksOnDocker(t *testing.T) {
+	needDocker(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	tok := fmt.Sprintf("sbmark%d", time.Now().UnixNano())
+	dir := t.TempDir()
+	df := "FROM busybox:1.37 AS sbvm-pack\nSHELL [\"/bin/env\", \"SBVM_IMAGE=1\", \"/bin/sh\", \"-c\"]\nRUN echo " + tok + " > /out\n" +
+		"FROM scratch AS sbvm-out\nCOPY --from=sbvm-pack /out /" + tok + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(df), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, "docker", "build", "-q", "--output", "type=local,dest="+filepath.Join(dir, "out"), dir)
+	cmd.Env = append(os.Environ(), "DOCKER_BUILDKIT=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+	out, err := docker(ctx, "buildx", "du", "--verbose")
+	if err != nil {
+		t.Skipf("skipped: no buildx here (%v)", err)
+	}
+	re := regexp.MustCompile(switchboardBuildSteps)
+	var mine []string
+	for _, r := range parseBuildxDU(out) {
+		if strings.Contains(r.Description, tok) {
+			mine = append(mine, r.Description)
+			if !re.MatchString(r.Description) {
+				t.Errorf("not Switchboard's by its marks: %q", r.Description)
+			}
+		}
+	}
+	if len(mine) < 2 {
+		t.Fatalf("the build's records: %q", mine)
+	}
+	t.Logf("described as %q", mine)
+	if _, err := pruneMatching(ctx, "(SBVM_IMAGE=1|sbvm-out).*"+tok, 0); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := docker(ctx, "buildx", "du", "--verbose"); strings.Contains(out, tok) {
+		t.Fatal("its records are still there")
 	}
 }
