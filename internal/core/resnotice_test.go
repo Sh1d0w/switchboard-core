@@ -92,7 +92,7 @@ func TestSharedFailed(t *testing.T) {
 	}
 	var builds atomic.Int32
 	cfg.Units, cfg.Dial, cfg.User, cfg.Group = f, f.Dial, "", ""
-	cfg.Build = func(context.Context, string, string, func(string)) error {
+	cfg.Build = func(context.Context, chatvm.BuildSpec, func(string)) error {
 		builds.Add(1)
 		return errors.New("no room left on the disk")
 	}

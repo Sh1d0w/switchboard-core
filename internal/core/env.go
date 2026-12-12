@@ -157,11 +157,12 @@ func pruneAllButNewest(repo, owner string) {
 const buildCacheAge = "24h"
 
 // switchboardBuildSteps matches the build cache records of Switchboard's own build steps (Docker
-// describes each by its command): a project's bootstrap script, and the base image's steps,
-// this Dockerfile's and earlier ones'. Docker's build cache has no owner label: this is how a
+// describes each by its command): a project's bootstrap script, the base image's steps,
+// this Dockerfile's and earlier ones', and the Docker for agents VM image's (images/vm: its
+// RUN steps under `env SBVM_IMAGE=1`, its stages named sbvm-…). Docker's build cache has no owner label: this is how a
 // prune leaves other work's cache on a shared Docker alone. (No spaces: newer Dockerd's filter
 // parser refuses them, so "." stands for each.)
-const switchboardBuildSteps = `(/sb/bootstrap\.sh|npm.install.-g.opencode-ai@|ripgrep.procps.less.jq|chromium.ffmpeg.imagemagick|mkdir.-p./home/sb./sb|/out/opencode)`
+const switchboardBuildSteps = `(/sb/bootstrap\.sh|npm.install.-g.opencode-ai@|ripgrep.procps.less.jq|chromium.ffmpeg.imagemagick|mkdir.-p./home/sb./sb|/out/opencode|SBVM_IMAGE=1|sbvm-(docker|rootfs|pack|out).[0-9])`
 
 var pruneFailed atomic.Bool
 

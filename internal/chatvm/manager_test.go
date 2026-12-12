@@ -39,7 +39,7 @@ func newRig(t *testing.T, idle time.Duration) *rig {
 		IdleAfter: idle, UnservedAfter: idle, MemMB: 4096, CPUs: 2, Machine: "testbox",
 		Gone: func(th string) { r.mu.Lock(); r.gone = append(r.gone, th); r.mu.Unlock() },
 		Note: func(th, text string) { r.mu.Lock(); r.notes = append(r.notes, th+": "+text); r.mu.Unlock() },
-		Build: func(ctx context.Context, _, out string, _ func(string)) error {
+		Build: func(ctx context.Context, _ chatvm.BuildSpec, _ func(string)) error {
 			return errors.New("no builds in tests")
 		}})
 	if err != nil {
@@ -422,7 +422,7 @@ func TestStopWhilePreparing(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	m, err := chatvm.New(chatvm.Config{Dir: filepath.Join(dir, "vm"), Program: exe, Units: f, Dial: f.Dial, IdleAfter: time.Hour, MemMB: 1024, CPUs: 1,
-		Build: func(ctx context.Context, _, _ string, _ func(string)) error {
+		Build: func(ctx context.Context, _ chatvm.BuildSpec, _ func(string)) error {
 			select { // (a build that takes long)
 			case <-release:
 			case <-ctx.Done():

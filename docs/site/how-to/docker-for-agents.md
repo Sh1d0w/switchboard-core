@@ -142,6 +142,15 @@ done before:
 Progress shows per machine. **Remove** takes a machine's VM image away again (refused while a
 VM runs from it).
 
+A build checks what it made (the archive is there, not empty or zeros, unpacks, and has the
+kernel, initrd, root and the `docker` command). One built from Docker's build cache that
+fails the check (a cache record a disk's write failure damaged) is built again at once from
+scratch (`--no-cache`); progress says so. If that fails too, the machine's VM image shows as
+failed with why, "the VM image build failed: …. Try again builds it from scratch", and **Try
+again** (Set up again, Prepare now, or a chat's next `docker` command after 30 seconds)
+builds it from scratch. Its build cache is Switchboard's own (its steps are marked), so the
+machine's **Storage → Build cache → Clear** and the hourly tidy-up remove it too.
+
 ## When it doesn't work
 
 | The agent sees | Why, and what to do |
@@ -153,6 +162,7 @@ VM runs from it).
 | `docker: command not found` | The project has Docker for agents off, or the chat's container started before it was turned on: it gets Docker when its container next starts (after it has been idle for 30 minutes), or start a new chat. |
 | `Docker for agents is off for this project …` | The project's Docker for agents was turned off while the chat ran. |
 | The command waits, then `Docker is still being prepared …` | The machine builds the VM's image (a few minutes, once): run the command again. |
+| `the VM image build failed: …. Try again builds it from scratch` | The image's build failed twice (from the cache, then from scratch), or the build itself failed (no network to Debian's or Docker's downloads, a full disk). Fix what it says, then **Try again** (Settings → Docker & devices), which builds from scratch. |
 
 A cause only you can fix also puts a notice in **Needs you**, once per machine, which goes
 away when it's fixed.

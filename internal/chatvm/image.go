@@ -2,6 +2,7 @@ package chatvm
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -83,13 +85,14 @@ func (m *Manager) ImageSize() int64 {
 }
 
 type prepJob struct {
-	done  chan struct{}
-	err   error
-	ended time.Time // (when done)
-	mu    sync.Mutex
-	text  string
-	n     int64
-	at    time.Time
+	done    chan struct{}
+	err     error
+	noCache bool      // (built from scratch: the build before it failed)
+	ended   time.Time // (when done)
+	mu      sync.Mutex
+	text    string
+	n       int64
+	at      time.Time
 }
 
 func (j *prepJob) progress() Progress {
@@ -191,18 +194,27 @@ func (m *Manager) prepare() *prepJob {
 		}
 	}
 	j := &prepJob{done: make(chan struct{}), text: "Building the VM image on " + m.machine(), at: time.Now()}
+	if m.scratch { // (Try again, or a chat's call after the pause: from scratch)
+		j.noCache, j.text = true, j.text+" from scratch"
+	}
 	m.prep = j
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
 		j.err = m.build(ctx, j)
 		cancel()
+		m.mu.Lock()
+		m.scratch = j.err != nil
+		m.mu.Unlock()
 		j.ended = time.Now()
 		close(j.done)
 	}()
 	return j
 }
 
-// build builds the guest image into its folder.
+// build builds the guest image into its folder. A build from the cache whose result is
+// damaged (a cache record a disk's write failure zeroed: measured, every later build failed in
+// seconds) is built again once from scratch. Its error says what failed and that Try again
+// builds from scratch.
 func (m *Manager) build(ctx context.Context, j *prepJob) error {
 	if m.cfg.Build == nil {
 		return errors.New("this machine can't build images")
@@ -210,6 +222,29 @@ func (m *Manager) build(ctx context.Context, j *prepJob) error {
 	if d, _ := m.image(); d != "" {
 		return nil
 	}
+	err := m.buildOnce(ctx, j, j.noCache)
+	var bad damagedImage
+	if errors.As(err, &bad) && !j.noCache {
+		log.Printf("docker for agents: the VM image built from the cache is damaged (%v): building it again from scratch", err)
+		j.mu.Lock()
+		j.n, j.text = 0, fmt.Sprintf("The VM image built from the cache was damaged (%v): building it again from scratch on %s", err, m.machine())
+		j.mu.Unlock()
+		err = m.buildOnce(ctx, j, true)
+	}
+	if err != nil {
+		return fmt.Errorf("the VM image build failed: %v. Try again builds it from scratch", err)
+	}
+	return nil
+}
+
+// damagedImage: a build's result that isn't a whole image (it can't be unpacked, it is empty
+// or zeros, a file is missing).
+type damagedImage struct{ error }
+
+func (e damagedImage) Unwrap() error { return e.error }
+
+// buildOnce runs one build (from scratch: noCache) and puts its image in place.
+func (m *Manager) buildOnce(ctx context.Context, j *prepJob, noCache bool) error {
 	root := filepath.Join(m.cfg.Dir, "images")
 	tmp, err := os.MkdirTemp(root, ".build-")
 	if err != nil {
@@ -226,26 +261,38 @@ func (m *Manager) build(ctx context.Context, j *prepJob) error {
 		}
 	}
 	steps := 0
-	err = m.cfg.Build(ctx, ctxDir, out, func(line string) {
+	what := "Building the VM image on " + m.machine()
+	if noCache {
+		what += " from scratch"
+	}
+	err = m.cfg.Build(ctx, BuildSpec{Context: ctxDir, Out: out, NoCache: noCache}, func(line string) {
 		j.mu.Lock()
 		defer j.mu.Unlock()
 		if strings.HasPrefix(line, "#") && strings.Contains(line, " DONE ") {
 			steps++
 			j.n = int64(steps)
 		}
-		j.text = fmt.Sprintf("Building the VM image on %s (%d steps done)", m.machine(), steps)
+		j.text = fmt.Sprintf("%s (%d steps done)", what, steps)
 	})
 	if err != nil {
 		return err
 	}
+	tarPath := filepath.Join(out, "guest.tar")
+	if err := wholeArchive(tarPath); err != nil {
+		return damagedImage{err}
+	}
 	// (GNU tar keeps root.img sparse: it is stored that way)
-	cmd := exec.CommandContext(ctx, "tar", "--no-same-owner", "--no-same-permissions", "-xSf", filepath.Join(out, "guest.tar"), "-C", img)
+	cmd := exec.CommandContext(ctx, "tar", "--no-same-owner", "--no-same-permissions", "-xSf", tarPath, "-C", img)
 	if b, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("unpacking the VM image: %v: %s", err, strings.TrimSpace(string(b)))
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		first, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n") // (tar's first words say what)
+		return damagedImage{fmt.Errorf("unpacking the VM image: %v: %s", err, first)}
 	}
 	for _, f := range []string{"vmlinuz", "initrd.img", "root.img", "client/docker"} {
-		if st, err := os.Lstat(filepath.Join(img, f)); err != nil || !st.Mode().IsRegular() {
-			return fmt.Errorf("the VM image lacks %s", f)
+		if st, err := os.Lstat(filepath.Join(img, f)); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+			return damagedImage{fmt.Errorf("the VM image lacks %s", f)}
 		}
 	}
 	// readable by the chats' user (the VM's unit reads it; the folders above are ours)
@@ -276,6 +323,24 @@ func (m *Manager) build(ctx context.Context, j *prepJob) error {
 		return err
 	}
 	m.pruneImages()
+	return nil
+}
+
+// wholeArchive: the build's guest.tar is there and isn't empty or zeros (its first block is a
+// tar header).
+func wholeArchive(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("the build gave no VM image: %v", err)
+	}
+	defer f.Close()
+	head := make([]byte, 512)
+	if _, err := io.ReadFull(f, head); err != nil {
+		return fmt.Errorf("the VM image's archive is empty or cut short")
+	}
+	if bytes.Count(head, []byte{0}) == len(head) {
+		return fmt.Errorf("the VM image's archive is zeros")
+	}
 	return nil
 }
 
@@ -542,9 +607,13 @@ func writeAtomic(path string, b []byte, mode os.FileMode) error {
 }
 
 // DockerBuild is Config.Build on this machine's Docker: `docker build --output` of the
-// guest image's definition, its plain progress lines to progress.
-func DockerBuild(ctx context.Context, contextDir, out string, progress func(string)) error {
-	cmd := exec.CommandContext(ctx, "docker", "build", "--progress=plain", "--output", "type=local,dest="+out, contextDir)
+// guest image's definition (--no-cache: spec.NoCache), its plain progress lines to progress.
+func DockerBuild(ctx context.Context, spec BuildSpec, progress func(string)) error {
+	args := []string{"build", "--progress=plain", "--output", "type=local,dest=" + spec.Out}
+	if spec.NoCache {
+		args = append(args, "--no-cache")
+	}
+	cmd := exec.CommandContext(ctx, "docker", append(args, spec.Context)...)
 	cmd.Env = append(os.Environ(), "DOCKER_BUILDKIT=1")
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw

@@ -30,7 +30,7 @@ func fakeVMs(t *testing.T, e *Engine) *chatvmtest.VMs {
 		t.Fatal(err)
 	}
 	cfg.Units, cfg.Dial, cfg.User, cfg.Group, cfg.MemMB, cfg.CPUs = f, f.Dial, "", "", 4096, 2
-	cfg.Build = func(context.Context, string, string, func(string)) error { return errors.New("no builds in tests") }
+	cfg.Build = func(context.Context, chatvm.BuildSpec, func(string)) error { return errors.New("no builds in tests") }
 	if err := chatvmtest.Image(cfg.Dir); err != nil {
 		t.Fatal(err)
 	}

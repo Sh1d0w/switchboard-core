@@ -79,6 +79,14 @@ const (
 	minMemMB        = 4 << 10
 )
 
+// BuildSpec is one build of the guest image: its definition's folder (Context), the folder
+// that gets guest.tar (Out), and whether none of the build cache is used (NoCache: a build
+// from the cache gave a damaged image, or the last build failed).
+type BuildSpec struct {
+	Context, Out string
+	NoCache      bool
+}
+
 // Owner is who a chat's files and VM run as.
 type Owner struct{ UID, GID int }
 
@@ -105,9 +113,9 @@ type Config struct {
 	Gone    func(thread string)
 	// Note is a line for a chat's transcript (resource_note).
 	Note func(thread, text string)
-	// Build builds the guest image (Docker's build, on this machine) into out: a folder that
-	// gets guest.tar. Lines of its output go to progress.
-	Build func(ctx context.Context, contextDir, out string, progress func(line string)) error
+	// Build builds the guest image (Docker's build, on this machine) as spec says. Lines of
+	// its output go to progress.
+	Build func(ctx context.Context, spec BuildSpec, progress func(line string)) error
 	// CacheMax is how much the registry cache keeps (0: 20 GiB)
 	CacheMax int64
 	// Dial reaches a guest's agent (nil: over vsock; tests give their fake guests')
@@ -173,6 +181,7 @@ type Manager struct {
 	mirrorLn   *vsock.Listener
 	mirrorPort uint32
 	prep       *prepJob
+	scratch    bool // (the last build failed: the next one is built from scratch)
 	cap        Capability
 	capAt      time.Time
 	closed     chan struct{}

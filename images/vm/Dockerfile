@@ -13,8 +13,14 @@
 # go to the chats (client/, mounted at /sb/docker). To move on, change a version and both of
 # its sums together, to a release at least 7 days old.
 ARG DEBIAN=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+#
+# Its build cache is Switchboard's to clean (Storage's build cache, the hourly prune): Docker
+# describes each record by its step, so every stage is named sbvm-… (a COPY is "[sbvm-rootfs
+# 6/9] COPY …") and every RUN runs under `env SBVM_IMAGE=1` ("… exec /usr/bin/env
+# SBVM_IMAGE=1 /bin/sh -c …"), the marks internal/core's switchboardBuildSteps matches.
 
-FROM ${DEBIAN} AS docker
+FROM ${DEBIAN} AS sbvm-docker
+SHELL ["/usr/bin/env", "SBVM_IMAGE=1", "/bin/sh", "-c"]
 ARG DOCKER=29.10.2 COMPOSE=5.8.1 BUILDX=0.39.1
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN set -e; case "$(uname -m)" in \
@@ -39,7 +45,8 @@ RUN set -e; case "$(uname -m)" in \
     install -m 0755 /tmp/buildx /client/plugins/docker-buildx; \
     rm /tmp/docker.tgz /tmp/compose /tmp/buildx
 
-FROM ${DEBIAN} AS rootfs
+FROM ${DEBIAN} AS sbvm-rootfs
+SHELL ["/usr/bin/env", "SBVM_IMAGE=1", "/bin/sh", "-c"]
 RUN mkdir -p /etc/initramfs-tools/conf.d \
  && printf '%s\n' virtio_mmio virtio_pci virtio_blk virtiofs vmw_vsock_virtio_transport virtio_balloon ext4 > /etc/initramfs-tools/modules \
  && echo RESUME=none > /etc/initramfs-tools/conf.d/resume
@@ -47,7 +54,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
       "linux-image-$(dpkg --print-architecture)" initramfs-tools systemd systemd-sysv udev kmod \
       iptables ca-certificates e2fsprogs iproute2 procps \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
-COPY --from=docker /out/ /usr/local/bin/
+COPY --from=sbvm-docker /out/ /usr/local/bin/
 COPY containerd.service docker.service sb-guest.service /etc/systemd/system/
 COPY sb-guest-start /usr/local/sbin/sb-guest-start
 COPY daemon.json /etc/docker/daemon.json
@@ -59,15 +66,16 @@ RUN chmod 0755 /usr/local/sbin/sb-guest-start \
  && echo sbvm > /etc/hostname && mkdir -p /work /var/lib/docker /var/lib/containerd \
  && groupadd -r docker
 
-FROM ${DEBIAN} AS pack
+FROM ${DEBIAN} AS sbvm-pack
+SHELL ["/usr/bin/env", "SBVM_IMAGE=1", "/bin/sh", "-c"]
 RUN apt-get update && apt-get install -y --no-install-recommends e2fsprogs tar && rm -rf /var/lib/apt/lists/*
-COPY --from=rootfs / /rootfs
-COPY --from=docker /client /img/client
+COPY --from=sbvm-rootfs / /rootfs
+COPY --from=sbvm-docker /client /img/client
 RUN mkdir -p /out /img && cp -L /rootfs/vmlinuz /img/vmlinuz && cp -L /rootfs/initrd.img /img/initrd.img \
  && rm -rf /rootfs/boot/* /rootfs/vmlinuz* /rootfs/initrd.img* /rootfs/.dockerenv \
  && mkfs.ext4 -q -L sbroot -U 0b5b0a5e-0000-4000-8000-000000000001 \
       -E hash_seed=0b5b0a5e-0000-4000-8000-000000000002,root_owner=0:0 -d /rootfs /img/root.img 2G \
  && tar -S -cf /out/guest.tar -C /img vmlinuz initrd.img root.img client
 
-FROM scratch
-COPY --from=pack /out/guest.tar /guest.tar
+FROM scratch AS sbvm-out
+COPY --from=sbvm-pack /out/guest.tar /guest.tar

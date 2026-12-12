@@ -217,6 +217,11 @@ func TestBuildCachePruneMatchesOnlySwitchboardSteps(t *testing.T) {
 		"mount / from exec /bin/sh -c apt-get update  && apt-get install -y --no-install-recommends       git ca-certificates curl ripgrep procps less jq unzip",
 		"mount / from exec /bin/sh -c mkdir -p /home/sb /sb && chmod 1777 /home/sb",
 		"copy /out/opencode /usr/local/bin/opencode",
+		// the VM image's (images/vm), as Docker 29's buildx describes them
+		"mount / from exec /usr/bin/env SBVM_IMAGE=1 /bin/sh -c apt-get update && apt-get install -y --no-install-recommends e2fsprogs tar",
+		"[sbvm-rootfs 6/9] COPY sb-guest-start /usr/local/sbin/sb-guest-start",
+		"[sbvm-out 1/1] COPY --from=sbvm-pack /out/guest.tar /guest.tar",
+		"[sbvm-pack 3/5] COPY --from=sbvm-rootfs / /rootfs",
 	} {
 		if !re.MatchString(d) {
 			t.Errorf("not pruned: %q", d)
@@ -226,6 +231,8 @@ func TestBuildCachePruneMatchesOnlySwitchboardSteps(t *testing.T) {
 		"mount / from exec /bin/sh -c apt-get update && apt-get install -y curl",
 		"mount / from exec /bin/sh -c npm ci",
 		"pulled from docker.io/library/node:24-trixie-slim",
+		"[rootfs 6/9] COPY sb-guest-start /usr/local/sbin/sb-guest-start",
+		"mount / from exec /bin/sh -c echo sbvm-image",
 	} {
 		if re.MatchString(d) {
 			t.Errorf("another build's step is pruned: %q", d)
