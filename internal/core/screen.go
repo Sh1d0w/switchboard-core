@@ -1,9 +1,11 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -83,11 +85,18 @@ func (e *Engine) WatchScreen(ctx context.Context, thread string, w ScreenFlusher
 			return ErrScreenUnavailable
 		}
 		started()
-		err := e.devs.Screen(ctx, thread, w, flush)
-		if errors.Is(err, chatdev.ErrNotRunning) {
-			return nil // (the headers are out: the stream just ends)
+		if err := e.devs.Screen(ctx, thread, w, flush); err != nil && ctx.Err() == nil {
+			// (the headers are out and the device went, or its launcher didn't answer, before
+			// the stream's own end record: the viewer still gets one, with the device's reason)
+			end := chatdev.StreamCutEnd
+			if s, ok := e.devs.Get(thread); !ok || s.State != chatdev.Running {
+				end, _ = json.Marshal(chatdev.ScreenEnd{Reason: cmp.Or(s.Reason, "the device stopped"), By: s.By})
+			}
+			if chatdev.WriteRecord(w, 'E', end) == nil {
+				flush()
+			}
 		}
-		return err
+		return nil
 	}
 	if !e.machineReady(ctx, r.MachineID) { // (restarting: back within seconds)
 		return ErrScreenUnavailable

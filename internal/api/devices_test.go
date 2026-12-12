@@ -3,7 +3,9 @@ package api
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -162,5 +164,48 @@ func TestAndroidQuietSetting(t *testing.T) {
 	}
 	if code, _ := put(`{"android_idle_quiet_min": 500}`); code != 400 {
 		t.Fatalf("out of range: %d", code)
+	}
+}
+
+// A live screen's viewer that stops reading doesn't hold its stream (one of the device's
+// four places, the capture and the rotation questions) for ever: a record that can't be
+// written within screenWriteWait ends it.
+func TestScreenGivesUpOnAStalledViewer(t *testing.T) {
+	old := screenWriteWait
+	screenWriteWait = 300 * time.Millisecond
+	defer func() { screenWriteWait = old }()
+	ended := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f := screenFlusher{w: w, rc: http.NewResponseController(w)}
+		w.WriteHeader(200)
+		frame := make([]byte, 128<<10)
+		for {
+			if _, err := f.Write(frame); err != nil {
+				ended <- err
+				return
+			}
+			if err := f.Flush(); err != nil {
+				ended <- err
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetReadBuffer(4096) // (the client's own buffer stays small: it reads nothing)
+	}
+	fmt.Fprintf(conn, "GET / HTTP/1.1\r\nHost: %s\r\n\r\n", srv.Listener.Addr())
+	select {
+	case err := <-ended:
+		if err == nil {
+			t.Fatal("ended without an error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stream still holds a viewer that reads nothing")
 	}
 }

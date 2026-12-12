@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1005,5 +1006,41 @@ func TestDeviceProjectSwitchOnMachine(t *testing.T) {
 		if time.Now().After(end) {
 			t.Fatalf("commands: detach %v, stops %v %v", d, s, s2)
 		}
+	}
+}
+
+// A device that goes between the route's look and the stream's start (its launcher gone, the
+// manager not told yet; or stopped meanwhile): the viewer's stream, its headers already out,
+// still ends with an end record, never as an empty answer.
+func TestWatchScreenLocalEndsWithARecord(t *testing.T) {
+	e := newTestEngine(t)
+	f := fakeDevs(t, e)
+	th := devChat(t, e)
+	if _, err := devTool(t, e, th, "device_start", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	lastRecord := func(b []byte) (byte, string) {
+		var typ byte
+		var p []byte
+		for r := bytes.NewReader(b); ; {
+			t2, p2, err := chatdev.ReadRecord(r)
+			if err != nil {
+				return typ, string(p)
+			}
+			typ, p = t2, p2
+		}
+	}
+	// (its launcher is gone and the manager hasn't looked yet: the resource still reads running)
+	f.Crash(e.devs.UnitName(th.ID), "the emulator stopped by itself")
+	b := &flushBuf{}
+	began := false
+	if err := e.WatchScreen(context.Background(), th.ID, b, func() { began = true }); err != nil || !began {
+		t.Fatalf("watch: began %v, %v", began, err)
+	}
+	if typ, p := lastRecord([]byte(b.str())); typ != 'E' || !strings.Contains(p, "reason") {
+		t.Fatalf("the stream ended without an end record: %q %q", typ, p)
+	}
+	if e.viewers(th.ID) != 0 {
+		t.Fatalf("viewers left: %d", e.viewers(th.ID))
 	}
 }

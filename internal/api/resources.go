@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
@@ -207,11 +208,22 @@ func (a *API) resourceRoutes(h func(pattern string, fn func(w http.ResponseWrite
 }
 
 // screenFlusher writes the live screen's records, flushing each through the response's
-// controller (which reaches through the gzip layer: it compresses JSON only).
+// controller (which reaches through the gzip layer: it compresses JSON only). Every write
+// has a deadline (screenWriteWait): a viewer that stops reading ends its stream, and gives
+// back its place among the device's four, instead of holding it, the capture and the
+// rotation questions for as long as its connection stays open.
 type screenFlusher struct {
 	w  http.ResponseWriter
 	rc *http.ResponseController
 }
 
-func (f screenFlusher) Write(p []byte) (int, error) { return f.w.Write(p) }
-func (f screenFlusher) Flush() error                { return f.rc.Flush() }
+// screenWriteWait bounds each write to a live screen's viewer (a keep-alive comes every 5 s).
+var screenWriteWait = 30 * time.Second
+
+func (f screenFlusher) Write(p []byte) (int, error) {
+	if err := f.rc.SetWriteDeadline(time.Now().Add(screenWriteWait)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return 0, err
+	}
+	return f.w.Write(p)
+}
+func (f screenFlusher) Flush() error { return f.rc.Flush() }
