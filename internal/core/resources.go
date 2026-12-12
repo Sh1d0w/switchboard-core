@@ -187,6 +187,28 @@ func tidyCapability(c Capability) Capability {
 	return Capability{Docker: &d}
 }
 
+// tidyAndroidCapability bounds what a machine reports of its Android capability: a known tier
+// and fix, its reason clipped, and only package names (a few) to install.
+func tidyAndroidCapability(a AndroidCapability) *AndroidCapability {
+	if a.Tier != chatdev.TierDevice {
+		a.Tier = chatdev.TierNone
+	}
+	a.Reason = clip(a.Reason, 300)
+	if a.Fix != "kvm" && a.Fix != "packages" {
+		a.Fix = ""
+	}
+	var pk []string
+	for _, p := range a.Packages[:min(len(a.Packages), 20)] {
+		if debPackageRe.MatchString(p) {
+			pk = append(pk, p)
+		}
+	}
+	a.Packages, a.Limit = pk, max(a.Limit, 0)
+	return &a
+}
+
+var debPackageRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.+-]{0,62}$`)
+
 var (
 	resStates   = []string{ResPreparing, ResStarting, ResRunning, ResStopping, ResStopped, ResFailed}
 	resBys      = []string{"", ByIdle, ByChat, ByUser, ByAgent, ByMachine, ByError}
@@ -1287,11 +1309,7 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 		e.capabilityChanged(m.ID, tidyCapability(rep.Capability))
 	}
 	if a := rep.Capability.Android; a != nil {
-		a.Reason = clip(a.Reason, 500)
-		if len(a.Packages) > 20 {
-			a.Packages = a.Packages[:20]
-		}
-		e.androidCapabilityChanged(m.ID, a)
+		e.androidCapabilityChanged(m.ID, tidyAndroidCapability(*a))
 	}
 	for _, n := range rep.Notes {
 		if t, err := e.st.Thread(n.ThreadID); err == nil && e.homeMachine(t) == m.ID {
