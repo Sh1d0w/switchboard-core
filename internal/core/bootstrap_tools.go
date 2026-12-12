@@ -321,15 +321,24 @@ func (e *Engine) resolveBootstrapApproval(it *store.InboxItem, approved bool, a 
 		if b.built {
 			built.Seconds = int(b.res.Took.Seconds())
 		}
+		unsaved := func() { // (its build marked the project "building": back to its saved script's state)
+			if cur, err := e.st.Project(p.ID); err == nil && cur.BuildStatus == "building" && cur.BuildMachine == b.machine {
+				cur.BuildMachine, cur.BuildMachineName = p.BuildMachine, p.BuildMachineName
+				e.settleBuild(cur, "")
+				e.Emit(p.ID, "", "build", map[string]any{"status": cur.BuildStatus}, false)
+			}
+		}
 		if err := e.st.SetProjectBootstrap(p.ID, script, built, func(cur string) bool { return bootstrapBase(cur, secrets) == a["base"] }); errors.Is(err, store.ErrConflict) {
+			unsaved()
 			stale()
 			return
 		} else if err != nil {
+			unsaved()
 			fail(err)
 			return
 		}
 		if q, err := e.st.Project(p.ID); err == nil {
-			key := e.imageKey(q)
+			key := b.key                // (what was built: a build secret changed since is built again, ImageUpToDate)
 			if b.built && b.log != "" { // (the build log is the saved script's now)
 				q.BuildLog = b.log
 				_ = e.st.SetProjectBuild(q)

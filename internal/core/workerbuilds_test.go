@@ -179,7 +179,7 @@ func TestStartSpecOnASameArchMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.shareBase(context.Background(), chat, p, spec); err != nil {
+	if err := e.shareBase(context.Background(), spec); err != nil {
 		t.Fatal(err)
 	}
 	if spec.Base != bp || spec.Image.Bootstrap != p.Bootstrap || spec.Image.BuildSecrets["BUILD_S"] != "value-of-BUILD_S" ||
@@ -201,7 +201,7 @@ func TestStartSpecOnASameArchMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.shareBase(context.Background(), lead, p, ls); err != nil {
+	if err := e.shareBase(context.Background(), ls); err != nil {
 		t.Fatal(err)
 	}
 	if ls.Image.Bootstrap != "" || ls.Image.Mark != "" || len(ls.Image.BuildSecrets) != 0 || ls.ImageID != "build:"+e.images.BaseTag() {
@@ -209,6 +209,15 @@ func TestStartSpecOnASameArchMachine(t *testing.T) {
 	}
 	if got := e.currentImage(lead, p, m.ID); got != ls.ImageID {
 		t.Fatalf("a lean chat's current image %q, want %q", got, ls.ImageID)
+	}
+	// the label (and the key the machine is marked warm for) is the start's own image: a
+	// build secret changed while it started makes the chat's image an older one, not this one
+	if e.requestKey(spec.Image) != e.imageKey(p) {
+		t.Fatal("the start's image key isn't the project's")
+	}
+	_ = e.st.PutSecret(p.ID, "BUILD_S", "another value", "build")
+	if e.specMark(spec) != spec.ImageID || e.buildMark(chat, p) == spec.ImageID || e.requestKey(spec.Image) == e.imageKey(p) {
+		t.Fatalf("after a changed build secret: the start's label %q, the project's %q", e.specMark(spec), e.buildMark(chat, p))
 	}
 }
 
@@ -738,5 +747,63 @@ func TestBootstrapApprovalOnAMachine(t *testing.T) {
 	}
 	if got := outcomes(); got[len(got)-1] != "build_failed" {
 		t.Fatalf("the card's outcomes: %v", got)
+	}
+	// the project's build state is its saved script's: still built, where it was built
+	if q, _ := e.st.Project(p.ID); q.BuildStatus != "ready" || q.BuildMachine != m.ID || !e.ImageUpToDate(p.ID) {
+		t.Fatalf("a proposed script's failed build became the project's: %+v", q)
+	}
+}
+
+// A build whose machine restarted under it is given to a machine again (not the script's
+// failure); a build the server's stop cut reads as not built at the next start, and is built
+// when a machine comes online.
+func TestValidationBuildOutlivesItsMachineAndTheServer(t *testing.T) {
+	e := newTestEngine(t)
+	fakeBase(e)
+	drainLocal(t, e)
+	p := &store.Project{Name: "p", Bootstrap: "true\n"}
+	_ = e.st.CreateProject(p)
+	var builds atomic.Int32
+	always := atomic.Bool{}
+	m := fakeMachineNamed(t, e, "box", func(cmd MachineCommand) (any, error) {
+		if cmd.Type != "build" {
+			return nil, nil
+		}
+		if builds.Add(1) == 1 || always.Load() {
+			return nil, errors.New("the machine restarted")
+		}
+		return BuildResult{Tag: "switchboard/p-" + p.ID + ":abc", Hash: "abc", Built: true, Seconds: 3}, nil
+	})
+	if st := e.BuildProjectImage(p.ID, ""); st != "building" {
+		t.Fatalf("status %q", st)
+	}
+	validationEnded(t, e, p.ID)
+	if q, _ := e.st.Project(p.ID); q.BuildStatus != "ready" || q.BuildMachine != m.ID || builds.Load() != 2 {
+		t.Fatalf("after its machine restarted: %+v, %d builds", q, builds.Load())
+	}
+
+	// a machine that goes down with every build isn't tried for ever: the build failed
+	always.Store(true)
+	builds.Store(0)
+	_ = e.Rebuild(p.ID)
+	e.BuildProjectImage(p.ID, "")
+	validationEnded(t, e, p.ID)
+	if q, _ := e.st.Project(p.ID); q.BuildStatus != "failed" || builds.Load() != 1+validationRetries {
+		t.Fatalf("a machine that restarts every time: %+v, %d builds", q, builds.Load())
+	}
+	always.Store(false)
+
+	// the server stopped mid-build: not left "building"; the machine coming online builds it
+	q, _ := e.st.Project(p.ID)
+	q.BuildStatus = "building"
+	_ = e.st.SetProjectBuild(q)
+	e.settleInterruptedBuilds()
+	if q, _ = e.st.Project(p.ID); q.BuildStatus != "none" || q.BuildReason != "interrupted" {
+		t.Fatalf("after a stop mid-build: %+v", q)
+	}
+	e.machineBackOnline(m.ID)
+	waitUntil(t, "built once a machine is online", func() bool { q, _ := e.st.Project(p.ID); return q.BuildStatus == "ready" })
+	if q, _ = e.st.Project(p.ID); q.BuildReason != "" || !e.ImageUpToDate(p.ID) {
+		t.Fatalf("after: %+v", q)
 	}
 }

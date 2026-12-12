@@ -318,15 +318,14 @@ func (e *Engine) EnsureProjectImage(ctx context.Context, projectID string, force
 	if err != nil {
 		return "", err
 	}
-	key := e.imageKey(p)
 	b, err := e.buildImage(ctx, store.LocalMachine, p, p.Bootstrap, force)
 	if err != nil {
 		return "", err
 	}
-	e.markWarmKey(store.LocalMachine, p.ID, key)
+	e.markWarmKey(store.LocalMachine, p.ID, b.key)
 	if cur, cerr := e.st.Project(projectID); cerr == nil &&
-		(b.built || cur.Image != b.res.Tag || cur.BuildStatus != "ready" || e.st.Setting("built_key:"+p.ID) != key) {
-		e.recordBuild(p, key, b)
+		(b.built || cur.Image != b.res.Tag || cur.BuildStatus != "ready" || e.st.Setting("built_key:"+p.ID) != b.key) {
+		e.recordBuild(p, b.key, b)
 	}
 	return b.res.Tag, nil
 }
@@ -337,29 +336,47 @@ type imageBuild struct {
 	log         string // this build's log, secrets masked ("" when reused)
 	machine     string // where it was built
 	machineName string
+	// key: the image's identity that was built (requestKey: the script, build secrets and mark
+	// as they were when the build was asked for, whatever changed while it ran)
+	key string
 }
+
+// maxBuildLog bounds a build's log kept while it runs (its end is what's recorded and shown).
+const maxBuildLog = 1 << 20
 
 // buildImage builds (or reuses) the project's image for script on a machine (this computer, or
 // one in the pool: a "build" command, its log streamed back). A build is recorded on the project
 // as it goes (building, then failed with its log) and streamed as build events, secrets masked;
-// on success the caller records the image (recordBuild).
+// on success the caller records the image (recordBuild). The project's build state is its saved
+// script's: a build that failed or stopped for another reason than that script (a proposed
+// script's, which the project then doesn't get; a start that was stopped) puts the state back
+// (settleBuild) rather than failing it, and one the server's stop cut is left for the next
+// start (settleInterruptedBuilds).
 func (e *Engine) buildImage(ctx context.Context, machine string, p *store.Project, script string, force bool) (imageBuild, error) {
 	req := e.imageRequest(p, script)
 	req.Force = force
 	var logBuf bytes.Buffer
 	var mu sync.Mutex // (a machine's lines arrive on its requests)
-	b := imageBuild{machine: machine, machineName: e.machineName(machine)}
-	rec := *p
+	b := imageBuild{machine: machine, machineName: e.machineName(machine), key: e.requestKey(req)}
+	prevMachine, prevName := p.BuildMachine, p.BuildMachineName // (where the saved script's image was built)
 	logf := func(line string) {
 		mu.Lock()
 		defer mu.Unlock()
 		if !b.built {
 			b.built = true
-			rec.BuildStatus, rec.BuildReason, rec.BuildMachine, rec.BuildMachineName = "building", "", machine, b.machineName
-			_ = e.st.SetProjectBuild(&rec)
+			if cur, err := e.st.Project(p.ID); err == nil { // (as it is now: the build may have waited for another)
+				prevMachine, prevName = cur.BuildMachine, cur.BuildMachineName
+				cur.BuildStatus, cur.BuildReason, cur.BuildMachine, cur.BuildMachineName = "building", "", machine, b.machineName
+				_ = e.st.SetProjectBuild(cur)
+			}
 			e.Emit(p.ID, "", "build", map[string]any{"status": "building", "machine": machine, "machine_name": b.machineName}, false)
 		}
 		line = e.maskText(p.ID, line)
+		if logBuf.Len() > maxBuildLog { // (a machine's lines, for up to an hour: only the end is kept)
+			kept := tail(logBuf.String(), maxBuildLog/2)
+			logBuf.Reset()
+			logBuf.WriteString(kept)
+		}
 		logBuf.WriteString(line + "\n")
 		e.Emit(p.ID, "", "build_log", map[string]string{"text": line}, true)
 	}
@@ -383,7 +400,19 @@ func (e *Engine) buildImage(ctx context.Context, machine string, p *store.Projec
 		b.log = e.maskText(p.ID, tail(logBuf.String(), 20000))
 	}
 	if err != nil {
-		if cur, cerr := e.st.Project(p.ID); cerr == nil {
+		cur, cerr := e.st.Project(p.ID)
+		switch {
+		case e.bgCtx.Err() != nil: // the server is stopping: nobody's fault, and nothing to tell
+			return b, err
+		case cerr != nil:
+		case cur.Bootstrap != script || errors.Is(ctx.Err(), context.Canceled):
+			// not the saved script's failure (a proposed script's, or the script changed
+			// meanwhile), or the start that built it was stopped: the state the saved script has
+			if cur.BuildStatus == "building" && cur.BuildMachine == machine {
+				cur.BuildMachine, cur.BuildMachineName = prevMachine, prevName
+				e.settleBuild(cur, "")
+			}
+		default:
 			cur.BuildStatus, cur.BuildReason, cur.BuildMachine, cur.BuildMachineName = "failed", "", machine, b.machineName
 			if b.built {
 				cur.BuildLog = b.log

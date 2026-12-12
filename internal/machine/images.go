@@ -304,6 +304,8 @@ func (a *Agent) build(ctx context.Context, req *core.BuildRequest) (core.BuildRe
 		}
 		a.mu.Unlock()
 	}()
+	ctx, cancel := context.WithTimeout(ctx, time.Hour) // (as long as the control plane waits for it)
+	defer cancel()
 	logs := a.buildLog(req.ProjectID)
 	logs.build = req.BuildID
 	res, err := a.projectImage(ctx, req.Base, req.Image, logs.add)

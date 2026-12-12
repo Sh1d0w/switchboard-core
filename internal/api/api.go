@@ -8,7 +8,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1519,17 +1518,10 @@ func (a *API) patchProject(w http.ResponseWriter, r *http.Request) error {
 	} else if p.DefaultAgentModel != agentModel { // (those that start agents: their models list names it)
 		a.e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID && a.e.CanSpawn(t) })
 	}
-	switch {
-	case req.Bootstrap == nil:
-	case strings.TrimSpace(p.Bootstrap) == "": // no script: the base image, from here (it's shared)
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
-			defer cancel()
-			_, _ = a.e.EnsureProjectImage(ctx, p.ID, false)
-		}()
-	case !a.e.ImageUpToDate(p.ID):
-		// built on a machine in the background (core/workerbuilds.go); running chats keep their
-		// container until they're next given work while idle
+	if req.Bootstrap != nil && !a.e.ImageUpToDate(p.ID) {
+		// built on a machine in the background (no script: the base image, recorded here;
+		// core/workerbuilds.go); running chats keep their container until they're next given
+		// work while idle
 		a.e.BuildProjectImage(p.ID, "")
 	}
 	writeJSON(w, 200, p)

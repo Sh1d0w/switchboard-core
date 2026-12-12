@@ -1025,13 +1025,13 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 	}
 	spec.Fresh = e.st.Setting("fresh:"+t.ID) == "1"
 	if t.MachineID != "" && t.MachineID != store.LocalMachine {
-		key := e.imageKey(p)                    // (what the machine builds: the start's Image)
+		key := e.requestKey(spec.Image)         // (what the machine builds: the start's Image)
 		if e.machineSharesImages(t.MachineID) { // the base image from here; the chat's image built there on it
-			if err := e.shareBase(ctx, t, p, spec); err != nil {
+			if err := e.shareBase(ctx, spec); err != nil {
 				return err
 			}
 		} else {
-			spec.ImageID = e.buildMark(t, p)
+			spec.ImageID = e.specMark(spec)
 		}
 		res, err := e.startRemote(ctx, t, p, spec)
 		if err != nil {

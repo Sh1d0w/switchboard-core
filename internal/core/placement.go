@@ -384,10 +384,21 @@ const imageKeyVersion = "2"
 // the Rebuild count, keyed: imageMark). (The tag a machine builds also hashes its base image's
 // id, which may differ between machines.)
 func (e *Engine) imageKey(p *store.Project) string {
-	names, _ := e.st.SecretNames(p.ID, "build")
-	in := imageKeyVersion + "\x00" + e.images.BaseTag() + "\x00" + p.Bootstrap + "\x00" + strings.Join(names, ",")
-	if mark := e.imageMark(p); mark != "" {
-		in += "\x00" + mark
+	return e.requestKey(e.imageRequest(p, p.Bootstrap))
+}
+
+// requestKey is the image key of a build's request: what a machine is asked to build (a
+// start's Image, a "build" command's), so what's recorded as built there is what was asked
+// for, whatever changed while it built.
+func (e *Engine) requestKey(req ImageRequest) string {
+	names := make([]string, 0, len(req.BuildSecrets))
+	for n := range req.BuildSecrets {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	in := imageKeyVersion + "\x00" + e.images.BaseTag() + "\x00" + req.Bootstrap + "\x00" + strings.Join(names, ",")
+	if req.Mark != "" {
+		in += "\x00" + req.Mark
 	}
 	h := sha256.Sum256([]byte(in))
 	return hex.EncodeToString(h[:])[:16]
@@ -408,6 +419,7 @@ func (e *Engine) markWarm(machineID string, p *store.Project) {
 // forgetMachine drops what placement knows of a machine that left the pool.
 func (e *Engine) forgetMachine(machineID string) {
 	_ = e.st.DeleteSettings("warm:" + machineID + ":*")
+	e.forgetPrewarmFailures(machineID)
 	e.place.mu.Lock()
 	defer e.place.mu.Unlock()
 	delete(e.place.samples, machineID)

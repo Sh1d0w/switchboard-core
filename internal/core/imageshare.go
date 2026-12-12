@@ -215,14 +215,25 @@ func (e *Engine) publishBase(ctx context.Context) (*ImagePull, error) {
 // shareBase readies a start on a machine that runs the base image built here: the start names
 // the base image in the registry, by digest; the machine builds the chat's image on it (the
 // start's Image: script, build secrets, mark). The container is labelled with what its image
-// was built from (buildMark), as on a machine that builds its own base.
-func (e *Engine) shareBase(ctx context.Context, t *store.Thread, p *store.Project, spec *ChatSpec) error {
+// was built from (specMark), as on a machine that builds its own base.
+func (e *Engine) shareBase(ctx context.Context, spec *ChatSpec) error {
 	bp, err := e.publishBase(ctx)
 	if err != nil {
 		return err
 	}
-	spec.Base, spec.ImageID = bp, e.buildMark(t, p)
+	spec.Base, spec.ImageID = bp, e.specMark(spec)
 	return nil
+}
+
+// specMark labels a start's container on a machine with what its image is built from: the
+// start's own Image (requestKey), so the label is the image the machine was given to build
+// even when a build secret or Rebuild changed the project's since (buildMark is the same for
+// the project as it is now: staleImage compares the two).
+func (e *Engine) specMark(spec *ChatSpec) string {
+	if spec.Lean || strings.TrimSpace(spec.Image.Bootstrap) == "" {
+		return "build:" + e.images.BaseTag()
+	}
+	return "build:" + e.requestKey(spec.Image)
 }
 
 // SharedBase is the base image for a machine that asks for it outside a start (its git work

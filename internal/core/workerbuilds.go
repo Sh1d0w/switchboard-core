@@ -293,6 +293,11 @@ func (e *Engine) buildMachine(p *store.Project, prefer string) string {
 // builds once more, with the project as it is then).
 type validation struct{ again bool }
 
+// validationRetries: how often a validation build whose machine went offline or restarted
+// under it is given to a machine again (a build that takes its machine down each time isn't
+// tried for ever).
+const validationRetries = 2
+
 // BuildProjectImage builds the project's image ahead of its chats, on one machine (prefer, if
 // it can: buildMachine), as the project's build (status, log, the machine): "building", or
 // "none" when no machine is online (build_reason "no_machine"). One at a time per project: asked
@@ -301,6 +306,10 @@ func (e *Engine) BuildProjectImage(projectID, prefer string) string {
 	p, err := e.st.Project(projectID)
 	if err != nil {
 		return "none"
+	}
+	if strings.TrimSpace(p.Bootstrap) == "" { // no script: its chats run the base image, built here and shared
+		e.goBG(func() { e.recordBase(projectID) })
+		return "building"
 	}
 	e.valMu.Lock()
 	if v := e.validations[projectID]; v != nil {
@@ -327,18 +336,22 @@ func (e *Engine) BuildProjectImage(projectID, prefer string) string {
 		e.valMu.Unlock()
 	}
 	if !e.goBG(func() {
+		retries := 0
 		for {
-			e.validateImage(projectID, machine)
+			retry := e.validateImage(projectID, machine) && retries < validationRetries
 			e.valMu.Lock()
-			if !v.again {
+			if !v.again && !retry {
 				delete(e.validations, projectID)
 				e.valMu.Unlock()
 				return
 			}
+			if retry && !v.again {
+				retries++
+			}
 			v.again = false
 			e.valMu.Unlock()
 			cur, err := e.st.Project(projectID)
-			if err != nil {
+			if err != nil || strings.TrimSpace(cur.Bootstrap) == "" { // (deleted, or its script emptied: recordBase)
 				end()
 				return
 			}
@@ -356,24 +369,77 @@ func (e *Engine) BuildProjectImage(projectID, prefer string) string {
 }
 
 // validateImage builds the project's image for its current script on a machine and records it.
-func (e *Engine) validateImage(projectID, machine string) {
+// It reports whether the build is to be given to a machine again: its machine went offline or
+// restarted under it (not the script's fault).
+func (e *Engine) validateImage(projectID, machine string) (retry bool) {
 	p, err := e.st.Project(projectID)
+	if err != nil || strings.TrimSpace(p.Bootstrap) == "" { // (emptied meanwhile: recordBase)
+		return false
+	}
+	ctx, cancel := context.WithTimeout(e.bgCtx, time.Hour)
+	defer cancel()
+	b, err := e.buildImage(ctx, machine, p, p.Bootstrap, false)
 	if err != nil {
+		if e.bgCtx.Err() != nil {
+			return false
+		}
+		log.Printf("project %s: its image didn't build on %s: %v", p.ID, b.machineName, e.maskText(p.ID, err.Error()))
+		return e.machineLost(machine, err)
+	}
+	if e.recordBuild(p, b.key, b) {
+		e.markWarmKey(machine, p.ID, b.key)
+		e.prewarm(p.ID)
+	}
+	return false
+}
+
+// machineLost: a build's error is its machine's going offline or restarting, not the build's.
+func (e *Engine) machineLost(machine string, err error) bool {
+	return machine != store.LocalMachine && (!e.machineOnline(machine) || strings.Contains(err.Error(), "the machine restarted"))
+}
+
+// recordBase records a project without a bootstrap script as built: its chats run the base
+// image as it is (built here if it isn't yet). This computer isn't marked as running the
+// project for it (projectRunsHere).
+func (e *Engine) recordBase(projectID string) {
+	p, err := e.st.Project(projectID)
+	if err != nil || strings.TrimSpace(p.Bootstrap) != "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(e.bgCtx, time.Hour)
 	defer cancel()
-	key := e.imageKey(p)
-	b, err := e.buildImage(ctx, machine, p, p.Bootstrap, false)
+	if b, err := e.buildImage(ctx, store.LocalMachine, p, p.Bootstrap, false); err == nil {
+		e.recordBuild(p, b.key, b)
+	}
+}
+
+// settleBuild puts a project's build state back to what its saved script's is, after a build
+// that isn't the project's to keep (a proposed script's that failed, a start that was
+// stopped): ready when its image was built for the project as it is now, else not built
+// (reason: build_reason).
+func (e *Engine) settleBuild(cur *store.Project, reason string) {
+	if cur.Image != "" && e.st.Setting("built_key:"+cur.ID) == e.imageKey(cur) {
+		cur.BuildStatus, cur.BuildReason = "ready", ""
+	} else {
+		cur.BuildStatus, cur.BuildReason = "none", reason
+	}
+	_ = e.st.SetProjectBuild(cur)
+}
+
+// settleInterruptedBuilds, at start: a build the server's stop (or crash) cut left its
+// project "building" with nothing building it. It reads as not built (build_reason
+// "interrupted"), and is built when a machine comes online (machineBackOnline), at its next
+// chat's start, or with Rebuild.
+func (e *Engine) settleInterruptedBuilds() {
+	ps, err := e.st.Projects()
 	if err != nil {
-		if e.bgCtx.Err() == nil {
-			log.Printf("project %s: its image didn't build on %s: %v", p.ID, b.machineName, e.maskText(p.ID, err.Error()))
-		}
 		return
 	}
-	if e.recordBuild(p, key, b) {
-		e.markWarmKey(machine, p.ID, key)
-		e.prewarm(p.ID)
+	for i := range ps {
+		if p := &ps[i]; p.BuildStatus == "building" {
+			p.BuildStatus, p.BuildReason = "none", "interrupted"
+			_ = e.st.SetProjectBuild(p)
+		}
 	}
 }
 
@@ -491,6 +557,7 @@ func (e *Engine) prewarmMachine(machineID string) {
 	if err != nil {
 		return
 	}
+	e.forgetPrewarmFailures(machineID) // (it was away: what failed there before is tried again, once)
 	keys, _ := e.st.SettingKeys("warm:" + machineID + ":*")
 	for _, k := range keys {
 		p, err := e.st.Project(strings.TrimPrefix(k, "warm:"+machineID+":"))
@@ -568,8 +635,8 @@ func (e *Engine) prewarmOne(machineID, projectID string) {
 	if err != nil || !e.prewarmDue(*m, p) {
 		return
 	}
-	key := e.imageKey(p)
 	req := e.imageRequest(p, p.Bootstrap)
+	key := e.requestKey(req) // (what's built: the project may change while it builds)
 	ctx, cancel := context.WithTimeout(e.bgCtx, time.Hour)
 	defer cancel()
 	start := time.Now()
@@ -582,7 +649,7 @@ func (e *Engine) prewarmOne(machineID, projectID string) {
 		_, err = e.buildRemote(ctx, machineID, req, func(string) {})
 	}
 	if err != nil {
-		if e.bgCtx.Err() == nil && e.machineOnline(machineID) && !strings.Contains(err.Error(), "restarted") {
+		if e.bgCtx.Err() == nil && !e.machineLost(machineID, err) {
 			e.prewarmMu.Lock()
 			if e.prewarmFailed == nil {
 				e.prewarmFailed = map[string]bool{}
@@ -597,15 +664,28 @@ func (e *Engine) prewarmOne(machineID, projectID string) {
 	log.Printf("project %s: its image is ready on %s ahead of its chats (%s)", p.ID, m.Name, time.Since(start).Round(time.Second))
 }
 
+// forgetPrewarmFailures drops what's remembered of a machine's failed builds ahead (it came
+// back online, or left the pool).
+func (e *Engine) forgetPrewarmFailures(machineID string) {
+	e.prewarmMu.Lock()
+	defer e.prewarmMu.Unlock()
+	for k := range e.prewarmFailed {
+		if strings.HasPrefix(k, machineID+"/") {
+			delete(e.prewarmFailed, k)
+		}
+	}
+}
+
 // machineBackOnline: a machine reported in after being offline. The images no machine was
-// online to build are built (there if it can), and it catches up on the ones it's behind on.
+// online to build, and those a server's stop cut the build of, are built (there if it can),
+// and it catches up on the ones it's behind on.
 func (e *Engine) machineBackOnline(machineID string) {
 	if machineID == store.LocalMachine {
 		return
 	}
 	if ps, err := e.st.Projects(); err == nil {
 		for _, p := range ps {
-			if p.BuildStatus == "none" && p.BuildReason == "no_machine" {
+			if p.BuildStatus == "none" && (p.BuildReason == "no_machine" || p.BuildReason == "interrupted") && strings.TrimSpace(p.Bootstrap) != "" {
 				e.BuildProjectImage(p.ID, machineID)
 			}
 		}

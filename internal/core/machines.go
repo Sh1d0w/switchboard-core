@@ -677,7 +677,7 @@ func (e *Engine) startRemote(ctx context.Context, t *store.Thread, p *store.Proj
 	c.running[t.ID] = true
 	c.mu.Unlock()
 	if !spec.Lean { // (a lean chat runs the base image, with no repositories)
-		e.markWarm(t.MachineID, p) // it built the image and fetched the repositories
+		e.markWarmKey(t.MachineID, p.ID, e.requestKey(spec.Image)) // it built that image and fetched the repositories
 	}
 	e.Emit(p.ID, t.ID, "container", map[string]string{"state": "started", "machine": t.MachineID}, false)
 	return res, nil

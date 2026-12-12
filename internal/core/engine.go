@@ -214,6 +214,8 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	if err := e.NumberDuplicateConnNames(); err != nil {
 		log.Printf("connections: numbering duplicate names: %v", err)
 	}
+	// (a build the last stop cut isn't left "building": workerbuilds.go)
+	e.settleInterruptedBuilds()
 	e.migrateWorkerBuilds()  // (once: this computer keeps only the images its own chats run: workerbuilds.go)
 	e.migrateMemoryLayouts() // (rules out of MEMORY.md, into RULES.md: memlayout.go)
 	e.recheckCanvases()      // (once: canvases taken by their marks, checked as a save is now)
