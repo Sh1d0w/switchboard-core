@@ -225,10 +225,13 @@ func (a *Agent) pullImage(ctx context.Context, p *core.ImagePull) (ref string, p
 	return ref, pulled, nil
 }
 
-// pullRaced: a pull failed because the same layer was being written by another pull (the
-// containerd image store's commit of a blob another ingest already moved into place).
+// pullRaced: a pull failed because another Docker operation was writing the same content (the
+// containerd image store's commit of a blob another ingest already moved into place, or the
+// unpacking of a layer whose lease another operation's cleanup ended: seen when a build was
+// still unpacking the same base image).
 func pullRaced(out string) bool {
-	return strings.Contains(out, "failed commit on ref") && strings.Contains(out, "no such file or directory")
+	return strings.Contains(out, "failed commit on ref") && strings.Contains(out, "no such file or directory") ||
+		strings.Contains(out, "failed to prepare extraction snapshot") && strings.Contains(out, "lease does not exist")
 }
 
 // mustPull: a start's base image isn't here yet (it downloads it first).
