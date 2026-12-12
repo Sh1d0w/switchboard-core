@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
@@ -176,6 +177,94 @@ func tidyCapability(c Capability) Capability {
 		d.Command = ""
 	}
 	return Capability{Docker: &d}
+}
+
+var (
+	resStates   = []string{ResPreparing, ResStarting, ResRunning, ResStopping, ResStopped, ResFailed}
+	resBys      = []string{"", ByIdle, ByChat, ByUser, ByAgent, ByMachine, ByError}
+	sharedIDRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]{0,79}$`)
+	sharedState = []string{"preparing", "ready", "failed"}
+)
+
+func atLeast0(n int64) int64 { return max(n, 0) }
+
+// tidyProgress bounds a reported preparation's step.
+func tidyProgress(p *ResProgress) {
+	if p == nil {
+		return
+	}
+	p.Step, p.Text, p.Done, p.Total = clip(p.Step, 40), clip(p.Text, 300), atLeast0(p.Done), atLeast0(p.Total)
+	if p.Unit != "steps" && p.Unit != "bytes" {
+		p.Unit = ""
+	}
+	p.Steps = slices.Clone(p.Steps[:min(len(p.Steps), 16)])
+	for i := range p.Steps {
+		p.Steps[i] = clip(p.Steps[i], 40)
+	}
+	took := map[string]int64{}
+	for _, s := range p.Steps { // (only its own steps' times)
+		if ms, ok := p.Took[s]; ok {
+			took[s] = atLeast0(ms)
+		}
+	}
+	if p.Took = took; len(took) == 0 {
+		p.Took = nil
+	}
+}
+
+// tidyResource bounds what a machine says of a chat's resource, as tidyCapability does its
+// capability: the apps show its words as they are, the events carry all of it to every
+// client, and the totals add its numbers up. false: it isn't a resource at all (an unknown
+// state).
+func tidyResource(r *Resource) bool {
+	if !slices.Contains(resStates, r.State) {
+		return false
+	}
+	if !slices.Contains(resBys, r.By) {
+		r.By = ""
+	}
+	r.Reason, r.Stale, r.Now = clip(r.Reason, 500), false, 0
+	tidyProgress(r.Progress)
+	r.StartedAt, r.LastUsedAt, r.StoppedAt = atLeast0(r.StartedAt), atLeast0(r.LastUsedAt), atLeast0(r.StoppedAt)
+	if r.Memory != nil {
+		r.Memory.Used, r.Memory.Limit = atLeast0(r.Memory.Used), atLeast0(r.Memory.Limit)
+	}
+	r.CPUs = min(max(r.CPUs, 0), 4096)
+	r.Disk.Own, r.Disk.Shared, r.Disk.SharedID = atLeast0(r.Disk.Own), atLeast0(r.Disk.Shared), clip(r.Disk.SharedID, 120)
+	if r.Stops != nil {
+		r.Stops.Rule, r.Stops.Text = clip(r.Stops.Rule, 20), clip(r.Stops.Text, 200)
+		r.Stops.AfterS, r.Stops.At = max(r.Stops.AfterS, 0), atLeast0(r.Stops.At)
+	}
+	if d := r.Detail; d != nil {
+		if d.Tier != chatvm.TierVM && d.Tier != chatvm.TierCompose {
+			d.Tier = ""
+		}
+		d.Containers = min(max(d.Containers, 0), 1<<20)
+		d.Ports = slices.Clone(d.Ports[:min(len(d.Ports), 64)])
+		if d.Ports == nil {
+			d.Ports = []uint16{}
+		}
+	}
+	return true
+}
+
+// tidyShared keeps the shared items a machine may report (plain ids and kinds, a known
+// state), bounded.
+func tidyShared(in []SharedItem, m *store.Machine) []SharedItem {
+	out := make([]SharedItem, 0, len(in))
+	seen := map[string]bool{}
+	for _, s := range in {
+		if !sharedIDRe.MatchString(s.ID) || !sharedIDRe.MatchString(s.Kind) || !slices.Contains(sharedState, s.State) || seen[s.ID] {
+			continue
+		}
+		seen[s.ID] = true
+		s.MachineID, s.Machine, s.Stale = m.ID, m.Name, false
+		s.ProjectID, s.Reason = clip(s.ProjectID, 80), clip(s.Reason, 500)
+		s.Disk, s.UsedBy, s.PreparedAt = atLeast0(s.Disk), max(s.UsedBy, 0), atLeast0(s.PreparedAt)
+		tidyProgress(s.Progress)
+		out = append(out, s)
+	}
+	return out
 }
 
 func toCapability(c chatvm.Capability) Capability {
@@ -397,11 +486,31 @@ func (e *Engine) capabilityOf(machineID string) Capability {
 	return Capability{Docker: &DockerCapability{Tier: chatvm.TierNone, Reason: "this machine runs an older Switchboard: update it to run Docker for agents"}}
 }
 
-// ResourceSummary is a chat's resources that aren't stopped, for its row.
+// resourceKinds: the kinds a chat can hold, in the order its row lists them.
+var resourceKinds = []string{KindDocker}
+
+// ResourceSummary is a chat's resources that aren't stopped, for its row. It is asked for
+// every row of GET /threads and with every thread event, so it reads states only: this
+// server's from its manager, the machines' by id from what they reported (no list made, no
+// disk or control group read).
 func (e *Engine) ResourceSummary(thread string) []store.ResourceSummary {
 	var out []store.ResourceSummary
-	for _, r := range e.resourcesOf(func(r Resource) bool { return r.ThreadID == thread && r.State != ResStopped }) {
-		out = append(out, store.ResourceSummary{Kind: r.Kind, State: r.State})
+	for _, kind := range resourceKinds {
+		if kind == KindDocker && e.vms != nil {
+			if st, ok := e.vms.State(thread); ok && st != ResStopped {
+				out = append(out, store.ResourceSummary{Kind: kind, State: st})
+				continue
+			}
+		}
+		id := ResourceID(thread, kind)
+		e.res.mu.Lock()
+		for mid, mr := range e.res.m {
+			if r, ok := mr.res[id]; ok && mid != store.LocalMachine && r.State != ResStopped {
+				out = append(out, store.ResourceSummary{Kind: kind, State: r.State})
+				break
+			}
+		}
+		e.res.mu.Unlock()
 	}
 	return out
 }
@@ -702,6 +811,8 @@ func (e *Engine) prepareOn(machineID, kind string) error {
 			if err != nil {
 				log.Printf("docker for agents: preparing: %v", err)
 				e.preparationFailed(store.LocalMachine, err)
+			} else { // (three in a row make the notice: a success starts the count over)
+				e.prepFails.Delete("resfail:" + store.LocalMachine)
 			}
 		})
 		return nil
@@ -892,11 +1003,9 @@ func (e *Engine) capabilityChanged(machineID string, c Capability) {
 // preparationFailed: a preparation that failed three times in a row makes a notice.
 func (e *Engine) preparationFailed(machineID string, err error) {
 	key := "resfail:" + machineID
-	n, _ := e.prepFails.LoadOrStore(key, new(int))
-	p := n.(*int)
-	*p++
-	if *p >= 3 {
-		*p = 0
+	n, _ := e.prepFails.LoadOrStore(key, new(atomic.Int32))
+	if p := n.(*atomic.Int32); p.Add(1) >= 3 { // (reports and preparations count from their own goroutines)
+		p.Store(0)
 		e.resourceNotice(machineID, KindDocker, "prepare", "Docker for agents couldn't be prepared on "+cmp.Or(e.machineName(machineID), machineID), clip(err.Error(), 300))
 	}
 }
@@ -973,11 +1082,10 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 		if err != nil || r.Kind != KindDocker || r.ID != ResourceID(r.ThreadID, r.Kind) || e.homeMachine(t) != m.ID {
 			continue // (only its own chats': a chat that moved away is forgotten there)
 		}
-		r.MachineID, r.Machine, r.ProjectID = m.ID, m.Name, t.ProjectID
-		r.Reason, r.Stale, r.Now = clip(r.Reason, 500), false, 0
-		if r.Progress != nil {
-			r.Progress.Text = clip(r.Progress.Text, 300)
+		if !tidyResource(&r) {
+			continue
 		}
+		r.MachineID, r.Machine, r.ProjectID = m.ID, m.Name, t.ProjectID
 		known[r.ID] = true
 		e.res.mu.Lock()
 		prev, had := e.res.get(m.ID).res[r.ID]
@@ -1006,9 +1114,11 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 			gone = append(gone, id)
 		}
 	}
-	for i := range rep.Shared {
-		rep.Shared[i].MachineID, rep.Shared[i].Machine = m.ID, m.Name
-		rep.Shared[i].Reason = clip(rep.Shared[i].Reason, 500)
+	rep.Shared = tidyShared(rep.Shared, m)
+	for _, s := range rep.Shared {
+		if s.Kind == "docker-image" && s.State == "ready" { // (prepared: its failures in a row start over)
+			e.prepFails.Delete("resfail:" + m.ID)
+		}
 	}
 	sharedChanged := !slices.EqualFunc(mr.shared, rep.Shared, func(a, b SharedItem) bool {
 		return a.ID == b.ID && a.State == b.State && a.Disk == b.Disk && (a.Progress == nil) == (b.Progress == nil) && (a.Progress == nil || a.Progress.Text == b.Progress.Text)

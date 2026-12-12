@@ -50,15 +50,13 @@ func (a *Agent) startVMs(ctx context.Context) {
 		Changed: func(chatvm.Status) { a.kickReport() },
 		Gone: func(t string) {
 			a.rep.mu.Lock()
-			a.rep.gone = append(a.rep.gone, core.ResourceID(t, core.KindDocker))
+			a.rep.gone = lastN(append(a.rep.gone, core.ResourceID(t, core.KindDocker)), maxRepGone)
 			a.rep.mu.Unlock()
 			a.kickReport()
 		},
 		Note: func(t, text string) {
 			a.rep.mu.Lock()
-			if len(a.rep.notes) < 100 {
-				a.rep.notes = append(a.rep.notes, core.ResourceNote{ThreadID: t, Text: text})
-			}
+			a.rep.notes = lastN(append(a.rep.notes, core.ResourceNote{ThreadID: t, Text: text}), maxRepNotes)
 			a.rep.mu.Unlock()
 			a.kickReport()
 		},
@@ -148,12 +146,28 @@ func (a *Agent) sendResources(ctx context.Context) error {
 	}
 	if err != nil { // (the gone ids and notes go with the next one)
 		a.rep.mu.Lock()
-		a.rep.gone = append(rep.Gone, a.rep.gone...)
-		a.rep.notes = append(rep.Notes, a.rep.notes...)
-		a.rep.failed = append(rep.Failed, a.rep.failed...)
+		a.rep.gone = lastN(append(rep.Gone, a.rep.gone...), maxRepGone)
+		a.rep.notes = lastN(append(rep.Notes, a.rep.notes...), maxRepNotes)
+		a.rep.failed = lastN(append(rep.Failed, a.rep.failed...), maxRepFailed)
 		a.rep.mu.Unlock()
 	}
 	return err
+}
+
+// What a report carries at most (the control plane refuses a longer one whole, core's
+// machineapi.go: a report that failed mustn't grow the next past that, or none would ever
+// arrive again): the newest are kept.
+const (
+	maxRepGone   = 5000
+	maxRepNotes  = 100
+	maxRepFailed = 10
+)
+
+func lastN[T any](l []T, n int) []T {
+	if len(l) > n {
+		return l[len(l)-n:]
+	}
+	return l
 }
 
 // resource runs the control plane's "resource" command: stop, free, forget or detach (no
@@ -218,7 +232,7 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 			a.vms.RetryPrepare() // (asked for: a failed build is tried again now)
 			if err := a.vms.Prepare(pctx); err != nil {
 				a.rep.mu.Lock()
-				a.rep.failed = append(a.rep.failed, err.Error())
+				a.rep.failed = lastN(append(a.rep.failed, err.Error()), maxRepFailed)
 				a.rep.mu.Unlock()
 			}
 			close(done)

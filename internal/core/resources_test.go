@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -396,5 +397,154 @@ func TestTidyCapability(t *testing.T) {
 	}
 	if d := tidyCapability(Capability{Docker: &DockerCapability{Tier: "vm", Command: "sudo /x/swbctl machine setup --kvm --user u; rm -rf /"}}).Docker; d.Command != "" {
 		t.Fatalf("%+v", d)
+	}
+}
+
+// What a machine says of its chats' resources is bounded before the apps and the events get
+// it: an unknown state isn't a resource, its words are clipped, its lists cut, its numbers
+// never negative; shared items keep plain ids and known states only.
+func TestMachineReportTidied(t *testing.T) {
+	e := newTestEngine(t)
+	m, _, err := e.st.CreateMachine("m1", nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &store.Project{Name: "rp"}
+	_ = e.st.CreateProject(p)
+	a := &store.Thread{ProjectID: p.ID, Kind: "chat", MachineID: m.ID}
+	b := &store.Thread{ProjectID: p.ID, Kind: "chat", MachineID: m.ID}
+	_ = e.st.CreateThread(a)
+	_ = e.st.CreateThread(b)
+	long := strings.Repeat("x", 5000)
+	ports := make([]uint16, 1000)
+	steps := make([]string, 500)
+	for i := range steps {
+		steps[i] = long
+	}
+	e.machineResourceReport(m, MachineResourceReport{Full: true,
+		Resources: []Resource{
+			{ID: ResourceID(a.ID, KindDocker), Kind: KindDocker, ThreadID: a.ID, State: ResRunning, By: long, Reason: long,
+				Progress: &ResProgress{Step: long, Text: long, Unit: long, Done: -5, Steps: steps, Took: map[string]int64{long: 1, "other": 2}},
+				Memory:   &ResMemory{Used: -1, Limit: -1}, CPUs: -3, Disk: ResDisk{Own: -1 << 40, Shared: -1, SharedID: long},
+				Stops:  &ResStops{Rule: long, Text: long, AfterS: -1},
+				Detail: &DockerDetail{Tier: long, Containers: -7, Ports: ports}},
+			{ID: ResourceID(b.ID, KindDocker), Kind: KindDocker, ThreadID: b.ID, State: "<b>owned</b>"},
+		},
+		Shared: []SharedItem{
+			{ID: "docker-image", Kind: "docker-image", State: "ready", Disk: -9, Reason: long, MachineID: "forged"},
+			{ID: "docker-image", Kind: "docker-image", State: "ready"}, // (twice)
+			{ID: long, Kind: "docker-cache", State: "ready"},
+			{ID: "x", Kind: "Docker Image!", State: "ready"},
+			{ID: "y", Kind: "docker-cache", State: long},
+		}})
+	l, err := e.MachineResources(m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Resources) != 1 || l.Resources[0].ThreadID != a.ID {
+		t.Fatalf("resources: %+v", l.Resources)
+	}
+	r := l.Resources[0]
+	if r.By != "" || len(r.Reason) > 510 || len(r.Progress.Step) > 50 || len(r.Progress.Text) > 310 || r.Progress.Unit != "" || r.Progress.Done != 0 ||
+		len(r.Progress.Steps) != 16 || len(r.Progress.Steps[0]) > 50 || len(r.Progress.Took) > 16 || r.Memory.Used != 0 || r.Memory.Limit != 0 || r.CPUs != 0 ||
+		r.Disk.Own != 0 || r.Disk.Shared != 0 || len(r.Disk.SharedID) > 130 || len(r.Stops.Rule) > 30 || len(r.Stops.Text) > 210 || r.Stops.AfterS != 0 ||
+		r.Detail.Tier != "" || r.Detail.Containers != 0 || len(r.Detail.Ports) != 64 {
+		t.Fatalf("not tidied: %+v progress %+v stops %+v detail %+v", r, r.Progress, r.Stops, r.Detail)
+	}
+	if _, ok := r.Progress.Took["other"]; ok {
+		t.Fatalf("a time for no step of its own: %v", r.Progress.Took)
+	}
+	if raw, _ := json.Marshal(r); len(raw) > 4000 {
+		t.Fatalf("still %d bytes in every event", len(raw))
+	}
+	if len(e.ResourceSummary(b.ID)) != 0 || l.Totals.DiskOwn != 0 || l.Totals.DiskShared != 0 {
+		t.Fatalf("summary %v, totals %+v", e.ResourceSummary(b.ID), l.Totals)
+	}
+	if len(l.Shared) != 1 || l.Shared[0].ID != "docker-image" || l.Shared[0].Disk != 0 || l.Shared[0].MachineID != m.ID || len(l.Shared[0].Reason) > 510 {
+		t.Fatalf("shared: %+v", l.Shared)
+	}
+}
+
+// A chat's row says what it holds without a list being made: this server's VM by its state,
+// a machine's by what it reported, stopped ones left out.
+func TestResourceSummaryCheap(t *testing.T) {
+	e := newTestEngine(t)
+	fakeVMs(t, e)
+	th := resChat(t, e)
+	if s := e.ResourceSummary(th.ID); len(s) != 1 || s[0].Kind != KindDocker || s[0].State != ResRunning {
+		t.Fatalf("local: %+v", s)
+	}
+	if err := e.vms.Stop(context.Background(), th.ID, ByUser); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.ResourceSummary(th.ID); len(s) != 0 {
+		t.Fatalf("stopped: %+v", s)
+	}
+	m, _, _ := e.st.CreateMachine("m1", nil, 2)
+	far := &store.Thread{ProjectID: th.ProjectID, Kind: "chat", MachineID: m.ID}
+	_ = e.st.CreateThread(far)
+	e.machineResourceReport(m, MachineResourceReport{Full: true, Resources: []Resource{{ID: ResourceID(far.ID, KindDocker), Kind: KindDocker, ThreadID: far.ID, State: ResStarting}}})
+	if s := e.ResourceSummary(far.ID); len(s) != 1 || s[0].State != ResStarting {
+		t.Fatalf("a machine's: %+v", s)
+	}
+	if s := e.ResourceSummary("nochat"); s != nil {
+		t.Fatalf("no chat: %+v", s)
+	}
+}
+
+// §3.8: a chat whose container went by itself (it crashed, ran out of memory, Docker
+// restarted) loses its Docker VM as one that was stopped does: nothing serves its socket any
+// more, so nothing would stop a VM with containers running.
+func TestContainerExitStopsDocker(t *testing.T) {
+	e := newTestEngine(t)
+	f := fakeVMs(t, e)
+	th := resChat(t, e)
+	f.Containers[e.vms.UnitName(th.ID)] = 3
+	_ = e.st.SetThreadStatus(th.ID, "idle")
+	rt := &threadRT{id: th.ID, ch: make(chan struct{}), machine: store.LocalMachine, lastWork: time.Now()}
+	e.mu.Lock()
+	e.rts[th.ID] = rt
+	e.mu.Unlock()
+	e.consultSeams = &consultSeams{hostUp: func(string) (bool, error) { return false, nil }} // (its container is gone, as Docker would say)
+	e.reconcileOne(context.Background(), th.ID, rt, false, time.Hour)
+	waitRes(t, e, th.ID, func(r Resource, ok bool) bool { return ok && r.State == ResStopped && r.By == ByChat })
+	if a, _ := f.Active(context.Background(), e.vms.UnitName(th.ID)); a {
+		t.Fatal("its VM's unit still runs")
+	}
+	if r, _ := oneRes(t, e, th.ID); r.Disk.Own == 0 {
+		t.Fatalf("its disk went: %+v", r)
+	}
+}
+
+// Three failed preparations in a row make the notice; a success in between starts the count
+// over, and counting from several goroutines at once is safe.
+func TestPreparationFailedCount(t *testing.T) {
+	e := newTestEngine(t)
+	m, _, _ := e.st.CreateMachine("m1", nil, 2)
+	notices := func() int {
+		its, _ := e.st.Inbox(true)
+		n := 0
+		for _, it := range its {
+			if it.Kind == "resource" {
+				n++
+			}
+		}
+		return n
+	}
+	e.preparationFailed(m.ID, errors.New("x"))
+	e.preparationFailed(m.ID, errors.New("x"))
+	e.machineResourceReport(m, MachineResourceReport{Full: true, Shared: []SharedItem{{ID: "docker-image", Kind: "docker-image", State: "ready"}}})
+	e.preparationFailed(m.ID, errors.New("x"))
+	if n := notices(); n != 0 {
+		t.Fatalf("%d notices after 2 failures, a success, 1 failure", n)
+	}
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() { defer wg.Done(); e.preparationFailed(m.ID, errors.New("x")) }()
+	}
+	wg.Wait()
+	if n := notices(); n != 1 {
+		t.Fatalf("%d notices after three in a row", n)
 	}
 }

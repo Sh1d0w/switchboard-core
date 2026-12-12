@@ -1513,6 +1513,13 @@ func (e *Engine) reconcileOne(ctx context.Context, id string, rt *threadRT, runn
 		if rt.machine == store.LocalMachine { // its exited container goes (a machine removes its own): its writable layer held disk until the next start
 			_ = removeChatContainer(ctx, id, e.hostLabel(), work)
 		}
+		if rt.machine == store.LocalMachine && e.vms != nil { // its Docker stops with it, as with a chat that was stopped (resources.go)
+			e.goBG(func() {
+				vctx, cancel := context.WithTimeout(e.bgCtx, 30*time.Second)
+				defer cancel()
+				e.vms.Detach(vctx, id, chatvm.ByChat)
+			})
+		}
 		e.dropRuntime(id)
 		_ = e.st.RequeueMail(id)
 		if midTurn {
