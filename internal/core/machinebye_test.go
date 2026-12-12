@@ -291,11 +291,22 @@ func TestMachineReadyWaitsForARestart(t *testing.T) {
 	if _, err := e.workspaceStatus(context.Background(), th, nil); err == nil || strings.Contains(err.Error(), "offline") {
 		t.Fatalf("a restart failed the workspace's check as offline: %v", err) // (fakeMachine answers nothing: unexpected, not offline)
 	}
+	b.bye("b3") // and a consult in its container is asked
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		b.hello("b4")
+	}()
+	if err := e.consultsSupported(th); err != nil {
+		t.Fatalf("a restart refused a consult: %v", err)
+	}
 
-	b.bye("b3") // a stop: it doesn't come back
+	b.bye("b4") // a stop: it doesn't come back
 	restartWait = 1200 * time.Millisecond
 	if at := time.Now(); e.machineReady(context.Background(), m.ID) || time.Since(at) < time.Second {
 		t.Fatalf("a stopped machine: ready, or not waited for (%s)", time.Since(at))
+	}
+	if err := e.consultsSupported(th); err == nil {
+		t.Fatal("a consult on a stopped machine")
 	}
 	if _, err := e.readStorage(m.ID); err == nil || !strings.Contains(err.Error(), "stopping or restarting") {
 		t.Fatalf("its storage: %v", err)
