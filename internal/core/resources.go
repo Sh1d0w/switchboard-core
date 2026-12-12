@@ -386,8 +386,8 @@ type MachineReadiness struct {
 	Machine    string     `json:"machine"`
 	Online     bool       `json:"online"`
 	Capability Capability `json:"capability"`
-	// Prepared per kind: "ready" (nothing to download), "preparing", "missing" (first use
-	// prepares it), "" (can't run there)
+	// Prepared per kind: ready (nothing to download), preparing, failed, missing (the first
+	// use prepares it); absent: it can't run there
 	Prepared map[string]string `json:"prepared"`
 }
 
@@ -431,7 +431,7 @@ func (e *Engine) projectMachines(projectID string) []MachineReadiness {
 			mr.Prepared[KindDocker] = "missing"
 			for _, s := range e.sharedOf(m.ID) {
 				if s.Kind == "docker-image" {
-					mr.Prepared[KindDocker] = map[string]string{"ready": "ready", "preparing": "preparing"}[s.State]
+					mr.Prepared[KindDocker] = imageState(s.State)
 				}
 			}
 		}
@@ -441,6 +441,16 @@ func (e *Engine) projectMachines(projectID string) []MachineReadiness {
 		return out[i].MachineID == store.LocalMachine && out[j].MachineID != store.LocalMachine
 	})
 	return out
+}
+
+// imageState is a machine's readiness from its VM image's state: ready, preparing, failed
+// (a preparation failed: Set up again), or missing (the first use prepares it).
+func imageState(s string) string {
+	switch s {
+	case "ready", "preparing", "failed":
+		return s
+	}
+	return "missing"
 }
 
 func hasLabels(have, want []string) bool {
@@ -747,7 +757,7 @@ func (e *Engine) ResourceSetup() map[string]any {
 				l.Items = append(l.Items, s)
 				l.Bytes += s.Disk
 				if s.Kind == "docker-image" {
-					l.State = map[string]string{"ready": "ready", "preparing": "preparing"}[s.State]
+					l.State = imageState(s.State)
 				}
 			}
 		}
@@ -928,8 +938,18 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 	sharedChanged := !slices.EqualFunc(mr.shared, rep.Shared, func(a, b SharedItem) bool {
 		return a.ID == b.ID && a.State == b.State && a.Disk == b.Disk && (a.Progress == nil) == (b.Progress == nil) && (a.Progress == nil || a.Progress.Text == b.Progress.Text)
 	})
+	var removed []SharedItem // (gone from its list: the apps drop them)
+	for _, old := range mr.shared {
+		if !slices.ContainsFunc(rep.Shared, func(s SharedItem) bool { return s.ID == old.ID }) {
+			old.State, old.Progress = "removed", nil
+			removed = append(removed, old)
+		}
+	}
 	mr.shared = rep.Shared
 	e.res.mu.Unlock()
+	for _, s := range removed {
+		e.Emit("", "", "resource_shared", s, true)
+	}
 	for _, id := range append(gone, rep.Gone...) {
 		e.resourceGone(m.ID, id)
 	}
