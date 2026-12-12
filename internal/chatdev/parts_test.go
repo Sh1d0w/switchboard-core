@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -475,5 +476,43 @@ func TestStopUnitsOfBothKinds(t *testing.T) {
 	refused, gone := &listUnits{names: []string{pre + "tsys0000001"}, refuse: true}, &listUnits{listErr: true}
 	if n := stopUnitsOf(context.Background(), dir, refused, gone, user); n != 2 {
 		t.Fatalf("with a kind refused and one unlisted: %d", n)
+	}
+}
+
+// Root stopping the units of an install that ran as another user asks that user's manager
+// (root's own `--user` is root's, or none under sudo); anyone else, and root for its own
+// folder, asks only its own.
+func TestStopUnitsOfAnotherUsersManager(t *testing.T) {
+	dir := t.TempDir() // (this user's)
+	if of := otherOwner(dir, os.Geteuid()); os.Geteuid() != 0 && of != "" {
+		t.Fatalf("not root, yet another user's manager: %q", of)
+	}
+	if os.Getuid() != 0 {
+		of := otherOwner(dir, 0) // (as root would see this user's folder)
+		if of == "" {
+			t.Fatal("root isn't sent to the folder's user")
+		}
+		if u, err := user.Current(); err == nil && of != u.Username && of != u.Uid {
+			t.Fatalf("the folder's user: %q, want %q or %q", of, u.Username, u.Uid)
+		}
+	}
+	if of := otherOwner(filepath.Join(dir, "none"), 0); of != "" {
+		t.Fatalf("a folder that isn't there: %q", of)
+	}
+	if of := otherOwner("/", 0); of != "" {
+		t.Fatalf("root's own folder: %q", of)
+	}
+	for _, c := range []struct {
+		u    systemdUnits
+		want string
+	}{
+		{systemdUnits{}, "--no-ask-password stop x.service"},
+		{systemdUnits{user: true}, "--no-ask-password --user stop x.service"},
+		{systemdUnits{user: true, of: "sb"}, "--no-ask-password --user --machine=sb@.host stop x.service"},
+		{systemdUnits{of: "sb"}, "--no-ask-password stop x.service"},
+	} {
+		if got := strings.Join(c.u.ctlArgs("stop", "x.service"), " "); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.u, got, c.want)
+		}
 	}
 }

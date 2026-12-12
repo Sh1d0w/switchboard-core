@@ -5,10 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // Units runs the devices as transient systemd units: a reboot leaves none running, and
@@ -40,14 +44,30 @@ const unitPrefix = "sb-dev-"
 // systemdUnits is Units on systemd: system units (as root, with the VM user and the sandbox
 // measured in spike S4), or the agent's user manager's units otherwise (the launcher then
 // makes its own user and network namespaces).
-type systemdUnits struct{ user bool }
+type systemdUnits struct {
+	user bool
+	// of: whose user manager, when it isn't this process's own (root stopping the units of an
+	// install that ran as another user: StopUnitsOf). A name or a uid.
+	of string
+}
+
+// ctlArgs is systemctl's arguments for args.
+func (u systemdUnits) ctlArgs(args ...string) []string {
+	// (never a password prompt: a stop this process may not do is refused)
+	pre := []string{"--no-ask-password"}
+	if u.user {
+		pre = append(pre, "--user")
+		if u.of != "" {
+			// (root's own `--user` is root's manager, or none under sudo: another user's is
+			// reached as that user on this host)
+			pre = append(pre, "--machine="+u.of+"@.host")
+		}
+	}
+	return append(pre, args...)
+}
 
 func (u systemdUnits) ctl(ctx context.Context, args ...string) (string, error) {
-	if u.user {
-		args = append([]string{"--user"}, args...)
-	}
-	// (never a password prompt: a stop this process may not do is refused)
-	args = append([]string{"--no-ask-password"}, args...)
+	args = u.ctlArgs(args...)
 	out, err := exec.CommandContext(ctx, "systemctl", args...).CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
@@ -173,11 +193,41 @@ func (u systemdUnits) Cgroup(ctx context.Context, name string) string {
 
 // StopUnitsOf stops every unit of the devices kept in dir (an uninstall, with no manager
 // running), system and user units alike (a root install's are system units, another's its
-// user's; an install may have run both ways over time): it returns how many. A kind this
-// process can't see or stop (another user's system units) is passed over.
+// user's; an install may have run both ways over time): it returns how many. Run as root for
+// an install that ran as another user (dir is that user's), that user's manager is asked too:
+// root's own `--user` never reaches it. A kind this process can't see or stop (another user's
+// system units, a user manager that doesn't run) is passed over.
 func StopUnitsOf(ctx context.Context, dir string) int {
-	return stopUnitsOf(ctx, dir, systemdUnits{}, systemdUnits{user: true})
+	kinds := []Units{systemdUnits{}, systemdUnits{user: true}}
+	if of := otherOwner(dir, os.Geteuid()); of != "" {
+		kinds = append(kinds, systemdUnits{user: true, of: of})
+	}
+	return stopUnitsOf(ctx, dir, kinds...)
 }
+
+// otherOwner is the user dir belongs to (its name, or its uid where it has none) when root
+// (euid 0) asks about another user's folder; "" otherwise.
+func otherOwner(dir string, euid int) string {
+	if euid != 0 {
+		return ""
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return ""
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid == 0 {
+		return ""
+	}
+	uid := strconv.FormatUint(uint64(st.Uid), 10)
+	if u, err := user.LookupId(uid); err == nil && userNameRe.MatchString(u.Username) {
+		return u.Username
+	}
+	return uid
+}
+
+// userNameRe: a user name that is safe as systemctl's --machine=<user>@.host.
+var userNameRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
 func stopUnitsOf(ctx context.Context, dir string, kinds ...Units) int {
 	sum := sha256.Sum256([]byte(filepath.Clean(dir)))
