@@ -539,7 +539,7 @@ func (e *Engine) capabilityOf(machineID string) Capability {
 	}
 	e.res.mu.Unlock()
 	if c.Android == nil {
-		c.Android = &AndroidCapability{Tier: "none", Reason: "this machine hasn't said whether it can run Android devices yet"}
+		c.Android = androidDocs(&AndroidCapability{Tier: chatdev.TierNone, Reason: "this machine hasn't said whether it can run Android devices yet"})
 	}
 	c.Android.Limit = e.androidLimit(machineID)
 	return c

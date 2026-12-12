@@ -798,6 +798,15 @@ func TestTidyAndroidCapability(t *testing.T) {
 	if b := tidyAndroidCapability(AndroidCapability{Tier: chatdev.TierDevice, Fix: "kvm", Limit: 2, Docs: "x"}); b.Tier != chatdev.TierDevice || b.Fix != "kvm" || b.Limit != 2 || b.Docs != "" {
 		t.Fatalf("%+v", b)
 	}
+	// (wherever the tier is none the link comes with it: this server without devices, and a
+	// machine that hasn't said yet)
+	e := newTestEngine(t)
+	e.devs = nil
+	for what, c := range map[string]*AndroidCapability{"this server": e.localAndroidCapability(false), "a machine that hasn't said": e.capabilityOf("m-unknown").Android} {
+		if c == nil || c.Tier != chatdev.TierNone || c.Reason == "" || c.Docs != chatdev.DocsURL+"#what-a-machine-needs" {
+			t.Fatalf("%s: %+v", what, c)
+		}
+	}
 }
 
 // Low on disk: a stopped device of an archived chat is freed; a live chat's stopped device and
