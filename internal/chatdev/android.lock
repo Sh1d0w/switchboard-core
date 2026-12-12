@@ -17,6 +17,15 @@
   "default_api": 35,
   "images": [
     {
+      "api": 34,
+      "name": "Android 14",
+      "revision": 14,
+      "url": "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-34_r14.zip",
+      "size": 1563721130,
+      "sha256": "783a40134baf4f3012d4464fbe1571b1612a0dbd2e7a44d14bd8328923443833",
+      "sha1": "e0f6c9a0691aa27bd597d0deb1bcfdc943ac8ca7"
+    },
+    {
       "api": 35,
       "name": "Android 15",
       "revision": 9,
@@ -24,6 +33,15 @@
       "size": 1738815903,
       "sha256": "c67b9ba0ff5bc0eb6d046871bfa228af14d4d47b02f0cdae94f048e511b7566e",
       "sha1": "0103e6dab21290c4b9d16550a3ce99476f884eef"
+    },
+    {
+      "api": 36,
+      "name": "Android 16",
+      "revision": 7,
+      "url": "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-36_r07.zip",
+      "size": 1895447397,
+      "sha256": "b1bb0769d0bed7698e61f203d7dc9bf6e7c37cd01a39d0d8788a11186bc78160",
+      "sha1": "c6bf44bdcd885bb902b4ba752d111a073ad7a817"
     }
   ]
 }

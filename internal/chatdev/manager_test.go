@@ -1,0 +1,396 @@
+package chatdev
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// The lifecycle and cleanup matrix (design §3.8), against fake units: after each path, the
+// same checks: which units run, the device's state and who stopped it, and which folders
+// are there.
+
+type rig struct {
+	t     *testing.T
+	m     *Manager
+	f     *FakeUnits
+	dir   string
+	mu    sync.Mutex
+	notes []string
+	gone  []string
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	t.Cleanup(SetProbeForTests(Capability{Tier: TierDevice}))
+	r := &rig{t: t, f: NewFakeUnits(), dir: filepath.Join(t.TempDir(), "android")}
+	if err := os.MkdirAll(r.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SeedForTests(r.dir); err != nil {
+		t.Fatal(err)
+	}
+	r.m = r.manager()
+	return r
+}
+
+func (r *rig) manager() *Manager {
+	m, err := New(Config{Dir: r.dir, Program: "/bin/true", Units: r.f, Machine: "test machine",
+		Note: func(t, s string) { r.mu.Lock(); r.notes = append(r.notes, t+": "+s); r.mu.Unlock() },
+		Gone: func(t string) { r.mu.Lock(); r.gone = append(r.gone, t); r.mu.Unlock() }})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return m
+}
+
+// chat attaches a chat's socket folder and starts its device.
+func (r *rig) chat(thread string) string {
+	r.t.Helper()
+	sock := filepath.Join(r.t.TempDir(), "sock")
+	if err := os.MkdirAll(sock, 0o700); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.m.Attach(thread, "pj1", sock, Owner{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		r.t.Fatal(err)
+	}
+	s, err := r.m.Start(context.Background(), thread, "pj1", StartOpts{})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if s.State != Running || s.API != pins.DefaultAPI || s.Profile != DefaultProfile || s.Width != 720 {
+		r.t.Fatalf("started: %+v", s)
+	}
+	return sock
+}
+
+func (r *rig) check(thread string, running bool, state, by string, disk bool) {
+	r.t.Helper()
+	unit := r.m.UnitName(thread)
+	on, _ := r.f.Active(context.Background(), unit)
+	if on != running {
+		r.t.Errorf("%s: unit running %v, want %v", thread, on, running)
+	}
+	s, ok := r.m.Get(thread)
+	if state == "" && ok {
+		r.t.Errorf("%s: still listed: %+v", thread, s)
+	} else if state != "" && (!ok || s.State != state || by != "" && s.By != by) {
+		r.t.Errorf("%s: %+v, want %s by %s", thread, s, state, by)
+	}
+	_, err := os.Stat(r.m.devDir(thread))
+	if (err == nil) != disk {
+		r.t.Errorf("%s: disk there %v, want %v", thread, err == nil, disk)
+	}
+}
+
+func TestDeviceAgentStopAndWipe(t *testing.T) {
+	r := newRig(t)
+	sock := r.chat("tchat000001")
+	if got, err := ADB(sock, "CNXN"); err != nil || got != "adbd:CNXN" {
+		t.Fatalf("adb through the chat's socket: %q %v", got, err)
+	}
+	if err := r.m.Stop(context.Background(), "tchat000001", ByAgent); err != nil {
+		t.Fatal(err)
+	}
+	r.check("tchat000001", false, Stopped, ByAgent, true)
+	if _, err := ADB(sock, "CNXN"); err == nil {
+		t.Fatal("adb answered with the device stopped")
+	}
+	if err := r.m.Free("tchat000001"); err != nil {
+		t.Fatal(err)
+	}
+	r.check("tchat000001", false, "", "", false) // (no longer listed: nothing of it is left)
+	// a start again is a fresh device from the base
+	if _, err := r.m.Start(context.Background(), "tchat000001", "pj1", StartOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.check("tchat000001", true, Running, "", true)
+	if got, _ := ADB(sock, "x"); got != "adbd:x" {
+		t.Fatalf("adb after a new start: %q", got)
+	}
+}
+
+func TestDeviceUserStopFreeRefusedWhileRunning(t *testing.T) {
+	r := newRig(t)
+	r.chat("tchat000002")
+	if err := r.m.Free("tchat000002"); !errors.Is(err, ErrRunning) {
+		t.Fatalf("free while running: %v", err)
+	}
+	if err := r.m.Stop(context.Background(), "tchat000002", ByUser); err != nil {
+		t.Fatal(err)
+	}
+	r.check("tchat000002", false, Stopped, ByUser, true)
+	if len(r.notes) == 0 || !strings.Contains(r.notes[len(r.notes)-1], "you stopped it") {
+		t.Fatalf("no note for the user's stop: %v", r.notes)
+	}
+}
+
+// The launcher's own rules (idle, the agent gone) and a crash: the next tick sees them; a
+// crashed device is not started again.
+func TestDeviceSelfStopAndCrash(t *testing.T) {
+	r := newRig(t)
+	r.chat("tchat000003")
+	r.chat("tchat000004")
+	r.f.SelfStop(r.m.UnitName("tchat000003"), ByIdle)
+	r.f.Crash(r.m.UnitName("tchat000004"), "the emulator ran out of the device's 7 GB of memory")
+	started := len(r.f.Started)
+	r.m.tick(context.Background())
+	r.check("tchat000003", false, Stopped, ByIdle, true)
+	r.check("tchat000004", false, Failed, ByError, true)
+	if s, _ := r.m.Get("tchat000004"); !strings.Contains(s.Reason, "ran out of") {
+		t.Fatalf("crash reason: %+v", s)
+	}
+	if s, _ := r.m.Get("tchat000003"); !strings.Contains(s.Reason, "no adb use for 20 min") {
+		t.Fatalf("idle reason: %+v", s)
+	}
+	if len(r.f.Started) != started {
+		t.Fatal("a crashed device was started again")
+	}
+	joined := strings.Join(r.notes, "\n")
+	if !strings.Contains(joined, "tchat000004: The Android device failed: the emulator ran out") || !strings.Contains(joined, "tchat000003: The Android device was stopped: no adb use") {
+		t.Fatalf("notes: %s", joined)
+	}
+}
+
+// The chat's container stops: the device stops with it (disk kept). A restart on a new
+// image keeps it running, and the new container's socket reaches it.
+func TestDeviceChatStopAndRestart(t *testing.T) {
+	r := newRig(t)
+	sock := r.chat("tchat000005")
+	r.m.Release("tchat000005") // (the container is made again)
+	r.check("tchat000005", true, Running, "", true)
+	sock2 := filepath.Join(t.TempDir(), "sock")
+	_ = os.MkdirAll(sock2, 0o700)
+	if err := r.m.Attach("tchat000005", "pj1", sock2, Owner{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := ADB(sock2, "again"); got != "adbd:again" {
+		t.Fatalf("after a restart: %q", got)
+	}
+	_ = sock
+	r.m.Detach(context.Background(), "tchat000005", ByChat)
+	r.check("tchat000005", false, Stopped, ByChat, true)
+	if _, err := os.Stat(filepath.Join(sock2, adbSock)); err == nil {
+		if _, err := ADB(sock2, "x"); err == nil {
+			t.Fatal("the socket still answers")
+		}
+	}
+}
+
+// Done, delete, a project's chats gone, a machine leaving: Forget and Sweep stop the unit
+// and remove the chat's folders.
+func TestDeviceForgetSweepRemoveAll(t *testing.T) {
+	r := newRig(t)
+	r.chat("tchat000006")
+	r.chat("tchat000007")
+	r.chat("tchat000008")
+	if err := r.m.Forget(context.Background(), "tchat000006"); err != nil {
+		t.Fatal(err)
+	}
+	r.check("tchat000006", false, "", "", false)
+	if _, err := os.Stat(r.m.chatDir("tchat000006")); err == nil {
+		t.Fatal("the chat's folder stayed")
+	}
+	freed := r.m.Sweep(context.Background(), func(t string) bool { return t == "tchat000008" })
+	if len(freed) != 1 || freed[0] != "tchat000007" {
+		t.Fatalf("swept %v", freed)
+	}
+	r.check("tchat000007", false, "", "", false)
+	r.check("tchat000008", true, Running, "", true)
+	if !strings.Contains(strings.Join(r.gone, ","), "tchat000006") || !strings.Contains(strings.Join(r.gone, ","), "tchat000007") {
+		t.Fatalf("gone: %v", r.gone)
+	}
+	r.m.RemoveAll(context.Background())
+	if n := r.f.Running(); len(n) != 0 {
+		t.Fatalf("units left: %v", n)
+	}
+	if _, err := os.Stat(r.dir); !os.IsNotExist(err) {
+		t.Fatalf("the folder stayed: %v", err)
+	}
+}
+
+// A machine agent restart: the new manager adopts the devices that run (still stoppable),
+// remembers stopped ones, and stops units it has no chat for.
+func TestDeviceAdopt(t *testing.T) {
+	r := newRig(t)
+	r.chat("tchat000009")
+	r.chat("tchat000010")
+	if err := r.m.Stop(context.Background(), "tchat000010", ByAgent); err != nil {
+		t.Fatal(err)
+	}
+	// a unit of this manager whose chat it has no state for
+	stray := r.m.UnitName("tchat000011")
+	us, err := r.m.unitFor(&LaunchSpec{Mode: "device"}, stray, filepath.Join(t.TempDir(), "dev"), "", pins.Images[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.f.Start(context.Background(), stray, us); err != nil {
+		t.Fatal(err)
+	}
+	m2 := r.manager()
+	m2.adopt(context.Background())
+	r.m = m2
+	r.check("tchat000009", true, Running, "", true)
+	r.check("tchat000010", false, Stopped, "", true)
+	if on, _ := r.f.Active(context.Background(), stray); on {
+		t.Fatal("the stray unit runs")
+	}
+	if err := m2.Stop(context.Background(), "tchat000009", ByUser); err != nil {
+		t.Fatal(err)
+	}
+	r.check("tchat000009", false, Stopped, ByUser, true)
+}
+
+func TestDeviceLimitAndOther(t *testing.T) {
+	r := newRig(t)
+	r.chat("tchat000012")
+	r.chat("tchat000013")
+	_, err := r.m.Start(context.Background(), "tchat000014", "pj1", StartOpts{Limit: 2, Holder: func(t string) string { return "chat " + t }})
+	var lim ErrLimit
+	if !errors.As(err, &lim) || !strings.Contains(err.Error(), "chat tchat000012, chat tchat000013") {
+		t.Fatalf("limit: %v", err)
+	}
+	if _, ok := r.m.Get("tchat000014"); ok {
+		if s, _ := r.m.Get("tchat000014"); s.State != Stopped && s.State != "" {
+			t.Fatalf("a refused start left %+v", s)
+		}
+	}
+	// the chat's own device again: no limit counts it
+	if _, err := r.m.Start(context.Background(), "tchat000012", "pj1", StartOpts{Limit: 2}); err != nil {
+		t.Fatal(err)
+	}
+	// another version while it runs
+	other := pins.Images[0].API
+	if other == pins.DefaultAPI && len(pins.Images) > 1 {
+		other = pins.Images[1].API
+	}
+	if other != pins.DefaultAPI {
+		if _, err := r.m.Start(context.Background(), "tchat000012", "pj1", StartOpts{API: other}); !errors.Is(err, ErrOther) {
+			t.Fatalf("another version: %v", err)
+		}
+	}
+	if _, err := r.m.Start(context.Background(), "tchat000012", "pj1", StartOpts{API: 21}); err == nil {
+		t.Fatal("an API level not offered started")
+	}
+}
+
+func TestDeviceFailedBootLeavesNoUnit(t *testing.T) {
+	r := newRig(t)
+	r.f.FailBoot = true
+	sock := filepath.Join(t.TempDir(), "sock")
+	_ = os.MkdirAll(sock, 0o700)
+	_ = r.m.Attach("tchat000015", "pj1", sock, Owner{UID: os.Getuid(), GID: os.Getgid()})
+	_, err := r.m.Start(context.Background(), "tchat000015", "pj1", StartOpts{})
+	if err == nil || !strings.Contains(err.Error(), "exited at once") {
+		t.Fatalf("a failed boot: %v", err)
+	}
+	r.check("tchat000015", false, Failed, ByError, true)
+	if len(r.f.Running()) != 0 {
+		t.Fatal("a unit runs")
+	}
+}
+
+func TestDeviceRemoveVersion(t *testing.T) {
+	r := newRig(t)
+	r.chat("tchat000016")
+	if err := r.m.RemoveVersion(context.Background(), pins.DefaultAPI); !errors.Is(err, ErrRunning) {
+		t.Fatalf("removed while a device runs: %v", err)
+	}
+	_ = r.m.Stop(context.Background(), "tchat000016", ByAgent)
+	if err := r.m.RemoveVersion(context.Background(), pins.DefaultAPI); err != nil {
+		t.Fatal(err)
+	}
+	im, _ := pins.Image(pins.DefaultAPI)
+	if r.m.Ready(pins.DefaultAPI, DefaultProfile) || r.m.imageReady(im) {
+		t.Fatal("the version is still there")
+	}
+	r.check("tchat000016", false, "", "", false) // (its disk built on it: freed)
+}
+
+// The screen: frames flow from the launcher while a viewer reads, and stop when it goes.
+func TestDeviceScreen(t *testing.T) {
+	r := newRig(t)
+	r.chat("tchat000017")
+	ctx, cancel := context.WithCancel(context.Background())
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- r.m.Screen(ctx, "tchat000017", pw, func() {}); pw.Close() }()
+	typ, _, err := ReadRecord(pr)
+	if err != nil || typ != 'M' {
+		t.Fatalf("first record %c %v", typ, err)
+	}
+	for range 3 {
+		if typ, _, err := ReadRecord(pr); err != nil || typ != 'F' {
+			t.Fatalf("frame %c %v", typ, err)
+		}
+	}
+	cancel()
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+	<-done
+	time.Sleep(200 * time.Millisecond)
+	r.f.mu.Lock()
+	n := r.f.Captures
+	r.f.mu.Unlock()
+	time.Sleep(300 * time.Millisecond)
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	if r.f.Captures != n {
+		t.Fatal("frames still made after the viewer went")
+	}
+	if err := r.m.Screen(context.Background(), "tchat000099", io.Discard, func() {}); !errors.Is(err, ErrNotRunning) {
+		t.Fatalf("a chat without a device: %v", err)
+	}
+}
+
+// A leak hunt: many start/stop/free cycles across 4 chats leave the units, the open files
+// and the folders as they were.
+func TestDeviceCyclesLeaveNothing(t *testing.T) {
+	r := newRig(t)
+	fds := func() int { e, _ := os.ReadDir("/proc/self/fd"); return len(e) }
+	threads := []string{"tcycle00001", "tcycle00002", "tcycle00003", "tcycle00004"}
+	socks := map[string]string{}
+	for _, th := range threads {
+		socks[th] = r.chat(th)
+		_ = r.m.Stop(context.Background(), th, ByAgent)
+	}
+	time.Sleep(100 * time.Millisecond)
+	before := fds()
+	for i := range 25 {
+		for _, th := range threads {
+			if _, err := r.m.Start(context.Background(), th, "pj1", StartOpts{Fresh: i%5 == 0}); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := ADB(socks[th], "p"); got != "adbd:p" {
+				t.Fatalf("cycle %d %s: %q", i, th, got)
+			}
+		}
+		for _, th := range threads {
+			if err := r.m.Stop(context.Background(), th, ByAgent); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := r.f.Running(); len(n) != 0 {
+		t.Fatalf("units left: %v", n)
+	}
+	if after := fds(); after > before+2 {
+		t.Fatalf("open files: %d before, %d after", before, after)
+	}
+	for _, th := range threads {
+		if err := r.m.Forget(context.Background(), th); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ents, _ := os.ReadDir(filepath.Join(r.dir, "chats"))
+	st, _ := os.ReadDir(filepath.Join(r.dir, "state"))
+	if len(ents) != 0 || len(st) != 0 {
+		t.Fatalf("left: %v %v", ents, st)
+	}
+}

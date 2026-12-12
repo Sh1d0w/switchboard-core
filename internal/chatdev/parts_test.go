@@ -189,6 +189,15 @@ func TestScreenHub(t *testing.T) {
 	if f := bytes.Count(out.records(), []byte{recFrame}); f != f0 {
 		t.Fatalf("a still screen sent %d frames", f-f0)
 	}
+	// a viewer joining a still screen gets the picture at once (nothing new is captured)
+	ctx4, cancel4 := context.WithCancel(context.Background())
+	var out4 syncBuf
+	go h.watch(ctx4, &out4, nil)
+	time.Sleep(100 * time.Millisecond)
+	if r := out4.records(); !bytes.Contains(r, []byte{recFrame}) {
+		t.Fatalf("a newcomer on a still screen got %q", r)
+	}
+	cancel4()
 	cancel()
 	<-done
 	time.Sleep(300 * time.Millisecond)
@@ -202,6 +211,31 @@ func TestScreenHub(t *testing.T) {
 	var out3 syncBuf
 	if err := h.watch(context.Background(), &out3, nil); err != nil || string(out3.records()) != "E" {
 		t.Fatalf("after the end: %q %v", out3.records(), err)
+	}
+}
+
+// Three failed reads end the viewers' streams; a later viewer starts a new capture.
+func TestScreenHubFailsAndRetries(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	h := newScreenHub(func(ctx context.Context, w, hh int) (frame, error) {
+		if fail.Load() {
+			return frame{}, errors.New("no screen")
+		}
+		return frame{W: w, H: hh, Pix: make([]byte, w*hh*4)}, nil
+	}, 72, 160)
+	var out syncBuf
+	if err := h.watch(context.Background(), &out, nil); err != nil || !bytes.HasSuffix(out.records(), []byte{recEnd}) {
+		t.Fatalf("failing: %q %v", out.records(), err)
+	}
+	fail.Store(false)
+	ctx, cancel := context.WithCancel(context.Background())
+	var out2 syncBuf
+	go h.watch(ctx, &out2, nil)
+	time.Sleep(400 * time.Millisecond)
+	cancel()
+	if r := out2.records(); !bytes.Contains(r, []byte{recFrame}) {
+		t.Fatalf("after a failure, a new viewer got %q", r)
 	}
 }
 
