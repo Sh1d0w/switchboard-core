@@ -1615,9 +1615,27 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Parity:** Desktop ◐ (switchboard#102, in review) · Android ◐ (switchboard-android#56, in review) · swbctl ☐
 - **Status:** in review
 
+### RES-012 · Android devices for agents
+
+- **Behaviour:** In a project with **Android devices** on (Project settings → Docker & devices; off by default, with its Android version and shape), an agent starts an Android emulator of its chat's own with `switchboard_device_start` and drives it with plain `adb` from its shell (`emulator-5554`): install, instrumentation tests, logcat, input, screenshots, screen recordings, `adb reverse` to its own servers. The device runs beside the chat's container on its machine (KVM), reaches the network only through the chat's own network policy (refusals tagged `via: device`), keeps its apps and data while the chat lives, and stops after 20 minutes without adb use, with its chat, or when the agent or the user stops it. Google's emulator and Google APIs system images are downloaded once per machine, pinned by SHA-256, after the Android SDK licence is accepted in Settings → Docker & devices (**Set up**, the versions kept ready). A machine's **Android devices at once** (default: no limit) bounds them.
+- **Acceptance:** `adb devices` in the chat shows `emulator-5554` with no `adb connect`; a host the policy allows works by name, any other host and any address fail; a start before the licence is accepted, past the machine's limit, or on a machine without KVM says why; a first use on a machine shows `preparing` with its steps and the agent's tool answers "still preparing" instead of failing; each path of the lifecycle table in [Android devices](../how-to/android-devices.md) holds; no `sb-dev-*` unit outlives its chat's disk.
+- **API / events / tools:** tools `device_start`, `device_status`, `device_stop`; the skill `android-device`; API: `android`, `android_api`, `android_profile` on `PATCH /projects/{id}`, `POST /projects/{id}/resources/android/prepare`, `GET`/`POST /resources/setup` (`android`, `accept_license`), `android_keep` on `/settings/resources`, `PUT /machines/{id}/resources/android-limit`, `DELETE /machines/{id}/resources/shared/android-<api>`; events `resource` (kind `android`), `resource_shared`, `resource_note`, `egress_blocked` (`via`).
+- **Desktop:** ☐ the project switch with version and shape; Settings → Docker & devices' Android card (licence, versions, machines); the machine's limit; the device row's detail.
+- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Status:** in review
+
+### RES-013 · Watch an agent's Android device (view only)
+
+- **Behaviour:** A running device's row offers **Watch**: its screen live, scaled to fit, with how many watch it; no input reaches the device. Up to 4 viewers per device share one capture; nothing is captured while nobody watches; frames come at most 5 a second while the picture changes and stop on a still screen; the stream stays under 4 Mbit/s. Closing or hiding the view ends it.
+- **Acceptance:** the first frame within a second; a fifth viewer is refused (`429`); a request without the client header is refused (`400`); the stream ends with the device's reason when it stops; a watched device slows a test run by under 10 % (measured: 2 to 10 %).
+- **API / events / tools:** `GET /threads/{id}/resources/android/screen` (records `M`, `F`, `K`, `E`); `detail.viewers` on the resource.
+- **Desktop:** ☐ the viewer window.
+- **Parity:** Desktop ☐ · Android ☐ · swbctl n/a
+- **Status:** in review
+
 ### How the apps' parity lines map
 
-The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, ••• row and `resource_note` lines: RES-002; the coordinator's chip and sheet, Overview section and kind icons: RES-008; the first-use card: RES-009; Project settings → Docker & devices: RES-003; the machine sheet's Resources tab, Usage tile and Storage, and the machine rows: RES-004; Settings → Docker & devices: RES-005; the Needs you notice: RES-006; ports: RES-010; the image cache: RES-011.
+The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, ••• row and `resource_note` lines: RES-002; the coordinator's chip and sheet, Overview section and kind icons: RES-008; the first-use card: RES-009; Project settings → Docker & devices: RES-003; the machine sheet's Resources tab, Usage tile and Storage, and the machine rows: RES-004; Settings → Docker & devices: RES-005; the Needs you notice: RES-006; ports: RES-010; the image cache: RES-011; Android devices (the project switch, Settings' Android card, the device row, the machine's limit): RES-012; Watch: RES-013.
 
 ---
 
