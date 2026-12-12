@@ -2,9 +2,9 @@ package chatdev
 
 import (
 	"context"
-	"net/http"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,8 +44,8 @@ func newRig(t *testing.T) *rig {
 func (r *rig) manager() *Manager {
 	m, err := New(Config{Dir: r.dir, Program: "/bin/true", Units: r.f, Machine: "test machine",
 		Egress: func(string) http.Handler { return http.NotFoundHandler() },
-		Note: func(t, s string) { r.mu.Lock(); r.notes = append(r.notes, t+": "+s); r.mu.Unlock() },
-		Gone: func(t string) { r.mu.Lock(); r.gone = append(r.gone, t); r.mu.Unlock() }})
+		Note:   func(t, s string) { r.mu.Lock(); r.notes = append(r.notes, t+": "+s); r.mu.Unlock() },
+		Gone:   func(t string) { r.mu.Lock(); r.gone = append(r.gone, t); r.mu.Unlock() }})
 	if err != nil {
 		r.t.Fatal(err)
 	}
