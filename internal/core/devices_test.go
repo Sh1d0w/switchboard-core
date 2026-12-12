@@ -426,6 +426,11 @@ func TestDeviceLicenseGate(t *testing.T) {
 	if setup := e.androidSetup(); setup["license_accepted"] != false || setup["license"] == nil {
 		t.Fatalf("setup card: %v", setup)
 	}
+	// the machines' capability has the same nested shape as everywhere else ({android: {tier…}})
+	b, _ := json.Marshal(e.androidSetup()["machines"])
+	if !strings.Contains(string(b), `"capability":{"android":{"tier":"device"`) {
+		t.Fatalf("setup lines' capability: %s", b)
+	}
 	if err := e.AcceptAndroidLicense(); err != nil {
 		t.Fatal(err)
 	}
