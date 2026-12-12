@@ -214,32 +214,35 @@ func ChatContainerName(ctx context.Context, threadID, host string) string {
 // projectRunsOther: a running container of the project on host, other than chat except's,
 // runs as another user than o (one from before the switchboard.user label counts: it ran as
 // this process's user). Its files stay that user's meanwhile (ClaimProject).
-//
-// When none does, except's own container that runs as another user goes now (the chat is
-// starting, and its container is replaced anyway: an older runner's is still up then, with
-// whatever the agent left running in it): the project's files are handed over next, and what
-// it wrote meanwhile would stay its old user's in a tree taken for handed over.
 func projectRunsOther(ctx context.Context, host, dataDir, projectID, except string, o Owner) (bool, error) {
 	boxes, err := hostChats(ctx, host, dataDir, false)
 	if err != nil {
 		return false, err
 	}
-	own := false
 	for _, b := range boxes {
-		if b.Project != projectID || b.User == o.Flag() {
-			continue
-		}
-		if b.Thread != except {
+		if b.Project == projectID && b.Thread != except && b.User != o.Flag() {
 			return true, nil
-		}
-		own = true
-	}
-	if own {
-		if err := removeChatContainer(ctx, except, host, chatWork(dataDir, except)); err != nil {
-			return false, err
 		}
 	}
 	return false, nil
+}
+
+// retireOlder removes a chat's running container on host when it runs as another user than
+// o. For a chat that is starting, before its project's files are handed to o (ClaimProject):
+// its container is replaced anyway, but one of an older runner is still up then, with
+// whatever the agent left running in it, and what that wrote while the files changed hands
+// would stay its old user's in a tree taken for handed over.
+func retireOlder(ctx context.Context, host, dataDir, threadID string, o Owner) error {
+	boxes, err := hostChats(ctx, host, dataDir, false)
+	if err != nil {
+		return err
+	}
+	for _, b := range boxes {
+		if b.Thread == threadID && b.User != o.Flag() {
+			return removeChatContainer(ctx, threadID, host, chatWork(dataDir, threadID))
+		}
+	}
+	return nil
 }
 
 // ProjectRunsOther is projectRunsOther, for the machine agent.

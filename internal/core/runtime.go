@@ -1972,9 +1972,14 @@ func ownSockets(dir string, o Owner) error {
 }
 
 // claimProject hands the project's files here to the chats' user once none of its older
-// containers runs here (ClaimProject; except: the chat starting, whose container goes).
+// containers runs here (ClaimProject; except: the chat starting, whose own older container
+// goes first: retireOlder).
 func (e *Engine) claimProject(ctx context.Context, p *store.Project, except string) (Owner, func(), error) {
 	return ClaimProject(e.reposDir(p.ID), []string{filepath.Join(e.projectDir(p.ID), "cache")}, func() (bool, error) {
-		return projectRunsOther(ctx, e.hostLabel(), e.cfg.DataDir, p.ID, except, chatTarget())
+		busy, err := projectRunsOther(ctx, e.hostLabel(), e.cfg.DataDir, p.ID, except, chatTarget())
+		if err != nil || busy || except == "" {
+			return busy, err
+		}
+		return false, retireOlder(ctx, e.hostLabel(), e.cfg.DataDir, except, chatTarget())
 	})
 }
