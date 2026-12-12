@@ -475,12 +475,32 @@ func (m *Manager) List() []Status {
 
 // Get is one chat's device (false: none).
 func (m *Manager) Get(thread string) (Status, bool) {
-	for _, s := range m.List() {
-		if s.Thread == thread {
-			return s, true
+	m.mu.Lock()
+	d := m.devs[thread]
+	if d == nil {
+		m.mu.Unlock()
+		return Status{}, false
+	}
+	s := m.statusOf(d)
+	attached := d.ln != nil
+	m.mu.Unlock()
+	if s.State == Stopped {
+		if _, err := os.Stat(m.devDir(thread)); err != nil && (!attached || s.API == 0) {
+			return Status{}, false // (as List: nothing on disk, never started)
 		}
 	}
-	return Status{}, false
+	s.DiskOwn = dirSize(m.devDir(thread))
+	return s, true
+}
+
+// State is a chat's device's state alone (no disk read): for the chats' rows.
+func (m *Manager) State(thread string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if d := m.devs[thread]; d != nil {
+		return d.state, true
+	}
+	return "", false
 }
 
 // Running counts the devices that run or start (the machine's limit counts them), with
