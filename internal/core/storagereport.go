@@ -819,6 +819,7 @@ func (e *Engine) noteDisk(mid string, free, total uint64) {
 	}
 	e.lowDiskAt.Store(mid, now)
 	log.Printf("machine %s is low on disk (%s free): tidying it now", mid, HumanBytes(int64(free)))
+	e.goBG(func() { e.tidyAndroidVersions(mid) }) // (Android versions not kept and unused for 14 days: devices.go)
 	if mid == store.LocalMachine {
 		e.sweepImages()
 		e.goBG(e.sweepCaches)

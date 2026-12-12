@@ -352,6 +352,7 @@ func (m *Manager) start(ctx context.Context, d *device, im SystemImage, prof Pro
 			return err
 		}
 	}
+	m.stampUsed(im)
 	m.mu.Lock()
 	m.lastUse["android-emulator"], m.lastUse[fmt.Sprintf("android-%d", im.API)] = time.Now(), time.Now()
 	d.state, d.progress = Starting, nil

@@ -224,6 +224,7 @@ type SharedItem struct {
 	UsedBy   int
 	Profiles []string // base devices made (android-<api>)
 	LastUsed time.Time
+	Disks    int // chats' device disks that build on it (android-<api>: none may be removed under them)
 }
 
 // Shared lists what this machine keeps: the emulator (with adb), and per API level its
@@ -235,10 +236,13 @@ func (m *Manager) Shared() []SharedItem {
 	for k, j := range m.jobs {
 		jobs[k] = j
 	}
-	used := map[int]int{}
+	used, disks := map[int]int{}, map[int]int{}
 	for _, d := range m.devs {
 		if d.state == Running || d.state == Starting {
 			used[d.api]++
+		}
+		if d.api != 0 {
+			disks[d.api]++
 		}
 	}
 	lastUse := map[string]time.Time{}
@@ -256,7 +260,8 @@ func (m *Manager) Shared() []SharedItem {
 	}
 	for _, im := range pins.Images {
 		id := "android-" + strconv.Itoa(im.API)
-		it := SharedItem{ID: id, API: im.API, UsedBy: used[im.API], LastUsed: lastUse[id]}
+		// (its last start: the stamp each leaves, kept across restarts; else when it was made)
+		it := SharedItem{ID: id, API: im.API, UsedBy: used[im.API], LastUsed: m.usedStamp(im), Disks: disks[im.API]}
 		for _, p := range Profiles {
 			if m.baseReady(BaseID(im, p.ID)) {
 				it.Profiles = append(it.Profiles, p.ID)
@@ -805,6 +810,27 @@ func (m *Manager) RemoveVersion(ctx context.Context, api int) error {
 		m.cfg.Shared()
 	}
 	return nil
+}
+
+// usedStampName marks, by its time, a version's last device start (kept across restarts).
+const usedStampName = ".last-used"
+
+func (m *Manager) stampUsed(im SystemImage) {
+	p := filepath.Join(m.imageDir(im), usedStampName)
+	now := time.Now()
+	if err := os.Chtimes(p, now, now); err != nil {
+		_ = os.WriteFile(p, nil, 0o644)
+	}
+}
+
+func (m *Manager) usedStamp(im SystemImage) time.Time {
+	if fi, err := os.Stat(filepath.Join(m.imageDir(im), usedStampName)); err == nil {
+		return fi.ModTime()
+	}
+	if fi, err := os.Stat(m.imageDir(im)); err == nil {
+		return fi.ModTime()
+	}
+	return time.Time{}
 }
 
 // Tidy removes what no device needs: bases and images of pins that moved (no chat's disk

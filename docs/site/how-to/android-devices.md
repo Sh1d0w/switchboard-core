@@ -47,6 +47,9 @@ with what the agent installs).
 
 A machine that joins later sets the kept versions up by itself. **Remove** frees a version
 from a machine (refused while a device of it runs; stopped devices on it are freed with it).
+A version you don't keep ready (set up for one project's first use) is removed by itself
+14 days after a device last started from it, once no chat's device disk builds on it; a
+machine low on disk is tidied at once.
 
 ## Turn it on for a project
 
