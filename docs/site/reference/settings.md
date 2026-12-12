@@ -19,6 +19,7 @@ These apply to every project on the server. They are stored in the server's data
 |---|---|---|---|
 | Model providers (name, kind, address, API key) | none | Settings → Models → Add a provider | `POST /api/v1/providers`, `swbctl provider add` |
 | Default advisor (the model agents and plain chats consult) | none | Settings → Models → Advisor; per project: Project settings → Models → Advisor | `PUT /api/v1/settings/advisor` with `model`; `advisor` on `PATCH /projects/{id}`. See [The advisor](../concepts/advisor.md) |
+| Docker for agents: new machines set it up | off | Settings → Docker & devices | `PUT /api/v1/settings/resources` with `docker_keep` |
 | Memory search embedding model | none (keyword search only) | Settings → Models → Memory search | `PUT /api/v1/memory-search` with `embedding_model` |
 | Delete archived chats after (retention) | `0` (never) | Settings → Chat → Delete archived chats after | `PUT /api/v1/settings/retention` with `days` |
 | Git connections (GitHub, GitLab) | none | Settings → Connections | `POST /api/v1/connections/github`, `POST /api/v1/connections/gitlab` |
@@ -274,6 +275,12 @@ Chats of the project run only on machines that have all of these labels. With no
 
 <!-- source: internal/store/store.go:444-445, internal/core/machines.go:387-398, Sh1d0w/switchboard:src/ProjectDialog.qml -->
 
+### Docker for agents
+
+On (the default) or off. On: the project's agents run `docker`, `docker compose` and `docker buildx` in a VM of each chat's own, on machines that can run it. Off: they get none, and its chats' running VMs stop at once (their disks are kept until the chats are done). See [Docker for agents](../how-to/docker-for-agents.md). API: `docker` (`on`/`off`) on `PATCH /api/v1/projects/{id}`.
+
+<!-- source: internal/api/api.go (projectReq.Docker), internal/core/resources.go (DockerSwitched) -->
+
 ### Network
 
 | Mode | In the app | What the container can reach |
@@ -461,6 +468,9 @@ Apart from the idle stop, which has a `swbctl serve` flag, you can't change thes
 | Container memory limit | 8 GB | `internal/core/runtime.go:451` |
 | Container process limit | 2,048 | `internal/core/runtime.go:451` |
 | Container security | `--network none`, all capabilities dropped, `no-new-privileges`, runs as your user | `internal/core/runtime.go:445-451` |
+| Docker for agents: each chat's VM | 12 GB of memory and 6 CPUs at most (three quarters of a smaller machine's memory, never under 4 GB); its disk up to 256 GB, as used | `internal/chatvm/manager.go` |
+| Docker for agents: a VM stops after | 10 minutes without a Docker command and with no container running; at once when its chat stops | `internal/chatvm/manager.go` |
+| Docker for agents: a first command waits for the VM image's build | 10 minutes, then says to run it again (the build goes on) | `internal/chatvm/manager.go` |
 | Push and pull-request permission from your message | the turn it started, and 2 hours at most; a message that waited longer than 2 hours carries none | `internal/store/store.go:1418-1424` |
 | Ask mode: unanswered approval denied after | 30 minutes | `internal/core/permissions.go:16` |
 | Automations checked every | 20 seconds; a failed start is retried every 5 minutes; at most one run every 15 minutes; 50 runs kept | `internal/core/automations.go`, `internal/core/timetable.go` |

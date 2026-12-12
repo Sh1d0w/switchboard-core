@@ -142,7 +142,7 @@ If posting fails, the runner keeps stored events and retries every second. Trans
 
 ## Event types
 
-There are 52 event types. Clients see 51 of them, because `session` stays inside the control plane. The **Clients** column says what uses each one:
+There are 85 event types. Clients see 84 of them, because `session` stays inside the control plane. The **Clients** column says what uses each one:
 
 - **chat**: the desktop app's chat transcript (`chatmodel.cpp`).
 - **app**: the rest of the desktop app: sidebar, inbox, artifacts, todos, build log, status (`backend.cpp`).
@@ -273,6 +273,10 @@ These also update the inbox.
 | `build` | The project's image build started, failed or finished, or couldn't start. | `status`: `building`; `failed` with `error`; `ready` with `hash`, `image`, `seconds` (how long it took), `built` (false: it was there already); or `none` with `reason` `no_machine` (no machine online to build it). `building`, `failed` and `ready` carry `machine` and `machine_name` (where it runs: `local` for the server itself). | yes | app, swbctl |
 | `build_log` | One line of build output, from this computer or from a machine. | `text`. | no | app (build log), swbctl |
 | `machines` | A machine was added, changed or removed, came online, or its load changed (a chat's container started or stopped on it). | `null`. | no | app (reloads the machine list) |
+| `resource` | A chat resource (its Docker VM) appeared or changed: its state, progress, memory, disk; every 10 seconds while one runs. | The resource object ([client contract](client-contract.md), "Chat resources"). | no | app (the chat's, project's and machine's resource lists) |
+| `resource_gone` | A chat resource's disk went (freed; the chat done, deleted or moved; its machine removed). | `id`, `kind`, `thread_id`, `machine_id`. | no | app |
+| `resource_shared` | A machine-wide item (the VM image) appeared, changed (a preparation's progress) or was removed. | The shared item; `state` `removed` when it went. | no | app (set-up and readiness lists) |
+| `resource_note` | A line for the chat's transcript about its Docker: it stopped not by the agent's doing (idle, the user, a crash), or couldn't start. | `kind`, `text`. | yes | chat (a system line) |
 | `connection` | A GitHub connection was set up or its installation changed. | `kind` (`github`), and `id` once a connection was made. | no | app (reloads connections) |
 
 <!-- source: internal/api/api.go:878-886, internal/api/api.go:913-924, internal/core/cleanup.go:371, internal/api/api.go:480-511, internal/core/retention.go:33-36, internal/core/retention.go:119-139, Sh1d0w/switchboard:src/backend.cpp:1422-1429, internal/core/env.go:160-195, internal/core/machineapi.go:214-222, internal/core/machineapi.go:100, internal/core/machineapi.go:239-241, internal/core/machineapi.go:264, internal/core/runtime.go:145, internal/core/runtime.go:177, internal/core/runtime.go:194, internal/api/machines.go:82, internal/api/machines.go:105, internal/api/api.go:687-705, internal/store/store.go:434-455, Sh1d0w/switchboard:src/backend.cpp:1418-1548 -->
@@ -282,6 +286,7 @@ These also update the inbox.
 | Type | When | Payload | Stored | Clients |
 |---|---|---|---|---|
 | `error` | Something went wrong in a chat: the agent failed, its container couldn't start, a branch couldn't be published, an approved push failed, an approved skill couldn't be saved, or Done found unsaved work. Also: an archived chat wasn't deleted by retention, because it holds unsaved work or its work isn't in the project base or upstream yet; and, on the main chat, a branch in the project's mirror was changed outside Switchboard (put back, naming the chat that ran last). Some are also sent on the parent chat, prefixed with the agent's name. | `message`, and `kind` (`retention-unsaved` or `retention-unaccepted`) for the retention notices; `model_unreachable` (with `provider`) when a turn failed because the chat's model couldn't be reached: the chat waits for it and carries on by itself when it answers (once per outage: a chat that fails again right after it was woken waits again without another; the runner's own error for it isn't stored). | yes | chat, swbctl |
+| `resource_notice` | Docker for agents can't run, or couldn't be prepared three times, on a machine, for a cause only you can fix; an inbox item of kind `resource` was made (once per machine and cause; `inbox_resolved` when the cause goes). | `id` (inbox item), `machine_id`, `kind`, `cause` (`capability`, `prepare`), `title`, `text`. | yes | app (inbox) |
 | `egress_blocked` | The network policy refused a host the agent tried to reach. | `host`, `reason`. | yes | chat, swbctl |
 | `advice` | A chat consulted the advisor. | `situation` (`plan`, `stuck`, `asked`), `question`, `advice` (markdown), `model`, `ms`. | yes | chat (advisor card), swbctl |
 | `advisor` | The server's default advisor changed. | `model` (`""`: none). | no | app (settings) |

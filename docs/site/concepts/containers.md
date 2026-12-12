@@ -216,6 +216,16 @@ delegates, and the project's progress lives in `sb/main`, not in one chat's bran
 
 <!-- source: docs/STATUS.md "The orchestrator is lean" -->
 
+## Docker for agents
+
+A chat's container has no Docker of the machine's: the agent's `docker` commands go to a
+small VM of the chat's own, started by the first one, which shares `/work` and reaches the
+network only through the chat's egress proxy. It stops 10 minutes after the last command
+(with no container running) or when the chat stops, and its disk (images, volumes) is kept
+until the chat is done. See [Docker for agents](../how-to/docker-for-agents.md).
+
+<!-- source: internal/chatvm; internal/core/runtime.go (containerArgs: /sb/docker, DOCKER_HOST) -->
+
 ## How long containers live
 
 ```mermaid

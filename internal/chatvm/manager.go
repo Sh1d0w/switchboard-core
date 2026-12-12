@@ -410,6 +410,9 @@ func (m *Manager) serveConn(v *vm, c net.Conn) {
 	ctx, cancel := context.WithTimeout(context.Background(), prepareWait)
 	err = m.ensure(ctx, v)
 	cancel()
+	if errors.Is(err, context.DeadlineExceeded) { // (the preparation goes on)
+		err = fmt.Errorf("Docker is still being prepared on %s (its VM image is built once per machine): run the command again to keep waiting", m.machine())
+	}
 	if err != nil {
 		code := http.StatusServiceUnavailable
 		httpError(c, code, err.Error())
@@ -570,13 +573,11 @@ func (m *Manager) start(ctx context.Context, v *vm) error {
 		steps := []string{"image", "disk", "start"}
 		m.setState(v, Preparing, &Progress{Step: "image", Text: "Building the VM image on " + m.machine(), Unit: "steps", Steps: steps})
 		job := m.prepare()
-		stop := context.AfterFunc(ctx, func() {})
 		for done := false; !done; {
 			select {
 			case <-job.done:
 				done = true
 			case <-ctx.Done():
-				stop()
 				return ctx.Err()
 			case <-time.After(time.Second):
 				p := job.progress()
@@ -590,7 +591,6 @@ func (m *Manager) start(ctx context.Context, v *vm) error {
 				m.changed(v)
 			}
 		}
-		stop()
 		if job.err != nil {
 			return fmt.Errorf("the VM image couldn't be built: %v", job.err)
 		}

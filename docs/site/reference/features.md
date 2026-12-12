@@ -48,7 +48,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 | `PLACE` | Placement (where chats run) | | | |
 | `AUTO` | Automations | | `SEC` | Client-side safety |
 | `SEARCH` | Web search | | `MCP` | Connected tools |
-| `ADV` | The advisor | | | |
+| `ADV` | The advisor | | `RES` | Chat resources: Docker for agents |
 
 
 ---
@@ -1511,6 +1511,73 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **API / events / tools:** none.
 - **Desktop:** nothing to show.
 - **Parity:** Desktop n/a (server) · Android n/a (server) · swbctl n/a (server)
+
+---
+
+## RES: chat resources (Docker for agents)
+
+### RES-001 · A chat's Docker, in a VM of its own
+
+- **Behaviour:** In a project with Docker for agents on (the default), an agent's `docker`, `docker compose` and `docker buildx` talk to a microVM of its chat's own on the chat's machine, started by its first command. `/work` is shared at the same path; pulls and the containers' traffic go through the chat's egress proxy under the project's network policy; images and volumes are kept on the chat's own disk while the chat lives.
+- **Acceptance:** a chat's `docker run` works on a machine with KVM; a compose stack's bind mount of a `/work` path sees the work tree; with network `none`, a pull fails; a container can't reach the metadata address, the local network or another chat's VM; the agent's instructions name Docker only when it has it.
+- **API / events / tools:** the `docker` CLI in the chat (`DOCKER_HOST`); events `resource`, `resource_note`.
+- **Desktop:** nothing to do (the agent uses it); the resource shows in the chat (RES-002).
+- **Parity:** Desktop n/a (server) · Android n/a (server) · swbctl n/a (server)
+- **Status:** in review
+
+### RES-002 · A chat's resources: state, Stop, Free disk
+
+- **Behaviour:** A chat shows its resources (today its Docker VM): state (`preparing` with progress, `starting`, `running`, `stopped`, `failed` with why), memory used of its limit, CPUs, its own disk, and when it stops on its own; **Stop** (the disk is kept, the agent is told) and, once stopped, **Free disk**. The chat list carries a `resources` summary for chips.
+- **Acceptance:** Free is refused while it runs (`409`); a stopped VM starts again with its images at the next command; the summary lists only kinds not stopped; a stale machine's resources show dimmed with no actions.
+- **API / events / tools:** API: `GET /threads/{id}/resources[?tree=1]`, `POST /threads/{id}/resources/{kind}/stop`, `DELETE /threads/{id}/resources/{kind}/disk`; `resources` on chats; events `resource`, `resource_gone`, `resource_note`.
+- **Desktop:** ☐ (the design: the chat's Resources chip and panel).
+- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Status:** in review
+
+### RES-003 · A project's resources and its Docker switch
+
+- **Behaviour:** Project settings → Docker & devices: the **Docker for agents** switch; the project's machines with what each can run and whether it is prepared, **Prepare now**; what runs now and what is kept, with totals and **Stop all**.
+- **Acceptance:** switching off stops the project's running VMs at once and the chats lose the socket, disks kept; Prepare now builds the VM image on the project's online machines that can run it, with progress; totals count shared items once.
+- **API / events / tools:** API: `docker` on `PATCH /projects/{id}`, `GET /projects/{id}/resources`, `POST /projects/{id}/resources/{kind}/prepare`, `POST /projects/{id}/resources/stop`; events `resource`, `resource_shared`.
+- **Desktop:** ☐
+- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Status:** in review
+
+### RES-004 · A machine's resources and storage
+
+- **Behaviour:** Settings → Machines: each machine's capability (Docker (VM), or why not, with **Check again**) and a line of what runs; its Resources tab lists what runs and is kept there, with totals and **Stop all**; its Storage tab lists the chats' VM disks (**Free**) and the VM image (**Remove**).
+- **Acceptance:** `GET /machines` carries `capability` and `resources` totals; a machine without KVM says why; Free and Remove are refused while the VM runs.
+- **API / events / tools:** API: `GET /machines` (`capability`, `resources`), `GET /machines/{id}/resources`, `POST /machines/{id}/resources/stop`, `POST /machines/{id}/resources/setup`, `GET /machines/{id}/storage` (`resources`), `POST /machines/{id}/storage/clean` (`resource_disk`, `resource_shared`).
+- **Desktop:** ☐
+- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Status:** in review
+
+### RES-005 · Set up ahead
+
+- **Behaviour:** Settings → Docker & devices: each machine's Docker for agents state and size; **Set up** builds the VM image on every machine that can run it; **New machines set it up**; **Remove** per machine.
+- **Acceptance:** Set up skips machines that can't, without an error; a machine that says hello with the keep setting on prepares it; Remove is refused while a VM uses the image.
+- **API / events / tools:** API: `GET /resources/setup`, `POST /resources/setup`, `GET`/`PUT /settings/resources` (`docker_keep`), `DELETE /machines/{id}/resources/shared/{item}`; events `resource_shared`.
+- **Desktop:** ☐
+- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Status:** in review
+
+### RES-006 · Notices only the user can act on
+
+- **Behaviour:** A machine that loses the capability for a cause the user can fix (packages, the KVM device), or whose preparation fails three times, makes one Needs you item (kind `resource`) per machine and cause, taken back when the cause goes.
+- **Acceptance:** one item per machine, kind and cause while it lasts; `inbox_resolved` when it's fixed.
+- **API / events / tools:** events `resource_notice`, `inbox_resolved`; inbox items of kind `resource`.
+- **Desktop:** ☐ (an older app shows a generic "needs you" line)
+- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Status:** in review
+
+### RES-007 · Every path stops or frees it
+
+- **Behaviour:** A VM stops after 10 minutes without a Docker command and with no container running, when its chat stops or is archived, and when the user stops it; it keeps running while the chat's container is made again. Its disk goes when the chat is done, deleted or moves away, with its project or machine, and with a sweep of chats that are gone every 10 minutes.
+- **Acceptance:** each path of the table in [Docker for agents](../how-to/docker-for-agents.md) holds; no `sb-vm-*` unit outlives its chat's disk.
+- **API / events / tools:** events `resource`, `resource_gone`.
+- **Desktop:** nothing to do.
+- **Parity:** Desktop n/a (server) · Android n/a (server) · swbctl n/a (server)
+- **Status:** in review
 
 ---
 

@@ -853,12 +853,39 @@ It answers `503` `{"error"}` when the machine can't be measured now (offline, re
 | `chat_cache` | chat id | the chat's motion and recording caches and stills (videos, recordings and compositions stay); refused while it runs |
 | `build_cache` | — | Switchboard's own Docker build cache there |
 | `tidy` | — | the regular tidy-up, now: chats and projects the machine no longer needs, earlier images, oversized package caches, the build cache |
+| `resource_disk` | `<chat>/<kind>` | a chat's Docker VM disk (its images, containers, volumes); refused while it runs |
+| `resource_shared` | the item's `id` | the machine's VM image; refused while a VM uses it (built again on next use) |
 
 A clean-up the current report doesn't offer is refused with `409` `{"error": "<why_not>"}`; the machine checks again when it runs it (a chat that started meanwhile refuses it). `build_cache` and `tidy` need no report: they work while measuring is slow or failing. An unknown `kind` answers `400`. A clean-up measures again on the next `GET`. `freed` for images is the size the report gave of the images it did remove (Docker frees them lazily); for files, what was removed. When a machine's clean-up outlasts the server's wait (3 minutes; a tidy 10), it goes on there: the answer is `200` with `freed` `0` and a `done` saying so; measure again later to see what it freed.
 
 `DELETE /api/v1/machines/{id}` drains the machine: it takes no new chats, and leaves the pool once its chats are done. With `?force=1` it goes now: its chats stop and its token stops working at once. It answers `{"removed": true}` when the machine is already gone, `false` while it drains. This computer (`local`) can be drained but not removed.
 
 <!-- source: internal/api/machines.go:18-140, internal/core/machines.go:249-276, internal/core/machines.go:380-460, internal/store/machines.go:18-38, internal/core/hostusage.go:27-77, internal/core/storage.go, internal/core/storagereport.go, internal/machine/storage.go -->
+
+## Chat resources (Docker for agents)
+
+What runs beside the chats (today: each chat's Docker VM), per chat, project and machine. The objects and the rules for clients are in the [client contract](client-contract.md), "Chat resources"; the feature is [Docker for agents](../how-to/docker-for-agents.md).
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/threads/{id}/resources` | A chat's resources (`?tree=1`: its agents' too) |
+| `POST` | `/api/v1/threads/{id}/resources/{kind}/stop` | Stop one, its disk kept; the agent is told |
+| `DELETE` | `/api/v1/threads/{id}/resources/{kind}/disk` | Free its disk (`409` unless stopped or failed) |
+| `GET` | `/api/v1/projects/{id}/resources` | The project's resources, the shared items, totals, and its machines' readiness |
+| `POST` | `/api/v1/projects/{id}/resources/{kind}/prepare` | Prepare now, on the project's machines (`{machines?}`) |
+| `POST` | `/api/v1/projects/{id}/resources/stop` | Stop all of the project's |
+| `GET` | `/api/v1/machines/{id}/resources` | A machine's resources, shared items, totals and capability |
+| `POST` | `/api/v1/machines/{id}/resources/stop` | Stop all on the machine |
+| `POST` | `/api/v1/machines/{id}/resources/setup` | Check again and set up again (`{kind}`) |
+| `DELETE` | `/api/v1/machines/{id}/resources/shared/{item}` | Remove a shared item (the VM image) |
+| `GET` | `/api/v1/resources` | Everything, every machine |
+| `GET` | `/api/v1/resources/setup` | Each machine's set-up state, per kind |
+| `POST` | `/api/v1/resources/setup` | Set up on every machine that can (`{kind, machines?}`) |
+| `GET`, `PUT` | `/api/v1/settings/resources` | `{docker_keep}`: new machines set it up |
+
+A project's `docker` (`on` or `off`) is set with `PATCH /api/v1/projects/{id}`. The machine storage report has the resources' disks (`resources`), with the clean-up kinds `resource_disk` (`id` `<chat>/<kind>`, refused while it runs) and `resource_shared` (the VM image, refused while a VM uses it).
+
+<!-- source: internal/api/resources.go, internal/core/resources.go -->
 
 ## Backups and restoring
 

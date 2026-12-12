@@ -1,0 +1,124 @@
+---
+title: Docker for agents
+description: Let agents run docker, docker compose and docker buildx in a small VM of each chat's own, and see, stop and free what runs.
+sidebar_position: 6.2
+tags: [how-to, docker, resources, machines]
+---
+
+# Docker for agents
+
+Agents can run `docker`, `docker compose` and `docker buildx` in their chat: a database for
+the tests, a compose stack of the app, an image build. Each chat gets **its own Docker, in a
+small virtual machine** of its own on the machine the chat runs on. It never touches the
+machine's own Docker or another chat's: the agent is root only inside its VM.
+
+Nothing is downloaded or started until an agent runs its first `docker` command. That
+command starts the VM (two to three seconds), or, the first time on a machine, builds the
+VM's image first (a few minutes, once).
+
+## What a machine needs
+
+The server's computer and each [pool machine](add-machines.md) decide for themselves. A
+machine can run Docker for agents when it has:
+
+- Linux on **x86-64** (ARM machines: not yet);
+- hardware virtualisation: `/dev/kvm` (a VPS without nested virtualisation has none), and
+  `/dev/vhost-vsock` (`modprobe vhost_vsock`);
+- the packages `qemu-system-x86` and `virtiofsd` (Debian and Ubuntu:
+  `sudo apt install --no-install-recommends qemu-system-x86 virtiofsd`), and `uidmap` where
+  Switchboard runs as root;
+- systemd, and Docker (it builds the VM's image).
+
+Where Switchboard runs as your own user, that user must be able to open `/dev/kvm` and
+`/dev/vhost-vsock` (usually: in the `kvm` group), and its systemd user instance must run
+(`loginctl enable-linger <user>` on a server without a login session). Where it runs as root,
+the VMs run as the `sb-chat` user, with their own range of subordinate ids, which Switchboard
+adds itself.
+
+Each machine says what it can do: **Settings → Machines** shows "Docker (VM)", or why not
+("no /dev/kvm …", "qemu isn't installed") with **Check again**. The check also runs every
+10 minutes.
+
+## Turn it on or off for a project
+
+Docker for agents is **on** for every project by default. **Project settings → Docker &
+devices** has the switch. Off: the project's agents get no Docker; running chats lose it at
+once (their VMs stop, their disks are kept until the chats are done) and their instructions
+drop it at their next turn. On again: each chat gets it when its container next starts.
+
+## What the agent gets
+
+- The `docker` CLI with Compose and Buildx, talking to its VM (`DOCKER_HOST` is set).
+- `/work` is shared with the VM at the same path, so `docker run -v /work/app:/src …` and a
+  compose file's relative bind mounts work, and files the containers write belong to the
+  chat.
+- The network as the chat has it: the VM has no network device; image pulls and the
+  containers' traffic go through the chat's own egress proxy, under the project's
+  [network policy](secrets-and-network.md). A project with no network gets a Docker that can
+  only run what it builds from scratch. Local network, tailnet and cloud metadata addresses
+  are refused, as for the chat.
+- Its images, containers, volumes and build cache on a disk of its own, kept while the chat
+  lives: a stopped VM starts again with everything there.
+
+Not yet: ports the containers publish aren't forwarded to the chat's shell (reach a service
+with `docker exec`, or from another container); there's no shared image cache between chats
+(each pulls its own); and no Docker for agents on machines without KVM.
+
+## What runs, and stopping it
+
+A chat's Docker is a **chat resource**. It shows in the chat (state, memory, CPUs, disk, and
+when it stops on its own), in **Project settings → Docker & devices** for the project, and in
+the machine's **Resources** tab, each list with its totals and **Stop all**.
+
+| What happens | Its VM | Its disk |
+|---|---|---|
+| The agent's first `docker` command | starts (or is built and starts: `preparing`) | made |
+| 10 minutes without a Docker command, no container running | stops | kept |
+| **Stop** (the chat's panel, a list's **Stop all**) | stops; the agent is told with its next tool result | kept |
+| **Free disk** (once stopped) | n/a | freed |
+| The chat stops (idle, or **Stop**), or is archived | stops | kept |
+| The chat's container is made again (a new image or runner) | keeps running | kept |
+| The chat is marked done, deleted, or moves to another machine | stops | freed |
+| The project is deleted, or the machine removed | stops | freed |
+| It runs out of memory or crashes | `failed`, with why; the next command starts it again | kept |
+
+The machine also frees, every 10 minutes, the disks of chats that are gone.
+
+## Sizes
+
+Each VM may use **12 GB of memory and 6 CPUs**, or three quarters of a smaller machine's
+memory (never under 4 GB). That is a limit, not a reservation: an idle VM holds about
+650 MB, and memory the containers give back is returned to the machine. Its disk grows with
+what it holds, up to 256 GB. The machine's VM image takes about 1 GB.
+
+Measured on an i5-12450H: the VM starts in 2 to 2.5 seconds and stops in about 1.3; a
+compose stack of three services came up in 44 seconds the first time (pulls) and 8 seconds
+after.
+
+## Set it up ahead
+
+The first `docker` command on a machine waits while the VM's image is built. To have that
+done before:
+
+- **Project settings → Docker & devices → Prepare now** builds it on the project's machines;
+- **Settings → Docker & devices → Set up** builds it on every machine that can run it, and
+  **New machines set it up** does so on each machine that joins.
+
+Progress shows per machine. **Remove** takes a machine's VM image away again (refused while a
+VM runs from it).
+
+## When it doesn't work
+
+| The agent sees | Why, and what to do |
+|---|---|
+| `Docker for agents can't run on this machine: no /dev/kvm …` | The machine has no hardware virtualisation. Run the project's chats elsewhere ([labels](add-machines.md)). |
+| `… qemu isn't installed` / `virtiofsd isn't installed` | Install the packages above, then **Check again**. |
+| `… Switchboard's user can't open /dev/kvm` | Add that user to the `kvm` group, then **Check again**. |
+| `docker: command not found` | The project has Docker for agents off, or the chat's container started before it was turned on: it gets Docker when its container next starts (after it has been idle for 30 minutes), or start a new chat. |
+| `Cannot connect to the Docker daemon` | The project's Docker for agents was turned off while the chat ran. |
+| The command waits, then `Docker is still being prepared …` | The machine builds the VM's image (a few minutes, once): run the command again. |
+
+A cause only you can fix also puts a notice in **Needs you**, once per machine, which goes
+away when it's fixed.
+
+<!-- source: internal/chatvm (manager.go, capability.go, image.go, launch_linux.go, units.go); internal/core/resources.go; internal/machine/resources.go -->
