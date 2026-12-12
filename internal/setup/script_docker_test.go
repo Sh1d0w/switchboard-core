@@ -1,6 +1,7 @@
 package setup_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -453,5 +454,87 @@ func TestScriptLiveRestoreKeepsMode(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(real); string(b) != merged {
 		t.Fatalf("daemon.json: %q", b)
+	}
+}
+
+// Containers that aren't Switchboard's (the user's own) hold back the move and an update that
+// would stop them, named, with how to go on; --move-docker-anyway goes ahead and says which
+// it stopped. A patch update with live-restore keeps them running: it goes ahead.
+func TestScriptDockerWaitsForOthers(t *testing.T) {
+	ce := []string{"docker-ce", "docker-ce-cli", "containerd.io", "docker-buildx-plugin", "docker-compose-plugin"}
+	others := "1 sb-searxng\n web\n db\n"
+	run := func(h *harness, anyway bool) string {
+		t.Helper()
+		ev, err := h.run(setup.Options{Mode: "server", Target: "me@box", Network: "local", MoveDocker: anyway}, nil)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, h.sb.Logs())
+		}
+		return stepTexts(ev)["docker"]
+	}
+
+	h := newHarness(t)
+	h.sb.InstallDocker(t)
+	debian(t, h, "docker.io")
+	h.sb.Switch(t, "docker-ps-all", others)
+	want := "skip Docker 29.1.0 is the distribution's (docker.io): the move to Docker CE restarts Docker, which would stop containers that aren't Switchboard's: web, db. Stop them and set up again, or set up again with --move-docker-anyway (it stops them); live-restore on"
+	if s := run(h, false); s != want {
+		t.Fatalf("move, others running:\n got %q\nwant %q", s, want)
+	}
+	if strings.Contains(h.sb.Log("apt"), "remove") || h.sb.Read("fake/get-docker.log") != "" || strings.Contains(h.sb.Log("systemctl"), "stop docker") {
+		t.Fatalf("changed Docker while others ran:\n%s", h.sb.Logs())
+	}
+	if s := run(h, true); s != "ok Moved to Docker CE 29.1.0 (from docker.io; images and volumes kept); stopped by the restart: web, db; live-restore on" {
+		t.Fatalf("move anyway: %q\n%s", s, h.sb.Logs())
+	}
+	if !strings.Contains(h.sb.Log("ssh"), "--move-docker-anyway") {
+		t.Fatalf("the flag didn't reach the script:\n%s", h.sb.Log("ssh"))
+	}
+
+	// only Switchboard's (labelled) running: the move goes ahead
+	h = newHarness(t)
+	h.sb.InstallDocker(t)
+	debian(t, h, "docker.io")
+	h.sb.Switch(t, "docker-ps-all", "1 sb-searxng\n")
+	if s := run(h, false); !strings.HasPrefix(s, "ok Moved to Docker CE") || strings.Contains(s, "stopped by") {
+		t.Fatalf("only Switchboard's: %q", s)
+	}
+
+	// a minor update waits for them; many are counted past the first 10
+	h = newHarness(t)
+	h.sb.InstallDocker(t)
+	debian(t, h, ce...)
+	h.sb.Switch(t, "apt-installed", "5:29.1.0-1~debian.13~trixie")
+	h.sb.Switch(t, "apt-candidate", "5:29.2.0-1~debian.13~trixie")
+	var many strings.Builder
+	for i := range 12 {
+		fmt.Fprintf(&many, " c%d\n", i)
+	}
+	h.sb.Switch(t, "docker-ps-all", many.String())
+	if s := run(h, false); !strings.HasPrefix(s, "skip Docker 29.1.0: the update to 29.2.0 restarts Docker, which would stop containers that aren't Switchboard's: c0, c1, c2, c3, c4, c5, c6, c7, c8, c9 and 2 more. Stop them") {
+		t.Fatalf("minor update, others running: %q", s)
+	}
+	if strings.Contains(h.sb.Log("apt"), "install") {
+		t.Fatalf("updated while others ran:\n%s", h.sb.Log("apt"))
+	}
+
+	// a patch update with live-restore on keeps them running: it goes ahead
+	h = newHarness(t)
+	h.sb.InstallDocker(t)
+	debian(t, h, ce...)
+	h.sb.Switch(t, "apt-installed", "5:29.1.0-1~debian.13~trixie")
+	h.sb.Switch(t, "apt-candidate", "5:29.1.3-1~debian.13~trixie")
+	h.sb.Switch(t, "docker-ps-all", " web\n")
+	if s := run(h, false); s != "ok Updated Docker CE to 29.1.0 (containers running on: live-restore); live-restore on" {
+		t.Fatalf("patch, others running: %q\n%s", s, h.sb.Logs())
+	}
+
+	// chats running still wait, flag or not
+	h = newHarness(t)
+	h.sb.InstallDocker(t)
+	debian(t, h, "docker.io")
+	h.sb.Switch(t, "docker-ps", "a1\n")
+	h.sb.Switch(t, "docker-ps-all", "1 sb-t1\n web\n")
+	if s := run(h, true); !strings.Contains(s, "1 chat is running: the move to Docker CE waits") {
+		t.Fatalf("chats and the flag: %q", s)
 	}
 }

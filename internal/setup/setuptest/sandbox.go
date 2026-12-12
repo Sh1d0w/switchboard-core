@@ -131,9 +131,11 @@ func (s *Sandbox) Switch(t testing.TB, name, content string) {
 // DockerFake is a docker whose `docker info` works.
 // DockerFake is a docker: its version is SB_FAKE/docker-version (default 29.1.0); live-restore
 // is on when the sandbox's daemon.json says so; SB_FAKE/swarm is its swarm state;
-// SB_FAKE/docker-ps the chats' containers running.
+// SB_FAKE/docker-ps the chats' containers running, SB_FAKE/docker-ps-all every running
+// container as "<its switchboard label> <name>" lines.
 const DockerFake = `#!/bin/sh
 printf '%s\n' "$*" >> "$SB_FAKE/docker.log"
+[ "$1 $2" = "ps --format" ] && { cat "$SB_FAKE/docker-ps-all" 2>/dev/null; exit 0; }
 case "$1 $3" in
   "info {{.LiveRestoreEnabled}}") grep -q '"live-restore": true' "$SB_TEST_ETC/docker/daemon.json" 2>/dev/null && echo true || echo false ;;
   "info {{.Swarm.LocalNodeState}}") cat "$SB_FAKE/swarm" 2>/dev/null || echo inactive ;;

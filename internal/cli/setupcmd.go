@@ -36,6 +36,8 @@ const setupUsage = `usage:
   swbctl setup machine <ssh-target> [--network tailscale|none] [--server URL]
                        [--name N | --token-stdin] [--plain-ok]
 answers:  --yes --sudo-stdin --token-stdin --sign-here --no-open
+docker:   --move-docker-anyway   move to (or update) Docker CE though containers that
+                                 aren't Switchboard's run (Docker's restart stops them)
 output:   --json [--schema 1] | --plain | --no-input | --no-color
 `
 
@@ -75,6 +77,7 @@ func runSetup(ctx context.Context, env *Env, args []string, hooks setupHooks) in
 	fs.BoolVar(&o.PlainOK, "plain-ok", false, "")
 	fs.BoolVar(&o.Yes, "yes", false, "")
 	fs.BoolVar(&o.SignHere, "sign-here", false, "")
+	fs.BoolVar(&o.MoveDocker, "move-docker-anyway", false, "")
 	fs.StringVar(&o.Binary, "binary", "", "")
 	fs.BoolVar(&jsonOut, "json", false, "")
 	fs.IntVar(&schema, "schema", core.SetupSchema, "")
@@ -378,15 +381,17 @@ func copyText(text string) error {
 // `swbctl docker-config update`, as root: the setup's Docker step on this computer (Docker
 // CE, kept up to date, live-restore on; what the machines' Docker notices give to copy).
 func dockerConfigEntry(ctx context.Context, env *Env, args []string) error {
-	pos, err := parse(flag.NewFlagSet("docker-config", flag.ContinueOnError), args)
+	fs := flag.NewFlagSet("docker-config", flag.ContinueOnError)
+	moveAnyway := fs.Bool("move-docker-anyway", false, "")
+	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) == 1 && pos[0] == "update" {
-		return dockerUpdate(ctx, env)
+		return dockerUpdate(ctx, env, *moveAnyway)
 	}
 	if len(pos) < 1 || len(pos) > 2 || pos[0] != "live-restore" {
-		return usagef("usage: swbctl docker-config live-restore [<daemon.json>] | swbctl docker-config update")
+		return usagef("usage: swbctl docker-config live-restore [<daemon.json>] | swbctl docker-config update [--move-docker-anyway]")
 	}
 	path := "/etc/docker/daemon.json"
 	if len(pos) == 2 {
@@ -408,7 +413,9 @@ func dockerConfigEntry(ctx context.Context, env *Env, args []string) error {
 }
 
 // dockerUpdate runs setup-host.sh's Docker step here, saying each step as it goes.
-func dockerUpdate(ctx context.Context, env *Env) error {
+// moveAnyway: the move or an update that restarts Docker goes ahead though containers that
+// aren't Switchboard's run.
+func dockerUpdate(ctx context.Context, env *Env, moveAnyway bool) error {
 	if os.Geteuid() != 0 {
 		return errors.New("run it as root: sudo swbctl docker-config update")
 	}
@@ -425,7 +432,11 @@ func dockerUpdate(ctx context.Context, env *Env) error {
 	if err := os.WriteFile(script, setup.Script, 0o700); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "sh", script, "docker")
+	sargs := []string{script, "docker"}
+	if moveAnyway {
+		sargs = append(sargs, "--move-docker-anyway")
+	}
+	cmd := exec.CommandContext(ctx, "sh", sargs...)
 	cmd.Env = append(os.Environ(), "SB_SWBCTL="+exe)
 	cmd.Stderr = env.Stderr
 	out, err := cmd.StdoutPipe()

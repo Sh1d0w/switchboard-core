@@ -279,8 +279,10 @@ The server (on its own computer)
   swbctl docker-config live-restore [<daemon.json>]   Docker's settings (default /etc/docker/daemon.json)
                                                        with live-restore on, on stdout, the rest kept
                                                        (how the setup turns it on)
-  swbctl docker-config update                          as root: the setup's Docker step on this computer
-                                                       (Docker CE, kept up to date, live-restore on)
+  swbctl docker-config update [--move-docker-anyway]   as root: the setup's Docker step on this computer
+                                                       (Docker CE, kept up to date, live-restore on;
+                                                       --move-docker-anyway: though containers that
+                                                       aren't Switchboard's run, which it stops)
 
 Releases and updates
   swbctl server update [--to VERSION|latest] [--from DIR | --binary FILE] [--json]
@@ -1415,8 +1417,14 @@ swbctl setup server <ssh-target> [--network tailscale|headscale|mesh|local] [--l
 swbctl setup server --here [--network local|tailscale|headscale|mesh]
 swbctl setup machine <ssh-target> [--network tailscale|none] [--server URL] [--name N | --token-stdin] [--plain-ok]
 answers:  --yes --sudo-stdin --token-stdin --sign-here --no-open
+docker:   --move-docker-anyway
 output:   --json [--schema 1] | --plain | --no-input | --no-color
 ```
+
+`--move-docker-anyway`: the move from a distribution's Docker to Docker CE, or a Docker CE
+update that restarts Docker without keeping containers, goes ahead though containers that
+aren't Switchboard's run on it (the restart stops them). Without it, the Docker step waits and
+names them. Chats running still make it wait.
 
 Sets Switchboard up: a server on this computer, a server on another computer over SSH, or a
 machine for your server. It replaces running `setup-host.sh` by hand (the script is still what

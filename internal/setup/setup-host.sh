@@ -27,6 +27,14 @@
 # It exits 10 when it needs the sudo password (and has none), 1 on failure.
 set -eu
 
+# --move-docker-anyway (anywhere among the arguments): the move to Docker CE, or an update
+# that restarts Docker, goes ahead though containers that aren't Switchboard's run (Docker's
+# restart stops them)
+MOVE_ANYWAY=""
+for a in "$@"; do
+  shift
+  if [ "$a" = --move-docker-anyway ]; then MOVE_ANYWAY=1; else set -- "$@" "$a"; fi
+done
 MODE="${1:-}"
 NET="${2:-tailscale}" NETARG="${3:-}" NETCIDR="${4:-}"
 HERE="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
@@ -267,6 +275,15 @@ installed_of() {
 # "1 chat is" / "N chats are"
 chats_running() { dk ps -q --filter label=switchboard.thread 2>/dev/null | grep -c . || true; }
 chats_are() { if [ "$1" = 1 ]; then echo "1 chat is"; else echo "$1 chats are"; fi; }
+# others_running: the names of the running containers that aren't Switchboard's (no
+# switchboard=1 label: the user's own, which Docker's restart would stop), comma-separated,
+# the first 10 and how many more ("" when none)
+others_running() {
+  dk ps --format '{{.Label "switchboard"}} {{.Names}}' 2>/dev/null | awk '$1 != "1" {n++; if (n <= 10) l = l (l == "" ? "" : ", ") $NF} END {if (n > 10) l = l " and " (n - 10) " more"; print l}'
+}
+# held_for TEXT: the step's words when containers that aren't Switchboard's (O) hold a restart
+# of Docker back
+held_for() { WAITS=1 DOCKER_TEXT="$1 restarts Docker, which would stop containers that aren't Switchboard's: $O. Stop them and set up again, or set up again with --move-docker-anyway (it stops them)"; }
 docker_version() { dk version --format '{{.Server.Version}}' 2>/dev/null || dk --version 2>/dev/null | sed -n 's/^Docker version \([^,]*\).*/\1/p'; }
 # ce_missing: the packages of CE_PKGS not installed (a plugin an older install lacks)
 ce_missing() {
@@ -357,9 +374,11 @@ case "$SRC" in
     as_root systemctl enable --now docker >/dev/null 2>&1 || true
     CHANGED=1 DOCKER_TEXT="Installed Docker $(docker_version)" ;;
   "distro "*)
-    N="$(chats_running)"
+    N="$(chats_running)" O="$(others_running)"
     if [ "$N" -gt 0 ]; then
       WAITS=1 DOCKER_TEXT="Docker $(docker_version) is the distribution's (${SRC#distro }): $(chats_are "$N") running: the move to Docker CE waits until they stop (Set up again then)"
+    elif [ -n "$O" ] && [ -z "$MOVE_ANYWAY" ]; then
+      held_for "Docker $(docker_version) is the distribution's (${SRC#distro }): the move to Docker CE"
     else
       RM="$(installed_of "$DISTRO_PKGS")"
       RM="${RM% }"
@@ -376,23 +395,31 @@ case "$SRC" in
       run_docker || { distro_back "$RM"; fail docker "Docker's installer failed: $(tail -1 "$TMP/get-docker.log" | cut -c1-200). $BACK"; }
       docker_restart
       CHANGED=1 DOCKER_TEXT="Moved to Docker CE $(docker_version) (from ${SRC#distro }; images and volumes kept)"
+      [ -z "$O" ] || DOCKER_TEXT="$DOCKER_TEXT; stopped by the restart: $O"
     fi ;;
   ce)
     NEW="$(ce_update)" CE_MISSING="$(ce_missing)"
     if [ -n "$NEW" ]; then
-      N="$(chats_running)" V="$(docker_version)"
+      N="$(chats_running)" V="$(docker_version)" O="$(others_running)"
       # a patch release (29.10.0 → 29.10.2), containerd.io on its release line, with
       # live-restore on, keeps the chats running through it (measured: the same process, its
       # ports, exec and logs; Docker supports live-restore across patch releases only), so it
       # doesn't wait for them
-      if [ "$N" -gt 0 ] && [ "${V%.*}" = "${NEW%.*}" ] && [ "$(dk info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)" = true ] && ctd_same_line; then
+      KEEPS="" # (the restart keeps containers running)
+      if { [ "$N" -gt 0 ] || [ -n "$O" ]; } && [ "${V%.*}" = "${NEW%.*}" ] && [ "$(dk info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)" = true ] && ctd_same_line; then KEEPS=1; fi
+      if [ -n "$KEEPS" ]; then
         # shellcheck disable=SC2086 # (package names)
         if ce_install $CE_PKGS >"$TMP/ce.log" 2>&1; then
           docker_restart
-          CHANGED=1 DOCKER_TEXT="Updated Docker CE to $(docker_version) ($(chats_are "$N") running on: live-restore)"
+          if [ "$N" -gt 0 ]; then CHANGED=1 DOCKER_TEXT="Updated Docker CE to $(docker_version) ($(chats_are "$N") running on: live-restore)"
+          else CHANGED=1 DOCKER_TEXT="Updated Docker CE to $(docker_version) (containers running on: live-restore)"; fi
         else ce_failed "$TMP/ce.log" "$NEW"; fi
       elif [ "$N" -gt 0 ]; then
         WAITS=1 DOCKER_TEXT="Docker $(docker_version): $(chats_are "$N") running: the update to $NEW waits until they stop (Set up again then)"
+        # shellcheck disable=SC2086 # (package names)
+        [ -z "$CE_MISSING" ] || { ce_install $CE_MISSING >/dev/null 2>&1 && DOCKER_TEXT="$DOCKER_TEXT; added$CE_MISSING"; }
+      elif [ -n "$O" ] && [ -z "$MOVE_ANYWAY" ]; then
+        held_for "Docker $V: the update to $NEW"
         # shellcheck disable=SC2086 # (package names)
         [ -z "$CE_MISSING" ] || { ce_install $CE_MISSING >/dev/null 2>&1 && DOCKER_TEXT="$DOCKER_TEXT; added$CE_MISSING"; }
       else

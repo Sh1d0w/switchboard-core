@@ -75,9 +75,13 @@ date.
 - **An update that can't be installed** (a held `docker-ce`, apt locked by another run) doesn't
   fail the setup while Docker still answers: the step says "the update to N couldn't be
   installed (…); Docker was left as it is".
-- Only chats make it wait. **Other containers on that Docker** (your own) go through the
-  restart like any Docker update: without live-restore they stop, and those with a restart
-  policy come back.
+- **Other containers on that Docker** (your own, not Switchboard's) hold the move, and an
+  update that would stop them, back too: the step names them (the first 10) and says how to
+  go on: stop them and **Set up again**, or run the setup again with `--move-docker-anyway`
+  (`swbctl setup … --move-docker-anyway`, or `sudo swbctl docker-config update
+  --move-docker-anyway`), which goes ahead and stops them (those with a restart policy come
+  back). A patch update with live-restore on keeps them running, so it doesn't wait for them.
+  Chats still make it wait, flag or not.
 - A Docker from a snap, Docker Desktop, a static install, or an rpm distribution without
   `dnf` is left as it is.
 
@@ -93,7 +97,7 @@ Docker 23 on) refuses the file with the setting added. The file keeps its owner 
 (one kept private stays private), and a link to it is followed, not replaced.
 
 To run only this step on a computer, as root: `sudo swbctl docker-config update` (the same
-waits and reasons; nothing else is changed).
+waits and reasons, `--move-docker-anyway` as above; nothing else is changed).
 
 **Settings → Machines** shows each machine's Docker version and where it came from, and says
 when something is to be done, with that command to copy: "Docker 26.1.5 is the distribution's (docker.io), older than

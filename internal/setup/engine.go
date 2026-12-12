@@ -41,6 +41,7 @@ type Options struct {
 	PlainOK     bool   // machine: the server allows plain http to its mesh address
 	Yes         bool   // accept the summary and the safe defaults
 	SignHere    bool   // Tailnet Lock: sign from this computer when it can
+	MoveDocker  bool   // --move-docker-anyway: move or update Docker though containers not Switchboard's run (they stop)
 	Binary      string // --binary PATH: the swbctl to install, for another CPU
 	Version     string // this swbctl's version (core.Build)
 	JSON        bool   // the --json protocol: secrets come as NDJSON lines, never --*-stdin
@@ -564,6 +565,9 @@ func CommandLine(o Options) string {
 	if o.SignHere {
 		parts = append(parts, "--sign-here")
 	}
+	if o.MoveDocker {
+		parts = append(parts, "--move-docker-anyway")
+	}
 	// (secrets given on stdin: the same flags, so it reads them again; asked for, asked again)
 	if o.SudoStdin && !o.JSON {
 		parts = append(parts, "--sudo-stdin")
@@ -871,6 +875,9 @@ func (e *Engine) runOnce(ctx context.Context, tr Transport) (int, string, error)
 	in := e.stdin()
 	defer ui.Zero(in)
 	args := append([]string{e.opts.Mode}, e.netArgs...)
+	if e.opts.MoveDocker {
+		args = append(args, "--move-docker-anyway")
+	}
 	go func() {
 		defer ui.Recover()
 		c, s, err := tr.Run(ctx, args, in, lines)
