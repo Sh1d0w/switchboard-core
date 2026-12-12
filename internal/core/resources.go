@@ -151,7 +151,7 @@ func (e *Engine) sweepVMs(ctx context.Context) {
 }
 
 func toCapability(c chatvm.Capability) Capability {
-	return Capability{Docker: &DockerCapability{Tier: c.Tier, Reason: c.Reason, Fix: c.Fix}}
+	return Capability{Docker: &DockerCapability{Tier: c.Tier, Reason: c.Reason, Fix: c.Fix, Docs: c.Docs, Command: c.Command}}
 }
 
 // vmResource is a VM's status as a resource of the chat on machineID.

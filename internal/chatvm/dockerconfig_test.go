@@ -61,3 +61,17 @@ func TestDockerConfigMerge(t *testing.T) {
 		t.Fatalf("broken file changed: %s", b)
 	}
 }
+
+// A cause the user can fix comes with the docs and, where a root command fixes it, the command.
+func TestCapabilityHelp(t *testing.T) {
+	c := chatvm.WithHelpForTests(chatvm.Capability{Tier: chatvm.TierNone, Reason: "qemu isn't installed", Fix: "packages"})
+	if !strings.HasPrefix(c.Docs, chatvm.DocsURL+"#") || !strings.Contains(c.Command, "machine setup --kvm") || !strings.HasPrefix(c.Command, "sudo ") {
+		t.Fatalf("%+v", c)
+	}
+	if c := chatvm.WithHelpForTests(chatvm.Capability{Tier: chatvm.TierNone, Reason: "no /dev/kvm"}); c.Docs == "" || c.Command != "" {
+		t.Fatalf("no kvm: %+v", c)
+	}
+	if c := chatvm.WithHelpForTests(chatvm.Capability{Tier: chatvm.TierVM}); c.Docs != "" || c.Command != "" {
+		t.Fatalf("vm: %+v", c)
+	}
+}

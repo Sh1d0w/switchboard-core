@@ -25,6 +25,21 @@ const (
 // Capability is what the probe found.
 type Capability struct {
 	Tier, Reason, Fix string
+	// Docs is the how-to page's part about the cause; Command the root command that fixes it
+	// (Fix "kvm" or "packages"), to copy
+	Docs, Command string
+}
+
+// withHelp adds the docs and, where a command fixes it, the command.
+func withHelp(c Capability) Capability {
+	if c.Tier == TierVM {
+		return c
+	}
+	c.Docs = DocsURL + "#machines-that-cant-run-it"
+	if c.Fix == "kvm" || c.Fix == "packages" {
+		c.Command = SetupCommand()
+	}
+	return c
 }
 
 // Probe for tests.
@@ -57,6 +72,10 @@ func Probe(chatUser string) Capability {
 	if probeHook != nil {
 		return probeHook()
 	}
+	return withHelp(probe(chatUser))
+}
+
+func probe(chatUser string) Capability {
 	if runtime.GOARCH != "amd64" {
 		return Capability{Tier: TierNone, Reason: "Docker for agents needs an x86-64 machine for now"}
 	}

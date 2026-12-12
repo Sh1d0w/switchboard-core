@@ -5,13 +5,16 @@ import (
 	"flag"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 
+	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"github.com/Sh1d0w/switchboard-core/internal/daemon"
 )
 
 const machineUsage = "usage: swbctl machine add <name> [--label L]... [--capacity N] | list | drain <id> | resume <id> | rm <id> [--now]\n" +
-	"       swbctl machine serve [-data DIR] [-run DIR] | check | uninstall [-data DIR] [-run DIR]   (this computer as one of a server's machines)"
+	"       swbctl machine serve [-data DIR] [-run DIR] | check | uninstall [-data DIR] [-run DIR]   (this computer as one of a server's machines)\n" +
+	"       sudo swbctl machine setup --kvm [--user U]   (what Docker for agents needs here)"
 
 // machineEntry is `swbctl machine …`: the pool through the API (add, list, drain, resume, rm),
 // and this computer as a machine (serve, check, uninstall: internal/daemon). The two sets of
@@ -25,6 +28,8 @@ func machineEntry(_ context.Context, _ *Env, args []string) error {
 			return daemon.MachineCheck(args[1:])
 		case "uninstall":
 			return daemon.MachineUninstall(args[1:])
+		case "setup":
+			return machineSetup(args[1:])
 		}
 	}
 	return machineCmd(args)
@@ -133,4 +138,21 @@ func machineCmd(args []string) error {
 		return nil
 	}
 	return usagef("%s", machineUsage)
+}
+
+// machineSetup is `swbctl machine setup --kvm [--user U]` (as root): what Docker for agents
+// needs on this computer (chatvm.SetupKVM). The apps show it, with this swbctl's path, as the
+// fix of a machine that can't run it yet.
+func machineSetup(args []string) error {
+	fs := flag.NewFlagSet("machine setup", flag.ContinueOnError)
+	kvm := fs.Bool("kvm", false, "")
+	who := fs.String("user", "", "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if !*kvm || len(pos) != 0 {
+		return usagef("usage: sudo swbctl machine setup --kvm [--user U]")
+	}
+	return chatvm.SetupKVM(os.Stdout, *who)
 }

@@ -200,7 +200,9 @@ swbctl machine serve [-data DIR] [-run DIR]         the machine service (SB_SERV
                                                        from the environment; exit 3: removed from the pool)
 swbctl machine check                                can this computer reach SB_SERVER as the service would
 swbctl machine uninstall [-data DIR] [-run DIR]     remove what Switchboard put here as a machine
-                                                       (for a machine whose server is gone)`, machineEntry},
+                                                       (for a machine whose server is gone)
+sudo swbctl machine setup --kvm [--user U]          what Docker for agents needs here: QEMU, virtiofsd,
+                                                       the vsock module, U in the kvm group`, machineEntry},
 
 		{"serve", "The server (on its own computer)", `swbctl serve [-addr 127.0.0.1:7777] [-public-url URL]... [-listen-iface IF]... [-allow-cidr CIDR]...
                [-allow-tap] [-network KIND] [-data DIR] [-run DIR] [-repo DIR] [-idle-stop 30m]

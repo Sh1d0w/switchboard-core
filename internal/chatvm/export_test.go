@@ -15,3 +15,4 @@ func PretendRootForTests() func() {
 	runningAsRoot = func() bool { return true }
 	return func() { runningAsRoot = prev }
 }
+func WithHelpForTests(c Capability) Capability { return withHelp(c) }

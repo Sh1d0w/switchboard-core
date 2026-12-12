@@ -126,6 +126,10 @@ type DockerCapability struct {
 	Tier   string `json:"tier"`
 	Reason string `json:"reason,omitempty"`
 	Fix    string `json:"fix,omitempty"`
+	// Docs: the how-to page about the cause (How to fix); Command: the root command that
+	// fixes it on that computer, to copy (fix kvm or packages)
+	Docs    string `json:"docs,omitempty"`
+	Command string `json:"command,omitempty"`
 }
 
 // ResourceReport is a machine's whole report: its resources, shared items and capability.
