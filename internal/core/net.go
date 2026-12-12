@@ -286,6 +286,14 @@ func (x *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host := r.URL.Hostname()
+	// A client that ends its sending side once its request is out (busybox wget does, for
+	// an https URL through a proxy) still waits for the answer: the server's reading that
+	// end mustn't cancel the request. The answer's writing stops when the client is gone.
+	// (A context of its own that can end: without one, the reverse proxy would cancel on
+	// the connection's close notice instead, which that end also sets off.)
+	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	defer cancel()
+	r = r.WithContext(ctx)
 	rp := &httputil.ReverseProxy{
 		Rewrite:   func(pr *httputil.ProxyRequest) { pr.Out.URL = r.URL; pr.Out.Host = r.URL.Host },
 		Transport: x.tr,
