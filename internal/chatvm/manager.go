@@ -465,6 +465,33 @@ func (m *Manager) accept(v *vm, ln net.Listener) {
 	}
 }
 
+// maxOwnRequest bounds a request to Switchboard's own calls on a chat's socket.
+const maxOwnRequest = 64 << 10
+
+// headLimit reads at most left bytes until lifted, then without limit.
+type headLimit struct {
+	r      io.Reader
+	left   int64
+	lifted bool
+}
+
+func (h *headLimit) lift() { h.lifted = true }
+
+func (h *headLimit) Read(b []byte) (int, error) {
+	if h.lifted {
+		return h.r.Read(b)
+	}
+	if h.left <= 0 {
+		return 0, errors.New("request too long")
+	}
+	if int64(len(b)) > h.left {
+		b = b[:h.left]
+	}
+	n, err := h.r.Read(b)
+	h.left -= int64(n)
+	return n, err
+}
+
 // httpError answers a Docker client with Docker's error shape, which it prints as it is.
 func httpError(c net.Conn, code int, msg string) {
 	b, _ := json.Marshal(map[string]string{"message": msg})
@@ -507,8 +534,9 @@ func (m *Manager) livePorts(v *vm) []uint16 {
 	return ports
 }
 
-func (m *Manager) servePorts(v *vm, c net.Conn, br *bufio.Reader) {
+func (m *Manager) servePorts(v *vm, c net.Conn, br *bufio.Reader, head *headLimit) {
 	req, err := http.ReadRequest(br)
+	head.lift()
 	_ = c.SetReadDeadline(time.Time{})
 	if err != nil {
 		return
@@ -542,8 +570,9 @@ func (m *Manager) servePorts(v *vm, c net.Conn, br *bufio.Reader) {
 
 // servePort connects the chat to a port the VM's containers publish (only those, and only
 // while the VM runs: a connection doesn't start it). It counts as use while it lasts.
-func (m *Manager) servePort(v *vm, c net.Conn, br *bufio.Reader) {
+func (m *Manager) servePort(v *vm, c net.Conn, br *bufio.Reader, head *headLimit) {
 	req, err := http.ReadRequest(br)
+	head.lift()
 	_ = c.SetReadDeadline(time.Time{})
 	if err != nil {
 		return
@@ -572,7 +601,10 @@ func (m *Manager) servePort(v *vm, c net.Conn, br *bufio.Reader) {
 
 func (m *Manager) serveConn(v *vm, c net.Conn) {
 	defer c.Close()
-	br := bufio.NewReaderSize(c, 4096)
+	// (Switchboard's own calls are read here, by this process: their request is bounded. The
+	// chat writes it, and a request's lines have no limit of their own.)
+	head := &headLimit{r: c, left: maxOwnRequest}
+	br := bufio.NewReaderSize(head, 4096)
 	_ = c.SetReadDeadline(time.Now().Add(time.Minute))
 	first, err := br.Peek(len("GET " + prepPath))
 	if err != nil {
@@ -580,15 +612,16 @@ func (m *Manager) serveConn(v *vm, c net.Conn) {
 	}
 	switch {
 	case string(first) == "GET "+prepPath:
-		m.servePrepare(v, c, br) // (its request read under the deadline above)
+		m.servePrepare(v, c, br, head) // (its request read under the deadline above)
 		return
 	case strings.HasPrefix(string(first), "GET "+portsPath):
-		m.servePorts(v, c, br)
+		m.servePorts(v, c, br, head)
 		return
 	case strings.HasPrefix("CONNECT "+portPath, string(first)): // (the peek is shorter than the path)
-		m.servePort(v, c, br)
+		m.servePort(v, c, br, head)
 		return
 	}
+	head.lift() // (Docker's own stream from here: relayed, never held)
 	_ = c.SetReadDeadline(time.Time{})
 	m.use(v, +1)
 	defer m.use(v, -1)
@@ -613,8 +646,9 @@ func (m *Manager) serveConn(v *vm, c net.Conn) {
 
 // servePrepare answers the shims' first call: the steps as they happen, then "ready" or
 // "failed: <why>" (or, after prepareWait, "waiting").
-func (m *Manager) servePrepare(v *vm, c net.Conn, br *bufio.Reader) {
+func (m *Manager) servePrepare(v *vm, c net.Conn, br *bufio.Reader, head *headLimit) {
 	_, err := http.ReadRequest(br)
+	head.lift()
 	_ = c.SetReadDeadline(time.Time{})
 	if err != nil {
 		return

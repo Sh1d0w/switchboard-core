@@ -111,6 +111,8 @@ the machine's **Resources** tab, each list with its totals and **Stop all**.
 | **Free disk** (once stopped) | n/a | freed |
 | The chat stops (idle, or **Stop**), or is archived | stops | kept |
 | The chat's container is made again (a new image or runner) | keeps running | kept |
+| The chat's container exits by itself (a crash, out of memory) | stops | kept |
+| No chat serves it for 10 minutes (its container never came back; a VM a restart left whose chat doesn't run any more) | stops, even with containers running | kept |
 | The chat is marked done, deleted, or moves to another machine | stops | freed |
 | The project is deleted, or the machine removed | stops | freed |
 | It runs out of memory or crashes | `failed`, with why; the next command starts it again | kept |

@@ -158,3 +158,34 @@ func TestTickParallel(t *testing.T) {
 	}
 	t.Fatal("a slow guest held the others back")
 }
+
+// A request to Switchboard's own calls on a chat's socket is read by the server itself: one
+// that goes on without end is given up (it was read into memory whole, however long).
+func TestOwnRequestBounded(t *testing.T) {
+	r := newRig(t, time.Hour)
+	sock := r.attach(t, "t1")
+	for _, first := range []string{"GET /_switchboard/ports?known=", "GET /_switchboard/prepare HTTP/1.1\r\nX-Long: ", "CONNECT /_switchboard/port/80 HTTP/1.1\r\nX-Long: "} {
+		c, err := net.Dial("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+		_, _ = io.WriteString(c, first)
+		chunk := []byte(strings.Repeat("1", 32<<10))
+		sent, werr := 0, error(nil)
+		for sent < 8<<20 && werr == nil {
+			var n int
+			n, werr = c.Write(chunk)
+			sent += n
+		}
+		c.Close()
+		if werr == nil {
+			t.Fatalf("%q: took %d bytes of one request", first, sent)
+		}
+	}
+	// (and a call of the usual size still answers)
+	_, resp, _ := raw(t, sock, "GET /_switchboard/ports?known=1,2,3 HTTP/1.1\r\nHost: sb\r\n\r\n")
+	if resp.StatusCode != 200 {
+		t.Fatal(resp.Status)
+	}
+}

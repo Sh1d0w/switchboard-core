@@ -1699,7 +1699,7 @@ A **chat resource** is something heavy a chat holds on its machine beside its co
 | `memory` | object, optional | `{used, limit}` on its machine (`used` 0 when stopped) |
 | `cpus` | int, optional | CPUs it may use |
 | `disk` | object | `{own, shared, shared_id?}`: `own` is what freeing it frees; `shared` what it builds on (`shared_id`, a shared item), counted once in totals |
-| `stops` | object, optional | When it stops on its own: `{rule, after_s, at?, text}`; `rule` `idle` (after `after_s` seconds without a Docker call and no container running) or `chat`; `at` the time it would stop (absent while a container runs); `text` the line to show |
+| `stops` | object, optional | When it stops on its own: `{rule, after_s, at?, text}`; `rule` `idle` (after `after_s` seconds without a Docker call and no container running) or `chat`; `at` the time it would stop (absent while a container runs in a VM its chat serves; a VM no chat serves any more stops at `at` whatever runs in it, `by` `chat`); `text` the line to show |
 | `detail` | object, optional | `docker`: `{tier, containers, ports}` (`tier` `vm`; containers running; ports they publish) |
 | `stale` | bool, optional | Its machine hasn't reported for 3 minutes: the rest is the last known state (show it dimmed, no actions) |
 | `now` | int | The server's clock when it was read: keep the offset and tick uptimes and the stop timer with your own clock |
