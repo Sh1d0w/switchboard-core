@@ -81,7 +81,7 @@ func (m *Manager) Capability() Capability {
 
 // Recheck probes now.
 func (m *Manager) Recheck() Capability {
-	c := Probe(m.cfg.User)
+	c := Probe(m.cfg.User, m.cfg.LibPath)
 	m.mu.Lock()
 	m.cap, m.capAt = c, time.Now()
 	m.mu.Unlock()
@@ -90,7 +90,7 @@ func (m *Manager) Recheck() Capability {
 
 // Probe checks this machine for Android devices: an x86-64 Linux, the KVM device (usable by
 // this process when it isn't root), systemd, and the emulator's host libraries.
-func Probe(unitUser string) Capability {
+func Probe(unitUser, libPath string) Capability {
 	if probeHook != nil {
 		return probeHook()
 	}
@@ -111,15 +111,18 @@ func Probe(unitUser string) Capability {
 			return Capability{Tier: TierNone, Reason: "the chats' user " + unitUser + " is missing"}
 		}
 	}
-	if missing := missingPackages(); len(missing) > 0 {
+	if missing := missingPackages(libPath); len(missing) > 0 {
 		return Capability{Tier: TierNone, Reason: "the Android emulator needs " + strings.Join(missing, ", "), Fix: "packages", Packages: missing}
 	}
 	return Capability{Tier: TierDevice}
 }
 
 // missingPackages are the host packages whose libraries no library folder holds.
-func missingPackages() []string {
+func missingPackages(libPath string) []string {
 	dirs := []string{"/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/lib64", "/usr/lib", "/usr/local/lib"}
+	if libPath != "" {
+		dirs = append(dirs, libPath)
+	}
 	var out []string
 	for _, p := range HostPackages {
 		found := false
@@ -688,6 +691,9 @@ func (m *Manager) ownDevice(dir string) error {
 // readable by the unit (it holds paths only).
 func (m *Manager) unitFor(spec *LaunchSpec, name, dev, netDir string, im SystemImage) (UnitSpec, error) {
 	us := UnitSpec{MemoryMax: int64(unitMemMB) << 20, CPUQuotaPct: 100 * guestCPUs}
+	if m.cfg.LibPath != "" {
+		spec.LibPath = m.cfg.LibPath + ":" + filepath.Join(m.cfg.LibPath, "pulseaudio")
+	}
 	prog := m.cfg.Program
 	spec.IdleS, spec.AgentS = int(m.cfg.IdleAfter.Seconds()), int(agentGone.Seconds())
 	if spec.Mode == "base" {

@@ -45,9 +45,12 @@ const (
 	tickEvery    = 15 * time.Second
 	stopWait     = 45 * time.Second
 	maxSockConns = 64
-	// MemoryMax: the guest's 3 GB and the emulator's own (spike S6: anon up to about 5.8 GB
-	// under a test loop; 5 GB was OOM-killed)
-	unitMemMB = 7 << 10
+	// MemoryMax: the guest's 3 GB and the emulator's own. Spike S6: 4.25 GB after boot,
+	// growing about 30 to 40 MB a minute under a heavy test loop (the emulator's renderer;
+	// 7.0 GB after 48 min); 5 GB was killed after 3 min. The idle rule ends most sessions
+	// long before 8 GB; past it the device fails with the reason and the agent starts it again
+	// (its apps and data kept).
+	unitMemMB = 8 << 10
 )
 
 // Config is a Manager's.
@@ -69,6 +72,9 @@ type Config struct {
 	Shared  func()
 	// Note is a line for a chat's transcript (resource_note).
 	Note func(thread, text string)
+	// LibPath: a folder of the emulator's host libraries besides the system's (its
+	// x86_64-linux-gnu layout; "": the system's only). The units must be able to read it.
+	LibPath string
 }
 
 // Status is one chat's device as the resource lists show it.
