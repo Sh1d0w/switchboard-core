@@ -100,7 +100,7 @@ chat; a Done that keeps a workspace tells the coordinator too).
 **Mark done** says a job is finished. The chat and its finished agents are archived and
 their disk is freed **at once**.
 
-- **In the app:** an agent's chat has a **Mark done** button in its header, and agent cards
+- **In the app:** an agent's chat has a **Mark done** row in its header's **•••** menu, and agent cards
   in the coordinator's chat have one on hover.
 - **Agents:** `switchboard_mark_done` marks the agent itself (agents only, as their last act)
   or one of its own agents. Agents are told to do this **only after you confirm** the job is

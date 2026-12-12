@@ -128,8 +128,8 @@ API: `PATCH /api/v1/models/{id}` with `price_in`, `price_cached`, `price_out` an
 
 ## Switch a chat's model
 
-Click the model chip in the chat header (or press **Ctrl+K**, or open the header's **•••**
-menu → **Model & effort…**) and pick another model. The chip shows the model and, for a
+Click the model chip in the chat header (on the desktop, or press **Ctrl+K**, or open the header's
+**•••** menu → **Model & effort…**) and pick another model. The chip shows the model and, for a
 model with effort levels, the level in effect; the picker sets both (see
 [Reasoning effort](agent-model.md#reasoning-effort)).
 
@@ -150,9 +150,10 @@ main chat (where a mention means "run that work on this model"; see
 ### Reasoning effort
 
 For a model that takes effort levels (`caps.efforts`: Anthropic's model list and OpenRouter's
-catalog say which; a self-hosted model that reasons takes low, medium and high), an **effort
-chip** sits beside the model chip: five bars and the level in effect. Click it for **Default**
-and the levels, low to high (the model picker has the same row, to switch both at once). It applies from the chat's next model request and re-reads
+catalog say which; a self-hosted model that reasons takes low, medium and high), the effort sits in
+the model chip itself: five bars and the level in effect after the model's name. Click the chip for **Default**
+and the levels, low to high (the model picker has the same row, to switch both at once; Android also keeps
+an effort chip beside the composer's model chip). It applies from the chat's next model request and re-reads
 the conversation once. Switching to a model that doesn't take the chat's effort clears it.
 **Project settings → Default effort** sets one for chats that have none, used only with models
 that take that level. Switchboard's gateway adds it to each request (Anthropic:

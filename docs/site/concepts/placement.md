@@ -106,9 +106,9 @@ Six chats started together on equal machines split evenly.
 Every placement records its reason: the strongest few factors that set the winner apart.
 For example, "best of 3 machines: CPU 12% busy, its image is already there, 1 of 4 chats".
 
-- **Desktop:** open the chat header's **•••** menu and hover over **on `<machine>`** under
-  **Where it runs** (it reads **on the server** when the chat runs on the server and there
-  was a choice). A yellow warning icon appears there when the chat had to start on a
+- **Desktop and Android:** open the chat header's **•••** menu (Android: **•••** sheet) and look at
+  **on `<machine>`** under **Where it runs** (it reads **on the server** when the chat runs on the server and there
+  was a choice; hover it on the desktop, tap it on Android, for why it started there). A yellow warning icon appears there when the chat had to start on a
   machine short of disk or memory, and the chat shows a line with the warning.
 - **API:** `GET /api/v1/threads/{id}` returns `placement` (`machine`, `reason`, `warning`).
   Each placement is also a `placed` event on the chat, with every candidate's scores.

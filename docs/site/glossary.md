@@ -54,7 +54,7 @@ tags: [reference, glossary]
   request(s), Artifacts, Memory, Skills and Tools (the project's connected tools), each with
   its state. On the desktop a pill opens its view large over the window (not in a side panel);
   Tools lists the connected tools under itself. Narrow, beside the plan's pill, the project's
-  pills leave it for the header's **•••** menu.
+  pills leave it for the header's **•••** menu (desktop).
 
 - **Overview panel**: The static column at the right of a project's coordinator chat: what
   needs you, its agents, their open pull requests and the project's latest artifacts. Only the

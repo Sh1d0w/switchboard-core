@@ -54,8 +54,8 @@ What happens to a timer:
   (or its project is): its timers are removed and never fire. A timer never brings a
   finished chat back.
 - **You cancel it:** the chat header shows a timers chip (desktop and Android) with the next
-  one's time; cancel any of them there. When the desktop's header is narrow the chip leaves
-  it, and the header's **•••** menu has a **Timers** row (with how many) that opens the same
+  one's time; cancel any of them there. When the header is narrow the chip leaves
+  it, and the header's **•••** menu (Android: **•••** sheet) has a **Timers** row (with how many) that opens the same
   list. The agent hears of it with its next turn, or at once
   when that was the last timer it waited on, so it decides what's next instead of sitting
   idle.

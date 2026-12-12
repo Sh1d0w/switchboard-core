@@ -13,7 +13,7 @@ works, see [Done, archive, retention and deletion](../concepts/done-archive-rete
 
 ## Free a finished agent's disk now
 
-Open the agent and press **Mark done** in its header (or hover its card in the coordinator's
+Open the agent and press **Mark done** in its header's **•••** menu (or hover its card in the coordinator's
 chat). Its container, workspace and home go at once; its transcript, artifacts and branch
 stay.
 
