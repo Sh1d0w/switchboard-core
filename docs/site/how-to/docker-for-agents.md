@@ -56,7 +56,11 @@ drop it at their next turn. On again: each chat gets it when its container next 
   containers' traffic go through the chat's own egress proxy, under the project's
   [network policy](secrets-and-network.md). A project with no network gets a Docker that can
   only run what it builds from scratch. Local network, tailnet and cloud metadata addresses
-  are refused, as for the chat.
+  are refused, as for the chat. The containers' proxy settings (`HTTP_PROXY` and the rest,
+  which Docker sets in each container) still let them reach each other: a request through
+  the proxy for a compose service's name, or a container's address, on a network the asking
+  container is on, stays in the VM. Tools that ignore the proxy settings reach each other
+  directly, as on any Docker network.
 - Its images, containers, volumes and build cache on a disk of its own, kept while the chat
   lives: a stopped VM starts again with everything there.
 

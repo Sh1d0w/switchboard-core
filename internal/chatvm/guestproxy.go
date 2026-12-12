@@ -66,24 +66,26 @@ func srcNetworks(cs []guestContainer, src net.IP) map[string]bool {
 }
 
 // localAddr is where host is among the VM's containers, as seen from the container at src:
-// a container's address itself, or the address of a container that answers to that name on a
-// network src is on (as Docker's own DNS would answer it there).
+// a container's address, or the address of a container that answers to that name, on a
+// network src is on (as Docker's own DNS and routing would answer it there).
 func localAddr(cs []guestContainer, src net.IP, host string) (string, bool) {
-	if ip := net.ParseIP(host); ip != nil {
-		for _, c := range cs {
-			for _, n := range c.NetworkSettings.Networks {
-				if a := net.ParseIP(n.IPAddress); a != nil && a.Equal(ip) {
-					return a.String(), true
-				}
-			}
-		}
-		return "", false
-	}
+	ip := net.ParseIP(host)
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	srcNets := srcNetworks(cs, src)
 	for _, c := range cs {
 		for name, n := range c.NetworkSettings.Networks {
-			if !srcNets[name] || name == "bridge" || n.IPAddress == "" { // (the default bridge has no names)
+			// (only on a network the asking container is on: the proxy doesn't join networks
+			// Docker keeps apart; the default bridge has no names)
+			if !srcNets[name] || n.IPAddress == "" {
+				continue
+			}
+			if ip != nil {
+				if a := net.ParseIP(n.IPAddress); a != nil && a.Equal(ip) {
+					return a.String(), true
+				}
+				continue
+			}
+			if name == "bridge" {
 				continue
 			}
 			names := append(append([]string{}, n.DNSNames...), n.Aliases...)

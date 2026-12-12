@@ -25,8 +25,8 @@ func TestProxyTarget(t *testing.T) {
 	}
 }
 
-// A compose service by its name, from a container on the same network; never from one on
-// another network, nor on the default bridge (no names there).
+// A compose service by its name or address, from a container on the same network; never
+// from one on another network, nor by name on the default bridge (no names there).
 func TestLocalAddr(t *testing.T) {
 	var cs []guestContainer
 	_ = json.Unmarshal([]byte(`[
@@ -35,7 +35,7 @@ func TestLocalAddr(t *testing.T) {
 	 {"Names":["/other-db-1"],"NetworkSettings":{"Networks":{"other_default":{"IPAddress":"172.19.0.2","DNSNames":["db"]}}}},
 	 {"Names":["/loose"],"NetworkSettings":{"Networks":{"bridge":{"IPAddress":"172.17.0.2"}}}}]`), &cs)
 	probe := net.ParseIP("172.18.0.3")
-	for host, want := range map[string]string{"web": "172.18.0.2", "WEB.": "172.18.0.2", "svc-web-1": "172.18.0.2", "172.19.0.2": "172.19.0.2", "db": "", "loose": "", "github.com": "", "8.8.8.8": ""} {
+	for host, want := range map[string]string{"web": "172.18.0.2", "WEB.": "172.18.0.2", "svc-web-1": "172.18.0.2", "172.18.0.2": "172.18.0.2", "172.19.0.2": "", "db": "", "loose": "", "github.com": "", "8.8.8.8": ""} {
 		got, ok := localAddr(cs, probe, host)
 		if got != want || ok != (want != "") {
 			t.Errorf("%s: %q %v, want %q", host, got, ok, want)
@@ -43,5 +43,8 @@ func TestLocalAddr(t *testing.T) {
 	}
 	if _, ok := localAddr(cs, net.ParseIP("172.17.0.2"), "web"); ok {
 		t.Error("a container on another network reached web by name")
+	}
+	if a, ok := localAddr(cs, net.ParseIP("172.17.0.9"), "172.17.0.2"); ok {
+		t.Errorf("a container outside the list reached %s", a)
 	}
 }
