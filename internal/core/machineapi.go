@@ -218,13 +218,10 @@ func (e *Engine) MachineAPI() http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	// The image registry, read-only: the base image, and the images of the projects whose
-	// chats run on the machine (the machine's loopback proxy forwards its Docker's pulls here).
+	// The image registry, read-only: the base image (the machine's loopback proxy forwards its
+	// Docker's pulls here). Machines build their projects' images themselves (workerbuilds.go).
 	mux.HandleFunc("/machine/v1/registry/", auth(func(w http.ResponseWriter, r *http.Request, m *store.Machine) {
-		may := func(name string) bool {
-			pid, ok := strings.CutPrefix(name, "sb/p-")
-			return name == "sb/base" || ok && e.machineHasProject(m.ID, pid)
-		}
+		may := func(name string) bool { return name == "sb/base" }
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = strings.TrimPrefix(r.URL.Path, "/machine/v1/registry")
 		r2.URL.RawPath = ""
@@ -364,13 +361,31 @@ func (e *Engine) MachineAPI() http.Handler {
 		writeJSON(w, 200, out)
 	}))
 
-	mux.HandleFunc("POST /machine/v1/p/{pid}/log", project(func(w http.ResponseWriter, r *http.Request, m *store.Machine, p *store.Project) {
+	// An image build's output on the machine: a build the control plane asked it for (its
+	// build id: the lines are that build's log), or a chat's start's (a chat of the project runs
+	// there). Masked before anyone sees them.
+	mux.HandleFunc("POST /machine/v1/p/{pid}/log", auth(func(w http.ResponseWriter, r *http.Request, m *store.Machine) {
 		var req struct {
-			Lines []string `json:"lines"`
+			Lines   []string `json:"lines"`
+			BuildID string   `json:"build_id"`
 		}
-		if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req) == nil {
-			for _, l := range req.Lines {
-				e.Emit(p.ID, "", "build_log", map[string]string{"text": e.maskText(p.ID, clip(l, 4000))}, true)
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			http.Error(w, "bad log", http.StatusBadRequest)
+			return
+		}
+		pid := r.PathValue("pid")
+		rb := e.remoteBuildFor(req.BuildID, m.ID, pid)
+		if rb == nil {
+			if _, err := e.st.Project(pid); err != nil || !e.machineHasProject(m.ID, pid) {
+				http.Error(w, "no build or chat of this project runs on this machine", http.StatusForbidden)
+				return
+			}
+		}
+		for _, l := range req.Lines {
+			if rb != nil {
+				rb.line(clip(l, 4000)) // (masked there, with the rest of the build)
+			} else {
+				e.Emit(pid, "", "build_log", map[string]string{"text": e.maskText(pid, clip(l, 4000))}, true)
 			}
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -392,6 +407,7 @@ func (e *Engine) machinePolled(id string, running []string) *machineConn {
 	if !wasOnline {
 		e.machinesChanged()
 		e.goBG(func() { e.wakeChatsOn(id) })
+		e.goBG(func() { e.machineBackOnline(id) }) // (the images it's behind on: workerbuilds.go)
 	}
 	return c
 }

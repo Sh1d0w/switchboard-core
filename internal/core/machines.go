@@ -640,25 +640,34 @@ func (e *Engine) reapMachines() {
 // ---------- chats on machines ----------
 
 // startRemote starts a chat on another machine: it builds the image there if needed,
-// syncs the repositories and memory from here, and runs the container.
-func (e *Engine) startRemote(ctx context.Context, t *store.Thread, p *store.Project, spec *ChatSpec) error {
+// syncs the repositories and memory from here, and runs the container. It returns the image
+// the machine started it from (nil: a machine that doesn't say).
+func (e *Engine) startRemote(ctx context.Context, t *store.Thread, p *store.Project, spec *ChatSpec) (*BuildResult, error) {
 	if !e.machineOnline(t.MachineID) {
-		return fmt.Errorf("its machine is offline")
+		return nil, fmt.Errorf("its machine is offline")
 	}
 	rt, err := e.runtimeOn(t.ID, t.MachineID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ReportPhase(ctx, PhaseRepos, nil)
 	if err := e.prepareProject(ctx, t, p); err != nil { // the source of truth the machine syncs from
-		return err
+		return nil, err
 	}
-	// (the machine reports its own steps from here: the image's download, then the workspace;
-	// machineapi.go)
+	// (the machine reports its own steps from here: the base image's download, the image's
+	// build, then the workspace; machineapi.go)
 	_ = e.st.RequeueMail(t.ID)
-	if err := e.command(ctx, t.MachineID, "start", spec); err != nil {
+	data, err := e.commandData(ctx, t.MachineID, "start", spec)
+	if err != nil {
 		e.dropRuntime(t.ID)
-		return err
+		return nil, err
+	}
+	var res *BuildResult
+	if len(data) > 0 {
+		var r BuildResult
+		if json.Unmarshal(data, &r) == nil && r.Tag != "" {
+			res = &r
+		}
 	}
 	rt.mu.Lock()
 	rt.started = time.Now() // the machine reports it with its next poll
@@ -667,9 +676,11 @@ func (e *Engine) startRemote(ctx context.Context, t *store.Thread, p *store.Proj
 	c.mu.Lock()
 	c.running[t.ID] = true
 	c.mu.Unlock()
-	e.markWarm(t.MachineID, p) // it built the image and fetched the repositories
+	if !spec.Lean { // (a lean chat runs the base image, with no repositories)
+		e.markWarm(t.MachineID, p) // it built the image and fetched the repositories
+	}
 	e.Emit(p.ID, t.ID, "container", map[string]string{"state": "started", "machine": t.MachineID}, false)
-	return nil
+	return res, nil
 }
 
 // pushToMachines sends a project's command once to each machine running its chats.

@@ -581,13 +581,12 @@ type ChatSpec struct {
 	// Only: the chat sees just Repos (an automation's choice), and only their upstream copies
 	// (every chat's mirrors are mounted one by one)
 	Only bool `json:"only,omitempty"`
-	// Pull: the chat's image, from the control plane's registry (imageshare.go); Base: the base
-	// image, which the machine's git work and clean-ups run in. Both nil on a machine that
-	// builds its own images (another kind of CPU): it builds Image.
-	Pull *ImagePull `json:"pull,omitempty"`
+	// Base: the base image, from the control plane's registry (imageshare.go): the machine
+	// builds the chat's image (Image) on it, and its git work and clean-ups run in it. nil on a
+	// machine that builds its own base image too (another kind of CPU).
 	Base *ImagePull `json:"base,omitempty"`
-	// ImageID labels the container (switchboard.image): the image it runs, as the control plane
-	// knows it (staleImage)
+	// ImageID labels the container (switchboard.image): what the image it runs was built from,
+	// as the control plane knows it (buildMark; staleImage)
 	ImageID string `json:"image_id,omitempty"`
 }
 
@@ -631,6 +630,9 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 				spec.Image.BuildSecrets[s.Name] = s.Value
 			}
 		}
+	}
+	if !lean { // (the values and the Rebuild count, keyed: workerbuilds.go)
+		spec.Image.Mark = imageMarkOf(e.imageMarkKey(), spec.Image.BuildSecrets, e.rebuildCount(p.ID))
 	}
 	repos := []repoSpec{}
 	if !lean {
@@ -1023,15 +1025,20 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 	}
 	spec.Fresh = e.st.Setting("fresh:"+t.ID) == "1"
 	if t.MachineID != "" && t.MachineID != store.LocalMachine {
-		if e.machineSharesImages(t.MachineID) { // built (if needed) and pushed here, pulled there
-			if err := e.shareChatImage(ctx, t, p, spec); err != nil {
+		key := e.imageKey(p)                    // (what the machine builds: the start's Image)
+		if e.machineSharesImages(t.MachineID) { // the base image from here; the chat's image built there on it
+			if err := e.shareBase(ctx, t, p, spec); err != nil {
 				return err
 			}
 		} else {
 			spec.ImageID = e.buildMark(t, p)
 		}
-		if err := e.startRemote(ctx, t, p, spec); err != nil {
+		res, err := e.startRemote(ctx, t, p, spec)
+		if err != nil {
 			return err
+		}
+		if !spec.Lean {
+			e.settleStartBuild(p, key, t.MachineID, res) // (a project no machine was online to build is built by its first chat)
 		}
 		e.renewedRunner(t.ID, spec.ImageID)
 		return e.st.SetSetting("fresh:"+t.ID, "")

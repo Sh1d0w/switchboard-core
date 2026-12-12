@@ -87,7 +87,11 @@ type ImageRequest struct {
 	ProjectID    string            `json:"project_id"`
 	Bootstrap    string            `json:"bootstrap"`
 	BuildSecrets map[string]string `json:"build_secrets,omitempty"`
-	Force        bool              `json:"force,omitempty"`
+	// Mark: the build secrets' values and the project's Rebuild count, fingerprinted with the
+	// control plane's own key (imageMark: never the values, nor a plain hash of them); part of
+	// the image's tag, so a new value or a Rebuild makes a new image everywhere
+	Mark  string `json:"mark,omitempty"`
+	Force bool   `json:"force,omitempty"`
 }
 
 type ImageResult struct {
@@ -96,10 +100,15 @@ type ImageResult struct {
 	Took time.Duration // building (0 when reused)
 }
 
-// projectImageHash is the cache key: base image id + bootstrap text + build secret names.
-func projectImageHash(baseID, bootstrap string, buildSecrets []string) string {
+// projectImageHash is the cache key: base image id + bootstrap text + build secret names, and
+// the mark (ImageRequest.Mark) when there is one (without, the key is what it was before marks).
+func projectImageHash(baseID, bootstrap string, buildSecrets []string, mark string) string {
 	sort.Strings(buildSecrets)
-	h := sha256.Sum256([]byte(baseID + "\x00" + bootstrap + "\x00" + strings.Join(buildSecrets, ",")))
+	in := baseID + "\x00" + bootstrap + "\x00" + strings.Join(buildSecrets, ",")
+	if mark != "" {
+		in += "\x00" + mark
+	}
+	h := sha256.Sum256([]byte(in))
 	return hex.EncodeToString(h[:])[:12]
 }
 
@@ -117,7 +126,7 @@ func (b *ImageBuilder) Project(ctx context.Context, req ImageRequest, logf func(
 	for n := range req.BuildSecrets {
 		names = append(names, n)
 	}
-	hash := projectImageHash(baseID, req.Bootstrap, names)
+	hash := projectImageHash(baseID, req.Bootstrap, names, req.Mark)
 	tag := fmt.Sprintf("switchboard/p-%s:%s", req.ProjectID, hash)
 	if !req.Force && imageID(ctx, tag) != "" {
 		return ImageResult{Tag: tag, Hash: hash}, nil

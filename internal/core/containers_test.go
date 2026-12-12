@@ -328,9 +328,11 @@ func TestMachineContainersCarryTheirInstance(t *testing.T) {
 	}
 }
 
-// The hourly sweep keeps each project's image for its current script and base, and removes
-// this server's others: an earlier script's, a project now without a script's. Bases stay
-// (another version on this Docker may build on one: they go when a new base is built).
+// The hourly sweep keeps the image for its current script and base of each project whose chats
+// run here, and removes this server's others: an earlier script's, a project now without a
+// script's, and the current image of a project whose chats run on other machines only (they
+// build their own). Bases stay (another version on this Docker may build on one: they go when
+// a new base is built).
 func TestSweepImagesKeepsOnlyCurrent(t *testing.T) {
 	fake := installFakeDocker(t)
 	e := newTestEngine(t)
@@ -338,10 +340,19 @@ func TestSweepImagesKeepsOnlyCurrent(t *testing.T) {
 	base := e.images.BaseTag()
 	withScript := &store.Project{Name: "a", Bootstrap: "apt-get install -y x"}
 	without := &store.Project{Name: "b"}
+	elsewhere := &store.Project{Name: "c", Bootstrap: "apt-get install -y y"}
 	_ = e.st.CreateProject(withScript)
 	_ = e.st.CreateProject(without)
+	_ = e.st.CreateProject(elsewhere)
+	_ = e.st.PutSecret(withScript.ID, "NPM_TOKEN", "v1", "build") // (its mark is in the tag)
+	e.markWarm(store.LocalMachine, withScript)                    // a chat of it ran here
 	sum := sha256.Sum256([]byte(base))
-	current := "switchboard/p-" + withScript.ID + ":" + projectImageHash("sha256:"+hex.EncodeToString(sum[:]), withScript.Bootstrap, nil)
+	baseID := "sha256:" + hex.EncodeToString(sum[:])
+	current := "switchboard/p-" + withScript.ID + ":" + projectImageHash(baseID, withScript.Bootstrap, []string{"NPM_TOKEN"}, e.imageMark(withScript))
+	elsewhereCurrent := "switchboard/p-" + elsewhere.ID + ":" + projectImageHash(baseID, elsewhere.Bootstrap, nil, "")
+	if got, _ := e.projectImageTag(withScript, baseID); got != current {
+		t.Fatalf("the current tag %q, want %q", got, current)
+	}
 	mine := map[string]string{"switchboard": "1", "switchboard.host": owner}
 	fake.update(func(s *fakeState) {
 		s.Images = append(s.Images,
@@ -351,6 +362,7 @@ func TestSweepImagesKeepsOnlyCurrent(t *testing.T) {
 			fakeImage{Ref: "switchboard/p-" + withScript.ID + ":bbbbbbbbbbbb", Labels: mine}, // an earlier script
 			fakeImage{Ref: "switchboard/p-" + without.ID + ":cccccccccccc", Labels: mine},    // it has no script now
 			fakeImage{Ref: "switchboard/p-" + without.ID + ":dddddddddddd", Labels: map[string]string{"switchboard": "1", "switchboard.host": "local@other"}},
+			fakeImage{Ref: elsewhereCurrent, Labels: mine}, // its chats run on other machines only
 		)
 	})
 	e.sweepImagesNow(context.Background())

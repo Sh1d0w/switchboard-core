@@ -92,82 +92,77 @@ func checkSpec(s *core.ChatSpec) error {
 	return nil
 }
 
-func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) error {
+// start starts a chat's container here; it answers with the image it started it from.
+func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResult, error) {
 	if err := checkSpec(spec); err != nil {
-		return err
+		return nil, err
 	}
-	if err := a.checkPull(spec.Pull, spec.ProjectID, false); err != nil {
-		return err
+	if err := a.checkBase(spec.Base); err != nil {
+		return nil, err
 	}
-	if err := a.checkPull(spec.Base, spec.ProjectID, true); err != nil {
-		return err
-	}
-	if !labelRe.MatchString(spec.ImageID) {
-		return fmt.Errorf("bad image label")
+	if !labelRe.MatchString(spec.ImageID) || !labelRe.MatchString(spec.Image.Mark) {
+		return nil, fmt.Errorf("bad image label")
 	}
 	a.stop(spec.ThreadID) // a container left from before goes first (and its secrets with it)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 	prog := &startProgress{a: a, threadID: spec.ThreadID}
-	switch { // its first step here, as the control plane shows it
-	case spec.Pull == nil: // (built here: a build reports itself, chatImage)
-	case a.mustPull(ctx, spec):
+	if a.mustPull(ctx, spec) { // its first step here, as the control plane shows it (a build reports itself: chatImage)
 		prog.report(core.PhasePulling, 0, 0)
-	default:
-		prog.report(core.PhaseWorkspace, 0, 0) // (again only after a download)
 	}
-	image, err := a.chatImage(withProgress(ctx, prog), spec, a.buildLog(spec.ProjectID))
+	img, err := a.chatImage(withProgress(ctx, prog), spec, a.buildLog(spec.ProjectID))
 	if err != nil {
-		return err
+		return nil, err
 	}
+	image := img.Tag
 	prog.report(core.PhaseWorkspace, 0, 0)
 	if err := a.syncProject(ctx, spec.ProjectID, spec.Repos, prog); err != nil {
-		return err
+		return nil, err
 	}
 	if err := a.syncMemory(ctx, spec.ProjectID); err != nil {
-		return err
+		return nil, err
 	}
 	if err := a.syncSkills(ctx, spec.ProjectID); err != nil { // (a server from before skill folders has none to give)
 		log.Printf("skills of %s: %v", spec.ProjectID, err)
 	}
 	paths := a.paths(spec.ThreadID, spec.ProjectID)
 	if err := core.WriteChatFiles(spec, paths); err != nil {
-		return err
+		return nil, err
 	}
 	defer os.Remove(paths.EnvFile)
 	saved := savedChat{ThreadID: spec.ThreadID, ProjectID: spec.ProjectID, Branch: spec.Branch, Repos: spec.Repos, Policy: spec.Policy}
 	if err := a.serve(saved, true); err != nil {
-		return err
+		return nil, err
 	}
 	// (stop removed this machine's container; one it couldn't see must not get a twin)
 	if err := core.RemoveChatContainer(ctx, spec.ThreadID, a.hostLabel(), paths.Work); err != nil {
 		a.stop(spec.ThreadID)
-		return err
+		return nil, err
 	}
 	want, err := core.ChatMountWants(spec, paths)
 	if err != nil {
 		a.stop(spec.ThreadID)
-		return err
+		return nil, err
 	}
 	paths.Container = core.ChatContainerName(ctx, spec.ThreadID, a.hostLabel()) // (another host's may have sb-<thread>)
 	if _, err := core.Docker(ctx, core.ContainerArgs(spec, paths, a.hostLabel(), image, a.uid, a.gid)...); err != nil {
 		a.stop(spec.ThreadID)
-		return err
+		return nil, err
 	}
 	if err := core.VerifyChatMounts(ctx, paths.Container, want); err != nil { // (mountcheck.go)
 		a.stop(spec.ThreadID)
-		return err
+		return nil, err
 	}
 	if err := a.save(saved); err != nil {
 		a.stop(spec.ThreadID)
-		return err
+		return nil, err
 	}
 	a.mu.Lock()
 	if ch := a.chats[spec.ThreadID]; ch != nil {
 		ch.starting = false
 	}
 	a.mu.Unlock()
-	return nil
+	return &img, nil
 }
 
 // stop removes a chat's container, sockets and secrets (its workspace stays).
@@ -411,6 +406,7 @@ func (a *Agent) call(ctx context.Context, threadID string, r *http.Request, body
 type buildLog struct {
 	a     *Agent
 	pid   string
+	build string // the build command's id ("": a chat's start's build)
 	lines []string
 	last  time.Time
 }
@@ -430,6 +426,10 @@ func (l *buildLog) flush() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, _, _ = l.a.post(ctx, "/machine/v1/p/"+l.pid+"/log", map[string]any{"lines": l.lines}, nil)
+	body := map[string]any{"lines": l.lines}
+	if l.build != "" {
+		body["build_id"] = l.build
+	}
+	_, _, _ = l.a.post(ctx, "/machine/v1/p/"+l.pid+"/log", body, nil)
 	l.lines, l.last = nil, time.Now()
 }

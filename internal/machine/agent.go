@@ -329,6 +329,8 @@ func (a *Agent) enqueue(ctx context.Context, c core.MachineCommand) {
 		key = "project:" + p.ProjectID
 	case "usage", "load", "gc", "storage": // their own queues: a gc can take a while, usage is asked for live
 		key = c.Type
+	case "build": // one queue: one image build ahead at a time on a machine (each takes minutes)
+		key = "build"
 	case "clean": // one at a time with gc: they remove the same things
 		key = "gc"
 	}
@@ -675,7 +677,10 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 				a.mu.Unlock()
 				l := a.lock("chat:" + spec.ThreadID)
 				l.Lock()
-				err = a.start(ctx, &spec)
+				var img *core.BuildResult
+				if img, err = a.start(ctx, &spec); err == nil {
+					data = img // (the image it started from: the control plane records a build it made)
+				}
 				l.Unlock()
 				a.mu.Lock()
 				for _, k := range []string{spec.ThreadID, spec.ProjectID} {
@@ -731,6 +736,11 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 				} else {
 					a.gc(keep.Threads, keep.Projects, a.arrived(c.ID))
 				}
+			}
+		case "build": // the project's image ahead of its chats (core/workerbuilds.go)
+			var req core.BuildRequest
+			if err = json.Unmarshal(c.Payload, &req); err == nil {
+				data, err = a.build(ctx, &req)
 			}
 		case "usage": // read-only, of fixed paths: nothing in the payload is used
 			data, err = core.CollectHostUsage(ctx, a.DataDir, a.hostLabel())

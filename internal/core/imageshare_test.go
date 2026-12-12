@@ -101,8 +101,8 @@ func TestIdleChatOnOlderImageRestartsForItsNextMessage(t *testing.T) {
 }
 
 // A container from before containers were labelled with their image counts as on an older
-// image (it may be one a machine built for itself), once its label was read; a machine of
-// another kind of CPU, which builds its own, is compared by what its image was built from.
+// image (it may be one a machine built for itself), once its label was read; a chat on a
+// machine (which builds its own project images) is compared by what its image was built from.
 func TestCurrentImageMarks(t *testing.T) {
 	fake := installFakeDocker(t)
 	e := newTestEngine(t)
@@ -114,8 +114,9 @@ func TestCurrentImageMarks(t *testing.T) {
 	if err := e.st.CreateThread(chat); err != nil {
 		t.Fatal(err)
 	}
-	fake.update(func(s *fakeState) { s.Images = append(s.Images, fakeImage{Ref: "switchboard/p-x:1", ID: "sha256:cur"}) })
-	pr.Image, pr.BuildStatus = "switchboard/p-x:1", "ready"
+	// (no script: the chat runs the base image)
+	fake.update(func(s *fakeState) { s.Images = append(s.Images, fakeImage{Ref: e.images.BaseTag(), ID: "sha256:cur"}) })
+	pr.BuildStatus = "ready"
 	_ = e.st.SetProjectBuild(pr)
 	rt, err := e.runtime(chat.ID)
 	if err != nil {
@@ -142,6 +143,48 @@ func TestCurrentImageMarks(t *testing.T) {
 	}
 	if got := e.currentImage(chat, pr, other.ID); got != e.buildMark(chat, pr) || !strings.HasPrefix(got, "build:") {
 		t.Fatalf("another CPU's mark %q", got)
+	}
+	same, _, err := e.st.CreateMachine("box", nil, 4) // this computer's kind of CPU: it builds its project images too
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.currentImage(chat, pr, same.ID); got != "build:"+e.images.BaseTag() {
+		t.Fatalf("a project without a script on a machine: %q", got)
+	}
+	// with a script: what it's built from, once it builds; a new build secret value or a Rebuild changes it
+	pr.Bootstrap = "apt-get install -y jq\n"
+	_ = e.st.UpdateProject(pr)
+	pr.BuildStatus = "building"
+	_ = e.st.SetProjectBuild(pr)
+	if got := e.currentImage(chat, pr, same.ID); got != "" {
+		t.Fatalf("an image not built yet is current: %q", got)
+	}
+	pr.BuildStatus = "ready"
+	_ = e.st.SetProjectBuild(pr)
+	first := e.currentImage(chat, pr, same.ID)
+	if first != e.buildMark(chat, pr) || first == "build:"+e.images.BaseTag() {
+		t.Fatalf("a scripted project's mark %q", first)
+	}
+	rt.machine = same.ID
+	rt.setImage(first)
+	if e.staleImage(rt) {
+		t.Fatal("a chat on its machine's current image is stale")
+	}
+	_ = e.st.PutSecret(pr.ID, "NPM_TOKEN", "one", "build")
+	second := e.currentImage(chat, pr, same.ID)
+	_ = e.st.PutSecret(pr.ID, "NPM_TOKEN", "two", "build")
+	third := e.currentImage(chat, pr, same.ID)
+	if second == first || third == second {
+		t.Fatalf("a build secret's new value didn't change the image: %q %q %q", first, second, third)
+	}
+	if !e.staleImage(rt) {
+		t.Fatal("a chat on the image from before the secret's new value isn't stale")
+	}
+	if err := e.Rebuild(pr.ID); err != nil {
+		t.Fatal(err)
+	}
+	if e.currentImage(chat, pr, same.ID) == third {
+		t.Fatal("Rebuild didn't change the image")
 	}
 }
 

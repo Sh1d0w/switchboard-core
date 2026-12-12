@@ -214,6 +214,13 @@ var migrations = []struct{ add, then string }{
 	// them (bigfiles.go)
 	{pendingUploadsTable, pendingUploadsIndex},
 	{blobHoldsTable, blobHoldsSchema},
+	// the machine that built a project's image last (images are built on the machines that run
+	// them: core/workerbuilds.go), how long that took, and why it isn't built ("no_machine":
+	// none was online to build it)
+	{`ALTER TABLE projects ADD COLUMN build_machine TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE projects ADD COLUMN build_machine_name TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE projects ADD COLUMN build_seconds INTEGER NOT NULL DEFAULT 0`, ""},
+	{`ALTER TABLE projects ADD COLUMN build_reason TEXT NOT NULL DEFAULT ''`, ""},
 }
 
 type Store struct {
@@ -853,15 +860,24 @@ type Project struct {
 	ImageHash         string   `json:"image_hash"`
 	BuildStatus       string   `json:"build_status"`
 	BuildLog          string   `json:"build_log,omitempty"`
-	Created           int64    `json:"created"`
+	// BuildMachine (its id) and BuildMachineName: the machine that built the image last; with
+	// BuildSeconds, how long that took (0: not known, or it was there already)
+	BuildMachine     string `json:"build_machine,omitempty"`
+	BuildMachineName string `json:"build_machine_name,omitempty"`
+	BuildSeconds     int    `json:"build_seconds,omitempty"`
+	// BuildReason: why the image isn't built, with build_status "none": "no_machine" (no machine
+	// was online to build it; it's built when one comes online, or at the next chat's start)
+	BuildReason string `json:"build_reason,omitempty"`
+	Created     int64  `json:"created"`
 }
 
-const projectCols = `id,name,repos,bootstrap,start_hook,env,default_model,network,allow,image,image_hash,build_status,build_log,created,permission,machine_labels,fallback_model,advisor,default_effort,default_agent_model`
+const projectCols = `id,name,repos,bootstrap,start_hook,env,default_model,network,allow,image,image_hash,build_status,build_log,created,permission,machine_labels,fallback_model,advisor,default_effort,default_agent_model,build_machine,build_machine_name,build_seconds,build_reason`
 
 func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
 	var p Project
 	var env, repos, allow, labels string
-	if err := sc.Scan(&p.ID, &p.Name, &repos, &p.Bootstrap, &p.StartHook, &env, &p.DefaultModel, &p.Network, &allow, &p.Image, &p.ImageHash, &p.BuildStatus, &p.BuildLog, &p.Created, &p.Permission, &labels, &p.FallbackModel, &p.Advisor, &p.DefaultEffort, &p.DefaultAgentModel); err != nil {
+	if err := sc.Scan(&p.ID, &p.Name, &repos, &p.Bootstrap, &p.StartHook, &env, &p.DefaultModel, &p.Network, &allow, &p.Image, &p.ImageHash, &p.BuildStatus, &p.BuildLog, &p.Created, &p.Permission, &labels, &p.FallbackModel, &p.Advisor, &p.DefaultEffort, &p.DefaultAgentModel,
+		&p.BuildMachine, &p.BuildMachineName, &p.BuildSeconds, &p.BuildReason); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(labels), &p.MachineLabels)
@@ -902,8 +918,9 @@ func (s *Store) CreateProject(p *Project) error {
 	repos, _ := json.Marshal(nonNilRepos(p.Repos))
 	allow, _ := json.Marshal(nonNilStrings(p.Allow))
 	labels, _ := json.Marshal(nonNilStrings(p.MachineLabels))
-	_, err := s.db.Exec(`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Created, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel)
+	_, err := s.db.Exec(`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Created, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel,
+		p.BuildMachine, p.BuildMachineName, p.BuildSeconds, p.BuildReason)
 	return err
 }
 
@@ -919,18 +936,28 @@ func (s *Store) UpdateProject(p *Project) error {
 	return err
 }
 
-// SetProjectBuild records a project's image build (image, its hash, status, log) without
-// touching the rest of the row: a build can take minutes, and the project may change meanwhile.
+// SetProjectBuild records a project's image build (image, its hash, status, log, where it was
+// built) without touching the rest of the row: a build can take minutes, and the project may
+// change meanwhile.
 func (s *Store) SetProjectBuild(p *Project) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`UPDATE projects SET image=?,image_hash=?,build_status=?,build_log=? WHERE id=?`, p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.ID)
+	_, err := s.db.Exec(`UPDATE projects SET image=?,image_hash=?,build_status=?,build_log=?,build_machine=?,build_machine_name=?,build_seconds=?,build_reason=? WHERE id=?`,
+		p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.BuildMachine, p.BuildMachineName, p.BuildSeconds, p.BuildReason, p.ID)
 	return err
+}
+
+// ImageBuild is a build of a project's image: its status ("ready", or "none" with Reason when
+// it isn't built yet), the image, its hash, and the machine that built it, in how long.
+type ImageBuild struct {
+	Status, Reason                    string
+	Image, Hash, Machine, MachineName string
+	Seconds                           int
 }
 
 // SetProjectBootstrap sets the bootstrap script, and the image built for it, only while ok
 // accepts the current script (ErrConflict otherwise).
-func (s *Store) SetProjectBootstrap(id, script, image, imageHash string, ok func(cur string) bool) error {
+func (s *Store) SetProjectBootstrap(id, script string, b ImageBuild, ok func(cur string) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var cur string
@@ -942,7 +969,8 @@ func (s *Store) SetProjectBootstrap(id, script, image, imageHash string, ok func
 	if !ok(cur) {
 		return ErrConflict
 	}
-	_, err := s.db.Exec(`UPDATE projects SET bootstrap=?,image=?,image_hash=?,build_status='ready' WHERE id=?`, script, image, imageHash, id)
+	_, err := s.db.Exec(`UPDATE projects SET bootstrap=?,image=?,image_hash=?,build_status=?,build_machine=?,build_machine_name=?,build_seconds=?,build_reason=? WHERE id=?`,
+		script, b.Image, b.Hash, b.Status, b.Machine, b.MachineName, b.Seconds, b.Reason, id)
 	return err
 }
 

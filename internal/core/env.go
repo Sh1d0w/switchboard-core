@@ -225,9 +225,11 @@ func pruneDangling(owner string) {
 
 // sweepImages removes, every hour, this server's images that no project needs any more:
 // those built from an earlier script or base (a base change leaves every project's image
-// stale, and a project nobody opens again would keep its old one for good) and the untagged
-// ones. An image a container still uses stays until a later sweep. (Old bases go when a new
-// base is built: another version of Switchboard on this Docker may still build on one.)
+// stale, and a project nobody opens again would keep its old one for good), the images of
+// projects whose chats don't run here (their machines build their own: workerbuilds.go), and
+// the untagged ones; and the registry's images no machine needs, and the project builds' cache.
+// An image a container still uses stays until a later sweep. (Old bases go when a new base
+// is built: another version of Switchboard on this Docker may still build on one.)
 func (e *Engine) sweepImages() {
 	e.goBG(func() {
 		ctx, cancel := context.WithTimeout(e.bgCtx, 5*time.Minute)
@@ -252,11 +254,14 @@ func (e *Engine) sweepImagesNow(ctx context.Context) {
 		e.sweepProjectImages(listed.ID, baseID, owner)
 	}
 	pruneDangling(owner)
+	pruneBootstrapCache() // (the project builds' cache: never used again, Project; one under way keeps its own)
 }
 
-// sweepProjectImages prunes one project's images but its current one, under the builder's
-// lock (a build finishing meanwhile mustn't lose its new image) and with the project as it
-// is now (its script may have just changed).
+// sweepProjectImages prunes one project's images, under the builder's lock (a build finishing
+// meanwhile mustn't lose its new image) and with the project as it is now (its script may have
+// just changed). Its current image stays when this computer runs its chats (projectRunsHere);
+// the others go, the current one too: the machines that run its chats build their own
+// (workerbuilds.go). One a container uses stays (Docker refuses).
 func (e *Engine) sweepProjectImages(id, baseID, owner string) {
 	l := e.images.lock("p:" + id)
 	l.Lock()
@@ -269,12 +274,15 @@ func (e *Engine) sweepProjectImages(id, baseID, owner string) {
 	if !ok {
 		return // (can't tell which image is current: next time)
 	}
+	if !e.projectRunsHere(p.ID) {
+		keep = ""
+	}
 	pruneImages("switchboard/p-"+p.ID, keep, owner)
 }
 
-// projectImageTag is the tag of a project's image for its script and build secrets as they
-// are now, on the base image baseID ("": a project without a script runs the base image); ok
-// is false when it can't be told now.
+// projectImageTag is the tag of a project's image for its script, build secrets and mark as
+// they are now, on the base image baseID ("": a project without a script runs the base
+// image); ok is false when it can't be told now.
 func (e *Engine) projectImageTag(p *store.Project, baseID string) (string, bool) {
 	if strings.TrimSpace(p.Bootstrap) == "" {
 		return "", true
@@ -289,106 +297,104 @@ func (e *Engine) projectImageTag(p *store.Project, baseID string) (string, bool)
 			names = append(names, s.Name)
 		}
 	}
-	return "switchboard/p-" + p.ID + ":" + projectImageHash(baseID, p.Bootstrap, names), true
+	return "switchboard/p-" + p.ID + ":" + projectImageHash(baseID, p.Bootstrap, names, e.imageMark(p)), true
 }
 
-// ImageUpToDate reports whether the project's image for its current bootstrap exists.
-func (e *Engine) ImageUpToDate(ctx context.Context, projectID string) bool {
+// ImageUpToDate reports whether the project's image was built for its current script, build
+// secrets, Rebuild count and base (on some machine: recordBuild).
+func (e *Engine) ImageUpToDate(projectID string) bool {
 	p, err := e.st.Project(projectID)
-	if err != nil || p.Image == "" || p.BuildStatus != "ready" {
+	if err != nil || p.BuildStatus != "ready" {
 		return false
 	}
-	baseTag, baseID, err := e.EnsureBaseImage(ctx, func(string) {})
-	if err != nil {
-		return false
-	}
-	if strings.TrimSpace(p.Bootstrap) == "" {
-		return p.Image == baseTag
-	}
-	secs, _ := e.st.Secrets(p.ID)
-	var names []string
-	for _, s := range secs {
-		if s.Scope == "build" {
-			names = append(names, s.Name)
-		}
-	}
-	return p.ImageHash == projectImageHash(baseID, p.Bootstrap, names) && imageID(ctx, p.Image) != ""
+	return e.st.Setting("built_key:"+p.ID) == e.imageKey(p)
 }
 
-// EnsureProjectImage returns the image for a project on this machine, building it if
-// the bootstrap text (or base image) changed, and records it on the project.
+// EnsureProjectImage returns the image for a project on this computer (a chat starting here),
+// building it if the bootstrap text (or base image, build secrets, Rebuild count) changed, and
+// records it on the project.
 func (e *Engine) EnsureProjectImage(ctx context.Context, projectID string, force bool) (string, error) {
 	p, err := e.st.Project(projectID)
 	if err != nil {
 		return "", err
 	}
-	b, err := e.buildImage(ctx, p, p.Bootstrap, force)
+	key := e.imageKey(p)
+	b, err := e.buildImage(ctx, store.LocalMachine, p, p.Bootstrap, force)
 	if err != nil {
 		return "", err
 	}
-	e.markWarm(store.LocalMachine, p)
-	// recorded only while the project still has the script that was built (an approved
-	// bootstrap may have replaced it meanwhile, with its own image)
-	if cur, cerr := e.st.Project(projectID); cerr == nil && cur.Bootstrap == p.Bootstrap &&
-		(b.built || cur.Image != b.res.Tag || cur.BuildStatus != "ready") {
-		cur.Image, cur.ImageHash, cur.BuildStatus = b.res.Tag, b.res.Hash, "ready"
-		if b.built {
-			cur.BuildLog = b.log
-		}
-		_ = e.st.SetProjectBuild(cur)
+	e.markWarmKey(store.LocalMachine, p.ID, key)
+	if cur, cerr := e.st.Project(projectID); cerr == nil &&
+		(b.built || cur.Image != b.res.Tag || cur.BuildStatus != "ready" || e.st.Setting("built_key:"+p.ID) != key) {
+		e.recordBuild(p, key, b)
 	}
 	return b.res.Tag, nil
 }
 
 type imageBuild struct {
-	res   ImageResult
-	built bool   // it was built now (not reused)
-	log   string // this build's log, secrets masked ("" when reused)
+	res         ImageResult
+	built       bool   // it was built now (not reused)
+	log         string // this build's log, secrets masked ("" when reused)
+	machine     string // where it was built
+	machineName string
 }
 
-// buildImage builds (or reuses) the project's image for script. A build is recorded on the
-// project as it goes (building, then failed with its log) and streamed as build events; on
-// success the caller records the image.
-func (e *Engine) buildImage(ctx context.Context, p *store.Project, script string, force bool) (imageBuild, error) {
-	secs, _ := e.st.Secrets(p.ID)
-	secrets := map[string]string{}
-	for _, s := range secs {
-		if s.Scope == "build" {
-			secrets[s.Name] = s.Value
+// buildImage builds (or reuses) the project's image for script on a machine (this computer, or
+// one in the pool: a "build" command, its log streamed back). A build is recorded on the project
+// as it goes (building, then failed with its log) and streamed as build events, secrets masked;
+// on success the caller records the image (recordBuild).
+func (e *Engine) buildImage(ctx context.Context, machine string, p *store.Project, script string, force bool) (imageBuild, error) {
+	req := e.imageRequest(p, script)
+	req.Force = force
+	var logBuf bytes.Buffer
+	var mu sync.Mutex // (a machine's lines arrive on its requests)
+	b := imageBuild{machine: machine, machineName: e.machineName(machine)}
+	rec := *p
+	logf := func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !b.built {
+			b.built = true
+			rec.BuildStatus, rec.BuildReason, rec.BuildMachine, rec.BuildMachineName = "building", "", machine, b.machineName
+			_ = e.st.SetProjectBuild(&rec)
+			e.Emit(p.ID, "", "build", map[string]any{"status": "building", "machine": machine, "machine_name": b.machineName}, false)
+		}
+		line = e.maskText(p.ID, line)
+		logBuf.WriteString(line + "\n")
+		e.Emit(p.ID, "", "build_log", map[string]string{"text": line}, true)
+	}
+	var res ImageResult
+	var err error
+	if machine == store.LocalMachine {
+		res, err = e.images.Project(ctx, req, logf)
+	} else {
+		var r BuildResult
+		if r, err = e.buildRemote(ctx, machine, req, logf); err == nil {
+			res = ImageResult{Tag: r.Tag, Hash: r.Hash, Took: time.Duration(r.Seconds) * time.Second}
+			mu.Lock()
+			b.built = b.built || r.Built
+			mu.Unlock()
 		}
 	}
-	var logBuf bytes.Buffer
-	var b imageBuild
-	rec := *p
-	res, err := e.images.Project(ctx, ImageRequest{ProjectID: p.ID, Bootstrap: script, BuildSecrets: secrets, Force: force},
-		func(line string) {
-			if !b.built {
-				b.built = true
-				rec.BuildStatus = "building"
-				_ = e.st.SetProjectBuild(&rec)
-				e.Emit(p.ID, "", "build", map[string]string{"status": "building"}, false)
-			}
-			logBuf.WriteString(line + "\n")
-			e.Emit(p.ID, "", "build_log", map[string]string{"text": line}, true)
-		})
+	mu.Lock()
+	defer mu.Unlock()
 	b.res = res
 	if b.built {
 		b.log = e.maskText(p.ID, tail(logBuf.String(), 20000))
 	}
 	if err != nil {
 		if cur, cerr := e.st.Project(p.ID); cerr == nil {
-			cur.BuildStatus = "failed"
+			cur.BuildStatus, cur.BuildReason, cur.BuildMachine, cur.BuildMachineName = "failed", "", machine, b.machineName
 			if b.built {
 				cur.BuildLog = b.log
 			}
 			_ = e.st.SetProjectBuild(cur)
 		}
-		e.Emit(p.ID, "", "build", map[string]string{"status": "failed", "error": e.maskText(p.ID, err.Error())}, false)
+		e.Emit(p.ID, "", "build", map[string]any{"status": "failed", "error": e.maskText(p.ID, err.Error()), "machine": machine, "machine_name": b.machineName}, false)
 		return b, err
 	}
-	if b.built {
-		e.forgetImageID(res.Tag) // (its chats' containers now run an older image: staleImage)
-		e.Emit(p.ID, "", "build", map[string]any{"status": "ready", "hash": res.Hash, "image": res.Tag, "seconds": int(res.Took.Seconds())}, false)
+	if b.built && machine == store.LocalMachine {
+		e.forgetImageID(res.Tag) // (its chats' containers here now run an older image: staleImage)
 	}
 	return b, nil
 }

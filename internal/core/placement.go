@@ -375,28 +375,35 @@ func placementDisk(ds []DiskUsage) (DiskUsage, bool) {
 	return DiskUsage{}, false
 }
 
+// imageKeyVersion changes what every image key is when what a key names changes: "2", images
+// built on the machines that run them (a machine's key from before named a pulled image).
+const imageKeyVersion = "2"
+
 // imageKey identifies a project's image the same way on every machine: the base image's
-// tag, the bootstrap script and the build secrets' names. (The tag a machine builds also
-// hashes its base image's id, which differs between machines.)
+// tag, the bootstrap script, the build secrets' names and the image's mark (their values and
+// the Rebuild count, keyed: imageMark). (The tag a machine builds also hashes its base image's
+// id, which may differ between machines.)
 func (e *Engine) imageKey(p *store.Project) string {
 	names, _ := e.st.SecretNames(p.ID, "build")
-	h := sha256.Sum256([]byte(e.images.BaseTag() + "\x00" + p.Bootstrap + "\x00" + strings.Join(names, ",")))
+	in := imageKeyVersion + "\x00" + e.images.BaseTag() + "\x00" + p.Bootstrap + "\x00" + strings.Join(names, ",")
+	if mark := e.imageMark(p); mark != "" {
+		in += "\x00" + mark
+	}
+	h := sha256.Sum256([]byte(in))
 	return hex.EncodeToString(h[:])[:16]
 }
 
 // markWarm records that a machine has the project's current image and repositories (a chat
-// of it started there, or the image was built here).
+// of it started there, or the image was built there).
 func (e *Engine) markWarm(machineID string, p *store.Project) {
-	key, k := "warm:"+machineID+":"+p.ID, e.imageKey(p)
-	if e.st.Setting(key) != k {
-		_ = e.st.SetSetting(key, k)
-	}
+	e.markWarmKey(machineID, p.ID, e.imageKey(p))
 }
 
 // The warm marks go with what they describe: a machine's when it leaves the pool, a
 // project's when it's deleted, and a machine's for the projects a gc tells it to drop
-// (their images and copies go there). A new base image or bootstrap changes the key, so
-// the old mark stops counting by itself.
+// (their images and copies go there). A new base image, bootstrap, build secret or Rebuild
+// changes the key, so the old mark stops counting by itself (and the machine builds the new
+// image ahead of its chats: prewarm, workerbuilds.go).
 
 // forgetMachine drops what placement knows of a machine that left the pool.
 func (e *Engine) forgetMachine(machineID string) {
@@ -411,9 +418,11 @@ func (e *Engine) forgetMachine(machineID string) {
 	}
 }
 
-// forgetProject drops a deleted project's warm marks.
+// forgetProject drops a deleted project's warm marks, Rebuild count and built image key.
 func (e *Engine) forgetProject(projectID string) {
 	_ = e.st.DeleteSettings("warm:*:" + projectID)
+	_ = e.st.DeleteSettings("rebuild:" + projectID)
+	_ = e.st.DeleteSettings("built_key:" + projectID)
 }
 
 // coldExcept drops a machine's warm marks but those of the projects it keeps.

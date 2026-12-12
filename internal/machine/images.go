@@ -26,12 +26,14 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
-// A machine runs the images its control plane built (core/imageshare.go): its Docker pulls
-// them from the control plane's registry, by digest, through a proxy here on loopback (Docker
-// takes a registry in plain http only there), which forwards each request to the control plane
-// with this machine's token, over the same checked route as everything else (serverTransport).
-// An image Docker has already isn't fetched again; only the layers it lacks are. A machine on
-// another kind of CPU than the control plane's gets no images to pull and builds its own.
+// A machine runs the base image its control plane built (core/imageshare.go), and builds its
+// projects' images on it itself, with their build secrets (core/workerbuilds.go): at a chat's
+// start, or ahead of it (a "build" command). Its Docker pulls the base image from the control
+// plane's registry, by digest, through a proxy here on loopback (Docker takes a registry in
+// plain http only there), which forwards each request to the control plane with this machine's
+// token, over the same checked route as everything else (serverTransport). An image Docker has
+// already isn't fetched again; only the layers it lacks are. A machine on another kind of CPU
+// than the control plane's gets no base image to pull and builds its own.
 
 // regProxy is the loopback proxy: read-only, and only for docker commands run with its
 // password (pullEnv), not for anything else on this computer.
@@ -134,19 +136,18 @@ func (a *Agent) notePulled(repo, digest string) {
 	}
 }
 
-// checkPull refuses an image a start shouldn't name: another project's, or a base image under
-// another name than this build's. base: it's the start's base image (the chat's own image may
-// be the base image too: a lean chat's, or a project without a bootstrap script).
-func (a *Agent) checkPull(p *core.ImagePull, projectID string, base bool) error {
+// checkBase refuses a base image a start (or a build) shouldn't name: anything but the base
+// image, under this build's name for it.
+func (a *Agent) checkBase(p *core.ImagePull) error {
 	switch {
 	case p == nil:
 		return nil
 	case !core.ValidRegistryRepo(p.Repo) || !core.ValidDigest(p.Digest) || !labelRe.MatchString(p.ID):
 		return fmt.Errorf("bad image %q", p.Repo)
-	case p.Repo == "sb/base" && p.Tag != a.images.BaseTag(), p.Repo != "sb/base" && p.Tag != "":
+	case p.Repo != "sb/base":
+		return fmt.Errorf("image %q isn't the base image", p.Repo)
+	case p.Tag != a.images.BaseTag():
 		return fmt.Errorf("bad image name for %q", p.Repo)
-	case base && p.Repo != "sb/base", !base && p.Repo != "sb/base" && p.Repo != "sb/p-"+projectID:
-		return fmt.Errorf("image %q isn't this project's", p.Repo)
 	}
 	return nil
 }
@@ -230,17 +231,13 @@ func pullRaced(out string) bool {
 	return strings.Contains(out, "failed commit on ref") && strings.Contains(out, "no such file or directory")
 }
 
-// mustPull: a start's images aren't all here yet (it downloads one first).
+// mustPull: a start's base image isn't here yet (it downloads it first).
 func (a *Agent) mustPull(ctx context.Context, spec *core.ChatSpec) bool {
-	for _, p := range []*core.ImagePull{spec.Base, spec.Pull} {
-		if p == nil {
-			continue
-		}
-		if _, err := core.Docker(ctx, "image", "inspect", "--format", "{{.Id}}", a.reg.host+"/"+p.Repo+"@"+p.Digest); err != nil {
-			return true
-		}
+	if spec.Base == nil {
+		return false
 	}
-	return false
+	_, err := core.Docker(ctx, "image", "inspect", "--format", "{{.Id}}", a.reg.host+"/"+spec.Base.Repo+"@"+spec.Base.Digest)
+	return err != nil
 }
 
 // pulledTag names a pulled image here besides its digest: <proxy>/<repo>:<digest's first 12>.
@@ -248,28 +245,74 @@ func pulledTag(host, repo, digest string) string {
 	return host + "/" + repo + ":" + strings.TrimPrefix(digest, "sha256:")[:12]
 }
 
-// chatImage is the image a chat starts from here: pulled (with the base image first, whose
-// layers it shares), or, on a machine of another kind of CPU, built here.
-func (a *Agent) chatImage(ctx context.Context, spec *core.ChatSpec, logs *buildLog) (string, error) {
-	if spec.Pull == nil {
-		img, err := a.images.Project(reportBuilds(ctx), spec.Image, logs.add)
-		logs.flush()
-		return img.Tag, err
-	}
-	if spec.Base != nil {
-		if _, _, err := a.pullImage(ctx, spec.Base); err != nil {
-			return "", err
+// projectImage has the project's image here (req), building it on the base image (pulled
+// first when base names one: the control plane's) when it isn't. logf gets the build's output
+// (nothing when it was here already). A project image pulled from the control plane before
+// machines built their own is let go once this one is built (tidyPulled removes it).
+func (a *Agent) projectImage(ctx context.Context, base *core.ImagePull, req core.ImageRequest, logf func(string)) (core.BuildResult, error) {
+	if base != nil {
+		if _, _, err := a.pullImage(ctx, base); err != nil {
+			return core.BuildResult{}, err
 		}
 	}
-	ref, pulled, err := a.pullImage(ctx, spec.Pull)
+	built := false
+	img, err := a.images.Project(ctx, req, func(l string) { built = true; logf(l) })
 	if err != nil {
-		return "", err
+		return core.BuildResult{}, err
 	}
-	if pulled { // what this machine built before it pulled its images
-		go core.PruneImages("switchboard/p-"+spec.ProjectID, "", a.hostLabel())
+	if built && strings.TrimSpace(req.Bootstrap) != "" {
+		a.forgetPulled("sb/p-" + req.ProjectID)
 	}
-	return ref, nil
+	return core.BuildResult{Tag: img.Tag, Hash: img.Hash, Built: built, Seconds: int(img.Took.Seconds())}, nil
 }
+
+// chatImage is the image a chat starts from here: its project's, built here (on the base image
+// from the control plane, pulled first, or on a machine of another kind of CPU, its own).
+func (a *Agent) chatImage(ctx context.Context, spec *core.ChatSpec, logs *buildLog) (core.BuildResult, error) {
+	res, err := a.projectImage(reportBuilds(ctx), spec.Base, spec.Image, logs.add) // (a build is the start's "building" step)
+	logs.flush()
+	return res, err
+}
+
+// build is a "build" command: the project's image built here ahead of its chats, its output
+// streamed to the control plane as the build's log. The build secrets are written to a 0700
+// directory on the run dir (tmpfs) for the build only (core.ImageBuilder.Project).
+func (a *Agent) build(ctx context.Context, req *core.BuildRequest) (core.BuildResult, error) {
+	switch {
+	case !validID(req.ProjectID) || req.Image.ProjectID != req.ProjectID:
+		return core.BuildResult{}, fmt.Errorf("bad project id")
+	case !buildIDRe.MatchString(req.BuildID):
+		return core.BuildResult{}, fmt.Errorf("bad build id")
+	case !labelRe.MatchString(req.Image.Mark):
+		return core.BuildResult{}, fmt.Errorf("bad image mark")
+	}
+	for k := range req.Image.BuildSecrets {
+		if !envNameRe.MatchString(k) {
+			return core.BuildResult{}, fmt.Errorf("bad secret name %q", k)
+		}
+	}
+	if err := a.checkBase(req.Base); err != nil {
+		return core.BuildResult{}, err
+	}
+	a.mu.Lock()
+	a.starting[req.ProjectID]++ // (a gc leaves its build files and images alone meanwhile)
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		if a.starting[req.ProjectID]--; a.starting[req.ProjectID] <= 0 {
+			delete(a.starting, req.ProjectID)
+		}
+		a.mu.Unlock()
+	}()
+	logs := a.buildLog(req.ProjectID)
+	logs.build = req.BuildID
+	res, err := a.projectImage(ctx, req.Base, req.Image, logs.add)
+	logs.flush()
+	return res, err
+}
+
+// buildIDRe: a build command's id (the control plane's random hex).
+var buildIDRe = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
 
 // errBuildHere: the control plane has no image for this machine (another kind of CPU).
 var errBuildHere = errors.New("build here")
@@ -289,7 +332,7 @@ func (a *Agent) baseImage(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := a.checkPull(p, "", true); err != nil {
+	if err := a.checkBase(p); err != nil {
 		return "", err
 	}
 	if _, _, err := a.pullImage(ctx, p); err != nil {

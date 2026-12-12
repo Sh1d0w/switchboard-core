@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -20,17 +19,18 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
-// Images are built once, here, and shared: a machine pulls the image of a chat it starts
-// from this control plane's registry (registry.go), by digest, so every machine runs the very
-// image the control plane built, the build secrets never leave the control plane, and a
-// machine that has the image already doesn't fetch it again. A machine on another kind of
-// CPU can't run these: it builds its own, as before (machineSharesImages).
+// The base image is built once, here, and shared: a machine pulls it from this control
+// plane's registry (registry.go), by digest, so every machine runs the very base image the
+// control plane built, and a machine that has it already doesn't fetch it again. Each machine
+// builds its projects' images FROM it itself, with the build secrets (workerbuilds.go). A
+// machine on another kind of CPU can't run the base image built here: it builds its own, as
+// before (machineSharesImages).
 
 // ImagePull is an image a machine pulls from the control plane's registry.
 type ImagePull struct {
-	Repo   string `json:"repo"`          // sb/base or sb/p-<project>
+	Repo   string `json:"repo"`          // sb/base
 	Digest string `json:"digest"`        // its manifest (sha256:…): the machine runs exactly this
-	ID     string `json:"id"`            // the control plane's image id (its chats' containers are labelled with it)
+	ID     string `json:"id"`            // the control plane's image id
 	Tag    string `json:"tag,omitempty"` // the base image's local tag (switchboard/base:<hash>), which the machine gives it
 }
 
@@ -184,8 +184,9 @@ func (e *Engine) publishImage(ctx context.Context, local, repo string) (*ImagePu
 	return &ImagePull{Repo: repo, Digest: digest, ID: id}, nil
 }
 
-// machineSharesImages: the machine runs images built here (it has this computer's kind of
-// CPU). One that doesn't builds its own (with the build secrets), as before.
+// machineSharesImages: the machine runs the base image built here (it has this computer's
+// kind of CPU), and builds its projects' images on it. One that doesn't builds its own base
+// image too, as before.
 func (e *Engine) machineSharesImages(machineID string) bool {
 	if machineID == "" || machineID == store.LocalMachine {
 		return true
@@ -194,40 +195,8 @@ func (e *Engine) machineSharesImages(machineID string) bool {
 	return err != nil || m.Info.Arch == "" || m.Info.Arch == runtime.GOARCH
 }
 
-// shareChatImage readies a machine's start: the chat's image (built here if needed, as for a
-// chat here) and the base image, both in the registry; the start names them by digest and
-// carries no build secrets.
-func (e *Engine) shareChatImage(ctx context.Context, t *store.Thread, p *store.Project, spec *ChatSpec) error {
-	image, err := e.chatImage(ctx, t, p)
-	if err != nil {
-		return err
-	}
-	base, _, err := e.EnsureBaseImage(ctx, func(string) {})
-	if err != nil {
-		return err
-	}
-	bp, err := e.publishImage(ctx, base, "sb/base")
-	if err != nil {
-		return err
-	}
-	bp.Tag = base
-	pull := bp
-	if image != base {
-		if pull, err = e.publishImage(ctx, image, "sb/p-"+p.ID); err != nil {
-			return err
-		}
-	}
-	spec.Base, spec.Pull, spec.ImageID = bp, pull, pull.ID
-	spec.Image.Bootstrap, spec.Image.BuildSecrets = "", nil
-	return nil
-}
-
-// SharedBase is the base image for a machine that asks for it outside a start (its git work
-// and clean-ups run in it), in the registry; nil for a machine that builds its own.
-func (e *Engine) SharedBase(ctx context.Context, machineID string) (*ImagePull, error) {
-	if !e.machineSharesImages(machineID) {
-		return nil, nil
-	}
+// publishBase is the base image (built here if needed) in the registry, as machines pull it.
+func (e *Engine) publishBase(ctx context.Context) (*ImagePull, error) {
 	base, _, err := e.EnsureBaseImage(ctx, func(string) {})
 	if err != nil {
 		return nil, err
@@ -238,6 +207,28 @@ func (e *Engine) SharedBase(ctx context.Context, machineID string) (*ImagePull, 
 	}
 	bp.Tag = base
 	return bp, nil
+}
+
+// shareBase readies a start on a machine that runs the base image built here: the start names
+// the base image in the registry, by digest; the machine builds the chat's image on it (the
+// start's Image: script, build secrets, mark). The container is labelled with what its image
+// was built from (buildMark), as on a machine that builds its own base.
+func (e *Engine) shareBase(ctx context.Context, t *store.Thread, p *store.Project, spec *ChatSpec) error {
+	bp, err := e.publishBase(ctx)
+	if err != nil {
+		return err
+	}
+	spec.Base, spec.ImageID = bp, e.buildMark(t, p)
+	return nil
+}
+
+// SharedBase is the base image for a machine that asks for it outside a start (its git work
+// and clean-ups run in it), in the registry; nil for a machine that builds its own.
+func (e *Engine) SharedBase(ctx context.Context, machineID string) (*ImagePull, error) {
+	if !e.machineSharesImages(machineID) {
+		return nil, nil
+	}
+	return e.publishBase(ctx)
 }
 
 // baseJob is one machine's request for the base image under way (asked again while it builds).
@@ -266,30 +257,39 @@ func (e *Engine) sharedBaseJob(machineID string) (*baseJob, error) {
 	return j, nil
 }
 
-// buildMark labels the container of a chat on a machine that builds its own images: what its
-// image was built from (base, script, build secrets' names), since its id is the machine's.
+// buildMark labels the container of a chat on a machine (which builds its project's image
+// itself): what its image was built from (imageKey: base, script, build secrets, mark), since
+// its id is the machine's. A lean chat, or a project without a script, runs the base image.
 func (e *Engine) buildMark(t *store.Thread, p *store.Project) string {
-	if leanChat(t) {
+	if leanChat(t) || strings.TrimSpace(p.Bootstrap) == "" {
 		return "build:" + e.images.BaseTag()
 	}
 	return "build:" + e.imageKey(p)
 }
 
 // currentImage is what a chat's container should run now ("": can't tell), comparable with
-// the switchboard.image label its container got (containerArgs).
+// the switchboard.image label its container got (containerArgs): on a machine, what its image
+// is built from (buildMark); here, the image's id.
 func (e *Engine) currentImage(t *store.Thread, p *store.Project, machine string) string {
-	if !e.machineSharesImages(machine) {
-		if !leanChat(t) && p.BuildStatus != "ready" {
+	scripted := !leanChat(t) && strings.TrimSpace(p.Bootstrap) != ""
+	if machine != "" && machine != store.LocalMachine {
+		if scripted && p.BuildStatus != "ready" {
 			return "" // (a script that doesn't build, or isn't built yet: no restart into it)
 		}
 		return e.buildMark(t, p)
 	}
-	tag := p.Image
-	if leanChat(t) {
-		tag = e.images.BaseTag()
-	}
+	tag := e.images.BaseTag()
 	if tag == "" {
 		return ""
+	}
+	if scripted { // (the image for the project as it is now: none here yet, no restart)
+		baseID := e.cachedImageID(tag)
+		if baseID == "" {
+			return ""
+		}
+		if tag, _ = e.projectImageTag(p, baseID); tag == "" {
+			return ""
+		}
 	}
 	return e.cachedImageID(tag)
 }
@@ -337,8 +337,9 @@ func (e *Engine) staleImage(rt *threadRT) bool {
 	return cur != "" && img != cur
 }
 
-// sweepRegistry keeps each repository's current image (and the one before it, for an hour)
-// and removes the rest: deleted projects', and older builds'.
+// sweepRegistry keeps the base image (and the one before it, for an hour) and removes the
+// rest: older bases, and the projects' images pushed before machines built their own (their
+// layers the base shares stay).
 func (e *Engine) sweepRegistry() {
 	keys, err := e.st.SettingKeys("registry:sb/*")
 	if err != nil {
@@ -348,13 +349,9 @@ func (e *Engine) sweepRegistry() {
 	now := time.Now().Unix()
 	for _, k := range keys {
 		repo := strings.TrimPrefix(k, "registry:")
-		if pid, ok := strings.CutPrefix(repo, "sb/p-"); ok {
-			if _, err := e.st.Project(pid); errors.Is(err, store.ErrNotFound) {
-				_ = e.st.DeleteSettings(k) // (deleted: its images go)
-				continue
-			} else if err != nil {
-				return // (can't tell what's current: next time)
-			}
+		if repo != "sb/base" {
+			_ = e.st.DeleteSettings(k) // (sb/p-*: machines build projects' images themselves now)
+			continue
 		}
 		r := e.pushRecord(repo)
 		keep[repo] = append(keep[repo], r.Digest)

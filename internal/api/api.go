@@ -8,7 +8,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -380,21 +379,26 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		go a.e.DeleteChatLogged(r.PathValue("id"))
 		return ok(w, nil)
 	})
+	// the project's image built ahead of its chats, on one machine (core/workerbuilds.go);
+	// force (Rebuild): built anew everywhere
 	h("POST /api/v1/projects/{id}/build", func(w http.ResponseWriter, r *http.Request) error {
 		id := r.PathValue("id")
 		if _, err := a.st.Project(id); err != nil {
 			return err
 		}
 		force := r.URL.Query().Get("force") == "1"
-		if !force && a.e.ImageUpToDate(r.Context(), id) {
+		if force {
+			if err := a.e.Rebuild(id); err != nil {
+				return err
+			}
+		} else if a.e.ImageUpToDate(id) {
 			writeJSON(w, 200, map[string]string{"status": "ready"})
 			return nil
 		}
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
-			defer cancel()
-			_, _ = a.e.EnsureProjectImage(ctx, id, force)
-		}()
+		if a.e.BuildProjectImage(id, "") == "none" { // no machine online to build it
+			writeJSON(w, 202, map[string]string{"status": "none", "reason": "no_machine"})
+			return nil
+		}
 		writeJSON(w, 202, map[string]string{"status": "building"})
 		return nil
 	})
@@ -406,7 +410,12 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	})
 	h("DELETE /api/v1/projects/{id}/secrets/{name}", func(w http.ResponseWriter, r *http.Request) error {
 		defer a.e.InvalidateSecrets(r.PathValue("id"))
-		return ok(w, a.st.DeleteSecret(r.PathValue("id"), r.PathValue("name")))
+		before := a.e.ImageKey(r.PathValue("id"))
+		if err := a.st.DeleteSecret(r.PathValue("id"), r.PathValue("name")); err != nil {
+			return err
+		}
+		a.e.ImageInputsChanged(r.PathValue("id"), before) // (a build secret: the image is built again)
+		return ok(w, nil)
 	})
 	h("GET /api/v1/projects/{id}/threads", func(w http.ResponseWriter, r *http.Request) error {
 		ts, err := a.st.Threads(r.PathValue("id"))
@@ -1509,12 +1518,10 @@ func (a *API) patchProject(w http.ResponseWriter, r *http.Request) error {
 	} else if p.DefaultAgentModel != agentModel { // (those that start agents: their models list names it)
 		a.e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID && a.e.CanSpawn(t) })
 	}
-	if req.Bootstrap != nil { // rebuild in the background; running chats keep their container
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
-			defer cancel()
-			_, _ = a.e.EnsureProjectImage(ctx, p.ID, false)
-		}()
+	if req.Bootstrap != nil && strings.TrimSpace(p.Bootstrap) != "" && !a.e.ImageUpToDate(p.ID) {
+		// built on a machine in the background (core/workerbuilds.go); running chats keep their
+		// container until they're next given work while idle
+		a.e.BuildProjectImage(p.ID, "")
 	}
 	writeJSON(w, 200, p)
 	return nil
@@ -1543,7 +1550,12 @@ func (a *API) putSecret(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer a.e.InvalidateSecrets(r.PathValue("id"))
-	return ok(w, a.st.PutSecret(r.PathValue("id"), name, req.Value, req.Scope))
+	before := a.e.ImageKey(r.PathValue("id"))
+	if err := a.st.PutSecret(r.PathValue("id"), name, req.Value, req.Scope); err != nil {
+		return err
+	}
+	a.e.ImageInputsChanged(r.PathValue("id"), before) // (a build secret: the image is built again)
+	return ok(w, nil)
 }
 
 func (a *API) createThread(w http.ResponseWriter, r *http.Request) error {

@@ -107,6 +107,16 @@ type Engine struct {
 	imageIDs         sync.Map            // image tag -> cachedID (imageshare.go)
 	baseJobs         sync.Map            // machine id -> *baseJob under way (imageshare.go)
 
+	// project images built on the machines that run them (workerbuilds.go)
+	markMu        sync.Mutex
+	markKey       []byte                   // the image marks' key (imageMarkKey)
+	remoteBuilds  sync.Map                 // build id -> *remoteBuild under way on a machine
+	valMu         sync.Mutex               // guards validations
+	validations   map[string]*validation   // project id -> its validation build under way
+	prewarmMu     sync.Mutex               // guards prewarms, prewarmFailed
+	prewarms      map[string]*prewarmQueue // machine id -> its builds ahead of its chats
+	prewarmFailed map[string]bool          // "<machine>/<image key>": a build ahead that failed there
+
 	memIndexed sync.Map      // project id -> true once its memory index was built in this process
 	recall     recallState   // memory recalled with messages (memrecall.go)
 	embedKick  chan struct{} // wakes the memory embedding worker (memsearch.go)
@@ -202,6 +212,7 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	if err := e.NumberDuplicateConnNames(); err != nil {
 		log.Printf("connections: numbering duplicate names: %v", err)
 	}
+	e.migrateWorkerBuilds()  // (once: this computer keeps only the images its own chats run: workerbuilds.go)
 	e.migrateMemoryLayouts() // (rules out of MEMORY.md, into RULES.md: memlayout.go)
 	e.recheckCanvases()      // (once: canvases taken by their marks, checked as a save is now)
 	e.sweepParts(true)       // (part files of uploads that went, and of streams a stop cut: chunkupload.go)

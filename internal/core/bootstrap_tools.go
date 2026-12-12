@@ -114,8 +114,13 @@ func (e *Engine) toolBootstrapRead(t *store.Thread) (string, error) {
 	}
 	var b strings.Builder
 	state := p.BuildStatus
-	if state == "" {
+	switch {
+	case p.BuildReason == "no_machine":
+		state = "not built yet: no machine was online to build it (it's built when one comes online, or at a chat's start)"
+	case state == "" || state == "none":
 		state = "not built yet"
+	case p.BuildMachineName != "":
+		state += " (on " + p.BuildMachineName + ")"
 	}
 	if strings.TrimSpace(p.Bootstrap) == "" {
 		b.WriteString("The project has no bootstrap script: chats use Switchboard's base image as it is.\n")
@@ -261,13 +266,41 @@ func (e *Engine) resolveBootstrapApproval(it *store.InboxItem, approved bool, a 
 		stale()
 		return
 	}
+	secrets := e.buildSecretNames(p.ID)
+	// built on a machine first (the proposing chat's, if it can: workerbuilds.go); with none
+	// online, it's saved as approved and built when one is, or at the next chat's start
+	machine := ""
+	if t, err := e.st.Thread(it.ThreadID); err == nil {
+		machine = t.MachineID
+	}
+	if machine = e.buildMachine(p, machine); machine == "" && strings.TrimSpace(script) != "" {
+		if err := e.st.SetProjectBootstrap(p.ID, script, store.ImageBuild{Status: "none", Reason: "no_machine"}, func(cur string) bool { return bootstrapBase(cur, secrets) == a["base"] }); errors.Is(err, store.ErrConflict) {
+			stale()
+			return
+		} else if err != nil {
+			fail(err)
+			return
+		}
+		if q, err := e.st.Project(p.ID); err == nil {
+			e.Emit(q.ID, "", "project", q, false)
+			e.Emit(q.ID, "", "build", map[string]any{"status": "none", "reason": "no_machine"}, false)
+			e.ProjectUpdated(q)
+		}
+		resolved("saved", "Saved. No machine is online to build it: it's built when one comes online, or when a chat next starts.")
+		e.tellOutcome(it.ThreadID, "[Approved by the user] Saved the bootstrap script, but no machine is online to build its image yet: it's built when one comes online, or when a chat of the project next starts. If it doesn't build, the project's build status says why (project_bootstrap shows it).",
+			"its bootstrap script was approved and saved (not built yet: no machine online)", false)
+		return
+	}
 	resolved("building", "")
 	const interrupted = "[Approved by the user, but not saved] The server stopped before the image was built. Propose the script again if it's still needed."
 	started := e.goBG(func() { // the build takes minutes: the answer returns at once
 		ctx, cancel := context.WithTimeout(e.bgCtx, time.Hour)
 		defer cancel()
 		start := time.Now()
-		b, err := e.buildImage(ctx, p, script, false)
+		if machine == "" { // (no script: the base image, which needs no machine)
+			machine = store.LocalMachine
+		}
+		b, err := e.buildImage(ctx, machine, p, script, false)
 		if e.bgCtx.Err() != nil { // the server is stopping: not the script's fault
 			resolved("interrupted", "The server stopped before the image was built; nothing was saved.")
 			e.tellOutcome(it.ThreadID, interrupted, "", true)
@@ -284,8 +317,11 @@ func (e *Engine) resolveBootstrapApproval(it *store.InboxItem, approved bool, a 
 				"its bootstrap script didn't build; it was told the error", true)
 			return
 		}
-		secrets := e.buildSecretNames(p.ID)
-		if err := e.st.SetProjectBootstrap(p.ID, script, b.res.Tag, b.res.Hash, func(cur string) bool { return bootstrapBase(cur, secrets) == a["base"] }); errors.Is(err, store.ErrConflict) {
+		built := store.ImageBuild{Status: "ready", Image: b.res.Tag, Hash: b.res.Hash, Machine: b.machine, MachineName: b.machineName}
+		if b.built {
+			built.Seconds = int(b.res.Took.Seconds())
+		}
+		if err := e.st.SetProjectBootstrap(p.ID, script, built, func(cur string) bool { return bootstrapBase(cur, secrets) == a["base"] }); errors.Is(err, store.ErrConflict) {
 			stale()
 			return
 		} else if err != nil {
@@ -293,9 +329,19 @@ func (e *Engine) resolveBootstrapApproval(it *store.InboxItem, approved bool, a 
 			return
 		}
 		if q, err := e.st.Project(p.ID); err == nil {
-			e.markWarm(store.LocalMachine, q)
+			key := e.imageKey(q)
+			if b.built && b.log != "" { // (the build log is the saved script's now)
+				q.BuildLog = b.log
+				_ = e.st.SetProjectBuild(q)
+			}
+			_ = e.st.SetSetting("built_key:"+q.ID, key)
+			if strings.TrimSpace(script) != "" {
+				e.markWarmKey(b.machine, q.ID, key)
+			}
 			e.Emit(q.ID, "", "project", q, false)
+			e.emitBuilt(q.ID, b)
 			e.ProjectUpdated(q)
+			e.prewarm(q.ID) // (the other machines that ran it build it ahead of their chats)
 		}
 		took := time.Since(start).Round(time.Second)
 		resolved("saved", "")
