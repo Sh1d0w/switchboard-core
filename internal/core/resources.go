@@ -720,7 +720,7 @@ func (e *Engine) stopResource(ctx context.Context, thread, kind, by, note string
 }
 
 const (
-	stoppedNote = "[Switchboard] The user stopped your Docker (its VM; the images and volumes on its disk are kept). Start it again, with your next docker command, only if you still need it."
+	stoppedNote = "[Switchboard] The user stopped your Docker (its images and volumes are kept). Start it again, with your next docker command, only if you still need it."
 	// (Docker for agents turned off: nothing starts it again, so it isn't told to)
 	offNote = "[Switchboard] Docker for agents was turned off for this project: your Docker was stopped (the images and volumes on its disk are kept) and docker commands no longer work in this chat."
 )
