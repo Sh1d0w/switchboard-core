@@ -682,10 +682,18 @@ func (e *Engine) androidPreamble(p *store.Project, t *store.Thread) string {
 // On: each chat gets them at its container's next start.
 func (e *Engine) AndroidSwitched(p *store.Project) {
 	if androidOn(p) {
+		e.androidOffDone.Range(func(k, v any) bool { // (a later switch-off starts over)
+			if v.(string) == p.ID {
+				e.androidOffDone.Delete(k)
+			}
+			return true
+		})
 		e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID })
 		return
 	}
+	e.androidSwitching.Store(p.ID, true)
 	e.goBG(func() {
+		defer e.androidSwitching.Delete(p.ID)
 		ctx, cancel := context.WithTimeout(e.bgCtx, 2*time.Minute)
 		defer cancel()
 		e.mu.Lock()
@@ -716,7 +724,50 @@ func (e *Engine) AndroidSwitched(p *store.Project) {
 			log.Printf("project %s: stopping its Android devices: %v", p.ID, err)
 		}
 		e.finishSwitchedOff(off, androidOffNote)
+		for id := range off.had { // (told: a machine's report of it running later asks nothing)
+			_, told := off.told.Load(id)
+			_, detached := off.detached.Load(id)
+			if told || detached {
+				e.androidOffDone.Store(id, p.ID)
+			}
+		}
 		e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID })
+	})
+}
+
+// androidStillOff: a machine reports a running Android device for a chat whose project has
+// Android devices off: the machine was away when the switch went off (the stop and detach
+// sent then were lost). Its device is detached now as the switch-off does it (stopped, for
+// switch_off) and its agent told once. A switch-off under way, or one that reached the chat,
+// is left to itself; a machine that reports no Android device (an older one) is never asked.
+func (e *Engine) androidStillOff(machineID string, r Resource) {
+	if r.Kind != KindAndroid || r.State == ResStopped || r.State == ResFailed {
+		return
+	}
+	t, err := e.st.Thread(r.ThreadID)
+	if err != nil {
+		return
+	}
+	p, err := e.st.Project(t.ProjectID)
+	if err != nil || androidOn(p) {
+		return
+	}
+	if _, busy := e.androidSwitching.Load(p.ID); busy {
+		return
+	}
+	if _, done := e.androidOffDone.LoadOrStore(r.ThreadID, p.ID); done {
+		return
+	}
+	e.androidChats.Store(r.ThreadID, false)
+	e.goBG(func() {
+		ctx, cancel := context.WithTimeout(e.bgCtx, time.Minute)
+		defer cancel()
+		if err := e.command(ctx, machineID, "resource", map[string]string{"thread_id": r.ThreadID, "kind": KindAndroid, "action": "detach", "why": chatdev.WhySwitchedOff}); err != nil {
+			e.androidOffDone.Delete(r.ThreadID) // (asked again with its next report)
+			log.Printf("chat %s: its Android device, still running after the switch-off: %v", r.ThreadID, err)
+			return
+		}
+		e.tellAgent(r.ThreadID, androidOffNote)
 	})
 }
 

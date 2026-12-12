@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1054,5 +1055,131 @@ func TestWatchScreenLocalEndsWithARecord(t *testing.T) {
 	}
 	if e.viewers(th.ID) != 0 {
 		t.Fatalf("viewers left: %d", e.viewers(th.ID))
+	}
+}
+
+// A machine away while its project's Android devices were turned off (the switch's stop got
+// lost): its report of the device still running, once it's back, detaches it for the switch
+// and tells the agent once; further reports of it ask nothing more. A switch-off that reached
+// the chat leaves a late report alone; a project with devices on, or a machine that reports no
+// device (an older one), is never asked.
+func TestDeviceSwitchedOffWhileMachineAway(t *testing.T) {
+	e := newTestEngine(t)
+	var mu sync.Mutex
+	away := true
+	var cmds []map[string]string
+	m, _ := fakeMachine(t, e, "m1", func(cmd MachineCommand) (any, error) {
+		if cmd.Type != "resource" {
+			return nil, nil
+		}
+		var c map[string]string
+		_ = json.Unmarshal(cmd.Payload, &c)
+		mu.Lock()
+		defer mu.Unlock()
+		if away {
+			return nil, errors.New("the machine went offline")
+		}
+		cmds = append(cmds, c)
+		return nil, nil
+	})
+	sent := func() []map[string]string { mu.Lock(); defer mu.Unlock(); return slices.Clone(cmds) }
+	p := &store.Project{Name: "rp", Android: "on"}
+	_ = e.st.CreateProject(p)
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", MachineID: m.ID}
+	_ = e.st.CreateThread(th)
+	now := time.Now().UnixMilli()
+	running := func(ids ...string) MachineResourceReport {
+		rep := MachineResourceReport{Full: true}
+		for _, id := range ids {
+			rep.Resources = append(rep.Resources, Resource{ID: ResourceID(id, KindAndroid), Kind: KindAndroid, ThreadID: id, State: ResRunning, StartedAt: now, LastUsedAt: now, Device: &DeviceDetail{API: 35}})
+		}
+		return rep
+	}
+	notes := func(id string) (n int) {
+		ms, _ := e.st.TakeMail(id, 10, true)
+		for _, m := range ms {
+			if strings.Contains(m.Body, "Android devices were turned off") {
+				n++
+			}
+		}
+		return n
+	}
+	switchOff := func(p *store.Project) {
+		p.Android = ""
+		if err := e.st.UpdateProject(p); err != nil {
+			t.Fatal(err)
+		}
+		e.AndroidSwitched(p)
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if _, busy := e.androidSwitching.Load(p.ID); !busy {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatal("the switch-off didn't finish")
+			}
+		}
+	}
+	e.machineResourceReport(m, running(th.ID))
+	if c := sent(); len(c) != 0 {
+		t.Fatalf("a device of a project with devices on was asked: %v", c)
+	}
+	switchOff(p)
+	if n := notes(th.ID); n != 0 {
+		t.Fatalf("told %d times while its machine was away", n)
+	}
+	mu.Lock()
+	away = false
+	mu.Unlock()
+	e.machineResourceReport(m, running(th.ID))
+	var told int
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && told == 0; time.Sleep(10 * time.Millisecond) {
+		told += notes(th.ID)
+	}
+	c := sent()
+	if len(c) != 1 || c[0]["action"] != "detach" || c[0]["kind"] != KindAndroid || c[0]["why"] != chatdev.WhySwitchedOff || c[0]["thread_id"] != th.ID {
+		t.Fatalf("back: %v", c)
+	}
+	if told != 1 {
+		t.Fatalf("told %d times once back", told)
+	}
+	e.machineResourceReport(m, running(th.ID)) // (its stop isn't reported yet)
+	time.Sleep(100 * time.Millisecond)
+	if c := sent(); len(c) != 1 || notes(th.ID) != 0 {
+		t.Fatalf("asked again: %v", c)
+	}
+	// a switch-off that reached its chat: a late report of the device running asks nothing
+	p2 := &store.Project{Name: "rp2", Android: "on"}
+	_ = e.st.CreateProject(p2)
+	th2 := &store.Thread{ProjectID: p2.ID, Kind: "chat", MachineID: m.ID}
+	_ = e.st.CreateThread(th2)
+	e.machineResourceReport(m, running(th.ID, th2.ID))
+	switchOff(p2)
+	if n := notes(th2.ID); n != 1 {
+		t.Fatalf("the switch-off told %d times", n)
+	}
+	before := len(sent())
+	e.machineResourceReport(m, running(th.ID, th2.ID))
+	time.Sleep(100 * time.Millisecond)
+	if c := sent(); len(c) != before || notes(th2.ID) != 0 {
+		t.Fatalf("a late report asked again: %v", c[before:])
+	}
+	// on again, then off while away again: asked again once it's back
+	p2.Android = "on"
+	_ = e.st.UpdateProject(p2)
+	e.AndroidSwitched(p2)
+	mu.Lock()
+	away = true
+	mu.Unlock()
+	switchOff(p2)
+	mu.Lock()
+	away = false
+	mu.Unlock()
+	e.machineResourceReport(m, running(th2.ID))
+	told = 0
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && told == 0; time.Sleep(10 * time.Millisecond) {
+		told += notes(th2.ID)
+	}
+	if told != 1 {
+		t.Fatalf("the second switch-off: told %d", told)
 	}
 }

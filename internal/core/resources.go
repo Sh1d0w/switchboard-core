@@ -1291,6 +1291,7 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 		}
 		r.MachineID, r.Machine, r.ProjectID = m.ID, m.Name, t.ProjectID
 		known[r.ID] = true
+		e.androidStillOff(m.ID, r)
 		e.res.mu.Lock()
 		prev, had := e.res.get(m.ID).res[r.ID]
 		e.res.mu.Unlock()

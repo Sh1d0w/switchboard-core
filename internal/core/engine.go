@@ -48,13 +48,16 @@ type Engine struct {
 	// devs: this server's own chats' Android devices (devices.go; nil when it couldn't
 	// start); androidChats whether each chat's container started with them; screenViewers
 	// who watches each device (screen.go), screens the streams waiting for a machine's upload
-	devs          *chatdev.Manager
-	androidChats  sync.Map
-	screenViewers sync.Map
-	screens       screenWaits
-	res           resBook
-	prepFails     sync.Map
-	reconcileMu   sync.Mutex // one reconcileRuns pass at a time (automations.go)
+	devs         *chatdev.Manager
+	androidChats sync.Map
+	// androidSwitching: projects whose Android switch-off is under way; androidOffDone: chats
+	// whose device that switch-off (or a machine's report after it) turned off and told
+	androidSwitching, androidOffDone sync.Map
+	screenViewers                    sync.Map
+	screens                          screenWaits
+	res                              resBook
+	prepFails                        sync.Map
+	reconcileMu                      sync.Mutex // one reconcileRuns pass at a time (automations.go)
 	// repoFlagged: repositories a chat's start refused for what their host resolved to
 	// (project id + "\x00" + repo name → message), shown in project settings (repopolicy.go)
 	repoFlagged sync.Map
