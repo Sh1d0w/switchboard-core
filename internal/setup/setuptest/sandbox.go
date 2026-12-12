@@ -319,6 +319,7 @@ if [ "$cfg" = - ]; then IFS= read -r line; printf '%s\n' "$line" > "$SB_FAKE/cur
 case "$url" in
   */api/v1/health) [ -f "$SB_FAKE/health-down" ] && exit 7; exit 0 ;;
   https://get.docker.com) name=get-docker.sh ;;
+  https://download.docker.com/*) [ -f "$SB_FAKE/docker-repo-down" ] && exit 7; exit 0 ;; # (Docker's repository answers)
   https://tailscale.com/install.sh) name=ts-install.sh ;;
   */machine/install.sh) name=install-machine.sh ;;
   */machine/v1/binary) name=swbctl ;;

@@ -68,15 +68,29 @@ date.
 - **A patch release** (29.10.0 to 29.10.2) with live-restore on goes ahead while chats run:
   measured on Debian 13, a running container kept its process, published port, `exec` and
   logs through the update and the restart of Docker and containerd.
-- A Docker from a snap, Docker Desktop, or a static install is left as it is.
+- **The move never leaves a computer without a Docker**: Docker's installer is downloaded and
+  its repository checked before anything is stopped or removed ("nothing was changed" when
+  either fails), and if Docker CE then doesn't install, the distribution's packages are
+  installed again and started, and the step fails saying so.
+- **An update that can't be installed** (a held `docker-ce`, apt locked by another run) doesn't
+  fail the setup while Docker still answers: the step says "the update to N couldn't be
+  installed (…); Docker was left as it is".
+- Only chats make it wait. **Other containers on that Docker** (your own) go through the
+  restart like any Docker update: without live-restore they stop, and those with a restart
+  policy come back.
+- A Docker from a snap, Docker Desktop, a static install, or an rpm distribution without
+  `dnf` is left as it is.
 
 It then turns on Docker's **live-restore**, so containers keep running while Docker
 restarts or updates: it adds `"live-restore": true` to `/etc/docker/daemon.json`, keeping
 every other setting as it is (the file as it was is kept as `daemon.json.before-switchboard`),
 and applies it with a reload, which leaves running containers alone. It is left off, and the
 step says why, when the file isn't valid JSON (fix it, then **Set up again**), when Docker
-runs in swarm mode (which can't have it), and for a rootless Docker or a snap (their own
-settings).
+runs in swarm mode (which can't have it), for a rootless Docker or a snap (their own
+settings), when `--live-restore` is already on `dockerd`'s command line (Docker refuses to
+start with a setting given both ways), and when Docker's own check (`dockerd --validate`,
+Docker 23 on) refuses the file with the setting added. The file keeps its owner and mode
+(one kept private stays private), and a link to it is followed, not replaced.
 
 To run only this step on a computer, as root: `sudo swbctl docker-config update` (the same
 waits and reasons; nothing else is changed).

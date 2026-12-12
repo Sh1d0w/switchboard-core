@@ -247,7 +247,11 @@ docker_source() {
   fi
   if command -v rpm >/dev/null 2>&1; then
     rpm -q docker-ce >/dev/null 2>&1 && { echo ce; return; }
-    for p in moby-engine docker docker-engine; do rpm -q "$p" >/dev/null 2>&1 && { echo "distro $p"; return; }; done
+    # (only where dnf can remove it and Docker's script install: an rpm system without dnf
+    # (zypper…) keeps its Docker as it is: other)
+    if command -v dnf >/dev/null 2>&1; then
+      for p in moby-engine docker docker-engine; do rpm -q "$p" >/dev/null 2>&1 && { echo "distro $p"; return; }; done
+    fi
   fi
   echo other
 }
@@ -302,9 +306,34 @@ docker_restart() {
   n=0
   until dk info >/dev/null 2>&1; do n=$((n + 1)); [ $n -ge 30 ] && fail docker "Docker doesn't answer after its update (sudo systemctl status docker)."; sleep 1; done
 }
-get_docker() { # Docker's script: its repository, then Docker CE
-  curl -fsSL https://get.docker.com -o "$TMP/get-docker.sh" || fail docker "Couldn't download Docker's installer."
-  as_root sh "$TMP/get-docker.sh" >"$TMP/get-docker.log" 2>&1 || fail docker "Docker's installer failed: $(tail -1 "$TMP/get-docker.log") (see: curl -fsSL https://get.docker.com | sudo sh)."
+# Docker's script (its repository, then Docker CE), in two parts: fetched before anything on
+# this computer changes, run after
+fetch_docker() {
+  if ! curl -fsSL https://get.docker.com -o "$TMP/get-docker.sh" || ! [ -s "$TMP/get-docker.sh" ]; then
+    fail docker "Couldn't download Docker's installer (https://get.docker.com): nothing was changed."
+  fi
+  # (and Docker's repository answers: the packages come from there)
+  curl -fsSL -o /dev/null https://download.docker.com/linux/ || fail docker "Docker's repository (https://download.docker.com) doesn't answer: nothing was changed."
+}
+run_docker() { as_root sh "$TMP/get-docker.sh" >"$TMP/get-docker.log" 2>&1; }
+get_docker() {
+  fetch_docker
+  run_docker || fail docker "Docker's installer failed: $(tail -1 "$TMP/get-docker.log") (see: curl -fsSL https://get.docker.com | sudo sh)."
+}
+# distro_back RM: the distribution's Docker again (the move to Docker CE failed half way), so
+# this computer isn't left without a Docker
+distro_back() {
+  # shellcheck disable=SC2086 # ($1: package names, split on purpose)
+  if command -v apt-get >/dev/null 2>&1; then as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $1 >/dev/null 2>&1 || true
+  else as_root dnf install -y -q $1 >/dev/null 2>&1 || true; fi
+  as_root systemctl start containerd.service docker.service >/dev/null 2>&1 || as_root systemctl start docker.service >/dev/null 2>&1 || true
+}
+# ce_failed LOG NEW: Docker CE's update didn't install (a held package, a lock, a broken
+# repository). A Docker that still answers is left as it is, and said; one that doesn't fails
+# the step.
+ce_failed() {
+  dk info >/dev/null 2>&1 || fail docker "Couldn't update Docker CE: $(tail -1 "$1") (and Docker doesn't answer now: sudo systemctl status docker)."
+  WAITS=1 DOCKER_TEXT="Docker $(docker_version): the update to $2 couldn't be installed ($(tail -1 "$1" | cut -c1-200)); Docker was left as it is"
 }
 
 step docker run "Docker"
@@ -330,6 +359,8 @@ case "$SRC" in
       WAITS=1 DOCKER_TEXT="Docker $(docker_version) is the distribution's (${SRC#distro }): $(chats_are "$N") running: the move to Docker CE waits until they stop (Set up again then)"
     else
       RM="$(installed_of "$DISTRO_PKGS")"
+      RM="${RM% }"
+      fetch_docker # (before the old one goes: no installer, no move)
       # stopped first: removing the packages can leave their dockerd and containerd running,
       # over Docker CE's files (measured on Debian 13: the old daemon kept serving, without
       # its docker-proxy, and the old containerd refused Docker CE's shim)
@@ -337,8 +368,9 @@ case "$SRC" in
       # (removed, not purged: /var/lib/docker, its images and volumes, stays for Docker CE)
       # shellcheck disable=SC2086 # (RM: package names, split on purpose)
       if command -v apt-get >/dev/null 2>&1; then as_root env DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq $RM >/dev/null 2>&1
-      else as_root dnf remove -y -q $RM >/dev/null 2>&1; fi || fail docker "Couldn't remove the distribution's Docker ($RM)."
-      get_docker
+      else as_root dnf remove -y -q $RM >/dev/null 2>&1; fi || { distro_back "$RM"; fail docker "Couldn't remove the distribution's Docker ($RM): it was started again."; }
+      # (Docker CE didn't install: the distribution's Docker comes back, rather than none)
+      run_docker || { distro_back "$RM"; fail docker "Docker's installer failed: $(tail -1 "$TMP/get-docker.log"). The distribution's Docker ($RM) was put back (see: curl -fsSL https://get.docker.com | sudo sh)."; }
       docker_restart
       CHANGED=1 DOCKER_TEXT="Moved to Docker CE $(docker_version) (from ${SRC#distro }; images and volumes kept)"
     fi ;;
@@ -352,18 +384,20 @@ case "$SRC" in
       # doesn't wait for them
       if [ "$N" -gt 0 ] && [ "${V%.*}" = "${NEW%.*}" ] && [ "$(dk info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)" = true ] && ctd_same_line; then
         # shellcheck disable=SC2086 # (package names)
-        ce_install $CE_PKGS >"$TMP/ce.log" 2>&1 || fail docker "Couldn't update Docker CE: $(tail -1 "$TMP/ce.log")."
-        docker_restart
-        CHANGED=1 DOCKER_TEXT="Updated Docker CE to $(docker_version) ($(chats_are "$N") running on: live-restore)"
+        if ce_install $CE_PKGS >"$TMP/ce.log" 2>&1; then
+          docker_restart
+          CHANGED=1 DOCKER_TEXT="Updated Docker CE to $(docker_version) ($(chats_are "$N") running on: live-restore)"
+        else ce_failed "$TMP/ce.log" "$NEW"; fi
       elif [ "$N" -gt 0 ]; then
         WAITS=1 DOCKER_TEXT="Docker $(docker_version): $(chats_are "$N") running: the update to $NEW waits until they stop (Set up again then)"
         # shellcheck disable=SC2086 # (package names)
         [ -z "$CE_MISSING" ] || { ce_install $CE_MISSING >/dev/null 2>&1 && DOCKER_TEXT="$DOCKER_TEXT; added$CE_MISSING"; }
       else
         # shellcheck disable=SC2086 # (package names)
-        ce_install $CE_PKGS >"$TMP/ce.log" 2>&1 || fail docker "Couldn't update Docker CE: $(tail -1 "$TMP/ce.log")."
-        docker_restart
-        CHANGED=1 DOCKER_TEXT="Updated Docker CE to $(docker_version)"
+        if ce_install $CE_PKGS >"$TMP/ce.log" 2>&1; then
+          docker_restart
+          CHANGED=1 DOCKER_TEXT="Updated Docker CE to $(docker_version)"
+        else ce_failed "$TMP/ce.log" "$NEW"; fi
       fi
     elif [ -n "$CE_MISSING" ]; then
       # shellcheck disable=SC2086 # (package names)
@@ -386,6 +420,9 @@ live_restore() {
   dk info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless && { LR="live-restore left to you: rootless Docker (its own ~/.config/docker/daemon.json)"; return 0; }
   [ "$SRC" = snap ] && { LR="live-restore left to you: Docker from a snap (its own settings)"; return 0; }
   [ "$SRC" = other ] && ! as_root test -e "$DJ" && ! systemctl cat docker >/dev/null 2>&1 && { LR="live-restore left to you: this Docker isn't the system's service"; return 0; }
+  # (set on dockerd's command line too, Docker refuses to start: "specified both as a flag
+  # and in the configuration file")
+  if ps -eo args= 2>/dev/null | grep -E '(^|/)dockerd( |$)' | grep -q -- '--live-restore'; then LR="live-restore left to you: it is set on dockerd's command line (its service), which a setting in $DJ would clash with"; return 0; fi
   if as_root test -s "$DJ"; then
     as_root cat "$DJ" >"$TMP/daemon.in" 2>/dev/null || { LR="live-restore off: $DJ can't be read"; return 0; }
     merged=""
@@ -396,8 +433,16 @@ live_restore() {
     done
     [ -n "$merged" ] || { LR_LATER=1; return 0; }
     cmp -s "$TMP/daemon.in" "$TMP/daemon.json" || {
+      # (Docker's own check of the new file, where this dockerd has one (23.0 on): a file
+      # Docker wouldn't start with is never put in place)
+      if command -v dockerd >/dev/null 2>&1 && dockerd --help 2>&1 | grep -q -- '--validate' &&
+        ! as_root dockerd --validate --config-file "$TMP/daemon.json" >"$TMP/daemon.err" 2>&1; then
+        LR="live-restore off: $DJ was left alone, Docker doesn't accept it with live-restore added ($(tail -1 "$TMP/daemon.err" | cut -c1-200))"; return 0
+      fi
       as_root cp -p "$DJ" "$DJ.before-switchboard" 2>/dev/null || true
-      as_root install -m 644 "$TMP/daemon.json" "$DJ" || { LR="live-restore off: couldn't write $DJ"; return 0; }
+      # (written into the file that is there: its owner and mode stay (one kept private for a
+      # proxy's password stays private), and a link is followed, not replaced)
+      as_root cp "$TMP/daemon.json" "$DJ" || { LR="live-restore off: couldn't write $DJ"; return 0; }
     }
   else
     printf '{\n  "live-restore": true\n}\n' >"$TMP/daemon.json"

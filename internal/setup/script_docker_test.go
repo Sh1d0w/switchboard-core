@@ -262,3 +262,126 @@ func TestScriptDockerModeOnly(t *testing.T) {
 		t.Fatalf("%s", out)
 	}
 }
+
+// dockerStepFails runs the setup expecting it to fail at the Docker step; it returns that
+// step's line.
+func (h *harness) dockerStepFails(t *testing.T) string {
+	t.Helper()
+	ev, err := h.run(setup.Options{Mode: "server", Target: "me@box", Network: "local"}, nil)
+	s := stepTexts(ev)["docker"]
+	if err == nil || !strings.HasPrefix(s, "fail ") {
+		t.Fatalf("the step didn't fail: %v, %q\n%s", err, s, h.sb.Logs())
+	}
+	return s
+}
+
+// The move to Docker CE never leaves a computer without a Docker: with no installer or no
+// repository to be had, nothing is stopped or removed; when Docker CE doesn't install after
+// the distribution's went, that one is put back and started.
+func TestScriptDockerMoveKeepsADocker(t *testing.T) {
+	// Docker's installer can't be downloaded
+	h := newHarness(t)
+	h.sb.InstallDocker(t)
+	debian(t, h, "docker.io", "containerd", "runc")
+	os.Remove(filepath.Join(h.sb.Fake, "serve", "get-docker.sh"))
+	if s := h.dockerStepFails(t); !strings.Contains(s, "Couldn't download Docker's installer") || !strings.Contains(s, "nothing was changed") {
+		t.Fatalf("docker: %q", s)
+	}
+	if strings.Contains(h.sb.Log("apt"), "remove") || strings.Contains(h.sb.Log("systemctl"), "stop docker") {
+		t.Fatalf("changed Docker without an installer:\n%s", h.sb.Logs())
+	}
+
+	// Docker's repository doesn't answer
+	h = newHarness(t)
+	h.sb.InstallDocker(t)
+	debian(t, h, "docker.io")
+	h.sb.Switch(t, "docker-repo-down", "")
+	if s := h.dockerStepFails(t); !strings.Contains(s, "download.docker.com") || !strings.Contains(s, "nothing was changed") {
+		t.Fatalf("docker: %q", s)
+	}
+	if strings.Contains(h.sb.Log("apt"), "remove") || strings.Contains(h.sb.Log("systemctl"), "stop docker") {
+		t.Fatalf("changed Docker without its repository:\n%s", h.sb.Logs())
+	}
+
+	// the installer fails once the distribution's Docker is gone: it comes back
+	h = newHarness(t)
+	h.sb.InstallDocker(t)
+	debian(t, h, "docker.io", "containerd", "runc")
+	h.sb.Switch(t, "serve/get-docker.sh", "#!/bin/sh\necho 'E: Unable to locate package docker-ce' >&2\nexit 100\n")
+	s := h.dockerStepFails(t)
+	if !strings.Contains(s, "Unable to locate package docker-ce") || !strings.Contains(s, "(docker.io containerd runc) was put back") {
+		t.Fatalf("docker: %q", s)
+	}
+	apt := h.sb.Log("apt")
+	rm, back := strings.Index(apt, "remove -y -qq docker.io containerd runc"), strings.Index(apt, "install -y -qq docker.io containerd runc")
+	if rm < 0 || back < rm {
+		t.Fatalf("apt:\n%s", apt)
+	}
+	sys := h.sb.Log("systemctl")
+	if stop, start := strings.Index(sys, "stop docker.socket docker.service containerd.service"), strings.LastIndex(sys, "start containerd.service docker.service"); stop < 0 || start < stop {
+		t.Fatalf("systemctl:\n%s", sys)
+	}
+	for _, p := range []string{"docker.io", "containerd", "runc"} {
+		if _, err := os.Stat(filepath.Join(h.sb.Fake, "dpkg", p)); err != nil {
+			t.Fatalf("%s not put back", p)
+		}
+	}
+}
+
+// An update of Docker CE that can't be installed (the package is held, apt is locked) doesn't
+// fail the setup of a computer whose Docker works: it is left as it is, and said.
+func TestScriptDockerUpdateThatCantInstall(t *testing.T) {
+	h := newHarness(t)
+	h.sb.InstallDocker(t)
+	debian(t, h, "docker-ce", "docker-ce-cli", "containerd.io", "docker-buildx-plugin", "docker-compose-plugin")
+	h.sb.Switch(t, "apt-installed", "5:29.1.0-1~debian.13~trixie")
+	h.sb.Switch(t, "apt-candidate", "5:29.2.1-1~debian.13~trixie")
+	h.sb.WriteBin(t, "apt-get", `#!/bin/sh
+printf '%s\n' "$*" >> "$SB_FAKE/apt.log"
+case "$1" in install) echo "E: Held packages were changed and -y was used without --allow-change-held-packages."; exit 100 ;; esac
+exit 0
+`)
+	s := h.dockerStep(t)
+	if s != "skip Docker 29.1.0: the update to 29.2.1 couldn't be installed (E: Held packages were changed and -y was used without --allow-change-held-packages.); Docker was left as it is; live-restore on" {
+		t.Fatalf("docker: %q\n%s", s, h.sb.Logs())
+	}
+	if strings.Contains(h.sb.Log("systemctl"), "restart docker") {
+		t.Fatalf("restarted a Docker that wasn't updated:\n%s", h.sb.Log("systemctl"))
+	}
+}
+
+// Docker's settings kept private (a proxy's password in them) stay private when live-restore
+// is merged in, and a link to them is followed, not replaced.
+func TestScriptLiveRestoreKeepsMode(t *testing.T) {
+	h := newHarness(t)
+	h.sb.InstallDocker(t)
+	h.sb.Switch(t, "nopasswd", "")
+	orig := "{\"log-driver\": \"local\", \"data-root\": \"/srv/docker\"}\n"
+	merged := "{\n  \"log-driver\": \"local\",\n  \"data-root\": \"/srv/docker\",\n  \"live-restore\": true\n}\n"
+	h.sb.WriteDaemonJSON(t, orig)
+	h.sb.Switch(t, "merged", merged)
+	dj := filepath.Join(h.sb.Dir, "etc", "docker", "daemon.json")
+	real := filepath.Join(h.sb.Dir, "etc", "docker", "daemon.real.json")
+	if err := os.Rename(dj, real); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(real, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("daemon.real.json", dj); err != nil {
+		t.Fatal(err)
+	}
+	if s := h.dockerStep(t); s != "ok Docker 29.1.0; live-restore on" {
+		t.Fatalf("docker: %q\n%s", s, h.sb.Logs())
+	}
+	if fi, err := os.Lstat(dj); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced: %v", fi)
+	}
+	fi, err := os.Stat(real)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode now %v (%v)", fi.Mode().Perm(), err)
+	}
+	if b, _ := os.ReadFile(real); string(b) != merged {
+		t.Fatalf("daemon.json: %q", b)
+	}
+}

@@ -61,10 +61,10 @@ func SetDaemonKey(b []byte, key string, value any) ([]byte, bool, error) {
 	for i := range keys {
 		if keys[i].k == key {
 			found = true
-			var a, c any
-			_ = json.Unmarshal(keys[i].v, &a)
-			_ = json.Unmarshal(val, &c)
-			if fmt.Sprint(a) == fmt.Sprint(c) {
+			// (the same JSON value, not one that prints alike: "true" in quotes isn't true,
+			// and Docker refuses it)
+			var a, c bytes.Buffer
+			if json.Compact(&a, keys[i].v) == nil && json.Compact(&c, val) == nil && bytes.Equal(a.Bytes(), c.Bytes()) {
 				changed = false
 			}
 			keys[i].v = val
