@@ -719,6 +719,11 @@ func (m *Manager) Screen(ctx context.Context, thread string, w io.Writer, flush 
 // rotationEvery: how often a watched device's rotation is asked for (Manager.rotEvery).
 const rotationEvery = 2 * time.Second
 
+// RotationBound is how long a rotation question may run in the chat before it ends itself
+// (Config.Rotation's own bound). Measured: about 0.1 s alone, 2.2 s when it meets the agent's
+// own adb at the device.
+const RotationBound = 4 * time.Second
+
 // watchStarted counts a stream of a chat's screen; the first starts its rotation poll.
 func (m *Manager) watchStarted(thread string) {
 	if m.cfg.Rotation == nil {
@@ -771,10 +776,11 @@ func (m *Manager) pollRotation(ctx context.Context, thread string, done chan str
 		}
 	}
 	for {
+		t0 := time.Now()
 		post("ask=1")
-		// (past the 2 s the question ends itself in after in the chat, core.DeviceRotation: so
-		// none of its adb use comes after its end)
-		qctx, cancel := context.WithTimeout(ctx, every+time.Second)
+		// (past the RotationBound the question ends itself in, in the chat: so none of its adb
+		// use comes after its end)
+		qctx, cancel := context.WithTimeout(ctx, RotationBound+time.Second)
 		r, err := m.cfg.Rotation(qctx, thread)
 		cancel()
 		if ctx.Err() != nil {
@@ -786,10 +792,12 @@ func (m *Manager) pollRotation(ctx context.Context, thread string, done chan str
 		} else {
 			post("")
 		}
+		// (questions start every `every`, not `every` after the last ended: a turn shows within
+		// about every + a question's time)
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(every):
+		case <-time.After(max(every-time.Since(t0), 10*time.Millisecond)):
 		}
 	}
 }

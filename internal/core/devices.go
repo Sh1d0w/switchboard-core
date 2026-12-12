@@ -101,11 +101,15 @@ var rotationAdb = "/sb/android/bin/adb"
 
 // rotationCmd is what runs in the chat's container for its device's display rotation: its
 // adb, for one line of `dumpsys window displays` (the device's shell filters it), which
-// chatdev.ParseRotation reads. It ends itself after 2 s (killed): a killed `docker exec`
+// chatdev.ParseRotation reads. It ends itself after chatdev.RotationBound (killed): a killed `docker exec`
 // leaves its process running in the container (measured), and a hung or forged adb mustn't
 // pile up there. Plain sh, sleep and kill: any chat image has them.
 func rotationCmd() []string {
-	return []string{"sh", "-c", `"$@" & p=$!; (sleep 2; kill -9 $p 2>/dev/null) & k=$!; wait $p; s=$?; kill $k 2>/dev/null; exit $s`, "sh",
+	// (the killer's output goes nowhere and it takes its sleep with it: docker exec waits for
+	// every holder of its output, and a sleep left holding it kept each question 2 s long,
+	// measured, holding the chat's own adb back meanwhile)
+	return []string{"sh", "-c", `"$@" & p=$!; ( trap 'kill $w 2>/dev/null; exit' TERM; sleep ` + strconv.Itoa(int(chatdev.RotationBound/time.Second)) +
+		` & w=$!; wait $w; kill -9 $p ) >/dev/null 2>&1 & k=$!; wait $p; r=$?; kill $k 2>/dev/null; exit $r`, "sh",
 		rotationAdb, "-e", "shell", "dumpsys window displays | grep -m1 mCurrentRotation"}
 }
 
