@@ -1730,7 +1730,7 @@ A **chat resource** is something heavy a chat holds on its machine beside its co
 | `POST /resources/setup` (`{kind, machines?}`) | `200 {machines}`: **Set up** on every machine that can (or those named) |
 | `GET`/`PUT /settings/resources` | `{docker_keep}`: **New machines set it up** (a machine that says hello prepares the VM image) |
 
-**Project setting.** A project's `docker` (`GET`/`PATCH /projects/{id}`): reads `on` or `off`, with `docker_default` (`true`: never set, on by default); `PATCH` takes `on` (or `""`, the default again) or `off`. `on`: its chats get Docker where their machine can run it; `off` (none: running chats lose the socket and their VMs stop at once, disks kept until the chats are done; the agents' instructions drop it at their next turn). Turning it on reaches a running chat at its container's next start.
+**Project setting.** A project's `docker` (`GET`/`PATCH /projects/{id}`): reads `on` or `off`, with `docker_default` (`true`: never set, on by default); `PATCH` takes `on` or `off` (set: it reads back with `docker_default: false`), or `""` (the default again: `on` with `docker_default: true`). `on`: its chats get Docker where their machine can run it; `off` (none: running chats lose the socket and their VMs stop at once, disks kept until the chats are done; the agents' instructions drop it at their next turn). Turning it on reaches a running chat at its container's next start.
 
 **Machines** (`GET /machines`): each has `capability` (above) and `resources`, its totals ("2 Docker · 9.4 GB" on the machine's row).
 
