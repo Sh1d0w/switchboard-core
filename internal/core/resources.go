@@ -299,28 +299,39 @@ func (e *Engine) sharedOf(machineID string) []SharedItem {
 	return out
 }
 
-// localShared is this server's VM image, as a shared item.
+var _ chatvm.UpstreamDialer = (*egressProxy)(nil) // (the registry cache's fetches go out under the chat's policy)
+
+// localShared is this server's VM image and registry cache, as shared items.
 func (e *Engine) localShared() []SharedItem {
 	return VMShared(e.vms, store.LocalMachine, e.localMachineName())
 }
 
-// VMShared is a manager's VM image as a shared item (none while not built nor building).
+// VMShared is a manager's machine-wide items: its VM image (none while not built nor
+// building) and its registry cache (none while empty).
 func VMShared(m *chatvm.Manager, machineID, machineName string) []SharedItem {
-	it := SharedItem{ID: "docker-image", Kind: "docker-image", MachineID: machineID, Machine: machineName}
+	var running int
+	for _, s := range m.List() {
+		if s.State == ResRunning || s.State == ResStarting {
+			running++
+		}
+	}
+	out := []SharedItem{}
+	it := SharedItem{ID: "docker-image", Kind: "docker-image", MachineID: machineID, Machine: machineName, UsedBy: running}
 	switch p := m.Preparing(); {
 	case p != nil:
 		it.State, it.Progress = "preparing", &ResProgress{Step: "image", Text: p.Text, Done: p.Done, Unit: "steps"}
+		out = append(out, it)
 	case m.ImageReady():
 		it.State, it.Disk = "ready", m.ImageSize()
-	default:
+		out = append(out, it)
+	}
+	if n := m.CacheSize(); n > 0 {
+		out = append(out, SharedItem{ID: "docker-cache", Kind: "docker-cache", MachineID: machineID, Machine: machineName, State: "ready", Disk: n, UsedBy: running})
+	}
+	if len(out) == 0 {
 		return nil
 	}
-	for _, s := range m.List() {
-		if s.State == ResRunning || s.State == ResStarting {
-			it.UsedBy++
-		}
-	}
-	return []SharedItem{it}
+	return out
 }
 
 func (e *Engine) capabilityOf(machineID string) Capability {
@@ -688,7 +699,7 @@ func (e *Engine) SetupMachine(machineID, kind string) (Capability, error) {
 
 // RemoveShared removes a machine's shared item (the VM image; refused while a VM runs).
 func (e *Engine) RemoveShared(machineID, item string) error {
-	if item != "docker-image" {
+	if item != "docker-image" && item != "docker-cache" {
 		return fmt.Errorf("unknown item %q", item)
 	}
 	if _, err := e.st.Machine(machineID); err != nil {
@@ -698,7 +709,13 @@ func (e *Engine) RemoveShared(machineID, item string) error {
 		if e.vms == nil {
 			return nil
 		}
-		if err := e.vms.RemoveImage(); errors.Is(err, chatvm.ErrRunning) {
+		var err error
+		if item == "docker-cache" { // (the VMs' own images stay on their disks)
+			err = e.vms.RemoveCache()
+		} else {
+			err = e.vms.RemoveImage()
+		}
+		if errors.Is(err, chatvm.ErrRunning) {
 			return ErrResourceRunning
 		} else if err != nil {
 			return err
@@ -708,7 +725,11 @@ func (e *Engine) RemoveShared(machineID, item string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return e.command(ctx, machineID, "resource", map[string]string{"kind": KindDocker, "action": "remove_image"})
+	action := "remove_image"
+	if item == "docker-cache" {
+		action = "remove_cache"
+	}
+	return e.command(ctx, machineID, "resource", map[string]string{"kind": KindDocker, "action": action})
 }
 
 // ---------- set up ahead (Settings → Docker & devices) ----------
@@ -1039,7 +1060,7 @@ func (e *Engine) freeChatResources(thread string) {
 type StorageResource struct {
 	ID       string      `json:"id"`        // resource_disk: <chat>/<kind>; resource_shared: the item's id
 	Clean    string      `json:"clean"`     // its clean-up kind: resource_disk | resource_shared
-	Kind     string      `json:"kind"`      // docker | docker-image
+	Kind     string      `json:"kind"`      // docker | docker-image | docker-cache
 	ThreadID string      `json:"thread_id"` // (resource_disk)
 	Title    string      `json:"title"`
 	Project  string      `json:"project"`
@@ -1070,9 +1091,12 @@ func (e *Engine) storageResources(mid string) []StorageResource {
 	}
 	for _, s := range e.sharedOf(mid) {
 		it := StorageResource{ID: s.ID, Clean: "resource_shared", Kind: s.Kind, Title: "Docker for agents' VM image", State: s.State, Size: s.Disk}
-		if s.UsedBy > 0 || s.State == "preparing" {
+		switch {
+		case s.Kind == "docker-cache": // (removable while VMs run: their images are on their own disks)
+			it.Title, it.Option = "Docker for agents' registry cache", cleanOK("Empty it? Images are pulled from their registries again when next needed")
+		case s.UsedBy > 0 || s.State == "preparing":
 			it.Option = cleanNo("a chat's Docker runs from it")
-		} else {
+		default:
 			it.Option = cleanOK("Remove? Built again on next use (minutes)")
 		}
 		out = append(out, it)

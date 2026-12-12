@@ -225,6 +225,8 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 		}()
 	case "remove_image":
 		err = a.vms.RemoveImage()
+	case "remove_cache":
+		err = a.vms.RemoveCache()
 	default:
 		return fmt.Errorf("unknown action %q", p.Action)
 	}

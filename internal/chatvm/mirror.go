@@ -1,0 +1,476 @@
+package chatvm
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The registry cache: each VM's Docker pulls through the host (its containerd's mirror for
+// every registry, images/vm/hosts.toml, at 127.0.0.1:5000 in the guest, relayed over vsock
+// like the proxy). Content is kept by its digest, checked as it arrives:
+//
+//   - public: what the registry gives without a login, shared by every chat of the machine;
+//   - project: what a login was needed for, kept for that project's chats only.
+//
+// A request for a registry the chat's network policy refuses is refused, cached or not.
+// Tags are always asked of the registry (they move); what they point at is served from the
+// cache when it's there. A registry this can't serve (a private image without the login
+// reaching it here) answers so that Docker goes to the registry itself, through the proxy.
+
+// UpstreamDialer is what a chat's egress handler (Config.Egress) offers the cache: its policy
+// applied to a host, and connections out under it.
+type UpstreamDialer interface {
+	Allowed(host string) error
+	DialUpstream(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+const (
+	defaultCacheMax = 20 << 30 // bytes the cache keeps (oldest used go first)
+	tokenTTL        = 50 * time.Second
+)
+
+type mirror struct {
+	m   *Manager
+	dir string
+	max int64
+
+	tls *tls.Config // (tests: their registry's certificate)
+
+	mu     sync.Mutex
+	public map[string]bool       // "<registry>/<name>": pulled without a login
+	tokens map[string]tokenEntry // "<registry>/<name>": an anonymous pull token
+	size   int64                 // -1: not counted yet
+}
+
+type tokenEntry struct {
+	token string
+	until time.Time
+}
+
+func newMirror(m *Manager) *mirror {
+	max := m.cfg.CacheMax
+	if max == 0 {
+		max = defaultCacheMax
+	}
+	return &mirror{m: m, dir: filepath.Join(m.cfg.Dir, "cache"), max: max, public: map[string]bool{}, tokens: map[string]tokenEntry{}, size: -1}
+}
+
+var (
+	mirrorPathRe = regexp.MustCompile(`^/v2/([a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*)/(manifests|blobs)/([A-Za-z0-9_.:+-]{1,200})$`)
+	digestRe     = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	registryRe   = regexp.MustCompile(`^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$`)
+	projectRe    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+)
+
+// upstreamHost is where a registry's API is ("docker.io" is Docker Hub's).
+func upstreamHost(ns string) string {
+	if ns == "docker.io" || ns == "index.docker.io" {
+		return "registry-1.docker.io"
+	}
+	return ns
+}
+
+func (mr *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	t, _ := r.Context().Value(ctxKey{}).(string)
+	if r.URL.Path == "/v2/" || r.URL.Path == "/v2" {
+		w.Header().Set("Docker-Distribution-API-Version", "registry/2.0")
+		_, _ = io.WriteString(w, "{}")
+		return
+	}
+	m := mirrorPathRe.FindStringSubmatch(r.URL.Path)
+	ns := r.URL.Query().Get("ns")
+	if m == nil || !registryRe.MatchString(ns) || methodOther(r) {
+		http.NotFound(w, r)
+		return
+	}
+	name, kind, ref := m[1], m[2], m[3]
+	var d UpstreamDialer
+	var project string
+	if mr.m.cfg.Egress != nil {
+		d, _ = mr.m.cfg.Egress(t).(UpstreamDialer)
+	}
+	mr.m.mu.Lock()
+	if v := mr.m.vms[t]; v != nil {
+		project = v.project
+	}
+	mr.m.mu.Unlock()
+	if d == nil || !projectRe.MatchString(project) {
+		http.Error(w, "no network for this chat", http.StatusForbidden)
+		return
+	}
+	host := upstreamHost(ns)
+	if err := d.Allowed(strings.Split(host, ":")[0]); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	if digestRe.MatchString(ref) {
+		if p, ok := mr.lookup(project, ref); ok {
+			mr.serveFile(w, r, p, ref)
+			return
+		}
+	} else if kind == "blobs" {
+		http.NotFound(w, r)
+		return
+	}
+	mr.fetch(w, r, d, project, host, ns, name, kind, ref)
+}
+
+// methodOther: r.Method is neither GET nor HEAD.
+func methodOther(r *http.Request) bool {
+	return r.Method != http.MethodGet && r.Method != http.MethodHead
+}
+
+// tiers is where content may be found for a project's chat: public first.
+func (mr *mirror) tiers(project string) []string {
+	return []string{filepath.Join(mr.dir, "public"), filepath.Join(mr.dir, "projects", project)}
+}
+
+func (mr *mirror) lookup(project, digest string) (string, bool) {
+	hexd := strings.TrimPrefix(digest, "sha256:")
+	for _, tier := range mr.tiers(project) {
+		p := filepath.Join(tier, hexd)
+		if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() {
+			now := time.Now()
+			_ = os.Chtimes(p, now, now) // (the oldest used go first)
+			return p, true
+		}
+	}
+	return "", false
+}
+
+func (mr *mirror) serveFile(w http.ResponseWriter, r *http.Request, p, digest string) {
+	f, err := os.Open(p)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	ct := "application/octet-stream"
+	if b, err := os.ReadFile(p + ".type"); err == nil && len(b) < 200 {
+		ct = strings.TrimSpace(string(b))
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Docker-Content-Digest", digest)
+	w.Header().Set("Etag", `"`+digest+`"`)
+	http.ServeContent(w, r, "", st.ModTime(), f)
+}
+
+// client is a chat's way to the registry: under its policy, no proxy (the dialer is it).
+func (mr *mirror) client(d UpstreamDialer) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{DialContext: d.DialUpstream, ForceAttemptHTTP2: true, ResponseHeaderTimeout: time.Minute,
+			TLSHandshakeTimeout: 15 * time.Second, IdleConnTimeout: 30 * time.Second, TLSClientConfig: mr.tls},
+	}
+}
+
+// fetch asks the registry, without a login first (what answers is public); a request with the
+// chat's own authorization is passed on as it is (what answers is the project's).
+func (mr *mirror) fetch(w http.ResponseWriter, r *http.Request, d UpstreamDialer, project, host, ns, name, kind, ref string) {
+	c := mr.client(d)
+	defer c.CloseIdleConnections()
+	u := (&url.URL{Scheme: "https", Host: host, Path: "/v2/" + name + "/" + kind + "/" + ref}).String()
+	key := ns + "/" + name
+	do := func(auth string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range []string{"Accept", "Range"} {
+			for _, v := range r.Header.Values(h) {
+				req.Header.Add(h, v)
+			}
+		}
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		return c.Do(req)
+	}
+	public := true
+	auth := r.Header.Get("Authorization")
+	var resp *http.Response
+	var err error
+	if auth != "" { // (the chat's own login: what this gets is its project's)
+		public = false
+		resp, err = do(auth)
+	} else {
+		resp, err = do(mr.token(key))
+		if err == nil && resp.StatusCode == http.StatusUnauthorized {
+			challenge := resp.Header.Get("Www-Authenticate")
+			resp.Body.Close()
+			if tok := mr.anonymousToken(r.Context(), c, challenge, name); tok != "" {
+				mr.mu.Lock()
+				mr.tokens[key] = tokenEntry{"Bearer " + tok, time.Now().Add(tokenTTL)}
+				mr.mu.Unlock()
+				resp, err = do("Bearer " + tok)
+			} else {
+				resp, err = do("")
+			}
+		}
+	}
+	if err != nil {
+		http.Error(w, "registry: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		// a login is needed: Docker goes to the registry itself (its login is for it)
+		http.Error(w, "this needs the registry's login", http.StatusNotFound)
+		return
+	}
+	for _, h := range []string{"Content-Type", "Content-Length", "Docker-Content-Digest", "Content-Range", "Accept-Ranges", "Etag", "Last-Modified"} {
+		if v := resp.Header.Get(h); v != "" {
+			w.Header().Set(h, v)
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	if r.Method == http.MethodHead || resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Range") != "" {
+		_, _ = io.Copy(w, resp.Body)
+		return
+	}
+	if public {
+		mr.mu.Lock()
+		mr.public[key] = true
+		mr.mu.Unlock()
+	}
+	digest := ref
+	if !digestRe.MatchString(digest) {
+		digest = resp.Header.Get("Docker-Content-Digest") // (a tag's manifest: kept by what it is)
+	}
+	tier := filepath.Join(mr.dir, "projects", project)
+	if public {
+		tier = filepath.Join(mr.dir, "public")
+	}
+	mr.keep(w, resp, tier, digest)
+}
+
+// keep sends the answer on and keeps it, once its digest is checked.
+func (mr *mirror) keep(w io.Writer, resp *http.Response, tier, digest string) {
+	if !digestRe.MatchString(digest) || resp.ContentLength > mr.max/4 {
+		_, _ = io.Copy(w, resp.Body)
+		return
+	}
+	if err := os.MkdirAll(tier, 0o700); err != nil {
+		_, _ = io.Copy(w, resp.Body)
+		return
+	}
+	tmp, err := os.CreateTemp(tier, ".part-*")
+	if err != nil {
+		_, _ = io.Copy(w, resp.Body)
+		return
+	}
+	defer os.Remove(tmp.Name())
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(w, tmp, h), resp.Body)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil || "sha256:"+hex.EncodeToString(h.Sum(nil)) != digest {
+		return // (not all of it, or not what it says: not kept)
+	}
+	dst := filepath.Join(tier, strings.TrimPrefix(digest, "sha256:"))
+	if ct := resp.Header.Get("Content-Type"); ct != "" && ct != "application/octet-stream" && len(ct) < 200 {
+		_ = os.WriteFile(dst+".type", []byte(ct), 0o600)
+	}
+	if os.Rename(tmp.Name(), dst) == nil {
+		mr.added(n)
+	}
+}
+
+func (mr *mirror) token(key string) string {
+	mr.mu.Lock()
+	defer mr.mu.Unlock()
+	if e, ok := mr.tokens[key]; ok && time.Now().Before(e.until) {
+		return e.token
+	}
+	return ""
+}
+
+var challengeRe = regexp.MustCompile(`(\w+)="([^"]*)"`)
+
+// anonymousToken follows a registry's Bearer challenge without a login.
+func (mr *mirror) anonymousToken(ctx context.Context, c *http.Client, challenge, name string) string {
+	if !strings.HasPrefix(strings.ToLower(challenge), "bearer ") {
+		return ""
+	}
+	params := map[string]string{}
+	for _, m := range challengeRe.FindAllStringSubmatch(challenge, -1) {
+		params[strings.ToLower(m[1])] = m[2]
+	}
+	realm, err := url.Parse(params["realm"])
+	if err != nil || realm.Scheme != "https" || realm.Host == "" {
+		return ""
+	}
+	q := realm.Query()
+	if s := params["service"]; s != "" {
+		q.Set("service", s)
+	}
+	q.Set("scope", "repository:"+name+":pull")
+	realm.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var out struct {
+		Token       string `json:"token"`
+		AccessToken string `json:"access_token"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out) != nil {
+		return ""
+	}
+	if out.Token != "" {
+		return out.Token
+	}
+	return out.AccessToken
+}
+
+// ---------- size ----------
+
+type cacheFile struct {
+	path string
+	size int64
+	at   time.Time
+}
+
+func (mr *mirror) files() ([]cacheFile, int64) {
+	var out []cacheFile
+	var total int64
+	_ = filepath.WalkDir(mr.dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() || !e.Type().IsRegular() || strings.HasSuffix(p, ".type") {
+			return nil
+		}
+		if fi, err := e.Info(); err == nil {
+			out = append(out, cacheFile{p, fi.Size(), fi.ModTime()})
+			total += fi.Size()
+		}
+		return nil
+	})
+	return out, total
+}
+
+// added counts n more bytes, and lets the oldest used go past the limit.
+func (mr *mirror) added(n int64) {
+	mr.mu.Lock()
+	if mr.size >= 0 {
+		mr.size += n
+	}
+	over := mr.size < 0 || mr.size > mr.max
+	mr.mu.Unlock()
+	if !over {
+		return
+	}
+	files, total := mr.files()
+	sort.Slice(files, func(i, j int) bool { return files[i].at.Before(files[j].at) })
+	for _, f := range files {
+		if total <= mr.max*9/10 {
+			break
+		}
+		if os.Remove(f.path) == nil {
+			_ = os.Remove(f.path + ".type")
+			total -= f.size
+		}
+	}
+	mr.mu.Lock()
+	mr.size = total
+	mr.mu.Unlock()
+}
+
+// Size is what the cache holds, in bytes.
+func (mr *mirror) Size() int64 {
+	mr.mu.Lock()
+	s := mr.size
+	mr.mu.Unlock()
+	if s >= 0 {
+		return s
+	}
+	_, total := mr.files()
+	mr.mu.Lock()
+	mr.size = total
+	mr.mu.Unlock()
+	return total
+}
+
+// ---------- the manager's side ----------
+
+// CacheSize is the registry cache's size on this machine.
+func (m *Manager) CacheSize() int64 { return m.mirror.Size() }
+
+// RemoveCache empties the registry cache (images the VMs already have stay on their disks).
+func (m *Manager) RemoveCache() error {
+	m.mirror.mu.Lock()
+	m.mirror.public, m.mirror.tokens, m.mirror.size = map[string]bool{}, map[string]tokenEntry{}, -1
+	m.mirror.mu.Unlock()
+	return os.RemoveAll(m.mirror.dir)
+}
+
+// ForgetProject removes what the cache keeps for a project (removed: its logins' content).
+func (m *Manager) ForgetProject(project string) error {
+	if !projectRe.MatchString(project) {
+		return errors.New("bad project id")
+	}
+	m.mirror.mu.Lock()
+	m.mirror.size = -1
+	m.mirror.mu.Unlock()
+	return os.RemoveAll(filepath.Join(m.mirror.dir, "projects", project))
+}
+
+// CachedProjects is the projects the cache keeps content for.
+func (m *Manager) CachedProjects() []string {
+	entries, _ := os.ReadDir(filepath.Join(m.mirror.dir, "projects"))
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() && projectRe.MatchString(e.Name()) {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+// listenMirror serves the registry cache to the VMs on a vsock port of its own.
+func (m *Manager) listenMirror() error {
+	ln, port, err := listenPort(filepath.Join(m.cfg.Dir, "mirror-port"))
+	if err != nil {
+		return err
+	}
+	m.mirrorLn, m.mirrorPort = ln, port
+	srv := &http.Server{
+		Handler:           m.mirror,
+		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(ctx, ctxKey{}, m.threadOfConn(c))
+		},
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+	go func() { _ = srv.Serve(egressListener{ln, m}) }()
+	return nil
+}

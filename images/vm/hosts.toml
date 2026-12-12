@@ -1,0 +1,4 @@
+# The registry cache (Switchboard: internal/chatvm/mirror.go), relayed to the host: tried first
+# for every registry; Docker goes to the registry itself (through the proxy) when it fails.
+[host."http://127.0.0.1:5000"]
+  capabilities = ["pull", "resolve"]

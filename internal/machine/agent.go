@@ -536,6 +536,15 @@ func (a *Agent) gc(threads, projects []string, since time.Time) ([]string, int64
 		}
 	}
 	a.tidyPulled(keep) // (pulled images: each project's current one only)
+	if a.vms != nil {  // (the registry cache's content for projects gone: what their logins got)
+		for _, id := range a.vms.CachedProjects() {
+			if !keep[id] {
+				if err := a.vms.ForgetProject(id); err == nil {
+					removed = append(removed, "removed project "+id+"'s Docker registry cache")
+				}
+			}
+		}
+	}
 	// earlier versions' base images: a pull of a new one prunes them, but only a pull that
 	// happened here; when the new base was already here (or the agent restarted between), the
 	// old one stayed for good (2 GB a version: found on a worker 2026-12-06)

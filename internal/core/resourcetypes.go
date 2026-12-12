@@ -92,7 +92,7 @@ type DockerDetail struct {
 // prepared disk.
 type SharedItem struct {
 	ID         string       `json:"id"`
-	Kind       string       `json:"kind"` // docker-image | docker-disk
+	Kind       string       `json:"kind"` // docker-image | docker-cache | docker-disk
 	ProjectID  string       `json:"project_id,omitempty"`
 	MachineID  string       `json:"machine_id"`
 	Machine    string       `json:"machine"`

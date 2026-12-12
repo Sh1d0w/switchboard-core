@@ -33,6 +33,7 @@ type Seed struct {
 	Work       string `json:"work"`        // where the chat's workspace is mounted (the chat's own path: binds of it work)
 	EgressPort uint32 `json:"egress_port"` // the host's vsock port for the egress proxy
 	AgentPort  uint32 `json:"agent_port"`  // the guest agent's vsock port
+	MirrorPort uint32 `json:"mirror_port"` // the host's vsock port for the registry cache (0: none)
 }
 
 var exeSum struct {

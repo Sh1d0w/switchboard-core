@@ -62,6 +62,13 @@ func Guest(seedPath string) error {
 		}
 		go forwardToHost(ln, s.EgressPort)
 	}
+	if s.MirrorPort != 0 { // (the registry cache: containerd's mirror for every registry, hosts.toml)
+		ln, err := net.Listen("tcp", "127.0.0.1:5000")
+		if err != nil {
+			return err
+		}
+		go forwardPlain(ln, s.MirrorPort)
+	}
 	ln, err := vsock.Listen(vsock.CIDAny, s.AgentPort)
 	if err != nil {
 		return err
@@ -150,6 +157,26 @@ func forwardToHost(ln net.Listener, port uint32) {
 			return
 		}
 		go relayProxy(c, port)
+	}
+}
+
+// forwardPlain relays each connection to the host's port as it is.
+func forwardPlain(ln net.Listener, port uint32) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			v, err := vsock.Dial(ctx, vsock.CIDHost, port)
+			cancel()
+			if err != nil {
+				c.Close()
+				return
+			}
+			splice(c, v, nil, nil)
+		}()
 	}
 }
 

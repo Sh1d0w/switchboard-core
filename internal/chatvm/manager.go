@@ -100,6 +100,8 @@ type Config struct {
 	// Build builds the guest image (Docker's build, on this machine) into out: a folder that
 	// gets guest.tar. Lines of its output go to progress.
 	Build func(ctx context.Context, contextDir, out string, progress func(line string)) error
+	// CacheMax is how much the registry cache keeps (0: 20 GiB)
+	CacheMax int64
 	// Dial reaches a guest's agent (nil: over vsock; tests give their fake guests')
 	Dial func(ctx context.Context, cid, port uint32) (net.Conn, error)
 }
@@ -156,10 +158,14 @@ type Manager struct {
 	vms      map[string]*vm
 	egressLn *vsock.Listener
 	egress   uint32
-	prep     *prepJob
-	cap      Capability
-	capAt    time.Time
-	closed   chan struct{}
+	// the registry cache (mirror.go) and its vsock port
+	mirror     *mirror
+	mirrorLn   *vsock.Listener
+	mirrorPort uint32
+	prep       *prepJob
+	cap        Capability
+	capAt      time.Time
+	closed     chan struct{}
 	// dial reaches a guest's agent (vsock; tests: their fake guests)
 	dial func(ctx context.Context, cid, port uint32) (net.Conn, error)
 }
@@ -181,6 +187,7 @@ func New(cfg Config) (*Manager, error) {
 	sum := sha256.Sum256([]byte(filepath.Clean(cfg.Dir)))
 	m := &Manager{cfg: cfg, units: cfg.Units, vms: map[string]*vm{}, closed: make(chan struct{}), dial: cfg.Dial,
 		unitPre: unitPrefix + hex.EncodeToString(sum[:3]) + "-"}
+	m.mirror = newMirror(m)
 	if m.dial == nil {
 		m.dial = func(ctx context.Context, cid, port uint32) (net.Conn, error) { return vsock.Dial(ctx, cid, port) }
 	}
@@ -217,6 +224,9 @@ func (m *Manager) Run(ctx context.Context) {
 	if err := m.listenEgress(); err != nil {
 		log.Printf("docker for agents: egress: %v", err)
 	}
+	if err := m.listenMirror(); err != nil {
+		log.Printf("docker for agents: registry cache: %v", err)
+	}
 	m.adopt(ctx)
 	t := time.NewTicker(statsEvery)
 	defer t.Stop()
@@ -224,6 +234,9 @@ func (m *Manager) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			close(m.closed)
+			if m.mirrorLn != nil {
+				m.mirrorLn.Close()
+			}
 			if m.egressLn != nil {
 				m.egressLn.Close()
 			}
@@ -766,7 +779,7 @@ func (m *Manager) boot(ctx context.Context, v *vm, img string) error {
 	v.token = hex.EncodeToString(token)
 	m.mu.Unlock()
 	seed := filepath.Join(dir, "seed.img")
-	if err := WriteSeed(seed, m.cfg.Program, Seed{Token: v.token, Work: "/work", EgressPort: m.egress, AgentPort: agentPort}); err != nil {
+	if err := WriteSeed(seed, m.cfg.Program, Seed{Token: v.token, Work: "/work", EgressPort: m.egress, MirrorPort: m.mirrorPort, AgentPort: agentPort}); err != nil {
 		return err
 	}
 	if os.Geteuid() == 0 {
@@ -1365,29 +1378,10 @@ type ctxKey struct{}
 // listenEgress serves the VMs' egress on one vsock port: a connection's peer is a VM, and its
 // vsock id says whose chat it is; a connection from any other id is refused.
 func (m *Manager) listenEgress() error {
-	portFile := filepath.Join(m.cfg.Dir, "egress-port")
-	var port uint32
-	if b, err := os.ReadFile(portFile); err == nil {
-		if n, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 32); err == nil {
-			port = uint32(n)
-		}
-	}
-	var ln *vsock.Listener
-	var err error
-	for try := 0; try < 20; try++ {
-		if port == 0 || try > 0 {
-			var b [2]byte
-			_, _ = rand.Read(b[:])
-			port = 20000 + uint32(binary.BigEndian.Uint16(b[:]))%20000
-		}
-		if ln, err = vsock.Listen(vsock.CIDAny, port); err == nil {
-			break
-		}
-	}
+	ln, port, err := listenPort(filepath.Join(m.cfg.Dir, "egress-port"))
 	if err != nil {
 		return err
 	}
-	_ = os.WriteFile(portFile, []byte(strconv.FormatUint(uint64(port), 10)), 0o600)
 	m.egressLn, m.egress = ln, port
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1410,6 +1404,34 @@ func (m *Manager) listenEgress() error {
 	}
 	go func() { _ = srv.Serve(egressListener{ln, m}) }()
 	return nil
+}
+
+// listenPort listens on a vsock port of this machine's, the one portFile names when it's free
+// (the VMs that outlived a restart know it), another one otherwise.
+func listenPort(portFile string) (*vsock.Listener, uint32, error) {
+	var port uint32
+	if b, err := os.ReadFile(portFile); err == nil {
+		if n, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 32); err == nil {
+			port = uint32(n)
+		}
+	}
+	var ln *vsock.Listener
+	var err error
+	for try := 0; try < 20; try++ {
+		if port == 0 || try > 0 {
+			var b [2]byte
+			_, _ = rand.Read(b[:])
+			port = 20000 + uint32(binary.BigEndian.Uint16(b[:]))%20000
+		}
+		if ln, err = vsock.Listen(vsock.CIDAny, port); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	_ = os.WriteFile(portFile, []byte(strconv.FormatUint(uint64(port), 10)), 0o600)
+	return ln, port, nil
 }
 
 func (m *Manager) threadOfConn(c net.Conn) string {

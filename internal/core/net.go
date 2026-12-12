@@ -338,6 +338,59 @@ func (x *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rp.ServeHTTP(aw, r)
 }
 
+// Allowed tells whether the chat's network policy lets it reach host (the registry cache
+// asks before serving what it keeps: chatvm.UpstreamDialer). A refusal is reported as the
+// proxy's are.
+func (x *egressProxy) Allowed(host string) error {
+	p, err := x.policy()
+	if err != nil {
+		return denied("unknown chat")
+	}
+	switch {
+	case p.Network == "none":
+		err = denied("network access is disabled for this project")
+	case p.Network == "restricted" && !hostAllowed(host, p.Allow):
+		err = denied("%s is not in this project's allowlist", host)
+	}
+	if err != nil {
+		x.refused(host, err)
+	}
+	return err
+}
+
+// DialUpstream connects out under the chat's policy (the registry cache's fetches).
+func (x *egressProxy) DialUpstream(ctx context.Context, _, addr string) (net.Conn, error) {
+	p, err := x.policy()
+	if err != nil {
+		return nil, denied("unknown chat")
+	}
+	c, err := policyDial(ctx, p, addr)
+	if err != nil {
+		if host, _, herr := net.SplitHostPort(addr); herr == nil {
+			x.refused(host, err)
+		}
+	}
+	return c, err
+}
+
+// refused reports a policy refusal to the chat, once a minute per host.
+func (x *egressProxy) refused(host string, err error) {
+	var pe policyError
+	if !errors.As(err, &pe) {
+		return
+	}
+	x.mu.Lock()
+	now := time.Now()
+	report := now.Sub(x.reported[host]) > time.Minute
+	if report {
+		x.reported[host] = now
+	}
+	x.mu.Unlock()
+	if report {
+		x.report(host, pe.msg)
+	}
+}
+
 // halfCloseIdle: how long a request whose client has ended its side waits for more of its
 // answer (egressProxy.ServeHTTP).
 const halfCloseIdle = time.Minute

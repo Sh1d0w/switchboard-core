@@ -51,6 +51,7 @@ COPY --from=docker /out/ /usr/local/bin/
 COPY containerd.service docker.service sb-guest.service /etc/systemd/system/
 COPY sb-guest-start /usr/local/sbin/sb-guest-start
 COPY daemon.json /etc/docker/daemon.json
+COPY hosts.toml /etc/docker/certs.d/_default/hosts.toml
 RUN chmod 0755 /usr/local/sbin/sb-guest-start \
  && systemctl mask getty@tty1.service console-getty.service serial-getty@ttyS0.service systemd-timesyncd.service \
       apt-daily.timer apt-daily-upgrade.timer e2scrub_all.timer fstrim.timer systemd-networkd-wait-online.service \
