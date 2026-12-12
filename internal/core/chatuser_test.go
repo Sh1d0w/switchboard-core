@@ -2,7 +2,9 @@ package core
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -401,5 +403,40 @@ func TestGitRunsHoldsTheHandOver(t *testing.T) {
 		t.Fatalf("git in a handed-over project runs as %v", o)
 	} else {
 		done()
+	}
+}
+
+// useradd is tried again when it fails (the account files are locked while another program
+// changes them), and a group of the user's name that is there already is used.
+func TestEnsureChatUserTriesAgain(t *testing.T) {
+	if _, err := user.Lookup(ChatUserName); err == nil {
+		t.Skip("this computer has the " + ChatUserName + " user")
+	}
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	script := "#!/bin/sh\necho \"$*\" >> " + calls + "\necho 'cannot lock /etc/passwd; try again later.' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "useradd"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	wait := ensureUserWait
+	ensureUserWait = 0
+	t.Cleanup(func() { ensureUserWait = wait })
+	err := EnsureChatUser()
+	if err == nil || !strings.Contains(err.Error(), "cannot lock") {
+		t.Fatalf("got %v, want useradd's own words", err)
+	}
+	b, _ := os.ReadFile(calls)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != ensureUserTries {
+		t.Fatalf("useradd ran %d times, want %d", len(lines), ensureUserTries)
+	}
+	for _, want := range []string{"--system", "--no-create-home", "--shell /usr/sbin/nologin", ChatUserName} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("useradd %s: no %s", lines[0], want)
+		}
+	}
+	if _, err := user.LookupGroup(ChatUserName); err != nil && !strings.Contains(lines[0], "--user-group") {
+		t.Errorf("useradd %s: no group of its own", lines[0])
 	}
 }

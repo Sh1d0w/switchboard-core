@@ -93,7 +93,9 @@ func ResolveChatUser() (uid, gid int) {
 }
 
 // EnsureChatUser makes the sb-chat system user (no login, no home, its own group) when it
-// isn't there. Only as root.
+// isn't there. Only as root. A group of that name left without its user is taken as its
+// group; a useradd that failed (the account files are locked while another program changes
+// them: a control plane and a machine agent starting together) is tried again.
 func EnsureChatUser() error {
 	if _, err := user.Lookup(ChatUserName); err == nil {
 		return nil
@@ -109,18 +111,43 @@ func EnsureChatUser() error {
 			return fmt.Errorf("there is no %s user, and no useradd to make it", ChatUserName)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "--system", "--user-group", "--no-create-home",
-		"--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", ChatUserName).CombinedOutput()
-	if err != nil {
-		if _, lerr := user.Lookup(ChatUserName); lerr == nil { // (made meanwhile)
+	var last error
+	for try := 0; try < ensureUserTries; try++ {
+		if try > 0 {
+			time.Sleep(ensureUserWait)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		out, err := exec.CommandContext(ctx, bin, chatUserArgs()...).CombinedOutput()
+		cancel()
+		if _, lerr := user.Lookup(ChatUserName); lerr == nil { // (made, here or meanwhile)
+			if err == nil {
+				log.Printf("made the %s system user: chats run as it, not as root", ChatUserName)
+			}
 			return nil
 		}
-		return fmt.Errorf("making the %s user: %v: %s", ChatUserName, err, strings.TrimSpace(string(out)))
+		if err == nil {
+			err = errors.New("useradd made no such user")
+		}
+		last = fmt.Errorf("making the %s user: %v: %s", ChatUserName, err, strings.TrimSpace(string(out)))
 	}
-	log.Printf("made the %s system user: chats run as it, not as root", ChatUserName)
-	return nil
+	return last
+}
+
+// ensureUserTries and ensureUserWait: how often and how far apart useradd is tried (tests
+// shorten the wait).
+var ensureUserTries, ensureUserWait = 3, 2 * time.Second
+
+// chatUserArgs is useradd's command line for the sb-chat user: a system account with no
+// home, no login shell and no password, in a group of its own (the one of its name when that
+// is there already: useradd refuses to make a second).
+func chatUserArgs() []string {
+	args := []string{"--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin"}
+	if _, err := user.LookupGroup(ChatUserName); err == nil {
+		args = append(args, "--gid", ChatUserName)
+	} else {
+		args = append(args, "--user-group")
+	}
+	return append(args, ChatUserName)
 }
 
 // chatIsOther: chats run as another user than this process, so what they write must be
