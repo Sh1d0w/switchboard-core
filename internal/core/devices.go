@@ -1007,14 +1007,14 @@ func (e *Engine) setupMachineAndroid(machineID string) (Capability, error) {
 // setupAheadAndroid sets the kept versions (or apis) up on every machine that can run
 // devices (or those named).
 func (e *Engine) setupAheadAndroid(machines []string, apis []int) ([]string, error) {
+	if !e.androidLicenseAccepted() { // (first: whatever else the request lacks, nothing is set up before it)
+		return nil, ErrAndroidLicense
+	}
 	if apis == nil {
 		apis = e.androidKeep()
 	}
 	if len(apis) == 0 {
 		return nil, errors.New("no Android version is kept ready: tick one first")
-	}
-	if !e.androidLicenseAccepted() {
-		return nil, ErrAndroidLicense
 	}
 	ms, _ := e.st.Machines()
 	started := []string{}

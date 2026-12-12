@@ -458,6 +458,9 @@ func TestDeviceLicenseGate(t *testing.T) {
 	if _, err := e.SetupAheadAndroid(nil, []int{chatdev.Pins().DefaultAPI}); !errors.Is(err, ErrAndroidLicense) || !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("set up without the licence: %v", err)
 	}
+	if _, err := e.SetupAhead(KindAndroid, nil); !errors.Is(err, ErrAndroidLicense) { // (no version kept either: the licence comes first)
+		t.Fatalf("set up the kept versions without the licence: %v", err)
+	}
 	if _, err := e.PrepareProject(th.ProjectID, KindAndroid, nil); !errors.Is(err, ErrAndroidLicense) {
 		t.Fatalf("prepare without the licence: %v", err)
 	}
