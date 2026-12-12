@@ -600,6 +600,11 @@ func (e *Engine) deviceTool(ctx context.Context, rt *threadRT, t *store.Thread, 
 		}
 		a = RunDeviceRequest(ctx, e.devs, req)
 	} else {
+		// (the chat's own machine: a restart is waited for, an offline machine says so at once
+		// rather than queueing the command until it expires)
+		if !e.machineReady(ctx, machine) {
+			return "", fmt.Errorf("%s is offline: %s. Try again when it's back", cmp.Or(e.machineName(machine), "the chat's machine"), strings.TrimPrefix(e.offlineWhy(machine), "the machine is offline: "))
+		}
 		cctx, cancel := context.WithTimeout(ctx, deviceStartWait+30*time.Second)
 		defer cancel()
 		b, err := e.commandData(cctx, machine, "device", req)

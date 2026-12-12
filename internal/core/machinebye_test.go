@@ -3,9 +3,11 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -318,5 +320,91 @@ func TestMachineReadyWaitsForARestart(t *testing.T) {
 	restartWait = 30 * time.Second
 	if at := time.Now(); e.machineReady(context.Background(), m.ID) || time.Since(at) > 5*time.Second {
 		t.Fatalf("an offline machine: ready, or waited for (%s)", time.Since(at))
+	}
+}
+
+// An agent's device tool and a viewer's Watch on a remote machine are work on what is already
+// there: a restart is waited for; a machine that stopped is said at once, its command never
+// queued.
+func TestDeviceOnARestartingMachine(t *testing.T) {
+	e := newTestEngine(t)
+	var mu sync.Mutex
+	var asked []string
+	m, tok := fakeMachine(t, e, "box", func(cmd MachineCommand) (any, error) {
+		mu.Lock()
+		asked = append(asked, cmd.Type)
+		mu.Unlock()
+		if cmd.Type == "device" {
+			return DeviceAnswer{State: "running"}, nil
+		}
+		return nil, nil
+	})
+	b := byeMachine{t, e, m, tok}
+	old := restartWait
+	t.Cleanup(func() { restartWait = old })
+	p := &store.Project{Name: "dev", Android: "on"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", Status: "idle", MachineID: m.ID}
+	if err := e.st.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	e.rts[th.ID] = &threadRT{id: th.ID, ch: make(chan struct{}), machine: m.ID}
+	e.mu.Unlock()
+	t.Cleanup(func() { e.mu.Lock(); delete(e.rts, th.ID); e.mu.Unlock() })
+	e.machineResourceReport(m, MachineResourceReport{Full: true, Resources: []Resource{{ID: ResourceID(th.ID, KindAndroid), Kind: KindAndroid,
+		ThreadID: th.ID, State: ResRunning, Device: &DeviceDetail{API: 35}}}})
+	status := func() (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		return e.deviceTool(ctx, e.liveRuntime(th.ID), th, "device_status", json.RawMessage(`{}`))
+	}
+
+	b.hello("b1")
+	b.bye("b1")
+	restartWait = 30 * time.Second
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		b.hello("b2")
+	}()
+	if out, err := status(); err != nil || !strings.Contains(out, "running") {
+		t.Fatalf("a restart: %q, %v", out, err)
+	}
+	b.bye("b2") // Watch waits for it too: its stream is asked for once it's back
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		b.hello("b3")
+	}()
+	wctx, wcancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- e.WatchScreen(wctx, th.ID, &flushBuf{}, func() {}) }()
+	waiting := false
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && !waiting; time.Sleep(10 * time.Millisecond) {
+		e.screens.mu.Lock()
+		waiting = len(e.screens.m) > 0
+		e.screens.mu.Unlock()
+	}
+	wcancel()
+	if err := <-done; !waiting || err != nil {
+		t.Fatalf("Watch on a restarting machine: waiting %v, %v", waiting, err)
+	}
+
+	b.bye("b3") // a stop: it doesn't come back
+	restartWait = 300 * time.Millisecond
+	mu.Lock()
+	n := len(asked)
+	mu.Unlock()
+	if _, err := status(); err == nil || !strings.Contains(err.Error(), "box is offline: its service is stopping or restarting") {
+		t.Fatalf("a stopped machine's device: %v", err)
+	}
+	if err := e.WatchScreen(context.Background(), th.ID, &flushBuf{}, func() {}); !errors.Is(err, ErrScreenUnavailable) {
+		t.Fatalf("Watch on a stopped machine: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != n {
+		t.Fatalf("commands queued for a stopped machine: %v", asked[n:])
 	}
 }

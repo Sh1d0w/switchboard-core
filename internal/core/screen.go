@@ -89,7 +89,7 @@ func (e *Engine) WatchScreen(ctx context.Context, thread string, w ScreenFlusher
 		}
 		return err
 	}
-	if !e.machineOnline(r.MachineID) {
+	if !e.machineReady(ctx, r.MachineID) { // (restarting: back within seconds)
 		return ErrScreenUnavailable
 	}
 	sid := make([]byte, 16)
