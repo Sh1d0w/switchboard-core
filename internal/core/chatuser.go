@@ -164,11 +164,15 @@ func chatReads(dirs ...string) error {
 	return nil
 }
 
-// mkdirChatReads is os.MkdirAll(dir, 0o700) whose new directories (dir and the parents it
-// made) the chat user may read (chatReads).
+// mkdirChatReads is os.MkdirAll(dir, 0o700) whose directory the chat user may read
+// (chatReads): dir itself, also when it was there (one from before chats had a user of their
+// own is 0700 still, and a project whose chats all run on machines never passes
+// writeChatFiles here, which opens a chat's), and the parents it made; not parents that
+// were there.
 func mkdirChatReads(dir string) error {
+	dir = filepath.Clean(dir)
 	var made []string
-	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
+	for d := filepath.Dir(dir); ; d = filepath.Dir(d) {
 		if _, err := os.Lstat(d); err == nil || d == filepath.Dir(d) {
 			break
 		}
@@ -177,7 +181,7 @@ func mkdirChatReads(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return chatReads(made...)
+	return chatReads(append(made, dir)...)
 }
 
 // chatOwnsTree hands a tree to o, once per owner: the files a chat (or its git) made while

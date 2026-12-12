@@ -251,6 +251,20 @@ func TestChatReads(t *testing.T) {
 	if fi, _ := os.Stat(base); fi.Mode().Perm() != 0o700 {
 		t.Fatalf("the existing parent changed to %v", fi.Mode().Perm())
 	}
+	// and a directory that was there (from before chats had their own user) is opened itself
+	old := filepath.Join(base, "upstream")
+	if err := os.Mkdir(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := mkdirChatReads(old); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(old); fi.Mode().Perm() != 0o755 {
+		t.Errorf("a directory from before: %v, want 0755", fi.Mode().Perm())
+	}
+	if fi, _ := os.Stat(base); fi.Mode().Perm() != 0o700 {
+		t.Fatalf("its parent changed to %v", fi.Mode().Perm())
+	}
 	// chatReadsTree: every directory of a tree this user owns
 	mem := filepath.Join(dir, "memory")
 	if err := os.MkdirAll(filepath.Join(mem, "notes", "x"), 0o700); err != nil {

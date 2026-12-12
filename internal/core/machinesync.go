@@ -270,6 +270,17 @@ const (
 	gitSafe = `env ` + gitSafeEnv + ` ` + gitSafeArgs
 	// gitSafeFetch is gitSafe with only the file protocol on (for a clean repository's fetch).
 	gitSafeFetch = `env ` + gitSafeEnv + ` GIT_ALLOW_PROTOCOL=file ` + gitSafeArgs + ` -c protocol.file.allow=always`
+	// gitSafeFetchAny is gitSafeFetch for a source another user owns: the host-only upstream
+	// copy (/up), which is this process's while git runs as the chats' user where the two
+	// differ (a root install: chatuser.go). Git's upload-pack refuses a repository of another
+	// user's ("dubious ownership") unless safe.directory allows it, and reads that only from
+	// a system or user config file, never from -c or the environment of the fetch that
+	// started it: the fetch's user config is a file with that one setting (fetchSafe, written
+	// by fetch). What upload-pack would run from a repository's config it takes from those
+	// files only too (uploadpack.packObjectsHook), so the source's config stays unread for
+	// anything that runs.
+	gitSafeFetchAny = `env ` + gitSafeEnv + ` GIT_CONFIG_GLOBAL=` + fetchSafe + ` GIT_ALLOW_PROTOCOL=file ` + gitSafeArgs + ` -c protocol.file.allow=always`
+	fetchSafe       = `/tmp/fetch.gitconfig`
 
 	// gitFetch defines fetch, run in a mirror: fetch <source> <refspec>... brings the objects
 	// into the mirror's object store through a clean repository in /tmp, whose refs the
@@ -279,12 +290,13 @@ const (
 	// The mirror's branch tips that it has are refs there too (refs/have/*), so a fetch
 	// asks for and checks only what's new.
 	gitFetch = `fetch() {
-  fr=/tmp/fetch.git; rm -rf "$fr"
+  fr=/tmp/fetch.git; rm -rf "$fr" ` + fetchSafe + `
+  printf '[safe]\n\tdirectory = *\n' > ` + fetchSafe + `
   ` + gitSafe + ` init -q --bare --object-format="$(` + gitSafe + ` rev-parse --show-object-format)" "$fr" >/dev/null
   ` + gitSafe + ` for-each-ref --format='%(objectname)' refs/heads 2>/dev/null |
     GIT_DIR="$fr" GIT_OBJECT_DIRECTORY="$PWD/objects" ` + gitSafe + ` cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null |
     awk '$2 == "commit" && $1 ~ /^[0-9a-f]+$/ { print $1 " refs/have/" NR }' > "$fr/packed-refs" || :
-  GIT_DIR="$fr" GIT_OBJECT_DIRECTORY="$PWD/objects" ` + gitSafeFetch + ` fetch -q --no-tags --no-write-fetch-head "$@"
+  GIT_DIR="$fr" GIT_OBJECT_DIRECTORY="$PWD/objects" ` + gitSafeFetchAny + ` fetch -q --no-tags --no-write-fetch-head "$@"
 }
 fetched() { GIT_DIR=/tmp/fetch.git GIT_OBJECT_DIRECTORY="$PWD/objects" ` + gitSafe + ` rev-parse -q --verify "$1^{commit}" 2>/dev/null || true; }
 `
