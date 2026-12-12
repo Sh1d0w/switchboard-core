@@ -322,6 +322,11 @@ func TestDockerSwitchedOff(t *testing.T) {
 	if v, _ := e.dockerChats.Load(th.ID); v != false {
 		t.Fatal("not recorded")
 	}
+	// its agent is told once (its detach stopped the VM, before the stop-all)
+	ms, _ := e.st.TakeMail(th.ID, 10, true)
+	if len(ms) != 1 || !strings.Contains(ms[0].Body, "Docker for agents was turned off") {
+		t.Fatalf("the agent was told %+v", ms)
+	}
 }
 
 // A machine that's online but doesn't answer doesn't hold up turning off this server's own

@@ -201,12 +201,32 @@ func TestDeviceProjectSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := mustProject(t, e, th.ProjectID)
+	p.Docker = "off" // (Docker off leaves the devices alone)
+	if err := e.st.UpdateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	e.dockerOff(p)
+	if r, err := e.resourceOf(th.ID, KindAndroid); err != nil || r.State != ResRunning {
+		t.Fatalf("Docker off stopped the device: %+v, %v", r, err)
+	}
+	if ms, _ := e.st.TakeMail(th.ID, 10, true); len(ms) != 0 {
+		t.Fatalf("Docker off told the device's agent: %+v", ms)
+	}
 	p.Android = ""
 	if err := e.st.UpdateProject(p); err != nil {
 		t.Fatal(err)
 	}
 	e.AndroidSwitched(p)
 	waitRes(t, e, th.ID, func(r Resource, ok bool) bool { return ok && r.State == ResStopped })
+	var told string
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && told == ""; time.Sleep(20 * time.Millisecond) {
+		if ms, _ := e.st.TakeMail(th.ID, 10, true); len(ms) > 0 {
+			told = ms[0].Body
+		}
+	}
+	if !strings.Contains(told, "Android devices were turned off") || strings.Contains(told, "Start it again") {
+		t.Fatalf("the agent was told %q", told)
+	}
 	if has() {
 		t.Fatal("tools with devices off")
 	}

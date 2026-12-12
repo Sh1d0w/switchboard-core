@@ -852,12 +852,12 @@ func (e *Engine) FreeResource(ctx context.Context, thread, kind string) error {
 // StopAllResources stops every resource of a project, or of a machine, disks kept. It
 // returns how many it stopped.
 func (e *Engine) StopAllResources(ctx context.Context, projectID, machineID string) (int, error) {
-	return e.stopAll(ctx, projectID, machineID, "", "")
+	return e.stopAll(ctx, projectID, machineID, "", "", nil)
 }
 
 // stopAll is StopAllResources for one kind ("": every kind), each agent told note ("": the
-// kind's stopped note).
-func (e *Engine) stopAll(ctx context.Context, projectID, machineID, kind, note string) (int, error) {
+// kind's stopped note); told (nil: none) gets each chat told.
+func (e *Engine) stopAll(ctx context.Context, projectID, machineID, kind, note string, told func(thread string)) (int, error) {
 	rs := e.resourcesOf(func(r Resource) bool {
 		return (projectID == "" || r.ProjectID == projectID) && (machineID == "" || r.MachineID == machineID) &&
 			(kind == "" || r.Kind == kind) && r.State != ResStopped && r.State != ResFailed
@@ -873,9 +873,43 @@ func (e *Engine) stopAll(ctx context.Context, projectID, machineID, kind, note s
 			first = err
 		} else if err == nil {
 			n++
+			if told != nil {
+				told(r.ThreadID)
+			}
 		}
 	}
 	return n, first
+}
+
+// switchedOff tracks a project's switch turned off for one kind: the chats whose resource ran
+// before it are told note once, whether their detach stopped it (a live chat's) or stopAll did.
+type switchedOff struct {
+	had      map[string]bool // chats whose resource ran
+	detached sync.Map        // chats whose detach went through
+	told     sync.Map
+}
+
+func (e *Engine) newSwitchedOff(projectID, kind string) *switchedOff {
+	o := &switchedOff{had: map[string]bool{}}
+	for _, r := range e.resourcesOf(func(r Resource) bool {
+		return r.ProjectID == projectID && r.Kind == kind && r.State != ResStopped && r.State != ResFailed
+	}) {
+		o.had[r.ThreadID] = true
+	}
+	return o
+}
+
+func (o *switchedOff) tell(thread string) { o.told.Store(thread, true) }
+
+// finish tells the detached chats whose resource ran and that stopAll didn't tell.
+func (e *Engine) finishSwitchedOff(o *switchedOff, note string) {
+	o.detached.Range(func(k, _ any) bool {
+		id := k.(string)
+		if _, done := o.told.Load(id); o.had[id] && !done {
+			e.tellAgent(id, note)
+		}
+		return true
+	})
 }
 
 // PrepareProject prepares Docker on the project's machines (or those named) that can run
@@ -1543,6 +1577,7 @@ func (e *Engine) dockerOff(p *store.Project) {
 	e.mu.Unlock()
 	// (machines in parallel, after this server's own: one that doesn't answer waits out the
 	// minute without holding up the rest)
+	off := e.newSwitchedOff(p.ID, KindDocker)
 	remote := map[string][]string{} // machine -> its running chats
 	for id, machine := range live {
 		t, err := e.st.Thread(id)
@@ -1554,6 +1589,7 @@ func (e *Engine) dockerOff(p *store.Project) {
 			remote[machine] = append(remote[machine], id)
 		} else if e.vms != nil {
 			e.vms.Detach(ctx, id, ByUser)
+			off.detached.Store(id, true)
 		}
 	}
 	for _, r := range e.resourcesOf(func(r Resource) bool { return r.ProjectID == p.ID && r.MachineID != store.LocalMachine }) {
@@ -1561,7 +1597,7 @@ func (e *Engine) dockerOff(p *store.Project) {
 			remote[r.MachineID] = nil
 		}
 	}
-	if _, err := e.stopAll(ctx, p.ID, store.LocalMachine, KindDocker, offNote); err != nil { // (chats not running: their VMs too)
+	if _, err := e.stopAll(ctx, p.ID, store.LocalMachine, KindDocker, offNote, off.tell); err != nil { // (chats not running: their VMs too)
 		log.Printf("project %s: stopping its Docker: %v", p.ID, err)
 	}
 	var wg sync.WaitGroup
@@ -1574,12 +1610,14 @@ func (e *Engine) dockerOff(p *store.Project) {
 					log.Printf("chat %s: turning its Docker off: %v", id, err)
 					return // (its other chats would wait the same; the machine's next reconnect detaches them)
 				}
+				off.detached.Store(id, true)
 			}
-			if _, err := e.stopAll(ctx, p.ID, machine, KindDocker, offNote); err != nil {
+			if _, err := e.stopAll(ctx, p.ID, machine, KindDocker, offNote, off.tell); err != nil {
 				log.Printf("project %s: stopping its Docker on %s: %v", p.ID, machine, err)
 			}
 		}()
 	}
 	e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID })
 	wg.Wait()
+	e.finishSwitchedOff(off, offNote)
 }

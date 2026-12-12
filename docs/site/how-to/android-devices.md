@@ -105,7 +105,7 @@ turns the screen (a game in landscape), the picture turns with it, upright, with
 | The chat restarts on a new image | keeps running | kept |
 | The chat is archived | stops | freed with the workspace |
 | The chat is done or deleted | stops | freed |
-| The project's switch is turned off | stops | kept until the chat is done |
+| The project's switch is turned off | stops; the agent is told, and its device tools go | kept until the chat is done |
 | The emulator crashes or runs out of its memory | `failed`, with the reason; the agent starts it again | kept |
 | The machine is removed | stops | freed |
 

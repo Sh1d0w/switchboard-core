@@ -678,6 +678,7 @@ func (e *Engine) AndroidSwitched(p *store.Project) {
 			live[id] = rt.machine
 		}
 		e.mu.Unlock()
+		off := e.newSwitchedOff(p.ID, KindAndroid)
 		for id, machine := range live {
 			t, err := e.st.Thread(id)
 			if err != nil || t.ProjectID != p.ID {
@@ -687,14 +688,18 @@ func (e *Engine) AndroidSwitched(p *store.Project) {
 			if machine == store.LocalMachine {
 				if e.devs != nil {
 					e.devs.Detach(ctx, id, ByUser)
+					off.detached.Store(id, true)
 				}
 			} else if err := e.command(ctx, machine, "resource", map[string]string{"thread_id": id, "kind": KindAndroid, "action": "detach"}); err != nil {
 				log.Printf("chat %s: turning its Android device off: %v", id, err)
+			} else {
+				off.detached.Store(id, true)
 			}
 		}
-		if _, err := e.stopAll(ctx, p.ID, "", KindAndroid, androidOffNote); err != nil {
+		if _, err := e.stopAll(ctx, p.ID, "", KindAndroid, androidOffNote, off.tell); err != nil {
 			log.Printf("project %s: stopping its Android devices: %v", p.ID, err)
 		}
+		e.finishSwitchedOff(off, androidOffNote)
 		e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID })
 	})
 }
