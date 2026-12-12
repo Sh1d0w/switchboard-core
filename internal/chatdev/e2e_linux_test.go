@@ -133,6 +133,16 @@ func TestE2E(t *testing.T) {
 		if !strings.Contains(out, "from the chat") {
 			t.Error("adb reverse: the device didn't reach the chat's port")
 		}
+		// record device:true's steps (runner/record.ts recordDevice): screenrecord on the device,
+		// stopped by SIGINT, a finished MP4 (its index written) pulled to the chat
+		out = chat(`f=/sdcard/sb-record-e2e.mp4; (adb shell screenrecord --bit-rate 4000000 --time-limit 60 $f & echo $! > $HOME/rec.pid); ` +
+			`for i in $(seq 1 30); do adb shell ls $f >/dev/null 2>&1 && break; sleep 0.2; done; adb shell input keyevent KEYCODE_HOME; sleep 1; ` +
+			`adb shell am start -a android.settings.SETTINGS >/dev/null; sleep 2; adb shell pkill -INT screenrecord; ` +
+			`for i in $(seq 1 50); do kill -0 $(cat $HOME/rec.pid) 2>/dev/null || break; sleep 0.2; done; ` +
+			`adb pull $f $HOME/rec.mp4 >/dev/null && adb shell rm -f $f && python3 -I -c 'import sys;d=open(sys.argv[1],"rb").read();print("recorded", len(d), "bytes", "moov" if b"moov" in d else "no-index")' $HOME/rec.mp4; rm -f $HOME/rec.mp4 $HOME/rec.pid`)
+		if !strings.Contains(out, "moov") || strings.Contains(out, "recorded 0 bytes") {
+			t.Error("screenrecord: no finished video from the device")
+		}
 	}
 
 	// the live screen: frames, a real picture

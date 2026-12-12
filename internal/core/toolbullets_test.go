@@ -182,7 +182,7 @@ func TestSkillBackedToolDescriptions(t *testing.T) {
 			"switchboard_attach"},
 		"video-edit": {"`new`", "`transcript`", "`auto`", "`edit`", "`look`", "`render`", "call it again", "`deliver`", "`notes`", "`changes`", "one line per note",
 			"`ask_user`", "phrase ids", "`export`", "switchboard_attach", "never run ffmpeg"},
-		"android-device": {"adb install", "adb reverse", "screencap", "screenrecord", "uiautomator dump", "logcat", "wipe", "fresh"},
+		"android-device": {"adb install", "adb reverse", "screencap", "`device: true`", "uiautomator dump", "logcat", "wipe", "fresh"},
 		"design-canvas": {"`repo`", "dependencies first", "framework", "colours, fonts, the logo files", "the icon set and the components to copy from",
 			"canvas.built.html", "classes your artboards use", "data-icon", "data-asset", "switchboard_artifact_create", "kind `html`", "`file`"},
 	}

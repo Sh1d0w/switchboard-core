@@ -380,3 +380,100 @@ func mustAbs(t *testing.T, p string) string {
 	}
 	return a
 }
+
+// record with device: true (record.ts recordDevice), against a stand-in adb: screenrecord runs
+// on the "device" while the command drives it, stops with SIGINT when the command ends, is
+// pulled, removed from the device and finished like a screen recording (paced, a sheet, the last
+// frame in the device's pixels). With no device running it says how to start one.
+func TestRecordDevice(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed (it is in the chat image)", tool)
+		}
+	}
+	work, bin, dev := t.TempDir(), t.TempDir(), t.TempDir()
+	// the stand-in: the device's files are in $DEV; screenrecord draws a moving picture until SIGINT
+	adb := `#!/bin/bash
+DEV=` + dev + `
+[ -f "$DEV/state" ] || { echo "error: no devices/emulators found" >&2; exit 1; }
+case "$1" in
+get-state) cat "$DEV/state" ;;
+pull) cp "$DEV/files/$(basename "$2")" "$3" ;;
+shell)
+  shift
+  case "$1" in
+  screenrecord)
+    out="$DEV/files/$(basename "${@: -1}")"; echo "$*" > "$DEV/args"
+    ffmpeg -loglevel error -re -f lavfi -i "testsrc2=s=360x640:r=25" -t 20 -c:v libx264 -pix_fmt yuv420p -movflags +frag_keyframe+empty_moov "$out" & f=$!
+    echo $f > "$DEV/rec.pid"; trap 'kill -INT $f; wait $f; exit 0' INT TERM; wait $f ;;
+  ls) [ -f "$DEV/files/$(basename "$2")" ] ;;
+  pkill) kill -INT "$(cat "$DEV/rec.pid")"; while kill -0 "$(cat "$DEV/rec.pid")" 2>/dev/null; do sleep 0.1; done ;;
+  rm) rm -f "$DEV/files/$(basename "${@: -1}")" ;;
+  input) echo "$*" >> "$DEV/inputs" ;;
+  esac ;;
+esac
+`
+	os.MkdirAll(filepath.Join(dev, "files"), 0o755)
+	if err := os.WriteFile(filepath.Join(bin, "adb"), []byte(adb), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+import { record } from "./record.ts";
+import fs from "node:fs";
+const out = {};
+const r = await record({ device: true, command: "sleep 1.5; adb shell input tap 100 200; sleep 1.5", name: "device-flow", timeout_seconds: 30 });
+out.rec = { text: r.text, isError: r.isError, image: !!r.image };
+out.left = fs.readdirSync("` + dev + `/files");
+fs.rmSync("` + dev + `/state");
+const none = await record({ device: true, command: "true" });
+out.none = { text: none.text, isError: none.isError };
+console.log(JSON.stringify(out));
+`
+	os.WriteFile(filepath.Join(dev, "state"), []byte("device\n"), 0o644)
+	cmd := exec.Command(node, "--input-type=module", "-e", script)
+	cmd.Dir = "."
+	cmd.Env = append(os.Environ(), "SB_WORK_DIR="+work, "HOME="+work, "PATH="+bin+":"+os.Getenv("PATH"))
+	b, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, b)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	var out struct {
+		Rec struct {
+			Text           string
+			IsError, Image bool
+		}
+		Left []string
+		None struct {
+			Text    string
+			IsError bool
+		}
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &out); err != nil {
+		t.Fatalf("output: %v\n%s", err, b)
+	}
+	t.Logf("device: %s", out.Rec.Text)
+	if out.Rec.IsError || !out.Rec.Image || !strings.Contains(out.Rec.Text, "device-flow.mp4") || !strings.Contains(out.Rec.Text, "the device's own pixels") ||
+		!strings.Contains(out.Rec.Text, "360×640") {
+		t.Errorf("device recording: %+v", out.Rec)
+	}
+	if _, err := os.Stat(filepath.Join(work, ".scratch", "recordings", "device-flow.mp4")); err != nil {
+		t.Errorf("no MP4: %v", err)
+	}
+	if args, _ := os.ReadFile(filepath.Join(dev, "args")); !strings.Contains(string(args), "--bit-rate 4000000") {
+		t.Errorf("screenrecord's arguments: %q", args)
+	}
+	if in, _ := os.ReadFile(filepath.Join(dev, "inputs")); !strings.Contains(string(in), "tap 100 200") {
+		t.Errorf("the command didn't drive the device: %q", in)
+	}
+	if len(out.Left) != 0 {
+		t.Errorf("left on the device: %v", out.Left)
+	}
+	if !out.None.IsError || !strings.Contains(out.None.Text, "switchboard_device_start") {
+		t.Errorf("no device: %+v", out.None)
+	}
+}
