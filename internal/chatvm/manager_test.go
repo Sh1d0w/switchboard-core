@@ -684,3 +684,61 @@ func TestAttachesAtOnceKeepTheSocket(t *testing.T) {
 		t.Fatalf("after attaches at once: %d %s", code, body)
 	}
 }
+
+// heldUnits is Units whose Start waits until it is cancelled (in: it got there).
+type heldUnits struct {
+	*chatvmtest.VMs
+	once sync.Once
+	in   chan struct{}
+}
+
+func (u *heldUnits) Start(ctx context.Context, _ string, _ chatvm.UnitSpec) error {
+	u.once.Do(func() { close(u.in) })
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A VM stopped while it starts, with the reason told (its project's switch turned off), reads
+// stopped for that reason too, not "you stopped it".
+func TestStopWhyDuringStart(t *testing.T) {
+	r := newRig(t, time.Hour)
+	u := &heldUnits{VMs: r.f, in: make(chan struct{})}
+	exe, _ := os.Executable()
+	dir := filepath.Join(r.dir, "vm2")
+	m, err := chatvm.New(chatvm.Config{Dir: dir, Program: exe, Units: u, Dial: r.f.Dial, MemMB: 4096, CPUs: 2,
+		Build: func(context.Context, chatvm.BuildSpec, func(string)) error { return errors.New("no builds in tests") }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chatvmtest.Image(dir); err != nil {
+		t.Fatal(err)
+	}
+	sock := r.attach2(t, m, "t1")
+	go func() { // (the chat's first call starts its VM, and waits for it)
+		if c, err := net.Dial("unix", sock); err == nil {
+			defer c.Close()
+			_, _ = io.WriteString(c, "GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
+			_, _ = io.Copy(io.Discard, c)
+		}
+	}()
+	select {
+	case <-u.in:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the VM's start never got to its unit")
+	}
+	// (the stop's caller gives up at once: the start ends by itself, stopped for that reason)
+	gone, cancel := context.WithCancel(r.ctx)
+	cancel()
+	m.DetachWhy(gone, "t1", chatvm.ByUser, chatvm.SwitchedOffReason)
+	var s chatvm.Status
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && s.State != chatvm.Stopped; time.Sleep(10 * time.Millisecond) {
+		for _, x := range m.List() {
+			if x.Thread == "t1" {
+				s = x
+			}
+		}
+	}
+	if s.State != chatvm.Stopped || s.By != chatvm.ByUser || s.Reason != chatvm.SwitchedOffReason {
+		t.Fatalf("%+v", s)
+	}
+}

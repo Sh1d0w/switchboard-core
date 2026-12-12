@@ -733,7 +733,7 @@ func TestBaseNeedsItsMemoryCap(t *testing.T) {
 		r.f.mu.Lock()
 		stopped := len(r.f.Stopped)
 		r.f.mu.Unlock()
-		if stopped == 0 {
+		if stopped < 2 { // (one before its start, of a unit left from before; one at its end)
 			t.Fatalf("memory.max %q: its unit wasn't stopped", c.max)
 		}
 	}
@@ -867,5 +867,33 @@ func TestStartWaitsForAForget(t *testing.T) {
 	}
 	if _, err := os.Stat(r.m.chatDir(th)); err != nil {
 		t.Fatalf("the device started after the forget has no folder: %v", err)
+	}
+}
+
+// noStartUnits is Units whose Start fails (cut short: it may have made the unit all the same).
+type noStartUnits struct{ *FakeUnits }
+
+func (noStartUnits) Start(context.Context, string, UnitSpec) error {
+	return errors.New("the start was cut short")
+}
+
+// A base whose unit's start fails has its unit stopped all the same (a start cut short may
+// have made it).
+func TestBaseUnitGoesWhenItsStartFails(t *testing.T) {
+	r := newRig(t)
+	m, err := New(Config{Dir: r.dir, Program: "/bin/true", Units: noStartUnits{r.f}, Machine: "test machine"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.f.mu.Lock()
+	r.f.Stopped = nil
+	r.f.mu.Unlock()
+	if err := m.buildBase(context.Background(), Pins().Images[0], DefaultProfile, "nostartbase"); err == nil || !strings.Contains(err.Error(), "cut short") {
+		t.Fatalf("%v", err)
+	}
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	if len(r.f.Stopped) < 2 { // (one before its start, of a unit left from before; one after it failed)
+		t.Fatalf("its unit wasn't stopped after its start failed: %v", r.f.Stopped)
 	}
 }
