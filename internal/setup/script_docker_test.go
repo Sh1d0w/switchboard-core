@@ -34,7 +34,12 @@ esac
 exit 0
 `)
 	h.sb.WriteBin(t, "apt-cache", `#!/bin/sh
-echo "docker-ce:"
+echo "$2:"
+if [ "$2" = containerd.io ]; then
+  echo "  Installed: $(cat "$SB_FAKE/ctd-installed" 2>/dev/null || echo '2.4.3-1~debian.13~trixie')"
+  echo "  Candidate: $(cat "$SB_FAKE/ctd-candidate" 2>/dev/null || echo '2.4.3-1~debian.13~trixie')"
+  exit 0
+fi
 echo "  Installed: $(cat "$SB_FAKE/apt-installed" 2>/dev/null || echo '(none)')"
 echo "  Candidate: $(cat "$SB_FAKE/apt-candidate" 2>/dev/null || echo '(none)')"
 `)
@@ -125,6 +130,32 @@ func TestScriptDockerCEUpdate(t *testing.T) {
 	if s := h.dockerStep(t); s != "ok Updated Docker CE to 29.1.0 (2 chats are running on: live-restore); live-restore on" {
 		t.Fatalf("patch, chats running: %q\n%s", s, h.sb.Logs())
 	}
+	// ... but not with containerd.io moving to a new release line, nor with live-restore off
+	for _, c := range []struct{ name, ctd, daemon string }{
+		{"containerd 2.5", "2.5.0-1~debian.13~trixie", ""},
+		{"live-restore off", "", "{\"log-driver\": \"local\"}\n"},
+	} {
+		h = newHarness(t)
+		h.sb.InstallDocker(t)
+		debian(t, h, ce...)
+		h.sb.Switch(t, "docker-ps", "a1\n")
+		h.sb.Switch(t, "apt-installed", "5:29.1.0-1~debian.13~trixie")
+		h.sb.Switch(t, "apt-candidate", "5:29.1.3-1~debian.13~trixie")
+		if c.ctd != "" {
+			h.sb.Switch(t, "ctd-candidate", c.ctd)
+		}
+		if c.daemon != "" {
+			h.sb.WriteDaemonJSON(t, c.daemon)
+			h.sb.Switch(t, "merged", "{\n  \"log-driver\": \"local\",\n  \"live-restore\": true\n}\n")
+		}
+		if s := h.dockerStep(t); !strings.Contains(s, "1 chat is running: the update to 29.1.3 waits until they stop") {
+			t.Fatalf("%s: %q\n%s", c.name, s, h.sb.Logs())
+		}
+		if strings.Contains(h.sb.Log("apt"), "install") {
+			t.Fatalf("%s: updated with chats running:\n%s", c.name, h.sb.Log("apt"))
+		}
+	}
+
 	h = newHarness(t)
 	h.sb.InstallDocker(t)
 	debian(t, h, ce...)

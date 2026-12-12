@@ -280,7 +280,18 @@ ce_install() { # PACKAGES: installs or updates them from Docker's repository
   if command -v apt-get >/dev/null 2>&1; then as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"
   else as_root dnf install -y -q "$@" && as_root dnf upgrade -y -q "$@"; fi
 }
-# docker_restart: the new Docker's daemon running (no chat runs: that's waited for)
+# ctd_same_line: Docker's containerd.io stays on its release line (2.4.x) through the update
+# (apt; elsewhere unknown, so no): a new line can change the shims running containers use
+ctd_same_line() {
+  command -v apt-get >/dev/null 2>&1 || return 1
+  P="$(apt-cache policy containerd.io 2>/dev/null | awk '/Installed:/{i=$2} /Candidate:/{c=$2} END{print i " " c}' | sed 's/[0-9]*://g')"
+  I="${P%% *}" C="${P#* }"
+  if [ -z "$I" ] || [ "$I" = "(none)" ]; then return 1; fi
+  if [ -z "$C" ] || [ "$C" = "(none)" ] || [ "$C" = "$I" ]; then return 0; fi
+  [ "$(echo "$I" | cut -d. -f1-2)" = "$(echo "$C" | cut -d. -f1-2)" ]
+}
+# docker_restart: the new Docker's daemon running (with chats running only for a patch update
+# with live-restore on: they keep running)
 docker_restart() {
   as_root systemctl daemon-reload >/dev/null 2>&1 || true
   as_root systemctl enable containerd.service docker.service >/dev/null 2>&1 || true
@@ -333,10 +344,11 @@ case "$SRC" in
     NEW="$(ce_update)" CE_MISSING="$(ce_missing)"
     if [ -n "$NEW" ]; then
       N="$(chats_running)" V="$(docker_version)"
-      # a patch release (29.10.0 → 29.10.2) with live-restore on keeps the chats running
-      # through it (measured: the same process, its ports, exec and logs; Docker supports
-      # live-restore across patch releases only), so it doesn't wait for them
-      if [ "$N" -gt 0 ] && [ "${V%.*}" = "${NEW%.*}" ] && [ "$(dk info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)" = true ]; then
+      # a patch release (29.10.0 → 29.10.2), containerd.io on its release line, with
+      # live-restore on, keeps the chats running through it (measured: the same process, its
+      # ports, exec and logs; Docker supports live-restore across patch releases only), so it
+      # doesn't wait for them
+      if [ "$N" -gt 0 ] && [ "${V%.*}" = "${NEW%.*}" ] && [ "$(dk info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)" = true ] && ctd_same_line; then
         # shellcheck disable=SC2086 # (package names)
         ce_install $CE_PKGS >"$TMP/ce.log" 2>&1 || fail docker "Couldn't update Docker CE: $(tail -1 "$TMP/ce.log")."
         docker_restart
