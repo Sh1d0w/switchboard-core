@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -148,6 +149,33 @@ func (e *Engine) sweepVMs(ctx context.Context) {
 	if len(freed) > 0 {
 		log.Printf("docker for agents: freed the disks of %d chats that are gone", len(freed))
 	}
+}
+
+// fixCommandRe is what a machine may report as its capability's command: the KVM setup, for
+// some swbctl of its own (a path of plain characters) and a plain user name, nothing else to
+// copy.
+var fixCommandRe = regexp.MustCompile(`^sudo /[A-Za-z0-9._/+-]{1,200} machine setup --kvm( --user [A-Za-z0-9_][A-Za-z0-9._-]{0,31})?$`)
+
+// tidyCapability bounds what a machine says it can run: the apps show its reason and offer
+// its command to copy and its link to open.
+func tidyCapability(c Capability) Capability {
+	d := *c.Docker
+	switch d.Tier {
+	case chatvm.TierVM, chatvm.TierCompose, chatvm.TierNone:
+	default:
+		d.Tier = chatvm.TierNone
+	}
+	d.Reason = clip(d.Reason, 300)
+	if d.Fix != "kvm" && d.Fix != "packages" {
+		d.Fix = ""
+	}
+	if !strings.HasPrefix(d.Docs, chatvm.DocsURL+"#") || len(d.Docs) > len(chatvm.DocsURL)+80 || strings.ContainsAny(d.Docs, " \"<>") {
+		d.Docs = ""
+	}
+	if !fixCommandRe.MatchString(d.Command) {
+		d.Command = ""
+	}
+	return Capability{Docker: &d}
 }
 
 func toCapability(c chatvm.Capability) Capability {
@@ -1006,7 +1034,7 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 		}
 	}
 	if rep.Capability.Docker != nil {
-		e.capabilityChanged(m.ID, rep.Capability)
+		e.capabilityChanged(m.ID, tidyCapability(rep.Capability))
 	}
 	for _, n := range rep.Notes {
 		if t, err := e.st.Thread(n.ThreadID); err == nil && e.homeMachine(t) == m.ID {

