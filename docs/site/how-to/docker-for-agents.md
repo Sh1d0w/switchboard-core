@@ -39,6 +39,21 @@ Each machine says what it can do: **Settings → Machines** shows "Docker (VM)",
 ("no /dev/kvm …", "qemu isn't installed") with **Check again**. The check also runs every
 10 minutes.
 
+### Machines that can't run it
+
+Where a command fixes the cause (the packages, the vsock module, the `kvm` group), the app
+shows it with its copy button: run it on that computer, then **Check again**.
+
+```sh
+sudo ~/.local/bin/swbctl machine setup --kvm --user <the user Switchboard runs as>
+```
+
+It installs QEMU, virtiofsd and the subordinate id tools with the system's package manager
+(apt, dnf or pacman), loads `vhost_vsock` now and at every boot, and adds the user to the
+`kvm` group (its service picks that up when it restarts). It changes nothing else. A machine
+with no `/dev/kvm` can't be fixed this way: turn on virtualisation in its firmware, or run
+the project's chats elsewhere.
+
 ## Turn it on or off for a project
 
 Docker for agents is **on** for every project by default. **Project settings → Docker &
@@ -68,6 +83,13 @@ drop it at their next turn. On again: each chat gets it when its container next 
   configuration (`~/.docker/config.json` in its home, `DOCKER_CONFIG`), never seen by other
   chats or projects, and deleted with the chat. Like everything in the chat's home it is
   readable by the agent; use a token with only the access the chat needs.
+- A registry cache on each machine: an image one chat pulled is there for the next, by its
+  digest (tags are always asked of the registry), from Docker Hub and every other registry.
+  Public images are shared by all of the machine's chats; private ones (those that need
+  `docker login`) are never kept, as Docker gives a login only to its registry, so they come
+  from the registry each time. The chat's network policy applies to cached images as to
+  pulls. It keeps up to 20 GB, letting the least recently used go; **Empty** in Settings →
+  Docker & devices or the machine's storage view empties it, also while chats use Docker.
 - Its images, containers, volumes and build cache on a disk of its own, kept while the chat
   lives: a stopped VM starts again with everything there.
 
@@ -121,8 +143,8 @@ VM runs from it).
 | The agent sees | Why, and what to do |
 |---|---|
 | `Docker for agents can't run on this machine: no /dev/kvm …` | The machine has no hardware virtualisation. Run the project's chats elsewhere ([labels](add-machines.md)). |
-| `… qemu isn't installed` / `virtiofsd isn't installed` | Install the packages above, then **Check again**. |
-| `… Switchboard's user can't open /dev/kvm` | Add that user to the `kvm` group, then **Check again**. |
+| `… qemu isn't installed` / `virtiofsd isn't installed` | Run the [setup command](#machines-that-cant-run-it), then **Check again**. |
+| `… Switchboard's user can't open /dev/kvm` | The same command (it adds that user to the `kvm` group), then **Check again**. |
 | `docker: command not found` | The project has Docker for agents off, or the chat's container started before it was turned on: it gets Docker when its container next starts (after it has been idle for 30 minutes), or start a new chat. |
 | `Docker for agents is off for this project …` | The project's Docker for agents was turned off while the chat ran. |
 | The command waits, then `Docker is still being prepared …` | The machine builds the VM's image (a few minutes, once): run the command again. |

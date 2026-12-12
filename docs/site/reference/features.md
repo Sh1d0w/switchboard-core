@@ -1518,8 +1518,8 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### RES-001 · A chat's Docker, in a VM of its own
 
-- **Behaviour:** In a project with Docker for agents on (the default), an agent's `docker`, `docker compose` and `docker buildx` talk to a microVM of its chat's own on the chat's machine, started by its first command. `/work` is shared at the same path; pulls and the containers' traffic go through the chat's egress proxy under the project's network policy; images and volumes are kept on the chat's own disk while the chat lives.
-- **Acceptance:** a chat's `docker run` works on a machine with KVM; a compose stack's bind mount of a `/work` path sees the work tree; with network `none`, a pull fails; a container can't reach the metadata address, the local network or another chat's VM; the agent's instructions name Docker only when it has it.
+- **Behaviour:** In a project with Docker for agents on (the default), an agent's `docker`, `docker compose` and `docker buildx` talk to a microVM of its chat's own on the chat's machine, started by its first command. `/work` is shared at the same path; pulls and the containers' traffic go through the chat's egress proxy under the project's network policy; images and volumes are kept on the chat's own disk while the chat lives. Ports the chat's containers publish are reachable at `localhost:<port>` in the chat; `docker login` is kept in the chat's own home (never another chat's); pulls go through the machine's registry cache (public images shared by digest, per registry, under each chat's policy).
+- **Acceptance:** a chat's `docker run` works on a machine with KVM; a compose stack's bind mount of a `/work` path sees the work tree; `docker run -p 8080:80` answers at `localhost:8080` in the chat and `detail.ports` lists it; a login in one chat isn't in another; a second chat's pull of an image the first pulled is served from the cache; the chat's container made again keeps its VM; with network `none`, a pull fails; a container can't reach the metadata address, the local network or another chat's VM; the agent's instructions name Docker only when it has it.
 - **API / events / tools:** the `docker` CLI in the chat (`DOCKER_HOST`); events `resource`, `resource_note`.
 - **Desktop:** nothing to do (the agent uses it); the resource shows in the chat (RES-002).
 - **Parity:** Desktop n/a (server) · Android n/a (server) · swbctl n/a (server)
@@ -1527,38 +1527,38 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### RES-002 · A chat's resources: state, Stop, Free disk
 
-- **Behaviour:** A chat shows its resources (today its Docker VM): state (`preparing` with progress, `starting`, `running`, `stopped`, `failed` with why), memory used of its limit, CPUs, its own disk, and when it stops on its own; **Stop** (the disk is kept, the agent is told) and, once stopped, **Free disk**. The chat list carries a `resources` summary for chips.
-- **Acceptance:** Free is refused while it runs (`409`); a stopped VM starts again with its images at the next command; the summary lists only kinds not stopped; a stale machine's resources show dimmed with no actions.
+- **Behaviour:** A chat shows its resources (today its Docker VM): state (`preparing` with progress, `starting`, `running`, `stopped`, `failed` with why), memory used of its limit, CPUs, its own disk, and when it stops on its own; **Stop** (the disk is kept, the agent is told; one still preparing or starting ends at once) and, once stopped, **Free disk**. The chat list carries a `resources` summary for chips, kept current by `thread` events. In the app: the strip's resources chip, the Resources sheet (or panel), the ••• menu's Resources row, and `resource_note` lines in the transcript.
+- **Acceptance:** Free is refused while it runs (`409`); a stopped VM starts again with its images at the next command; the summary lists only kinds not stopped and a `thread` event comes when it changes; Stop on a preparing resource answers at once; a stale machine's resources show dimmed with no actions.
 - **API / events / tools:** API: `GET /threads/{id}/resources[?tree=1]`, `POST /threads/{id}/resources/{kind}/stop`, `DELETE /threads/{id}/resources/{kind}/disk`; `resources` on chats; events `resource`, `resource_gone`, `resource_note`.
-- **Desktop:** ☐ (the design: the chat's Resources chip and panel).
-- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Desktop:** the chat's Resources chip and panel.
+- **Parity:** Desktop ◐ (switchboard#102, in review) · Android ◐ (switchboard-android#56, in review) · swbctl ☐
 - **Status:** in review
 
 ### RES-003 · A project's resources and its Docker switch
 
-- **Behaviour:** Project settings → Docker & devices: the **Docker for agents** switch; the project's machines with what each can run and whether it is prepared, **Prepare now**; what runs now and what is kept, with totals and **Stop all**.
+- **Behaviour:** Project settings → Docker & devices: the **Docker for agents** switch (`docker` reads `on` or `off`, with `docker_default`); the project's machines with what each can run and whether it is prepared, **Prepare now**; what runs now and what is kept, with totals and **Stop all**.
 - **Acceptance:** switching off stops the project's running VMs at once and the chats lose the socket, disks kept; Prepare now builds the VM image on the project's online machines that can run it, with progress; totals count shared items once.
 - **API / events / tools:** API: `docker` on `PATCH /projects/{id}`, `GET /projects/{id}/resources`, `POST /projects/{id}/resources/{kind}/prepare`, `POST /projects/{id}/resources/stop`; events `resource`, `resource_shared`.
-- **Desktop:** ☐
-- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Desktop:** Project settings → Docker & devices.
+- **Parity:** Desktop ◐ (switchboard#102, in review) · Android ◐ (switchboard-android#56, in review) · swbctl ☐
 - **Status:** in review
 
 ### RES-004 · A machine's resources and storage
 
-- **Behaviour:** Settings → Machines: each machine's capability (Docker (VM), or why not, with **Check again**) and a line of what runs; its Resources tab lists what runs and is kept there, with totals and **Stop all**; its Storage tab lists the chats' VM disks (**Free**) and the VM image (**Remove**).
+- **Behaviour:** Settings → Machines (and the Dashboard): each machine's capability (Docker (VM), or why not, with **Check again**, the docs link and, where a command fixes it, that command to copy: `sudo swbctl machine setup --kvm`) and a line of what runs ("2 Docker · 11 GB"); its Resources tab lists what runs and is kept there, with totals and **Stop all**, and its Usage tab a "VMs and devices" tile; its Storage tab lists the chats' VM disks (**Free**), the VM image (**Remove**) and the registry cache (RES-011).
 - **Acceptance:** `GET /machines` carries `capability` and `resources` totals; a machine without KVM says why; Free and Remove are refused while the VM runs.
 - **API / events / tools:** API: `GET /machines` (`capability`, `resources`), `GET /machines/{id}/resources`, `POST /machines/{id}/resources/stop`, `POST /machines/{id}/resources/setup`, `GET /machines/{id}/storage` (`resources`), `POST /machines/{id}/storage/clean` (`resource_disk`, `resource_shared`).
-- **Desktop:** ☐
-- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Desktop:** Settings → Machines rows, the machine's Resources, Usage and Storage tabs.
+- **Parity:** Desktop ◐ (switchboard#102, in review) · Android ◐ (switchboard-android#56, in review) · swbctl ☐
 - **Status:** in review
 
 ### RES-005 · Set up ahead
 
-- **Behaviour:** Settings → Docker & devices: each machine's Docker for agents state and size; **Set up** builds the VM image on every machine that can run it; **New machines set it up**; **Remove** per machine.
-- **Acceptance:** Set up skips machines that can't, without an error; a machine that says hello with the keep setting on prepares it; Remove is refused while a VM uses the image.
+- **Behaviour:** Settings → Docker & devices: each machine's Docker for agents state and size, and what a ready one holds (its shared items, keyed by machine and id); **Set up** builds the VM image on every machine that can run it; **New machines set it up**; **Remove** per machine. A failed build shows as a failed item with its reason; **Set up again** tries it at once.
+- **Acceptance:** Set up skips machines that can't, without an error; a failed build is a `failed` shared item and Set up again starts a new build at once; a machine that says hello with the keep setting on prepares it; Remove is refused while a VM uses the image.
 - **API / events / tools:** API: `GET /resources/setup`, `POST /resources/setup`, `GET`/`PUT /settings/resources` (`docker_keep`), `DELETE /machines/{id}/resources/shared/{item}`; events `resource_shared`.
-- **Desktop:** ☐
-- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Desktop:** Settings → Docker & devices.
+- **Parity:** Desktop ◐ (switchboard#102, in review) · Android ◐ (switchboard-android#56, in review) · swbctl ☐
 - **Status:** in review
 
 ### RES-006 · Notices only the user can act on
@@ -1566,8 +1566,8 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Behaviour:** A machine that loses the capability for a cause the user can fix (packages, the KVM device), or whose preparation fails three times, makes one Needs you item (kind `resource`) per machine and cause, taken back when the cause goes.
 - **Acceptance:** one item per machine, kind and cause while it lasts; `inbox_resolved` when it's fixed.
 - **API / events / tools:** events `resource_notice`, `inbox_resolved`; inbox items of kind `resource`.
-- **Desktop:** ☐ (an older app shows a generic "needs you" line)
-- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Desktop:** the Needs you item, **Open** → that machine's Resources tab, **Dismiss** (an older app shows a generic "needs you" line).
+- **Parity:** Desktop ◐ (switchboard#102, in review) · Android ◐ (switchboard-android#56, in review) · swbctl ☐
 - **Status:** in review
 
 ### RES-007 · Every path stops or frees it
@@ -1578,6 +1578,46 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Desktop:** nothing to do.
 - **Parity:** Desktop n/a (server) · Android n/a (server) · swbctl n/a (server)
 - **Status:** in review
+
+### RES-008 · The coordinator's view of its agents' resources
+
+- **Behaviour:** A coordinator's chat shows its agents' resources together: the chip and sheet over its tree (grouped by chat, **Stop all**), the Overview's Resources section (worst first, three shown, **All**; a row opens that chat with its list open), and a kind icon on agent cards and the Overview's agent rows.
+- **Acceptance:** the tree's list holds every agent's resources (`?tree=1`); Stop all stops them all; an agent's icon follows its chat's `resources` summary (`thread` events) without another call.
+- **API / events / tools:** API: `GET /threads/{id}/resources?tree=1`, `POST /threads/{id}/resources/{kind}/stop`; `resources` on chats; events `thread`, `resource`, `resource_gone`.
+- **Desktop:** the coordinator's chip, sheet and Overview section.
+- **Parity:** Desktop ◐ (switchboard#102, in review) · Android ◐ (switchboard-android#56, in review) · swbctl ☐
+- **Status:** in review
+
+### RES-009 · The first-use card
+
+- **Behaviour:** A chat whose Docker starts for the first time on a machine shows **Getting Docker ready on <machine>** with its steps (building the machine's VM image, then starting the VM), the current one's progress and each finished one's time, kept through the start until it runs; a later start shows nothing of it.
+- **Acceptance:** `progress.steps` and `took` stay from `preparing` through `starting` to `running` (with every step's time), and go at its next change of state; a start that isn't the first has the `start` step only.
+- **API / events / tools:** `progress` on the resource (`steps`, `step`, `took`); events `resource`.
+- **Desktop:** the card in the chat.
+- **Parity:** Desktop ◐ (switchboard#102, in review) · Android ◐ (switchboard-android#56, in review) · swbctl ☐
+- **Status:** in review
+
+### RES-010 · Ports a chat's containers publish
+
+- **Behaviour:** A port a chat's container publishes (`docker run -p 8080:80`) is reachable at `localhost:8080` in the chat (IPv4 and IPv6) and listed on the Docker row ("Ports 8080, 5432", the first four then "+N").
+- **Acceptance:** `detail.ports` lists it while the container runs and drops it when it stops; another chat can't reach it.
+- **API / events / tools:** `detail.ports` on the resource; events `resource`.
+- **Desktop:** the row's Ports line.
+- **Parity:** Desktop ◐ (switchboard#102, in review) · Android ◐ (switchboard-android#56, in review) · swbctl ☐
+- **Status:** in review
+
+### RES-011 · The machine's image cache
+
+- **Behaviour:** Images the VMs pull go through their machine's registry cache, kept by digest per registry: a second chat's pull of the same image is served from it, each chat's pull still under its own network policy (a registry its policy refuses isn't fetched for it). Settings → Docker & devices and the machine's Storage show it as **Image cache** (`docker-cache`) with **Empty**, also while VMs run; it keeps at most 20 GiB, the least used going first.
+- **Acceptance:** a second chat's pull of an image the first pulled is served from the cache; a pull the chat's policy refuses isn't served; Empty works while VMs run; it never holds more than its cap.
+- **API / events / tools:** the `docker-cache` shared item; `DELETE /machines/{id}/resources/shared/docker-cache`; events `resource_shared`.
+- **Desktop:** the Image cache row with Empty.
+- **Parity:** Desktop ◐ (switchboard#102, in review) · Android ◐ (switchboard-android#56, in review) · swbctl ☐
+- **Status:** in review
+
+### How the apps' parity lines map
+
+The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, ••• row and `resource_note` lines: RES-002; the coordinator's chip and sheet, Overview section and kind icons: RES-008; the first-use card: RES-009; Project settings → Docker & devices: RES-003; the machine sheet's Resources tab, Usage tile and Storage, and the machine rows: RES-004; Settings → Docker & devices: RES-005; the Needs you notice: RES-006; ports: RES-010; the image cache: RES-011.
 
 ---
 

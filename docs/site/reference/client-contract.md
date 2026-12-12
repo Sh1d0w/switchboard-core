@@ -902,7 +902,7 @@ The steps, in order (`remote` false: no `sending`, `pulling` or `building`; on a
 
 ### "Needs you"
 
-`GET /inbox` lists what waits for the user, across all projects: `{id, project_id, thread_id, kind, body, ask, answer, created, answered}`. `kind` is `question`, `approval`, `automation` (a notice) or `mcp_auth` (a connected tool server needs a new sign-in). For an approval, `body` is JSON with `action`:
+`GET /inbox` lists what waits for the user, across all projects: `{id, project_id, thread_id, kind, body, ask, answer, created, answered}`. `kind` is `question`, `approval`, `automation` (a notice), `mcp_auth` (a connected tool server needs a new sign-in) or `resource` (a machine's resources need the user: section 4, "Chat resources"). A notice (`automation`, `resource`) is dismissed by answering it with anything (`POST /inbox/{id}/answer`); nothing is sent to a chat. For an approval, `body` is JSON with `action`:
 
 | `action` | Meaning | Other fields |
 |---|---|---|
@@ -1694,7 +1694,7 @@ A **chat resource** is something heavy a chat holds on its machine beside its co
 | `state` | string | `preparing` (its machine builds what it needs first: `progress`), `starting`, `running`, `stopping`, `stopped` (not running; its disk is kept), `failed` (`reason`) |
 | `reason` | string, optional | `stopped`/`failed`: why, a sentence to show as is |
 | `by` | string, optional | Who or what stopped it: `idle`, `chat` (the chat stopped, was archived, done or deleted), `user`, `agent`, `machine` (a restart), `error` |
-| `progress` | object, optional | `preparing`: `{step, text, done, total, unit, steps?, took?}`. `step` `image` (the machine's VM image) or `disk`; `text` the line to show; `unit` `bytes` or `steps`; `total` 0: not known yet (an indeterminate bar) |
+| `progress` | object, optional | A start's steps: `{step, text, done, total, unit, steps, took}`, from `preparing` through `starting` to the `running` that ends them (cleared at its next change of state). `steps` the start's steps in order (`image`, the machine's VM image, built once; `start`, booting the VM), `step` the current one, `took` `{step: ms}` for each finished one (all of them once `running`: the first-use card's times); while `image` builds, `done`/`total` count its own build steps (`unit` `steps`), from `starting` they count the start's steps; `text` the line to show; `total` 0: not known yet (an indeterminate bar) |
 | `started_at`, `last_used_at`, `stopped_at` | int, optional | Its last start, its last Docker call (or container running), its stop |
 | `memory` | object, optional | `{used, limit}` on its machine (`used` 0 when stopped) |
 | `cpus` | int, optional | CPUs it may use |
@@ -1704,20 +1704,20 @@ A **chat resource** is something heavy a chat holds on its machine beside its co
 | `stale` | bool, optional | Its machine hasn't reported for 3 minutes: the rest is the last known state (show it dimmed, no actions) |
 | `now` | int | The server's clock when it was read: keep the offset and tick uptimes and the stop timer with your own clock |
 
-**On every chat** of `GET /threads`, `GET /projects/{id}/threads`, `GET /threads/{id}` and `thread` events: `resources: [{kind, state}]`, the kinds not `stopped` (absent when none). Agent cards and the coordinator's chip count read this without another call; a chat that opens with it (or after a stream reconnect) asks `GET /threads/{id}/resources`.
+**On every chat** of `GET /threads`, `GET /projects/{id}/threads`, `GET /threads/{id}` and `thread` events: `resources: [{kind, state}]`, the kinds not `stopped` (absent when none). A `thread` event comes whenever this summary changes (a resource's state changes, or it goes), so lists, agent cards and the coordinator's chip follow it without another call; a chat that opens with it (or after a stream reconnect) asks `GET /threads/{id}/resources`.
 
-**Shared items** are what a machine holds for many chats: `{id, kind, project_id?, machine_id, machine, state, reason?, progress?, disk, used_by, prepared_at?, stale?}`; `kind` `docker-image` (the machine's VM image, for every project); `state` `preparing` (with `progress`), `ready`, `failed` (`reason`), or `removed` (in a `resource_shared` event: drop it).
+**Shared items** are what a machine holds for many chats: `{id, kind, project_id?, machine_id, machine, state, reason?, progress?, disk, used_by, prepared_at?, stale?}`; `kind` `docker-image` (the machine's VM image, for every project) or `docker-cache` (its registry cache: images the VMs pulled, kept by digest; `DELETE /machines/{id}/resources/shared/docker-cache` empties it, also while VMs run); `state` `preparing` (with `progress`), `ready`, `failed` (`reason`: its last build failed; **Set up again** or **Prepare now** tries again at once), or `removed` (in a `resource_shared` event: drop it). An item's `id` is the same on every machine (`docker-image`): key them by `machine_id` and `id`.
 
 **Totals** (`totals`): `{running, resources, memory_used, memory_limit, disk_own, disk_shared}`: resources running and in all, memory of the running ones now and at most, the chats' own disks, and the shared items (each once).
 
-**Capability** (`capability` on machines): `{docker: {tier, reason?, fix?}}`; `tier` `vm`, or `none` with `reason` to show as is ("This machine has no /dev/kvm …", "Update this machine …") and `fix` when the user can act (`kvm`, `packages`: show the docs link and **Check again**). A later no-KVM tier is `compose`.
+**Capability** (`capability` on machines, and the same shape everywhere it appears: `GET /machines`, `GET /machines/{id}/resources`, `GET /projects/{id}/resources`' machines, `GET /resources/setup`' lines, `POST /machines/{id}/resources/setup`): `{docker: {tier, reason?, fix?, docs?, command?}}`; `tier` `vm`, or `none` with `reason` to show as is ("This machine has no /dev/kvm …", "Update this machine …"), `docs` (the how-to page's part about it: **How to fix**), and `fix` when the user can act (`kvm`, `packages`) with `command`, the root command that fixes it on that computer (`sudo …/swbctl machine setup --kvm --user …`: show it with a copy button, then **Check again**). A later no-KVM tier is `compose`; a later kind is a sibling key of `docker` (`android`).
 
 **Calls** (under `/api/v1`):
 
 | Call | Answer |
 |---|---|
 | `GET /threads/{id}/resources` (`?tree=1`: its agents' too) | `{resources}` (empty when none); `404` no such chat |
-| `POST /threads/{id}/resources/{kind}/stop` | `200 {ok}`: stops it, disk kept (a stopped one: as it is). The agent is told with its next tool result. `404` no such resource; `400` unknown kind |
+| `POST /threads/{id}/resources/{kind}/stop` | `200 {ok}`: stops it, disk kept (a stopped one: as it is). One still `preparing` or `starting` ends at once (it reads `stopped`, by `user`; the machine's shared image build goes on for the others). The agent is told with its next tool result. `404` no such resource; `400` unknown kind |
 | `DELETE /threads/{id}/resources/{kind}/disk` | `200 {ok}`: **Free disk**; then `resource_gone`. `409 {error}` unless `stopped` or `failed` ("Stop it first") |
 | `GET /projects/{id}/resources` | `{resources, shared, totals, machines}`; `machines`: `[{machine_id, machine, online, capability, prepared}]`, the machines the project's chats may run on (its labels), `prepared` per kind `ready`, `preparing`, `failed` or `missing` (absent: can't run there) |
 | `POST /projects/{id}/resources/{kind}/prepare` (`{machines?}`) | `200 {machines}`: **Prepare now** on the project's online machines that can run it (or those named); the ids it started on. Progress as `resource_shared` |
@@ -1730,7 +1730,7 @@ A **chat resource** is something heavy a chat holds on its machine beside its co
 | `POST /resources/setup` (`{kind, machines?}`) | `200 {machines}`: **Set up** on every machine that can (or those named) |
 | `GET`/`PUT /settings/resources` | `{docker_keep}`: **New machines set it up** (a machine that says hello prepares the VM image) |
 
-**Project setting.** A project's `docker` (`GET`/`PATCH /projects/{id}`): `""` or `on` (the default: its chats get Docker where their machine can run it) or `off` (none: running chats lose the socket and their VMs stop at once, disks kept until the chats are done; the agents' instructions drop it at their next turn). Turning it on reaches a running chat at its container's next start.
+**Project setting.** A project's `docker` (`GET`/`PATCH /projects/{id}`): reads `on` or `off`, with `docker_default` (`true`: never set, on by default); `PATCH` takes `on` (or `""`, the default again) or `off`. `on`: its chats get Docker where their machine can run it; `off` (none: running chats lose the socket and their VMs stop at once, disks kept until the chats are done; the agents' instructions drop it at their next turn). Turning it on reaches a running chat at its container's next start.
 
 **Machines** (`GET /machines`): each has `capability` (above) and `resources`, its totals ("2 Docker · 9.4 GB" on the machine's row).
 

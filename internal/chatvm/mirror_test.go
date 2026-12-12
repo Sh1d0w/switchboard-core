@@ -130,8 +130,8 @@ func (nopUnits) Stop(context.Context, string) error            { return nil }
 func (nopUnits) Active(context.Context, string) (bool, error)  { return false, nil }
 func (nopUnits) List(context.Context) ([]string, error)        { return nil, nil }
 
-// Public content is shared by digest; a login's content stays with its project; the chat's
-// policy applies to what's kept too; a tag always goes to the registry.
+// Public content is shared by digest; private content is never kept, nor a login passed on;
+// the chat's policy applies to what's kept too; a tag always goes to the registry.
 func TestMirror(t *testing.T) {
 	pubLayer, privLayer := "public layer", "private layer"
 	blobs := map[string]string{digestOf(pubLayer): pubLayer, digestOf(privLayer): privLayer, "latest": `{"manifest":1}`, "bad": "x"}
@@ -159,15 +159,12 @@ func TestMirror(t *testing.T) {
 	if code, _ := mget(m, "t1", priv, ""); code != 404 {
 		t.Fatalf("private without a login: %d", code)
 	}
-	if code, body := mget(m, "t1", priv, "Bearer user"); code != 200 || body != privLayer {
-		t.Fatalf("private with the login: %d %q", code, body)
-	}
 	before = *hits
-	if code, body := mget(m, "t2", priv, ""); code != 200 || body != privLayer || *hits != before { // (same project: cached)
-		t.Fatalf("private, same project: %d %q", code, body)
+	if code, _ := mget(m, "t1", priv, "Bearer user"); code != 404 || *hits != before { // (a login: never passed on)
+		t.Fatalf("private with a login: %d, %d registry calls", code, *hits-before)
 	}
-	if code, _ := mget(m, "t3", priv, ""); code != 404 { // (another project: never)
-		t.Fatalf("private, another project: %d", code)
+	if code, _ := mget(m, "t2", priv, ""); code != 404 {
+		t.Fatalf("private, kept: %d", code)
 	}
 	// kept by registry: the same digest asked of another registry is that registry's to give
 	before = *hits
@@ -183,18 +180,8 @@ func TestMirror(t *testing.T) {
 	wrong := "/v2/lib/pub/blobs/sha256:" + strings.Repeat("0", 64) + ns
 	blobs["sha256:"+strings.Repeat("0", 64)] = "not this"
 	mget(m, "t1", wrong, "")
-	if _, ok := m.mirror.lookup("p1", reg.Listener.Addr().String(), "sha256:"+strings.Repeat("0", 64)); ok {
+	if _, ok := m.mirror.lookup(reg.Listener.Addr().String(), "sha256:"+strings.Repeat("0", 64)); ok {
 		t.Fatal("kept content that isn't its digest's")
-	}
-	// a project removed: its content goes
-	if err := m.ForgetProject("p1"); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := m.mirror.lookup("p1", reg.Listener.Addr().String(), digestOf(privLayer)); ok {
-		t.Fatal("the project's content stayed")
-	}
-	if m.CacheSize() == 0 {
-		t.Fatal("public content went with the project")
 	}
 	if err := m.RemoveCache(); err != nil || m.CacheSize() != 0 {
 		t.Fatalf("emptied: %v %d", err, m.CacheSize())
@@ -222,10 +209,10 @@ func TestMirrorLimit(t *testing.T) {
 	if n := m.CacheSize(); n > 450 {
 		t.Fatalf("over the limit: %d", n)
 	}
-	if _, ok := m.mirror.lookup("p1", reg.Listener.Addr().String(), strings.TrimPrefix(paths[4], "/v2/lib/pub/blobs/")); !ok {
+	if _, ok := m.mirror.lookup(reg.Listener.Addr().String(), strings.TrimPrefix(paths[4], "/v2/lib/pub/blobs/")); !ok {
 		t.Fatal("the newest went")
 	}
-	all, _ := filepath.Glob(filepath.Join(m.mirror.tier("", reg.Listener.Addr().String()), "*"))
+	all, _ := filepath.Glob(filepath.Join(m.mirror.tier(reg.Listener.Addr().String()), "*"))
 	var files []string
 	for _, f := range all {
 		if !strings.Contains(filepath.Base(f), ".") {
@@ -235,7 +222,7 @@ func TestMirrorLimit(t *testing.T) {
 	if len(files) != 4 {
 		t.Fatalf("%d kept", len(files))
 	}
-	if _, ok := m.mirror.lookup("p1", reg.Listener.Addr().String(), strings.TrimPrefix(paths[0], "/v2/lib/pub/blobs/")); ok {
+	if _, ok := m.mirror.lookup(reg.Listener.Addr().String(), strings.TrimPrefix(paths[0], "/v2/lib/pub/blobs/")); ok {
 		t.Fatal("the oldest stayed")
 	}
 }
@@ -285,7 +272,7 @@ func TestMirrorDockerHub(t *testing.T) {
 	if code, body := mget(m, "t1", "/v2/lib/pub/blobs/"+digestOf(layer), ""); code != 200 || body != layer {
 		t.Fatalf("%d %q", code, body)
 	}
-	if _, ok := m.mirror.lookup("p1", "docker.io", digestOf(layer)); !ok {
+	if _, ok := m.mirror.lookup("docker.io", digestOf(layer)); !ok {
 		t.Fatal("not kept as Docker Hub's")
 	}
 }

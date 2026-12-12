@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"io/fs"
 	"log"
@@ -22,14 +21,16 @@ import (
 	"time"
 )
 
-// The registry cache: each VM's Docker pulls through the host (its containerd's mirror for
-// every registry, images/vm/hosts.toml, at 127.0.0.1:5000 in the guest, relayed over vsock
-// like the proxy). Content is kept by its digest, checked as it arrives:
+// The registry cache: each VM's Docker pulls through the host (its mirror for every registry:
+// images/vm/hosts.toml, and daemon.json's registry-mirrors for Docker Hub; MirrorAddr in the
+// guest, relayed over vsock like the proxy). What a registry gives without a login is kept
+// by its digest, checked as it arrives, by the registry it came from, and shared by every
+// chat of the machine (a chat gets only what its policy lets it fetch).
 //
-//   - public: what the registry gives without a login, shared by every chat of the machine;
-//   - project: what a login was needed for, kept for that project's chats only;
-//
-// each by the registry it came from (a chat gets only what its policy lets it fetch).
+// Private images are never kept: Docker gives a registry's login only to that registry,
+// never to its mirror (measured on Docker 29: the mirror's token request came without it),
+// so it pulls them from the registry itself; a request that carries a login anyway (one for
+// the mirror's own address) is sent there too.
 //
 // A request for a registry the chat's network policy refuses is refused, cached or not.
 // Tags are always asked of the registry (they move); what they point at is served from the
@@ -77,7 +78,6 @@ var (
 	mirrorPathRe = regexp.MustCompile(`^/v2/([a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*)/(manifests|blobs)/([A-Za-z0-9_.:+-]{1,200})$`)
 	digestRe     = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 	registryRe   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*(:[0-9]{1,5})?$`) // (a host name or address, a port: never "." nor "..")
-	projectRe    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
 
 // upstreamHost is where a registry's API is ("docker.io" is Docker Hub's).
@@ -106,16 +106,13 @@ func (mr *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	name, kind, ref := m[1], m[2], m[3]
 	var d UpstreamDialer
-	var project string
 	if mr.m.cfg.Egress != nil {
 		d, _ = mr.m.cfg.Egress(t).(UpstreamDialer)
 	}
 	mr.m.mu.Lock()
-	if v := mr.m.vms[t]; v != nil {
-		project = v.project
-	}
+	known := mr.m.vms[t] != nil
 	mr.m.mu.Unlock()
-	if d == nil || !projectRe.MatchString(project) {
+	if d == nil || !known {
 		http.Error(w, "no network for this chat", http.StatusForbidden)
 		return
 	}
@@ -125,7 +122,7 @@ func (mr *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if digestRe.MatchString(ref) {
-		if p, ok := mr.lookup(project, ns, ref); ok {
+		if p, ok := mr.lookup(ns, ref); ok {
 			mr.serveFile(w, r, p, ref)
 			return
 		}
@@ -133,7 +130,11 @@ func (mr *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	mr.fetch(w, r, d, project, host, ns, name, kind, ref)
+	if r.Header.Get("Authorization") != "" {
+		http.NotFound(w, r) // (a login: the registry's own business)
+		return
+	}
+	mr.fetch(w, r, d, host, ns, name, kind, ref)
 }
 
 // methodOther: r.Method is neither GET nor HEAD.
@@ -141,24 +142,18 @@ func methodOther(r *http.Request) bool {
 	return r.Method != http.MethodGet && r.Method != http.MethodHead
 }
 
-// tier is where a registry's content is kept: public ("") or a project's.
-func (mr *mirror) tier(project, ns string) string {
-	if project == "" {
-		return filepath.Join(mr.dir, "public", ns)
-	}
-	return filepath.Join(mr.dir, "projects", project, ns)
+// tier is where a registry's content is kept.
+func (mr *mirror) tier(ns string) string {
+	return filepath.Join(mr.dir, "public", ns)
 }
 
-// lookup finds a registry's content for a project's chat: public first.
-func (mr *mirror) lookup(project, ns, digest string) (string, bool) {
-	hexd := strings.TrimPrefix(digest, "sha256:")
-	for _, tier := range []string{mr.tier("", ns), mr.tier(project, ns)} {
-		p := filepath.Join(tier, hexd)
-		if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() {
-			now := time.Now()
-			_ = os.Chtimes(p, now, now) // (the oldest used go first)
-			return p, true
-		}
+// lookup finds a registry's content.
+func (mr *mirror) lookup(ns, digest string) (string, bool) {
+	p := filepath.Join(mr.tier(ns), strings.TrimPrefix(digest, "sha256:"))
+	if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() {
+		now := time.Now()
+		_ = os.Chtimes(p, now, now) // (the oldest used go first)
+		return p, true
 	}
 	return "", false
 }
@@ -193,9 +188,8 @@ func (mr *mirror) client(d UpstreamDialer) *http.Client {
 	}
 }
 
-// fetch asks the registry, without a login first (what answers is public); a request with the
-// chat's own authorization is passed on as it is (what answers is the project's).
-func (mr *mirror) fetch(w http.ResponseWriter, r *http.Request, d UpstreamDialer, project, host, ns, name, kind, ref string) {
+// fetch asks the registry without a login (an anonymous token where it wants one).
+func (mr *mirror) fetch(w http.ResponseWriter, r *http.Request, d UpstreamDialer, host, ns, name, kind, ref string) {
 	c := mr.client(d)
 	defer c.CloseIdleConnections()
 	u := (&url.URL{Scheme: "https", Host: host, Path: "/v2/" + name + "/" + kind + "/" + ref}).String()
@@ -215,26 +209,17 @@ func (mr *mirror) fetch(w http.ResponseWriter, r *http.Request, d UpstreamDialer
 		}
 		return c.Do(req)
 	}
-	public := true
-	auth := r.Header.Get("Authorization")
-	var resp *http.Response
-	var err error
-	if auth != "" { // (the chat's own login: what this gets is its project's)
-		public = false
-		resp, err = do(auth)
-	} else {
-		resp, err = do(mr.token(key))
-		if err == nil && resp.StatusCode == http.StatusUnauthorized {
-			challenge := resp.Header.Get("Www-Authenticate")
-			resp.Body.Close()
-			if tok := mr.anonymousToken(r.Context(), c, challenge, name); tok != "" {
-				mr.mu.Lock()
-				mr.tokens[key] = tokenEntry{"Bearer " + tok, time.Now().Add(tokenTTL)}
-				mr.mu.Unlock()
-				resp, err = do("Bearer " + tok)
-			} else {
-				resp, err = do("")
-			}
+	resp, err := do(mr.token(key))
+	if err == nil && resp.StatusCode == http.StatusUnauthorized {
+		challenge := resp.Header.Get("Www-Authenticate")
+		resp.Body.Close()
+		if tok := mr.anonymousToken(r.Context(), c, challenge, name); tok != "" {
+			mr.mu.Lock()
+			mr.tokens[key] = tokenEntry{"Bearer " + tok, time.Now().Add(tokenTTL)}
+			mr.mu.Unlock()
+			resp, err = do("Bearer " + tok)
+		} else {
+			resp, err = do("")
 		}
 	}
 	// Anything but an answer sends Docker to the registry itself (a 404 always does): a login
@@ -262,11 +247,7 @@ func (mr *mirror) fetch(w http.ResponseWriter, r *http.Request, d UpstreamDialer
 	if !digestRe.MatchString(digest) {
 		digest = resp.Header.Get("Docker-Content-Digest") // (a tag's manifest: kept by what it is)
 	}
-	tier := mr.tier(project, ns)
-	if public {
-		tier = mr.tier("", ns)
-	}
-	mr.keep(w, resp, tier, digest)
+	mr.keep(w, resp, mr.tier(ns), digest)
 }
 
 // keep sends the answer on and keeps it, once its digest is checked.
@@ -457,29 +438,6 @@ func (m *Manager) RemoveCache() error {
 	m.mirror.tokens, m.mirror.size = map[string]tokenEntry{}, -1
 	m.mirror.mu.Unlock()
 	return os.RemoveAll(m.mirror.dir)
-}
-
-// ForgetProject removes what the cache keeps for a project (removed: its logins' content).
-func (m *Manager) ForgetProject(project string) error {
-	if !projectRe.MatchString(project) {
-		return errors.New("bad project id")
-	}
-	m.mirror.mu.Lock()
-	m.mirror.size = -1
-	m.mirror.mu.Unlock()
-	return os.RemoveAll(filepath.Join(m.mirror.dir, "projects", project))
-}
-
-// CachedProjects is the projects the cache keeps content for.
-func (m *Manager) CachedProjects() []string {
-	entries, _ := os.ReadDir(filepath.Join(m.mirror.dir, "projects"))
-	var out []string
-	for _, e := range entries {
-		if e.IsDir() && projectRe.MatchString(e.Name()) {
-			out = append(out, e.Name())
-		}
-	}
-	return out
 }
 
 // listenMirror serves the registry cache to the VMs on a vsock port of its own.
