@@ -90,6 +90,13 @@ func TestResourceRoutes(t *testing.T) {
 	if code, out := do(t, h, "PATCH", "/api/v1/projects/"+pid, "", `{"docker":"off"}`); code != 200 || out["docker"] != "off" {
 		t.Fatalf("switch off: %d %v", code, out)
 	}
+	// set on reads as set (docker_default false); "" goes back to the default
+	if code, out := do(t, h, "PATCH", "/api/v1/projects/"+pid, "", `{"docker":"on"}`); code != 200 || out["docker"] != "on" || out["docker_default"] != false {
+		t.Fatalf("on: %d %v", code, out)
+	}
+	if code, out := do(t, h, "PATCH", "/api/v1/projects/"+pid, "", `{"docker":""}`); code != 200 || out["docker"] != "on" || out["docker_default"] != true {
+		t.Fatalf("default: %d %v", code, out)
+	}
 	if code, _ := do(t, h, "PATCH", "/api/v1/projects/"+pid, "", `{"docker":"maybe"}`); code != 400 {
 		t.Fatalf("bad switch: %d", code)
 	}

@@ -9,7 +9,7 @@ import (
 // A project's Docker setting reads as its effective value, with whether it's the default.
 func TestProjectDockerJSON(t *testing.T) {
 	for _, tc := range []struct{ stored, want string }{
-		{"", `"docker":"on"`}, {"off", `"docker":"off"`},
+		{"", `"docker":"on"`}, {"on", `"docker":"on"`}, {"off", `"docker":"off"`},
 	} {
 		b, err := json.Marshal(&Project{ID: "pj_1", Name: "x", Docker: tc.stored})
 		if err != nil {

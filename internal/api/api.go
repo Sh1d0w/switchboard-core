@@ -1327,7 +1327,7 @@ type projectReq struct {
 	DefaultEffort *string `json:"default_effort"`
 	// the model agents start on when none is named; "" the model of the chat that starts them
 	DefaultAgentModel *string `json:"default_agent_model"`
-	// Docker for agents: "on" (the default) or "off"
+	// Docker for agents: "on" or "off" (set explicitly), "" (back to the default, on)
 	Docker *string `json:"docker"`
 }
 
@@ -1393,10 +1393,10 @@ func (req projectReq) apply(p *store.Project, st *store.Store) error {
 	}
 	if req.Docker != nil {
 		switch v := strings.TrimSpace(*req.Docker); v {
-		case "on", "":
+		case "": // (back to the default)
 			p.Docker = ""
-		case "off":
-			p.Docker = "off"
+		case "on", "off": // (set: it reads back with docker_default false)
+			p.Docker = v
 		default:
 			return fmt.Errorf("docker: on or off, not %q", v)
 		}
