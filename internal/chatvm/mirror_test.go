@@ -276,3 +276,51 @@ func TestMirrorDockerHub(t *testing.T) {
 		t.Fatal("not kept as Docker Hub's")
 	}
 }
+
+// A guest names the registries and repositories, and their answers are as long as they like:
+// the tokens remembered stay within their number and length.
+func TestMirrorTokensBounded(t *testing.T) {
+	m, _ := testMirror(t, httptest.NewTLSServer(http.NotFoundHandler()))
+	for i := range maxTokens * 3 {
+		m.mirror.remember(fmt.Sprintf("r%d.example/lib/x", i), "Bearer t")
+	}
+	m.mirror.remember("big.example/lib/x", "Bearer "+strings.Repeat("t", maxTokenLen))
+	m.mirror.mu.Lock()
+	n := len(m.mirror.tokens)
+	_, big := m.mirror.tokens["big.example/lib/x"]
+	m.mirror.mu.Unlock()
+	if n > maxTokens || big {
+		t.Fatalf("%d tokens kept, the long one kept: %v", n, big)
+	}
+	if code, _ := mgetNS(m, "t1", "/v2/"+strings.Repeat("a", maxRepoName+1)+"/manifests/latest", "example.com"); code != 404 {
+		t.Fatalf("a name too long: %d", code)
+	}
+}
+
+// What is being kept of every answer at once stays within half the cache: past it an answer
+// still goes on in full, unkept, and its partial file's disk goes back at once.
+func TestMirrorPartsBudget(t *testing.T) {
+	var took int64
+	dropped := 0
+	budget := func(n int64) bool {
+		if n > 0 && took+n > 2500 {
+			return false
+		}
+		took += n
+		return true
+	}
+	var sink strings.Builder
+	c := &capWriter{w: &sink, left: 1 << 20, budget: budget, drop: func() { dropped++ }}
+	for range 5 {
+		if n, err := c.Write(make([]byte, 1000)); n != 1000 || err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	if !c.over || c.took != 2000 || sink.Len() != 2000 || dropped != 1 {
+		t.Fatalf("over %v, took %d, wrote %d, dropped %d", c.over, c.took, sink.Len(), dropped)
+	}
+	budget(-c.took)
+	if took != 0 {
+		t.Fatalf("budget left at %d", took)
+	}
+}

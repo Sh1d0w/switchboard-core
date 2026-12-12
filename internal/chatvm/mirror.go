@@ -47,6 +47,9 @@ type UpstreamDialer interface {
 const (
 	defaultCacheMax = 20 << 30 // bytes the cache keeps (oldest used go first)
 	tokenTTL        = 50 * time.Second
+	maxTokens       = 512      // anonymous tokens remembered at once
+	maxTokenLen     = 16 << 10 // a longer one is used, not remembered
+	maxRepoName     = 255      // a repository's name (the registries' own limit)
 )
 
 type mirror struct {
@@ -59,6 +62,7 @@ type mirror struct {
 	mu     sync.Mutex
 	tokens map[string]tokenEntry // "<registry>/<name>": an anonymous pull token
 	size   int64                 // -1: not counted yet
+	parts  int64                 // bytes of answers being kept, not checked yet (.part files)
 }
 
 type tokenEntry struct {
@@ -100,7 +104,7 @@ func (mr *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if ns == "" { // (Docker Hub's mirror, images/vm/daemon.json's registry-mirrors: asked without it)
 		ns = "docker.io"
 	}
-	if m == nil || !registryRe.MatchString(ns) || methodOther(r) {
+	if m == nil || len(m[1]) > maxRepoName || len(ns) > 255 || !registryRe.MatchString(ns) || methodOther(r) {
 		http.NotFound(w, r)
 		return
 	}
@@ -214,9 +218,7 @@ func (mr *mirror) fetch(w http.ResponseWriter, r *http.Request, d UpstreamDialer
 		challenge := resp.Header.Get("Www-Authenticate")
 		resp.Body.Close()
 		if tok := mr.anonymousToken(r.Context(), c, challenge, name); tok != "" {
-			mr.mu.Lock()
-			mr.tokens[key] = tokenEntry{"Bearer " + tok, time.Now().Add(tokenTTL)}
-			mr.mu.Unlock()
+			mr.remember(key, "Bearer "+tok)
 			resp, err = do("Bearer " + tok)
 		} else {
 			resp, err = do("")
@@ -267,7 +269,19 @@ func (mr *mirror) keep(w io.Writer, resp *http.Response, tier, digest string) {
 	}
 	defer os.Remove(tmp.Name())
 	h := sha256.New()
-	kept := &capWriter{w: io.MultiWriter(tmp, h), left: mr.max / 4}
+	// (what is being kept, of every answer at once, stays within half the cache's size: the
+	// registries and the guests that ask decide how much comes, and how many at once)
+	kept := &capWriter{w: io.MultiWriter(tmp, h), left: mr.max / 4, budget: func(n int64) bool {
+		mr.mu.Lock()
+		defer mr.mu.Unlock()
+		if n > 0 && mr.parts+n > mr.max/2 {
+			return false
+		}
+		mr.parts += n
+		return true
+	}}
+	kept.drop = func() { _ = tmp.Truncate(0) } // (not kept after all: its disk back at once)
+	defer func() { kept.budget(-kept.took) }()
 	n, err := io.Copy(io.MultiWriter(w, kept), resp.Body)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
@@ -285,25 +299,41 @@ func (mr *mirror) keep(w io.Writer, resp *http.Response, tier, digest string) {
 }
 
 // capWriter takes up to left bytes, then drops the rest (the answer still goes on in full).
+// budget, when set, is asked for each piece (false: no room among everything being kept);
+// took is what it gave. drop is called once when the rest is dropped.
 type capWriter struct {
-	w    io.Writer
-	left int64
-	over bool
+	w      io.Writer
+	left   int64
+	over   bool
+	budget func(n int64) bool
+	took   int64
+	drop   func()
 }
 
 func (c *capWriter) Write(b []byte) (int, error) {
 	if c.over {
 		return len(b), nil
 	}
-	if int64(len(b)) > c.left {
-		c.over = true
+	n := int64(len(b))
+	if n > c.left || (c.budget != nil && !c.budget(n)) {
+		c.stop()
 		return len(b), nil
 	}
-	c.left -= int64(len(b))
+	if c.budget != nil {
+		c.took += n
+	}
+	c.left -= n
 	if _, err := c.w.Write(b); err != nil {
-		c.over = true
+		c.stop()
 	}
 	return len(b), nil
+}
+
+func (c *capWriter) stop() {
+	c.over = true
+	if c.drop != nil {
+		c.drop()
+	}
 }
 
 func (mr *mirror) token(key string) string {
@@ -313,6 +343,31 @@ func (mr *mirror) token(key string) string {
 		return e.token
 	}
 	return ""
+}
+
+// remember keeps an anonymous token for a while, within maxTokens: a guest names the
+// registries and repositories, and their answers are as long as they like.
+func (mr *mirror) remember(key, token string) {
+	if len(token) > maxTokenLen || len(key) > 600 {
+		return
+	}
+	mr.mu.Lock()
+	defer mr.mu.Unlock()
+	now := time.Now()
+	if len(mr.tokens) >= maxTokens {
+		for k, e := range mr.tokens {
+			if !now.Before(e.until) {
+				delete(mr.tokens, k)
+			}
+		}
+	}
+	for k := range mr.tokens { // (still full: any of them goes; one is asked for again)
+		if len(mr.tokens) < maxTokens {
+			break
+		}
+		delete(mr.tokens, k)
+	}
+	mr.tokens[key] = tokenEntry{token, now.Add(tokenTTL)}
 }
 
 var challengeRe = regexp.MustCompile(`(\w+)="([^"]*)"`)
@@ -456,6 +511,6 @@ func (m *Manager) listenMirror() error {
 		},
 		ErrorLog: log.New(io.Discard, "", 0),
 	}
-	go func() { _ = srv.Serve(egressListener{ln, m}) }()
+	go func() { _ = srv.Serve(egressListener{ln, m, &m.mirrorConn}) }()
 	return nil
 }

@@ -170,7 +170,12 @@ func (m *Manager) Preparing() *Progress {
 }
 
 // prepRetry: how long a failed build's failure stands before a call builds again.
-const prepRetry = 30 * time.Second
+// buildTimeout: how long a build may take (measured: 69 s cold; a build that hangs would hold
+// every chat's first Docker call on the machine).
+const (
+	prepRetry    = 30 * time.Second
+	buildTimeout = 45 * time.Minute
+)
 
 func (m *Manager) prepare() *prepJob {
 	m.mu.Lock()
@@ -188,7 +193,9 @@ func (m *Manager) prepare() *prepJob {
 	j := &prepJob{done: make(chan struct{}), text: "Building the VM image on " + m.machine(), at: time.Now()}
 	m.prep = j
 	go func() {
-		j.err = m.build(context.Background(), j)
+		ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
+		j.err = m.build(ctx, j)
+		cancel()
 		j.ended = time.Now()
 		close(j.done)
 	}()
@@ -555,6 +562,7 @@ func DockerBuild(ctx context.Context, contextDir, out string, progress func(stri
 				tail = tail[1:]
 			}
 		}
+		_, _ = io.Copy(io.Discard, pr) // (a line too long ended the scan: the build still writes)
 	}()
 	err := cmd.Run()
 	pw.Close()
