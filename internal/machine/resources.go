@@ -39,7 +39,7 @@ func (a *Agent) startVMs(ctx context.Context) {
 	a.rep.kick = make(chan struct{}, 1)
 	cfg := chatvm.Config{
 		Dir: filepath.Join(a.DataDir, "vm"), Program: exe,
-		Hide: []string{a.DataDir}, // (the compose tier's engines: every chat's workspace is the same user's)
+		Hide: []string{a.DataDir, a.RunDir}, // (the compose tier's engines: every chat's workspace, sockets and secrets are the same user's)
 		Egress: func(t string) http.Handler {
 			a.mu.Lock()
 			defer a.mu.Unlock()

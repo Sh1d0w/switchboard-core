@@ -73,7 +73,7 @@ What it needs:
 
 - Switchboard installed **as root** (the engines run as the `sb-chat` user; only root removes
   what their user namespaces leave behind);
-- systemd 254 or later, cgroup v2, and Linux on x86-64;
+- systemd 257 or later (each engine gets process ids of its own), cgroup v2, and Linux on x86-64;
 - `newuidmap` and `newgidmap` (the `uidmap` package), `ip` and `iptables`;
 - user namespaces its user may use (Ubuntu 24.04 and later restrict them with
   `kernel.apparmor_restrict_unprivileged_userns`: the machine says so, and it can't run there
@@ -82,9 +82,11 @@ What it needs:
 
 How it differs from a VM: the engine shares the machine's kernel. It runs as the `sb-chat`
 user inside its own user, mount, network and process namespaces, in a systemd unit that sees
-nothing of the server's data but its chat's folder and workspace. Its containers' root is
-`sb-chat` on the machine, never root; `--privileged` and `--network host` stay inside the
-engine. What it gives up:
+nothing of the server's data but its chat's folder and workspace, none of the machine's
+processes or control groups but its own, and of the machine's folders only the system's
+(`/usr` and `/etc`, read-only: `/var`, `/srv`, `/opt`, `/mnt`, the home folders and any other
+top folder are empty to it). Its containers' root is `sb-chat` on the machine, never root;
+`--privileged` and `--network host` stay inside the engine. What it gives up:
 
 - a container's own memory limit (`docker run -m`, a compose file's `mem_limit`) isn't applied:
   the engine's memory as a whole is (the same as a VM's);
@@ -92,6 +94,8 @@ engine. What it gives up:
   stay);
 - there's no disk quota per chat: an engine's images and volumes take what they use on the
   machine's disk (shown, and freed, as a VM's disk is);
+- a container can read what any user of the machine may read in `/usr` and `/etc` (the
+  machine's programs and settings: never a file only root reads);
 - a kernel bug reachable from a container reaches the machine itself, where in a VM it reaches
   only the VM.
 

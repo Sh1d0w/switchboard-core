@@ -156,7 +156,8 @@ func probe(chatUser string) Capability {
 
 // composeProbe says why this machine can't run the compose tier ("": it can): Switchboard
 // installed as root (its engines are system units as the chats' user, and only root removes
-// what their user namespaces leave), systemd 254 or later (DelegateSubgroup), cgroup v2, the
+// what their user namespaces leave), systemd 257 or later (PrivatePIDs: an engine's unit has
+// process ids of its own, or its containers could list the machine's processes), cgroup v2, the
 // chats' user with subordinate ids and newuidmap, user namespaces it may use with their
 // capabilities (Ubuntu restricts them through AppArmor), ip and iptables, and Docker for the
 // engine's build.
@@ -167,8 +168,8 @@ var composeProbe = func(chatUser string) string {
 	if _, err := exec.LookPath("systemd-run"); err != nil {
 		return "this machine has no systemd"
 	}
-	if v := systemdVersion(); v < 254 {
-		return fmt.Sprintf("it needs systemd 254 or later (this machine has %d)", v)
+	if v := systemdVersion(); v < 257 {
+		return fmt.Sprintf("it needs systemd 257 or later (this machine has %d)", v)
 	}
 	if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err != nil {
 		return "it needs cgroup v2"

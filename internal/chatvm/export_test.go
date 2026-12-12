@@ -1,6 +1,9 @@
 package chatvm
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // (for the package's external tests)
 
@@ -40,9 +43,18 @@ func ProbeSeamsForTests(noKVM bool, why string) func() {
 func EngineUnitForTests(m *Manager, thread, work, img string) UnitSpec {
 	return m.engineUnit(&vm{thread: thread, work: work}, img)
 }
-func EngineArgsForTests(s UnitSpec) []string { return engineArgs(s) }
-func DirUsageForTests(p string) int64        { return dirUsage(p) }
-func ImageDirForTests(m *Manager) string     { return m.imageDir() }
+func EngineArgsForTests(name string, s UnitSpec) []string { return engineArgs(name, s) }
+func DirUsageForTests(p string, until time.Time) int64    { return dirUsage(p, until) }
+func InUnitForTests(procCgroup, unit string) bool         { return inUnit(procCgroup, unit) }
+func CheckEngineUnitForTests(s UnitSpec) error            { return checkEngineUnit(s) }
+
+// RootFoldersForTests makes the machine's top folders these; the returned func undoes it.
+func RootFoldersForTests(names ...string) func() {
+	prev := rootFolders
+	rootFolders = func() []string { return names }
+	return func() { rootFolders = prev }
+}
+func ImageDirForTests(m *Manager) string { return m.imageDir() }
 
 // DialEngineForTests dials a chat's engine socket as the host does (the peer check is the real one).
 func DialEngineForTests(m *Manager, thread string, uid int) error {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -56,13 +57,17 @@ func TestNoVMSetting(t *testing.T) {
 }
 
 // The engine's unit: as the chats' user, delegated control group, no network of its own, a
-// read-only system, the data folders hidden once each (none inside another), and only its
+// read-only system, process ids of its own, its own control group as all it sees of the
+// machine's, no shared memory folder of the machine's, the machine's top folders that aren't
+// the system's and the data folders hidden once each (none inside another), and only its
 // chat's folder and workspace bound in, at fixed paths.
 func TestEngineUnit(t *testing.T) {
+	// (/work and /sbvm are there once an engine ran: systemd makes the folders it binds on)
+	defer chatvm.RootFoldersForTests("usr", "etc", "home", "run", "var", "opt", "data", "work", "sbvm")()
 	dir := t.TempDir()
 	exe, _ := os.Executable()
 	m, err := chatvm.New(chatvm.Config{Dir: filepath.Join(dir, "data", "vm"), Program: exe, Units: chatvmtest.New(), User: "sb-chat", Group: "sb-chat",
-		MemMB: 4096, CPUs: 2, Hide: []string{filepath.Join(dir, "data"), filepath.Join(dir, "data", "threads"), "/srv/other/"}})
+		MemMB: 4096, CPUs: 2, Hide: []string{filepath.Join(dir, "data"), filepath.Join(dir, "data", "threads"), "/srv/other/", "/var/lib/switchboard", "/run/sb"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +77,9 @@ func TestEngineUnit(t *testing.T) {
 		t.Fatalf("%+v", us)
 	}
 	slices.Sort(us.Hide)
-	want := []string{filepath.Join(dir, "data"), "/srv/other"}
+	// (/var/lib/switchboard is inside /var, hidden whole; /run/sb stays: the unit's own /run
+	// is made before it, and a folder under it is hidden all the same)
+	want := []string{filepath.Join(dir, "data"), "/srv/other", "/var", "/opt", "/data", "/run/sb", "/sbvm"}
 	slices.Sort(want)
 	if !slices.Equal(us.Hide, want) {
 		t.Fatalf("hide %v", us.Hide)
@@ -81,17 +88,100 @@ func TestEngineUnit(t *testing.T) {
 		!slices.Equal(us.ROBinds, [][2]string{{"/img/engine", "/sbvm/engine"}, {exe, "/sbvm/swbctl"}}) {
 		t.Fatalf("binds %v %v", us.Binds, us.ROBinds)
 	}
-	args := strings.Join(chatvm.EngineArgsForTests(us), " ")
-	for _, want := range []string{"User=sb-chat", "Delegate=yes", "DelegateSubgroup=supervisor", "PrivateNetwork=yes", "ProtectSystem=strict",
-		"ProtectHome=yes", "TemporaryFileSystem=" + filepath.Join(dir, "data") + ":ro", "BindPaths=/w/t1:/work", "BindReadOnlyPaths=/img/engine:/sbvm/engine"} {
-		if !strings.Contains(args, want) {
+	if err := chatvm.CheckEngineUnitForTests(us); err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(chatvm.EngineArgsForTests("sb-vm-0a0b0c-t1", us), " ")
+	for _, want := range []string{"User=sb-chat", "Slice=system.slice", "Delegate=yes", "DelegateSubgroup=supervisor", "PrivateNetwork=yes", "ProtectSystem=strict",
+		"ProtectHome=yes", "PrivatePIDs=yes", "PrivateDevices=yes", "TemporaryFileSystem=/run ", "TemporaryFileSystem=/dev/shm ",
+		"BindPaths=/sys/fs/cgroup/system.slice/sb-vm-0a0b0c-t1.service:/sys/fs/cgroup ",
+		"TemporaryFileSystem=" + filepath.Join(dir, "data") + ":ro", "TemporaryFileSystem=/var:ro", "TemporaryFileSystem=/data:ro",
+		"BindPaths=/w/t1:/work", "BindReadOnlyPaths=/img/engine:/sbvm/engine"} {
+		if !strings.Contains(args+" ", want) {
 			t.Fatalf("no %s in %s", want, args)
 		}
 	}
-	for _, not := range []string{"NoNewPrivileges", "ProtectControlGroups", "RestrictAddressFamilies", "DeviceAllow"} {
+	for _, not := range []string{"NoNewPrivileges", "ProtectControlGroups", "RestrictAddressFamilies", "DeviceAllow", "TemporaryFileSystem=/usr", "TemporaryFileSystem=/etc", "TemporaryFileSystem=/home", "TemporaryFileSystem=/work"} {
 		if strings.Contains(args, not) {
 			t.Fatalf("%s in %s", not, args)
 		}
+	}
+}
+
+// A folder whose name systemd would read as something else (a space starts another path, a
+// colon its options) is never given to a unit: the engine doesn't start rather than run with
+// that folder in sight, or another one bound.
+func TestEngineUnitPaths(t *testing.T) {
+	ok := chatvm.UnitSpec{Hide: []string{"/var", "/lost+found", "/data/sb_1.2@x"}, Binds: [][2]string{{"/d/chats/t1", "/sbvm/chat"}}, ROBinds: [][2]string{{"/usr/local/bin/swbctl", "/sbvm/swbctl"}}}
+	if err := chatvm.CheckEngineUnitForTests(ok); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"/my data", "/a:ro", "/x\\y", "/q\"x", "relative", "/tab\there", "/new\nline", "/$HOME", "/a%b"} {
+		for _, s := range []chatvm.UnitSpec{{Hide: []string{bad}}, {Binds: [][2]string{{bad, "/work"}}}, {ROBinds: [][2]string{{bad, "/sbvm/swbctl"}}}} {
+			if err := chatvm.CheckEngineUnitForTests(s); err == nil {
+				t.Fatalf("%q accepted in %+v", bad, s)
+			}
+		}
+	}
+}
+
+// The peer check's unit: the process's control group is the unit's or below it. An engine
+// names the groups below its own, so a group named as another chat's unit there, or a unit
+// whose name only starts or ends like it, isn't that chat's.
+func TestInUnit(t *testing.T) {
+	const unit = "sb-vm-0a0b0c-t1"
+	for cg, want := range map[string]bool{
+		"0::/system.slice/sb-vm-0a0b0c-t1.service/supervisor\n":                                  true,
+		"0::/system.slice/sb-vm-0a0b0c-t1.service\n":                                             true,
+		"0::/system.slice/sb-vm-0a0b0c-t1.service/3f2a/x\n":                                      true,
+		"0::/system.slice/sb-vm-0a0b0c-t2.service/sb-vm-0a0b0c-t1.service/supervisor\n":          false,
+		"0::/system.slice/sb-vm-0a0b0c-t2.service/system.slice/sb-vm-0a0b0c-t1.service/x\n":      false,
+		"0::/system.slice/sb-vm-0a0b0c-t11.service/supervisor\n":                                 false,
+		"0::/system.slice/xsb-vm-0a0b0c-t1.service/supervisor\n":                                 false,
+		"0::/user.slice/user-996.slice/user@996.service/sb-vm-0a0b0c-t1.service/supervisor\n":    false,
+		"1:name=systemd:/system.slice/sb-vm-0a0b0c-t1.service\n0::/system.slice/other.service\n": false,
+		"": false,
+	} {
+		if got := chatvm.InUnitForTests(cg, unit); got != want {
+			t.Errorf("%q: %v", cg, got)
+		}
+	}
+}
+
+// Docker without a VM turned off before the engines of an earlier run were taken over (a
+// machine is told as it connects) stops them all the same.
+func TestOffStopsEnginesOfAnEarlierRun(t *testing.T) {
+	defer chatvm.ProbeSeamsForTests(true, "")()
+	r := newRig(t, time.Hour)
+	if _, err := r.m.SetNoVM(r.ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	unit := r.m.UnitName("t1")
+	r.f.Run(unit)
+	state := `{"Thread":"t1","Project":"p1","Work":"/w/t1","UID":` + strconv.Itoa(os.Getuid()) + `,"GID":` + strconv.Itoa(os.Getgid()) + `,"Token":"x","Tier":"compose"}`
+	if err := os.WriteFile(filepath.Join(r.dir, "vm", "state", "t1.json"), []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(r.dir, "vm", "chats", "t1", "sock"), 0o711); err != nil {
+		t.Fatal(err)
+	}
+	exe, _ := os.Executable()
+	m2, err := chatvm.New(chatvm.Config{Dir: filepath.Join(r.dir, "vm"), Program: exe, Units: r.f, Dial: r.f.Dial, MemMB: 4096, CPUs: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m2.NoVM() {
+		t.Fatal("the setting didn't outlive the restart")
+	}
+	n, err := m2.SetNoVM(r.ctx, false) // (before Run: nothing was adopted yet)
+	if err != nil || n != 1 {
+		t.Fatalf("stopped %d: %v", n, err)
+	}
+	if a, _ := r.f.Active(r.ctx, unit); a {
+		t.Fatal("the engine of the earlier run still runs with the setting off")
+	}
+	if s, ok := m2.Get("t1"); !ok || s.State != chatvm.Stopped || s.Tier != chatvm.TierCompose {
+		t.Fatalf("%+v", s)
 	}
 }
 
@@ -140,12 +230,23 @@ func TestDirUsage(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(d, "a"), make([]byte, 64<<10), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	one := chatvm.DirUsageForTests(d)
+	far := time.Now().Add(time.Hour)
+	one := chatvm.DirUsageForTests(d, far)
 	if err := os.Link(filepath.Join(d, "a"), filepath.Join(d, "b")); err != nil {
 		t.Fatal(err)
 	}
-	if two := chatvm.DirUsageForTests(d); one < 64<<10 || two != one {
+	if two := chatvm.DirUsageForTests(d, far); one < 64<<10 || two != one {
 		t.Fatalf("%d then %d", one, two)
+	}
+	// a folder the chat filled with files isn't walked past its time: what was counted by then
+	for i := range 3000 {
+		if err := os.WriteFile(filepath.Join(d, "f"+strconv.Itoa(i)), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, cut := chatvm.DirUsageForTests(d, far), chatvm.DirUsageForTests(d, time.Now().Add(-time.Second))
+	if cut >= all || cut == 0 {
+		t.Fatalf("cut short %d of %d", cut, all)
 	}
 }
 

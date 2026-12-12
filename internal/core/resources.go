@@ -82,7 +82,7 @@ func (e *Engine) vmConfig() (chatvm.Config, error) {
 	}
 	cfg := chatvm.Config{
 		Dir: filepath.Join(e.cfg.DataDir, "vm"), Program: exe, Machine: e.localMachineName(),
-		Hide: []string{e.cfg.DataDir}, // (the compose tier's engines: every chat's workspace is the same user's)
+		Hide: []string{e.cfg.DataDir, e.cfg.RunDir}, // (the compose tier's engines: every chat's workspace, sockets and secrets are the same user's)
 		Egress: func(t string) http.Handler { // (the chat's own: one transport, one refusal throttle)
 			if rt := e.liveRuntime(t); rt != nil && rt.egress != nil {
 				return rt.egress

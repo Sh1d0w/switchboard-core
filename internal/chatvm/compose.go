@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,6 +66,9 @@ func (m *Manager) SetNoVM(ctx context.Context, on bool) (int, error) {
 // stopEngines stops the running compose engines (the tier went: the setting is off), with a
 // line in each chat.
 func (m *Manager) stopEngines(ctx context.Context, why string) int {
+	// (the engines an earlier run left are taken over first: a machine told "off" as it
+	// connects, before Run got to them, would leave them running with the setting off)
+	m.adoptOnce.Do(func() { m.adopt(context.WithoutCancel(ctx)) })
 	m.mu.Lock()
 	var ts []string
 	for t, v := range m.vms {
@@ -169,8 +173,12 @@ func (m *Manager) bootEngine(ctx context.Context, v *vm, img string) (err error)
 	if err := m.save(v); err != nil {
 		return err
 	}
+	us := m.engineUnit(v, img)
+	if err := checkEngineUnit(us); err != nil {
+		return err
+	}
 	_ = m.units.Stop(ctx, unit) // (a failed one's leftovers)
-	if err := m.units.Start(ctx, unit, m.engineUnit(v, img)); err != nil {
+	if err := m.units.Start(ctx, unit, us); err != nil {
 		return err
 	}
 	if err := m.waitGuest(ctx, v, unit); err != nil {
@@ -187,9 +195,13 @@ func (m *Manager) bootEngine(ctx context.Context, v *vm, img string) (err error)
 // engine's programs and swbctl read-only, its chat's folder and workspace, and the data
 // folders (every chat's) hidden.
 func (m *Manager) engineUnit(v *vm, img string) UnitSpec {
-	var hide []string // (each folder once: none inside another)
-	for _, h := range append(slices.Clone(m.cfg.Hide), m.cfg.Dir) {
+	binds := [][2]string{{m.chatDir(v.thread), "/sbvm/chat"}, {v.work, "/work"}}
+	var hide []string // (each folder once: none inside another, none a bound one: the binding hides what was there)
+	for _, h := range append(append(hostFolders(), m.cfg.Hide...), m.cfg.Dir) {
 		h = filepath.Clean(h)
+		if slices.ContainsFunc(binds, func(b [2]string) bool { return b[1] == h }) {
+			continue
+		}
 		if !slices.ContainsFunc(hide, func(o string) bool { return o == h || strings.HasPrefix(h, o+"/") }) {
 			hide = slices.DeleteFunc(hide, func(o string) bool { return strings.HasPrefix(o, h+"/") })
 			hide = append(hide, h)
@@ -201,9 +213,60 @@ func (m *Manager) engineUnit(v *vm, img string) UnitSpec {
 		User:   m.cfg.User, Group: m.cfg.Group,
 		MemoryMax: int64(m.cfg.MemMB) << 20, CPUQuotaPct: 100 * m.cfg.CPUs,
 		ROBinds: [][2]string{{filepath.Join(img, "engine"), "/sbvm/engine"}, {m.cfg.Program, "/sbvm/swbctl"}},
-		Binds:   [][2]string{{m.chatDir(v.thread), "/sbvm/chat"}, {v.work, "/work"}},
+		Binds:   binds,
 		Hide:    hide,
 	}
+}
+
+// engineKeeps are the machine's top folders an engine's unit keeps in sight: the system's
+// programs and settings (read-only: RootlessKit, newuidmap, ip and iptables are the
+// machine's, with /etc's users, subordinate ids and certificates), and the ones the unit
+// gives it its own of (/dev, /proc, /sys, /run, /tmp) or takes away by itself (the home
+// folders). Every other top folder (/var, /srv, /opt, /mnt, /media, /boot, a /data of the
+// owner's…) is hidden: what the machine's users may read there is none of a chat's business.
+var engineKeeps = []string{"bin", "sbin", "lib", "lib32", "lib64", "libx32", "usr", "etc", "nix", "gnu",
+	"dev", "proc", "sys", "run", "tmp", "home", "root"}
+
+// rootFolders lists the machine's top folders (tests: their own).
+var rootFolders = func() []string {
+	ents, _ := os.ReadDir("/")
+	var out []string
+	for _, e := range ents {
+		if e.IsDir() { // (a link, as /bin on most systems, is its target's folder: kept or hidden there)
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+// hostFolders are the machine's top folders an engine doesn't see (engineKeeps has the rest).
+func hostFolders() []string {
+	var out []string
+	for _, n := range rootFolders() {
+		if !slices.Contains(engineKeeps, n) {
+			out = append(out, "/"+n)
+		}
+	}
+	return out
+}
+
+// unitPathRe: a path systemd-run takes as it is in a unit's property (no space, colon,
+// quote or backslash to read as something else).
+var unitPathRe = regexp.MustCompile(`^/[A-Za-z0-9._+@=,/-]*$`)
+
+// checkEngineUnit refuses a unit whose folders can't be said to systemd as they are: one that
+// would be hidden, or bound, under another name isn't started.
+func checkEngineUnit(s UnitSpec) error {
+	paths := slices.Clone(s.Hide)
+	for _, b := range append(slices.Clone(s.Binds), s.ROBinds...) {
+		paths = append(paths, b[0], b[1])
+	}
+	for _, p := range paths {
+		if !unitPathRe.MatchString(p) {
+			return fmt.Errorf("Docker without a VM can't run here: the folder %q has a character its unit can't name (a space, a colon, a quote…)", p)
+		}
+	}
+	return nil
 }
 
 // relisten listens on the chat's egress and registry cache sockets (sock/), for its engine:
@@ -302,10 +365,23 @@ var enginePeerCheck = func(c net.Conn, uid int, unit string) error {
 		return fmt.Errorf("the engine's socket answers as uid %d, not the chat's", cred.Uid)
 	}
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(int(cred.Pid)) + "/cgroup")
-	if err != nil || !strings.Contains(string(b), "/"+unit+".service/") {
+	if err != nil || !inUnit(string(b), unit) {
 		return errors.New("the engine's socket answers from outside the chat's unit")
 	}
 	return nil
+}
+
+// inUnit: a process whose /proc/<pid>/cgroup reads so runs in the unit (a system unit: its
+// control group is system.slice's). The path starts with the unit's group: an engine names
+// the groups below its own, and one named as another chat's unit there isn't that unit.
+func inUnit(procCgroup, unit string) bool {
+	for _, l := range strings.Split(procCgroup, "\n") {
+		if p, ok := strings.CutPrefix(l, "0::"); ok {
+			own := "/system.slice/" + unit + ".service"
+			return p == own || strings.HasPrefix(p, own+"/")
+		}
+	}
+	return false
 }
 
 // measureDisk measures a compose engine's data folder (its DiskOwn): its files' blocks, each
@@ -317,16 +393,25 @@ func (m *Manager) measureDisk(v *vm) {
 	if !compose {
 		return
 	}
-	n := dirUsage(filepath.Join(m.chatDir(v.thread), "data"))
+	n := dirUsage(filepath.Join(m.chatDir(v.thread), "data"), time.Now().Add(diskWalkMax))
 	m.mu.Lock()
 	v.disk, v.diskAt = n, time.Now()
 	m.mu.Unlock()
 }
 
-func dirUsage(root string) int64 {
+// diskWalkMax is how long one measuring of an engine's data may take: the folder is the
+// chat's to fill (a million small files), and a walk without end would hold up whoever waits
+// for it. Cut short, the figure is what was counted by then.
+const diskWalkMax = 10 * time.Second
+
+func dirUsage(root string, until time.Time) int64 {
 	var n int64
+	var files int
 	seen := map[[2]uint64]bool{}
 	_ = filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
+		if files++; files%1024 == 0 && time.Now().After(until) {
+			return filepath.SkipAll
+		}
 		if err != nil {
 			return nil
 		}

@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -40,6 +42,9 @@ type EngineSpec struct {
 	Egress  string `json:"egress"`  // the host's socket for the egress proxy
 	Mirror  string `json:"mirror"`  // the host's socket for the registry cache ("": none)
 }
+
+// engineStage, in the inner part's environment: its control groups are set up (engineCgroups).
+const engineStage = "SB_ENGINE_CGROUPS"
 
 func readEngineSpec(path string) (EngineSpec, error) {
 	var s EngineSpec
@@ -118,9 +123,11 @@ func EngineInner(specPath string) error {
 			return fmt.Errorf("hiding AppArmor from the engine: %v", err)
 		}
 	}
-	cg := engineCgroup()
-	if cg != "" { // (the unit's delegated cgroup: its controllers for the containers below it)
-		_ = os.WriteFile(filepath.Join("/sys/fs/cgroup", cg, "cgroup.subtree_control"), []byte("+memory +pids +cpu"), 0o644)
+	if os.Getenv(engineStage) == "" { // (its control groups first, then this program again inside their namespace)
+		if err := engineCgroups(); err != nil {
+			return err
+		}
+		return syscall.Exec("/proc/self/exe", os.Args, append(os.Environ(), engineStage+"=1"))
 	}
 	hostSocks := map[uint32]string{1: s.Egress}
 	seed := Seed{Token: s.Token, EgressPort: 1}
@@ -145,9 +152,6 @@ func EngineInner(specPath string) error {
 		"-H", "unix://" + guestDocker, "--pidfile", filepath.Join(run, "docker.pid"),
 		"--config-file", "/etc/docker/daemon.json", "--userland-proxy-path", filepath.Join(s.Bin, "docker-proxy"),
 		"--exec-opt", "native.cgroupdriver=cgroupfs"}
-	if cg != "" {
-		args = append(args, "--cgroup-parent", cg+"/containers")
-	}
 	d := exec.Command(filepath.Join(s.Bin, "dockerd"), args...)
 	d.Env = append(engineEnv(s), "HTTP_PROXY=http://127.0.0.1:3128", "HTTPS_PROXY=http://127.0.0.1:3128", "NO_PROXY=localhost,127.0.0.0/8")
 	for _, e := range os.Environ() { // (RootlessKit's own: its state folder, for dockerd's port driver)
@@ -232,19 +236,55 @@ func EngineInner(specPath string) error {
 	}
 }
 
-// engineCgroup is this process's cgroup without the unit's "supervisor" leaf (systemd's
-// DelegateSubgroup): the delegated part of the tree the containers go below.
-func engineCgroup() string {
-	b, err := os.ReadFile("/proc/self/cgroup")
-	if err != nil {
-		return ""
+// engineCgroups: the unit's delegated control group is all this engine sees of the machine's
+// (its unit binds it over /sys/fs/cgroup: every engine's group is the chats' user's, and the
+// machine's whole tree would let one chat's container freeze or kill another chat's engine).
+// An engine that sees more doesn't start. The engine's own processes are in the group's
+// "supervisor" leaf, the containers' groups beside it: runc makes each beside the group
+// /proc/self/cgroup names, which must then read "/supervisor", so this process (and what it
+// starts) gets a control group namespace whose root is the unit's group. A namespace takes
+// the group its process is in, and the unit's group takes a process only while none of its
+// controllers is on for its subgroups: off, in, the namespace, back, on.
+func engineCgroups() error {
+	const root = "/sys/fs/cgroup"
+	if _, err := os.Stat(filepath.Join(root, engineSubgroup, "cgroup.procs")); err != nil {
+		return errors.New("the engine's control groups aren't its unit's own")
 	}
-	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-		if p, ok := strings.CutPrefix(l, "0::"); ok {
-			return strings.TrimSuffix(p, "/supervisor")
+	if _, err := os.Stat(filepath.Join(root, "system.slice")); err == nil {
+		return errors.New("the engine sees the machine's control groups")
+	}
+	runtime.LockOSThread() // (the namespace is this thread's; the exec that follows keeps it)
+	ctl := filepath.Join(root, "cgroup.subtree_control")
+	b, _ := os.ReadFile(ctl)
+	var off, on []string
+	for _, c := range strings.Fields(string(b)) {
+		off, on = append(off, "-"+c), append(on, "+"+c)
+	}
+	for _, c := range []string{"+memory", "+pids", "+cpu"} { // (what the containers' figures need)
+		if !slices.Contains(on, c) {
+			on = append(on, c)
 		}
 	}
-	return ""
+	err := func() error {
+		if len(off) > 0 {
+			if err := os.WriteFile(ctl, []byte(strings.Join(off, " ")), 0o644); err != nil {
+				return err
+			}
+		}
+		if err := os.WriteFile(filepath.Join(root, "cgroup.procs"), []byte("0"), 0o644); err != nil {
+			return err
+		}
+		nsErr := unix.Unshare(unix.CLONE_NEWCGROUP)
+		if err := os.WriteFile(filepath.Join(root, engineSubgroup, "cgroup.procs"), []byte("0"), 0o644); err != nil {
+			return err
+		}
+		return nsErr
+	}()
+	if err != nil { // (the containers still run, their groups in a folder of the unit's group; their figures may read 0)
+		log.Printf("control group namespace: %v", err)
+	}
+	_ = os.WriteFile(ctl, []byte(strings.Join(on, " ")), 0o644)
+	return nil
 }
 
 // engineConfig writes Docker's settings in this namespace's own /etc (the VM's: the local
