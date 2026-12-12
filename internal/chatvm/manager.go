@@ -859,7 +859,7 @@ func (m *Manager) start(ctx context.Context, v *vm) error {
 			}
 		}
 		if job.err != nil {
-			return fmt.Errorf("the VM image couldn't be built: %v", job.err)
+			return job.err // ("the VM image build failed: …")
 		}
 		if img, err = m.image(); err != nil || img == "" {
 			return errors.New("the VM image isn't there after its build")
