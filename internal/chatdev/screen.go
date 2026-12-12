@@ -195,8 +195,9 @@ const (
 	// questionBytes: more than a question moves. Its answer is one line (the device's shell
 	// filters it, core's rotationCmd): a few hundred bytes of adb packets over a connection
 	// the chat's adb server already has, and a connection's opening (banners, the key, its
-	// signature) of some 2 KB more when the question is what starts that server. Reckoned
-	// from adb's protocol, not measured on a device.
+	// signature) more when the question is what starts that server. Measured on an API 35
+	// device (the chat's relay connection, both ways): 481 bytes with the chat's adb server up,
+	// 725 when the question started it.
 	questionBytes = 8 << 10
 )
 
