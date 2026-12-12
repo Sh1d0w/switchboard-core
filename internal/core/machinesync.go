@@ -443,7 +443,9 @@ func GitContainerMounts(ctx context.Context, image string, reposDir string, rw b
 	if rw {
 		mode = ""
 	}
-	cmd := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", projectOwner(reposDir).Flag(), // (as the project's chats: chatuser.go)
+	owner, done := gitRuns(reposDir) // (as the project's chats: chatuser.go)
+	defer done()
+	cmd := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", owner.Flag(),
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "1g",
 		"--label", "switchboard=1", "-e", "HOME=/tmp", "-e", "GIT_ALLOW_PROTOCOL=", "-e", "GIT_NO_LAZY_FETCH=1",
 		"-v", reposDir + ":/sb/repos" + mode}

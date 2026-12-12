@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -364,7 +365,7 @@ func projectOwner(reposDir string) Owner {
 
 // claims keeps ClaimProject's checks and walks one at a time per project, and counts the
 // starts under way that run as a project's older user (their containers aren't there yet for
-// projectRunsOther to see).
+// projectRunsOther to see) and the git containers that do (gitRuns).
 var claims = struct {
 	sync.Mutex
 	locks   map[string]*sync.Mutex
@@ -390,6 +391,7 @@ func claimLock(reposDir string) *sync.Mutex {
 // who the starting chat runs as, and done, to call once its container was made (or its
 // start failed).
 func ClaimProject(reposDir string, dirs []string, othersRunning func() (bool, error)) (o Owner, done func(), err error) {
+	reposDir = filepath.Clean(reposDir)
 	l := claimLock(reposDir)
 	l.Lock()
 	defer l.Unlock()
@@ -414,7 +416,10 @@ func ClaimProject(reposDir string, dirs []string, othersRunning func() (bool, er
 	claims.Unlock()
 	busy, err := othersRunning()
 	if err == nil && !busy && !starting {
-		for _, d := range append([]string{reposDir}, dirs...) {
+		// The copies go last: their marker is what says the project was handed over
+		// (projectOwner), so a hand-over cut short (an error, a crash) is done again from
+		// the start, not taken for done with the caches still the old user's.
+		for _, d := range append(slices.Clone(dirs), reposDir) {
 			if err = chatOwnsTree(o, d, d+".owner"); err != nil {
 				err = fmt.Errorf("handing %s to the chats' user: %v", d, err)
 				break
@@ -430,19 +435,7 @@ func ClaimProject(reposDir string, dirs []string, othersRunning func() (bool, er
 	if err != nil {
 		return cur, done, err
 	}
-	claims.Lock()
-	claims.pending[reposDir]++
-	claims.Unlock()
-	var once sync.Once
-	return cur, func() {
-		once.Do(func() {
-			claims.Lock()
-			if claims.pending[reposDir]--; claims.pending[reposDir] <= 0 {
-				delete(claims.pending, reposDir)
-			}
-			claims.Unlock()
-		})
-	}, nil
+	return cur, claimPending(reposDir), nil
 }
 
 // threadOwner is who a chat's container runs as: the owner of its workspace, handed to the
@@ -454,10 +447,49 @@ func threadOwner(work string) Owner {
 		return chatTarget()
 	}
 	st := fi.Sys().(*syscall.Stat_t)
-	if o := (Owner{int(st.Uid), int(st.Gid)}); o == chatTarget() || o == procOwner() || o.UID == 0 {
+	// (uid 0 only where this process is root: elsewhere a workspace Docker made as root is
+	// no reason to run anything as root, and couldn't be handed sockets anyway)
+	if o := (Owner{int(st.Uid), int(st.Gid)}); o == chatTarget() || o == procOwner() || o.UID == 0 && os.Getuid() == 0 {
 		return o
 	}
 	return chatTarget()
+}
+
+// gitRuns is who a git container over a project's copies of the repositories runs as
+// (projectOwner), and done, to call when it ended. It waits for a hand-over of the project
+// under way, and one that runs as the project's older user holds the next hand-over off
+// until it ended (as an older chat's start does: ClaimProject), so what it writes isn't
+// left behind as the old user's in a tree already handed over.
+func gitRuns(reposDir string) (o Owner, done func()) {
+	if !chatIsOther() {
+		return procOwner(), func() {}
+	}
+	reposDir = filepath.Clean(reposDir)
+	l := claimLock(reposDir)
+	l.Lock()
+	defer l.Unlock()
+	if o = projectOwner(reposDir); o == chatTarget() {
+		return o, func() {}
+	}
+	return o, claimPending(reposDir)
+}
+
+// claimPending counts one more start or git container that runs as a project's older user;
+// the function it returns takes it off again (once).
+func claimPending(reposDir string) func() {
+	claims.Lock()
+	claims.pending[reposDir]++
+	claims.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			claims.Lock()
+			if claims.pending[reposDir]--; claims.pending[reposDir] <= 0 {
+				delete(claims.pending, reposDir)
+			}
+			claims.Unlock()
+		})
+	}
 }
 
 // ThreadOwner and ProjectOwner are threadOwner and projectOwner, for the machine agent.

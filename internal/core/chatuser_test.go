@@ -336,3 +336,70 @@ func TestOwnSocketsHandsBack(t *testing.T) {
 		t.Fatal("not handed back to this process's user")
 	}
 }
+
+// A hand-over cut short (here: one of the trees can't be walked) isn't taken for done: the
+// project stays its old user's, so the next start hands all of it over again. The marker
+// beside the copies, which decides, is written last.
+func TestClaimProjectCutShort(t *testing.T) {
+	g := otherGroup(t)
+	dir := t.TempDir()
+	repos, cache := filepath.Join(dir, "repos"), filepath.Join(dir, "cache")
+	if err := os.MkdirAll(filepath.Join(repos, "app.git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cache, nil, 0o600); err != nil { // (not a directory: its walk fails)
+		t.Fatal(err)
+	}
+	idle := func() (bool, error) { return false, nil }
+	if o, _, err := ClaimProject(repos, []string{cache}, idle); err == nil || o != procOwner() {
+		t.Fatalf("a hand-over that failed: %v %v, want an error and the old user", o, err)
+	}
+	if projectOwner(repos) != procOwner() {
+		t.Fatal("the project counts as handed over though its caches weren't")
+	}
+	if err := os.Remove(cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(cache, "npm"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if o, _, err := ClaimProject(repos, []string{cache}, idle); err != nil || o != chatTarget() {
+		t.Fatalf("the next start: %v %v, want the chat user", o, err)
+	}
+	for _, p := range []string{filepath.Join(repos, "app.git"), filepath.Join(cache, "npm")} {
+		if gidOf(t, p) != g {
+			t.Errorf("%s wasn't handed over", p)
+		}
+	}
+}
+
+// A git container that runs in a project's copies as its older user holds the hand-over off
+// until it ended: what it writes meanwhile would stay the old user's.
+func TestGitRunsHoldsTheHandOver(t *testing.T) {
+	otherGroup(t)
+	dir := t.TempDir()
+	repos := filepath.Join(dir, "repos")
+	if err := os.MkdirAll(filepath.Join(repos, "app.git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	idle := func() (bool, error) { return false, nil }
+	o, done := gitRuns(repos + "/") // (however the path is written)
+	if o != procOwner() {
+		t.Fatalf("git in a project from before runs as %v, want its old user", o)
+	}
+	if o, d, err := ClaimProject(repos, nil, idle); err != nil || o != procOwner() {
+		t.Fatalf("handed over (%v, %v) while git ran as the old user", o, err)
+	} else {
+		d()
+	}
+	done()
+	done() // (once only)
+	if o, _, err := ClaimProject(repos, nil, idle); err != nil || o != chatTarget() {
+		t.Fatalf("after it ended: %v %v, want the chat user", o, err)
+	}
+	if o, done := gitRuns(repos); o != chatTarget() {
+		t.Fatalf("git in a handed-over project runs as %v", o)
+	} else {
+		done()
+	}
+}
