@@ -210,10 +210,15 @@ A pool machine (`swbctl machine serve`) keeps the same kind of layout for the ch
 │   ├── memory/                        copy of the project's memory (read-only mount)
 │   ├── repos/<name>.git               mirror (agent-writable)
 │   └── upstream/<name>.git            copy of the host-only upstream
-└── threads/<chat id>/
-    ├── work/                          /work (agent-writable)
-    ├── home/                          /home/sb (agent-writable)
-    └── cfg/                           agent config (read-only mount)
+├── threads/<chat id>/
+│   ├── work/                          /work (agent-writable)
+│   ├── home/                          /home/sb (agent-writable)
+│   └── cfg/                           agent config (read-only mount)
+└── android/                           Android devices (when used)
+    ├── shared/                        the emulator, adb, system images, fresh devices; dl/ downloads
+    ├── pub/bin/                       adb for the chats (/sb/android, read-only)
+    ├── chats/<chat id>/               a chat's device: its disks (apps and data) and sockets
+    └── state/<chat id>.json           what a running device needs to be adopted after a restart
 
 $XDG_RUNTIME_DIR/sbm/                  machine -run
 ├── t/<chat id>/                       gw.sock, ctl.sock, egress.sock
@@ -226,6 +231,8 @@ $XDG_RUNTIME_DIR/sbm/                  machine -run
 `specs/<chat id>.json` holds the chat and project ids, the branch, the repository names and the network policy. It holds no secrets. When the machine connects, and on every cleanup sweep, the control plane tells it which chats and projects it should still hold: the chats that run or keep their workspace there (or are about to start there) and their projects, and a project whose last chat there was active in the last 3 days. The machine agent removes the rest (chats' folders, projects' copies, their `build/<project id>/` and pulled images), but never what is running there, and never a chat or project a command reached it about after that list did (the list can't know of it: a chat placed, run and stopped while a long clean-up held the list back stays until the next one). Only the newest waiting list is used. It also empties a kept project's package cache (`projects/<project id>/cache`) past 20 GB, at most hourly. Settings → Machines → **ⓘ** → **Storage** shows each of these folders' sizes and can remove them one by one.
 
 A machine pulls the base image from the control plane's registry and builds the projects' images on it (see [Containers → Built on the machine that runs it](../concepts/containers.md#built-on-the-machine-that-runs-it)); the build secrets are written to the runtime directory's `b/` for a build only. The machine agent runs a read-only proxy for the pull on `127.0.0.1`. `registry-port` keeps its port, so the images Docker already has keep their names (`127.0.0.1:<port>/sb/…`) across restarts. Each pulled image also gets a tag, the first 12 characters of its digest (`127.0.0.1:<port>/sb/base:<digest>`): Docker counts an image known only by its digest as dangling, and any image prune would remove it, so the next chat would fetch it again. If that port is taken at a start, it gets another, and the old one goes to `registry-port.old` so the images pulled under it are still tidied away. Its password is made anew at each start and written only to `docker/config.json` in the runtime directory, which only the machine agent's own `docker pull` uses. `pulled.json` records the digest pulled last for each repository: the images the clean-up keeps (a machine that ran an older server also has a project's pulled image there until it builds its own). A machine with another kind of CPU than the server builds its base image too.
+
+`android/` (the server keeps the same folder in its data directory for its own chats) holds [Android devices](../how-to/android-devices.md): `shared/` what each machine downloads once (the emulator and adb in `emulator/` and `platform-tools/`, the system images in `images/`, a fresh device per version and shape in `bases/`, the SDK layout the emulator reads in `sdk/`, the units' launch files in `specs/`; partial downloads in `dl/`), readable by the chats' user; `chats/<chat id>/` a device's own copy-on-write disks and its sockets (`adb.sock`, `ctl.sock`, `egress.sock`), mode `0700` and owned by the chats' user on a root install; `state/` one file per running device. A chat's folder goes when its disk is freed, its chat is done or deleted, or the sweep finds its chat gone; Settings → Docker & devices → **Remove** frees a version from `shared/`.
 
 The machine's installer also writes:
 

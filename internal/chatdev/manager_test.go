@@ -140,7 +140,7 @@ func TestDeviceSelfStopAndCrash(t *testing.T) {
 	r.chat("tchat000003")
 	r.chat("tchat000004")
 	r.f.SelfStop(r.m.UnitName("tchat000003"), ByIdle)
-	r.f.Crash(r.m.UnitName("tchat000004"), "the emulator ran out of the device's 7 GB of memory")
+	r.f.Crash(r.m.UnitName("tchat000004"), "the emulator ran out of the device's 8 GB of memory")
 	started := len(r.f.Started)
 	r.m.tick(context.Background())
 	r.check("tchat000003", false, Stopped, ByIdle, true)

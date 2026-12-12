@@ -129,6 +129,10 @@ func (e *Engine) deviceNote(thread, text string) {
 		return
 	}
 	e.Emit(t.ProjectID, t.ID, "resource_note", map[string]string{"kind": KindAndroid, "text": clip(text, 500)}, false)
+	if why, ok := strings.CutPrefix(text, chatdev.FailedNote); ok { // (it failed by itself: the agent hears it with its next tool result)
+		_ = e.st.PutMail(&store.Mail{ThreadID: t.ID, FromThread: "system", Kind: store.NoteMail,
+			Body: "[Switchboard] Your Android device failed: " + clip(why, 300) + ". Its apps and data are kept: start it again (switchboard_device_start) if you still need it."})
+	}
 }
 
 // RunDevices runs this server's devices, and every 10 minutes the sweep of those of chats
@@ -382,6 +386,9 @@ func deviceAnswer(s chatdev.Status, m *chatdev.Manager) DeviceAnswer {
 		a.Uptime = time.Since(s.StartedAt).Round(time.Second).String()
 		a.Stops = fmt.Sprintf("after %d min without adb use, or with your chat", int(m.IdleAfter().Minutes()))
 		a.Note = "Use adb from your shell (adb devices shows emulator-5554)."
+	}
+	if s.State == chatdev.Failed {
+		a.Note = "It failed by itself (reason). Start it again with switchboard_device_start: its apps and data are kept."
 	}
 	return a
 }

@@ -146,6 +146,41 @@ func TestDeviceUserStop(t *testing.T) {
 	}
 }
 
+// The emulator ran out of its memory: the device fails with the reason (not started again by
+// itself), its disk kept; the agent is told with its next tool result and starts it again.
+func TestDeviceOutOfMemory(t *testing.T) {
+	e := newTestEngine(t)
+	f := fakeDevs(t, e)
+	th := devChat(t, e)
+	if _, err := devTool(t, e, th, "device_start", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	started := len(f.Started)
+	f.Crash(e.devs.UnitName(th.ID), "the emulator ran out of the device's 8 GB of memory")
+	e.devs.TickForTests()
+	r, _ := oneRes(t, e, th.ID)
+	if r.State != ResFailed || r.By != ByError || !strings.Contains(r.Reason, "8 GB of memory") || r.Disk.Own == 0 {
+		t.Fatalf("failed: %+v", r)
+	}
+	if len(f.Started) != started {
+		t.Fatal("started again by itself")
+	}
+	mail, _ := e.st.TakeMail(th.ID, 10, false)
+	if len(mail) != 1 || !strings.Contains(mail[0].Body, "Your Android device failed: the emulator ran out of the device's 8 GB of memory") ||
+		!strings.Contains(mail[0].Body, "apps and data are kept") || !strings.Contains(mail[0].Body, "switchboard_device_start") {
+		t.Fatalf("agent told: %+v", mail)
+	}
+	if a, err := devTool(t, e, th, "device_status", `{}`); err != nil || a.State != chatdev.Failed || !strings.Contains(a.Reason, "8 GB") || !strings.Contains(a.Note, "Start it again") {
+		t.Fatalf("status: %+v %v", a, err)
+	}
+	if a, err := devTool(t, e, th, "device_start", `{}`); err != nil || a.State != chatdev.Running {
+		t.Fatalf("started again: %+v %v", a, err)
+	}
+	if len(f.Started) != started+1 {
+		t.Fatalf("units started: %d", len(f.Started)-started)
+	}
+}
+
 // Off for the project: no tools, a start refused; turning it off stops a running device.
 func TestDeviceProjectSwitch(t *testing.T) {
 	e := newTestEngine(t)

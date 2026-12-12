@@ -188,6 +188,9 @@ func (f *FakeUnits) end(name string, st launchState) {
 	_ = os.Remove(filepath.Join(l.run, adbSock))
 }
 
+// TickForTests runs the manager's periodic check once (what Run does every 15 s).
+func (m *Manager) TickForTests() { m.tick(context.Background()) }
+
 // Crash ends a unit as an emulator crash (or an out-of-memory kill: reason) would.
 func (f *FakeUnits) Crash(name, reason string) {
 	f.end(name, launchState{State: "failed", Reason: reason})

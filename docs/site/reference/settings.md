@@ -21,6 +21,8 @@ These apply to every project on the server. They are stored in the server's data
 | Default advisor (the model agents and plain chats consult) | none | Settings → Models → Advisor; per project: Project settings → Models → Advisor | `PUT /api/v1/settings/advisor` with `model`; `advisor` on `PATCH /projects/{id}`. See [The advisor](../concepts/advisor.md) |
 | Docker for agents: new machines set it up | off | Settings → Docker & devices | `PUT /api/v1/settings/resources` with `docker_keep` |
 | Docker without a VM (weaker isolation), per machine without KVM | off | Settings → Machines (the machine), Settings → Docker & devices | `PATCH /api/v1/machines/{id}` with `docker_no_vm` ([how-to](../how-to/docker-for-agents.md#docker-without-a-vm)) |
+| Android devices: the versions kept ready on every machine, and the Android SDK licence | none, not accepted | Settings → Docker & devices → Android devices | `PUT /api/v1/settings/resources` with `android_keep`; `POST /api/v1/resources/setup` with `kind: "android", accept_license: true` |
+| A machine's Android devices at once | 0 (no limit) | Settings → Machines → edit | `PUT /api/v1/machines/{id}/resources/android-limit` |
 | Memory search embedding model | none (keyword search only) | Settings → Models → Memory search | `PUT /api/v1/memory-search` with `embedding_model` |
 | Delete archived chats after (retention) | `0` (never) | Settings → Chat → Delete archived chats after | `PUT /api/v1/settings/retention` with `days` |
 | Git connections (GitHub, GitLab) | none | Settings → Connections | `POST /api/v1/connections/github`, `POST /api/v1/connections/gitlab` |
@@ -282,6 +284,12 @@ On (the default) or off. On: the project's agents run `docker`, `docker compose`
 
 <!-- source: internal/api/api.go (projectReq.Docker), internal/core/resources.go (DockerSwitched) -->
 
+### Android devices
+
+Off (the default) or on, with the Android version (14, 15 or 16; the server's default, 15, when unset) and the device's shape (Phone, Phone HD, Tablet). On: the project's agents start an Android emulator of each chat's own on machines that can run it, once the Android SDK licence is accepted in Settings. Off: its chats' running devices stop at once (their apps and data are kept until the chats are done). See [Android devices for agents](../how-to/android-devices.md). API: `android` (`on` or `""`), `android_api`, `android_profile` on `PATCH /api/v1/projects/{id}`.
+
+<!-- source: internal/api/api.go (projectReq.Android), internal/core/devices.go (AndroidSwitched) -->
+
 ### Network
 
 | Mode | In the app | What the container can reach |
@@ -472,6 +480,10 @@ Apart from the idle stop, which has a `swbctl serve` flag, you can't change thes
 | Docker for agents: each chat's VM | 12 GB of memory and 6 CPUs at most (three quarters of a smaller machine's memory, never under 4 GB); its disk up to 256 GB, as used | `internal/chatvm/manager.go` |
 | Docker for agents: a VM stops after | 10 minutes without a Docker command and with no container running; at once when its chat stops | `internal/chatvm/manager.go` |
 | Docker for agents: a first command waits for the VM image's build | 10 minutes, then says to run it again (the build goes on) | `internal/chatvm/manager.go` |
+| Android devices: each device | 8 GB of memory (no swap) and 4 CPUs at most; its disk as used. The emulator's own memory grows under heavy use (measured: 4.3 GB after boot, then 30 to 40 MB a minute under a continuous test and UI loop, about 7 GB after 48 minutes; the growth is in the emulator's host process, with or without anyone watching the screen). Past 8 GB the kernel ends the emulator: the device fails with "the emulator ran out of the device's 8 GB of memory", is not started again by itself, keeps its apps and data, and the agent is told it can start it again | `internal/chatdev/manager.go` |
+| Android devices: a device stops after | 20 minutes without adb use; at once when its chat's container stops | `internal/chatdev/manager.go` |
+| Android devices: `switchboard_device_start` waits | 4 minutes, then answers "still preparing" (the preparation goes on) | `internal/core/devices.go` |
+| Android devices: viewers of one screen | 4 | `internal/core/screen.go` |
 | Push and pull-request permission from your message | the turn it started, and 2 hours at most; a message that waited longer than 2 hours carries none | `internal/store/store.go:1418-1424` |
 | Ask mode: unanswered approval denied after | 30 minutes | `internal/core/permissions.go:16` |
 | Automations checked every | 20 seconds; a failed start is retried every 5 minutes; at most one run every 15 minutes; 50 runs kept | `internal/core/automations.go`, `internal/core/timetable.go` |

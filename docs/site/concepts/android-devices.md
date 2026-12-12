@@ -17,6 +17,14 @@ of kind `android` beside its container. How to use it: [Android devices for agen
   capabilities, a read-only system, private `/tmp`, only `/dev/kvm` and an empty network
   namespace; otherwise Switchboard's user runs it in a user and network namespace of its own.
   Memory is capped at 8 GB (no swap), CPU at 4 cores. A reboot leaves no device running.
+- **Memory over time.** A booted device holds about 4.3 GB (3 GB of it the guest's RAM). Under
+  continuous heavy use (instrumentation tests and random UI input without pause) the
+  emulator's own host-side memory grows by 30 to 40 MB a minute, with or without anyone
+  watching the screen (measured with no screen client at all); ordinary sessions end by the
+  20-minute idle rule long before the cap. Past 8 GB the kernel ends the emulator (the unit's
+  `OOMPolicy=continue` keeps the launcher, which reports why): the device is `failed` with
+  "the emulator ran out of the device's 8 GB of memory", keeps its apps and data, and the
+  agent is told it can start it again (a cold boot, about 20 seconds).
 - **Thin copies.** Each machine keeps, per Android version, Google's system image (read-only)
   and a **fresh device** booted once (its settings made: no lock screen, Wi-Fi joined). A
   chat's device is three small copy-on-write disks over that fresh device; its writes stay in
