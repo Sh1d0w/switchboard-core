@@ -286,7 +286,7 @@ func (e *Engine) resolveBootstrapApproval(it *store.InboxItem, approved bool, a 
 			e.Emit(q.ID, "", "build", map[string]any{"status": "none", "reason": "no_machine"}, false)
 			e.ProjectUpdated(q)
 		}
-		resolved("saved", "Saved. No machine is online to build it: it's built when one comes online, or when a chat next starts.")
+		resolved("saved_unbuilt", "Saved. No machine is online to build it: it's built when one comes online, or when a chat next starts.")
 		e.tellOutcome(it.ThreadID, "[Approved by the user] Saved the bootstrap script, but no machine is online to build its image yet: it's built when one comes online, or when a chat of the project next starts. If it doesn't build, the project's build status says why (project_bootstrap shows it).",
 			"its bootstrap script was approved and saved (not built yet: no machine online)", false)
 		return

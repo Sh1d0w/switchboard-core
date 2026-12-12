@@ -167,16 +167,6 @@ func drainLocal(t *testing.T, e *Engine) {
 	}
 }
 
-func waitUntil(t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	for end := time.Now().Add(10 * time.Second); !ok(); {
-		if time.Now().After(end) {
-			t.Fatalf("timed out waiting: %s", what)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
 // A start on a machine of this computer's kind of CPU names the base image in the registry and
 // carries what the machine builds the chat's image from (script, build secrets, mark); its
 // container is labelled with what that was (buildMark). A lean chat runs the base image.
@@ -599,5 +589,45 @@ func TestPlaneCleanup(t *testing.T) {
 	e.sweepRegistry()
 	if e.st.Setting("registry:sb/base") == "" || e.st.Setting("registry:sb/p-"+here.ID) != "" {
 		t.Fatal("the registry keeps a project's image, or lost the base's")
+	}
+}
+
+// An approved script with no machine online to build it is saved unbuilt: the card says so
+// (saved_unbuilt), the project says why it isn't built, and the agent is told.
+func TestBootstrapApprovalWithNoMachine(t *testing.T) {
+	e := newTestEngine(t)
+	drainLocal(t, e)
+	p := &store.Project{Name: "bs", Bootstrap: "true\n"}
+	_ = e.st.CreateProject(p)
+	m, _, _ := e.st.CreateMachine("box", nil, 4) // (offline)
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", MachineID: m.ID}
+	_ = e.st.CreateThread(th)
+	next := "apt-get install -y jq\n"
+	if _, err := tool(t, e, th, "project_bootstrap_save", map[string]any{"script": next, "reason": "jq"}); err != nil {
+		t.Fatal(err)
+	}
+	items := bootstrapInbox(t, e)
+	if len(items) != 1 {
+		t.Fatalf("proposals: %+v", items)
+	}
+	if err := e.AnswerInbox(items[0].ID, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	waitMail(t, e, th.ID, "no machine is online to build its image yet")
+	q, _ := e.st.Project(p.ID)
+	if q.Bootstrap != next || q.BuildStatus != "none" || q.BuildReason != "no_machine" {
+		t.Fatalf("saved: %+v", q)
+	}
+	evs, _ := e.st.Events(p.ID, th.ID, 0, 100)
+	outcome := ""
+	for _, ev := range evs {
+		if ev.Type == "approval_resolved" {
+			var r map[string]any
+			_ = json.Unmarshal(ev.Payload, &r)
+			outcome, _ = r["outcome"].(string)
+		}
+	}
+	if outcome != "saved_unbuilt" {
+		t.Fatalf("the card's outcome: %q", outcome)
 	}
 }
