@@ -151,9 +151,16 @@ func (a *API) resourceRoutes(h func(pattern string, fn func(w http.ResponseWrite
 			Kind     string   `json:"kind"`
 			Machines []string `json:"machines"`
 			APIs     []int    `json:"apis"` // android: these versions (default: the kept ones)
+			// android: the user accepts the Android SDK licence (shown with the button)
+			AcceptLicense bool `json:"accept_license"`
 		}
 		if err := decode(r, &req); err != nil {
 			return err
+		}
+		if req.Kind == core.KindAndroid && req.AcceptLicense {
+			if err := a.e.AcceptAndroidLicense(); err != nil {
+				return err
+			}
 		}
 		var started []string
 		var err error

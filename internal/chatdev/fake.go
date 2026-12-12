@@ -29,6 +29,8 @@ type FakeUnits struct {
 	Started  []string
 	Stopped  []string
 	FailBoot bool // the next starts end at once, failed
+	// Hold, when set, keeps the devices booting (not booted) until it is closed
+	Hold chan struct{}
 	// Captures counts the screen frames the fake launchers made
 	Captures int
 }
@@ -118,7 +120,15 @@ func (f *FakeUnits) Start(ctx context.Context, name string, s UnitSpec) error {
 		if !l.lastADB.IsZero() {
 			st.LastADB = l.lastADB.UnixMilli()
 		}
+		hold := f.Hold
 		f.mu.Unlock()
+		if hold != nil {
+			select {
+			case <-hold:
+			default:
+				st.State, st.Booted = "starting", false
+			}
+		}
 		_ = json.NewEncoder(w).Encode(st)
 	})
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {

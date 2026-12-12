@@ -2,6 +2,7 @@ package chatdev
 
 import (
 	"context"
+	"net/http"
 	"errors"
 	"io"
 	"os"
@@ -42,6 +43,7 @@ func newRig(t *testing.T) *rig {
 
 func (r *rig) manager() *Manager {
 	m, err := New(Config{Dir: r.dir, Program: "/bin/true", Units: r.f, Machine: "test machine",
+		Egress: func(string) http.Handler { return http.NotFoundHandler() },
 		Note: func(t, s string) { r.mu.Lock(); r.notes = append(r.notes, t+": "+s); r.mu.Unlock() },
 		Gone: func(t string) { r.mu.Lock(); r.gone = append(r.gone, t); r.mu.Unlock() }})
 	if err != nil {
@@ -237,6 +239,9 @@ func TestDeviceAdopt(t *testing.T) {
 	m2.adopt(context.Background())
 	r.m = m2
 	r.check("tchat000009", true, Running, "", true)
+	if _, err := os.Stat(filepath.Join(m2.netDir("tchat000009"), egressSock)); err != nil {
+		t.Fatalf("an adopted device has no network: %v", err)
+	}
 	r.check("tchat000010", false, Stopped, "", true)
 	if on, _ := r.f.Active(context.Background(), stray); on {
 		t.Fatal("the stray unit runs")
@@ -392,5 +397,100 @@ func TestDeviceCyclesLeaveNothing(t *testing.T) {
 	st, _ := os.ReadDir(filepath.Join(r.dir, "state"))
 	if len(ents) != 0 || len(st) != 0 {
 		t.Fatalf("left: %v %v", ents, st)
+	}
+}
+
+func (r *rig) attach(thread string) {
+	r.t.Helper()
+	sock := filepath.Join(r.t.TempDir(), "sock")
+	_ = os.MkdirAll(sock, 0o700)
+	if err := r.m.Attach(thread, "pj1", sock, Owner{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) waitState(thread, state string) {
+	r.t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if s, ok := r.m.Get(thread); ok && s.State == state {
+			return
+		}
+	}
+	s, _ := r.m.Get(thread)
+	r.t.Fatalf("%s: %+v, want %s", thread, s, state)
+}
+
+// A caller that stops waiting (the agent's tool after a few minutes) leaves the start going:
+// the device is starting, not failed, and the next call waits for it.
+func TestDeviceStartOutlivesCaller(t *testing.T) {
+	r := newRig(t)
+	r.f.Hold = make(chan struct{})
+	r.attach("tslow000001")
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := r.m.Start(ctx, "tslow000001", "pj1", StartOpts{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a caller's deadline: %v", err)
+	}
+	r.waitState("tslow000001", Starting)
+	close(r.f.Hold)
+	s, err := r.m.Start(context.Background(), "tslow000001", "pj1", StartOpts{})
+	if err != nil || s.State != Running {
+		t.Fatalf("the next call: %+v %v", s, err)
+	}
+}
+
+// A stop, the chat's end or the device forgotten while it starts cancel the start: it ends
+// stopped (by them), no unit runs, and it doesn't boot later.
+func TestDeviceStopDuringStart(t *testing.T) {
+	for _, how := range []string{"stop", "detach", "forget"} {
+		t.Run(how, func(t *testing.T) {
+			r := newRig(t)
+			r.f.Hold = make(chan struct{})
+			r.attach("tslow000002")
+			errc := make(chan error, 1)
+			go func() { _, err := r.m.Start(context.Background(), "tslow000002", "pj1", StartOpts{}); errc <- err }()
+			r.waitState("tslow000002", Starting)
+			switch how {
+			case "stop":
+				if err := r.m.Stop(context.Background(), "tslow000002", ByUser); err != nil {
+					t.Fatal(err)
+				}
+				r.check("tslow000002", false, Stopped, ByUser, true)
+			case "detach":
+				r.m.Detach(context.Background(), "tslow000002", ByChat)
+				r.check("tslow000002", false, Stopped, ByChat, true)
+			case "forget":
+				if err := r.m.Forget(context.Background(), "tslow000002"); err != nil {
+					t.Fatal(err)
+				}
+				r.check("tslow000002", false, "", "", false)
+			}
+			if err := <-errc; err == nil {
+				t.Fatal("the cancelled start said it started")
+			}
+			close(r.f.Hold)
+			time.Sleep(300 * time.Millisecond)
+			if n := r.f.Running(); len(n) != 0 {
+				t.Fatalf("units run: %v", n)
+			}
+		})
+	}
+}
+
+// The sweep stops a unit of this manager with nothing of it left here.
+func TestDeviceSweepStrayUnit(t *testing.T) {
+	r := newRig(t)
+	stray := r.m.UnitName("tstray00001")
+	us, err := r.m.unitFor(&LaunchSpec{Mode: "device"}, stray, filepath.Join(t.TempDir(), "dev"), "", pins.Images[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.f.Start(context.Background(), stray, us); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(r.m.shared("specs", stray+".json"))
+	r.m.Sweep(context.Background(), func(string) bool { return false })
+	if on, _ := r.f.Active(context.Background(), stray); on {
+		t.Fatal("the stray unit runs")
 	}
 }

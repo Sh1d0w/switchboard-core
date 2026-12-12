@@ -94,12 +94,10 @@ func (e *Engine) startDevices() {
 	}
 }
 
-// deviceEgress is a device's way out on this server: its chat's network policy, refusals
-// reported as the device's (the platform's own background hosts not at all).
+// deviceEgress is a device's way out on this server: its chat's network policy as it is at
+// each request (read from the store: right after a restart too), refusals reported as the
+// device's (the platform's own background hosts not at all).
 func (e *Engine) deviceEgress(threadID string) http.Handler {
-	if e.liveRuntime(threadID) == nil {
-		return nil
-	}
 	return NewEgressProxy(func() (NetPolicy, error) {
 		t, err := e.st.Thread(threadID)
 		if err != nil {
@@ -411,6 +409,9 @@ func (e *Engine) deviceTool(ctx context.Context, rt *threadRT, t *store.Thread, 
 		machine = rt.machine
 	}
 	if req.Action == "start" {
+		if !e.androidLicenseAccepted() {
+			return "", errors.New("Android devices aren't set up on this server yet: the user sets them up (accepting the Android SDK licence) in Settings → Docker & devices. Tell the user")
+		}
 		if c := e.capabilityOf(machine).Android; c == nil || c.Tier != chatdev.TierDevice {
 			reason := "this machine can't run them"
 			if c != nil && c.Reason != "" {
@@ -771,6 +772,9 @@ func (e *Engine) prepareProjectAndroid(projectID string, machines []string) ([]s
 	if err != nil {
 		return nil, err
 	}
+	if !e.androidLicenseAccepted() {
+		return nil, ErrAndroidLicense
+	}
 	api, profile := projectAndroid(p)
 	started := []string{}
 	for _, m := range e.projectMachines(projectID) {
@@ -784,11 +788,12 @@ func (e *Engine) prepareProjectAndroid(projectID string, machines []string) ([]s
 			started = append(started, m.MachineID)
 		}
 	}
-	if len(started) > 0 {
-		_ = e.AcceptAndroidLicense()
-	}
 	return started, nil
 }
+
+// ErrAndroidLicense: nothing of Android is downloaded until someone accepts the Android SDK
+// licence for this server (Settings → Docker & devices: Set up).
+var ErrAndroidLicense error = resErr{"the Android SDK licence isn't accepted on this server yet: set Android devices up in Settings → Docker & devices", store.ErrConflict}
 
 // setupMachineAndroid is Set up again for Android devices: probe at once, and prepare the
 // versions kept ready there.
@@ -799,7 +804,7 @@ func (e *Engine) setupMachineAndroid(machineID string) (Capability, error) {
 	if machineID == store.LocalMachine {
 		c := e.localAndroidCapability(true)
 		e.androidCapabilityChanged(machineID, c)
-		if c.Tier == chatdev.TierDevice {
+		if c.Tier == chatdev.TierDevice && e.androidLicenseAccepted() {
 			for _, api := range e.androidKeep() {
 				_ = e.prepareAndroidOn(machineID, api, chatdev.DefaultProfile)
 			}
@@ -814,7 +819,7 @@ func (e *Engine) setupMachineAndroid(machineID string) (Capability, error) {
 	if err := e.command(ctx, machineID, "resource", map[string]string{"kind": KindAndroid, "action": "setup"}); err != nil {
 		return e.capabilityOf(machineID), err
 	}
-	if c := e.capabilityOf(machineID); c.Android != nil && c.Android.Tier == chatdev.TierDevice {
+	if c := e.capabilityOf(machineID); c.Android != nil && c.Android.Tier == chatdev.TierDevice && e.androidLicenseAccepted() {
 		for _, api := range e.androidKeep() {
 			_ = e.prepareAndroidOn(machineID, api, chatdev.DefaultProfile)
 		}
@@ -831,7 +836,9 @@ func (e *Engine) setupAheadAndroid(machines []string, apis []int) ([]string, err
 	if len(apis) == 0 {
 		return nil, errors.New("no Android version is kept ready: tick one first")
 	}
-	_ = e.AcceptAndroidLicense()
+	if !e.androidLicenseAccepted() {
+		return nil, ErrAndroidLicense
+	}
 	ms, _ := e.st.Machines()
 	started := []string{}
 	for _, m := range ms {
@@ -990,3 +997,25 @@ func (e *Engine) SetupAheadAndroid(machines []string, apis []int) ([]string, err
 	}
 	return e.setupAheadAndroid(machines, apis)
 }
+
+// androidHello: a machine that says hello sets the kept Android versions up (a no-op where
+// they're there), once it has said what it can run.
+func (e *Engine) androidHello(machineID string) {
+	if len(e.androidKeep()) == 0 || !e.androidLicenseAccepted() {
+		return
+	}
+	e.goBG(func() {
+		time.Sleep(5 * time.Second)
+		if c := e.capabilityOf(machineID); c.Android != nil && c.Android.Tier == chatdev.TierDevice && e.machineOnline(machineID) {
+			for _, api := range e.androidKeep() {
+				_ = e.prepareAndroidOn(machineID, api, chatdev.DefaultProfile)
+			}
+		}
+	})
+}
+
+// UseDevicesForTests replaces this server's device manager (tests in other packages).
+func (e *Engine) UseDevicesForTests(m *chatdev.Manager) { e.devs = m }
+
+// SockDir is a chat's socket folder on this server (tests in other packages).
+func (e *Engine) SockDir(thread string) string { return e.sockDir(thread) }

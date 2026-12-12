@@ -68,14 +68,18 @@ func (a *Agent) startDevices(ctx context.Context) {
 
 // deviceEgress is a chat's device's way out: the chat's policy, its refusals reported as
 // the device's (the platform's own background hosts not at all).
+//
+// The policy is looked up at each request: the chat's container (and its record here) may
+// be made again while the device runs, and a device adopted after an agent restart is
+// served before its chat is.
 func (a *Agent) deviceEgress(thread string) http.Handler {
-	a.mu.Lock()
-	ch := a.chats[thread]
-	a.mu.Unlock()
-	if ch == nil {
-		return nil
-	}
 	return core.NewEgressProxy(func() (core.NetPolicy, error) {
+		a.mu.Lock()
+		ch := a.chats[thread]
+		a.mu.Unlock()
+		if ch == nil {
+			return core.NetPolicy{}, errors.New("its chat doesn't run here")
+		}
 		ch.mu.Lock()
 		defer ch.mu.Unlock()
 		return ch.saved.Policy, nil

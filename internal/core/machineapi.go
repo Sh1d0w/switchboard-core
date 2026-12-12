@@ -142,6 +142,7 @@ func (e *Engine) MachineAPI() http.Handler {
 				}
 			})
 		}
+		e.androidHello(m.ID)
 		writeJSON(w, 200, map[string]any{"machine_id": m.ID, "name": m.Name})
 	}))
 

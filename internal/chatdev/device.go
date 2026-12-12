@@ -284,18 +284,38 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 				return Status{}, ErrLimit{Machine: m.machine(), Holders: strings.Join(holders, ", ")}
 			}
 		}
-		d.boot, d.bootErr = make(chan struct{}), nil
+		// The start runs on its own clock: a caller that stops waiting (the agent's tool
+		// answers "still preparing" after a few minutes) leaves it going, and a second call
+		// waits for it. A stop, the chat's end or the device being forgotten cancel it.
+		boot := make(chan struct{})
+		bctx, cancel := context.WithTimeout(context.Background(), startTimeout)
+		d.boot, d.bootErr, d.cancelBoot, d.stopBy = boot, nil, cancel, ""
 		d.state, d.reason, d.by, d.progress = Preparing, "", "", nil
 		m.mu.Unlock()
-		err := m.start(ctx, d, im, prof, o.Fresh)
-		m.mu.Lock()
-		close(d.boot)
-		d.boot, d.bootErr = nil, err
-		if err != nil {
-			d.state, d.by, d.reason, d.progress, d.ended = Failed, ByError, clip(err.Error(), 400), nil, time.Now()
+		go func() {
+			err := m.start(bctx, d, im, prof, o.Fresh)
+			m.mu.Lock()
+			cancelled := bctx.Err() != nil && d.stopBy != ""
+			d.boot, d.bootErr, d.cancelBoot = nil, err, nil
+			switch {
+			case err != nil && cancelled: // (stopped while it started: Stop records who)
+				d.state, d.by, d.reason, d.progress, d.ended = Stopped, d.stopBy, stopReason(d.stopBy, m.cfg.IdleAfter), nil, time.Now()
+			case err != nil:
+				d.state, d.by, d.reason, d.progress, d.ended = Failed, ByError, clip(err.Error(), 400), nil, time.Now()
+			}
+			close(boot)
+			m.mu.Unlock()
+			cancel()
+			m.changed(d)
+		}()
+		select {
+		case <-boot:
+		case <-ctx.Done():
+			return Status{}, ctx.Err()
 		}
+		m.mu.Lock()
+		err := d.bootErr
 		m.mu.Unlock()
-		m.changed(d)
 		if err != nil {
 			return Status{}, err
 		}
@@ -303,6 +323,10 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 		return s, nil
 	}
 }
+
+// startTimeout bounds a start, its preparation included (a first download of 2 GB or more
+// on a slow line, the base device, the boot).
+const startTimeout = 2 * time.Hour
 
 func clip(s string, n int) string {
 	if len(s) > n {
@@ -389,7 +413,10 @@ func (m *Manager) start(ctx context.Context, d *device, im SystemImage, prof Pro
 		m.stopEgress(d)
 		return err
 	}
-	d.cgroup = m.units.Cgroup(ctx, unit)
+	cg := m.units.Cgroup(ctx, unit)
+	m.mu.Lock()
+	d.cgroup = cg
+	m.mu.Unlock()
 	if err := m.waitBoot(ctx, d, unit); err != nil {
 		_ = m.units.Stop(context.Background(), unit)
 		m.stopEgress(d)
@@ -439,8 +466,12 @@ func (m *Manager) Stop(ctx context.Context, thread, by string) error {
 		return nil
 	}
 	boot := d.boot
+	if boot != nil && d.cancelBoot != nil { // (a start in progress is cancelled: it ends stopped, by this)
+		d.stopBy = by
+		d.cancelBoot()
+	}
 	m.mu.Unlock()
-	if boot != nil { // (a start in progress finishes first: then it's stopped)
+	if boot != nil {
 		select {
 		case <-boot:
 		case <-ctx.Done():
@@ -556,11 +587,11 @@ func (m *Manager) Forget(ctx context.Context, thread string) error {
 // Sweep stops the devices and frees the disks of chats keep doesn't hold (the server's list
 // of chats this machine serves and keeps). It returns what it freed.
 func (m *Manager) Sweep(ctx context.Context, keep func(thread string) bool) []string {
-	seen := map[string]bool{}
+	seen, units := map[string]bool{}, map[string]bool{}
 	names, _ := m.units.List(ctx)
 	for _, n := range names {
 		if t, mine := strings.CutPrefix(n, m.unitPre); mine && !strings.HasPrefix(t, "base-") {
-			seen[t] = true
+			seen[t], units[t] = true, true
 		}
 	}
 	for _, sub := range []string{"chats", "state"} {
@@ -579,7 +610,11 @@ func (m *Manager) Sweep(ctx context.Context, keep func(thread string) bool) []st
 		if !validThread(t) || keep(t) {
 			continue
 		}
-		if err := m.Forget(ctx, t); err == nil {
+		err := m.Forget(ctx, t)
+		if units[t] { // (a unit with nothing of it left here: Forget doesn't know it)
+			_ = m.units.Stop(ctx, m.UnitName(t))
+		}
+		if err == nil {
 			out = append(out, t)
 		}
 	}
