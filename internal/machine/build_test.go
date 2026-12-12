@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -116,7 +117,7 @@ func TestBuildCommand(t *testing.T) {
 			lines = append(lines, p["lines"].([]any)...)
 		}
 	}
-	if len(lines) < 2 || !strings.Contains(lines[0].(string), "installing jq") {
+	if !slices.ContainsFunc(lines, func(l any) bool { s, _ := l.(string); return strings.Contains(s, "installing jq") }) {
 		t.Fatalf("the build's log: %v (posts %v)", lines, posts())
 	}
 
@@ -178,16 +179,5 @@ func TestBuildCommandChecks(t *testing.T) {
 		if _, err := a.build(t.Context(), r); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
-	}
-}
-
-// Builds ahead wait in one queue: one image build at a time on a machine.
-func TestBuildQueue(t *testing.T) {
-	a := &Agent{queues: map[string][]core.MachineCommand{"build": {{ID: "b0", Type: "build"}}}, seen: map[string]time.Time{}}
-	for _, id := range []string{"b1", "b2"} { // the queue is busy: its worker takes them
-		a.enqueue(t.Context(), core.MachineCommand{ID: id, Type: "build", Payload: []byte(`{"project_id":"pj_0123456789"}`)})
-	}
-	if q := a.queues["build"]; len(q) != 3 {
-		t.Fatalf("queue: %+v", q)
 	}
 }

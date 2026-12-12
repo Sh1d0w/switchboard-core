@@ -167,7 +167,7 @@ func drainLocal(t *testing.T, e *Engine) {
 	}
 }
 
-func waitFor(t *testing.T, what string, ok func() bool) {
+func waitUntil(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	for end := time.Now().Add(10 * time.Second); !ok(); {
 		if time.Now().After(end) {
@@ -244,7 +244,8 @@ func collectBuilds(t *testing.T, e *Engine, pid string) *buildEvents {
 				case "build":
 					b.evs = append(b.evs, m)
 				case "build_log":
-					b.log = append(b.log, m["text"].(string))
+					txt, _ := m["text"].(string)
+					b.log = append(b.log, txt)
 				}
 				b.mu.Unlock()
 			case <-ctx.Done():
@@ -314,7 +315,7 @@ func TestValidationBuildOnAMachine(t *testing.T) {
 	if st := e.BuildProjectImage(p.ID, ""); st != "building" {
 		t.Fatalf("status %q", st)
 	}
-	waitFor(t, "the build is recorded", func() bool { q, _ := e.st.Project(p.ID); return q.BuildStatus == "ready" })
+	waitUntil(t, "the build is recorded", func() bool { q, _ := e.st.Project(p.ID); return q.BuildStatus == "ready" })
 	q, _ := e.st.Project(p.ID)
 	if q.BuildMachine != m.ID || q.BuildMachineName != "box" || q.BuildSeconds != 42 || q.Image != "switchboard/p-"+p.ID+":abc" || q.BuildReason != "" {
 		t.Fatalf("recorded: %+v", q)
@@ -329,7 +330,7 @@ func TestValidationBuildOnAMachine(t *testing.T) {
 		r.Base == nil || r.Base.Digest != bp.Digest || r.BuildID == "" {
 		t.Fatalf("the build command: %+v", r)
 	}
-	waitFor(t, "the apps hear of it", func() bool { return evs.has("building", m.ID) && evs.has("ready", m.ID) })
+	waitUntil(t, "the apps hear of it", func() bool { return evs.has("building", m.ID) && evs.has("ready", m.ID) })
 	evs.mu.Lock()
 	for _, l := range evs.log {
 		if strings.Contains(l, "tok-value") {
@@ -346,18 +347,20 @@ func TestValidationBuildOnAMachine(t *testing.T) {
 	}
 
 	// a failing build is the project's failed build, with its log
+	validationEnded(t, e, p.ID)
 	fail.Store(true)
 	_ = e.Rebuild(p.ID)
 	if e.ImageUpToDate(p.ID) {
 		t.Fatal("up to date after Rebuild")
 	}
 	e.BuildProjectImage(p.ID, "")
-	waitFor(t, "the failure is recorded", func() bool { q, _ := e.st.Project(p.ID); return q.BuildStatus == "failed" })
+	waitUntil(t, "the failure is recorded", func() bool { q, _ := e.st.Project(p.ID); return q.BuildStatus == "failed" })
 	q, _ = e.st.Project(p.ID)
 	if q.BuildMachine != m.ID || !strings.Contains(q.BuildLog, "installing jq") || strings.Contains(q.BuildLog, "tok-value") {
 		t.Fatalf("failed: %+v", q)
 	}
 	fail.Store(false)
+	validationEnded(t, e, p.ID)
 
 	// no machine online: the project says so; the machine coming back builds it
 	c := e.conn(m.ID)
@@ -368,14 +371,15 @@ func TestValidationBuildOnAMachine(t *testing.T) {
 		t.Fatalf("no machine online: %q", st)
 	}
 	q, _ = e.st.Project(p.ID)
-	if q.BuildStatus != "none" || q.BuildReason != "no_machine" || !evs.has("none", "") {
+	if q.BuildStatus != "none" || q.BuildReason != "no_machine" {
 		t.Fatalf("no machine: %+v", q)
 	}
+	waitUntil(t, "the apps hear there's no machine", func() bool { return evs.has("none", "") })
 	c.mu.Lock()
 	c.lastPoll = time.Now().Add(time.Hour)
 	c.mu.Unlock()
 	e.machineBackOnline(m.ID)
-	waitFor(t, "built once the machine is back", func() bool { q, _ := e.st.Project(p.ID); return q.BuildStatus == "ready" })
+	waitUntil(t, "built once the machine is back", func() bool { q, _ := e.st.Project(p.ID); return q.BuildStatus == "ready" })
 	if q, _ := e.st.Project(p.ID); q.BuildReason != "" || q.BuildMachine != m.ID {
 		t.Fatalf("after: %+v", q)
 	}
@@ -400,19 +404,15 @@ func TestValidationBuildsCoalesce(t *testing.T) {
 		return BuildResult{Tag: "switchboard/p-" + p.ID + ":x", Built: true}, nil
 	})
 	e.BuildProjectImage(p.ID, "")
-	waitFor(t, "the first build", func() bool { return builds.Load() == 1 })
+	waitUntil(t, "the first build", func() bool { return builds.Load() == 1 })
 	for range 3 {
 		if st := e.BuildProjectImage(p.ID, ""); st != "building" {
 			t.Fatalf("while one builds: %q", st)
 		}
 	}
 	close(release)
-	waitFor(t, "the second build", func() bool { return builds.Load() == 2 })
-	waitFor(t, "the builds end", func() bool {
-		e.valMu.Lock()
-		defer e.valMu.Unlock()
-		return e.validations[p.ID] == nil
-	})
+	waitUntil(t, "the second build", func() bool { return builds.Load() == 2 })
+	validationEnded(t, e, p.ID)
 	if n := builds.Load(); n != 2 {
 		t.Fatalf("%d builds, want 2", n)
 	}
@@ -485,10 +485,10 @@ func TestPrewarm(t *testing.T) {
 	e.prewarm(p.ID)
 	e.prewarm(q.ID)
 	e.prewarm(p.ID) // (again while it waits: once)
-	waitFor(t, "the first build ahead", func() bool { mu.Lock(); defer mu.Unlock(); return len(builds["warm-old"]) == 1 })
+	waitUntil(t, "the first build ahead", func() bool { mu.Lock(); defer mu.Unlock(); return len(builds["warm-old"]) == 1 })
 	close(release)
-	waitFor(t, "both projects built ahead", func() bool { mu.Lock(); defer mu.Unlock(); return len(builds["warm-old"]) == 2 })
-	waitFor(t, "the queue ends", func() bool {
+	waitUntil(t, "both projects built ahead", func() bool { mu.Lock(); defer mu.Unlock(); return len(builds["warm-old"]) == 2 })
+	waitUntil(t, "the queue ends", func() bool {
 		e.prewarmMu.Lock()
 		defer e.prewarmMu.Unlock()
 		return e.prewarms[warmOld.ID] == nil || !e.prewarms[warmOld.ID].running
@@ -516,7 +516,18 @@ func TestPrewarm(t *testing.T) {
 	oc.lastPoll = time.Now().Add(time.Hour)
 	oc.mu.Unlock()
 	e.machineBackOnline(offline.ID)
-	waitFor(t, "the machine back online builds ahead", func() bool { mu.Lock(); defer mu.Unlock(); return len(builds["offline"]) == 2 })
+	waitUntil(t, "the machine back online builds ahead", func() bool { mu.Lock(); defer mu.Unlock(); return len(builds["offline"]) == 2 })
+}
+
+// validationEnded waits for the project's validation build to be over (its last step follows
+// the recorded status).
+func validationEnded(t *testing.T, e *Engine, projectID string) {
+	t.Helper()
+	waitUntil(t, "the validation build ends", func() bool {
+		e.valMu.Lock()
+		defer e.valMu.Unlock()
+		return e.validations[projectID] == nil
+	})
 }
 
 func fakeMachineNamed(t *testing.T, e *Engine, name string, answer func(MachineCommand) (any, error)) *store.Machine {
