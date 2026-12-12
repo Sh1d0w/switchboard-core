@@ -339,6 +339,10 @@ type imageBuild struct {
 	// key: the image's identity that was built (requestKey: the script, build secrets and mark
 	// as they were when the build was asked for, whatever changed while it ran)
 	key string
+	// lost: the build ended because its machine went offline or restarted (machineLost), which
+	// isn't recorded as the project's failed build yet: lost() records it, for a caller that
+	// doesn't give the build to a machine again
+	lost func()
 }
 
 // maxBuildLog bounds a build's log kept while it runs (its end is what's recorded and shown).
@@ -413,11 +417,24 @@ func (e *Engine) buildImage(ctx context.Context, machine string, p *store.Projec
 				e.settleBuild(cur, "")
 			}
 		default:
-			cur.BuildStatus, cur.BuildReason, cur.BuildMachine, cur.BuildMachineName = "failed", "", machine, b.machineName
-			if b.built {
-				cur.BuildLog = b.log
+			failed := func() {
+				cur, cerr := e.st.Project(p.ID)
+				if cerr != nil || cur.Bootstrap != script {
+					return
+				}
+				cur.BuildStatus, cur.BuildReason, cur.BuildMachine, cur.BuildMachineName = "failed", "", machine, b.machineName
+				if b.log != "" {
+					cur.BuildLog = b.log
+				}
+				_ = e.st.SetProjectBuild(cur)
+				e.Emit(p.ID, "", "build", map[string]any{"status": "failed", "error": e.maskText(p.ID, err.Error()), "machine": machine, "machine_name": b.machineName}, false)
 			}
-			_ = e.st.SetProjectBuild(cur)
+			if e.machineLost(machine, err) { // (not the script's failure: the caller may give it to a machine again)
+				b.lost = failed
+				return b, err
+			}
+			failed()
+			return b, err
 		}
 		e.Emit(p.ID, "", "build", map[string]any{"status": "failed", "error": e.maskText(p.ID, err.Error()), "machine": machine, "machine_name": b.machineName}, false)
 		return b, err

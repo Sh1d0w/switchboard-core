@@ -251,7 +251,7 @@ func (e *Engine) buildsAhead(m store.Machine, p *store.Project) bool {
 // buildMachine picks the machine a project's image is built on ahead of its chats (""
 // when none is online): prefer (the chat that proposed the script: its machine), else one that
 // ran the project (a warm mark: it has the layers and repositories), the best placement score
-// first, else the best placement score.
+// first, else the pool machine with the best placement score, else this computer.
 func (e *Engine) buildMachine(p *store.Project, prefer string) string {
 	ms, err := e.st.Machines()
 	if err != nil {
@@ -283,7 +283,19 @@ func (e *Engine) buildMachine(p *store.Project, prefer string) string {
 	}
 	e.place.mu.Unlock()
 	ranked := scoreCandidates(cs)
-	slices.SortStableFunc(ranked, func(a, b placeScore) int { return cmp.Compare(boolInt(warm[b.c.ID]), boolInt(warm[a.c.ID])) })
+	// one that ran the project first; then this computer last unless it ran it: it doesn't
+	// keep the images of projects whose chats run elsewhere (sweepProjectImages), so it builds
+	// one only when it's the only machine there is
+	rank := func(s placeScore) int {
+		switch {
+		case warm[s.c.ID]:
+			return 0
+		case s.c.ID != store.LocalMachine:
+			return 1
+		}
+		return 2
+	}
+	slices.SortStableFunc(ranked, func(a, b placeScore) int { return cmp.Compare(rank(a), rank(b)) })
 	return ranked[0].c.ID
 }
 
@@ -338,7 +350,7 @@ func (e *Engine) BuildProjectImage(projectID, prefer string) string {
 	if !e.goBG(func() {
 		retries := 0
 		for {
-			retry := e.validateImage(projectID, machine) && retries < validationRetries
+			retry := e.validateImage(projectID, machine, retries < validationRetries)
 			e.valMu.Lock()
 			if !v.again && !retry {
 				delete(e.validations, projectID)
@@ -370,8 +382,9 @@ func (e *Engine) BuildProjectImage(projectID, prefer string) string {
 
 // validateImage builds the project's image for its current script on a machine and records it.
 // It reports whether the build is to be given to a machine again: its machine went offline or
-// restarted under it (not the script's fault).
-func (e *Engine) validateImage(projectID, machine string) (retry bool) {
+// restarted under it (not the script's fault), and it may be tried again (again; else that's
+// the project's failed build).
+func (e *Engine) validateImage(projectID, machine string, again bool) (retry bool) {
 	p, err := e.st.Project(projectID)
 	if err != nil || strings.TrimSpace(p.Bootstrap) == "" { // (emptied meanwhile: recordBase)
 		return false
@@ -384,7 +397,10 @@ func (e *Engine) validateImage(projectID, machine string) (retry bool) {
 			return false
 		}
 		log.Printf("project %s: its image didn't build on %s: %v", p.ID, b.machineName, e.maskText(p.ID, err.Error()))
-		return e.machineLost(machine, err)
+		if b.lost != nil && !again {
+			b.lost()
+		}
+		return b.lost != nil && again
 	}
 	if e.recordBuild(p, b.key, b) {
 		e.markWarmKey(machine, p.ID, b.key)

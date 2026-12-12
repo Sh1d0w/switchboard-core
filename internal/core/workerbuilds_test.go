@@ -772,6 +772,7 @@ func TestValidationBuildOutlivesItsMachineAndTheServer(t *testing.T) {
 	_ = e.st.CreateProject(p)
 	var builds atomic.Int32
 	always := atomic.Bool{}
+	evs := collectBuilds(t, e, p.ID)
 	m := fakeMachineNamed(t, e, "box", func(cmd MachineCommand) (any, error) {
 		if cmd.Type != "build" {
 			return nil, nil
@@ -787,6 +788,10 @@ func TestValidationBuildOutlivesItsMachineAndTheServer(t *testing.T) {
 	validationEnded(t, e, p.ID)
 	if q, _ := e.st.Project(p.ID); q.BuildStatus != "ready" || q.BuildMachine != m.ID || builds.Load() != 2 {
 		t.Fatalf("after its machine restarted: %+v, %d builds", q, builds.Load())
+	}
+	waitUntil(t, "the apps hear it's ready", func() bool { return evs.has("ready", m.ID) })
+	if evs.has("failed", m.ID) {
+		t.Fatal("a build that was tried again was told as failed first")
 	}
 
 	// a machine that goes down with every build isn't tried for ever: the build failed
@@ -812,5 +817,56 @@ func TestValidationBuildOutlivesItsMachineAndTheServer(t *testing.T) {
 	waitUntil(t, "built once a machine is online", func() bool { q, _ := e.st.Project(p.ID); return q.BuildStatus == "ready" })
 	if q, _ = e.st.Project(p.ID); q.BuildReason != "" || !e.ImageUpToDate(p.ID) {
 		t.Fatalf("after: %+v", q)
+	}
+}
+
+// A project's image is checked on a pool machine rather than on this computer when neither ran
+// the project (this computer keeps no image of a project whose chats run elsewhere); on this
+// computer when it ran the project, or is the only machine.
+func TestBuildMachinePrefersAPoolMachine(t *testing.T) {
+	e := newTestEngine(t)
+	fakeBase(e)
+	p := &store.Project{Name: "p", Bootstrap: "true\n"}
+	_ = e.st.CreateProject(p)
+	if got := e.buildMachine(p, ""); got != store.LocalMachine {
+		t.Fatalf("the only machine: %q", got)
+	}
+	m := fakeMachineNamed(t, e, "box", nil)
+	if got := e.buildMachine(p, ""); got != m.ID {
+		t.Fatalf("neither ran the project: %q, want the pool machine", got)
+	}
+	e.markWarm(store.LocalMachine, p) // a chat of it ran here
+	if got := e.buildMachine(p, ""); got != store.LocalMachine {
+		t.Fatalf("this computer ran the project: %q", got)
+	}
+	if got := e.buildMachine(p, m.ID); got != m.ID {
+		t.Fatalf("the proposing chat's machine: %q", got)
+	}
+}
+
+// A project without a script runs the base image: its build is recorded from here (no machine
+// is asked), and this computer isn't marked as running the project for it.
+func TestScriptlessProjectIsRecordedFromHere(t *testing.T) {
+	installFakeDocker(t)
+	e := newTestEngine(t)
+	p := &store.Project{Name: "p"}
+	_ = e.st.CreateProject(p)
+	asked := atomic.Bool{}
+	fakeMachineNamed(t, e, "box", func(cmd MachineCommand) (any, error) {
+		if cmd.Type == "build" {
+			asked.Store(true)
+		}
+		return nil, nil
+	})
+	if st := e.BuildProjectImage(p.ID, ""); st != "building" {
+		t.Fatalf("status %q", st)
+	}
+	waitUntil(t, "the base image is recorded", func() bool { q, _ := e.st.Project(p.ID); return q.BuildStatus == "ready" })
+	q, _ := e.st.Project(p.ID)
+	if q.Image != e.images.BaseTag() || q.BuildMachine != store.LocalMachine || !e.ImageUpToDate(p.ID) {
+		t.Fatalf("recorded: %+v", q)
+	}
+	if asked.Load() || e.st.Setting("warm:"+store.LocalMachine+":"+p.ID) != "" || e.projectRunsHere(p.ID) {
+		t.Fatal("a machine was asked to build the base image, or this computer counts as running the project")
 	}
 }

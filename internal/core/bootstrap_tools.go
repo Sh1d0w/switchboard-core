@@ -307,6 +307,9 @@ func (e *Engine) resolveBootstrapApproval(it *store.InboxItem, approved bool, a 
 			return
 		}
 		if err != nil {
+			if b.lost != nil { // (its machine went away, and it isn't tried again here)
+				b.lost()
+			}
 			log := ""
 			if b.log != "" { // this build's own output only
 				log = "\nEnd of the build log:\n" + e.quoteLog(p.ID, b.log)
