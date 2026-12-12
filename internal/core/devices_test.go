@@ -791,11 +791,11 @@ func TestAndroidUnusedVersionsTidy(t *testing.T) {
 
 // What a machine reports of its Android capability is bounded like Docker's.
 func TestTidyAndroidCapability(t *testing.T) {
-	a := tidyAndroidCapability(AndroidCapability{Tier: "<b>", Reason: strings.Repeat("x", 900), Fix: "rm -rf /", Packages: []string{"libpulse0", "bad; rm", "libx11-xcb1"}, Limit: -3})
-	if a.Tier != chatdev.TierNone || len(a.Reason) > 310 || a.Fix != "" || len(a.Packages) != 2 || a.Limit != 0 {
+	a := tidyAndroidCapability(AndroidCapability{Tier: "<b>", Reason: strings.Repeat("x", 900), Fix: "rm -rf /", Packages: []string{"libpulse0", "bad; rm", "libx11-xcb1"}, Limit: -3, Docs: "https://evil.example/"})
+	if a.Tier != chatdev.TierNone || len(a.Reason) > 310 || a.Fix != "" || len(a.Packages) != 2 || a.Limit != 0 || a.Docs != chatdev.DocsURL+"#what-a-machine-needs" {
 		t.Fatalf("%+v", a)
 	}
-	if b := tidyAndroidCapability(AndroidCapability{Tier: chatdev.TierDevice, Fix: "kvm", Limit: 2}); b.Tier != chatdev.TierDevice || b.Fix != "kvm" || b.Limit != 2 {
+	if b := tidyAndroidCapability(AndroidCapability{Tier: chatdev.TierDevice, Fix: "kvm", Limit: 2, Docs: "x"}); b.Tier != chatdev.TierDevice || b.Fix != "kvm" || b.Limit != 2 || b.Docs != "" {
 		t.Fatalf("%+v", b)
 	}
 }

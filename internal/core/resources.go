@@ -204,7 +204,7 @@ func tidyAndroidCapability(a AndroidCapability) *AndroidCapability {
 		}
 	}
 	a.Packages, a.Limit = pk, max(a.Limit, 0)
-	return &a
+	return androidDocs(&a)
 }
 
 var debPackageRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.+-]{0,62}$`)

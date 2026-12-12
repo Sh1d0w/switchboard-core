@@ -33,6 +33,10 @@ import (
 // by the chats that ask at the same time.
 
 // Capability tiers.
+// DocsURL is the how-to's page; DocsURL + "#what-a-machine-needs" says what a machine that
+// can't run devices lacks (the capability's docs link).
+const DocsURL = "https://github.com/Sh1d0w/switchboard-core/blob/main/docs/site/how-to/android-devices.md"
+
 const (
 	TierDevice = "device"
 	TierNone   = "none"

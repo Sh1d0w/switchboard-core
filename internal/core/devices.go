@@ -49,6 +49,18 @@ type AndroidCapability struct {
 	Fix      string   `json:"fix,omitempty"`
 	Packages []string `json:"packages,omitempty"`
 	Limit    int      `json:"limit"`
+	// Docs: the how-to's "What a machine needs", where the tier is none (the server's own link:
+	// a machine's isn't taken)
+	Docs string `json:"docs,omitempty"`
+}
+
+// androidDocs links a capability that can't run devices to what a machine needs.
+func androidDocs(a *AndroidCapability) *AndroidCapability {
+	a.Docs = ""
+	if a.Tier == chatdev.TierNone {
+		a.Docs = chatdev.DocsURL + "#what-a-machine-needs"
+	}
+	return a
 }
 
 // androidOn: the project lets its agents start an Android device.
@@ -325,13 +337,13 @@ func (e *Engine) keepChatResources(t string) bool {
 
 func (e *Engine) localAndroidCapability(recheck bool) *AndroidCapability {
 	if e.devs == nil {
-		return &AndroidCapability{Tier: chatdev.TierNone, Reason: "Android devices couldn't start on this server"}
+		return androidDocs(&AndroidCapability{Tier: chatdev.TierNone, Reason: "Android devices couldn't start on this server"})
 	}
 	c := e.devs.Capability()
 	if recheck {
 		c = e.devs.Recheck()
 	}
-	return &AndroidCapability{Tier: c.Tier, Reason: c.Reason, Fix: c.Fix, Packages: c.Packages, Limit: e.androidLimit(store.LocalMachine)}
+	return androidDocs(&AndroidCapability{Tier: c.Tier, Reason: c.Reason, Fix: c.Fix, Packages: c.Packages, Limit: e.androidLimit(store.LocalMachine)})
 }
 
 // DeviceResource is a device's status as a resource (machines report them so).
@@ -776,8 +788,9 @@ func (e *Engine) setAndroidKeep(apis []int) error {
 	return e.st.SetSetting(androidKeepKey, strings.Join(s, ","))
 }
 
-// androidLicenseAccepted: someone accepted the Android SDK licence for this server (setting
-// devices up, or turning a project's switch on).
+// androidLicenseAccepted: someone accepted the Android SDK licence for this server: only Set
+// up in Settings → Docker & devices does (POST /resources/setup with accept_license); turning a
+// project's switch on doesn't (the project's section links to Settings until it's accepted).
 func (e *Engine) androidLicenseAccepted() bool { return e.st.Setting(androidLicenseKey) != "" }
 
 // AcceptAndroidLicense records the acceptance (when, for the record).
