@@ -76,11 +76,11 @@ func (f *FakeUnits) Start(ctx context.Context, name string, s UnitSpec) error {
 		bb, _ := json.Marshal(st)
 		return os.WriteFile(filepath.Join(run, stateFile), bb, 0o600)
 	}
-	ctl, err := net.Listen("unix", filepath.Join(run, ctlSock))
+	ctl, err := listenUnix(filepath.Join(run, ctlSock))
 	if err != nil {
 		return err
 	}
-	adb, err := net.Listen("unix", filepath.Join(run, adbSock))
+	adb, err := listenUnix(filepath.Join(run, adbSock))
 	if err != nil {
 		ctl.Close()
 		return err
