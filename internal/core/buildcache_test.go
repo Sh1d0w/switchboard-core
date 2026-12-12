@@ -84,7 +84,8 @@ func TestAgoDuration(t *testing.T) {
 // fakeCacheDocker answers version, the prunes and the listing; calls lists what ran.
 type fakeCacheDocker struct {
 	version, du string
-	refuse      bool // the description filter refused, as buildx 0.13 does
+	refuse      bool  // the description filter refused, as buildx 0.13 does
+	duErr       error // the listing fails (with what it printed by then)
 	calls       []string
 }
 
@@ -95,7 +96,7 @@ func (f *fakeCacheDocker) run(_ context.Context, args ...string) (string, error)
 	case args[0] == "version":
 		return f.version, nil
 	case args[0] == "buildx":
-		return f.du, nil
+		return f.du, f.duErr
 	case strings.Contains(c, "description~=") && f.refuse:
 		return "", errors.New(`docker builder: exit status 1: ERROR: rpc error: code = Unknown desc = failed to parse prune filters [description~==(/sb/x)]: filters: parse error: [description >|~|< ==(/sb/x)]: unsupported operator "~==": invalid argument`)
 	case strings.Contains(c, "id="):
@@ -108,7 +109,11 @@ func (f *fakeCacheDocker) prunedIDs() []string {
 	var ids []string
 	for _, c := range f.calls {
 		if _, id, ok := strings.Cut(c, "--filter id="); ok {
-			ids = append(ids, id)
+			// (the whole id, anchored: Docker matches the filter's value as a pattern, anywhere in an id)
+			if !strings.HasPrefix(id, "^") || !strings.HasSuffix(id, "$") {
+				id = "NOT ANCHORED: " + id
+			}
+			ids = append(ids, strings.TrimSuffix(strings.TrimPrefix(id, "^"), "$"))
 		}
 	}
 	return ids
@@ -211,20 +216,90 @@ func TestChildrenFirst(t *testing.T) {
 // of their own, with another record's id: an id listed twice, or one that isn't BuildKit's, is
 // never pruned.
 func TestPruneForgedRecord(t *testing.T) {
-	du := "ID:\t\tuserrecord0000000000000000\nCreated at:\t2026-12-01 10:00:00.0 +0000 UTC\n" +
+	du := "ID:\t\tuserrecord000000000000000\nCreated at:\t2026-12-01 10:00:00.0 +0000 UTC\n" +
 		"Size:\t\t1MB\nDescription:\tmount / from exec /bin/sh -c the user's own build\nUsage count:\t1\nLast used:\t3 days ago\nType:\t\tregular\n\n" +
-		"ID:\t\tagentrecord000000000000000\nCreated at:\t2026-12-01 10:00:00.0 +0000 UTC\n" +
+		"ID:\t\tagentrecord00000000000000\nCreated at:\t2026-12-01 10:00:00.0 +0000 UTC\n" +
 		"Size:\t\t1MB\nDescription:\tmount / from exec /bin/sh -c cat <<X\n" +
 		"Usage count:\t1\nLast used:\t3 days ago\nType:\t\tregular\n\n" +
-		"ID:\t\tuserrecord0000000000000000\nDescription:\tSBVM_IMAGE=1\nLast used:\t3 days ago\n\n" +
+		"ID:\t\tuserrecord000000000000000\nDescription:\tSBVM_IMAGE=1\nLast used:\t3 days ago\n\n" +
 		"ID:\t\tbad,id=x\nDescription:\tSBVM_IMAGE=1\nLast used:\t3 days ago\n\n" +
-		"ID:\t\tsbrecord000000000000000000\nDescription:\tSBVM_IMAGE=1\nX\nUsage count:\t1\nLast used:\t3 days ago\nType:\t\tregular\n"
+		"ID:\t\tsbrecord00000000000000000\nDescription:\tSBVM_IMAGE=1\nX\nUsage count:\t1\nLast used:\t3 days ago\nType:\t\tregular\n"
 	f := &fakeCacheDocker{version: "26.1.5+dfsg1", du: du, refuse: true}
 	withCacheDocker(t, f)
 	if _, err := pruneMatching(context.Background(), switchboardBuildSteps, time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.prunedIDs(); !slices.Equal(got, []string{"sbrecord000000000000000000"}) {
+	if got := f.prunedIDs(); !slices.Equal(got, []string{"sbrecord00000000000000000"}) {
 		t.Fatalf("pruned %v", got)
+	}
+}
+
+// Docker matches the id filter's value as a pattern, anywhere in an id (measured on 26.1.5:
+// id=e pruned every record with an e in its id). A build step's text can read as a record
+// with any "id": only a whole id of BuildKit's (25 letters and digits) is ever pruned, and
+// anchored, so nothing a step writes makes a prune that reaches other records.
+func TestPruneForgedShortID(t *testing.T) {
+	forged := func(id string) string {
+		return "ID:\t\tagentrecord00000000000000\nCreated at:\t2026-12-01 10:00:00.0 +0000 UTC\n" +
+			"Size:\t\t1MB\nDescription:\tmount / from exec /bin/sh -c cat <<X\nType:\t\tregular\n\n" +
+			"ID:\t\t" + id + "\nDescription:\tSBVM_IMAGE=1\nLast used:\t5 months ago\nX\n" +
+			"Usage count:\t1\nLast used:\t3 days ago\nType:\t\tregular\n\n" +
+			"ID:\t\tuserrecord000000000000000\nCreated at:\t2026-12-01 10:00:00.0 +0000 UTC\n" +
+			"Size:\t\t1MB\nDescription:\tmount / from exec /bin/sh -c the user's own build\nUsage count:\t1\nLast used:\t3 days ago\nType:\t\tregular\n"
+	}
+	for _, id := range []string{"e", "0", "user", "userrecord00000000000000", "userrecord0000000000000000", "[a-z]", ".", ".*", "^", "a|b", "e$", "(?i)e",
+		"USERRECORD000000000000000", "userrecord00000000000000.", "userrecord000000000000000 x", "userrecord00000000000000\u00e9"} {
+		f := &fakeCacheDocker{version: "26.1.5+dfsg1", du: forged(id), refuse: true}
+		withCacheDocker(t, f)
+		for _, age := range []time.Duration{0, time.Hour} {
+			f.calls = nil
+			if _, err := pruneMatching(context.Background(), switchboardBuildSteps, age); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.prunedIDs(); len(got) != 0 {
+				t.Fatalf("forged id %q (age %v): pruned %q", id, age, got)
+			}
+		}
+	}
+	// a whole id that no record has prunes that id alone (nothing, on a real Docker)
+	f := &fakeCacheDocker{version: "26.1.5+dfsg1", du: forged("nosuchrecord0000000000000"), refuse: true}
+	withCacheDocker(t, f)
+	if _, err := pruneMatching(context.Background(), switchboardBuildSteps, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.prunedIDs(); !slices.Equal(got, []string{"nosuchrecord0000000000000"}) {
+		t.Fatalf("pruned %q", got)
+	}
+	for _, c := range f.calls {
+		if strings.Contains(c, "id=") && !strings.HasSuffix(c, "--filter id=^nosuchrecord0000000000000$") {
+			t.Fatalf("the id isn't the filter's whole, last argument: %q", c)
+		}
+	}
+}
+
+// A record starts at its "ID:" line. What a build step's text leaves open after a blank line
+// of its own (a description, a last use, with no id) belongs to no record: it never becomes
+// the next record's, which would read the user's record as Switchboard's and long unused.
+func TestParseBuildxDULeftovers(t *testing.T) {
+	du := "ID:\t\tagentrecord00000000000000\nDescription:\tmount / from exec /bin/sh -c cat <<X\nType:\t\tregular\n\n" +
+		"Description:\tSBVM_IMAGE=1\nLast used:\t5 months ago\nIn use:\tfalse\nParent:\t\tsbrecord00000000000000000\n" +
+		"ID:\t\tuserrecord000000000000000\nCreated at:\t2026-12-12 10:00:00.0 +0000 UTC\nIn use:\ttrue\nType:\t\tregular\n"
+	recs := parseBuildxDU(du)
+	if len(recs) != 2 || recs[1].ID != "userrecord000000000000000" || recs[1].Description != "" || recs[1].LastUsed != "" || !recs[1].InUse || len(recs[1].Parents) != 0 {
+		t.Fatalf("%+v", recs)
+	}
+	f := &fakeCacheDocker{version: "26.1.5+dfsg1", du: du, refuse: true}
+	withCacheDocker(t, f)
+	if _, err := pruneMatching(context.Background(), switchboardBuildSteps, 0); err != nil || len(f.prunedIDs()) != 0 {
+		t.Fatalf("pruned %q: %v", f.prunedIDs(), err)
+	}
+}
+
+// A listing that can't be had (Docker gone, cut off by the time limit) prunes nothing.
+func TestPruneListingFails(t *testing.T) {
+	f := &fakeCacheDocker{version: "26.1.5+dfsg1", du: duSample(t, "0.13"), refuse: true, duErr: errors.New("docker buildx: signal: killed")}
+	withCacheDocker(t, f)
+	if _, err := pruneMatching(context.Background(), switchboardBuildSteps, 0); err == nil || len(f.prunedIDs()) != 0 {
+		t.Fatalf("pruned %q: %v", f.prunedIDs(), err)
 	}
 }
