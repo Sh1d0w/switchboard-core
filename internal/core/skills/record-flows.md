@@ -122,10 +122,12 @@ recording until its time is up. Read the app's own output after a failed run.
   window (`QTest::mouseClick(&view, …)` on a `QQuickView`): there, pause in the test while
   recording, e.g. `if (qEnvironmentVariableIsSet("SB_RECORDING")) QTest::qWait(700);` after each
   step.
-- **Android**: the emulator's window records like any other (`emulator -avd X -gpu swiftshader_indirect
-  -no-boot-anim &`, then `adb wait-for-device`; it needs `/dev/kvm`). Without a window, record the device
-  itself: `adb shell screenrecord --time-limit 30 /sdcard/flow.mp4` while `adb shell input tap X Y`,
-  `input text`, `input keyevent KEYCODE_BACK`, `input swipe X1 Y1 X2 Y2 300` drive it, then `adb pull`.
+- **Android**: when you have `switchboard_device_start` (the android-device skill), start your
+  device with it and record the device itself: `adb shell screenrecord --time-limit 30
+  /sdcard/flow.mp4` while `adb shell input tap X Y`, `input text`, `input keyevent KEYCODE_BACK`,
+  `input swipe X1 Y1 X2 Y2 300` drive it, then `adb pull`. Without it, an emulator you run in
+  your container records like any other window (`emulator -avd X -gpu swiftshader_indirect
+  -no-boot-anim &`, then `adb wait-for-device`; it needs `/dev/kvm`).
 - **Game engines**: run the player windowed at the screen's size (Unity:
   `-screen-fullscreen 0 -screen-width 1280 -screen-height 800`; Godot: `--windowed --resolution 1280x800`).
 

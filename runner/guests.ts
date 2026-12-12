@@ -35,13 +35,16 @@ const BIN = path.join(path.dirname(new URL(import.meta.url).pathname), "bin");
 // Docker for agents: the docker command, mounted when the project has it on (Switchboard's
 // internal/chatvm): after the image's own, so a project's image may bring its own.
 const DOCKER_BIN = "/sb/docker/bin";
+// Android devices: adb, mounted when the project has them on (internal/chatdev)
+const ANDROID_BIN = "/sb/android/bin";
 
 // The PATH every agent process runs with: the runner's git first (bin/git: one writer at a
 // time, and a consult agent's git refuses what would stage, commit or move the checkout),
-// and Docker for agents' command last when it's there.
-export function agentPath(p = process.env.PATH ?? "", docker = fs.existsSync(DOCKER_BIN)): string {
+// and Docker for agents' command and adb last when they're there.
+export function agentPath(p = process.env.PATH ?? "", docker = fs.existsSync(DOCKER_BIN), android = fs.existsSync(ANDROID_BIN)): string {
   let out = p.split(":").includes(BIN) ? p : `${BIN}:${p}`;
   if (docker && !out.split(":").includes(DOCKER_BIN)) out = `${out}:${DOCKER_BIN}`;
+  if (android && !out.split(":").includes(ANDROID_BIN)) out = `${out}:${ANDROID_BIN}`;
   return out;
 }
 

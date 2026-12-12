@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
@@ -96,6 +97,47 @@ func (a *API) resourceRoutes(h func(pattern string, fn func(w http.ResponseWrite
 	h("DELETE /api/v1/machines/{id}/resources/shared/{item}", func(w http.ResponseWriter, r *http.Request) error {
 		return ok(w, a.e.RemoveShared(r.PathValue("id"), r.PathValue("item")))
 	})
+	// The live screen of a chat's Android device (view only; core/screen.go). The client header
+	// is required: a web page can't send it without a preflight the server never grants, so
+	// no page can read the stream.
+	h("GET /api/v1/threads/{id}/resources/android/screen", func(w http.ResponseWriter, r *http.Request) error {
+		if r.Header.Get("Switchboard-Client-Api") == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the live screen is for Switchboard's apps (Switchboard-Client-Api header)"})
+			return nil
+		}
+		rc := http.NewResponseController(w)
+		begun := false
+		err := a.e.WatchScreen(r.Context(), r.PathValue("id"), screenFlusher{w: w, rc: rc}, func() {
+			begun = true
+			core.ScreenHeaders(w.Header())
+			w.WriteHeader(http.StatusOK)
+			_ = rc.Flush()
+		})
+		switch {
+		case begun || err == nil: // (once the stream has begun, it just ends)
+			return nil
+		case errors.Is(err, core.ErrScreenTooMany):
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
+			return nil
+		case errors.Is(err, core.ErrScreenUnavailable):
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+			return nil
+		}
+		return err
+	})
+	h("PUT /api/v1/machines/{id}/resources/android-limit", func(w http.ResponseWriter, r *http.Request) error {
+		var req struct {
+			Limit int `json:"limit"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		if err := a.e.SetAndroidLimit(r.PathValue("id"), req.Limit); err != nil {
+			return err
+		}
+		writeJSON(w, 200, map[string]int{"limit": req.Limit})
+		return nil
+	})
 	h("GET /api/v1/resources", func(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, 200, a.e.AllResources())
 		return nil
@@ -108,11 +150,25 @@ func (a *API) resourceRoutes(h func(pattern string, fn func(w http.ResponseWrite
 		var req struct {
 			Kind     string   `json:"kind"`
 			Machines []string `json:"machines"`
+			APIs     []int    `json:"apis"` // android: these versions (default: the kept ones)
+			// android: the user accepts the Android SDK licence (shown with the button)
+			AcceptLicense bool `json:"accept_license"`
 		}
 		if err := decode(r, &req); err != nil {
 			return err
 		}
-		started, err := a.e.SetupAhead(req.Kind, req.Machines)
+		if req.Kind == core.KindAndroid && req.AcceptLicense {
+			if err := a.e.AcceptAndroidLicense(); err != nil {
+				return err
+			}
+		}
+		var started []string
+		var err error
+		if req.Kind == core.KindAndroid && len(req.APIs) > 0 {
+			started, err = a.e.SetupAheadAndroid(req.Machines, req.APIs)
+		} else {
+			started, err = a.e.SetupAhead(req.Kind, req.Machines)
+		}
 		if err != nil {
 			return err
 		}
@@ -125,7 +181,9 @@ func (a *API) resourceRoutes(h func(pattern string, fn func(w http.ResponseWrite
 	})
 	h("PUT /api/v1/settings/resources", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
-			DockerKeep *bool `json:"docker_keep"`
+			DockerKeep          *bool `json:"docker_keep"`
+			AndroidKeep         []int `json:"android_keep"`
+			AndroidIdleQuietMin *int  `json:"android_idle_quiet_min"`
 		}
 		if err := decode(r, &req); err != nil {
 			return err
@@ -134,6 +192,12 @@ func (a *API) resourceRoutes(h func(pattern string, fn func(w http.ResponseWrite
 		if req.DockerKeep != nil {
 			s.DockerKeep = *req.DockerKeep
 		}
+		if req.AndroidKeep != nil {
+			s.AndroidKeep = req.AndroidKeep
+		}
+		if req.AndroidIdleQuietMin != nil {
+			s.AndroidIdleQuietMin = *req.AndroidIdleQuietMin
+		}
 		if err := a.e.SetResourceSettings(s); err != nil {
 			return err
 		}
@@ -141,3 +205,13 @@ func (a *API) resourceRoutes(h func(pattern string, fn func(w http.ResponseWrite
 		return nil
 	})
 }
+
+// screenFlusher writes the live screen's records, flushing each through the response's
+// controller (which reaches through the gzip layer: it compresses JSON only).
+type screenFlusher struct {
+	w  http.ResponseWriter
+	rc *http.ResponseController
+}
+
+func (f screenFlusher) Write(p []byte) (int, error) { return f.w.Write(p) }
+func (f screenFlusher) Flush() error                { return f.rc.Flush() }

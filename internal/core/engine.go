@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"log"
 	"net/url"
@@ -44,9 +45,16 @@ type Engine struct {
 	// failed in a row per machine (a notice at three)
 	vms         *chatvm.Manager
 	dockerChats sync.Map // whether each chat's container started with Docker for agents (chatSpec)
-	res         resBook
-	prepFails   sync.Map
-	reconcileMu sync.Mutex // one reconcileRuns pass at a time (automations.go)
+	// devs: this server's own chats' Android devices (devices.go; nil when it couldn't
+	// start); androidChats whether each chat's container started with them; screenViewers
+	// who watches each device (screen.go), screens the streams waiting for a machine's upload
+	devs          *chatdev.Manager
+	androidChats  sync.Map
+	screenViewers sync.Map
+	screens       screenWaits
+	res           resBook
+	prepFails     sync.Map
+	reconcileMu   sync.Mutex // one reconcileRuns pass at a time (automations.go)
 	// repoFlagged: repositories a chat's start refused for what their host resolved to
 	// (project id + "\x00" + repo name → message), shown in project settings (repopolicy.go)
 	repoFlagged sync.Map
@@ -61,6 +69,11 @@ type Engine struct {
 	// todoEndAsked: chats asked to update their list at a turn's end, with the user's latest
 	// message then (thread id → its event id; todoend.go)
 	todoEndAsked sync.Map
+	// devTurnEnded: when each chat's last turn ended (an Android device stops sooner while its
+	// chat isn't working: devicequiet.go); devReminded: the device start each chat was last
+	// reminded to stop, at a turn's end
+	devTurnEnded sync.Map
+	devReminded  sync.Map
 	// questionEndAsked: chats asked at a turn's end to close the questions the user's message
 	// may have answered, or still to be asked at the next one's (thread id → questionAsk: that
 	// message's event id and the note's mail; askclose.go: once per message)
@@ -215,7 +228,8 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	if err := e.ensureLocalMachine(); err != nil {
 		return nil, err
 	}
-	e.startVMs() // (Docker for agents: resources.go; RunResources runs it)
+	e.startVMs()     // (Docker for agents: resources.go; RunResources runs it)
+	e.startDevices() // (Android devices: devices.go; RunDevices runs it)
 	var err error
 	if e.instance, err = instanceID(cfg.DataDir); err != nil {
 		return nil, err

@@ -1755,6 +1755,57 @@ A machine without KVM can run each chat's Docker as a rootless engine of the cha
 
 <!-- source: internal/core/resources.go; internal/core/resourcetypes.go; internal/api/resources.go; internal/chatvm -->
 
+### Android devices
+
+Additive within API level 2, like the section above. **Detect it** by `capability.android` on a machine of `GET /machines`; a server without it has none, and the client shows nothing of this section ([Android devices](../concepts/android-devices.md)).
+
+A chat's **Android device** is a resource of kind `android`: an Android emulator of the chat's own on its machine, which its agent starts with `switchboard_device_start` and drives with `adb`. Everything in "Chat resources" holds for it (the object, Stop, Free disk, the events); what differs:
+
+- `detail` (kind `android`): `{api, name, profile, width, height, density, serial, boot_ms?, viewers}`: the Android API level and its name ("Android 15"), the shape (`phone` 720×1600, `phone_hd` 1080×2400, `tablet` 1200×1920), the screen in pixels and dpi, `serial` (`emulator-5554`), the last boot's time and how many watch its screen now.
+- `progress.step` while `preparing`: `emulator` (downloading adb and the emulator), `image` (the system image), `base` (the version's fresh device, booted once); `steps` lists them in order.
+- `stops.rule` `idle`: after `after_s` seconds without adb use (20 minutes during a turn), or with its chat; while the chat isn't working, after `android_idle_quiet_min` minutes (`by` `idle`, the reason says so).
+- `by` `idle`: no adb use for 20 minutes; `error` with `reason` such as "the emulator ran out of the device's 8 GB of memory" (it is not started again on its own: the agent starts it).
+- `disk.shared_id`: `android-<api>`.
+
+**Shared items** of a machine: `android-emulator` (the emulator and adb) and `android-system` (one per API level: its system image and fresh devices) with `api`, `profiles` (the shapes whose fresh device is made), `last_used_at` (a device's last start from it), `kept` (Settings keeps it ready) and `disks` (chats' device disks that build on it). One not kept, with no disk on it, no chat here of a project whose devices use it, and unused for 14 days is removed by the tidy (every 10 minutes, and at once when the machine is low on disk).
+
+**Capability** `capability.android`: `{tier, reason?, fix?, packages?, limit}`; `tier` `device` or `none` with `reason`; `fix` `kvm` or `packages` (`packages` names the host packages to install: show them with the docs link and **Check again**); `limit` the machine's **Android devices at once** (0: no limit, the default).
+
+**The licence.** Nothing of Android is downloaded, and no device starts, until someone accepts the Android Software Development Kit License Agreement for the server. `GET /resources/setup`'s `android.license` is `{text, url}`: show the text and the link beside **Set up**; `license_accepted` says whether it was. `POST /resources/setup` with `{kind: "android", accept_license: true, apis?, machines?}` accepts it and sets the versions up. Prepare now and Set up answer `409` while it isn't accepted.
+
+**Calls** besides those of "Chat resources":
+
+| Call | Answer |
+|---|---|
+| `PATCH /projects/{id}` `{android, android_api, android_profile}` | `android` `on` or `""` (off, the default); `android_api` a pinned level (0: the server's default), `android_profile` a shape. Off: running devices stop at once, disks kept until the chats are done; on: a running chat gets the tools at its container's next start |
+| `POST /projects/{id}/resources/android/prepare` (`{machines?}`) | Prepare now: the project's version and shape on its machines that can run devices |
+| `GET /resources/setup` | `android`: `{keep, versions, machines, license, license_accepted, profiles}`; `versions` `[{api, name, download, default?}]`; `machines` `[{machine_id, machine, online, capability, bytes, items, versions}]` (`capability` nested as everywhere: `{android: {tier, …}}`), `versions` per API level `ready`, `preparing`, `failed`, `missing` or `cant` |
+| `POST /resources/setup` (`{kind: "android", accept_license?, apis?, machines?}`) | Set up these versions (default: the kept ones) on every machine that can |
+| `GET`/`PUT /settings/resources` | `android_keep`: the API levels kept ready on every machine (a machine that says hello sets them up); `android_idle_quiet_min` (0 to 120, default 5; 0: off): a device stops after this long without adb use while its chat isn't working |
+| `DELETE /machines/{id}/resources/shared/android-<api>` | Remove a version from a machine (`409` while a device of it runs; stopped devices on it are freed); `android-emulator` removes every version |
+| `PUT /machines/{id}/resources/android-limit` `{limit}` | The machine's **Android devices at once** (0 to 64; 0: no limit). A start past it is refused to the agent with the chats holding them; three in an hour make a notice (cause `limit`) |
+
+**Refusals** a device's network makes reach the chat as `egress_blocked` with `via: "device"` (the platform's own background hosts are not reported).
+
+<!-- source: internal/core/devices.go; internal/chatdev; internal/api/resources.go -->
+
+### The live screen
+
+A view of a chat's running Android device's screen, **view only** (no input, no sound, no clipboard). Offered on a device row that is `running` (**Watch**).
+
+`GET /api/v1/threads/{id}/resources/android/screen` with the `Switchboard-Client-Api` header (required: `400` without it, so a web page can't read the stream). Before the stream: `404` no such chat or device, `409` the device isn't running, `429` four watch it already, `503` its machine isn't answering. Then `200`, `Content-Type: application/vnd.switchboard.screen`, a stream of records until the device stops or the client closes it:
+
+| Record | Payload |
+|---|---|
+| one byte `M`, a 4-byte big-endian length, JSON | `{width, height, rotation, device_width, device_height, max_fps, viewers}`: the frames' size from now on, the screen's rotation (0 to 3: 0°, 90°, 180°, 270° from the device's natural orientation; for information: the frames are already upright), the device's own size, how many watch. Again when any of it changes (a turn sends it before the first turned frame) |
+| `F` | 8 bytes big-endian: the capture time in ms since the epoch; then a JPEG |
+| `K` (empty) | Keep-alive, every 5 s without a frame |
+| `E` | `{reason, by?}`: the end ("the device stopped", "4 are watching already", "can't read the device's screen", "the screen's stream was cut"); the last record. Every stream the server ends has one; a stream that ends without it was cut on the way (the network): look at the device's state again before offering to watch again |
+
+**Frames are upright**: when an app or setting turns the device's screen, the server turns the frames with it (it asks the chat's own adb for the rotation every 2 s while someone watches), so the frames' `width` and `height` swap and a client just shows them. Until the server has seen the turn, about 2 s at most, frames still come as the device drew them before it: sideways for a moment. A frame comes at most 5 a second while the picture changes, about once a second after 3 seconds still, and not at all while nothing changes (a still screen shows its last frame: a newcomer gets it at once). A client shows the latest frame scaled to fit (never upscaled past 2×), the count of viewers, and closes the stream when its window or view is hidden or closed. Nothing a client sends reaches the device. The `viewers` count is also on the resource's `detail`.
+
+<!-- source: internal/core/screen.go; internal/chatdev/screen.go; internal/api/resources.go -->
+
 ### Preferences kept on the device
 
 | Key | Where | Type | Meaning |

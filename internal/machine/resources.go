@@ -26,7 +26,9 @@ type resReports struct {
 	gone   []string
 	notes  []core.ResourceNote
 	failed []string
-	kick   chan struct{}
+	// failedAndroid: the Android preparations that failed
+	failedAndroid []string
+	kick          chan struct{}
 }
 
 // startVMs starts the manager (nil when it can't: the chats run without Docker).
@@ -87,7 +89,7 @@ func (a *Agent) kickReport() {
 // reportResources sends the reports until ctx ends; the capability is probed again every
 // 10 minutes.
 func (a *Agent) reportResources(ctx context.Context) {
-	a.vms.Recheck()
+	a.recheck()
 	full := time.NewTicker(time.Minute)
 	defer full.Stop()
 	for n := 1; ; n++ {
@@ -102,7 +104,7 @@ func (a *Agent) reportResources(ctx context.Context) {
 			}
 		case <-full.C:
 			if n%10 == 0 {
-				a.vms.Recheck()
+				a.recheck()
 			}
 		}
 		if err := a.sendResources(ctx); err != nil && ctx.Err() == nil {
@@ -115,25 +117,28 @@ func (a *Agent) reportResources(ctx context.Context) {
 func (a *Agent) resourceReport() core.MachineResourceReport {
 	var rep core.MachineResourceReport
 	rep.Full = true
-	for _, s := range a.vms.List() {
-		rep.Resources = append(rep.Resources, core.VMResource("", "", s))
+	if a.vms != nil {
+		for _, s := range a.vms.List() {
+			rep.Resources = append(rep.Resources, core.VMResource("", "", s))
+		}
+		rep.Shared = core.VMShared(a.vms, "", "")
+		rep.Capability = core.ToCapability(a.vms.Capability())
 	}
+	a.deviceReport(&rep)
 	if rep.Resources == nil {
 		rep.Resources = []core.Resource{}
 	}
-	rep.Shared = core.VMShared(a.vms, "", "")
-	rep.Capability = core.ToCapability(a.vms.Capability())
 	return rep
 }
 
 func (a *Agent) sendResources(ctx context.Context) error {
-	if a.vms == nil {
+	if a.vms == nil && a.devs == nil {
 		return nil
 	}
 	rep := a.resourceReport()
 	a.rep.mu.Lock()
-	rep.Gone, rep.Notes, rep.Failed = a.rep.gone, a.rep.notes, a.rep.failed
-	a.rep.gone, a.rep.notes, a.rep.failed = nil, nil, nil
+	rep.Gone, rep.Notes, rep.Failed, rep.FailedAndroid = a.rep.gone, a.rep.notes, a.rep.failed, a.rep.failedAndroid
+	a.rep.gone, a.rep.notes, a.rep.failed, a.rep.failedAndroid = nil, nil, nil, nil
 	a.rep.mu.Unlock()
 	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -149,6 +154,7 @@ func (a *Agent) sendResources(ctx context.Context) error {
 		a.rep.gone = lastN(append(rep.Gone, a.rep.gone...), maxRepGone)
 		a.rep.notes = lastN(append(rep.Notes, a.rep.notes...), maxRepNotes)
 		a.rep.failed = lastN(append(rep.Failed, a.rep.failed...), maxRepFailed)
+		a.rep.failedAndroid = lastN(append(rep.FailedAndroid, a.rep.failedAndroid...), maxRepFailed)
 		a.rep.mu.Unlock()
 	}
 	return err
@@ -183,6 +189,9 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 	}
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return err
+	}
+	if p.Kind == core.KindAndroid {
+		return a.androidResource(ctx, payload)
 	}
 	if p.Kind != core.KindDocker {
 		return fmt.Errorf("unknown kind %q", p.Kind)
@@ -250,4 +259,14 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 	}
 	a.kickReport()
 	return err
+}
+
+// recheck probes again what this machine can run.
+func (a *Agent) recheck() {
+	if a.vms != nil {
+		a.vms.Recheck()
+	}
+	if a.devs != nil {
+		a.devs.Recheck()
+	}
 }

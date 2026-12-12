@@ -172,7 +172,7 @@ func TestToolBulletsMatchTools(t *testing.T) {
 // The tools a skill teaches describe themselves in a few lines and name the skill, which
 // holds what moved out of their descriptions. Every chat that has one of them can load it.
 func TestSkillBackedToolDescriptions(t *testing.T) {
-	skillOf := map[string]string{"record": "record-flows", "motion": "motion-video", "design_kit": "design-canvas", "video": "video-edit"}
+	skillOf := map[string]string{"record": "record-flows", "motion": "motion-video", "design_kit": "design-canvas", "video": "video-edit", "device_start": "android-device"}
 	moved := map[string][]string{ // what the descriptions said before, now in the skill
 		"record-flows": {"/sb/runner/browser.ts", `click("#menu")`, "text=Settings", "press(\"Escape\")", "drag(from, to)", "wait(1000)",
 			"close()", "zoom: 2.77", "1080x1920", "xdotool search --sync --onlyvisible --name", "timeout 30", "mousemove", "xdotool type", "xdotool key",
@@ -182,6 +182,7 @@ func TestSkillBackedToolDescriptions(t *testing.T) {
 			"switchboard_attach"},
 		"video-edit": {"`new`", "`transcript`", "`auto`", "`edit`", "`look`", "`render`", "call it again", "`deliver`", "`notes`", "`changes`", "one line per note",
 			"`ask_user`", "phrase ids", "`export`", "switchboard_attach", "never run ffmpeg"},
+		"android-device": {"adb install", "adb reverse", "screencap", "`device: true`", "uiautomator dump", "logcat", "wipe", "fresh"},
 		"design-canvas": {"`repo`", "dependencies first", "framework", "colours, fonts, the logo files", "the icon set and the components to copy from",
 			"canvas.built.html", "classes your artboards use", "data-icon", "data-asset", "switchboard_artifact_create", "kind `html`", "`file`"},
 	}
@@ -212,7 +213,7 @@ func TestSkillBackedToolDescriptions(t *testing.T) {
 	e := newTestEngine(t)
 	pv, _ := e.st.CreateProvider("local", "openai-compatible", "http://127.0.0.1:1/v1", "")
 	_ = e.st.SyncModels(pv.ID, []string{"big"}, map[string]store.Caps{"big": {Context: 262144}})
-	p := &store.Project{Name: "p", Network: "open", DefaultModel: pv.ID + "/big"}
+	p := &store.Project{Name: "p", Network: "open", DefaultModel: pv.ID + "/big", Android: "on"}
 	if err := e.st.CreateProject(p); err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +230,12 @@ func TestSkillBackedToolDescriptions(t *testing.T) {
 				have[d.Name] = true
 			}
 			for tool := range skillOf {
+				if tool == "device_start" && x.Role == "consult" { // (a consult has no device: its host chat's is its host's)
+					if have[tool] {
+						t.Errorf("a consult has %s", tool)
+					}
+					continue
+				}
 				if !have[tool] {
 					t.Errorf("a %s %s has no %s", x.Kind, x.Role, tool)
 				}

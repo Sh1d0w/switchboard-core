@@ -121,7 +121,8 @@ swbctl approve <inbox-id> [--always] | deny <inbox-id>
 		{"answer", "Chats and agents", "", plain(answerCmd)},
 		{"approve", "Chats and agents", "", named("approve", approveCmd)},
 		{"deny", "Chats and agents", "", named("deny", approveCmd)},
-		{"vm", "Machines", "", vmCmd}, // (Docker for agents' VMs: Switchboard runs it itself)
+		{"vm", "Machines", "", vmCmd},         // (Docker for agents' VMs: Switchboard runs it itself)
+		{"device", "Machines", "", deviceCmd}, // (Android devices' launcher: Switchboard runs it itself)
 
 		{"project", "Projects", `swbctl project create <name> [project flags]
 swbctl project set <id> [project flags]             change only the settings you name

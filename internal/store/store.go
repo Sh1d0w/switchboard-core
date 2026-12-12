@@ -226,6 +226,11 @@ var migrations = []struct{ add, then string }{
 	// Docker without a VM (the compose tier) on a machine without KVM: its owner's choice, off
 	// by default
 	{`ALTER TABLE machines ADD COLUMN docker_no_vm INTEGER NOT NULL DEFAULT 0`, ""},
+	// Android devices for agents: "on" lets the project's agents start one ("": off, the
+	// default), of this API level and shape (0, "": the server's defaults; internal/chatdev)
+	{`ALTER TABLE projects ADD COLUMN android TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE projects ADD COLUMN android_api INTEGER NOT NULL DEFAULT 0`, ""},
+	{`ALTER TABLE projects ADD COLUMN android_profile TEXT NOT NULL DEFAULT ''`, ""},
 }
 
 type Store struct {
@@ -862,12 +867,17 @@ type Project struct {
 	DefaultAgentModel string `json:"default_agent_model"`
 	// Docker: "off" when its agents may not run Docker, "on" when set on ("": on, the default; internal/chatvm).
 	// In JSON: "on" or "off", with docker_default (MarshalJSON)
-	Docker      string   `json:"docker"`
-	Allow       []string `json:"allow"` // restricted: domains, *.wildcards, or @presets
-	Image       string   `json:"image"`
-	ImageHash   string   `json:"image_hash"`
-	BuildStatus string   `json:"build_status"`
-	BuildLog    string   `json:"build_log,omitempty"`
+	Docker string `json:"docker"`
+	// Android: "on" when its agents may start an Android device ("": off; internal/chatdev),
+	// AndroidAPI and AndroidProfile the device they get (0, "": the defaults)
+	Android        string   `json:"android"`
+	AndroidAPI     int      `json:"android_api"`
+	AndroidProfile string   `json:"android_profile"`
+	Allow          []string `json:"allow"` // restricted: domains, *.wildcards, or @presets
+	Image          string   `json:"image"`
+	ImageHash      string   `json:"image_hash"`
+	BuildStatus    string   `json:"build_status"`
+	BuildLog       string   `json:"build_log,omitempty"`
 	// BuildMachine (its id) and BuildMachineName: the machine that built the image last; with
 	// BuildSeconds, how long that took (0: not known, or it was there already)
 	BuildMachine     string `json:"build_machine,omitempty"`
@@ -879,7 +889,7 @@ type Project struct {
 	Created     int64  `json:"created"`
 }
 
-const projectCols = `id,name,repos,bootstrap,start_hook,env,default_model,network,allow,image,image_hash,build_status,build_log,created,permission,machine_labels,fallback_model,advisor,default_effort,default_agent_model,build_machine,build_machine_name,build_seconds,build_reason,docker`
+const projectCols = `id,name,repos,bootstrap,start_hook,env,default_model,network,allow,image,image_hash,build_status,build_log,created,permission,machine_labels,fallback_model,advisor,default_effort,default_agent_model,build_machine,build_machine_name,build_seconds,build_reason,docker,android,android_api,android_profile`
 
 // MarshalJSON writes the project with its effective Docker setting: "on" or "off", and
 // docker_default when it's the default (the apps show it without guessing).
@@ -917,7 +927,7 @@ func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
 	var p Project
 	var env, repos, allow, labels string
 	if err := sc.Scan(&p.ID, &p.Name, &repos, &p.Bootstrap, &p.StartHook, &env, &p.DefaultModel, &p.Network, &allow, &p.Image, &p.ImageHash, &p.BuildStatus, &p.BuildLog, &p.Created, &p.Permission, &labels, &p.FallbackModel, &p.Advisor, &p.DefaultEffort, &p.DefaultAgentModel,
-		&p.BuildMachine, &p.BuildMachineName, &p.BuildSeconds, &p.BuildReason, &p.Docker); err != nil {
+		&p.BuildMachine, &p.BuildMachineName, &p.BuildSeconds, &p.BuildReason, &p.Docker, &p.Android, &p.AndroidAPI, &p.AndroidProfile); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(labels), &p.MachineLabels)
@@ -958,9 +968,9 @@ func (s *Store) CreateProject(p *Project) error {
 	repos, _ := json.Marshal(nonNilRepos(p.Repos))
 	allow, _ := json.Marshal(nonNilStrings(p.Allow))
 	labels, _ := json.Marshal(nonNilStrings(p.MachineLabels))
-	_, err := s.db.Exec(`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.db.Exec(`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		p.ID, p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Created, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel,
-		p.BuildMachine, p.BuildMachineName, p.BuildSeconds, p.BuildReason, p.Docker)
+		p.BuildMachine, p.BuildMachineName, p.BuildSeconds, p.BuildReason, p.Docker, p.Android, p.AndroidAPI, p.AndroidProfile)
 	return err
 }
 
@@ -971,8 +981,8 @@ func (s *Store) UpdateProject(p *Project) error {
 	repos, _ := json.Marshal(nonNilRepos(p.Repos))
 	allow, _ := json.Marshal(nonNilStrings(p.Allow))
 	labels, _ := json.Marshal(nonNilStrings(p.MachineLabels))
-	_, err := s.db.Exec(`UPDATE projects SET name=?,repos=?,bootstrap=?,start_hook=?,env=?,default_model=?,network=?,allow=?,image=?,image_hash=?,build_status=?,build_log=?,permission=?,machine_labels=?,fallback_model=?,advisor=?,default_effort=?,default_agent_model=?,docker=? WHERE id=?`,
-		p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel, p.Docker, p.ID)
+	_, err := s.db.Exec(`UPDATE projects SET name=?,repos=?,bootstrap=?,start_hook=?,env=?,default_model=?,network=?,allow=?,image=?,image_hash=?,build_status=?,build_log=?,permission=?,machine_labels=?,fallback_model=?,advisor=?,default_effort=?,default_agent_model=?,docker=?,android=?,android_api=?,android_profile=? WHERE id=?`,
+		p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel, p.Docker, p.Android, p.AndroidAPI, p.AndroidProfile, p.ID)
 	return err
 }
 

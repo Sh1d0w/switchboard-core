@@ -230,17 +230,20 @@ func TestMachineResourceReport(t *testing.T) {
 			Reason: strings.Repeat("x", 2000)}
 	}
 	e.machineResourceReport(m, MachineResourceReport{Full: true, Resources: []Resource{
-		res(mine, KindDocker), res(theirs, KindDocker), res(mine, "android"),
+		res(mine, KindDocker), res(theirs, KindDocker), res(mine, KindAndroid), res(mine, "gpu"),
 		{ID: "forged/docker", Kind: KindDocker, ThreadID: mine.ID, State: ResRunning},
 	}})
 	l, err := e.MachineResources(m.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(l.Resources) != 1 || l.Resources[0].ThreadID != mine.ID || l.Resources[0].ProjectID != p.ID || len(l.Resources[0].Reason) > 510 || // (clipped: 500 and an ellipsis)
-
-		l.Resources[0].MachineID != m.ID || l.Totals.Running != 1 {
+	if len(l.Resources) != 2 || l.Totals.Running != 2 {
 		t.Fatalf("taken: %+v", l)
+	}
+	for _, r := range l.Resources {
+		if r.ThreadID != mine.ID || r.ProjectID != p.ID || len(r.Reason) > 510 || r.MachineID != m.ID { // (clipped: 500 and an ellipsis)
+			t.Fatalf("taken: %+v", r)
+		}
 	}
 	if rs, _ := e.ThreadResources(theirs.ID, false); len(rs) != 0 {
 		t.Fatal("took another machine's chat")
@@ -278,7 +281,7 @@ func TestMachinesCarryCapability(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(ms[0])
-	if !strings.Contains(string(b), `"capability":{"docker":{"tier":"vm"}}`) || !strings.Contains(string(b), `"resources":{"running":1`) {
+	if !strings.Contains(string(b), `"capability":{"docker":{"tier":"vm"},"android":{`) || !strings.Contains(string(b), `"resources":{"running":1`) {
 		t.Fatalf("%s", b)
 	}
 }
@@ -318,6 +321,11 @@ func TestDockerSwitchedOff(t *testing.T) {
 	}
 	if v, _ := e.dockerChats.Load(th.ID); v != false {
 		t.Fatal("not recorded")
+	}
+	// its agent is told once (its detach stopped the VM, before the stop-all)
+	ms, _ := e.st.TakeMail(th.ID, 10, true)
+	if len(ms) != 1 || !strings.Contains(ms[0].Body, "Docker for agents was turned off") {
+		t.Fatalf("the agent was told %+v", ms)
 	}
 }
 

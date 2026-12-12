@@ -59,6 +59,7 @@ There are three kinds of chat. The **main chat** (kind `orchestrator`, no parent
 | `advise` | no | when the project has an advisor | when the project has an advisor |
 | `skill`, `skill_save`, `skill_import`, `skill_delete` | yes | yes | yes |
 | `wait_for`, `design_kit`, `record`, `motion`, `video`, `graphic` | no (no shell) | yes | yes |
+| `device_start`, `device_status`, `device_stop` | no (no shell) | when the project's Android devices are on | the same |
 | `review_reply` | listed (no branch: never reviewed) | yes | yes |
 | `project_bootstrap` | yes | yes | yes |
 | `project_bootstrap_save` | yes (not in a chat an automation started) | yes (not in a chat an automation started) | yes (not in a chat an automation started, nor an agent of one) |
@@ -174,6 +175,7 @@ Record a video of a flow in the app: a drawer opening and closing, steps through
 | `show_pointer` | boolean | no | Draw the pointer in the video (default true). |
 | `window_manager` | boolean | no | Run the window manager (default true); false for an app that manages its own windows. |
 | `pace` | boolean | no | Pace the video for viewing (default true): the state after each step stays on screen at least 0.7 s (1.5 s before the next window and at the end), the empty screen between two windows is cut. `false` keeps real time (to show how fast something is): nothing held or cut, no Qt Test delays, and `browser.ts` pauses as it did before pacing (0.35 s an action, 45 ms a letter, no pause for a new page). |
+| `device` | boolean | no | Record the chat's Android device's screen instead (after `device_start`): `adb shell screenrecord` (H.264, 4 Mbit/s, the device's size) runs on the device while the command drives it through adb and ends; screenrecord stops by itself at 180 s, so a longer flow is recorded in parts of 170 s, joined without encoding again; the files are pulled, removed from the device, and paced, checked and shown like a screen recording (its last frame in the device's pixels, for `adb shell input`). The same limits as a screen recording: at most 200 s and 45 MB (it stops there, keeping what it has). `size`, `fps`, `show_pointer` and `window_manager` don't apply. It waits up to 8 s for the device (a fresh adb server shows it offline for a moment); without a running device it answers so, with how to start one. |
 
 The command runs with `DISPLAY`, `SB_RECORDING=1`, `SB_RECORD_SIZE`, and `QT_QPA_PLATFORM=xcb`, `GDK_BACKEND=x11`, `SDL_VIDEODRIVER=x11` (so toolkits that prefer Wayland or offscreen draw on the screen), and `QTEST_MOUSEEVENT_DELAY=300`, `QTEST_KEYEVENT_DELAY=40` in a paced recording, unless the environment or the command sets any Qt Test delay (Qt Test then waits 300 ms before each mouse event of a QML `TestCase`, so a click's result shows before the next, and 40 ms before each key event sent to a widget, ~12 letters a second; Qt 6 doesn't wait for events sent to a window such as a `QQuickView`, so a test like that pauses itself while `SB_RECORDING` is set). A window manager (matchbox, when the image has it) gives each app window the whole screen and the keyboard focus: without one a Qt app takes no keys. `browser.ts` opens Chromium in kiosk mode on the screen when recording (headless otherwise), moves the real pointer to each target in glides, shows a ring at each click, pauses 0.7 s after each action (`slowMo`) and 1.5 s after opening a page, types 90 ms a letter (`typeDelay`; with `pace: false`, which sets `SB_RECORD_PACE=0`: 0.35 s, no longer pause for a page, 45 ms a letter), and holds the last state a moment before closing; `open(url, { zoom })` magnifies the page, laid out at the screen's width ÷ zoom (on a 1080×1920 screen, `zoom: 2.77` is the page's 390 px phone layout filling the screen, sharp; `scale` only sharpens screenshots); it has `goto`, `click`, `dblclick`, `hover`, `type`, `press`, `scroll`, `drag`, `select`, `waitFor`, `visible`, `text`, `eval`, `wait`, `screenshot`, and `errors` (the page's exceptions and console errors).
 
@@ -182,6 +184,30 @@ The command runs with `DISPLAY`, `SB_RECORDING=1`, `SB_RECORD_SIZE`, and `QT_QPA
 **Pacing** (default; `pace: false` turns it off). A flow a script or a test drives runs faster than anyone can follow: each click's result is replaced within milliseconds, and between two tests the window closes, so the empty screen flashes before the next opens. The paced video, in the same single encode: changes closer than 0.25 s are one step and play at their own speed; the state each step settles into stays on screen at least 0.7 s before the next step, and 1.5 s before the screen changes over to the next window (topped up, never added to: a script that already waits gets nothing more); a stretch of empty screen (less than 0.035 % of the pixels drawn, on the empty screen's own shade: a sparse page of the app on another background stays) of up to 2 s is cut out, and a longer one is cut to 1 s (a blank screen that lasts may be the bug); the last state is held 1.5 s. The holds add at most 90 s. Nothing is paced when every frame is empty (the check says so). The answer says what pacing did (`Paced for viewing (the state after each step held at least 0.7 s, 1.5 s before the next window and at the end, 6 empty stretches between windows cut; 14.5 s in real time). Pass pace: false for real time.`) and the sheet's times are the paced video's. Pacing only holds what the flow shows: steps with no pause between them are one change, so `browser.ts` and the Qt Test delays above pause after each action while recording. Measured on a recording of six Qt tests (14.5 s, 1280×960, 25 fps): 21.7 s paced, the 6 flashes of empty screen between the tests gone; on a ten-step `browser.ts` flow in the chat image, every state stays 0.72–0.92 s, the last 1.7 s. Measured with 40 animated boxes in Chromium: ffmpeg used 14 % of a core, 25 fps with no frame dropped.
 
 <!-- source: internal/core/tools.go:86-97, runner/record.ts, runner/browser.ts, internal/core/skills/record-flows.md -->
+
+### `switchboard_device_start`, `switchboard_device_status`, `switchboard_device_stop`
+
+The chat's own Android emulator ([Android devices for agents](../how-to/android-devices.md)). Offered only in a project with **Android devices** on, to chats with a shell. The system skill `android-device` has the recipes (adb, install and instrumentation tests, logcat, input, the UI's tree, screenshots and screen recordings, `adb reverse`); the tools' descriptions name it.
+
+| Tool | Parameter | Type | Description |
+|---|---|---|---|
+| `device_start` | `api` | integer | The Android API level (the project's by default; offered: 34, 35, 36). |
+| | `profile` | string | `phone` (720×1600), `phone_hd` (1080×2400) or `tablet` (1200×1920); the project's by default. |
+| | `fresh` | boolean | Start from a clean device: its apps and data go. |
+| `device_status` | none | | |
+| `device_stop` | `wipe` | boolean | Also free its disk (its apps and data). |
+
+**Stop it when done.** A device holds up to 8 GB of the machine's memory. `device_stop`'s description, `device_start`'s (and its answer, in one line) and the skill ask the agent to stop it as soon as it's done testing and before it reports, hands over or finishes. Then, so a forgotten device costs little:
+
+- at the end of a turn with the device still running, the next turn gets one note, once per start of the device (never each turn): `[Switchboard] Your Android device is still running (3.4 GB): stop it with switchboard_device_stop if you're done testing.` (dropped if the device stops before the note is read);
+- while the chat isn't working (no turn under way), a device without adb use stops after 5 minutes (counted from the later of its last adb use and the turn's end; Settings → Docker & devices, `android_idle_quiet_min`, 0 to turn it off); during a turn, after 20 minutes without adb use;
+- the chat's own end stops it at once: the user's Stop, done, archived, deleted.
+
+A stopped device is ordinary: the next `device_start` brings it back with its apps and data (about 20 seconds).
+
+**Returns.** `device_start` waits until the device has booted (about 20 seconds; up to 4 minutes) and answers `Android 15 (API 35) Phone 720x1600 is running as emulator-5554: use adb from your shell …`, with what stops it. A first use on a machine that hasn't set the version up yet answers `still preparing: … call switchboard_device_start again in a few minutes` while the download goes on. It is refused, with why, when the project's switch is off, the Android SDK licence isn't accepted in Settings, the machine can't run devices (no KVM, missing packages), or the machine's **Android devices at once** is reached (with the chats holding them). `device_status` gives the state, the stop rule, and the versions ready on this machine. Another version or shape than the running device's is refused (stop it first); a stopped device started with another version or shape (or after its system image's pin moved) starts fresh, and the answer says its apps and data went.
+
+<!-- source: internal/core/devices.go (deviceTools, deviceTool, RunDeviceRequest), internal/core/skills/android-device.md -->
 
 ### `switchboard_motion`
 

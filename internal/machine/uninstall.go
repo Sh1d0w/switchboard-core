@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/hostsvc"
 	"github.com/Sh1d0w/switchboard-core/internal/osutil"
@@ -98,6 +99,13 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 			}
 		}
 		note("removed %d chat container(s)", n)
+	}
+
+	// its Android devices' units (devices.go: their files go with the data folder below)
+	if ownData {
+		if n := chatdev.StopUnitsOf(dctx, filepath.Join(dataDir, "android")); n > 0 {
+			note("stopped %d Android device unit(s)", n)
+		}
 	}
 
 	// 2. the images it pulled or built

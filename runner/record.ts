@@ -485,7 +485,7 @@ const shade = (avg: number) => (avg < 30 ? "black" : avg > 225 ? "white" : "grey
 
 // ---- recording ----
 
-type Args = { command?: unknown; name?: unknown; size?: unknown; fps?: unknown; timeout_seconds?: unknown; show_pointer?: unknown; window_manager?: unknown; pace?: unknown };
+type Args = { command?: unknown; name?: unknown; size?: unknown; fps?: unknown; timeout_seconds?: unknown; show_pointer?: unknown; window_manager?: unknown; pace?: unknown; device?: unknown };
 // (show_pointer false: leave the pointer out of the video; pace false: real time, nothing held or cut)
 
 // Qt Test's delays for simulated events while recording, ms, unless the environment or the
@@ -578,6 +578,7 @@ export async function record(a: Args, isMail: () => Promise<boolean> = async () 
   if (!command)
     return { text: "command is required: the shell command that starts the app on the recorded screen and drives it (for a web app, a script using /sb/runner/browser.ts). It runs with DISPLAY set; the recording ends when it ends.", isError: true };
   if (busy) return { text: "a recording is already running in this chat: wait for it to finish", isError: true };
+  if (a.device === true || a.device === "true") return await recordDevice(a, command, isMail);
   const m = /^(\d{3,4})x(\d{3,4})$/.exec(String(a.size ?? "1280x800").trim());
   if (!m) return { text: `size must be WIDTHxHEIGHT, e.g. 1280x800 (got ${a.size})`, isError: true };
   const w = Math.min(2560, Math.max(320, Number(m[1]))) & ~1;
@@ -694,36 +695,7 @@ export async function record(a: Args, isMail: () => Promise<boolean> = async () 
     const tail = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").slice(-25).join("\n") : "";
     if (!fs.existsSync(raw) || fs.statSync(raw).size === 0)
       return { text: `Nothing was recorded. ${why || `The command ended (exit ${code}) after ${secs} s.`}${tail ? `\nIts output (${log}):\n${tail}` : ""}`, isError: true };
-    // the finished MP4: trimmed to the app, paced (unless real time was asked for), encoded once
-    const frames = await activity(raw, fps);
-    const enc = encodeFlow(raw, out, frames, fps, a.pace !== false);
-    if (!enc.ok) return { text: `couldn't encode the MP4: ${enc.err}`, isError: true };
-    fs.rmSync(raw, { force: true });
-    // the last frame at full size: where things are on screen (coordinates for xdotool), the end state
-    const lastPng = path.join(dir, `${name}.last.png`);
-    const lastOk = run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-sseof", "-0.2", "-i", out, "-frames:v", "1", "-update", "1", lastPng]).code === 0;
-    // (this pass's frames, trimmed and paced: the look doesn't decode the video again)
-    const look = await lookAt(out, path.join(dir, ".look"), enc.frames.length ? enc.frames : undefined);
-    if (look.ok && look.image) seen.add(sha(out)); // (shown, and fine: attach sends it at once)
-    const failed = code !== 0 && code !== null;
-    const lines = [
-      `Recorded ${out} (${look.facts}; the command ran ${secs} s${failed ? `, exit ${code}` : ""}).` +
-        (lastOk ? ` Its last frame at full size (${w}×${h}, the screen's own coordinates): ${lastPng}.` : ""),
-      ...(enc.plan ? [paceNote(enc.plan)] : []),
-      ...(why ? [`Recording ${why}.`] : []),
-      ...(failed ? [`Your command failed (exit ${code}): the video may show the failure, not the flow. Its output (${log}):\n${tail}`] : []),
-      ...(!failed && /Page errors \(/.test(tail) ? [`The page logged errors while recording (${log}):\n${tail.slice(tail.indexOf("Page errors ("))}`] : []),
-      ...look.problems.map((p) => `Problem: ${p}.`),
-      ...look.notes,
-    ];
-    if (look.image)
-      lines.push(
-        "The picture below is a sheet of frames from this video (its time in each corner): the start, each change and the end. " +
-          "Look at every frame: does it show the whole flow the user asked about, start to end, each step readable, with nothing broken " +
-          "(a blank or error page, cut-off or overlapping layout, the wrong state, a stuck spinner)? If not, fix the script or the app and record again. " +
-          "If it does, attach the video (switchboard_attach) with a caption of the steps it shows.",
-      );
-    return { text: lines.join("\n"), isError: !look.ok || failed, image: look.image };
+    return await finish({ raw, out, dir, name, fps, paced: a.pace !== false, code, secs, why, tail, log, w, h, coords: "the screen's own coordinates" });
   } catch (e: any) {
     return { text: `record failed: ${e?.message ?? e}`, isError: true };
   } finally {
@@ -732,6 +704,173 @@ export async function record(a: Args, isMail: () => Promise<boolean> = async () 
     for (const p of [job, ff, wm, xvfb]) if (p?.pid) live.delete(p.pid);
     busy = false;
   }
+}
+
+// ---- the Android device's screen ----
+
+// screenrecord stops by itself at 180 s: longer flows are recorded in parts (tests set it shorter)
+const DEVICE_PART_SECONDS = Math.min(170, Math.max(2, Number(process.env.SB_RECORD_DEVICE_PART_S) || 170));
+const DEVICE_BITRATE = 4_000_000;
+
+// recordDevice records the chat's Android device (switchboard_device_start) while the command
+// drives it (adb shell input, an instrumentation test…): `adb shell screenrecord` on the
+// device, pulled when the command ends, then the same MP4, pacing and look as a screen's.
+async function recordDevice(a: Args, command: string, isMail: () => Promise<boolean>): Promise<Result> {
+  // (a fresh adb server shows the device offline, or not at all, for a moment)
+  let st = run("adb", ["get-state"], 15_000);
+  for (let i = 0; i < 16 && (st.code !== 0 || st.out.trim() !== "device"); i++) {
+    await sleep(500);
+    st = run("adb", ["get-state"], 15_000);
+  }
+  if (st.code !== 0 || st.out.trim() !== "device")
+    return { text: `your Android device isn't running (adb get-state: ${(st.out + st.err).trim() || st.code}). Start it with switchboard_device_start, then record.`, isError: true };
+  const timeout = Math.min(MAX_SECONDS, Math.max(5, Math.round(Number(a.timeout_seconds ?? 120)) || 120));
+  const name = (String(a.name ?? "").trim().replace(/\.(mp4|mkv|webm)$/i, "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || `device-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}`).slice(0, 60);
+  const dir = path.join(WORK(), ".scratch", "recordings");
+  fs.mkdirSync(dir, { recursive: true });
+  const raw = path.join(dir, `.${name}.raw.mp4`);
+  const out = path.join(dir, `${name}.mp4`);
+  const log = path.join(dir, `${name}.log`);
+  const stem = `/sdcard/sb-record-${process.pid}-${Date.now()}`;
+  const parts: string[] = []; // (the device's files: screenrecord stops at 180 s, so a longer flow is recorded in parts and joined)
+  const local: string[] = [];
+  busy = true;
+  let rec: ChildProcess | null = null;
+  let job: ChildProcess | null = null;
+  let recErr = "";
+  const startPart = async (): Promise<string> => {
+    const f = `${stem}-${parts.length}.mp4`;
+    parts.push(f);
+    recErr = "";
+    const p = track(spawn("adb", ["shell", "screenrecord", "--bit-rate", String(DEVICE_BITRATE), "--time-limit", String(DEVICE_PART_SECONDS), f], { stdio: ["ignore", "ignore", "pipe"], detached: true }));
+    p.stderr!.on("data", (d) => (recErr = (recErr + d).slice(-2000)));
+    rec = p;
+    // (it records once the device's encoder is up: the file appears)
+    const up = await until(() => exited(p) || run("adb", ["shell", "ls", f], 5000).code === 0, 6000);
+    if (!up || exited(p)) return recErr.trim() || (exited(p) ? `screenrecord stopped (${p.exitCode ?? p.signalCode})` : "screenrecord wrote nothing in 6 s");
+    return "";
+  };
+  const remoteSize = () => {
+    const r = run("adb", ["shell", "stat", "-c", "%s", parts[parts.length - 1]], 5000);
+    return r.code === 0 ? Number(r.out.trim()) || 0 : 0;
+  };
+  try {
+    const err = await startPart();
+    if (err) return { text: `the device's screen couldn't be recorded: ${err}`, isError: true };
+    await sleep(300);
+    const logFd = fs.openSync(log, "w");
+    const started = Date.now();
+    job = track(spawn("bash", ["-c", command], { cwd: WORK(), stdio: ["ignore", logFd, logFd], detached: true, env: { ...process.env, SB_RECORDING: "1", ...(a.pace === false ? { SB_RECORD_PACE: "0" } : {}) } }));
+    fs.closeSync(logFd);
+    let why = "";
+    let done_ = 0; // (bytes of the finished parts)
+    const done = new Promise<void>((r) => job!.once("exit", () => r()));
+    const deadline = started + timeout * 1000;
+    let tick = 0;
+    while (!exited(job)) {
+      await Promise.race([done, sleep(500)]);
+      if (exited(job)) break;
+      tick++;
+      if (Date.now() > deadline) {
+        why = `stopped after ${timeout} s (timeout_seconds): the command was still running`;
+        break;
+      }
+      if (tick % 10 === 0 && (await isMail().catch(() => false))) {
+        why = "stopped: a message arrived for you (it's below). The recording so far is kept";
+        break;
+      }
+      if (tick % 6 === 0 && done_ + remoteSize() > MAX_BYTES) {
+        why = "stopped: the recording reached 45 MB. Record a shorter flow";
+        break;
+      }
+      if (exited(rec!)) {
+        // a part ended at screenrecord's limit: the next one goes on
+        done_ += remoteSize();
+        const e = await startPart();
+        if (e) {
+          parts.pop();
+          why = `the device stopped recording: ${e}`;
+          break;
+        }
+      }
+    }
+    const code = job.exitCode;
+    const secs = ((Date.now() - started) / 1000).toFixed(1);
+    stopProc(job);
+    await sleep(700); // (the last state stays a moment)
+    // SIGINT: screenrecord finishes its file (an MP4 needs its index)
+    run("adb", ["shell", "pkill", "-INT", "screenrecord"], 10_000);
+    if (!(await until(() => exited(rec!), 10_000))) stopProc(rec!, "SIGKILL");
+    stopProc(job, "SIGKILL");
+    let pullErr = "";
+    for (const [i, f] of parts.entries()) {
+      const l = path.join(dir, `.${name}.part${i}.mp4`);
+      const r = run("adb", ["pull", f, l], 60_000);
+      if (r.code === 0 && fs.existsSync(l) && fs.statSync(l).size > 0) local.push(l);
+      else pullErr = (r.err || r.out).trim() || "no file";
+    }
+    const tail = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").slice(-25).join("\n") : "";
+    if (!local.length)
+      return { text: `Nothing was recorded on the device (${pullErr || "no file"}). ${why || `The command ended (exit ${code}) after ${secs} s.`}${tail ? `\nIts output (${log}):\n${tail}` : ""}`, isError: true };
+    if (local.length === 1) fs.renameSync(local[0], raw);
+    else {
+      // joined without encoding again (the same encoder and size each time)
+      const list = path.join(dir, `.${name}.parts.txt`);
+      fs.writeFileSync(list, local.map((l) => `file '${l.replace(/'/g, "'\\''")}'`).join("\n") + "\n");
+      const j = run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", raw], 120_000);
+      fs.rmSync(list, { force: true });
+      if (j.code !== 0) return { text: `couldn't join the device's recording parts: ${j.err.trim()}`, isError: true };
+    }
+    const p = probe(raw);
+    if (!p) return { text: `the device's recording can't be read (${raw})`, isError: true };
+    return await finish({ raw, out, dir, name, fps: 25, paced: a.pace !== false, code, secs, why, tail, log, w: p.width, h: p.height, coords: "the device's own pixels, for adb shell input" });
+  } catch (e: any) {
+    return { text: `record failed: ${e?.message ?? e}`, isError: true };
+  } finally {
+    for (const p of [job, rec] as (ChildProcess | null)[]) if (p) stopProc(p, "SIGKILL");
+    for (const p of [job, rec] as (ChildProcess | null)[]) if (p?.pid) live.delete(p.pid);
+    if (parts.length) run("adb", ["shell", "rm", "-f", ...parts], 10_000);
+    for (const l of local) fs.rmSync(l, { force: true });
+    busy = false;
+  }
+}
+
+type Finish = { raw: string; out: string; dir: string; name: string; fps: number; paced: boolean; code: number | null; secs: string; why: string; tail: string; log: string; w: number; h: number; coords: string };
+
+// finish makes the MP4 of a raw recording (the screen's or the device's), looks at it and words
+// the answer.
+async function finish(f: Finish): Promise<Result> {
+  const { raw, out, dir, name, fps, code, secs, why, tail, log, w, h } = f;
+  // the finished MP4: trimmed to the app, paced (unless real time was asked for), encoded once
+  const frames = await activity(raw, fps);
+  const enc = encodeFlow(raw, out, frames, fps, f.paced);
+  if (!enc.ok) return { text: `couldn't encode the MP4: ${enc.err}`, isError: true };
+  fs.rmSync(raw, { force: true });
+  // the last frame at full size: where things are on screen (coordinates for xdotool), the end state
+  const lastPng = path.join(dir, `${name}.last.png`);
+  const lastOk = run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-sseof", "-0.2", "-i", out, "-frames:v", "1", "-update", "1", lastPng]).code === 0;
+  // (this pass's frames, trimmed and paced: the look doesn't decode the video again)
+  const look = await lookAt(out, path.join(dir, ".look"), enc.frames.length ? enc.frames : undefined);
+  if (look.ok && look.image) seen.add(sha(out)); // (shown, and fine: attach sends it at once)
+  const failed = code !== 0 && code !== null;
+  const lines = [
+    `Recorded ${out} (${look.facts}; the command ran ${secs} s${failed ? `, exit ${code}` : ""}).` +
+      (lastOk ? ` Its last frame at full size (${w}×${h}, ${f.coords}): ${lastPng}.` : ""),
+    ...(enc.plan ? [paceNote(enc.plan)] : []),
+    ...(why ? [`Recording ${why}.`] : []),
+    ...(failed ? [`Your command failed (exit ${code}): the video may show the failure, not the flow. Its output (${log}):\n${tail}`] : []),
+    ...(!failed && /Page errors \(/.test(tail) ? [`The page logged errors while recording (${log}):\n${tail.slice(tail.indexOf("Page errors ("))}`] : []),
+    ...look.problems.map((p) => `Problem: ${p}.`),
+    ...look.notes,
+  ];
+  if (look.image)
+    lines.push(
+      "The picture below is a sheet of frames from this video (its time in each corner): the start, each change and the end. " +
+        "Look at every frame: does it show the whole flow the user asked about, start to end, each step readable, with nothing broken " +
+        "(a blank or error page, cut-off or overlapping layout, the wrong state, a stuck spinner)? If not, fix the script or the app and record again. " +
+        "If it does, attach the video (switchboard_attach) with a caption of the steps it shows.",
+    );
+  return { text: lines.join("\n"), isError: !look.ok || failed, image: look.image };
 }
 
 // ---- the look before attach ----

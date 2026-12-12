@@ -380,3 +380,129 @@ func mustAbs(t *testing.T, p string) string {
 	}
 	return a
 }
+
+// record with device: true (record.ts recordDevice), against a stand-in adb: screenrecord runs
+// on the "device" while the command drives it, stops with SIGINT when the command ends, is
+// pulled, removed from the device and finished like a screen recording (paced, a sheet, the last
+// frame in the device's pixels). With no device running it says how to start one.
+func TestRecordDevice(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed (it is in the chat image)", tool)
+		}
+	}
+	work, bin, dev := t.TempDir(), t.TempDir(), t.TempDir()
+	// the stand-in: the device's files are in $DEV; screenrecord draws a moving picture until SIGINT
+	adb := `#!/bin/bash
+DEV=` + dev + `
+[ -f "$DEV/state" ] || { echo "error: no devices/emulators found" >&2; exit 1; }
+case "$1" in
+get-state) # (offline for the first calls when asked: a fresh adb server)
+  n=$(cat "$DEV/offline" 2>/dev/null || echo 0)
+  if [ "$n" -gt 0 ]; then echo $((n-1)) > "$DEV/offline"; echo "error: device offline" >&2; exit 1; fi
+  cat "$DEV/state" ;;
+pull) cp "$DEV/files/$(basename "$2")" "$3" ;;
+shell)
+  shift
+  case "$1" in
+  screenrecord)
+    out="$DEV/files/$(basename "$6")"; echo "$*" >> "$DEV/args"
+    ffmpeg -loglevel error -re -f lavfi -i "testsrc2=s=360x640:r=25" -t "$5" -c:v libx264 -pix_fmt yuv420p "$out" & f=$!
+    echo $f > "$DEV/rec.pid"; trap 'kill -INT $f; wait $f; exit 0' INT TERM; wait $f ;;
+  ls) [ -f "$DEV/files/$(basename "$2")" ] ;;
+  stat) s=$(stat -c %s "$DEV/files/$(basename "${@: -1}")" 2>/dev/null) && echo "$s" ;;
+  pkill) p=$(cat "$DEV/rec.pid"); kill -INT "$p" 2>/dev/null; while kill -0 "$p" 2>/dev/null; do sleep 0.1; done ;;
+  rm) shift 2; for f in "$@"; do rm -f "$DEV/files/$(basename "$f")"; done ;;
+  input) echo "$*" >> "$DEV/inputs" ;;
+  esac ;;
+esac
+`
+	os.MkdirAll(filepath.Join(dev, "files"), 0o755)
+	if err := os.WriteFile(filepath.Join(bin, "adb"), []byte(adb), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+import { record } from "./record.ts";
+import fs from "node:fs";
+const out = {};
+fs.writeFileSync("` + dev + `/offline", "3");
+const r = await record({ device: true, command: "sleep 1.5; adb shell input tap 100 200; sleep 1.5", name: "device-flow", timeout_seconds: 30 });
+out.rec = { text: r.text, isError: r.isError, image: !!r.image };
+out.left = fs.readdirSync("` + dev + `/files");
+// past screenrecord's limit (3 s here): parts, joined
+process.env.SB_RECORD_DEVICE_PART_S = "3";
+const { record: record2 } = await import("./record.ts?parts");
+const long = await record2({ device: true, command: "sleep 7.5", name: "device-long", timeout_seconds: 30, pace: false });
+out.long = { text: long.text, isError: long.isError };
+out.leftLong = fs.readdirSync("` + dev + `/files");
+fs.rmSync("` + dev + `/state");
+const none = await record({ device: true, command: "true" });
+out.none = { text: none.text, isError: none.isError };
+console.log(JSON.stringify(out));
+`
+	os.WriteFile(filepath.Join(dev, "state"), []byte("device\n"), 0o644)
+	cmd := exec.Command(node, "--input-type=module", "-e", script)
+	cmd.Dir = "."
+	cmd.Env = append(os.Environ(), "SB_WORK_DIR="+work, "HOME="+work, "PATH="+bin+":"+os.Getenv("PATH"))
+	b, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, b)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	var out struct {
+		Rec struct {
+			Text           string
+			IsError, Image bool
+		}
+		Left []string
+		Long struct {
+			Text    string
+			IsError bool
+		}
+		LeftLong []string
+		None     struct {
+			Text    string
+			IsError bool
+		}
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &out); err != nil {
+		t.Fatalf("output: %v\n%s", err, b)
+	}
+	t.Logf("device: %s", out.Rec.Text)
+	if out.Rec.IsError || !out.Rec.Image || !strings.Contains(out.Rec.Text, "device-flow.mp4") || !strings.Contains(out.Rec.Text, "the device's own pixels") ||
+		!strings.Contains(out.Rec.Text, "360×640") {
+		t.Errorf("device recording: %+v", out.Rec)
+	}
+	if _, err := os.Stat(filepath.Join(work, ".scratch", "recordings", "device-flow.mp4")); err != nil {
+		t.Errorf("no MP4: %v", err)
+	}
+	if args, _ := os.ReadFile(filepath.Join(dev, "args")); !strings.Contains(string(args), "--bit-rate 4000000") {
+		t.Errorf("screenrecord's arguments: %q", args)
+	}
+	if in, _ := os.ReadFile(filepath.Join(dev, "inputs")); !strings.Contains(string(in), "tap 100 200") {
+		t.Errorf("the command didn't drive the device: %q", in)
+	}
+	if len(out.Left) != 0 {
+		t.Errorf("left on the device: %v", out.Left)
+	}
+	// three parts (3 + 3 + the rest), joined: about the command's 7.5 s
+	var secs float64
+	if i := strings.Index(out.Long.Text, ".mp4 ("); i < 0 || out.Long.IsError {
+		t.Errorf("long recording: %+v", out.Long)
+	} else if fmt.Sscanf(out.Long.Text[i+6:], "%f s", &secs); secs < 6.5 {
+		t.Errorf("the joined video is %.1f s: a part is missing (%s)", secs, out.Long.Text)
+	}
+	if args, _ := os.ReadFile(filepath.Join(dev, "args")); strings.Count(string(args), "screenrecord") < 4 {
+		t.Errorf("no parts: %q", args)
+	}
+	if len(out.LeftLong) != 0 {
+		t.Errorf("parts left on the device: %v", out.LeftLong)
+	}
+	if !out.None.IsError || !strings.Contains(out.None.Text, "switchboard_device_start") {
+		t.Errorf("no device: %+v", out.None)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"log"
 	"net"
@@ -289,6 +290,13 @@ func (e *Engine) runtimeOn(threadID, machine string) (*threadRT, error) {
 			}
 		}
 	}
+	if t, err := e.st.Thread(threadID); err == nil && e.devs != nil && !leanChat(t) && !isConsult(t) { // Android devices (devices.go)
+		if p, err := e.st.Project(t.ProjectID); err == nil && androidOn(p) {
+			if err := e.devs.Attach(threadID, p.ID, dir, chatdev.Owner(owner)); err != nil {
+				log.Printf("chat %s: adb.sock: %v", threadID, err)
+			}
+		}
+	}
 	e.rts[threadID] = rt
 	e.goBG(e.machinesChanged) // its machine's load
 	return rt, nil
@@ -501,6 +509,9 @@ func (e *Engine) startChat(threadID string, warm bool) {
 				if e.vms != nil { // (its Docker's disk stays with the work it was for)
 					_ = e.vms.Forget(ctx, t.ID)
 				}
+				if e.devs != nil { // (and its Android device's)
+					_ = e.devs.Forget(ctx, t.ID)
+				}
 				td := e.threadDir(t.ID)
 				_ = RemoveTree(filepath.Join(td, "work"), e.images.BaseTag())
 				_ = RemoveTree(filepath.Join(td, "home"), e.images.BaseTag())
@@ -605,6 +616,9 @@ type ChatSpec struct {
 	// Docker: its agents may run Docker (Docker for agents, internal/chatvm): the machine
 	// serves docker.sock and mounts the Docker command (an older control plane sends none)
 	Docker bool `json:"docker,omitempty"`
+	// Android: its agents may start an Android device (internal/chatdev): the machine serves
+	// adb.sock and mounts adb at /sb/android
+	Android bool `json:"android,omitempty"`
 	// Lean: a project's orchestrator: no repositories, no checkout (leanChat)
 	Lean bool `json:"lean,omitempty"`
 	// Only: the chat sees just Repos (an automation's choice), and only their upstream copies
@@ -630,6 +644,8 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 	}
 	docker := dockerOn(p) && !leanChat(t) && !isConsult(t) // (the machine checks what it can run)
 	e.dockerChats.Store(t.ID, docker)                      // (before its config: the preamble says so)
+	android := androidOn(p) && !leanChat(t) && !isConsult(t)
+	e.androidChats.Store(t.ID, android)
 	files, err := e.agentFiles(p, t)
 	if err != nil {
 		return nil, err
@@ -642,6 +658,7 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 		spec.Image.Bootstrap, spec.Lean = "", true
 	}
 	spec.Docker = docker
+	spec.Android = android
 	secs, _ := e.st.Secrets(p.ID)
 	if !lean { // (first: the project's own variables override them)
 		spec.Env = append(spec.Env, cacheEnv()...)
@@ -716,6 +733,7 @@ type ChatPaths struct {
 	Cache                                                                    string // the project's package caches (caches.go; "": none)
 	Owner                                                                    Owner  // who the chat runs as (projectOwner: chatuser.go; unset: this process's user)
 	Docker                                                                   string // the Docker command's folder (chatvm's pub, mounted at /sb/docker; "": Docker is off)
+	Android                                                                  string // adb's folder (chatdev's pub, mounted at /sb/android; "": Android devices are off)
 }
 
 // owner is who the chat runs as: Owner, or this process's user when it isn't set (a zero
@@ -783,6 +801,9 @@ func containerArgs(spec *ChatSpec, paths ChatPaths, host, image string, uid, gid
 	if paths.Docker != "" { // Docker for agents: the command, and the chat's Docker at /sb/sock/docker.sock (internal/chatvm)
 		args = append(args, "-v", paths.Docker+":/sb/docker:ro", "-e", "DOCKER_HOST=unix:///sb/sock/docker.sock",
 			"-e", "DOCKER_CONFIG=/home/sb/.docker") // (the chat's own: its logins stay with it; the shim sets the VM's settings in it)
+	}
+	if paths.Android != "" { // Android devices: adb (the runner relays 127.0.0.1:5555 to /sb/sock/adb.sock: internal/chatdev)
+		args = append(args, "-v", paths.Android+":/sb/android:ro")
 	}
 	if paths.Skills != "" { // (the folder, not each skill: a skill added later shows up in running chats)
 		if err := os.MkdirAll(paths.Skills, 0o755); err == nil {
@@ -1155,6 +1176,9 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 	if e.vms != nil && dockerOn(p) && !spec.Lean {
 		paths.Docker = e.vms.PubDir()
 	}
+	if e.devs != nil && spec.Android {
+		paths.Android = e.devs.PubDir()
+	}
 	if paths.Identity, err = HostIdentity(e.cfg.DataDir); err != nil {
 		return err
 	}
@@ -1250,6 +1274,11 @@ func (e *Engine) StopContainer(threadID string) {
 		if e.vms != nil { // its Docker stops with it, its disk kept (resources.go)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			e.vms.Detach(ctx, threadID, chatvm.ByChat)
+			cancel()
+		}
+		if e.devs != nil { // its Android device too (devices.go)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			e.devs.Detach(ctx, threadID, chatdev.ByChat)
 			cancel()
 		}
 	}
@@ -1732,7 +1761,8 @@ func (e *Engine) Stop(threadID string, tree bool) error {
 	} else {
 		e.setStatus(t, "stopped")
 	}
-	e.dropTimers(t.ID) // (after "stopped": a set_timer still in flight is refused. A stop by the user takes what the chat waited for; an idle pause keeps them)
+	e.dropTimers(t.ID)         // (after "stopped": a set_timer still in flight is refused. A stop by the user takes what the chat waited for; an idle pause keeps them)
+	e.stopDeviceWithChat(t.ID) // (its Android device stops at once, its disk kept: devicequiet.go)
 	if tree {
 		kids, _ := e.st.Children(t.ID)
 		for _, k := range kids {

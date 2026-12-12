@@ -94,7 +94,8 @@ var allTools = []ToolDef{
 			"timeout_seconds": map[string]any{"type": "integer", "description": "Stop recording after this long even if the command still runs (default 120, at most 200)"},
 			"show_pointer":    map[string]any{"type": "boolean", "description": "Draw the pointer in the video (default true)"},
 			"window_manager":  map[string]any{"type": "boolean", "description": "Run a window manager on the screen (default true: each window fills the screen and has the keyboard focus); false for an app that manages its own windows"},
-			"pace":            map[string]any{"type": "boolean", "description": "Pace the video for viewing (default true: the state after each step stays on screen at least 0.7 s, 1.5 s before the next window and at the end; changes play at their own speed; the empty screen between two windows is cut); false for real time, e.g. to show how fast something is"}}, "command")},
+			"pace":            map[string]any{"type": "boolean", "description": "Pace the video for viewing (default true: the state after each step stays on screen at least 0.7 s, 1.5 s before the next window and at the end; changes play at their own speed; the empty screen between two windows is cut); false for real time, e.g. to show how fast something is"},
+			"device":          map[string]any{"type": "boolean", "description": "Record your Android device's screen instead (switchboard_device_start first): command drives it through adb (adb shell input, an instrumentation test) and ends; size, fps, show_pointer and window_manager don't apply"}}, "command")},
 	{"graphic", "Make still graphics as PNGs: app store screenshots (your app's screen in a phone, browser or laptop with a headline and numbered notes), a store feature graphic or a social card, " +
 		"an infographic (stats, a flow, a timeline, a comparison, bars) or a diagram of a system (users, browsers, phones, servers, databases, clouds, agents and arrows between them). " +
 		"You write a short source (settings, a # title, a subtitle, fenced blocks; pages split by ---) and this draws it in Switchboard's design and tells you what doesn't fit. " +
@@ -291,6 +292,10 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			}
 		case memoryDeleteTool.Name: // a memory tidy's alone (tidyTools)
 			continue
+		case "device_start", "device_status", "device_stop": // a working chat in a project with Android devices on (devices.go)
+			if !e.androidFor(t) {
+				continue
+			}
 		case adviseTool.Name: // a working chat whose project has an advisor (advisor.go)
 			if _, _, ok := e.advisorFor(t); !ok {
 				continue
@@ -792,6 +797,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 	case "advise":
 		return e.advise(ctx, rt, t, raw)
 
+	case "device_start", "device_status", "device_stop": // (devices.go)
+		return e.deviceTool(ctx, rt, t, name, raw)
 	case "wait_for": // (the runner answers it in the container: runner/waitfor.ts)
 		return "", fmt.Errorf("wait_for runs in your container, and this chat's runner is older: wait with a short sleep and check, this time")
 	case "design_kit": // (runner/designkit.ts)

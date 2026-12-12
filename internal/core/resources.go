@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -186,6 +187,28 @@ func tidyCapability(c Capability) Capability {
 	return Capability{Docker: &d}
 }
 
+// tidyAndroidCapability bounds what a machine reports of its Android capability: a known tier
+// and fix, its reason clipped, and only package names (a few) to install.
+func tidyAndroidCapability(a AndroidCapability) *AndroidCapability {
+	if a.Tier != chatdev.TierDevice {
+		a.Tier = chatdev.TierNone
+	}
+	a.Reason = clip(a.Reason, 300)
+	if a.Fix != "kvm" && a.Fix != "packages" {
+		a.Fix = ""
+	}
+	var pk []string
+	for _, p := range a.Packages[:min(len(a.Packages), 20)] {
+		if debPackageRe.MatchString(p) {
+			pk = append(pk, p)
+		}
+	}
+	a.Packages, a.Limit = pk, max(a.Limit, 0)
+	return &a
+}
+
+var debPackageRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.+-]{0,62}$`)
+
 var (
 	resStates   = []string{ResPreparing, ResStarting, ResRunning, ResStopping, ResStopped, ResFailed}
 	resBys      = []string{"", ByIdle, ByChat, ByUser, ByAgent, ByMachine, ByError}
@@ -336,6 +359,9 @@ func (e *Engine) resourceChanged(machineID string, r Resource) {
 	if !had || prev.State != r.State {
 		e.resourceStateChanged(machineID, prev, r, had)
 		e.summaryChanged(r.ThreadID)
+		if r.Kind == KindAndroid && had && prev.State == ResRunning {
+			e.deviceStoppedNoteDrop(r.ThreadID) // (a reminder that it runs, not read yet: no longer true)
+		}
 	}
 }
 
@@ -398,6 +424,14 @@ func (e *Engine) resourcesOf(match func(Resource) bool) []Resource {
 			}
 		}
 	}
+	if e.devs != nil {
+		name := e.localMachineName()
+		for _, s := range e.devs.List() {
+			if r := DeviceResource(store.LocalMachine, name, s, e.viewers(s.Thread)); match(r) {
+				out = append(out, r)
+			}
+		}
+	}
 	e.res.mu.Lock()
 	for mid, mr := range e.res.m {
 		if mid == store.LocalMachine {
@@ -431,6 +465,9 @@ func (e *Engine) sharedOf(machineID string) []SharedItem {
 	if (machineID == "" || machineID == store.LocalMachine) && e.vms != nil {
 		out = append(out, e.localShared()...)
 	}
+	if (machineID == "" || machineID == store.LocalMachine) && e.devs != nil {
+		out = append(out, DeviceShared(e.devs, store.LocalMachine, e.localMachineName())...)
+	}
 	e.res.mu.Lock()
 	for mid, mr := range e.res.m {
 		if mid == store.LocalMachine || (machineID != "" && mid != machineID) {
@@ -442,6 +479,10 @@ func (e *Engine) sharedOf(machineID string) []SharedItem {
 		}
 	}
 	e.res.mu.Unlock()
+	keep := e.androidKeep()
+	for i := range out { // (Settings keeps these versions ready)
+		out[i].Kept = out[i].Kind == "android-system" && slices.Contains(keep, out[i].API)
+	}
 	return out
 }
 
@@ -486,6 +527,25 @@ func VMShared(m *chatvm.Manager, machineID, machineName string) []SharedItem {
 }
 
 func (e *Engine) capabilityOf(machineID string) Capability {
+	c := e.dockerCapabilityOf(machineID)
+	if machineID == store.LocalMachine {
+		c.Android = e.localAndroidCapability(false)
+		return c
+	}
+	e.res.mu.Lock()
+	if mr := e.res.m[machineID]; mr != nil && mr.cap.Android != nil {
+		a := *mr.cap.Android
+		c.Android = &a
+	}
+	e.res.mu.Unlock()
+	if c.Android == nil {
+		c.Android = &AndroidCapability{Tier: "none", Reason: "this machine hasn't said whether it can run Android devices yet"}
+	}
+	c.Android.Limit = e.androidLimit(machineID)
+	return c
+}
+
+func (e *Engine) dockerCapabilityOf(machineID string) Capability {
 	if machineID == store.LocalMachine {
 		if e.vms == nil {
 			return Capability{Docker: &DockerCapability{Tier: chatvm.TierNone, Reason: "Docker for agents couldn't start on this server"}}
@@ -495,13 +555,13 @@ func (e *Engine) capabilityOf(machineID string) Capability {
 	e.res.mu.Lock()
 	defer e.res.mu.Unlock()
 	if mr := e.res.m[machineID]; mr != nil && mr.cap.Docker != nil {
-		return mr.cap
+		return Capability{Docker: mr.cap.Docker}
 	}
 	return Capability{Docker: &DockerCapability{Tier: chatvm.TierNone, Reason: "this machine runs an older Switchboard: update it to run Docker for agents"}}
 }
 
 // resourceKinds: the kinds a chat can hold, in the order its row lists them.
-var resourceKinds = []string{KindDocker}
+var resourceKinds = []string{KindDocker, KindAndroid}
 
 // ResourceSummary is a chat's resources that aren't stopped, for its row. It is asked for
 // every row of GET /threads and with every thread event, so it reads states only: this
@@ -512,6 +572,12 @@ func (e *Engine) ResourceSummary(thread string) []store.ResourceSummary {
 	for _, kind := range resourceKinds {
 		if kind == KindDocker && e.vms != nil {
 			if st, ok := e.vms.State(thread); ok && st != ResStopped {
+				out = append(out, store.ResourceSummary{Kind: kind, State: st})
+				continue
+			}
+		}
+		if kind == KindAndroid && e.devs != nil {
+			if st, ok := e.devs.State(thread); ok && st != ResStopped {
 				out = append(out, store.ResourceSummary{Kind: kind, State: st})
 				continue
 			}
@@ -617,6 +683,19 @@ func (e *Engine) projectMachines(projectID string) []MachineReadiness {
 				}
 			}
 		}
+		if p != nil && androidOn(p) && c.Android != nil && c.Android.Tier == chatdev.TierDevice {
+			api, profile := projectAndroid(p)
+			mr.Prepared[KindAndroid] = "missing"
+			for _, s := range e.sharedOf(m.ID) {
+				if s.Kind == "android-system" && s.API == api {
+					st := imageState(s.State)
+					if st == "ready" && !slices.Contains(s.Profiles, profile) {
+						st = "missing"
+					}
+					mr.Prepared[KindAndroid] = st
+				}
+			}
+		}
 		out = append(out, mr)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -686,7 +765,7 @@ var ErrNoResource error = resErr{"this chat has no such resource", store.ErrNotF
 
 // resourceOf finds a chat's resource of a kind.
 func (e *Engine) resourceOf(thread, kind string) (Resource, error) {
-	if kind != KindDocker {
+	if kind != KindDocker && kind != KindAndroid {
 		return Resource{}, fmt.Errorf("unknown kind %q", kind)
 	}
 	rs := e.resourcesOf(func(r Resource) bool { return r.ThreadID == thread && r.Kind == kind })
@@ -699,7 +778,7 @@ func (e *Engine) resourceOf(thread, kind string) (Resource, error) {
 // StopResource stops a chat's resource (its disk is kept). by: user or agent. A user's stop
 // is told to the agent with its next tool result.
 func (e *Engine) StopResource(ctx context.Context, thread, kind, by string) error {
-	return e.stopResource(ctx, thread, kind, by, stoppedNote)
+	return e.stopResource(ctx, thread, kind, by, stoppedNoteOf(kind))
 }
 
 // stopResource is StopResource; note is what a user's stop tells the agent.
@@ -709,7 +788,7 @@ func (e *Engine) stopResource(ctx context.Context, thread, kind, by, note string
 		return err
 	}
 	if r.MachineID == store.LocalMachine {
-		err = e.vms.Stop(ctx, thread, by)
+		err = e.localStop(ctx, thread, kind, by)
 	} else {
 		err = e.command(ctx, r.MachineID, "resource", map[string]string{"thread_id": thread, "kind": kind, "action": "stop", "by": by})
 	}
@@ -722,8 +801,18 @@ func (e *Engine) stopResource(ctx context.Context, thread, kind, by, note string
 const (
 	stoppedNote = "[Switchboard] The user stopped your Docker (its images and volumes are kept). Start it again, with your next docker command, only if you still need it."
 	// (Docker for agents turned off: nothing starts it again, so it isn't told to)
-	offNote = "[Switchboard] Docker for agents was turned off for this project: your Docker was stopped (the images and volumes on its disk are kept) and docker commands no longer work in this chat."
+	offNote        = "[Switchboard] Docker for agents was turned off for this project: your Docker was stopped (the images and volumes on its disk are kept) and docker commands no longer work in this chat."
+	androidStopped = "[Switchboard] The user stopped your Android device (its apps and data are kept). Start it again (switchboard_device_start) only if you still need it."
+	androidOffNote = "[Switchboard] Android devices were turned off for this project: your Android device was stopped (its apps and data are kept) and the device tools are gone from this chat."
 )
+
+// stoppedNoteOf is what an agent is told when the user stops its resource of a kind.
+func stoppedNoteOf(kind string) string {
+	if kind == KindAndroid {
+		return androidStopped
+	}
+	return stoppedNote
+}
 
 // tellAgent tells a chat's agent what the user did to its Docker, with its next tool result
 // (or its next turn).
@@ -750,7 +839,7 @@ func (e *Engine) FreeResource(ctx context.Context, thread, kind string) error {
 		return ErrResourceRunning
 	}
 	if r.MachineID == store.LocalMachine {
-		if err := e.vms.Free(thread); errors.Is(err, chatvm.ErrRunning) {
+		if err := e.localFree(thread, kind); errors.Is(err, chatvm.ErrRunning) || errors.Is(err, chatdev.ErrRunning) {
 			return ErrResourceRunning
 		} else if err != nil {
 			return err
@@ -763,31 +852,73 @@ func (e *Engine) FreeResource(ctx context.Context, thread, kind string) error {
 // StopAllResources stops every resource of a project, or of a machine, disks kept. It
 // returns how many it stopped.
 func (e *Engine) StopAllResources(ctx context.Context, projectID, machineID string) (int, error) {
-	return e.stopAll(ctx, projectID, machineID, stoppedNote)
+	return e.stopAll(ctx, projectID, machineID, "", "", nil)
 }
 
-// stopAll is StopAllResources, each agent told note.
-func (e *Engine) stopAll(ctx context.Context, projectID, machineID, note string) (int, error) {
+// stopAll is StopAllResources for one kind ("": every kind), each agent told note ("": the
+// kind's stopped note); told (nil: none) gets each chat told.
+func (e *Engine) stopAll(ctx context.Context, projectID, machineID, kind, note string, told func(thread string)) (int, error) {
 	rs := e.resourcesOf(func(r Resource) bool {
 		return (projectID == "" || r.ProjectID == projectID) && (machineID == "" || r.MachineID == machineID) &&
-			r.State != ResStopped && r.State != ResFailed
+			(kind == "" || r.Kind == kind) && r.State != ResStopped && r.State != ResFailed
 	})
 	n := 0
 	var first error
 	for _, r := range rs {
-		if err := e.stopResource(ctx, r.ThreadID, r.Kind, ByUser, note); err != nil && first == nil {
+		say := note
+		if say == "" {
+			say = stoppedNoteOf(r.Kind)
+		}
+		if err := e.stopResource(ctx, r.ThreadID, r.Kind, ByUser, say); err != nil && first == nil {
 			first = err
 		} else if err == nil {
 			n++
+			if told != nil {
+				told(r.ThreadID)
+			}
 		}
 	}
 	return n, first
+}
+
+// switchedOff tracks a project's switch turned off for one kind: the chats whose resource ran
+// before it are told note once, whether their detach stopped it (a live chat's) or stopAll did.
+type switchedOff struct {
+	had      map[string]bool // chats whose resource ran
+	detached sync.Map        // chats whose detach went through
+	told     sync.Map
+}
+
+func (e *Engine) newSwitchedOff(projectID, kind string) *switchedOff {
+	o := &switchedOff{had: map[string]bool{}}
+	for _, r := range e.resourcesOf(func(r Resource) bool {
+		return r.ProjectID == projectID && r.Kind == kind && r.State != ResStopped && r.State != ResFailed
+	}) {
+		o.had[r.ThreadID] = true
+	}
+	return o
+}
+
+func (o *switchedOff) tell(thread string) { o.told.Store(thread, true) }
+
+// finish tells the detached chats whose resource ran and that stopAll didn't tell.
+func (e *Engine) finishSwitchedOff(o *switchedOff, note string) {
+	o.detached.Range(func(k, _ any) bool {
+		id := k.(string)
+		if _, done := o.told.Load(id); o.had[id] && !done {
+			e.tellAgent(id, note)
+		}
+		return true
+	})
 }
 
 // PrepareProject prepares Docker on the project's machines (or those named) that can run
 // it: the VM image (the project's warm disk comes with the image cache). Progress comes as
 // resource_shared events; it returns at once.
 func (e *Engine) PrepareProject(projectID, kind string, machines []string) ([]string, error) {
+	if kind == KindAndroid {
+		return e.prepareProjectAndroid(projectID, machines)
+	}
 	if kind != KindDocker {
 		return nil, fmt.Errorf("unknown kind %q", kind)
 	}
@@ -859,6 +990,9 @@ func (e *Engine) sharedChanged(machineID string) {
 
 // SetupMachine is Set up again: probe the machine at once, and prepare the kind there.
 func (e *Engine) SetupMachine(machineID, kind string) (Capability, error) {
+	if kind == KindAndroid {
+		return e.setupMachineAndroid(machineID)
+	}
 	if kind != KindDocker {
 		return Capability{}, fmt.Errorf("unknown kind %q", kind)
 	}
@@ -889,6 +1023,9 @@ func (e *Engine) SetupMachine(machineID, kind string) (Capability, error) {
 
 // RemoveShared removes a machine's shared item (the VM image; refused while a VM runs).
 func (e *Engine) RemoveShared(machineID, item string) error {
+	if strings.HasPrefix(item, "android-") {
+		return e.removeAndroidShared(machineID, item)
+	}
 	if item != "docker-image" && item != "docker-cache" {
 		return fmt.Errorf("unknown item %q", item)
 	}
@@ -929,16 +1066,27 @@ const dockerKeepKey = "resources_docker_keep"
 // ResourceSettings are the keep lists: Docker's "new machines set it up".
 type ResourceSettings struct {
 	DockerKeep bool `json:"docker_keep"`
+	// AndroidKeep: the Android API levels kept ready on every machine that can run devices
+	AndroidKeep []int `json:"android_keep"`
+	// AndroidIdleQuietMin: a device stops after this long without adb use while its chat
+	// isn't working (0: only the 20-minute rule)
+	AndroidIdleQuietMin int `json:"android_idle_quiet_min"`
 }
 
 func (e *Engine) ResourceSettings() ResourceSettings {
-	return ResourceSettings{DockerKeep: e.st.Setting(dockerKeepKey) == "1"}
+	return ResourceSettings{DockerKeep: e.st.Setting(dockerKeepKey) == "1", AndroidKeep: nonNilInts(e.androidKeep()), AndroidIdleQuietMin: e.androidQuietMin()}
 }
 
 func (e *Engine) SetResourceSettings(s ResourceSettings) error {
 	v := ""
 	if s.DockerKeep {
 		v = "1"
+	}
+	if err := e.setAndroidQuietMin(s.AndroidIdleQuietMin); err != nil {
+		return err
+	}
+	if err := e.setAndroidKeep(s.AndroidKeep); err != nil {
+		return err
 	}
 	return e.st.SetSetting(dockerKeepKey, v)
 }
@@ -980,11 +1128,14 @@ func (e *Engine) ResourceSetup() map[string]any {
 	if lines == nil {
 		lines = []SetupMachineLine{}
 	}
-	return map[string]any{"docker": map[string]any{"keep": e.ResourceSettings().DockerKeep, "machines": lines}}
+	return map[string]any{"docker": map[string]any{"keep": e.ResourceSettings().DockerKeep, "machines": lines}, "android": e.androidSetup()}
 }
 
 // SetupAhead sets the kind up on every machine that can run it (or those named).
 func (e *Engine) SetupAhead(kind string, machines []string) ([]string, error) {
+	if kind == KindAndroid {
+		return e.setupAheadAndroid(machines, nil)
+	}
 	if kind != KindDocker {
 		return nil, fmt.Errorf("unknown kind %q", kind)
 	}
@@ -1016,7 +1167,7 @@ func (e *Engine) capabilityChanged(machineID string, c Capability) {
 	e.res.mu.Lock()
 	mr := e.res.get(machineID)
 	prev := mr.cap
-	mr.cap = c
+	mr.cap.Docker = c.Docker
 	e.res.mu.Unlock()
 	if c.Docker == nil {
 		return
@@ -1095,13 +1246,16 @@ type MachineResourceReport struct {
 	Gone       []string       `json:"gone,omitempty"` // ids whose disk went
 	Notes      []ResourceNote `json:"notes,omitempty"`
 	Failed     []string       `json:"failed,omitempty"` // preparations that failed (their reasons)
-	Full       bool           `json:"full"`             // the whole list (not only changes)
+	// FailedAndroid: the Android preparations that failed
+	FailedAndroid []string `json:"failed_android,omitempty"`
+	Full          bool     `json:"full"` // the whole list (not only changes)
 }
 
 // ResourceNote is a transcript line a machine asks for.
 type ResourceNote struct {
 	ThreadID string `json:"thread_id"`
 	Text     string `json:"text"`
+	Kind     string `json:"kind,omitempty"` // "" docker
 }
 
 // machineResourceReport takes a machine's report: only its chats' resources are kept.
@@ -1109,11 +1263,23 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 	known := map[string]bool{}
 	for _, r := range rep.Resources {
 		t, err := e.st.Thread(r.ThreadID)
-		if err != nil || r.Kind != KindDocker || r.ID != ResourceID(r.ThreadID, r.Kind) || e.homeMachine(t) != m.ID {
+		if err != nil || (r.Kind != KindDocker && r.Kind != KindAndroid) || r.ID != ResourceID(r.ThreadID, r.Kind) || e.homeMachine(t) != m.ID {
 			continue // (only its own chats': a chat that moved away is forgotten there)
 		}
 		if !tidyResource(&r) {
 			continue
+		}
+		if r.Kind == KindAndroid {
+			r.Detail = nil
+			if r.Device != nil { // (who watches is known here, not there)
+				d := *r.Device
+				d.Name, d.Profile, d.Serial, d.Viewers = clip(d.Name, 40), clip(d.Profile, 20), clip(d.Serial, 40), e.viewers(r.ThreadID)
+				d.API, d.Width, d.Height, d.Density = min(max(d.API, 0), 1000), min(max(d.Width, 0), 16384), min(max(d.Height, 0), 16384), min(max(d.Density, 0), 2000)
+				d.BootMs = min(max(d.BootMs, 0), int64(time.Hour/time.Millisecond))
+				r.Device = &d
+			}
+		} else {
+			r.Device = nil
 		}
 		r.MachineID, r.Machine, r.ProjectID = m.ID, m.Name, t.ProjectID
 		known[r.ID] = true
@@ -1145,6 +1311,14 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 		}
 	}
 	rep.Shared = tidyShared(rep.Shared, m)
+	for i := range rep.Shared { // (the android kinds' fields)
+		if len(rep.Shared[i].Profiles) > 8 {
+			rep.Shared[i].Profiles = rep.Shared[i].Profiles[:8]
+		}
+		for j, p := range rep.Shared[i].Profiles {
+			rep.Shared[i].Profiles[j] = clip(p, 20)
+		}
+	}
 	for _, s := range rep.Shared {
 		if s.Kind == "docker-image" && s.State == "ready" { // (prepared: its failures in a row start over)
 			e.prepFails.Delete("resfail:" + m.ID)
@@ -1176,13 +1350,23 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 	if rep.Capability.Docker != nil {
 		e.capabilityChanged(m.ID, tidyCapability(rep.Capability))
 	}
+	if a := rep.Capability.Android; a != nil {
+		e.androidCapabilityChanged(m.ID, tidyAndroidCapability(*a))
+	}
 	for _, n := range rep.Notes {
 		if t, err := e.st.Thread(n.ThreadID); err == nil && e.homeMachine(t) == m.ID {
-			e.resourceNote(n.ThreadID, n.Text)
+			if n.Kind == KindAndroid {
+				e.deviceNote(n.ThreadID, clip(n.Text, 500))
+			} else {
+				e.resourceNote(n.ThreadID, n.Text)
+			}
 		}
 	}
 	for _, f := range rep.Failed {
 		e.preparationFailed(m.ID, errors.New(f))
+	}
+	for _, f := range rep.FailedAndroid {
+		e.preparationFailedKind(m.ID, KindAndroid, errors.New(clip(f, 300)))
 	}
 }
 
@@ -1218,7 +1402,7 @@ func (e *Engine) stopChatResources(thread, by string) {
 	for _, r := range e.resourcesOf(func(r Resource) bool { return r.ThreadID == thread && r.State != ResStopped && r.State != ResFailed }) {
 		var err error
 		if r.MachineID == store.LocalMachine {
-			err = e.vms.Stop(ctx, thread, by)
+			err = e.localStop(ctx, thread, r.Kind, by)
 		} else {
 			err = e.command(ctx, r.MachineID, "resource", map[string]string{"thread_id": thread, "kind": r.Kind, "action": "stop", "by": by})
 		}
@@ -1236,7 +1420,7 @@ func (e *Engine) freeChatResources(thread string) {
 	for _, r := range e.resourcesOf(func(r Resource) bool { return r.ThreadID == thread }) {
 		var err error
 		if r.MachineID == store.LocalMachine {
-			err = e.vms.Forget(ctx, thread)
+			err = e.localForget(ctx, thread, r.Kind)
 		} else {
 			err = e.command(ctx, r.MachineID, "resource", map[string]string{"thread_id": thread, "kind": r.Kind, "action": "forget"})
 		}
@@ -1274,9 +1458,14 @@ func (e *Engine) storageResources(mid string) []StorageResource {
 				it.State = "archived"
 			}
 		}
-		if r.State != ResStopped && r.State != ResFailed {
+		switch {
+		case r.State != ResStopped && r.State != ResFailed && r.Kind == KindAndroid:
+			it.State, it.Option = "running", cleanNo("its Android device runs: stop it first")
+		case r.State != ResStopped && r.State != ResFailed:
 			it.State, it.Option = "running", cleanNo("its Docker runs: stop it first")
-		} else {
+		case r.Kind == KindAndroid:
+			it.Option = cleanOK("Free? The apps and data on its Android device go")
+		default:
 			it.Option = cleanOK("Free? Its images, containers and volumes go")
 		}
 		out = append(out, it)
@@ -1284,6 +1473,20 @@ func (e *Engine) storageResources(mid string) []StorageResource {
 	for _, s := range e.sharedOf(mid) {
 		it := StorageResource{ID: s.ID, Clean: "resource_shared", Kind: s.Kind, Title: "Docker for agents' VM image", State: s.State, Size: s.Disk}
 		switch {
+		case s.Kind == "android-emulator":
+			it.Title = "The Android emulator"
+			if s.UsedBy > 0 || s.State == "preparing" {
+				it.Option = cleanNo("an Android device runs")
+			} else {
+				it.Option = cleanOK("Remove? Downloaded again on next use, with the Android versions")
+			}
+		case s.Kind == "android-system":
+			it.Title = androidVersionTitle(s.API)
+			if s.UsedBy > 0 || s.State == "preparing" {
+				it.Option = cleanNo("an Android device runs from it")
+			} else {
+				it.Option = cleanOK("Remove? Downloaded and set up again on next use (minutes); stopped devices on it are freed")
+			}
 		case s.Kind == "docker-cache": // (removable while VMs run: their images are on their own disks)
 			it.Title, it.Option = "Docker for agents' registry cache", cleanOK("Empty it? Images are pulled from their registries again when next needed")
 		case s.UsedBy > 0 || s.State == "preparing":
@@ -1374,6 +1577,7 @@ func (e *Engine) dockerOff(p *store.Project) {
 	e.mu.Unlock()
 	// (machines in parallel, after this server's own: one that doesn't answer waits out the
 	// minute without holding up the rest)
+	off := e.newSwitchedOff(p.ID, KindDocker)
 	remote := map[string][]string{} // machine -> its running chats
 	for id, machine := range live {
 		t, err := e.st.Thread(id)
@@ -1385,6 +1589,7 @@ func (e *Engine) dockerOff(p *store.Project) {
 			remote[machine] = append(remote[machine], id)
 		} else if e.vms != nil {
 			e.vms.Detach(ctx, id, ByUser)
+			off.detached.Store(id, true)
 		}
 	}
 	for _, r := range e.resourcesOf(func(r Resource) bool { return r.ProjectID == p.ID && r.MachineID != store.LocalMachine }) {
@@ -1392,7 +1597,7 @@ func (e *Engine) dockerOff(p *store.Project) {
 			remote[r.MachineID] = nil
 		}
 	}
-	if _, err := e.stopAll(ctx, p.ID, store.LocalMachine, offNote); err != nil { // (chats not running: their VMs too)
+	if _, err := e.stopAll(ctx, p.ID, store.LocalMachine, KindDocker, offNote, off.tell); err != nil { // (chats not running: their VMs too)
 		log.Printf("project %s: stopping its Docker: %v", p.ID, err)
 	}
 	var wg sync.WaitGroup
@@ -1405,12 +1610,14 @@ func (e *Engine) dockerOff(p *store.Project) {
 					log.Printf("chat %s: turning its Docker off: %v", id, err)
 					return // (its other chats would wait the same; the machine's next reconnect detaches them)
 				}
+				off.detached.Store(id, true)
 			}
-			if _, err := e.stopAll(ctx, p.ID, machine, offNote); err != nil {
+			if _, err := e.stopAll(ctx, p.ID, machine, KindDocker, offNote, off.tell); err != nil {
 				log.Printf("project %s: stopping its Docker on %s: %v", p.ID, machine, err)
 			}
 		}()
 	}
 	e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID })
 	wg.Wait()
+	e.finishSwitchedOff(off, offNote)
 }

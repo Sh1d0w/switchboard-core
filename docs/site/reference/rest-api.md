@@ -881,9 +881,11 @@ What runs beside the chats (today: each chat's Docker VM), per chat, project and
 | `GET` | `/api/v1/resources` | Everything, every machine |
 | `GET` | `/api/v1/resources/setup` | Each machine's set-up state, per kind |
 | `POST` | `/api/v1/resources/setup` | Set up on every machine that can (`{kind, machines?}`) |
-| `GET`, `PUT` | `/api/v1/settings/resources` | `{docker_keep}`: new machines set it up |
+| `GET`, `PUT` | `/api/v1/settings/resources` | `{docker_keep, android_keep}`: new machines set them up |
+| `GET` | `/api/v1/threads/{id}/resources/android/screen` | The live screen of a chat's Android device (records; the `Switchboard-Client-Api` header required) |
+| `PUT` | `/api/v1/machines/{id}/resources/android-limit` | `{limit}`: the machine's Android devices at once (0: no limit) |
 
-A project's `docker` (`on` or `off`) is set with `PATCH /api/v1/projects/{id}`. The machine storage report has the resources' disks (`resources`), with the clean-up kinds `resource_disk` (`id` `<chat>/<kind>`, refused while it runs) and `resource_shared` (the VM image, refused while a VM uses it).
+A project's `docker` (`on` or `off`), `android` (`on` or `""`), `android_api` and `android_profile` are set with `PATCH /api/v1/projects/{id}`. Android's set-up (`{kind: "android", accept_license, apis}`) and the screen's records are in the [client contract](client-contract.md), "Android devices". The machine storage report has the resources' disks (`resources`), with the clean-up kinds `resource_disk` (`id` `<chat>/<kind>`, refused while it runs) and `resource_shared` (the VM image, refused while a VM uses it).
 
 <!-- source: internal/api/resources.go, internal/core/resources.go -->
 
