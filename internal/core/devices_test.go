@@ -393,7 +393,7 @@ func TestWatchScreenFromMachine(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if s := out.str(); !strings.Contains(s, "jpeg") || strings.Contains(s, "never") {
+	if s := out.str(); !strings.Contains(s, "jpeg") || strings.Contains(s, "never") || !strings.HasSuffix(s, "E"+string([]byte{0, 0, 0, byte(len(chatdev.StreamCutEnd))})+string(chatdev.StreamCutEnd)) {
 		t.Fatalf("passed on: %q", s)
 	}
 }

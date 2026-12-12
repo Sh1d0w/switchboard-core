@@ -229,6 +229,9 @@ func (h *screenHub) setRotation(r int) {
 
 var errTooMany = &ScreenEnd{Reason: "4 are watching already", By: "limit"}
 
+// StreamCutEnd is the end record's payload for a stream cut before its own end record.
+var StreamCutEnd = []byte(`{"reason":"the screen's stream was cut","by":"error"}`)
+
 // watch adds a viewer and streams records to w until ctx ends, the device stops or a write
 // fails. flush is called after each record.
 func (h *screenHub) watch(ctx context.Context, w io.Writer, flush func()) error {

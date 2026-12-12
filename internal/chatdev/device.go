@@ -694,10 +694,15 @@ func (m *Manager) Screen(ctx context.Context, thread string, w io.Writer, flush 
 	for {
 		typ, p, err := ReadRecord(resp.Body)
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, io.EOF) {
+			if ctx.Err() != nil {
 				return nil
 			}
-			return err
+			// (the launcher's stream ended without its end record: the viewer still gets one)
+			_ = WriteRecord(w, recEnd, StreamCutEnd)
+			if flush != nil {
+				flush()
+			}
+			return nil
 		}
 		if err := WriteRecord(w, typ, p); err != nil {
 			return err
