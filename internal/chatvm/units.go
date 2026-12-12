@@ -78,6 +78,11 @@ func (u systemdUnits) Start(ctx context.Context, name string, s UnitSpec) error 
 		}
 	}
 	args = append(args, "--")
+	if !u.user {
+		// (systemd-run looks the program up on the host, where its path inside the unit,
+		// bound in above, doesn't exist: env runs it there)
+		args = append(args, "/usr/bin/env")
+	}
 	args = append(args, s.Argv...)
 	out, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput()
 	if err != nil {

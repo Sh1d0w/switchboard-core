@@ -9,7 +9,9 @@ read -r magic len sum _ <<EOH
 $(head -c 4096 "$seed" | head -n 1)
 EOH
 [ "$magic" = SBSEED1 ] || { echo "sb-guest: no seed" >&2; exit 1; }
-mkdir -p /run/sb && chmod 0700 /run/sb
+# (/run is noexec: the program gets a small tmpfs of its own)
+mkdir -p /run/sb
+mountpoint -q /run/sb || mount -t tmpfs -o mode=0700,nosuid,nodev,size=256m sbguest /run/sb
 tail -c +4097 "$seed" | head -c "$len" > /run/sb/swbctl
 echo "$sum  /run/sb/swbctl" | sha256sum -c --quiet - || { echo "sb-guest: the seed's program doesn't match its sum" >&2; exit 1; }
 chmod 0700 /run/sb/swbctl
