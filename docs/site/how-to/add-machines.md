@@ -60,9 +60,14 @@ date.
   setup removes it (removed, not purged: images, volumes and containers in `/var/lib/docker`
   stay) and installs Docker CE in its place.
 - **Docker CE with an update**: the setup installs it, and any plugin an older install lacks.
-- Both restart Docker, which stops the chats' containers, so they **wait while chats run**:
-  the step says "N chats are running: the update waits until they stop", and **Set up again**
-  does it once they have.
+- Both restart Docker (and its containerd). The move, and an update to a new minor or major
+  release, **wait while chats run**: the step says "N chats are running: the update waits
+  until they stop", and **Set up again** does it once they have. Docker keeps containers
+  running through a restart only with live-restore and only between patch releases, and the
+  move swaps containerd itself.
+- **A patch release** (29.10.0 to 29.10.2) with live-restore on goes ahead while chats run:
+  measured on Debian 13, a running container kept its process, published port, `exec` and
+  logs through the update and the restart of Docker and containerd.
 - A Docker from a snap, Docker Desktop, or a static install is left as it is.
 
 It then turns on Docker's **live-restore**, so containers keep running while Docker
@@ -78,7 +83,7 @@ when something is to be done: "Docker 26.1.5 is the distribution's (docker.io), 
 Docker CE: Set up again installs Docker CE", "an update is available (29.2.1): Set up again",
 "live-restore is off", or that Docker can't clean Switchboard's build cache.
 
-<!-- source: internal/setup/setup-host.sh; internal/api/network.go (machineCreated, plainOK); internal/machine/agent.go (secureServer); internal/api/assets/install-machine.sh; internal/core/dockerhost.go; internal/cli/setupcmd.go (docker-config) -->
+<!-- source: internal/setup/setup-host.sh (docker step, docker_restart); internal/api/network.go (machineCreated, plainOK); internal/machine/agent.go (secureServer); internal/api/assets/install-machine.sh; internal/core/dockerhost.go; internal/cli/setupcmd.go (docker-config) -->
 
 ## Add a machine from the app
 

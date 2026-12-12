@@ -332,8 +332,16 @@ case "$SRC" in
   ce)
     NEW="$(ce_update)" CE_MISSING="$(ce_missing)"
     if [ -n "$NEW" ]; then
-      N="$(chats_running)"
-      if [ "$N" -gt 0 ]; then
+      N="$(chats_running)" V="$(docker_version)"
+      # a patch release (29.10.0 → 29.10.2) with live-restore on keeps the chats running
+      # through it (measured: the same process, its ports, exec and logs; Docker supports
+      # live-restore across patch releases only), so it doesn't wait for them
+      if [ "$N" -gt 0 ] && [ "${V%.*}" = "${NEW%.*}" ] && [ "$(dk info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)" = true ]; then
+        # shellcheck disable=SC2086 # (package names)
+        ce_install $CE_PKGS >"$TMP/ce.log" 2>&1 || fail docker "Couldn't update Docker CE: $(tail -1 "$TMP/ce.log")."
+        docker_restart
+        CHANGED=1 DOCKER_TEXT="Updated Docker CE to $(docker_version) ($(chats_are "$N") running on: live-restore)"
+      elif [ "$N" -gt 0 ]; then
         WAITS=1 DOCKER_TEXT="Docker $(docker_version): $(chats_are "$N") running: the update to $NEW waits until they stop (Set up again then)"
         # shellcheck disable=SC2086 # (package names)
         [ -z "$CE_MISSING" ] || { ce_install $CE_MISSING >/dev/null 2>&1 && DOCKER_TEXT="$DOCKER_TEXT; added$CE_MISSING"; }

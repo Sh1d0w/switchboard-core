@@ -115,6 +115,29 @@ func TestScriptDockerCEUpdate(t *testing.T) {
 		t.Fatalf("not restarted after the update:\n%s", h.sb.Log("systemctl"))
 	}
 
+	// chats running: a patch release with live-restore on goes ahead, a minor one waits
+	h = newHarness(t)
+	h.sb.InstallDocker(t)
+	debian(t, h, ce...)
+	h.sb.Switch(t, "docker-ps", "a1\nb2\n")
+	h.sb.Switch(t, "apt-installed", "5:29.1.0-1~debian.13~trixie")
+	h.sb.Switch(t, "apt-candidate", "5:29.1.3-1~debian.13~trixie")
+	if s := h.dockerStep(t); s != "ok Updated Docker CE to 29.1.0 (2 chats are running on: live-restore); live-restore on" {
+		t.Fatalf("patch, chats running: %q\n%s", s, h.sb.Logs())
+	}
+	h = newHarness(t)
+	h.sb.InstallDocker(t)
+	debian(t, h, ce...)
+	h.sb.Switch(t, "docker-ps", "a1\n")
+	h.sb.Switch(t, "apt-installed", "5:29.1.0-1~debian.13~trixie")
+	h.sb.Switch(t, "apt-candidate", "5:29.2.0-1~debian.13~trixie")
+	if s := h.dockerStep(t); s != "skip Docker 29.1.0: 1 chat is running: the update to 29.2.0 waits until they stop (Set up again then); live-restore on" {
+		t.Fatalf("minor, chats running: %q", s)
+	}
+	if strings.Contains(h.sb.Log("apt"), "install") {
+		t.Fatalf("updated with chats running:\n%s", h.sb.Log("apt"))
+	}
+
 	h = newHarness(t)
 	h.sb.InstallDocker(t)
 	debian(t, h, ce[:4]...)
