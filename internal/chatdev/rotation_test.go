@@ -221,7 +221,14 @@ func TestDeviceRotationPoll(t *testing.T) {
 		}
 	}
 	joined := strings.Join(rs, ",")
-	if strings.ContainsAny(joined, "7-") || !strings.HasPrefix(joined, "1,") || !strings.Contains(joined, "3") {
+	for _, r := range rs {
+		if !strings.Contains("0 1 2 3 none", r) {
+			t.Errorf("told %q (%s)", r, joined)
+		}
+	}
+	// (the first good answer, the last; the nonsense and the error told as no rotation, their
+	// adb use still handed back)
+	if !strings.HasPrefix(joined, "1,") || !strings.Contains(joined, "3") || !strings.Contains(joined, "none") {
 		t.Errorf("rotations told: %s", joined)
 	}
 }
