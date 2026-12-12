@@ -1758,7 +1758,7 @@ func (e *Engine) Stop(threadID string, tree bool) error {
 	} else {
 		e.setStatus(t, "stopped")
 	}
-	e.dropTimers(t.ID) // (after "stopped": a set_timer still in flight is refused. A stop by the user takes what the chat waited for; an idle pause keeps them)
+	e.dropTimers(t.ID)         // (after "stopped": a set_timer still in flight is refused. A stop by the user takes what the chat waited for; an idle pause keeps them)
 	e.stopDeviceWithChat(t.ID) // (its Android device stops at once, its disk kept: devicequiet.go)
 	if tree {
 		kids, _ := e.st.Children(t.ID)
