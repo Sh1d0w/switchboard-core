@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 )
 
 // DeviceRotation asks the chat's container (found by its thread and host labels) and reads
@@ -80,7 +82,7 @@ esac
 	if _, err := DeviceRotation(context.Background(), "host1", "tchat000001"); err == nil {
 		t.Fatal("a hung adb answered")
 	}
-	if d := time.Since(t0); d > 4*time.Second {
+	if d := time.Since(t0); d > chatdev.RotationBound+2*time.Second {
 		t.Fatalf("took %v", d)
 	}
 	b, err := os.ReadFile(pidf)
@@ -91,5 +93,32 @@ esac
 	time.Sleep(100 * time.Millisecond)
 	if pid <= 0 || syscall.Kill(pid, 0) == nil {
 		t.Fatalf("the hung adb (%d) is still there", pid)
+	}
+}
+
+// A quick answer comes back at once: the 4 s bound's sleep doesn't hold the question (docker
+// exec waits for every holder of its output; measured, a sleep left holding it made each
+// question 2 s long and held the chat's own adb back).
+func TestDeviceRotationQuickAnswer(t *testing.T) {
+	dir := t.TempDir()
+	adb := filepath.Join(dir, "adb")
+	if err := os.WriteFile(adb, []byte("#!/bin/sh\necho '      mCurrentRotation=ROTATION_90'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\ncase \"$1\" in\nps) echo c0ffee ;;\nexec) shift 2; exec \"$@\" ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	old := rotationAdb
+	rotationAdb = adb
+	defer func() { rotationAdb = old }()
+	t0 := time.Now()
+	r, err := DeviceRotation(context.Background(), "host1", "tchat000001")
+	if err != nil || r != 1 {
+		t.Fatalf("%d %v", r, err)
+	}
+	if d := time.Since(t0); d > time.Second {
+		t.Fatalf("a quick answer took %v", d)
 	}
 }
