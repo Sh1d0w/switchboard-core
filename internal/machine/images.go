@@ -152,8 +152,10 @@ func (a *Agent) checkBase(p *core.ImagePull) error {
 	return nil
 }
 
-// labelRe: a container's switchboard.image label (an image id, or what a build here was from).
-var labelRe = regexp.MustCompile(`^[A-Za-z0-9:_.-]{0,200}$`)
+// labelRe: a container's switchboard.image label (an image id, or what a build here was
+// from: "build:" and the base image's name, switchboard/base:<tag>, for a project without a
+// script, or its request's key).
+var labelRe = regexp.MustCompile(`^[A-Za-z0-9:_./-]{0,200}$`)
 
 // pullImage makes sure Docker has the image, pulling it when it hasn't (only the layers it
 // lacks travel), and gives the base image its local tag. It returns the image's name here.

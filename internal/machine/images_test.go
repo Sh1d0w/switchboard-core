@@ -35,3 +35,14 @@ func TestCheckBase(t *testing.T) {
 		}
 	}
 }
+
+// A start's image label names what the image was built from: for a project without a
+// script, the base image's name, with its slash (core: specMark).
+func TestImageLabels(t *testing.T) {
+	for l, want := range map[string]bool{"build:switchboard/base:908c6e81b390": true, "build:3f2a9c": true, "sha256:abc": true, "": true,
+		"a b": false, "x;y": false, "$(id)": false} {
+		if labelRe.MatchString(l) != want {
+			t.Errorf("%q: %v", l, !want)
+		}
+	}
+}
