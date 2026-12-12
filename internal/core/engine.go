@@ -32,7 +32,7 @@ type Config struct {
 	RunDir    string // tmpfs: sockets and start-only secrets (keep the path short)
 	RunnerDir string // host path of the runner source, mounted read-only into containers
 	ImagesDir string // host path of images/ (base Dockerfile)
-	UID, GID  int
+	UID, GID  int    // who chats run as (ChatUser; their git and clean-up containers too)
 	MaxDepth  int
 	MaxActive int // per project
 }

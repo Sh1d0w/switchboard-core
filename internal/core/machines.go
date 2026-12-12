@@ -651,6 +651,11 @@ func (e *Engine) startRemote(ctx context.Context, t *store.Thread, p *store.Proj
 		return nil, err
 	}
 	ReportPhase(ctx, PhaseRepos, nil)
+	_, claimed, err := e.claimProject(ctx, p, "") // (this computer's copies: its git runs in them)
+	if err != nil {
+		return nil, err
+	}
+	claimed()
 	if err := e.prepareProject(ctx, t, p); err != nil { // the source of truth the machine syncs from
 		return nil, err
 	}

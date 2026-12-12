@@ -687,7 +687,7 @@ func (e *Engine) workspaceStatus(ctx context.Context, t *store.Thread, tips map[
 		if err != nil {
 			return nil, err
 		}
-		return WorkspaceStatus(ctx, image, e.cfg.UID, e.cfg.GID, work, tips)
+		return WorkspaceStatus(ctx, image, work, tips)
 	default:
 		if _, err := e.st.Machine(m); errors.Is(err, store.ErrNotFound) {
 			return nil, nil // the machine was removed, and its copies with it
@@ -727,7 +727,7 @@ type RepoStatus struct {
 // the workspace is agent-written, so host git never runs in it, and filters its config
 // names are switched off. tips: per repository, the commits known to be kept (branch tips
 // of the project's copies). Used here and by machines.
-func WorkspaceStatus(ctx context.Context, image string, uid, gid int, work string, tips map[string][]string) ([]RepoStatus, error) {
+func WorkspaceStatus(ctx context.Context, image string, work string, tips map[string][]string) ([]RepoStatus, error) {
 	if fi, err := os.Lstat(work); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {
@@ -747,7 +747,8 @@ func WorkspaceStatus(ctx context.Context, image string, uid, gid int, work strin
 			}
 		}
 	}
-	out, err := checkContainer(ctx, 90*time.Second, name, in.String(), 8<<20, "--user", fmt.Sprintf("%d:%d", uid, gid),
+	out, err := checkContainer(ctx, 90*time.Second, name, in.String(), 8<<20, "--user", threadOwner(work).Flag(), // (as the chat: chatuser.go)
+
 		"--cpus", "1", "--read-only", "--tmpfs", "/tmp:rw,size=32m,mode=1777", "-v", work+":/work:ro",
 		image, "timeout", "80", "sh", "-c", workspaceScript, "sh")
 	if err != nil {

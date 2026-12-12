@@ -47,7 +47,6 @@ type Agent struct {
 	reg       *regProxy // its Docker's way to the control plane's registry (images.go)
 	runnerDir string
 	identity  string // the machine-id file all chat containers here share
-	uid, gid  int
 
 	boot     string // this process, for the control plane
 	instance string // this data directory's own id: with the machine id, it labels the containers
@@ -132,8 +131,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.chats, a.queues, a.seen = map[string]*chat{}, map[string][]core.MachineCommand{}, map[string]time.Time{}
 	a.starting, a.touched, a.gcAt = map[string]int{}, map[string]time.Time{}, map[string]time.Time{}
 	a.boot = randomID()
-	a.uid, a.gid = os.Getuid(), os.Getgid()
-	_ = os.RemoveAll(a.spool()) // bundles left by a crash
+	core.SetChatUser(core.ResolveChatUser()) // (root: the sb-chat user, never uid 0)
+	_ = os.RemoveAll(a.spool())              // bundles left by a crash
 	for _, d := range []string{a.DataDir, a.RunDir, a.spool()} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
@@ -716,7 +715,7 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 			if image, err = a.baseImage(ctx); err == nil {
 				l := a.lock("chat:" + p.ThreadID)
 				l.Lock()
-				data, err = core.WorkspaceStatus(ctx, image, a.uid, a.gid, a.paths(p.ThreadID, "").Work, p.Tips)
+				data, err = core.WorkspaceStatus(ctx, image, a.paths(p.ThreadID, "").Work, p.Tips)
 				l.Unlock()
 			}
 		case "memory":

@@ -116,16 +116,30 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 	}
 	image := img.Tag
 	prog.report(core.PhaseWorkspace, 0, 0)
+	// The project's files here are its chats' user's (core/chatuser.go): handed over, before
+	// the sync's git runs in them, once none of its containers from before runs here.
+	pp := a.paths("", spec.ProjectID)
+	owner, claimed, err := core.ClaimProject(pp.Repos, []string{pp.Cache}, func() (bool, error) {
+		return core.ProjectRunsOther(ctx, a.hostLabel(), a.DataDir, spec.ProjectID, spec.ThreadID, core.ChatTarget())
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer claimed() // (its container is made by then)
 	if err := a.syncProject(ctx, spec.ProjectID, spec.Repos, prog); err != nil {
 		return nil, err
 	}
 	if err := a.syncMemory(ctx, spec.ProjectID); err != nil {
 		return nil, err
 	}
+	if err := core.ChatReadsTree(a.paths("", spec.ProjectID).Memory); err != nil {
+		return nil, err
+	}
 	if err := a.syncSkills(ctx, spec.ProjectID); err != nil { // (a server from before skill folders has none to give)
 		log.Printf("skills of %s: %v", spec.ProjectID, err)
 	}
 	paths := a.paths(spec.ThreadID, spec.ProjectID)
+	paths.Owner = owner
 	if err := core.WriteChatFiles(spec, paths); err != nil {
 		return nil, err
 	}
@@ -145,7 +159,7 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 		return nil, err
 	}
 	paths.Container = core.ChatContainerName(ctx, spec.ThreadID, a.hostLabel()) // (another host's may have sb-<thread>)
-	if _, err := core.Docker(ctx, core.ContainerArgs(spec, paths, a.hostLabel(), image, a.uid, a.gid)...); err != nil {
+	if _, err := core.Docker(ctx, core.ContainerArgs(spec, paths, a.hostLabel(), image, owner.UID, owner.GID)...); err != nil {
 		a.stop(spec.ThreadID)
 		return nil, err
 	}
@@ -259,6 +273,11 @@ func (a *Agent) serve(s savedChat, starting bool) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	// (the chat connects to them, as whoever its container runs as: core/chatuser.go)
+	owner := core.ThreadOwner(a.paths(s.ThreadID, s.ProjectID).Work)
+	if err := core.ChatOwns(owner, dir); err != nil {
+		return err
+	}
 	target, _ := url.Parse(a.Server + "/machine/v1/t/" + s.ThreadID + "/gw")
 	gw := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -291,6 +310,13 @@ func (a *Agent) serve(s savedChat, starting bool) error {
 			return err
 		}
 		_ = os.Chmod(path, 0o600)
+		if err := core.ChatOwns(owner, path); err != nil {
+			ln.Close()
+			for _, srv := range ch.servers {
+				srv.Close()
+			}
+			return err
+		}
 		srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second}
 		ch.servers = append(ch.servers, srv)
 		go func() { _ = srv.Serve(ln) }()

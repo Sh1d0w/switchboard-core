@@ -1014,7 +1014,7 @@ func (e *Engine) sweepGuest(hostID, id string) (int, error) {
 		if b.State != "running" {
 			continue
 		}
-		out, err := docker(ctx, "exec", "-u", fmt.Sprintf("%d:%d", e.cfg.UID, e.cfg.GID), b.ID, "sh", "-c", sweepScript, "sh", id)
+		out, err := docker(ctx, "exec", "-u", threadOwner(filepath.Join(e.threadDir(hostID), "work")).Flag(), b.ID, "sh", "-c", sweepScript, "sh", id)
 		if err != nil {
 			return -1, err
 		}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
 	"strings"
 	"time"
 
@@ -119,10 +118,10 @@ func (e *Engine) onBase(ctx context.Context, p *store.Project, repo string, args
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(e.upstreamDir(p.ID), 0o700); err != nil { // (mounted: Docker would make it as root)
+	if err := mkdirChatReads(e.upstreamDir(p.ID)); err != nil { // (mounted: Docker would make it as root)
 		return "", err
 	}
-	out, err := GitContainer(ctx, image, e.cfg.UID, e.cfg.GID, e.reposDir(p.ID), true, e.upstreamDir(p.ID), "/up:ro",
+	out, err := GitContainer(ctx, image, e.reposDir(p.ID), true, e.upstreamDir(p.ID), "/up:ro",
 		baseScript, append([]string{repo}, args...)...)
 	return strings.TrimSpace(out), err
 }

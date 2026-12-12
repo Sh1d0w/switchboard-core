@@ -143,13 +143,25 @@ The container runs with:
 
 - `--network none`: no network interface at all. Models are reached through `gw.sock`, the
   internet (per your policy) through `egress.sock`, and Switchboard through `ctl.sock`.
-- your user's uid and gid (not root), `--cap-drop ALL`, `no-new-privileges`, and `--init`;
-  where the server runs as root, the agent is root too, still without capabilities: the base
-  image sets apt to download as root (`APT::Sandbox::User "root"` in
-  `/etc/apt/apt.conf.d/00switchboard`), so `apt-get install` of an ordinary package works in
-  the chat (until its container is made afresh) instead of failing on `setgroups`. One whose
-  install adds users or groups, or hands files to another owner, still fails: those belong in
-  the bootstrap script;
+- never root: your user's uid and gid, or, where the server or machine agent runs as root,
+  the `sb-chat` system user's (no login, no home, no sudo, its own group), which it makes at
+  start with `useradd` when it isn't there; plus `--cap-drop ALL`, `no-new-privileges`, and
+  `--init`. The chat's workspace and home, and the project's repository copies and package
+  caches, belong to that user; what it only reads (config, memory, upstream copies) is
+  opened to it, inside Switchboard's own private (0700) data folder. Each container is
+  labelled with its user (`switchboard.user`).
+
+  After the update, a root install's older chats keep running as root until they stop: a
+  project's files are handed to `sb-chat` (once; a `.owner` marker beside each folder
+  records it) at the first start of one of its chats when none of the project's older
+  containers runs any more, and until then its new chats run as root too, so a busy older
+  chat never finds its files taken away. A chat's own workspace and home are handed over when
+  it next starts. Where `sb-chat` can't be made (no `useradd`), chats run as root, still
+  without capabilities, and the log says why.
+
+  As a plain user, an agent can't `apt-get install` in the chat: packages belong in the
+  bootstrap script, which runs as root when the image is built (a chat that runs as root
+  still has the base image's `APT::Sandbox::User "root"`, so ordinary installs work there);
 - limits: 8 GB of memory, 2048 processes, and 4 CPUs (or all of a smaller machine's);
 - core dumps off (`--ulimit core=0:-1`): a crash leaves no `core.<pid>` file in `/work`
   to hold the workspace when the chat is done; an agent that wants one runs `ulimit -c unlimited`;
@@ -158,7 +170,7 @@ The container runs with:
   `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`, and proxy variables pointing at the egress proxy
   (unless the network is off).
 
-<!-- source: internal/core/runtime.go:440-452,370-395 -->
+<!-- source: internal/core/runtime.go:440-452,370-395; internal/core/chatuser.go (ResolveChatUser, EnsureChatUser, ClaimProject, threadOwner) -->
 
 Config files are written by the host into a host-only folder and mounted read-only. Why:
 the agent can write its home, and a link it left there must not lead the host to write

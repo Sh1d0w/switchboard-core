@@ -19,6 +19,9 @@ run more chats at once, or to give some projects bigger hardware.
 
 - The machine runs **Linux x86-64** with systemd. Docker and git are installed by the setup
   if missing, and Tailscale too when the server is on Tailscale.
+- Agents never run as root. Where the machine agent runs as root, it makes the `sb-chat`
+  system user (no login, no home, no sudo) at start, and chats run as it; otherwise they run
+  as the user the agent runs as. See [Containers](../concepts/containers.md).
 - Docker runs **on the machine itself, as the system daemon** (what the setup installs). It
   pulls the base image through the machine agent on `127.0.0.1`, which a rootless Docker,
   Docker Desktop or a remote Docker host can't reach, and builds the projects' images on it.

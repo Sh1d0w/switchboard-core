@@ -325,7 +325,7 @@ func (e *Engine) ensureSearxngLocked(ctx context.Context, recreate, pull bool) e
 	if err := writeFileInPlace(filepath.Join(dir, "settings.yml"), []byte(settings), 0o600); err != nil {
 		return err
 	}
-	if _, err := docker(ctx, searxngArgs(name, hash, e.instance, dir, sockDir, e.cfg.UID, e.cfg.GID)...); err != nil {
+	if _, err := docker(ctx, searxngArgs(name, hash, e.instance, dir, sockDir, os.Getuid(), os.Getgid())...); err != nil {
 		return fmt.Errorf("couldn't start SearXNG: %v", err)
 	}
 	log.Printf("web search: started %s (SearXNG %s)", name, searxngVersion)

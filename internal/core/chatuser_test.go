@@ -1,0 +1,301 @@
+package core
+
+import (
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+)
+
+// otherGroup makes chats "another user" without root: this user's uid with a supplementary
+// group of its own, which it may chown to. Skips where the user has none.
+func otherGroup(t *testing.T) int {
+	t.Helper()
+	groups, _ := os.Getgroups()
+	for _, g := range groups {
+		if g != os.Getgid() {
+			SetChatUser(os.Getuid(), g)
+			t.Cleanup(func() { SetChatUser(os.Getuid(), os.Getgid()) })
+			return g
+		}
+	}
+	t.Skip("this user has no second group to hand files to")
+	return 0
+}
+
+func gidOf(t *testing.T, p string) int {
+	t.Helper()
+	fi, err := os.Lstat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return int(fi.Sys().(*syscall.Stat_t).Gid)
+}
+
+func TestResolveChatUserNotRoot(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("as root it looks up sb-chat")
+	}
+	uid, gid := ResolveChatUser()
+	if uid != os.Getuid() || gid != os.Getgid() {
+		t.Fatalf("got %d:%d, want this user's", uid, gid)
+	}
+}
+
+func TestChatSameUserChangesNothing(t *testing.T) {
+	SetChatUser(os.Getuid(), os.Getgid())
+	dir := t.TempDir()
+	d := filepath.Join(dir, "d")
+	if err := os.Mkdir(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := chatReads(d); err != nil {
+		t.Fatal(err)
+	}
+	if err := chatOwnsTree(procOwner(), d, d+".owner"); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(d); fi.Mode().Perm() != 0o700 {
+		t.Fatalf("mode changed to %v", fi.Mode().Perm())
+	}
+	if _, err := os.Stat(d + ".owner"); err == nil {
+		t.Fatal("a marker was written though nothing was handed over")
+	}
+}
+
+func TestChatOwnsTree(t *testing.T) {
+	g := otherGroup(t)
+	o := chatTarget()
+	dir := t.TempDir()
+	tree := filepath.Join(dir, "work")
+	outside := filepath.Join(dir, "outside")
+	if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"a/b", "c"} {
+		if err := os.MkdirAll(filepath.Join(tree, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tree, "a/b/f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(tree, "c/link")); err != nil { // (left by an agent)
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, filepath.Join(tree, "c/up")); err != nil { // (a link to a directory outside)
+		t.Fatal(err)
+	}
+	marker := tree + ".owner"
+	if err := chatOwnsTree(o, tree, marker); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"", "a", "a/b", "a/b/f", "c", "c/link", "c/up"} {
+		if got := gidOf(t, filepath.Join(tree, p)); got != g {
+			t.Errorf("%s: group %d, want %d", p, got, g)
+		}
+	}
+	if gidOf(t, outside) == g || gidOf(t, dir) == g {
+		t.Fatal("a link was followed: something outside the tree was handed over")
+	}
+	// once per owner: a second call doesn't walk again
+	if err := os.Lchown(filepath.Join(tree, "a/b/f"), os.Getuid(), os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	if err := chatOwnsTree(o, tree, marker); err != nil {
+		t.Fatal(err)
+	}
+	if got := gidOf(t, filepath.Join(tree, "a/b/f")); got != os.Getgid() {
+		t.Fatal("walked again though the marker says it's done")
+	}
+	// back to this process's user (the chat user went away): the marker's owner's files are taken
+	if err := chatOwnsTree(procOwner(), tree, marker); err != nil {
+		t.Fatal(err)
+	}
+	if got := gidOf(t, filepath.Join(tree, "a")); got != os.Getgid() {
+		t.Fatal("handing back left a directory")
+	}
+	if _, m := readMarker(marker); m != procOwner() {
+		t.Fatalf("marker %v, want this process's user", m)
+	}
+	// a missing tree is nothing to do
+	if err := chatOwnsTree(o, filepath.Join(dir, "none"), filepath.Join(dir, "none.owner")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A chat swaps a directory for a link to outside while the walk is in it: the walk can't
+// follow it out (os.Root), and fails rather than hand over what's outside.
+func TestOwnTreeSwappedDirectory(t *testing.T) {
+	g := otherGroup(t)
+	dir := t.TempDir()
+	tree := filepath.Join(dir, "work")
+	victim := filepath.Join(dir, "victim")
+	for _, d := range []string{filepath.Join(tree, "a", "b"), filepath.Join(victim, "b")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{filepath.Join(tree, "a", "b", "f"), filepath.Join(victim, "b", "f")} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ownTreeHook = func(rel string) {
+		if rel == filepath.Join("a", "b", "f") {
+			ownTreeHook = nil
+			if err := os.Rename(filepath.Join(tree, "a"), filepath.Join(tree, "a-moved")); err != nil {
+				t.Error(err)
+			}
+			if err := os.Symlink(victim, filepath.Join(tree, "a")); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(func() { ownTreeHook = nil })
+	_ = ownTree(tree, chatTarget(), -1) // (an error, or nothing outside changed)
+	for _, p := range []string{victim, filepath.Join(victim, "b"), filepath.Join(victim, "b", "f")} {
+		if gidOf(t, p) == g {
+			t.Fatalf("%s outside the tree was handed over", p)
+		}
+	}
+}
+
+// A project whose files an older (root) install's chats wrote keeps that user while one of
+// its older containers runs or starts, then is handed over once, with its caches.
+func TestClaimProject(t *testing.T) {
+	g := otherGroup(t)
+	dir := t.TempDir()
+	repos, cache := filepath.Join(dir, "repos"), filepath.Join(dir, "cache")
+	for _, d := range []string{filepath.Join(repos, "app.git", "objects"), filepath.Join(cache, "npm")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if projectOwner(repos) != procOwner() {
+		t.Fatal("a project from before isn't its old user's")
+	}
+	busy := true
+	running := func() (bool, error) { return busy, nil }
+	o, done, err := ClaimProject(repos, []string{cache}, running)
+	if err != nil || o != procOwner() {
+		t.Fatalf("with an older container running: %v %v, want the old user", o, err)
+	}
+	busy = false
+	o2, done2, err := ClaimProject(repos, []string{cache}, running)
+	if err != nil || o2 != procOwner() {
+		t.Fatalf("with an older start under way: %v %v, want the old user", o2, err)
+	}
+	done2()
+	if gidOf(t, filepath.Join(repos, "app.git", "objects")) == g {
+		t.Fatal("handed over while an older start was under way")
+	}
+	done()
+	done() // (once only)
+	o, done, err = ClaimProject(repos, []string{cache}, running)
+	if err != nil || o != chatTarget() {
+		t.Fatalf("nothing older running: %v %v, want the chat user", o, err)
+	}
+	done()
+	for _, p := range []string{repos, filepath.Join(repos, "app.git", "objects"), cache, filepath.Join(cache, "npm")} {
+		if gidOf(t, p) != g {
+			t.Errorf("%s wasn't handed over", p)
+		}
+	}
+	if projectOwner(repos) != chatTarget() {
+		t.Fatal("the project isn't the chat user's after the hand-over")
+	}
+	// a new project is the chat user's from the start
+	fresh := filepath.Join(dir, "fresh", "repos")
+	if o, _, err := ClaimProject(fresh, nil, func() (bool, error) { t.Fatal("asked about containers"); return false, nil }); err != nil || o != chatTarget() {
+		t.Fatalf("a new project: %v %v", o, err)
+	}
+	if _, m := readMarker(fresh + ".owner"); m != chatTarget() {
+		t.Fatal("a new project's copies have no marker")
+	}
+}
+
+func TestThreadOwner(t *testing.T) {
+	otherGroup(t)
+	dir := t.TempDir()
+	if threadOwner(filepath.Join(dir, "none")) != chatTarget() {
+		t.Fatal("a chat without a workspace yet isn't the chat user's")
+	}
+	if threadOwner(dir) != procOwner() {
+		t.Fatal("a workspace from before isn't its old user's")
+	}
+	if err := chatOwns(chatTarget(), dir); err != nil {
+		t.Fatal(err)
+	}
+	if threadOwner(dir) != chatTarget() {
+		t.Fatal("a handed-over workspace isn't the chat user's")
+	}
+}
+
+func TestChatReads(t *testing.T) {
+	otherGroup(t)
+	dir := t.TempDir()
+	base := filepath.Join(dir, "cfg")
+	if err := os.Mkdir(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// mkdirChatReads opens what it makes, not the parent that was there
+	if err := mkdirChatReads(filepath.Join(base, "consult", "c1", "oc")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"consult", "consult/c1", "consult/c1/oc"} {
+		if fi, _ := os.Stat(filepath.Join(base, p)); fi.Mode().Perm() != 0o755 {
+			t.Errorf("%s: %v, want 0755", p, fi.Mode().Perm())
+		}
+	}
+	if fi, _ := os.Stat(base); fi.Mode().Perm() != 0o700 {
+		t.Fatalf("the existing parent changed to %v", fi.Mode().Perm())
+	}
+	// chatReadsTree: every directory of a tree this user owns
+	mem := filepath.Join(dir, "memory")
+	if err := os.MkdirAll(filepath.Join(mem, "notes", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mem, "notes", "x", "n.md"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := chatReadsTree(mem); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"", "notes", "notes/x"} {
+		if fi, _ := os.Stat(filepath.Join(mem, p)); fi.Mode().Perm() != 0o755 {
+			t.Errorf("%s: %v, want 0755", p, fi.Mode().Perm())
+		}
+	}
+	if fi, _ := os.Stat(filepath.Join(mem, "notes", "x", "n.md")); fi.Mode().Perm() != 0o600 {
+		t.Fatal("a file's mode was changed (only directories are opened)")
+	}
+}
+
+// writeChatFiles hands the chat's files to the user it runs as (paths.Owner).
+func TestWriteChatFilesHandsOver(t *testing.T) {
+	g := otherGroup(t)
+	dir := t.TempDir()
+	paths := ChatPaths{Work: filepath.Join(dir, "t", "work"), Home: filepath.Join(dir, "t", "home"), Cfg: filepath.Join(dir, "t", "cfg"),
+		Upstream: filepath.Join(dir, "p", "upstream"), Secrets: filepath.Join(dir, "s", "t1"), EnvFile: filepath.Join(dir, "s", "t1.env"),
+		Cache: filepath.Join(dir, "p", "cache")}
+	if err := os.MkdirAll(filepath.Join(paths.Work, "old"), 0o700); err != nil { // from when chats ran as this user
+		t.Fatal(err)
+	}
+	paths.Owner = chatTarget()
+	spec := &ChatSpec{ThreadID: "t1", ProjectID: "p1", Config: map[string]string{"AGENTS.md": "x"}, StartSecrets: map[string]string{"TOKEN": "s"}}
+	if err := writeChatFiles(spec, paths); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{paths.Work, filepath.Join(paths.Work, "old"), paths.Home, filepath.Join(paths.Home, ".config"),
+		filepath.Join(paths.Home, ".config", "opencode"), paths.Secrets, filepath.Join(paths.Secrets, "TOKEN"), paths.Cache} {
+		if got := gidOf(t, p); got != g {
+			t.Errorf("%s: group %d, want the chat's %d", p, got, g)
+		}
+	}
+	for _, p := range []string{paths.Cfg, paths.Upstream} {
+		if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o755 {
+			t.Errorf("%s: %v, want 0755 (the chat reads it)", p, fi.Mode().Perm())
+		}
+	}
+}

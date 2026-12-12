@@ -56,6 +56,9 @@ func (a *Agent) syncProject(ctx context.Context, pid string, repos []string, pro
 	if err := os.MkdirAll(mirror, 0o700); err != nil {
 		return err
 	}
+	if err := core.ChatOwns(core.ProjectOwner(mirror), mirror); err != nil { // (git makes the copies in it as the chats' user)
+		return err
+	}
 	skip := a.liveBranches(pid)
 	for _, repo := range repos {
 		if !validName(repo) {
@@ -131,6 +134,9 @@ func (a *Agent) syncRepo(ctx context.Context, pid, repo, mirror string, skip []s
 		return err
 	}
 	defer os.RemoveAll(in)
+	if err := core.ChatOwns(core.ProjectOwner(mirror), in); err != nil { // (git reads it as the chats' user: core/chatuser.go)
+		return err
+	}
 	local := core.ReadRefs(filepath.Join(mirror, repo+".git"))
 	haves := maps.Clone(local)
 	if seed {
@@ -172,16 +178,16 @@ func (a *Agent) syncRepo(ctx context.Context, pid, repo, mirror string, skip []s
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(in, "refs"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(in, "refs"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(in, "skip"), []byte(strings.Join(skip, "\n")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(in, "skip"), []byte(strings.Join(skip, "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(in, "head"), []byte(head), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(in, "head"), []byte(head), 0o644); err != nil {
 		return err
 	}
-	_, err = core.GitContainer(ctx, image, a.uid, a.gid, mirror, true, in, "/in:ro", core.MachineImportScript, repo)
+	_, err = core.GitContainer(ctx, image, mirror, true, in, "/in:ro", core.MachineImportScript, repo)
 	return err
 }
 
@@ -220,7 +226,7 @@ func (a *Agent) seed(ctx context.Context, pid, repo, mirror string, local map[st
 	if err != nil {
 		return nil, ""
 	}
-	out, err := core.GitContainerMounts(ctx, image, a.uid, a.gid, mirror, true, []string{up + ":/up:ro"}, core.MachineSeedScript, repo)
+	out, err := core.GitContainerMounts(ctx, image, mirror, true, []string{up + ":/up:ro"}, core.MachineSeedScript, repo)
 	if err != nil {
 		log.Printf("project %s: %s: taking its upstream copy's history: %v", pid, repo, err)
 		return nil, ""
@@ -300,7 +306,7 @@ func (a *Agent) fetchBundle(ctx context.Context, path string, haves map[string]s
 			refs[ref] = sha
 		}
 	}
-	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) // (git reads it as the chat's user)
 	if err != nil {
 		return nil, "", err
 	}
@@ -390,6 +396,10 @@ func (a *Agent) pushBranch(ctx context.Context, s savedChat) error {
 		if err != nil {
 			return err
 		}
+		if err := core.ChatOwns(core.ProjectOwner(mirror), out); err != nil { // (git writes it as the chats' user)
+			os.RemoveAll(out)
+			return err
+		}
 		tip, err = a.exportBranch(ctx, s.ProjectID, repo, ref, out)
 		if err == nil && tip != "" {
 			err = a.upload(ctx, "/machine/v1/t/"+s.ThreadID+"/repos/"+repo+"/branch", tip, filepath.Join(out, "x.bundle"))
@@ -417,12 +427,12 @@ func (a *Agent) exportBranch(ctx context.Context, pid, repo, ref, out string) (s
 			not = append(not, "^"+sha)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(out, "not"), []byte(strings.Join(not, "\n")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(out, "not"), []byte(strings.Join(not, "\n")+"\n"), 0o644); err != nil {
 		return "", err
 	}
 	l := a.lock("project:" + pid) // not while a sync rewrites the copy
 	l.Lock()
-	res, err := core.GitContainer(ctx, image, a.uid, a.gid, a.paths("", pid).Repos, false, out, "/out", core.MachineExportScript, repo, ref)
+	res, err := core.GitContainer(ctx, image, a.paths("", pid).Repos, false, out, "/out", core.MachineExportScript, repo, ref)
 	l.Unlock()
 	if err != nil {
 		if strings.Contains(err.Error(), "NO_BRANCH") {
@@ -472,7 +482,7 @@ func (a *Agent) syncMemory(ctx context.Context, pid string) error {
 		return err
 	}
 	dir := a.paths("", pid).Memory
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := core.MkdirChatReads(dir); err != nil { // (chats read it: core/chatuser.go)
 		return err
 	}
 	keep := map[string]bool{}
@@ -482,7 +492,7 @@ func (a *Agent) syncMemory(ctx context.Context, pid string) error {
 			continue
 		}
 		p := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		if err := core.MkdirChatReads(filepath.Dir(p)); err != nil {
 			return err
 		}
 		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {

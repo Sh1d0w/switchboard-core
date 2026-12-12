@@ -82,6 +82,7 @@ func chatWork(dataDir, threadID string) string {
 type hostBox struct {
 	chatBox
 	Thread, Runner, Image string
+	Project, User         string // its project, and who it runs as (switchboard.user; "": from before that label)
 }
 
 // hostChats lists host's chat containers (all: stopped ones too). One labelled as host's
@@ -92,17 +93,17 @@ func hostChats(ctx context.Context, host, dataDir string, all bool) ([]hostBox, 
 		args = append(args, "-a")
 	}
 	out, err := docker(ctx, append(args, "--filter", "label=switchboard=1", "--format",
-		`{{.ID}}|{{.Names}}|{{.Label "switchboard.host"}}|{{.State}}|{{.Label "switchboard.thread"}}|{{.Label "switchboard.runner"}}|{{.Label "switchboard.image"}}`)...)
+		`{{.ID}}|{{.Names}}|{{.Label "switchboard.host"}}|{{.State}}|{{.Label "switchboard.thread"}}|{{.Label "switchboard.runner"}}|{{.Label "switchboard.image"}}|{{.Label "switchboard.project"}}|{{.Label "switchboard.user"}}`)...)
 	if err != nil {
 		return nil, err
 	}
 	var boxes []hostBox
 	for _, line := range strings.Split(out, "\n") {
 		f := strings.Split(strings.TrimSpace(line), "|")
-		if len(f) != 7 || f[0] == "" || !validThreadID(f[4]) {
+		if len(f) != 9 || f[0] == "" || !validThreadID(f[4]) {
 			continue
 		}
-		b := hostBox{chatBox: chatBox{ID: f[0], Name: f[1], Host: f[2], State: f[3]}, Thread: f[4], Runner: f[5], Image: f[6]}
+		b := hostBox{chatBox: chatBox{ID: f[0], Name: f[1], Host: f[2], State: f[3]}, Thread: f[4], Runner: f[5], Image: f[6], Project: f[7], User: f[8]}
 		if owns(ctx, b.chatBox, host, chatWork(dataDir, b.Thread)) {
 			boxes = append(boxes, b)
 		}
@@ -208,4 +209,25 @@ func RemoveChatContainer(ctx context.Context, threadID, host, work string) error
 }
 func ChatContainerName(ctx context.Context, threadID, host string) string {
 	return chatContainerName(ctx, threadID, host)
+}
+
+// projectRunsOther: a running container of the project on host, other than chat except's,
+// runs as another user than o (one from before the switchboard.user label counts: it ran as
+// this process's user). Its files stay that user's meanwhile (ClaimProject).
+func projectRunsOther(ctx context.Context, host, dataDir, projectID, except string, o Owner) (bool, error) {
+	boxes, err := hostChats(ctx, host, dataDir, false)
+	if err != nil {
+		return false, err
+	}
+	for _, b := range boxes {
+		if b.Project == projectID && b.Thread != except && b.User != o.Flag() {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// ProjectRunsOther is projectRunsOther, for the machine agent.
+func ProjectRunsOther(ctx context.Context, host, dataDir, projectID, except string, o Owner) (bool, error) {
+	return projectRunsOther(ctx, host, dataDir, projectID, except, o)
 }

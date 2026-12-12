@@ -165,6 +165,12 @@ func mountPoint(base, rel string, dir bool) error {
 		if err != nil {
 			return err
 		}
+		if chatIsOther() { // (in the chat's own directories: its to own, chatuser.go)
+			uid, gid := ChatUser()
+			if err := root.Lchown(p, uid, gid); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

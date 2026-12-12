@@ -62,6 +62,9 @@ func cacheDirs(paths ChatPaths) error {
 	if err := os.MkdirAll(paths.Cache, 0o700); err != nil {
 		return fmt.Errorf("the project's cache: %v", err)
 	}
+	if err := chatOwns(paths.owner(), paths.Cache); err != nil { // (chats write it; what's in it was handed over with the project's files: ClaimProject)
+		return fmt.Errorf("the project's cache: %v", err)
+	}
 	return nil
 }
 

@@ -162,7 +162,7 @@ func TestMachineSeedInAContainer(t *testing.T) {
 		t.Fatalf("the upstream copy has %v", ReadRefs(up))
 	}
 	repos := t.TempDir()
-	out, err := GitContainerMounts(ctx, image, e.cfg.UID, e.cfg.GID, repos, true, []string{up + ":/up:ro"}, MachineSeedScript, "app")
+	out, err := GitContainerMounts(ctx, image, repos, true, []string{up + ":/up:ro"}, MachineSeedScript, "app")
 	if err != nil {
 		t.Fatal(err)
 	}

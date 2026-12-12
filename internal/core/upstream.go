@@ -48,7 +48,7 @@ func (e *Engine) ensureUpstream(ctx context.Context, p *store.Project, r store.R
 		_, err := e.checkRepo(ctx, r, checkLenient) // (a fetch resolves and pins; this only gates)
 		return err
 	}
-	if err := os.MkdirAll(e.upstreamDir(p.ID), 0o700); err != nil {
+	if err := mkdirChatReads(e.upstreamDir(p.ID)); err != nil { // (chats read it: chatuser.go)
 		return err
 	}
 	g, err := e.remoteGit(ctx, r)
@@ -319,6 +319,9 @@ func (e *Engine) stageBranch(ctx context.Context, p *store.Project, r store.Repo
 		return "", err
 	}
 	defer os.RemoveAll(out)
+	if err := chatOwns(projectOwner(e.reposDir(p.ID)), out); err != nil { // (git writes it as the chat's user: chatuser.go)
+		return "", err
+	}
 	// Commits the remote already has are left out of the bundle (when the mirror has them).
 	// The chat's own remote branch is not one of them: it may be what we're updating.
 	upstream := e.upstreamPath(p.ID, r.Name)
@@ -354,7 +357,7 @@ fi`
 	if err != nil {
 		return "", fmt.Errorf("nothing committed on %s in %s yet; commit first", branch, r.Name)
 	}
-	args := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", fmt.Sprintf("%d:%d", e.cfg.UID, e.cfg.GID),
+	args := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", projectOwner(e.reposDir(p.ID)).Flag(),
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "1g",
 		"--label", "switchboard=1", "-e", "HOME=/tmp", "-e", "GIT_ALLOW_PROTOCOL=", "-e", "GIT_NO_LAZY_FETCH=1",
 		"-v", e.mirrorPath(p.ID, r.Name) + ":/sb/repos/" + r.Name + ".git:ro", "-v", out + ":/out", // (only this mirror: its alternates can't reach another's)

@@ -132,7 +132,7 @@ func (e *Engine) Changes(ctx context.Context, threadID string) (out []RepoChange
 		// must be the one looked at here. The separator, a line an agent can't put into a
 		// commit or file, comes on stdin: nothing in the container can read it from the
 		// command line.
-		args := []string{"--user", fmt.Sprintf("%d:%d", e.cfg.UID, e.cfg.GID), "--read-only",
+		args := []string{"--user", projectOwner(e.reposDir(p.ID)).Flag(), "--read-only",
 			"--memory", "2g", "--tmpfs", "/tmp:rw,size=" + changesTmp + ",mode=1777", // (/tmp counts as memory)
 			"-v", mirror + ":/sb/repos/" + r.Name + ".git:ro"}
 		if up := e.upstreamPath(p.ID, r.Name); r.URL != "" && exists(up) {

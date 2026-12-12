@@ -571,7 +571,7 @@ func (e *Engine) ensureMirrors(p *store.Project) error {
 	l := e.lock("make-mirrors:" + p.ID) // a new project's first helpers start together
 	l.Lock()
 	defer l.Unlock()
-	if err := os.MkdirAll(e.reposDir(p.ID), 0o700); err != nil {
+	if err := mkdirChatReads(e.reposDir(p.ID)); err != nil { // (git runs there as the chat's user)
 		return err
 	}
 	for _, r := range ProjectRepos(p) {
@@ -627,6 +627,11 @@ func (e *Engine) buildMirror(p *store.Project, r store.Repo, m string) error {
 	if err := os.Chmod(built, 0o700); err != nil {
 		return err
 	}
+	if o := projectOwner(e.reposDir(p.ID)); o != procOwner() { // (chats write it: chatuser.go)
+		if err := ownTree(built, o, -1); err != nil {
+			return err
+		}
+	}
 	return os.Rename(built, m) // fails if something took the name meanwhile
 }
 
@@ -675,7 +680,7 @@ func (e *Engine) ensureMemory(projectID string) error {
 	if _, err := os.Stat(filepath.Join(d, ".git")); err == nil {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Join(d, "notes"), 0o700); err != nil {
+	if err := mkdirChatReads(filepath.Join(d, "notes")); err != nil { // (chats read it: chatuser.go)
 		return err
 	}
 	_ = os.WriteFile(filepath.Join(d, rulesFile), []byte(rulesTemplate), 0o644)
@@ -827,7 +832,7 @@ func (e *Engine) commitMemory(projectID, threadID, rel, content, reason, author,
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+	if err := mkdirChatReads(filepath.Dir(p)); err != nil {
 		return err
 	}
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {

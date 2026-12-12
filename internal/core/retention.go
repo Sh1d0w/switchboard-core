@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -302,10 +301,10 @@ func (e *Engine) unaccepted(ctx context.Context, t *store.Thread) ([]string, err
 		if err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(e.upstreamDir(p.ID), 0o700); err != nil { // (mounted: Docker would make it as root)
+		if err := mkdirChatReads(e.upstreamDir(p.ID)); err != nil { // (mounted: Docker would make it as root)
 			return nil, err
 		}
-		res, err := GitContainer(ctx, image, e.cfg.UID, e.cfg.GID, e.reposDir(p.ID), false, e.upstreamDir(p.ID), "/up:ro",
+		res, err := GitContainer(ctx, image, e.reposDir(p.ID), false, e.upstreamDir(p.ID), "/up:ro",
 			acceptedScript, append([]string{r.Name, tip}, ancestors...)...)
 		if err != nil {
 			return nil, err

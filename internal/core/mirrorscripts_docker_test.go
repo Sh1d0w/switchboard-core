@@ -83,7 +83,7 @@ func TestMirrorScriptsAllowNoProtocolTheMirrorTurnsOn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _ = GitContainerMounts(ctx, image, e.cfg.UID, e.cfg.GID, e.reposDir(p.ID), true,
+			_, _ = GitContainerMounts(ctx, image, e.reposDir(p.ID), true,
 				[]string{e.upstreamPath(p.ID, "app") + ":/up:ro"}, MachineSeedScript, "app")
 			if _, err := os.Stat(mark); err == nil {
 				t.Error("the seed ran the mirror's promisor program")
@@ -170,7 +170,7 @@ func TestBranchBundlesImport(t *testing.T) {
 	mustGit(t, mirror, "bundle", "create", full, "--branches")
 	_ = os.WriteFile(filepath.Join(in, "refs"), []byte(tip+" refs/heads/"+h1.Branch+"\n"+base+" refs/heads/main\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(in, "skip"), []byte("refs/heads/main\n"), 0o644)
-	if _, err := GitContainer(ctx, image, e.cfg.UID, e.cfg.GID, repos, true, in, "/in:ro", MachineImportScript, "app"); err != nil {
+	if _, err := GitContainer(ctx, image, repos, true, in, "/in:ro", MachineImportScript, "app"); err != nil {
 		t.Fatal(err)
 	}
 	refs := ReadRefs(filepath.Join(repos, "app.git"))

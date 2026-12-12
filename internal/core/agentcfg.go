@@ -146,7 +146,7 @@ func consultBase(t *store.Thread) string {
 
 // writeConfigFiles writes cfg files, in place: file bind mounts pin the inode.
 func writeConfigFiles(dir string, files map[string]string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := mkdirChatReads(dir); err != nil { // (the chat reads them: chatuser.go)
 		return err
 	}
 	for name, content := range files {

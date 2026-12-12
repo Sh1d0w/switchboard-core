@@ -213,7 +213,11 @@ func (e *Engine) serveBundle(w http.ResponseWriter, r *http.Request, p *store.Pr
 		return
 	}
 	defer os.RemoveAll(out)
-	if err := os.WriteFile(filepath.Join(out, "not"), []byte(strings.Join(not, "\n")+"\n"), 0o600); err != nil {
+	if err := chatOwns(projectOwner(e.reposDir(p.ID)), out); err != nil { // (git writes it as the chat's user: chatuser.go)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := os.WriteFile(filepath.Join(out, "not"), []byte(strings.Join(not, "\n")+"\n"), 0o644); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -226,7 +230,7 @@ func (e *Engine) serveBundle(w http.ResponseWriter, r *http.Request, p *store.Pr
 	} else {
 		image, _, err := e.EnsureBaseImage(ctx, func(string) {})
 		if err == nil {
-			_, err = GitContainer(ctx, image, e.cfg.UID, e.cfg.GID, e.reposDir(p.ID), false, out, "/out", exportBranchesScript, repo)
+			_, err = GitContainer(ctx, image, e.reposDir(p.ID), false, out, "/out", exportBranchesScript, repo)
 		}
 		if err != nil {
 			http.Error(w, "couldn't read "+repo+": "+err.Error(), http.StatusInternalServerError)
@@ -382,7 +386,10 @@ func (e *Engine) importBranch(ctx context.Context, t *store.Thread, repo, tip st
 		return err
 	}
 	defer os.RemoveAll(in)
-	f, err := os.OpenFile(filepath.Join(in, "x.bundle"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err := chatOwns(projectOwner(e.reposDir(p.ID)), in); err != nil { // (git reads it as the chat's user: chatuser.go)
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(in, "x.bundle"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
@@ -400,7 +407,7 @@ func (e *Engine) importBranch(ctx context.Context, t *store.Thread, repo, tip st
 	l := e.lock("mirror:" + p.ID + "/" + repo)
 	l.Lock()
 	defer l.Unlock()
-	_, err = GitContainer(ctx, image, e.cfg.UID, e.cfg.GID, e.reposDir(p.ID), true, in, "/in:ro", importBranchScript, repo, ref, tip)
+	_, err = GitContainer(ctx, image, e.reposDir(p.ID), true, in, "/in:ro", importBranchScript, repo, ref, tip)
 	switch {
 	case err == nil:
 		return nil
@@ -414,17 +421,17 @@ func (e *Engine) importBranch(ctx context.Context, t *store.Thread, repo, tip st
 
 // GitContainer runs a script in a network-less container over a repositories directory
 // (mounted read-write when rw), with dir mounted at mountAt. It returns stdout.
-func GitContainer(ctx context.Context, image string, uid, gid int, reposDir string, rw bool, dir, mountAt, script string, args ...string) (string, error) {
-	return GitContainerMounts(ctx, image, uid, gid, reposDir, rw, []string{dir + ":" + mountAt}, script, args...)
+func GitContainer(ctx context.Context, image string, reposDir string, rw bool, dir, mountAt, script string, args ...string) (string, error) {
+	return GitContainerMounts(ctx, image, reposDir, rw, []string{dir + ":" + mountAt}, script, args...)
 }
 
 // GitContainerMounts is GitContainer with any mounts ("host:container[:ro]").
-func GitContainerMounts(ctx context.Context, image string, uid, gid int, reposDir string, rw bool, mounts []string, script string, args ...string) (string, error) {
+func GitContainerMounts(ctx context.Context, image string, reposDir string, rw bool, mounts []string, script string, args ...string) (string, error) {
 	mode := ":ro"
 	if rw {
 		mode = ""
 	}
-	cmd := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", fmt.Sprintf("%d:%d", uid, gid),
+	cmd := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", projectOwner(reposDir).Flag(), // (as the project's chats: chatuser.go)
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "1g",
 		"--label", "switchboard=1", "-e", "HOME=/tmp", "-e", "GIT_ALLOW_PROTOCOL=", "-e", "GIT_NO_LAZY_FETCH=1",
 		"-v", reposDir + ":/sb/repos" + mode}

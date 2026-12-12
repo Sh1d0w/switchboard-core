@@ -490,8 +490,11 @@ func (e *Engine) deleteBranches(p *store.Project, chats []*store.Thread) {
 		return
 	}
 	defer os.RemoveAll(tmp)
+	if err := chatOwns(projectOwner(e.reposDir(p.ID)), tmp); err != nil { // (mounted where git runs as the chat's user)
+		return
+	}
 	for _, r := range ProjectRepos(p) {
-		if _, err := GitContainer(ctx, image, e.cfg.UID, e.cfg.GID, e.reposDir(p.ID), true, tmp, "/in:ro", deleteRefsScript, append([]string{r.Name}, refs...)...); err != nil {
+		if _, err := GitContainer(ctx, image, e.reposDir(p.ID), true, tmp, "/in:ro", deleteRefsScript, append([]string{r.Name}, refs...)...); err != nil {
 			log.Printf("project %s: removing chat branches from %s: %v", p.ID, r.Name, err)
 		}
 	}

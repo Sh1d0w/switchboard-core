@@ -46,7 +46,7 @@ func TestWorkspaceStatus(t *testing.T) {
 	tips := map[string][]string{"app": {published}}
 	check := func() []RepoStatus {
 		t.Helper()
-		got, err := WorkspaceStatus(context.Background(), image, os.Getuid(), os.Getgid(), work, tips)
+		got, err := WorkspaceStatus(context.Background(), image, work, tips)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,7 +174,7 @@ func TestWorkspaceStatus(t *testing.T) {
 			t.Errorf("stand-in %s: listed %v (%+v)", name, listed, byName)
 		}
 	}
-	if _, err := WorkspaceStatus(context.Background(), image, os.Getuid(), os.Getgid(), filepath.Join(work, "missing"), nil); err != nil {
+	if _, err := WorkspaceStatus(context.Background(), image, filepath.Join(work, "missing"), nil); err != nil {
 		t.Errorf("no workspace: %v", err)
 	}
 }
@@ -203,7 +203,7 @@ func TestWorkspaceStatusCantBeFooled(t *testing.T) {
 	base := commit(t, repo, "one")
 	tips := map[string][]string{"app": {base}}
 	check := func() ([]RepoStatus, error) {
-		return WorkspaceStatus(context.Background(), image, os.Getuid(), os.Getgid(), work, tips)
+		return WorkspaceStatus(context.Background(), image, work, tips)
 	}
 	// a stash, with signatures asked for (a program that could print anything)
 	_ = os.WriteFile(filepath.Join(repo, "a.md"), []byte("changed"), 0o644)
@@ -257,7 +257,7 @@ func TestWorkspaceStatusCleansUp(t *testing.T) {
 	// busy one, or while it runs) only decides which path is tested; neither leaves one.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := WorkspaceStatus(ctx, image, os.Getuid(), os.Getgid(), work, nil); err == nil {
+	if _, err := WorkspaceStatus(ctx, image, work, nil); err == nil {
 		t.Fatal("a hung check succeeded")
 	}
 	if out, _ := testDocker(t, "ps", "-aq", "--filter", "label=switchboard.check="+checkTag); out != "" {

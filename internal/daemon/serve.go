@@ -119,10 +119,12 @@ func Serve(args []string) error {
 	if err := st.UseVaultKey(vaultKey); err != nil {
 		return err
 	}
+	chatUID, chatGID := core.ResolveChatUser() // (root: the sb-chat user, never uid 0)
+	core.SetChatUser(chatUID, chatGID)
 	eng, err := core.New(core.Config{
 		DataDir: *data, RunDir: *run,
 		RunnerDir: runnerDir, ImagesDir: imagesDir,
-		UID: os.Getuid(), GID: os.Getgid(),
+		UID: chatUID, GID: chatGID,
 	}, st)
 	if err != nil {
 		return err

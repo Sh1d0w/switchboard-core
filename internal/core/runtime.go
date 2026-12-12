@@ -240,6 +240,12 @@ func (e *Engine) runtimeOn(threadID, machine string) (*threadRT, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	// (the chat connects to them: as whoever its container runs as, chatuser.go; a start
+	// hands them over again, ownSockets)
+	owner := threadOwner(filepath.Join(e.threadDir(threadID), "work"))
+	if err := chatOwns(owner, dir); err != nil {
+		return nil, err
+	}
 	handlers := map[string]http.Handler{
 		"gw.sock":     rt.gw,
 		"ctl.sock":    rt.ctl,
@@ -256,6 +262,13 @@ func (e *Engine) runtimeOn(threadID, machine string) (*threadRT, error) {
 			return nil, fmt.Errorf("listen %s: %w", path, err)
 		}
 		_ = os.Chmod(path, 0o600)
+		if err := chatOwns(owner, path); err != nil {
+			ln.Close()
+			for _, s := range rt.servers {
+				s.Close()
+			}
+			return nil, err
+		}
 		srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second}
 		rt.servers = append(rt.servers, srv)
 		e.srvWG.Add(1) // (under e.mu, which Close takes before it waits)
@@ -682,6 +695,16 @@ type ChatPaths struct {
 	Cleaner                                                                  string // an image to remove root-owned leftovers with (RemoveTree)
 	Container                                                                string // the container's name (chatContainerName; "": sb-<thread>)
 	Cache                                                                    string // the project's package caches (caches.go; "": none)
+	Owner                                                                    Owner  // who the chat runs as (projectOwner: chatuser.go; unset: this process's user)
+}
+
+// owner is who the chat runs as: Owner, or this process's user when it isn't set (a zero
+// Owner is root only where this process is root).
+func (p ChatPaths) owner() Owner {
+	if p.Owner == (Owner{}) {
+		return procOwner()
+	}
+	return p.Owner
 }
 
 // HostIdentity is a machine-id shared by every chat container on a host (with a fixed
@@ -721,6 +744,7 @@ func containerArgs(spec *ChatSpec, paths ChatPaths, host, image string, uid, gid
 		"--label", "switchboard.host=" + host,
 		"--label", "switchboard.runner=" + RunnerVersion, // (an older one is restarted: ctl.go)
 		"--label", "switchboard.image=" + spec.ImageID, // (one on an older image too: staleImage)
+		"--label", "switchboard.user=" + fmt.Sprintf("%d:%d", uid, gid), // (a project's older chats keep its files: ClaimProject)
 		"--network", "none", "--user", fmt.Sprintf("%d:%d", uid, gid),
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--pids-limit", "2048", "--memory", "8g", "--cpus", chatCPUs(),
@@ -794,6 +818,20 @@ func writeChatFiles(spec *ChatSpec, paths ChatPaths) error {
 			return err
 		}
 	}
+	// Where chats run as their own user (Switchboard runs as root: chatuser.go), their
+	// workspace and home are theirs, once handed over (they were root's before), and what
+	// they only read is opened to them.
+	if err := chatOwns(paths.owner(), paths.Work, paths.Home); err != nil {
+		return err
+	}
+	for _, d := range []string{paths.Work, paths.Home} {
+		if err := chatOwnsTree(paths.owner(), d, d+".owner"); err != nil {
+			return fmt.Errorf("handing %s to the chat's user: %v", d, err)
+		}
+	}
+	if err := chatReads(paths.Upstream); err != nil {
+		return err
+	}
 	if !spec.Lean {
 		if err := cacheDirs(paths); err != nil {
 			return err
@@ -828,7 +866,17 @@ func writeChatFiles(spec *ChatSpec, paths ChatPaths) error {
 			return fmt.Errorf("the chat's home: %v", err)
 		}
 	}
+	if paths.owner() != procOwner() { // (made here as this process's user: the chat's to write in)
+		for _, p := range []string{".config", ".config/opencode"} {
+			if err := home.Lchown(p, paths.owner().UID, paths.owner().GID); err != nil {
+				return fmt.Errorf("the chat's home: %v", err)
+			}
+		}
+	}
 	if err := writeConfigFiles(paths.Cfg, spec.Config); err != nil {
+		return err
+	}
+	if err := chatReads(paths.Cfg); err != nil {
 		return err
 	}
 	if err := prepareShadows(paths); err != nil {
@@ -843,11 +891,17 @@ func writeChatFiles(spec *ChatSpec, paths ChatPaths) error {
 	if err := os.MkdirAll(paths.Secrets, 0o700); err != nil {
 		return err
 	}
+	if err := chatOwns(paths.owner(), paths.Secrets); err != nil {
+		return err
+	}
 	for name, v := range spec.StartSecrets {
 		if strings.ContainsAny(name, "/\\") || name == "" || name[0] == '.' {
 			return fmt.Errorf("bad secret name %q", name)
 		}
 		if err := os.WriteFile(filepath.Join(paths.Secrets, name), []byte(v), 0o600); err != nil {
+			return err
+		}
+		if err := chatOwns(paths.owner(), filepath.Join(paths.Secrets, name)); err != nil {
 			return err
 		}
 	}
@@ -892,7 +946,7 @@ func setAsideCheckouts(work, image string) ([]string, error) {
 		}
 		moved = append(moved, name)
 	}
-	dirty := unsavedCheckouts(aside, moved, image)
+	dirty := unsavedCheckouts(aside, moved, image, threadOwner(work)) // (they're the chat's files)
 	return dirty, os.WriteFile(done, []byte(strings.Join(dirty, "\n")), 0o600)
 }
 
@@ -900,14 +954,14 @@ func setAsideCheckouts(work, image string) ([]string, error) {
 // committed, or commits not on its published branch (origin/<branch>). One git can't look at
 // counts too. Git runs in a throwaway container with no network that sees them read-only:
 // they're agent-written.
-func unsavedCheckouts(dir string, names []string, image string) []string {
+func unsavedCheckouts(dir string, names []string, image string, o Owner) []string {
 	if image == "" || len(names) == 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	out, err := docker(ctx, append([]string{"run", "--rm", "--pull=never", "--network", "none",
-		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+		"--user", o.Flag(), "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--label", "switchboard=1", "-e", "HOME=/tmp", "-v", dir + ":/x:ro", image, "sh", "-c", unsavedScript, "sh"}, names...)...)
 	if err != nil {
 		log.Printf("looking at checkouts set aside in %s: %v", dir, err)
@@ -1049,6 +1103,11 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 	}
 	spec.ImageID = e.cachedImageID(image)
 	ReportPhase(ctx, PhaseRepos, nil)
+	_, claimed, err := e.claimProject(ctx, p, t.ID)
+	if err != nil {
+		return err
+	}
+	defer claimed() // (its container is made by then)
 	if err := e.prepareProject(ctx, t, p); err != nil {
 		return err
 	}
@@ -1065,6 +1124,7 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 		paths.Cache = filepath.Join(e.projectDir(p.ID), "cache")
 	}
 	paths.Cleaner = e.images.BaseTag()
+	paths.Owner = projectOwner(e.reposDir(p.ID))
 	if paths.Identity, err = HostIdentity(e.cfg.DataDir); err != nil {
 		return err
 	}
@@ -1081,13 +1141,16 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 	if _, err := e.runtime(t.ID); err != nil {
 		return err
 	}
+	if err := ownSockets(paths.Sock, paths.owner()); err != nil { // (a running chat's were its old container's)
+		return err
+	}
 	_ = e.st.RequeueMail(t.ID) // anything handed to a previous runner was not confirmed
 	want, err := ChatMountWants(spec, paths)
 	if err != nil {
 		return err
 	}
 	paths.Container = chatContainerName(ctx, t.ID, e.hostLabel()) // (a name another server's doesn't have)
-	if _, err := docker(ctx, containerArgs(spec, paths, e.hostLabel(), image, e.cfg.UID, e.cfg.GID)...); err != nil {
+	if _, err := docker(ctx, containerArgs(spec, paths, e.hostLabel(), image, paths.owner().UID, paths.owner().GID)...); err != nil {
 		return err
 	}
 	if err := VerifyChatMounts(ctx, paths.Container, want); err != nil {
@@ -1134,7 +1197,10 @@ func (e *Engine) prepareProject(ctx context.Context, t *store.Thread, p *store.P
 		}
 		e.guardRefs(ctx, p) // (what another chat changed behind Switchboard's back goes back)
 	}
-	return e.ensureMemory(p.ID)
+	if err := e.ensureMemory(p.ID); err != nil {
+		return err
+	}
+	return chatReadsTree(e.memoryDir(p.ID))
 }
 
 // StopContainer removes a chat's container. Workspace, home and history are kept.
@@ -1880,4 +1946,27 @@ func TidyProjectImages(projectID, owner string) {
 // Git runs git in dir (no dir: the current one), with a timeout from ctx.
 func Git(ctx context.Context, dir string, args ...string) (string, error) {
 	return gitEnvCtx(ctx, dir, nil, args...)
+}
+
+// ownSockets hands a chat's socket directory and its sockets to o (the chat connects to them).
+func ownSockets(dir string, o Owner) error {
+	if err := chatOwns(o, dir); err != nil {
+		return err
+	}
+	names, err := filepath.Glob(filepath.Join(dir, "*.sock"))
+	if err != nil {
+		return err
+	}
+	return chatOwns(o, names...)
+}
+
+// OwnSockets is ownSockets, for the machine agent.
+func OwnSockets(dir string, o Owner) error { return ownSockets(dir, o) }
+
+// claimProject hands the project's files here to the chats' user once none of its older
+// containers runs here (ClaimProject; except: the chat starting, whose container goes).
+func (e *Engine) claimProject(ctx context.Context, p *store.Project, except string) (Owner, func(), error) {
+	return ClaimProject(e.reposDir(p.ID), []string{filepath.Join(e.projectDir(p.ID), "cache")}, func() (bool, error) {
+		return projectRunsOther(ctx, e.hostLabel(), e.cfg.DataDir, p.ID, except, chatTarget())
+	})
 }
