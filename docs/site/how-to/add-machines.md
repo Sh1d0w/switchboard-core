@@ -104,6 +104,8 @@ waits and reasons, `--move-docker-anyway` as above; nothing else is changed).
 when something is to be done, with that command to copy: "Docker 26.1.5 is the distribution's (docker.io), older than
 Docker CE: Set up again installs Docker CE", "an update is available (29.2.1): Set up again",
 "live-restore is off", or that Switchboard's build cache couldn't be pruned (with why).
+A machine reads its Docker again every 10 minutes, and at once when Docker's settings, its
+binary or its socket change: a notice that Set up again fixed goes away within about 30 seconds.
 
 <!-- source: internal/setup/setup-host.sh (docker step, docker_restart); internal/api/network.go (machineCreated, plainOK); internal/machine/agent.go (secureServer); internal/api/assets/install-machine.sh; internal/core/dockerhost.go; internal/cli/setupcmd.go (docker-config) -->
 

@@ -32,6 +32,22 @@ var dockerHostCache struct {
 // dockerHostEvery: how long a reading is kept (the package manager is asked each time).
 const dockerHostEvery = 10 * time.Minute
 
+// dockerChangeMarks change when Docker does: its settings (live-restore, which Docker reloads
+// without a restart), its binary (an update) and its socket (made again on every start). A
+// reading older than any of them is taken again at once, so "Set up again" shows within one
+// load sample (30 s) instead of up to ten minutes later.
+var dockerChangeMarks = []string{"/etc/docker/daemon.json", "/usr/bin/dockerd", "/usr/sbin/dockerd", "/run/docker.sock", "/var/run/docker.sock"}
+
+// dockerChangedSince is whether one of dockerChangeMarks changed after t.
+func dockerChangedSince(t time.Time) bool {
+	for _, p := range dockerChangeMarks {
+		if fi, err := os.Stat(p); err == nil && fi.ModTime().After(t) {
+			return true
+		}
+	}
+	return false
+}
+
 // ReadDockerHost is this computer's Docker from a reading of the last ten minutes, with
 // current notices; it never waits: a reading too old (or none yet) is taken again in the
 // background, and nil means none yet (or Docker doesn't answer).
@@ -39,12 +55,13 @@ func ReadDockerHost() *DockerHost {
 	c := &dockerHostCache
 	c.Lock()
 	h := c.h
-	if (h == nil || time.Since(c.at) > dockerHostEvery) && !c.reading {
+	if (h == nil || time.Since(c.at) > dockerHostEvery || dockerChangedSince(c.at)) && !c.reading {
 		c.reading = true
 		go func() {
+			at := time.Now() // (a change while it reads is read again next time)
 			n := readDockerHost(context.Background())
 			c.Lock()
-			c.h, c.at, c.reading = n, time.Now(), false
+			c.h, c.at, c.reading = n, at, false
 			c.Unlock()
 		}()
 	}
@@ -58,11 +75,12 @@ func ReadDockerHostNow(ctx context.Context) *DockerHost {
 	if h := ReadDockerHost(); h != nil {
 		return h
 	}
+	at := time.Now()
 	h := readDockerHost(ctx)
 	if h != nil {
 		c := &dockerHostCache
 		c.Lock()
-		c.h, c.at = h, time.Now()
+		c.h, c.at = h, at
 		c.Unlock()
 	}
 	return withNotices(h)

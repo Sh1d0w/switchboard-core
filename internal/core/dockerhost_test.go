@@ -2,8 +2,11 @@ package core
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // What a machine says of its Docker: each notice something Set up again fixes, with the
@@ -76,5 +79,68 @@ func TestPruneFailure(t *testing.T) {
 	notePrune(nil)
 	if pruneFailure() != "" {
 		t.Fatal("not cleared")
+	}
+}
+
+// A reading is taken again as soon as Docker changes (Set up again turned live-restore on,
+// updated it or restarted it), not ten minutes later.
+func TestDockerReadingFollowsAChange(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "daemon.json")
+	if err := os.WriteFile(conf, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(conf, old, old); err != nil {
+		t.Fatal(err)
+	}
+	marks := dockerChangeMarks
+	dockerChangeMarks = []string{filepath.Join(dir, "missing"), conf}
+	c := &dockerHostCache
+	c.Lock()
+	keep, keepAt := c.h, c.at
+	c.Unlock()
+	t.Cleanup(func() {
+		dockerChangeMarks = marks
+		c.Lock()
+		c.h, c.at = keep, keepAt
+		c.Unlock()
+	})
+	if dockerChangedSince(time.Now().Add(-time.Minute)) {
+		t.Fatal("nothing changed in the last minute")
+	}
+	// a reading of a minute ago, Docker with live-restore off
+	read := time.Now().Add(-time.Minute)
+	c.Lock()
+	c.h, c.at = &DockerHost{Version: "29.10.2", Source: "ce", LiveRestore: false}, read
+	c.Unlock()
+	_ = ReadDockerHost()
+	time.Sleep(50 * time.Millisecond)
+	c.Lock()
+	reading, at := c.reading, c.at
+	c.Unlock()
+	if reading || !at.Equal(read) {
+		t.Fatal("an unchanged Docker was read again within ten minutes")
+	}
+	// Set up again turns live-restore on: the next ask reads Docker again
+	if err := os.WriteFile(conf, []byte("{\"live-restore\": true}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !dockerChangedSince(read) {
+		t.Fatal("the new settings aren't seen as a change")
+	}
+	_ = ReadDockerHost()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		c.Lock()
+		reading, at = c.reading, c.at
+		c.Unlock()
+		if !reading && at.After(read) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Docker wasn't read again after its settings changed")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
