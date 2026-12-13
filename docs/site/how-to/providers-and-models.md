@@ -21,6 +21,7 @@ containers reach models only through the gateway, which adds the key.
 | **Anthropic** | `anthropic` | `https://api.anthropic.com/v1` | required |
 | **OpenAI** | `openai` | `https://api.openai.com/v1` | required |
 | **Google** (Gemini) | `google` | `https://generativelanguage.googleapis.com/v1beta` | required |
+| **Claude subscription** (Pro or Max, through Claude Code) | `claude-subscription` | `https://api.anthropic.com/v1` (fixed) | the token `claude setup-token` prints |
 
 For a vendor, the base URL is filled in for you; a custom one must end in the same path
 (`/v1` or `/v1beta`). OpenAI's list is filtered to models an agent can work with (no
@@ -195,10 +196,8 @@ Any provider that serves an OpenAI-compatible `/embeddings` endpoint can power m
 search by meaning: **Settings → Models → Memory search → pick the model → Use**. See
 [Project memory](../concepts/memory.md#search).
 
-## Not supported: subscription sign-in
+## Subscriptions
 
-Running chats on a Claude or ChatGPT **subscription** (Claude Code or Codex sign-in) is not
-planned: it would put a login token within reach of agents, and consumer subscriptions may
-not be meant for third-party tools. Use API keys or your own model.
-
-<!-- source: docs/STATUS.md "Known gaps" -->
+A **Claude** subscription (Pro or Max) can run your agents, through the official Claude Code:
+see [Use your Claude subscription](claude-subscription.md). A ChatGPT subscription (Codex
+sign-in) is not supported: use an OpenAI API key.

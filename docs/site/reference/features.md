@@ -1265,6 +1265,14 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Desktop:** Project settings → Models → Agent model.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`project set --agent-model`)
 
+### MODEL-010 · Claude subscription
+
+- **Behaviour:** a provider kind (`claude-subscription`) for a Claude Pro or Max plan: its key is the one-year token `claude setup-token` prints, at Anthropic's fixed address. Agents on its models run the official Claude Code (pinned, downloaded once per machine from npm and checked by size and SHA-256, mounted read-only at `/sb/claude`) as the model of OpenCode's Claude Agent provider: OpenCode stays the agent loop, with Switchboard's tools, approvals and network rules. The token never enters a container: Claude Code there is signed in with a placeholder that the gateway swaps for the token, and sends nothing but `POST /v1/messages` (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`). While one is set up, every chat's container gets Claude Code (a model switch or a consult agent on it needs no restart); idle containers restart into or out of it at their next message. Switchboard's own calls never use it: chat titles (the chat keeps its first words), model tests and the advisor (refused). The token's end (a year after it was saved) shows on the provider. See [Use your Claude subscription](../how-to/claude-subscription.md).
+- **Acceptance:** an API key, an empty token or another address is refused; the provider lists the pinned Claude Code's models and its token's end; a chat on one answers through Claude Code with the token swapped in at the gateway (checked against a mock of Anthropic's API; not checked with a live token); a chat on another model starts when Claude Code can't be downloaded, one on the subscription doesn't; setting one of its models as the advisor (server or project) is refused; replacing the token starts its year again.
+- **API / events / tools:** API: `POST /providers` (`kind` `claude-subscription`), `PATCH /providers/{id}` (`api_key`), `GET /providers` (`key_set`, `expires`); events: `provider`, `rate_limited`.
+- **Desktop:** Settings → Models → Add a provider → Anthropic → Claude subscription (the token field and how to get it); the provider card shows the token's end and **Replace token**.
+- **Parity:** Desktop ✅ · Android ✅ (Settings → Models: Anthropic → Connect with → Claude subscription, the row's token end, Replace token, no Test, not an advisor) · swbctl ✅ (`provider add --kind claude-subscription --key-stdin`, `provider list` shows `expires`)
+
 ---
 
 ## GIT: Git hosts, pushes and PRs

@@ -198,7 +198,7 @@ Projects
 
 Models and providers
   swbctl provider add <name> <base-url> [--key-stdin]   add an OpenAI-compatible endpoint
-  swbctl provider add <name> --kind anthropic|openai|google|openrouter [--key-stdin]   add a vendor's API
+  swbctl provider add <name> --kind anthropic|openai|google|openrouter|claude-subscription [--key-stdin]   add a vendor's API (a Claude subscription: the token `claude setup-token` prints)
                                                        the key: asked for without echo on a terminal, or
                                                        one line on stdin with --key-stdin (--key KEY
                                                        still works, but lands in your shell history)
@@ -352,9 +352,11 @@ swbctl provider add <name> [<base-url>] [--kind KIND] [--key-stdin]
 This adds a provider and lists its models right away. It calls `POST /api/v1/providers` with
 `name`, `kind`, `base_url` and `api_key`.
 
-- `--kind` is `openai-compatible` (the default), `anthropic`, `openai`, `google` or `openrouter`.
-  OpenRouter's address is fixed, its key is checked first, and it starts with no models:
-  choose them with `provider enable` (or in the app).
+- `--kind` is `openai-compatible` (the default), `anthropic`, `openai`, `google`, `openrouter`
+  or `claude-subscription`. OpenRouter's address is fixed, its key is checked first, and it
+  starts with no models: choose them with `provider enable` (or in the app). A
+  `claude-subscription`'s address is fixed too, and its key is the token `claude setup-token`
+  prints (see [Use your Claude subscription](../how-to/claude-subscription.md)).
 - An OpenAI-compatible endpoint needs a base URL. A vendor kind fills in the vendor's own URL when
   you leave it out, and needs a key.
 - **The key never needs to be on the command line.** On a terminal, swbctl asks for it without
@@ -375,6 +377,7 @@ but its models couldn't be listed, it also prints `warning: ...`.
 swbctl provider add rtx5090 http://localhost:8000/v1                 # asks for a key: Enter for none
 swbctl provider add claude --kind anthropic                         # asks for the key
 printenv ANTHROPIC_API_KEY | swbctl provider add claude --kind anthropic --key-stdin
+swbctl provider add "Claude plan" --kind claude-subscription        # asks for the setup-token
 ```
 
 The key is stored on the server. Chat containers never see it: the server's gateway adds it to
@@ -414,7 +417,8 @@ swbctl provider list
 ```
 
 This calls `GET /api/v1/providers`. It prints one line per provider: the id, name, base URL and
-`key=true` or `key=false`, which says whether a key is set. The key itself is never shown.
+`key=true` or `key=false`, which says whether a key is set, and for a key that runs out (a
+Claude subscription's token) `expires=YYYY-MM-DD`. The key itself is never shown.
 
 ### swbctl provider rm
 

@@ -119,13 +119,13 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 | `PATCH` | `/api/v1/models/{id...}` | Set a model's prices and context size |
 | `POST` | `/api/v1/models/test` | Check that a model answers |
 
-A **provider** is `{id, name, kind, base_url, has_key, created, service_tier}`. The API key is never returned; `has_key` says whether one is set. `name` is unique among providers, whatever the case (a server that had two with the same name renamed the later ones "Name (2)", "Name (3)"… once, by creation order). `service_tier` is OpenRouter's tier sent with every request of the provider (`""` for the others, and for OpenRouter's own default).
+A **provider** is `{id, name, kind, base_url, has_key, created, service_tier, key_set, expires}`. The API key is never returned; `has_key` says whether one is set, `key_set` when it was saved (ms: made or replaced), and `expires` (left out for kinds whose keys don't run out) when it runs out: a `claude-subscription` token a year after it was saved. `name` is unique among providers, whatever the case (a server that had two with the same name renamed the later ones "Name (2)", "Name (3)"… once, by creation order). `service_tier` is OpenRouter's tier sent with every request of the provider (`""` for the others, and for OpenRouter's own default).
 
 `POST /api/v1/providers` takes `{"name", "kind", "base_url", "api_key"}`:
 
 - `name` is required: 1 to 60 characters after trimming, one line, no backticks, and not the name of another provider in any case (`409` "a connection named "X" already exists").
-- `kind` is `openai-compatible` (the default), `anthropic`, `openai`, `google` or `openrouter`.
-- `base_url` must be `http` or `https`. You can leave it out for the vendor kinds, which then use the vendor's own URL. For those kinds it must end in `/v1` (`/v1beta` for Google), and `api_key` is required. OpenRouter's address is fixed: any other `base_url` is refused, and its key is checked with OpenRouter (`GET /key`) before it's saved. An OpenRouter provider starts with no models: choose them with `PUT …/models`.
+- `kind` is `openai-compatible` (the default), `anthropic`, `openai`, `google`, `openrouter` or `claude-subscription` (servers before 1.6 answer `400` "unknown provider kind" for it).
+- `base_url` must be `http` or `https`. You can leave it out for the vendor kinds, which then use the vendor's own URL. For those kinds it must end in `/v1` (`/v1beta` for Google), and `api_key` is required. OpenRouter's address is fixed: any other `base_url` is refused, and its key is checked with OpenRouter (`GET /key`) before it's saved. An OpenRouter provider starts with no models: choose them with `PUT …/models`. A `claude-subscription`'s address is fixed too (`https://api.anthropic.com/v1`), and its `api_key` is the token `claude setup-token` prints (`sk-ant-oat01-…`, checked by its form only: no call is made with it); its models are those of the pinned Claude Code, and adding one starts the server's download of Claude Code. See [Use your Claude subscription](../how-to/claude-subscription.md).
 
 It answers `201` with `{"provider": {...}, "models": [...]}`. If the provider was saved but its models couldn't be listed, the answer also has a `warning`.
 
@@ -133,7 +133,7 @@ A **model** is `{id, provider_id, name, caps, tested, untested, testing}` (the l
 
 `PATCH /api/v1/models/{id...}` takes any of `price_in`, `price_out`, `price_cached` (USD per million tokens, 0 to 10000) and `context` (4096 to 10,000,000 tokens, or 0 to use what the endpoint reports). Everything is checked before anything is saved. Changing the context size reloads running chats on that provider.
 
-`POST /api/v1/models/test` takes `{"id": "<model id>"}` and answers the updated model, with the result in `caps.note`. A test of the model already running (the server's own) is joined, not run twice. A failed call (a timeout, a 5xx, an unreachable endpoint) is an error that saves nothing. When the result changes what chats are told, the provider's running chats reload.
+`POST /api/v1/models/test` takes `{"id": "<model id>"}` and answers the updated model, with the result in `caps.note` (a Claude subscription's models can't be tested: `400`, as they answer agents only). A test of the model already running (the server's own) is joined, not run twice. A failed call (a timeout, a 5xx, an unreachable endpoint) is an error that saves nothing. When the result changes what chats are told, the provider's running chats reload.
 
 A model also carries `untested` (`true` for a self-hosted model whose capability test hasn't run: its chats are text-only until it has; left out otherwise) and `testing` (`true` while its test runs; left out otherwise). The server tests untested models in the background. A test beginning or ending sends the transient `models` event, `{provider_id}`.
 
@@ -141,7 +141,7 @@ A model also carries `untested` (`true` for a self-hosted model whose capability
 
 - `name`: as for a new provider (`400` for an empty, too long or multi-line name, `409` for a taken one).
 - `service_tier`: OpenRouter providers only (`400` for any other kind): `""` (OpenRouter's own or the workspace's default: nothing is sent), `"default"`, `"flex"` (cheaper, may be slower or refused when OpenRouter is busy) or `"priority"` (faster, costs more; falls back to the default endpoints). Anything else is `400`. The gateway adds it to each of the provider's chat completions; agents can't choose it (a request that names `service_tier` itself is refused). A request OpenRouter refuses with `403` while a tier was sent puts a `warning` in the chat (naming the tier as the cause only when OpenRouter's error mentions it). Anthropic requests that name `service_tier` or `speed` are refused too: those are not the agent's to set.
-- `api_key`: for a vendor kind the provider must be at the vendor's own address (the key goes nowhere else); an OpenRouter key is checked first; the models are listed again.
+- `api_key`: for a vendor kind the provider must be at the vendor's own address (the key goes nowhere else); an OpenRouter key is checked first, a Claude subscription's must be a setup-token (`key_set` and `expires` start again); the models are listed again.
 
 It answers `{"provider", "models"}` and sends the transient `provider` event.
 

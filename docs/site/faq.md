@@ -68,8 +68,10 @@ approval of the exact commit. See [Grants and approvals](concepts/grants-and-app
 
 ### Can I use my Claude or ChatGPT subscription?
 
-Not by design: signing in a subscription would put a login token within reach of agents. Use
-an API key or your own model server.
+A Claude Pro or Max plan, yes: agents run it through the official Claude Code, and the token
+stays on the server, out of the agents' containers. See
+[Use your Claude subscription](how-to/claude-subscription.md). A ChatGPT plan, no: use an
+OpenAI API key or your own model server.
 
 ### Which models work?
 
