@@ -47,4 +47,17 @@ func TestLocalAddr(t *testing.T) {
 	if a, ok := localAddr(cs, net.ParseIP("172.17.0.9"), "172.17.0.2"); ok {
 		t.Errorf("a container outside the list reached %s", a)
 	}
+	// its own loopback is the asking container itself (a healthcheck through the proxy), on
+	// any network, the default bridge too; never for an address outside the list
+	for _, host := range []string{"127.0.0.1", "127.0.0.11", "::1", "localhost", "LOCALHOST.", "db.localhost"} {
+		if got, ok := localAddr(cs, probe, host); !ok || got != "172.18.0.3" {
+			t.Errorf("%s from the probe: %q %v", host, got, ok)
+		}
+		if got, ok := localAddr(cs, net.ParseIP("172.17.0.2"), host); !ok || got != "172.17.0.2" {
+			t.Errorf("%s from the bridge's container: %q %v", host, got, ok)
+		}
+		if got, ok := localAddr(cs, net.ParseIP("172.17.0.9"), host); ok {
+			t.Errorf("%s from outside the list: %q", host, got)
+		}
+	}
 }

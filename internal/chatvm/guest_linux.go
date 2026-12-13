@@ -249,7 +249,7 @@ func lookupLocal(src net.IP, host string) (string, bool) {
 	if json.Unmarshal(b, &cs) != nil {
 		return "", false
 	}
-	if net.ParseIP(host) == nil {
+	if h := strings.ToLower(strings.TrimSuffix(host, ".")); net.ParseIP(host) == nil && h != "localhost" && !strings.HasSuffix(h, ".localhost") {
 		for i := range cs {
 			if b, err := dockerGet(ctx, "/containers/"+cs[i].ID+"/json"); err == nil {
 				var full guestContainer

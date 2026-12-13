@@ -128,7 +128,11 @@ instructions drop it at their next turn. On again: each chat gets it when its co
   are refused, as for the chat. The containers' proxy settings (`HTTP_PROXY` and the rest,
   which Docker sets in each container) still let them reach each other: a request through
   the proxy for a compose service's name, or a container's address, on a network the asking
-  container is on, stays in the VM. Tools that ignore the proxy settings reach each other
+  container is on, stays in the VM. So does a container's request for its own `localhost`
+  or `127.0.0.1` (a compose healthcheck's `wget http://127.0.0.1:8123/ping`, say: wget can't
+  read the `127.0.0.0/8` in `NO_PROXY`, so `NO_PROXY` also lists `127.0.0.1`): it reaches
+  that container's own server, if it listens on the container's addresses, rather than being
+  refused as a local address. Tools that ignore the proxy settings reach each other
   directly, as on any Docker network.
 - Ports the containers publish (`docker run -p 8080:80`, a compose file's `ports:`) reachable
   from the chat's shell at `localhost:8080`, as with Docker on one's own computer, while they

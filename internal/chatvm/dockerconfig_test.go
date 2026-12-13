@@ -49,7 +49,8 @@ func TestDockerConfigMerge(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), `"dTpw"`) || !strings.Contains(string(b), "198.18.0.1:3128") || strings.Contains(string(b), "http://x:1") || got["cliPluginsExtraDirs"] == nil {
+	if !strings.Contains(string(b), `"dTpw"`) || !strings.Contains(string(b), "198.18.0.1:3128") || strings.Contains(string(b), "http://x:1") || got["cliPluginsExtraDirs"] == nil ||
+		!strings.Contains(string(b), "localhost,127.0.0.1,") { // (what the docker shim looks for: wget reads no CIDR)
 		t.Fatalf("merged: %s", b)
 	}
 	// not JSON: refused, left as it was

@@ -68,10 +68,21 @@ func srcNetworks(cs []guestContainer, src net.IP) map[string]bool {
 // localAddr is where host is among the VM's containers, as seen from the container at src:
 // a container's address, or the address of a container that answers to that name, on a
 // network src is on (as Docker's own DNS and routing would answer it there).
+//
+// A loopback address or localhost is the asking container itself (its own loopback, which the
+// host's proxy would refuse): its address on its network, so a healthcheck such as wget
+// http://127.0.0.1:8123/ping (wget reads no CIDR in NO_PROXY, and some read none) reaches a
+// server listening on the container's addresses. Only for a container in the list.
 func localAddr(cs []guestContainer, src net.IP, host string) (string, bool) {
 	ip := net.ParseIP(host)
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	srcNets := srcNetworks(cs, src)
+	if (ip != nil && ip.IsLoopback()) || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		if len(srcNets) == 0 {
+			return "", false
+		}
+		return src.String(), true
+	}
 	for _, c := range cs {
 		for name, n := range c.NetworkSettings.Networks {
 			// (only on a network the asking container is on: the proxy doesn't join networks
