@@ -111,7 +111,8 @@ Switchboard's own copies, its transcript and its artifacts.
 ### Can I switch models mid-chat?
 
 Yes: **Ctrl+K**. Files and branch stay; the agent continues from a brief of the recent
-conversation.
+conversation. Switched while it's working, it stops that step and carries on by itself on the
+new model; switched between turns, the brief goes with your next message.
 
 ### How do I make every agent follow a convention?
 

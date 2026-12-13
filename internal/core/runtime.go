@@ -1822,9 +1822,24 @@ func (e *Engine) keptOnStop(t *store.Thread, m store.Mail) bool {
 }
 
 // SetModel switches a chat to another model. The workspace stays; the agent session
-// restarts with a handoff brief made from the recent transcript.
+// restarts with a handoff brief made from the recent transcript. A chat switched mid-turn
+// carries on by itself on the new model (the switch stops the turn; nothing else would start
+// the next), as a rate-limited one does (fallBack).
 func (e *Engine) SetModel(threadID, modelID string) error {
-	return e.setModel(threadID, modelID, "")
+	t, err := e.st.Thread(threadID)
+	if err != nil {
+		return err
+	}
+	working := t.Status == "running" && t.ModelID != modelID
+	if err := e.setModel(threadID, modelID, ""); err != nil {
+		return err
+	}
+	if rt := e.liveRuntime(threadID); working && rt != nil {
+		_ = e.st.PutMail(&store.Mail{ThreadID: threadID, FromThread: "system", Kind: "system",
+			Body: "The user switched you to another model while you were working. Continue the task you were working on from where it stopped."})
+		rt.signal()
+	}
+	return nil
 }
 
 // setModel switches models; reason says why when it wasn't the user ("rate_limited").
