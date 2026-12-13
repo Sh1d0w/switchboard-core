@@ -9,7 +9,7 @@ Setting up: 3 steps.
 Switchboard is ready: http://127.0.0.1:7777 (local)
 Next:
   Add an AI provider (it asks for the key):
-    swbctl provider add <name> --kind anthropic|openai|google|openrouter
+    swbctl provider add <name> --kind anthropic|openai|google|openrouter|claude-subscription
   Add a machine to run agents' chats:
     swbctl setup machine <ssh-target>
   Or open it in the Switchboard app, on your computer or Android
