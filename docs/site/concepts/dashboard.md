@@ -72,8 +72,8 @@ with its `feed_post` tool; there is deliberately no tool that reads the feed bac
 never becomes an instruction to an agent.
 
 - **Five kinds** pick the icon and the colour: digest, list, alert, reminder, note. An alert
-  also has a severity, and unread urgent ones sit in the *Needs a look* band above the day
-  groups, so a 02:14 deploy failure is never buried.
+  also has a severity, and every unread alert sits in the *Needs a look* band above the day
+  groups (its severity shown in the item), so a 02:14 deploy failure is never buried.
 - **A title and a short markdown body** (120 characters and 8 KB), up to six labels, and at
   most one link: an artifact (the full report) or a web address. Opening it is your click.
 - **The same key replaces.** An automation that posts its morning digest with the same key

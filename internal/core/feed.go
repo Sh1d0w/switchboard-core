@@ -235,7 +235,7 @@ func (e *Engine) feedDismiss(t *store.Thread, a map[string]any) (string, error) 
 	if err != nil {
 		return "", fmt.Errorf("no such item in this project's feed")
 	}
-	if it.ProjectID != t.ProjectID || it.ThreadID != t.ID {
+	if it.ProjectID != t.ProjectID || !e.feedOwns(t, it) {
 		return "", fmt.Errorf("this chat didn't post %s: a chat may dismiss only the items it published", it.ID)
 	}
 	yes := true
@@ -245,6 +245,19 @@ func (e *Engine) feedDismiss(t *store.Thread, a map[string]any) (string, error) 
 	}
 	e.Emit(it.ProjectID, t.ID, "feed", map[string]any{"item": it}, true)
 	return fmt.Sprintf("Dismissed \"%s\" from the feed.", it.Title), nil
+}
+
+// feedOwns: a chat may dismiss what it posted, or what another run of the same automation
+// posted (each run is a thread of its own: the next one clears up the last one's).
+func (e *Engine) feedOwns(t *store.Thread, it *store.FeedItem) bool {
+	if it.ThreadID == t.ID {
+		return true
+	}
+	if t.Automation == "" || it.ThreadID == "" {
+		return false
+	}
+	other, err := e.st.Thread(it.ThreadID)
+	return err == nil && other.Automation == t.Automation
 }
 
 // FeedChanged tells every open Dashboard about a change a client made (read, pinned,

@@ -78,7 +78,7 @@ var allTools = []ToolDef{
 			"kind":     map[string]any{"type": "string", "enum": []string{"digest", "list", "alert", "reminder", "note"}, "description": "digest: what changed since last time. list: a set of things (table). alert: something broke and needs a look. reminder: a due time. note: one thing to know."},
 			"title":    str("One line of plain text, at most 120 characters"),
 			"body":     str("Markdown, at most 8 KB: paragraphs, lists, tables, quotes, inline code, links. The full report stays an artifact, linked from here"),
-			"severity": map[string]any{"type": "string", "enum": []string{"info", "attention", "urgent"}, "description": "Alerts only: urgent ones sit in the feed's \"needs a look\" band"},
+			"severity": map[string]any{"type": "string", "enum": []string{"info", "attention", "urgent"}, "description": "Alerts only: every unread alert sits in the feed's \"needs a look\" band (the urgent ones marked)"},
 			"labels":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "At most 6 tags, each at most 24 characters (shown grey)"},
 			"key":      str("Optional: a stable key (a-z, 0-9, . _ / -, at most 64) such as \"digest/storefront\": posting it again replaces the earlier item"),
 			"due":      str("Reminders only: \"YYYY-MM-DD HH:MM\" in tz"),

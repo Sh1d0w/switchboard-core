@@ -121,6 +121,40 @@ func TestFeedPostOverTheRunnerHandler(t *testing.T) {
 	}
 }
 
+// An automation's runs are threads of their own: the next run may dismiss what an earlier one
+// left (by key), and a chat of another automation or of none may not.
+func TestFeedDismissByTheSameAutomation(t *testing.T) {
+	e := newTestEngine(t)
+	p := &store.Project{Name: "demo"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	a := &store.Automation{ID: "au_deploy", ProjectID: p.ID, Name: "Deploy watch"}
+	if err := e.st.CreateAutomation(a); err != nil {
+		t.Fatal(err)
+	}
+	run1 := &store.Thread{ProjectID: p.ID, Kind: "orchestrator", Title: "Deploy watch", Automation: a.ID}
+	run2 := &store.Thread{ProjectID: p.ID, Kind: "orchestrator", Title: "Deploy watch", Automation: a.ID}
+	other := &store.Thread{ProjectID: p.ID, Kind: "sub", Title: "Promo watch"}
+	for _, th := range []*store.Thread{run1, run2, other} {
+		if err := e.st.CreateThread(th); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, isErr := postTool(t, e.ctlHandler(&threadRT{id: run1.ID, ch: make(chan struct{})}),
+		`{"name":"feed_post","args":{"kind":"alert","title":"deploy/staging is down","body":"x","key":"deploy/staging"}}`); isErr {
+		t.Fatalf("post: %s", out)
+	}
+	if out, isErr := postTool(t, e.ctlHandler(&threadRT{id: other.ID, ch: make(chan struct{})}),
+		`{"name":"feed_dismiss","args":{"key":"deploy/staging"}}`); !isErr {
+		t.Fatalf("another chat dismissed it: %s", out)
+	}
+	if out, isErr := postTool(t, e.ctlHandler(&threadRT{id: run2.ID, ch: make(chan struct{})}),
+		`{"name":"feed_dismiss","args":{"key":"deploy/staging"}}`); isErr {
+		t.Fatalf("the next run of the same automation was refused: %s", out)
+	}
+}
+
 // A consult agent gets no feed tools: the feed is the project's, worn by its chats.
 func TestFeedToolsNotForConsultAgents(t *testing.T) {
 	e := newTestEngine(t)

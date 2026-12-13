@@ -1142,7 +1142,7 @@ Everything a chat posts goes to **its own project's** feed: `project_id` and `so
 | `body` | Markdown, at most 8 KB: paragraphs, lists, tables, quotes, inline code, links. |
 | `severity` | Alerts only: `info`, `attention` or `urgent`. `info` otherwise. |
 | `labels` | At most 6, each at most 24 characters. |
-| `key` | A stable key (`[a-z0-9._/-]`, at most 64): posting it again **replaces** that item and marks it unread again, so a daily digest doesn't stack up. The same content again writes nothing (`Unchanged`). |
+| `key` | A stable key (`[a-z0-9._/-]`, at most 64): posting it again **replaces** that item and marks it unread again, so a daily digest doesn't stack up. The same content again writes nothing (`Unchanged`) while the item is live and unread; once it was read or dismissed, the same content comes back as news (a failure that recurred). The item belongs to the run that posted it last. |
 | `due`, `tz` | Reminders only: `YYYY-MM-DD HH:MM` in an IANA zone (the server's when none is given), stored as Unix ms. |
 | `artifact`, `url` | At most one: an artifact id (`ar_…`) or an `https` address, shown as a link in the item's footer. Opening it is always the user's click. |
 

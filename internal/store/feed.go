@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS feed_items(
   item_key TEXT NOT NULL DEFAULT '', due INTEGER NOT NULL DEFAULT 0, tz TEXT NOT NULL DEFAULT '',
   artifact TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '',
   read INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0, dismissed INTEGER NOT NULL DEFAULT 0,
-  rev INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, updated INTEGER NOT NULL);
+  rev INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, updated INTEGER NOT NULL,
+  settled INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS feed_items_key ON feed_items(project_id, item_key) WHERE item_key <> '';
 CREATE INDEX IF NOT EXISTS feed_items_list ON feed_items(project_id, dismissed, updated DESC, id DESC);
 `
@@ -55,16 +56,19 @@ type FeedItem struct {
 	// Updated: when its content last changed (a replacement moves it up the list); reading,
 	// pinning and dismissing leave it where it is.
 	Updated int64 `json:"updated"`
+	// Settled: when the reader last changed read, pinned or dismissed, the clock retention runs
+	// on (so reading an old item gives it its own window). Never sent: the server's own.
+	Settled int64 `json:"-"`
 }
 
-const feedCols = `id,project_id,thread_id,source,kind,severity,title,body,labels,item_key,due,tz,artifact,url,read,pinned,dismissed,rev,created,updated`
+const feedCols = `id,project_id,thread_id,source,kind,severity,title,body,labels,item_key,due,tz,artifact,url,read,pinned,dismissed,rev,created,updated,settled`
 
 func scanFeed(sc interface{ Scan(...any) error }) (*FeedItem, error) {
 	var f FeedItem
 	var labels string
 	var read, pinned, dismissed int
 	if err := sc.Scan(&f.ID, &f.ProjectID, &f.ThreadID, &f.Source, &f.Kind, &f.Severity, &f.Title, &f.Body,
-		&labels, &f.Key, &f.Due, &f.TZ, &f.Artifact, &f.URL, &read, &pinned, &dismissed, &f.Rev, &f.Created, &f.Updated); err != nil {
+		&labels, &f.Key, &f.Due, &f.TZ, &f.Artifact, &f.URL, &read, &pinned, &dismissed, &f.Rev, &f.Created, &f.Updated, &f.Settled); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(labels), &f.Labels)
@@ -118,19 +122,23 @@ func (s *Store) PostFeedItem(f *FeedItem, cap int) (posted bool, err error) {
 	if f.Key != "" {
 		old, err := feedOne(tx.QueryRow(`SELECT `+feedCols+` FROM feed_items WHERE project_id=? AND item_key=?`, f.ProjectID, f.Key))
 		if err == nil {
-			if sameFeedContent(old, f) { // the same digest posted twice: nothing to show or tell
+			if sameFeedContent(old, f) && !old.Dismissed && !old.Read { // an idempotent retry: nothing to show or tell
 				*f = *old
 				return false, nil
 			}
-			if _, err := tx.Exec(`UPDATE feed_items SET source=?,kind=?,severity=?,title=?,body=?,labels=?,due=?,tz=?,
-				artifact=?,url=?,read=0,dismissed=0,rev=rev+1,updated=? WHERE id=?`,
-				f.Source, f.Kind, f.Severity, f.Title, f.Body, feedLabels(f), f.Due, f.TZ, f.Artifact, f.URL, t, old.ID); err != nil {
+			// The same content posted again after it was read or dismissed is news again (a
+			// failure that recurred), and the poster owns it from now on: an automation's next
+			// run may replace or dismiss what its earlier run left.
+			if _, err := tx.Exec(`UPDATE feed_items SET thread_id=?,source=?,kind=?,severity=?,title=?,body=?,labels=?,due=?,tz=?,
+				artifact=?,url=?,read=0,dismissed=0,rev=rev+1,updated=?,settled=? WHERE id=?`,
+				f.ThreadID, f.Source, f.Kind, f.Severity, f.Title, f.Body, feedLabels(f), f.Due, f.TZ, f.Artifact, f.URL, t, t, old.ID); err != nil {
 				return false, err
 			}
 			res := *old
+			res.ThreadID = f.ThreadID
 			res.Source, res.Kind, res.Severity, res.Title, res.Body, res.Labels = f.Source, f.Kind, f.Severity, f.Title, f.Body, f.Labels
 			res.Due, res.TZ, res.Artifact, res.URL = f.Due, f.TZ, f.Artifact, f.URL
-			res.Read, res.Dismissed, res.Rev, res.Updated = false, false, old.Rev+1, t
+			res.Read, res.Dismissed, res.Rev, res.Updated, res.Settled = false, false, old.Rev+1, t, t
 			*f = res
 			return true, tx.Commit()
 		}
@@ -149,9 +157,9 @@ func (s *Store) PostFeedItem(f *FeedItem, cap int) (posted bool, err error) {
 	if f.Severity == "" {
 		f.Severity = "info"
 	}
-	if _, err := tx.Exec(`INSERT INTO feed_items(`+feedCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	if _, err := tx.Exec(`INSERT INTO feed_items(`+feedCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		f.ID, f.ProjectID, f.ThreadID, f.Source, f.Kind, f.Severity, f.Title, f.Body, feedLabels(f), f.Key, f.Due, f.TZ,
-		f.Artifact, f.URL, 0, 0, 0, f.Rev, f.Created, f.Updated); err != nil {
+		f.Artifact, f.URL, 0, boolInt(nil, f.Pinned), 0, f.Rev, f.Created, f.Updated, t); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
@@ -177,8 +185,10 @@ type FeedFilter struct {
 // ListFeed reads one page of the feed, newest content first. The cursor is opaque (`next` of
 // the previous page) and pages never overlap, even when items share a millisecond.
 func (s *Store) ListFeed(f FeedFilter) (items []FeedItem, next string, err error) {
-	if f.Limit <= 0 || f.Limit > 100 {
+	if f.Limit <= 0 {
 		f.Limit = 50
+	} else if f.Limit > 100 {
+		f.Limit = 100
 	}
 	where := []string{"dismissed=0"}
 	var args []any
@@ -291,8 +301,9 @@ func (s *Store) PatchFeed(id string, read, pinned, dismissed *bool) (*FeedItem, 
 		return nil, err
 	}
 	it.Rev++
-	if _, err := tx.Exec(`UPDATE feed_items SET read=?,pinned=?,dismissed=?,rev=? WHERE id=?`,
-		boolInt(read, it.Read), boolInt(pinned, it.Pinned), boolInt(dismissed, it.Dismissed), it.Rev, id); err != nil {
+	it.Settled = now() // (retention runs from here: reading or unpinning an old item gives it its own window)
+	if _, err := tx.Exec(`UPDATE feed_items SET read=?,pinned=?,dismissed=?,rev=?,settled=? WHERE id=?`,
+		boolInt(read, it.Read), boolInt(pinned, it.Pinned), boolInt(dismissed, it.Dismissed), it.Rev, it.Settled, id); err != nil {
 		return nil, err
 	}
 	if read != nil {
@@ -342,7 +353,7 @@ func (s *Store) PruneFeed(readAfter, unreadAfter int64) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.db.Exec(`DELETE FROM feed_items WHERE pinned=0 AND (
-		((read=1 OR dismissed=1) AND updated<?) OR (read=0 AND dismissed=0 AND updated<?))`, readAfter, unreadAfter)
+		((read=1 OR dismissed=1) AND MAX(updated, settled)<?) OR (read=0 AND dismissed=0 AND MAX(updated, settled)<?))`, readAfter, unreadAfter)
 	if err != nil {
 		return 0, err
 	}

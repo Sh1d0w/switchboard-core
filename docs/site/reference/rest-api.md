@@ -591,8 +591,9 @@ The feed is additive: no API level was raised for it, and `/whoami` advertises i
 `"feed": true`, which the apps gate their Dashboard card on (a server that doesn't say it gets
 no card and no request). Items are written by a chat's `feed_post` tool, never through the
 API: a page can't post on a chat's behalf. Deleting a project removes its items; deleting a chat keeps them (its items show
-no chat). Items are pruned by the server: read or dismissed ones after 30 days, unread ones after
-90, pinned ones never; a project holds 200 live unpinned items, and a post over that is refused.
+no chat). Items are pruned by the server: read or dismissed ones 30 days after they were read or
+dismissed, unread ones 90 days after they were posted, pinned ones never (unpinning starts that
+window); a project holds 200 live unpinned items, and a post over that is refused.
 
 ```sh
 curl -s "$SB/api/v1/feed?project=<project id>&limit=20"

@@ -130,7 +130,7 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
 
 ## Rules for raising a level
 
-- **`api` +1** whenever a client could need to know: a new endpoint, field or event a client gates a feature on, and every breaking change. Additive raises are free once every client compares ranges, because old clients stay inside the range.
+- **`api` +1** whenever a client could need to know: a breaking change, and a feature a client must know about before it can ask (an endpoint it can't discover). A feature the server advertises in an answer every client already reads (a field such as `/whoami`'s `feed`, machines' `capability`) is additive: the client gates on that field and the level stays. Additive raises are free once every client compares ranges, because old clients stay inside the range.
 - **Not yet, for an additive change:** the released Android app compares by equality (a server `api` above its own says "This app is older than the server"). So `api` may not exceed a client's `released_api` in `compat.json` until that client has a `range_since`. The contract test enforces it.
 - **`api_min`** rises to the level that removed, renamed or changed the meaning of something, and only once released versions of both apps speak that level (the Play rollout included). The contract test refuses an `api_min` above any client's `released_api`.
 - **`protocol`**: when the control plane and its machines stop understanding each other.
@@ -147,7 +147,7 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
  "clients": {"desktop": {"released_api": 2, "range_since": "1.0.0"},
              "android": {"released_api": 2, "range_since": null}},
  "keys": {"health": ["api", "api_min", "mode", "ok", "time", "version"],
-          "whoami": ["api", "api_min", "arch", "network", "restartable", "updatable", "url", "version"]}}
+          "whoami": ["api", "api_min", "arch", "feed", "network", "restartable", "updatable", "url", "version"]}}
 ```
 
 | Field | Means |

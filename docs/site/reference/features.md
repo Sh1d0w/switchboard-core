@@ -372,9 +372,6 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Android:** the top bar's title row over the status strip (ChatHeader: StatusStrip, the compact StatusPill and ContextGauge, HeaderModelChip, MoreSheet, TimersSheet); tests `ChatHeaderTest` (the strip's levels and fits, the sheet's groups, counts and rows, the 360 dp collapse, the form's stability, TalkBack's reading of the strip).
 - **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
-## TRANS: transcript
-
-
 ### CHAT-021 · The Dashboard feed
 
 - **Behaviour:** The project's agents and automations post short items for the user to read, and the Dashboard shows them beside *On it now*. An item is one of five kinds (digest, list, alert, reminder, note; alerts carry info/attention/urgent and unread ones sit in a *Needs a look* band above the day groups), a plain-text title (120 characters), a markdown body (8 KB, the app's own renderer with tables), up to six labels, a reminder's due time, and at most one artifact or `https` link. An item posted again with the same key replaces the earlier one and goes unread again. Read items collapse to one line; pin, mark read and dismiss (with Undo) on hover; **All**/**Unread** and **Mark all read** in the card's header. The feed card and "On it now" share one fixed height, each scrolling inside itself: the row never grows with content, and a narrow window stacks the two, each keeping that height.
@@ -389,6 +386,9 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Desktop:** the Dashboard's second row, beside "On it now" (`src/DashboardPage.qml`, `backend.feed*`).
 - **Android:** the Dashboard's card above "On it now" (`app/.../dashboard/DashboardScreen.kt`), the same groups, kinds and actions.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
+
+## TRANS: transcript
+
 
 ### TRANS-001 · Streaming answers
 
