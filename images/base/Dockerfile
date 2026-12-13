@@ -68,6 +68,26 @@ RUN mkdir -p /out \
     | sha256sum -c - \
  && chmod 0644 /out/*.bin
 
+# GitHub CLI (gh), the agents' pull-request tool, from its GitHub release: only the binary is
+# kept, like the opencode stage above. The pin is the newest stable release as of 2026-12-13
+# (user decision, waiving the 7-day rule above); to move on, change GH and both sums together.
+FROM ${NODE} AS gh
+ARG GH=2.107.0
+ARG GH_SHA256_AMD64=3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270
+ARG GH_SHA256_ARM64=2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f
+RUN case "$(uname -m)" in \
+      x86_64) a=amd64 sum="$GH_SHA256_AMD64" ;; \
+      aarch64) a=arm64 sum="$GH_SHA256_ARM64" ;; \
+      *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac \
+ && node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/gh.tgz", Buffer.from(b)))' \
+      "https://github.com/cli/cli/releases/download/v${GH}/gh_${GH}_linux_${a}.tar.gz" \
+ && echo "$sum  /tmp/gh.tgz" | sha256sum -c - \
+ && mkdir -p /out /tmp/gh \
+ && tar -xzf /tmp/gh.tgz -C /tmp/gh --strip-components=2 "gh_${GH}_linux_${a}/bin/gh" \
+ && install -m 0755 /tmp/gh/gh /out/gh \
+ && rm -rf /tmp/gh.tgz /tmp/gh \
+ && /out/gh --version
+
 FROM ${NODE}
 LABEL org.opencontainers.image.title="switchboard-base" \
       org.opencontainers.image.description="The image every Switchboard chat starts from" \
@@ -163,6 +183,8 @@ COPY --from=opencode /out/opencode /usr/local/bin/opencode
 COPY --from=speech-models /out/ /opt/whisper/models/
 COPY --from=whisper /out/whisper-cli /usr/local/bin/whisper-cli
 RUN whisper-cli --help 2>&1 | grep -q -- '--vad-model' && ls -l /opt/whisper/models
+
+COPY --from=gh /out/gh /usr/local/bin/gh
 
 # apt in a chat: an agent that runs as root (uid 0: a machine whose server runs as root) has no
 # capabilities, so apt can neither drop to its _apt user for downloads (setgroups) nor write the

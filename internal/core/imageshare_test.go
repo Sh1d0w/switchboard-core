@@ -217,6 +217,7 @@ func TestBuildCachePruneMatchesOnlySwitchboardSteps(t *testing.T) {
 		"mount / from exec /bin/sh -c apt-get update  && apt-get install -y --no-install-recommends       git ca-certificates curl ripgrep procps less jq unzip",
 		"mount / from exec /bin/sh -c mkdir -p /home/sb /sb && chmod 1777 /home/sb",
 		"copy /out/opencode /usr/local/bin/opencode",
+		"copy /out/gh /usr/local/bin/gh",
 		// the VM image's (images/vm), as Docker 29's buildx describes them
 		"mount / from exec /usr/bin/env SBVM_IMAGE=1 /bin/sh -c apt-get update && apt-get install -y --no-install-recommends e2fsprogs tar",
 		"[sbvm-rootfs 6/9] COPY sb-guest-start /usr/local/sbin/sb-guest-start",
