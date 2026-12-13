@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -619,6 +621,12 @@ type ChatSpec struct {
 	// Android: its agents may start an Android device (internal/chatdev): the machine serves
 	// adb.sock and mounts adb at /sb/android
 	Android bool `json:"android,omitempty"`
+	// Claude: a Claude subscription is set up (claudesub.go): the machine mounts Claude Code at
+	// /sb/claude (internal/claudecode), downloading it first when it hasn't it
+	Claude bool `json:"claude,omitempty"`
+	// ClaudeModel: the chat's own model is the subscription's: it doesn't start without Claude
+	// Code (any other chat starts without it when it can't be had: MountClaude)
+	ClaudeModel bool `json:"claude_model,omitempty"`
 	// Lean: a project's orchestrator: no repositories, no checkout (leanChat)
 	Lean bool `json:"lean,omitempty"`
 	// Only: the chat sees just Repos (an automation's choice), and only their upstream copies
@@ -629,7 +637,8 @@ type ChatSpec struct {
 	// machine that builds its own base image too (another kind of CPU).
 	Base *ImagePull `json:"base,omitempty"`
 	// ImageID labels the container (switchboard.image): what the image it runs was built from,
-	// as the control plane knows it (buildMark; staleImage)
+	// as the control plane knows it (buildMark; staleImage), with Claude Code's version when it
+	// has it (withClaudeMark)
 	ImageID string `json:"image_id,omitempty"`
 }
 
@@ -712,6 +721,14 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 		}
 	}
 	reposJSON, _ := json.Marshal(repos)
+	// While a Claude subscription is set up, every chat gets Claude Code and its environment
+	// (none of it secret), whatever its own model: a switch to a subscription's model, or a
+	// consult agent on one in this container, then needs no restart (claudesub.go). After the
+	// project's variables: these win.
+	if e.claudeWanted() {
+		spec.Claude, spec.ClaudeModel = true, isClaudeSub(e.st, t.ModelID)
+		spec.Env = append(spec.Env, claudeSubEnv()...)
+	}
 	spec.Env = append(spec.Env, "HOME=/home/sb", "SB_THREAD="+t.ID, "SB_KIND="+t.Kind, "SB_BRANCH="+t.Branch, "SB_REPOS="+string(reposJSON))
 	if p.Network != "none" {
 		for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
@@ -738,6 +755,7 @@ type ChatPaths struct {
 	Owner                                                                    Owner  // who the chat runs as (projectOwner: chatuser.go; unset: this process's user)
 	Docker                                                                   string // the Docker command's folder (chatvm's pub, mounted at /sb/docker; "": Docker is off)
 	Android                                                                  string // adb's folder (chatdev's pub, mounted at /sb/android; "": Android devices are off)
+	Claude                                                                   string // Claude Code's folder (claudecode.Installer.Dir, mounted at /sb/claude; "": none)
 }
 
 // owner is who the chat runs as: Owner, or this process's user when it isn't set (a zero
@@ -808,6 +826,9 @@ func containerArgs(spec *ChatSpec, paths ChatPaths, host, image string, uid, gid
 	}
 	if paths.Android != "" { // Android devices: adb (the runner relays 127.0.0.1:5555 to /sb/sock/adb.sock: internal/chatdev)
 		args = append(args, "-v", paths.Android+":/sb/android:ro")
+	}
+	if paths.Claude != "" { // a Claude subscription's model: Claude Code, read-only (claudesub.go)
+		args = append(args, "-v", paths.Claude+":"+claudecode.MountPath+":ro")
 	}
 	if paths.Skills != "" { // (the folder, not each skill: a skill added later shows up in running chats)
 		if err := os.MkdirAll(paths.Skills, 0o755); err == nil {
@@ -1139,6 +1160,7 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 		} else {
 			spec.ImageID = e.specMark(spec)
 		}
+		spec.ImageID = withClaudeMark(spec.ImageID, spec.Claude)
 		res, err := e.startRemote(ctx, t, p, spec)
 		if err != nil {
 			return err
@@ -1146,14 +1168,14 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 		if !spec.Lean {
 			e.settleStartBuild(p, key, t.MachineID, res) // (a project no machine was online to build is built by its first chat)
 		}
-		e.renewedRunner(t.ID, spec.ImageID)
+		e.renewedRunner(t.ID, cmp.Or(res.ImageID, spec.ImageID))
 		return e.st.SetSetting("fresh:"+t.ID, "")
 	}
 	image, err := e.chatImage(ctx, t, p)
 	if err != nil {
 		return err
 	}
-	spec.ImageID = e.cachedImageID(image)
+	spec.ImageID = withClaudeMark(e.cachedImageID(image), spec.Claude)
 	ReportPhase(ctx, PhaseRepos, nil)
 	_, claimed, err := e.claimProject(ctx, p, t.ID)
 	if err != nil {
@@ -1182,6 +1204,9 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 	}
 	if e.devs != nil && spec.Android {
 		paths.Android = e.devs.PubDir()
+	}
+	if err := MountClaude(ctx, e.claude, spec, &paths); err != nil {
+		return err
 	}
 	if paths.Identity, err = HostIdentity(e.cfg.DataDir); err != nil {
 		return err

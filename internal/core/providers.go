@@ -166,6 +166,9 @@ func (e *Engine) testModel(ctx context.Context, m *store.Model) error {
 	if err != nil {
 		return err
 	}
+	if pv.Kind == KindClaudeSub {
+		return errClaudeSubOwnCalls
+	}
 	if pv.Kind != "" && pv.Kind != KindCompatible {
 		ans, _, err := complete(ctx, pv, m.Name, "Answer with one word.", "Say OK.") // (a test, not a chat's: not metered)
 		if err != nil {

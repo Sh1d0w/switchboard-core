@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
 	"log"
 	"net/url"
 	"os"
@@ -50,6 +51,8 @@ type Engine struct {
 	// who watches each device (screen.go), screens the streams waiting for a machine's upload
 	devs         *chatdev.Manager
 	androidChats sync.Map
+	// claude: Claude Code on this server, for the chats of a Claude subscription (claudesub.go)
+	claude *claudecode.Installer
 	// androidSwitching: projects whose Android switch-off is under way; androidOffDone: chats
 	// whose device that switch-off (or a machine's report after it) turned off and told
 	androidSwitching, androidOffDone sync.Map
@@ -227,6 +230,7 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	e := &Engine{cfg: cfg, st: st, hub: NewHub(), rts: map[string]*threadRT{}, secrets: map[string][]string{}, images: images, stats: map[string]ChatStats{}}
 	images.Owner = e.hostLabel // (the instance is read below)
 	e.reg = NewRegistry(filepath.Join(cfg.DataDir, "registry"))
+	e.claude = claudecode.New(cfg.DataDir)
 	e.bgCtx, e.bgStop = context.WithCancel(context.Background())
 	if err := e.ensureLocalMachine(); err != nil {
 		return nil, err

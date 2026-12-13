@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func modelsCmd(args []string) error {
@@ -62,7 +63,7 @@ func providerCmd(args []string) error {
 		fs := flag.NewFlagSet("provider", flag.ContinueOnError)
 		key := fs.String("key", "", "the API key (lands in your shell history: leave it out to be asked, or use --key-stdin)")
 		keyStdin := fs.Bool("key-stdin", false, "read the API key as one line from stdin")
-		kind := fs.String("kind", "", "openai-compatible (default), anthropic, openai, google or openrouter")
+		kind := fs.String("kind", "", "openai-compatible (default), anthropic, openai, google, openrouter, or claude-subscription (the key is the token `claude setup-token` prints)")
 		pos, err := parse(fs, args[1:])
 		if err != nil {
 			return err
@@ -101,7 +102,11 @@ func providerCmd(args []string) error {
 			return err
 		}
 		for _, p := range ps {
-			fmt.Fprintf(cmdOut, "%v  %v  %v  key=%v\n", p["id"], p["name"], p["base_url"], p["has_key"])
+			ends := ""
+			if ms, ok := p["expires"].(float64); ok && ms > 0 { // (a Claude subscription's token)
+				ends = "  expires=" + time.UnixMilli(int64(ms)).Format("2006-01-02")
+			}
+			fmt.Fprintf(cmdOut, "%v  %v  %v  key=%v%s\n", p["id"], p["name"], p["base_url"], p["has_key"], ends)
 		}
 		return nil
 	case "rm":

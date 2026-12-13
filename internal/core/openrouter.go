@@ -594,6 +594,9 @@ func CheckProviderKey(ctx context.Context, pv *store.Provider, key string) error
 	if err := AtVendor(pv); err != nil {
 		return err
 	}
+	if pv.Kind == KindClaudeSub { // (by its form only: no call is made with it)
+		return CheckClaudeToken(key)
+	}
 	if pv.Kind != KindOpenRouter || key == "" {
 		return nil
 	}

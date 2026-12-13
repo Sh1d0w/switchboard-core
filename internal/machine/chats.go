@@ -152,6 +152,9 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 	if spec.Android && a.devs != nil {
 		paths.Android = a.devs.PubDir()
 	}
+	if err := core.MountClaude(ctx, a.claude, spec, &paths); err != nil { // (downloaded at this machine's first such chat)
+		return nil, err
+	}
 	if err := core.WriteChatFiles(spec, paths); err != nil {
 		return nil, err
 	}
@@ -188,6 +191,7 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 		ch.starting = false
 	}
 	a.mu.Unlock()
+	img.ImageID = spec.ImageID // (the label it got: without Claude Code's mark when it couldn't have it)
 	return &img, nil
 }
 

@@ -1300,6 +1300,9 @@ func (a *API) createProvider(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if kind == core.KindClaudeSub { // (Claude Code downloaded now, not at the first chat)
+		a.e.WarmClaude()
+	}
 	models, err := a.e.RefreshModels(r.Context(), p.ID)
 	resp := map[string]any{"provider": p, "models": nonNil(models)}
 	if err != nil {
@@ -1448,6 +1451,9 @@ func (req projectReq) apply(p *store.Project, st *store.Store) error {
 		if v != "" && v != "off" {
 			if _, err := st.Model(v); err != nil {
 				return fmt.Errorf("unknown advisor model %q (use a model id, \"off\", or empty for the server's default)", v)
+			}
+			if err := core.CheckAdvisor(st, v); err != nil {
+				return err
 			}
 		}
 		p.Advisor = v
