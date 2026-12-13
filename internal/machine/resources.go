@@ -76,6 +76,14 @@ func (a *Agent) startVMs(ctx context.Context) {
 	}
 	a.vms = m
 	go m.Run(ctx)
+}
+
+// startReports starts the resource reports, once both managers are set: a report's first act
+// probes them (recheck), and that mustn't read a.devs before startDevices publishes it.
+func (a *Agent) startReports(ctx context.Context) {
+	if a.vms == nil && a.devs == nil {
+		return // (nothing to report: no Docker and no devices; sendResources says the same)
+	}
 	go a.reportResources(ctx)
 }
 

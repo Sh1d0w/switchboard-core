@@ -170,6 +170,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.startVMs(ctx)     // Docker for agents (resources.go)
 	a.startDevices(ctx) // Android devices (devices.go)
+	a.startReports(ctx) // the resource reports (resources.go), after both managers are set
 	// the commands' context: ended (and their workers waited for) before an uninstall, so no
 	// chat starts under it
 	var wcancel context.CancelFunc
