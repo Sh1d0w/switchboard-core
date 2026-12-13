@@ -316,7 +316,7 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 			}
 		}
 		if len(viaPR) > 0 {
-			start = "the latest commit of the repository's default branch (`upstream/HEAD`, as it was when you started) for " + strings.Join(viaPR, ", ") +
+			start = "the latest commit of the repository's branch named above (`upstream/<branch>`, as it was when you started) for " + strings.Join(viaPR, ", ") +
 				": your work there goes out as a pull request into it, holding only your changes. " +
 				"Another agent's work is on its branch, to merge only when your task says so: `git fetch origin && git merge origin/sb/<id>`. " +
 				"(Repositories without a GitHub or GitLab connection start from the project's base, `origin/sb/main`.)"
@@ -475,12 +475,15 @@ func isToolName(name string) bool {
 	return false
 }
 
-// repoWithBranch names a repository with its default branch, as the project gives it or the
+// repoWithBranch names a repository with its branch, as the project sets it or the
 // host-only upstream copy has it (never the agent-writable mirror). A new project's may not
 // be known yet.
 func (e *Engine) repoWithBranch(p *store.Project, r store.Repo) string {
-	b, up := r.Branch, e.upstreamPath(p.ID, r.Name)
-	if b == "" && r.URL != "" && exists(filepath.Join(up, "HEAD")) {
+	if b := pinnedBranch(r); b != "" { // (the project works on it, not on the remote's default)
+		return "`" + r.Name + "` (branch `" + b + "`: the project's, instead of the default branch; pull requests go into it)"
+	}
+	b, up := "", e.upstreamPath(p.ID, r.Name)
+	if r.URL != "" && exists(filepath.Join(up, "HEAD")) {
 		b = defaultBranch(up)
 	}
 	if !branchNameRe.MatchString(b) {

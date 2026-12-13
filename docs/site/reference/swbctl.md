@@ -179,7 +179,7 @@ Chats and agents
 Projects
   swbctl project create <name> [project flags]
   swbctl project set <id> [project flags]             change only the settings you name
-      project flags: [--repo [name=]url]... [--model ID] [--bootstrap-file F] [--start-hook-file F]
+      project flags: [--repo [name=]url[#branch]]... [--model ID] [--bootstrap-file F] [--start-hook-file F]
                      [--env K=V]... [--network open|restricted|none] [--allow host,*.host,@npm]
                      [--machine-label L]... [--fallback-model ID] [--advisor ID|off|default]
                      [--agent-model ID|""]
@@ -460,7 +460,7 @@ secrets and chats.
 <!-- source: internal/cli, internal/api/api.go:769-891, internal/core/agentcfg.go:139-143 -->
 
 ```text
-swbctl project create <name> [--repo name=url]... [--model ID] [--bootstrap-file F]
+swbctl project create <name> [--repo name=url[#branch]]... [--model ID] [--bootstrap-file F]
                      [--start-hook-file F] [--env K=V]... [--network open|restricted|none]
                      [--allow LIST] [--machine-label L]... [--fallback-model ID] [--advisor ID|off|default]
                      [--agent-model ID]
@@ -471,7 +471,7 @@ words, they're joined.
 
 | Flag | Sends | What it sets |
 | --- | --- | --- |
-| `--repo name=url` | `repos` | A repository to clone. Repeat it for more. A bare URL takes its name from the URL. |
+| `--repo name=url[#branch]` | `repos` | A repository to clone. Repeat it for more. A bare URL takes its name from the URL. `#branch` sets the branch the project works on instead of the default branch (`#` alone: the default branch). |
 | `--model ID` | `default_model` | The model new chats use. Without it, the server picks the first model that can call tools. |
 | `--bootstrap-file F` | `bootstrap` | A script, read from local file `F`, that builds the project's image. |
 | `--start-hook-file F` | `start_hook` | A script, read from local file `F`, that a chat's container runs at start. Lean coordinator chats don't get it. |
@@ -521,7 +521,7 @@ swbctl project show "$PROJ" | jq -r .project.image
 
 ```text
 swbctl project set <id> [--bootstrap-file F] [--start-hook-file F] [--env K=V]... [--model ID]
-                       [--network M] [--allow LIST] [--repo name=url]... [--machine-label L]...
+                       [--network M] [--allow LIST] [--repo name=url[#branch]]... [--machine-label L]...
                        [--fallback-model ID]
 ```
 
@@ -533,6 +533,9 @@ Each list flag replaces the whole list. `--env` replaces all variables, `--repo`
 repositories, `--allow` the whole allowlist and `--machine-label` all labels. To add one
 variable, pass all of them again. (`swbctl project show` lists the current ones.)
 :::
+
+A repository given again with the same name and URL keeps its GitHub or GitLab connection, and
+its branch unless `#branch` gives one (`url#` goes back to the default branch).
 
 <!-- source: internal/api/api.go:792, internal/api/api.go:806, internal/api/api.go:831, internal/api/api.go:834 -->
 

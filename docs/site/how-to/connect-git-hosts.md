@@ -181,6 +181,14 @@ In **Project settings → General → Repositories → Add repository**, pick a 
 **upstream** copy, refreshed before every turn at most once a minute) and hands each chat its
 own copy.
 
+### The branch the project works on
+
+Each repository row has a **Branch** field. Empty, the project works on the repository's
+default branch, as GitHub or GitLab names it. Type another branch, `develop` say, when that's
+where your team's work goes: agents then start from it, their pull requests go into it (unless
+an agent names another base), and **Changes** compares with it. Saving refuses a branch the
+repository doesn't have. See [Branches and the project base](../concepts/branches-and-base.md#the-repositorys-branch).
+
 You can also add any repository **by URL**. Don't put credentials in the URL (Switchboard
 refuses `https://user:token@…`); connect the host instead. For an SSH URL without a
 connection, the server clones with its own user's SSH setup.

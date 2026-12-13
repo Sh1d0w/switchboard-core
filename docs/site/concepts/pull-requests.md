@@ -16,7 +16,7 @@ otherwise, that's how every agent's code work lands.
 
 1. **The branch.** In a repository that comes from a GitHub or GitLab connection, a new agent
    branches from the **latest commit of the repository's default branch** (or of the branch
-   the project pins for it, which is then also the request's target). Each request then
+   the project sets for it in its settings, which is then also the request's target). Each request then
    holds only that agent's changes. Repositories without a connection start from the
    project's base (`sb/main`), as before.
 2. **The draft, early.** After its first commit that builds, the agent opens the request with

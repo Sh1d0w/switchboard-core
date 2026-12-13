@@ -520,7 +520,7 @@ type PRResult struct {
 
 // OpenPR publishes the chat's branch (staged now, or the commit staged under key when an
 // approval was requested) and opens a pull request (GitHub) or merge request (GitLab) into
-// base (default: the remote's default branch).
+// base (default: the repository's branch as the project sets it, else the remote's default branch).
 func (e *Engine) OpenPR(ctx context.Context, t *store.Thread, repoName, title, body, base, key string, draft bool) (*PRResult, error) {
 	p, r, err := e.gitRepo(t, repoName)
 	if err != nil {

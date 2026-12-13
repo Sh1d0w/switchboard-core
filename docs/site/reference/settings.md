@@ -196,6 +196,7 @@ Open **Project settings** from the gear in the project chat's header (Ctrl+,); *
 |---|---|---|---|---|
 | Name | `name` | (required) | General → Name | `project create <name>` |
 | Repositories | `repos` | none (a fresh repository) | General → Repositories | `--repo name=url` |
+| A repository's branch | `repos[].branch` | empty (the remote's default branch) | General → Repositories → Branch | `--repo name=url#branch` |
 | Bootstrap script | `bootstrap` | empty (the base image) | Image → Bootstrap script | `--bootstrap-file F` |
 | Start hook | `start_hook` | empty | Environment → Start hook | `--start-hook-file F` |
 | Environment variables | `env` | none | Environment → Variables | `--env K=V` |

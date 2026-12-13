@@ -873,7 +873,7 @@ Pushes the branch and opens a pull request (GitHub) or merge request (GitLab) fo
 | `repo` | string | no | Repository name; optional if the project has one. |
 | `title` | string | yes | Title: what it does, imperative, under 70 characters. |
 | `body` | string | no | Description (Markdown): Summary, Changes, Testing, then Screenshots and Notes when needed (the format in the agents' instructions). |
-| `base` | string | no | Target branch; defaults to the repository's default branch. |
+| `base` | string | no | Target branch; defaults to the repository's branch (the project's, else the default branch). |
 | `draft` | boolean | no | Open it as a draft. Default: true for an agent, false otherwise. |
 
 **Returns** `Opened pull request #N: <url>` (or merge request), or `... #N was already open and now has your latest commits: <url>`, or the approval message as above.

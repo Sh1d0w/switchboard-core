@@ -74,10 +74,33 @@ workspace is first made, it starts from:
 
 1. its own published branch, if it has one (a chat reopened after its disk was freed
    carries on from where it was);
-2. otherwise its **base**: for agents of the coordinator, the project base `sb/main`; for
-   other agents, their parent's published branch;
-3. otherwise upstream's default branch (or the mirror's `HEAD` for repositories without a
-   URL).
+2. otherwise its **base**: for agents of the coordinator, the project base `sb/main` (or,
+   when its work goes out as a pull request, the repository's branch upstream: see
+   [Pull requests](pull-requests.md)); for other agents, their parent's published branch;
+3. otherwise the repository's branch upstream: the one the project sets (below), else
+   upstream's default branch (or the mirror's `HEAD` for repositories without a URL).
+
+### The repository's branch
+
+A project works on each repository's **default branch** unless the repository's settings name
+another (Project settings → General → Repositories → **Branch**; `repos[].branch` in the API;
+`swbctl project set --repo name=url#branch`). With `develop` set:
+
+- a chat with no parent, and an agent whose work goes out as a pull request, start from
+  `upstream/develop`;
+- `sb/main` is made from `develop`;
+- a pull request goes into `develop` unless the agent names another base, and the approval's
+  diff and **Changes** compare with `develop`;
+- the agents' instructions name the branch beside the repository.
+
+Saving refuses a branch the repository doesn't have (when the server has its copy; a
+repository added in the same save is checked when its first chat starts, which then warns
+and starts from the default branch). Changing the branch moves `sb/main` to the new one while
+`sb/main` holds no work accepted from agents (its tip is on the old branch upstream). With
+accepted work it stays, and the coordinator gets a warning: an agent can merge the new branch
+into its own and have that accepted. Chats already running keep the branch they started from.
+
+<!-- source: internal/core/repobranch.go; internal/core/runtime.go (chatSpec); internal/core/base.go (ensureBase) -->
 
 <!-- source: runner/git.ts:25-46 (prepareWorkspace); internal/core/env.go:446-458 (parentBranch); internal/core/runtime.go:350-356 -->
 
@@ -100,8 +123,8 @@ The coordinator has no checkout and no branch of its own. Instead, each reposito
 has a branch **`sb/main`**, the project's base: the work accepted so far. Its agents (and
 scheduled runs) start from it.
 
-- It's made from upstream's default branch (or the mirror's `HEAD` for a repository without
-  a URL) the first time it's needed. With an upstream copy, the commit first recorded is
+- It's made from the repository's branch (the project's, else upstream's default branch; the
+  mirror's `HEAD` for a repository without a URL) the first time it's needed. With an upstream copy, the commit first recorded is
   always that branch's commit in the copy: a `sb/main` an agent made in the mirror before
   then is set back to it. Once recorded, a `sb/main` that disappears is put back as
   recorded, not made again.

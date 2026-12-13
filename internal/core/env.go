@@ -519,7 +519,7 @@ func ProjectRepos(p *store.Project) []store.Repo {
 	return []store.Repo{{Name: slug(p.Name)}}
 }
 
-// ValidateRepos checks names are unique and path-safe, and that URLs carry no credentials
+// ValidateRepos checks names are unique and path-safe, branches are usable names, and that URLs carry no credentials
 // (those belong in a connection; a URL is stored and shown in places). What a URL may name
 // is the repository policy's (CheckNewRepos, repopolicy.go).
 func ValidateRepos(repos []store.Repo) error {
@@ -538,6 +538,9 @@ func ValidateRepos(repos []store.Repo) error {
 		}
 		if seen[r.Name] {
 			return fmt.Errorf("duplicate repo name %q", r.Name)
+		}
+		if r.Branch != "" && !RepoBranchOK(r.Branch) {
+			return fmt.Errorf("repository %q: %q isn't a branch name Switchboard can use (letters, digits, . _ / -; not sb/…)", r.Name, r.Branch)
 		}
 		seen[r.Name] = true
 	}

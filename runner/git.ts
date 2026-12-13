@@ -32,7 +32,7 @@ async function verify(ref: string, dir: string): Promise<boolean> {
 // Clone missing repos from the project mirrors and put each on the chat's branch. Repos with
 // a real remote also get it as the read-only `upstream` remote. A chat whose branch is already
 // published (reopened after its workspace was freed) continues from it; a new helper starts
-// from its parent's latest published branch, everyone else from upstream's default branch.
+// from its parent's latest published branch, everyone else from the repository's branch upstream (the project's, else the default one).
 // The repositories are prepared at the same time, at most four at once (each a local copy of
 // the server's mirror).
 export async function prepareWorkspace(): Promise<string[]> {
@@ -53,7 +53,7 @@ export async function prepareWorkspace(): Promise<string[]> {
         await ensureUpstreamRemote(r, dir);
         let start = "HEAD";
         if (BRANCH && (await verify(`origin/${BRANCH}`, dir))) start = `origin/${BRANCH}`;
-        else if (r.base?.startsWith("upstream/") && (await verify(r.base, dir))) start = r.base; // (a pull-request helper's: the pinned branch)
+        else if (r.base?.startsWith("upstream/") && (await verify(r.base, dir))) start = r.base; // (the repository's branch as the project sets it, or a pull-request helper's)
         else if (r.base && (await verify(`origin/${r.base}`, dir))) start = `origin/${r.base}`;
         else if (r.upstream && (await verify("upstream/HEAD", dir))) start = "upstream/HEAD";
         await git(["checkout", "-q", "-B", BRANCH, start], dir);

@@ -1342,6 +1342,7 @@ func (req projectReq) apply(p *store.Project, st *store.Store) error {
 		p.Name = strings.TrimSpace(*req.Name)
 	}
 	if req.Repos != nil {
+		core.CleanRepos(*req.Repos)
 		if err := core.ValidateRepos(*req.Repos); err != nil {
 			return err
 		}
@@ -1550,9 +1551,13 @@ func (a *API) patchProject(w http.ResponseWriter, r *http.Request) error {
 	if err := a.e.CheckNewRepos(r.Context(), p.Repos, before); err != nil {
 		return err
 	}
+	if err := a.e.CheckRepoBranches(r.Context(), p, before); err != nil {
+		return err
+	}
 	if err := a.st.UpdateProject(p); err != nil {
 		return err
 	}
+	a.e.RepoBranchesChanged(p, before) // (sb/main follows a repository's new branch while it holds no accepted work)
 	a.e.Emit(p.ID, "", "project", p, false)
 	a.e.ProjectUpdated(p)
 	if p.Docker != docker {

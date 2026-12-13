@@ -94,15 +94,51 @@ func projectBody(fs *flag.FlagSet, bootstrap, hook, model, network, allow *strin
 	if len(*repos) > 0 {
 		var list []map[string]string
 		for _, r := range *repos {
-			name, url, ok := strings.Cut(r, "=")
-			if !ok {
-				name, url = strings.TrimSuffix(filepath.Base(r), ".git"), r
-			}
-			list = append(list, map[string]string{"name": name, "url": url})
+			list = append(list, repoArg(r))
 		}
 		body["repos"] = list
 	}
 	return body, nil
+}
+
+// repoArg reads --repo [name=]url[#branch]: "#branch" sets the branch the project works on
+// (an empty one, "url#", the default branch); without "#" it's left as it was (keepRepos).
+func repoArg(r string) map[string]string {
+	name, url, ok := strings.Cut(r, "=")
+	if !ok || strings.Contains(name, "/") || strings.Contains(name, ":") { // (a bare URL, which may hold "=")
+		name, url = "", r
+	}
+	out := map[string]string{"url": url}
+	if u, b, ok := strings.Cut(url, "#"); ok {
+		out["url"], out["branch"] = u, b
+	}
+	if name == "" {
+		name = strings.TrimSuffix(filepath.Base(out["url"]), ".git")
+	}
+	out["name"] = name
+	return out
+}
+
+// keepRepos carries what --repo doesn't give over from the project's repositories with the
+// same name and URL: its connection (GitHub/GitLab: without it the server clones with no
+// credentials), and its branch unless "#branch" set one.
+func keepRepos(list []map[string]string, current []any) {
+	for _, r := range list {
+		for _, c := range current {
+			m, _ := c.(map[string]any)
+			if m == nil || m["name"] != r["name"] || m["url"] != r["url"] {
+				continue
+			}
+			if conn, _ := m["conn"].(string); conn != "" {
+				r["conn"] = conn
+			}
+			if _, given := r["branch"]; !given {
+				if b, _ := m["branch"].(string); b != "" {
+					r["branch"] = b
+				}
+			}
+		}
+	}
 }
 
 func projectCmd(args []string) error {
@@ -143,6 +179,14 @@ func projectCmd(args []string) error {
 			}
 			fmt.Fprintln(cmdOut, p["id"])
 			return nil
+		}
+		if list, ok := body["repos"].([]map[string]string); ok {
+			var cur map[string]any
+			if err := call("GET", "/projects/"+pos[0], nil, &cur); err != nil {
+				return err
+			}
+			cur2, _ := cur["repos"].([]any)
+			keepRepos(list, cur2)
 		}
 		if err := call("PATCH", "/projects/"+pos[0], body, &p); err != nil {
 			return err

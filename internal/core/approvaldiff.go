@@ -22,7 +22,7 @@ const stagedGone = "The staged commit is gone: this approval was answered."
 
 // ApprovalDiff is what approving a push or pull request would publish: the staged commit's
 // own changes (its commits, files and patch), compared with the branch it goes into: the
-// pull request's base when the agent named one, else the remote's default branch, from their
+// pull request's base when the agent named one, else the repository's branch (the project's, else the remote's default), from their
 // merge-base, as Changes compares a chat's branch. Everything comes from the inbox item and
 // is read on the host from the host-only stage repository, which only a bundle the host
 // verified and indexed itself filled when the agent asked (stageBranch), and the host-only
@@ -69,7 +69,7 @@ func (e *Engine) ApprovalDiff(ctx context.Context, itemID string) (*RepoChanges,
 	rc.Head = tip
 	base := a["base"]
 	if base == "" || a["action"] != "open_pull_request" {
-		base = defaultBranch(up)
+		base = firstNonEmpty(pinnedBranch(r), defaultBranch(up)) // (the repository's branch: the project's, else the default)
 	}
 	if !branchNameRe.MatchString(base) || strings.Contains(base, "..") {
 		base = ""

@@ -1417,6 +1417,14 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Desktop:** nothing to do.
 - **Parity:** server-side; no client part.
 
+### GIT-015 · The branch a project works on, per repository
+
+- **Behaviour:** Each repository of a project may name the branch the project works on instead of the remote's default one (`develop`, `release/2`): empty means the default branch. Agents start from it (a chat with no parent, and an agent whose work goes out as a pull request), sb/main is made from it, a pull request goes into it unless the agent names another base, the approval's diff and Changes compare with it, and the agents' instructions name it. Changing it moves sb/main there while sb/main holds no work accepted from agents; with accepted work, sb/main stays and the coordinator gets a warning saying how to bring it over. A branch the remote doesn't have is refused on save when the server has the repository's copy; a chat starting while the branch is gone upstream gets a warning and starts from the default branch.
+- **Acceptance:** setting `develop` and saving, a new chat's and a new pull-request agent's checkout are on `develop`'s latest commit and its pull request targets `develop`; clearing it goes back to the default branch; `sb/…`, `a..b` or a name with a space is refused with the server's message; a branch the remote doesn't have is refused naming the repository; editing anything else in the project keeps the branch; `TestRepoBranchNames`, `TestChatsStartFromTheProjectsBranch`, `TestBaseFollowsTheBranchWhileNothingIsAccepted`, `TestBaseKeepsAcceptedWorkWhenTheBranchChanges`, `TestRepoBranchMustExistUpstream`, `TestRepoArg`, `TestKeepRepos` (server).
+- **API / events / tools:** API: `POST /projects`, `PATCH /projects/{id}` (`repos[].branch`); events: `warning` (sb/main kept; the branch gone upstream); tools: `open_pull_request`'s `base` defaults to it; swbctl: `--repo name=url#branch`.
+- **Desktop:** Project settings → General → Repositories: the **Branch** field on each repository's row.
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅
+
 ---
 
 ## MACH: machines

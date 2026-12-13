@@ -126,7 +126,7 @@ swbctl approve <inbox-id> [--always] | deny <inbox-id>
 
 		{"project", "Projects", `swbctl project create <name> [project flags]
 swbctl project set <id> [project flags]             change only the settings you name
-      project flags: [--repo [name=]url]... [--model ID] [--bootstrap-file F] [--start-hook-file F]
+      project flags: [--repo [name=]url[#branch]]... [--model ID] [--bootstrap-file F] [--start-hook-file F]
                      [--env K=V]... [--network open|restricted|none] [--allow host,*.host,@npm]
                      [--machine-label L]... [--fallback-model ID] [--advisor ID|off|default]
                      [--agent-model ID|""]

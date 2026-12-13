@@ -698,9 +698,13 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 			spec.Repos = append(spec.Repos, r.Name)
 			b := base
 			if b == mainBranch && e.prBased(t, r) { // its work goes out as a request: it starts from upstream's latest
-				b = "" // (upstream/HEAD: the default branch)
-				if r.Branch != "" && branchNameRe.MatchString(r.Branch) && !strings.Contains(r.Branch, "..") {
-					b = "upstream/" + r.Branch // (the branch the project pins)
+				b = "" // (upstream/HEAD: the default branch, unless the project sets one below)
+			}
+			if pin := pinnedBranch(r); b == "" && pin != "" { // (the repository's branch, as the project sets it)
+				if r.URL != "" {
+					b = "upstream/" + pin
+				} else {
+					b = pin // (the mirror's: origin/<branch>)
 				}
 			}
 			name, email := e.commitIdentity(ctx, r)
@@ -1244,6 +1248,7 @@ func (e *Engine) prepareProject(ctx context.Context, t *store.Thread, p *store.P
 			return err
 		}
 		e.refreshUpstream(ctx, p, t.ID)
+		e.warnMissingBranch(p, t.ID)
 		if e.parentBranch(t) == mainBranch {
 			if err := e.ensureBase(ctx, p); err != nil { // (without it, the default branch's head)
 				log.Printf("chat %s: %v", t.ID, err)
