@@ -172,3 +172,44 @@ func TestRepoBranchMustExistUpstream(t *testing.T) {
 		t.Errorf("a missing branch: %v", err)
 	}
 }
+
+// The team moves the branch on: the next chat's start takes sb/main to its newest commit, so
+// chats that start from sb/main start from today's branch. With work accepted from agents
+// that the branch doesn't have, sb/main stays, and the coordinator is told once.
+func TestBaseFollowsTheTeamsNewCommits(t *testing.T) {
+	e, p, lead, mirror, _ := branchProject(t)
+	ctx := context.Background()
+	remote := p.Repos[0].URL
+	def := mustGit(t, remote, "symbolic-ref", "--short", "HEAD")
+	work := filepath.Join(t.TempDir(), "team")
+	mustGit(t, "", "clone", "-q", remote, work)
+	push := func(msg string) string {
+		t.Helper()
+		mustGit(t, work, "commit", "-q", "--allow-empty", "-m", msg)
+		mustGit(t, work, "push", "-q", "origin", def)
+		if err := e.fetchUpstream(ctx, p, p.Repos[0]); err != nil {
+			t.Fatal(err)
+		}
+		return mustGit(t, work, "rev-parse", "HEAD")
+	}
+	newest := push("a teammate's commit")
+	e.followBase(ctx, p)
+	e.guardRefs(ctx, p)
+	if got := head(t, mirror, mainBranch); got != newest || e.st.Setting(baseKey(p, "app")) != newest {
+		t.Fatalf("sb/main at %s (recorded %s), %s is at %s", got, e.st.Setting(baseKey(p, "app")), def, newest)
+	}
+
+	accepted := commitOn(t, mirror, mainBranch, mainBranch, "agents.txt")
+	_ = e.st.SetSetting(baseKey(p, "app"), accepted) // (as accept records it)
+	push("another teammate's commit")
+	e.followBase(ctx, p)
+	e.followBase(ctx, p) // (the next chat's start: told once)
+	e.guardRefs(ctx, p)
+	if got := head(t, mirror, mainBranch); got != accepted || e.st.Setting(baseKey(p, "app")) != accepted {
+		t.Fatalf("sb/main dropped the accepted work: at %s", got)
+	}
+	evs, err := e.st.RecentEvents(lead.ID, []string{"warning"}, 5)
+	if err != nil || len(evs) != 1 || !strings.Contains(string(evs[0].Payload), "isn't following "+def) {
+		t.Fatalf("the coordinator wasn't told once: %v %v", evs, err)
+	}
+}

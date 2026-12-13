@@ -1250,6 +1250,8 @@ func (e *Engine) prepareProject(ctx context.Context, t *store.Thread, p *store.P
 		e.refreshUpstream(ctx, p, t.ID)
 		e.warnMissingBranch(p, t.ID)
 		if e.parentBranch(t) == mainBranch {
+			// (sb/main on the branch's newest commit, unless it holds accepted work)
+			e.followBase(ctx, p)
 			if err := e.ensureBase(ctx, p); err != nil { // (without it, the default branch's head)
 				log.Printf("chat %s: %v", t.ID, err)
 			}

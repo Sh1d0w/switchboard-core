@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -160,20 +161,77 @@ func (e *Engine) moveBase(ctx context.Context, p *store.Project, r store.Repo, o
 
 // baseKept tells the project's coordinator that sb/main stayed where it was.
 func (e *Engine) baseKept(p *store.Project, r store.Repo) {
-	threads, _ := e.st.Threads(p.ID)
-	lead := ""
-	for _, t := range threads {
-		if leanChat(&t) {
-			lead = t.ID
-		}
-	}
 	to, ref := "its default branch", "upstream/HEAD"
 	if b := pinnedBranch(r); b != "" {
 		to, ref = b, "upstream/"+b
 	}
-	msg := fmt.Sprintf("%s now works on %s, but sb/main stays where it was: it holds work accepted from agents. Agents whose work goes out as a pull request start from %s already; to bring sb/main over, have an agent merge %s into its branch and accept it.", r.Name, to, to, ref)
+	e.warnLead(p, fmt.Sprintf("%s now works on %s, but sb/main stays where it was: it holds work accepted from agents. Agents whose work goes out as a pull request start from %s already; to bring sb/main over, have an agent merge %s into its branch and accept it.", r.Name, to, to, ref))
+}
+
+// warnLead logs msg and shows it to the project's coordinator, when it has one.
+func (e *Engine) warnLead(p *store.Project, msg string) {
 	log.Printf("project %s: %s", p.ID, msg)
-	if lead != "" {
-		e.Emit(p.ID, lead, "warning", map[string]string{"message": msg}, false)
+	threads, _ := e.st.Threads(p.ID)
+	for _, t := range threads {
+		if leanChat(&t) {
+			e.Emit(p.ID, t.ID, "warning", map[string]string{"message": msg}, false)
+			return
+		}
 	}
+}
+
+// followBase keeps sb/main on its repository's branch as the team moves it on: at a chat's
+// start, after refreshUpstream, sb/main goes to the branch's newest commit when it holds
+// nothing the branch lacks, so a chat started from sb/main starts from today's branch. Work
+// accepted from agents that isn't upstream yet keeps it where it is (moving it would drop that
+// work for the next chat), and the coordinator is told once for that base.
+func (e *Engine) followBase(ctx context.Context, p *store.Project) {
+	for _, r := range ProjectRepos(p) {
+		if r.URL == "" {
+			continue
+		}
+		up := e.upstreamPath(p.ID, r.Name)
+		def := pinnedBranch(r)
+		if def == "" {
+			def = defaultBranch(up)
+		}
+		if !RepoBranchOK(def) {
+			continue
+		}
+		tip, err := git(up, "rev-parse", "-q", "--verify", "refs/heads/"+def+"^{commit}")
+		if err != nil || !ValidSHA(tip) {
+			continue
+		}
+		if err := e.followOne(ctx, p, r, def, tip); err != nil {
+			log.Printf("project %s: %s: sb/main didn't follow %s: %v", p.ID, r.Name, def, err)
+		}
+	}
+}
+
+var baseAhead sync.Map // project id/repo -> the base the coordinator was told holds work upstream lacks
+
+func (e *Engine) followOne(ctx context.Context, p *store.Project, r store.Repo, def, tip string) error {
+	l := e.lock("base:" + p.ID)
+	l.Lock()
+	defer l.Unlock()
+	key := baseKey(p, r.Name)
+	recorded := e.st.Setting(key)
+	if !ValidSHA(recorded) || recorded == tip {
+		return nil // (none yet: ensureBase makes it from the branch's newest commit)
+	}
+	if _, err := git(e.upstreamPath(p.ID, r.Name), "merge-base", "--is-ancestor", recorded, tip); err != nil {
+		// work the branch doesn't have (accepted from agents, not pushed yet)
+		if was, ok := baseAhead.Swap(p.ID+"/"+r.Name, recorded); !ok || was != recorded {
+			e.warnLead(p, fmt.Sprintf("sb/main in %s isn't following %s: it holds work accepted from agents that %s doesn't have yet. Chats that start from sb/main start without %s's newest commits until that work is pushed, or an agent merges upstream/%s into its branch and is accepted.", r.Name, def, def, def, def))
+		}
+		return nil
+	}
+	out, err := e.onBase(ctx, p, r.Name, "ensure", def, tip)
+	if err != nil {
+		return err
+	}
+	if out != "BASE "+tip {
+		return fmt.Errorf("%s", out)
+	}
+	return e.st.SetSetting(key, tip)
 }

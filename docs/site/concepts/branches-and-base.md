@@ -128,7 +128,15 @@ scheduled runs) start from it.
   always that branch's commit in the copy: a `sb/main` an agent made in the mirror before
   then is set back to it. Once recorded, a `sb/main` that disappears is put back as
   recorded, not made again.
-- It only moves forward, and only through the coordinator's `switchboard_accept(chat)`.
+- It **follows the repository's branch** as your team moves it on: before a chat starts
+  (after Switchboard fetches the repository), `sb/main` goes to the branch's newest commit
+  when it holds nothing the branch lacks. A chat that starts from `sb/main` therefore starts
+  from the branch as it is now. While it holds work accepted from agents that the branch
+  doesn't have yet (not pushed, or not merged), it stays where it is, since moving it would
+  drop that work for the next chat, and the coordinator is told once. It follows again once
+  that work is upstream, or once an agent merges `upstream/<branch>` into its branch and is
+  accepted.
+- Otherwise it only moves forward through the coordinator's `switchboard_accept(chat)`.
   Accept takes the commits the agent's **report** was made at (Switchboard records them
   when the agent reports), or a commit the coordinator names that is on the agent's branch. Commits
   the agent made after reporting aren't accepted by accident.
@@ -155,7 +163,7 @@ the one that did it).
 
 ```mermaid
 flowchart LR
-  up[(upstream copy<br/>read-only)] -->|first use| base[sb/main]
+  up[(upstream copy<br/>read-only)] -->|first use, then each start<br/>while nothing accepted is ahead| base[sb/main]
   base -->|agents start here| h1[sb/agent A]
   base --> h2[sb/agent B]
   base --> int[sb/integrator]
