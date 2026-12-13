@@ -24,7 +24,6 @@ import (
 	"log"
 	"net/http"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
@@ -185,7 +184,7 @@ func withClaudeMark(image string, on bool) string {
 // added), so the first chat on it doesn't wait for the download. Machines download it at their
 // first such chat.
 func (e *Engine) WarmClaude() {
-	if testing.Testing() { // (a test binary never downloads it: claudecode's TestPinnedBinaryOffline does, when asked)
+	if NoClaudeDownload { // (tests: claudecode's TestPinnedBinaryOffline downloads it, when asked)
 		return
 	}
 	e.claude.ForgetFailure() // (added again, perhaps after fixing what failed: try now)
@@ -199,6 +198,10 @@ func (e *Engine) WarmClaude() {
 		}
 	})
 }
+
+// NoClaudeDownload keeps WarmClaude from downloading Claude Code (set by tests; not
+// testing.Testing(), which would link package testing into swbctl).
+var NoClaudeDownload bool
 
 // isClaudeSub: the model is a Claude subscription's.
 func isClaudeSub(st *store.Store, modelID string) bool {

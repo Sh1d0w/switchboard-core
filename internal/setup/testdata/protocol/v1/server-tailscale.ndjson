@@ -21,5 +21,5 @@
 {"type":"step","id":"publish","state":"ok","text":"https://box.tail1234.ts.net (tailnet only)"}
 {"type":"step","id":"tailscale-autoupdate","state":"run","text":"Keeping Tailscale up to date"}
 {"type":"step","id":"tailscale-autoupdate","state":"ok","text":"On: tailscaled keeps itself up to date"}
-{"type":"result","network":"tailscale","url":"https://box.tail1234.ts.net","next":[{"title":"Use it from this terminal","command":"export SB_ADDR=https://box.tail1234.ts.net"},{"title":"Add an AI provider (it asks for the key)","command":"swbctl provider add <name> --kind anthropic|openai|google|openrouter"},{"title":"Add a machine to run agents' chats","command":"swbctl setup machine <ssh-target>"},{"title":"Or open it in the Switchboard app, on your computer or Android"}]}
+{"type":"result","network":"tailscale","url":"https://box.tail1234.ts.net","next":[{"title":"Use it from this terminal","command":"export SB_ADDR=https://box.tail1234.ts.net"},{"title":"Add an AI provider (it asks for the key)","command":"swbctl provider add <name> --kind anthropic|openai|google|openrouter|claude-subscription"},{"title":"Add a machine to run agents' chats","command":"swbctl setup machine <ssh-target>"},{"title":"Or open it in the Switchboard app, on your computer or Android"}]}
 {"type":"done"}

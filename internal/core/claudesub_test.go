@@ -15,6 +15,8 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
+func init() { NoClaudeDownload = true } // (no test downloads Claude Code: WarmClaude)
+
 // claudeSubChat is a chat on a Claude subscription whose vendor is base (in a project on the
 // given network).
 func claudeSubChat(t *testing.T, e *Engine, base, token, network string) (*store.Project, *store.Thread) {

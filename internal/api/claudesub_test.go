@@ -3,7 +3,11 @@ package api
 import (
 	"strings"
 	"testing"
+
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
+
+func init() { core.NoClaudeDownload = true } // (no test downloads Claude Code: WarmClaude)
 
 // A Claude subscription is added with the token `claude setup-token` prints, at Anthropic's
 // address only; it lists the pinned Claude Code's models and when the token runs out. A
