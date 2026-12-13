@@ -84,7 +84,7 @@ func TestOrchestratorIsLean(t *testing.T) {
 		t.Errorf("mounts: %s", args)
 	}
 	agents := spec.Config["AGENTS.md"]
-	if !strings.Contains(agents, "You have no checkout") || !strings.Contains(agents, "`api` (default branch `trunk`)") ||
+	if !strings.Contains(agents, "You have no checkout") || !strings.Contains(agents, "`api` (branch `trunk`: the project's, instead of the default branch; pull requests go into it)") ||
 		strings.Contains(agents, "/work/api") || strings.Contains(agents, "{{") {
 		t.Errorf("orchestrator prompt:\n%s", agents)
 	}
