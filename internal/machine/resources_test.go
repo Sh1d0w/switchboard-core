@@ -43,10 +43,10 @@ func TestReportCarriesOffer(t *testing.T) {
 }
 
 // A report's first act probes both managers, so the reports start only once Run has set both
-// (startVMs, startDevices, then startReports). Waiting for a report keeps the agent up until
-// that probe has run and the device manager is published: started with the VMs, the first
-// report read a.devs while startDevices was still writing it, which -race caught in the
-// goodbye tests (4 of 20 runs on clean master).
+// (startVMs, startDevices, then startReports): started with the VMs, the first report read
+// a.devs while startDevices was still writing it, which -race caught in the goodbye tests.
+// Waiting for a report is what makes that ordering visible: the probe has run before the
+// agent stops.
 func TestTheFirstReportFollowsBothManagers(t *testing.T) {
 	hello, reported := make(chan struct{}, 1), make(chan struct{}, 1)
 	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

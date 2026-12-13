@@ -62,8 +62,8 @@ var HostPackages = []struct{ Lib, Package string }{
 	{"libX11-xcb.so.1", "libx11-xcb1"},
 }
 
-// probeHook is swapped by tests while other goroutines may be probing (an agent's reports and
-// its managers' loops outlive its Run), so it is guarded: a swap mustn't race a probe.
+// probeHook is guarded: tests swap it while an agent's goroutines (which outlive its Run) may
+// be probing.
 var (
 	probeMu   sync.Mutex
 	probeHook func() Capability
