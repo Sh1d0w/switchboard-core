@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -56,8 +57,12 @@ func withHelp(c Capability) Capability {
 // Runs: Docker for agents runs in this tier (a VM or the compose tier's engine).
 func Runs(tier string) bool { return tier == TierVM || tier == TierCompose }
 
-// Probe for tests.
-var probeHook func() Capability
+// probeHook is guarded: tests swap it while an agent's goroutines (which outlive its Run) may
+// be probing.
+var (
+	probeMu   sync.Mutex
+	probeHook func() Capability
+)
 
 // Capability is this machine's, probed at most once a minute (Recheck probes at once).
 func (m *Manager) Capability() Capability {
@@ -93,8 +98,11 @@ func Probe(chatUser string) Capability { return ProbeWith(chatUser, false) }
 // VM can't run for want of KVM (or an x86-64 CPU), the compose tier when this machine can run
 // it; with noVM off, the offer of it.
 func ProbeWith(chatUser string, noVM bool) Capability {
-	if probeHook != nil {
-		return probeHook()
+	probeMu.Lock()
+	hook := probeHook
+	probeMu.Unlock()
+	if hook != nil {
+		return hook()
 	}
 	c := baseProbe(chatUser)
 	if c.Tier == TierNone && c.noKVM {
@@ -339,9 +347,15 @@ func EnsureSubIDs(name string) (uid, gid int) {
 
 // SetProbeForTests makes Probe answer c (tests of other packages); the returned func undoes it.
 func SetProbeForTests(c Capability) (restore func()) {
+	probeMu.Lock()
 	prev := probeHook
 	probeHook = func() Capability { return c }
-	return func() { probeHook = prev }
+	probeMu.Unlock()
+	return func() {
+		probeMu.Lock()
+		probeHook = prev
+		probeMu.Unlock()
+	}
 }
 
 func clipLine(s string) string {

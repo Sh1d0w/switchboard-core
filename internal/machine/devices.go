@@ -42,9 +42,6 @@ func (a *Agent) startDevices(ctx context.Context) {
 	}
 	a.devs = m
 	go m.Run(ctx)
-	if a.vms == nil { // (the reports run with the VMs' otherwise)
-		go a.reportResources(ctx)
-	}
 }
 
 // deviceConfig is this machine's device manager's: its reports, notes and egress, and the

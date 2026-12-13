@@ -62,13 +62,24 @@ var HostPackages = []struct{ Lib, Package string }{
 	{"libX11-xcb.so.1", "libx11-xcb1"},
 }
 
-var probeHook func() Capability
+// probeHook is guarded: tests swap it while an agent's goroutines (which outlive its Run) may
+// be probing.
+var (
+	probeMu   sync.Mutex
+	probeHook func() Capability
+)
 
 // SetProbeForTests makes the probe answer c.
 func SetProbeForTests(c Capability) (restore func()) {
+	probeMu.Lock()
 	old := probeHook
 	probeHook = func() Capability { return c }
-	return func() { probeHook = old }
+	probeMu.Unlock()
+	return func() {
+		probeMu.Lock()
+		probeHook = old
+		probeMu.Unlock()
+	}
 }
 
 // Capability is this machine's, probed at most once a minute (Recheck probes at once).
@@ -95,8 +106,11 @@ func (m *Manager) Recheck() Capability {
 // Probe checks this machine for Android devices: an x86-64 Linux, the KVM device (usable by
 // this process when it isn't root), systemd, and the emulator's host libraries.
 func Probe(unitUser, libPath string) Capability {
-	if probeHook != nil {
-		return probeHook()
+	probeMu.Lock()
+	hook := probeHook
+	probeMu.Unlock()
+	if hook != nil {
+		return hook()
 	}
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		return Capability{Tier: TierNone, Reason: "Android devices need an x86-64 Linux machine"}
