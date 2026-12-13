@@ -2444,7 +2444,7 @@ See [The advisor](../concepts/advisor.md).
 ### ADV-005 · The advisor card
 
 - **Behaviour:** Each consultation shows in the chat, in every view: the situation ("on its plan", "stuck", "as asked"), the advisor's model and time, the question, and the advice as markdown, folded to a few lines with **Show all advice**.
-- **Acceptance:** an `advice` event makes one card (not folded into the steps); the advice can be selected and copied.
+- **Acceptance:** an `advice` event makes one card (not folded into the steps); the advice can be selected and copied; an opened advice card stays open when the transcript is rebuilt or its row is dropped and made again.
 - **API / events / tools:** events: `advice` (`situation`, `question`, `advice`, `model`, `ms`).
 - **Desktop:** chat transcript.
 - **Parity:** Desktop ✅ · Android ☐ · swbctl ✅
