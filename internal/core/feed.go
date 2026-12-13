@@ -1,7 +1,6 @@
 package core
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -182,10 +181,11 @@ func (e *Engine) feedPost(t *store.Thread, a map[string]any) (string, error) {
 		return fmt.Sprintf("Unchanged: \"%s\" is already in the feed with that content, so nothing was written.", it.Title), nil
 	}
 	e.Emit(it.ProjectID, t.ID, "feed", map[string]any{"item": it}, true)
-	out := fmt.Sprintf("Posted %s \"%s\" (%s) to %s's feed: it's on the Dashboard now.", it.ID, it.Title, it.Kind, e.projectLabel(it.ProjectID))
+	kind := it.Kind
 	if it.Severity != "info" {
-		out = strings.Replace(out, ")", ", "+it.Severity+")", 1)
+		kind += ", " + it.Severity
 	}
+	out := fmt.Sprintf("Posted %s \"%s\" (%s) to %s's feed: it's on the Dashboard now.", it.ID, it.Title, kind, e.projectLabel(it.ProjectID))
 	if it.Key != "" {
 		out += fmt.Sprintf(" Posting with the key %q again replaces it and marks it unread.", it.Key)
 	}
@@ -265,10 +265,4 @@ func (e *Engine) sweepFeed() {
 	if n > 0 {
 		log.Printf("feed: pruned %d items older than %d/%d days", n, feedReadDays, feedOpenDays)
 	}
-}
-
-// feedEventPayload keeps the item's JSON the single shape clients patch from.
-func feedEventPayload(it *store.FeedItem) json.RawMessage {
-	b, _ := json.Marshal(map[string]any{"item": it})
-	return b
 }
