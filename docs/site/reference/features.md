@@ -263,7 +263,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 
 ### CHAT-011 · Dashboard
 
-- **Behaviour:** One page over every project (or one, from the scope chip): the counts of chats working, needing you, queued, idle and done today; "On it now" (active chats with their current step and task progress, then what finished today); the first Needs you items; tasks in flight; machines with CPU, memory and disk (the disk Docker keeps images on; red below 5 GiB free); automations; pull requests; today's cost, tokens, chats and requests. It shows in place of the chat, and the apps open on it (a notification or a shared file opens its chat instead); selecting a chat or Esc leaves it. See [Dashboard](../concepts/dashboard.md).
+- **Behaviour:** One page over every project (or one, from the scope chip): the counts of chats working, needing you, queued, idle and done today; the feed (CHAT-021) beside "On it now"; "On it now" (active chats with their current step and task progress, then what finished today); the first Needs you items; tasks in flight; machines with CPU, memory and disk (the disk Docker keeps images on; red below 5 GiB free); automations; pull requests; today's cost, tokens, chats and requests. It shows in place of the chat, and the apps open on it (a notification or a shared file opens its chat instead); selecting a chat or Esc leaves it. See [Dashboard](../concepts/dashboard.md).
 - **Acceptance:** every widget follows the scope except Today and Machines, which are server-wide; a chat's row opens it; the counts match the sidebar's states; on the desktop exactly one row is lit, the one under the pointer, and it stays lit, without dropping out or fading back in, while chats, the inbox, plans and requests update (rows are matched by id, so one that stays is never remade).
 - **API / events / tools:** API: `GET /threads`, `GET /threads/{id}` (todos), `GET /inbox`, `GET /automations`, `GET /machines`, `GET /machines/{id}/usage`, `GET /usage?days=1`, `GET /projects/{id}/pulls`; events: `todo_update`.
 - **Desktop:** sidebar entry above Automations; Ctrl+Shift+H. Row hover as above.
@@ -373,6 +373,22 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
 ## TRANS: transcript
+
+
+### CHAT-021 · The Dashboard feed
+
+- **Behaviour:** The project's agents and automations post short items for the user to read, and the Dashboard shows them beside *On it now*. An item is one of five kinds (digest, list, alert, reminder, note; alerts carry info/attention/urgent and unread ones sit in a *Needs a look* band above the day groups), a plain-text title (120 characters), a markdown body (8 KB, the app's own renderer with tables), up to six labels, a reminder's due time, and at most one artifact or `https` link. An item posted again with the same key replaces the earlier one and goes unread again. Read items collapse to one line; pin, mark read and dismiss (with Undo) on hover; **All**/**Unread** and **Mark all read** in the card's header. The feed card and "On it now" share one fixed height, each scrolling inside itself: the row never grows with content, and a narrow window stacks the two, each keeping that height.
+- **Acceptance:**
+  - the feed is project-scoped by the Dashboard's chip (every project's items with none, the source naming each project); newest content first, unread before read within a group; groups are *Needs a look*, *Pinned*, then a day each;
+  - a post from an open chat's tool call appears without a reload (the `feed` event patches it by id), and a change made in one app shows in another;
+  - dismiss is reversible from the toast; the counts in the header and the card follow;
+  - an empty feed says what to do with a real example; while loading, rows of the item's shape hold the space; a 22-item feed stays inside the card's height;
+  - the body is rendered markdown, tables scroll sideways, links open on a click only, and the title is never markup;
+  - read or dismissed items go after 30 days, unread ones after 90, pinned ones never; a project holds 200 items and a chat posts at most 30 an hour.
+- **API / events / tools:** API: `GET /feed`, `PATCH /feed/{id}`, `POST /feed/read-all`; events: `feed` (ephemeral); tools: `feed_post`, `feed_dismiss`.
+- **Desktop:** the Dashboard's second row, beside "On it now" (`src/DashboardPage.qml`, `backend.feed*`).
+- **Android:** the Dashboard's card above "On it now" (`app/.../dashboard/DashboardScreen.kt`), the same groups, kinds and actions.
+- **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
 ### TRANS-001 · Streaming answers
 

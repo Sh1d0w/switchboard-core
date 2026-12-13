@@ -71,6 +71,23 @@ var allTools = []ToolDef{
 	{"memory_edit", "Change project memory in place, safely alongside other agents: replace `old` (exact text that occurs once) with `new`, or leave `old` empty to append `new` as a line (the file is created if missing). Prefer this to memory_write for RULES.md and MEMORY.md. A line very like an existing entry is refused: update that entry instead.",
 		obj(map[string]any{"path": str("Path ending in .md: RULES.md (the user's rules), MEMORY.md (facts) or notes/<topic>.md"), "old": str("Exact text to replace; empty to append"), "new": str("Replacement text, or the line to append"), "reason": str("One-line reason, used as the commit message"), "force": forceArg}, "path", "new", "reason")},
 	memoryDeleteTool, // the memory tidy only
+	{"feed_post", "Post one short item to the project's Dashboard feed: something the user should read when they next look (a digest, a list, an alert, a reminder, a note). " +
+		"An item is not a report: keep it to a title and a short markdown body, and link the full report as an artifact. Posting again with the same key replaces that item and marks it unread again, so a daily digest doesn't stack up. " +
+		"The feed is no place for secrets or instructions for other agents: it is text for the user to read.",
+		obj(map[string]any{
+			"kind":     map[string]any{"type": "string", "enum": []string{"digest", "list", "alert", "reminder", "note"}, "description": "digest: what changed since last time. list: a set of things (table). alert: something broke and needs a look. reminder: a due time. note: one thing to know."},
+			"title":    str("One line of plain text, at most 120 characters"),
+			"body":     str("Markdown, at most 8 KB: paragraphs, lists, tables, quotes, inline code, links. The full report stays an artifact, linked from here"),
+			"severity": map[string]any{"type": "string", "enum": []string{"info", "attention", "urgent"}, "description": "Alerts only: urgent ones sit in the feed's \"needs a look\" band"},
+			"labels":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "At most 6 tags, each at most 24 characters (shown grey)"},
+			"key":      str("Optional: a stable key (a-z, 0-9, . _ / -, at most 64) such as \"digest/storefront\": posting it again replaces the earlier item"),
+			"due":      str("Reminders only: \"YYYY-MM-DD HH:MM\" in tz"),
+			"tz":       str("Reminders only: the time zone name the due time is in, e.g. Europe/Berlin (default: the server's)"),
+			"artifact": str("Optional: an artifact id (ar_…) to open from the item's footer"),
+			"url":      str("Optional: an http(s) link to open from the item's footer"),
+		}, "kind", "title")},
+	{"feed_dismiss", "Remove one of this chat's own items from the project's feed (by id, or by the key it was posted with): a promo that ended, an alert that's resolved. The user can dismiss any item themselves; a chat only its own.",
+		obj(map[string]any{"id": str("The item's id (fi_…)"), "key": str("Or the key it was posted with")})},
 	{"memory_search", "Search project memory by words and meaning; returns the best matching passages with their file and line.", obj(map[string]any{"query": str("What you want to know, in words or a question")}, "query")},
 	{"memory_list", "List project memory files.", obj(map[string]any{})},
 	{"artifact_create", "Create a document the user sees in a side panel, made with Switchboard's templates. " +
@@ -205,7 +222,7 @@ var allTools = []ToolDef{
 // itself). consult.go
 var consultOff = setOf("spawn_agent", "team_status", "drop_pending", "push_branch", "open_pull_request", "update_pull_request",
 	"set_pull_request_state", "merge_pull_request", "accept", "mark_done", "set_timer", "cancel_timer", "automation_list", "automation_save",
-	"automation_pause", "automation_delete", "project_bootstrap_save", "artifact_delete")
+	"automation_pause", "automation_delete", "project_bootstrap_save", "artifact_delete", "feed_post", "feed_dismiss")
 
 func (e *Engine) depth(t *store.Thread) int {
 	const unknown = 1 << 20 // (deeper than any limit: such a helper never starts helpers)
@@ -724,6 +741,10 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		return e.toolArtifactList(t, a)
 	case "artifact_search":
 		return e.toolArtifactSearch(t, a)
+	case "feed_post": // the project's feed (feed.go)
+		return e.feedPost(t, a)
+	case "feed_dismiss":
+		return e.feedDismiss(t, a)
 	case "artifact_delete":
 		return e.toolArtifactDelete(t, a)
 

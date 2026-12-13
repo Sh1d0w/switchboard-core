@@ -1541,6 +1541,20 @@ An agent that is archived, or under an archived agent, shows only while it works
 
 <!-- source: internal/core/changes.go:14-38; Sh1d0w/switchboard:src/ChangesView.qml; Sh1d0w/switchboard:src/Changes.qml; Sh1d0w/switchboard:src/MemoryView.qml:1-288 -->
 
+### The Dashboard's feed
+
+The feed is one card of the Dashboard, beside **On it now**, and both are the same fixed height: the card scrolls inside itself, and the row never grows with content and never pushes the widgets below it down (two columns above the breakpoint the page already uses, stacked below it, each card keeping that height). The apps' card is titled **Feed** with the number of new items, **All**/**Unread**, **Mark all read** and its own scroll.
+
+- **The page:** `GET /feed` (scope from the Dashboard's chip; `limit=50`). `next` is passed back as `before`; the card loads one page and offers older items at its foot. An empty feed is one sentence with a real example ("Ask an agent to post a digest with `feed_post`…") and two ways in (open a chat, open Automations), never a placeholder grid. While loading, three rows of the item's own shape.
+- **Groups, in this order:** *Needs a look* (unread alerts, `open_alerts` of them), *Pinned*, then one group per day ("Today", "Yesterday", then "Wed 9 Dec"), each with a label, a hairline and its count. Within a group: unread first, then read; newest first.
+- **An item:** a 3 px rail in its kind's colour while unread (digest accent, list cyan, reminder amber, alert red), a 24 px tinted icon tile, the title (plain text, one line, elided; an alert shows its severity as a small pill), the source and time, the markdown body (the app's own renderer: tables scroll sideways), then labels, an optional artifact or link (opens on a click through `Backend::openLink`, never on its own) and, on hover, pin / mark read / dismiss. The body is the app's rendered markdown at the card's size; it is selectable, and the item is not one big button.
+- **Read items** collapse to one line (title, source, time); unread ones keep their body, so 20+ items stay tidy. A reminder shows its due time ("Due today · 17:00"), red once it's late; an alert's tile and wash are red whatever the theme.
+- **Actions:** pin and read are one `PATCH` each; dismiss is a `PATCH` with `dismissed: true` and a toast with **Undo** (`dismissed: false`). **Mark all read** is `POST /feed/read-all` for the scope. All of them patch the page in place.
+- **Live:** a `feed` event patches the item by id (upsert, or remove when dismissed), so a post from an agent appears without a reload; `read_all` reloads the first page. A reconnect reloads rather than replays.
+- **Scope:** the Dashboard's project chip narrows the page (`project=`); with none, it is every project's items, the source line naming each project.
+
+<!-- source: internal/api/feed.go, internal/store/feed.go, Sh1d0w/switchboard:src/DashboardPage.qml, Sh1d0w/switchboard:src/backend.cpp (feed) -->
+
 ### Skills and the `/` picker
 
 A project has **skills**: named instructions an agent loads when a task matches one, or that the user runs by starting a message with `/name`. Built-in (system) skills ship with Switchboard and are read-only; a project skill of the same name replaces one (the built-in is then `shadowed`).
