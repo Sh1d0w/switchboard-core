@@ -19,7 +19,8 @@ what leaves it is guarded.
   a browser, media and X tools for screenshots, fonts, the document tools (LibreOffice without
   its UI, poppler, qpdf, python-docx, python-pptx, pypdf), plus a pinned OpenCode (2.4.3, from its GitHub release, checked against
   its SHA256SUMS; only its binary: the x64 "baseline" build on x86-64, which runs on every x86-64 CPU, and arm64 on
-  arm64). The apt packages are in four layers: the browser, media and X first, the everyday
+  arm64) and a pinned GitHub CLI (gh 2.107.0, from its GitHub release, checked against the release's checksums file;
+  only its binary). The apt packages are in four layers: the browser, media and X first, the everyday
   tools second, the fonts third, the document tools last (396 MB of the size below, and python-pptx's 3 MB in a layer after them). It's
   about 2.5 GB unpacked and about 950 MB compressed. Its tag is a hash of the Dockerfile, so
   changing it makes a new base. The server builds it in the background when it starts.
