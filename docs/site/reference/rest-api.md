@@ -587,8 +587,10 @@ one back (the app's Undo). A body with none of the three is a `400`. Every chang
 stream as an ephemeral `feed` event (see [Events](events.md#work-the-agents-produce)), so open
 Dashboards patch in place rather than poll.
 
-Items are written by a chat's `feed_post` tool, never through the API: a page can't post on a
-chat's behalf. Deleting a project removes its items; deleting a chat keeps them (its items show
+The feed is additive: no API level was raised for it, and `/whoami` advertises it with
+`"feed": true`, which the apps gate their Dashboard card on (a server that doesn't say it gets
+no card and no request). Items are written by a chat's `feed_post` tool, never through the
+API: a page can't post on a chat's behalf. Deleting a project removes its items; deleting a chat keeps them (its items show
 no chat). Items are pruned by the server: read or dismissed ones after 30 days, unread ones after
 90, pinned ones never; a project holds 200 live unpinned items, and a post over that is refused.
 

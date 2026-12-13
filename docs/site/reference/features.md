@@ -385,7 +385,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
   - an empty feed says what to do with a real example; while loading, rows of the item's shape hold the space; a 22-item feed stays inside the card's height;
   - the body is rendered markdown, tables scroll sideways, links open on a click only, and the title is never markup;
   - read or dismissed items go after 30 days, unread ones after 90, pinned ones never; a project holds 200 items and a chat posts at most 30 an hour.
-- **API / events / tools:** API: `GET /feed`, `PATCH /feed/{id}`, `POST /feed/read-all`; events: `feed` (ephemeral); tools: `feed_post`, `feed_dismiss`.
+- **API / events / tools:** API: `GET /feed`, `PATCH /feed/{id}`, `POST /feed/read-all` (additive: `/whoami` carries `"feed": true`, and a client shows the card only then); events: `feed` (ephemeral); tools: `feed_post`, `feed_dismiss`.
 - **Desktop:** the Dashboard's second row, beside "On it now" (`src/DashboardPage.qml`, `backend.feed*`).
 - **Android:** the Dashboard's card above "On it now" (`app/.../dashboard/DashboardScreen.kt`), the same groups, kinds and actions.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
