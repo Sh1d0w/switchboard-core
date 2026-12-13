@@ -195,52 +195,71 @@ func (s *Store) ListFeed(f FeedFilter) (items []FeedItem, next string, err error
 			args = append(args, k)
 		}
 	}
-	if ms, id, ok := parseFeedCursor(f.Before); ok {
-		where = append(where, "(updated<? OR (updated=? AND id<?))")
-		args = append(args, ms, ms, id)
+	if ms, rid, ok := parseFeedCursor(f.Before); ok {
+		where = append(where, "(updated<? OR (updated=? AND rowid<?))")
+		args = append(args, ms, ms, rid)
 	}
 	args = append(args, f.Limit+1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(`SELECT `+feedCols+` FROM feed_items WHERE `+strings.Join(where, " AND ")+
-		` ORDER BY updated DESC, id DESC LIMIT ?`, args...)
+	rows, err := s.db.Query(`SELECT rowid,`+feedCols+` FROM feed_items WHERE `+strings.Join(where, " AND ")+
+		` ORDER BY updated DESC, rowid DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, "", err
 	}
 	defer rows.Close()
+	var rowIDs []int64
 	for rows.Next() {
-		it, err := scanFeed(rows)
+		var rid int64
+		it, err := scanFeed(prefixed{rows, &rid})
 		if err != nil {
 			return nil, "", err
 		}
 		items = append(items, *it)
+		rowIDs = append(rowIDs, rid)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, "", err
 	}
 	if len(items) > f.Limit {
 		items = items[:f.Limit]
-		last := items[len(items)-1]
-		next = feedCursor(last)
+		rowIDs = rowIDs[:f.Limit]
+		next = feedCursor(items[len(items)-1].Updated, rowIDs[len(rowIDs)-1])
 	}
 	return items, next, nil
 }
 
-func feedCursor(f FeedItem) string { return strconv.FormatInt(f.Updated, 10) + "|" + f.ID }
+func feedCursor(updated, rowID int64) string {
+	return strconv.FormatInt(updated, 10) + "|" + strconv.FormatInt(rowID, 10)
+}
 
-func parseFeedCursor(c string) (int64, string, bool) {
+// prefixed scans a row's rowid before the item's own columns (the list's tiebreak).
+type prefixed struct {
+	rows interface{ Scan(...any) error }
+	rid  *int64
+}
+
+func (p prefixed) Scan(dest ...any) error {
+	return p.rows.Scan(append([]any{p.rid}, dest...)...)
+}
+
+func parseFeedCursor(c string) (int64, int64, bool) {
 	if c == "" {
-		return 0, "", false
+		return 0, 0, false
 	}
-	ms, id, ok := strings.Cut(c, "|")
+	ms, rid, ok := strings.Cut(c, "|")
 	if !ok {
-		return 0, "", false // (a cursor from a client that only knows milliseconds: not worth guessing)
+		return 0, 0, false // (an opaque cursor from a client that only knows milliseconds: not worth guessing)
 	}
 	n, err := strconv.ParseInt(ms, 10, 64)
 	if err != nil {
-		return 0, "", false
+		return 0, 0, false
 	}
-	return n, id, true
+	r, err := strconv.ParseInt(rid, 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	return n, r, true
 }
 
 // CountFeed: how many live items are unread, and how many of those are unread alerts.
