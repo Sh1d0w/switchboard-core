@@ -548,6 +548,60 @@ curl -s "$SB/api/v1/projects/<project id>/artifacts?q=release&kind=plan,markdown
 
 <!-- source: internal/api/artifacts.go:12-104, internal/api/api.go:540-566, internal/store/store.go:1275-1292, internal/store/store.go:1318-1376, internal/store/artifacts.go:15-35, internal/core/artifacts.go:17-53 -->
 
+## The feed
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/feed?project=&limit=&before=&unread=&kinds=` | One page of the feed, newest content first, with its counts: `{items, next, unread, open_alerts}` |
+| `PATCH` | `/api/v1/feed/{id}` | Change what you own on one item: `{read?, pinned?, dismissed?}`; answers the item |
+| `POST` | `/api/v1/feed/read-all` | Mark every unread item read (`{"project": "<id>"}` for one project): `{"changed": n}` |
+
+The **feed** is where the project's agents and automations post short things you should read (a
+digest, a list, an alert, a reminder, a note); the Dashboard shows it beside *On it now*. An
+item is:
+
+```json
+{"id": "fi_…", "project_id": "pj_…", "thread_id": "t…", "source": "Morning repo digest",
+ "kind": "digest", "severity": "info", "title": "Weekend digest · 12–13 Dec",
+ "body": "markdown", "labels": ["storefront"], "key": "digest/storefront",
+ "due": 0, "tz": "", "artifact": "ar_…", "url": "",
+ "read": false, "pinned": false, "dismissed": false, "rev": 1,
+ "created": 1764300000000, "updated": 1764300000000}
+```
+
+`kind` is `digest`, `list`, `alert`, `reminder` or `note`; `severity` (`info`, `attention`,
+`urgent`) is `alert`'s alone. `source` is filled by the server from the chat that posted it (its
+automation's name, or its title). `key` is the poster's dedupe key: an item posted again with the
+same key replaces this one and goes unread again. `due` is Unix ms (reminders). `updated` moves
+only when the content changes, so reading, pinning or dismissing an item never reorders the
+page; `rev` goes up on every change.
+
+`GET` answers live items only (dismissed ones are gone), ordered by `updated` (newest first),
+then `id`. `limit` is 50 by default, at most 100. `next` is an opaque cursor: pass it back as
+`before` for the following page ("" when there is no more). `unread=1` leaves out read items;
+`kinds=digest,alert` keeps those kinds. `unread` and `open_alerts` count the scope's live items
+(every project without `project`), whatever the page.
+
+`PATCH` bumps `rev`, leaves `updated` alone, and answers the item; `{"dismissed": false}` brings
+one back (the app's Undo). A body with none of the three is a `400`. Every change goes out on the
+stream as an ephemeral `feed` event (see [Events](events.md#work-the-agents-produce)), so open
+Dashboards patch in place rather than poll.
+
+The feed is additive: no API level was raised for it, and `/whoami` advertises it with
+`"feed": true`, which the apps gate their Dashboard card on (a server that doesn't say it gets
+no card and no request). Items are written by a chat's `feed_post` tool, never through the
+API: a page can't post on a chat's behalf. Deleting a project removes its items; deleting a chat keeps them (its items show
+no chat). Items are pruned by the server: read or dismissed ones 30 days after they were read or
+dismissed, unread ones 90 days after they were posted, pinned ones never (unpinning starts that
+window); a project holds 200 live unpinned items, and a post over that is refused.
+
+```sh
+curl -s "$SB/api/v1/feed?project=<project id>&limit=20"
+curl -s -X PATCH "$SB/api/v1/feed/fi_0a1b2c3d4e" -H 'Content-Type: application/json' -d '{"read": true}'
+```
+
+<!-- source: internal/api/feed.go, internal/store/feed.go, internal/core/feed.go -->
+
 ## Automations
 
 | Method | Path | What it does |
@@ -673,7 +727,7 @@ An **event** is:
 {"id": 1234, "project_id": "...", "thread_id": "...", "type": "assistant_text", "payload": {}, "ts": 1764300000000}
 ```
 
-Most events are stored and have an increasing `id`. Some are **ephemeral**: sent live only, never stored, with `"ephemeral": true` and no `id` (for example `assistant_delta`, `reasoning_delta`, `tool_progress`, `chat_stats`, `build_log` and `archive_deleted`).
+Most events are stored and have an increasing `id`. Some are **ephemeral**: sent live only, never stored, with `"ephemeral": true` and no `id` (for example `assistant_delta`, `reasoning_delta`, `tool_progress`, `chat_stats`, `build_log`, `feed` and `archive_deleted`).
 
 The two `events` routes answer up to 5000 stored events with an id above `since` (default 0), oldest first. `last_event` answers `{"id": 1234}`.
 

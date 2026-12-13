@@ -126,6 +126,7 @@ func (e *Engine) RunResources(ctx context.Context) {
 		_, _ = e.vms.SetNoVM(ctx, m.DockerNoVM)
 	}
 	e.capabilityChanged(store.LocalMachine, toCapability(e.vms.Recheck()))
+	e.sweepFeed() // what aged out of the feeds (feed.go)
 	tick := time.NewTicker(10 * time.Minute)
 	defer tick.Stop()
 	for {
@@ -136,6 +137,7 @@ func (e *Engine) RunResources(ctx context.Context) {
 		}
 		e.capabilityChanged(store.LocalMachine, toCapability(e.vms.Recheck()))
 		e.sweepVMs(ctx)
+		e.sweepFeed()
 	}
 }
 

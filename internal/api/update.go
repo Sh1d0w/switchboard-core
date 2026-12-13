@@ -207,7 +207,10 @@ func statKey(p string) string {
 
 func (u *updater) info() map[string]any {
 	_, can := u.target()
-	return map[string]any{"version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "arch": runtime.GOARCH, "updatable": can, "restartable": u.restart != nil}
+	// feed: the server has the project's feed (additive: an older one says nothing, and the
+	// apps gate the Dashboard's feed card on this, never on a level).
+	return map[string]any{"version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "arch": runtime.GOARCH,
+		"updatable": can, "restartable": u.restart != nil, "feed": true}
 }
 
 // put stores one uploaded file. One upload is received at a time (another answers 409

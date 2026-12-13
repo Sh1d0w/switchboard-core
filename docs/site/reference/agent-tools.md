@@ -49,6 +49,7 @@ There are three kinds of chat. The **main chat** (kind `orchestrator`, no parent
 | `memory_read`, `memory_write`, `memory_edit`, `memory_search`, `memory_list` | yes | yes | yes |
 | `artifact_create`, `artifact_update`, `artifact_read`, `artifact_list`, `artifact_search` | yes | yes | yes |
 | `artifact_delete` | yes, in a turn you spoke in | yes, in a turn you spoke in | no |
+| `feed_post`, `feed_dismiss` | yes | yes | yes |
 | `attach` | yes | yes | yes |
 | `push_branch`, `open_pull_request` | listed, but refused | yes | yes |
 | `accept` | yes | no | no |
@@ -76,7 +77,7 @@ How the list is filtered:
 - `project_bootstrap` is offered to every kind of chat, automation runs included. It also leaves the current script in the agent's `/work/.scratch/bootstrap.sh`, exactly as saved, and `project_bootstrap_save` takes `file` (a file in the workspace, read in the container like an artifact's) instead of `script`: an agent edits the file instead of retyping a long script into the call. The image's own copy, `/sb/bootstrap.sh`, is readable by root only. `project_bootstrap_save` is offered to every kind of chat except one an automation started (even one you later write in) and an agent such a chat started (any ancestor started by an automation), because someone has to be there to approve it; a call anyway is refused.
 - `web_search` is offered only while web search is on (Settings → Web search) and the project's network policy isn't **No network**.
 - `mcp_tools` and `mcp_call` are offered only when the project's network policy isn't **No network** and at least one [connected tool server](../concepts/connected-tools.md) is on for the project (its own, switched on there, or on everywhere and not switched off there). Every kind of chat gets them (the main chat, plain chats, agents and automation runs), but never a memory tidy.
-- A **consult agent** (kind `sub`, role `consult`: a model asked with `@` in a plain chat or an agent's chat, see [Consult agents](../concepts/consult-agents.md)) gets an agent's tools without `spawn_agent`, `team_status`, `drop_pending`, `push_branch`, `open_pull_request`, `update_pull_request`, `set_pull_request_state`, `merge_pull_request`, `accept`, `mark_done`, `set_timer`, `cancel_timer`, the automation tools, `project_bootstrap_save` and `artifact_delete`: the chat that asked it commits, pushes and opens requests. Its own shell's `git` refuses staging, committing, stashing, resetting, switching branches and pushing (the runner's wrapper).
+- A **consult agent** (kind `sub`, role `consult`: a model asked with `@` in a plain chat or an agent's chat, see [Consult agents](../concepts/consult-agents.md)) gets an agent's tools without `spawn_agent`, `team_status`, `drop_pending`, `push_branch`, `open_pull_request`, `update_pull_request`, `set_pull_request_state`, `merge_pull_request`, `accept`, `mark_done`, `set_timer`, `cancel_timer`, the automation tools, `project_bootstrap_save`, `artifact_delete`, `feed_post` and `feed_dismiss`: the chat that asked it commits, pushes, opens requests and writes to the project's feed. Its own shell's `git` refuses staging, committing, stashing, resetting, switching branches and pushing (the runner's wrapper).
 - A call to a tool that isn't in the chat's list fails with `tool "x" is not available to this agent`.
 
 Other limits are checked when the tool runs. They are covered under each tool below.
@@ -1121,6 +1122,35 @@ Proposes a new bootstrap script for the project. Nothing is saved until you appr
 - A failure (`build_failed`, `stale`, `failed`) or a decline wakes the agent with a message to act on; a failed build's message carries the end of the build log (quoted, masked as above) so it can fix the script and propose again. Success ("Saved the bootstrap script; the image is ready (Ns)") and an interruption wake it too: every outcome of an approval it was told to expect starts its next turn, since it may have ended its turn waiting for it. A lean coordinator that started the agent gets a one-line summary: a decline or a failure wakes it, a success goes with its next turn (the agent's report starts that).
 
 <!-- source: internal/core/bootstrap_tools.go:26-100, internal/core/bootstrap_tools.go:150-324, internal/core/tools.go:137-140, internal/core/tools.go:405-406, internal/core/tools.go:846-849 -->
+
+## The project's feed
+
+The **feed** is the Dashboard's news page: short items the project's chats and automations post for you to read (a repo digest, a table of promo products from a connected tool, a reminder, an alert, a note). It is display-only: there is no tool that reads it back into an agent's context, so nothing in it ever becomes an instruction.
+
+An item is a plain-text title (120 characters), a markdown body of at most 8 KB (the apps' own renderer, tables included), up to 6 labels, and an optional artifact or `https` link. Long reports stay artifacts, linked from the item.
+
+<!-- source: internal/core/feed.go, internal/store/feed.go, internal/core/tools.go (feed_post) -->
+
+### `switchboard_feed_post`
+
+Everything a chat posts goes to **its own project's** feed: `project_id` and `source` come from the chat record, never from the arguments, and the source line shows the automation's name or the chat's title.
+
+| Argument | Meaning |
+| --- | --- |
+| `kind` | `digest`, `list`, `alert`, `reminder` or `note`. Picks the item's icon and colour; urgent alerts sit in the feed's *Needs a look* band. |
+| `title` | One line of plain text, at most 120 characters. |
+| `body` | Markdown, at most 8 KB: paragraphs, lists, tables, quotes, inline code, links. |
+| `severity` | Alerts only: `info`, `attention` or `urgent`. `info` otherwise. |
+| `labels` | At most 6, each at most 24 characters. |
+| `key` | A stable key (`[a-z0-9._/-]`, at most 64): posting it again **replaces** that item and marks it unread again, so a daily digest doesn't stack up. The same content again writes nothing (`Unchanged`) while the item is live and unread; once it was read or dismissed, the same content comes back as news (a failure that recurred). The item belongs to the run that posted it last. |
+| `due`, `tz` | Reminders only: `YYYY-MM-DD HH:MM` in an IANA zone (the server's when none is given), stored as Unix ms. |
+| `artifact`, `url` | At most one: an artifact id (`ar_…`) or an `https` address, shown as a link in the item's footer. Opening it is always the user's click. |
+
+A post is capped at 30 an hour per chat, and a project holds 200 live unpinned items: over either, the call is refused with what to do (put the next ones in one item, dismiss some, post later), never silently dropped. A pinned item doesn't count.
+
+### `switchboard_feed_dismiss`
+
+Removes one of **this chat's own** items from the feed (by `id` or by the `key` it was posted with): a promo that ended, an alert that's resolved. Another chat's item is refused; the user can dismiss any item in the app.
 
 ## Automations
 

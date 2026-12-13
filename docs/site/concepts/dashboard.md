@@ -26,6 +26,11 @@ opens its chat instead.
 - **Status board:** how many chats are working, need you, are queued or idle, and how many
   finished today. A state with chats in it is lit in its colour, the same colour the sidebar
   uses for it.
+- **Feed:** what the project's agents and automations posted for you to read, beside *On it
+  now*: unread first, a *Needs a look* band for unread alerts, *Pinned*, then a group per day.
+  Both cards have the same fixed height and scroll inside themselves, so a long feed never
+  moves the widgets below. Read items collapse to one line; **All**/**Unread**, **Mark all
+  read**, and on hover pin, mark read and dismiss (with **Undo**). See [the feed](#the-feed).
 - **On it now:** the chats at work, waiting on you or queued, each with its current step and
   task-list progress when it has one. Below them, while there's room, is what **finished
   today**. Click a row to open the chat.
@@ -54,8 +59,33 @@ opens its chat instead.
 - **Machines online** counts machines the server sees connected now.
 
 The numbers come from what the server already answers: threads, the inbox, automations,
-machines, `/usage?days=1`, and each project's pulls. They're read when the page opens, when
-the scope changes and when you reload. The task steps stay live from the stream.
+machines, `/usage?days=1`, each project's pulls, and the feed. They're read when the page
+opens, when the scope changes and when you reload. The task steps, the feed and the other
+live widgets stay live from the stream.
+
+## The feed
+
+The feed is where the project's **agents and automations** post short things you should read: a
+morning digest of what changed in the repositories, a table of promo products from a connected
+tool, a reminder with a due time, an alert when a deploy fails, a one-line note. A chat posts
+with its `feed_post` tool; there is deliberately no tool that reads the feed back, so an item
+never becomes an instruction to an agent.
+
+- **Five kinds** pick the icon and the colour: digest, list, alert, reminder, note. An alert
+  also has a severity, and every unread alert sits in the *Needs a look* band above the day
+  groups (its severity shown in the item), so a 02:14 deploy failure is never buried.
+- **A title and a short markdown body** (120 characters and 8 KB), up to six labels, and at
+  most one link: an artifact (the full report) or a web address. Opening it is your click.
+- **The same key replaces.** An automation that posts its morning digest with the same key
+  every day replaces yesterday's item and marks it unread again, instead of stacking up.
+- **Reading is quiet:** nothing auto-opens, read items shrink to one line, and you can pin,
+  mark read or dismiss (Undo puts it back).
+- **Kept and capped:** read or dismissed items go after 30 days, unread ones after 90, pinned
+  ones stay; a project holds 200 items and a chat may post 30 an hour, refused with what to do
+  over that, never silently dropped.
+
+On Android the feed is a card of the same Dashboard, above *On it now*, with the same five
+kinds, groups and actions.
 
 The sidebar entry shows a lamp with the number of working chats and a badge with how many
 need you.
