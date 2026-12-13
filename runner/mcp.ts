@@ -109,9 +109,11 @@ async function handle(msg: any) {
           return withImage(id, await graphic(args));
         }
         let fromFile = ""; // (the file an artifact was saved from)
-        if ((name === "artifact_create" || name === "artifact_update") && typeof args.file === "string" && args.file.trim()) {
-          // a long page from a file: its text is the content (a model need not copy it into the call)
-          fromFile = args.file.trim();
+        // a long page or script from a file: its text is the content (a model need not copy it
+        // into the call): an artifact's content, a bootstrap script's script
+        const fileField = name === "artifact_create" || name === "artifact_update" ? "content" : name === "project_bootstrap_save" ? "script" : "";
+        if (fileField && typeof args.file === "string" && args.file.trim()) {
+          if (fileField === "content") fromFile = args.file.trim();
           const work = process.env.SB_WORK_DIR || "/work"; // (tests point it elsewhere)
           const f = path.resolve(work, args.file.trim().replace(/^\/work(\/|$)/, ""));
           if (!f.startsWith(work + "/")) return refuse(`file must be in your workspace (under /work): ${args.file}`);
@@ -132,7 +134,7 @@ async function handle(msg: any) {
             const st = fs.statSync(real);
             if (!st.isFile()) return refuse(`${f} isn't a file`);
             if (st.size > 4 << 20) return refuse(`${f} is over 4 MB`);
-            args.content = fs.readFileSync(real, "utf8");
+            args[fileField] = fs.readFileSync(real, "utf8");
           } catch {
             return refuse(`can't read ${f}`);
           }
@@ -224,6 +226,18 @@ async function handle(msg: any) {
           }
         }
         let text = r.status === 200 ? String(r.json?.text ?? "") : `Error: HTTP ${r.status}`;
+        // the project's bootstrap script as a file to edit (the image's copy, /sb/bootstrap.sh, is
+        // root's): a change is proposed with project_bootstrap_save's file, not copied by hand
+        if (name === "project_bootstrap" && r.status === 200 && typeof r.json?.bootstrap === "string" && r.json.bootstrap.trim()) {
+          const work = process.env.SB_WORK_DIR || "/work";
+          try {
+            fs.mkdirSync(path.join(work, ".scratch"), { recursive: true });
+            const f = path.join(work, ".scratch", "bootstrap.sh");
+            fs.rmSync(f, { force: true }); // (a link left there is replaced, never followed)
+            fs.writeFileSync(f, r.json.bootstrap, { flag: "wx" });
+            text += `\nThe script above is also in /work/.scratch/bootstrap.sh, exactly as saved. To change it, edit that file and propose it with project_bootstrap_save(file: "/work/.scratch/bootstrap.sh", reason): don't copy it into the call.`;
+          } catch {}
+        }
         if (r.status === 200) text += await saveFiles(r.json?.files); // files in messages it hands over
         const ok = r.status === 200 && !r.json?.is_error;
         // two copies now: agents edited the file (a PLAN.md) and the artifact the user reads went stale

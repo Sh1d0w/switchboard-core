@@ -29,15 +29,16 @@ import (
 const maxBootstrap = 64 << 10
 
 var bootstrapTools = []ToolDef{
-	{"project_bootstrap", "Read the project's bootstrap script (Project settings → Bootstrap script: it builds the image every chat starts from), the image's build state, the names of its build secrets and environment variables, and the end of the last build log.",
+	{"project_bootstrap", "Read the project's bootstrap script (Project settings → Bootstrap script: it builds the image every chat starts from), the image's build state, the names of its build secrets and environment variables, and the end of the last build log. The script is also left in /work/.scratch/bootstrap.sh, exactly as saved, to edit.",
 		obj(map[string]any{})},
-	{"project_bootstrap_save", "Propose a new bootstrap script for the project: the WHOLE script, which replaces the current one (read it first with project_bootstrap). Only when the user asks you to set, change or fix it. The user sees it as a diff and approves or declines it; once approved the image is built from it and, if that succeeds, it is saved. You get a message with the result (with the end of the build log when it fails). An empty script with clear=true removes it (chats then use the base image).",
+	{"project_bootstrap_save", "Propose a new bootstrap script for the project: the WHOLE script, which replaces the current one (read it first with project_bootstrap). Give it as a file (file: edit /work/.scratch/bootstrap.sh, which project_bootstrap leaves) rather than copying a long script into script. Only when the user asks you to set, change or fix it. The user sees it as a diff and approves or declines it; once approved the image is built from it and, if that succeeds, it is saved. You get a message with the result (with the end of the build log when it fails). An empty script with clear=true removes it (chats then use the base image).",
 		obj(map[string]any{
-			"script": str("The complete new script, as it goes in the settings: no shebang (Switchboard adds `#!/usr/bin/env bash` and `set -euo pipefail`), one command per line, no secrets"),
+			"script": str("The complete new script, as it goes in the settings: no shebang (Switchboard adds `#!/usr/bin/env bash` and `set -euo pipefail`), one command per line, no secrets. Or give file instead"),
+			"file":   str("Instead of script: a file in your workspace holding the complete new script, e.g. /work/.scratch/bootstrap.sh"),
 			"clear":  map[string]any{"type": "boolean", "description": "true with an empty script: remove the bootstrap script"},
 			"reason": str("One line: what the user asked for, or what this changes"),
 			"notes":  str("Optional: what the user should add in Project settings themselves (build secrets, environment variables, a start hook)"),
-		}, "script", "reason")},
+		}, "reason")},
 }
 
 func init() { allTools = append(allTools, bootstrapTools...) }
@@ -155,7 +156,7 @@ func (e *Engine) toolBootstrapRead(t *store.Thread) (string, error) {
 func (e *Engine) toolBootstrapSave(t *store.Thread, a map[string]any) (string, error) {
 	script, ok := a["script"].(string)
 	if !ok {
-		return "", fmt.Errorf("script is required: the whole new script")
+		return "", fmt.Errorf("script (or file) is required: the whole new script")
 	}
 	clear, _ := a["clear"].(bool)
 	reason, _ := a["reason"].(string)

@@ -664,7 +664,13 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			writeJSON(w, 200, map[string]any{"text": "Error: " + err.Error(), "is_error": true})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"text": out, "files": files})
+		resp := map[string]any{"text": out, "files": files}
+		if req.Name == "project_bootstrap" { // (the runner leaves it as a file to edit: /work/.scratch/bootstrap.sh)
+			if p, err := e.st.Project(t.ProjectID); err == nil {
+				resp["bootstrap"] = p.Bootstrap
+			}
+		}
+		writeJSON(w, 200, resp)
 	})
 
 	// Permission requests from the harness. Auto mode: allow (the container is the sandbox).

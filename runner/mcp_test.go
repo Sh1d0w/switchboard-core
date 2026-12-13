@@ -42,6 +42,7 @@ func TestMCPDesignKitAndFile(t *testing.T) {
 
 	// the chat's control socket, as the server (swbctl serve) serves it: the tools it got, as it got them
 	got := make(chan map[string]any, 4)
+	bootSrv := make(chan string, 1) // (the project's script, as the server answers project_bootstrap)
 	ln, err := net.Listen("unix", filepath.Join(sock, "ctl.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +53,11 @@ func TestMCPDesignKitAndFile(t *testing.T) {
 			b, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(b, &body)
 			got <- body
+			if body["name"] == "project_bootstrap" {
+				resp, _ := json.Marshal(map[string]any{"text": "Bootstrap script (…)", "bootstrap": <-bootSrv})
+				_, _ = w.Write(resp)
+				return
+			}
 			_, _ = w.Write([]byte(`{"text":"Created artifact ar_1 (version 1)."}`))
 			return
 		}
@@ -120,6 +126,29 @@ func TestMCPDesignKitAndFile(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatal("design_kit went to the server")
+	}
+	// project_bootstrap leaves the script as saved in .scratch/bootstrap.sh, and
+	// project_bootstrap_save with file sends the file's text as the script
+	boot := "apt-get install -y jq\n" + strings.Repeat("echo step\n", 500)
+	bootSrv <- boot
+	if text, isErr := call(8, "project_bootstrap", map[string]any{}); isErr || !strings.Contains(text, "/work/.scratch/bootstrap.sh") {
+		t.Fatalf("project_bootstrap: %v %s", isErr, text)
+	}
+	<-got
+	if b, err := os.ReadFile(filepath.Join(work, ".scratch", "bootstrap.sh")); err != nil || string(b) != boot {
+		t.Fatalf("the script left to edit: %v %q", err, b)
+	}
+	_ = os.WriteFile(filepath.Join(work, ".scratch", "bootstrap.sh"), []byte(boot+"apt-get install -y gh\n"), 0o644)
+	if _, isErr := call(9, "project_bootstrap_save", map[string]any{"file": "/work/.scratch/bootstrap.sh", "reason": "add gh"}); isErr {
+		t.Fatal("project_bootstrap_save with file failed")
+	}
+	if body := <-got; body["name"] != "project_bootstrap_save" {
+		t.Fatalf("got %v", body["name"])
+	} else if args, _ := body["args"].(map[string]any); args["script"] != boot+"apt-get install -y gh\n" || args["file"] != nil {
+		t.Fatalf("the server got script %q, file %v", args["script"], args["file"])
+	}
+	if _, isErr := call(10, "project_bootstrap_save", map[string]any{"file": "/etc/passwd", "reason": "x"}); !isErr {
+		t.Fatal("a script from outside the workspace went through")
 	}
 	// a file outside the workspace is refused in the container
 	if text, isErr := call(3, "artifact_create", map[string]any{"title": "x", "kind": "html", "file": "/etc/passwd"}); !isErr || !strings.Contains(text, "workspace") {

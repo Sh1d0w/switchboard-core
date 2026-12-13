@@ -13,7 +13,11 @@ the current script and approves it; the image is then built from it, and it's sa
 build succeeds (a script that fails to build is never saved). Read the
 current script, its build state and the end of its last build log first with
 `switchboard_project_bootstrap` (when the user asks you to fix a failing build, start from that
-log). Notes the user added after `/bootstrap` come first.
+log). It also leaves the current script in `/work/.scratch/bootstrap.sh`, exactly as saved: to
+change it, edit that file and propose it with `switchboard_project_bootstrap_save(file:
+"/work/.scratch/bootstrap.sh", reason)`. Never retype a long script into the call. The image's
+own copy, `/sb/bootstrap.sh`, is root's and may be older. Notes the user added after
+`/bootstrap` come first.
 
 ## 0. Who does the work
 
