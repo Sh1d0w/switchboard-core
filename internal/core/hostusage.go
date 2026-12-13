@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -170,7 +171,36 @@ func (e *Engine) readLoad(ctx context.Context, id string) (*HostUsage, error) {
 // noteDockerHost keeps a machine's Docker from a reading of its usage or load.
 func (e *Engine) noteDockerHost(id string, u *HostUsage) {
 	if u != nil && u.DockerHost != nil {
-		e.dockerSeen.Store(id, u.DockerHost)
+		e.noteDocker(id, u.DockerHost, nil)
+	}
+}
+
+// noteDocker keeps a machine's Docker as it last said it (with every poll, and in its usage),
+// and tells the apps when it changed: a notice Set up again fixed goes away within a poll.
+// was is what the machine said at hello, for its first reading since.
+func (e *Engine) noteDocker(id string, h, was *DockerHost) {
+	if h == nil {
+		return
+	}
+	if v, ok := e.dockerSeen.Load(id); ok {
+		was = v.(*DockerHost)
+	}
+	e.dockerSeen.Store(id, h)
+	if !reflect.DeepEqual(was, h) {
+		e.machinesChanged()
+	}
+}
+
+// noteLocalDocker tells the apps when the server's own computer's Docker changed (it has no
+// poll: the machines list reads it each time).
+func (e *Engine) noteLocalDocker() {
+	h := ReadDockerHost()
+	if h == nil {
+		return
+	}
+	v, ok := e.dockerSeen.Swap(store.LocalMachine, h)
+	if ok && !reflect.DeepEqual(v.(*DockerHost), h) {
+		e.machinesChanged()
 	}
 }
 

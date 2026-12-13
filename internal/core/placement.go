@@ -292,6 +292,7 @@ func (e *Engine) SampleMachines(ctx context.Context) {
 	tick := time.NewTicker(sampleEvery)
 	defer tick.Stop()
 	for {
+		e.noteLocalDocker() // (not a sample: the apps hear when this computer's Docker changed)
 		e.sampleMachines(ctx)
 		select {
 		case <-ctx.Done():

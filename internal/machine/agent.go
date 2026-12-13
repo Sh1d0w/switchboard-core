@@ -298,7 +298,8 @@ func (a *Agent) session(ctx context.Context) error {
 		var cmds []core.MachineCommand
 		pctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 		_, _, err = a.post(pctx, "/machine/v1/poll", map[string]any{"running": a.report(running, served), "acked": acked,
-			"old_runner": oldRunner, "images": images, "boot": a.boot}, &cmds)
+			"old_runner": oldRunner, "images": images, "boot": a.boot,
+			"docker": core.ReadDockerHost()}, &cmds) // (its Docker, as last read: Settings → Machines shows it)
 		cancel()
 		if err != nil {
 			return err

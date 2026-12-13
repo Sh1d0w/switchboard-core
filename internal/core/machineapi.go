@@ -199,6 +199,7 @@ func (e *Engine) MachineAPI() http.Handler {
 			Old     []string          `json:"old_runner"` // running chats whose container runs an older runner
 			Images  map[string]string `json:"images"`     // running chats' images (switchboard.image)
 			Boot    string            `json:"boot"`       // the agent process polling (hello's)
+			Docker  *DockerHost       `json:"docker"`     // its Docker as last read (newer agents)
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			http.Error(w, "bad poll", http.StatusBadRequest)
@@ -211,6 +212,9 @@ func (e *Engine) MachineAPI() http.Handler {
 			e.machineBack(m.ID)
 		}
 		e.machineRunners(m.ID, req.Running, req.Old, req.Images) // (restarted when next given work: runnerrenew.go)
+		if req.Docker != nil {
+			e.noteDocker(m.ID, tidyDockerHost(req.Docker), m.Info.Docker)
+		}
 		c.ack(req.Acked)
 		e.reconcileMachine(m, req.Running)
 		deadline := time.NewTimer(pollWait)
