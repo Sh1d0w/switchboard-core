@@ -124,7 +124,7 @@ A **provider** is `{id, name, kind, base_url, has_key, created, service_tier, ke
 `POST /api/v1/providers` takes `{"name", "kind", "base_url", "api_key"}`:
 
 - `name` is required: 1 to 60 characters after trimming, one line, no backticks, and not the name of another provider in any case (`409` "a connection named "X" already exists").
-- `kind` is `openai-compatible` (the default), `anthropic`, `openai`, `google`, `openrouter` or `claude-subscription` (servers before 1.6 answer `400` "unknown provider kind" for it).
+- `kind` is `openai-compatible` (the default), `anthropic`, `openai`, `google`, `openrouter` or `claude-subscription` (servers before 1.7 answer `400` "unknown provider kind" for it).
 - `base_url` must be `http` or `https`. You can leave it out for the vendor kinds, which then use the vendor's own URL. For those kinds it must end in `/v1` (`/v1beta` for Google), and `api_key` is required. OpenRouter's address is fixed: any other `base_url` is refused, and its key is checked with OpenRouter (`GET /key`) before it's saved. An OpenRouter provider starts with no models: choose them with `PUT …/models`. A `claude-subscription`'s address is fixed too (`https://api.anthropic.com/v1`), and its `api_key` is the token `claude setup-token` prints (`sk-ant-oat01-…`, checked by its form only: no call is made with it); its models are those of the pinned Claude Code, and adding one starts the server's download of Claude Code. See [Use your Claude subscription](../how-to/claude-subscription.md).
 
 It answers `201` with `{"provider": {...}, "models": [...]}`. If the provider was saved but its models couldn't be listed, the answer also has a `warning`.

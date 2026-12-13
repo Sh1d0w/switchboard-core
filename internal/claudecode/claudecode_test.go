@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -222,19 +223,63 @@ func TestFailureRememberedAndWaitsCancel(t *testing.T) {
 		t.Fatalf("after the pause: %d downloads, want 2", *hits)
 	}
 
-	j, _ := served(t, "9.9.9", body, Archive{Size: int64(len(body)), SHA256: sum(body)})
-	j.one <- struct{}{} // (another install under way)
+	// one install for every waiter: the first caller giving up doesn't end it for the others
+	release := make(chan struct{})
+	var mu sync.Mutex
+	gets := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gets++
+		mu.Unlock()
+		<-release
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	allowedHost = func(u string) bool { return strings.HasPrefix(u, srv.URL+"/") } // (served's cleanup puts it back)
+	j := New(t.TempDir())
+	j.arch = "amd64"
+	j.lock = Lock{Version: "9.9.9", Archives: map[string]Archive{"amd64": {URL: srv.URL + "/claude-code-linux-x64-9.9.9.tgz", Size: int64(len(body)), SHA256: sum(body)}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if err := j.Ensure(ctx, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a waiter that gave up: %v", err)
 	}
-	<-j.one
+	second := make(chan error, 1)
+	go func() { second <- j.Ensure(context.Background(), nil) }()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	if err := <-second; err != nil || !j.Ready() {
+		t.Fatalf("the other waiter: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if gets != 1 {
+		t.Errorf("%d downloads, want 1 (the first caller's, carried on)", gets)
+	}
 	if j.lastFailure() != nil {
 		t.Error("giving up was remembered as a failure")
 	}
-	if err := j.Ensure(context.Background(), nil); err != nil || !j.Ready() {
-		t.Fatalf("then: %v", err)
+}
+
+// A CPU the pin has no build for is remembered for good; a 404 isn't tried again.
+func TestPermanentAndRefused(t *testing.T) {
+	i := New(t.TempDir())
+	i.arch = "riscv64"
+	if err := i.Ensure(context.Background(), nil); !errors.Is(err, ErrNoBuild) {
+		t.Fatalf("%v", err)
+	}
+	old := failPause
+	failPause = 0
+	t.Cleanup(func() { failPause = old })
+	if err := i.lastFailure(); !errors.Is(err, ErrNoBuild) {
+		t.Errorf("forgotten: %v", err)
+	}
+	var gets atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { gets.Add(1); http.NotFound(w, r) }))
+	t.Cleanup(srv.Close)
+	err := fetch(context.Background(), Archive{URL: srv.URL + "/x.tgz", Size: 1, SHA256: strings.Repeat("0", 64)}, filepath.Join(t.TempDir(), "x"), nil)
+	if !errors.Is(err, errRefused) || gets.Load() != 1 {
+		t.Errorf("%v after %d tries", err, gets.Load())
 	}
 }
 

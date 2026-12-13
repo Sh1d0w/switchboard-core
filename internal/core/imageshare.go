@@ -286,7 +286,11 @@ func (e *Engine) buildMark(t *store.Thread, p *store.Project) string {
 // is built from (buildMark); here, the image's id. With Claude Code's mark while a Claude
 // subscription is set up (withClaudeMark): a container from before it, or after it, restarts.
 func (e *Engine) currentImage(t *store.Thread, p *store.Project, machine string) string {
-	return withClaudeMark(e.currentBuild(t, p, machine), e.claudeWanted())
+	on, err := e.claudeWanted()
+	if err != nil {
+		return "" // (can't tell: no restart on a guess)
+	}
+	return withClaudeMark(e.currentBuild(t, p, machine), on)
 }
 
 // currentBuild is currentImage without Claude Code's mark.

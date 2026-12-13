@@ -49,7 +49,9 @@ project's default or its agent model as you would any other.
 - **Claude Code makes no other calls.** Containers run it with
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`: its only request is `POST /v1/messages`
   (measured with a mock of Anthropic's API: without the variable it would call Anthropic
-  directly for feature flags and telemetry). Its updates are off too.
+  directly for feature flags and telemetry). Its updates are off too. These variables
+  (`CLAUDE_CODE_*`, `DISABLE_*`, `OPENCODE_CLAUDE_PATH`) are set in every chat while a
+  subscription exists and win over a project's own variables of the same name.
 - **One pinned version.** Switchboard downloads the Claude Code release it was built with
   (`internal/claudecode/claude-code.lock`: the npm package's URL, size and SHA-256 for each
   CPU) from `registry.npmjs.org`, refuses any file that differs, and keeps only the program,
@@ -102,8 +104,10 @@ your plan, replace its token or remove it. See [Access decisions](../concepts/ac
 
 ## Not checked yet
 
-Everything above was measured against a local mock of Anthropic's API, never with a real
-token. Not yet confirmed: that Anthropic accepts the token from your server's address, the
+Everything above was measured in the design spike, with the pinned Claude Code and the real
+runner against a local mock of Anthropic's API, never with a real token
+(`SB_CLAUDE_E2E=1 go test ./internal/claudecode -run TestPinnedBinaryOffline` repeats the
+binary's part; it isn't in CI). Not yet confirmed: that Anthropic accepts the token from your server's address, the
 exact errors at a plan's limits, and the model list and context sizes for each plan.
 
 ## Moving the pin

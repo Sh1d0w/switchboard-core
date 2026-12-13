@@ -724,7 +724,11 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 	// (none of it secret), whatever its own model: a switch to a subscription's model, or a
 	// consult agent on one in this container, then needs no restart (claudesub.go). After the
 	// project's variables: these win.
-	if e.claudeWanted() {
+	claude, err := e.claudeWanted()
+	if err != nil {
+		return nil, err // (not a start on a guess: it's tried again)
+	}
+	if claude {
 		spec.Claude, spec.ClaudeModel = true, isClaudeSub(e.st, t.ModelID)
 		spec.Env = append(spec.Env, claudeSubEnv()...)
 	}
@@ -1211,6 +1215,9 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 	}
 	wantClaude := spec.Claude // (MountClaude turns it off when the download failed: noteClaudeStart below)
 	if err := MountClaude(ctx, e.claude, spec, &paths); err != nil {
+		// (its old container goes, as on a machine: left running, its runner would ask for this
+		// start again at every poll, failing each time)
+		_ = removeChatContainer(ctx, t.ID, e.hostLabel(), paths.Work)
 		return err
 	}
 	if paths.Identity, err = HostIdentity(e.cfg.DataDir); err != nil {

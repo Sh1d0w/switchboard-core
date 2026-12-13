@@ -234,6 +234,7 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	e.reg = NewRegistry(filepath.Join(cfg.DataDir, "registry"))
 	e.claude = claudecode.New(cfg.DataDir)
 	e.bgCtx, e.bgStop = context.WithCancel(context.Background())
+	e.claude.Bind(e.bgCtx) // (a download stops with the server, not with a chat that waited for it)
 	if err := e.ensureLocalMachine(); err != nil {
 		return nil, err
 	}
@@ -249,12 +250,13 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	}
 	// (a build the last stop cut isn't left "building": workerbuilds.go)
 	e.settleInterruptedBuilds()
-	e.migrateWorkerBuilds()  // (once: this computer keeps only the images its own chats run: workerbuilds.go)
-	e.migrateMemoryLayouts() // (rules out of MEMORY.md, into RULES.md: memlayout.go)
-	e.recheckCanvases()      // (once: canvases taken by their marks, checked as a save is now)
-	e.sweepParts(true)       // (part files of uploads that went, and of streams a stop cut: chunkupload.go)
-	if e.claudeWanted() {    // (a pin moved by an update, or a restored server: downloaded before chats need it)
+	e.migrateWorkerBuilds()            // (once: this computer keeps only the images its own chats run: workerbuilds.go)
+	e.migrateMemoryLayouts()           // (rules out of MEMORY.md, into RULES.md: memlayout.go)
+	e.recheckCanvases()                // (once: canvases taken by their marks, checked as a save is now)
+	e.sweepParts(true)                 // (part files of uploads that went, and of streams a stop cut: chunkupload.go)
+	if on, _ := e.claudeWanted(); on { // (a pin moved by an update, or a restored server: downloaded before chats need it)
 		e.WarmClaude()
+		e.syncClaudeModels() // (and its models, which move with it)
 	}
 	return e, nil
 }

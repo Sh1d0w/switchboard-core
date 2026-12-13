@@ -179,6 +179,9 @@ func NormalizeProvider(kind, baseURL, key string) (string, string, error) {
 	if kind != KindCompatible && key == "" {
 		return "", "", fmt.Errorf("an API key is required for %s", kind)
 	}
+	if err := notAClaudeToken(kind, key); err != nil {
+		return "", "", err
+	}
 	if kind == KindClaudeSub {
 		if err := CheckClaudeToken(key); err != nil {
 			return "", "", err

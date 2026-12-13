@@ -143,6 +143,9 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			if err := a.st.SetProviderKey(p.ID, key); err != nil {
 				return err
 			}
+			if p.Kind == core.KindClaudeSub { // (a new token: Claude Code tried again now, if it failed before)
+				a.e.WarmClaude()
+			}
 		}
 		if p, err = a.st.Provider(p.ID); err != nil {
 			return err

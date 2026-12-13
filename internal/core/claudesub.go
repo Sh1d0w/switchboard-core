@@ -60,8 +60,17 @@ func claudeSubAuth(h http.Header, token string) {
 // CheckClaudeToken: key is a token `claude setup-token` printed (by its form: Switchboard makes
 // no call with it to check, as its only calls go through Claude Code).
 func CheckClaudeToken(key string) error {
-	if !strings.HasPrefix(key, claudeTokenPrefix) || len(key) <= len(claudeTokenPrefix) || strings.ContainsAny(key, " \t\r\n") {
+	if !strings.HasPrefix(key, claudeTokenPrefix) || len(key) <= len(claudeTokenPrefix) || strings.ContainsAny(key, " \t\r\n") || key == claudePlaceholder {
 		return fmt.Errorf("a Claude subscription takes the token `claude setup-token` prints (it starts %s)", claudeTokenPrefix)
+	}
+	return nil
+}
+
+// notAClaudeToken refuses a Claude setup-token as another kind's key: it signs in as the
+// user's Claude account, and goes to Anthropic only, through Claude Code.
+func notAClaudeToken(kind, key string) error {
+	if kind != KindClaudeSub && strings.HasPrefix(strings.TrimSpace(key), claudeTokenPrefix) {
+		return errors.New("that's a Claude setup-token: add it as a Claude subscription (Anthropic → Claude subscription), not as an API key")
 	}
 	return nil
 }
@@ -102,13 +111,14 @@ func agentProvider(k providerKind, base string, models map[string]any) (string, 
 	return k.agent, map[string]any{"options": map[string]any{"baseURL": base}, "models": models}
 }
 
-// claudeWanted: a Claude subscription is set up, so chats get Claude Code (chatSpec).
-func (e *Engine) claudeWanted() bool {
+// claudeWanted: a Claude subscription is set up, so chats get Claude Code (chatSpec). An
+// error is "can't tell" (a busy database), never "none": callers don't act on it.
+func (e *Engine) claudeWanted() (bool, error) {
 	on, err := e.st.HasProviderKind(KindClaudeSub)
 	if err != nil {
-		log.Printf("Claude Code: can't tell whether a subscription is set up: %v", err)
+		return false, fmt.Errorf("can't tell whether a Claude subscription is set up: %w", err)
 	}
-	return on
+	return on, nil
 }
 
 // claudeRetry is how long a machine that couldn't have Claude Code keeps its chats' containers
@@ -142,7 +152,13 @@ func (e *Engine) claudeMissingAccepted(machine, img, cur string) bool {
 	if img+claudeMark() != cur {
 		return false
 	}
-	at, ok := e.claudeFails.Load(machine)
+	return e.claudeFailedRecently(machine)
+}
+
+// claudeFailedRecently: machine started a chat without Claude Code, though asked, within
+// claudeRetry (one rule for the restart check and the consult checks).
+func (e *Engine) claudeFailedRecently(machine string) bool {
+	at, ok := e.claudeFails.Load(cmp.Or(machine, store.LocalMachine))
 	return ok && time.Since(at.(time.Time)) < claudeRetry
 }
 
@@ -199,9 +215,31 @@ func (e *Engine) WarmClaude() {
 	})
 }
 
+// claudeSubAddress checks a subscription is at Anthropic's own address before the gateway
+// sends its token (a variable: the gateway's test points one at its mock).
+var claudeSubAddress = AtVendor
+
 // NoClaudeDownload keeps WarmClaude from downloading Claude Code (set by tests; not
 // testing.Testing(), which would link package testing into swbctl).
 var NoClaudeDownload bool
+
+// syncClaudeModels lists the pinned Claude Code's models under every subscription (no call is
+// made: they're the pin's). At start: a Switchboard update may have moved the pin.
+func (e *Engine) syncClaudeModels() {
+	ps, err := e.st.Providers()
+	if err != nil {
+		log.Printf("Claude subscription models: %v", err)
+		return
+	}
+	names, caps := claudeSubModels()
+	for _, p := range ps {
+		if p.Kind == KindClaudeSub {
+			if err := e.st.SyncModels(p.ID, names, caps); err != nil {
+				log.Printf("Claude subscription models of %s: %v", p.ID, err)
+			}
+		}
+	}
+}
 
 // isClaudeSub: the model is a Claude subscription's.
 func isClaudeSub(st *store.Store, modelID string) bool {
@@ -209,8 +247,8 @@ func isClaudeSub(st *store.Store, modelID string) bool {
 	if err != nil {
 		return false
 	}
-	pv, err := st.Provider(m.ProviderID)
-	return err == nil && pv.Kind == KindClaudeSub
+	kind, err := st.ProviderKind(m.ProviderID) // (its kind only: no key unsealed, at every idle message)
+	return err == nil && kind == KindClaudeSub
 }
 
 // claudeForConsult: asking a consult on a subscription's model is refused up front only when
@@ -226,7 +264,7 @@ func (e *Engine) claudeForConsult(host *store.Thread, modelID string) error {
 	if rt == nil || !e.containerRunning(rt) || !e.lacksClaude(rt) {
 		return nil
 	}
-	if _, failed := e.claudeFails.Load(cmp.Or(rt.machine, store.LocalMachine)); failed {
+	if e.claudeFailedRecently(rt.machine) {
 		return errors.New(claudeNotDownloaded)
 	}
 	return nil
@@ -239,15 +277,16 @@ func (e *Engine) claudeMissingFor(modelID string, rt *threadRT) string {
 	if !isClaudeSub(e.st, modelID) || !e.lacksClaude(rt) {
 		return ""
 	}
-	if _, failed := e.claudeFails.Load(cmp.Or(rt.machine, store.LocalMachine)); failed {
+	if e.claudeFailedRecently(rt.machine) {
 		return claudeNotDownloaded
 	}
 	return "the chat's container started before the Claude subscription was set up, so it has no Claude Code yet: it restarts with it at its next message, once idle; ask again then"
 }
 
-// lacksClaude: container rt is known to have started without Claude Code (its label lacks the
-// mark; an unknown or empty label can't tell).
+// lacksClaude: container rt is known to have started without Claude Code (its label has no
+// mark of any version: one on the previous pin still has it; an unknown or empty label can't
+// tell).
 func (e *Engine) lacksClaude(rt *threadRT) bool {
 	img, known := rt.imageMark()
-	return known && img != "" && !strings.HasSuffix(img, claudeMark())
+	return known && img != "" && !strings.Contains(img, "/claude-")
 }

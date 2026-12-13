@@ -643,6 +643,13 @@ func (s *Store) Provider(id string) (*Provider, error) {
 	return &p, err
 }
 
+// ProviderKind is a provider's kind (its key isn't read).
+func (s *Store) ProviderKind(id string) (string, error) {
+	var kind string
+	err := s.db.QueryRow(`SELECT kind FROM providers WHERE id=?`, id).Scan(&kind)
+	return kind, err
+}
+
 // HasProviderKind: a provider of this kind is set up (its keys aren't read).
 func (s *Store) HasProviderKind(kind string) (bool, error) {
 	var n int

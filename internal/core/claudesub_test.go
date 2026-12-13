@@ -66,6 +66,12 @@ func TestClaudeSubGateway(t *testing.T) {
 		gw.ServeHTTP(rec, r)
 		return rec
 	}
+	// a subscription stored at another address (a restore, a hand edit) gets no request
+	if rec := send("POST", "/v1/messages", `{"model":"claude-sonnet-5-5","messages":[]}`, nil); rec.Code != http.StatusBadGateway || got != nil {
+		t.Fatalf("another address: %d, sent %v", rec.Code, got != nil)
+	}
+	claudeSubAddress = func(*store.Provider) error { return nil } // (the rest: at the mock, as if Anthropic's)
+	t.Cleanup(func() { claudeSubAddress = AtVendor })
 	tools := `"tools":[{"name":"mcp__opencode__read","input_schema":{"type":"object"}}]`
 	claude := map[string]string{"Authorization": "Bearer " + claudePlaceholder, "X-Api-Key": "planted",
 		"Anthropic-Beta": "claude-code-20250219,oauth-2025-04-20,effort-2025-11-24", "X-App": "cli",
@@ -176,7 +182,7 @@ func TestClaudeSubChatConfig(t *testing.T) {
 	if _, _, err := NormalizeProvider(KindClaudeSub, "https://proxy.example/v1", "sk-ant-oat01-x"); err == nil {
 		t.Error("a subscription's token would go to another address")
 	}
-	for _, bad := range []string{"", "sk-ant-oat01-", "sk-ant-oat01-a b", "sk-ant-oat01-x\n"} {
+	for _, bad := range []string{"", "sk-ant-oat01-", "sk-ant-oat01-a b", "sk-ant-oat01-x\n", claudePlaceholder} {
 		if CheckClaudeToken(bad) == nil {
 			t.Errorf("token %q taken", bad)
 		}
@@ -186,6 +192,13 @@ func TestClaudeSubChatConfig(t *testing.T) {
 	}
 	if err := CheckProviderKey(context.Background(), pv, "sk-ant-oat01-new"); err != nil {
 		t.Errorf("a replaced token: %v", err)
+	}
+	// a setup-token is never another kind's key (an app's form kept it on a switch of kind)
+	if _, _, err := NormalizeProvider(KindOpenAI, "", "sk-ant-oat01-x"); err == nil {
+		t.Error("a setup-token taken as OpenAI's key")
+	}
+	if err := CheckProviderKey(context.Background(), &store.Provider{Kind: KindAnthropic, BaseURL: "https://api.anthropic.com/v1"}, "sk-ant-oat01-x"); err == nil {
+		t.Error("a setup-token taken as an Anthropic API key")
 	}
 }
 
@@ -211,7 +224,7 @@ func TestClaudeCodeForEveryChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.Claude || slices.ContainsFunc(spec.Env, func(l string) bool { return strings.HasPrefix(l, "CLAUDE_CODE_") }) || e.claudeWanted() {
+	if spec.Claude || slices.ContainsFunc(spec.Env, func(l string) bool { return strings.HasPrefix(l, "CLAUDE_CODE_") }) || wanted(e) {
 		t.Fatalf("Claude Code without a subscription: %v %v", spec.Claude, spec.Env)
 	}
 	sub, err := e.st.CreateProvider("Claude", KindClaudeSub, "https://api.anthropic.com/v1", "sk-ant-oat01-x")
@@ -240,7 +253,7 @@ func TestClaudeCodeForEveryChat(t *testing.T) {
 	if err := e.st.DeleteProvider(sub.ID); err != nil {
 		t.Fatal(err)
 	}
-	if e.claudeWanted() {
+	if wanted(e) {
 		t.Error("still wanted after the subscription was removed")
 	}
 }
@@ -363,6 +376,10 @@ func TestClaudeConsultContainer(t *testing.T) {
 	if why := e.claudeMissingFor(sub, rt); why != claudeNotDownloaded {
 		t.Errorf("after a failed download: %q", why)
 	}
+	set("sha256:x/claude-0.0.1") // (the previous pin: it has Claude Code)
+	if why := e.claudeMissingFor(sub, rt); why != "" {
+		t.Errorf("the previous pin: %q", why)
+	}
 	set("")
 	if e.lacksClaude(rt) {
 		t.Error("an empty label read as without Claude Code")
@@ -371,4 +388,12 @@ func TestClaudeConsultContainer(t *testing.T) {
 	if e.lacksClaude(rt) {
 		t.Error("an unknown label read as without Claude Code")
 	}
+}
+
+func wanted(e *Engine) bool {
+	on, err := e.claudeWanted()
+	if err != nil {
+		panic(err)
+	}
+	return on
 }

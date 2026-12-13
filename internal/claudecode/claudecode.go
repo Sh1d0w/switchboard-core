@@ -74,6 +74,13 @@ const (
 // ErrChecksum: a download isn't the pinned archive.
 var ErrChecksum = errors.New("the download doesn't match its pinned checksum")
 
+// ErrNoBuild: the pin has no Claude Code for this machine's CPU. It doesn't change until a new
+// Switchboard release, so it's remembered for good (not only failPause).
+var ErrNoBuild = errors.New("Claude Code isn't available for this machine's CPU")
+
+// errRefused: the registry answered 4xx (no such file, or not allowed): not tried again.
+var errRefused = errors.New("refused by the registry")
+
 // fetchClient is the HTTP client downloads use: no limit on the whole download (186 MB), but
 // a connection or an answer that doesn't come fails the attempt.
 var fetchClient = &http.Client{Transport: &http.Transport{
@@ -100,20 +107,37 @@ var allowedHost = func(u string) bool {
 
 // Installer keeps the pinned binary in one folder of a machine's data directory.
 type Installer struct {
-	root string        // <data>/claude-code
-	arch string        // Go's CPU name (runtime.GOARCH)
-	lock Lock          // the pin (tests set another)
-	one  chan struct{} // one install at a time; a waiter's context ends its wait
-	// the last install's failure (not a caller giving up), answered for failPause
+	root string // <data>/claude-code
+	arch string // Go's CPU name (runtime.GOARCH)
+	lock Lock   // the pin (tests set another)
+	// life: what an install runs under (its owner's lifetime: Bind), never a caller's, so one
+	// caller giving up (a chat stopped) doesn't end it for the others waiting
+	life context.Context
+	mu   sync.Mutex
+	run  *install // the install under way (nil: none)
+	// the last install's failure (not its owner stopping), answered for failPause
 	failMu  sync.Mutex
 	failAt  time.Time
 	failErr error
 }
 
+// install is one download and unpacking, shared by every caller waiting for it.
+type install struct {
+	done chan struct{}
+	err  error
+}
+
+// installLimit bounds one install, retries included.
+const installLimit = 30 * time.Minute
+
 // New is the installer for dataDir.
 func New(dataDir string) *Installer {
-	return &Installer{root: filepath.Join(dataDir, "claude-code"), arch: runtime.GOARCH, lock: pin, one: make(chan struct{}, 1)}
+	return &Installer{root: filepath.Join(dataDir, "claude-code"), arch: runtime.GOARCH, lock: pin, life: context.Background()}
 }
+
+// Bind ties installs to ctx (the server's or machine agent's lifetime): when it ends, an
+// install under way stops. Call it before the first Ensure.
+func (i *Installer) Bind(ctx context.Context) { i.life = ctx }
 
 // Dir is the folder chats mount: the pinned version's.
 func (i *Installer) Dir() string { return filepath.Join(i.root, i.lock.Version) }
@@ -136,27 +160,51 @@ func (i *Installer) Ensure(ctx context.Context, progress func(done, total int64)
 	if err := i.lastFailure(); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil { // (a caller already gone starts nothing)
+		return err
+	}
+	i.mu.Lock()
+	run := i.run
+	if run == nil {
+		if i.Ready() { // (one just finished)
+			i.mu.Unlock()
+			return nil
+		}
+		if err := i.lastFailure(); err != nil {
+			i.mu.Unlock()
+			return err
+		}
+		run = &install{done: make(chan struct{})}
+		i.run = run
+		go i.installOnce(run, progress)
+	}
+	i.mu.Unlock()
 	select {
-	case i.one <- struct{}{}:
+	case <-run.done:
+		return run.err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	defer func() { <-i.one }()
-	if i.Ready() {
-		return nil
-	}
-	if err := i.lastFailure(); err != nil {
-		return err
-	}
+}
+
+// installOnce runs one install under the installer's own lifetime and hands its result to
+// every caller waiting for it.
+func (i *Installer) installOnce(run *install, progress func(done, total int64)) {
+	ctx, cancel := context.WithTimeout(i.life, installLimit)
 	err := i.install(ctx, progress)
+	cancel()
 	i.failMu.Lock()
 	if err == nil {
 		i.failAt, i.failErr = time.Time{}, nil
-	} else if ctx.Err() == nil { // (a caller that gave up isn't the install failing)
+	} else if i.life.Err() == nil { // (its owner stopping isn't the install failing)
 		i.failAt, i.failErr = time.Now(), err
 	}
 	i.failMu.Unlock()
-	return err
+	i.mu.Lock()
+	run.err = err
+	i.run = nil
+	i.mu.Unlock()
+	close(run.done)
 }
 
 // ForgetFailure drops a remembered failure: the next Ensure tries again at once.
@@ -170,7 +218,7 @@ func (i *Installer) ForgetFailure() {
 func (i *Installer) lastFailure() error {
 	i.failMu.Lock()
 	defer i.failMu.Unlock()
-	if i.failErr != nil && time.Since(i.failAt) < failPause {
+	if i.failErr != nil && (time.Since(i.failAt) < failPause || errors.Is(i.failErr, ErrNoBuild)) {
 		return i.failErr
 	}
 	return nil
@@ -179,7 +227,7 @@ func (i *Installer) lastFailure() error {
 func (i *Installer) install(ctx context.Context, progress func(done, total int64)) error {
 	a, ok := i.lock.Archives[i.arch]
 	if !ok {
-		return fmt.Errorf("Claude Code isn't available for this machine's CPU (%s)", i.arch)
+		return fmt.Errorf("%w (%s)", ErrNoBuild, i.arch)
 	}
 	if !allowedHost(a.URL) {
 		return fmt.Errorf("refusing to download Claude Code from %s", a.URL)
@@ -247,7 +295,7 @@ func (i *Installer) prune() {
 func fetch(ctx context.Context, a Archive, path string, progress func(done, total int64)) error {
 	var err error
 	for attempt := 1; ; attempt++ {
-		if err = fetchOnce(ctx, a, path, progress); err == nil || ctx.Err() != nil || errors.Is(err, ErrChecksum) || attempt == 3 {
+		if err = fetchOnce(ctx, a, path, progress); err == nil || ctx.Err() != nil || errors.Is(err, ErrChecksum) || errors.Is(err, errRefused) || attempt == 3 {
 			break
 		}
 		select { // (a dropped connection: once more after a pause)
@@ -278,6 +326,9 @@ func fetchOnce(ctx context.Context, a Archive, path string, progress func(done, 
 	stalled := time.AfterFunc(readIdle, cancel) // (the body: reset at every byte that comes)
 	defer stalled.Stop()
 	defer resp.Body.Close()
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+		return fmt.Errorf("%s: %s: %w", filepath.Base(a.URL), resp.Status, errRefused)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s: %s", filepath.Base(a.URL), resp.Status)
 	}

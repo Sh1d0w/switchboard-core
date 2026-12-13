@@ -567,6 +567,12 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "provider removed", http.StatusBadGateway)
 		return
 	}
+	if pv.Kind == KindClaudeSub { // (its one-year token goes to Anthropic only, whatever the database says: a restore, a hand edit)
+		if err := claudeSubAddress(pv); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+	}
 	target, err := url.Parse(pv.BaseURL)
 	if err != nil {
 		http.Error(w, "bad provider URL", http.StatusBadGateway)
