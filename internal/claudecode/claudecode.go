@@ -83,8 +83,15 @@ var fetchClient = &http.Client{Transport: &http.Transport{
 	ResponseHeaderTimeout: time.Minute,
 }}
 
-// retryPause is the pause before a download's next attempt (tests set none).
-var retryPause = 2 * time.Second
+// retryPause is the pause before a download's next attempt (tests set none); readIdle how
+// long a download may go without a byte before the attempt fails (a peer that stays connected
+// but stops sending); failPause how long a failed install is answered from memory, without
+// another download (chat starts don't each wait for one that can't work now).
+var (
+	retryPause = 2 * time.Second
+	readIdle   = time.Minute
+	failPause  = 15 * time.Minute
+)
 
 // allowedHost: the pins only ever point at npm's registry (tests add theirs).
 var allowedHost = func(u string) bool {
@@ -93,15 +100,19 @@ var allowedHost = func(u string) bool {
 
 // Installer keeps the pinned binary in one folder of a machine's data directory.
 type Installer struct {
-	root string // <data>/claude-code
-	arch string // Go's CPU name (runtime.GOARCH)
-	lock Lock   // the pin (tests set another)
-	mu   sync.Mutex
+	root string        // <data>/claude-code
+	arch string        // Go's CPU name (runtime.GOARCH)
+	lock Lock          // the pin (tests set another)
+	one  chan struct{} // one install at a time; a waiter's context ends its wait
+	// the last install's failure (not a caller giving up), answered for failPause
+	failMu  sync.Mutex
+	failAt  time.Time
+	failErr error
 }
 
 // New is the installer for dataDir.
 func New(dataDir string) *Installer {
-	return &Installer{root: filepath.Join(dataDir, "claude-code"), arch: runtime.GOARCH, lock: pin}
+	return &Installer{root: filepath.Join(dataDir, "claude-code"), arch: runtime.GOARCH, lock: pin, one: make(chan struct{}, 1)}
 }
 
 // Dir is the folder chats mount: the pinned version's.
@@ -114,15 +125,58 @@ func (i *Installer) Ready() bool {
 }
 
 // Ensure downloads, checks and unpacks the pinned binary unless it's there, reporting bytes
-// downloaded. One at a time: a second caller waits and then finds it ready. Folders of older
-// pins are removed after a new one is in place, except the one before it (a chat started on
-// it may still be running: it moves to the new one when it next starts).
+// downloaded. One at a time: a second caller waits (until its context ends) and then finds it
+// ready. An install that failed is answered with its error for failPause, without trying
+// again. Folders of older pins are removed after a new one is in place, except the one before
+// it (a chat started on it may still be running: it moves to the new one when it next starts).
 func (i *Installer) Ensure(ctx context.Context, progress func(done, total int64)) error {
-	i.mu.Lock()
-	defer i.mu.Unlock()
 	if i.Ready() {
 		return nil
 	}
+	if err := i.lastFailure(); err != nil {
+		return err
+	}
+	select {
+	case i.one <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-i.one }()
+	if i.Ready() {
+		return nil
+	}
+	if err := i.lastFailure(); err != nil {
+		return err
+	}
+	err := i.install(ctx, progress)
+	i.failMu.Lock()
+	if err == nil {
+		i.failAt, i.failErr = time.Time{}, nil
+	} else if ctx.Err() == nil { // (a caller that gave up isn't the install failing)
+		i.failAt, i.failErr = time.Now(), err
+	}
+	i.failMu.Unlock()
+	return err
+}
+
+// ForgetFailure drops a remembered failure: the next Ensure tries again at once.
+func (i *Installer) ForgetFailure() {
+	i.failMu.Lock()
+	i.failAt, i.failErr = time.Time{}, nil
+	i.failMu.Unlock()
+}
+
+// lastFailure is the last install's error while it's recent (failPause), else nil.
+func (i *Installer) lastFailure() error {
+	i.failMu.Lock()
+	defer i.failMu.Unlock()
+	if i.failErr != nil && time.Since(i.failAt) < failPause {
+		return i.failErr
+	}
+	return nil
+}
+
+func (i *Installer) install(ctx context.Context, progress func(done, total int64)) error {
 	a, ok := i.lock.Archives[i.arch]
 	if !ok {
 		return fmt.Errorf("Claude Code isn't available for this machine's CPU (%s)", i.arch)
@@ -210,14 +264,19 @@ func fetch(ctx context.Context, a Archive, path string, progress func(done, tota
 }
 
 func fetchOnce(ctx context.Context, a Archive, path string, progress func(done, total int64)) error {
+	parent := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := fetchClient.Do(req)
+	resp, err := fetchClient.Do(req) // (until its headers: fetchClient's own timeouts)
 	if err != nil {
 		return err
 	}
+	stalled := time.AfterFunc(readIdle, cancel) // (the body: reset at every byte that comes)
+	defer stalled.Stop()
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s: %s", filepath.Base(a.URL), resp.Status)
@@ -234,6 +293,7 @@ func fetchOnce(ctx context.Context, a Archive, path string, progress func(done, 
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			stalled.Reset(readIdle)
 			if done+int64(n) > a.Size {
 				return fmt.Errorf("%s: %w (longer than pinned)", filepath.Base(a.URL), ErrChecksum)
 			}
@@ -251,6 +311,9 @@ func fetchOnce(ctx context.Context, a Archive, path string, progress func(done, 
 			break
 		}
 		if rerr != nil {
+			if ctx.Err() != nil && parent.Err() == nil {
+				return fmt.Errorf("%s: nothing came for %s", filepath.Base(a.URL), readIdle)
+			}
 			return rerr
 		}
 	}

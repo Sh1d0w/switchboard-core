@@ -51,8 +51,10 @@ type Engine struct {
 	// who watches each device (screen.go), screens the streams waiting for a machine's upload
 	devs         *chatdev.Manager
 	androidChats sync.Map
-	// claude: Claude Code on this server, for the chats of a Claude subscription (claudesub.go)
-	claude *claudecode.Installer
+	// claude: Claude Code on this server, for the chats of a Claude subscription (claudesub.go);
+	// claudeFails: when each machine last started a chat without it (noteClaudeStart)
+	claude      *claudecode.Installer
+	claudeFails sync.Map
 	// androidSwitching: projects whose Android switch-off is under way; androidOffDone: chats
 	// whose device that switch-off (or a machine's report after it) turned off and told
 	androidSwitching, androidOffDone sync.Map
@@ -251,6 +253,9 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	e.migrateMemoryLayouts() // (rules out of MEMORY.md, into RULES.md: memlayout.go)
 	e.recheckCanvases()      // (once: canvases taken by their marks, checked as a save is now)
 	e.sweepParts(true)       // (part files of uploads that went, and of streams a stop cut: chunkupload.go)
+	if e.claudeWanted() {    // (a pin moved by an update, or a restored server: downloaded before chats need it)
+		e.WarmClaude()
+	}
 	return e, nil
 }
 

@@ -43,8 +43,12 @@ func TestPinnedBinaryOffline(t *testing.T) {
 	var stray []string
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		api = append(api, fmt.Sprintf("%s %s auth=%q beta=%q", r.Method, r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("Anthropic-Beta")))
+		var named struct {
+			Model string `json:"model"`
+		}
+		_ = json.Unmarshal(body, &named)
+		mu.Lock() // (the model too: the gateway refuses a request on any model but the chat's)
+		api = append(api, fmt.Sprintf("%s %s model=%q auth=%q beta=%q", r.Method, r.URL.Path, named.Model, r.Header.Get("Authorization"), r.Header.Get("Anthropic-Beta")))
 		mu.Unlock()
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
 			http.Error(w, `{"type":"error","error":{"type":"not_found_error","message":"mock"}}`, http.StatusNotFound)
@@ -107,7 +111,7 @@ func TestPinnedBinaryOffline(t *testing.T) {
 		t.Errorf("requests outside the Messages API: %v", stray)
 	}
 	for _, a := range api {
-		if !strings.HasPrefix(a, "POST /v1/messages ") || !strings.Contains(a, `auth="Bearer `+placeholder+`"`) || !strings.Contains(a, "oauth-2025-04-20") {
+		if !strings.HasPrefix(a, `POST /v1/messages model="claude-sonnet-5-5" `) || !strings.Contains(a, `auth="Bearer `+placeholder+`"`) || !strings.Contains(a, "oauth-2025-04-20") {
 			t.Errorf("unexpected request: %s", a)
 		}
 	}

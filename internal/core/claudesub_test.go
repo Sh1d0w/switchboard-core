@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -77,8 +78,8 @@ func TestClaudeSubGateway(t *testing.T) {
 	if got.Header.Get("X-Api-Key") != "" {
 		t.Error("an API key reached the vendor")
 	}
-	if b := got.Header.Get("Anthropic-Beta"); !strings.Contains(b, claudeOAuthBeta) || !strings.Contains(b, "claude-code-20250219") {
-		t.Errorf("betas %q: kept on a project without network", b)
+	if b := got.Header.Get("Anthropic-Beta"); !strings.Contains(b, claudeOAuthBeta) || !strings.Contains(b, "claude-code-20250219") || !strings.Contains(b, "effort-2025-11-24") {
+		t.Errorf("betas %q: Claude Code's are kept on a project without network", b)
 	}
 	if got.Header.Get("X-App") != "cli" || got.Header.Get("X-Claude-Code-Session-Id") != "s1" || !strings.HasPrefix(got.Header.Get("User-Agent"), "claude-cli/") {
 		t.Errorf("Claude Code's own headers weren't passed on: %v", got.Header)
@@ -94,7 +95,7 @@ func TestClaudeSubGateway(t *testing.T) {
 		t.Errorf("no betas: %d, sent %q", rec.Code, got.Header.Get("Anthropic-Beta"))
 	}
 	// the chat's model only, and inference only
-	if rec := send("POST", "/v1/messages", `{"model":"claude-opus-5-5","messages":[]}`, claude); rec.Code != http.StatusForbidden || got != nil {
+	if rec := send("POST", "/v1/messages", `{"model":"claude-opus-5-5","messages":[]}`, claude); rec.Code != http.StatusBadRequest || got != nil {
 		t.Errorf("another model: %d", rec.Code)
 	}
 	for _, path := range []string{"/v1/models", "/api/claude_cli/bootstrap", "/api/oauth/profile", "/v1/files"} {
@@ -108,7 +109,7 @@ func TestClaudeSubGateway(t *testing.T) {
 		t.Errorf("effort: %d %s", rec.Code, gotBody)
 	}
 	// vendor-side tools still need a project with internet
-	if rec := send("POST", "/v1/messages", `{"model":"claude-sonnet-5-5","tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[]}`, claude); rec.Code != http.StatusForbidden {
+	if rec := send("POST", "/v1/messages", `{"model":"claude-sonnet-5-5","tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[]}`, claude); rec.Code != http.StatusBadRequest {
 		t.Errorf("server tool on no network: %d", rec.Code)
 	}
 }
@@ -287,5 +288,85 @@ func TestMountClaudeWithoutTheDownload(t *testing.T) {
 	off := &ChatSpec{ImageID: "sha256:x"}
 	if err := MountClaude(ctx, in, off, &paths); err != nil || paths.Claude != "" {
 		t.Errorf("not asked for: %v %q", err, paths.Claude)
+	}
+}
+
+// A machine that couldn't have Claude Code keeps its chats' containers without it for a while
+// (no restart at every message to try again); one that got it again forgets the failure.
+func TestClaudeMissingAcceptedForAWhile(t *testing.T) {
+	e := newTestEngine(t)
+	if _, err := e.st.CreateProvider("Claude", KindClaudeSub, "https://api.anthropic.com/v1", "sk-ant-oat01-x"); err != nil {
+		t.Fatal(err)
+	}
+	cur := withClaudeMark("sha256:x", true)
+	if e.claudeMissingAccepted("m1", "sha256:x", cur) {
+		t.Fatal("accepted without a failure")
+	}
+	e.noteClaudeStart("m1", "sha256:x", true) // (started without it)
+	if !e.claudeMissingAccepted("m1", "sha256:x", cur) {
+		t.Error("restarted right after the failure")
+	}
+	if e.claudeMissingAccepted("m2", "sha256:x", cur) || e.claudeMissingAccepted("m1", "sha256:old", cur) {
+		t.Error("another machine, or another image, accepted")
+	}
+	e.claudeFails.Store("m1", time.Now().Add(-2*claudeRetry))
+	if e.claudeMissingAccepted("m1", "sha256:x", cur) {
+		t.Error("still accepted after claudeRetry")
+	}
+	e.noteClaudeStart("m1", "sha256:x", true)
+	e.noteClaudeStart("m1", cur, true) // (got it)
+	if e.claudeMissingAccepted("m1", "sha256:x", cur) {
+		t.Error("the failure outlived a start that got it")
+	}
+	e.noteClaudeStart("", "sha256:x", true) // (this server)
+	if !e.claudeMissingAccepted(store.LocalMachine, "sha256:x", cur) {
+		t.Error("this server's failure")
+	}
+}
+
+// Switchboard's own calls with a subscription's token are refused before any request: model
+// lists, completions, embeddings.
+func TestNoOwnRequestWithTheToken(t *testing.T) {
+	pv := &store.Provider{Kind: KindClaudeSub, BaseURL: "https://api.anthropic.com/v1", APIKey: "sk-ant-oat01-x"}
+	if _, err := providerRequest(context.Background(), pv, "GET", "/models", nil); err != errClaudeSubOwnCalls {
+		t.Errorf("providerRequest: %v", err)
+	}
+	if _, err := embedTexts(context.Background(), pv, "claude-sonnet-5-5", []string{"x"}); err != errClaudeSubOwnCalls {
+		t.Errorf("embeddings: %v", err)
+	}
+}
+
+// A consult on a subscription's model in a container without Claude Code: refused when asked
+// only after a failed download there (it won't be restarted for it); a container that merely
+// predates the subscription is told apart when the consult starts; others pass.
+func TestClaudeConsultContainer(t *testing.T) {
+	e := newTestEngine(t)
+	_, th := claudeSubChat(t, e, "https://api.anthropic.com/v1", "sk-ant-oat01-x", "open")
+	sub := th.ModelID
+	rt := &threadRT{machine: "m1"}
+	set := func(img string) { rt.image, rt.imageKnown = img, true }
+
+	set(withClaudeMark("sha256:x", true))
+	if why := e.claudeMissingFor(sub, rt); why != "" {
+		t.Errorf("with Claude Code: %q", why)
+	}
+	set("sha256:x")
+	if why := e.claudeMissingFor(sub, rt); !strings.Contains(why, "started before the Claude subscription") {
+		t.Errorf("predates it: %q", why)
+	}
+	if why := e.claudeMissingFor("no-such-model", rt); why != "" {
+		t.Errorf("another model: %q", why)
+	}
+	e.noteClaudeStart("m1", "sha256:x", true)
+	if why := e.claudeMissingFor(sub, rt); why != claudeNotDownloaded {
+		t.Errorf("after a failed download: %q", why)
+	}
+	set("")
+	if e.lacksClaude(rt) {
+		t.Error("an empty label read as without Claude Code")
+	}
+	rt.imageKnown = false
+	if e.lacksClaude(rt) {
+		t.Error("an unknown label read as without Claude Code")
 	}
 }

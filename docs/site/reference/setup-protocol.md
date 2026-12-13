@@ -127,7 +127,7 @@ Sent once, before `done`.
 |---|---|---|
 | `url` | string | The server's address, as the apps use it (server setups). |
 | `network` | string | How it is reached (`tailscale`, `headscale`, `local` or `mesh`). |
-| `next` | object[] | What to do next: `title`, and `command` when there is one to run. For example `swbctl provider add <name> --kind anthropic\|openai\|google\|openrouter` ("it asks for the key": an API key never goes on a command line). |
+| `next` | object[] | What to do next: `title`, and `command` when there is one to run. For example `swbctl provider add <name> --kind anthropic\|openai\|google\|openrouter\|claude-subscription` ("it asks for the key": an API key never goes on a command line). |
 
 ### done
 

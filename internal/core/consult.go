@@ -270,6 +270,9 @@ func (e *Engine) askConsult(asker *store.Thread, plan *mentionPlan, grant store.
 	if err := e.consultsSupported(host); err != nil {
 		return err
 	}
+	if err := e.claudeForConsult(host, plan.switchTo); err != nil {
+		return err
+	}
 	var snap MentionSnap
 	for _, s := range plan.snaps {
 		if s.ModelID == plan.switchTo {
@@ -794,6 +797,10 @@ func (e *Engine) startGuest(id string) {
 			case <-time.After(time.Second):
 			}
 		}
+	}
+	if why := e.claudeMissingFor(c.ModelID, rt); why != "" { // (a subscription's model runs Claude Code, in this container)
+		e.endConsult(id, outcomeFailed, why)
+		return
 	}
 	if err := e.writeConsultConfig(c, host, rt.machine); err != nil {
 		e.endConsult(id, outcomeFailed, "its config: "+err.Error())

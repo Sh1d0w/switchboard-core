@@ -151,6 +151,7 @@ func TestOnlyTheRegistry(t *testing.T) {
 	if err := i.Ensure(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "refusing") {
 		t.Fatalf("%v", err)
 	}
+	i = New(t.TempDir()) // (a fresh one: the refusal above is remembered for failPause)
 	i.arch = "riscv64"
 	if err := i.Ensure(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "riscv64") {
 		t.Fatalf("another CPU: %v", err)
@@ -198,5 +199,59 @@ func TestThePin(t *testing.T) {
 		if !ok || a.Size <= 0 || len(a.SHA256) != 64 || !strings.HasSuffix(a.URL, "-"+p.Version+".tgz") {
 			t.Errorf("%s: %+v", arch, a)
 		}
+	}
+}
+
+// A failed install is answered from memory for a while (no download per chat start); a
+// caller that gives up while another installs isn't held, and isn't counted as a failure.
+func TestFailureRememberedAndWaitsCancel(t *testing.T) {
+	body := tgz(t, map[string]string{"package/claude": "x"})
+	i, hits := served(t, "9.9.9", body, Archive{Size: int64(len(body)), SHA256: strings.Repeat("0", 64)})
+	first := i.Ensure(context.Background(), nil)
+	if !errors.Is(first, ErrChecksum) {
+		t.Fatalf("%v", first)
+	}
+	if err := i.Ensure(context.Background(), nil); !errors.Is(err, ErrChecksum) || *hits != 1 {
+		t.Fatalf("again: %v after %d downloads, want the same error and 1", err, *hits)
+	}
+	old := failPause
+	failPause = 0
+	t.Cleanup(func() { failPause = old })
+	_ = i.Ensure(context.Background(), nil)
+	if *hits != 2 {
+		t.Fatalf("after the pause: %d downloads, want 2", *hits)
+	}
+
+	j, _ := served(t, "9.9.9", body, Archive{Size: int64(len(body)), SHA256: sum(body)})
+	j.one <- struct{}{} // (another install under way)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := j.Ensure(ctx, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a waiter that gave up: %v", err)
+	}
+	<-j.one
+	if j.lastFailure() != nil {
+		t.Error("giving up was remembered as a failure")
+	}
+	if err := j.Ensure(context.Background(), nil); err != nil || !j.Ready() {
+		t.Fatalf("then: %v", err)
+	}
+}
+
+// A download that stops sending fails its attempt instead of waiting forever.
+func TestStalledDownload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write([]byte("abc"))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	old := readIdle
+	readIdle = 100 * time.Millisecond
+	t.Cleanup(func() { readIdle = old })
+	err := fetchOnce(context.Background(), Archive{URL: srv.URL + "/x.tgz", Size: 100, SHA256: strings.Repeat("0", 64)}, filepath.Join(t.TempDir(), "x"), nil)
+	if err == nil || !strings.Contains(err.Error(), "nothing came") {
+		t.Fatalf("%v", err)
 	}
 }

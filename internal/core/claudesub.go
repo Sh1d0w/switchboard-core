@@ -17,6 +17,7 @@ package core
 // token from the server's address, the plan's real limit errors, and the model list below.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -39,7 +41,7 @@ const (
 	claudeOAuthBeta = "oauth-2025-04-20"
 )
 
-var errClaudeSubOwnCalls = errors.New("a Claude subscription's models answer agents only (through Claude Code), not Switchboard's own calls (titles, advisor, model tests)")
+var errClaudeSubOwnCalls = errors.New("a Claude subscription's models answer agents only (through Claude Code), not Switchboard's own calls (titles, advisor, model tests, memory search)")
 
 // claudeSubAuth sends the provider's token in place of the placeholder, with the OAuth beta
 // (Claude Code sends it already; a request without it would be refused).
@@ -103,16 +105,46 @@ func agentProvider(k providerKind, base string, models map[string]any) (string, 
 
 // claudeWanted: a Claude subscription is set up, so chats get Claude Code (chatSpec).
 func (e *Engine) claudeWanted() bool {
-	ps, err := e.st.Providers()
+	on, err := e.st.HasProviderKind(KindClaudeSub)
 	if err != nil {
+		log.Printf("Claude Code: can't tell whether a subscription is set up: %v", err)
+	}
+	return on
+}
+
+// claudeRetry is how long a machine that couldn't have Claude Code keeps its chats' containers
+// without it before an idle one is restarted to try again (staleImage), rather than at
+// every message.
+const claudeRetry = time.Hour
+
+// noteClaudeStart records whether a chat's container on machine got Claude Code when its start
+// asked for it (wanted: ChatSpec.Claude, as the start read it, not whether a subscription is
+// set up now): its label (the one it started with) lacks the mark when it didn't.
+func (e *Engine) noteClaudeStart(machine, label string, wanted bool) {
+	if machine == "" {
+		machine = store.LocalMachine
+	}
+	if label == "" || !wanted {
+		return
+	}
+	if strings.HasSuffix(label, claudeMark()) {
+		e.claudeFails.Delete(machine)
+	} else {
+		e.claudeFails.Store(machine, time.Now())
+	}
+}
+
+// claudeMissingAccepted: a container labelled img, where cur is wanted, differs only by Claude
+// Code's mark on a machine that failed to get it within claudeRetry: left as it is.
+func (e *Engine) claudeMissingAccepted(machine, img, cur string) bool {
+	if machine == "" {
+		machine = store.LocalMachine
+	}
+	if img+claudeMark() != cur {
 		return false
 	}
-	for _, p := range ps {
-		if p.Kind == KindClaudeSub {
-			return true
-		}
-	}
-	return false
+	at, ok := e.claudeFails.Load(machine)
+	return ok && time.Since(at.(time.Time)) < claudeRetry
 }
 
 // MountClaude gives a start that asks for Claude Code its folder, downloading it first when
@@ -156,9 +188,14 @@ func (e *Engine) WarmClaude() {
 	if testing.Testing() { // (a test binary never downloads it: claudecode's TestPinnedBinaryOffline does, when asked)
 		return
 	}
+	e.claude.ForgetFailure() // (added again, perhaps after fixing what failed: try now)
 	e.goBG(func() {
-		if err := e.claude.Ensure(e.bgCtx, nil); err != nil {
+		ctx, cancel := context.WithTimeout(e.bgCtx, 30*time.Minute)
+		defer cancel()
+		if err := e.claude.Ensure(ctx, nil); err != nil {
 			log.Printf("Claude Code: %v", err)
+		} else {
+			e.claudeFails.Delete(store.LocalMachine) // (this server has it now: its chats may restart into it)
 		}
 	})
 }
@@ -171,4 +208,43 @@ func isClaudeSub(st *store.Store, modelID string) bool {
 	}
 	pv, err := st.Provider(m.ProviderID)
 	return err == nil && pv.Kind == KindClaudeSub
+}
+
+// claudeForConsult: asking a consult on a subscription's model is refused up front only when
+// its host's container runs without Claude Code because the download failed on its machine
+// (it isn't restarted for it then: claudeMissingAccepted). A container that merely predates
+// the subscription is restarted with it when the asker's message comes, if idle; a busy one
+// is caught when the consult starts (claudeMissingFor).
+func (e *Engine) claudeForConsult(host *store.Thread, modelID string) error {
+	if !isClaudeSub(e.st, modelID) {
+		return nil
+	}
+	rt := e.liveRuntime(host.ID)
+	if rt == nil || !e.containerRunning(rt) || !e.lacksClaude(rt) {
+		return nil
+	}
+	if _, failed := e.claudeFails.Load(cmp.Or(rt.machine, store.LocalMachine)); failed {
+		return errors.New(claudeNotDownloaded)
+	}
+	return nil
+}
+
+const claudeNotDownloaded = "this chat's container has no Claude Code (it couldn't be downloaded on its machine), so a Claude subscription's model can't be consulted in it; it tries again within the hour, or ask a model of an API key"
+
+// claudeMissingFor: why a consult on modelID can't run in container rt ("" when it can).
+func (e *Engine) claudeMissingFor(modelID string, rt *threadRT) string {
+	if !isClaudeSub(e.st, modelID) || !e.lacksClaude(rt) {
+		return ""
+	}
+	if _, failed := e.claudeFails.Load(cmp.Or(rt.machine, store.LocalMachine)); failed {
+		return claudeNotDownloaded
+	}
+	return "the chat's container started before the Claude subscription was set up, so it has no Claude Code yet: it restarts with it at its next message, once idle; ask again then"
+}
+
+// lacksClaude: container rt is known to have started without Claude Code (its label lacks the
+// mark; an unknown or empty label can't tell).
+func (e *Engine) lacksClaude(rt *threadRT) bool {
+	img, known := rt.imageMark()
+	return known && img != "" && !strings.HasSuffix(img, claudeMark())
 }

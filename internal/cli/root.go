@@ -144,7 +144,7 @@ swbctl project rm <id>                              delete a project with everyt
 swbctl project mcp list|on|off|attach|detach|policy|calls <project> …   a project's connected tools`, plain(projectCmd)},
 
 		{"provider", "Models and providers", `swbctl provider add <name> <base-url> [--key-stdin]   add an OpenAI-compatible endpoint
-swbctl provider add <name> --kind anthropic|openai|google|openrouter [--key-stdin]   add a vendor's API
+swbctl provider add <name> --kind anthropic|openai|google|openrouter|claude-subscription [--key-stdin]   add a vendor's API
                                                        the key: asked for without echo on a terminal, or
                                                        one line on stdin with --key-stdin (--key KEY
                                                        still works, but lands in your shell history)

@@ -354,7 +354,9 @@ func (e *Engine) staleImage(rt *threadRT) bool {
 		return false
 	}
 	cur := e.currentImage(t, p, rt.machine)
-	return cur != "" && img != cur
+	// (a chat on the subscription's model is restarted all the same: its start then says why
+	// Claude Code can't be had, rather than its turns failing on a missing binary)
+	return cur != "" && img != cur && (isClaudeSub(e.st, t.ModelID) || !e.claudeMissingAccepted(rt.machine, img, cur))
 }
 
 // sweepRegistry keeps the base image (and the one before it, for an hour) and removes the

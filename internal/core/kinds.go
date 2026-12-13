@@ -77,6 +77,8 @@ var kinds = map[string]providerKind{
 		baseURL: "https://api.anthropic.com/v1", prefix: "/v1",
 		routes: regexp.MustCompile(`^POST /messages(/count_tokens)?$`),
 		auth:   claudeSubAuth, wire: KindAnthropic, agent: "claude-agent",
+		// (its betas pass on every network: Claude Code needs its own with the token, as
+		// measured; vendor-side tools are refused from the body off open networks all the same)
 		forward: []string{"Anthropic-Beta", "X-App", "X-Claude-Code-Session-Id"},
 	},
 	// OpenRouter: an OpenAI-style API in front of many vendors' models. OpenCode's own

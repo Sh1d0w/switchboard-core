@@ -54,26 +54,31 @@ project's default or its agent model as you would any other.
   (`internal/claudecode/claude-code.lock`: the npm package's URL, size and SHA-256 for each
   CPU) from `registry.npmjs.org`, refuses any file that differs, and keeps only the program,
   in the data directory's `claude-code/<version>/` (about 400 MB). The server downloads it when
-  you add the subscription; each other machine at its first chat after that. Containers
+  you add the subscription in the app or with `swbctl` (and when it starts with one set up and
+  hasn't the pinned version, after an update); each other machine at its first chat after
+  that. A download that stops sending for a minute fails; it's tried three times in all. Containers
   mount it read-only at `/sb/claude`. A new version comes with a Switchboard release.
 - **Every chat gets it while a subscription is set up**, whatever its own model, so switching
   a chat to a subscription model, or consulting one with an @-mention, needs no restart. Chats
   already running when you add (or remove) the subscription restart into the new setup at
   their next message, once idle.
 - If Claude Code can't be downloaded (no route to npm, or a CPU it isn't made for), chats on
-  the subscription's models don't start and say why; other chats start without it and try
-  again later.
+  the subscription's models don't start and say why (for 15 minutes the same answer comes
+  without another download); other chats start without it. Their containers stay as they are
+  for an hour, then an idle one restarts at its next message to try again.
 
 <!-- source: internal/claudecode/claudecode.go, internal/core/claudesub.go (MountClaude, withClaudeMark), internal/core/runtime.go (chatSpec, containerArgs), internal/core/net.go -->
 
 ## What uses it, and what doesn't
 
-Only agents' own work. Switchboard's own model calls never use a subscription:
+Only agents' own work. Switchboard's own model calls never use a subscription (no request is
+made with its token but the agents'):
 
 - **Chat titles**: a chat on a subscription keeps its first words as its title.
 - **Model tests**: there's nothing to test; the models' capabilities are known.
 - **The advisor**: a subscription's model can't be the server's or a project's advisor. Pick
   one of an API key, or a self-hosted one.
+- **Memory search**: a subscription's model can't embed memory.
 
 **Usage** shows the tokens each chat used, at no cost (your plan covers them) unless you set
 prices on the models. When you hit

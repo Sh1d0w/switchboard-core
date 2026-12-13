@@ -643,6 +643,13 @@ func (s *Store) Provider(id string) (*Provider, error) {
 	return &p, err
 }
 
+// HasProviderKind: a provider of this kind is set up (its keys aren't read).
+func (s *Store) HasProviderKind(kind string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM providers WHERE kind=?`, kind).Scan(&n)
+	return n > 0, err
+}
+
 // SetProviderKey replaces a provider's API key (reconnecting an account).
 func (s *Store) SetProviderKey(id, key string) error {
 	s.mu.Lock()

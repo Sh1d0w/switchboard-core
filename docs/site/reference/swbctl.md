@@ -198,7 +198,7 @@ Projects
 
 Models and providers
   swbctl provider add <name> <base-url> [--key-stdin]   add an OpenAI-compatible endpoint
-  swbctl provider add <name> --kind anthropic|openai|google|openrouter|claude-subscription [--key-stdin]   add a vendor's API (a Claude subscription: the token `claude setup-token` prints)
+  swbctl provider add <name> --kind anthropic|openai|google|openrouter|claude-subscription [--key-stdin]   add a vendor's API
                                                        the key: asked for without echo on a terminal, or
                                                        one line on stdin with --key-stdin (--key KEY
                                                        still works, but lands in your shell history)

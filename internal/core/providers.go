@@ -40,6 +40,9 @@ func clientFor(ctx context.Context) *http.Client {
 }
 
 func providerRequest(ctx context.Context, pv *store.Provider, method, path string, body any) ([]byte, error) {
+	if pv.Kind == KindClaudeSub { // (its token answers agents only, through the gateway: claudesub.go)
+		return nil, errClaudeSubOwnCalls
+	}
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)

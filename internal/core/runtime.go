@@ -1,7 +1,6 @@
 package core
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -1168,7 +1167,12 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 		if !spec.Lean {
 			e.settleStartBuild(p, key, t.MachineID, res) // (a project no machine was online to build is built by its first chat)
 		}
-		e.renewedRunner(t.ID, cmp.Or(res.ImageID, spec.ImageID))
+		label := spec.ImageID
+		if res != nil && res.ImageID != "" { // (the label it got: without Claude Code's mark when the machine couldn't have it)
+			label = res.ImageID
+		}
+		e.noteClaudeStart(t.MachineID, label, spec.Claude)
+		e.renewedRunner(t.ID, label)
 		return e.st.SetSetting("fresh:"+t.ID, "")
 	}
 	image, err := e.chatImage(ctx, t, p)
@@ -1205,6 +1209,7 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 	if e.devs != nil && spec.Android {
 		paths.Android = e.devs.PubDir()
 	}
+	wantClaude := spec.Claude // (MountClaude turns it off when the download failed: noteClaudeStart below)
 	if err := MountClaude(ctx, e.claude, spec, &paths); err != nil {
 		return err
 	}
@@ -1239,6 +1244,7 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 	if err := VerifyChatMounts(ctx, paths.Container, want); err != nil {
 		return err
 	}
+	e.noteClaudeStart(store.LocalMachine, spec.ImageID, wantClaude)
 	e.renewedRunner(t.ID, spec.ImageID)
 	e.Emit(p.ID, t.ID, "container", map[string]string{"state": "started", "image": image}, false)
 	return e.st.SetSetting("fresh:"+t.ID, "")
