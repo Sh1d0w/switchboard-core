@@ -12,7 +12,7 @@ machine") and any others you added in **Settings → Machines**. When a chat sta
 nowhere to run yet, Switchboard picks the machine with the most room for it. Once a chat
 has started somewhere, that machine is its *home*.
 
-<!-- source: internal/core/placement.go; internal/core/imageshare.go (machineSharesImages); internal/core/machines.go (placeChat, pickMachine); Sh1d0w/switchboard:src/ChatPane.qml (on <machine> tooltip); Sh1d0w/switchboard:src/MachinesPane.qml (price) -->
+<!-- source: internal/core/placement.go; internal/core/imageshare.go (machineSharesImages); internal/core/machines.go (placeChat, pickMachine, machineGrace); Sh1d0w/switchboard:src/ChatPane.qml (on <machine> tooltip); Sh1d0w/switchboard:src/MachinesPane.qml (price) -->
 
 ## A chat stays on its home machine
 
@@ -20,7 +20,12 @@ A chat's workspace, its uncommitted work and the agent's session live on its hom
 so it always starts there again. It moves only when its machine is drained (**Runs chats**
 off), removed, or loses a label the project needs. It then starts on another machine from
 its branch, with a hand-off brief, and the uncommitted work stays behind. If the home
-machine is offline, the chat waits for it. A machine whose service is stopping or restarting
+machine is offline, the chat waits for it: up to a minute, or for the rest of the machine's
+**five-minute grace** when it has stopped polling but is within it (a flaky link keeps the
+machine's containers running — see
+[Adding machines → How the pool works](../how-to/add-machines.md#how-the-pool-works)): a
+start or a message waits rather than fails, and the machine's chats are taken as gone only
+past the grace. A machine whose service is stopping or restarting
 reads offline from that moment (its agent says so as it goes), so a new chat isn't placed
 on it then. An agent that is killed, or can't reach the server as it stops, can't say so: that
 machine reads offline after 45 seconds without a sign of life.

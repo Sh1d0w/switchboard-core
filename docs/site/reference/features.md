@@ -1873,7 +1873,8 @@ See [Where a chat runs](../concepts/placement.md).
 
 - **Behaviour:** a chat that has started on a machine starts there again. It moves only when
   that machine is draining, removed, or lacks one of the project's labels. It waits for an
-  offline home machine (a minute, then says so). Running chats are never moved to rebalance.
+  offline home machine (the rest of its five-minute grace when it has stopped polling but is
+  within it, a minute otherwise, then says so). Running chats are never moved to rebalance.
 - **Acceptance:**
   - a chat whose home machine is busier than another still starts on its home machine;
   - no `placed` event is recorded for it;
