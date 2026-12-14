@@ -18,8 +18,11 @@ import (
 )
 
 // A flight is one fetch of an object into the cache, shared by every chat that asks the same
-// registry for it meanwhile (single-flight, by registry and digest: a registry answers only
-// for those who ask it). It runs on its own (the chat that started it may go: the fetch goes
+// registry for it meanwhile and may read what it brings (single-flight, by registry and
+// digest: a registry answers only for those who ask it). An anonymous flight's object is
+// public, and any chat joins it; one fetched with logins (the registry doesn't give it
+// without one) is private, and only chats of projects with a login for that registry join it
+// (servable, before they read a byte). It runs on its own (the chat that started it may go: the fetch goes
 // on, through the way out of a chat that still waits for it, under that chat's own policy),
 // holds one of the machine's maxFlights places, and picks up from where it stopped when the
 // registry's answer breaks off (Range). Its readers read its part file as it grows; the last
@@ -40,8 +43,9 @@ const (
 
 type flight struct {
 	key, digest string
-	thread      string // the chat that began it: its place among the machine's fetches is that chat's
-	gen         int64  // RemoveCache's, when it began
+	thread      string  // the chat that began it: its place among the machine's fetches is that chat's
+	gen         int64   // RemoveCache's, when it began
+	meta        objMeta // what it brings is: public (fetched without a login), or that registry's private content
 	ctx         context.Context
 	cancel      context.CancelFunc
 	started     chan struct{} // closed once status is known
@@ -206,28 +210,9 @@ func (mr *mirror) fly(w http.ResponseWriter, r *http.Request, rq *mreq) bool {
 	if r.Header.Get("Range") != "" && !ranged {
 		return false // (several ranges: the registry's to answer)
 	}
-	if !servable(objMeta{Public: true}, rq) { // (what a flight fetches is public: fetched without a login)
-		return false
-	}
-	key := rq.ns + "@" + rq.ref
-	mr.mu.Lock()
-	fl := mr.flights[key]
+	fl := mr.flightFor(r.Context(), rq, ranged, clientHeaders(r, "Accept"))
 	if fl == nil {
-		if ranged || mr.ctx.Err() != nil {
-			mr.mu.Unlock()
-			return false
-		}
-		ctx, cancel := context.WithTimeout(mr.ctx, flightMaxAge)
-		fl = &flight{key: key, digest: rq.ref, thread: rq.thread, gen: mr.gen, ctx: ctx, cancel: cancel,
-			started: make(chan struct{}), wake: make(chan struct{}), queued: true, src: rq}
-		mr.flights[key] = fl
-		fl.join(rq) // (before its fetch runs: it never finds itself without a reader it had)
-		mr.mu.Unlock()
-		hdr := clientHeaders(r, "Accept")
-		mr.bgo(func() { mr.run(fl, hdr) })
-	} else {
-		fl.join(rq)
-		mr.mu.Unlock()
+		return false
 	}
 	defer fl.leave(rq)
 	select {
@@ -247,9 +232,71 @@ func (mr *mirror) fly(w http.ResponseWriter, r *http.Request, rq *mreq) bool {
 	case 0:
 		return false
 	default:
+		if denied(status) {
+			mr.hint(rq, !fl.meta.Public)
+		}
 		http.Error(w, "registry: "+strconv.Itoa(status)+" "+http.StatusText(status), http.StatusNotFound)
 		return true
 	}
+}
+
+// flightFor joins rq to a flight of its object that it may read (servable), or begins one
+// (never for a Range: nil). Without a login, an anonymous one. With one, the registry is
+// asked once, by an anonymous HEAD, whether it gives the object without a login: then an
+// anonymous one too (public, whoever asks), else one fetched with the login (that
+// registry's private content).
+func (mr *mirror) flightFor(ctx context.Context, rq *mreq, ranged bool, hdr http.Header) *flight {
+	pubKey, privKey := rq.ns+"@"+rq.ref, rq.ns+"@"+rq.ref+"+login"
+	md, classified := objMeta{Public: true}, rq.login == nil
+	for {
+		mr.mu.Lock()
+		for _, key := range []string{pubKey, privKey} {
+			if fl := mr.flights[key]; fl != nil && servable(fl.meta, rq) {
+				fl.join(rq)
+				mr.mu.Unlock()
+				return fl
+			}
+		}
+		if ranged || mr.ctx.Err() != nil || ctx.Err() != nil {
+			mr.mu.Unlock()
+			return nil
+		}
+		key := pubKey
+		if !md.Public {
+			key = privKey
+		}
+		if classified && mr.flights[key] == nil {
+			fctx, cancel := context.WithTimeout(mr.ctx, flightMaxAge)
+			fl := &flight{key: key, digest: rq.ref, thread: rq.thread, gen: mr.gen, meta: md, ctx: fctx, cancel: cancel,
+				started: make(chan struct{}), wake: make(chan struct{}), queued: true, src: rq}
+			mr.flights[key] = fl
+			fl.join(rq) // (before its fetch runs: it never finds itself without a reader it had)
+			mr.mu.Unlock()
+			mr.bgo(func() { mr.run(fl, hdr) })
+			return fl
+		}
+		mr.mu.Unlock()
+		if !mr.public(ctx, rq, hdr) {
+			md = objMeta{Hosts: []string{rq.ns}}
+		}
+		classified = true // (then joined, or begun: another flight of it may have begun meanwhile)
+	}
+}
+
+// public: the registry gives rq's object without a login (an anonymous HEAD answers 200), so
+// a fetch of it is anonymous, and what it brings public. Anything else (a refusal, an error,
+// a 429 or a 5xx) leaves it to the login: private.
+func (mr *mirror) public(ctx context.Context, rq *mreq, hdr http.Header) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	c := mr.client(rq.d)
+	defer c.CloseIdleConnections()
+	resp, err := mr.upstream(ctx, c, http.MethodHead, rq.anonymous(), hdr)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
 }
 
 // run is a flight's fetch.
@@ -313,9 +360,13 @@ func (mr *mirror) fetchInto(fl *flight, hdr http.Header) (ok bool, err error) {
 			}
 			src, c = next, mr.client(next.d)
 		}
+		asked := src // (a private flight's answers are asked with that reader's own project's login)
+		if fl.meta.Public {
+			asked = src.anonymous()
+		}
 		failed = true // (until this answer brings all of it)
 		had := fl.n
-		resp, done, gerr := mr.get(fl.ctx, c, src, hdr, fl.n)
+		resp, done, gerr := mr.get(fl.ctx, c, asked, hdr, fl.n)
 		if gerr != nil {
 			err = gerr
 			if part == nil && fl.alone(src) { // (no answer at all, and no other chat to ask through; with one, it is asked at once)
@@ -393,7 +444,7 @@ func (mr *mirror) fetchInto(fl *flight, hdr http.Header) (ok bool, err error) {
 	if err := part.Close(); err != nil {
 		return true, err
 	}
-	return true, mr.commit(part.Name(), fl.digest, objMeta{Public: true}, fl.length, fl.gen, fl)
+	return true, mr.commit(part.Name(), fl.digest, fl.meta, fl.length, fl.gen, fl)
 }
 
 // resumes: a 206's Content-Range goes on from byte off of an object of length bytes.

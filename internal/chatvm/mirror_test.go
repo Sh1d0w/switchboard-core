@@ -380,9 +380,9 @@ func TestMirrorDockerHub(t *testing.T) {
 func TestMirrorTokensBounded(t *testing.T) {
 	m, _ := testMirror(t, httptest.NewTLSServer(http.NotFoundHandler()))
 	for i := range maxTokens * 3 {
-		m.mirror.remember(fmt.Sprintf("r%d.example/lib/x", i), "Bearer t", time.Minute)
+		m.mirror.remember(&m.mirror.tokens, fmt.Sprintf("r%d.example/lib/x", i), "Bearer t", time.Minute)
 	}
-	m.mirror.remember("big.example/lib/x", "Bearer "+strings.Repeat("t", maxTokenLen), time.Minute)
+	m.mirror.remember(&m.mirror.tokens, "big.example/lib/x", "Bearer "+strings.Repeat("t", maxTokenLen), time.Minute)
 	m.mirror.mu.Lock()
 	n := len(m.mirror.tokens)
 	_, big := m.mirror.tokens["big.example/lib/x"]
@@ -399,8 +399,8 @@ func TestMirrorTokensBounded(t *testing.T) {
 			t.Errorf("expires_in %d: %v", in, got)
 		}
 	}
-	m.mirror.remember("short.example/lib/x", "Bearer t", 0)
-	if m.mirror.token("short.example/lib/x") != "" {
+	m.mirror.remember(&m.mirror.tokens, "short.example/lib/x", "Bearer t", 0)
+	if m.mirror.token(&m.mirror.tokens, "short.example/lib/x") != "" {
 		t.Fatal("a token without a life kept")
 	}
 }
