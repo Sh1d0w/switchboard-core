@@ -7,7 +7,8 @@
 #    its changes uncommitted, the checkout where it is, their settings unchanged. There only
 #    commands that read pass (and `apply` to the work tree alone, listing branches, tags,
 #    stashes, remotes and worktrees, reading settings, fsck, `fetch` — remote-tracking refs
-#    only — `submodule status`). Anything else is refused. It fails closed: aliases are
+#    only, and into the workspace's repositories, never a mirror — `submodule status`). Anything
+#    else is refused. It fails closed: aliases are
 #    expanded first (-c,
 #    --config-env, GIT_CONFIG_*, every config file; nested), and the command judged is the one
 #    they run, which is what runs (a shell alias, one with quotes, or a word that is neither a
@@ -23,7 +24,8 @@
 #    Behind it, the guard: its git (and every program its git starts, which finds the real git
 #    first on PATH) reads a system config (GIT_CONFIG_SYSTEM, written here: guard below) that,
 #    for a repository under /work only, refuses every ref update but a fetch's remote-tracking
-#    refs (a reference-transaction hook, through core.hooksPath) and every push into it
+#    refs (a reference-transaction hook, through core.hooksPath; a fetch writes none of the notes
+#    refs a read's textconv cache may, SB_GIT_FETCH tells the hook) and every push into it
 #    (receive.hideRefs = refs), included again as a command-line setting (GIT_CONFIG_COUNT) so
 #    a local or global core.hooksPath doesn't replace it. A -c core.hooksPath comes after it, so
 #    the wrapper refuses one (and any setting
@@ -145,11 +147,12 @@ if [ -n "$SB_GUEST" ]; then
     d=${SB_GIT_GUARD:-${TMPDIR:-/tmp}/sb-git-guard-$(id -u)/$(printf %s "$w" | cksum | cut -d' ' -f1)}
     sys=$(printf '[include]\n\tpath = /etc/gitconfig\n[includeIf "gitdir:%s/"]\n\tpath = %s\n[includeIf "gitdir:%s/"]\n\tpath = %s\n' "$w" "$d/work.gitconfig" "$r" "$d/work.gitconfig")
     work=$(printf '[core]\n\thooksPath = %s\n[receive]\n\thideRefs = refs\n' "$d/hooks")
-    # (a read's textconv cache, diff.<driver>.cachetextconv, is a notes ref of its own: let through;
-    # so are the remote-tracking refs a fetch updates, refs/remotes/*: the workspace's fetch is read-only)
+    # (a read's textconv cache, diff.<driver>.cachetextconv, is a notes ref of its own: let through,
+    # but a fetch writes none — SB_GIT_FETCH tells the hook it is a fetch; so are the remote-tracking
+    # refs a fetch updates, refs/remotes/*: the workspace's fetch is read-only)
     hook=$(printf '%s\n' '#!/bin/sh' '# the workspace refuses ref updates from a consult agent, remote-tracking refs (fetch) excepted (runner/bin/git: the guard)' \
       'case "$1" in committed|aborted) exit 0 ;; esac' \
-      'ok=1; while read -r old new ref; do case "$ref" in refs/notes/textconv/*|refs/remotes/*) ;; *) ok= ;; esac; done' '[ -n "$ok" ] && exit 0' \
+      'ok=1; while read -r old new ref; do case "$ref" in refs/remotes/*) ;; refs/notes/textconv/*) [ -z "${SB_GIT_FETCH:-}" ] || ok= ;; *) ok= ;; esac; done' '[ -n "$ok" ] && exit 0' \
       "echo \"the ref update is refused: a consult agent changes no branch, tag or other ref in the workspace ($w) — a fetch updates remote-tracking refs (refs/remotes/*) only; leave the commits to the chat that asked you\" >&2" 'exit 1')
     same() { [ -f "$1" ] && [ "$(<"$1")" = "$2" ]; }
     if ! same "$d/system.gitconfig" "$sys" || ! same "$d/work.gitconfig" "$work" || ! same "$d/hooks/reference-transaction" "$hook"; then
@@ -703,9 +706,10 @@ if [ -n "$SB_GUEST" ] && [ -n "$inwork" ]; then
       gopts "${rest[@]}" || readonly_refuse "fsck --lost-found (or an option this check doesn't know exactly)"
       exec "$REAL" "$@" ;;
     fetch) # every option known exactly; a fetch updates remote-tracking refs (refs/remotes/*)
-      # only: --no-tags keeps it off the tags, and the guard's hook refuses any other ref update,
-      # so the work tree, a branch, a setting and a push stay untouched; without maintenance, a
-      # commit-graph or submodules. A dry run changes no ref: past the hook, past the lock.
+      # only: --no-tags keeps it off the tags, and the guard's hook refuses any other ref update
+      # (a fetch writes no notes ref either — SB_GIT_FETCH tells the hook so), so the work tree, a
+      # branch, a setting and a push stay untouched; without maintenance, a commit-graph or
+      # submodules. A dry run changes no ref: past the hook, past the lock.
       spec "verbose quiet all multiple tags prune prune-tags dry-run porcelain progress force atomic ipv4 ipv6 show-forced-updates no-write-fetch-head no-auto-maintenance no-auto-gc no-write-commit-graph no-recurse-submodules no-set-upstream" \
         "jobs negotiation-tip negotiation-restrict server-option" "" "" vqmtnpPf46 jo ""
       gopts "${rest[@]}" || readonly_refuse "fetch (an option this check doesn't know exactly)"
@@ -716,9 +720,15 @@ if [ -n "$SB_GUEST" ] && [ -n "$inwork" ]; then
       # a real fetch writes: through the repository's lock, like every writing command (one writer
       # at a time), remote-tracking refs only (--no-tags; the guard's hook refuses any other ref)
       d=$( "$REAL" "${globals[@]}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null ) ||
-        exec "$REAL" "${globals[@]}" -c maintenance.auto=false -c gc.auto=0 -c fetch.writeCommitGraph=false \
+        SB_GIT_FETCH=1 exec "$REAL" "${globals[@]}" -c maintenance.auto=false -c gc.auto=0 -c fetch.writeCommitGraph=false \
           -c fetch.recurseSubmodules=false -c submodule.recurse=false fetch --no-tags "${rest[@]}"
-      SB_GIT_LOCKED=1 flock -o -w 300 -E 75 "$d/sb-git.lock" "$REAL" "${globals[@]}" \
+      # a mirror is the chat's to fetch into, never the consult's: the guard there is only a system
+      # config, which a core.hooksPath of the consult's own (global config, or its environment)
+      # outranks, so the hook can't be relied on — the wrapper refuses it by the repository's place
+      case "$d" in "$RREAL"|"$RREAL"/*)
+        deny "$asked" "the mirror ($REPOS) is the chat's to publish to; a consult can't fetch into it — fetch remote-tracking refs into the workspace's repositories." ;;
+      esac
+      SB_GIT_LOCKED=1 SB_GIT_FETCH=1 flock -o -w 300 -E 75 "$d/sb-git.lock" "$REAL" "${globals[@]}" \
         -c maintenance.auto=false -c gc.auto=0 -c fetch.writeCommitGraph=false \
         -c fetch.recurseSubmodules=false -c submodule.recurse=false fetch --no-tags "${rest[@]}"
       rc=$?
