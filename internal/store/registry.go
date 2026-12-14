@@ -31,14 +31,23 @@ type registryValue struct {
 	Password string `json:"password"`
 }
 
-// RegistrySecretPassword is what a registry login's sealed value holds as its secret (for
-// masking): the password, or the value itself when it can't be read.
-func RegistrySecretPassword(value string) string {
+// RegistrySecretValues is what a registry login's sealed value holds as secrets (for
+// masking): the password (the value itself when it can't be read) and, when the password is
+// a service account's JSON key, the private key in it as it is once read (the key file has
+// it on one line, its line ends written out).
+func RegistrySecretValues(value string) []string {
 	var v registryValue
 	if json.Unmarshal([]byte(value), &v) != nil {
-		return value
+		return []string{value}
 	}
-	return v.Password
+	out := []string{v.Password}
+	var key struct {
+		PrivateKey string `json:"private_key"`
+	}
+	if strings.HasPrefix(strings.TrimSpace(v.Password), "{") && json.Unmarshal([]byte(v.Password), &key) == nil && key.PrivateKey != "" {
+		out = append(out, key.PrivateKey)
+	}
+	return out
 }
 
 // PutRegistryLogin sets the project's login for host (replacing one there) and moves the

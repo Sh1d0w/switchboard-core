@@ -1186,6 +1186,10 @@ func (e *Engine) capabilityChanged(machineID string, c Capability) {
 	if c.Docker == nil {
 		return
 	}
+	if machineID == store.LocalMachine && (prev.Docker == nil || prev.Docker.Tier != c.Docker.Tier) {
+		// (this server's image cache holds registry logins only while its chats' Docker runs in VMs: registrylogins.go)
+		e.goBG(func() { e.syncRegistryLogins(store.LocalMachine) })
+	}
 	if chatvm.Runs(c.Docker.Tier) {
 		e.clearResourceNotices(machineID, KindDocker, "")
 		return

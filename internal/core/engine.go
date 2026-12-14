@@ -431,7 +431,10 @@ func (e *Engine) secretValues(projectID string) []string {
 	var vals []string
 	for _, x := range secs {
 		if x.Scope == store.ScopeRegistry { // (a registry login: its password, not the envelope it's kept in)
-			x.Value = store.RegistrySecretPassword(x.Value)
+			for _, v := range store.RegistrySecretValues(x.Value) {
+				vals = append(vals, secretForms(v)...)
+			}
+			continue
 		}
 		vals = append(vals, secretForms(x.Value)...)
 	}

@@ -431,7 +431,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if err != nil {
 			return err
 		}
-		writeJSON(w, 200, store.RegistryLogin{Host: host, Username: req.Username})
+		writeJSON(w, 200, store.RegistryLogin{Host: host, Username: strings.TrimSpace(req.Username)}) // (as kept)
 		return nil
 	})
 	h("DELETE /api/v1/projects/{id}/registry-logins/{host}", func(w http.ResponseWriter, r *http.Request) error {

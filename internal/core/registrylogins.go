@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -26,7 +27,8 @@ import (
 // started or gone, Docker switched off, the agent restarted, a command that expired while the
 // machine was away). A machine whose agent doesn't say it knows them (its capability's
 // registry_logins, and the poll's report) is never sent any: the apps say "update this
-// machine".
+// machine". Nor is one that doesn't run its chats' Docker in VMs (Docker without a VM, or
+// none): its cache uses no logins, so it holds none.
 
 const (
 	maxRegistryUser     = 256
@@ -37,6 +39,7 @@ const (
 
 // registryBook is what the control plane knows of the machines' registry logins.
 type registryBook struct {
+	syncing  sync.Mutex // one syncRegistryLogins at a time: sets reach a machine in the order they were read
 	mu       sync.Mutex
 	machines map[string]*registryState
 	projects map[string]bool // the projects that hold logins (nil: read it again)
@@ -72,8 +75,9 @@ func (e *Engine) SetRegistryLogin(projectID, host, username, password string) (s
 	if !ok {
 		return "", fmt.Errorf("%q isn't a registry's host name (gcr.io, ghcr.io, docker.io, registry.example.com:5000…)", host)
 	}
+	username = strings.TrimSpace(username)
 	switch {
-	case strings.TrimSpace(username) == "" || len(username) > maxRegistryUser || strings.ContainsAny(username, ":\r\n"):
+	case username == "" || len(username) > maxRegistryUser || strings.Contains(username, ":") || strings.IndexFunc(username, unicode.IsControl) >= 0:
 		return "", fmt.Errorf("a registry login needs a username (one line, without a colon)")
 	case password == "":
 		return "", fmt.Errorf("a registry login needs a password or token")
@@ -174,8 +178,8 @@ func (e *Engine) registryProjects() map[string]bool {
 func (e *Engine) registryWant(machineID string) map[string]int64 {
 	want := map[string]int64{}
 	with := e.registryProjects()
-	if len(with) == 0 {
-		return want
+	if c := e.dockerCapabilityOf(machineID); len(with) == 0 || c.Docker == nil || c.Docker.Tier != chatvm.TierVM {
+		return want // (Docker without a VM uses no logins: chatvm/logins.go)
 	}
 	for _, id := range e.chatsOn(machineID) {
 		t, err := e.st.Thread(id)
@@ -236,6 +240,8 @@ func (e *Engine) syncRegistryLogins(machineID string) {
 	if !e.registryCapable(machineID) {
 		return
 	}
+	e.regLogins.syncing.Lock()
+	defer e.regLogins.syncing.Unlock()
 	want := e.registryWant(machineID)
 	if machineID == store.LocalMachine {
 		if !maps.Equal(want, e.vms.RegistryGens()) {

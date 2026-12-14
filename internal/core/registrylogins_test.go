@@ -42,13 +42,7 @@ func lost(e *Engine, machineID string) {
 	c.mu.Unlock()
 }
 
-func gensOf(sets map[string]chatvm.RegistryLoginSet) map[string]int64 {
-	out := map[string]int64{}
-	for p, s := range sets {
-		out[p] = s.Gen
-	}
-	return out
-}
+func strconvQuote(s string) string { b, _ := json.Marshal(s); return string(b) }
 
 // A project's registry logins go to the machines that run its chats with Docker, as the
 // whole set each machine should hold, and only to machines whose agent takes them (its
@@ -194,6 +188,26 @@ func TestRegistryLoginDelivery(t *testing.T) {
 	}
 	e.registryReported(w1.ID, map[string]int64{p.ID: g3})
 
+	// the machine goes over to Docker without a VM (or loses Docker): its cache uses no logins,
+	// so it holds none; with VMs again: back
+	for _, tier := range []string{chatvm.TierCompose, chatvm.TierNone} {
+		e.capabilityChanged(w1.ID, Capability{Docker: &DockerCapability{Tier: tier, RegistryLogins: true}})
+		e.registryReported(w1.ID, map[string]int64{p.ID: g3})
+		if got := registryCommands(t, e, w1.ID); len(got) != 1 || len(got[0]) != 0 {
+			t.Fatalf("tier %s: %+v", tier, got)
+		}
+		e.registryReported(w1.ID, map[string]int64{})
+		if got := registryCommands(t, e, w1.ID); len(got) != 0 {
+			t.Fatalf("tier %s, holding none: %+v", tier, got)
+		}
+		e.capabilityChanged(w1.ID, Capability{Docker: &DockerCapability{Tier: chatvm.TierVM, RegistryLogins: true}})
+		e.registryReported(w1.ID, map[string]int64{})
+		if got := registryCommands(t, e, w1.ID); len(got) != 1 || got[0][p.ID].Gen != g3 {
+			t.Fatalf("VMs again after %s: %+v", tier, got)
+		}
+		e.registryReported(w1.ID, map[string]int64{p.ID: g3})
+	}
+
 	// the chat goes from the machine: so do its project's logins
 	e.mu.Lock()
 	delete(e.rts, th.ID)
@@ -260,6 +274,16 @@ func TestRegistryLoginsLocal(t *testing.T) {
 	if ls := e.RegistryLogins(p.ID); len(ls) != 0 {
 		t.Fatalf("listed: %+v", ls)
 	}
+	// Docker without a VM on this server: its cache uses no logins, and holds none
+	if _, err := e.SetRegistryLogin(p.ID, "ghcr.io", "me", "ghcr-token"); err != nil || len(e.vms.RegistryGens()) != 1 {
+		t.Fatalf("set again: %v, held %v", err, e.vms.RegistryGens())
+	}
+	restore := chatvm.SetProbeForTests(chatvm.Capability{Tier: chatvm.TierCompose})
+	e.capabilityChanged(store.LocalMachine, toCapability(e.vms.Recheck()))
+	eventually(t, "the logins leave with the VMs", func() bool { return len(e.vms.RegistryGens()) == 0 })
+	restore()
+	e.capabilityChanged(store.LocalMachine, toCapability(e.vms.Recheck()))
+	eventually(t, "and are back with them", func() bool { return len(e.vms.RegistryGens()) == 1 })
 }
 
 // A registry login never reaches a chat: not its environment, its start hook, an image
@@ -309,8 +333,30 @@ func TestRegistryLoginsNotInChats(t *testing.T) {
 	if ls := e.RegistryLogins(p.ID); len(ls) != 1 || ls[0].Host != "gcr.io" || ls[0].Username != "_json_key" || ls[0].Password != "" {
 		t.Fatalf("listed: %+v", ls)
 	}
+	// a service account's key file (several lines, its private key's line ends written out):
+	// the file is caught whole, and so are the private key as it is once read, and its lines
+	pem := "-----BEGIN " + "PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj\n-----END " + "PRIVATE KEY-----\n" // (made up, and in pieces: not a key for the secret scan to find)
+	keyFile := "{\n  \"type\": \"service_account\",\n  \"private_key\": " + strconvQuote(pem) + ",\n  \"client_email\": \"puller@proj.iam.gserviceaccount.com\"\n}\n"
+	if _, err := e.SetRegistryLogin(p.ID, "europe-docker.pkg.dev", " _json_key ", keyFile); err != nil {
+		t.Fatal(err)
+	}
+	if ls := e.RegistryLogins(p.ID); len(ls) != 2 || ls[0].Username != "_json_key" {
+		t.Fatalf("listed (the username without its spaces): %+v", ls)
+	}
+	for what, text := range map[string]string{"the key file": keyFile, "the private key": pem, "a line of it": "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"} {
+		if got := e.maskText(p.ID, "it printed "+text+" there"); strings.Contains(got, "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC") {
+			t.Errorf("%s isn't masked: %q", what, got)
+		}
+	}
+	if got := e.secretIn(p.ID, "a skill with\n"+pem); got != store.RegistryLoginPrefix+"europe-docker.pkg.dev" {
+		t.Errorf("the private key in a text: %q", got)
+	}
+	if got := e.maskText(p.ID, "puller@proj.iam.gserviceaccount.com"); got != "puller@proj.iam.gserviceaccount.com" {
+		t.Errorf("the account's address is masked: %q", got)
+	}
 	for _, c := range []struct{ host, user, pass string }{
 		{"not a host!", "u", "p"}, {"gcr.io/path", "u", "p"}, {"gcr.io", "", "p"}, {"gcr.io", "a:b", "p"}, {"gcr.io", "u", ""},
+		{"gcr.io", "a\nb", "p"}, {"gcr.io", "a\x00b", "p"}, {"gcr.io", "a\tb", "p"}, {"gcr.io", strings.Repeat("u", maxRegistryUser+1), "p"}, {"", "u", "p"},
 		{"gcr.io", "u", strings.Repeat("x", maxRegistryPassword+1)},
 	} {
 		if _, err := e.SetRegistryLogin(p.ID, c.host, c.user, c.pass); err == nil {
