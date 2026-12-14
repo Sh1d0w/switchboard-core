@@ -1,7 +1,9 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -57,22 +59,43 @@ func (s *Store) PutRegistryLogin(projectID, host, username, password string) err
 	if err != nil {
 		return err
 	}
-	if err := s.PutSecret(projectID, RegistryLoginPrefix+host, string(b), ScopeRegistry); err != nil {
-		return err
-	}
-	return s.bumpRegistryGen(projectID)
+	return s.changeRegistryLogins(projectID, `INSERT INTO secrets(project_id,name,value,scope) VALUES(?,?,?,?)
+	  ON CONFLICT(project_id,name) DO UPDATE SET value=excluded.value, scope=excluded.scope`,
+		projectID, RegistryLoginPrefix+host, s.seal("secrets.value", string(b)), ScopeRegistry)
 }
 
 // DeleteRegistryLogin removes the project's login for host (none there: nothing) and moves the
 // project's registry generation on.
 func (s *Store) DeleteRegistryLogin(projectID, host string) error {
+	return s.changeRegistryLogins(projectID, `DELETE FROM secrets WHERE project_id=? AND name=? AND scope=?`,
+		projectID, RegistryLoginPrefix+host, ScopeRegistry)
+}
+
+// changeRegistryLogins makes a change to the project's logins and moves its registry
+// generation on, both or neither: a changed set under the generation a machine already holds
+// would never be sent to it.
+func (s *Store) changeRegistryLogins(projectID, change string, args ...any) error {
 	s.mu.Lock()
-	_, err := s.db.Exec(`DELETE FROM secrets WHERE project_id=? AND name=? AND scope=?`, projectID, RegistryLoginPrefix+host, ScopeRegistry)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	return s.bumpRegistryGen(projectID)
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(change, args...); err != nil {
+		return err
+	}
+	var was string
+	if err := tx.QueryRow(`SELECT value FROM settings WHERE key=?`, "registry_gen:"+projectID).Scan(&was); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	gen, _ := strconv.ParseInt(was, 10, 64)
+	gen = max(gen+1, time.Now().UnixNano())
+	if _, err := tx.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+		"registry_gen:"+projectID, strconv.FormatInt(gen, 10)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RegistryLogins is the project's registry logins, by host, with their passwords.
@@ -120,9 +143,4 @@ func (s *Store) RegistryLoginProjects() ([]string, error) {
 func (s *Store) RegistryGen(projectID string) int64 {
 	n, _ := strconv.ParseInt(s.Setting("registry_gen:"+projectID), 10, 64)
 	return n
-}
-
-func (s *Store) bumpRegistryGen(projectID string) error {
-	n := max(s.RegistryGen(projectID)+1, time.Now().UnixNano())
-	return s.SetSetting("registry_gen:"+projectID, strconv.FormatInt(n, 10))
 }

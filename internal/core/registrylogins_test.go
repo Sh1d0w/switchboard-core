@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -370,5 +371,18 @@ func TestRegistryLoginsNotInChats(t *testing.T) {
 	}
 	if _, err := e.SetRegistryLogin("no-such-project", "gcr.io", "u", "p"); err == nil {
 		t.Error("a login for a project that isn't there")
+	}
+	// so many logins per project, and no more; one of them can still be replaced
+	for i := len(e.RegistryLogins(p.ID)); i < maxRegistryLogins; i++ {
+		if _, err := e.SetRegistryLogin(p.ID, fmt.Sprintf("r%d.example", i), "u", "p"); err != nil {
+			t.Fatalf("login %d: %v", i, err)
+		}
+	}
+	gen := e.st.RegistryGen(p.ID)
+	if _, err := e.SetRegistryLogin(p.ID, "one-more.example", "u", "p"); err == nil || e.st.RegistryGen(p.ID) != gen {
+		t.Errorf("a login over the limit: %v (generation moved: %v)", err, e.st.RegistryGen(p.ID) != gen)
+	}
+	if _, err := e.SetRegistryLogin(p.ID, "GCR.io", "u2", "p2"); err != nil || len(e.RegistryLogins(p.ID)) != maxRegistryLogins || e.st.RegistryGen(p.ID) <= gen {
+		t.Errorf("replacing one at the limit: %v, %d logins", err, len(e.RegistryLogins(p.ID)))
 	}
 }
