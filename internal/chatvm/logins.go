@@ -303,11 +303,11 @@ func (mr *mirror) hint(rq *mreq, refused bool) {
 	}
 	mr.hinted[key] = true
 	mr.mu.Unlock()
-	text := "Pulled " + rq.ns + "/" + rq.name + " without the image cache: " + rq.ns + " wants a login. Add a registry login for " + rq.ns +
-		" in Project settings, and this project's pulls from it are cached."
+	text := "The image cache can't fetch " + rq.ns + "/" + rq.name + ": " + rq.ns + " wants a login, so it's pulled from the registry itself. " +
+		"Add a registry login for " + rq.ns + " in Project settings to cache this project's pulls from it."
 	if refused {
-		text = "Pulled " + rq.ns + "/" + rq.name + " without the image cache: the project's registry login for " + rq.ns +
-			" was refused. Check it in Project settings (its account needs pull access)."
+		text = "The image cache can't fetch " + rq.ns + "/" + rq.name + ": the project's registry login for " + rq.ns +
+			" was refused, so it's pulled from the registry itself. Check it in Project settings (its account needs pull access)."
 	}
 	mr.m.cfg.Note(rq.thread, text)
 }
