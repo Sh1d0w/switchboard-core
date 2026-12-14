@@ -241,10 +241,12 @@ func (mr *mirror) fly(w http.ResponseWriter, r *http.Request, rq *mreq) bool {
 }
 
 // flightFor joins rq to a flight of its object that it may read (servable), or begins one
-// (never for a Range: nil). Without a login, an anonymous one. With one, the registry is
-// asked once, by an anonymous HEAD, whether it gives the object without a login: then an
-// anonymous one too (public, whoever asks), else one fetched with the login (that
-// registry's private content).
+// (never for a Range: nil). Without a login, a public one, fetched anonymously. With one,
+// the registry is asked once, by an anonymous HEAD, whether it gives the object without a
+// login: then a public one too (whoever asks may join it), else a private one (that
+// registry's private content). Either is fetched with the login of the reader it's asked
+// through, when that has one (so a registry counts the pull against its account's limits,
+// not the machine's address's); a public one the login is refused for, without it.
 func (mr *mirror) flightFor(ctx context.Context, rq *mreq, ranged bool, hdr http.Header) *flight {
 	pubKey, privKey := rq.ns+"@"+rq.ref, rq.ns+"@"+rq.ref+"+login"
 	md, classified := objMeta{Public: true}, rq.login == nil
@@ -284,7 +286,7 @@ func (mr *mirror) flightFor(ctx context.Context, rq *mreq, ranged bool, hdr http
 }
 
 // public: the registry gives rq's object without a login (an anonymous HEAD answers 200), so
-// a fetch of it is anonymous, and what it brings public. Anything else (a refusal, an error,
+// what a fetch of it brings is public. Anything else (a refusal, an error,
 // a 429 or a 5xx) leaves it to the login: private.
 func (mr *mirror) public(ctx context.Context, rq *mreq, hdr http.Header) bool {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -339,6 +341,7 @@ func (mr *mirror) fetchInto(fl *flight, hdr http.Header) (ok bool, err error) {
 		c      *http.Client
 		failed bool
 		whole  bool
+		anon   bool // (a public object the login was refused for: asked without it)
 	)
 	defer func() {
 		if c != nil {
@@ -360,8 +363,8 @@ func (mr *mirror) fetchInto(fl *flight, hdr http.Header) (ok bool, err error) {
 			}
 			src, c = next, mr.client(next.d)
 		}
-		asked := src // (a private flight's answers are asked with that reader's own project's login)
-		if fl.meta.Public {
+		asked := src // (with that reader's own project's login when it has one: its account's pull limits, not the machine's address's)
+		if anon {
 			asked = src.anonymous()
 		}
 		failed = true // (until this answer brings all of it)
@@ -396,6 +399,12 @@ func (mr *mirror) fetchInto(fl *flight, hdr http.Header) (ok bool, err error) {
 			fl.length, fl.path = n, part.Name()
 			fl.mu.Unlock()
 			fl.start(http.StatusOK)
+		case part == nil && fl.meta.Public && asked.login != nil && denied(resp.StatusCode):
+			// a public object the login can't read (its account has no access to that
+			// repository): asked again without it, as the anonymous HEAD was answered
+			done()
+			anon, try = true, try-1
+			continue
 		case part == nil: // (an error, a 429 or a 5xx among them: never kept, and the registry's word: not asked again)
 			done()
 			fl.start(resp.StatusCode)

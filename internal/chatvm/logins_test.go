@@ -16,7 +16,8 @@ import (
 )
 
 // loginRegistry is a registry with private repositories: team/* only with a token got with
-// the login u:pw (or, basic, the login itself), lib/* with an anonymous token too. It notes
+// the login u:pw (or, basic, the login itself), lib/* with an anonymous token too, ext/*
+// with an anonymous token only (403 to the login's). It notes
 // every request (the host it was for, its method, path and Authorization). A GET of gate's
 // object sends half of it, then the rest once release is closed.
 type loginRegistry struct {
@@ -72,8 +73,12 @@ func newLoginRegistry(t *testing.T, objects map[string]string) *loginRegistry {
 		}
 		name, ref := m[1], m[3]
 		auth := r.Header.Get("Authorization")
+		if strings.HasPrefix(name, "ext/") && strings.HasPrefix(auth, "Bearer login-") { // (public, but not the login's account's)
+			http.Error(w, "denied", 403)
+			return
+		}
 		good := auth == "Bearer login-repository:"+name+":pull" || (basic && auth == basicOf("u", "pw")) ||
-			(strings.HasPrefix(name, "lib/") && auth == "Bearer anon-repository:"+name+":pull")
+			((strings.HasPrefix(name, "lib/") || strings.HasPrefix(name, "ext/")) && auth == "Bearer anon-repository:"+name+":pull")
 		if !good {
 			if basic {
 				w.Header().Set("Www-Authenticate", `Basic realm="reg"`)
@@ -170,11 +175,12 @@ func metaOf(m *Manager, digest string) objMeta {
 // A project with a login for a registry: what the registry gives only with it is fetched
 // with it and kept as that registry's private content (asked once, anonymously, whether
 // anyone may have it); it goes to the chats of projects with a login for that registry, and
-// to no other chat; what the registry gives anyone is public, fetched without the login.
+// to no other chat; what the registry gives anyone is public (fetched with the login all the
+// same, or without it where the login's account can't read it).
 // Tags are resolved with the login, and their manifests aren't asked about.
 func TestMirrorLoginPrivate(t *testing.T) {
-	priv, pub := "private layer", "public layer"
-	lr := newLoginRegistry(t, map[string]string{digestOf(priv): priv, digestOf(pub): pub, "latest": testManifest})
+	priv, pub, ext := "private layer", "public layer", "public layer of another account"
+	lr := newLoginRegistry(t, map[string]string{digestOf(priv): priv, digestOf(pub): pub, digestOf(ext): ext, "latest": testManifest})
 	m, ns, notes := loginMirror(t, lr)
 	m.SetRegistryLogins(map[string]RegistryLoginSet{"p1": withLogin(1, ns)})
 	if g := m.RegistryGens(); len(g) != 1 || g["p1"] != 1 {
@@ -238,7 +244,8 @@ func TestMirrorLoginPrivate(t *testing.T) {
 	m.mu.Lock()
 	m.vms["t2"].tier = TierVM
 	m.mu.Unlock()
-	// public content: fetched without the login, served to anyone
+	// public content: asked about without the login, fetched with it (the account's pull
+	// limits), kept public and served to anyone
 	if code, body := mget(m, "t1", "/v2/lib/base/blobs/"+digestOf(pub)+"?ns="+ns, ""); code != 200 || body != pub {
 		t.Fatalf("public, with a login: %d %q", code, body)
 	}
@@ -246,9 +253,31 @@ func TestMirrorLoginPrivate(t *testing.T) {
 	if md := metaOf(m, digestOf(pub)); !md.Public || len(md.Hosts) != 0 {
 		t.Fatalf("public kept as %+v", md)
 	}
+	var gets int
 	for _, s := range lr.requests(func(s seenReq) bool { return strings.HasSuffix(s.path, "/blobs/"+digestOf(pub)) }) {
-		if strings.Contains(s.auth, "login") {
-			t.Fatalf("public content fetched with the login: %+v", s)
+		switch {
+		case s.method == "HEAD" && strings.Contains(s.auth, "login"):
+			t.Fatalf("asked about with the login: %+v", s)
+		case s.method == "GET" && s.auth != "Bearer login-repository:lib/base:pull":
+			t.Fatalf("public content fetched without the login: %+v", s)
+		case s.method == "GET":
+			gets++
+		}
+	}
+	if gets != 1 {
+		t.Fatalf("%d fetches", gets)
+	}
+	// public content the login's account can't read: fetched without it
+	if code, body := mget(m, "t1", "/v2/ext/tool/blobs/"+digestOf(ext)+"?ns="+ns, ""); code != 200 || body != ext {
+		t.Fatalf("public, refused to the login: %d %q", code, body)
+	}
+	m.mirror.bg.Wait()
+	if md := metaOf(m, digestOf(ext)); !md.Public {
+		t.Fatalf("public kept as %+v", md)
+	}
+	for _, n := range notes() {
+		if strings.Contains(n, "ext/tool") {
+			t.Fatalf("a hint for public content: %q", n)
 		}
 	}
 	m.SetRegistryLogins(map[string]RegistryLoginSet{"p1": withLogin(1, ns)})
@@ -571,5 +600,29 @@ func TestSetRegistryLogins(t *testing.T) {
 	set(map[string]RegistryLoginSet{})
 	if len(m.RegistryGens()) != 0 {
 		t.Fatal("logins left")
+	}
+}
+
+// The hints a chat gets: "add a login" once for its project and the registry, then, once a
+// login is added that the registry refuses, "it was refused", once too.
+func TestMirrorLoginHints(t *testing.T) {
+	lr := newLoginRegistry(t, map[string]string{"latest": testManifest})
+	m, ns, notes := loginMirror(t, lr)
+	for _, name := range []string{"team/a", "team/b"} {
+		if code, _ := mget(m, "t3", "/v2/"+name+"/manifests/latest?ns="+ns, ""); code != 404 {
+			t.Fatalf("%s without a login: %d", name, code)
+		}
+	}
+	if n := notes(); len(n) != 1 || !strings.Contains(n[0], "Add a registry login for "+ns) {
+		t.Fatalf("hints: %q", n)
+	}
+	m.SetRegistryLogins(map[string]RegistryLoginSet{"p2": {Gen: 1, Logins: []RegistryLogin{{Host: ns, Username: "u", Password: "wrong"}}}})
+	for _, name := range []string{"team/c", "team/d"} {
+		if code, _ := mget(m, "t3", "/v2/"+name+"/manifests/latest?ns="+ns, ""); code != 404 {
+			t.Fatalf("%s with a wrong login: %d", name, code)
+		}
+	}
+	if n := notes(); len(n) != 2 || !strings.Contains(n[1], "was refused") {
+		t.Fatalf("hints: %q", n)
 	}
 }

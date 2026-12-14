@@ -296,6 +296,9 @@ func (mr *mirror) hint(rq *mreq, refused bool) {
 		return
 	}
 	key := rq.project + "\x00" + rq.ns
+	if refused { // (once for each: "add a login", then "it was refused" for the one added)
+		key += "\x00refused"
+	}
 	mr.mu.Lock()
 	if mr.hinted[key] || len(mr.hinted) >= maxHints {
 		mr.mu.Unlock()
