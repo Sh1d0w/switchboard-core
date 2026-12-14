@@ -225,8 +225,19 @@ talk to them.
   layers). Project images are built on the machines that run the project's chats, so the
   build secrets go to those machines for each build (written to a private folder for the
   build only, never to the machine's disk for longer, never in the build log).
+- **Registry logins** (a project's logins to image registries, for the image cache) are
+  project secrets of their own scope, **Registry**, that never reach a chat: not the agent,
+  the start hook or the build. They go to the image cache of each machine that runs one of
+  the project's chats with Docker, held in memory only (never on its disk or in a log), and
+  leave when no such chat is left there. The cache sends the username and password only to
+  the token service the registry named at the login's first use on that machine (`https`
+  only; a registry that later names another one gets nothing), or to the registry itself when
+  it asks for them; its tokens go only to the registry's host, never across a redirect to
+  another host or from `https` to `http`. What it fetches with a login is served only to chats
+  of projects with a login for that registry, never in Docker without a VM (whose chats share
+  one cache socket). See [Docker for agents](../how-to/docker-for-agents.md#registry-logins).
 
-<!-- source: internal/store/vault.go; internal/daemon/serve.go; internal/core/env.go:36-45; internal/core/images.go:126-140; internal/core/imageshare.go (shareBase); internal/core/workerbuilds.go (buildRemote); runner/main.ts:231-266 -->
+<!-- source: internal/store/vault.go; internal/store/registry.go; internal/core/registrylogins.go; internal/chatvm/logins.go; internal/daemon/serve.go; internal/core/env.go:36-45; internal/core/images.go:126-140; internal/core/imageshare.go (shareBase); internal/core/workerbuilds.go (buildRemote); runner/main.ts:231-266 -->
 
 **Containers on Docker's bridge can reach the mesh.** SearXNG and image builds run on the
 server's Docker bridge; Docker masquerades them, so they can connect to other devices on the

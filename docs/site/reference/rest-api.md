@@ -164,7 +164,7 @@ curl -s -X POST $SB/api/v1/providers \
 | --- | --- | --- |
 | `GET` | `/api/v1/projects` | List projects |
 | `POST` | `/api/v1/projects` | Create a project (and its main chat) |
-| `GET` | `/api/v1/projects/{id}` | A project and the names of its secrets |
+| `GET` | `/api/v1/projects/{id}` | A project, the names of its secrets and its registry logins' hosts |
 | `PATCH` | `/api/v1/projects/{id}` | Change a project's settings |
 | `DELETE` | `/api/v1/projects/{id}` | Delete a project and everything it made |
 | `POST` | `/api/v1/projects/{id}/build` | Build the project's container image |
@@ -198,7 +198,7 @@ A **project** has these fields:
 
 Both refuse repository URLs that carry credentials (connect GitHub or GitLab instead), invalid or duplicate repository names, unknown models, and repository URLs the [repository policy](#repository-policy) doesn't allow. `PATCH` checks only repositories that are new or whose URL changed, so a project with a flagged repository can still change its other settings.
 
-`GET /api/v1/projects/{id}` answers `{"project": {...}, "secrets": [{"name", "scope"}], "repo_problems": {"<repo name>": "<message>"}, "mcp_hosts": [...], "mcp_reach": [{"host", "name"}]}`. Secret values are never returned. `repo_problems` lists the repositories the repository policy doesn't allow (empty `{}` when all pass); the project's chats won't start until each passes or changes. `mcp_hosts` and `mcp_reach` are the hosts of the [connected tool servers](#connected-tools-mcp-servers) the project's agents get (its own, those it switched on, and those on everywhere it didn't switch off; none for a project with no network), `mcp_reach` with each server's name, for the Network section's line "Also reachable through Switchboard: mcp.atlassian.com (Jira)".
+`GET /api/v1/projects/{id}` answers `{"project": {...}, "secrets": [{"name", "scope"}], "registry_logins": [{"host", "username"}], "repo_problems": {"<repo name>": "<message>"}, "mcp_hosts": [...], "mcp_reach": [{"host", "name"}]}`. Secret values are never returned. `repo_problems` lists the repositories the repository policy doesn't allow (empty `{}` when all pass); the project's chats won't start until each passes or changes. `mcp_hosts` and `mcp_reach` are the hosts of the [connected tool servers](#connected-tools-mcp-servers) the project's agents get (its own, those it switched on, and those on everywhere it didn't switch off; none for a project with no network), `mcp_reach` with each server's name, for the Network section's line "Also reachable through Switchboard: mcp.atlassian.com (Jira)".
 
 ### Repository policy
 
@@ -247,6 +247,28 @@ curl -s -X POST $SB/api/v1/projects -d '{
 ```sh
 curl -s -X PUT $SB/api/v1/projects/<project id>/secrets/NPM_TOKEN \
   -d '{"value": "npm_...", "scope": "build"}'
+```
+
+### Registry logins
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/projects/{id}/registry-logins` | The project's registry logins: `[{"host", "username"}]`, by host |
+| `PUT` | `/api/v1/projects/{id}/registry-logins/{host}` | Set the login for a registry |
+| `DELETE` | `/api/v1/projects/{id}/registry-logins/{host}` | Remove it (`{"ok": true}`; none is no error) |
+
+A project's logins to container registries, for the machines' image cache
+([Docker for agents](../how-to/docker-for-agents.md#registry-logins)). They're project secrets of
+the scope `registry` that never reach a chat, and aren't in `secrets` (the secrets' routes refuse
+them). `PUT` takes `{"username": "...", "password": "..."}` and answers `{"host", "username"}`,
+the host as kept: lower case, without `:443`, Docker Hub's other names as `docker.io`. It's 400
+for a host that isn't a registry's, an empty username (or one with a colon or a line break, or
+over 256 characters), an empty password, one over 64 KiB, or a 65th login. The password is never
+returned. Machines whose agent takes them say so in `capability.docker.registry_logins`.
+
+```sh
+curl -s -X PUT $SB/api/v1/projects/<project id>/registry-logins/ghcr.io \
+  -d '{"username": "my-bot", "password": "<a token with read:packages>"}'
 ```
 
 <!-- source: internal/api/api.go:198-202, internal/api/api.go:939-963, internal/store/store.go:559-563 -->
