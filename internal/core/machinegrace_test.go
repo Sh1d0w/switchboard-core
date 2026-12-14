@@ -171,6 +171,9 @@ func TestMachineDropOutPastGraceThenTakenBack(t *testing.T) {
 		if chatStatus(t, e, child.ID) != "running" {
 			t.Fatalf("status %s", chatStatus(t, e, child.ID))
 		}
+		if rt := e.liveRuntime(child.ID); rt == nil || !rt.busy {
+			t.Fatal("taken back running, but the server does not see the turn as on")
+		}
 	})
 	t.Run("older machine, turn went on", func(t *testing.T) {
 		e, m, _, child, rt := machineGraceSetup(t, "running")
@@ -240,21 +243,43 @@ func TestMachineDropOutPastGraceIdleChatBack(t *testing.T) {
 }
 
 // The machine online and not reporting the chat's container: really gone, as today —
-// stopped, and its coordinator told (the grace is for machines away, not for containers dead).
+// stopped, and its coordinator told (the grace is for machines away, not for containers dead) —
+// including one that comes back within its grace without the container.
 func TestMachineOnlineWithoutContainerIsGone(t *testing.T) {
-	e, m, lead, child, rt := machineGraceSetup(t, "running")
-	machineGrace.setFor(t, 2*time.Minute)
-	e.machinePolled(m.ID, nil) // online, polling, and the chat's container isn't among them
-	if e.machineHold(rt) {
-		t.Fatal("the tick holds a chat whose machine is online and doesn't report it")
-	}
-	e.reconcileOne(context.Background(), child.ID, rt, false, time.Hour)
-	if chatStatus(t, e, child.ID) != "stopped" {
-		t.Fatalf("status %s", chatStatus(t, e, child.ID))
-	}
-	if n := diedNotices(t, e, lead); n != 1 {
-		t.Fatalf("%d notices", n)
-	}
+	t.Run("online, container gone", func(t *testing.T) {
+		e, m, lead, child, rt := machineGraceSetup(t, "running")
+		machineGrace.setFor(t, 2*time.Minute)
+		e.machinePolled(m.ID, nil) // online, polling, and the chat's container isn't among them
+		if e.machineHold(rt) {
+			t.Fatal("the tick holds a chat whose machine is online and doesn't report it")
+		}
+		e.reconcileOne(context.Background(), child.ID, rt, false, time.Hour)
+		if chatStatus(t, e, child.ID) != "stopped" {
+			t.Fatalf("status %s", chatStatus(t, e, child.ID))
+		}
+		if n := diedNotices(t, e, lead); n != 1 {
+			t.Fatalf("%d notices", n)
+		}
+	})
+	t.Run("back within its grace, container gone", func(t *testing.T) {
+		e, m, lead, child, rt := machineGraceSetup(t, "running")
+		machineGrace.setFor(t, 2*time.Minute)
+		offline(t, e, m, time.Minute, "boot-1") // away, within its grace
+		if !e.machineHold(rt) {
+			t.Fatal("the tick does not hold the chat while its machine is away")
+		}
+		e.machinePolled(m.ID, nil) // back and polling, and the chat's container isn't among them
+		if e.machineHold(rt) {
+			t.Fatal("the grace masks a container that is really gone")
+		}
+		e.reconcileOne(context.Background(), child.ID, rt, false, time.Hour)
+		if chatStatus(t, e, child.ID) != "stopped" {
+			t.Fatalf("status %s", chatStatus(t, e, child.ID))
+		}
+		if n := diedNotices(t, e, lead); n != 1 {
+			t.Fatalf("%d notices", n)
+		}
+	})
 }
 
 // The grace runs from the machine's last poll, or from when this control plane first knew

@@ -399,8 +399,9 @@ func (c *machineConn) take() []MachineCommand {
 
 // command sends work to a machine and, unless ctx is nil, waits for its result. A command
 // not picked up in time (by ctx's end, or two minutes without one) is withdrawn, and a
-// machine that goes offline fails its waiters. A command lost on the way heals with the
-// machine's next poll (reconcileMachine).
+// machine that goes offline fails its waiters — one within its grace (machineGrace) is
+// waited for, as its chats are. A command lost on the way heals with the machine's next
+// poll (reconcileMachine).
 func (e *Engine) command(ctx context.Context, machineID, typ string, payload any) error {
 	_, err := e.commandData(ctx, machineID, typ, payload)
 	return err
@@ -493,11 +494,18 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string, busy *[]st
 		if err != nil {
 			continue
 		}
+		status := ""
+		if t.Status == "stopped" {
+			status = e.takeBackStatus(id, busy, boot)
+		}
 		rt.mu.Lock()
 		rt.started = time.Now()
+		if status == "running" {
+			rt.busy, rt.lastWork = true, time.Now() // (the machine vouches the turn is on: the server's view matches the status, until the runner's next word)
+		}
 		rt.mu.Unlock()
-		if t.Status == "stopped" {
-			e.setStatus(t, e.takeBackStatus(id, busy, boot))
+		if status != "" {
+			e.setStatus(t, status)
 		}
 		_ = e.st.SetSetting("fresh:"+id, "")                 // it started there, even if the answer got lost
 		if p, err := e.st.Project(t.ProjectID); err == nil { // its policy may have changed meanwhile
