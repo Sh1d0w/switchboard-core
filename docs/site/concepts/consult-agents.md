@@ -22,8 +22,9 @@ chat), `@` still names the model for an agent it starts
 1. **Your message goes to the chat as usual**, with a note from Switchboard: it asked a consult
    agent, and the chat should hand it over.
 2. **The chat hands it over.** It calls `switchboard_hand_over` with a summary of where things
-   stand: what it was doing, what it tried, where it's stuck, and the files that matter. It then
-   carries on with its own work; it doesn't wait.
+   stand: what it was doing, what it tried, where it's stuck, the files that matter — and, when the
+   user asked for a review or an investigation, its target (the pull request, branch, diff or files)
+   and what to look at. It then carries on with its own work; it doesn't wait.
    - If the chat doesn't hand over within 3 minutes, Switchboard starts the consult on its own
      record of the chat instead, and tells the chat. The same happens when its turn ends without a
      handover, its turn fails, or you stop it.
@@ -48,10 +49,11 @@ chat), `@` still names the model for an agent it starts
 The consult's changes are in the same checkout as the chat's, as soon as it makes them, so the
 chat keeps them and continues from them. The consult **never stages or commits** in the
 workspace. There its `git` lets through only what reads (`status`, `diff`, `log`, `show`,
-`blame`, listing branches and tags, `fsck`, `fetch --dry-run`, `submodule status`, reading a
-setting) and `apply` to the work tree; anything else is refused: staging, committing, stashing,
-resetting, switching branches, rewriting history, pushing, pulling, fetching and changing
-settings. An alias is judged by what it runs, wherever it's defined; a shell alias (`!…`), one
+`blame`, listing branches and tags, `fsck`, `submodule status`, reading a setting), a `fetch` —
+remote-tracking refs (`refs/remotes/*`) only, so a pull request's head branch can be fetched and
+diffed without checking it out — and `apply` to the work tree; anything else is refused: staging,
+committing, stashing, resetting, switching branches, rewriting history, pushing, pulling and
+changing settings. An alias is judged by what it runs, wherever it's defined; a shell alias (`!…`), one
 with quotes in it, or a word that is neither a git command nor an alias is refused. A repository
 outside the workspace (a test's temporary one, a clone in `/tmp`) is the consult's own to init,
 clone, commit and push in, though it can't push into the workspace's repository or its
@@ -70,9 +72,11 @@ starts and would turn off the workspace's guard. A file in the git directory of 
 workspace's repositories or their mirrors (a `.git`, or a `.bare` with worktrees) named from
 elsewhere (`config -f`, `GIT_CONFIG`, `read-tree --index-output`, `--object-dir`, an output
 file there) counts as the workspace. Pushing to the mirror the chat publishes to (`/sb/repos`)
-is refused: it is the chat's to publish to. Behind that, the consult's git refuses
-any change to a branch, tag or other ref of the workspace's repositories, and any push into
-them, even from a program that runs the real git. The chat that asked it
+is refused, and so is fetching into it (cloning from it, fetching from it, reading it: all fine) —
+it is the chat's to publish to. Behind that, the consult's git refuses
+any change to a branch, tag or other ref of the workspace's repositories — a fetch's
+remote-tracking refs excepted (a fetch writes no notes ref either) — and any push into them, even
+from a program that runs the real git. The chat that asked it
 commits the changes with its own work. The consult has no branch of its own: deleting its chat
 leaves the chat's branch alone.
 
