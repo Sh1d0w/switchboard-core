@@ -32,7 +32,9 @@ import (
 // Sweeps (at start, hourly, and when a fetch makes it pass its cap or the disk runs low):
 // parts no fetch is writing, metas without their object and objects without their meta go;
 // objects unused for cacheAge go; then the least recently used, until it is within 90% of
-// its cap, or half its size when the disk has less than lowDisk free.
+// its cap, or half its size when the disk has less than lowDisk free. A low disk halves it
+// at most once an hour: until then the halved size is its cap (or a pull running while the
+// disk is low would empty the store, each object it keeps halving it again).
 
 const (
 	cacheAge     = 30 * 24 * time.Hour // an object unused this long goes
@@ -194,10 +196,15 @@ func (mr *mirror) markVerified(digest string) { // (mr.mu held)
 // kept: an object came in. A store past its cap, or a disk running low, is swept now (on
 // the caller's goroutine: a fetch's own, or one of bgo's).
 func (mr *mirror) kept() {
+	free := mr.free()
+	low := free >= 0 && free < lowDisk
 	mr.mu.Lock()
 	over := mr.size < 0 || mr.size > mr.max
+	if low && mr.lowCap > 0 && mr.now().Sub(mr.lowAt) < sweepEvery { // (halved already: its halved size is the cap)
+		low, over = false, over || mr.size > mr.lowCap
+	}
 	mr.mu.Unlock()
-	if free := mr.free(); over || (free >= 0 && free < lowDisk) {
+	if over || low {
 		mr.sweep()
 	}
 }
@@ -553,8 +560,20 @@ func (mr *mirror) sweepOnce() {
 	if total > limit {
 		target = limit * 9 / 10
 	}
-	if free := mr.free(); free >= 0 && free < lowDisk && (target < 0 || total/2 < target) {
-		target = total / 2
+	if free := mr.free(); free >= 0 && free < lowDisk {
+		mr.mu.Lock()
+		if mr.lowCap <= 0 || now.Sub(mr.lowAt) >= sweepEvery { // (halved at most hourly)
+			mr.lowCap, mr.lowAt = max(total/2, 1), now
+		}
+		half := mr.lowCap
+		mr.mu.Unlock()
+		if total > half && (target < 0 || half < target) {
+			target = half
+		}
+	} else {
+		mr.mu.Lock()
+		mr.lowCap = 0 // (the disk has room again)
+		mr.mu.Unlock()
 	}
 	var removed int64
 	for i, o := range objs {

@@ -88,6 +88,8 @@ type mirror struct {
 	verified  map[string]bool          // objects checked since this start (or kept by it)
 	verifying map[string]chan struct{} // objects being checked: closed when it's known
 	sweeping  bool                     // a sweep runs
+	lowCap    int64                    // a low disk's halved size, kept to until lowAt+sweepEvery (0: none)
+	lowAt     time.Time                // when the disk, running low, last halved the store
 	again     bool                     // and is asked for again when it ends
 }
 

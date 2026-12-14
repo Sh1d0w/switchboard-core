@@ -1068,6 +1068,30 @@ func TestMirrorSweep(t *testing.T) {
 	if exists(objs[2]) || !exists(objs[4]) || m.CacheSize() > 450 {
 		t.Fatalf("low disk: %v %v %d", exists(objs[2]), exists(objs[4]), m.CacheSize())
 	}
+	// still low: what comes in meanwhile is kept within that half, not halved again with each
+	// object (a pull on a low disk would empty the store)
+	newer := putObj(t, mr, fmt.Sprintf("%0100d", 9), now, true)
+	mr.size += 100
+	mr.kept()
+	if !exists(objs[4]) || !exists(newer) || m.CacheSize() != 400 {
+		t.Fatalf("within the half: %v %v %d", exists(objs[4]), exists(newer), m.CacheSize())
+	}
+	newest := putObj(t, mr, fmt.Sprintf("%0100d", 8), now.Add(time.Second), true)
+	mr.size += 100
+	mr.kept() // (past the half: the least recently used goes, down to it)
+	if exists(objs[4]) || !exists(newer) || !exists(newest) || m.CacheSize() != 200 {
+		t.Fatalf("past the half: %v %v %v %d", exists(objs[4]), exists(newer), exists(newest), m.CacheSize())
+	}
+	now = now.Add(sweepEvery) // an hour on, still low: halved again
+	mr.sweep()
+	if exists(newer) || !exists(newest) || m.CacheSize() != 100 {
+		t.Fatalf("an hour on: %v %v %d", exists(newer), exists(newest), m.CacheSize())
+	}
+	mr.free = func() int64 { return 100 << 30 } // room again: the half is forgotten
+	mr.sweep()
+	if mr.lowCap != 0 || !exists(newest) {
+		t.Fatalf("room again: cap %d, %v", mr.lowCap, exists(newest))
+	}
 	delete(mr.flights, "sha256:x")
 }
 
