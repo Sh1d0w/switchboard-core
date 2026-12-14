@@ -262,9 +262,11 @@ A project's logins to container registries, for the machines' image cache
 the scope `registry` that never reach a chat, and aren't in `secrets` (the secrets' routes refuse
 them). `PUT` takes `{"username": "...", "password": "..."}` and answers `{"host", "username"}`,
 the host as kept: lower case, without `:443`, Docker Hub's other names as `docker.io`. It's 400
-for a host that isn't a registry's, an empty username (or one with a colon or a line break, or
-over 256 characters), an empty password, one over 64 KiB, or a 65th login. The password is never
-returned. Machines whose agent takes them say so in `capability.docker.registry_logins`.
+for a host that isn't a registry's, an empty username (or one with a colon, a line break or
+another control character, or over 256 characters), an empty password, one over 64 KiB, or a 65th
+login; 404 for a project that isn't there. The username is kept without the spaces around it. The
+password is never returned. Machines whose agent takes them say so in
+`capability.docker.registry_logins`; only those that run their chats' Docker in VMs are sent any.
 
 ```sh
 curl -s -X PUT $SB/api/v1/projects/<project id>/registry-logins/ghcr.io \
@@ -1190,7 +1192,7 @@ Each machine gets one token when you add it (`POST /api/v1/machines`): `sbm_` pl
 | `GET` | `/machine/v1/binary.sig` | The release's manifest and signature for that binary (the `swbctl.sig` form: `{"manifest": "<base64>", "signature": "<line>"}`), found among the `swbctl.sig`, `swbctl.prev.sig` and `swbctl.old.sig` kept beside the server's binary by the one that matches the running build; `404` when none does (a development build, or the signature wasn't kept). A machine that isn't a development build runs the binary only when it checks out, and the machine installer checks its first download against it |
 | `POST` | `/machine/v1/hello` | Register on connect: report host facts and build |
 | `POST` | `/machine/v1/bye` | The agent is stopping (`{boot}` → `204`): offline at once, until its next `hello` |
-| `POST` | `/machine/v1/poll` | Long poll (`boot`: the agent process, as in `hello`): report running chats (`running`; `busy`: the ones of them whose runner is mid-turn — a newer machine's answer, its absence saying the machine doesn't report its turns' state; `old_runner`: those whose container runs an older runner; `images`: chat id → its container's image label, `switchboard.image`; `registry_logins`: project id → the generation of its registry logins the machine's image cache holds, absent without Docker for agents), receive commands (`start`, which answers the image it started from and whether it built it; `build`: build a project's image ahead or to check a script, `{build_id, project_id, image, base}`, answering `{tag, hash, built, seconds}`; `registry_logins`: `{sets: {<project id>: {gen, logins: [{host, username, password}]}}}`, the whole set the image cache should hold, replacing what it held, kept in memory only; sent when what the poll reports differs) |
+| `POST` | `/machine/v1/poll` | Long poll (`boot`: the agent process, as in `hello`): report running chats (`running`; `busy`: the ones of them whose runner is mid-turn — a newer machine's answer, its absence saying the machine doesn't report its turns' state; `old_runner`: those whose container runs an older runner; `images`: chat id → its container's image label, `switchboard.image`; `registry_logins`: project id → the generation of its registry logins the machine's image cache holds, `null` without Docker for agents), receive commands (`start`, which answers the image it started from and whether it built it; `build`: build a project's image ahead or to check a script, `{build_id, project_id, image, base}`, answering `{tag, hash, built, seconds}`; `registry_logins`: `{sets: {<project id>: {gen, logins: [{host, username, password}]}}}`, the whole set the image cache should hold, replacing what it held, kept in memory only; sent when what the poll reports differs, and only to a machine whose capability says `registry_logins` and tier `vm`) |
 | `POST` | `/machine/v1/results/{id}` | Return a command's result |
 | `POST` | `/machine/v1/start-progress` | A start's progress on the machine, for the apps: `thread_id`, `phase` (`pulling` with `done`/`total` layers, `building`, or `workspace`). Counted only for a start under way on that machine, and not after its container is up; `204` |
 | `GET` | `/machine/v1/base` | The base image to pull (`repo`, `digest`, `id`, `tag`) for the machine's git work and clean-ups; `204` for a machine that builds its own (another kind of CPU than the server); `202` while the control plane builds or pushes it: ask again |

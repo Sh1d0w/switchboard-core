@@ -289,13 +289,15 @@ lists them too.
   reaches a chat: not its environment, its start hook or the image's build. It goes to the
   image cache of each machine that runs one of the project's chats with Docker, held there in
   memory only (never on its disk, never in a log), and leaves when the project's chats leave
-  the machine, Docker is turned off for the project, or the login or the project is removed.
+  the machine, Docker is turned off for the project, the machine goes over to Docker without a
+  VM, or the login or the project is removed.
   A machine that runs an older Switchboard isn't given any (Settings → Machines says to update
   it): its chats pull private images from the registry, as before.
 - **Where its passwords and tokens go.** The username and password go only to the registry's
   token service, the one it named the first time the login was used on that machine (a
   registry that later names another one gets nothing), or, for a registry that asks for the
-  login itself, to the registry. The tokens go only to the registry's own host: a download
+  login itself, to the registry. Only the registry's own host can ask for them: a host it
+  sends a download on to can't. The tokens go only to the registry's own host: a download
   sent elsewhere (a signed URL on a storage service) goes there without them, and never from
   `https` to `http`.
 - **Who gets what it brings.** An image the registry gives only with a login is fetched with
@@ -309,10 +311,11 @@ lists them too.
 - **A pull that needs a login the project doesn't have** goes past the cache to the registry
   itself (the agent's own `docker login` still works there), and the chat gets a line, once
   per project and registry: "add a registry login for gcr.io in Project settings". A login the registry
-  refuses gets "check it in Project settings".
+  refuses gets "check it in Project settings". Each is said again, once, after the project's
+  login for that registry is added, changed or removed.
 - **Docker without a VM** doesn't use logins: its cache socket belongs to the user every chat
-  runs as there, so the cache can't tell which chat asks. Private images come from the
-  registry each time.
+  runs as there, so the cache can't tell which chat asks. Such a machine isn't given any, and
+  private images come from the registry each time.
 
 ## What runs, and stopping it
 

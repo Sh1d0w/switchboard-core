@@ -232,10 +232,11 @@ talk to them.
   leave when no such chat is left there. The cache sends the username and password only to
   the token service the registry named at the login's first use on that machine (`https`
   only; a registry that later names another one gets nothing), or to the registry itself when
-  it asks for them; its tokens go only to the registry's host, never across a redirect to
+  it asks for them, and only when the registry's own host asks (never a host it redirected
+  to); its tokens go only to the registry's host, never across a redirect to
   another host or from `https` to `http`. What it fetches with a login is served only to chats
   of projects with a login for that registry, never in Docker without a VM (whose chats share
-  one cache socket). See [Docker for agents](../how-to/docker-for-agents.md#registry-logins).
+  one cache socket; such a machine is sent no logins). See [Docker for agents](../how-to/docker-for-agents.md#registry-logins).
 
 <!-- source: internal/store/vault.go; internal/store/registry.go; internal/core/registrylogins.go; internal/chatvm/logins.go; internal/daemon/serve.go; internal/core/env.go:36-45; internal/core/images.go:126-140; internal/core/imageshare.go (shareBase); internal/core/workerbuilds.go (buildRemote); runner/main.ts:231-266 -->
 
