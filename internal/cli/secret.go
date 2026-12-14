@@ -96,8 +96,8 @@ func secretArg(flagName, flagValue string, fromStdin bool, prompt string) (value
 			fmt.Fprintln(secretOut)
 		}
 		return strings.TrimSpace(v), true, err
-	case fromStdin && flagName == "--value":
-		v, err := readAll(secretIn) // (a project secret may have several lines)
+	case fromStdin && (flagName == "--value" || flagName == "--password"):
+		v, err := readAll(secretIn) // (a project secret, or a registry's key file, may have several lines)
 		return v, true, err
 	case fromStdin:
 		v, err := readLine(secretIn)

@@ -56,6 +56,7 @@ type Engine struct {
 	screenViewers                    sync.Map
 	screens                          screenWaits
 	res                              resBook
+	regLogins                        registryBook // what the machines hold of the projects' registry logins (registrylogins.go)
 	prepFails                        sync.Map
 	reconcileMu                      sync.Mutex // one reconcileRuns pass at a time (automations.go)
 	// repoFlagged: repositories a chat's start refused for what their host resolved to
@@ -429,6 +430,9 @@ func (e *Engine) secretValues(projectID string) []string {
 	secs, _ := e.st.Secrets(projectID)
 	var vals []string
 	for _, x := range secs {
+		if x.Scope == store.ScopeRegistry { // (a registry login: its password, not the envelope it's kept in)
+			x.Value = store.RegistrySecretPassword(x.Value)
+		}
 		vals = append(vals, secretForms(x.Value)...)
 	}
 	// longest first: a value that contains another is masked whole

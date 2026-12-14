@@ -307,7 +307,8 @@ func tidyShared(in []SharedItem, m *store.Machine) []SharedItem {
 func ToCapability(c chatvm.Capability) Capability { return toCapability(c) }
 
 func toCapability(c chatvm.Capability) Capability {
-	return Capability{Docker: &DockerCapability{Tier: c.Tier, Reason: c.Reason, Fix: c.Fix, Docs: c.Docs, Command: c.Command, Offer: c.Offer}}
+	return Capability{Docker: &DockerCapability{Tier: c.Tier, Reason: c.Reason, Fix: c.Fix, Docs: c.Docs, Command: c.Command, Offer: c.Offer,
+		RegistryLogins: true}} // (this build's image cache takes them: registrylogins.go)
 }
 
 // vmResource is a VM's status as a resource of the chat on machineID.
@@ -553,7 +554,7 @@ func (e *Engine) capabilityOf(machineID string) Capability {
 func (e *Engine) dockerCapabilityOf(machineID string) Capability {
 	if machineID == store.LocalMachine {
 		if e.vms == nil {
-			return Capability{Docker: &DockerCapability{Tier: chatvm.TierNone, Reason: "Docker for agents couldn't start on this server"}}
+			return Capability{Docker: &DockerCapability{Tier: chatvm.TierNone, Reason: "Docker for agents couldn't start on this server", RegistryLogins: true}}
 		}
 		return toCapability(e.vms.Capability())
 	}
@@ -1584,6 +1585,7 @@ func (e *Engine) DockerSwitched(p *store.Project) {
 	if !dockerOn(p) {
 		e.goBG(func() { e.dockerOff(p) })
 	}
+	e.goBG(e.syncAllRegistryLogins) // (the project's registry logins go where its chats have Docker, and only there)
 }
 
 func (e *Engine) dockerOff(p *store.Project) {

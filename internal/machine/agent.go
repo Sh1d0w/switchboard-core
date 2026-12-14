@@ -303,7 +303,8 @@ func (a *Agent) session(ctx context.Context) error {
 		pctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 		_, _, err = a.post(pctx, "/machine/v1/poll", map[string]any{"running": reported, "acked": acked,
 			"old_runner": oldRunner, "images": images, "boot": a.boot, "busy": a.busyChats(reported),
-			"docker": core.ReadDockerHost()}, &cmds) // (its Docker, as last read: Settings → Machines shows it)
+			"docker":          core.ReadDockerHost(),    // (its Docker, as last read: Settings → Machines shows it)
+			"registry_logins": a.registryGens()}, &cmds) // (the generations its image cache holds: registry.go)
 		cancel()
 		if err != nil {
 			return err
@@ -397,6 +398,8 @@ func (a *Agent) enqueue(ctx context.Context, c core.MachineCommand) {
 		if p.ThreadID == "" {
 			key = "resource"
 		}
+	case "registry_logins": // one queue: each is the whole set, taken in the order sent
+		key = "registry"
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -855,6 +858,8 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 			data, err = a.device(ctx, c.Payload)
 		case "screen": // a viewer waits for a device's screen (devices.go)
 			err = a.screen(c.Payload)
+		case "registry_logins": // the projects' registry logins for the image cache, in memory only (registry.go)
+			err = a.registryLogins(c.Payload)
 		default:
 			err = fmt.Errorf("unknown command %q", c.Type)
 		}

@@ -144,6 +144,9 @@ type DockerCapability struct {
 	// Offer "compose": tier none for want of KVM, but the machine can run Docker without a VM
 	// (the compose tier) once its owner turns it on (the machine's docker_no_vm).
 	Offer string `json:"offer,omitempty"`
+	// RegistryLogins: its image cache takes the projects' registry logins (registrylogins.go).
+	// false: it runs an older Switchboard, and is never sent any ("update this machine").
+	RegistryLogins bool `json:"registry_logins"`
 }
 
 // ResourceReport is a machine's whole report: its resources, shared items and capability.
