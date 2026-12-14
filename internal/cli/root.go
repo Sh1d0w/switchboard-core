@@ -138,6 +138,14 @@ swbctl project list | show <id>
 swbctl project secret <id> <NAME> [--value-stdin] [--scope chat|start|build]
                                                        the value: asked for without echo on a terminal,
                                                        or all of stdin with --value-stdin
+swbctl project registry-login <id> <host> --username U [--password-stdin]
+                                                       the project's login for a registry (gcr.io, ghcr.io,
+                                                       docker.io…): the image cache pulls its private images
+                                                       with it, for this project's chats. Use a pull-only
+                                                       token or account. The password: asked for without echo
+                                                       on a terminal, or all of stdin with --password-stdin
+                                                       (a key file: --username _json_key)
+swbctl project registry-login <id> [rm <host>]       list the project's registry logins, or remove one
 swbctl project build <id> [--force]
 swbctl project cache-clear <id>                     empty the project's shared package caches on this server (Go, npm, pip…)
 swbctl project rm <id>                              delete a project with everything in it

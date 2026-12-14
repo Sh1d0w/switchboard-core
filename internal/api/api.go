@@ -410,7 +410,37 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	h("DELETE /api/v1/projects/{id}/cache", func(w http.ResponseWriter, r *http.Request) error {
 		return ok(w, a.e.ClearProjectCache(r.PathValue("id")))
 	})
+	// the project's registry logins (the image cache's, core/registrylogins.go): host and
+	// username, never the password
+	h("GET /api/v1/projects/{id}/registry-logins", func(w http.ResponseWriter, r *http.Request) error {
+		if _, err := a.st.Project(r.PathValue("id")); err != nil {
+			return err
+		}
+		writeJSON(w, 200, a.e.RegistryLogins(r.PathValue("id")))
+		return nil
+	})
+	h("PUT /api/v1/projects/{id}/registry-logins/{host}", func(w http.ResponseWriter, r *http.Request) error {
+		var req struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		host, err := a.e.SetRegistryLogin(r.PathValue("id"), r.PathValue("host"), req.Username, req.Password)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, store.RegistryLogin{Host: host, Username: strings.TrimSpace(req.Username)}) // (as kept)
+		return nil
+	})
+	h("DELETE /api/v1/projects/{id}/registry-logins/{host}", func(w http.ResponseWriter, r *http.Request) error {
+		return ok(w, a.e.RemoveRegistryLogin(r.PathValue("id"), r.PathValue("host")))
+	})
 	h("DELETE /api/v1/projects/{id}/secrets/{name}", func(w http.ResponseWriter, r *http.Request) error {
+		if strings.HasPrefix(r.PathValue("name"), store.RegistryLoginPrefix) {
+			return fmt.Errorf("that's a registry login: remove it with DELETE /api/v1/projects/{id}/registry-logins/{host}")
+		}
 		defer a.e.InvalidateSecrets(r.PathValue("id"))
 		before := a.e.ImageKey(r.PathValue("id"))
 		if err := a.st.DeleteSecret(r.PathValue("id"), r.PathValue("name")); err != nil {
@@ -1517,7 +1547,14 @@ func (a *API) getProject(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	secs, _ := a.st.Secrets(p.ID)
+	all, _ := a.st.Secrets(p.ID)
+	secs := []store.Secret{}
+	for _, x := range all { // (registry logins have their own list: registry_logins)
+		if x.Scope != store.ScopeRegistry {
+			secs = append(secs, x)
+		}
+	}
+	// registry_logins: its registry logins for the image cache (host and username)
 	// repo_problems: the repositories the repository policy doesn't allow (name → message);
 	// the project's chats won't start until they're allowed or changed
 	// mcp_hosts / mcp_reach: what its chats reach through Switchboard's connected tools (the
@@ -1527,8 +1564,8 @@ func (a *API) getProject(w http.ResponseWriter, r *http.Request) error {
 	for _, x := range reach {
 		hosts = append(hosts, x.Host)
 	}
-	writeJSON(w, 200, map[string]any{"project": p, "secrets": nonNil(secs), "repo_problems": a.e.RepoProblems(r.Context(), p),
-		"mcp_hosts": hosts, "mcp_reach": reach})
+	writeJSON(w, 200, map[string]any{"project": p, "secrets": secs, "registry_logins": a.e.RegistryLogins(p.ID),
+		"repo_problems": a.e.RepoProblems(r.Context(), p), "mcp_hosts": hosts, "mcp_reach": reach})
 	return nil
 }
 

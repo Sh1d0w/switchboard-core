@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,10 +27,12 @@ import (
 // per machine by its digest, checked as it arrives (cachestore.go), and shared by every chat
 // of the machine; a chat gets only what its policy lets it fetch.
 //
-// Only what a registry gives without a login is kept: Docker gives a registry's login only
-// to that registry, never to its mirror (measured on Docker 29: the mirror's token request
-// came without it), so it pulls private images from the registry itself; a request that
-// carries a login anyway (one for the mirror's own address) is sent there too.
+// Docker gives a registry's login only to that registry, never to its mirror (measured on
+// Docker 29: the mirror's token request came without it), and a request that carries a login
+// anyway (one for the mirror's own address) is sent to the registry itself. The cache uses
+// the project's own registry logins instead (logins.go): what it fetches with one is kept as
+// that registry's private content, served again only to chats of projects that hold a login
+// for the registry it was asked from; what any registry gives without a login is public.
 //
 // A request for a registry the chat's network policy refuses is refused, cached or not.
 // Tags are always asked of the registry (they move); what they point at is served from the
@@ -74,23 +77,28 @@ type mirror struct {
 
 	sweepMu sync.Mutex // held by a sweep's walk, and by start while it moves the old layout in
 
+	tokenSrc tokenSource // how tokens are got (logins.go)
+
 	mu        sync.Mutex
 	max       int64
-	tokens    map[string]tokenEntry    // "<registry>/<name>": an anonymous pull token
-	size      int64                    // bytes of objects (-1: not counted yet)
-	fresh     map[string]bool          // (while a sweep walks) the objects that came or went meanwhile, by path
-	parts     int64                    // bytes reserved by the fetches in flight (their part files)
-	flights   map[string]*flight       // by registry and digest ("<registry>@<digest>")
-	flying    int                      // fetches that hold one of the maxFlights places
-	flyingBy  map[string]int           // and how many of them each chat began
-	slotFree  chan struct{}            // closed when a place is given back, then made again
-	gen       int64                    // RemoveCache's: a fetch begun before it isn't kept
-	verified  map[string]bool          // objects checked since this start (or kept by it)
-	verifying map[string]chan struct{} // objects being checked: closed when it's known
-	sweeping  bool                     // a sweep runs
-	again     bool                     // and is asked for again when it ends
-	lowCap    int64                    // a low disk's halved size, kept to until lowAt+sweepEvery (0: none)
-	lowAt     time.Time                // when the disk, running low, last halved the store
+	tokens    map[string]tokenEntry     // "<registry>/<name>": an anonymous pull token
+	ltokens   map[string]tokenEntry     // "<project>\x00<registry>/<name>": one got with the project's login (never shared)
+	logins    map[string]*projectLogins // by project: its registry logins (in memory only)
+	hinted    map[string]bool           // "<project>\x00<registry>": told of a pull that went past the cache
+	size      int64                     // bytes of objects (-1: not counted yet)
+	fresh     map[string]bool           // (while a sweep walks) the objects that came or went meanwhile, by path
+	parts     int64                     // bytes reserved by the fetches in flight (their part files)
+	flights   map[string]*flight        // by registry and digest ("<registry>@<digest>"; "+login" after a private one)
+	flying    int                       // fetches that hold one of the maxFlights places
+	flyingBy  map[string]int            // and how many of them each chat began
+	slotFree  chan struct{}             // closed when a place is given back, then made again
+	gen       int64                     // RemoveCache's: a fetch begun before it isn't kept
+	verified  map[string]bool           // objects checked since this start (or kept by it)
+	verifying map[string]chan struct{}  // objects being checked: closed when it's known
+	sweeping  bool                      // a sweep runs
+	again     bool                      // and is asked for again when it ends
+	lowCap    int64                     // a low disk's halved size, kept to until lowAt+sweepEvery (0: none)
+	lowAt     time.Time                 // when the disk, running low, last halved the store
 }
 
 // bgo runs f on its own, counted in bg.
@@ -105,10 +113,12 @@ func (mr *mirror) bgo(f func()) {
 type tokenEntry struct {
 	token string
 	until time.Time
+	owner *login // the login it was got with (nil: none): it is used with that very login only
 }
 
 func newMirror(m *Manager) *mirror {
 	mr := &mirror{m: m, dir: filepath.Join(m.cfg.Dir, "cache"), max: readCacheMax(m.cfg.Dir), tokens: map[string]tokenEntry{}, size: -1,
+		ltokens: map[string]tokenEntry{}, logins: map[string]*projectLogins{}, hinted: map[string]bool{}, tokenSrc: challengeTokensDefault,
 		flights: map[string]*flight{}, verified: map[string]bool{}, verifying: map[string]chan struct{}{},
 		flyingBy: map[string]int{}, slotFree: make(chan struct{}), now: time.Now, maxWait: time.Minute}
 	mr.ctx, mr.stop = context.WithCancel(context.Background())
@@ -162,6 +172,15 @@ type mreq struct {
 	ns, host        string // the registry (normNS's) and where its API is
 	name, kind, ref string
 	d               UpstreamDialer // the chat's way out
+	login           *login         // the project's login for the registry (nil: none)
+	noLogins        bool           // a chat of Docker without a VM: logins aren't used for it
+}
+
+// anonymous is rq without its login.
+func (rq *mreq) anonymous() *mreq {
+	a := *rq
+	a.login = nil
+	return &a
 }
 
 func (mr *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -185,12 +204,15 @@ func (mr *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if mr.m.cfg.Egress != nil {
 		rq.d, _ = mr.m.cfg.Egress(t).(UpstreamDialer)
 	}
-	project, known := mr.m.chatProject(t)
+	project, tier, known := mr.m.chatOf(t)
 	if rq.d == nil || !known {
 		http.Error(w, "no network for this chat", http.StatusForbidden)
 		return
 	}
 	rq.project = project
+	if rq.noLogins = tier == TierCompose; !rq.noLogins { // (the compose tier's socket is the chats' shared user's: logins.go)
+		rq.login = mr.loginFor(project, ns)
+	}
 	if err := rq.d.Allowed(strings.Split(rq.host, ":")[0]); err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
@@ -222,29 +244,37 @@ func methodOther(r *http.Request) bool {
 	return r.Method != http.MethodGet && r.Method != http.MethodHead
 }
 
-// servable: a kept object may go to the chat that asks. Content fetched without a login
-// (public) goes to any chat whose policy allows the registry it named (checked before).
-// Content fetched only with a login (none yet: the cache has no logins) would go only to a
-// chat whose project holds a login for that registry, rq.ns among the object's hosts.
+// servable: a kept object may go to the chat that asks (and a fetch in flight to a chat that
+// joins it). Content fetched without a login (public) goes to any chat whose policy allows
+// the registry it named (checked before). Content fetched only with a login goes only to a
+// chat whose project holds a login for the registry it asks (rq.login), that registry among
+// the ones the object was fetched from with a login (its hosts).
 func servable(md objMeta, rq *mreq) bool {
-	_ = rq
-	return md.Public
+	return md.Public || (rq.login != nil && slices.Contains(md.Hosts, rq.ns))
 }
 
 // client is a chat's way to the registry: under its policy, no proxy (the dialer is it).
 // Answers come as they are (no gzip asked for behind the caller's back: an answer unpacked
-// on the way has no length, and one without a length isn't kept).
+// on the way has no length, and one without a length isn't kept). Redirects: checkRedirect.
 func (mr *mirror) client(d UpstreamDialer) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{DialContext: d.DialUpstream, ForceAttemptHTTP2: true, ResponseHeaderTimeout: time.Minute, DisableCompression: true,
-			TLSHandshakeTimeout: 15 * time.Second, IdleConnTimeout: 30 * time.Second, TLSClientConfig: mr.tls},
+			TLSHandshakeTimeout: 15 * time.Second, IdleConnTimeout: 30 * time.Second,
+			TLSClientConfig: mr.tls.Clone()}, // (each transport its own: a transport writes to its config at first use; nil stays nil)
+		CheckRedirect: checkRedirect,
 	}
 }
 
-// upstream asks the registry for rq's ref without a login (an anonymous token where it wants one).
+// upstream asks the registry for rq's ref: with rq's login when it has one (a token got with
+// it, kept for its project alone), else without (an anonymous token where it wants one).
 func (mr *mirror) upstream(ctx context.Context, c *http.Client, method string, rq *mreq, hdr http.Header) (*http.Response, error) {
 	u := (&url.URL{Scheme: "https", Host: rq.host, Path: "/v2/" + rq.name + "/" + rq.kind + "/" + rq.ref}).String()
-	key := rq.ns + "/" + rq.name
+	lg := rq.login
+	tokens, key := &mr.tokens, rq.ns+"/"+rq.name
+	if lg != nil {
+		tokens, key = &mr.ltokens, loginTokenKey(lg.project, rq.ns, rq.name)
+		ctx = context.WithValue(ctx, ctxRedirect{}, redirectLogin)
+	}
 	do := func(auth string) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, method, u, nil)
 		if err != nil {
@@ -260,16 +290,21 @@ func (mr *mirror) upstream(ctx context.Context, c *http.Client, method string, r
 		}
 		return c.Do(req)
 	}
-	resp, err := do(mr.token(key))
+	resp, err := do(mr.token(tokens, key, lg))
 	if err == nil && resp.StatusCode == http.StatusUnauthorized {
-		challenge := resp.Header.Get("Www-Authenticate")
-		resp.Body.Close()
-		if tok, ttl := mr.anonymousToken(ctx, c, challenge, rq.name); tok != "" {
-			mr.remember(key, "Bearer "+tok, ttl)
-			resp, err = do("Bearer " + tok)
-		} else {
-			resp, err = do("")
+		if lg != nil && (resp.Request == nil || !sameHost(resp.Request.URL, &url.URL{Scheme: "https", Host: rq.host})) {
+			// a challenge from where the registry sent the request on (a blob's storage,
+			// say), not the registry's own: a login answers its registry's challenges only
+			return resp, nil
 		}
+		challenge := resp.Header.Get("Www-Authenticate")
+		auth, ttl := mr.tokenSrc.authorize(ctx, c, challenge, rq, lg)
+		if auth == "" {
+			return resp, nil // (the registry's word: no way in)
+		}
+		resp.Body.Close()
+		mr.remember(tokens, key, auth, ttl, lg)
+		resp, err = do(auth)
 	}
 	return resp, err
 }
@@ -293,7 +328,22 @@ var answerHeaders = []string{"Content-Type", "Content-Length", "Docker-Content-D
 func (mr *mirror) pass(w http.ResponseWriter, r *http.Request, rq *mreq) {
 	c := mr.client(rq.d)
 	defer c.CloseIdleConnections()
-	resp, err := mr.upstream(r.Context(), c, r.Method, rq, clientHeaders(r, "Accept", "Range"))
+	hdr := clientHeaders(r, "Accept", "Range")
+	resp, err := mr.upstream(r.Context(), c, r.Method, rq, hdr)
+	md := objMeta{Public: true} // (what an answer without a login is; with one: the registry's private content)
+	if rq.login != nil {
+		md = objMeta{Hosts: []string{rq.ns}}
+		if err == nil && denied(resp.StatusCode) { // (a login that can't: what anyone may have, without it)
+			resp.Body.Close()
+			resp, err = mr.upstream(r.Context(), c, r.Method, rq.anonymous(), hdr)
+			md = objMeta{Public: true}
+			if err == nil && denied(resp.StatusCode) {
+				mr.hint(rq, true)
+			}
+		}
+	} else if err == nil && denied(resp.StatusCode) {
+		mr.hint(rq, false)
+	}
 	// Anything but an answer sends Docker to the registry itself (a 404 always does): a login
 	// that's for the registry, its own error messages, its own retries. (A 429 or a 5xx is
 	// never kept, nor taken for anything.)
@@ -324,7 +374,7 @@ func (mr *mirror) pass(w http.ResponseWriter, r *http.Request, rq *mreq) {
 			_, _ = io.Copy(w, resp.Body)
 			return
 		}
-		mr.keepBytes(body, resp.Header.Get("Docker-Content-Digest"))
+		mr.keepBytes(body, resp.Header.Get("Docker-Content-Digest"), md) // (by tag: never asked again without the login to say whether it's public)
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(body)
@@ -335,8 +385,8 @@ func (mr *mirror) pass(w http.ResponseWriter, r *http.Request, rq *mreq) {
 }
 
 // keepBytes keeps a tag's manifest by what it is (its digest, which the registry's own
-// header must match when it gives one).
-func (mr *mirror) keepBytes(body []byte, claimed string) {
+// header must match when it gives one), as md says it was fetched.
+func (mr *mirror) keepBytes(body []byte, claimed string, md objMeta) {
 	sum := sha256.Sum256(body)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
 	if claimed != "" && claimed != digest {
@@ -360,7 +410,7 @@ func (mr *mirror) keepBytes(body []byte, claimed string) {
 	if cerr := part.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil && mr.commit(part.Name(), digest, objMeta{Public: true}, int64(len(body)), gen, nil) == nil {
+	if err == nil && mr.commit(part.Name(), digest, md, int64(len(body)), gen, nil) == nil {
 		mr.bgo(mr.kept)
 	}
 }
@@ -400,38 +450,48 @@ func manifestType(body []byte) string {
 	return ""
 }
 
-func (mr *mirror) token(key string) string {
+// token is the token kept under key for a request with the login lg (nil: without one): one
+// got with that very login, never with the one the project held before.
+func (mr *mirror) token(tokens *map[string]tokenEntry, key string, lg *login) string {
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
-	if e, ok := mr.tokens[key]; ok && mr.now().Before(e.until) {
+	if e, ok := (*tokens)[key]; ok && e.owner == lg && mr.now().Before(e.until) {
 		return e.token
 	}
 	return ""
 }
 
-// remember keeps an anonymous token for ttl, within maxTokens: a guest names the
-// registries and repositories, and their answers are as long as they like.
-func (mr *mirror) remember(key, token string, ttl time.Duration) {
+// remember keeps a token (an Authorization value) for ttl in tokens (the anonymous ones, or
+// those got with logins), within maxTokens: a guest names the registries and repositories,
+// and their answers are as long as they like. One got with a login (lg) that isn't its
+// project's any more (changed or removed while the token was asked for) isn't kept.
+func (mr *mirror) remember(tokens *map[string]tokenEntry, key, token string, ttl time.Duration, lg *login) {
 	if len(token) > maxTokenLen || len(key) > 600 || ttl <= 0 {
 		return
 	}
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
+	if lg != nil {
+		if pl := mr.logins[lg.project]; pl == nil || pl.hosts[lg.ns] != lg {
+			return
+		}
+	}
+	m := *tokens
 	now := mr.now()
-	if len(mr.tokens) >= maxTokens {
-		for k, e := range mr.tokens {
+	if len(m) >= maxTokens {
+		for k, e := range m {
 			if !now.Before(e.until) {
-				delete(mr.tokens, k)
+				delete(m, k)
 			}
 		}
 	}
-	for k := range mr.tokens { // (still full: any of them goes; one is asked for again)
-		if len(mr.tokens) < maxTokens {
+	for k := range m { // (still full: any of them goes; one is asked for again)
+		if len(m) < maxTokens {
 			break
 		}
-		delete(mr.tokens, k)
+		delete(m, k)
 	}
-	mr.tokens[key] = tokenEntry{token, now.Add(ttl)}
+	m[key] = tokenEntry{token, now.Add(ttl), lg}
 }
 
 // tokenTTL is how long a token is used: what its answer's expires_in says (60 seconds
@@ -446,64 +506,18 @@ func tokenTTL(expiresIn int64) time.Duration {
 
 var challengeRe = regexp.MustCompile(`(\w+)="([^"]*)"`)
 
-// anonymousToken follows a registry's Bearer challenge without a login: the token, and how
-// long to use it.
-func (mr *mirror) anonymousToken(ctx context.Context, c *http.Client, challenge, name string) (string, time.Duration) {
-	if !strings.HasPrefix(strings.ToLower(challenge), "bearer ") {
-		return "", 0
-	}
-	params := map[string]string{}
-	for _, m := range challengeRe.FindAllStringSubmatch(challenge, -1) {
-		params[strings.ToLower(m[1])] = m[2]
-	}
-	realm, err := url.Parse(params["realm"])
-	if err != nil || realm.Scheme != "https" || realm.Host == "" {
-		return "", 0
-	}
-	q := realm.Query()
-	if s := params["service"]; s != "" {
-		q.Set("service", s)
-	}
-	q.Set("scope", "repository:"+name+":pull")
-	realm.RawQuery = q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
-	if err != nil {
-		return "", 0
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return "", 0
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", 0
-	}
-	var out struct {
-		Token       string `json:"token"`
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int64  `json:"expires_in"`
-	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out) != nil {
-		return "", 0
-	}
-	if out.Token == "" {
-		out.Token = out.AccessToken
-	}
-	return out.Token, tokenTTL(out.ExpiresIn)
-}
-
 // ---------- the manager's side ----------
 
-// chatProject is a chat's project, from this machine's own record of its VM (never from a
-// request); ok is false for a chat that has none here.
-func (m *Manager) chatProject(t string) (string, bool) {
+// chatOf is a chat's project and tier, from this machine's own record of its VM (never from
+// a request); ok is false for a chat that has none here.
+func (m *Manager) chatOf(t string) (project, tier string, ok bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	v := m.vms[t]
 	if v == nil {
-		return "", false
+		return "", "", false
 	}
-	return v.project, true
+	return v.project, v.tier, true
 }
 
 // CacheSize is the registry cache's size on this machine.

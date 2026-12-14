@@ -115,6 +115,7 @@ func (e *Engine) MachineAPI() http.Handler {
 		req.Info.Docker = tidyDockerHost(req.Info.Docker)
 		e.dockerSeen.Delete(m.ID) // (what it said now is newer)
 		_ = e.st.MachineSeen(m.ID, req.Info)
+		e.registryHello(m.ID) // (a new agent process holds no registry logins: its polls say what it holds)
 		if e.conn(m.ID).hello(clip(req.Boot, 64)) {
 			// back from a stop or restart it said. A quick one never read as gone quiet
 			// (machinePolled), so what waits for a machine coming online is started here
@@ -202,6 +203,9 @@ func (e *Engine) MachineAPI() http.Handler {
 			Boot    string            `json:"boot"`       // the agent process polling (hello's)
 			Busy    *[]string         `json:"busy"`       // its running chats mid-turn (newer agents; absent: it doesn't say)
 			Docker  *DockerHost       `json:"docker"`     // its Docker as last read (newer agents)
+			// RegistryLogins: the generation of each project's registry logins its image cache
+			// holds (newer agents; absent: one that doesn't take them)
+			RegistryLogins map[string]int64 `json:"registry_logins"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			http.Error(w, "bad poll", http.StatusBadRequest)
@@ -219,6 +223,10 @@ func (e *Engine) MachineAPI() http.Handler {
 		}
 		c.ack(req.Acked)
 		e.reconcileMachine(m, req.Running, req.Busy, clip(req.Boot, 64))
+		if len(req.RegistryLogins) > 10000 {
+			req.RegistryLogins = map[string]int64{} // (nonsense: taken for none held, so the set is sent again)
+		}
+		e.registryReported(m.ID, req.RegistryLogins) // (after reconcile: the chats it carries on with count)
 		deadline := time.NewTimer(pollWait)
 		defer deadline.Stop()
 		for {

@@ -18,8 +18,11 @@ import (
 )
 
 // A flight is one fetch of an object into the cache, shared by every chat that asks the same
-// registry for it meanwhile (single-flight, by registry and digest: a registry answers only
-// for those who ask it). It runs on its own (the chat that started it may go: the fetch goes
+// registry for it meanwhile and may read what it brings (single-flight, by registry and
+// digest: a registry answers only for those who ask it). An anonymous flight's object is
+// public, and any chat joins it; one fetched with logins (the registry doesn't give it
+// without one) is private, and only chats of projects with a login for that registry join it
+// (servable, before they read a byte). It runs on its own (the chat that started it may go: the fetch goes
 // on, through the way out of a chat that still waits for it, under that chat's own policy),
 // holds one of the machine's maxFlights places, and picks up from where it stopped when the
 // registry's answer breaks off (Range). Its readers read its part file as it grows; the last
@@ -40,8 +43,10 @@ const (
 
 type flight struct {
 	key, digest string
-	thread      string // the chat that began it: its place among the machine's fetches is that chat's
-	gen         int64  // RemoveCache's, when it began
+	thread      string  // the chat that began it: its place among the machine's fetches is that chat's
+	gen         int64   // RemoveCache's, when it began
+	meta        objMeta // what it brings is: public (fetched without a login), or that registry's private content
+	headed      bool    // a public one the registry said it gives without a login (public): it may be fetched with a reader's login
 	ctx         context.Context
 	cancel      context.CancelFunc
 	started     chan struct{} // closed once status is known
@@ -206,28 +211,9 @@ func (mr *mirror) fly(w http.ResponseWriter, r *http.Request, rq *mreq) bool {
 	if r.Header.Get("Range") != "" && !ranged {
 		return false // (several ranges: the registry's to answer)
 	}
-	if !servable(objMeta{Public: true}, rq) { // (what a flight fetches is public: fetched without a login)
-		return false
-	}
-	key := rq.ns + "@" + rq.ref
-	mr.mu.Lock()
-	fl := mr.flights[key]
+	fl := mr.flightFor(r.Context(), rq, ranged, clientHeaders(r, "Accept"))
 	if fl == nil {
-		if ranged || mr.ctx.Err() != nil {
-			mr.mu.Unlock()
-			return false
-		}
-		ctx, cancel := context.WithTimeout(mr.ctx, flightMaxAge)
-		fl = &flight{key: key, digest: rq.ref, thread: rq.thread, gen: mr.gen, ctx: ctx, cancel: cancel,
-			started: make(chan struct{}), wake: make(chan struct{}), queued: true, src: rq}
-		mr.flights[key] = fl
-		fl.join(rq) // (before its fetch runs: it never finds itself without a reader it had)
-		mr.mu.Unlock()
-		hdr := clientHeaders(r, "Accept")
-		mr.bgo(func() { mr.run(fl, hdr) })
-	} else {
-		fl.join(rq)
-		mr.mu.Unlock()
+		return false
 	}
 	defer fl.leave(rq)
 	select {
@@ -247,9 +233,82 @@ func (mr *mirror) fly(w http.ResponseWriter, r *http.Request, rq *mreq) bool {
 	case 0:
 		return false
 	default:
+		if rq.login != nil && fl.meta.Public && !fl.headed {
+			// another chat's fetch without a login, which the registry refused (or hid): this
+			// chat's project has a login for it, so the request is asked with that (pass);
+			// its next one finds no such fetch, and begins its own
+			return false
+		}
+		if denied(status) {
+			mr.hint(rq, rq.login != nil)
+		}
 		http.Error(w, "registry: "+strconv.Itoa(status)+" "+http.StatusText(status), http.StatusNotFound)
 		return true
 	}
+}
+
+// flightFor joins rq to a flight of its object that it may read (servable), or begins one
+// (never for a Range: nil). Without a login, a public one, fetched anonymously. With one,
+// the registry is asked once, by an anonymous HEAD, whether it gives the object without a
+// login: then a public one too (whoever asks may join it), else a private one (that
+// registry's private content). A private one is fetched with the login of the reader it's
+// asked through, and so is a public one the registry was asked about (headed: a registry
+// counts the pull against the login's account's limits, not the machine's address's; where
+// the login is refused, without it). A public one nobody asked the registry about (begun by
+// a chat without a login) is only ever fetched without a login, whoever joins it: what a
+// login brings is never kept as public unasked.
+func (mr *mirror) flightFor(ctx context.Context, rq *mreq, ranged bool, hdr http.Header) *flight {
+	pubKey, privKey := rq.ns+"@"+rq.ref, rq.ns+"@"+rq.ref+"+login"
+	md, classified := objMeta{Public: true}, rq.login == nil
+	for {
+		mr.mu.Lock()
+		for _, key := range []string{pubKey, privKey} {
+			if fl := mr.flights[key]; fl != nil && servable(fl.meta, rq) {
+				fl.join(rq)
+				mr.mu.Unlock()
+				return fl
+			}
+		}
+		if ranged || mr.ctx.Err() != nil || ctx.Err() != nil {
+			mr.mu.Unlock()
+			return nil
+		}
+		key := pubKey
+		if !md.Public {
+			key = privKey
+		}
+		if classified && mr.flights[key] == nil {
+			fctx, cancel := context.WithTimeout(mr.ctx, flightMaxAge)
+			fl := &flight{key: key, digest: rq.ref, thread: rq.thread, gen: mr.gen, meta: md, headed: md.Public && rq.login != nil, ctx: fctx, cancel: cancel,
+				started: make(chan struct{}), wake: make(chan struct{}), queued: true, src: rq}
+			mr.flights[key] = fl
+			fl.join(rq) // (before its fetch runs: it never finds itself without a reader it had)
+			mr.mu.Unlock()
+			mr.bgo(func() { mr.run(fl, hdr) })
+			return fl
+		}
+		mr.mu.Unlock()
+		if !mr.public(ctx, rq, hdr) {
+			md = objMeta{Hosts: []string{rq.ns}}
+		}
+		classified = true // (then joined, or begun: another flight of it may have begun meanwhile)
+	}
+}
+
+// public: the registry gives rq's object without a login (an anonymous HEAD answers 200), so
+// what a fetch of it brings is public. Anything else (a refusal, an error,
+// a 429 or a 5xx) leaves it to the login: private.
+func (mr *mirror) public(ctx context.Context, rq *mreq, hdr http.Header) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	c := mr.client(rq.d)
+	defer c.CloseIdleConnections()
+	resp, err := mr.upstream(ctx, c, http.MethodHead, rq.anonymous(), hdr)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
 }
 
 // run is a flight's fetch.
@@ -292,6 +351,7 @@ func (mr *mirror) fetchInto(fl *flight, hdr http.Header) (ok bool, err error) {
 		c      *http.Client
 		failed bool
 		whole  bool
+		anon   bool // (a public object the login was refused for: asked without it)
 	)
 	defer func() {
 		if c != nil {
@@ -315,7 +375,12 @@ func (mr *mirror) fetchInto(fl *flight, hdr http.Header) (ok bool, err error) {
 		}
 		failed = true // (until this answer brings all of it)
 		had := fl.n
-		resp, done, gerr := mr.get(fl.ctx, c, src, hdr, fl.n)
+		asked, gerr := mr.askAs(fl, src, anon)
+		var resp *http.Response
+		var done func()
+		if gerr == nil {
+			resp, done, gerr = mr.get(fl.ctx, c, asked, hdr, fl.n)
+		}
 		if gerr != nil {
 			err = gerr
 			if part == nil && fl.alone(src) { // (no answer at all, and no other chat to ask through; with one, it is asked at once)
@@ -345,6 +410,12 @@ func (mr *mirror) fetchInto(fl *flight, hdr http.Header) (ok bool, err error) {
 			fl.length, fl.path = n, part.Name()
 			fl.mu.Unlock()
 			fl.start(http.StatusOK)
+		case part == nil && fl.meta.Public && asked.login != nil && denied(resp.StatusCode):
+			// a public object the login can't read (its account has no access to that
+			// repository): asked again without it, as the anonymous HEAD was answered
+			done()
+			anon, try = true, try-1
+			continue
 		case part == nil: // (an error, a 429 or a 5xx among them: never kept, and the registry's word: not asked again)
 			done()
 			fl.start(resp.StatusCode)
@@ -393,7 +464,33 @@ func (mr *mirror) fetchInto(fl *flight, hdr http.Header) (ok bool, err error) {
 	if err := part.Close(); err != nil {
 		return true, err
 	}
-	return true, mr.commit(part.Name(), fl.digest, objMeta{Public: true}, fl.length, fl.gen, fl)
+	return true, mr.commit(part.Name(), fl.digest, fl.meta, fl.length, fl.gen, fl)
+}
+
+var errLoginGone = errors.New("registry: the project's login for it is gone")
+
+// askAs is the request a flight's next answer is asked as, through its reader src: with the
+// login src's project holds for the registry now (never one it held when it joined: a login
+// changed or removed meanwhile isn't used again), where the flight may be asked with one. A
+// public flight nobody asked the registry about, or one the login was refused for (anon), is
+// asked without. A private one whose reader's project has lost its login can't be asked
+// through that reader.
+func (mr *mirror) askAs(fl *flight, src *mreq, anon bool) (*mreq, error) {
+	if fl.meta.Public && (!fl.headed || anon || src.login == nil) {
+		return src.anonymous(), nil
+	}
+	lg := mr.loginFor(src.project, src.ns)
+	switch {
+	case lg == src.login:
+		return src, nil
+	case lg == nil && fl.meta.Public:
+		return src.anonymous(), nil
+	case lg == nil:
+		return nil, errLoginGone
+	}
+	a := *src
+	a.login = lg
+	return &a, nil
 }
 
 // resumes: a 206's Content-Range goes on from byte off of an object of length bytes.

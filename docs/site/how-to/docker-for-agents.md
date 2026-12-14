@@ -140,7 +140,8 @@ instructions drop it at their next turn. On again: each chat gets it when its co
 - `docker login` for private registries: the login is saved in the chat's own Docker
   configuration (`~/.docker/config.json` in its home, `DOCKER_CONFIG`), never seen by other
   chats or projects, and deleted with the chat. Like everything in the chat's home it is
-  readable by the agent; use a token with only the access the chat needs.
+  readable by the agent; use a token with only the access the chat needs. A project's
+  [registry logins](#registry-logins) are kept from the agents instead, and cache what they pull.
 - An [image cache](#the-image-cache) on each machine: an image one chat pulled is there for
   the next, from Docker Hub and every other registry, for `docker pull`, `docker build` and
   (when told) k3d, kind and BuildKit inside the containers.
@@ -168,8 +169,9 @@ never as what the registry it came from called it.
 - **Who gets what.** A chat gets an image from the cache only if its network policy allows the
   registry it asked; a registry it refuses isn't fetched for it, cached or not. An image is
   kept by its digest only, so the same layer asked of another registry comes from the cache
-  too. Private images (those that need `docker login`) aren't kept: Docker gives a login only
-  to its registry, never to a cache, so they come from the registry each time.
+  too. Private images (those that need `docker login`) are kept only with the project's
+  [registry login](#registry-logins) for that registry: Docker gives its own login only to the
+  registry, never to a cache.
 - **Its size.** Up to 20 GB by default, set per machine with
   `swbctl machine image-cache <id> 50GB` (the apps don't have the setting yet). Past it, the least recently used images go until
   it's at 90%; an image unused for 30 days goes; when the machine's disk has under 5 GB free,
@@ -252,7 +254,68 @@ answer is 404 and the client goes to the registry itself: a tag of `gcr.io/x` is
 up at Docker Hub. `198.18.0.1` is in `NO_PROXY` of the containers the `docker` command starts;
 a client that sends it through the proxy anyway still reaches the cache.
 
-Not yet: images that need a login aren't cached (each chat pulls them from the registry).
+### Registry logins
+
+A project's registry logins let the cache fetch what a registry keeps private (an image you'd
+`docker login` for), so the project's chats pull it once per machine, k3d, kind and BuildKit
+through the cache included, instead of each chat from the registry. Add them with swbctl
+(Project settings in the apps doesn't have them yet):
+
+```sh
+# gcr.io and Artifact Registry: a service account's key file, user _json_key
+swbctl project registry-login <project> gcr.io --username _json_key --password-stdin < key.json
+swbctl project registry-login <project> europe-docker.pkg.dev --username _json_key --password-stdin < key.json
+# GitHub's registry: a token with read:packages only
+swbctl project registry-login <project> ghcr.io --username <github-user> --password-stdin < token.txt
+# Docker Hub: an access token with Read-only access
+swbctl project registry-login <project> docker.io --username <docker-id> --password-stdin < token.txt
+
+swbctl project registry-login <project>             # list them: host and username
+swbctl project registry-login <project> rm gcr.io   # remove one
+```
+
+On a terminal, leave out `--password-stdin` to be asked without echo. `swbctl project show`
+lists them too.
+
+- **Use pull-only credentials.** The cache only pulls with a login, so give it one that can't
+  do more: a Google service account with the Artifact Registry Reader role (Storage Object
+  Viewer on the bucket for `gcr.io`), a GitHub token with only `read:packages`, a Docker Hub
+  access token with Read-only access, a deploy token with `read_registry` on GitLab.
+- **One login per registry host**, written as the cache names it: lower case, without `:443`;
+  `docker.io`, `index.docker.io`, `registry-1.docker.io` and `registry.hub.docker.com` are all
+  `docker.io`. A login for `gcr.io` isn't one for `eu.gcr.io` or `europe-docker.pkg.dev`: add
+  each host the project pulls from.
+- **Where it goes.** A login is a project secret, kept encrypted with the others, but it never
+  reaches a chat: not its environment, its start hook or the image's build. It goes to the
+  image cache of each machine that runs one of the project's chats with Docker, held there in
+  memory only (never on its disk, never in a log), and leaves when the project's chats leave
+  the machine, Docker is turned off for the project, the machine goes over to Docker without a
+  VM, or the login or the project is removed.
+  A machine that runs an older Switchboard isn't given any (Settings → Machines says to update
+  it): its chats pull private images from the registry, as before.
+- **Where its passwords and tokens go.** The username and password go only to the registry's
+  token service, the one it named the first time the login was used on that machine (a
+  registry that later names another one gets nothing), or, for a registry that asks for the
+  login itself, to the registry. Only the registry's own host can ask for them: a host it
+  sends a download on to can't. The tokens go only to the registry's own host: a download
+  sent elsewhere (a signed URL on a storage service) goes there without them, and never from
+  `https` to `http`.
+- **Who gets what it brings.** An image the registry gives only with a login is fetched with
+  the project's login and kept as that registry's private content. It goes to the chats of
+  every project that holds a login for that registry, and to no other chat (Switchboard's
+  projects are one owner's: a project with a login for `gcr.io` gets what another project
+  pulled privately from `gcr.io`, without the registry being asked again; see the
+  [access decisions](../concepts/access-decisions.md)). What the registry gives without a
+  login stays public: the cache asks it once, without the login, for each layer and manifest
+  it fetches with one (not for a tag's manifest, which it keeps as private).
+- **A pull that needs a login the project doesn't have** goes past the cache to the registry
+  itself (the agent's own `docker login` still works there), and the chat gets a line, once
+  per project and registry: "add a registry login for gcr.io in Project settings". A login the registry
+  refuses gets "check it in Project settings". Each is said again, once, after the project's
+  login for that registry is added, changed or removed.
+- **Docker without a VM** doesn't use logins: its cache socket belongs to the user every chat
+  runs as there, so the cache can't tell which chat asks. Such a machine isn't given any, and
+  private images come from the registry each time.
 
 ## What runs, and stopping it
 

@@ -47,8 +47,8 @@ const (
 )
 
 // objMeta is what an object is: whether it was ever fetched without a login (Public), and
-// the registries it was fetched from with a login (Hosts; none yet). Not its content type:
-// that is what the content says itself (answer).
+// the registries it was fetched from with a project's login (Hosts, as normNS names them:
+// servable). Not its content type: that is what the content says itself (answer).
 type objMeta struct {
 	Public bool     `json:"public"`
 	Hosts  []string `json:"hosts,omitempty"`
@@ -617,7 +617,7 @@ func (m *Manager) RemoveCache() error {
 	mr := m.mirror
 	mr.mu.Lock()
 	mr.gen++
-	mr.tokens, mr.verified = map[string]tokenEntry{}, map[string]bool{}
+	mr.tokens, mr.ltokens, mr.verified = map[string]tokenEntry{}, map[string]tokenEntry{}, map[string]bool{}
 	gone := filepath.Join(mr.dir, "objects.gone-"+strconv.FormatInt(time.Now().UnixNano(), 36))
 	err := os.Rename(mr.objects(), gone)
 	if errors.Is(err, os.ErrNotExist) {

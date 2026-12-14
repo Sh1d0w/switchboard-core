@@ -926,6 +926,7 @@ func (e *Engine) reapMachines() {
 			e.machineConns.Delete(m.ID)
 			e.forgetMachine(m.ID)
 			e.machineGoneResources(m.ID) // (its uninstall stops its VMs and removes their disks)
+			e.registryForget(m.ID)
 			log.Printf("machine %s (%s) removed from the pool", m.ID, m.Name)
 			e.machinesChanged()
 		}
@@ -957,6 +958,7 @@ func (e *Engine) startRemote(ctx context.Context, t *store.Thread, p *store.Proj
 	// (the machine reports its own steps from here: the base image's download, the image's
 	// build, then the workspace; machineapi.go)
 	_ = e.st.RequeueMail(t.ID)
+	e.syncRegistryLogins(t.MachineID) // (its project's registry logins for the machine's image cache, ahead of its pulls)
 	data, err := e.commandData(ctx, t.MachineID, "start", spec)
 	if err != nil {
 		e.dropRuntime(t.ID)

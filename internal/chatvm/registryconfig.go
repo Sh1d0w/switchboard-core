@@ -56,14 +56,16 @@ registry). ` + "`docker pull`" + ` and ` + "`docker build`" + ` use it already. 
 containers use it when told: it is at ` + "`$SB_REGISTRY_MIRROR`" + ` (` + ContainerMirrorURL + `),
 an address inside your Docker's VM: every container reaches it, your own shell doesn't. A
 registry your network policy refuses isn't fetched through it either. Private images (those
-that need a login) aren't kept.
+that need a login) are kept only for the registries your project has a registry login for:
+the user adds those in Project settings, and the cache uses them without you seeing them.
+Others come from the registry itself.
 
 Your shell's proxy (HTTP_PROXY, 127.0.0.1:3128) is this chat's own; inside your Docker the
 proxy is http://198.18.0.1:3128. The docker command sets that one in the containers it
 starts, but k3d's nodes and buildx's builder get none, and kind copies your shell's (which
 doesn't work there): give them the right one, as below. What the cache serves needs no
-proxy; anything else (a private image, a registry it doesn't serve, a node's own requests)
-does.
+proxy; anything else (a private image without the project's login, a registry it doesn't
+serve, a node's own requests) does.
 
 k3d (k3s; --api-port 127.0.0.1:… because k3d's kubeconfig otherwise says 0.0.0.0, which
 kubectl sends to the proxy):

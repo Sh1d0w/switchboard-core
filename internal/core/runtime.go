@@ -296,6 +296,7 @@ func (e *Engine) runtimeOn(threadID, machine string) (*threadRT, error) {
 			if err := e.vms.Attach(threadID, p.ID, dir, filepath.Join(e.threadDir(threadID), "work"), chatvm.Owner(owner)); err != nil {
 				log.Printf("chat %s: docker.sock: %v", threadID, err)
 			}
+			e.goBG(func() { e.syncRegistryLogins(store.LocalMachine) }) // (its project's registry logins for the image cache, once e.mu is let go)
 		}
 	}
 	if t, err := e.st.Thread(threadID); err == nil && e.devs != nil && !leanChat(t) && !isConsult(t) { // Android devices (devices.go)

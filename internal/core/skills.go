@@ -529,12 +529,17 @@ const minSecretMatch = 8
 func (e *Engine) secretIn(projectID, text string) string {
 	secs, _ := e.st.Secrets(projectID)
 	for _, x := range secs {
-		v := x.Value
-		if len(v) < minSecretMatch || (len(v) < 16 && strings.IndexFunc(v, func(r rune) bool { return !unicode.IsLetter(r) }) < 0) {
-			continue
+		vals := []string{x.Value}
+		if x.Scope == store.ScopeRegistry { // (a registry login: its password, not the envelope it's kept in)
+			vals = store.RegistrySecretValues(x.Value)
 		}
-		if strings.Contains(text, v) {
-			return x.Name
+		for _, v := range vals {
+			if len(v) < minSecretMatch || (len(v) < 16 && strings.IndexFunc(v, func(r rune) bool { return !unicode.IsLetter(r) }) < 0) {
+				continue
+			}
+			if strings.Contains(text, v) {
+				return x.Name
+			}
 		}
 	}
 	return ""

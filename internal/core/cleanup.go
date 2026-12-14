@@ -438,6 +438,7 @@ func (e *Engine) DeleteProject(id string) error {
 		}
 	}
 	e.InvalidateSecrets(id)
+	e.RegistryLoginsChanged(id) // (its registry logins leave the machines' image caches)
 	e.memIndexed.Delete(id)
 	e.forgetProject(id)
 	go pruneImages("switchboard/p-"+id, "", e.hostLabel()) // all of its images this server built
