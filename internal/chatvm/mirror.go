@@ -52,6 +52,7 @@ const (
 	maxRepoName     = 255      // a repository's name (the registries' own limit)
 	maxManifest     = 4 << 20  // a tag's manifest, kept from memory (the registries' own limit)
 	maxFlights      = 8        // fetches into the cache at once, per machine (its link is shared)
+	maxChatFlights  = 6        // and those one chat began, among them (the rest are the other chats')
 )
 
 type mirror struct {
@@ -67,20 +68,27 @@ type mirror struct {
 
 	maxWait time.Duration // the longest wait between a fetch's answers (tests: none)
 
-	slots chan struct{}  // a fetch into the cache holds one
-	bg    sync.WaitGroup // its fetches and sweeps (tests wait for them)
+	ctx  context.Context // its fetches' life: ended when the manager stops (stop)
+	stop context.CancelFunc
+	bg   sync.WaitGroup // its fetches and sweeps (tests wait for them)
 
-	mu       sync.Mutex
-	max      int64
-	tokens   map[string]tokenEntry // "<registry>/<name>": an anonymous pull token
-	size     int64                 // bytes of objects (-1: not counted yet)
-	added    int64                 // bytes committed so far (a sweep's count takes those it didn't see)
-	parts    int64                 // bytes reserved by the fetches in flight (their part files)
-	flights  map[string]*flight    // by digest
-	gen      int64                 // RemoveCache's: a fetch begun before it isn't kept
-	verified map[string]bool       // objects checked since this start (or kept by it)
-	sweeping bool                  // a sweep runs
-	again    bool                  // and is asked for again when it ends
+	sweepMu sync.Mutex // held by a sweep's walk, and by start while it moves the old layout in
+
+	mu        sync.Mutex
+	max       int64
+	tokens    map[string]tokenEntry    // "<registry>/<name>": an anonymous pull token
+	size      int64                    // bytes of objects (-1: not counted yet)
+	fresh     map[string]bool          // (while a sweep walks) the objects that came or went meanwhile, by path
+	parts     int64                    // bytes reserved by the fetches in flight (their part files)
+	flights   map[string]*flight       // by registry and digest ("<registry>@<digest>")
+	flying    int                      // fetches that hold one of the maxFlights places
+	flyingBy  map[string]int           // and how many of them each chat began
+	slotFree  chan struct{}            // closed when a place is given back, then made again
+	gen       int64                    // RemoveCache's: a fetch begun before it isn't kept
+	verified  map[string]bool          // objects checked since this start (or kept by it)
+	verifying map[string]chan struct{} // objects being checked: closed when it's known
+	sweeping  bool                     // a sweep runs
+	again     bool                     // and is asked for again when it ends
 }
 
 // bgo runs f on its own, counted in bg.
@@ -99,7 +107,9 @@ type tokenEntry struct {
 
 func newMirror(m *Manager) *mirror {
 	mr := &mirror{m: m, dir: filepath.Join(m.cfg.Dir, "cache"), max: readCacheMax(m.cfg.Dir), tokens: map[string]tokenEntry{}, size: -1,
-		flights: map[string]*flight{}, verified: map[string]bool{}, slots: make(chan struct{}, maxFlights), now: time.Now, maxWait: time.Minute}
+		flights: map[string]*flight{}, verified: map[string]bool{}, verifying: map[string]chan struct{}{},
+		flyingBy: map[string]int{}, slotFree: make(chan struct{}), now: time.Now, maxWait: time.Minute}
+	mr.ctx, mr.stop = context.WithCancel(context.Background())
 	mr.free = func() int64 { return freeBytes(mr.dir) }
 	mr.syncFile = func(f interface{ Sync() error }) error { return f.Sync() }
 	return mr
@@ -184,10 +194,13 @@ func (mr *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	byDigest := digestRe.MatchString(rq.ref)
+	fetch := byDigest && r.Method == http.MethodGet // (into the cache, with whoever else asks for it)
 	if byDigest {
-		if mr.serveKept(w, r, rq) {
+		served, there := mr.serveKept(w, r, rq)
+		if served {
 			return
 		}
+		fetch = fetch && !there
 	} else if rq.kind == "blobs" {
 		http.NotFound(w, r)
 		return
@@ -196,7 +209,7 @@ func (mr *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r) // (a login: the registry's own business)
 		return
 	}
-	if byDigest && r.Method == http.MethodGet && mr.fly(w, r, rq) {
+	if fetch && mr.fly(w, r, rq) {
 		return
 	}
 	mr.pass(w, r, rq)
@@ -217,9 +230,11 @@ func servable(md objMeta, rq *mreq) bool {
 }
 
 // client is a chat's way to the registry: under its policy, no proxy (the dialer is it).
+// Answers come as they are (no gzip asked for behind the caller's back: an answer unpacked
+// on the way has no length, and one without a length isn't kept).
 func (mr *mirror) client(d UpstreamDialer) *http.Client {
 	return &http.Client{
-		Transport: &http.Transport{DialContext: d.DialUpstream, ForceAttemptHTTP2: true, ResponseHeaderTimeout: time.Minute,
+		Transport: &http.Transport{DialContext: d.DialUpstream, ForceAttemptHTTP2: true, ResponseHeaderTimeout: time.Minute, DisableCompression: true,
 			TLSHandshakeTimeout: 15 * time.Second, IdleConnTimeout: 30 * time.Second, TLSClientConfig: mr.tls},
 	}
 }
@@ -307,7 +322,7 @@ func (mr *mirror) pass(w http.ResponseWriter, r *http.Request, rq *mreq) {
 			_, _ = io.Copy(w, resp.Body)
 			return
 		}
-		mr.keepBytes(body, resp.Header.Get("Content-Type"), resp.Header.Get("Docker-Content-Digest"))
+		mr.keepBytes(body, resp.Header.Get("Docker-Content-Digest"))
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(body)
@@ -319,11 +334,14 @@ func (mr *mirror) pass(w http.ResponseWriter, r *http.Request, rq *mreq) {
 
 // keepBytes keeps a tag's manifest by what it is (its digest, which the registry's own
 // header must match when it gives one).
-func (mr *mirror) keepBytes(body []byte, ct, claimed string) {
+func (mr *mirror) keepBytes(body []byte, claimed string) {
 	sum := sha256.Sum256(body)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
 	if claimed != "" && claimed != digest {
 		return // (not what it says: not kept)
+	}
+	if manifestType(body) == "" {
+		return // (it couldn't be served as a manifest: answer)
 	}
 	mr.mu.Lock()
 	gen := mr.gen
@@ -340,9 +358,44 @@ func (mr *mirror) keepBytes(body []byte, ct, claimed string) {
 	if cerr := part.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil && mr.commit(part.Name(), digest, objMeta{Type: ct, Public: true}, int64(len(body)), gen, nil) == nil {
+	if err == nil && mr.commit(part.Name(), digest, objMeta{Public: true}, int64(len(body)), gen, nil) == nil {
 		mr.bgo(mr.kept)
 	}
+}
+
+// The manifests the cache serves as manifests, by what they say they are.
+const (
+	typeDockerManifest = "application/vnd.docker.distribution.manifest.v2+json"
+	typeDockerList     = "application/vnd.docker.distribution.manifest.list.v2+json"
+	typeOCIManifest    = "application/vnd.oci.image.manifest.v1+json"
+	typeOCIIndex       = "application/vnd.oci.image.index.v1+json"
+)
+
+// manifestType is what a manifest says itself it is: its mediaType (an OCI one may leave it
+// out: an index lists manifests, an image has a config). "": not a manifest the cache serves.
+// The type a registry gave with it is never kept: the store is shared by digest, and one
+// chat's registry would decide how every other chat's client reads that manifest.
+func manifestType(body []byte) string {
+	var m struct {
+		MediaType string          `json:"mediaType"`
+		Manifests json.RawMessage `json:"manifests"`
+		Config    json.RawMessage `json:"config"`
+	}
+	if json.Unmarshal(body, &m) != nil {
+		return ""
+	}
+	switch m.MediaType {
+	case typeDockerManifest, typeDockerList, typeOCIManifest, typeOCIIndex:
+		return m.MediaType
+	case "":
+		if len(m.Manifests) > 0 {
+			return typeOCIIndex
+		}
+		if len(m.Config) > 0 {
+			return typeOCIManifest
+		}
+	}
+	return ""
 }
 
 func (mr *mirror) token(key string) string {

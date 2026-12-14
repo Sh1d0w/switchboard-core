@@ -43,6 +43,10 @@ func containerMirror(dial func(ctx context.Context) (net.Conn, error)) http.Hand
 		},
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if methodOther(r) { // (the cache is read only: nothing else is passed on)
+			http.NotFound(w, r)
+			return
+		}
 		path, ns := r.URL.Path, r.URL.Query().Get("ns")
 		if rest, ok := strings.CutPrefix(path, "/ns/"); ok {
 			reg, p, _ := strings.Cut(rest, "/")

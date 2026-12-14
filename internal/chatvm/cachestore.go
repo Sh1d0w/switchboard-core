@@ -1,6 +1,7 @@
 package chatvm
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -43,10 +44,10 @@ const (
 	cacheMaxFile = "cache-max"
 )
 
-// objMeta is what an object is: its content type, whether it was ever fetched without a
-// login (Public), and the registries it was fetched from with a login (Hosts; none yet).
+// objMeta is what an object is: whether it was ever fetched without a login (Public), and
+// the registries it was fetched from with a login (Hosts; none yet). Not its content type:
+// that is what the content says itself (answer).
 type objMeta struct {
-	Type   string   `json:"type,omitempty"`
 	Public bool     `json:"public"`
 	Hosts  []string `json:"hosts,omitempty"`
 }
@@ -72,17 +73,11 @@ func readMeta(obj string) (objMeta, bool) {
 	if json.NewDecoder(io.LimitReader(f, 64<<10)).Decode(&md) != nil {
 		return md, false
 	}
-	if len(md.Type) > 200 {
-		md.Type = ""
-	}
 	return md, true
 }
 
 // mergeMeta: an object fetched again keeps what it was, plus what it is now.
 func mergeMeta(old, md objMeta) objMeta {
-	if md.Type == "" {
-		md.Type = old.Type
-	}
 	md.Public = md.Public || old.Public
 	for _, h := range old.Hosts {
 		if !slices.Contains(md.Hosts, h) {
@@ -101,6 +96,35 @@ func (mr *mirror) newPart() (*os.File, error) {
 
 func removeQuiet(p string) { _ = os.Remove(p) }
 
+// writeMeta writes obj's meta beside where obj is (or will be): synced, then moved in, so a
+// power cut never leaves an object with half a meta.
+func writeMeta(obj string, md objMeta) error {
+	b, err := json.Marshal(md)
+	if err != nil {
+		return err
+	}
+	tmp := obj + ".meta.new"
+	removeQuiet(tmp) // (a new file, never through what was there)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, obj+".meta")
+	}
+	if err != nil {
+		removeQuiet(tmp)
+	}
+	return err
+}
+
 var errEmptied = errors.New("the cache was emptied meanwhile")
 
 // commit puts a checked, synced part in the store as digest's object (n bytes), with its
@@ -108,6 +132,17 @@ var errEmptied = errors.New("the cache was emptied meanwhile")
 // fetch whose readers follow the part: they find the object at its new place.
 func (mr *mirror) commit(part, digest string, md objMeta, n, gen int64, fl *flight) error {
 	dst := mr.objPath(digest)
+	if err := mr.commitLocked(part, dst, digest, md, n, gen, fl); err != nil {
+		return err
+	}
+	if d, err := os.Open(filepath.Dir(dst)); err == nil { // (the move itself survives a power cut)
+		_ = mr.syncFile(d)
+		d.Close()
+	}
+	return nil
+}
+
+func (mr *mirror) commitLocked(part, dst, digest string, md objMeta, n, gen int64, fl *flight) error {
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
 	if mr.gen != gen {
@@ -119,8 +154,7 @@ func (mr *mirror) commit(part, digest string, md objMeta, n, gen int64, fl *flig
 	if old, ok := readMeta(dst); ok {
 		md = mergeMeta(old, md)
 	}
-	b, _ := json.Marshal(md)
-	if err := writeAtomic(dst+".meta", b, 0o600); err != nil {
+	if err := writeMeta(dst, md); err != nil {
 		return err
 	}
 	var prev int64
@@ -140,14 +174,12 @@ func (mr *mirror) commit(part, digest string, md objMeta, n, gen int64, fl *flig
 	if err != nil {
 		return err
 	}
-	if d, err := os.Open(filepath.Dir(dst)); err == nil { // (the move itself survives a power cut)
-		_ = mr.syncFile(d)
-		d.Close()
-	}
 	if mr.size >= 0 {
 		mr.size += n - prev
 	}
-	mr.added += n - prev
+	if mr.fresh != nil {
+		mr.fresh[dst] = true
+	}
 	mr.markVerified(digest)
 	return nil
 }
@@ -166,78 +198,138 @@ func (mr *mirror) kept() {
 	over := mr.size < 0 || mr.size > mr.max
 	mr.mu.Unlock()
 	if free := mr.free(); over || (free >= 0 && free < lowDisk) {
-		mr.sweep(false)
+		mr.sweep()
 	}
 }
 
 // serveKept serves rq's object from the store when it's there and the chat may have it.
 // Its first serve since this start checks it against its digest (a power cut may have left
-// it damaged); a damaged one goes, and the request is a miss.
-func (mr *mirror) serveKept(w http.ResponseWriter, r *http.Request, rq *mreq) bool {
+// it damaged); a damaged one goes, and the request is a miss. there: it is kept, but can't
+// be served as rq asks (as a manifest, which it doesn't say it is): fetching it again
+// wouldn't change that, so the request is the chat's own.
+func (mr *mirror) serveKept(w http.ResponseWriter, r *http.Request, rq *mreq) (served, there bool) {
 	p := mr.objPath(rq.ref)
 	md, ok := readMeta(p)
 	if !ok || !servable(md, rq) {
-		return false
+		return false, false
 	}
 	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
-		return false
+		return false, false
 	}
-	if !mr.checked(rq.ref, f) {
-		mr.drop(rq.ref)
-		return false
+	switch mr.checked(r.Context(), rq.ref, f) {
+	case checkDamaged:
+		mr.drop(rq.ref, st)
+		return false, false
+	case checkUnknown:
+		return false, false
+	}
+	if !mr.answer(w, r, rq, f, st.Size()) {
+		return false, true
 	}
 	if now := mr.now(); now.Sub(st.ModTime()) > touchEvery { // (the least recently used go first)
 		_ = os.Chtimes(p, now, now)
 	}
-	ct := md.Type
-	if ct == "" {
-		ct = "application/octet-stream"
+	return true, false
+}
+
+// answer serves the object open in f (size bytes) as rq's. A blob goes as bytes. A manifest
+// goes as what it says itself it is (manifestType), never as what the registry it came from
+// called it. false: not served (asked for as a manifest, and it doesn't say it is one).
+func (mr *mirror) answer(w http.ResponseWriter, r *http.Request, rq *mreq, f *os.File, size int64) bool {
+	var content io.ReadSeeker = f
+	ct := "application/octet-stream"
+	if rq.kind == "manifests" {
+		if size > maxManifest {
+			return false
+		}
+		b, err := io.ReadAll(io.LimitReader(f, maxManifest+1))
+		if err != nil {
+			return false
+		}
+		if ct = manifestType(b); ct == "" {
+			return false
+		}
+		content = bytes.NewReader(b)
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Docker-Content-Digest", rq.ref)
 	w.Header().Set("Etag", `"`+rq.ref+`"`)
-	http.ServeContent(w, r, "", time.Time{}, f) // (no Last-Modified: the file's time is its last use)
+	http.ServeContent(w, r, "", time.Time{}, content) // (no Last-Modified: the file's time is its last use)
 	return true
 }
 
-// checked: the object open in f is what its digest says (read once per start).
-func (mr *mirror) checked(digest string, f *os.File) bool {
+const (
+	checkGood    = iota // it is what its digest says
+	checkDamaged        // it isn't: it goes
+	checkUnknown        // not known here (its client left, or another request found it damaged): a miss
+)
+
+// checked: the object open in f is what its digest says. It is read once per start, by one
+// request: those that ask for it meanwhile wait for that one's word.
+func (mr *mirror) checked(ctx context.Context, digest string, f *os.File) int {
 	mr.mu.Lock()
-	ok := mr.verified[digest]
-	mr.mu.Unlock()
-	if ok {
-		return true
+	if mr.verified[digest] {
+		mr.mu.Unlock()
+		return checkGood
 	}
+	if wait := mr.verifying[digest]; wait != nil {
+		mr.mu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return checkUnknown
+		}
+		mr.mu.Lock()
+		ok := mr.verified[digest]
+		mr.mu.Unlock()
+		if ok {
+			return checkGood
+		}
+		return checkUnknown
+	}
+	wait := make(chan struct{})
+	mr.verifying[digest] = wait
+	mr.mu.Unlock()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return false
+	_, err := io.Copy(h, f)
+	if err == nil {
+		_, err = f.Seek(0, io.SeekStart)
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return false
-	}
-	if "sha256:"+hex.EncodeToString(h.Sum(nil)) != digest {
-		log.Printf("docker for agents: registry cache: %s was damaged: fetched again", digest)
-		return false
-	}
+	good := err == nil && "sha256:"+hex.EncodeToString(h.Sum(nil)) == digest
 	mr.mu.Lock()
-	mr.markVerified(digest)
+	if good {
+		mr.markVerified(digest)
+	}
+	delete(mr.verifying, digest)
 	mr.mu.Unlock()
-	return true
+	close(wait)
+	if !good {
+		log.Printf("docker for agents: registry cache: %s was damaged: fetched again", digest)
+		return checkDamaged
+	}
+	return checkGood
 }
 
-// drop removes an object and its meta.
-func (mr *mirror) drop(digest string) {
+// drop removes digest's object and its meta, when the object is still the file was (one
+// found damaged: a fetch may have put a good one in its place since).
+func (mr *mirror) drop(digest string, was os.FileInfo) {
 	p := mr.objPath(digest)
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
+	if st, err := os.Lstat(p); err != nil || !os.SameFile(st, was) {
+		return
+	}
 	mr.removeLocked(p)
 	delete(mr.verified, digest)
+	if mr.fresh != nil {
+		mr.fresh[p] = true
+	}
 }
 
 func (mr *mirror) removeLocked(p string) int64 {
@@ -296,6 +388,8 @@ func (mr *mirror) Size() int64 {
 // start readies the store at the manager's start, before it serves: what an earlier run
 // left (parts, an emptying it didn't finish) goes, and the old layout's objects move in.
 func (mr *mirror) start() {
+	mr.sweepMu.Lock() // (the machine's setting may have a sweep run already: SetCacheMax)
+	defer mr.sweepMu.Unlock()
 	_ = os.RemoveAll(mr.partsDir())
 	if ents, err := os.ReadDir(mr.dir); err == nil {
 		for _, e := range ents {
@@ -307,9 +401,10 @@ func (mr *mirror) start() {
 	mr.migrate()
 }
 
-// migrate moves the old layout's objects (public/<registry>/<hex>, a .type beside each: all
-// fetched without a login) into the store. Like every object after a start, each is checked
-// at its first serve.
+// migrate moves the old layout's objects (public/<registry>/<hex>: all fetched without a
+// login; the .type beside each isn't taken) into the store. Like every object after a start,
+// each is checked at its first serve. Stopped halfway, it goes on at the next start: an
+// object is moved after its meta is written, and a meta left without its object is swept.
 func (mr *mirror) migrate() {
 	old := filepath.Join(mr.dir, "public")
 	if _, err := os.Lstat(old); err != nil {
@@ -324,12 +419,7 @@ func (mr *mirror) migrate() {
 		if _, err := os.Lstat(dst); err == nil {
 			return nil // (one registry's copy is enough)
 		}
-		md := objMeta{Public: true}
-		if b, err := os.ReadFile(p + ".type"); err == nil && len(b) < 200 {
-			md.Type = strings.TrimSpace(string(b))
-		}
-		b, _ := json.Marshal(md)
-		if os.MkdirAll(filepath.Dir(dst), 0o700) != nil || writeAtomic(dst+".meta", b, 0o600) != nil {
+		if os.MkdirAll(filepath.Dir(dst), 0o700) != nil || writeMeta(dst, objMeta{Public: true}) != nil {
 			return nil
 		}
 		if os.Rename(p, dst) != nil {
@@ -351,7 +441,8 @@ func (mr *mirror) migrate() {
 // loop sweeps the store now and hourly until ctx ends (start has run, and cleared the
 // parts: the cache serves now, and a part may be a fetch's just begun).
 func (mr *mirror) loop(ctx context.Context) {
-	mr.sweep(false)
+	defer mr.stop() // (its fetches end with the manager)
+	mr.sweep()
 	t := time.NewTicker(sweepEvery)
 	defer t.Stop()
 	for {
@@ -359,15 +450,14 @@ func (mr *mirror) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			mr.sweep(false)
+			mr.sweep()
 		}
 	}
 }
 
-// sweep tidies the store (the rules: the top of this file). all: every part no fetch is
-// writing goes, whatever its age (at start). One runs at a time; one asked for meanwhile
-// runs once more after it (what it walked may have changed).
-func (mr *mirror) sweep(all bool) {
+// sweep tidies the store (the rules: the top of this file). One runs at a time; one asked
+// for meanwhile runs once more after it (what it walked may have changed).
+func (mr *mirror) sweep() {
 	mr.mu.Lock()
 	if mr.sweeping {
 		mr.again = true
@@ -377,19 +467,21 @@ func (mr *mirror) sweep(all bool) {
 	mr.sweeping = true
 	mr.mu.Unlock()
 	for {
-		mr.sweepOnce(all)
+		mr.sweepOnce()
 		mr.mu.Lock()
 		if !mr.again {
 			mr.sweeping = false
 			mr.mu.Unlock()
 			return
 		}
-		mr.again, all = false, false
+		mr.again = false
 		mr.mu.Unlock()
 	}
 }
 
-func (mr *mirror) sweepOnce(all bool) {
+func (mr *mirror) sweepOnce() {
+	mr.sweepMu.Lock()
+	defer mr.sweepMu.Unlock()
 	now := mr.now()
 	mr.mu.Lock()
 	writing := map[string]bool{}
@@ -398,11 +490,12 @@ func (mr *mirror) sweepOnce(all bool) {
 		writing[fl.path] = true
 		fl.mu.Unlock()
 	}
-	limit, added, gen := mr.max, mr.added, mr.gen
+	limit, gen := mr.max, mr.gen
+	mr.fresh = map[string]bool{}
 	mr.mu.Unlock()
 	stale := func(p string) bool {
 		st, err := os.Lstat(p)
-		return err == nil && (all || now.Sub(st.ModTime()) > staleAfter)
+		return err == nil && now.Sub(st.ModTime()) > staleAfter
 	}
 	if ents, err := os.ReadDir(mr.partsDir()); err == nil {
 		for _, e := range ents {
@@ -464,21 +557,38 @@ func (mr *mirror) sweepOnce(all bool) {
 		target = total / 2
 	}
 	var removed int64
-	for _, o := range objs {
+	for i, o := range objs {
 		if now.Sub(o.at) <= cacheAge && (target < 0 || total-removed <= target) {
 			continue
 		}
 		mr.mu.Lock()
 		if st, err := os.Lstat(o.path); err == nil && st.ModTime().Equal(o.at) { // (not used since the walk)
-			removed += mr.removeLocked(o.path)
+			if n := mr.removeLocked(o.path); n > 0 {
+				removed += n
+				objs[i].size = 0
+			}
 			delete(mr.verified, "sha256:"+filepath.Base(o.path))
 		}
 		mr.mu.Unlock()
 	}
 	mr.mu.Lock()
 	if mr.gen == gen { // (emptied meanwhile: what it walked is gone, and the size is Empty's)
-		mr.size = total - removed + (mr.added - added)
+		size := total - removed
+		if len(mr.fresh) > 0 { // (what came or went during the walk: as it is now, not as the walk saw it, or didn't)
+			seen := map[string]int64{}
+			for _, o := range objs {
+				seen[o.path] = o.size
+			}
+			for p := range mr.fresh {
+				size -= seen[p]
+				if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() {
+					size += st.Size()
+				}
+			}
+		}
+		mr.size = size
 	}
+	mr.fresh = nil
 	mr.mu.Unlock()
 }
 
@@ -549,7 +659,7 @@ func (m *Manager) SetCacheMax(n int64) error {
 	m.mirror.max = n
 	m.mirror.mu.Unlock()
 	if changed {
-		m.mirror.bgo(func() { m.mirror.sweep(false) })
+		m.mirror.bgo(m.mirror.sweep)
 	}
 	return nil
 }

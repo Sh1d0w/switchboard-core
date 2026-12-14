@@ -61,6 +61,11 @@ func TestContainerMirrorNS(t *testing.T) {
 			t.Errorf("%s: %d", path, code)
 		}
 	}
+	post := httptest.NewRecorder()
+	h.ServeHTTP(post, httptest.NewRequest("POST", "/v2/lib/x/blobs/uploads/?ns=gcr.io", strings.NewReader("x")))
+	if post.Code != 404 {
+		t.Errorf("a POST: %d", post.Code)
+	}
 	if code, body := ask("/ns/docker.io/v2/"); code != 200 || body != "{}" {
 		t.Errorf("ping: %d %q", code, body)
 	}

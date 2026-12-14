@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -54,8 +55,8 @@ func digestOf(b string) string {
 }
 
 // testRegistry: lib/pub pulls with an anonymous token; lib/priv only with "Bearer user".
-func testRegistry(t *testing.T, blobs map[string]string) (*httptest.Server, *int) {
-	hits := new(int)
+func testRegistry(t *testing.T, blobs map[string]string) (*httptest.Server, *atomic.Int64) {
+	hits := new(atomic.Int64)
 	var mu sync.Mutex
 	var srv *httptest.Server
 	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -63,9 +64,7 @@ func testRegistry(t *testing.T, blobs map[string]string) (*httptest.Server, *int
 			_, _ = io.WriteString(w, `{"token":"anon-`+strings.TrimPrefix(r.URL.Query().Get("scope"), "repository:")+`","expires_in":600}`)
 			return
 		}
-		mu.Lock()
-		*hits++
-		mu.Unlock()
+		hits.Add(1)
 		auth := r.Header.Get("Authorization")
 		priv := strings.HasPrefix(r.URL.Path, "/v2/lib/priv/")
 		if (!priv && auth != "Bearer anon-lib/pub:pull") || (priv && auth != "Bearer user") {
@@ -110,7 +109,8 @@ func testMirror(t *testing.T, reg *httptest.Server) (*Manager, map[string]*fakeC
 		v.project, v.state = p, Running
 	}
 	m.mirror.maxWait = 0
-	t.Cleanup(m.mirror.bg.Wait) // (its fetches and sweeps, before the folders go)
+	m.mirror.free = func() int64 { return 100 << 30 } // (the tests' disk is never the question, unless they say so)
+	t.Cleanup(m.mirror.bg.Wait)                       // (its fetches and sweeps, before the folders go)
 	return m, chats
 }
 
@@ -138,6 +138,25 @@ func mget(m *Manager, thread, path, auth string) (code int, body string) {
 		return -1, rec.Body.String()
 	}
 	return rec.Code, rec.Body.String()
+}
+
+// mask asks the cache as a chat with method, and gives the whole answer.
+func mask(m *Manager, thread, method, path string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, nil)
+	req = req.WithContext(context.WithValue(req.Context(), ctxKey{}, thread))
+	rec := httptest.NewRecorder()
+	m.mirror.ServeHTTP(rec, req)
+	return rec
+}
+
+// testManifest is a manifest that says what it is.
+const testManifest = `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"digest":"sha256:c"},"layers":[]}`
+
+// flightOf is the fetch of digest from the registry at ns, if one runs.
+func flightOf(m *Manager, ns, digest string) *flight {
+	m.mirror.mu.Lock()
+	defer m.mirror.mu.Unlock()
+	return m.mirror.flights[ns+"@"+digest]
 }
 
 // mgetNS asks for a path of registry ns (its connections still go to the test registry).
@@ -187,7 +206,8 @@ func (nopUnits) List(context.Context) ([]string, error)        { return nil, nil
 // goes to the registry.
 func TestMirror(t *testing.T) {
 	pubLayer, privLayer := "public layer", "private layer"
-	blobs := map[string]string{digestOf(pubLayer): pubLayer, digestOf(privLayer): privLayer, "latest": `{"manifest":1}`, "bad": "x"}
+	zero := "sha256:" + strings.Repeat("0", 64)
+	blobs := map[string]string{digestOf(pubLayer): pubLayer, digestOf(privLayer): privLayer, "latest": testManifest, "bad": "x", zero: "not this"}
 	reg, hits := testRegistry(t, blobs)
 	m, chats := testMirror(t, reg)
 	ns := "?ns=" + reg.Listener.Addr().String()
@@ -196,9 +216,9 @@ func TestMirror(t *testing.T) {
 		t.Fatalf("public blob: %d %q", code, body)
 	}
 	m.mirror.bg.Wait()
-	before := *hits
-	if code, body := mget(m, "t3", pub, ""); code != 200 || body != pubLayer || *hits != before { // (another project: from the cache)
-		t.Fatalf("public blob, cached: %d %q, %d registry calls", code, body, *hits-before)
+	before := hits.Load()
+	if code, body := mget(m, "t3", pub, ""); code != 200 || body != pubLayer || hits.Load() != before { // (another project: from the cache)
+		t.Fatalf("public blob, cached: %d %q, %d registry calls", code, body, hits.Load()-before)
 	}
 	// its token is kept as long as its expires_in says (less a sixth)
 	m.mirror.mu.Lock()
@@ -208,11 +228,12 @@ func TestMirror(t *testing.T) {
 		t.Fatalf("token kept for %v", left)
 	}
 	// a tag: asked of the registry each time, what it is kept by digest
-	if code, body := mget(m, "t1", "/v2/lib/pub/manifests/latest"+ns, ""); code != 200 || body != `{"manifest":1}` {
+	if code, body := mget(m, "t1", "/v2/lib/pub/manifests/latest"+ns, ""); code != 200 || body != testManifest {
 		t.Fatalf("tag: %d %q", code, body)
 	}
-	before = *hits
-	if code, _ := mget(m, "t3", "/v2/lib/pub/manifests/"+digestOf(`{"manifest":1}`)+ns, ""); code != 200 || *hits != before {
+	m.mirror.bg.Wait()
+	before = hits.Load()
+	if code, _ := mget(m, "t3", "/v2/lib/pub/manifests/"+digestOf(testManifest)+ns, ""); code != 200 || hits.Load() != before {
 		t.Fatalf("manifest by digest: %d", code)
 	}
 	// private: without the login, Docker is sent to the registry itself
@@ -220,27 +241,29 @@ func TestMirror(t *testing.T) {
 	if code, _ := mget(m, "t1", priv, ""); code != 404 {
 		t.Fatalf("private without a login: %d", code)
 	}
-	before = *hits
-	if code, _ := mget(m, "t1", priv, "Bearer user"); code != 404 || *hits != before { // (a login: never passed on)
-		t.Fatalf("private with a login: %d, %d registry calls", code, *hits-before)
+	before = hits.Load()
+	if code, _ := mget(m, "t1", priv, "Bearer user"); code != 404 || hits.Load() != before { // (a login: never passed on)
+		t.Fatalf("private with a login: %d, %d registry calls", code, hits.Load()-before)
 	}
 	if code, _ := mget(m, "t2", priv, ""); code != 404 || isKept(m, digestOf(privLayer)) {
 		t.Fatalf("private, kept: %d", code)
 	}
 	// one store by digest: the same content asked of another registry is served from it
-	before = *hits
-	if code, body := mgetNS(m, "t3", "/v2/lib/pub/blobs/"+digestOf(pubLayer), "other.example:1"); code != 200 || body != pubLayer || *hits != before {
-		t.Fatalf("by digest, another registry: %d, %d registry calls", code, *hits-before)
+	before = hits.Load()
+	if code, body := mgetNS(m, "t3", "/v2/lib/pub/blobs/"+digestOf(pubLayer), "other.example:1"); code != 200 || body != pubLayer || hits.Load() != before {
+		t.Fatalf("by digest, another registry: %d, %d registry calls", code, hits.Load()-before)
 	}
 	// policy: refused, cached or not
 	chats["t3"].denied = true
 	if code, _ := mget(m, "t3", pub, ""); code != 403 {
 		t.Fatalf("refused by policy: %d", code)
 	}
-	// content that isn't what its digest says isn't kept, nor given whole
-	zero := "sha256:" + strings.Repeat("0", 64)
-	blobs[zero] = "not this"
-	mget(m, "t1", "/v2/lib/pub/blobs/"+zero+ns, "") // (broken off; or, the fetch ended first, the registry's own answer as it is)
+	// content that isn't what its digest says isn't kept, nor given whole by the cache: broken
+	// off before its last byte (or, the fetch over before this request read it, the registry's
+	// own answer, as the chat's own)
+	if code, body := mget(m, "t1", "/v2/lib/pub/blobs/"+zero+ns, ""); (code != -1 || len(body) >= len("not this")) && (code != 200 || body != "not this") {
+		t.Fatalf("not its digest's: %d %q", code, body)
+	}
 	m.mirror.bg.Wait()
 	if isKept(m, zero) {
 		t.Fatal("kept content that isn't its digest's")
@@ -292,7 +315,7 @@ func TestMirrorLimit(t *testing.T) {
 		old := time.Now().Add(time.Duration(i-10) * time.Minute) // (each older than the next)
 		_ = os.Chtimes(m.mirror.objPath(d), old, old)
 	}
-	m.mirror.sweep(false)
+	m.mirror.sweep()
 	if n := m.CacheSize(); n > 405 {
 		t.Fatalf("over 90%% of the cap: %d", n)
 	}
@@ -393,6 +416,108 @@ func TestMirrorPartsBudget(t *testing.T) {
 	if !m.mirror.reserve(500) {
 		t.Fatal("room not given back")
 	}
+	m.mirror.reserve(-500)
+	// and leaves the disk its free space
+	m.mirror.free = func() int64 { return minFreeAfter + 100 }
+	if m.mirror.reserve(200) || !m.mirror.reserve(60) || m.mirror.reserve(60) {
+		t.Fatal("the disk's free space isn't left")
+	}
+}
+
+// The machine's places for fetches: a chat's own fetches take at most its share, the rest
+// stay the other chats'; a place given back goes to one that waits.
+func TestMirrorSlots(t *testing.T) {
+	m, _ := testMirror(t, httptest.NewTLSServer(http.NotFoundHandler()))
+	mr := m.mirror
+	gone, cancel := context.WithCancel(context.Background())
+	cancel() // (a place that's free is taken; none free: false at once)
+	for range maxChatFlights {
+		if !mr.takeSlot(gone, "t1") {
+			t.Fatal("a chat's share not given")
+		}
+	}
+	if mr.takeSlot(gone, "t1") {
+		t.Fatal("a chat took more than its share")
+	}
+	for range maxFlights - maxChatFlights {
+		if !mr.takeSlot(gone, "t2") {
+			t.Fatal("the rest not given to another chat")
+		}
+	}
+	if mr.takeSlot(gone, "t3") {
+		t.Fatal("more fetches than the machine's")
+	}
+	got := make(chan bool)
+	go func() { got <- mr.takeSlot(context.Background(), "t3") }()
+	mr.giveSlot("t2")
+	if !<-got {
+		t.Fatal("a place given back wasn't taken")
+	}
+	mr.giveSlot("t3")
+	for range maxChatFlights {
+		mr.giveSlot("t1")
+	}
+	for range maxFlights - maxChatFlights - 1 {
+		mr.giveSlot("t2")
+	}
+	mr.mu.Lock()
+	defer mr.mu.Unlock()
+	if mr.flying != 0 || len(mr.flyingBy) != 0 {
+		t.Fatalf("%d places held, %v", mr.flying, mr.flyingBy)
+	}
+}
+
+// A fetch that waits for its place is given up once no one waits for it: the registry is
+// never asked.
+func TestMirrorQueuedGivenUp(t *testing.T) {
+	body := strings.Repeat("q", 4<<10)
+	g := newGatedRegistry(t, body)
+	close(g.release)
+	m, _ := testMirror(t, g.Server)
+	mr := m.mirror
+	for range maxFlights - maxChatFlights {
+		mr.takeSlot(context.Background(), "t2")
+	}
+	for range maxChatFlights {
+		mr.takeSlot(context.Background(), "t3")
+	}
+	srv := mirrorServer(t, m)
+	ns := g.Listener.Addr().String()
+	ctx, leave := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/v2/lib/pub/blobs/"+digestOf(body)+"?ns="+ns, nil)
+	req.Header.Set("X-Thread", "t1")
+	asked := make(chan error, 1)
+	go func() {
+		resp, err := srv.Client().Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+		asked <- err
+	}()
+	until(t, "the fetch waits for its place", func() bool { return flightOf(m, ns, digestOf(body)) != nil })
+	leave()
+	if err := <-asked; err == nil {
+		t.Fatal("answered without a place")
+	}
+	until(t, "the fetch is given up", func() bool { return flightOf(m, ns, digestOf(body)) == nil })
+	if n := g.count(); n != 0 {
+		t.Fatalf("the registry was asked %d times", n)
+	}
+	// with a place, the next request is served
+	mr.giveSlot("t2")
+	if code, got := mget(m, "t1", "/v2/lib/pub/blobs/"+digestOf(body)+"?ns="+ns, ""); code != 200 || got != body {
+		t.Fatalf("with a place: %d, %d bytes", code, len(got))
+	}
+}
+
+// until waits for what to hold (it does, soon: a deadline only for a test that fails).
+func until(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !ok(); time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("never: %s", what)
+		}
+	}
 }
 
 // gatedRegistry serves one blob: half of it, then the rest once release is closed. Each GET
@@ -404,9 +529,27 @@ type gatedRegistry struct {
 	mu      sync.Mutex
 	gets    int
 	ranges  []string
-	// breakFirst: the first answer stops after half (its connection closed); then a Range
-	// is answered 206 (or 200 with all of it, ignoreRange)
+	// breakFirst: the first answer stops after half (its connection closed; once hold is
+	// closed, when set); then a Range is answered 206 (or 200 with all of it, ignoreRange)
 	breakFirst, ignoreRange bool
+	hold                    chan struct{}
+}
+
+// count is how many GETs of the blob it had.
+func (g *gatedRegistry) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.gets
+}
+
+// asked is the Range of its i-th GET.
+func (g *gatedRegistry) asked(i int) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if i >= len(g.ranges) {
+		return ""
+	}
+	return g.ranges[i]
 }
 
 func newGatedRegistry(t *testing.T, body string) *gatedRegistry {
@@ -441,6 +584,9 @@ func newGatedRegistry(t *testing.T, body string) *gatedRegistry {
 		_, _ = io.WriteString(w, g.body[:half])
 		w.(http.Flusher).Flush()
 		if first && g.breakFirst {
+			if g.hold != nil {
+				<-g.hold
+			}
 			panic(http.ErrAbortHandler)
 		}
 		<-g.release
@@ -479,31 +625,139 @@ func TestMirrorSingleFlight(t *testing.T) {
 		b.Body.Close()
 		done <- fmt.Sprint(b.StatusCode, " ", len(got), " ", string(got) == body)
 	}()
-	for deadline := time.Now().Add(10 * time.Second); ; { // (the second one joins the fetch)
-		m.mirror.mu.Lock()
-		fl := m.mirror.flights[digestOf(body)]
-		m.mirror.mu.Unlock()
-		if fl == nil {
-			t.Fatal("the fetch stopped with its first client")
-		}
-		fl.mu.Lock()
-		joins := fl.joins
-		fl.mu.Unlock()
-		if joins == 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d joined", joins)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	until(t, "the second one joins the fetch", func() bool { return joinedFlight(t, m, g, body) == 2 })
 	close(g.release)
 	if got := <-done; got != fmt.Sprint(200, " ", len(body), " ", true) {
 		t.Fatalf("second client: %s", got)
 	}
 	m.mirror.bg.Wait()
-	if g.gets != 1 || !isKept(m, digestOf(body)) {
-		t.Fatalf("%d fetches, kept %v", g.gets, isKept(m, digestOf(body)))
+	if g.count() != 1 || !isKept(m, digestOf(body)) {
+		t.Fatalf("%d fetches, kept %v", g.count(), isKept(m, digestOf(body)))
+	}
+}
+
+// joinedFlight is how many requests joined the fetch of body from g, which must be running.
+func joinedFlight(t *testing.T, m *Manager, g *gatedRegistry, body string) int {
+	t.Helper()
+	fl := flightOf(m, g.Listener.Addr().String(), digestOf(body))
+	if fl == nil {
+		t.Fatal("the fetch stopped")
+	}
+	fl.mu.Lock()
+	defer fl.mu.Unlock()
+	return fl.joined
+}
+
+// The chat that began a fetch stops (its way out is gone) and the registry's answer breaks
+// off: the fetch goes on through the chat that still waits for it, under that chat's own
+// policy, from where it stopped.
+func TestMirrorCarriedOn(t *testing.T) {
+	body := strings.Repeat("carried on", 32<<10)
+	g := newGatedRegistry(t, body)
+	g.breakFirst, g.hold = true, make(chan struct{})
+	m, chats := testMirror(t, g.Server)
+	srv := mirrorServer(t, m)
+	path := "/v2/lib/pub/blobs/" + digestOf(body) + "?ns=" + g.Listener.Addr().String()
+	a := sget(t, srv, "t1", path)
+	defer a.Body.Close()
+	if a.StatusCode != 200 {
+		t.Fatal(a.Status)
+	}
+	done := make(chan string)
+	go func() {
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		req.Header.Set("X-Thread", "t3")
+		b, err := srv.Client().Do(req)
+		if err != nil {
+			done <- err.Error()
+			return
+		}
+		got, _ := io.ReadAll(b.Body)
+		b.Body.Close()
+		done <- fmt.Sprint(b.StatusCode, " ", len(got), " ", string(got) == body)
+	}()
+	until(t, "the second one joins the fetch", func() bool { return joinedFlight(t, m, g, body) == 2 })
+	chats["t1"].mu.Lock()
+	chats["t1"].denied = true // (the first chat stopped: nothing goes out as it any more)
+	chats["t1"].mu.Unlock()
+	chats["t3"].mu.Lock()
+	before := chats["t3"].dials
+	chats["t3"].mu.Unlock()
+	close(g.hold) // (and the answer breaks off)
+	if got := <-done; got != fmt.Sprint(200, " ", len(body), " ", true) {
+		t.Fatalf("the chat that waited: %s", got)
+	}
+	m.mirror.bg.Wait()
+	chats["t3"].mu.Lock()
+	dials := chats["t3"].dials - before
+	chats["t3"].mu.Unlock()
+	if dials == 0 || g.count() != 2 || g.asked(1) == "" || !isKept(m, digestOf(body)) {
+		t.Fatalf("%d connections as the chat that waited, %d fetches, asked again with %q, kept %v", dials, g.count(), g.asked(1), isKept(m, digestOf(body)))
+	}
+}
+
+// A manifest is served as what it says itself it is, a blob as bytes: never as what the
+// registry it came from called it (the store is shared: one chat's registry would decide
+// how another chat's client reads it). What doesn't say it is a manifest isn't served as one.
+func TestMirrorTypes(t *testing.T) {
+	notOne := `{"hello":"world"}`
+	reg := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := notOne
+		if strings.HasSuffix(r.URL.Path, digestOf(testManifest)) {
+			body = testManifest
+		}
+		w.Header().Set("Content-Type", "text/html") // (a registry that lies)
+		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+		if r.Method == "GET" {
+			_, _ = io.WriteString(w, body)
+		}
+	}))
+	t.Cleanup(reg.Close)
+	m, _ := testMirror(t, reg)
+	ns := "?ns=" + reg.Listener.Addr().String()
+	const oci = "application/vnd.oci.image.manifest.v1+json"
+	for i, thread := range []string{"t1", "t3"} { // (as it's fetched, then from the store)
+		rec := mask(m, thread, "GET", "/v2/lib/pub/manifests/"+digestOf(testManifest)+ns)
+		if rec.Code != 200 || rec.Body.String() != testManifest || rec.Header().Get("Content-Type") != oci {
+			t.Fatalf("manifest %d: %d %q as %q", i, rec.Code, rec.Body.String(), rec.Header().Get("Content-Type"))
+		}
+		m.mirror.bg.Wait()
+		if !isKept(m, digestOf(testManifest)) {
+			t.Fatal("not kept")
+		}
+	}
+	if rec := mask(m, "t3", "GET", "/v2/lib/pub/blobs/"+digestOf(testManifest)+ns); rec.Code != 200 || rec.Header().Get("Content-Type") != "application/octet-stream" {
+		t.Fatalf("as a blob: %d as %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	// a HEAD of what's kept: its length, no body
+	if rec := mask(m, "t3", "HEAD", "/v2/lib/pub/manifests/"+digestOf(testManifest)+ns); rec.Code != 200 || rec.Body.Len() != 0 ||
+		rec.Header().Get("Content-Length") != fmt.Sprint(len(testManifest)) || rec.Header().Get("Content-Type") != oci {
+		t.Fatalf("HEAD: %d %v", rec.Code, rec.Header())
+	}
+	// kept as a blob, asked for as a manifest: what it is isn't said, so the registry answers (as the chat's own)
+	if rec := mask(m, "t1", "GET", "/v2/lib/pub/blobs/"+digestOf(notOne)+ns); rec.Code != 200 {
+		t.Fatal(rec.Code)
+	}
+	m.mirror.bg.Wait()
+	if !isKept(m, digestOf(notOne)) {
+		t.Fatal("the blob isn't kept")
+	}
+	if rec := mask(m, "t3", "GET", "/v2/lib/pub/manifests/"+digestOf(notOne)+ns); rec.Code != 200 || rec.Header().Get("Content-Type") != "text/html" {
+		t.Fatalf("not a manifest: %d as %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	for in, want := range map[string]string{
+		`{"mediaType":"application/vnd.docker.distribution.manifest.v2+json"}`:      typeDockerManifest,
+		`{"mediaType":"application/vnd.docker.distribution.manifest.list.v2+json"}`: typeDockerList,
+		`{"mediaType":"application/vnd.oci.image.index.v1+json"}`:                   typeOCIIndex,
+		`{"schemaVersion":2,"manifests":[{}]}`:                                      typeOCIIndex,
+		`{"schemaVersion":2,"config":{},"layers":[]}`:                               typeOCIManifest,
+		`{"mediaType":"text/html","config":{}}`:                                     "",
+		`{"schemaVersion":1}`:                                                       "",
+		`not json`:                                                                  "",
+	} {
+		if got := manifestType([]byte(in)); got != want {
+			t.Errorf("%s: %q", in, got)
+		}
 	}
 }
 
@@ -523,11 +777,9 @@ func TestMirrorResume(t *testing.T) {
 			}
 			m.mirror.bg.Wait()
 			var from int
-			if g.gets == 2 {
-				fmt.Sscanf(g.ranges[1], "bytes=%d-", &from)
-			}
-			if g.gets != 2 || from <= 0 || from > len(body)/2 || !isKept(m, digestOf(body)) {
-				t.Fatalf("%d fetches, ranges %q, kept %v", g.gets, g.ranges, isKept(m, digestOf(body)))
+			fmt.Sscanf(g.asked(1), "bytes=%d-", &from)
+			if g.count() != 2 || from <= 0 || from > len(body)/2 || !isKept(m, digestOf(body)) {
+				t.Fatalf("%d fetches, asked again with %q, kept %v", g.count(), g.asked(1), isKept(m, digestOf(body)))
 			}
 		})
 	}
@@ -560,8 +812,8 @@ func TestMirrorRange(t *testing.T) {
 	close(g.release)
 	_, _ = io.ReadAll(a.Body)
 	m.mirror.bg.Wait()
-	if code, got := ranged(); code != 206 || got != body[10:20] || g.gets != 1 {
-		t.Fatalf("from the store: %d %q, %d fetches", code, got, g.gets)
+	if code, got := ranged(); code != 206 || got != body[10:20] || g.count() != 1 {
+		t.Fatalf("from the store: %d %q, %d fetches", code, got, g.count())
 	}
 	for in, want := range map[string][3]int64{"bytes=0-": {0, 99, 1}, "bytes=5-9": {5, 9, 1}, "bytes=-10": {90, 99, 1}, "bytes=95-200": {95, 99, 1}, "bytes=100-": {0, 0, 0}} {
 		rg, ok := parseRange(in)
@@ -607,20 +859,40 @@ func TestMirrorDurable(t *testing.T) {
 		m.mirror.mu.Unlock()
 	}
 	restart()
-	before := *hits
-	if code, body := mget(m, "t1", "/v2/lib/pub/blobs/"+digestOf(layer)+ns, ""); code != 200 || body != layer || *hits != before {
-		t.Fatalf("intact: %d, %d registry calls", code, *hits-before)
+	before := hits.Load()
+	if code, body := mget(m, "t1", "/v2/lib/pub/blobs/"+digestOf(layer)+ns, ""); code != 200 || body != layer || hits.Load() != before {
+		t.Fatalf("intact: %d, %d registry calls", code, hits.Load()-before)
 	}
 	restart()
 	if err := os.WriteFile(obj, []byte(strings.Repeat("x", len(layer))), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := mget(m, "t1", "/v2/lib/pub/blobs/"+digestOf(layer)+ns, ""); code != 200 || body != layer || *hits == before {
-		t.Fatalf("damaged: %d, %d registry calls", code, *hits-before)
+	if code, body := mget(m, "t1", "/v2/lib/pub/blobs/"+digestOf(layer)+ns, ""); code != 200 || body != layer || hits.Load() == before {
+		t.Fatalf("damaged: %d, %d registry calls", code, hits.Load()-before)
 	}
 	m.mirror.bg.Wait()
 	if !isKept(m, digestOf(layer)) {
 		t.Fatal("not fetched again")
+	}
+	// a request that found the old file damaged doesn't remove the one fetched since
+	was, err := os.Lstat(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(obj+".again", []byte(layer), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(obj+".again", obj); err != nil {
+		t.Fatal(err)
+	}
+	m.mirror.drop(digestOf(layer), was)
+	if !isKept(m, digestOf(layer)) {
+		t.Fatal("a good object removed for the damaged one it replaced")
+	}
+	now, _ := os.Lstat(obj)
+	m.mirror.drop(digestOf(layer), now)
+	if exists(obj) || exists(obj+".meta") {
+		t.Fatal("a damaged object left")
 	}
 }
 
@@ -736,7 +1008,7 @@ func TestMirrorSweep(t *testing.T) {
 	_ = os.Chtimes(fresh, now.Add(-time.Minute), now.Add(-time.Minute))
 	_ = os.Chtimes(writing, now.Add(-2*time.Hour), now.Add(-2*time.Hour))
 	mr.flights["sha256:x"] = &flight{path: writing, wake: make(chan struct{}), started: make(chan struct{})}
-	mr.sweep(false)
+	mr.sweep()
 	if exists(objs[0]) || exists(objs[1]) || !exists(objs[2]) || !exists(objs[4]) || exists(objs[0]+".meta") {
 		t.Fatalf("cap: %v %v %v %v", exists(objs[0]), exists(objs[1]), exists(objs[2]), exists(objs[4]))
 	}
@@ -749,14 +1021,9 @@ func TestMirrorSweep(t *testing.T) {
 	if n := m.CacheSize(); n != 900 {
 		t.Fatalf("size %d", n)
 	}
-	// at start: every part no fetch writes
-	mr.sweep(true)
-	if exists(fresh) || !exists(writing) {
-		t.Fatalf("parts at start: fresh %v, writing %v", exists(fresh), exists(writing))
-	}
 	// a disk running low: to half
 	mr.free = func() int64 { return 1 << 30 }
-	mr.sweep(false)
+	mr.sweep()
 	if exists(objs[2]) || !exists(objs[4]) || m.CacheSize() > 450 {
 		t.Fatalf("low disk: %v %v %d", exists(objs[2]), exists(objs[4]), m.CacheSize())
 	}
@@ -774,19 +1041,33 @@ func TestMirrorMigrate(t *testing.T) {
 	_ = os.MkdirAll(dir, 0o700)
 	_ = os.WriteFile(filepath.Join(dir, h), []byte(layer), 0o600)
 	_ = os.WriteFile(filepath.Join(dir, h+".type"), []byte("application/vnd.oci.image.layer.v1.tar+gzip"), 0o600)
+	// another, which an earlier start stopped at: its meta written, the object not moved yet
+	half := "a layer half moved"
+	_ = os.WriteFile(filepath.Join(dir, strings.TrimPrefix(digestOf(half), "sha256:")), []byte(half), 0o600)
+	if err := os.MkdirAll(filepath.Dir(m.mirror.objPath(digestOf(half))), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMeta(m.mirror.objPath(digestOf(half)), objMeta{Public: true}); err != nil {
+		t.Fatal(err)
+	}
 	_ = os.MkdirAll(m.mirror.partsDir(), 0o700)
 	_ = os.WriteFile(filepath.Join(m.mirror.partsDir(), "part-old"), []byte("x"), 0o600)
 	m.mirror.start()
 	md, ok := readMeta(m.mirror.objPath(digestOf(layer)))
-	if !ok || !md.Public || md.Type != "application/vnd.oci.image.layer.v1.tar+gzip" || !isKept(m, digestOf(layer)) {
-		t.Fatalf("moved: %+v %v", md, ok)
+	if !ok || !md.Public || !isKept(m, digestOf(layer)) || !isKept(m, digestOf(half)) {
+		t.Fatalf("moved: %+v %v, the half moved one %v", md, ok, isKept(m, digestOf(half)))
+	}
+	m.mirror.start() // (again: nothing to do, nothing lost)
+	m.mirror.sweep()
+	if !isKept(m, digestOf(layer)) || !isKept(m, digestOf(half)) || m.CacheSize() != int64(len(layer)+len(half)) {
+		t.Fatalf("after another start: %v %v, %d bytes", isKept(m, digestOf(layer)), isKept(m, digestOf(half)), m.CacheSize())
 	}
 	if exists(filepath.Join(m.mirror.dir, "public")) || exists(m.mirror.partsDir()) {
 		t.Fatal("the old layout or a part left")
 	}
-	before := *hits
-	if code, body := mget(m, "t1", "/v2/lib/pub/blobs/"+digestOf(layer)+"?ns="+reg.Listener.Addr().String(), ""); code != 200 || body != layer || *hits != before {
-		t.Fatalf("served: %d, %d registry calls", code, *hits-before)
+	before := hits.Load()
+	if code, body := mget(m, "t1", "/v2/lib/pub/blobs/"+digestOf(layer)+"?ns="+reg.Listener.Addr().String(), ""); code != 200 || body != layer || hits.Load() != before {
+		t.Fatalf("served: %d, %d registry calls", code, hits.Load()-before)
 	}
 }
 

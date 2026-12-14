@@ -79,4 +79,11 @@ Anything else that speaks the registry API: ` + "`http://198.18.0.1:31998/v2/<na
 or ` + "`http://198.18.0.1:31998/ns/<registry>/v2/...`" + ` where a query can't be added. The registry's
 name is required; without it the answer is 404. Keep 198.18.0.1 in NO_PROXY (the docker
 command sets it in the containers it starts).
+
+The cache is reached with or without proxy settings. What it doesn't have (a private image)
+comes from the registry itself, through the proxy: the docker command sets HTTP_PROXY and the
+rest in the containers it starts, but k3d's nodes and buildx's builder may not get them. Look
+with ` + "`docker exec <node> env | grep -i _proxy`" + `; when missing, pass them:
+` + "`k3d cluster create ... -e HTTPS_PROXY=http://198.18.0.1:3128 -e NO_PROXY=198.18.0.1,localhost,127.0.0.1,...`" + `,
+` + "`docker buildx create ... --driver-opt env.https_proxy=http://198.18.0.1:3128 --driver-opt env.no_proxy=198.18.0.1`" + `.
 `
