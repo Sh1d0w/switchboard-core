@@ -48,10 +48,11 @@ chat), `@` still names the model for an agent it starts
 The consult's changes are in the same checkout as the chat's, as soon as it makes them, so the
 chat keeps them and continues from them. The consult **never stages or commits** in the
 workspace. There its `git` lets through only what reads (`status`, `diff`, `log`, `show`,
-`blame`, listing branches and tags, `fsck`, `fetch --dry-run`, `submodule status`, reading a
-setting) and `apply` to the work tree; anything else is refused: staging, committing, stashing,
-resetting, switching branches, rewriting history, pushing, pulling, fetching and changing
-settings. An alias is judged by what it runs, wherever it's defined; a shell alias (`!…`), one
+`blame`, listing branches and tags, `fsck`, `submodule status`, reading a setting), a `fetch` —
+remote-tracking refs (`refs/remotes/*`) only, so a pull request's head branch can be fetched and
+diffed without checking it out — and `apply` to the work tree; anything else is refused: staging,
+committing, stashing, resetting, switching branches, rewriting history, pushing, pulling and
+changing settings. An alias is judged by what it runs, wherever it's defined; a shell alias (`!…`), one
 with quotes in it, or a word that is neither a git command nor an alias is refused. A repository
 outside the workspace (a test's temporary one, a clone in `/tmp`) is the consult's own to init,
 clone, commit and push in, though it can't push into the workspace's repository or its
@@ -71,8 +72,9 @@ workspace's repositories or their mirrors (a `.git`, or a `.bare` with worktrees
 elsewhere (`config -f`, `GIT_CONFIG`, `read-tree --index-output`, `--object-dir`, an output
 file there) counts as the workspace. Pushing to the mirror the chat publishes to (`/sb/repos`)
 is refused: it is the chat's to publish to. Behind that, the consult's git refuses
-any change to a branch, tag or other ref of the workspace's repositories, and any push into
-them, even from a program that runs the real git. The chat that asked it
+any change to a branch, tag or other ref of the workspace's repositories — a fetch's
+remote-tracking refs excepted — and any push into them, even from a program that runs the real
+git. The chat that asked it
 commits the changes with its own work. The consult has no branch of its own: deleting its chat
 leaves the chat's branch alone.
 
