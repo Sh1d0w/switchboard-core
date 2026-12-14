@@ -160,8 +160,13 @@ func TestRegistryLoginDelivery(t *testing.T) {
 		t.Fatalf("back after a removal: %+v", got)
 	}
 	e.registryReported(w1.ID, map[string]int64{p.ID: g3})
-	// a restarted agent holds nothing: the set again
+	// a restarted agent holds nothing: the set again, once its own poll says it takes logins
+	// (not before: it may be an older build than the one that polled last)
 	e.registryHello(w1.ID)
+	e.syncRegistryLogins(w1.ID)
+	if got := registryCommands(t, e, w1.ID); len(got) != 0 {
+		t.Fatalf("sent to a restarted agent before its first poll: %+v", got)
+	}
 	e.registryReported(w1.ID, map[string]int64{})
 	if got := registryCommands(t, e, w1.ID); len(got) != 1 || got[0][p.ID].Gen != g3 {
 		t.Fatalf("a restarted agent: %+v", got)

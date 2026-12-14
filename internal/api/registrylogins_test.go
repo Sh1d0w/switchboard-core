@@ -23,10 +23,12 @@ func TestRegistryLoginsAPI(t *testing.T) {
 	if code != 200 || out["host"] != "docker.io" || out["username"] != "me" || out["password"] != nil {
 		t.Fatalf("set: %d %v", code, out)
 	}
-	if code, out := do(t, h, "PUT", base+"/gcr.io:443", "", `{"username":"_json_key","password":"{\"type\":\"service_account\"}"}`); code != 200 || out["host"] != "gcr.io" {
+	if code, out := do(t, h, "PUT", base+"/gcr.io:443", "", `{"username":" _json_key\n","password":"{\"type\":\"service_account\"}"}`); code != 200 || out["host"] != "gcr.io" || out["username"] != "_json_key" {
 		t.Fatalf("set a key: %d %v", code, out)
 	}
-	for body, why := range map[string]string{`{"username":"me"}`: "no password", `{"password":"x"}`: "no username"} {
+	for body, why := range map[string]string{`{"username":"me"}`: "no password", `{"password":"x"}`: "no username",
+		`{"username":"a:b","password":"x"}`: "a colon in the username", `{"username":"a\nb","password":"x"}`: "a line break in the username",
+		`{"username":"a\u0000b","password":"x"}`: "a control character in the username", `{"username":"   ","password":"x"}`: "a blank username"} {
 		if code, _ := do(t, h, "PUT", base+"/ghcr.io", "", body); code != 400 {
 			t.Errorf("%s: %d", why, code)
 		}
@@ -47,7 +49,7 @@ func TestRegistryLoginsAPI(t *testing.T) {
 	}
 	list := get(base)
 	var ls []map[string]any
-	if err := json.Unmarshal([]byte(list), &ls); err != nil || len(ls) != 2 || ls[0]["host"] != "docker.io" || ls[1]["host"] != "gcr.io" {
+	if err := json.Unmarshal([]byte(list), &ls); err != nil || len(ls) != 2 || ls[0]["host"] != "docker.io" || ls[1]["host"] != "gcr.io" || ls[1]["username"] != "_json_key" {
 		t.Fatalf("list: %v %s", err, list)
 	}
 	proj := get("/api/v1/projects/" + id)

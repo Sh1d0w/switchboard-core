@@ -285,13 +285,14 @@ func (e *Engine) registryReported(machineID string, held map[string]int64) {
 	e.syncRegistryLogins(machineID)
 }
 
-// registryHello: a machine's agent (re)started: it holds nothing yet, and what was sent to the
-// one before isn't on its way to this one.
+// registryHello: a machine's agent (re)started: it holds nothing yet, what was sent to the
+// one before isn't on its way to this one, and it is sent nothing until its own first poll
+// says it takes logins (it may be another build than the one before).
 func (e *Engine) registryHello(machineID string) {
 	b := &e.regLogins
 	b.mu.Lock()
 	s := b.get(machineID)
-	s.reported, s.sentFP = nil, ""
+	s.reports, s.reported, s.sentFP = false, nil, ""
 	b.mu.Unlock()
 }
 
