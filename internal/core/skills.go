@@ -530,6 +530,9 @@ func (e *Engine) secretIn(projectID, text string) string {
 	secs, _ := e.st.Secrets(projectID)
 	for _, x := range secs {
 		v := x.Value
+		if x.Scope == store.ScopeRegistry { // (a registry login: its password, not the envelope it's kept in)
+			v = store.RegistrySecretPassword(v)
+		}
 		if len(v) < minSecretMatch || (len(v) < 16 && strings.IndexFunc(v, func(r rune) bool { return !unicode.IsLetter(r) }) < 0) {
 			continue
 		}

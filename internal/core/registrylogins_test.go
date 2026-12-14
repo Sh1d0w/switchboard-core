@@ -303,6 +303,9 @@ func TestRegistryLoginsNotInChats(t *testing.T) {
 	if got := e.maskText(p.ID, "the key was "+pw+" all along"); strings.Contains(got, pw) {
 		t.Fatalf("not masked: %q", got)
 	}
+	if got := e.secretIn(p.ID, "a skill that holds "+pw); got != store.RegistryLoginPrefix+"gcr.io" { // (a skill or a tool's arguments)
+		t.Fatalf("its password in a text: %q", got)
+	}
 	if ls := e.RegistryLogins(p.ID); len(ls) != 1 || ls[0].Host != "gcr.io" || ls[0].Username != "_json_key" || ls[0].Password != "" {
 		t.Fatalf("listed: %+v", ls)
 	}
