@@ -258,7 +258,8 @@ func servable(md objMeta, rq *mreq) bool {
 func (mr *mirror) client(d UpstreamDialer) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{DialContext: d.DialUpstream, ForceAttemptHTTP2: true, ResponseHeaderTimeout: time.Minute, DisableCompression: true,
-			TLSHandshakeTimeout: 15 * time.Second, IdleConnTimeout: 30 * time.Second, TLSClientConfig: mr.tls},
+			TLSHandshakeTimeout: 15 * time.Second, IdleConnTimeout: 30 * time.Second,
+			TLSClientConfig: mr.tls.Clone()}, // (each transport its own: a transport writes to its config at first use; nil stays nil)
 		CheckRedirect: checkRedirect,
 	}
 }

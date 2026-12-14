@@ -258,6 +258,7 @@ func TestMirrorLoginPrivate(t *testing.T) {
 		switch {
 		case s.method == "HEAD" && strings.Contains(s.auth, "login"):
 			t.Fatalf("asked about with the login: %+v", s)
+		case s.method == "GET" && s.auth == "": // (the first ask, before the registry's challenge)
 		case s.method == "GET" && s.auth != "Bearer login-repository:lib/base:pull":
 			t.Fatalf("public content fetched without the login: %+v", s)
 		case s.method == "GET":
