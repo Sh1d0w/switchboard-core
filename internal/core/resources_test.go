@@ -281,7 +281,7 @@ func TestMachinesCarryCapability(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(ms[0])
-	if !strings.Contains(string(b), `"capability":{"docker":{"tier":"vm"},"android":{`) || !strings.Contains(string(b), `"resources":{"running":1`) {
+	if !strings.Contains(string(b), `"capability":{"docker":{"tier":"vm","registry_logins":true},"android":{`) || !strings.Contains(string(b), `"resources":{"running":1`) {
 		t.Fatalf("%s", b)
 	}
 }
