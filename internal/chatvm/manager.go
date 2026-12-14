@@ -122,8 +122,6 @@ type Config struct {
 	// Hide are folders the compose tier's engines don't see (the data folder of the server or
 	// machine agent: other chats' workspaces, which are the same user's); Dir is always hidden.
 	Hide []string
-	// CacheMax is how much the registry cache keeps (0: 20 GiB)
-	CacheMax int64
 	// Dial reaches a guest's agent (nil: over vsock; tests give their fake guests')
 	Dial func(ctx context.Context, cid, port uint32) (net.Conn, error)
 }
@@ -272,9 +270,11 @@ func (m *Manager) Run(ctx context.Context) {
 	if err := m.listenEgress(); err != nil {
 		log.Printf("docker for agents: egress: %v", err)
 	}
+	m.mirror.start() // (before it serves: a part a fetch writes isn't an earlier run's)
 	if err := m.listenMirror(); err != nil {
 		log.Printf("docker for agents: registry cache: %v", err)
 	}
+	go m.mirror.loop(ctx)
 	m.adoptOnce.Do(func() { m.adopt(ctx) })
 	t := time.NewTicker(statsEvery)
 	defer t.Stop()

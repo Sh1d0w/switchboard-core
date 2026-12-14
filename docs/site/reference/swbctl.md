@@ -256,6 +256,7 @@ Machines
   swbctl machine list | drain <id> | resume <id> | rm <id> [--now]  (drain pauses it; rm drains, then uninstalls it from the machine; --now doesn't wait)
   swbctl machine docker-no-vm <id> on|off            Docker for agents without a VM where it has no KVM
                                                        (weaker isolation; off by default)
+  swbctl machine image-cache <id> SIZE|default       how much its image cache keeps (20GB by default)
   this computer, as one of a server's machines:
   swbctl machine serve [-data DIR] [-run DIR]         the machine service (SB_SERVER, SB_TOKEN, SB_PLAIN_OK
                                                        from the environment; exit 3: removed from the pool)
@@ -1596,6 +1597,20 @@ machine (`local`: the server's own computer) with `PATCH /api/v1/machines/{id}` 
 On a machine without KVM, each chat's Docker then runs as a rootless engine of its own, with weaker
 isolation than a VM; it's off by default. Off stops the machine's engines at once.
 
+### swbctl machine image-cache
+
+<!-- source: internal/cli/machine.go, internal/api/machines.go, internal/core/machines.go (applyCacheMax) -->
+
+```text
+swbctl machine image-cache <id> SIZE|default
+```
+
+This sets how much a machine's [image cache](../how-to/docker-for-agents.md#the-image-cache) keeps
+(`local`: the server's own computer), with `PATCH /api/v1/machines/{id}` `{"docker_cache_max"}`:
+a size such as `50GB` or `50GiB` (the same: sizes are binary, 1 GB = 1024 MB; 1 GB to 64 TB), or
+`default` (20 GB). A smaller size takes effect at once: the least recently used images go, down
+to 90% of it.
+
 ### swbctl machine rm
 
 <!-- source: internal/cli, internal/api/machines.go:99-108, internal/core/machines.go:418-425 -->
@@ -1949,7 +1964,7 @@ Every command the program dispatches, with the REST call it makes:
 | `project mcp calls` | `GET /api/v1/projects/{id}/mcp/calls` |
 | `machine add` | `POST /api/v1/machines` |
 | `machine list` | `GET /api/v1/machines` |
-| `machine drain`, `machine resume`, `machine docker-no-vm` | `PATCH /api/v1/machines/{id}` |
+| `machine drain`, `machine resume`, `machine docker-no-vm`, `machine image-cache` | `PATCH /api/v1/machines/{id}` |
 | `machine rm` | `DELETE /api/v1/machines/{id}` |
 
 ## `swbctl advisor`

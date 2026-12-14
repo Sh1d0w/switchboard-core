@@ -31,6 +31,10 @@ const (
 	proxyAddr = "198.18.0.1" // (the dummy sbproxy address containers reach the proxy at)
 )
 
+// relayMirror is the containers' registry cache (ContainerMirrorAddr; tests: their own): a
+// proxy request for it is served here, never sent to the host's proxy.
+var relayMirror = ContainerMirrorAddr
+
 // The guest agent's ways out, which the compose tier's engine agent (engine_linux.go) sets
 // to its own: Docker's socket, the host's ports (vsock in a VM, unix sockets beside an
 // engine), and what shutdown does.
@@ -101,6 +105,15 @@ func guestNetwork(s Seed) error {
 			log.Printf("registry cache: %v (pulls go to the registries)", err)
 		} else {
 			go forwardPlain(ln, s.MirrorPort)
+		}
+		// and the containers' (k3s, kind, BuildKit: guestmirror.go)
+		if ln, err := net.Listen("tcp", ContainerMirrorAddr); err != nil {
+			log.Printf("registry cache for containers: %v (their pulls go to the registries)", err)
+		} else {
+			port := s.MirrorPort
+			srv := &http.Server{Handler: containerMirror(func(ctx context.Context) (net.Conn, error) { return dialHost(ctx, port) }),
+				ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, ErrorLog: log.New(io.Discard, "", 0)}
+			go func() { _ = srv.Serve(ln) }()
 		}
 	}
 	return nil
@@ -210,6 +223,10 @@ func relayProxy(c net.Conn, port uint32) {
 	}
 	first := string(line)
 	if method, host, p, origin, ok := proxyTarget(first); ok {
+		if net.JoinHostPort(host, p) == relayMirror { // (the registry cache, asked by a client that ignores NO_PROXY)
+			serveLocal(c, br, method, origin, relayMirror)
+			return
+		}
 		var src net.IP
 		if ta, ok := c.RemoteAddr().(*net.TCPAddr); ok {
 			src = ta.IP

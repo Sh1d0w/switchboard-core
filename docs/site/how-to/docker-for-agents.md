@@ -141,17 +141,118 @@ instructions drop it at their next turn. On again: each chat gets it when its co
   configuration (`~/.docker/config.json` in its home, `DOCKER_CONFIG`), never seen by other
   chats or projects, and deleted with the chat. Like everything in the chat's home it is
   readable by the agent; use a token with only the access the chat needs.
-- A registry cache on each machine: an image one chat pulled is there for the next, by its
-  digest (tags are always asked of the registry), from Docker Hub and every other registry.
-  Public images are shared by all of the machine's chats; private ones (those that need
-  `docker login`) are never kept, as Docker gives a login only to its registry, so they come
-  from the registry each time. The chat's network policy applies to cached images as to
-  pulls. It keeps up to 20 GB, letting the least recently used go; **Empty** in Settings →
-  Docker & devices or the machine's storage view empties it, also while chats use Docker.
+- An [image cache](#the-image-cache) on each machine: an image one chat pulled is there for
+  the next, from Docker Hub and every other registry, for `docker pull`, `docker build` and
+  (when told) k3d, kind and BuildKit inside the containers.
 - Its images, containers, volumes and build cache on a disk of its own, kept while the chat
   lives: a stopped VM starts again with everything there.
 
 Not yet: no Docker for agents on machines without KVM.
+
+## The image cache
+
+Each machine keeps one image cache for all its chats: what a registry gives without a login
+(public images), kept once by its digest, checked against that digest as it arrives and again
+the first time it's served after the machine restarts. Tags are always asked of the registry
+(they move); what they point at comes from the cache when it's there. However many chats ask
+a registry for the same layer at once, it's downloaded once. A chat that gives up halfway
+doesn't stop it, nor does a chat that stops: the download goes on through a chat that still
+waits for it, under that chat's own network policy, and one that breaks off goes on from
+where it stopped. At most 8 downloads into the cache run at once on a machine (6 of them one
+chat's, so one chat's slow registry never keeps all the others waiting; a ninth waits for its
+turn), so a machine on a slow link isn't swamped. A layer larger than a quarter of the cache's
+size isn't kept, nor one that wouldn't leave 1 GB of the disk free: each chat pulls it itself.
+A manifest from the cache is served as what it says itself it is, and a layer as plain bytes,
+never as what the registry it came from called it.
+
+- **Who gets what.** A chat gets an image from the cache only if its network policy allows the
+  registry it asked; a registry it refuses isn't fetched for it, cached or not. An image is
+  kept by its digest only, so the same layer asked of another registry comes from the cache
+  too. Private images (those that need `docker login`) aren't kept: Docker gives a login only
+  to its registry, never to a cache, so they come from the registry each time.
+- **Its size.** Up to 20 GB by default, set per machine with
+  `swbctl machine image-cache <id> 50GB` (the apps don't have the setting yet). Past it, the least recently used images go until
+  it's at 90%; an image unused for 30 days goes; when the machine's disk has under 5 GB free,
+  it shrinks to half, at most once an hour. **Empty** in Settings → Docker & devices or the machine's storage view
+  empties it, also while chats use Docker (images already pulled stay on the chats' disks).
+
+`docker pull`, `docker run` and `docker build` (the default builder too) use it without
+anything to set. Container runtimes that run *inside* a chat's containers (k3d and k3s, kind,
+BuildKit in a container of its own) pull with their own settings, so they use it only when
+told. It's at `$SB_REGISTRY_MIRROR` (`http://198.18.0.1:31998`), an address inside the chat's
+VM: every container of the chat's Docker reaches it, the chat's own shell doesn't.
+`/sb/docker/registry` in the chat has the files to pass on (with a README the agents are
+pointed to). The same works in [Docker without a VM](#docker-without-a-vm).
+
+**Their proxy.** The chat's shell has its own proxy (`HTTP_PROXY=http://127.0.0.1:3128`);
+inside its Docker the proxy is `http://198.18.0.1:3128`. The `docker` command sets that one in
+the containers *it* starts, but k3d's nodes and `buildx create`'s builder get no proxy
+settings, and kind copies the shell's into its nodes, where `127.0.0.1:3128` is nothing. What
+the cache serves needs no proxy (it's an address inside the VM); anything else does: a private
+image, a registry the cache doesn't serve, a node's or builder's own requests. So the commands
+below give them the right one.
+
+**k3d** (its k3s asks the cache first for every registry, then the registry itself):
+
+```sh
+k3d cluster create dev --api-port 127.0.0.1:6550 \
+  --registry-config /sb/docker/registry/registries.yaml \
+  -e HTTPS_PROXY=http://198.18.0.1:3128@server:0 -e HTTP_PROXY=http://198.18.0.1:3128@server:0 \
+  -e NO_PROXY=198.18.0.1,localhost,127.0.0.1,10.42.0.0/16,10.43.0.0/16,.svc,.cluster.local@server:0
+```
+
+`--api-port 127.0.0.1:…`: without it k3d's kubeconfig says `https://0.0.0.0:<port>`, which
+`kubectl` sends to the chat's proxy, and the proxy refuses it.
+
+**kind** (containerd in each node reads `hosts.toml`; kind passes the proxy variables it's
+run with on to its nodes):
+
+```sh
+HTTP_PROXY=http://198.18.0.1:3128 HTTPS_PROXY=http://198.18.0.1:3128 NO_PROXY=198.18.0.1 \
+http_proxy= https_proxy= no_proxy= kind create cluster --config=- <<'KIND'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+containerdConfigPatches:
+- |-
+  [plugins."io.containerd.grpc.v1.cri".registry]
+    config_path = "/etc/containerd/certs.d"
+KIND
+for n in $(kind get nodes); do
+  docker exec "$n" mkdir -p /etc/containerd/certs.d/_default
+  docker exec -i "$n" cp /dev/stdin /etc/containerd/certs.d/_default/hosts.toml < /sb/docker/registry/hosts.toml
+done
+```
+
+**BuildKit in a container** (`buildx`'s docker-container driver; the default builder needs
+nothing):
+
+```sh
+docker buildx create --use --config /sb/docker/registry/buildkitd.toml \
+  --driver-opt env.http_proxy=http://198.18.0.1:3128 \
+  --driver-opt env.https_proxy=http://198.18.0.1:3128 --driver-opt env.no_proxy=198.18.0.1
+```
+
+(A build's `RUN` steps get the proxy without the `--driver-opt`s; the builder's own pulls
+don't.) BuildKit takes a cache per registry, so `buildkitd.toml` names Docker Hub, `ghcr.io`,
+`gcr.io`, `quay.io`, `registry.k8s.io`, `public.ecr.aws`, `mcr.microsoft.com` and
+`registry.gitlab.com`; another registry is pulled through the proxy. Copy the file and add a
+block for it with the same mirror, the cache's address alone (BuildKit says which registry it
+asks for; a path after the address would end up in the image's name):
+
+```toml
+[registry."registry.example.com"]
+  mirrors = ["198.18.0.1:31998"]
+```
+
+Anything else that speaks the registry API can use it too, from a container. The registry's
+name is required: `http://198.18.0.1:31998/v2/<name>/manifests/<tag>?ns=<registry>`
+(containerd and BuildKit add `?ns=` by themselves), or
+`http://198.18.0.1:31998/ns/<registry>/v2/...` where a query can't be added. Without it the
+answer is 404 and the client goes to the registry itself: a tag of `gcr.io/x` is never looked
+up at Docker Hub. `198.18.0.1` is in `NO_PROXY` of the containers the `docker` command starts;
+a client that sends it through the proxy anyway still reaches the cache.
+
+Not yet: images that need a login aren't cached (each chat pulls them from the registry).
 
 ## What runs, and stopping it
 

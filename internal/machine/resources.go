@@ -193,7 +193,8 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 		Kind     string `json:"kind"`
 		Action   string `json:"action"`
 		By       string `json:"by"`
-		On       bool   `json:"on"` // novm: Docker without a VM
+		On       bool   `json:"on"`  // novm: Docker without a VM
+		Max      int64  `json:"max"` // cachemax: the registry cache's size (0: the default)
 		// Why names a stop's own reason (chatvm.WhySwitchedOff: the project's switch was turned
 		// off; an unknown name is none: the reason by gives)
 		Why string `json:"why"`
@@ -234,6 +235,8 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 		err = a.vms.Free(p.ThreadID)
 	case "novm": // the owner's Docker without a VM (the compose tier where there's no KVM)
 		_, err = a.vms.SetNoVM(ctx, p.On)
+	case "cachemax": // the owner's size of the registry cache (0: the default)
+		err = a.vms.SetCacheMax(p.Max)
 	case "forget":
 		err = a.vms.Forget(ctx, p.ThreadID)
 	case "prepare", "setup":

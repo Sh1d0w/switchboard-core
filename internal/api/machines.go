@@ -58,6 +58,8 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 			Price    *float64  `json:"price"` // per hour; 0: costs nothing extra
 			// Docker without a VM where the machine has no KVM (the compose tier)
 			DockerNoVM *bool `json:"docker_no_vm"`
+			// how much its registry cache keeps, in bytes (0: the default)
+			DockerCacheMax *int64 `json:"docker_cache_max"`
 		}
 		if err := decode(r, &req); err != nil {
 			return err
@@ -81,6 +83,9 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		}
 		if req.DockerNoVM != nil {
 			m.DockerNoVM = *req.DockerNoVM
+		}
+		if req.DockerCacheMax != nil {
+			m.DockerCacheMax = *req.DockerCacheMax
 		}
 		if err := a.e.UpdateMachine(m); err != nil {
 			return err

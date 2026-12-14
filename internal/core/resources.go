@@ -122,8 +122,11 @@ func (e *Engine) RunResources(ctx context.Context) {
 		return
 	}
 	go e.vms.Run(ctx)
-	if m, err := e.st.Machine(store.LocalMachine); err == nil && m.DockerNoVM != e.vms.NoVM() { // (the store's word)
-		_, _ = e.vms.SetNoVM(ctx, m.DockerNoVM)
+	if m, err := e.st.Machine(store.LocalMachine); err == nil { // (the store's word)
+		if m.DockerNoVM != e.vms.NoVM() {
+			_, _ = e.vms.SetNoVM(ctx, m.DockerNoVM)
+		}
+		_ = e.vms.SetCacheMax(m.DockerCacheMax)
 	}
 	e.capabilityChanged(store.LocalMachine, toCapability(e.vms.Recheck()))
 	e.sweepFeed() // what aged out of the feeds (feed.go)
@@ -1554,8 +1557,14 @@ func (e *Engine) dockerPreamble(p *store.Project, t *store.Thread) string {
 	return "- Docker: `docker`, `docker compose` and `docker buildx` work, in a small VM of your own (started by your first " +
 		"docker command: seconds, or a few minutes the first time on a machine; stopped after 10 minutes unused, its images and volumes kept). " +
 		"`/work` is shared with it at the same path, so `-v /work/...` binds work. Its containers reach the network only as you do " +
-		"(the proxy is set in them). Ports they publish (`-p 8080:80`) are reachable from your shell at `localhost:<port>` while they run.\n"
+		"(the proxy is set in them). Ports they publish (`-p 8080:80`) are reachable from your shell at `localhost:<port>` while they run. " +
+		cachePreamble + "\n"
 }
+
+// cachePreamble is the Docker line's part on the registry cache, for runtimes inside the
+// containers (registryconfig.go writes the files it names).
+const cachePreamble = "Pulls go through this machine's image cache; k3d, kind or BuildKit in a container use it when told " +
+	"(`$SB_REGISTRY_MIRROR`; ready-made settings and commands in `/sb/docker/registry/README.md`)."
 
 // composePreamble is the Docker line of an agent whose chat runs on a machine in the compose
 // tier (no KVM; its owner turned on Docker without a VM), with that tier's limits.
@@ -1566,7 +1575,7 @@ const composePreamble = "- Docker: `docker`, `docker compose` and `docker buildx
 	"(the proxy is set in them). Ports they publish (`-p 8080:80`) are reachable from your shell at `localhost:<port>` while they run. " +
 	"Its limits: a container's own memory limit (`-m`, `mem_limit`) isn't applied (the engine's memory as a whole is limited); " +
 	"no AppArmor profile; `--privileged` and `--network host` stay inside the engine's user namespace (no root on the machine); " +
-	"no disk quota, so remove images and volumes you no longer need.\n"
+	"no disk quota, so remove images and volumes you no longer need. " + cachePreamble + "\n"
 
 // DockerSwitched follows a project's Docker for agents switch. Off: its chats' sockets go and
 // their VMs stop (disks kept until the chats are done), and the agents' instructions lose the

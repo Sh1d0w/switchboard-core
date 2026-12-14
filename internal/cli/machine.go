@@ -14,6 +14,7 @@ import (
 
 const machineUsage = "usage: swbctl machine add <name> [--label L]... [--capacity N] | list | drain <id> | resume <id> | rm <id> [--now]\n" +
 	"       swbctl machine docker-no-vm <id> on|off   (Docker for agents without a VM where it has no KVM: weaker isolation)\n" +
+	"       swbctl machine image-cache <id> SIZE|default   (how much its image cache keeps: 20GB by default)\n" +
 	"       swbctl machine serve [-data DIR] [-run DIR] | check | uninstall [-data DIR] [-run DIR]   (this computer as one of a server's machines)\n" +
 	"       sudo swbctl machine setup --kvm [--user U]   (what Docker for agents needs here)"
 
@@ -37,7 +38,7 @@ func machineEntry(_ context.Context, _ *Env, args []string) error {
 }
 
 func machineCmd(args []string) error {
-	if err := flaglessSub("machine", &args, "list", "drain", "resume", "docker-no-vm"); err != nil {
+	if err := flaglessSub("machine", &args, "list", "drain", "resume", "docker-no-vm", "image-cache"); err != nil {
 		return err
 	}
 	if len(args) == 0 {
@@ -125,6 +126,32 @@ func machineCmd(args []string) error {
 			fmt.Fprintln(cmdOut, "Docker without a VM is on for that machine: where it has no KVM, each chat's Docker runs as a rootless engine of its own (weaker isolation than a VM).")
 		} else {
 			fmt.Fprintln(cmdOut, "Docker without a VM is off for that machine: its chats' engines stop.")
+		}
+		return nil
+	case "image-cache":
+		if len(args) != 3 {
+			return usagef("swbctl machine image-cache <id> SIZE|default   (SIZE: 50GB, 1024GB…)")
+		}
+		var n int64
+		if args[2] != "default" {
+			var err error
+			if n, err = parseByteSize(args[2]); err != nil {
+				return err
+			}
+		}
+		var m struct {
+			DockerCacheMax *int64 `json:"docker_cache_max"`
+		}
+		if err := call("PATCH", "/machines/"+url.PathEscape(args[1]), map[string]int64{"docker_cache_max": n}, &m); err != nil {
+			return err
+		}
+		if m.DockerCacheMax == nil {
+			return fmt.Errorf("this server can't set the image cache's size: update it")
+		}
+		if *m.DockerCacheMax == 0 {
+			fmt.Fprintln(cmdOut, "That machine's image cache keeps up to 20 GB (the default).")
+		} else {
+			fmt.Fprintf(cmdOut, "That machine's image cache keeps up to %s.\n", byteSize(*m.DockerCacheMax))
 		}
 		return nil
 	case "rm":

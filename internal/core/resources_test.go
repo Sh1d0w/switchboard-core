@@ -444,12 +444,12 @@ func TestDockerPreambleCompose(t *testing.T) {
 	e.mu.Unlock()
 	defer func() { e.mu.Lock(); delete(e.rts, th.ID); e.mu.Unlock() }()
 	e.capabilityChanged("mc_compose01", Capability{Docker: &DockerCapability{Tier: chatvm.TierVM}})
-	if p := e.dockerPreamble(&store.Project{}, th); !strings.Contains(p, "small VM of your own") {
+	if p := e.dockerPreamble(&store.Project{}, th); !strings.Contains(p, "small VM of your own") || !strings.Contains(p, "$SB_REGISTRY_MIRROR") {
 		t.Fatalf("vm: %q", p)
 	}
 	e.capabilityChanged("mc_compose01", Capability{Docker: &DockerCapability{Tier: chatvm.TierCompose}})
 	p := e.dockerPreamble(&store.Project{}, th)
-	for _, want := range []string{"without a VM", "memory limit", "AppArmor", "no disk quota", "`-v /work/...`"} {
+	for _, want := range []string{"without a VM", "memory limit", "AppArmor", "no disk quota", "`-v /work/...`", "/sb/docker/registry/README.md"} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("compose: no %q in %q", want, p)
 		}
