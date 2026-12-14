@@ -173,7 +173,7 @@ never as what the registry it came from called it.
 - **Its size.** Up to 20 GB by default, set per machine with
   `swbctl machine image-cache <id> 50GB` (the apps don't have the setting yet). Past it, the least recently used images go until
   it's at 90%; an image unused for 30 days goes; when the machine's disk has under 5 GB free,
-  it shrinks to half. **Empty** in Settings → Docker & devices or the machine's storage view
+  it shrinks to half, at most once an hour. **Empty** in Settings → Docker & devices or the machine's storage view
   empties it, also while chats use Docker (images already pulled stay on the chats' disks).
 
 `docker pull`, `docker run` and `docker build` (the default builder too) use it without
