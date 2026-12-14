@@ -141,17 +141,89 @@ instructions drop it at their next turn. On again: each chat gets it when its co
   configuration (`~/.docker/config.json` in its home, `DOCKER_CONFIG`), never seen by other
   chats or projects, and deleted with the chat. Like everything in the chat's home it is
   readable by the agent; use a token with only the access the chat needs.
-- A registry cache on each machine: an image one chat pulled is there for the next, by its
-  digest (tags are always asked of the registry), from Docker Hub and every other registry.
-  Public images are shared by all of the machine's chats; private ones (those that need
-  `docker login`) are never kept, as Docker gives a login only to its registry, so they come
-  from the registry each time. The chat's network policy applies to cached images as to
-  pulls. It keeps up to 20 GB, letting the least recently used go; **Empty** in Settings →
-  Docker & devices or the machine's storage view empties it, also while chats use Docker.
+- An [image cache](#the-image-cache) on each machine: an image one chat pulled is there for
+  the next, from Docker Hub and every other registry, for `docker pull`, `docker build` and
+  (when told) k3d, kind and BuildKit inside the containers.
 - Its images, containers, volumes and build cache on a disk of its own, kept while the chat
   lives: a stopped VM starts again with everything there.
 
 Not yet: no Docker for agents on machines without KVM.
+
+## The image cache
+
+Each machine keeps one image cache for all its chats: what a registry gives without a login
+(public images), kept once by its digest, checked against that digest as it arrives and again
+the first time it's served after the machine restarts. Tags are always asked of the registry
+(they move); what they point at comes from the cache when it's there. However many chats ask
+for the same layer at once, it's downloaded once (a chat that gives up halfway doesn't stop
+it, and a download that breaks off goes on from where it stopped), and at most 8 downloads
+into the cache run at once on a machine, so a machine on a slow link isn't swamped.
+
+- **Who gets what.** A chat gets an image from the cache only if its network policy allows the
+  registry it asked; a registry it refuses isn't fetched for it, cached or not. An image is
+  kept by its digest only, so the same layer asked of another registry comes from the cache
+  too. Private images (those that need `docker login`) aren't kept: Docker gives a login only
+  to its registry, never to a cache, so they come from the registry each time.
+- **Its size.** Up to 20 GB by default, set per machine (Settings → Machines, or
+  `swbctl machine image-cache <id> 50GB`). Past it, the least recently used images go until
+  it's at 90%; an image unused for 30 days goes; when the machine's disk has under 5 GB free,
+  it shrinks to half. **Empty** in Settings → Docker & devices or the machine's storage view
+  empties it, also while chats use Docker (images already pulled stay on the chats' disks).
+
+`docker pull`, `docker run` and `docker build` use it without anything to set. Container
+runtimes that run *inside* a chat's containers (k3d and k3s, kind, BuildKit in a container of
+its own) pull with their own settings, so they use it only when told. It's at
+`$SB_REGISTRY_MIRROR` (`http://198.18.0.1:31998`), reachable from every container of the chat's
+Docker, and `/sb/docker/registry` in the chat has the files to pass on (with a README the
+agents are pointed to). The same works in [Docker without a VM](#docker-without-a-vm).
+
+**k3d** (its k3s pulls every registry through it, then from the registry itself):
+
+```sh
+k3d cluster create dev --registry-config /sb/docker/registry/registries.yaml
+```
+
+**kind** (containerd in each node reads `hosts.toml`):
+
+```sh
+kind create cluster --config=- <<'KIND'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+containerdConfigPatches:
+- |-
+  [plugins."io.containerd.grpc.v1.cri".registry]
+    config_path = "/etc/containerd/certs.d"
+KIND
+for n in $(kind get nodes); do
+  docker exec "$n" mkdir -p /etc/containerd/certs.d/_default
+  docker exec -i "$n" cp /dev/stdin /etc/containerd/certs.d/_default/hosts.toml < /sb/docker/registry/hosts.toml
+done
+```
+
+**BuildKit in a container** (`buildx`'s docker-container driver; the default builder needs
+nothing):
+
+```sh
+docker buildx create --use --config /sb/docker/registry/buildkitd.toml
+```
+
+BuildKit takes a cache per registry, so `buildkitd.toml` names Docker Hub, `ghcr.io`, `gcr.io`,
+`quay.io`, `registry.k8s.io`, `public.ecr.aws`, `mcr.microsoft.com` and `registry.gitlab.com`;
+another registry is pulled directly. Copy the file and add a block for it the same way:
+
+```toml
+[registry."registry.example.com"]
+  mirrors = ["198.18.0.1:31998/ns/registry.example.com"]
+```
+
+Anything else that speaks the registry API can use it too. The registry's name is required:
+`http://198.18.0.1:31998/v2/<name>/manifests/<tag>?ns=<registry>` (containerd adds `?ns=` by
+itself), or `http://198.18.0.1:31998/ns/<registry>/v2/...` where a query can't be added. Without
+it the answer is 404 and the client goes to the registry itself: a tag of `gcr.io/x` is never
+looked up at Docker Hub. `198.18.0.1` is in `NO_PROXY` of the containers the `docker` command
+starts; a client that sends it through the proxy anyway still reaches the cache.
+
+Not yet: images that need a login aren't cached (each chat pulls them from the registry).
 
 ## What runs, and stopping it
 

@@ -58,14 +58,14 @@ k3d (k3s):
 
 kind (containerd in each node; once the cluster is up):
 
-    kind create cluster --config=- <<'EOF'
+    kind create cluster --config=- <<'KIND'
     kind: Cluster
     apiVersion: kind.x-k8s.io/v1alpha4
     containerdConfigPatches:
     - |-
       [plugins."io.containerd.grpc.v1.cri".registry]
         config_path = "/etc/containerd/certs.d"
-    EOF
+    KIND
     for n in $(kind get nodes); do
       docker exec "$n" mkdir -p /etc/containerd/certs.d/_default
       docker exec -i "$n" cp /dev/stdin /etc/containerd/certs.d/_default/hosts.toml < /sb/docker/registry/hosts.toml

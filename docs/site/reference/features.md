@@ -1641,11 +1641,11 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### RES-011 · The machine's image cache
 
-- **Behaviour:** Images the VMs pull go through their machine's registry cache, kept by digest per registry: a second chat's pull of the same image is served from it, each chat's pull still under its own network policy (a registry its policy refuses isn't fetched for it). Settings → Docker & devices and the machine's Storage show it as **Image cache** (`docker-cache`) with **Empty**, also while VMs run; it keeps at most 20 GiB, the least used going first.
-- **Acceptance:** a second chat's pull of an image the first pulled is served from the cache; a pull the chat's policy refuses isn't served; Empty works while VMs run; it never holds more than its cap.
-- **API / events / tools:** the `docker-cache` shared item; `DELETE /machines/{id}/resources/shared/docker-cache`; events `resource_shared`.
-- **Desktop:** the Image cache row with Empty.
-- **Parity:** Desktop ◐ (switchboard#102, in review) · Android ◐ (switchboard-android#56, in review) · swbctl ☐
+- **Behaviour:** Images the VMs pull go through their machine's registry cache: one store per machine, kept by digest (whichever registry gave it), checked against its digest as it arrives and at its first serve after a start. A second chat's pull of the same image is served from it, each chat's pull still under its own network policy (a registry its policy refuses isn't fetched for it). Chats asking for the same object at once share one download, which goes on if the first chat gives up and resumes where a broken answer stopped; at most 8 run at once per machine. Settings → Docker & devices and the machine's Storage show it as **Image cache** (`docker-cache`, its size) with **Empty**, also while VMs run. It keeps up to the machine's `docker_cache_max` (20 GiB by default): past it the least recently used go to 90%; unused for 30 days, an image goes; under 5 GiB free on the disk, it shrinks to half.
+- **Acceptance:** a second chat's pull of an image the first pulled is served from the cache; two chats pulling the same layer at once make one download, also when the first one stops; a pull the chat's policy refuses isn't served; a 429 or 5xx is never kept; Empty works while VMs run; it never stays above its cap after a fetch; the machine's setting changes the cap at once.
+- **API / events / tools:** the `docker-cache` shared item; `DELETE /machines/{id}/resources/shared/docker-cache`; `docker_cache_max` on `GET /machines` and `PATCH /machines/{id}`; `swbctl machine image-cache <id> SIZE|default`; events `resource_shared`, `machines`.
+- **Desktop:** the Image cache row with Empty (unchanged); the size: "Image cache: keep up to [20] GB" in the machine's view (client contract, "The image cache's size") — to build.
+- **Parity:** Desktop ◐ (switchboard#102, in review; the size setting ☐) · Android ◐ (switchboard-android#56, in review; the size setting ☐) · swbctl ✅ (`machine image-cache`)
 - **Status:** in review
 
 ### RES-012 · Docker without a VM (the compose tier)
@@ -1674,6 +1674,15 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Desktop:** ◐ the viewer window.
 - **Parity:** Desktop ◐ (switchboard#104, in review) · Android ◐ (switchboard-android#58, in review) · swbctl n/a
 - **Status:** in review
+
+### RES-015 · The image cache for runtimes inside the containers
+
+- **Behaviour:** k3d and k3s, kind and BuildKit running in a chat's containers can pull through the machine's image cache: it's at `$SB_REGISTRY_MIRROR` (`http://198.18.0.1:31998`, in every container of the chat's Docker, VM or not, and in `NO_PROXY` of those the `docker` command starts; a request sent through the proxy for it is served in the VM). That address needs the registry's name (`?ns=<registry>`, which containerd adds, or `/ns/<registry>/v2/…`). `/sb/docker/registry` in the chat holds `registries.yaml` (k3s/k3d), `hosts.toml` (containerd, kind) and `buildkitd.toml` (BuildKit), and a README with the commands; the agents' Docker line points to it.
+- **Acceptance:** a k3d cluster made with `--registry-config /sb/docker/registry/registries.yaml` pulls its images through the cache (a second cluster in another chat is served from it); a request without the registry's name is 404; a chat's policy applies as to its own pulls.
+- **API / events / tools:** none (the chat's environment and files).
+- **Desktop:** nothing to show.
+- **Parity:** Desktop n/a · Android n/a · swbctl n/a (server and machines only)
+- **Status:** in review (k3d, kind and BuildKit end to end not yet run)
 
 ### How the apps' parity lines map
 
