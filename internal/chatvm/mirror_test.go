@@ -930,6 +930,47 @@ func TestMirrorErrorsNotKept(t *testing.T) {
 	}
 }
 
+// A registry's error is its word, however many chats wait for the fetch: asked once, each
+// of them answered 404 at once.
+func TestMirrorErrorShared(t *testing.T) {
+	var gets atomic.Int64
+	release := make(chan struct{})
+	reg := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gets.Add(1)
+		<-release
+		http.Error(w, "slow down", 429)
+	}))
+	t.Cleanup(reg.Close)
+	m, _ := testMirror(t, reg)
+	m.mirror.maxWait = time.Hour // (a wait before asking again would hang this test)
+	ns := reg.Listener.Addr().String()
+	d := digestOf("wanted by two")
+	codes := make(chan int, 2)
+	for _, thread := range []string{"t1", "t3"} {
+		go func() {
+			code, _ := mget(m, thread, "/v2/lib/pub/blobs/"+d+"?ns="+ns, "")
+			codes <- code
+		}()
+	}
+	until(t, "both chats wait for the fetch", func() bool {
+		fl := flightOf(m, ns, d)
+		if fl == nil {
+			return false
+		}
+		fl.mu.Lock()
+		defer fl.mu.Unlock()
+		return fl.joined == 2
+	})
+	close(release)
+	if a, b := <-codes, <-codes; a != 404 || b != 404 {
+		t.Fatalf("%d %d", a, b)
+	}
+	m.mirror.bg.Wait()
+	if n := gets.Load(); n != 1 || isKept(m, d) {
+		t.Fatalf("the registry was asked %d times, kept %v", n, isKept(m, d))
+	}
+}
+
 // Emptying the cache while a fetch is in flight: its readers still get all of it; it isn't kept.
 func TestMirrorEmptiedInFlight(t *testing.T) {
 	body := strings.Repeat("z", 64<<10)

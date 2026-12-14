@@ -298,11 +298,10 @@ func (mr *mirror) fetchInto(fl *flight, hdr http.Header) (ok bool, err error) {
 			c.CloseIdleConnections()
 		}
 	}()
-	first := http.StatusBadGateway // what its readers are told when no answer began it
 	err = errors.New("no answer")
 	h := sha256.New()
 	for try := 0; try < flightTries && !whole; try++ {
-		if try > 0 && !sleepCtx(fl.ctx, mr.retryWait(try)) { // (a link that comes and goes: the first one again at once, then waits)
+		if try > 0 && part != nil && !sleepCtx(fl.ctx, mr.retryWait(try)) { // (a link that comes and goes: the first one again at once, then waits)
 			break
 		}
 		if fl.ctx.Err() != nil {
@@ -319,7 +318,7 @@ func (mr *mirror) fetchInto(fl *flight, hdr http.Header) (ok bool, err error) {
 		resp, done, gerr := mr.get(fl.ctx, c, src, hdr, fl.n)
 		if gerr != nil {
 			err = gerr
-			if part == nil && fl.alone(src) {
+			if part == nil && fl.alone(src) { // (no answer at all, and no other chat to ask through; with one, it is asked at once)
 				break
 			}
 			continue
@@ -346,13 +345,10 @@ func (mr *mirror) fetchInto(fl *flight, hdr http.Header) (ok bool, err error) {
 			fl.length, fl.path = n, part.Name()
 			fl.mu.Unlock()
 			fl.start(http.StatusOK)
-		case part == nil: // (an error, a 429 or a 5xx among them: never kept)
+		case part == nil: // (an error, a 429 or a 5xx among them: never kept, and the registry's word: not asked again)
 			done()
-			first, err = resp.StatusCode, fmt.Errorf("registry: %s", resp.Status)
-			if fl.alone(src) {
-				try = flightTries
-			}
-			continue
+			fl.start(resp.StatusCode)
+			return false, fmt.Errorf("registry: %s", resp.Status)
 		case resp.StatusCode == http.StatusPartialContent && resumes(resp.Header.Get("Content-Range"), fl.n, fl.length):
 		case resp.StatusCode == http.StatusOK && resp.ContentLength == fl.length: // (the registry gave all of it again: what's there is skipped)
 			skip = fl.n
@@ -378,11 +374,11 @@ func (mr *mirror) fetchInto(fl *flight, hdr http.Header) (ok bool, err error) {
 			try = 0
 		}
 	}
-	if part == nil {
+	if part == nil { // (no answer began it)
 		if fl.ctx.Err() != nil {
-			first = 0
+			fl.start(0)
 		}
-		fl.start(first)
+		fl.start(http.StatusBadGateway)
 		return false, err
 	}
 	if !whole {
