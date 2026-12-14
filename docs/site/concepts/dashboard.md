@@ -43,8 +43,8 @@ opens its chat instead.
 - **Automations:** the next run, "running now", or "last run failed". Click one to open it.
 - **Pull requests:** the open ones first, with draft/open/merged state and checks. Click one
   to open it in the browser. The card loads until the first answer — a skeleton, never an
-  empty list over real pull requests: only reads that answered with nothing say *No pull
-  requests*, and a read that failed says so with a retry.
+  empty list over real pull requests: when every read fails it says so with a retry, and a
+  partial answer shows what answered; only then can the empty state mean no pull requests.
 - **Today:** cost, tokens (input against output), chats started and finished, model
   requests and machines online. These count the whole server, whatever the scope.
 
