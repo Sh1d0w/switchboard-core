@@ -6,6 +6,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -111,6 +112,13 @@ func TestRegistryLoginDelivery(t *testing.T) {
 	e.registryReported(w1.ID, map[string]int64{}) // (on its way: not again)
 	if got := registryCommands(t, e, w1.ID); len(got) != 0 {
 		t.Fatalf("sent again while on its way: %v", got)
+	}
+	e.regLogins.mu.Lock() // (its command expired unseen: sent again after registryResend)
+	e.regLogins.machines[w1.ID].sentAt = time.Now().Add(-registryResend - time.Second)
+	e.regLogins.mu.Unlock()
+	e.registryReported(w1.ID, map[string]int64{})
+	if got := registryCommands(t, e, w1.ID); len(got) != 1 || got[0][p.ID].Gen != g1 {
+		t.Fatalf("not sent again after %v: %v", registryResend, got)
 	}
 	e.registryReported(w1.ID, map[string]int64{p.ID: g1})
 	if got := registryCommands(t, e, w1.ID); len(got) != 0 {

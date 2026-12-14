@@ -209,9 +209,12 @@ func (e *Engine) registrySets(want map[string]int64) map[string]chatvm.RegistryL
 	return sets
 }
 
+// registryFP names a set (never "": that's none sent; an empty set has a name too, so taking
+// a machine's last project off isn't mistaken for "on its way").
 func registryFP(want map[string]int64) string {
 	keys := slices.Sorted(maps.Keys(want))
 	var b strings.Builder
+	b.WriteString("set:")
 	for _, k := range keys {
 		b.WriteString(k + "=" + strconv.FormatInt(want[k], 10) + ";")
 	}
