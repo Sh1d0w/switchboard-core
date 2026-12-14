@@ -242,7 +242,7 @@ func (e *Engine) openConsultsOf(id string) []store.Thread {
 func consultNote(c *store.Thread, label string) string {
 	return fmt.Sprintf("[Switchboard] The user's message above asked model %q, as consult agent `%s`: it works in your container and workspace, "+
 		"alongside you, and reports back to you. Hand it over now: call switchboard_hand_over with consult `%s` and a summary for it "+
-		"(what you were doing, what you tried, where you're stuck, the files that matter; Switchboard adds the user's words and this chat's facts). "+
+		"(what you were doing, what you tried, where you're stuck, the files that matter; for a review or an investigation, the target the user asked it to work on — the pull request, branch or diff — and what to look at; Switchboard adds the user's words and this chat's facts). "+
 		"Then carry on with your own work: you don't wait for it. Until it reports, don't stage or commit the files it changes (`git add -A` and "+
 		"`git commit -a` take them too). Its report comes to you as a message: act on it, then call switchboard_ack_consult.", label, c.ID, c.ID)
 }
@@ -523,7 +523,8 @@ func (e *Engine) consultTask(c, asker *store.Thread, rec consultRecord, summary,
 			b.WriteString("\n## Its recent conversation\n\n" + conv + "\n")
 		}
 	}
-	b.WriteString("\nWork on the user's request in /work, the same workspace as that chat (it keeps working there too). Don't stage, commit, stash, reset or " +
+	b.WriteString("\nWork on the user's request in /work, the same workspace as that chat (it keeps working there too). It holds the whole checkout with its " +
+		"git history: read across the codebase rather than working from the handover alone. Don't stage, commit, stash, reset or " +
 		"switch branches: leave your changes uncommitted for it. When you're done, report with switchboard_report: what you found and did, the files you changed, " +
 		"how you verified it.")
 	return b.String()

@@ -210,7 +210,7 @@ var allTools = []ToolDef{
 	// consult agents (consult.go)
 	{"hand_over", "Hand over to a consult agent the user asked with @model in their message: your summary for it, so it starts where you are. It then works in your container and workspace, alongside you, and reports back to you; you carry on with your own work meanwhile. Call it once, as soon as Switchboard asks you to.",
 		obj(map[string]any{"consult": str("The consult agent's id (from Switchboard's note under the user's message)"),
-			"summary": str("For the consult agent: what you were doing, what you tried and what happened, where you're stuck, the files and commands that matter. Switchboard adds the user's words and this chat's facts")}, "consult", "summary")},
+			"summary": str("For the consult agent: what you were doing, what you tried and what happened, where you're stuck, the files and commands that matter. When the user asked for a review or an investigation, name its target — the pull request, branch, diff or files — and what to look at: the consult has the whole checkout and can read far beyond what you paste. Switchboard adds the user's words and this chat's facts")}, "consult", "summary")},
 	{"ack_consult", "Acknowledge a consult agent's report once you've acted on it: adopted (you took it), partly, or declined, with a note saying what you did with it or why not. Required for every consult report you get: your turn's end and your own report are held back until you do.",
 		obj(map[string]any{"consult": str("The consult agent's id"),
 			"outcome": map[string]any{"type": "string", "enum": []string{"adopted", "partly", "declined"}},
