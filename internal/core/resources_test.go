@@ -382,7 +382,7 @@ func TestDockerOffOnReconnect(t *testing.T) {
 	e.mu.Lock()
 	e.rts[th.ID] = &threadRT{id: th.ID, ch: make(chan struct{}), machine: "mc_back"}
 	e.mu.Unlock()
-	e.reconcileMachine(&store.Machine{ID: "mc_back", Name: "back"}, []string{th.ID})
+	e.reconcileMachine(&store.Machine{ID: "mc_back", Name: "back"}, []string{th.ID}, nil, "")
 	c := e.conn("mc_back")
 	c.mu.Lock()
 	defer c.mu.Unlock()

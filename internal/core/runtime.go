@@ -121,6 +121,14 @@ func (e *Engine) awaitingReport(rt *threadRT) bool {
 	return time.Since(started) < 2*time.Minute && !e.conn(rt.machine).polledSince(started)
 }
 
+// machineHold: the Reconcile tick leaves a machine's chat alone this tick: the machine
+// hasn't reported its container, but the chat started too recently for it to have reported
+// it (awaitingReport), or the machine is offline within its grace (machineGrace): its
+// container, status and mail wait for the machine, and nothing is taken as dead.
+func (e *Engine) machineHold(rt *threadRT) bool {
+	return e.awaitingReport(rt) || e.conn(rt.machine).inGrace()
+}
+
 // moreWorkMidTurn: its coordinator handed it more (a message, not a note) during the turn, so
 // a report or a word to it made earlier in this turn no longer ends it: the turn ends as any
 // other, and the coordinator hears if it ends without a new report (endedSilently).
@@ -312,7 +320,8 @@ func (e *Engine) liveRuntime(threadID string) *threadRT {
 }
 
 func (e *Engine) dropRuntime(threadID string) {
-	startSpans.Delete(threadID) // (stopped before its "ready")
+	e.midTurnDropped.Delete(threadID) // (a start, a stop or an idle stop supersedes what a machine's drop remembered; the death path stores its own after this)
+	startSpans.Delete(threadID)       // (stopped before its "ready")
 	prepareTook.Delete(threadID)
 	e.mu.Lock()
 	if g, ok := e.guests[threadID]; ok { // a consult agent's: no sockets, no container (consult.go)
@@ -1445,8 +1454,8 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 				// a machine reports its containers when it polls; one that's gone quiet has
 				// lost them as far as its chats are concerned (they're taken back if it returns)
 				up = e.conn(rt.machine).isRunning(id)
-				if !up && e.awaitingReport(rt) {
-					continue // started there, or this control plane just restarted: not reported yet
+				if !up && e.machineHold(rt) {
+					continue // started there, this control plane just restarted, or the machine is within its grace: nothing about the chat changes
 				}
 				if _, seen := removing[rt.machine]; !seen {
 					removing[rt.machine] = e.removing(rt.machine)
@@ -1560,6 +1569,11 @@ func (e *Engine) reconcileOne(ctx context.Context, id string, rt *threadRT, runn
 			})
 		}
 		e.dropRuntime(id)
+		if midTurn && rt.machine != store.LocalMachine {
+			// taken as gone while its machine was away: remembered until the machine reports
+			// it running again, so its status comes back as it was (machines.go)
+			e.midTurnDropped.Store(id, e.conn(rt.machine).currentBoot())
+		}
 		_ = e.st.RequeueMail(id)
 		if midTurn {
 			e.diedMidTurn(t, true)

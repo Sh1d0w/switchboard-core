@@ -30,10 +30,22 @@ import (
 // after it (machinesync.go).
 
 const (
-	machineOffline = 45 * time.Second // no poll for this long: offline
 	pollWait       = 20 * time.Second // a held poll or call returns by then; the machine asks again
 	tailscaleFresh = 5 * time.Minute  // this computer's Tailscale version is read at most this often
 )
+
+// machineOffline: no poll for this long, the machine is offline (the apps show it so, and
+// placement skips it). Tunable: tests shorten it.
+var machineOffline = newTunable(45 * time.Second)
+
+// machineGrace: how long a machine that has stopped polling keeps its chats' runtimes,
+// statuses and mail untouched. The apps see the machine offline after machineOffline either
+// way; this only delays taking its chats' containers as gone, because a machine on a flaky
+// link (a saturated download, a Wi-Fi drop-out) keeps its containers running throughout —
+// minutes of failed polls happen, and a chat declared dead then wakes its coordinator with
+// a notice that isn't true. Five minutes: comfortably past the drop-outs seen in the field,
+// short enough that a start waiting for the machine is tolerable. Tunable: tests shorten it.
+var machineGrace = newTunable(5 * time.Minute)
 
 // The version read's bounds, as variables so a test can shorten them: the bound test must
 // not add seconds to the suite, or leave long-lived stub children behind.
@@ -122,9 +134,10 @@ type machineConn struct {
 	waiters  map[string]chan commandResult
 	running  map[string]bool // chat containers it reported running
 	lastPoll time.Time
-	boot     string // the agent process (a new one has lost what the old one was doing)
-	leaving  bool   // that process said it's stopping (POST /machine/v1/bye): offline until a hello
-	shown    bool   // online as the apps last heard
+	born     time.Time // when this control plane first knew of it (grace reads from there if it hasn't polled since: a restart)
+	boot     string    // the agent process (a new one has lost what the old one was doing)
+	leaving  bool      // that process said it's stopping (POST /machine/v1/bye): offline until a hello
+	shown    bool      // online as the apps last heard
 	outdated *MachineOutdated
 	refused  time.Time // its last refused hello (outdated expires outdatedFor after it)
 }
@@ -198,7 +211,7 @@ func (c *machineConn) outdatedState() *MachineOutdated {
 
 func (e *Engine) conn(machineID string) *machineConn {
 	v, _ := e.machineConns.LoadOrStore(machineID, &machineConn{notify: make(chan struct{}, 1), inflight: map[string]MachineCommand{},
-		waiters: map[string]chan commandResult{}, running: map[string]bool{}})
+		waiters: map[string]chan commandResult{}, running: map[string]bool{}, born: time.Now()})
 	return v.(*machineConn)
 }
 
@@ -248,7 +261,7 @@ func (c *machineConn) bye(boot string) bool {
 	}
 	// (shown too: a machine gone quiet whose apps haven't heard yet, Reconcile, would never be
 	// said otherwise)
-	was := c.shown || time.Since(c.lastPoll) < machineOffline
+	was := c.shown || time.Since(c.lastPoll) < machineOffline.get()
 	c.leaving, c.shown = true, false
 	return was
 }
@@ -274,7 +287,7 @@ func (c *machineConn) polledBy(boot string) bool {
 func (c *machineConn) restarting() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.leaving && time.Since(c.lastPoll) < machineOffline
+	return c.leaving && time.Since(c.lastPoll) < machineOffline.get()
 }
 
 // polledSince: the machine has reported in after t (so its running list includes a
@@ -291,21 +304,63 @@ func (c *machineConn) polledSince(t time.Time) bool {
 func (c *machineConn) online() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return time.Since(c.lastPoll) < machineOffline
+	return time.Since(c.lastPoll) < machineOffline.get()
 }
 
 // available: online, and its agent hasn't said it's stopping.
 func (c *machineConn) available() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return time.Since(c.lastPoll) < machineOffline && !c.leaving
+	return time.Since(c.lastPoll) < machineOffline.get() && !c.leaving
 }
 
 // isRunning: the machine is online and reported the chat's container running.
 func (c *machineConn) isRunning(threadID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return time.Since(c.lastPoll) < machineOffline && c.running[threadID]
+	return time.Since(c.lastPoll) < machineOffline.get() && c.running[threadID]
+}
+
+// inGrace: the machine hasn't polled within machineOffline but is within machineGrace of
+// its last poll: its chats' containers are taken as still running there (Reconcile leaves
+// them alone, placement and commands wait for it). Measured from its last poll, or from
+// when this control plane first knew of it if it hasn't polled since (a restart).
+func (c *machineConn) inGrace() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.inGraceLocked()
+}
+
+func (c *machineConn) inGraceLocked() bool {
+	if time.Since(c.lastPoll) < machineOffline.get() {
+		return false // online: nothing is being waited for
+	}
+	from := c.born
+	if c.lastPoll.After(from) {
+		from = c.lastPoll
+	}
+	return time.Since(from) < machineGrace.get()
+}
+
+// graceLeft: how much longer the machine stays in grace (0: it isn't in one).
+func (c *machineConn) graceLeft() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Since(c.lastPoll) < machineOffline.get() {
+		return 0
+	}
+	from := c.born
+	if c.lastPoll.After(from) {
+		from = c.lastPoll
+	}
+	return max(0, machineGrace.get()-time.Since(from))
+}
+
+// currentBoot: the agent process this control plane last heard from ("" before a hello).
+func (c *machineConn) currentBoot() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.boot
 }
 
 // ack drops the commands the machine confirms it received.
@@ -397,7 +452,15 @@ func (e *Engine) commandData(ctx context.Context, machineID, typ string, payload
 			}
 			return r.Data, nil
 		case <-tick.C:
-			if !c.online() {
+			c.mu.Lock()
+			online := time.Since(c.lastPoll) < machineOffline.get()
+			expired := time.Now().After(cmd.expires)
+			grace := c.inGraceLocked()
+			c.mu.Unlock()
+			if expired { // withdrawn: the machine never took it while it could have
+				return nil, errors.New("the machine didn't answer in time")
+			}
+			if !online && !grace { // (within its grace the command waits, as the chat does)
 				return nil, fmt.Errorf("the machine went offline")
 			}
 		case <-ctx.Done():
@@ -408,8 +471,10 @@ func (e *Engine) commandData(ctx context.Context, machineID, typ string, payload
 
 // reconcileMachine squares what a machine says it runs with what this control plane knows:
 // a chat placed there that has no runtime here (either side restarted) is taken back, and
-// anything else is stopped (a late start, a chat that moved on).
-func (e *Engine) reconcileMachine(m *store.Machine, running []string) {
+// anything else is stopped (a late start, a chat that moved on). busy (nil: the machine
+// doesn't report its turns' state) and boot say which chats of its are mid-turn and whether
+// the same agent process saw the drop; they set a taken-back chat's status (takeBackStatus).
+func (e *Engine) reconcileMachine(m *store.Machine, running []string, busy *[]string, boot string) {
 	for _, id := range running {
 		if rt := e.liveRuntime(id); rt != nil {
 			if rt.machine != m.ID {
@@ -432,7 +497,7 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string) {
 		rt.started = time.Now()
 		rt.mu.Unlock()
 		if t.Status == "stopped" {
-			e.setStatus(t, "idle")
+			e.setStatus(t, e.takeBackStatus(id, busy, boot))
 		}
 		_ = e.st.SetSetting("fresh:"+id, "")                 // it started there, even if the answer got lost
 		if p, err := e.st.Project(t.ProjectID); err == nil { // its policy may have changed meanwhile
@@ -441,6 +506,30 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string) {
 		e.dockerStillOff(m.ID, id)
 		log.Printf("machine %s: chat %s carries on", m.Name, id)
 	}
+}
+
+// takeBackStatus: the status a chat taken back from its machine's report gets when it was
+// taken as stopped. "running" when its turn was on when the machine took it as gone and
+// still is: the machine vouches for it (it reports which of its chats are mid-turn, and
+// the same agent process saw the drop), or it can't say (an older machine reports no turn
+// state, or its agent restarted and lost its own — the drop is remembered). "idle" when
+// the turn ended meanwhile (the machine says so) or was never on (nothing says it was).
+func (e *Engine) takeBackStatus(chatID string, busy *[]string, boot string) string {
+	dropped, was := e.midTurnDropped.LoadAndDelete(chatID)
+	listed := busy != nil && slices.Contains(*busy, chatID)
+	if !was {
+		if listed { // (the machine says a turn is on)
+			return "running"
+		}
+		return "idle"
+	}
+	if busy == nil || dropped.(string) != boot {
+		return "running" // (the machine can't vouch for its turns' state: the drop stands)
+	}
+	if listed {
+		return "running"
+	}
+	return "idle" // (the same agent process says the turn ended)
 }
 
 // dockerStillOff: a chat of a project whose Docker was turned off while its machine was away
@@ -598,7 +687,7 @@ func (e *Engine) pickMachine(ctx context.Context, t *store.Thread, p *store.Proj
 			if !e.machineOnline(m.ID) {
 				ReportPhase(ctx, PhaseMachine, nil)
 			}
-			if !e.machineOnline(m.ID) && !e.awaitMachine(ctx, m.ID, time.Minute) {
+			if !e.machineOnline(m.ID) && !e.awaitMachine(ctx, m.ID, e.machineWait(m.ID)) {
 				return "", false, fmt.Errorf("its machine (%s) is offline: the chat continues when it's back, or drain that machine in Settings → Machines to move the chat (its uncommitted work stays behind)", m.Name)
 			}
 			return m.ID, false, nil
@@ -616,6 +705,17 @@ func (e *Engine) pickMachine(ctx context.Context, t *store.Thread, p *store.Proj
 		return "", offline, fmt.Errorf("no machine is available to run this chat")
 	}
 	return e.placeNew(t, p, candidates), false, nil
+}
+
+// machineWait: how long placement waits for an offline home machine: the rest of its grace
+// for one within it (its containers are taken as still running there: a start or a message
+// waits for it rather than fail), the minute for one outside it (a restart is back within
+// seconds).
+func (e *Engine) machineWait(id string) time.Duration {
+	if left := e.conn(id).graceLeft(); left > 0 {
+		return left
+	}
+	return time.Minute
 }
 
 // awaitMachine waits a while for a machine to come online (it reconnects within seconds
