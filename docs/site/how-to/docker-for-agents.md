@@ -155,17 +155,23 @@ Each machine keeps one image cache for all its chats: what a registry gives with
 (public images), kept once by its digest, checked against that digest as it arrives and again
 the first time it's served after the machine restarts. Tags are always asked of the registry
 (they move); what they point at comes from the cache when it's there. However many chats ask
-for the same layer at once, it's downloaded once (a chat that gives up halfway doesn't stop
-it, and a download that breaks off goes on from where it stopped), and at most 8 downloads
-into the cache run at once on a machine, so a machine on a slow link isn't swamped.
+a registry for the same layer at once, it's downloaded once. A chat that gives up halfway
+doesn't stop it, nor does a chat that stops: the download goes on through a chat that still
+waits for it, under that chat's own network policy, and one that breaks off goes on from
+where it stopped. At most 8 downloads into the cache run at once on a machine (6 of them one
+chat's, so one chat's slow registry never keeps all the others waiting; a ninth waits for its
+turn), so a machine on a slow link isn't swamped. A layer larger than a quarter of the cache's
+size isn't kept, nor one that wouldn't leave 1 GB of the disk free: each chat pulls it itself.
+A manifest from the cache is served as what it says itself it is, and a layer as plain bytes,
+never as what the registry it came from called it.
 
 - **Who gets what.** A chat gets an image from the cache only if its network policy allows the
   registry it asked; a registry it refuses isn't fetched for it, cached or not. An image is
   kept by its digest only, so the same layer asked of another registry comes from the cache
   too. Private images (those that need `docker login`) aren't kept: Docker gives a login only
   to its registry, never to a cache, so they come from the registry each time.
-- **Its size.** Up to 20 GB by default, set per machine (Settings → Machines, or
-  `swbctl machine image-cache <id> 50GB`). Past it, the least recently used images go until
+- **Its size.** Up to 20 GB by default, set per machine with
+  `swbctl machine image-cache <id> 50GB` (the apps don't have the setting yet). Past it, the least recently used images go until
   it's at 90%; an image unused for 30 days goes; when the machine's disk has under 5 GB free,
   it shrinks to half. **Empty** in Settings → Docker & devices or the machine's storage view
   empties it, also while chats use Docker (images already pulled stay on the chats' disks).
@@ -177,7 +183,7 @@ its own) pull with their own settings, so they use it only when told. It's at
 Docker, and `/sb/docker/registry` in the chat has the files to pass on (with a README the
 agents are pointed to). The same works in [Docker without a VM](#docker-without-a-vm).
 
-**k3d** (its k3s pulls every registry through it, then from the registry itself):
+**k3d** (its k3s asks the cache first for every registry, then the registry itself):
 
 ```sh
 k3d cluster create dev --registry-config /sb/docker/registry/registries.yaml
@@ -215,6 +221,17 @@ another registry is pulled directly. Copy the file and add a block for it the sa
 [registry."registry.example.com"]
   mirrors = ["198.18.0.1:31998/ns/registry.example.com"]
 ```
+
+**Their way out.** The cache is an address inside the chat's VM, so a node or a builder
+reaches it with or without proxy settings. What the cache doesn't have for it (a private image,
+a registry it can't serve) comes from the registry itself, and that needs the chat's proxy:
+the `docker` command sets it (`HTTP_PROXY` and the rest) in the containers *it* starts, and a
+tool that starts containers through Docker's API by itself (k3d's nodes, `buildx create`'s
+builder) may not pass it on. Look with `docker exec <node> env | grep -i _proxy`; when it's
+missing, give it: `k3d cluster create … -e HTTPS_PROXY=http://198.18.0.1:3128 -e
+NO_PROXY=198.18.0.1,localhost,127.0.0.1,…` (with the cluster's own names and networks in
+`NO_PROXY`), `docker buildx create … --driver-opt env.https_proxy=http://198.18.0.1:3128
+--driver-opt env.no_proxy=198.18.0.1`.
 
 Anything else that speaks the registry API can use it too. The registry's name is required:
 `http://198.18.0.1:31998/v2/<name>/manifests/<tag>?ns=<registry>` (containerd adds `?ns=` by
