@@ -30,6 +30,9 @@ type loginRegistry struct {
 	gate     string                       // an object whose GETs wait for release after half
 	release  chan struct{}                //
 	redirect func(r *http.Request) string // where a GET of an object is sent ("": nowhere)
+	hold     string                       // an object whose GETs without an Authorization wait for held
+	held     chan struct{}                //
+	other    string                       // a host that isn't the registry's: it answers everything with its own Bearer challenge
 }
 
 type seenReq struct{ host, method, path, auth string }
@@ -41,12 +44,17 @@ func basicOf(user, pass string) string {
 }
 
 func newLoginRegistry(t *testing.T, objects map[string]string) *loginRegistry {
-	lr := &loginRegistry{objects: objects, release: make(chan struct{})}
+	lr := &loginRegistry{objects: objects, release: make(chan struct{}), held: make(chan struct{})}
 	lr.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lr.mu.Lock()
 		lr.seen = append(lr.seen, seenReq{r.Host, r.Method, r.URL.Path, r.Header.Get("Authorization")})
-		realm, basic, gate, redirect := lr.realm, lr.basic, lr.gate, lr.redirect
+		realm, basic, gate, redirect, hold, other := lr.realm, lr.basic, lr.gate, lr.redirect, lr.hold, lr.other
 		lr.mu.Unlock()
+		if other != "" && r.Host == other && r.URL.Path != "/token" {
+			w.Header().Set("Www-Authenticate", `Bearer realm="https://`+other+`/token",service="other"`)
+			http.Error(w, "unauthorized", 401)
+			return
+		}
 		if r.URL.Path == "/token" {
 			scope := r.URL.Query().Get("scope")
 			u, p, ok := r.BasicAuth()
@@ -73,6 +81,9 @@ func newLoginRegistry(t *testing.T, objects map[string]string) *loginRegistry {
 		}
 		name, ref := m[1], m[3]
 		auth := r.Header.Get("Authorization")
+		if hold != "" && ref == hold && r.Method == "GET" && auth == "" {
+			<-lr.held
+		}
 		if strings.HasPrefix(name, "ext/") && strings.HasPrefix(auth, "Bearer login-") { // (public, but not the login's account's)
 			http.Error(w, "denied", 403)
 			return
@@ -583,8 +594,8 @@ func TestSetRegistryLogins(t *testing.T) {
 		t.Fatalf("logins: %+v", mr.logins["p1"])
 	}
 	hub.realm = "https://auth.docker.io"
-	mr.remember(&mr.ltokens, loginTokenKey("p1", "docker.io", "a/b"), "Bearer t", time.Minute)
-	mr.remember(&mr.ltokens, loginTokenKey("p1", "gcr.io", "a/b"), "Bearer t", time.Minute)
+	mr.remember(&mr.ltokens, loginTokenKey("p1", "docker.io", "a/b"), "Bearer t", time.Minute, hub)
+	mr.remember(&mr.ltokens, loginTokenKey("p1", "gcr.io", "a/b"), "Bearer t", time.Minute, gcr)
 	set(map[string]RegistryLoginSet{"p1": {Gen: 3, Logins: nil}}) // (older: left)
 	if mr.loginFor("p1", "docker.io") != hub || m.RegistryGens()["p1"] != 5 {
 		t.Fatal("an older set replaced a newer one")
@@ -625,5 +636,179 @@ func TestMirrorLoginHints(t *testing.T) {
 	}
 	if n := notes(); len(n) != 2 || !strings.Contains(n[1], "was refused") {
 		t.Fatalf("hints: %q", n)
+	}
+	for _, n := range notes() { // (what a hint says: the registry and the repository, never the login)
+		if strings.Contains(n, "wrong") || !strings.Contains(n, ns+"/team/") {
+			t.Fatalf("hint %q", n)
+		}
+	}
+	// the same set again: nothing new to say; a changed login that's refused too: said again, once
+	m.SetRegistryLogins(map[string]RegistryLoginSet{"p2": {Gen: 1, Logins: []RegistryLogin{{Host: ns, Username: "u", Password: "wrong"}}}})
+	if code, _ := mget(m, "t3", "/v2/team/e/manifests/latest?ns="+ns, ""); code != 404 || len(notes()) != 2 {
+		t.Fatalf("the same login again: %d, hints %q", code, notes())
+	}
+	m.SetRegistryLogins(map[string]RegistryLoginSet{"p2": {Gen: 2, Logins: []RegistryLogin{{Host: ns, Username: "u", Password: "wrong too"}}}})
+	for _, name := range []string{"team/f", "team/g"} {
+		if code, _ := mget(m, "t3", "/v2/"+name+"/manifests/latest?ns="+ns, ""); code != 404 {
+			t.Fatalf("%s with a changed wrong login: %d", name, code)
+		}
+	}
+	if n := notes(); len(n) != 3 || !strings.Contains(n[2], "was refused") {
+		t.Fatalf("hints after the login changed: %q", n)
+	}
+	// a chat that names registry after registry gets a hint for so many, and leaves the other projects theirs
+	m.SetRegistryLogins(map[string]RegistryLoginSet{})
+	for i := 0; i < maxProjectHints+8; i++ {
+		if code, _ := mget(m, "t3", fmt.Sprintf("/v2/team/a/manifests/latest?ns=r%d.example", i), ""); code != 404 {
+			t.Fatalf("registry %d: %d", i, code)
+		}
+	}
+	if n := len(notes()); n != 3+maxProjectHints {
+		t.Fatalf("%d hints for one project", n)
+	}
+	if code, _ := mget(m, "t1", "/v2/team/a/manifests/latest?ns="+ns, ""); code != 404 || !strings.HasPrefix(notes()[len(notes())-1], "t1: ") {
+		t.Fatalf("another project's hint: %d %q", code, notes()[len(notes())-1])
+	}
+}
+
+// A chat of a project with a login that joins another chat's fetch without one: that fetch
+// is never asked with the login (what a login brings is never kept as public unasked), and
+// when the registry refuses it, the chat with the login is served with its login all the
+// same, without a hint; its next pull is fetched and kept as the registry's private content.
+func TestMirrorLoginJoinsAnonymous(t *testing.T) {
+	priv := "private layer"
+	lr := newLoginRegistry(t, map[string]string{digestOf(priv): priv})
+	lr.hold = digestOf(priv)
+	m, ns, notes := loginMirror(t, lr)
+	m.SetRegistryLogins(map[string]RegistryLoginSet{"p1": withLogin(1, ns)})
+	path := "/v2/team/app/blobs/" + digestOf(priv) + "?ns=" + ns
+	type res struct {
+		code int
+		body string
+	}
+	read := func(thread string) chan res {
+		ch := make(chan res, 1)
+		go func() {
+			code, body := mget(m, thread, path, "")
+			ch <- res{code, body}
+		}()
+		return ch
+	}
+	joined := func() int {
+		fl := flightOf(m, ns, digestOf(priv))
+		if fl == nil {
+			return -1
+		}
+		fl.mu.Lock()
+		defer fl.mu.Unlock()
+		return fl.joined
+	}
+	a := read("t3") // (no login: its fetch waits at the registry)
+	until(t, "a fetch without a login", func() bool { return joined() == 1 })
+	b := read("t1") // (a login: it joins the fetch that's there)
+	until(t, "the chat with a login joins it", func() bool { return joined() == 2 })
+	if fl := flightOf(m, ns, digestOf(priv)); fl.headed || !fl.meta.Public {
+		t.Fatalf("the fetch without a login: headed %v, %+v", fl.headed, fl.meta)
+	}
+	close(lr.held)
+	if r := <-a; r.code != 404 || r.body == priv {
+		t.Fatalf("without a login: %+v", r)
+	}
+	if r := <-b; r.code != 200 || r.body != priv {
+		t.Fatalf("with a login, after the fetch without one was refused: %+v", r)
+	}
+	m.mirror.bg.Wait()
+	if isKept(m, digestOf(priv)) {
+		t.Fatalf("kept as %+v", metaOf(m, digestOf(priv)))
+	}
+	if n := notes(); len(n) != 1 || !strings.HasPrefix(n[0], "t3: ") || !strings.Contains(n[0], "Add a registry login") {
+		t.Fatalf("hints: %q", n)
+	}
+	if code, body := mget(m, "t1", path, ""); code != 200 || body != priv {
+		t.Fatalf("its next pull: %d %q", code, body)
+	}
+	m.mirror.bg.Wait()
+	if md := metaOf(m, digestOf(priv)); !isKept(m, digestOf(priv)) || md.Public || len(md.Hosts) != 1 {
+		t.Fatalf("kept %v as %+v", isKept(m, digestOf(priv)), md)
+	}
+}
+
+// What a fetch's next answer is asked as: a public fetch nobody asked the registry about
+// never with a login, whoever it is asked through; one that was, with the login its reader's
+// project holds now; a private one never with a login that was changed or removed.
+func TestFlightAskAs(t *testing.T) {
+	m, _ := testMirror(t, httptest.NewTLSServer(http.NotFoundHandler()))
+	mr := m.mirror
+	m.SetRegistryLogins(map[string]RegistryLoginSet{"p1": withLogin(1, "r.example")})
+	lg := mr.loginFor("p1", "r.example")
+	with := &mreq{thread: "t1", project: "p1", ns: "r.example", login: lg}
+	without := &mreq{thread: "t3", project: "p2", ns: "r.example"}
+	private := objMeta{Hosts: []string{"r.example"}}
+	if a, err := mr.askAs(&flight{meta: objMeta{Public: true}}, with, false); err != nil || a.login != nil {
+		t.Fatalf("a public fetch nobody asked about, through a reader with a login: %+v %v", a, err)
+	}
+	if a, err := mr.askAs(&flight{meta: objMeta{Public: true}, headed: true}, with, false); err != nil || a.login != lg {
+		t.Fatalf("a public fetch the registry was asked about: %+v %v", a, err)
+	}
+	if a, err := mr.askAs(&flight{meta: objMeta{Public: true}, headed: true}, with, true); err != nil || a.login != nil {
+		t.Fatalf("one the login was refused for: %+v %v", a, err)
+	}
+	if a, err := mr.askAs(&flight{meta: objMeta{Public: true}, headed: true}, without, false); err != nil || a.login != nil {
+		t.Fatalf("through a reader without a login: %+v %v", a, err)
+	}
+	if a, err := mr.askAs(&flight{meta: private}, with, false); err != nil || a.login != lg {
+		t.Fatalf("a private fetch: %+v %v", a, err)
+	}
+	// the login changes: the new one is used, and the old one's token isn't kept or used
+	m.SetRegistryLogins(map[string]RegistryLoginSet{"p1": {Gen: 2, Logins: []RegistryLogin{{Host: "r.example", Username: "u", Password: "new"}}}})
+	now := mr.loginFor("p1", "r.example")
+	if a, err := mr.askAs(&flight{meta: private}, with, false); err != nil || a.login != now || now == lg {
+		t.Fatalf("after the login changed: %+v %v", a, err)
+	}
+	key := loginTokenKey("p1", "r.example", "team/app")
+	mr.remember(&mr.ltokens, key, "Bearer old", time.Minute, lg)
+	if tok := mr.token(&mr.ltokens, key, now); tok != "" {
+		t.Fatalf("a token got with the login before: %q", tok)
+	}
+	mr.remember(&mr.ltokens, key, "Bearer new", time.Minute, now)
+	if mr.token(&mr.ltokens, key, now) != "Bearer new" || mr.token(&mr.ltokens, key, lg) != "" {
+		t.Fatal("the new login's token")
+	}
+	// the login goes: a private fetch can't be asked through that reader; a public one is asked without
+	m.SetRegistryLogins(map[string]RegistryLoginSet{})
+	if _, err := mr.askAs(&flight{meta: private}, with, false); err != errLoginGone {
+		t.Fatalf("after the login went: %v", err)
+	}
+	if a, err := mr.askAs(&flight{meta: objMeta{Public: true}, headed: true}, with, false); err != nil || a.login != nil {
+		t.Fatalf("a public fetch after the login went: %+v %v", a, err)
+	}
+}
+
+// A login answers its own registry's challenges only: where the registry sends a request on
+// to (a blob's storage) may ask for what it likes, the login isn't sent to the realm it
+// names (a registry that asks for Basic never pins one, so nothing else would stop it).
+func TestMirrorLoginRedirectChallenge(t *testing.T) {
+	priv := "private layer"
+	lr := newLoginRegistry(t, map[string]string{digestOf(priv): priv})
+	lr.basic, lr.other = true, "storage.example"
+	lr.redirect = func(r *http.Request) string { return "https://storage.example" + r.URL.Path }
+	m, ns, _ := loginMirror(t, lr)
+	m.SetRegistryLogins(map[string]RegistryLoginSet{"p1": withLogin(1, ns)})
+	for range 2 { // (the second with what the first was let in with: the first answer it sees is the other host's)
+		if code, body := mget(m, "t1", "/v2/team/app/blobs/"+digestOf(priv)+"?ns="+ns, ""); code == 200 || body == priv {
+			t.Fatalf("through a host that asks for a login of its own: %d %q", code, body)
+		}
+		m.mirror.bg.Wait()
+	}
+	if len(lr.requests(func(s seenReq) bool { return s.host == "storage.example" })) == 0 {
+		t.Fatal("the redirect wasn't followed")
+	}
+	for _, s := range lr.requests(func(s seenReq) bool { return s.host != ns }) {
+		if s.auth != "" {
+			t.Fatalf("another host got %+v", s)
+		}
+	}
+	if lg := m.mirror.loginFor("p1", ns); lg.realm != "" {
+		t.Fatalf("pinned to %q", lg.realm)
 	}
 }

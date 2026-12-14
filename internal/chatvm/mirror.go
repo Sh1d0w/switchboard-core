@@ -113,6 +113,7 @@ func (mr *mirror) bgo(f func()) {
 type tokenEntry struct {
 	token string
 	until time.Time
+	owner *login // the login it was got with (nil: none): it is used with that very login only
 }
 
 func newMirror(m *Manager) *mirror {
@@ -289,15 +290,20 @@ func (mr *mirror) upstream(ctx context.Context, c *http.Client, method string, r
 		}
 		return c.Do(req)
 	}
-	resp, err := do(mr.token(tokens, key))
+	resp, err := do(mr.token(tokens, key, lg))
 	if err == nil && resp.StatusCode == http.StatusUnauthorized {
+		if lg != nil && (resp.Request == nil || !sameHost(resp.Request.URL, &url.URL{Scheme: "https", Host: rq.host})) {
+			// a challenge from where the registry sent the request on (a blob's storage,
+			// say), not the registry's own: a login answers its registry's challenges only
+			return resp, nil
+		}
 		challenge := resp.Header.Get("Www-Authenticate")
 		auth, ttl := mr.tokenSrc.authorize(ctx, c, challenge, rq, lg)
 		if auth == "" {
 			return resp, nil // (the registry's word: no way in)
 		}
 		resp.Body.Close()
-		mr.remember(tokens, key, auth, ttl)
+		mr.remember(tokens, key, auth, ttl, lg)
 		resp, err = do(auth)
 	}
 	return resp, err
@@ -444,10 +450,12 @@ func manifestType(body []byte) string {
 	return ""
 }
 
-func (mr *mirror) token(tokens *map[string]tokenEntry, key string) string {
+// token is the token kept under key for a request with the login lg (nil: without one): one
+// got with that very login, never with the one the project held before.
+func (mr *mirror) token(tokens *map[string]tokenEntry, key string, lg *login) string {
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
-	if e, ok := (*tokens)[key]; ok && mr.now().Before(e.until) {
+	if e, ok := (*tokens)[key]; ok && e.owner == lg && mr.now().Before(e.until) {
 		return e.token
 	}
 	return ""
@@ -455,13 +463,19 @@ func (mr *mirror) token(tokens *map[string]tokenEntry, key string) string {
 
 // remember keeps a token (an Authorization value) for ttl in tokens (the anonymous ones, or
 // those got with logins), within maxTokens: a guest names the registries and repositories,
-// and their answers are as long as they like.
-func (mr *mirror) remember(tokens *map[string]tokenEntry, key, token string, ttl time.Duration) {
+// and their answers are as long as they like. One got with a login (lg) that isn't its
+// project's any more (changed or removed while the token was asked for) isn't kept.
+func (mr *mirror) remember(tokens *map[string]tokenEntry, key, token string, ttl time.Duration, lg *login) {
 	if len(token) > maxTokenLen || len(key) > 600 || ttl <= 0 {
 		return
 	}
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
+	if lg != nil {
+		if pl := mr.logins[lg.project]; pl == nil || pl.hosts[lg.ns] != lg {
+			return
+		}
+	}
 	m := *tokens
 	now := mr.now()
 	if len(m) >= maxTokens {
@@ -477,7 +491,7 @@ func (mr *mirror) remember(tokens *map[string]tokenEntry, key, token string, ttl
 		}
 		delete(m, k)
 	}
-	m[key] = tokenEntry{token, now.Add(ttl)}
+	m[key] = tokenEntry{token, now.Add(ttl), lg}
 }
 
 // tokenTTL is how long a token is used: what its answer's expires_in says (60 seconds

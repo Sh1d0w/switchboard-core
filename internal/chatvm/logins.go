@@ -66,12 +66,17 @@ type projectLogins struct {
 	hosts map[string]*login
 }
 
-const maxHints = 1024 // (project, registry) pairs told about a pull that went past the cache
+const (
+	maxHints        = 1024 // (project, registry) pairs told about a pull that went past the cache
+	maxProjectHints = 32   // and those of one project among them (a chat names the registries)
+)
 
 // SetRegistryLogins replaces every project's registry logins on this machine with sets
 // (project → its set): a project not named loses its logins, and the tokens they got go. A
 // login that is the same as before keeps its pinned realm and its tokens. A set older than
-// the one held for its project (a command overtaken) is left as it is.
+// the one held for its project (a command overtaken) is left as it is. A project whose login
+// for a registry came, went or changed may be told again when a pull goes past the cache
+// (hint).
 func (m *Manager) SetRegistryLogins(sets map[string]RegistryLoginSet) {
 	mr := m.mirror
 	mr.mu.Lock()
@@ -106,6 +111,14 @@ func (m *Manager) SetRegistryLogins(sets map[string]RegistryLoginSet) {
 		for ns, was := range old.hosts {
 			if pl := next[project]; pl == nil || pl.hosts[ns] != was {
 				mr.dropLoginTokensLocked(project, ns)
+				mr.dropHintsLocked(project, ns)
+			}
+		}
+	}
+	for project, pl := range next {
+		for ns := range pl.hosts {
+			if old := mr.logins[project]; old == nil || old.hosts[ns] == nil {
+				mr.dropHintsLocked(project, ns)
 			}
 		}
 	}
@@ -143,6 +156,18 @@ func (mr *mirror) dropLoginTokensLocked(project, ns string) {
 			delete(mr.ltokens, k)
 		}
 	}
+}
+
+func hintKey(project, ns string, refused bool) string {
+	if refused {
+		return project + "\x00" + ns + "\x00refused"
+	}
+	return project + "\x00" + ns
+}
+
+func (mr *mirror) dropHintsLocked(project, ns string) {
+	delete(mr.hinted, hintKey(project, ns, false))
+	delete(mr.hinted, hintKey(project, ns, true))
 }
 
 // ---------- tokens ----------
@@ -290,17 +315,25 @@ func sameHost(a, b *url.URL) bool {
 
 // hint tells a chat, once per project and registry, that a pull went past the cache because
 // the registry wants a login the cache doesn't have (refused: the project's login was refused
-// too). Never in Docker without a VM: logins aren't used there.
+// too), and once more after the project's login for that registry came, went or changed
+// (SetRegistryLogins). Never in Docker without a VM: logins aren't used there.
 func (mr *mirror) hint(rq *mreq, refused bool) {
 	if mr.m.cfg.Note == nil || rq.noLogins {
 		return
 	}
-	key := rq.project + "\x00" + rq.ns
-	if refused { // (once for each: "add a login", then "it was refused" for the one added)
-		key += "\x00refused"
-	}
+	key := hintKey(rq.project, rq.ns, refused) // (once for each: "add a login", then "it was refused" for the one added)
 	mr.mu.Lock()
 	if mr.hinted[key] || len(mr.hinted) >= maxHints {
+		mr.mu.Unlock()
+		return
+	}
+	own := 0
+	for k := range mr.hinted {
+		if strings.HasPrefix(k, rq.project+"\x00") {
+			own++
+		}
+	}
+	if own >= maxProjectHints { // (a chat that names registry after registry doesn't use up the other projects' hints)
 		mr.mu.Unlock()
 		return
 	}
