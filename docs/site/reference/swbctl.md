@@ -1607,8 +1607,9 @@ swbctl machine image-cache <id> SIZE|default
 
 This sets how much a machine's [image cache](../how-to/docker-for-agents.md#the-image-cache) keeps
 (`local`: the server's own computer), with `PATCH /api/v1/machines/{id}` `{"docker_cache_max"}`:
-a size such as `50GB` (1 GB to 64 TB), or `default` (20 GB). A smaller size takes effect at once:
-the least recently used images go, down to 90% of it.
+a size such as `50GB` or `50GiB` (the same: sizes are binary, 1 GB = 1024 MB; 1 GB to 64 TB), or
+`default` (20 GB). A smaller size takes effect at once: the least recently used images go, down
+to 90% of it.
 
 ### swbctl machine rm
 

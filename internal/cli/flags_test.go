@@ -69,3 +69,22 @@ func TestParseErrors(t *testing.T) {
 		t.Error("noFlags took --bogus as an argument")
 	}
 }
+
+// TestParseByteSize: sizes as the docs write them (binary units, also as GiB: the e2e's
+// `swbctl machine image-cache <id> 1GiB` was refused), and what isn't one.
+func TestParseByteSize(t *testing.T) {
+	for in, want := range map[string]int64{
+		"1048576": 1 << 20, "500MB": 500 << 20, "500m": 500 << 20, "4GB": 4 << 30, "4G": 4 << 30,
+		"1GiB": 1 << 30, "1 gib": 1 << 30, "512MiB": 512 << 20, "1.5GiB": 3 << 29, "64TiB": 64 << 40, "2TB": 2 << 40,
+		"100B": 100,
+	} {
+		if got, err := parseByteSize(in); err != nil || got != want {
+			t.Errorf("parseByteSize(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "GiB", "-1GB", "0", "1KiB", "1XB", "2000TiB", "1GiBB"} {
+		if got, err := parseByteSize(in); err == nil {
+			t.Errorf("parseByteSize(%q) = %d; want an error", in, got)
+		}
+	}
+}
