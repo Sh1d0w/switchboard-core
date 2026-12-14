@@ -258,8 +258,9 @@ a client that sends it through the proxy anyway still reaches the cache.
 
 A project's registry logins let the cache fetch what a registry keeps private (an image you'd
 `docker login` for), so the project's chats pull it once per machine, k3d, kind and BuildKit
-through the cache included, instead of each chat from the registry. Add them with swbctl
-(Project settings in the apps doesn't have them yet):
+through the cache included, instead of each chat from the registry. Add them in the apps'
+Project settings, under **Registry logins** (a row per login with **Remove**; **Add** takes the
+registry, the username and the password or token, a key file pasted whole), or with swbctl:
 
 ```sh
 # gcr.io and Artifact Registry: a service account's key file, user _json_key
