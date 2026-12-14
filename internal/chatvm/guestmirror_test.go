@@ -120,15 +120,34 @@ func TestRegistryConfigs(t *testing.T) {
 	}
 	bk := read("buildkitd.toml")
 	for _, r := range buildkitRegistries {
-		if !strings.Contains(bk, "[registry.\""+r+"\"]\n  mirrors = [\"198.18.0.1:31998/ns/"+r+"\"]\n") {
+		if !strings.Contains(bk, "[registry.\""+r+"\"]\n  mirrors = [\"198.18.0.1:31998\"]\n") {
 			t.Errorf("buildkitd.toml lacks %s:\n%s", r, bk)
 		}
+	}
+	// A mirror with a path never: BuildKit puts it after /v2 (/v2/ns/docker.io/<name>), which
+	// the cache takes for a repository of that name (the e2e's first buildx build: not found).
+	if strings.Contains(bk, "31998/") {
+		t.Errorf("buildkitd.toml: a mirror with a path:\n%s", bk)
 	}
 	if !strings.Contains(bk, "[registry.\"198.18.0.1:31998\"]\n  http = true\n") {
 		t.Errorf("buildkitd.toml: the cache isn't plain HTTP:\n%s", bk)
 	}
 	if r := read("README.md"); !strings.Contains(r, "--registry-config /sb/docker/registry/registries.yaml") || !strings.Contains(r, "SB_REGISTRY_MIRROR") {
 		t.Errorf("README.md:\n%s", r)
+	}
+	// What the e2e measured: k3d's kubeconfig says 0.0.0.0 (refused by the chat's proxy) without
+	// --api-port; k3d's nodes and buildx's builder get no proxy, kind gets the shell's
+	// 127.0.0.1:3128 (nothing inside the VM): each command gives the VM's proxy.
+	r := read("README.md")
+	for _, want := range []string{"--api-port 127.0.0.1:", "-e HTTPS_PROXY=http://198.18.0.1:3128@server:0",
+		"HTTPS_PROXY=http://198.18.0.1:3128 NO_PROXY=198.18.0.1", "--driver-opt env.https_proxy=http://198.18.0.1:3128",
+		"mirrors = [\"198.18.0.1:31998\"]"} {
+		if !strings.Contains(r, want) {
+			t.Errorf("README.md lacks %q:\n%s", want, r)
+		}
+	}
+	if strings.Contains(r, "31998/ns/registry.example.com") {
+		t.Errorf("README.md: a BuildKit mirror with a path:\n%s", r)
 	}
 	if ContainerMirrorURL != "http://198.18.0.1:31998" {
 		t.Fatal(ContainerMirrorURL)

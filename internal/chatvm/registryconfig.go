@@ -15,13 +15,18 @@ var buildkitRegistries = []string{"docker.io", "ghcr.io", "gcr.io", "quay.io", "
 // registryConfigs are /sb/docker/registry's files, by name.
 func registryConfigs() map[string]string {
 	var bk strings.Builder
+	// A mirror is the cache's address alone: BuildKit asks a mirror for
+	// /v2/<name>/…?ns=<registry> by itself (measured, BuildKit v0.35), and puts a mirror's own
+	// path after /v2 (/v2/ns/docker.io/<name>: a repository the registry hasn't got).
 	bk.WriteString(`# Switchboard's registry cache, for BuildKit:
-#   docker buildx create --use --config /sb/docker/registry/buildkitd.toml
-# BuildKit takes mirrors per registry, so each is named here (the cache needs the registry's
-# name: /ns/<registry>); another registry is pulled directly.
+#   docker buildx create --use --config /sb/docker/registry/buildkitd.toml \
+#     --driver-opt env.http_proxy=http://198.18.0.1:3128 --driver-opt env.https_proxy=http://198.18.0.1:3128 \
+#     --driver-opt env.no_proxy=198.18.0.1
+# BuildKit takes mirrors per registry (it says which registry it asks for), so each is named
+# here; another registry is pulled through the proxy.
 `)
 	for _, r := range buildkitRegistries {
-		bk.WriteString("\n[registry.\"" + r + "\"]\n  mirrors = [\"" + ContainerMirrorAddr + "/ns/" + r + "\"]\n")
+		bk.WriteString("\n[registry.\"" + r + "\"]\n  mirrors = [\"" + ContainerMirrorAddr + "\"]\n")
 	}
 	bk.WriteString("\n[registry.\"" + ContainerMirrorAddr + "\"]\n  http = true\n")
 	return map[string]string{
@@ -49,16 +54,29 @@ const registryReadme = `# The registry cache, for what runs in your containers
 This machine keeps the images its chats pull (by digest; tags are always asked of the
 registry). ` + "`docker pull`" + ` and ` + "`docker build`" + ` use it already. Runtimes inside your
 containers use it when told: it is at ` + "`$SB_REGISTRY_MIRROR`" + ` (` + ContainerMirrorURL + `),
-reachable from every container of your Docker. A registry your network policy refuses isn't
-fetched through it either. Private images (those that need a login) aren't kept.
+an address inside your Docker's VM: every container reaches it, your own shell doesn't. A
+registry your network policy refuses isn't fetched through it either. Private images (those
+that need a login) aren't kept.
 
-k3d (k3s):
+Your shell's proxy (HTTP_PROXY, 127.0.0.1:3128) is this chat's own; inside your Docker the
+proxy is http://198.18.0.1:3128. The docker command sets that one in the containers it
+starts, but k3d's nodes and buildx's builder get none, and kind copies your shell's (which
+doesn't work there): give them the right one, as below. What the cache serves needs no
+proxy; anything else (a private image, a registry it doesn't serve, a node's own requests)
+does.
 
-    k3d cluster create dev --registry-config /sb/docker/registry/registries.yaml
+k3d (k3s; --api-port 127.0.0.1:… because k3d's kubeconfig otherwise says 0.0.0.0, which
+kubectl sends to the proxy):
 
-kind (containerd in each node; once the cluster is up):
+    k3d cluster create dev --api-port 127.0.0.1:6550 \
+      --registry-config /sb/docker/registry/registries.yaml \
+      -e HTTPS_PROXY=http://198.18.0.1:3128@server:0 -e HTTP_PROXY=http://198.18.0.1:3128@server:0 \
+      -e NO_PROXY=198.18.0.1,localhost,127.0.0.1,10.42.0.0/16,10.43.0.0/16,.svc,.cluster.local@server:0
 
-    kind create cluster --config=- <<'KIND'
+kind (containerd in each node reads hosts.toml; kind passes the proxy variables to its nodes):
+
+    HTTP_PROXY=http://198.18.0.1:3128 HTTPS_PROXY=http://198.18.0.1:3128 NO_PROXY=198.18.0.1 \
+    http_proxy= https_proxy= no_proxy= kind create cluster --config=- <<'KIND'
     kind: Cluster
     apiVersion: kind.x-k8s.io/v1alpha4
     containerdConfigPatches:
@@ -71,19 +89,21 @@ kind (containerd in each node; once the cluster is up):
       docker exec -i "$n" cp /dev/stdin /etc/containerd/certs.d/_default/hosts.toml < /sb/docker/registry/hosts.toml
     done
 
-BuildKit in a container of its own (buildx's docker-container driver):
+BuildKit in a container of its own (buildx's docker-container driver; the default builder
+needs nothing):
 
-    docker buildx create --use --config /sb/docker/registry/buildkitd.toml
+    docker buildx create --use --config /sb/docker/registry/buildkitd.toml \
+      --driver-opt env.http_proxy=http://198.18.0.1:3128 \
+      --driver-opt env.https_proxy=http://198.18.0.1:3128 --driver-opt env.no_proxy=198.18.0.1
 
-Anything else that speaks the registry API: ` + "`http://198.18.0.1:31998/v2/<name>/manifests/<ref>?ns=<registry>`" + `,
-or ` + "`http://198.18.0.1:31998/ns/<registry>/v2/...`" + ` where a query can't be added. The registry's
-name is required; without it the answer is 404. Keep 198.18.0.1 in NO_PROXY (the docker
-command sets it in the containers it starts).
+buildkitd.toml names the common registries; for another, add a block with the same mirror
+(the cache's address alone, no path: BuildKit says which registry it asks for):
 
-The cache is reached with or without proxy settings. What it doesn't have (a private image)
-comes from the registry itself, through the proxy: the docker command sets HTTP_PROXY and the
-rest in the containers it starts, but k3d's nodes and buildx's builder may not get them. Look
-with ` + "`docker exec <node> env | grep -i _proxy`" + `; when missing, pass them:
-` + "`k3d cluster create ... -e HTTPS_PROXY=http://198.18.0.1:3128 -e NO_PROXY=198.18.0.1,localhost,127.0.0.1,...`" + `,
-` + "`docker buildx create ... --driver-opt env.https_proxy=http://198.18.0.1:3128 --driver-opt env.no_proxy=198.18.0.1`" + `.
+    [registry."registry.example.com"]
+      mirrors = ["198.18.0.1:31998"]
+
+Anything else that speaks the registry API, from a container:
+` + "`http://198.18.0.1:31998/v2/<name>/manifests/<ref>?ns=<registry>`" + `, or
+` + "`http://198.18.0.1:31998/ns/<registry>/v2/...`" + ` where a query can't be added. The registry's
+name is required; without it the answer is 404. Keep 198.18.0.1 in NO_PROXY.
 `
