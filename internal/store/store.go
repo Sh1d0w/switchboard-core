@@ -231,6 +231,9 @@ var migrations = []struct{ add, then string }{
 	{`ALTER TABLE projects ADD COLUMN android TEXT NOT NULL DEFAULT ''`, ""},
 	{`ALTER TABLE projects ADD COLUMN android_api INTEGER NOT NULL DEFAULT 0`, ""},
 	{`ALTER TABLE projects ADD COLUMN android_profile TEXT NOT NULL DEFAULT ''`, ""},
+	// Docker for agents: how much the machine's registry cache keeps, in bytes (0: the
+	// default, 20 GiB)
+	{`ALTER TABLE machines ADD COLUMN docker_cache_max INTEGER NOT NULL DEFAULT 0`, ""},
 }
 
 type Store struct {

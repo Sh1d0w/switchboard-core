@@ -1,0 +1,565 @@
+package chatvm
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// The registry cache's store: one per machine, by digest. objects/<aa>/<hex> is the content
+// (aa its first two characters), <hex>.meta beside it what it is (objMeta). A fetch writes
+// into parts/ and, once its content is checked against its digest and synced, writes the
+// meta, then moves the content in: an object never lacks its meta (a meta without its object
+// is swept). An object's time is when it was last used (touched at most hourly).
+//
+// Sweeps (at start, hourly, and when a fetch makes it pass its cap or the disk runs low):
+// parts no fetch is writing, metas without their object and objects without their meta go;
+// objects unused for cacheAge go; then the least recently used, until it is within 90% of
+// its cap, or half its size when the disk has less than lowDisk free.
+
+const (
+	cacheAge     = 30 * 24 * time.Hour // an object unused this long goes
+	lowDisk      = 5 << 30             // free bytes on the cache's disk below which it shrinks to half
+	sweepEvery   = time.Hour
+	touchEvery   = time.Hour // an object's time is moved on at most this often
+	staleAfter   = time.Hour // a leftover part (or meta being written) this old is no one's
+	maxVerified  = 1 << 18   // objects remembered as checked since start
+	cacheMaxFile = "cache-max"
+)
+
+// objMeta is what an object is: its content type, whether it was ever fetched without a
+// login (Public), and the registries it was fetched from with a login (Hosts; none yet).
+type objMeta struct {
+	Type   string   `json:"type,omitempty"`
+	Public bool     `json:"public"`
+	Hosts  []string `json:"hosts,omitempty"`
+}
+
+var hexRe = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+func (mr *mirror) objects() string  { return filepath.Join(mr.dir, "objects") }
+func (mr *mirror) partsDir() string { return filepath.Join(mr.dir, "parts") }
+
+// objPath is where digest's object is (digest is digestRe's).
+func (mr *mirror) objPath(digest string) string {
+	h := strings.TrimPrefix(digest, "sha256:")
+	return filepath.Join(mr.objects(), h[:2], h)
+}
+
+func readMeta(obj string) (objMeta, bool) {
+	var md objMeta
+	f, err := os.OpenFile(obj+".meta", os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return md, false
+	}
+	defer f.Close()
+	if json.NewDecoder(io.LimitReader(f, 64<<10)).Decode(&md) != nil {
+		return md, false
+	}
+	if len(md.Type) > 200 {
+		md.Type = ""
+	}
+	return md, true
+}
+
+// mergeMeta: an object fetched again keeps what it was, plus what it is now.
+func mergeMeta(old, md objMeta) objMeta {
+	if md.Type == "" {
+		md.Type = old.Type
+	}
+	md.Public = md.Public || old.Public
+	for _, h := range old.Hosts {
+		if !slices.Contains(md.Hosts, h) {
+			md.Hosts = append(md.Hosts, h)
+		}
+	}
+	return md
+}
+
+func (mr *mirror) newPart() (*os.File, error) {
+	if err := os.MkdirAll(mr.partsDir(), 0o700); err != nil {
+		return nil, err
+	}
+	return os.CreateTemp(mr.partsDir(), "part-*")
+}
+
+func removeQuiet(p string) { _ = os.Remove(p) }
+
+var errEmptied = errors.New("the cache was emptied meanwhile")
+
+// commit puts a checked, synced part in the store as digest's object (n bytes), with its
+// meta, unless the cache was emptied since the fetch began (gen). fl, when set, is the
+// fetch whose readers follow the part: they find the object at its new place.
+func (mr *mirror) commit(part, digest string, md objMeta, n, gen int64, fl *flight) error {
+	dst := mr.objPath(digest)
+	mr.mu.Lock()
+	defer mr.mu.Unlock()
+	if mr.gen != gen {
+		return errEmptied
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	if old, ok := readMeta(dst); ok {
+		md = mergeMeta(old, md)
+	}
+	b, _ := json.Marshal(md)
+	if err := writeAtomic(dst+".meta", b, 0o600); err != nil {
+		return err
+	}
+	var prev int64
+	if st, err := os.Lstat(dst); err == nil {
+		prev = st.Size()
+	}
+	if fl != nil {
+		fl.mu.Lock()
+	}
+	err := os.Rename(part, dst)
+	if err == nil && fl != nil {
+		fl.path = dst
+	}
+	if fl != nil {
+		fl.mu.Unlock()
+	}
+	if err != nil {
+		return err
+	}
+	if d, err := os.Open(filepath.Dir(dst)); err == nil { // (the move itself survives a power cut)
+		_ = mr.syncFile(d)
+		d.Close()
+	}
+	if mr.size >= 0 {
+		mr.size += n - prev
+	}
+	mr.added += n - prev
+	mr.markVerified(digest)
+	return nil
+}
+
+func (mr *mirror) markVerified(digest string) { // (mr.mu held)
+	if len(mr.verified) >= maxVerified {
+		clear(mr.verified) // (checked again at their next serve)
+	}
+	mr.verified[digest] = true
+}
+
+// kept: an object came in. A store past its cap, or a disk running low, is swept now (on
+// the caller's goroutine: a fetch's own, or one of bgo's).
+func (mr *mirror) kept() {
+	mr.mu.Lock()
+	over := mr.size < 0 || mr.size > mr.max
+	mr.mu.Unlock()
+	if free := mr.free(); over || (free >= 0 && free < lowDisk) {
+		mr.sweep(false)
+	}
+}
+
+// serveKept serves rq's object from the store when it's there and the chat may have it.
+// Its first serve since this start checks it against its digest (a power cut may have left
+// it damaged); a damaged one goes, and the request is a miss.
+func (mr *mirror) serveKept(w http.ResponseWriter, r *http.Request, rq *mreq) bool {
+	p := mr.objPath(rq.ref)
+	md, ok := readMeta(p)
+	if !ok || !servable(md, rq) {
+		return false
+	}
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	if !mr.checked(rq.ref, f) {
+		mr.drop(rq.ref)
+		return false
+	}
+	if now := mr.now(); now.Sub(st.ModTime()) > touchEvery { // (the least recently used go first)
+		_ = os.Chtimes(p, now, now)
+	}
+	ct := md.Type
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Docker-Content-Digest", rq.ref)
+	w.Header().Set("Etag", `"`+rq.ref+`"`)
+	http.ServeContent(w, r, "", time.Time{}, f) // (no Last-Modified: the file's time is its last use)
+	return true
+}
+
+// checked: the object open in f is what its digest says (read once per start).
+func (mr *mirror) checked(digest string, f *os.File) bool {
+	mr.mu.Lock()
+	ok := mr.verified[digest]
+	mr.mu.Unlock()
+	if ok {
+		return true
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return false
+	}
+	if "sha256:"+hex.EncodeToString(h.Sum(nil)) != digest {
+		log.Printf("docker for agents: registry cache: %s was damaged: fetched again", digest)
+		return false
+	}
+	mr.mu.Lock()
+	mr.markVerified(digest)
+	mr.mu.Unlock()
+	return true
+}
+
+// drop removes an object and its meta.
+func (mr *mirror) drop(digest string) {
+	p := mr.objPath(digest)
+	mr.mu.Lock()
+	defer mr.mu.Unlock()
+	mr.removeLocked(p)
+	delete(mr.verified, digest)
+}
+
+func (mr *mirror) removeLocked(p string) int64 {
+	st, err := os.Lstat(p)
+	if err != nil {
+		removeQuiet(p + ".meta")
+		return 0
+	}
+	if err := os.Remove(p); err != nil {
+		return 0
+	}
+	removeQuiet(p + ".meta")
+	if mr.size >= 0 && st.Mode().IsRegular() {
+		mr.size -= st.Size()
+	}
+	if st.Mode().IsRegular() {
+		return st.Size()
+	}
+	return 0
+}
+
+// ---------- size and sweeps ----------
+
+type cacheFile struct {
+	path string
+	size int64
+	at   time.Time
+}
+
+// Size is what the cache holds, in bytes (its objects).
+func (mr *mirror) Size() int64 {
+	mr.mu.Lock()
+	s := mr.size
+	mr.mu.Unlock()
+	if s >= 0 {
+		return s
+	}
+	var total int64
+	_ = filepath.WalkDir(mr.objects(), func(p string, e fs.DirEntry, err error) error {
+		if err == nil && e.Type().IsRegular() && hexRe.MatchString(e.Name()) {
+			if fi, err := e.Info(); err == nil {
+				total += fi.Size()
+			}
+		}
+		return nil
+	})
+	mr.mu.Lock()
+	if mr.size < 0 {
+		mr.size = total
+	}
+	s = mr.size
+	mr.mu.Unlock()
+	return s
+}
+
+// start readies the store at the manager's start, before it serves: what an earlier run
+// left (parts, an emptying it didn't finish) goes, and the old layout's objects move in.
+func (mr *mirror) start() {
+	_ = os.RemoveAll(mr.partsDir())
+	if ents, err := os.ReadDir(mr.dir); err == nil {
+		for _, e := range ents {
+			if strings.HasPrefix(e.Name(), "objects.gone-") {
+				_ = os.RemoveAll(filepath.Join(mr.dir, e.Name()))
+			}
+		}
+	}
+	mr.migrate()
+}
+
+// migrate moves the old layout's objects (public/<registry>/<hex>, a .type beside each: all
+// fetched without a login) into the store. Like every object after a start, each is checked
+// at its first serve.
+func (mr *mirror) migrate() {
+	old := filepath.Join(mr.dir, "public")
+	if _, err := os.Lstat(old); err != nil {
+		return
+	}
+	moved := 0
+	_ = filepath.WalkDir(old, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || !e.Type().IsRegular() || !hexRe.MatchString(e.Name()) {
+			return nil
+		}
+		dst := mr.objPath("sha256:" + e.Name())
+		if _, err := os.Lstat(dst); err == nil {
+			return nil // (one registry's copy is enough)
+		}
+		md := objMeta{Public: true}
+		if b, err := os.ReadFile(p + ".type"); err == nil && len(b) < 200 {
+			md.Type = strings.TrimSpace(string(b))
+		}
+		b, _ := json.Marshal(md)
+		if os.MkdirAll(filepath.Dir(dst), 0o700) != nil || writeAtomic(dst+".meta", b, 0o600) != nil {
+			return nil
+		}
+		if os.Rename(p, dst) != nil {
+			removeQuiet(dst + ".meta")
+			return nil
+		}
+		moved++
+		return nil
+	})
+	_ = os.RemoveAll(old)
+	mr.mu.Lock()
+	mr.size = -1
+	mr.mu.Unlock()
+	if moved > 0 {
+		log.Printf("docker for agents: registry cache: %d objects moved to the shared store", moved)
+	}
+}
+
+// loop sweeps the store hourly until ctx ends (start has run).
+func (mr *mirror) loop(ctx context.Context) {
+	mr.sweep(true)
+	t := time.NewTicker(sweepEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			mr.sweep(false)
+		}
+	}
+}
+
+// sweep tidies the store (the rules: the top of this file). all: every part no fetch is
+// writing goes, whatever its age (at start). One runs at a time; one asked for meanwhile
+// runs once more after it (what it walked may have changed).
+func (mr *mirror) sweep(all bool) {
+	mr.mu.Lock()
+	if mr.sweeping {
+		mr.again = true
+		mr.mu.Unlock()
+		return
+	}
+	mr.sweeping = true
+	mr.mu.Unlock()
+	for {
+		mr.sweepOnce(all)
+		mr.mu.Lock()
+		if !mr.again {
+			mr.sweeping = false
+			mr.mu.Unlock()
+			return
+		}
+		mr.again, all = false, false
+		mr.mu.Unlock()
+	}
+}
+
+func (mr *mirror) sweepOnce(all bool) {
+	now := mr.now()
+	mr.mu.Lock()
+	writing := map[string]bool{}
+	for _, fl := range mr.flights {
+		fl.mu.Lock()
+		writing[fl.path] = true
+		fl.mu.Unlock()
+	}
+	limit, added := mr.max, mr.added
+	mr.mu.Unlock()
+	stale := func(p string) bool {
+		st, err := os.Lstat(p)
+		return err == nil && (all || now.Sub(st.ModTime()) > staleAfter)
+	}
+	if ents, err := os.ReadDir(mr.partsDir()); err == nil {
+		for _, e := range ents {
+			if p := filepath.Join(mr.partsDir(), e.Name()); !writing[p] && stale(p) {
+				_ = os.RemoveAll(p)
+			}
+		}
+	}
+	var objs []cacheFile
+	var total int64
+	_ = filepath.WalkDir(mr.objects(), func(p string, e fs.DirEntry, err error) error {
+		if err != nil || p == mr.objects() {
+			return nil
+		}
+		name := e.Name()
+		if e.IsDir() {
+			if len(name) != 2 || !hexRe.MatchString(name+strings.Repeat("0", 62)) {
+				_ = os.RemoveAll(p) // (nothing of the store's)
+				return fs.SkipDir
+			}
+			return nil
+		}
+		obj, isMeta := strings.CutSuffix(name, ".meta")
+		switch {
+		case isMeta && hexRe.MatchString(obj):
+			mr.mu.Lock() // (a commit writes the meta, then moves the object in: under the lock)
+			if _, err := os.Lstat(filepath.Join(filepath.Dir(p), obj)); errors.Is(err, os.ErrNotExist) {
+				removeQuiet(p)
+			}
+			mr.mu.Unlock()
+		case hexRe.MatchString(name) && e.Type().IsRegular() && filepath.Base(filepath.Dir(p)) == name[:2]:
+			fi, err := e.Info()
+			if err != nil {
+				return nil
+			}
+			mr.mu.Lock()
+			_, metaErr := os.Lstat(p + ".meta")
+			if errors.Is(metaErr, os.ErrNotExist) { // (what it is isn't known: not served)
+				removeQuiet(p)
+				mr.mu.Unlock()
+				return nil
+			}
+			mr.mu.Unlock()
+			objs = append(objs, cacheFile{p, fi.Size(), fi.ModTime()})
+			total += fi.Size()
+		default: // (a meta being written, or nothing of the store's)
+			if stale(p) {
+				removeQuiet(p)
+			}
+		}
+		return nil
+	})
+	sort.Slice(objs, func(i, j int) bool { return objs[i].at.Before(objs[j].at) })
+	target := int64(-1) // (the size to shrink to: -1, none)
+	if total > limit {
+		target = limit * 9 / 10
+	}
+	if free := mr.free(); free >= 0 && free < lowDisk && (target < 0 || total/2 < target) {
+		target = total / 2
+	}
+	var removed int64
+	for _, o := range objs {
+		if now.Sub(o.at) <= cacheAge && (target < 0 || total-removed <= target) {
+			continue
+		}
+		mr.mu.Lock()
+		if st, err := os.Lstat(o.path); err == nil && st.ModTime().Equal(o.at) { // (not used since the walk)
+			removed += mr.removeLocked(o.path)
+			delete(mr.verified, "sha256:"+filepath.Base(o.path))
+		}
+		mr.mu.Unlock()
+	}
+	mr.mu.Lock()
+	mr.size = total - removed + (mr.added - added)
+	mr.mu.Unlock()
+}
+
+// RemoveCache empties the registry cache (images the VMs already have stay on their disks).
+// A fetch in flight still serves its readers, and isn't kept.
+func (m *Manager) RemoveCache() error {
+	mr := m.mirror
+	mr.mu.Lock()
+	mr.gen++
+	mr.tokens, mr.verified = map[string]tokenEntry{}, map[string]bool{}
+	gone := filepath.Join(mr.dir, "objects.gone-"+strconv.FormatInt(time.Now().UnixNano(), 36))
+	err := os.Rename(mr.objects(), gone)
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	if err == nil {
+		mr.size = 0
+	}
+	mr.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	_ = os.RemoveAll(filepath.Join(mr.dir, "public")) // (the old layout's, not moved yet)
+	return os.RemoveAll(gone)
+}
+
+// ---------- its cap: the machine's setting ----------
+
+// readCacheMax is the cap the machine's owner set (kept in dir: a machine agent knows it
+// before the control plane says it again), or the default.
+func readCacheMax(dir string) int64 {
+	if b, err := os.ReadFile(filepath.Join(dir, cacheMaxFile)); err == nil {
+		if n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); err == nil && n > 0 {
+			return n
+		}
+	}
+	return defaultCacheMax
+}
+
+// CacheMax is how much the registry cache keeps, in bytes.
+func (m *Manager) CacheMax() int64 {
+	m.mirror.mu.Lock()
+	defer m.mirror.mu.Unlock()
+	return m.mirror.max
+}
+
+// SetCacheMax sets how much the registry cache keeps (0: the default, 20 GiB) and sweeps it
+// down to that.
+func (m *Manager) SetCacheMax(n int64) error {
+	if n < 0 {
+		return fmt.Errorf("the image cache's size can't be negative")
+	}
+	p := filepath.Join(m.cfg.Dir, cacheMaxFile)
+	var err error
+	if n == 0 {
+		if err = os.Remove(p); errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		n = defaultCacheMax
+	} else {
+		err = writeAtomic(p, []byte(strconv.FormatInt(n, 10)+"\n"), 0o600)
+	}
+	if err != nil {
+		return err
+	}
+	m.mirror.mu.Lock()
+	changed := m.mirror.max != n
+	m.mirror.max = n
+	m.mirror.mu.Unlock()
+	if changed {
+		m.mirror.bgo(func() { m.mirror.sweep(false) })
+	}
+	return nil
+}
+
+// freeBytes is the free space of the disk dir is on (-1: unknown).
+func freeBytes(dir string) int64 {
+	var st syscall.Statfs_t
+	for d := dir; ; d = filepath.Dir(d) { // (the cache's folder may not be there yet)
+		if err := syscall.Statfs(d, &st); err == nil {
+			return int64(st.Bavail) * int64(st.Bsize)
+		}
+		if d == filepath.Dir(d) {
+			return -1
+		}
+	}
+}

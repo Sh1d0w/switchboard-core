@@ -444,13 +444,13 @@ func copyFS(src fs.FS, sub, dst string) error {
 // The shims: `docker` and `docker-compose` in a chat run the real Docker command once this
 // machine has it; before that, they ask Switchboard (the chat's docker.sock) to get Docker
 // ready, print its steps, and go on. Node is in every chat's image (the runner's).
-const dockerShim = `#!/bin/sh
+var dockerShim = `#!/bin/sh
 # Docker for agents (Switchboard): the chat's Docker runs in a small VM of its own, started
 # by the first call. This runs the Docker command once it is there, with the chat's own
 # configuration (DOCKER_CONFIG, in its home: its logins stay with it) set up for the VM.
 cli=/sb/docker/cli/docker
 cfg="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
-if ! grep -qs '198.18.0.1:3128' "$cfg" || ! grep -qs 'localhost,127.0.0.1,' "$cfg" || ! grep -qs '/sb/docker/cli/plugins' "$cfg"; then
+if ` + configCheck() + `; then
   /sb/docker/bin/sb-docker-ready --config || exit 1
 fi
 if [ ! -x "$cli" ] || [ ! -S /sb/sock/docker.sock ]; then
@@ -458,6 +458,21 @@ if [ ! -x "$cli" ] || [ ! -S /sb/sock/docker.sock ]; then
 fi
 exec "$cli" "$@"
 `
+
+// configMarks are what the docker shim looks for in a chat's Docker configuration, each a
+// part of clientConfig: one missing (a configuration set by an older Switchboard) has
+// sb-docker-ready --config set the VM's settings again. The last one: the registry cache's
+// address in NO_PROXY.
+var configMarks = []string{"198.18.0.1:3128", "localhost,127.0.0.1,", "/sb/docker/cli/plugins", "::1,198.18.0.1"}
+
+// configCheck is the shim's test: a mark is missing.
+func configCheck() string {
+	var parts []string
+	for _, m := range configMarks {
+		parts = append(parts, "! grep -qsF '"+m+"' \"$cfg\"")
+	}
+	return strings.Join(parts, " || ")
+}
 
 const composeShim = `#!/bin/sh
 exec /sb/docker/bin/docker compose "$@"
@@ -534,6 +549,15 @@ func (m *Manager) writePub() error {
 	if err := writeAtomic(filepath.Join(cfg, "config.json"), []byte(clientConfig), 0o644); err != nil {
 		return err
 	}
+	reg := filepath.Join(m.PubDir(), "registry")
+	if err := os.MkdirAll(reg, 0o755); err != nil {
+		return err
+	}
+	for name, body := range registryConfigs() {
+		if err := writeAtomic(filepath.Join(reg, name), []byte(body), 0o644); err != nil {
+			return err
+		}
+	}
 	if d, _ := m.image(); d != "" {
 		return m.publishClient(d)
 	}
@@ -541,10 +565,11 @@ func (m *Manager) writePub() error {
 }
 
 // clientConfig is the Docker command's configuration in the chats: the containers it creates
-// and builds it runs get the VM's proxy (their only way out), and the compose and buildx
-// plugins are found.
+// and builds it runs get the VM's proxy (their only way out), with the registry cache's
+// address (ContainerMirrorAddr) reached directly, and the compose and buildx plugins are
+// found.
 const clientConfig = `{
-  "proxies": {"default": {"httpProxy": "http://198.18.0.1:3128", "httpsProxy": "http://198.18.0.1:3128", "noProxy": "localhost,127.0.0.1,127.0.0.0/8,::1"}},
+  "proxies": {"default": {"httpProxy": "http://198.18.0.1:3128", "httpsProxy": "http://198.18.0.1:3128", "noProxy": "localhost,127.0.0.1,127.0.0.0/8,::1,198.18.0.1"}},
   "cliPluginsExtraDirs": ["/sb/docker/cli/plugins"]
 }
 `

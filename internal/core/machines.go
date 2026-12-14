@@ -682,6 +682,9 @@ func (e *Engine) UpdateMachine(m *store.Machine) error {
 	if !(m.Price >= 0 && m.Price <= maxPrice) { // (NaN fails both)
 		return fmt.Errorf("the price per hour is 0 to %d", maxPrice)
 	}
+	if m.DockerCacheMax != 0 && (m.DockerCacheMax < minCacheMax || m.DockerCacheMax > maxCacheMax) {
+		return fmt.Errorf("the image cache keeps 1 GiB to 64 TiB (0: the default, 20 GiB)")
+	}
 	m.Labels = CleanLabels(m.Labels)
 	prev, err := e.st.Machine(m.ID)
 	if err != nil {
@@ -693,6 +696,10 @@ func (e *Engine) UpdateMachine(m *store.Machine) error {
 	if prev.DockerNoVM != m.DockerNoVM {
 		id, on := m.ID, m.DockerNoVM
 		e.goBG(func() { e.applyNoVM(id, on) })
+	}
+	if prev.DockerCacheMax != m.DockerCacheMax {
+		id, n := m.ID, m.DockerCacheMax
+		e.goBG(func() { e.applyCacheMax(id, n) })
 	}
 	if m.State == "active" { // taking it back cancels a removal
 		return e.st.SetSetting("remove_machine:"+m.ID, "")
@@ -722,6 +729,32 @@ func (e *Engine) applyNoVM(machineID string, on bool) {
 
 func noVMPayload(on bool) map[string]any {
 	return map[string]any{"kind": KindDocker, "action": "novm", "on": on}
+}
+
+// The registry cache's size a machine's owner may set (docker_cache_max; 0: the default).
+const (
+	minCacheMax = 1 << 30
+	maxCacheMax = 64 << 40
+)
+
+// applyCacheMax gives a machine its registry cache's size (docker_cache_max): this server's
+// own VMs' manager, or the machine's agent (told again at each of its connections:
+// machineapi.go; an older one, which doesn't know it, keeps 20 GiB).
+func (e *Engine) applyCacheMax(machineID string, n int64) {
+	if machineID == store.LocalMachine {
+		if e.vms == nil {
+			return
+		}
+		if err := e.vms.SetCacheMax(n); err != nil {
+			log.Printf("docker for agents: image cache size: %v", err)
+		}
+		return
+	}
+	_ = e.command(nil, machineID, "resource", cacheMaxPayload(n))
+}
+
+func cacheMaxPayload(n int64) map[string]any {
+	return map[string]any{"kind": KindDocker, "action": "cachemax", "max": n}
 }
 
 // RemoveMachine drains a machine: it takes no new chats, its running turns finish (its idle

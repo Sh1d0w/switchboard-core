@@ -131,7 +131,8 @@ func (e *Engine) MachineAPI() http.Handler {
 			}
 		}
 		_ = e.command(nil, m.ID, "resource", noVMPayload(m.DockerNoVM)) // (its Docker without a VM, as the owner set it)
-		e.machineGC(m.ID)                                               // drop what was deleted or finished while it was away
+		_ = e.command(nil, m.ID, "resource", cacheMaxPayload(m.DockerCacheMax))
+		e.machineGC(m.ID) // drop what was deleted or finished while it was away
 		e.machinesChanged()
 		if e.ResourceSettings().DockerKeep { // "New machines set it up" (resources.go: a no-op where it's there)
 			id := m.ID

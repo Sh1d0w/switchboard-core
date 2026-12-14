@@ -804,7 +804,8 @@ func containerArgs(spec *ChatSpec, paths ChatPaths, host, image string, uid, gid
 		"-v", paths.Memory + ":/sb/memory:ro"}
 	if paths.Docker != "" { // Docker for agents: the command, and the chat's Docker at /sb/sock/docker.sock (internal/chatvm)
 		args = append(args, "-v", paths.Docker+":/sb/docker:ro", "-e", "DOCKER_HOST=unix:///sb/sock/docker.sock",
-			"-e", "DOCKER_CONFIG=/home/sb/.docker") // (the chat's own: its logins stay with it; the shim sets the VM's settings in it)
+			"-e", "DOCKER_CONFIG=/home/sb/.docker", // (the chat's own: its logins stay with it; the shim sets the VM's settings in it)
+			"-e", "SB_REGISTRY_MIRROR="+chatvm.ContainerMirrorURL) // (the registry cache, for what runs in its containers: /sb/docker/registry)
 	}
 	if paths.Android != "" { // Android devices: adb (the runner relays 127.0.0.1:5555 to /sb/sock/adb.sock: internal/chatdev)
 		args = append(args, "-v", paths.Android+":/sb/android:ro")
