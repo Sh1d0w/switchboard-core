@@ -109,6 +109,7 @@ func testMirror(t *testing.T, reg *httptest.Server) (*Manager, map[string]*fakeC
 		v := m.vmLocked(th)
 		v.project, v.state = p, Running
 	}
+	m.mirror.maxWait = 0
 	t.Cleanup(m.mirror.bg.Wait) // (its fetches and sweeps, before the folders go)
 	return m, chats
 }
@@ -803,5 +804,43 @@ func TestCacheMaxSetting(t *testing.T) {
 	}
 	if m.SetCacheMax(-1) == nil {
 		t.Fatal("negative taken")
+	}
+}
+
+// A link that keeps breaking: each answer brings a little more, so the fetch goes on past
+// flightTries answers until all of it is there.
+func TestMirrorResumeMany(t *testing.T) {
+	body := strings.Repeat("0123456789abcdef", 4<<10) // (64 KiB, 10 KiB an answer)
+	var mu sync.Mutex
+	gets := 0
+	reg := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gets++
+		mu.Unlock()
+		from := 0
+		if rg := r.Header.Get("Range"); rg != "" {
+			fmt.Sscanf(rg, "bytes=%d-", &from)
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, len(body)-1, len(body)))
+			w.Header().Set("Content-Length", fmt.Sprint(len(body)-from))
+			w.WriteHeader(206)
+		} else {
+			w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+		}
+		end := min(from+10<<10, len(body))
+		_, _ = io.WriteString(w, body[from:end])
+		w.(http.Flusher).Flush()
+		if end < len(body) {
+			panic(http.ErrAbortHandler)
+		}
+	}))
+	t.Cleanup(reg.Close)
+	m, _ := testMirror(t, reg)
+	code, got := mget(m, "t1", "/v2/lib/pub/blobs/"+digestOf(body)+"?ns="+reg.Listener.Addr().String(), "")
+	m.mirror.bg.Wait()
+	if code != 200 || got != body || gets <= flightTries || !isKept(m, digestOf(body)) {
+		t.Fatalf("%d, %d bytes, %d answers, kept %v", code, len(got), gets, isKept(m, digestOf(body)))
+	}
+	if w := (&mirror{maxWait: time.Minute}).retryWait(4); w != 10*time.Second {
+		t.Fatalf("wait %v", w)
 	}
 }

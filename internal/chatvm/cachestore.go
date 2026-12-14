@@ -348,9 +348,10 @@ func (mr *mirror) migrate() {
 	}
 }
 
-// loop sweeps the store hourly until ctx ends (start has run).
+// loop sweeps the store now and hourly until ctx ends (start has run, and cleared the
+// parts: the cache serves now, and a part may be a fetch's just begun).
 func (mr *mirror) loop(ctx context.Context) {
-	mr.sweep(true)
+	mr.sweep(false)
 	t := time.NewTicker(sweepEvery)
 	defer t.Stop()
 	for {
@@ -397,7 +398,7 @@ func (mr *mirror) sweepOnce(all bool) {
 		writing[fl.path] = true
 		fl.mu.Unlock()
 	}
-	limit, added := mr.max, mr.added
+	limit, added, gen := mr.max, mr.added, mr.gen
 	mr.mu.Unlock()
 	stale := func(p string) bool {
 		st, err := os.Lstat(p)
@@ -475,7 +476,9 @@ func (mr *mirror) sweepOnce(all bool) {
 		mr.mu.Unlock()
 	}
 	mr.mu.Lock()
-	mr.size = total - removed + (mr.added - added)
+	if mr.gen == gen { // (emptied meanwhile: what it walked is gone, and the size is Empty's)
+		mr.size = total - removed + (mr.added - added)
+	}
 	mr.mu.Unlock()
 }
 

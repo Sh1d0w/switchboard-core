@@ -65,6 +65,8 @@ type mirror struct {
 	free     func() int64 // the cache's disk's free bytes (-1: unknown)
 	syncFile func(f interface{ Sync() error }) error
 
+	maxWait time.Duration // the longest wait between a fetch's answers (tests: none)
+
 	slots chan struct{}  // a fetch into the cache holds one
 	bg    sync.WaitGroup // its fetches and sweeps (tests wait for them)
 
@@ -97,7 +99,7 @@ type tokenEntry struct {
 
 func newMirror(m *Manager) *mirror {
 	mr := &mirror{m: m, dir: filepath.Join(m.cfg.Dir, "cache"), max: readCacheMax(m.cfg.Dir), tokens: map[string]tokenEntry{}, size: -1,
-		flights: map[string]*flight{}, verified: map[string]bool{}, slots: make(chan struct{}, maxFlights), now: time.Now}
+		flights: map[string]*flight{}, verified: map[string]bool{}, slots: make(chan struct{}, maxFlights), now: time.Now, maxWait: time.Minute}
 	mr.free = func() int64 { return freeBytes(mr.dir) }
 	mr.syncFile = func(f interface{ Sync() error }) error { return f.Sync() }
 	return mr
@@ -299,9 +301,13 @@ func (mr *mirror) pass(w http.ResponseWriter, r *http.Request, rq *mreq) {
 			http.Error(w, "registry: "+err.Error(), http.StatusNotFound)
 			return
 		}
-		if len(body) <= maxManifest {
-			mr.keepBytes(body, resp.Header.Get("Content-Type"), resp.Header.Get("Docker-Content-Digest"))
+		if len(body) > maxManifest { // (no length said, and more: passed on whole, not kept)
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(body)
+			_, _ = io.Copy(w, resp.Body)
+			return
 		}
+		mr.keepBytes(body, resp.Header.Get("Content-Type"), resp.Header.Get("Docker-Content-Digest"))
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(body)

@@ -28,7 +28,7 @@ import (
 
 const (
 	flightStall = 2 * time.Minute // no bytes this long: the answer is given up, and asked again from where it stopped
-	flightTries = 5               // answers asked for, the first one included
+	flightTries = 5               // answers in a row that bring nothing, the first one included, before it's given up
 	readChunk   = 64 << 10
 )
 
@@ -114,6 +114,9 @@ func (mr *mirror) fly(w http.ResponseWriter, r *http.Request, rq *mreq) bool {
 	} else {
 		mr.mu.Unlock()
 	}
+	if !servable(objMeta{Public: true}, rq) { // (what a flight fetches is public: fetched without a login)
+		return false
+	}
 	fl.mu.Lock()
 	fl.joins++
 	fl.mu.Unlock()
@@ -160,6 +163,10 @@ func (mr *mirror) fetchInto(fl *flight, rq *mreq, c *http.Client, hdr http.Heade
 	var part *os.File
 	h := sha256.New()
 	for try := 0; try < flightTries; try++ {
+		if try > 0 { // (a link that comes and goes: the first one again at once, then waits)
+			time.Sleep(mr.retryWait(try))
+		}
+		had := fl.n
 		resp, done, gerr := mr.get(c, rq, hdr, fl.n)
 		if gerr != nil {
 			if part == nil {
@@ -213,6 +220,9 @@ func (mr *mirror) fetchInto(fl *flight, rq *mreq, c *http.Client, hdr http.Heade
 		if err == nil {
 			err = io.ErrUnexpectedEOF
 		}
+		if fl.n > had { // (it came on: the next answer is a first try again)
+			try = 0
+		}
 	}
 	if err != nil {
 		return false, err
@@ -227,6 +237,12 @@ func (mr *mirror) fetchInto(fl *flight, rq *mreq, c *http.Client, hdr http.Heade
 		return true, err
 	}
 	return true, mr.commit(part.Name(), fl.digest, objMeta{Type: fl.ct, Public: true}, fl.length, gen, fl)
+}
+
+// retryWait is the wait before a fetch's try-th answer in a row that brought nothing.
+func (mr *mirror) retryWait(try int) time.Duration {
+	waits := []time.Duration{0, 0, time.Second, 3 * time.Second, 10 * time.Second}
+	return min(waits[min(try, len(waits)-1)], mr.maxWait)
 }
 
 func (mr *mirror) maxOne() int64 {
