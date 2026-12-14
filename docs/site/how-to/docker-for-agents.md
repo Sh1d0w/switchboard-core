@@ -176,23 +176,40 @@ never as what the registry it came from called it.
   it shrinks to half. **Empty** in Settings → Docker & devices or the machine's storage view
   empties it, also while chats use Docker (images already pulled stay on the chats' disks).
 
-`docker pull`, `docker run` and `docker build` use it without anything to set. Container
-runtimes that run *inside* a chat's containers (k3d and k3s, kind, BuildKit in a container of
-its own) pull with their own settings, so they use it only when told. It's at
-`$SB_REGISTRY_MIRROR` (`http://198.18.0.1:31998`), reachable from every container of the chat's
-Docker, and `/sb/docker/registry` in the chat has the files to pass on (with a README the
-agents are pointed to). The same works in [Docker without a VM](#docker-without-a-vm).
+`docker pull`, `docker run` and `docker build` (the default builder too) use it without
+anything to set. Container runtimes that run *inside* a chat's containers (k3d and k3s, kind,
+BuildKit in a container of its own) pull with their own settings, so they use it only when
+told. It's at `$SB_REGISTRY_MIRROR` (`http://198.18.0.1:31998`), an address inside the chat's
+VM: every container of the chat's Docker reaches it, the chat's own shell doesn't.
+`/sb/docker/registry` in the chat has the files to pass on (with a README the agents are
+pointed to). The same works in [Docker without a VM](#docker-without-a-vm).
+
+**Their proxy.** The chat's shell has its own proxy (`HTTP_PROXY=http://127.0.0.1:3128`);
+inside its Docker the proxy is `http://198.18.0.1:3128`. The `docker` command sets that one in
+the containers *it* starts, but k3d's nodes and `buildx create`'s builder get no proxy
+settings, and kind copies the shell's into its nodes, where `127.0.0.1:3128` is nothing. What
+the cache serves needs no proxy (it's an address inside the VM); anything else does: a private
+image, a registry the cache doesn't serve, a node's or builder's own requests. So the commands
+below give them the right one.
 
 **k3d** (its k3s asks the cache first for every registry, then the registry itself):
 
 ```sh
-k3d cluster create dev --registry-config /sb/docker/registry/registries.yaml
+k3d cluster create dev --api-port 127.0.0.1:6550 \
+  --registry-config /sb/docker/registry/registries.yaml \
+  -e HTTPS_PROXY=http://198.18.0.1:3128@server:0 -e HTTP_PROXY=http://198.18.0.1:3128@server:0 \
+  -e NO_PROXY=198.18.0.1,localhost,127.0.0.1,10.42.0.0/16,10.43.0.0/16,.svc,.cluster.local@server:0
 ```
 
-**kind** (containerd in each node reads `hosts.toml`):
+`--api-port 127.0.0.1:…`: without it k3d's kubeconfig says `https://0.0.0.0:<port>`, which
+`kubectl` sends to the chat's proxy, and the proxy refuses it.
+
+**kind** (containerd in each node reads `hosts.toml`; kind passes the proxy variables it's
+run with on to its nodes):
 
 ```sh
-kind create cluster --config=- <<'KIND'
+HTTP_PROXY=http://198.18.0.1:3128 HTTPS_PROXY=http://198.18.0.1:3128 NO_PROXY=198.18.0.1 \
+http_proxy= https_proxy= no_proxy= kind create cluster --config=- <<'KIND'
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 containerdConfigPatches:
@@ -210,35 +227,30 @@ done
 nothing):
 
 ```sh
-docker buildx create --use --config /sb/docker/registry/buildkitd.toml
+docker buildx create --use --config /sb/docker/registry/buildkitd.toml \
+  --driver-opt env.http_proxy=http://198.18.0.1:3128 \
+  --driver-opt env.https_proxy=http://198.18.0.1:3128 --driver-opt env.no_proxy=198.18.0.1
 ```
 
-BuildKit takes a cache per registry, so `buildkitd.toml` names Docker Hub, `ghcr.io`, `gcr.io`,
-`quay.io`, `registry.k8s.io`, `public.ecr.aws`, `mcr.microsoft.com` and `registry.gitlab.com`;
-another registry is pulled directly. Copy the file and add a block for it the same way:
+(A build's `RUN` steps get the proxy without the `--driver-opt`s; the builder's own pulls
+don't.) BuildKit takes a cache per registry, so `buildkitd.toml` names Docker Hub, `ghcr.io`,
+`gcr.io`, `quay.io`, `registry.k8s.io`, `public.ecr.aws`, `mcr.microsoft.com` and
+`registry.gitlab.com`; another registry is pulled through the proxy. Copy the file and add a
+block for it with the same mirror, the cache's address alone (BuildKit says which registry it
+asks for; a path after the address would end up in the image's name):
 
 ```toml
 [registry."registry.example.com"]
-  mirrors = ["198.18.0.1:31998/ns/registry.example.com"]
+  mirrors = ["198.18.0.1:31998"]
 ```
 
-**Their way out.** The cache is an address inside the chat's VM, so a node or a builder
-reaches it with or without proxy settings. What the cache doesn't have for it (a private image,
-a registry it can't serve) comes from the registry itself, and that needs the chat's proxy:
-the `docker` command sets it (`HTTP_PROXY` and the rest) in the containers *it* starts, and a
-tool that starts containers through Docker's API by itself (k3d's nodes, `buildx create`'s
-builder) may not pass it on. Look with `docker exec <node> env | grep -i _proxy`; when it's
-missing, give it: `k3d cluster create … -e HTTPS_PROXY=http://198.18.0.1:3128 -e
-NO_PROXY=198.18.0.1,localhost,127.0.0.1,…` (with the cluster's own names and networks in
-`NO_PROXY`), `docker buildx create … --driver-opt env.https_proxy=http://198.18.0.1:3128
---driver-opt env.no_proxy=198.18.0.1`.
-
-Anything else that speaks the registry API can use it too. The registry's name is required:
-`http://198.18.0.1:31998/v2/<name>/manifests/<tag>?ns=<registry>` (containerd adds `?ns=` by
-itself), or `http://198.18.0.1:31998/ns/<registry>/v2/...` where a query can't be added. Without
-it the answer is 404 and the client goes to the registry itself: a tag of `gcr.io/x` is never
-looked up at Docker Hub. `198.18.0.1` is in `NO_PROXY` of the containers the `docker` command
-starts; a client that sends it through the proxy anyway still reaches the cache.
+Anything else that speaks the registry API can use it too, from a container. The registry's
+name is required: `http://198.18.0.1:31998/v2/<name>/manifests/<tag>?ns=<registry>`
+(containerd and BuildKit add `?ns=` by themselves), or
+`http://198.18.0.1:31998/ns/<registry>/v2/...` where a query can't be added. Without it the
+answer is 404 and the client goes to the registry itself: a tag of `gcr.io/x` is never looked
+up at Docker Hub. `198.18.0.1` is in `NO_PROXY` of the containers the `docker` command starts;
+a client that sends it through the proxy anyway still reaches the cache.
 
 Not yet: images that need a login aren't cached (each chat pulls them from the registry).
 
