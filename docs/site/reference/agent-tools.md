@@ -389,7 +389,7 @@ The asking chat's summary for a consult agent the user asked with `@model` in it
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `consult` | string | yes | The consult agent's id. |
-| `summary` | string | yes | What the chat was doing, what it tried and what happened, where it's stuck, the files and commands that matter. Switchboard adds the user's words and the chat's facts. |
+| `summary` | string | yes | What the chat was doing, what it tried and what happened, where it's stuck, the files and commands that matter. When the user asked for a review or an investigation, name its target — the pull request, branch, diff or files — and what to look at: the consult has the whole checkout and can read far beyond what is pasted. Switchboard adds the user's words and the chat's facts. |
 
 The consult then starts in the chat's container and workspace and works alongside it; the chat carries on with its own work. Without a summary within 3 minutes, or when the chat's turn ends, fails or is stopped without one, the consult starts on Switchboard's record of the chat instead (`handover: record` on the `consult` event, with why). A second call, or one for a consult that isn't waiting for one, is refused.
 
