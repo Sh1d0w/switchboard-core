@@ -199,6 +199,7 @@ func (e *Engine) MachineAPI() http.Handler {
 			Old     []string          `json:"old_runner"` // running chats whose container runs an older runner
 			Images  map[string]string `json:"images"`     // running chats' images (switchboard.image)
 			Boot    string            `json:"boot"`       // the agent process polling (hello's)
+			Busy    *[]string         `json:"busy"`       // its running chats mid-turn (newer agents; absent: it doesn't say)
 			Docker  *DockerHost       `json:"docker"`     // its Docker as last read (newer agents)
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
@@ -216,7 +217,7 @@ func (e *Engine) MachineAPI() http.Handler {
 			e.noteDocker(m.ID, tidyDockerHost(req.Docker), m.Info.Docker)
 		}
 		c.ack(req.Acked)
-		e.reconcileMachine(m, req.Running)
+		e.reconcileMachine(m, req.Running, req.Busy, clip(req.Boot, 64))
 		deadline := time.NewTimer(pollWait)
 		defer deadline.Stop()
 		for {
@@ -474,7 +475,7 @@ func (e *Engine) MachineAPI() http.Handler {
 func (e *Engine) machinePolled(id string, running []string) *machineConn {
 	c := e.conn(id)
 	c.mu.Lock()
-	wasOnline := time.Since(c.lastPoll) < machineOffline
+	wasOnline := time.Since(c.lastPoll) < machineOffline.get()
 	c.lastPoll = time.Now()
 	c.running = map[string]bool{}
 	for _, t := range running {

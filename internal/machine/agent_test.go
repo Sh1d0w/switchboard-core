@@ -1,13 +1,68 @@
 package machine
 
 import (
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
+
+// The agent's turn state for its polls: what the runner's relayed control calls say about
+// each chat, reported so the control plane can take a chat back as running or idle.
+func TestObserveCtlTurnState(t *testing.T) {
+	a := &Agent{busy: map[string]bool{}}
+	observe := func(threadID, method, target, body string) {
+		r := httptest.NewRequest(method, target, strings.NewReader(body))
+		a.observeCtl(threadID, r, []byte(body))
+	}
+	observe("t1", "GET", "/hello", "")
+	if a.busy["t1"] {
+		t.Error("a fresh runner is not mid-turn")
+	}
+	observe("t1", "POST", "/events", `[{"type":"run_started","payload":{}}]`)
+	if !a.busy["t1"] {
+		t.Error("run_started: mid-turn")
+	}
+	observe("t1", "GET", "/next?idle=0", "") // (a turn runs: it watches for commands)
+	if !a.busy["t1"] {
+		t.Error("a turn's command watch is not idle")
+	}
+	observe("t1", "POST", "/interject", "")
+	if !a.busy["t1"] {
+		t.Error("an interjection is mid-turn")
+	}
+	observe("t1", "POST", "/events", `[{"type":"run_started","payload":{}},{"type":"run_finished","payload":{}}]`)
+	if a.busy["t1"] {
+		t.Error("run_finished after run_started in one batch: the turn ended")
+	}
+	// The strings inside a payload's text are not the chat's turn state: escaped in JSON they
+	// can't even pass the byte gate, and the batch is parsed to be sure.
+	observe("t1", "POST", "/events", `[{"type":"tool_result","payload":{"text":"the runner said \"run_started\" again"}}]`)
+	if a.busy["t1"] {
+		t.Error("a payload's text started a turn")
+	}
+	// A consult agent's calls in this container are its own chat's, not the host's.
+	observe("t2", "POST", "/events", `[{"type":"run_started","payload":{}}]`)
+	observe("t1", "GET", "/consult/t2/next?idle=0", "")
+	if !a.busy["t2"] {
+		t.Error("the consult agent's own turn was not recorded")
+	}
+	if a.busy["t1"] {
+		t.Error("a consult agent's calls marked the host chat mid-turn")
+	}
+	// Reported with the poll: only the chats running here, and never null (an empty list
+	// vouches "nothing mid-turn"; an absent field says nothing).
+	if got := a.busyChats([]string{"t2", "t3"}); len(got) != 1 || got[0] != "t2" {
+		t.Errorf("busyChats: %v", got)
+	}
+	if got := a.busyChats(nil); got == nil || len(got) != 0 {
+		t.Errorf("busyChats with nothing: %v (nil: %v)", got, got == nil)
+	}
+}
 
 // The agent's containers carry its data directory's instance: the same on every start, and
 // another for a copy of the directory elsewhere (a twin agent with the same machine id).

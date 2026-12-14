@@ -58,6 +58,7 @@ type Agent struct {
 	mu       sync.Mutex
 	id       string                           // this machine's id (persisted: it labels the containers)
 	chats    map[string]*chat                 // running here (or starting), by thread id
+	busy     map[string]bool                  // chats whose runner is mid-turn (what its relayed control calls say; reported with every poll)
 	queues   map[string][]core.MachineCommand // commands waiting, per chat or project
 	starting map[string]int                   // chats and projects with a start under way
 	seen     map[string]time.Time             // commands received (the control plane may resend)
@@ -138,6 +139,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	log.Printf("updates: %s (from its control plane)", release.FollowMode(core.Build))
 	a.client = &http.Client{Transport: serverTransport(a.Server)}
 	a.chats, a.queues, a.seen = map[string]*chat{}, map[string][]core.MachineCommand{}, map[string]time.Time{}
+	a.busy = map[string]bool{}
 	a.starting, a.touched, a.gcAt = map[string]int{}, map[string]time.Time{}, map[string]time.Time{}
 	a.boot = randomID()
 	core.SetChatUser(core.ResolveChatUser()) // (root: the sb-chat user, never uid 0)
@@ -297,9 +299,10 @@ func (a *Agent) session(ctx context.Context) error {
 			oldRunner = append(oldRunner, id)
 		}
 		var cmds []core.MachineCommand
+		reported := a.report(running, served)
 		pctx, cancel := context.WithTimeout(ctx, 40*time.Second)
-		_, _, err = a.post(pctx, "/machine/v1/poll", map[string]any{"running": a.report(running, served), "acked": acked,
-			"old_runner": oldRunner, "images": images, "boot": a.boot,
+		_, _, err = a.post(pctx, "/machine/v1/poll", map[string]any{"running": reported, "acked": acked,
+			"old_runner": oldRunner, "images": images, "boot": a.boot, "busy": a.busyChats(reported),
 			"docker": core.ReadDockerHost()}, &cmds) // (its Docker, as last read: Settings → Machines shows it)
 		cancel()
 		if err != nil {
@@ -325,6 +328,29 @@ func (a *Agent) served() map[string]bool {
 		}
 	}
 	return out
+}
+
+// busyChats: of the chats reported running, those whose runner is mid-turn (setBusy). The
+// control plane takes a chat it dropped while this machine was away back as "running" or
+// "idle" by this (machines.go takeBackStatus); a control plane before this ignores it.
+func (a *Agent) busyChats(running []string) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := []string{} // (never null: an empty list vouches "nothing mid-turn", where an absent field says nothing)
+	for id := range a.busy {
+		if a.busy[id] && slices.Contains(running, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// setBusy records a chat's runner as mid-turn or not, from the control calls it relays
+// (observeCtl).
+func (a *Agent) setBusy(threadID string, busy bool) {
+	a.mu.Lock()
+	a.busy[threadID] = busy
+	a.mu.Unlock()
 }
 
 // report is what runs here as far as the control plane is concerned: the chats being

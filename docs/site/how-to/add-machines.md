@@ -157,7 +157,7 @@ On a tailnet with Tailnet Lock, sign the machine before you run the command: unt
 can't reach the server. `tailscale lock status` on the machine prints the `tailscale lock sign`
 command to run on a signing device.
 
-<!-- source: internal/api/machines.go (POST /machines); internal/api/network.go (machineCreated); internal/cli (machine add); internal/setup/setup-host.sh (machine); internal/core/machineapi.go (bye); internal/machine/agent.go (bye) -->
+<!-- source: internal/api/machines.go (POST /machines); internal/api/network.go (machineCreated); internal/cli (machine add); internal/setup/setup-host.sh (machine); internal/core/machineapi.go (bye); internal/core/machines.go (machineGrace, takeBackStatus); internal/machine/agent.go (bye, busy) -->
 
 ## How the pool works
 
@@ -172,6 +172,19 @@ command to run on a signing device.
   seconds at most at the stop): a machine that is killed, loses power or can't reach the
   server falls under the 45 seconds. (Its self-update after a server update re-execs at once
   and says hello again, with no goodbye.)
+- **A machine away for a few minutes keeps its chats.** A machine on a flaky link — a
+  saturated download, a Wi-Fi drop-out — keeps its containers running while its polls fail.
+  For **five minutes** after its last poll the control plane takes nothing about its chats as
+  gone: containers, statuses and mail stay as they are, no "stopped in the middle of its
+  work" notice goes out, and a start or a message for a chat whose home it is waits the rest
+  of that time rather than fail (the machine itself still shows **offline** after 45 seconds,
+  and no new chat is placed on it). If it comes back within the five minutes, nothing about
+  its chats changed. Past it, its chats are taken as stopped as before — and when the machine
+  returns, each comes back as the machine says it is: **running** if its container runs and
+  its turn is still on (a machine reports which of its chats are mid-turn), **idle** if the
+  turn ended or was never on. A chat taken as gone mid-turn on a machine too old to report
+  its turns' state comes back **running** (the control plane remembers the drop); one taken
+  as idle comes back idle.
 - **Tailscale stays current on its own.** The setup turns on Tailscale's auto-update, and a
   tailscale restart on a machine is a few seconds' blip the agent absorbs (it reconnects on
   its own; running chats keep going). Don't update a machine while its setup is running, and
