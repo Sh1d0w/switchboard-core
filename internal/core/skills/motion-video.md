@@ -123,7 +123,8 @@ Display / Inter), `swiss` (paper, black, red; tight Helvetica: Nimbus Sans), `ed
 P052 italics / Lato), `pastel` (Comfortaa / Manrope), `ocean` (Manrope), `clean` (white, blue:
 slides; Inter Display / Inter), `midnight` (navy, periwinkle; Sora / Inter), `terminal` (black,
 green; JetBrains Mono).
-The video is drawn offline by Switchboard's renderer: fonts, pictures and clips come from this
+The video is drawn offline by Switchboard's renderer (the tool's own: not a browser, and not
+yours to run; your browser is the chat's): fonts, pictures and clips come from this
 machine (`/work`, a font file through `css`), never from a URL (a web font or a remote picture
 never loads). Fonts installed: Inter, Inter Display, Montserrat, Lato, Open Sans, Manrope, Sora, Bebas Neue
 (capitals only), League Spartan, Comfortaa, JetBrains Mono, Courier Prime, Noto Color Emoji
@@ -132,8 +133,8 @@ P052 (Palatino), C059, plus DejaVu. Another family: a theme override names it, a
 ending in a fallback, e.g. `theme: { base: "clean", display: '"Manrope", sans-serif', font:
 '"Lato", sans-serif', weight: 800, upper: true }` (`display` the big type, `font` the rest,
 `mono` code; `weight`, `tracking`, `upper` the display's); a font file of the user's works with
-`css: "@font-face{…}"` and its family in `display`/`font` (a font that doesn't load in 4 s is
-dropped: its fallback is drawn, and the result says "font X didn't load in 4 s"). Sora and League Spartan have no
+`css: "@font-face{…}"` and its family in `display`/`font` (a font that doesn't load, or not in 4 s, is
+dropped: its fallback is drawn, and the result says "font X didn't load"). Sora and League Spartan have no
 Cyrillic or Greek, Montserrat and Bebas Neue no Greek: the themes fall back to a face of the same
 kind; in an override, follow such a face with Inter or Manrope (both cover them).
 Emoji are in colour: those that are emoji by default (😀 🚀 ⚡ ✅ ❌ ❓ ❗ ⭐ ⭕ ➕ ➖ ⬛ ⬜ ◾ ⚫ ⚪

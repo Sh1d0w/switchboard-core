@@ -54,7 +54,8 @@ recording's size and a pointer glides to every click; run alone nothing is filme
 screenshots. Each `open()` gets a fresh browser profile of its own, closed with the page. A
 `file://` page works too. In a chat without a browser (the project turned it off, or its
 machine can't run one) `open()` says so: then say you couldn't show the page, and why; graphics,
-motion videos and HTML to PDF still work there.
+motion videos and HTML to PDF still work there (Switchboard's renderer in the image draws those,
+offline: it is those tools', never a browser for you to run or to point Playwright at).
 
 ```js
 // /work/.scratch/flow.mjs
