@@ -260,7 +260,9 @@ switch (check) {
     };
     const samples = [];
     const t0 = Date.now();
-    while (Date.now() - t0 < secs * 1000) {
+    for (let k = 0; Date.now() - t0 < secs * 1000; k++) {
+      // (headless Chrome draws only the tab in front: each comes to the front in turn)
+      await pages[k % pages.length]("Page.bringToFront").catch(() => {});
       await sleep(5000);
       const { targetInfos } = await c.send("Target.getTargets");
       say(`soak: ${Math.round((Date.now() - t0) / 1000)} s`);
