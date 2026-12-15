@@ -16,5 +16,21 @@
         "md5": "e0wzQ1/pAXPmjZ74eMUdzw=="
       }
     }
+  },
+  "chrome-headless-shell": {
+    "downloads": {
+      "linux64": {
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chrome-headless-shell-linux64.zip",
+        "size": 131910365,
+        "sha256": "175781202ddace36fc99c5f7ea3d610bb43a6e0bebe318ac61fd4480b0d3f693",
+        "md5": "iCCQTYN1SLoP4Z/nYaAlpA=="
+      },
+      "linux-arm64": {
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux-arm64/chrome-headless-shell-linux-arm64.zip",
+        "size": 130026028,
+        "sha256": "d5ab64c278bdc6902aa45101a5b35901436e6f1334c4792a5272a1f1976f1359",
+        "md5": "i+s9hS3yylK1qwOgMXlAMg=="
+      }
+    }
   }
 }

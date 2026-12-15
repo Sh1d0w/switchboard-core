@@ -158,14 +158,15 @@ const buildCacheAge = 24 * time.Hour
 
 // switchboardBuildSteps matches the build cache records of Switchboard's own build steps (Docker
 // describes each by its command): a project's bootstrap script, the base image's steps,
-// this Dockerfile's and earlier ones', the Docker for agents VM image's (images/vm: its
+// this Dockerfile's and earlier ones' (its first layer with Debian's chromium and without; its
+// renderer's stage and copy), the Docker for agents VM image's (images/vm: its
 // RUN steps under `env SBVM_IMAGE=1`, its stages named sbvm-…) and the agents' browser's root
 // (images/browser: SBWEB_IMAGE=1, sbweb-…). Docker's build cache has no owner label: this is how a
 // prune leaves other work's cache on a shared Docker alone. (No spaces: newer Dockerd's filter
 // parser refuses them, so "." stands for each; no braces or commas either, which it splits on.)
 // A step's number is padded to its stage's count ("[sbvm-rootfs  6/10]": up to two spaces of
 // padding before a stage reaches 1000 steps), hence "..?.?" before it.
-const switchboardBuildSteps = `(/sb/bootstrap\.sh|npm.install.-g.opencode-ai@|ripgrep.procps.less.jq|chromium.ffmpeg.imagemagick|mkdir.-p./home/sb./sb|/out/opencode|/out/gh|SBVM_IMAGE=1|sbvm-(docker|rootfs|pack|out|engine-pack|engine)..?.?[0-9]+/[0-9]|SBWEB_IMAGE=1|sbweb-(root|out)..?.?[0-9]+/[0-9])`
+const switchboardBuildSteps = `(/sb/bootstrap\.sh|npm.install.-g.opencode-ai@|ripgrep.procps.less.jq|ffmpeg.imagemagick.scrot.xvfb|RENDER_SHA256_AMD64|/usr/lib/switchboard/render|mkdir.-p./home/sb./sb|/out/opencode|/out/gh|SBVM_IMAGE=1|sbvm-(docker|rootfs|pack|out|engine-pack|engine)..?.?[0-9]+/[0-9]|SBWEB_IMAGE=1|sbweb-(root|out)..?.?[0-9]+/[0-9])`
 
 var pruneFailed atomic.Bool
 

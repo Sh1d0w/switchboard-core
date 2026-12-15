@@ -88,21 +88,48 @@ RUN case "$(uname -m)" in \
  && rm -rf /tmp/gh.tgz /tmp/gh \
  && /out/gh --version
 
+# Switchboard's renderer (runner/render.ts: switchboard_graphic, switchboard_motion, sbdoc's HTML
+# to PDF): Chrome for Testing's chrome-headless-shell, the version of agents' browser (one pin:
+# switchboard-core: internal/chatweb/browser.lock, whose sums these are; a test keeps them equal), in a
+# stage of its own: only its folder is kept, off PATH (/usr/lib/switchboard/render). Agents' browser
+# is the chat's, beside its container: this one only draws Switchboard's own pages, offline. To
+# move on, change the lock and these three together (Google publishes no sums: the lock's are ours,
+# its MD5s Google's).
+FROM ${NODE} AS render
+ARG RENDER_CHROME=159.0.8154.59
+ARG RENDER_SHA256_AMD64=175781202ddace36fc99c5f7ea3d610bb43a6e0bebe318ac61fd4480b0d3f693
+ARG RENDER_SHA256_ARM64=d5ab64c278bdc6902aa45101a5b35901436e6f1334c4792a5272a1f1976f1359
+RUN case "$(uname -m)" in \
+      x86_64) p=linux64 sum="$RENDER_SHA256_AMD64" ;; \
+      aarch64) p=linux-arm64 sum="$RENDER_SHA256_ARM64" ;; \
+      *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac \
+ && apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/* \
+ && node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/render.zip", Buffer.from(b)))' \
+      "https://storage.googleapis.com/chrome-for-testing-public/${RENDER_CHROME}/$p/chrome-headless-shell-$p.zip" \
+ && echo "$sum  /tmp/render.zip" | sha256sum -c - \
+ && unzip -q /tmp/render.zip -d /tmp/render && mkdir -p /out && mv "/tmp/render/chrome-headless-shell-$p" /out/render \
+ && rm -rf /tmp/render /tmp/render.zip
+
 FROM ${NODE}
 LABEL org.opencontainers.image.title="switchboard-base" \
       org.opencontainers.image.description="The image every Switchboard chat starts from" \
       org.opencontainers.image.base.name="docker.io/library/node:24.22.3-trixie-slim"
 
-# Two layers, the big and rarely changed one first (browser, media, X for screenshots), then
-# the everyday tools: a pull fetches them side by side, and a change to the tools leaves the
-# big one as it was built. With them, what drives and inspects any app on a virtual screen
-# (switchboard_record): xdotool (clicks, scrolls, typing, keys, windows), xwininfo/xprop,
+# Two layers, the big and rarely changed one first (media, X for recordings, what the renderer
+# needs), then the everyday tools: a pull fetches them side by side, and a change to the tools
+# leaves the big one as it was built. With them, what drives and inspects any app on a virtual
+# screen (switchboard_record): xdotool (clicks, scrolls, typing, keys, windows), xwininfo/xprop,
 # xsetroot, a window manager (a Qt app takes no keys until a window manager activates its
 # window; this one fills the screen with it, without a title bar), and the Liberation fonts web
-# pages expect (Arial, Times, Courier metrics).
+# pages expect (Arial, Times, Courier metrics). The libraries after the fonts are the renderer's
+# (the render stage above; spike S6: what it lacks on node's image, by ldd), and the URW faces
+# (Nimbus Sans, URW Gothic, P052, C059: motion's themes name them) are named, not left to come
+# with ImageMagick's Ghostscript.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      chromium ffmpeg imagemagick scrot xvfb xauth x11-apps dbus-x11 fonts-dejavu \
+      chromium ffmpeg imagemagick scrot xvfb xauth x11-apps dbus-x11 fonts-dejavu fonts-urw-base35 \
+      libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libdbus-1-3 libexpat1 libgbm1 libglib2.0-0t64 \
+      libnspr4 libnss3 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
  && rm -rf /var/lib/apt/lists/*
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -112,7 +139,7 @@ RUN apt-get update \
 # (Sora's and Courier Prime's files give wrong weights, which fontconfig takes as they are: every
 # Sora under Regular but ExtraBold, so 400, 700 and 800 all get ExtraBold with bold made up on top;
 # every Courier Prime file Light, its Bold and Italic too. Set as their styles and names say, for
-# Chromium and anything else that asks fontconfig.)
+# the renderer and anything else that asks fontconfig.)
 COPY <<'EOF' /etc/fonts/conf.d/60-switchboard-weights.conf
 <?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
@@ -185,6 +212,12 @@ COPY --from=whisper /out/whisper-cli /usr/local/bin/whisper-cli
 RUN whisper-cli --help 2>&1 | grep -q -- '--vad-model' && ls -l /opt/whisper/models
 
 COPY --from=gh /out/gh /usr/local/bin/gh
+
+# The renderer (the render stage), off PATH; the last line fails the build if a library it needs
+# is missing or it doesn't start.
+COPY --from=render /out/render /usr/lib/switchboard/render
+RUN ! ldd /usr/lib/switchboard/render/chrome-headless-shell | grep 'not found' \
+ && /usr/lib/switchboard/render/chrome-headless-shell --version
 
 # apt in a chat: an agent that runs as root (uid 0: a machine whose server runs as root) has no
 # capabilities, so apt can neither drop to its _apt user for downloads (setgroups) nor write the

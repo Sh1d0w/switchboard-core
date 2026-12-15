@@ -20,6 +20,11 @@ import (
 // witness. 159.0.8154.59 was Stable on 2026-12-15; its linux64 file and checksum are the ones
 // the browser spikes ran (browser-spikes/RESULTS.md, setup). Machines verify size and SHA-256
 // before unpacking anything.
+//
+// The same version's chrome-headless-shell is the base image's renderer (Switchboard's own
+// renders, runner/render.ts; browser-sidecar plan §12): one pin for both. Its sums are here, and
+// images/base/Dockerfile repeats them as literal ARGs (the base image's tag hashes its own files,
+// so a bump must change them there); a test keeps the two equal.
 
 //go:embed browser.lock
 var lockJSON []byte
@@ -40,9 +45,15 @@ type Chrome struct {
 	Downloads map[string]Archive `json:"downloads"`
 }
 
+// Shell is the pinned chrome-headless-shell: the image's renderer, Chrome's version.
+type Shell struct {
+	Downloads map[string]Archive `json:"downloads"`
+}
+
 // Lock is browser.lock.
 type Lock struct {
 	Chrome Chrome `json:"chrome"`
+	Shell  Shell  `json:"chrome-headless-shell"`
 }
 
 var pins = func() Lock {
@@ -79,24 +90,33 @@ func (l Lock) check() error {
 	if !versionRe.MatchString(c.Version) {
 		return fmt.Errorf("chrome: version %q isn't a.b.c.d", c.Version)
 	}
+	if err := checkDownloads("chrome", c.Version, c.Downloads); err != nil {
+		return err
+	}
+	return checkDownloads("chrome-headless-shell", c.Version, l.Shell.Downloads)
+}
+
+// checkDownloads: one archive per platform machines run, each Chrome for Testing's own file of
+// that product and version, with its size and sums.
+func checkDownloads(product, version string, d map[string]Archive) error {
 	for _, p := range platforms {
-		a, ok := c.Downloads[p]
+		a, ok := d[p]
 		if !ok {
-			return fmt.Errorf("chrome: no %s download", p)
+			return fmt.Errorf("%s: no %s download", product, p)
 		}
-		if want := cftBase + c.Version + "/" + p + "/chrome-" + p + ".zip"; a.URL != want {
-			return fmt.Errorf("chrome %s: url %q, want %q", p, a.URL, want)
+		if want := cftBase + version + "/" + p + "/" + product + "-" + p + ".zip"; a.URL != want {
+			return fmt.Errorf("%s %s: url %q, want %q", product, p, a.URL, want)
 		}
 		if a.Size <= 0 || len(a.SHA256) != 64 || strings.Trim(a.SHA256, "0123456789abcdef") != "" {
-			return fmt.Errorf("chrome %s: size and a lower-case hex sha256 are required", p)
+			return fmt.Errorf("%s %s: size and a lower-case hex sha256 are required", product, p)
 		}
 		if m, err := base64.StdEncoding.DecodeString(a.MD5); err != nil || len(m) != 16 {
-			return fmt.Errorf("chrome %s: md5 isn't Google's base64 MD5", p)
+			return fmt.Errorf("%s %s: md5 isn't Google's base64 MD5", product, p)
 		}
 	}
-	for p := range c.Downloads {
+	for p := range d {
 		if !knownPlatform(p) {
-			return fmt.Errorf("chrome: %s isn't a platform machines run", p)
+			return fmt.Errorf("%s: %s isn't a platform machines run", product, p)
 		}
 	}
 	return nil
