@@ -178,6 +178,28 @@ const srv = net.createServer(() => {});
 listenTCP(srv, "switchboard", 0, "127.0.0.1").then(() => console.log("open"), () => console.log(srv.listening ? "open" : "closed"));`, "SB_RUNNER_PORTS="+filepath.Join(dir, "none.sock")); got != "closed" {
 		t.Errorf("without the registry: %q", got)
 	}
+	// a registry that hangs up without its answer: the same
+	hang, err := net.Listen("unix", filepath.Join(dir, "hang.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hang.Close()
+	go func() {
+		for {
+			c, err := hang.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	if got := startNode(t, node, `
+const net = await import("node:net");
+const { listenTCP } = await import("./listeners.ts");
+const srv = net.createServer(() => {});
+listenTCP(srv, "switchboard", 0, "127.0.0.1").then(() => console.log("open"), () => console.log(srv.listening ? "open" : "closed"));`, "SB_RUNNER_PORTS="+filepath.Join(dir, "hang.sock")); got != "closed" {
+		t.Errorf("a registry that hangs up: %q", got)
+	}
 	echo := func(network, addr string) int {
 		l, err := net.Listen(network, addr)
 		if err != nil {
