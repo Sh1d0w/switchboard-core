@@ -28,7 +28,13 @@ Type `@` in the composer and pick a model from the list (grouped by account). In
 chat, *"review it with @Claude Opus 5.5 · Work"* starts the reviewer on exactly that model on
 the **Work** account: the coordinator gets the model's id with your message, so a model of the
 same name on another account is never picked instead. The ` · Work` part is added only when
-another account has a model with that label.
+another account has a model with that label. The first agent the coordinator starts without
+naming a model runs the one you mentioned, even a few turns later (after asking you a question,
+say), so it can't land on the default by leaving it out; after that it must name the model for
+each agent. Mention two models ("plan with @A, review with @B") and it must say which agent
+gets which. Your next message replaces what you mentioned before. If an agent still ends up on the wrong model, the coordinator stops it (it can stop the
+agents it started) and starts it again; it can't start a second agent with the very same task
+while the first is there.
 
 In any other chat (a plain chat, or an agent's chat you're talking to), a mention asks that model
 as a **consult agent**: it works in that chat's container and workspace, alongside it, reports

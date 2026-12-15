@@ -234,6 +234,9 @@ var migrations = []struct{ add, then string }{
 	// Docker for agents: how much the machine's registry cache keeps, in bytes (0: the
 	// default, 20 GiB)
 	{`ALTER TABLE machines ADD COLUMN docker_cache_max INTEGER NOT NULL DEFAULT 0`, ""},
+	// the models the user @mentioned in a message to the coordinator (ids, JSON): taken with
+	// it, they are the chat's open mentions (mentions.go)
+	{`ALTER TABLE mailbox ADD COLUMN mentions TEXT NOT NULL DEFAULT ''`, ""},
 }
 
 type Store struct {
@@ -286,6 +289,9 @@ func Open(path string) (*Store, error) {
 	}
 	if _, err := db.Exec(mcpSchema); err != nil { // connected tools (mcp.go)
 		return nil, fmt.Errorf("connected tools schema: %w", err)
+	}
+	if _, err := db.Exec(mentionsSchema); err != nil { // models the user mentioned, open (mentions.go)
+		return nil, fmt.Errorf("open mentions schema: %w", err)
 	}
 	if _, err := db.Exec(pendingSchema); err != nil { // spawns refused at the agent limit (pending.go)
 		return nil, fmt.Errorf("pending spawns schema: %w", err)
@@ -1745,6 +1751,9 @@ type Mail struct {
 	// EventID: the user_message event the user's message made (0: none), so the apps can tell
 	// which bubble the agent took (QueuedEvents, and the interjected event)
 	EventID int64 `json:"-"`
+	// Mentions: the models the user @mentioned in a message to the coordinator (their ids; the
+	// user's own mail only). Taken, they are the chat's open mentions (mentions.go).
+	Mentions []string `json:"-"`
 }
 
 // Attachment is a file the user sent with a message: a blob, under the name they gave it.
@@ -1800,6 +1809,7 @@ func (s *Store) PutMail(m *Mail) error {
 	// and never to what a coordinator passes on (it is one agent's question, answered).
 	if !fromUser(m.FromThread, m.Kind) || m.PassedOn {
 		m.Grant.Ask = nil
+		m.Mentions = nil // (the user's @ names a model in their own words only)
 	}
 	atts := attachmentsJSON(m.Attachments)
 	tokens := blobTokens(m.Body, atts)
@@ -1812,8 +1822,8 @@ func (s *Store) PutMail(m *Mail) error {
 		defer t.Rollback()
 		tx = t
 	}
-	res, err := tx.Exec(`INSERT INTO mailbox(thread_id,from_thread,kind,body,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		m.ThreadID, m.FromThread, m.Kind, m.Body, m.Created, b2i(m.Grant.Push), b2i(m.Grant.PR), atts, askJSON(m.Grant.Ask), m.RunLine, m.EventID)
+	res, err := tx.Exec(`INSERT INTO mailbox(thread_id,from_thread,kind,body,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id,mentions) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		m.ThreadID, m.FromThread, m.Kind, m.Body, m.Created, b2i(m.Grant.Push), b2i(m.Grant.PR), atts, askJSON(m.Grant.Ask), m.RunLine, m.EventID, mentionsJSON(m.Mentions))
 	if err != nil {
 		return err
 	}
@@ -1918,13 +1928,15 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 	var g Grant
 	err := s.inTx(func(tx *sql.Tx) error {
 		g = Grant{}
+		var mentioned []string // (the user's own messages only: PutMail)
+		userWrote := false
 		level := 0 // userTurnOf, the largest
 		asked := 0 // answers about a request among these messages: two different ones cancel out
 		for _, id := range ids {
 			var p, r int
 			var created int64
-			var from, kind, ask string
-			err := tx.QueryRow(`SELECT grant_push, grant_pr, from_thread, kind, created, grant_ask FROM mailbox WHERE id=? AND thread_id=? AND delivered=?`, id, threadID, mailInFlight).Scan(&p, &r, &from, &kind, &created, &ask)
+			var from, kind, ask, ms string
+			err := tx.QueryRow(`SELECT grant_push, grant_pr, from_thread, kind, created, grant_ask, mentions FROM mailbox WHERE id=? AND thread_id=? AND delivered=?`, id, threadID, mailInFlight).Scan(&p, &r, &from, &kind, &created, &ask, &ms)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			} else if err != nil {
@@ -1941,6 +1953,8 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 				}
 			}
 			g.Push, g.PR = g.Push || p == 1, g.PR || r == 1
+			mentioned = addMentions(mentioned, parseMentions(ms)) // (not a permission: an old message's still names its model)
+			userWrote = userWrote || kind == "user"
 			level = max(level, userTurnOf(from, kind))
 			if _, err := tx.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, now(), id); err != nil {
 				return err
@@ -1954,6 +1968,9 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 			if _, err := tx.Exec(`INSERT INTO grants(thread_id,push,pr,user_turn,active,created,ask) VALUES(?,?,?,?,1,?,?)`, threadID, b2i(g.Push), b2i(g.PR), level, now(), askJSON(g.Ask)); err != nil {
 				return err
 			}
+		}
+		if userWrote { // (a new message from the user: its mentions, or none, replace those left open)
+			return putMentions(tx, threadID, mentioned, true)
 		}
 		return nil
 	})
@@ -1983,11 +2000,12 @@ func (s *Store) UndeliverMail(threadID string, ids []int64) error {
 func (s *Store) InterjectMail(threadID string, n int) ([]Mail, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(`SELECT id,thread_id,from_thread,kind,body,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id FROM mailbox WHERE thread_id=? AND delivered=0`+takeOrder, threadID, n)
+	rows, err := s.db.Query(`SELECT id,thread_id,from_thread,kind,body,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id,mentions FROM mailbox WHERE thread_id=? AND delivered=0`+takeOrder, threadID, n)
 	if err != nil {
 		return nil, err
 	}
 	var out []Mail
+	var mentioned []string
 	var push, pr bool
 	user := 0 // userTurnOf, the largest
 	var asked *AskedPR
@@ -1995,8 +2013,8 @@ func (s *Store) InterjectMail(threadID string, n int) ([]Mail, error) {
 	for rows.Next() {
 		var m Mail
 		var p, r int
-		var atts, ask string
-		if err := rows.Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Body, &m.Created, &p, &r, &atts, &ask, &m.RunLine, &m.EventID); err != nil {
+		var atts, ask, ms string
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Body, &m.Created, &p, &r, &atts, &ask, &m.RunLine, &m.EventID, &ms); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -2010,6 +2028,8 @@ func (s *Store) InterjectMail(threadID string, n int) ([]Mail, error) {
 			asked = a
 		}
 		m.Attachments = parseAttachments(atts)
+		m.Mentions = parseMentions(ms)
+		mentioned = addMentions(mentioned, m.Mentions)
 		push, pr, user = push || p == 1, pr || r == 1, max(user, userTurnOf(m.FromThread, m.Kind))
 		out = append(out, m)
 	}
@@ -2030,8 +2050,13 @@ func (s *Store) InterjectMail(threadID string, n int) ([]Mail, error) {
 		}
 	}
 	// The permission a message gives joins the turn's, if that's still in force: an expired
-	// one stays expired.
+	// one stays expired. The models it mentions join those open (mentions.go).
 	newAsk := askJSON(asked)
+	if len(mentioned) > 0 {
+		if err := putMentions(tx, threadID, mentioned, false); err != nil {
+			return nil, err
+		}
+	}
 	if push || pr || user > 0 || newAsk != "" {
 		if _, err := tx.Exec(`INSERT INTO grants(thread_id,push,pr,user_turn,active,created,ask) VALUES(?,?,?,?,1,?,?)
 			ON CONFLICT(thread_id) DO UPDATE SET
