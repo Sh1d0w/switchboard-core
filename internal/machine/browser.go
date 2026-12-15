@@ -59,7 +59,7 @@ func (a *Agent) browserConfig(exe string) chatweb.Config {
 		Changed: func(chatweb.Status) { a.kickReport() },
 		Gone: func(t string) {
 			a.rep.mu.Lock()
-			a.rep.gone = append(a.rep.gone, core.ResourceID(t, core.KindBrowser))
+			a.rep.gone = lastN(append(a.rep.gone, core.ResourceID(t, core.KindBrowser)), maxRepGone)
 			a.rep.mu.Unlock()
 			a.kickReport()
 		},
@@ -94,7 +94,19 @@ func (a *Agent) browserLazyStart(_ context.Context, thread string) (chatweb.Star
 	if o == nil {
 		return chatweb.StartOpts{}, errors.New("this project's browser is off")
 	}
-	return o.StartOpts(false), nil
+	opts := *o
+	if v := a.webLimit.Load(); v > 0 { // (the machine's limit as last heard, not as this chat's start brought it)
+		opts.Limit = int(v - 1)
+	}
+	return opts.StartOpts(false), nil
+}
+
+// heardBrowserLimit keeps the machine's browser limit as the control plane last said it (a
+// chat's start, a browser tool's call, the limit's change): its chats' lazy starts go by it.
+func (a *Agent) heardBrowserLimit(n int) {
+	if n >= 0 && n <= 64 {
+		a.webLimit.Store(int32(n) + 1)
+	}
 }
 
 // browserEgress is a chat's browser's way out: the chat's policy, looked up at each request
@@ -129,7 +141,8 @@ func (a *Agent) browserRefused(thread string, r chatweb.Refusal) {
 
 // browserReport adds the browsers to a report.
 func (a *Agent) browserReport(rep *core.MachineResourceReport) {
-	if a.webs == nil {
+	if a.webs == nil { // (said, so the control plane doesn't take this machine for an older one)
+		rep.Capability.Browser = &core.BrowserCapability{Tier: core.TierNoBrowser, Reason: "the browser couldn't start on this machine (its agent's log says why)"}
 		return
 	}
 	for _, s := range a.webs.List() {
@@ -157,6 +170,7 @@ func (a *Agent) browser(ctx context.Context, payload json.RawMessage) (any, erro
 	if a.browserOpts(req.ThreadID) == nil {
 		return nil, errors.New("this chat has no browser here (its container started without one)")
 	}
+	a.heardBrowserLimit(req.Opts.Limit)
 	ans := core.RunBrowserRequest(ctx, a.webs, req)
 	a.kickReport()
 	return ans, nil
@@ -174,6 +188,8 @@ func (a *Agent) browserResource(ctx context.Context, payload json.RawMessage) er
 		Quiet   string `json:"quiet"`
 		// Why names a stop's own reason (chatweb.WhySwitchedOff; an unknown name is none)
 		Why string `json:"why"`
+		// Limit: the machine's browsers at once, for the "limit" action
+		Limit string `json:"limit"`
 	}
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return err
@@ -197,8 +213,8 @@ func (a *Agent) browserResource(ctx context.Context, payload json.RawMessage) er
 				return nil
 			}
 			why = core.BrowserIdleReason(n, p.Quiet == "1")
-		} else if by != chatweb.ByUser && by != chatweb.ByChat && by != chatweb.ByAgent {
-			by = chatweb.ByUser
+		} else if by != chatweb.ByIdle && by != chatweb.ByUser && by != chatweb.ByChat && by != chatweb.ByAgent {
+			by = chatweb.ByUser // (an idle stop without its minutes stays the rule's: only the user's Stop holds)
 		}
 		if by == chatweb.ByUser {
 			why = chatweb.StopReasonOf(p.Why)
@@ -233,6 +249,12 @@ func (a *Agent) browserResource(ctx context.Context, payload json.RawMessage) er
 		}
 	case "prepare":
 		a.prepareBrowserRoot()
+	case "limit":
+		n, err := strconv.Atoi(p.Limit)
+		if err != nil || n < 0 || n > 64 {
+			return errors.New("bad limit")
+		}
+		a.heardBrowserLimit(n)
 	case "remove_root":
 		err = a.webs.RemoveRoot()
 	default:

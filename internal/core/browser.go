@@ -232,7 +232,15 @@ func (e *Engine) SetBrowserLimit(machineID string, n int) error {
 	if n > 0 {
 		v = strconv.Itoa(n)
 	}
-	return e.st.SetSetting(browserLimitKey(machineID), v)
+	if err := e.st.SetSetting(browserLimitKey(machineID), v); err != nil {
+		return err
+	}
+	if machineID != store.LocalMachine {
+		// (its chats' lazy starts go by the limit their start brought: told now, and again with
+		// every chat's start and every browser tool's call)
+		_ = e.command(nil, machineID, "resource", map[string]string{"kind": KindBrowser, "action": "limit", "limit": strconv.Itoa(n)})
+	}
+	return nil
 }
 
 // BrowserOpts is what a chat's browser starts with (the project's shape and switch, the
@@ -273,8 +281,10 @@ func (o BrowserOpts) StartOpts(fresh bool) chatweb.StartOpts {
 
 // Check bounds options a machine was sent.
 func (o BrowserOpts) Check() error {
-	if _, ok := browserShape(o.Shape); !ok {
+	if s, ok := browserShape(o.Shape); !ok || o.Shape == "" {
 		return errors.New("unknown shape")
+	} else if o.Width != s.Width || o.Height != s.Height {
+		return errors.New("not the shape's size")
 	}
 	if o.MemCap < 0 || o.MemCap > MaxBrowserMemGB<<30 || o.DiskCap < 0 || o.DiskCap > MaxBrowserDiskGB<<30 || o.Limit < 0 || o.Limit > 64 {
 		return errors.New("caps out of range")
@@ -485,7 +495,7 @@ func (e *Engine) browserCapabilityFor(machineID string) *BrowserCapability {
 		}
 		e.res.mu.Unlock()
 		if c == nil {
-			c = &BrowserCapability{Tier: TierNoBrowser, Reason: "this machine runs an older Switchboard: update it to give its agents a browser", Docs: browserDocs}
+			c = &BrowserCapability{Tier: TierNoBrowser, Reason: "this machine hasn't said whether it can run a browser: it is offline, or runs an older Switchboard (update it)", Docs: browserDocs}
 		}
 	}
 	c.Limit = e.browserLimit(machineID)

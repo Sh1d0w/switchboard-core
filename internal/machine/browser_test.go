@@ -67,6 +67,11 @@ func TestMachineBrowser(t *testing.T) {
 	if _, err := run(core.BrowserRequest{ThreadID: th, ProjectID: "pj1", Action: "start", Opts: bad}); err == nil {
 		t.Fatal("a 64 GB cap taken")
 	}
+	bad = *opts
+	bad.Width = 9000 // (a size that isn't its shape's)
+	if _, err := run(core.BrowserRequest{ThreadID: th, ProjectID: "pj1", Action: "start", Opts: bad}); err == nil {
+		t.Fatal("a size that isn't the shape's taken")
+	}
 	if _, err := run(core.BrowserRequest{ThreadID: "tmweb000002", ProjectID: "pj1", Action: "start", Opts: *opts}); err == nil {
 		t.Fatal("a chat without a browser here started one")
 	}
@@ -74,7 +79,7 @@ func TestMachineBrowser(t *testing.T) {
 	if err != nil || ans.State != chatweb.Running || ans.Shape != "tablet" {
 		t.Fatalf("start: %+v %v", ans, err)
 	}
-	if o, err := a.browserLazyStart(ctx, th); err != nil || o.Width != 820 {
+	if o, err := a.browserLazyStart(ctx, th); err != nil || o.Width != 820 || o.Limit != 0 {
 		t.Fatalf("lazy start: %+v %v", o, err)
 	}
 	var rep core.MachineResourceReport
@@ -111,6 +116,7 @@ func TestMachineBrowser(t *testing.T) {
 		{map[string]string{"action": "stop", "by": chatweb.ByIdle, "idle_min": "5", "quiet": "1"}, chatweb.ByIdle, "no use for 5 min while its chat wasn't working"},
 		{map[string]string{"action": "stop", "by": chatweb.ByUser, "why": "words the plane says"}, chatweb.ByUser, "you stopped it"},
 		{map[string]string{"action": "stop", "by": "root"}, chatweb.ByUser, "you stopped it"},
+		{map[string]string{"action": "stop", "by": chatweb.ByIdle, "idle_min": "soon"}, chatweb.ByIdle, "no use for"},
 		{map[string]string{"action": "detach", "why": chatweb.WhySwitchedOff}, chatweb.ByUser, chatweb.SwitchedOffReason},
 	} {
 		if _, err := m.Start(ctx, th, "pj1", opts.StartOpts(false)); err != nil {
@@ -124,9 +130,29 @@ func TestMachineBrowser(t *testing.T) {
 		if s.State != chatweb.Stopped || s.By != c.by || !strings.Contains(s.Reason, c.in) {
 			t.Fatalf("%v: %+v", c.p, s)
 		}
+		if held := c.by == chatweb.ByUser && c.p["action"] == "stop"; s.Held != held { // (only the user's own Stop holds)
+			t.Fatalf("%v: held %v", c.p, s.Held)
+		}
 	}
 	if _, err := a.browserLazyStart(ctx, th); err == nil {
 		t.Fatal("a lazy start after the switch-off")
+	}
+	// the machine's limit, changed after the chat started: its lazy starts go by the new one
+	a.chats[th].saved.Browser = opts
+	if err := resource(map[string]string{"action": "limit", "limit": "3"}); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := a.browserLazyStart(ctx, th); err != nil || o.Limit != 3 {
+		t.Fatalf("lazy start after the limit changed: %+v %v", o, err)
+	}
+	if err := resource(map[string]string{"action": "limit", "limit": "900"}); err == nil {
+		t.Fatal("a limit of 900 taken")
+	}
+	// a machine whose manager couldn't start says so (not "an older Switchboard")
+	var none core.MachineResourceReport
+	(&Agent{}).browserReport(&none)
+	if c := none.Capability.Browser; c == nil || c.Tier != core.TierNoBrowser || c.Reason == "" {
+		t.Fatalf("no manager: %+v", c)
 	}
 	if err := resource(map[string]string{"action": "free"}); err != nil {
 		t.Fatal(err)

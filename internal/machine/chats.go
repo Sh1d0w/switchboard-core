@@ -164,6 +164,7 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 		}
 		o := *spec.Browser
 		browser = &o
+		a.heardBrowserLimit(o.Limit)
 	}
 	if err := core.WriteChatFiles(spec, paths); err != nil {
 		return nil, err

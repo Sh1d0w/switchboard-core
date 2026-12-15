@@ -82,7 +82,10 @@ type Agent struct {
 	devs *chatdev.Manager
 	// webs: its chats' browsers (browser.go; nil: none here)
 	webs *chatweb.Manager
-	rep  resReports
+	// webLimit: the machine's browser limit as the control plane last said it, plus one (0: not
+	// heard since this agent started; browser.go)
+	webLimit atomic.Int32
+	rep      resReports
 }
 
 var (
