@@ -592,13 +592,20 @@ func (m *Manager) statusOf(d *browser) Status {
 // List is every browser this manager knows, by chat.
 func (m *Manager) List() []Status {
 	m.mu.Lock()
-	var out []Status
+	var all []Status
 	for _, d := range m.webs {
-		out = append(out, m.statusOf(d))
+		all = append(all, m.statusOf(d))
 	}
 	m.mu.Unlock()
-	for i := range out {
-		out[i].DiskOwn = m.diskOwn(out[i].Thread)
+	out := all[:0]
+	for _, s := range all {
+		if s.State == Stopped {
+			if _, err := os.Lstat(filepath.Join(m.chatDir(s.Thread), "profile")); err != nil {
+				continue // (an attached chat's that never started, or was freed: nothing to list)
+			}
+		}
+		s.DiskOwn = m.diskOwn(s.Thread)
+		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Thread < out[j].Thread })
 	return out

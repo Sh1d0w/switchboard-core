@@ -188,3 +188,10 @@ func SeedRootForTests(m *Manager) error {
 
 // TickForTests runs one tick of the manager's loop.
 func (m *Manager) TickForTests() { m.tick(context.Background()) }
+
+// FactsForTests is a Config.Facts for tests in other packages: a non-root install on
+// systemd 257 whose browsers run, or (restricted) one whose AppArmor keeps Chrome's sandbox
+// from user namespaces until Switchboard's profile is loaded.
+func FactsForTests(restricted bool) func() hostFacts {
+	return func() hostFacts { return hostFacts{systemd: 257, restricted: restricted} }
+}
