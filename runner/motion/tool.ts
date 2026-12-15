@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { analyze, summary, type Analysis } from "./audio.ts";
+import { listenTCP } from "../listeners.ts";
 import { clipKey, frameSize, musicGrid, timeOf, THEMES } from "./engine.js";
 
 export type Result = { text: string; isError: boolean; image?: string };
@@ -290,13 +291,9 @@ function serve(html: string): Promise<Served> {
       res.end();
     }
   });
-  return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const port = (server.address() as any).port;
-      resolve({ url: `http://127.0.0.1:${port}`, page, pages, close: () => server.close() });
-    });
-  });
+  // (Switchboard's own: the chat's browser is refused it, D9 (c), listeners.ts; the image's
+  // renderer loads it, never the sidecar)
+  return listenTCP(server, "switchboard", 0, "127.0.0.1").then((port) => ({ url: `http://127.0.0.1:${port}`, page, pages, close: () => server.close() }));
 }
 
 // a file's URL path on the server (/work/…, each part %-encoded: a name with # or ? in it)
