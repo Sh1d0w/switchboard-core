@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -30,7 +31,8 @@ import (
 //
 // One kind changes no setting: send_message, a message for a chat. Its text is the model's (the
 // one thing on a card that is, besides the note), shown whole and stored as it will be sent:
-// one a mask or the scrubber would change is refused. Approved, it is the user's message in
+// one a mask or the scrubber would change is refused, when proposed and again when approved (a
+// secret registered in between: opUnsafe). Approved, it is the user's message in
 // every way (postUserMessage, as POST /threads/{id}/messages), marked `via: operator`. It is
 // sent once: an approval the server stopped in ends failed, never sent again.
 
@@ -527,6 +529,42 @@ func opCardName(e *Engine, name string) string {
 	return clip(ScrubSecrets(e.ServerMask(AllProjects)(stripHidden(oneLine(name, 4*opTitleMax)))), opTitleMax)
 }
 
+// opUnsafe is the first field (by name) of a change whose value the mask of the conversation's
+// scope or, for the model's own text, the scrubber would change ("" none): what is refused when
+// proposed (opProposal), and again when approved (opApply), since a secret registered in between
+// is masked from then on.
+func (e *Engine) opUnsafe(scope string, after map[string]string) string {
+	mask := e.ServerMask(opMaskScope(scope))
+	fields := slices.Sorted(maps.Keys(after))
+	for _, f := range fields {
+		v := after[f]
+		safe := mask(stripHidden(v))
+		if opFreeText[f] {
+			safe = ScrubSecrets(safe)
+		}
+		if safe != v {
+			return f
+		}
+	}
+	return ""
+}
+
+// opMasked is a proposal as an app reads it: masked for its conversation's scope, as its events
+// are (opEmit). What was stored passed the mask when it was proposed; a secret registered since
+// is masked here too.
+func (e *Engine) opMasked(p *store.OpProposal) *store.OpProposal {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return p
+	}
+	out := *p // (the fields apps never read stay as they are)
+	out.Target, out.Changes, out.Effects = store.OpTarget{}, nil, nil
+	if json.Unmarshal(e.ServerMaskJSON(opMaskScope(p.Scope))(raw), &out) != nil {
+		return p
+	}
+	return &out
+}
+
 func opYes(b bool) string {
 	if b {
 		return "yes"
@@ -956,14 +994,8 @@ func (e *Engine) opProposal(ctx context.Context, c *store.OpConversation, kind, 
 	}
 	// What is stored is what is applied and what the card shows, as it is: a value the mask or
 	// the scrubber would change (a secret, an invisible character) is refused, never rewritten.
-	for f, v := range after {
-		safe := e.ServerMask(opMaskScope(c.Scope))(stripHidden(v))
-		if opFreeText[f] {
-			safe = ScrubSecrets(safe)
-		}
-		if safe != v {
-			return nil, fmt.Errorf("%s holds what looks like a secret, or invisible characters: it can't be proposed", f)
-		}
+	if f := e.opUnsafe(c.Scope, after); f != "" {
+		return nil, fmt.Errorf("%s holds what looks like a secret, or invisible characters: it can't be proposed", f)
 	}
 	if err := k.check(ctx, e, target, after); err != nil {
 		return nil, err
@@ -1029,9 +1061,13 @@ func (e *Engine) opProposal(ctx context.Context, c *store.OpConversation, kind, 
 
 // ---------- answering ----------
 
-// OperatorProposals are the proposals (state "" every state), newest first.
+// OperatorProposals are the proposals (state "" every state), newest first, masked (opMasked).
 func (e *Engine) OperatorProposals(state string) ([]store.OpProposal, error) {
-	return e.st.OpProposals(state)
+	ps, err := e.st.OpProposals(state)
+	for i := range ps {
+		ps[i] = *e.opMasked(&ps[i])
+	}
+	return ps, err
 }
 
 // AnswerOperatorProposal is the user's answer to a proposal: "deny" ends it; "approve" applies
@@ -1063,6 +1099,9 @@ func (e *Engine) AnswerOperatorProposal(ctx context.Context, id, answer string) 
 	p, err = e.opResolve(p, state, answer, errText)
 	if answer == "approve" && (err == nil || errors.Is(err, store.ErrNotFound)) { // (settled, or gone with its conversation)
 		_ = e.st.SetSetting(opApplyingSetting, "")
+	}
+	if p != nil {
+		p = e.opMasked(p)
 	}
 	return p, err
 }
@@ -1096,6 +1135,10 @@ func (e *Engine) opApply(ctx context.Context, p *store.OpProposal) (state, errTe
 	}
 	if err := k.check(ctx, e, p.Target.ID, plan.After); err != nil {
 		return store.OpFailed, err.Error()
+	}
+	// checked again as when it was proposed: a secret registered since must not be sent or set
+	if f := e.opUnsafe(p.Scope, plan.After); f != "" {
+		return store.OpFailed, fmt.Sprintf("%s now holds what looks like a secret (one registered after it was proposed), or invisible characters: nothing was changed or sent", f)
 	}
 	// (from here a stop leaves the change made and the proposal waiting: the mark says which one
 	// the user approved, for opReconcileProposals)

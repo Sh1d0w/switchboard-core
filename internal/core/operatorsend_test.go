@@ -222,6 +222,97 @@ func TestOperatorSendMessageRefused(t *testing.T) {
 	}
 }
 
+// A secret registered after the card was written, before the user's Approve: the message is
+// checked again as it was when proposed, and one that now holds a secret is refused (failed,
+// nothing sent, its text named and never shown); the card the apps read and Operator's stream
+// carry it masked. A project's conversation and a server one (every project's secrets).
+func TestOperatorSendMessageSecretAtApply(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	ctx := context.Background()
+	s.holdStart(t, s.chat.ID)
+	other := &store.Project{Name: "Tide Tables"}
+	if err := s.e.st.CreateProject(other); err != nil {
+		t.Fatal(err)
+	}
+	far := &store.Thread{ProjectID: other.ID, Kind: "orchestrator", Title: "Main", Status: "idle"}
+	if err := s.e.st.CreateThread(far); err != nil {
+		t.Fatal(err)
+	}
+	s.holdStart(t, far.ID)
+	for _, tc := range []struct {
+		name    string
+		conv    *store.OpConversation
+		project string
+		chat    string
+	}{
+		{"a project's conversation", s.conv(t, s.p.ID), s.p.ID, s.chat.ID},
+		{"a server conversation", s.conv(t, ""), other.ID, far.ID},
+	} {
+		late := "canary-late-" + strings.Repeat("q", 12) + tc.project
+		p, err := s.e.opProposal(ctx, tc.conv, opSendMessage, tc.chat, "log in with "+late+" and run the tests", "The user asked for it.")
+		if err != nil {
+			t.Fatalf("%s: proposed before the secret: %v", tc.name, err)
+		}
+		if err := s.e.st.PutSecret(tc.project, "LATE_TOKEN", late, "chat"); err != nil {
+			t.Fatal(err)
+		}
+		// the card as the apps read it: masked now
+		ps, err := s.e.OperatorProposals("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range ps {
+			if b, _ := json.Marshal(q); strings.Contains(string(b), late) {
+				t.Errorf("%s: the proposals list shows the secret: %s", tc.name, b)
+			}
+		}
+		got, err := s.e.AnswerOperatorProposal(ctx, p.ID, "approve")
+		if err != nil || got.State != store.OpFailed || !strings.Contains(got.Error, "secret") || strings.Contains(got.Error, late) {
+			t.Fatalf("%s: approved after the secret: %v %+v", tc.name, err, got)
+		}
+		if b, _ := json.Marshal(got); strings.Contains(string(b), late) {
+			t.Errorf("%s: the answer shows the secret: %s", tc.name, b)
+		}
+		if evs, mail := s.sent(t, tc.chat); len(evs) != 0 || len(mail) != 0 {
+			t.Errorf("%s: sent: %v %v", tc.name, evs, mail)
+		}
+		if v := s.e.st.Setting(opApplyingSetting); v != "" {
+			t.Errorf("%s: the applying mark stayed: %q", tc.name, v)
+		}
+		if _, err := s.e.AnswerOperatorProposal(ctx, p.ID, "approve"); !errors.Is(err, store.ErrConflict) {
+			t.Errorf("%s: a second approve: %v", tc.name, err)
+		}
+		if audit, _ := s.e.st.OpAuditOf(p.ID); len(audit) != 1 || audit[0].Outcome != store.OpFailed {
+			t.Errorf("%s: audit: %+v", tc.name, audit)
+		}
+		resolved := opOf(s.events(t, tc.conv.ID), "op_proposal")
+		if len(resolved) == 0 || resolved[len(resolved)-1].p["state"] != store.OpFailed {
+			t.Fatalf("%s: the stream: %v", tc.name, resolved)
+		}
+		for _, ev := range resolved {
+			if strings.Contains(ev.raw, late) {
+				t.Errorf("%s: the stream shows the secret: %s", tc.name, ev.raw)
+			}
+		}
+	}
+	// a setting's card is checked again the same way (a model's label)
+	c := s.conv(t, "")
+	label := "Fast canary-label-" + strings.Repeat("w", 12)
+	p, err := s.e.opProposal(ctx, c, "set_model_label", s.model, label, "why")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.e.st.PutSecret(s.p.ID, "LABEL_TOKEN", "canary-label-"+strings.Repeat("w", 12), "chat"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.e.AnswerOperatorProposal(ctx, p.ID, "approve"); err != nil || got.State != store.OpFailed || !strings.Contains(got.Error, "secret") {
+		t.Errorf("a label after the secret: %v %+v", err, got)
+	}
+	if m, _ := s.e.st.Model(s.model); m != nil && m.Caps.LabelUser == label {
+		t.Error("the label was set")
+	}
+}
+
 // The chat was archived after the card was written: stale, nothing is sent, and it stays
 // archived. Deleted, or its project deleted: the card is cancelled with it.
 func TestOperatorSendMessageStale(t *testing.T) {
