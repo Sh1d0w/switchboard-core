@@ -468,6 +468,14 @@ func (m *Manager) Release(thread string) {
 	}
 }
 
+// Serves says whether the chat's docker.sock is served (Attach, until a Release or Detach).
+func (m *Manager) Serves(thread string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v := m.vms[thread]
+	return v != nil && v.ln != nil
+}
+
 // Detach stops serving a chat's socket and stops its VM (the chat stopped; its disk is
 // kept).
 func (m *Manager) Detach(ctx context.Context, thread, by string) {

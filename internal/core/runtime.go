@@ -293,33 +293,56 @@ func (e *Engine) runtimeOn(threadID, machine string) (*threadRT, error) {
 			}
 		}()
 	}
-	if t, err := e.st.Thread(threadID); err == nil && e.vms != nil && !leanChat(t) && !isConsult(t) { // Docker for agents (resources.go)
-		if p, err := e.st.Project(t.ProjectID); err == nil && dockerOn(p) {
-			if err := e.vms.Attach(threadID, p.ID, dir, filepath.Join(e.threadDir(threadID), "work"), chatvm.Owner(owner)); err != nil {
-				log.Printf("chat %s: docker.sock: %v", threadID, err)
-			}
-			e.goBG(func() { e.syncRegistryLogins(store.LocalMachine) }) // (its project's registry logins for the image cache, once e.mu is let go)
-		}
-	}
-	if t, err := e.st.Thread(threadID); err == nil && e.devs != nil && !leanChat(t) && !isConsult(t) { // Android devices (devices.go)
-		if p, err := e.st.Project(t.ProjectID); err == nil && androidOn(p) {
-			if err := e.devs.Attach(threadID, p.ID, dir, chatdev.Owner(owner)); err != nil {
-				log.Printf("chat %s: adb.sock: %v", threadID, err)
-			}
-		}
-	}
-	// agents' browser (browser.go). By the project's switch as it is now, as the two above: a
-	// chat whose browser was switched off and on again gets its socket back with this start
-	// (browserChats still says "off" until chatSpec, which runs after this)
-	if t, err := e.st.Thread(threadID); err == nil && e.webs != nil && !leanChat(t) && !isConsult(t) {
-		if p, err := e.st.Project(t.ProjectID); err == nil && browserOn(p) {
-			if err := e.webs.Attach(threadID, p.ID, dir, chatweb.Owner(owner)); err != nil {
-				log.Printf("chat %s: cdp.sock: %v", threadID, err)
-			}
-		}
-	}
+	e.serveResourceSockets(threadID, dir, owner, false)
 	e.rts[threadID] = rt
 	e.goBG(e.machinesChanged) // its machine's load
+	return rt, nil
+}
+
+// serveResourceSockets serves a chat's sockets for Docker for agents (resources.go), its
+// Android device (devices.go) and its browser (browser.go) in dir, each by its project's switch
+// as it is now: a chat whose switch went off and on again gets its socket back with its next
+// start (dockerChats and the rest still say "off" until chatSpec, which runs after this).
+// missing: only those not served now (a runtime kept from the chat's last container).
+func (e *Engine) serveResourceSockets(threadID, dir string, owner Owner, missing bool) {
+	t, err := e.st.Thread(threadID)
+	if err != nil || leanChat(t) || isConsult(t) {
+		return
+	}
+	p, err := e.st.Project(t.ProjectID)
+	if err != nil {
+		return
+	}
+	if e.vms != nil && dockerOn(p) && !(missing && e.vms.Serves(threadID)) {
+		if err := e.vms.Attach(threadID, p.ID, dir, filepath.Join(e.threadDir(threadID), "work"), chatvm.Owner(owner)); err != nil {
+			log.Printf("chat %s: docker.sock: %v", threadID, err)
+		}
+		e.goBG(func() { e.syncRegistryLogins(store.LocalMachine) }) // (its project's registry logins for the image cache, once e.mu is let go)
+	}
+	if e.devs != nil && androidOn(p) && !(missing && e.devs.Serves(threadID)) {
+		if err := e.devs.Attach(threadID, p.ID, dir, chatdev.Owner(owner)); err != nil {
+			log.Printf("chat %s: adb.sock: %v", threadID, err)
+		}
+	}
+	if e.webs != nil && browserOn(p) && !(missing && e.webs.Serves(threadID)) {
+		if err := e.webs.Attach(threadID, p.ID, dir, chatweb.Owner(owner)); err != nil {
+			log.Printf("chat %s: cdp.sock: %v", threadID, err)
+		}
+	}
+}
+
+// startRuntime is runtime for a start of the chat's container. A runtime kept from its last
+// container (one that died, or was renewed, while the chat went on) was made while a switch
+// may have been off, which took that socket away: the start serves it again.
+func (e *Engine) startRuntime(threadID string) (*threadRT, error) {
+	e.mu.Lock()
+	_, kept := e.rts[threadID]
+	e.mu.Unlock()
+	rt, err := e.runtime(threadID)
+	if err != nil || !kept {
+		return rt, err
+	}
+	e.serveResourceSockets(threadID, e.sockDir(threadID), threadOwner(filepath.Join(e.threadDir(threadID), "work")), true)
 	return rt, nil
 }
 
@@ -1252,7 +1275,7 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 		return err
 	}
 	defer os.Remove(paths.EnvFile)
-	if _, err := e.runtime(t.ID); err != nil {
+	if _, err := e.startRuntime(t.ID); err != nil {
 		return err
 	}
 	if err := ownSockets(paths.Sock, paths.owner()); err != nil { // (a running chat's were its old container's)

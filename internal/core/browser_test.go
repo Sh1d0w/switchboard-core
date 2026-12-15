@@ -290,6 +290,17 @@ func TestBrowserProjectSwitch(t *testing.T) {
 	if _, err := e.PatchProject(context.Background(), th.ProjectID, ProjectPatch{Browser: &on}); err != nil {
 		t.Fatal(err)
 	}
+	// with the runtime kept from its last container (one that died, or was renewed) too
+	e.mu.Lock()
+	e.rts[th.ID] = &threadRT{id: th.ID, ch: make(chan struct{}), machine: store.LocalMachine}
+	e.mu.Unlock()
+	if _, err := e.startRuntime(th.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(e.sockDir(th.ID), "cdp.sock")); err != nil {
+		t.Fatalf("no socket at a start with the runtime kept: %v", err)
+	}
+	e.webs.Release(th.ID)
 	e.mu.Lock()
 	delete(e.rts, th.ID)
 	e.mu.Unlock()

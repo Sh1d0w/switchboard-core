@@ -331,6 +331,19 @@ func TestDockerSwitchedOff(t *testing.T) {
 	if len(ms) != 1 || !strings.Contains(ms[0].Body, "Docker for agents was turned off") {
 		t.Fatalf("the agent was told %+v", ms)
 	}
+	// on again: the container's next start serves the socket, its runtime kept from the last
+	// one (a container that died, or was renewed) too
+	p.Docker = "on"
+	if err := e.st.UpdateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.startRuntime(th.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(e.sockDir(th.ID), "docker.sock")); err != nil {
+		t.Fatalf("no socket at a start after the switch went on again: %v", err)
+	}
+	e.vms.Release(th.ID)
 }
 
 // A machine that's online but doesn't answer doesn't hold up turning off this server's own
