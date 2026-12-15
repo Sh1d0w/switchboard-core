@@ -328,6 +328,7 @@ func (w *recBuf) lastMeta(t *testing.T) sidecar.BrowserMeta {
 	var m sidecar.BrowserMeta
 	for i, typ := range types {
 		if typ == 'M' {
+			m = sidecar.BrowserMeta{} // (the last one alone: a member it doesn't have is absent)
 			if err := json.Unmarshal(ps[i], &m); err != nil {
 				t.Fatal(err)
 			}
