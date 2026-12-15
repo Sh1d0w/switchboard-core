@@ -143,9 +143,15 @@ func TestOpMessagesAndQueue(t *testing.T) {
 		t.Fatalf("after the first = %+v, %v", got, err)
 	}
 	for _, text := range []string{"one", "two"} {
-		if err := s.QueueOpMessage(c.ID, OpQueued{Text: text}); err != nil {
+		if err := s.QueueOpMessage(c.ID, OpQueued{Text: text}, 100); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := s.QueueOpMessage(c.ID, OpQueued{Text: "three"}, 2); !errors.Is(err, ErrOpQueueFull) {
+		t.Errorf("a third message with room for two: %v", err)
+	}
+	if err := s.QueueOpMessage("op_none", OpQueued{Text: "x"}, 2); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a message to no conversation: %v", err)
 	}
 	q, err := s.TakeOpQueue(c.ID)
 	if err != nil || len(q) != 2 || q[0].Text != "one" || q[1].Text != "two" {
@@ -348,6 +354,24 @@ func TestOpUsage(t *testing.T) {
 	}
 	if n, err := s.OpTokensSince(0); err != nil || n != 135 {
 		t.Fatalf("Operator's tokens = %d, %v; want 135", n, err)
+	}
+	// (read before every step: by its own index, not through every chat's usage of the day)
+	var plan string
+	rows0, err := s.db.Query(`EXPLAIN QUERY PLAN SELECT SUM(input+cached+cache_write+output) FROM usage WHERE ts>=? AND project_id='' AND thread_id LIKE 'op\_%' ESCAPE '\'`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows0.Next() {
+		var a, b, c int
+		var detail string
+		if err := rows0.Scan(&a, &b, &c, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan += detail + "\n"
+	}
+	rows0.Close()
+	if !strings.Contains(plan, "usage_no_project") {
+		t.Errorf("Operator's tokens are read by: %s", plan)
 	}
 	rows, err := s.UsageSince(0)
 	if err != nil || len(rows) != 2 {

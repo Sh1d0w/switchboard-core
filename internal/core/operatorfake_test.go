@@ -27,7 +27,8 @@ type opFake struct {
 	loop    *opStep // answers every request once the script is done (nil: "Done.")
 	summary string
 	bodies  []string
-	inTok   int // the input tokens each answer reports (0: about a quarter of its bytes)
+	inTok   int  // the input tokens each answer reports (0: about a quarter of its bytes)
+	noUsage bool // it reports no usage at all, as some self-hosted endpoints do
 }
 
 // opStep is one answer: text, tool calls, or nothing until release is closed (or the request
@@ -37,6 +38,7 @@ type opStep struct {
 	calls   []opFakeCall
 	release chan struct{} // hang until closed
 	stop    string        // a finish reason of its own ("length")
+	silent  bool          // no usage event (the fake's noUsage)
 }
 
 type opFakeCall struct{ name, args string }
@@ -75,8 +77,13 @@ func (f *opFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		step = opStep{text: "Done."}
 	}
 	in := f.inTok
+	if f.noUsage {
+		in = -1
+	}
 	f.mu.Unlock()
-	if in == 0 {
+	if in < 0 {
+		step.silent = true
+	} else if in == 0 {
 		in = len(body) / 4
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -127,7 +134,9 @@ func (f *opFake) chat(w io.Writer, flush func(), n, in int, step opStep) {
 		finish = step.stop
 	}
 	send(choice(map[string]any{}, finish))
-	send(map[string]any{"choices": []any{}, "usage": map[string]any{"prompt_tokens": in, "completion_tokens": 20, "total_tokens": in + 20}})
+	if !step.silent {
+		send(map[string]any{"choices": []any{}, "usage": map[string]any{"prompt_tokens": in, "completion_tokens": 20, "total_tokens": in + 20}})
+	}
 	fmt.Fprint(w, "data: [DONE]\n\n")
 	flush()
 }

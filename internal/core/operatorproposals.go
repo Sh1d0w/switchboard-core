@@ -69,6 +69,14 @@ type opPlan struct {
 
 const opNoteMax = 200 // the model's note, in characters
 
+// opFreeText: the fields whose value is the model's own text (the others are ids, numbers and
+// fixed words): the scrubber reads these too before one is stored (opProposal).
+var opFreeText = map[string]bool{"label": true, "machines": true, "allow": true}
+
+// opApplyingSetting names the proposal whose approved change is being made ("" none): what a
+// stop in the middle leaves for opReconcileProposals.
+const opApplyingSetting = "operator_applying"
+
 // opKinds are the kinds Operator may propose. There is no server-wide default effort to set
 // (efforts are per chat and per project), so set_default_effort isn't one.
 var opKinds = map[string]*opKind{
@@ -94,7 +102,7 @@ var opKinds = map[string]*opKind{
 			{name: "price_cached", label: "Cached input price", show: opShowPrice}},
 		read: opReadModel,
 		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
-			return opNumbers(opJSON(v), []string{"price_in", "price_out", "price_cached"}, 0, 10000, "prices are USD per million tokens, from 0 to 10000")
+			return opNumbers(opJSON(v), []string{"price_in", "price_out", "price_cached"}, 0, 10000, false, "prices are USD per million tokens, from 0 to 10000")
 		},
 		check: func(_ context.Context, e *Engine, id string, after map[string]string) error {
 			return e.CheckModelPatch(id, opModelPatch(after))
@@ -110,7 +118,7 @@ var opKinds = map[string]*opKind{
 		fields: []opField{{name: "context", label: "Context size", show: opShowContext}},
 		read:   opReadModel,
 		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
-			out, err := opNumbers(map[string]any{"context": opJSON(v)}, []string{"context"}, 0, 10_000_000, "the context size is a number of tokens, 4096 to 10,000,000 (0 uses what the endpoint reports)")
+			out, err := opNumbers(map[string]any{"context": opJSON(v)}, []string{"context"}, 0, 10_000_000, true, "the context size is a number of tokens, 4096 to 10,000,000 (0 uses what the endpoint reports)")
 			if err == nil && out["context"] != "0" {
 				if n, _ := strconv.Atoi(out["context"]); n < 4096 {
 					return nil, errors.New("a context size is between 4096 and 10,000,000 tokens (0 uses what the endpoint reports)")
@@ -204,7 +212,7 @@ var opKinds = map[string]*opKind{
 		fields: []opField{{name: "capacity", label: "Capacity (chats)"}, {name: "cache_gb", label: "Image cache (GiB)", show: opShowOr("the default (20)")}},
 		read:   opReadMachine,
 		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
-			out, err := opNumbers(opJSON(v), []string{"capacity", "cache_gb"}, 0, 65536, "capacity is 1 to 256 chats, cache_gb 1 to 65536 (0: the default)")
+			out, err := opNumbers(opJSON(v), []string{"capacity", "cache_gb"}, 0, 65536, true, "capacity is 1 to 256 chats, cache_gb 1 to 65536 (0: the default), both whole numbers")
 			if out["cache_gb"] == "0" {
 				out["cache_gb"] = ""
 			}
@@ -460,8 +468,9 @@ func opStrings(v any, keys ...string) (map[string]string, error) {
 	return out, nil
 }
 
-// opNumbers reads an object's number fields (only those it has), each lo..hi.
-func opNumbers(v any, keys []string, lo, hi float64, bounds string) (map[string]string, error) {
+// opNumbers reads an object's number fields (only those it has), each lo..hi; whole: whole
+// numbers only (a fraction would show on the card and be dropped by the change).
+func opNumbers(v any, keys []string, lo, hi float64, whole bool, bounds string) (map[string]string, error) {
 	m, ok := v.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("value is an object with any of: %s", strings.Join(keys, ", "))
@@ -473,7 +482,7 @@ func opNumbers(v any, keys []string, lo, hi float64, bounds string) (map[string]
 			continue
 		}
 		n, ok := raw.(float64)
-		if !ok || math.IsNaN(n) || n < lo || n > hi {
+		if !ok || math.IsNaN(n) || n < lo || n > hi || (whole && n != math.Trunc(n)) {
 			return nil, errors.New(bounds)
 		}
 		out[k] = strconv.FormatFloat(n, 'f', -1, 64)
@@ -706,6 +715,7 @@ func (f opField) display(e *Engine, v string) string {
 // server's advisor, any project's) to a provider it didn't go to, off this computer and network.
 func opModelWarning(fields ...string) func(*Engine, opNow, map[string]string) string {
 	return func(e *Engine, now opNow, after map[string]string) string {
+		var places []string // (every provider the change adds, not only the first field's)
 		for _, f := range fields {
 			id, ok := after[f]
 			if !ok || id == "" || id == advisorOff {
@@ -722,13 +732,18 @@ func opModelWarning(fields ...string) func(*Engine, opNow, map[string]string) st
 			if before, err := e.st.Model(now.values[f]); err == nil && before.ProviderID == pv.ID {
 				continue
 			}
-			whose := "Chats of " + now.name
-			if now.project == "" {
-				whose = "Agents that consult the server's advisor"
+			if place := providerPlace(pv); !slices.Contains(places, place) {
+				places = append(places, place)
 			}
-			return whose + " will send their conversations, code and files to " + providerPlace(pv) + ", which is outside this computer and your network."
 		}
-		return ""
+		if len(places) == 0 {
+			return ""
+		}
+		whose := "Chats of " + now.name
+		if now.project == "" {
+			whose = "Agents that consult the server's advisor"
+		}
+		return whose + " will send their conversations, code and files to " + strings.Join(places, " and ") + ", which is outside this computer and your network."
 	}
 }
 
@@ -785,12 +800,33 @@ func (e *Engine) opProposal(ctx context.Context, c *store.OpConversation, kind, 
 	if err != nil {
 		return nil, err
 	}
-	if c.Scope != "" && now.project != "" && now.project != c.Scope {
+	// A project conversation, which reads what the project's agents wrote, proposes changes to
+	// that project only: not to another, and not to what every project shares (a model, a
+	// machine, the server's advisor), which a Server conversation proposes.
+	switch {
+	case c.Scope != "" && now.project == "":
+		what := "a " + k.target
+		if k.target == "server" {
+			what = "this setting"
+		}
+		return nil, fmt.Errorf("%s is shared by every project, and this conversation is about %s only: the user opens a Server conversation to change it, or changes it in Settings", what, e.projectLabel(c.Scope))
+	case c.Scope != "" && now.project != c.Scope:
 		return nil, fmt.Errorf("this conversation is about %s only: for another project, the user opens a conversation there", e.projectLabel(c.Scope))
 	}
 	after, err := k.value(e, now, value)
 	if err != nil {
 		return nil, err
+	}
+	// What is stored is what is applied and what the card shows, as it is: a value the mask or
+	// the scrubber would change (a secret, an invisible character) is refused, never rewritten.
+	for f, v := range after {
+		safe := e.ServerMask(opMaskScope(c.Scope))(stripHidden(v))
+		if opFreeText[f] {
+			safe = ScrubSecrets(safe)
+		}
+		if safe != v {
+			return nil, fmt.Errorf("%s holds what looks like a secret, or invisible characters: it can't be proposed", f)
+		}
 	}
 	if err := k.check(ctx, e, target, after); err != nil {
 		return nil, err
@@ -819,8 +855,8 @@ func (e *Engine) opProposal(ctx context.Context, c *store.OpConversation, kind, 
 			delete(plan.Before, f)
 		}
 	}
-	if k.target == "chat" { // (a chat's state is all that's compared: archived isn't shown)
-		plan.Before = map[string]string{"status": now.values["status"]}
+	if k.target == "chat" { // (a chat's state is compared, and whether it's archived, which isn't shown: a restart takes it out of the archive)
+		plan.Before = map[string]string{"status": now.values["status"], "archived": now.values["archived"]}
 	}
 	raw, _ := json.Marshal(plan)
 	name := clean(now.name, opTitleMax)
@@ -876,7 +912,11 @@ func (e *Engine) AnswerOperatorProposal(ctx context.Context, id, answer string) 
 	if answer == "approve" {
 		state, errText = e.opApply(ctx, p)
 	}
-	return e.opResolve(p, state, answer, errText)
+	p, err = e.opResolve(p, state, answer, errText)
+	if answer == "approve" && (err == nil || errors.Is(err, store.ErrNotFound)) { // (settled, or gone with its conversation)
+		_ = e.st.SetSetting(opApplyingSetting, "")
+	}
+	return p, err
 }
 
 // opApply applies an approved proposal, as its state says.
@@ -901,6 +941,11 @@ func (e *Engine) opApply(ctx context.Context, p *store.OpProposal) (state, errTe
 	if err := k.check(ctx, e, p.Target.ID, plan.After); err != nil {
 		return store.OpFailed, err.Error()
 	}
+	// (from here a stop leaves the change made and the proposal waiting: the mark says which one
+	// the user approved, for opReconcileProposals)
+	if err := e.st.SetSetting(opApplyingSetting, p.ID); err != nil {
+		return store.OpFailed, "the approval couldn't be recorded, so nothing was changed: " + err.Error()
+	}
 	if err := k.apply(ctx, e, p.Target.ID, plan.After); err != nil {
 		return store.OpFailed, err.Error()
 	}
@@ -918,8 +963,11 @@ func (e *Engine) opResolve(p *store.OpProposal, state, answer, errText string) (
 	return p, nil
 }
 
-// opReconcileProposals settles waiting proposals at boot: one whose change is in place already
-// (the user made it by hand, or the server stopped after applying it) is applied, and one past
+// opReconcileProposals settles waiting proposals at boot. The one the user had approved when
+// the server stopped (opApplyingSetting) is applied when its change is in place; when it isn't,
+// nothing of it was made and it waits again, except a chat's (a stop, a restart), which can't
+// be read back: that one failed, and says so. No other proposal is ever applied here: a change
+// the user made by hand leaves its card waiting (approving it then finds it stale). And one past
 // its time expires.
 func (e *Engine) opReconcileProposals() {
 	e.op.applyMu.Lock()
@@ -929,19 +977,30 @@ func (e *Engine) opReconcileProposals() {
 		log.Printf("operator: the waiting proposals: %v", err)
 		return
 	}
+	applying := e.st.Setting(opApplyingSetting)
 	for i := range ps {
 		p := &ps[i]
-		k := opKinds[p.Kind]
-		var plan opPlan
-		if k != nil && json.Unmarshal(p.Plan, &plan) == nil && k.target != "chat" {
-			if now, err := k.read(e, p.Target.ID); err == nil && opInPlace(now, plan.After) {
-				_, _ = e.opResolve(p, store.OpApplied, "", "")
+		if p.ID == applying {
+			k := opKinds[p.Kind]
+			var plan opPlan
+			switch {
+			case k == nil || json.Unmarshal(p.Plan, &plan) != nil:
+			case k.target == "chat":
+				_, _ = e.opResolve(p, store.OpFailed, "approve", "The server stopped while this was being done: look at the chat to see whether it was.")
 				continue
+			default:
+				if now, err := k.read(e, p.Target.ID); err == nil && opInPlace(now, plan.After) {
+					_, _ = e.opResolve(p, store.OpApplied, "approve", "")
+					continue
+				}
 			}
 		}
 		if e.now().UnixMilli() > p.Expires {
 			_, _ = e.opResolve(p, store.OpExpired, "", "")
 		}
+	}
+	if applying != "" {
+		_ = e.st.SetSetting(opApplyingSetting, "")
 	}
 }
 

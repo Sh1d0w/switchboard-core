@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -79,7 +80,18 @@ func TestOperatorProposalKinds(t *testing.T) {
 		t.Errorf("%d kinds tested of %d", len(cases), len(opKinds))
 	}
 	for _, x := range cases {
-		c := s.conv(t, s.p.ID)
+		scope := s.p.ID
+		if tg := opKinds[x.kind].target; tg == "model" || tg == "machine" || tg == "server" {
+			// what every project shares is a Server conversation's to propose, never a project's
+			if _, err := s.e.opProposal(ctx, s.conv(t, s.p.ID), x.kind, x.target, x.value, "why"); err == nil || !strings.Contains(err.Error(), "Server conversation") {
+				t.Errorf("%s from a project conversation: %v", x.kind, err)
+			}
+			scope = ""
+		}
+		if x.applied() {
+			t.Errorf("%s applied by a refused proposal", x.kind)
+		}
+		c := s.conv(t, scope)
 		if x.bad != "" {
 			if _, err := s.e.opProposal(ctx, c, x.kind, x.target, x.bad, "why"); err == nil {
 				t.Errorf("%s took %s", x.kind, x.bad)
@@ -145,6 +157,89 @@ func TestOperatorProposalKinds(t *testing.T) {
 	if _, err := s.e.opProposal(ctx, c, "set_project_effort", s.p.ID, "low", "  "); err == nil {
 		t.Error("a proposal without a note")
 	}
+	// a number the change would round isn't taken: the card would show another value than is applied
+	sc := s.conv(t, "")
+	for kind, value := range map[string]string{"set_machine_limits": `{"cache_gb": 2.5}`, "set_model_context": "8192.5"} {
+		target := s.model
+		if kind == "set_machine_limits" {
+			target = store.LocalMachine
+		}
+		if _, err := s.e.opProposal(ctx, sc, kind, target, value, "why"); err == nil {
+			t.Errorf("%s took %s", kind, value)
+		}
+	}
+	if _, err := s.e.opProposal(ctx, sc, "set_machine_limits", store.LocalMachine, `{"capacity": 3.5}`, "why"); err == nil {
+		t.Error("a capacity of 3.5 chats")
+	}
+	// a value that holds a credential, or what looks like one, isn't stored or shown
+	for _, label := range []string{"pv-key-" + strings.Repeat("z", 16), "key sk-proj-" + strings.Repeat("Ab3dE6gH", 5)} {
+		if _, err := s.e.opProposal(ctx, sc, "set_model_label", s.model, label, "why"); err == nil || !strings.Contains(err.Error(), "secret") {
+			t.Errorf("a label holding %q: %v", label, err)
+		}
+	}
+	if ps, _ := s.e.st.OpProposals(""); strings.Contains(fmt.Sprint(ps), "pv-key-") || strings.Contains(fmt.Sprint(ps), "sk-proj-") {
+		t.Error("a refused value was stored")
+	}
+}
+
+// A restart takes a chat out of the archive, so a chat archived after the card was written is
+// stale, as one whose state changed is.
+func TestOperatorProposalChatArchived(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	ctx := context.Background()
+	p, err := s.e.opProposal(ctx, s.conv(t, s.p.ID), "restart_chat", s.chat.ID, "", "why")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.e.SetArchived(s.chat.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.e.AnswerOperatorProposal(ctx, p.ID, "approve")
+	if err != nil || got.State != store.OpStale {
+		t.Fatalf("approved after it was archived: %v %+v", err, got)
+	}
+	if th, _ := s.e.st.Thread(s.chat.ID); !th.Archived {
+		t.Error("the stale restart took it out of the archive")
+	}
+}
+
+// What a stop in the middle of an approval leaves: only the proposal the user had approved is
+// settled from the values, a chat's (which can't be read back) as failed.
+func TestOperatorProposalReconcile(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	ctx := context.Background()
+	c := s.conv(t, s.p.ID)
+	p, err := s.e.opProposal(ctx, c, "stop_chat", s.chat.ID, "", "why")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := s.e.opProposal(ctx, c, "set_project_effort", s.p.ID, "high", "why")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// (as a kill between the change and its record leaves them)
+	if err := s.e.UserStop(s.chat.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.e.st.SetSetting(opApplyingSetting, p.ID)
+	s.e.opBoot()
+	got, _ := s.e.st.OpProposal(p.ID)
+	if got.State != store.OpFailed || !strings.Contains(got.Error, "stopped while") {
+		t.Errorf("the chat's: %+v", got)
+	}
+	if audit, _ := s.e.st.OpAuditOf(p.ID); len(audit) != 1 || audit[0].Answer != "approve" {
+		t.Errorf("audit: %+v", audit)
+	}
+	if got, _ := s.e.st.OpProposal(q.ID); got.State != store.OpWaiting {
+		t.Errorf("the other: %s", got.State)
+	}
+	if v := s.e.st.Setting(opApplyingSetting); v != "" {
+		t.Errorf("the mark stayed: %q", v)
+	}
+	// an approval that went through leaves no mark
+	if got, err := s.e.AnswerOperatorProposal(ctx, q.ID, "approve"); err != nil || got.State != store.OpApplied || s.e.st.Setting(opApplyingSetting) != "" {
+		t.Errorf("approved: %v %+v, mark %q", err, got, s.e.st.Setting(opApplyingSetting))
+	}
 }
 
 // Stale, denied, expired, at most two waiting, reconciled at boot; the note is one line of at
@@ -195,11 +290,25 @@ func TestOperatorProposalLifecycle(t *testing.T) {
 		t.Errorf("waiting: %d", conv.Waiting)
 	}
 
-	// reconciled at boot: a's change was made by hand
+	// at boot: a change made by hand applies no card (nobody approved it); the one the user had
+	// approved when the server stopped is applied when its change is in place, and waits when not
 	effort("high")
+	s.e.opBoot()
+	if got, _ := s.e.st.OpProposal(a.ID); got.State != store.OpWaiting {
+		t.Errorf("a change made by hand: the card is %s", got.State)
+	}
+	_ = s.e.st.SetSetting(opApplyingSetting, b.ID)
+	s.e.opBoot()
+	if got, _ := s.e.st.OpProposal(b.ID); got.State != store.OpWaiting || s.e.st.Setting(opApplyingSetting) != "" {
+		t.Errorf("approved, not made: %s (mark %q)", got.State, s.e.st.Setting(opApplyingSetting))
+	}
+	_ = s.e.st.SetSetting(opApplyingSetting, a.ID)
 	s.e.opBoot()
 	if got, _ := s.e.st.OpProposal(a.ID); got.State != store.OpApplied {
 		t.Errorf("reconciled: %s", got.State)
+	}
+	if audit, _ := s.e.st.OpAuditOf(a.ID); len(audit) != 1 || audit[0].Answer != "approve" {
+		t.Errorf("reconciled: audit %+v", audit)
 	}
 
 	// expired: by the sweep, and when approved late
@@ -278,6 +387,19 @@ func TestOperatorProposalWarning(t *testing.T) {
 	}
 	if !strings.Contains(r.Warning, "server's advisor") {
 		t.Errorf("server advisor: %q", r.Warning)
+	}
+	// every provider the change adds is named, not only the first field's
+	far, err := s.e.st.CreateProvider("far", KindAnthropic, "https://api.far.example/v1", "k2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.e.st.SyncModels(far.ID, []string{"huge"}, nil)
+	two, err := s.e.opProposal(ctx, s.conv(t, s.p.ID), "set_project_models", s.p.ID, `{"default_agent_model": "`+cloud.ID+`/big", "fallback_model": "`+far.ID+`/huge"}`, "why")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(two.Warning, "api.cloud.example") || !strings.Contains(two.Warning, "api.far.example") {
+		t.Errorf("two providers: %q", two.Warning)
 	}
 }
 

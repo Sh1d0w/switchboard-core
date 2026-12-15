@@ -2533,7 +2533,9 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 - **Acceptance:**
   - a turn ends at 30 tool calls, 10 minutes or 300,000 input tokens (every step's) with `run_finished {reason: "cap"}` and a note; a model silent for 2 minutes ends it with `reason: "error"`;
   - at the daily cap a message is refused with 429, and a turn under way ends with `reason: "cap"`;
-  - a message is at most 16 KB;
+  - a message is at most 16 KB; at most 8 wait for a turn (the next is refused with 409);
+  - an endpoint that reports no usage is charged an estimate, so the daily cap counts it; a step sends at most 100,000 tokens of context, whatever its model takes;
+  - a tool call left without its result (the server was killed between the two) is answered "Not run" when the conversation is next sent, so the conversation goes on;
   - Operator's usage is recorded with no project and the conversation as its thread, and shows as the usage report's `"operator": true` row;
   - older tool results are sent as one-line stubs; near the model's context limit every older result goes, then older turns are summarised from the user's and Operator's words only;
   - reasoning one vendor wrote isn't sent to another kind of model.
@@ -2560,9 +2562,12 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 - **Acceptance:**
   - a change is checked as its API route checks it when proposed, and refused when it changes nothing;
   - at most 2 wait per conversation; one expires after 24 hours; deleting its conversation cancels it;
-  - approving applies it under one lock through the API's own Engine method, unless the values changed since it was proposed (`stale`: nothing applied) or it expired; applying again answers 409; every answer leaves an audit row;
-  - at boot a waiting proposal whose change is already in place becomes `applied`;
-  - Operator is told how each ended at the start of its next turn; no tool answers one;
+  - a project conversation proposes changes to its project only (its settings, automations and chats): a model, a machine and the server's advisor, which every project shares, are a server conversation's to propose;
+  - a number that isn't whole where the setting takes whole ones (a capacity, an image cache, a context size) is refused, and so is a value that holds a credential, what looks like one, or an invisible character: the card shows exactly what is applied;
+  - approving applies it under one lock through the API's own Engine method, unless the values changed since it was proposed (`stale`: nothing applied; for a chat, its state or whether it's archived) or it expired; applying again answers 409; every answer leaves an audit row;
+  - at boot only the proposal the user had approved when the server stopped is settled: `applied` when its change is in place, waiting again when it isn't, `failed` for a chat's stop or restart (which can't be read back); a change the user made by hand never turns a card `applied`;
+  - the warning names every provider the change adds;
+  - Operator is told how each ended at the start of its next turn, in the server's words only (the id, kind and state; a failure's reason framed as data, never a title); no tool answers one;
   - a stop, restart or retry shows in that chat as done by Operator, approved by the user;
   - `tighten_project_permissions` only ever tightens.
 - **API / events / tools:** API: `GET /operator/proposals`, `POST /operator/proposals/{id}/answer`; events: `op_proposal`.
@@ -2572,7 +2577,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 ### OPS-006 · Links and rendering
 
 - **Behaviour:** Operator's text renders with no external links: only `switchboard:` deep links (settings tabs, project sections, machines, chats, automations, and drafts into a chat's composer) are buttons; any other link is plain text, an image its alt text.
-- **Acceptance:** the server stores `assistant_text` with every link that isn't a deep link made plain text (its label, then the address in parentheses), images as their alt text, reference definitions literal and link tags removed, code untouched; the apps render the same way as a second net.
+- **Acceptance:** the server stores `assistant_text` with every link that isn't a deep link made plain text (its label, then the address in parentheses), images as their alt text, reference definitions literal (in quotes and lists too), email autolinks plain, the tags that load or open something and any tag with an attribute removed, and whatever is still a link's `](` parted (`] (`), code untouched; a deep link to a chat, or a draft for one, stays a link only for a chat the conversation may read (a project conversation: its project's); the apps render the same way as a second net.
 - **API / events / tools:** events: `assistant_text`.
 - **Desktop:** the Operator page.
 - **Parity:** Desktop ◐ · Android ☐ · swbctl n/a

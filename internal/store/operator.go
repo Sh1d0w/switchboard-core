@@ -414,18 +414,26 @@ type OpQueued struct {
 	TS   int64
 }
 
-// QueueOpMessage keeps a message for the conversation's next turn (ErrNotFound: it is gone).
-func (s *Store) QueueOpMessage(conv string, m OpQueued) error {
+// ErrOpQueueFull: as many messages wait for the conversation's next turn as may.
+var ErrOpQueueFull = errors.New("too many messages waiting")
+
+// QueueOpMessage keeps a message for the conversation's next turn, unless max wait already
+// (ErrOpQueueFull) or the conversation is gone (ErrNotFound).
+func (s *Store) QueueOpMessage(conv string, m OpQueued, max int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.Exec(`INSERT INTO op_queue(conversation_id,text,chat,ts) SELECT ?1,?2,?3,?4 WHERE EXISTS (SELECT 1 FROM op_conversations WHERE id=?1)`, conv, m.Text, m.Chat, now())
-	if err != nil {
+	var convs, waiting int
+	if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM op_conversations WHERE id=?1), (SELECT COUNT(*) FROM op_queue WHERE conversation_id=?1)`, conv).Scan(&convs, &waiting); err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	switch {
+	case convs == 0:
 		return ErrNotFound
+	case waiting >= max:
+		return ErrOpQueueFull
 	}
-	return nil
+	_, err := s.db.Exec(`INSERT INTO op_queue(conversation_id,text,chat,ts) VALUES(?,?,?,?)`, conv, m.Text, m.Chat, now())
+	return err
 }
 
 // TakeOpQueue takes a conversation's waiting messages, oldest first (they're gone after).
@@ -700,7 +708,8 @@ func (s *Store) OpWaitingBefore(at int64) ([]OpProposal, error) {
 // ---------- tokens ----------
 
 // OpTokensSince is what Operator's model requests took since a time (Unix ms): input, cache
-// reads and writes, and output, together (its daily cap counts them all).
+// reads and writes, and output, together (its daily cap counts them all). It is read before
+// every step, so it has an index of its own (usage_no_project in store.go: a chat's usage has a project).
 func (s *Store) OpTokensSince(since int64) (int64, error) {
 	var n sql.NullInt64
 	err := s.db.QueryRow(`SELECT SUM(input+cached+cache_write+output) FROM usage WHERE ts>=? AND project_id='' AND thread_id LIKE 'op\_%' ESCAPE '\'`, since).Scan(&n)

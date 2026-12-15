@@ -48,10 +48,12 @@ var (
 const (
 	opMaxToolCalls = 30        // a turn's tool calls
 	opMaxTurnInput = 300_000   // a turn's input tokens, every step's resent context counted
+	opContextMax   = 100_000   // the context a step sends at most, whatever its model takes: a turn has room for steps
 	opDefaultCap   = 2_000_000 // tokens a day (input and output), until the user sets another
 	opMaxCap       = 1_000_000_000_000
 	opMaxMessage   = 16 << 10 // a user message, in bytes
 	opMaxWaiting   = 2        // proposals waiting per conversation
+	opMaxQueued    = 8        // messages waiting for a conversation's next turn
 	opMaxPosts     = 3        // feed posts per turn
 	opMaxTests     = 1        // model tests per turn
 	opMaxOutput    = 8000     // the model's tokens per step
@@ -335,24 +337,29 @@ func (e *Engine) DeleteOperatorConversation(id string) error {
 	if _, err := e.st.DeleteOpConversations([]string{id}); err != nil {
 		return err
 	}
+	e.opEnd(id) // (a message sent between the two started a turn for what is gone now)
 	e.opEmit("", "", "op_conversation_deleted", map[string]string{"id": id}, false)
 	return nil
 }
 
 // DeleteOperatorConversations deletes every conversation.
 func (e *Engine) DeleteOperatorConversations() error {
-	e.op.mu.Lock()
-	ids := make([]string, 0, len(e.op.runs))
-	for id := range e.op.runs {
-		ids = append(ids, id)
+	endAll := func() {
+		e.op.mu.Lock()
+		ids := make([]string, 0, len(e.op.runs))
+		for id := range e.op.runs {
+			ids = append(ids, id)
+		}
+		e.op.mu.Unlock()
+		for _, id := range ids {
+			e.opEnd(id)
+		}
 	}
-	e.op.mu.Unlock()
-	for _, id := range ids {
-		e.opEnd(id)
-	}
+	endAll()
 	if _, err := e.st.DeleteOpConversations(nil); err != nil {
 		return err
 	}
+	endAll() // (turns that messages sent meanwhile started, for what is gone now)
 	e.opEmit("", "", "op_conversation_deleted", map[string]string{"id": "*"}, false)
 	return nil
 }
@@ -374,6 +381,7 @@ func (e *Engine) opProjectDeleting(projectID string) []string {
 
 func (e *Engine) opProjectDeleted(ids []string) {
 	for _, id := range ids {
+		e.opEnd(id) // (a turn a message started while the project went)
 		e.opEmit("", "", "op_conversation_deleted", map[string]string{"id": id}, false)
 	}
 }
@@ -411,7 +419,10 @@ func (e *Engine) PostOperatorMessage(id, text string) error {
 	if c.Title == "" { // (its first message carries the chat it's about)
 		q.Chat = c.Chat
 	}
-	if err := e.st.QueueOpMessage(id, q); err != nil {
+	if err := e.st.QueueOpMessage(id, q, opMaxQueued); err != nil {
+		if errors.Is(err, store.ErrOpQueueFull) {
+			return fmt.Errorf("%w: %d messages already wait for Operator's answer: wait for it, or stop the turn", store.ErrConflict, opMaxQueued)
+		}
 		return err
 	}
 	msg := map[string]any{"text": text}
@@ -502,8 +513,15 @@ func (e *Engine) opRunner(id string, r *opRun) {
 		e.opTurn(ctx, id, queued, r)
 		e.op.mu.Lock()
 		r.cancel = nil
+		dropped := r.dropped // (a Stop that came as the turn was ending by itself: its end didn't say so)
+		r.dropped = 0
 		e.op.mu.Unlock()
 		cancel(nil)
+		if dropped > 0 {
+			if c, err := e.st.OpConversation(id); err == nil {
+				e.opEmit(c.ID, c.Scope, "run_finished", map[string]string{"reason": "stopped", "note": opDroppedNote(dropped)}, false)
+			}
+		}
 	}
 }
 

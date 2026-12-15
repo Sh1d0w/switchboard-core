@@ -57,7 +57,7 @@ New conversations offer a few starters: **Run a health check**, **What did agent
 week?**, **Anything waiting on me?**, **Which models are slow?**
 
 One answer runs at a time. A message you send while Operator is working waits and starts its
-next answer. **Stop** ends the answer at once and drops messages it hadn't read yet. If the
+next answer (up to 8 wait). **Stop** ends the answer at once and drops messages it hadn't read yet. If the
 server restarts in the middle of an answer, the conversation says so: ask again to carry on.
 
 Each answer has limits: 30 tool calls, 10 minutes, and 300,000 input tokens (every step resends
@@ -113,6 +113,10 @@ Operator can propose:
 | Turning an automation off | Automations |
 | The server's default advisor | Settings → Models → Advisor |
 | Stopping a chat (and its agents), restarting it, or retrying a start that failed | The chat's own Stop, and a fresh start |
+
+A project conversation proposes changes to its own project: its settings, automations and
+chats. Models, machines and the server's default advisor are shared by every project, so
+Operator proposes those from a **server** conversation only.
 
 **Approve** applies it exactly as the same setting would in the app; **Deny** drops it. There is
 no "approve all" and no "always". At most two of a conversation's proposals wait at a time, and

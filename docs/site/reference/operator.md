@@ -93,6 +93,9 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 - `warning`: non-empty when the change sends data somewhere new (a model on another provider or host). Show it as a red line with the alert icon.
 - `state`: `waiting` | `applied` | `denied` | `stale` (a value changed since it was proposed; nothing applied) | `expired` (24 h) | `cancelled` (what it changes was deleted; a proposal whose conversation is deleted goes with it, and only the audit keeps it, as cancelled) | `failed` (`error` says why).
 - There is no approve-all and no "always". A conversation has at most 2 waiting proposals.
+- A project conversation proposes changes to its project only (its settings, automations and chats). The kinds whose target every project shares (a model, a machine, the server) come from a server conversation.
+- A value is stored and shown as it is applied: a fraction where the setting takes whole numbers, a credential (or what looks like one) and invisible characters are refused when proposed.
+- If the server stops while an approved change is being made, the next start settles that proposal alone: `applied` when the change is in place, `waiting` again when it isn't, `failed` for a chat's stop, restart or retry (look at the chat). No other waiting proposal is ever applied without its answer.
 
 ### Proposal kinds
 
@@ -112,7 +115,7 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 | `set_machine_limits` | machine | Capacity, image cache |
 | `disable_automation` | automation | On |
 | `set_advisor_model` | server | Server's advisor |
-| `stop_chat`, `restart_chat`, `retry_start` | chat | State (a chat in another state than when proposed is `stale`) |
+| `stop_chat`, `restart_chat`, `retry_start` | chat | State (a chat in another state than when proposed, or archived or taken out of the archive since, is `stale`) |
 
 There is no server-wide default effort (efforts are per chat and per project), so no kind sets one.
 A stop, restart or retry shows in that chat as a `warning` row: "Stopped by Operator, approved by you." (or Restarted, Started again).
@@ -140,7 +143,7 @@ All under `/api/v1`. Writes need the usual cross-site guard (no foreign `Origin`
 | `DELETE /operator/conversations/{id}` | | `{"ok": true}`; its proposals go with it (a waiting one is audited as `cancelled`): drop them, and their count in the badge, on `op_conversation_deleted` |
 | `DELETE /operator/conversations` | | `{"ok": true}`: deletes every conversation |
 | `GET /operator/conversations/{id}/events` | `last=N`, `before=id`, `since=id` | `[Event…]` oldest first, same paging as a chat's events |
-| `POST /operator/conversations/{id}/messages` | `{"text"}` (at most 16 KB) | `{"ok": true}`. While a turn runs, the message is queued and starts the next turn. |
+| `POST /operator/conversations/{id}/messages` | `{"text"}` (at most 16 KB) | `{"ok": true}`. While a turn runs, the message is queued and starts the next turn; at most 8 wait (then `409`). |
 | `POST /operator/conversations/{id}/stop` | | `{"ok": true}`: ends the turn now |
 | `GET /operator/proposals` | `state=waiting` (optional) | `[Proposal…]` |
 | `POST /operator/proposals/{id}/answer` | `{"answer": "approve" \| "deny"}` | Proposal, in its new state. Approving a stale one answers `200` with `state: "stale"`. |
@@ -148,7 +151,7 @@ All under `/api/v1`. Writes need the usual cross-site guard (no foreign `Origin`
 | `GET /log` | `lines=N` (≤ 2000, default 300), `grep=text`, `before=seq` | `{"lines": [{"seq", "ts", "text"}], "more": bool}` |
 | `PATCH /models/{id}` | adds `"label"`: string (`""` clears; at most 60 characters, one line, no backticks, control or hidden characters) | as before |
 
-Errors are the usual `{"error": "..."}` with 400 (bad input), 404, 409 (a proposal no longer `waiting`), 429 (the daily cap is reached: the message says so).
+Errors are the usual `{"error": "..."}` with 400 (bad input), 404, 409 (a proposal no longer `waiting`; 8 messages already wait for a turn), 429 (the daily cap is reached: the message says so).
 
 ## The stream
 
@@ -193,7 +196,7 @@ A `tool_call`'s `title` is a short server-written line ("Read transcript · Book
 
 ## Rendering rules
 
-- **No external links.** Operator's markdown (its `assistant_text`) renders in a no-external-links mode: a link whose target isn't a `switchboard:` deep link shows as plain text (its label, then the URL in parentheses), never clickable. Images are shown as their alt text. The server also strips them, so this is a second net.
+- **No external links.** Operator's markdown (its `assistant_text`) renders in a no-external-links mode: a link whose target isn't a `switchboard:` deep link shows as plain text (its label, then the URL in parentheses), never clickable. Images are shown as their alt text. The server also strips them, so this is a second net. The server keeps a `switchboard:chat/…` or `switchboard:draft/…` link only for a chat the conversation may read (in a project conversation, a chat of that project): another shows as plain text.
 - **Deep links** are `switchboard:` URIs, shown as small buttons with an icon:
   - `switchboard:settings/<tab>`, tab one of `models`, `connections`, `operator`, `web-search`, `chat`, `notifications`, `server`, `machines`, `resources`, `backups`, `usage`, `export`;
   - `switchboard:project/<pj_…>/<section>`, section one of `general`, `image`, `environment`, `models`, `permissions`, `network`, `machines`, `automations`, `resources`, `danger`;
