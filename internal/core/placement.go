@@ -473,7 +473,7 @@ func (e *Engine) placeNew(t *store.Thread, p *store.Project, ms []store.Machine)
 	wantBrowser := browserOn(p) && !leanChat(t) && !isConsult(t)
 	for i, m := range ms {
 		warm[i] = e.st.Setting("warm:" + m.ID + ":" + p.ID)
-		noBrowser[i] = wantBrowser && !e.browserRuns(m.ID)
+		noBrowser[i] = wantBrowser && e.browserKnownNone(m.ID)
 	}
 	e.place.mu.Lock()
 	now := time.Now()

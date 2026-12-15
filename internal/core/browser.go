@@ -512,6 +512,19 @@ func (e *Engine) browserRuns(machineID string) bool {
 	return c != nil && c.Tier == TierBrowser
 }
 
+// browserKnownNone: the machine has said it can't run browsers. One that hasn't reported yet
+// (just connected, this server just started) isn't counted out: placement goes on as it
+// would without the browser until it has.
+func (e *Engine) browserKnownNone(machineID string) bool {
+	if machineID == store.LocalMachine {
+		return !e.browserRuns(machineID)
+	}
+	e.res.mu.Lock()
+	defer e.res.mu.Unlock()
+	mr := e.res.m[machineID]
+	return mr != nil && mr.cap.Browser != nil && mr.cap.Browser.Tier != TierBrowser
+}
+
 // browserResource is a browser's status as a resource, with this server's own view (who
 // watches, its idle rule).
 func (e *Engine) browserResource(machineID, machineName string, s chatweb.Status) Resource {

@@ -559,6 +559,24 @@ func TestBrowserMachineReport(t *testing.T) {
 	if c.Browser == nil || c.Browser.Tier != TierBrowser || c.Browser.Control || c.Browser.Limit != 0 || len(c.Browser.Reason) > 410 {
 		t.Fatalf("capability: %+v", c.Browser)
 	}
+	// a machine speaks for its own chats only: another machine's report of this chat's browser
+	// changes nothing
+	m2, _, err := e.st.CreateMachine("m2", nil, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.machineResourceReport(m2, MachineResourceReport{Full: true, Resources: []Resource{r}, Gone: []string{r.ID}})
+	if rs := e.resourcesOf(func(x Resource) bool { return x.ThreadID == th.ID }); len(rs) != 1 || rs[0].MachineID != m.ID {
+		t.Fatalf("another machine's report taken: %+v", rs)
+	}
+	// placement counts out only a machine that has said it runs none (m2 hasn't said)
+	if e.browserKnownNone(m.ID) || e.browserKnownNone(m2.ID) {
+		t.Fatal("a machine that runs browsers, or hasn't said, counted out")
+	}
+	e.machineResourceReport(m2, MachineResourceReport{Capability: Capability{Browser: &BrowserCapability{Tier: "none", Reason: "no systemd"}}})
+	if !e.browserKnownNone(m2.ID) {
+		t.Fatal("a machine that said it runs none isn't counted out")
+	}
 	// D18: a new chat of a project with the browser on prefers a machine that runs it
 	cs := []placeCandidate{{ID: "a", Name: "a", Capacity: 4, NoBrowser: true, Image: true}, {ID: "b", Name: "b", Capacity: 4}}
 	ranked := scoreCandidates(cs)
