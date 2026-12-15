@@ -628,16 +628,30 @@ func (l *launcher) proxyInEffect(ctx context.Context, c *cdpConn) error {
 		defer l.gateMu.Unlock()
 		return l.gateSeen
 	}
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := c.visit(cctx, "http://"+want+"/switchboard-start-gate", seen); err != nil && !seen() {
-		return fmt.Errorf("Chrome's proxy couldn't be checked: %v", err)
+	// A cold first start (a machine just booted: Chrome's network service and its first page
+	// slow to come) can take longer than one try's wait: a page that didn't bring the probe
+	// is closed and the probe asked again in a new one, each try waiting twice as long, all
+	// within the start's own deadline (ctx, StartS). A Chrome whose requests never reach the
+	// proxy fails when that deadline passes, as before: nothing fails open.
+	tries := 0
+	for wait := gateProbeWait; ; wait *= 2 {
+		tries++
+		cctx, cancel := context.WithTimeout(ctx, wait)
+		err := c.visit(cctx, "http://"+want+"/switchboard-start-gate", seen)
+		cancel()
+		switch {
+		case seen():
+			return nil
+		case ctx.Err() != nil:
+			return fmt.Errorf("Chrome's requests didn't reach the browser's proxy in %d s (%d tries): the browser wasn't started", l.spec.StartS, tries)
+		case err != nil && !errors.Is(err, context.DeadlineExceeded):
+			return fmt.Errorf("Chrome's proxy couldn't be checked: %v", err)
+		}
 	}
-	if !seen() {
-		return errors.New("Chrome's requests don't go through the browser's proxy: the browser wasn't started")
-	}
-	return nil
 }
+
+// gateProbeWait is the proxy check's first try (it doubles with each try).
+var gateProbeWait = 10 * time.Second
 
 // logTail is chrome.log's last line, for a failure's reason.
 func (l *launcher) logTail() string {

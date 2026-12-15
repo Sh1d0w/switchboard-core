@@ -24,6 +24,8 @@ var unitPhrases = []string{
 	"Chrome's debugging port",
 	"Chrome's sandbox couldn't be checked",
 	"Chrome's sandbox isn't active here",
+	"Chrome's proxy couldn't be checked",
+	"Chrome's requests didn't reach the browser's proxy",
 	"Chrome stopped by itself",
 	"Chrome ran out of the browser's memory",
 	"the machine's agent went away",

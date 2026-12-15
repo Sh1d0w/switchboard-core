@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -91,5 +92,65 @@ func TestGateChecksTheProxyIsInEffect(t *testing.T) {
 	}
 	if _, _, err := l.target("localhost:9222"); err == nil {
 		t.Error("the chat's debugging port")
+	}
+}
+
+// A cold first start: the probe's first page brings nothing to the proxy in its try's time
+// (Chrome's network service still coming up); the gate asks again in a new page, within the
+// start's deadline, and passes when the probe comes. One that never comes fails at that
+// deadline, with how many tries it made.
+func TestGateProbeTriesAgainOnAColdStart(t *testing.T) {
+	defer func(d time.Duration) { gateProbeWait = d }(gateProbeWait)
+	gateProbeWait = 150 * time.Millisecond
+	l := &launcher{spec: LaunchSpec{StartS: 60}}
+	var mu sync.Mutex
+	visits := 0
+	srv := fakeChromeVisits(t, "", "", func(u string) {
+		mu.Lock()
+		visits++
+		n := visits
+		mu.Unlock()
+		if n < 3 { // (the first two pages never send their request)
+			return
+		}
+		l.gateMu.Lock()
+		if strings.Contains(u, l.gateWant) {
+			l.gateSeen = true
+		}
+		l.gateMu.Unlock()
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	v, err := browserVersion(ctx, strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := dialCDP(ctx, v.WS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := l.proxyInEffect(ctx, c); err != nil {
+		t.Fatalf("a slow first page failed the gate: %v", err)
+	}
+	mu.Lock()
+	if visits != 3 {
+		t.Errorf("%d pages for the probe, want 3", visits)
+	}
+	mu.Unlock()
+	// never: the start's deadline ends it, closed
+	quiet := &launcher{spec: LaunchSpec{StartS: 1}}
+	srv2 := fakeChromeVisits(t, "", "", nil)
+	v2, _ := browserVersion(ctx, strings.TrimPrefix(srv2.URL, "http://"))
+	c2, err := dialCDP(ctx, v2.WS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	sctx, scancel := context.WithTimeout(ctx, time.Second)
+	defer scancel()
+	err = quiet.proxyInEffect(sctx, c2)
+	if err == nil || !strings.Contains(err.Error(), "didn't reach the browser's proxy in 1 s (3 tries)") {
+		t.Fatalf("a probe that never came: %v", err)
 	}
 }
