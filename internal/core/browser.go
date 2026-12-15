@@ -728,7 +728,7 @@ func RunBrowserRequest(ctx context.Context, m *chatweb.Manager, req BrowserReque
 			for _, t := range strings.Split(lim.Holders, ", ") {
 				names = append(names, cmp.Or(req.Holders[t], t))
 			}
-			return BrowserAnswer{State: "failed", Error: fmt.Sprintf("%s runs as many browsers as it may (%s): stop yours elsewhere, or ask the user to raise the machine's limit", lim.Machine, strings.Join(names, ", "))}
+			return BrowserAnswer{State: "failed", Error: fmt.Sprintf("%s runs as many browsers as it may (%s)", lim.Machine, strings.Join(names, ", ")) + limitAgentAdvice}
 		case errors.Is(err, chatweb.ErrOther):
 			return BrowserAnswer{State: "failed", Error: "your browser runs with another shape: stop it first (switchboard_browser_stop), then start it with this one"}
 		}
@@ -1032,9 +1032,22 @@ func (e *Engine) StartBrowser(ctx context.Context, thread string) error {
 	if rt == nil {
 		return resErr{"the chat isn't running: its browser starts with its agent", store.ErrConflict}
 	}
+	// (the tool's refusals are worded for the agent: the user's are said to the user)
+	machine := cmp.Or(rt.machine, store.LocalMachine)
+	if c := e.browserCapabilityFor(machine); c.Tier != TierBrowser {
+		return fmt.Errorf("%s can't run a browser: %s", cmp.Or(e.machineName(machine), "the chat's machine"), cmp.Or(c.Reason, "it can't run one"))
+	}
 	_, err = e.browserTool(ctx, rt, t, "browser_start", nil)
+	if err != nil {
+		if why, ok := strings.CutSuffix(err.Error(), limitAgentAdvice); ok {
+			return errors.New(why + ": stop one of them, or raise the machine's limit (Settings → Machines)")
+		}
+	}
 	return err
 }
+
+// limitAgentAdvice ends a start's refusal at the machine's limit, as the agent hears it.
+const limitAgentAdvice = ": stop yours elsewhere, or ask the user to raise the machine's limit"
 
 // prepareBrowserOn starts building the browser's root on one machine (a no-op where it's
 // ready or under way).

@@ -204,6 +204,10 @@ func TestBrowserLimitRefused(t *testing.T) {
 	if r, ok := oneRes(t, e, other.ID); ok && r.State == ResRunning {
 		t.Fatalf("started past the limit: %+v", r)
 	}
+	// the user's Start says it to the user
+	if err := e.StartBrowser(context.Background(), other.ID); err == nil || !strings.Contains(err.Error(), "raise the machine's limit (Settings") || strings.Contains(err.Error(), "ask the user") {
+		t.Fatalf("the user's start at the limit: %v", err)
+	}
 }
 
 // The user's Stop holds: the agent is told, its debugging requests don't start it; the
@@ -625,6 +629,9 @@ func TestBrowserCapabilityNone(t *testing.T) {
 	th := webChat(t, e)
 	if _, err := webTool(t, e, th, "browser_start", `{}`); err == nil || !strings.Contains(err.Error(), "no browser on") {
 		t.Fatalf("start: %v", err)
+	}
+	if err := e.StartBrowser(context.Background(), th.ID); err == nil || !strings.Contains(err.Error(), "can't run a browser") || strings.Contains(err.Error(), "Tell the user") {
+		t.Fatalf("the user's start: %v", err)
 	}
 	if line := e.browserPreamble(mustProject(t, e, th.ProjectID), th); !strings.Contains(line, "none on this machine") || strings.Contains(line, "9222") {
 		t.Fatalf("prompt line: %q", line)

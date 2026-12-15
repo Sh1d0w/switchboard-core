@@ -83,11 +83,11 @@ func TestBrowserRoutes(t *testing.T) {
 	if c, _ := do("GET", base+"screen", "", false); c != 400 {
 		t.Errorf("screen without the header: %d", c)
 	}
-	if c, _ := do("GET", base+"screen", "", true); c != 404 && c != 409 {
-		t.Errorf("screen, no browser running: %d", c)
+	if c, _ := do("GET", base+"screen", "", true); c != 404 {
+		t.Errorf("screen, a browser that never started: %d", c)
 	}
 	// (the chat's container never started: nothing serves its browser)
-	if c, body := do("POST", base+"start", "", true); c < 400 || c >= 500 {
+	if c, body := do("POST", base+"start", "", true); c != 409 || !strings.Contains(body, "isn't running") {
 		t.Errorf("start without the chat's container: %d %s", c, body)
 	}
 	off := &store.Project{Name: "off", Browser: "off"}
