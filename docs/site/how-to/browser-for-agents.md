@@ -46,7 +46,8 @@ browser's root once, which takes minutes). Three tools give options, state and s
   port; a Docker stack's published ports too. Name a project's hosts `app.localhost`: a name
   from the container's `/etc/hosts` isn't known to the browser.
 - **The internet**: only as the chat's network rules allow. A host the browser was refused shows
-  in the chat once a minute, marked as the browser's; if the agent navigated there itself, it
+  in the chat once in 10 minutes, marked as the browser's (at most 10 hosts a minute; the rest
+  are counted in one line); if the agent navigated there itself, it
   may ask you for it like any host.
 - **Files**: downloads land in `/sb/browser/downloads`; files to upload go in
   `/sb/browser/uploads` first.
