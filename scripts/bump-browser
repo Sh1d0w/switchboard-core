@@ -203,7 +203,8 @@ def run_e2e():
         argv = [test, "-test.count=1", "-test.timeout=40m", "-test.v", "-test.run", "^TestE2E$"]
         if env.get("SB_BROWSER_E2E_SUDO") == "1" and os.geteuid() != 0:
             keep = ",".join(k for k in env if k.startswith("SB_BROWSER_E2E_"))
-            argv = ["sudo", "--preserve-env=" + keep + ",PATH", *argv]
+            # (sudo's secure_path would drop the node and go of the user's PATH)
+            argv = ["sudo", "--preserve-env=" + keep, "env", "PATH=" + env.get("PATH", ""), *argv]
         say("  the end-to-end run (TestE2E, internal/chatweb)")
         p = subprocess.Popen(argv, cwd=os.path.join(ROOT, "internal", "chatweb"), env=env, stdout=subprocess.PIPE, text=True)
         passed = skipped = False
