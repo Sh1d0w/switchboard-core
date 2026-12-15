@@ -11,6 +11,7 @@ import (
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -80,6 +81,16 @@ func TestBrowserRoutes(t *testing.T) {
 	}
 	if c, _ := do("POST", base+"input", "{}", true); c != 409 {
 		t.Errorf("input without control: %d", c)
+	}
+	// a message's size: a text event's 16 KB fits however JSON escapes it (six bytes a
+	// character at most: read, then refused only for the control it doesn't have); past
+	// 128 KB the body isn't read
+	paste := `{"control":"x","seq":1,"m":1,"events":[{"type":"text","paste":true,"text":"` + strings.Repeat(`\u0001`, sidecar.InputTextMax) + `"}]}`
+	if c, b := do("POST", base+"input", paste, true); c != 409 {
+		t.Errorf("a 16 KB paste, all escapes (%d bytes): %d %s", len(paste), c, b)
+	}
+	if c, b := do("POST", base+"input", `{"control":"x","pad":"`+strings.Repeat("a", sidecar.InputMsgMax)+`"}`, true); c != 400 || !strings.Contains(b, "128 KB") {
+		t.Errorf("a message past 128 KB: %d %s", c, b)
 	}
 	if c, _ := do("POST", base+"control", `{"action":"take","viewer":"x"}`, true); c != 404 {
 		t.Errorf("take, a browser that never started: %d", c)

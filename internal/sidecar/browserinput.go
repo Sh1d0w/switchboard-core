@@ -25,9 +25,12 @@ const (
 	// carry it, so the plane can tell an app its own).
 	RecLease = 'L'
 
-	InputMsgMax = 16 << 10 // an app's message, as sent
+	// InputMsgMax: an app's message, as sent. A text event's 16 KB fits whatever its JSON
+	// escapes are (a control character is six bytes, \u0001: 96 KB at most), with its events
+	// around it.
+	InputMsgMax = 128 << 10
 	// InputRecordMax: an I record, a message as the plane wrote it again (escapes can make
-	// its text longer than it came)
+	// its text longer than it came: six bytes for one at most, and the events' own members)
 	InputRecordMax  = 8 * InputMsgMax
 	InputEventsMax  = 64
 	InputTextMax    = 16 << 10 // a text event's UTF-8

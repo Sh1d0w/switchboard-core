@@ -317,8 +317,22 @@ func TestBrowserControlBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// a text event's 16 KB goes whole, whatever its escapes make of it on the way (the
+	// plane's record and the launcher's reading of it: six bytes a character here)
+	full := `[{"type":"text","paste":true,"text":"` + strings.Repeat(`\u0001`, sidecar.InputTextMax) + `"}]`
+	if err := e.BrowserInput(th.ID, tok, 1, 1, json.RawMessage(full)); err != nil {
+		t.Fatalf("a 16 KB paste: %v", err)
+	}
+	waitUntil(t, "the paste at the launcher", func() bool { _, in := f.Control(unit); return len(in) == 1 })
+	if _, in := f.Control(unit); len(in[0]) < 6*sidecar.InputTextMax || len(in[0]) > sidecar.InputRecordMax {
+		t.Fatalf("the paste's record: %d bytes", len(in[0]))
+	}
+	c0 := e.ctls()
+	c0.mu.Lock()
+	c0.leases[th.ID].text = sidecar.NewTextBudget(time.Now())
+	c0.mu.Unlock()
 	text := `[{"type":"text","text":"` + strings.Repeat("a", 16<<10) + `"}]`
-	seq, refused := int64(0), 0
+	seq, refused := int64(1), 0
 	for range 20 { // (320 KB)
 		seq++
 		err := e.BrowserInput(th.ID, tok, seq, 1, json.RawMessage(text))
