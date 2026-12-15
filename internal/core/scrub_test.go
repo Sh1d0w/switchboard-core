@@ -139,7 +139,7 @@ func TestScrubSecretsRandomTokens(t *testing.T) {
 }
 
 func TestScrubSecretsIdempotent(t *testing.T) {
-	in := "a ghp_" + fakeToken(50, 36, alnum) + " b password=" + fakeToken(51, 9, "xyz") + " c " + fakeToken(52, 40, alnum) +
+	in := "a ghp_" + fakeToken(50, 36, alnum) + " b password=" + fakeToken(51, 9, "xyz") + " c AKIA" + fakeToken(52, 16, upperNo) +
 		" https://u:" + fakeToken(53, 8, "pqrs") + "@h/x"
 	once := ScrubSecrets(in)
 	if strings.Count(once, secretMark) != 4 {
