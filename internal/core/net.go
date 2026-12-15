@@ -238,6 +238,44 @@ type egressProxy struct {
 	idle     time.Duration             // halfCloseIdle (tests shorten it)
 	mu       sync.Mutex
 	reported map[string]time.Time // host -> last report (rate limit)
+	// download: told once, the first time the chat asks for a browser download
+	// (NoteBrowserDownloads)
+	download func()
+	noted    atomic.Bool
+}
+
+// browserHosts serve only browsers' downloads (Playwright's builds, Chrome for Testing's
+// list of versions). storage.googleapis.com, where Puppeteer and Chrome for Testing download
+// from, is Go's and Dart's too: it counts only where the path shows (plain HTTP); an HTTPS
+// request is a host and nothing else to the proxy.
+var browserHosts = map[string]bool{
+	"cdn.playwright.dev": true, "playwright.download.prss.microsoft.com": true, "playwright.azureedge.net": true,
+	"playwright-akamai.azureedge.net": true, "playwright-verizon.azureedge.net": true, "googlechromelabs.github.io": true,
+}
+
+// BrowserDownload: a request to host (and path, "" when it doesn't show) is a browser's
+// download.
+func BrowserDownload(host, path string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if browserHosts[host] {
+		return true
+	}
+	return host == "storage.googleapis.com" && (strings.HasPrefix(path, "/chrome-for-testing-public/") || strings.HasPrefix(path, "/chromium-browser-snapshots/"))
+}
+
+// NoteBrowserDownloads has a chat's egress proxy (NewEgressProxy) call note once, the first
+// time the chat asks for a browser's download (allowed or not; the request goes on as the
+// policy says: it is a note, not a block).
+func NoteBrowserDownloads(h http.Handler, note func()) {
+	if x, ok := h.(*egressProxy); ok {
+		x.download = note
+	}
+}
+
+func (x *egressProxy) sawHost(host, path string) {
+	if x.download != nil && BrowserDownload(host, path) && x.noted.CompareAndSwap(false, true) {
+		go x.download()
+	}
 }
 
 // NewEgressProxy makes a chat's egress proxy.
@@ -260,6 +298,12 @@ func NewEgressProxy(policy func() (NetPolicy, error), report func(host, reason s
 
 // egressFor is the egress proxy of a chat running on this machine.
 func (e *Engine) egressFor(threadID string) http.Handler {
+	h := e.chatEgress(threadID)
+	NoteBrowserDownloads(h, func() { e.browserDownloadNote(threadID) })
+	return h
+}
+
+func (e *Engine) chatEgress(threadID string) http.Handler {
 	return NewEgressProxy(func() (NetPolicy, error) {
 		t, err := e.st.Thread(threadID)
 		if err != nil {
@@ -328,6 +372,7 @@ func (x *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host := r.URL.Hostname()
+	x.sawHost(host, r.URL.Path)
 	// A client that ends its sending side once its request is out (busybox wget does, for
 	// an https URL through a proxy) still waits for the answer: the server's reading that
 	// end mustn't cancel the request. (A context of its own that can end: without one, the
@@ -455,6 +500,7 @@ func (x *egressProxy) connect(w http.ResponseWriter, r *http.Request, p NetPolic
 		http.Error(w, "bad CONNECT target", http.StatusBadRequest)
 		return
 	}
+	x.sawHost(host, "")
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	up, err := policyDial(ctx, p, r.Host)
 	cancel()

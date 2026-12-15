@@ -406,7 +406,9 @@ func (e *Engine) MachineAPI() http.Handler {
 			More              int  // (a browser's: more hosts past the minute's cap)
 		}
 		if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req) == nil {
-			if req.Via == "browser" { // (its browser's, coalesced there: browser.go)
+			if req.Via == "download" { // (a browser's download asked for: NoteBrowserDownloads)
+				e.browserDownloadNote(t.ID)
+			} else if req.Via == "browser" { // (its browser's, coalesced there: browser.go)
 				e.browserRefused(t.ID, chatweb.Refusal{Host: req.Host, Reason: req.Reason, Askable: req.Askable, More: min(max(req.More, 0), 1<<20)})
 			} else if req.Via == "device" { // (its Android device's: devices.go)
 				e.egressBlockedVia(t.ID, clip(req.Host, 255), clip(req.Reason, 500), "device")

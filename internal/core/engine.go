@@ -67,11 +67,14 @@ type Engine struct {
 	// chat was last reminded of at a turn's end
 	webs                                           *chatweb.Manager
 	browserChats, browserSwitching, browserOffDone sync.Map
-	webReminded                                    sync.Map
-	res                                            resBook
-	regLogins                                      registryBook // what the machines hold of the projects' registry logins (registrylogins.go)
-	prepFails                                      sync.Map
-	reconcileMu                                    sync.Mutex // one reconcileRuns pass at a time (automations.go)
+	// browserDownloadTold: the chats told they have a browser of their own, when they asked
+	// for a browser's download (browserDownloadNote)
+	browserDownloadTold sync.Map
+	webReminded         sync.Map
+	res                 resBook
+	regLogins           registryBook // what the machines hold of the projects' registry logins (registrylogins.go)
+	prepFails           sync.Map
+	reconcileMu         sync.Mutex // one reconcileRuns pass at a time (automations.go)
 	// repoFlagged: repositories a chat's start refused for what their host resolved to
 	// (project id + "\x00" + repo name → message), shown in project settings (repopolicy.go)
 	repoFlagged sync.Map

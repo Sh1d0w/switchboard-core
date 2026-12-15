@@ -215,7 +215,7 @@ A stopped device is ordinary: the next `device_start` brings it back with its ap
 
 ### `switchboard_browser_start`, `switchboard_browser_status`, `switchboard_browser_stop`
 
-The chat's own sandboxed Chrome ([A browser for agents](../how-to/browser-for-agents.md)). Offered only in a project with the **Browser** on, to chats with a shell (on a machine that can't run a browser, `browser_start` answers its reason at once, and the prompt says there is none). The agent drives it over the DevTools protocol at `127.0.0.1:9222` (Playwright's `connectOverCDP`, Puppeteer's `connect`); its first request starts it, so the tools are for options, state and stopping. The system skill `browser` has the recipes. Every chat's environment has `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` and `PUPPETEER_SKIP_DOWNLOAD=1`, and the prompt tells the agent never to install a browser.
+The chat's own sandboxed Chrome ([A browser for agents](../how-to/browser-for-agents.md)). Offered only in a project with the **Browser** on, to chats with a shell (on a machine that can't run a browser, `browser_start` answers its reason at once, and the prompt says there is none). The agent drives it over the DevTools protocol at `127.0.0.1:9222` (Playwright's `connectOverCDP`, Puppeteer's `connect`); its first request starts it, so the tools are for options, state and stopping. The system skill `browser` has the recipes. Every chat's environment has `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` and `PUPPETEER_SKIP_DOWNLOAD=1`, and the prompt tells the agent never to install a browser; the first browser download the chat's network sees anyway brings the agent one fixed note pointing at its browser (not a block).
 
 | Tool | Parameter | Type | Description |
 |---|---|---|---|

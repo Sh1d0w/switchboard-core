@@ -378,6 +378,25 @@ func (e *Engine) browserNote(thread, text string) {
 	}
 }
 
+// browserDownloadNoteText is what an agent is told the first time its chat asks for a
+// browser's download (plan §12.6: not a block; the image has no browser for agents).
+const browserDownloadNoteText = "[Switchboard] A browser download started in this chat. Don't install a browser: this chat has its own, " +
+	"at 127.0.0.1:9222 (Playwright: chromium.connectOverCDP(\"http://127.0.0.1:9222\"); Puppeteer: puppeteer.connect({browserURL: \"http://127.0.0.1:9222\"}); " +
+	"the browser skill has more). Set PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 where a tool downloads one by itself. A project that needs Firefox or WebKit installs them in its bootstrap script."
+
+// browserDownloadNote tells a chat's agent, once, that it has a browser of its own (a chat
+// without one isn't told: it has nothing to point at).
+func (e *Engine) browserDownloadNote(thread string) {
+	t, err := e.st.Thread(thread)
+	if err != nil || !e.webProof(t) {
+		return
+	}
+	if _, told := e.browserDownloadTold.LoadOrStore(thread, true); told {
+		return
+	}
+	e.tellAgent(thread, browserDownloadNoteText)
+}
+
 // browserLazyStart is the options a debugging request on this server starts a chat's
 // browser with, or why it may not start.
 func (e *Engine) browserLazyStart(ctx context.Context, thread string) (chatweb.StartOpts, error) {

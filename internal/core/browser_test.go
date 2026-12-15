@@ -8,10 +8,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -999,5 +1003,80 @@ func TestPageWordsReachNoModel(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "browser") {
 		t.Errorf("nothing of the browser read at all: %s", out.String())
+	}
+}
+
+// The first time a chat asks for a browser's download (Playwright's, Chrome for Testing's),
+// its agent is told once that it has a browser of its own: a note, not a block (the request
+// goes on as the policy says). A chat without a browser isn't told.
+func TestBrowserDownloadNote(t *testing.T) {
+	for _, c := range []struct {
+		host, path string
+		want       bool
+	}{
+		{"cdn.playwright.dev", "", true}, {"playwright.download.prss.microsoft.com", "", true}, {"CDN.Playwright.dev.", "", true},
+		{"googlechromelabs.github.io", "", true}, {"storage.googleapis.com", "/chrome-for-testing-public/159.0.8154.59/linux64/chrome-linux64.zip", true},
+		{"storage.googleapis.com", "", false}, {"storage.googleapis.com", "/golang/go1.25.linux-amd64.tar.gz", false},
+		{"playwright.dev", "", false}, {"registry.npmjs.org", "", false},
+	} {
+		if got := BrowserDownload(c.host, c.path); got != c.want {
+			t.Errorf("%s%s: %v", c.host, c.path, got)
+		}
+	}
+
+	// the proxy: once, on the first such request, plain or CONNECT, refused or not
+	var n atomic.Int32
+	x := NewEgressProxy(func() (NetPolicy, error) { return NetPolicy{Network: "none"}, nil }, func(string, string) {})
+	NoteBrowserDownloads(x, func() { n.Add(1) })
+	srv := httptest.NewServer(x)
+	defer srv.Close()
+	pu, _ := url.Parse(srv.URL)
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}, Timeout: 5 * time.Second}
+	get := func(u string) {
+		if resp, err := client.Get(u); err == nil {
+			resp.Body.Close()
+		}
+	}
+	get("https://storage.googleapis.com/chrome-for-testing-public/x.zip") // (CONNECT: the host only)
+	get("http://registry.npmjs.org/playwright")
+	time.Sleep(200 * time.Millisecond)
+	if n.Load() != 0 {
+		t.Fatal("noted what isn't a browser's download")
+	}
+	get("http://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chrome-linux64.zip")
+	get("https://cdn.playwright.dev/builds/chromium/1200/chromium-linux.zip")
+	waitUntil(t, "the note", func() bool { return n.Load() == 1 })
+	time.Sleep(200 * time.Millisecond)
+	if n.Load() != 1 {
+		t.Errorf("noted %d times", n.Load())
+	}
+
+	// the chat's agent: one fixed note, a chat with a browser only
+	e := newTestEngine(t)
+	fakeWebs(t, e, false)
+	th := webChat(t, e)
+	h := e.egressFor(th.ID)
+	h.(*egressProxy).sawHost("cdn.playwright.dev", "")
+	var mail []store.Mail
+	waitUntil(t, "the agent's note", func() bool { m, _ := e.st.TakeMail(th.ID, 10, false); mail = append(mail, m...); return len(mail) > 0 })
+	e.browserDownloadNote(th.ID) // (another proxy of the same chat, a machine's word again)
+	e.egressFor(th.ID).(*egressProxy).sawHost("cdn.playwright.dev", "")
+	time.Sleep(200 * time.Millisecond)
+	m, _ := e.st.TakeMail(th.ID, 10, false)
+	mail = append(mail, m...)
+	if len(mail) != 1 || mail[0].Body != browserDownloadNoteText || !strings.Contains(mail[0].Body, "127.0.0.1:9222") {
+		t.Fatalf("%+v", mail)
+	}
+	off := "off"
+	if _, err := e.PatchProject(context.Background(), th.ProjectID, ProjectPatch{Browser: &off}); err != nil {
+		t.Fatal(err)
+	}
+	other := &store.Thread{ProjectID: th.ProjectID, Kind: "chat"}
+	if err := e.st.CreateThread(other); err != nil {
+		t.Fatal(err)
+	}
+	e.browserDownloadNote(other.ID)
+	if m, _ := e.st.TakeMail(other.ID, 10, false); len(m) != 0 {
+		t.Errorf("a chat without a browser was told: %+v", m)
 	}
 }

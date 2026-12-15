@@ -40,7 +40,13 @@ The first DevTools request starts it (about a second; a machine's first browser 
 browser's root once, which takes minutes). Three tools give options, state and stopping:
 `switchboard_browser_start` (another shape, a fresh profile), `switchboard_browser_status`,
 `switchboard_browser_stop` (wipe frees its profile). Every chat has
-`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` and `PUPPETEER_SKIP_DOWNLOAD=1` in its environment.
+`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` and `PUPPETEER_SKIP_DOWNLOAD=1` in its environment. The
+first time a chat asks for a browser's download anyway (Playwright's download hosts, Chrome for
+Testing's list of versions, or its archives over plain HTTP: an HTTPS request to
+`storage.googleapis.com` shows only the host, which Go and Dart use too), its agent gets one
+fixed note pointing at its own browser. It is a note, not a block: the download goes on as the
+chat's network rules say, and a project that needs Firefox or WebKit installs them in its
+bootstrap script.
 
 - **Its own servers**: `localhost`, `127.0.0.1` and any `*.localhost` name in the chat, on any
   port; a Docker stack's published ports too. Name a project's hosts `app.localhost`: a name

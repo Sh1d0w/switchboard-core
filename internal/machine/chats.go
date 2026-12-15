@@ -373,6 +373,11 @@ func (a *Agent) serve(s savedChat, starting bool) error {
 		defer cancel()
 		_, _, _ = a.post(ctx, "/machine/v1/t/"+s.ThreadID+"/egress", map[string]string{"host": host, "reason": reason}, nil)
 	})
+	core.NoteBrowserDownloads(egress, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _, _ = a.post(ctx, "/machine/v1/t/"+s.ThreadID+"/egress", map[string]string{"via": "download"}, nil)
+	})
 	ch.egress = egress
 	for name, h := range map[string]http.Handler{"gw.sock": gw, "ctl.sock": a.ctl(s), "egress.sock": egress} {
 		path := filepath.Join(dir, name)
