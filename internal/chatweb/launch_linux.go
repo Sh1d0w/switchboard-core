@@ -484,7 +484,14 @@ func (l *launcher) serveCtl(ln net.Listener) {
 			return
 		}
 		lease := string(p)
-		if !l.view.take(lease) {
+		// (the control plane gives one lease at a time: another's here is one that just ended,
+		// whose stream is still closing; it is waited for a moment)
+		took := l.view.take(lease)
+		for wait := 0; !took && wait < 40 && r.Context().Err() == nil; wait++ {
+			time.Sleep(50 * time.Millisecond)
+			took = l.view.take(lease)
+		}
+		if !took {
 			http.Error(w, "another viewer is in control", http.StatusConflict)
 			return
 		}

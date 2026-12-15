@@ -170,7 +170,7 @@ func (v *browserView) run(ctx context.Context, addr string) {
 			clear(v.targets) // (the next session's discovery says the ones still there)
 			clear(v.dialogs)
 			v.cast.sid = ""
-			v.ctl.keys, v.ctl.buttons, v.ctl.btnSid = map[string]string{}, 0, "" // (gone with Chrome's session)
+			v.ctl.keys, v.ctl.buttons, v.ctl.btnSid, v.ctl.touchSid = map[string]string{}, 0, "", "" // (gone with Chrome's session)
 			v.mu.Unlock()
 			v.poke()
 		}
@@ -1237,6 +1237,9 @@ func (r *castRun) offerJPEG(b []byte, cssW, cssH int) {
 			v.cast.cssW, v.cast.cssH = cssW, cssH
 		}
 		v.cast.n++
+		if v.ctl.held { // (the user's "up" for the old picture is dropped: nothing stays held down)
+			v.letGoLocked()
+		}
 	}
 	v.mu.Unlock()
 	if changed {

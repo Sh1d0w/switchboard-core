@@ -45,12 +45,14 @@ type ctlState struct {
 	chain []string
 	// keys: the keys held down for the user, by code, with the session they went to;
 	// buttons: the mouse buttons held down (CDP's bits), on btnSid at (bx, by)
-	keys    map[string]string
-	buttons int
-	btnSid  string
-	bx, by  float64
-	rate    *sidecar.Rate
-	text    *sidecar.TextBudget
+	// touchSid: the session a touch of the user's is down on ("": none)
+	keys     map[string]string
+	buttons  int
+	btnSid   string
+	bx, by   float64
+	touchSid string
+	rate     *sidecar.Rate
+	text     *sidecar.TextBudget
 }
 
 var buttonBits = map[string]int{"left": 1, "right": 2, "middle": 4}
@@ -89,10 +91,19 @@ func (v *browserView) release(lease string) {
 	v.poke()
 }
 
-// letGoLocked lets go of what is held down for the user (mu held; the commands go without
-// waiting).
+// letGoLocked lets go of what is held down for the user: its keys, its buttons and its touch
+// (mu held; the commands go without waiting).
 func (v *browserView) letGoLocked() {
 	s := v.sess
+	if s == nil { // (Chrome's session went, and what was held with it)
+		clear(v.ctl.keys)
+		v.ctl.buttons, v.ctl.btnSid, v.ctl.touchSid = 0, "", ""
+		return
+	}
+	if v.ctl.touchSid != "" {
+		s.notify(v.ctl.touchSid, "Input.dispatchTouchEvent", map[string]any{"type": "touchCancel", "touchPoints": []any{}})
+		v.ctl.touchSid = ""
+	}
 	for code, sid := range v.ctl.keys {
 		def := sidecar.InputKeys[code]
 		key := def.Named
@@ -322,6 +333,16 @@ func (d *dispatch) event(e sidecar.InputEvent) {
 			x, y := d.css(&pt.X, &pt.Y)
 			pts = append(pts, map[string]any{"x": x, "y": y, "id": pt.ID})
 		}
+		v.mu.Lock()
+		if !v.ctl.held {
+			v.mu.Unlock()
+			return
+		}
+		v.ctl.touchSid = ""
+		if e.Phase == "start" || e.Phase == "move" {
+			v.ctl.touchSid = d.sid // (let go with a touchCancel if control ends under it)
+		}
+		v.mu.Unlock()
 		d.send("Input.dispatchTouchEvent", map[string]any{"type": typ, "touchPoints": pts})
 		if e.Phase == "start" && len(pts) > 0 {
 			v.clickBy(d.target, pts[0]["x"].(float64), pts[0]["y"].(float64), "tapped", d.lease)
