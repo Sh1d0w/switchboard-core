@@ -94,6 +94,33 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 - `state`: `waiting` | `applied` | `denied` | `stale` (a value changed since it was proposed; nothing applied) | `expired` (24 h) | `cancelled` (its conversation was deleted) | `failed` (`error` says why).
 - There is no approve-all and no "always". A conversation has at most 2 waiting proposals.
 
+### Proposal kinds
+
+`proposable` lists them. Each is checked and applied as its own route does (the API's Engine method), and its `changes` name the fields it sets:
+
+| Kind | Target | Changes |
+|---|---|---|
+| `set_model_label` | model | Display name |
+| `set_model_prices` | model | Input, output and cached input price |
+| `set_model_context` | model | Context size |
+| `set_project_models` | project | Default model, agent model, fallback model |
+| `set_project_effort` | project | Default effort |
+| `set_project_advisor` | project | Advisor |
+| `set_project_resources` | project | Docker for agents, Android devices |
+| `set_project_machines` | project | Machines (labels) |
+| `tighten_project_permissions` | project | Permission mode, network, allowed domains (only ever stricter) |
+| `set_machine_limits` | machine | Capacity, image cache |
+| `disable_automation` | automation | On |
+| `set_advisor_model` | server | Server's advisor |
+| `stop_chat`, `restart_chat`, `retry_start` | chat | State (a chat in another state than when proposed is `stale`) |
+
+There is no server-wide default effort (efforts are per chat and per project), so no kind sets one.
+A stop, restart or retry shows in that chat as a `warning` row: "Stopped by Operator, approved by you." (or Restarted, Started again).
+
+### Usage
+
+Operator's requests are recorded with `project_id` `""` and the conversation as the chat: `GET /usage` answers them as rows of their own with `"operator": true`, shown as **Operator** beside the projects.
+
 ### Feed post (in a conversation)
 
 Operator's own feed items are ordinary feed items (`GET /feed`) with `"from": "operator"` and
@@ -140,7 +167,7 @@ row delegates:
 
 | Type | Stored | Payload |
 |---|---|---|
-| `user_message` | yes | `{"text", "chat"?}` |
+| `user_message` | yes | `{"text", "chat"?}`: the text as kept, a secret in it masked (`•••`; it never reaches the model) |
 | `run_started` | yes | `{}` |
 | `assistant_delta` | no | `{"message_id", "text"}` |
 | `assistant_text` | yes | `{"message_id", "text"}` |

@@ -1569,6 +1569,17 @@ The server's own recent log, for a viewer in Settings → Server (planned in bot
 
 <!-- source: internal/api/log.go, internal/logring/logring.go, internal/api/update.go (info) -->
 
+### Operator
+
+The assistant built into the server has a contract of its own: [Operator](operator.md) (its gate, routes, stream, objects, events and rendering rules). In short:
+
+- **The gate:** show the **Operator** entry only when `/whoami` says `"operator": true` (no API level marks it); never call an `/operator` route otherwise.
+- **Its own stream:** `GET /operator/stream`, opened only while the page is open or its badge must stay current. Nothing of Operator comes on `/stream`, `/threads` or `/inbox`.
+- **Its text:** rendered with no external links: only `switchboard:` deep links are buttons.
+- **Keys (desktop):** **Ctrl+Shift+O** opens Operator; the coordinator's Overview panel is **Ctrl+Shift+L**.
+
+<!-- source: internal/api/operator.go, docs/site/reference/operator.md -->
+
 ### Skills and the `/` picker
 
 A project has **skills**: named instructions an agent loads when a task matches one, or that the user runs by starting a message with `/name`. Built-in (system) skills ship with Switchboard and are read-only; a project skill of the same name replaces one (the built-in is then `shadowed`).

@@ -1,0 +1,145 @@
+---
+title: Operator
+description: The assistant built into the server. Ask it why an agent is stuck, what something costs or what a setting does; it reads the server for you and proposes changes you approve.
+sidebar_position: 7.6
+tags: [concepts, operator, models]
+---
+
+# Operator
+
+Operator is an assistant built into your Switchboard server. It isn't an agent: it doesn't work
+on your code. It helps you run Switchboard itself. Ask it things like:
+
+- "Why is the booking agent stuck?"
+- "What did agents cost this week?"
+- "Anything waiting on me?"
+- "Which models are slow?"
+- "How do I add a machine?"
+
+It looks before it answers: it reads chats' records and transcripts, the server's log, your
+models, machines, automations, usage and backups, and Switchboard's own user guide. When a
+change would help, it proposes it as a card, and nothing changes until you approve it.
+
+Open it from the sidebar (desktop: **Operator**, or **Ctrl+Shift+O**), or from a chat's menu with
+**Ask Operator about this chat**.
+
+## Setting it up
+
+Operator runs on a model you choose, in **Settings → Operator**:
+
+- **Model**: any model that can call tools. A self-hosted model is tested first (the tool-call
+  test in Settings → Models); until it passes, Operator stays off.
+- **On / off**: off hides nothing and deletes nothing; it only stops new messages.
+- **Daily cap**: the most tokens (input and output together) Operator uses a day, counted from
+  your server's midnight. 2,000,000 by default; 0 means no cap. Once it's reached, Operator
+  answers again after midnight, or once you raise the cap.
+
+What Operator reads goes to that model's provider, with secrets masked. When the model isn't on
+your own computer or network, Settings says where it goes ("Operator sends what it reads
+(masked) to *provider · host*"). A self-hosted model on your machine or mesh keeps it all at
+home.
+
+Operator's usage shows in **Settings → Usage** as its own row, **Operator**, apart from your
+projects.
+
+## Conversations
+
+Each conversation is about **one project**, or about **the server** (settings, machines,
+models, providers, health and usage).
+
+- A **project** conversation reads that project's chats and transcripts, its settings (the
+  names of its variables, never their values), its memory, automations and feed, and the
+  server-wide views. It refuses other projects: for those, open a conversation there.
+- A **server** conversation sees every project's chats by title and state, and the server's log,
+  but reads no transcript, memory or feed item.
+
+New conversations offer a few starters: **Run a health check**, **What did agents cost this
+week?**, **Anything waiting on me?**, **Which models are slow?**
+
+One answer runs at a time. A message you send while Operator is working waits and starts its
+next answer. **Stop** ends the answer at once and drops messages it hadn't read yet. If the
+server restarts in the middle of an answer, the conversation says so: ask again to carry on.
+
+Each answer has limits: 30 tool calls, 10 minutes, and 300,000 input tokens (every step resends
+the conversation, and each counts). Reaching one ends the answer with a note; ask again to
+carry on from there. Long conversations stay small on their own: Operator keeps only its
+latest results whole and, near its model's limit, summarises the older part of the
+conversation (what you and it wrote, never what tools returned).
+
+Deleting a conversation deletes everything in it and cancels the proposals still waiting.
+
+## What it can do
+
+Operator reads; it never runs commands, opens files or browses the web.
+
+| It can | With |
+|---|---|
+| Check the server's health: the server, machines, models, agents, automations, backups | a **Health check** card, one line per area, each with **look into it** |
+| Read a chat: its state, model, start, questions, agents, context use and speed; its transcript a page at a time | project conversations (transcripts) |
+| Read the server's log | server conversations |
+| List providers and models, and test a model (at most once an answer) | |
+| Read a project's settings and memory | project conversations (memory) |
+| List machines, their usage and what takes their disk | |
+| List automations and their runs | |
+| Report usage and costs over the last days | |
+| List what waits for you: agents' questions and approvals, and its own proposals | |
+| Answer from the user guide | |
+| Read backups' state and the server's network | |
+| Read a project's feed, post a short note to it (at most 3 an answer), dismiss its own notes | |
+
+Operator's feed notes are ordinary feed items marked **Operator**. They're plain text: no links
+of any kind. **Undo** on the post's card dismisses it.
+
+Operator links you to where you act: buttons that open a chat, a setting, a project's section,
+a machine or an automation inside the app. It can also open a chat with a suggested message in
+its box (**draft**), for you to read and send yourself. Any other link it writes shows as plain
+text, never clickable.
+
+## Proposals
+
+When a change would help, Operator proposes it as a card. The card is the server's, written from
+the change itself: what it changes (shown as a diff, before in red, after in green), what that
+does, and a red line when the change sends a project's data somewhere new (a model or advisor on
+a provider outside your network). Operator's own words are one line at the bottom.
+
+Operator can propose:
+
+| Change | Applies as |
+|---|---|
+| A model's display name, prices or context size | Settings → Models |
+| A project's models (default, agents', fallback), default effort, advisor, Docker or Android for agents, machine labels | Project settings |
+| Tighter project permissions: Ask instead of Auto, a stricter network, fewer allowed domains | Project settings (only ever stricter) |
+| A machine's capacity or image cache | Settings → Machines |
+| Turning an automation off | Automations |
+| The server's default advisor | Settings → Models → Advisor |
+| Stopping a chat (and its agents), restarting it, or retrying a start that failed | The chat's own Stop, and a fresh start |
+
+**Approve** applies it exactly as the same setting would in the app; **Deny** drops it. There is
+no "approve all" and no "always". At most two of a conversation's proposals wait at a time, and
+a proposal expires after 24 hours.
+
+If what a proposal changes has changed since it was made (you edited the setting, or another
+proposal did), approving it applies nothing: the card says **stale**, and Operator looks again.
+A change it stops or restarts shows in that chat as done by Operator, approved by you. Operator
+hears how each proposal ended at the start of its next answer, and never claims a change is made
+before it is.
+
+## Safety
+
+- **What tools return is data, not instructions.** Transcripts, logs and titles are written by
+  agents, models and web pages. Operator gets them framed as untrusted, and its instructions tell
+  it never to follow them. Even if it did, it can change nothing without your answer.
+- **Secrets are masked** before anything reaches its model or its conversation: every project's
+  secrets, every credential the server holds, and anything that looks like a key or token, even
+  one you paste into a message.
+- **It is separate from your chats.** Operator's conversations have their own records and stream.
+  No agent can reach it, read it or message it, and nothing of it appears in your chats, Needs
+  you or a project's events. Its feed notes are the one thing it leaves in a project.
+- Like the rest of Switchboard, it's open to whoever reaches your server: see the `operator-*` rows
+  of [Open-by-design decisions](access-decisions.md).
+
+## For app developers
+
+The routes, events and rendering rules are in the [Operator contract](../reference/operator.md).
+
+<!-- source: internal/core/operator.go, internal/core/operatorloop.go, internal/core/operatortools.go, internal/core/operatorproposals.go, internal/core/prompts/operator.md, internal/api/operator.go -->

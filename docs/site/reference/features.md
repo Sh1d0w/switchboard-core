@@ -49,6 +49,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 | `AUTO` | Automations | | `SEC` | Client-side safety |
 | `SEARCH` | Web search | | `MCP` | Connected tools |
 | `ADV` | The advisor | | `RES` | Chat resources: Docker for agents |
+| `OPS` | Operator | | | |
 
 
 ---
@@ -2497,6 +2498,94 @@ See [The advisor](../concepts/advisor.md).
 - **Parity:** Desktop ✅ · Android ☐ · swbctl ✅
 
 <!-- source: internal/core/advisor.go, internal/core/ctl.go, internal/api/api.go, runner/git.ts, runner/mcp.ts, internal/cli, Sh1d0w/switchboard:src (chatmodel.cpp, MessageDelegate.qml, ProjectDialog.qml) -->
+
+## OPS: Operator
+
+See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](operator.md) (routes, events, rendering).
+
+### OPS-001 · Operator's settings
+
+- **Behaviour:** Operator runs on one model the user picks; it can be turned off, and has a daily token cap (input and output, from the server's midnight; 2,000,000 by default, 0 none).
+- **Acceptance:**
+  - a model that can't call tools is refused; a self-hosted one not tested yet is tested in the background, and Operator stays off (`model_ok` false) until it passes;
+  - `model_local` is true only for an OpenAI-compatible endpoint on a loopback, private, tailnet or mesh address (a public-looking name isn't local); when false, Settings shows "Operator sends what it reads (masked) to *provider · host*";
+  - a negative cap is refused; `used_today` counts Operator's own usage rows since midnight;
+  - every app hears of a change (`op_settings`).
+- **API / events / tools:** API: `GET /operator` (`settings`), `PUT /operator/settings`; events: `op_settings` (Operator's stream).
+- **Desktop:** Settings → Operator.
+- **Parity:** Desktop ◐ · Android ☐ · swbctl ☐
+
+### OPS-002 · Conversations
+
+- **Behaviour:** A conversation is about one project or the server. Its title is the first message, clipped to 60 characters. "Ask Operator about this chat" opens one with the chat attached: its first turn starts with the chat's id.
+- **Acceptance:**
+  - an unknown project, or an attached chat of another project, is refused;
+  - the snapshot lists the newest 50, newest first, with `last_event` (open the stream from it);
+  - deleting one ends its turn first and cancels its waiting proposals; deleting all does so for each;
+  - deleting a project deletes its conversations (the apps get `op_conversation_deleted`); deleting a chat leaves Operator's records that read it as stubs ("Removed: its chat was deleted.").
+- **API / events / tools:** API: `POST /operator/conversations`, `DELETE /operator/conversations[/{id}]`, `GET /operator/conversations/{id}/events`; events: `op_conversation`, `op_conversation_deleted`.
+- **Desktop:** the Operator page (sidebar, Ctrl+Shift+O); a chat's menu.
+- **Parity:** Desktop ◐ · Android ☐ · swbctl ☐
+
+### OPS-003 · Turns
+
+- **Behaviour:** One turn at a time per conversation: a message sent during a turn waits and starts the next. Stop ends the turn at once and drops the messages it hadn't read. A turn the server's restart cut ends with `run_finished {reason: "restart"}`.
+- **Acceptance:**
+  - a turn ends at 30 tool calls, 10 minutes or 300,000 input tokens (every step's) with `run_finished {reason: "cap"}` and a note; a model silent for 2 minutes ends it with `reason: "error"`;
+  - at the daily cap a message is refused with 429, and a turn under way ends with `reason: "cap"`;
+  - a message is at most 16 KB;
+  - Operator's usage is recorded with no project and the conversation as its thread, and shows as the usage report's `"operator": true` row;
+  - older tool results are sent as one-line stubs; near the model's context limit every older result goes, then older turns are summarised from the user's and Operator's words only;
+  - reasoning one vendor wrote isn't sent to another kind of model.
+- **API / events / tools:** API: `POST /operator/conversations/{id}/messages`, `…/stop`; events: `user_message`, `run_started`, `assistant_delta`, `assistant_text`, `reasoning_delta`, `reasoning`, `tool_progress`, `tool_call`, `run_finished`, `error`.
+- **Desktop:** the Operator page.
+- **Parity:** Desktop ◐ · Android ☐ · swbctl ☐
+
+### OPS-004 · Operator's tools
+
+- **Behaviour:** Operator reads the server through typed tools, each a view of only the fields it shows: health_check, server_log, list_chats, chat_info, read_transcript, chat_stats, agent_tree, list_providers, list_models, test_model, list_projects, project_settings, project_memory, list_machines, machine_usage, machine_storage, list_automations, automation_runs, usage_report, waiting_on_you, docs (the embedded user guide), backup_status, network_mode, list_feed, read_feed_item, feed_post, feed_dismiss, propose.
+- **Acceptance:**
+  - every result is masked (the scope's project secrets, every server credential; a server conversation's every project's), scrubbed, clipped and framed as untrusted data, hidden characters stripped; so is every stored event;
+  - a project conversation refuses another project's ids; a server conversation has no transcript, memory or feed-item read, and only it reads the server's log;
+  - records are read by id or page, never searched; a transcript page is at most about 12,000 characters;
+  - a model test at most once a turn, feed posts at most 3 a turn;
+  - `health_check` shows the user an `op_health` card written from server data.
+- **API / events / tools:** events: `tool_call` (`kind: "operator"`), `op_health`, `op_feed_post`.
+- **Desktop:** the Operator page (steps, the health card, the feed post card with Undo).
+- **Parity:** Desktop ◐ · Android ☐ · swbctl ☐
+
+### OPS-005 · Proposals
+
+- **Behaviour:** A change Operator suggests is a card the server writes (title, target, diff, effects, a red warning when a project's data would go to a provider outside the user's network), with Operator's one-line note; the user approves or denies it. Kinds: `proposable` in the settings.
+- **Acceptance:**
+  - a change is checked as its API route checks it when proposed, and refused when it changes nothing;
+  - at most 2 wait per conversation; one expires after 24 hours; deleting its conversation cancels it;
+  - approving applies it under one lock through the API's own Engine method, unless the values changed since it was proposed (`stale`: nothing applied) or it expired; applying again answers 409; every answer leaves an audit row;
+  - at boot a waiting proposal whose change is already in place becomes `applied`;
+  - Operator is told how each ended at the start of its next turn; no tool answers one;
+  - a stop, restart or retry shows in that chat as done by Operator, approved by the user;
+  - `tighten_project_permissions` only ever tightens.
+- **API / events / tools:** API: `GET /operator/proposals`, `POST /operator/proposals/{id}/answer`; events: `op_proposal`.
+- **Desktop:** proposal cards on the Operator page; the badge on its entry (waiting proposals).
+- **Parity:** Desktop ◐ · Android ☐ · swbctl ☐
+
+### OPS-006 · Links and rendering
+
+- **Behaviour:** Operator's text renders with no external links: only `switchboard:` deep links (settings tabs, project sections, machines, chats, automations, and drafts into a chat's composer) are buttons; any other link is plain text, an image its alt text.
+- **Acceptance:** the server stores `assistant_text` with every link that isn't a deep link made plain text (its label, then the address in parentheses), images as their alt text, reference definitions literal and link tags removed, code untouched; the apps render the same way as a second net.
+- **API / events / tools:** events: `assistant_text`.
+- **Desktop:** the Operator page.
+- **Parity:** Desktop ◐ · Android ☐ · swbctl n/a
+
+### OPS-007 · Separate from the chats
+
+- **Behaviour:** Operator has its own tables, ids (`op_…`, `opp_…`) and stream; it is never a chat, an inbox item or a project event, and no agent can reach it.
+- **Acceptance:** nothing of it is in `GET /threads`, `GET /inbox`, `GET /stream` or a project's events; `/whoami` says `"operator": true`; its stream (`GET /operator/stream`) replays and goes live as `/stream` does, with its own ids.
+- **API / events / tools:** API: `GET /operator/stream`, `GET /whoami`.
+- **Desktop:** n/a (the server's).
+- **Parity:** server-side.
+
+<!-- source: internal/core/operator.go, internal/core/operatorloop.go, internal/core/operatortools.go, internal/core/operatorproposals.go, internal/store/operator.go, internal/api/operator.go -->
 
 <!-- source: Sh1d0w/switchboard:src (Main.qml, Sidebar.qml, ChatPane.qml, MessageDelegate.qml, TodoPanel.qml, Settings.qml, ProjectDialog.qml, ArtifactsBrowser.qml, SkillPicker.qml, SkillsEditor.qml, MemoryView.qml, MachinesPane.qml, Welcome.qml), internal/cli, internal/api/*.go, internal/core/tools.go; see each linked page for line-level sources -->
 
