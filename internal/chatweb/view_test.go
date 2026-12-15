@@ -485,6 +485,7 @@ func TestTypedCountNeverAPasswords(t *testing.T) {
 		"a password typed before the run":              {[]*fieldLabel{email(ms(5000)), email(ms(5100))}, "typed 5 characters into 'Email'"},
 		"the focus gone at the second look":            {[]*fieldLabel{email(ms(-1)), {None: true, PwAgo: ms(-1)}}, "typed into a field"},
 		"one look saw nothing":                         {[]*fieldLabel{email(ms(-1)), nil}, "typed into a field"},
+		"a fresh look on a page without a password":    {[]*fieldLabel{{Name: "Email", Fresh: true, PwAgo: ms(-1)}}, "typed into a field"},
 		"one field all along":                          {[]*fieldLabel{email(ms(-1)), email(ms(-1)), email(nil)}, "typed 7 characters into 'Email'"},
 	} {
 		var out []string

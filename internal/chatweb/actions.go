@@ -77,7 +77,8 @@ type fieldLabel struct {
 
 // passwordIn: the look says the run's keys may have gone to a password field: the focused
 // one is, one got input since the run began (elapsed ago; a page that moved the focus on
-// after it), or the page has one and nothing is known of its input before this look.
+// after it), or the page has one and nothing is known of its input before this look. (A
+// look that knows nothing of the input before it gives no count either way: labelled.)
 func (f *fieldLabel) passwordIn(elapsed time.Duration) bool {
 	if f == nil {
 		return false
@@ -170,7 +171,9 @@ func (g *actionLog) labelled(l *logLine, f *fieldLabel) {
 		l.label = f
 	}
 	l.pw = l.pw || f.passwordIn(g.now().Sub(l.started))
-	l.blind = l.blind || f == nil || f.Frame || f.None
+	// (a look whose listener was only just put on the page knows nothing of the keys before
+	// it: a password field in a frame, a shadow root or gone already may have had them)
+	l.blind = l.blind || f == nil || f.Frame || f.None || f.Fresh
 	l.looking = max(l.looking-1, 0)
 	l.ready = true
 	g.mu.Unlock()
