@@ -429,6 +429,31 @@ func (m *Manager) launcherStatus(ctx context.Context, t string) (launchState, er
 	return st, nil
 }
 
+// UsedAfter asks a running browser's launcher when the agent last used it (the manager's
+// own record moves at its tick only) and says whether that was after t: an idle stop
+// decided on an older record holds off (core's idle rule). A browser that doesn't run, or
+// doesn't answer, wasn't.
+func (m *Manager) UsedAfter(ctx context.Context, thread string, t time.Time) bool {
+	m.mu.Lock()
+	b := m.webs[thread]
+	running := b != nil && b.state == Running
+	m.mu.Unlock()
+	if !running {
+		return false
+	}
+	st, err := m.launcherStatus(ctx, thread)
+	if err != nil || st.State != "running" {
+		return false
+	}
+	m.mu.Lock()
+	used := b.used
+	if u := time.UnixMilli(st.LastUse); st.LastUse > 0 && u.After(used) && !u.After(time.Now()) {
+		b.used, used = u, u
+	}
+	m.mu.Unlock()
+	return used.After(t)
+}
+
 // lastState is what the launcher wrote last (why it stopped).
 func (m *Manager) lastState(t string) launchState {
 	var st launchState
