@@ -250,6 +250,7 @@ func (e *Engine) SetArchived(threadID string, archived bool) error {
 	}
 	if archived {
 		_ = e.st.DeleteNetGrants(t.ID) // the chat's network leave ends with it (netask.go)
+		e.pushChatPolicy(t)            // a machine's proxy reads its saved policy at every dial: the grants go there too
 	}
 	t.Archived, t.Disk, t.DoneBy = archived, "", ""
 	e.Emit(t.ProjectID, t.ID, "thread", t, false)

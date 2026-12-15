@@ -154,9 +154,35 @@ func (s *Store) NetDeniedRecent(projectID, host string, since int64) (bool, erro
 	return n > 0, nil
 }
 
+// ErrPendingNetworkQuestion: the chat already has a network request waiting for the user.
+var ErrPendingNetworkQuestion = errors.New("a network request is already waiting")
+
+// PutNetworkQuestion inserts a network request's inbox item unless the chat already has one
+// waiting, under one lock: two asks issued at once can't both pass the one-card-per-chat
+// check (netask.go).
+func (s *Store) PutNetworkQuestion(it *InboxItem) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pending, err := s.pendingNetworkQuestion(it.ThreadID)
+	if err != nil {
+		return err
+	}
+	if pending {
+		return ErrPendingNetworkQuestion
+	}
+	return s.putInbox(it)
+}
+
 // HasPendingNetworkQuestion tells whether a chat already has a network request waiting for
 // the user (one card per chat: a second ask is refused while one is open).
 func (s *Store) HasPendingNetworkQuestion(threadID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pendingNetworkQuestion(threadID)
+}
+
+// pendingNetworkQuestion is the check's core, for callers already holding the lock.
+func (s *Store) pendingNetworkQuestion(threadID string) (bool, error) {
 	rows, err := s.db.Query(`SELECT ask FROM inbox WHERE thread_id=? AND kind='question' AND answered=0`, threadID)
 	if err != nil {
 		return false, err

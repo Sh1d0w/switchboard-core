@@ -203,7 +203,8 @@ func TestNetAskNeedsARealBlock(t *testing.T) {
 }
 
 func TestNetAskHostValidation(t *testing.T) {
-	for _, host := range []string{"*.example.com", "@npm", "1.2.3.4", "::1", "example.com:443", "https://example.com", "exa mple.com", "-x.com", "x..com", "", "ex.com/path", "user@example.com"} {
+	for _, host := range []string{"*.example.com", "@npm", "1.2.3.4", "::1", "example.com:443", "https://example.com", "exa mple.com", "-x.com", "x..com", "", "ex.com/path", "user@example.com",
+		"2130706433", "127.1", "0177.0.0.1", "0x7f.0.0.1"} { // the last four: address forms a lax resolver might read as one
 		if _, _, err := parseAsk(json.RawMessage(`{"network":{"host":"` + host + `"}}`)); err == nil {
 			t.Errorf("host %q was accepted", host)
 		}
@@ -211,6 +212,9 @@ func TestNetAskHostValidation(t *testing.T) {
 	q, a, err := parseAsk(json.RawMessage(`{"network":{"host":"API.Example.com."}}`))
 	if err != nil || a.Network == nil || a.Network.Host != "api.example.com" || q != "" || a.Kind != "choice" || a.AllowOther {
 		t.Fatalf("a plain host: %q %+v %v", q, a, err)
+	}
+	if _, _, err := parseAsk(json.RawMessage(`{"network":{"host":"4.alibaba.com"}}`)); err != nil {
+		t.Errorf("a numeric label in a real host name: %v", err)
 	}
 	// not in a non-allowlist project
 	e, _, th := netAskFixture(t, "open")
@@ -227,6 +231,46 @@ func TestNetAskAlreadyAllowed(t *testing.T) {
 	e, _, th := netAskFixture(t, "restricted", "api.example.com")
 	if _, err := askNet(t, e, th, "api.example.com"); err == nil || !strings.Contains(err.Error(), "already") {
 		t.Fatalf("an ask for an allowed host: %v", err)
+	}
+}
+
+func TestNetAskBlockHostCanon(t *testing.T) { // the proxy records the host as the request sent it; an ask is lower-cased: one canonical form keeps the refusal askable
+	e, _, th := netAskFixture(t, "restricted")
+	e.egressBlocked(th.ID, "API.Example.COM", "API.Example.COM is not in this project's allowlist")
+	e.egressBlocked(th.ID, "dot.example.com.", "dot.example.com. is not in this project's allowlist")
+	if _, err := askNet(t, e, th, "api.example.com"); err != nil {
+		t.Fatalf("a refusal recorded with its case kept isn't askable: %v", err)
+	}
+	it := lastNetAsk(t, e)
+	if err := e.AnswerInboxAlways(it.ID, netAskDeny, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := askNet(t, e, th, "dot.example.com"); err != nil {
+		t.Fatalf("a refusal recorded with a trailing dot isn't askable: %v", err)
+	}
+}
+
+func TestNetAskAlreadyAllowedAtAnswer(t *testing.T) { // the host joined the allowlist while the card waited: nothing is granted, the chat is told why
+	e, p, th := netAskFixture(t, "restricted")
+	blockNet(t, e, th, "api.example.com")
+	if _, err := askNet(t, e, th, "api.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	it := lastNetAsk(t, e)
+	if _, err := e.st.AddProjectAllow(p.ID, "api.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AnswerInboxAlways(it.ID, netAskChat, false); err != nil {
+		t.Fatal(err)
+	}
+	if gs, _ := e.st.NetGrants(th.ID, time.Now().UnixMilli()); len(gs) != 0 {
+		t.Fatalf("an answer after the host was allowed granted anyway: %+v", gs)
+	}
+	if logs, _ := e.st.NetGrantLog(p.ID, 10); len(logs) != 0 {
+		t.Errorf("an unapplied answer was audited as a decision: %+v", logs)
+	}
+	if m := netAskMail(t, e, th); !strings.Contains(m, "could not be applied") {
+		t.Errorf("the chat wasn't told why nothing was granted: %q", m)
 	}
 }
 
@@ -342,6 +386,7 @@ func TestNetAskArchiveEndsGrants(t *testing.T) {
 		t.Errorf("archiving left the grant: %+v", gs)
 	}
 }
+
 // The whole flow through the real components: the chat's egress proxy refuses a host (and
 // the refusal becomes the record), the agent asks (the runner's own tool entry point), the
 // user's answer is applied, and the proxy now lets the host through — no longer a policy

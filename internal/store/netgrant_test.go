@@ -135,6 +135,28 @@ func TestHasPendingNetworkQuestion(t *testing.T) {
 	}
 }
 
+func TestPutNetworkQuestionOneCard(t *testing.T) { // the check and the insert share one lock: two asks at once can't both make a card
+	s := netGrantStore(t)
+	_, th := netGrantFixture(t, s)
+	net := func() *InboxItem {
+		return &InboxItem{ProjectID: th.ProjectID, ThreadID: th.ID, Kind: "question", Body: "net?",
+			Ask: []byte(`{"kind":"choice","allow_other":false,"network":{"host":"api.example.com"}}`)}
+	}
+	first := net()
+	if err := s.PutNetworkQuestion(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutNetworkQuestion(net()); err != ErrPendingNetworkQuestion {
+		t.Fatalf("a second network question went in while one waits: %v", err)
+	}
+	if _, err := s.AnswerInbox(first.ID, "Deny"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutNetworkQuestion(net()); err != nil {
+		t.Fatalf("after the answer, a new question is refused: %v", err)
+	}
+}
+
 func TestNetGrantCleanup(t *testing.T) {
 	s := netGrantStore(t)
 	p, th := netGrantFixture(t, s)

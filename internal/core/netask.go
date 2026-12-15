@@ -2,7 +2,9 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/netip"
 	"strings"
 	"time"
@@ -20,10 +22,10 @@ import (
 // agent's text.
 
 const (
-	netAskBlockWindow = 15 * time.Minute   // how recent a proxy block must be to be asked about
-	netAskCardTTL     = 30 * time.Minute   // how old a card may be when the user answers it
-	netGrantTTL       = 24 * time.Hour     // how long "Allow for this chat" lasts
-	netDenyCooldown   = 24 * time.Hour     // how long a denied host may not be asked about again
+	netAskBlockWindow = 15 * time.Minute                     // how recent a proxy block must be to be asked about
+	netAskCardTTL     = 30 * time.Minute                     // how old a card may be when the user answers it
+	netGrantTTL       = 24 * time.Hour                       // how long "Allow for this chat" lasts
+	netDenyCooldown   = 24 * time.Hour                       // how long a denied host may not be asked about again
 	netAllowlistWord  = "is not in this project's allowlist" // the proxy's refusal a block records
 )
 
@@ -44,6 +46,27 @@ func netAskHostOK(host string) bool {
 	if _, err := netip.ParseAddr(host); err == nil {
 		return false
 	}
+	// legacy address forms a lax resolver might read as one (2130706433, 127.1, 0x7f.0.0.1):
+	// not host names, and not askable (a grant is for one host)
+	numeric := true
+	for _, l := range strings.Split(host, ".") {
+		if strings.HasPrefix(l, "0x") || strings.HasPrefix(l, "0X") {
+			return false
+		}
+		digits := l != ""
+		for i := 0; i < len(l); i++ {
+			if l[i] < '0' || l[i] > '9' {
+				digits = false
+				break
+			}
+		}
+		if !digits {
+			numeric = false
+		}
+	}
+	if numeric {
+		return false
+	}
 	for _, l := range strings.Split(host, ".") {
 		if l == "" || len(l) > 63 {
 			return false
@@ -62,8 +85,16 @@ func netAskHostOK(host string) bool {
 	return true
 }
 
+// netHostCanon is the form a host is recorded and looked up under. The proxy sees the host
+// as the request sent it (a URL's host keeps its case), while an ask lower-cases it; one
+// canonical form keeps a refusal askable however its case arrived (a mismatch would only
+// ever lose an ask, never widen one).
+func netHostCanon(host string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+}
+
 // netBlockKey is one chat's record of its proxy refusing one host.
-func netBlockKey(threadID, host string) string { return threadID + "\x00" + host }
+func netBlockKey(threadID, host string) string { return threadID + "\x00" + netHostCanon(host) }
 
 // recordNetBlock keeps that a chat's proxy refused host within the ask window (a block a
 // network request can cite). Only allowlist refusals are recorded: a host refused for
@@ -107,10 +138,16 @@ func (e *Engine) networkAsk(t *store.Thread, host string) (string, error) {
 	if hostAllowed(host, p.Allow) {
 		return "", fmt.Errorf("%s is already in this project's allowlist; there's nothing to ask", host)
 	}
-	if pending, err := e.st.HasPendingNetworkQuestion(t.ID); err == nil && pending {
+	// (a store that can't be read is a store not asked through: the pending and cooldown
+	// checks fail closed, and the insert itself re-checks pending under one lock)
+	if pending, err := e.st.HasPendingNetworkQuestion(t.ID); err != nil {
+		return "", err
+	} else if pending {
 		return "", fmt.Errorf("this chat already has a network request waiting for the user; wait for its answer before asking again")
 	}
-	if denied, err := e.st.NetDeniedRecent(t.ProjectID, host, time.Now().Add(-netDenyCooldown).UnixMilli()); err == nil && denied {
+	if denied, err := e.st.NetDeniedRecent(t.ProjectID, host, time.Now().Add(-netDenyCooldown).UnixMilli()); err != nil {
+		return "", err
+	} else if denied {
 		return "", fmt.Errorf("the user denied %s within the last 24 hours; don't ask about it again — find another way, or tell the user what you needed it for", host)
 	}
 	if _, ok := e.takeNetBlock(t.ID, host); !ok {
@@ -124,7 +161,10 @@ func (e *Engine) networkAsk(t *store.Thread, host string) (string, error) {
 	q := host + " " + netAllowlistWord + ", and this chat asked for access to it."
 	askJSON, _ := json.Marshal(ask)
 	it := &store.InboxItem{ProjectID: t.ProjectID, ThreadID: t.ID, Kind: "question", Body: q, Ask: askJSON}
-	if err := e.st.PutInbox(it); err != nil {
+	if err := e.st.PutNetworkQuestion(it); err != nil { // (the pre-check above spent the block record; this is the race it can't close)
+		if errors.Is(err, store.ErrPendingNetworkQuestion) {
+			return "", fmt.Errorf("this chat already has a network request waiting for the user; wait for its answer before asking again")
+		}
 		return "", err
 	}
 	e.Emit(t.ProjectID, t.ID, "question", map[string]any{"id": it.ID, "text": it.Body, "ask": ask}, false)
@@ -183,7 +223,12 @@ func (e *Engine) resolveNetworkAsk(it *store.InboxItem, answer string) error {
 	default:
 		return fmt.Errorf("unknown answer to a network request") // (the card offers only its three labels, and only they are recorded)
 	}
-	_ = e.st.LogNetGrant(it.ProjectID, it.ThreadID, it.ID, host, scope)
+	// the audit row goes with the decision; for a deny it is also the cooldown's record, so a
+	// failure here is loud (the decision still stands: the chat is told, and a retry's new
+	// refusal would be askable again)
+	if err := e.st.LogNetGrant(it.ProjectID, it.ThreadID, it.ID, host, scope); err != nil {
+		log.Printf("netask: recording the %s decision on %s (%s) failed: %v", scope, it.ID, host, err)
+	}
 	e.Emit(it.ProjectID, it.ThreadID, "answer", map[string]string{"id": it.ID, "question": it.Body, "text": answer}, false)
 	_ = e.SetArchived(it.ThreadID, false)
 	if err := e.st.PutMail(&store.Mail{ThreadID: it.ThreadID, FromThread: "user", Kind: "answer",
