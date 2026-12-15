@@ -135,7 +135,10 @@ before it is.
   it never to follow them. Even if it did, it can change nothing without your answer.
 - **Secrets are masked** before anything reaches its model or its conversation: every project's
   secrets, every credential the server holds, and anything that looks like a key or token, even
-  one you paste into a message.
+  one you paste into a message. A conversation is masked again each time it is sent, so a secret
+  you save later is masked in what Operator had already read. What a model thought (its
+  reasoning) is masked too, and goes back only to the model that wrote it: after you choose
+  another model, the conversation carries on from its words and results alone.
 - **It is separate from your chats.** Operator's conversations have their own records and stream.
   No agent can reach it, read it or message it, and nothing of it appears in your chats, Needs
   you or a project's events. Its feed notes are the one thing it leaves in a project.

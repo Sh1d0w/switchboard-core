@@ -185,7 +185,7 @@ var opKinds = map[string]*opKind{
 		effects: func(_ *Engine, _ opNow, after map[string]string) []string {
 			return []string{"Running chats get or lose it when their container next starts"}
 		}},
-	"set_project_machines": {target: "project", verb: "Change", help: "value: the machine labels chats need (a list; empty: any machine)",
+	"set_project_machines": {target: "project", verb: "Change", help: "value: the labels a chat's machine must ALL carry (a list; a chat starts only on a machine that has every one of them, so to let chats run on either of two machines give one label both carry, never one label of each; empty: any machine)",
 		fields: []opField{{name: "machines", label: "Machines", show: opShowOr("any machine")}},
 		read:   opReadProject,
 		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
@@ -194,11 +194,7 @@ var opKinds = map[string]*opKind{
 		},
 		check: opCheckProject, apply: opApplyProject,
 		effects: func(e *Engine, _ opNow, after map[string]string) []string {
-			out := []string{"Chats start only on machines with all of these labels", "Nothing running is restarted"}
-			if after["machines"] != "" && len(opMachinesWith(e, opSplit(after["machines"]))) == 0 {
-				out[0] = "No machine has all of these labels now: chats can't start until one does"
-			}
-			return out
+			return []string{opMachinesEffect(e, opSplit(after["machines"])), "Nothing running is restarted"}
 		}},
 	"tighten_project_permissions": {target: "project", verb: "Tighten", help: "value: {\"permission\": \"ask\", \"network\": \"restricted\"|\"none\", \"allow\": [domains]}, any of them; only stricter than now",
 		fields: []opField{{name: "permission", label: "Permission mode"}, {name: "network", label: "Network"}, {name: "allow", label: "Allowed domains", show: opShowOr("none")}},
@@ -322,6 +318,9 @@ var opKinds = map[string]*opKind{
 		fields: []opField{{name: "status", label: "State"}},
 		read:   opReadChat,
 		value: func(_ *Engine, now opNow, _ string) (map[string]string, error) {
+			if now.values["archived"] == "yes" { // (a retry would take it out of the archive, which the card doesn't say)
+				return nil, errors.New("it is archived")
+			}
 			if now.values["status"] != "error" {
 				return nil, fmt.Errorf("its start didn't fail (it is %s)", now.values["status"])
 			}
@@ -645,18 +644,39 @@ func opMachineWith(e *Engine, id string, after map[string]string) (*store.Machin
 	return m, nil
 }
 
-// opMachinesWith are the machines with all of these labels.
-func opMachinesWith(e *Engine, labels []string) []string {
+// opMachinesEffect says where a project's chats can start once its machine labels are these:
+// the machines that carry all of them (placement's rule: every label, and a machine that isn't
+// draining), by name, with which are offline now; or that none does.
+func opMachinesEffect(e *Engine, labels []string) string {
+	if len(labels) == 0 {
+		return "Chats can start on any machine"
+	}
 	ms, _ := e.st.Machines()
-	var out []string
+	var names []string
+	offline := 0
 	for _, m := range ms {
-		ok := true
-		for _, l := range labels {
-			ok = ok && slices.Contains(m.Labels, l)
+		if m.State != "active" || !hasLabels(m.Labels, labels) {
+			continue
 		}
-		if ok {
-			out = append(out, m.Name)
+		name := clip(oneLine(stripHidden(m.Name), 160), 40)
+		if !e.machineOnline(m.ID) {
+			offline++
+			name += " (offline)"
 		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return "No machine has all of these labels now: chats can't start until one does"
+	}
+	slices.Sort(names)
+	more := ""
+	if len(names) > 6 {
+		more = fmt.Sprintf(" and %d more", len(names)-6)
+		names = names[:6]
+	}
+	out := "Chats can start only on a machine with all of these labels: " + strings.Join(names, ", ") + more
+	if offline == len(names) && more == "" {
+		out += ". None of them is online now: chats wait until one is"
 	}
 	return out
 }
@@ -687,8 +707,10 @@ func opShowModel(empty string) func(*Engine, string) string {
 		if v == "" {
 			return empty
 		}
-		if m, err := e.st.Model(v); err == nil && m.Caps.Label != "" {
-			return m.Caps.Label + " (" + v + ")"
+		// (its display name, else its name at its provider, then its id: the same on both sides
+		// of a card, whether or not the vendor gave the model a name)
+		if m, err := e.st.Model(v); err == nil {
+			return cmp.Or(m.Caps.Label, m.Name) + " (" + v + ")"
 		}
 		return v
 	}
@@ -905,6 +927,11 @@ func (e *Engine) AnswerOperatorProposal(ctx context.Context, id, answer string) 
 	if answer != "approve" && answer != "deny" {
 		return nil, errors.New("answer is approve or deny")
 	}
+	// The answer is the user's, given: an app that goes away while it is applied (the request's
+	// context ends) must not stop the change half-way, or fail a card whose change was checked.
+	// Only a project's kinds read the context (PatchProject's checks); they get one that carries
+	// the request's values and never its end.
+	ctx = context.WithoutCancel(ctx)
 	e.op.applyMu.Lock()
 	defer e.op.applyMu.Unlock()
 	p, err := e.st.OpProposal(id)
@@ -943,6 +970,11 @@ func (e *Engine) opApply(ctx context.Context, p *store.OpProposal) (state, errTe
 		if now.values[f] != v {
 			return store.OpStale, ""
 		}
+	}
+	// (a restart or a retry wakes the chat, which takes it out of the archive: an archived chat
+	// is never what such a card was written for, whatever it was proposed against)
+	if k.target == "chat" && p.Kind != "stop_chat" && now.values["archived"] == "yes" {
+		return store.OpStale, ""
 	}
 	if err := k.check(ctx, e, p.Target.ID, plan.After); err != nil {
 		return store.OpFailed, err.Error()

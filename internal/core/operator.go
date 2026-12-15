@@ -39,10 +39,11 @@ const (
 
 // Its limits. The times are vars: tests shorten them.
 var (
-	opIdleWait    = 120 * time.Second // a model stream silent this long is given up
-	opTurnLimit   = 10 * time.Minute  // a turn's longest
-	opProposalTTL = 24 * time.Hour    // a proposal not answered by then expires
-	opDeleteWait  = 30 * time.Second  // how long a delete waits for a turn to end
+	opIdleWait    = 120 * time.Second   // a model stream silent this long is given up
+	opTurnLimit   = 10 * time.Minute    // a turn's longest
+	opProposalTTL = 24 * time.Hour      // a proposal not answered by then expires
+	opDeleteWait  = 30 * time.Second    // how long a delete waits for a turn to end
+	opEventKeep   = 30 * 24 * time.Hour // how long an event of no conversation stays in the stream
 )
 
 const (
@@ -334,7 +335,7 @@ func (e *Engine) DeleteOperatorConversation(id string) error {
 		return err
 	}
 	e.opEnd(id)
-	if _, err := e.st.DeleteOpConversations([]string{id}); err != nil {
+	if err := e.opDeleteConversations([]string{id}); err != nil {
 		return err
 	}
 	e.opEnd(id) // (a message sent between the two started a turn for what is gone now)
@@ -356,12 +357,29 @@ func (e *Engine) DeleteOperatorConversations() error {
 		}
 	}
 	endAll()
-	if _, err := e.st.DeleteOpConversations(nil); err != nil {
+	if err := e.opDeleteConversations(nil); err != nil {
 		return err
 	}
 	endAll() // (turns that messages sent meanwhile started, for what is gone now)
 	e.opEmit("", "", "op_conversation_deleted", map[string]string{"id": "*"}, false)
 	return nil
+}
+
+// opDeleteConversations deletes conversations' records (ids; nil: every one) once no approval
+// is being applied: a proposal the user approved is settled first (applyMu), so its card is
+// never audited as cancelled, and its answer never a 404, while its change is being made. (The
+// turns were ended before: opEnd may wait, and isn't under the lock.)
+//
+// A project's delete doesn't take the lock (it holds its chats' locks, which an approval that
+// stops or restarts a chat takes under applyMu: the other order). It needs none: the proposals
+// it removes or cancels are those of the project's own conversations, which change that
+// project, its automations and its chats only, and those of server conversations that target
+// it; either way what an approval under way changed is deleted with the project.
+func (e *Engine) opDeleteConversations(ids []string) error {
+	e.op.applyMu.Lock()
+	defer e.op.applyMu.Unlock()
+	_, err := e.st.DeleteOpConversations(ids)
+	return err
 }
 
 // opProjectDeleting ends the turns of a project's conversations before the project goes (its
@@ -606,6 +624,19 @@ func (e *Engine) opEmit(conv, scope, typ string, payload any, ephemeral bool, re
 	}
 	e.op.hub.Publish(ev)
 	return ev
+}
+
+// opPruneEvents drops the stream's old events of no conversation (settings changes, deletions).
+// A conversation's events go with it, and a project's with the project; these belong to
+// nothing that is ever deleted, so they go by age (opEventKeep): long after any app that was
+// open has replayed them, and an app that starts reads GET /operator, not the replay. The
+// newest id stays whatever its age, so the stream's sequence never starts again.
+func (e *Engine) opPruneEvents() {
+	if n, err := e.st.PruneOpEvents(e.now().Add(-opEventKeep).UnixMilli()); err != nil {
+		log.Printf("operator: pruning its stream: %v", err)
+	} else if n > 0 {
+		log.Printf("operator: %d old events of no conversation left its stream", n)
+	}
 }
 
 // LastOperatorEvent is the newest id of Operator's stream (GET /operator's last_event).

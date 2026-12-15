@@ -142,11 +142,11 @@ func opTools() []opTool {
 			params: map[string]any{"model": str("The model's id")}, required: []string{"model"}, run: opTestModel},
 		{name: "list_projects", title: "Projects", desc: "The projects, with their default models and how many chats run. In a project conversation, this one only.",
 			run: opListProjects},
-		{name: "project_settings", title: "Project settings", desc: "A project's settings: models, advisor, effort, network and allow list, permission mode, machine labels, Docker and Android for agents, repositories, and its variables' names (never their values).",
+		{name: "project_settings", title: "Project settings", desc: "A project's settings: models, advisor, effort, network and allow list, permission mode, machine labels (its chats start only on a machine that carries ALL of them; none: any machine), Docker and Android for agents, repositories, and its variables' names (never their values).",
 			params: map[string]any{"project": opProjectArg}, run: opProjectSettings},
 		{name: "project_memory", title: "Project memory", scope: opProjectScope, desc: "The project's memory: its files (no file given), or one file, a page at a time.",
 			params: map[string]any{"file": str("A file from the list"), "page": opInt("The page, from 1")}, run: opProjectMemory},
-		{name: "list_machines", title: "Machines", desc: "The machines chats run on: online or not, draining, capacity, chats running, labels, CPUs, memory, free disk, whether one is out of date.",
+		{name: "list_machines", title: "Machines", desc: "The machines chats run on: online or not, draining, capacity, chats running, labels, CPUs, memory, free disk, whether one is out of date. A project with machine labels starts its chats only on a machine that carries ALL of its labels: to let it use either of two machines, both need one label in common, and the project that label alone.",
 			run: opListMachines},
 		{name: "machine_usage", title: "Machine usage", desc: "A machine's CPU, memory, disks and Docker right now.",
 			params: map[string]any{"machine": str("The machine's id")}, required: []string{"machine"}, run: opMachineUsage},
@@ -432,9 +432,15 @@ func (e *Engine) opHealthAgents(scope string) opArea {
 	}
 	var running, failed, stuck int
 	slow := time.Now().Add(-10 * time.Minute).UnixMilli()
+	mail, _ := e.st.PendingMailCounts()
+	var waiting []string // chats with messages they can't take: no machine to run them on
+	fits := map[string]bool{}
 	for _, t := range ts {
 		if t.Archived {
 			continue
+		}
+		if mail[t.ID] > 0 && t.Status != "running" && t.Status != "starting" && t.Status != "error" && e.opWaitsForMachine(&t, fits) {
+			waiting = append(waiting, clip(oneLine(stripHidden(cmp.Or(t.Title, t.ID)), 240), 60))
 		}
 		switch t.Status {
 		case "running":
@@ -457,7 +463,38 @@ func (e *Engine) opHealthAgents(scope string) opArea {
 			a.Text += fmt.Sprintf("; %d starting for over 10 minutes", stuck)
 		}
 	}
+	if n := len(waiting); n > 0 { // (a message sent, and nothing running it: "0 running" alone would read as fine)
+		a.Level = "warn"
+		verb, more := "waits", ""
+		if n > 1 {
+			verb = "wait"
+		}
+		if n > 3 {
+			more, waiting = fmt.Sprintf(" and %d more", n-3), waiting[:3]
+		}
+		a.Text += fmt.Sprintf("; %d %s for a machine, with messages not delivered: %s%s", n, verb, strings.Join(waiting, ", "), more)
+	}
 	return a
+}
+
+// opWaitsForMachine: the chat can't run now for want of a machine: the one it lives on is
+// offline, or, for a chat not placed yet, no online machine carries all of its project's labels
+// (placement's rule). fits keeps a project's answer for the chats after it.
+func (e *Engine) opWaitsForMachine(t *store.Thread, fits map[string]bool) bool {
+	if t.MachineID != "" {
+		return !e.machineOnline(t.MachineID)
+	}
+	if ok, known := fits[t.ProjectID]; known {
+		return !ok
+	}
+	p, err := e.st.Project(t.ProjectID)
+	ms, err2 := e.st.Machines()
+	ok := err != nil || err2 != nil || len(ms) == 0 // (unknown, or no machines at all: this computer runs them)
+	for _, m := range ms {
+		ok = ok || m.State == "active" && hasLabels(m.Labels, p.MachineLabels) && e.machineOnline(m.ID)
+	}
+	fits[t.ProjectID] = ok
+	return !ok
 }
 
 func (e *Engine) opHealthAutomations(scope string) opArea {

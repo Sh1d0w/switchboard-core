@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -252,4 +254,82 @@ func streamUntilReady(t *testing.T, h http.Handler, path string) string {
 	}
 	t.Fatalf("%s: no ready", path)
 	return ""
+}
+
+// Every one of Operator's write routes refuses a request a web page sent (a foreign Origin, or
+// a cross-site fetch without one), and nothing is changed; the app's own requests go through.
+func TestOperatorWritesRefuseWebPages(t *testing.T) {
+	e, st, h := newStreamTestAPI(t)
+	conv, err := e.CreateOperatorConversation("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &store.OpProposal{ConversationID: conv.ID, Kind: "set_advisor_model", Title: "Change Server · Server's advisor",
+		Target: store.OpTarget{Type: "server", ID: "server", Name: "Server"}, Changes: []store.OpChange{}, Effects: []string{},
+		Note: "why", Plan: json.RawMessage(`{"before":{"advisor_model":""},"after":{"advisor_model":"none/such"}}`), Expires: time.Now().Add(time.Hour).UnixMilli()}
+	if err := st.AddOpProposal(p, 2); err != nil {
+		t.Fatal(err)
+	}
+	routes := []struct{ method, path, body string }{
+		{"PUT", "/api/v1/operator/settings", `{"enabled": false, "daily_cap": 7}`},
+		{"POST", "/api/v1/operator/conversations", `{"scope": ""}`},
+		{"POST", "/api/v1/operator/conversations/" + conv.ID + "/messages", `{"text": "hello"}`},
+		{"POST", "/api/v1/operator/conversations/" + conv.ID + "/stop", ``},
+		{"POST", "/api/v1/operator/proposals/" + p.ID + "/answer", `{"answer": "deny"}`},
+		{"DELETE", "/api/v1/operator/conversations/" + conv.ID, ``},
+		{"DELETE", "/api/v1/operator/conversations", ``},
+	}
+	// (the routes this test knows are the ones the API has: a new write route must be added here)
+	src, err := os.ReadFile("operator.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(regexp.MustCompile(`h\("(?:POST|PUT|PATCH|DELETE) `).FindAll(src, -1)); n != len(routes) {
+		t.Fatalf("operator.go has %d write routes, this test covers %d", n, len(routes))
+	}
+	send := func(method, path, body string, headers map[string]string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, r := range routes {
+		for _, headers := range []map[string]string{
+			{"Origin": "https://evil.example"},
+			{"Sec-Fetch-Site": "cross-site"},
+			{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+			{"Origin": "null"},
+		} {
+			if code := send(r.method, r.path, r.body, headers); code != 403 {
+				t.Errorf("%s %s with %v: %d, want 403", r.method, r.path, headers, code)
+			}
+		}
+	}
+	// nothing was changed
+	if s := e.OperatorSettings(); !s.Enabled || s.DailyCap == 7 {
+		t.Errorf("settings changed: %+v", s)
+	}
+	if cs, _ := e.OperatorConversations(); len(cs) != 1 || cs[0].ID != conv.ID || cs[0].Title != "" {
+		t.Errorf("conversations changed: %+v", cs)
+	}
+	if got, err := st.OpProposal(p.ID); err != nil || got.State != store.OpWaiting {
+		t.Errorf("the proposal changed: %v %+v", err, got)
+	}
+	if evs, _ := st.OpEvents(conv.ID, store.EventsQuery{}); len(evs) != 1 {
+		t.Errorf("events were made: %+v", evs)
+	}
+	// reads aren't writes: a page can't change anything with them, and they aren't refused here
+	if code := send("GET", "/api/v1/operator", "", map[string]string{"Sec-Fetch-Site": "cross-site"}); code != 200 {
+		t.Errorf("a read: %d", code)
+	}
+	// the app's own requests (no Origin; or the server's own) go through
+	if code := send("POST", "/api/v1/operator/proposals/"+p.ID+"/answer", `{"answer": "deny"}`, nil); code != 200 {
+		t.Errorf("the app's answer: %d", code)
+	}
+	if code := send("DELETE", "/api/v1/operator/conversations/"+conv.ID, "", map[string]string{"Origin": "https://box.example.ts.net", "Sec-Fetch-Site": "same-origin"}); code != 200 {
+		t.Errorf("the server's own origin: %d", code)
+	}
 }

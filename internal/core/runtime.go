@@ -1422,6 +1422,7 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 			e.watchPulls()
 		}
 		if n%240 == 0 { // every hour: images no project needs any more, caches grown too big
+			e.opPruneEvents() // (and Operator's old events of no conversation: operator.go)
 			e.sweepImages()
 			e.goBG(e.sweepCaches)
 		}

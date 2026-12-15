@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -315,21 +316,16 @@ func (e *Engine) opShowAnswer(c *store.OpConversation, id string, msg llm.Messag
 }
 
 // answered stores the model's message, to be sent back to it (an empty one isn't: some
-// endpoints refuse an assistant message without content). Its text and its calls' arguments are
-// kept masked and scrubbed, as everything else of the conversation is: what is stored is sent
-// again at every step, to another provider once the user chooses another model.
+// endpoints refuse an assistant message without content). All of it is kept masked and scrubbed
+// (opCleanMessage: its text, its calls' arguments, its reasoning and the vendor's record of
+// it), as everything else of the conversation is: what is stored is sent again at every step.
+// It is kept with the model that wrote it: its reasoning and signatures go back to that model
+// only (opDecode).
 func (t *opTurnState) answered(msg llm.Message) error {
 	if msg.Text == "" && len(msg.Calls) == 0 && len(msg.Reasoning) == 0 {
 		return nil
 	}
-	msg.Text = t.clean(msg.Text)
-	msg.Calls = slices.Clone(msg.Calls)
-	for i := range msg.Calls {
-		if args := t.clean(msg.Calls[i].Args); json.Valid([]byte(args)) {
-			msg.Calls[i].Args = args
-		}
-	}
-	b, err := json.Marshal(msg)
+	b, err := json.Marshal(opStored{Message: opCleanMessage(msg, t.clean), Model: t.m.ID})
 	if err != nil {
 		return err
 	}
@@ -455,7 +451,15 @@ func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 		if err != nil {
 			return nil, err
 		}
-		msgs, ids := opPaired(opDecode(rows))
+		// (masked again as they're read: a secret saved since a result was stored is in the
+		// stored text still, and goes no further than here)
+		mask := t.e.ServerMask(opMaskScope(t.c.Scope))
+		c.Summary = mask(c.Summary)
+		msgs, ids := opDecode(rows, t.m.ID)
+		for i := range msgs {
+			msgs[i] = opCleanMessage(msgs[i], mask)
+		}
+		msgs, ids = opPaired(msgs, ids)
 		opStubResults(msgs, opKeepResults)
 		if estimateTokens(msgs)+estimateTokensText(c.Summary) > budget {
 			opStubResults(msgs, 1) // (near the limit: every older result goes first)
@@ -515,19 +519,137 @@ func opPaired(msgs []llm.Message, ids []int64) ([]llm.Message, []int64) {
 // quarter of a small context.
 func opReserve(limit int) int64 { return int64(min(opMaxOutput, limit/4)) }
 
-// opDecode is the stored messages as the model client takes them, with their ids.
-func opDecode(rows []store.OpMessage) ([]llm.Message, []int64) {
+// opStored is a message as op_messages keeps it: the model client's, and for an assistant's
+// the model (its id) that wrote it.
+type opStored struct {
+	llm.Message
+	Model string `json:"op_model,omitempty"`
+}
+
+// opDecode is the stored messages as the model client takes them for model (its id), with
+// their ids. What another model wrote keeps its text and its calls and loses its reasoning and
+// its calls' signatures: those are one model's own (signed for it, or its vendor's state), the
+// model client sends them back by provider kind alone, and another model of that kind would
+// refuse them or be handed what it never thought. (A turn runs on one model, so a tool loop
+// under way always has its own.)
+func opDecode(rows []store.OpMessage, model string) ([]llm.Message, []int64) {
 	msgs := make([]llm.Message, 0, len(rows))
 	ids := make([]int64, 0, len(rows))
 	for _, r := range rows {
-		var m llm.Message
+		var m opStored
 		if json.Unmarshal(r.Body, &m) != nil {
 			continue
 		}
-		msgs = append(msgs, m)
+		if m.Role == llm.RoleAssistant && m.Model != model {
+			m.Reasoning = nil
+			for i := range m.Calls {
+				m.Calls[i].Signature = ""
+			}
+		}
+		msgs = append(msgs, m.Message)
 		ids = append(ids, r.ID)
 	}
 	return msgs, ids
+}
+
+// opCleanMessage is a message with clean applied to all of it that can be read: its text, its
+// calls' arguments and its reasoning, the vendor's record of it included (an Anthropic turn is
+// rebuilt from that record, text and calls too, so cleaning the text alone would clean nothing).
+// Reasoning whose signed part clean would change is dropped whole: a signed thought can't be
+// rewritten, and the message goes back as its text and calls then. It is used with the mask and
+// the scrubber when a message is stored, and with the mask as it is now when one is read.
+func opCleanMessage(m llm.Message, clean func(string) string) llm.Message {
+	m.Text = clean(m.Text)
+	if len(m.Calls) > 0 {
+		m.Calls = slices.Clone(m.Calls)
+		for i := range m.Calls {
+			m.Calls[i].Args = opCleanArgs(m.Calls[i].Args, clean)
+		}
+	}
+	if len(m.Reasoning) > 0 {
+		kept := make([]llm.Reasoning, 0, len(m.Reasoning))
+		for _, rs := range m.Reasoning {
+			text := clean(rs.Text)
+			details, ok := opCleanDetails(rs.Details, clean)
+			if !ok || (text != rs.Text && opSigned(rs.Details)) {
+				continue
+			}
+			rs.Text, rs.Details = text, details
+			kept = append(kept, rs)
+		}
+		m.Reasoning = kept
+	}
+	return m
+}
+
+// opCleanArgs cleans a call's arguments: each string of the JSON they are, or the text when
+// they aren't JSON (a malformed call's).
+func opCleanArgs(args string, clean func(string) string) string {
+	if json.Valid([]byte(args)) {
+		return string(MapJSONStrings(json.RawMessage(args), clean))
+	}
+	return clean(args)
+}
+
+// opOpaque: the keys of a vendor's reasoning record whose values aren't text anyone but the
+// vendor reads (a signature, redacted or encrypted thinking, ids and type names). They are left
+// as they are, and go back only to the model that wrote them (opDecode).
+var opOpaque = map[string]bool{"signature": true, "data": true, "id": true, "type": true, "format": true, "index": true}
+
+// opSigned: the record holds a signature (so its thinking can't be changed).
+func opSigned(raw json.RawMessage) bool { return bytes.Contains(raw, []byte(`"signature"`)) }
+
+// opCleanDetails cleans a vendor's reasoning record (Anthropic's content blocks, OpenRouter's
+// reasoning_details): every readable string in it. ok is false when a string of a signed block
+// would change (or the record can't be read): it can't go back then.
+func opCleanDetails(raw json.RawMessage, clean func(string) string) (out json.RawMessage, ok bool) {
+	if len(raw) == 0 {
+		return raw, true
+	}
+	var v any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&v) != nil {
+		return nil, false
+	}
+	changed, broken := false, false
+	var walk func(x any, signed bool) any
+	walk = func(x any, signed bool) any {
+		switch t := x.(type) {
+		case string:
+			c := clean(t)
+			if c != t {
+				changed, broken = true, broken || signed
+			}
+			return c
+		case map[string]any:
+			if sig, _ := t["signature"].(string); sig != "" {
+				signed = true
+			}
+			for k, vv := range t {
+				if !opOpaque[k] {
+					t[k] = walk(vv, signed)
+				}
+			}
+		case []any:
+			for i, vv := range t {
+				t[i] = walk(vv, signed)
+			}
+		}
+		return x
+	}
+	v = walk(v, false)
+	switch {
+	case broken:
+		return nil, false
+	case !changed:
+		return raw, true
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, false
+	}
+	return b, true
 }
 
 // opStubResults makes every tool result but the newest keep a one-line stub.
@@ -700,7 +822,10 @@ var (
 // text). The apps render Operator's text without external links too: this is the server's net
 // under theirs.
 func opPlainLinks(s string, ok func(target string) bool) string {
-	deep := func(target string) bool { return opDeepLink(target) && (ok == nil || ok(target)) }
+	deep := func(target string) bool {
+		chat, form := opDeepLink(target)
+		return form && (chat == "" || ok == nil || ok(chat))
+	}
 	var b strings.Builder
 	last := 0
 	for _, m := range opCode.FindAllStringIndex(s, -1) {
@@ -760,25 +885,38 @@ func opPartLinks(s string, deep func(string) bool) string {
 	return b.String()
 }
 
-// opLinkOK says which deep links a conversation's answers may show: a chat's
-// (switchboard:chat/…, and switchboard:draft/…, which puts Operator's text in that chat's
-// composer) only for a chat the conversation may read. So a project conversation can't hand
-// what it read to another project's agent, even as a draft the user would have to send.
-func (e *Engine) opLinkOK(c *store.OpConversation) func(string) bool {
-	return func(target string) bool {
-		kind, rest, _ := strings.Cut(target[len("switchboard:"):], "/")
-		if kind = strings.ToLower(kind); kind != "chat" && kind != "draft" {
-			return true
-		}
-		if i := strings.IndexAny(rest, "/?#"); i >= 0 {
-			rest = rest[:i]
-		}
-		t, err := e.st.Thread(rest)
+// opLinkOK says which chats a conversation's answers may link to (switchboard:chat/…, and
+// switchboard:draft/…, which puts Operator's text in that chat's composer): only a chat the
+// conversation may read. So a project conversation can't hand what it read to another project's
+// agent, even as a draft the user would have to send. It is asked with the chat's id exactly as
+// the link names it (opDeepLink reads it out of the one form that has it).
+func (e *Engine) opLinkOK(c *store.OpConversation) func(chat string) bool {
+	return func(chat string) bool {
+		t, err := e.st.Thread(chat)
 		return err == nil && (c.Scope == "" || t.ProjectID == c.Scope)
 	}
 }
 
-// opDeepLink: a switchboard: link, which the apps open inside themselves.
-func opDeepLink(target string) bool {
-	return strings.HasPrefix(strings.ToLower(target), "switchboard:")
+// The deep links Operator may write (docs/site/reference/operator.md, "Rendering rules"): these
+// forms and no other, each matched whole, as written (lower case, no authority, nothing
+// percent-encoded in the path, no "..", no fragment; a query only on a draft, and only its
+// text). The apps read the same forms (the desktop's Markdown::deepLink).
+var opLinkPlain = lazyRegexp(`^switchboard:(?:settings/(?:models|connections|operator|web-search|chat|notifications|server|machines|resources|backups|usage|export)` +
+	`|project/pj_[A-Za-z0-9_-]{1,64}/(?:general|image|environment|models|permissions|network|machines|automations|resources|danger)` +
+	`|(?:machine|automation)/[A-Za-z0-9][A-Za-z0-9_.:-]{0,63})$`)
+
+var opLinkChat = lazyRegexp(`^switchboard:(?:chat/(t[0-9a-z]{4,40})|draft/(t[0-9a-z]{4,40})\?text=(?:[A-Za-z0-9._~!*,;:@/$+=-]|%[0-9A-Fa-f]{2})+)$`)
+
+// opDeepLink reads a link's target: form says it is one of the contract's deep links, which the
+// apps open inside themselves, and chat is the chat it opens ("" for a form that names none).
+// Anything else (switchboard://draft/…, switchboard:/draft/…, a path with "..", an encoded
+// one, another query) is no deep link: it shows as plain text.
+func opDeepLink(target string) (chat string, form bool) {
+	if opLinkPlain.MatchString(target) {
+		return "", true
+	}
+	if m := opLinkChat.FindStringSubmatch(target); m != nil {
+		return m[1] + m[2], true
+	}
+	return "", false
 }

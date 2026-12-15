@@ -312,6 +312,19 @@ func (s *Store) OpStreamEvents(since int64, limit int) ([]Event, error) {
 	return s.opEvents(`SELECT id,scope,conversation_id,type,payload,ts FROM op_events WHERE id>? ORDER BY id LIMIT ?`, since, limit)
 }
 
+// PruneOpEvents deletes the events of no conversation (settings, deletions) stored before
+// the time before (Unix ms), and says how many went. The newest event of the stream is kept
+// whatever it is: the table's sequence, and GET /operator's last_event, never go back.
+func (s *Store) PruneOpEvents(before int64) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`DELETE FROM op_events WHERE conversation_id='' AND ts<? AND id<(SELECT MAX(id) FROM op_events)`, before)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // LastOpEventID is the newest id of Operator's stream (0: none yet).
 func (s *Store) LastOpEventID() (int64, error) {
 	var id sql.NullInt64

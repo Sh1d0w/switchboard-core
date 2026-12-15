@@ -95,6 +95,9 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 - There is no approve-all and no "always". A conversation has at most 2 waiting proposals.
 - A project conversation proposes changes to its project only (its settings, automations and chats). The kinds whose target every project shares (a model, a machine, the server) come from a server conversation.
 - A value is stored and shown as it is applied: a fraction where the setting takes whole numbers, a credential (or what looks like one) and invisible characters are refused when proposed.
+- A model shows as its display name (else its name at its provider) and its id, `Claude Opus 5.5 (pv_…/claude-opus-5-5)`, the same in `before` and `after`.
+- A `set_project_machines` card's first effect names where chats can start after the change: the machines that carry **all** of the labels (`Chats can start only on a machine with all of these labels: atlas, pier (offline)`), or that none does. Labels are all-of: a project that should run on either of two machines needs one label both carry.
+- An approval is applied whole once it is given: it doesn't stop when the app that sent it goes away, and a conversation deleted meanwhile is deleted after the change is made (the card's answer is `applied`, as the audit says, never a `404`).
 - If the server stops while an approved change is being made, the next start settles that proposal alone: `applied` when the change is in place, `waiting` again when it isn't, `failed` for a chat's stop, restart or retry (look at the chat). No other waiting proposal is ever applied without its answer.
 
 ### Proposal kinds
@@ -115,7 +118,7 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 | `set_machine_limits` | machine | Capacity, image cache |
 | `disable_automation` | automation | On |
 | `set_advisor_model` | server | Server's advisor |
-| `stop_chat`, `restart_chat`, `retry_start` | chat | State (a chat in another state than when proposed, or archived or taken out of the archive since, is `stale`) |
+| `stop_chat`, `restart_chat`, `retry_start` | chat | State (a chat in another state than when proposed, or archived or taken out of the archive since, is `stale`). A restart or a retry isn't proposed for an archived chat, and an archived chat makes its card `stale` when approved: either would take it out of the archive. |
 
 There is no server-wide default effort (efforts are per chat and per project), so no kind sets one.
 A stop, restart or retry shows in that chat as a `warning` row: "Stopped by Operator, approved by you." (or Restarted, Started again).
@@ -163,6 +166,10 @@ must stay current; it reopens 1.5 s after it drops, with `since=<highest id>`.
 The envelope is the usual one: `thread_id` is the conversation id (`op_…`), `project_id` is the
 conversation's scope (`""` for Server).
 
+A conversation's events are stored until it is deleted. Events of no conversation
+(`op_settings`, `op_conversation_deleted`) are kept 30 days: a client whose cursor is older than
+that reads `GET /operator` again rather than rely on the replay (the newest id is never reused).
+
 ## Events
 
 The chat event types keep their usual payloads, so the transcript renders with the chat's own
@@ -196,7 +203,7 @@ A `tool_call`'s `title` is a short server-written line ("Read transcript · Book
 
 ## Rendering rules
 
-- **No external links.** Operator's markdown (its `assistant_text`) renders in a no-external-links mode: a link whose target isn't a `switchboard:` deep link shows as plain text (its label, then the URL in parentheses), never clickable. Images are shown as their alt text. The server also strips them, so this is a second net. The server keeps a `switchboard:chat/…` or `switchboard:draft/…` link only for a chat the conversation may read (in a project conversation, a chat of that project): another shows as plain text.
+- **No external links.** Operator's markdown (its `assistant_text`) renders in a no-external-links mode: a link whose target isn't a `switchboard:` deep link shows as plain text (its label, then the URL in parentheses), never clickable. Images are shown as their alt text. The server also strips them, so this is a second net. The server keeps a `switchboard:chat/…` or `switchboard:draft/…` link only for a chat the conversation may read (in a project conversation, a chat of that project): another shows as plain text. The server keeps only the exact forms below, as written (lower case `switchboard:`, no `//`, nothing percent-encoded in the path, no `..`, no fragment, a query only on a draft and only its `text`): `switchboard://draft/…`, `switchboard:/draft/…`, `switchboard:draft/<t…>/../<t…>` or `switchboard:%64raft/…` are plain text.
 - **Deep links** are `switchboard:` URIs, shown as small buttons with an icon:
   - `switchboard:settings/<tab>`, tab one of `models`, `connections`, `operator`, `web-search`, `chat`, `notifications`, `server`, `machines`, `resources`, `backups`, `usage`, `export`;
   - `switchboard:project/<pj_…>/<section>`, section one of `general`, `image`, `environment`, `models`, `permissions`, `network`, `machines`, `automations`, `resources`, `danger`;
