@@ -2593,7 +2593,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 ### OPS-007 · Separate from the chats
 
 - **Behaviour:** Operator has its own tables, ids (`op_…`, `opp_…`) and stream; it is never a chat, an inbox item or a project event, and no agent can reach it.
-- **Acceptance:** nothing of it is in `GET /threads`, `GET /inbox`, `GET /stream` or a project's events; `/whoami` says `"operator": true`; its stream (`GET /operator/stream`) replays and goes live as `/stream` does, with its own ids.
+- **Acceptance:** nothing of it is in `GET /threads`, `GET /inbox`, `GET /stream` or a project's events (what an approved proposal does to a chat is that chat's own event: a stop's or restart's `warning`, a message's `user_message` with `via`, OPS-008); `/whoami` says `"operator": true`; its stream (`GET /operator/stream`) replays and goes live as `/stream` does, with its own ids.
 - **API / events / tools:** API: `GET /operator/stream`, `GET /whoami`.
 - **Desktop:** n/a (the server's).
 - **Parity:** server-side.

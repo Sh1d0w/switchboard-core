@@ -164,8 +164,11 @@ chat it carries a small **via Operator** note. **Deny** sends nothing.
   reasoning) is masked too, and goes back only to the model that wrote it: after you choose
   another model, the conversation carries on from its words and results alone.
 - **It is separate from your chats.** Operator's conversations have their own records and stream.
-  No agent can reach it, read it or message it, and nothing of it appears in your chats, Needs
-  you or a project's events. Its feed notes are the one thing it leaves in a project.
+  No agent can reach it, read it or message it, and nothing of its conversations appears in
+  your chats, Needs you or a project's events. What it leaves in a project is what you asked
+  for or approved: its feed notes, and in a chat the changes and messages you approved (a
+  stop or restart says "by Operator, approved by you"; a message is yours, marked
+  **via Operator**).
 - Like the rest of Switchboard, it's open to whoever reaches your server: see the `operator-*` rows
   of [Open-by-design decisions](access-decisions.md).
 
