@@ -2,6 +2,7 @@ package chatweb
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -58,13 +59,13 @@ type refusals struct {
 	navigated map[string]time.Time // host → the agent's navigation there
 	winStart  time.Time
 	inWin     int
-	more      int
+	more      map[string]bool // the hosts past the minute's cap
 	flushing  bool
 }
 
 func newRefusals(out func(Refusal)) *refusals {
 	return &refusals{out: out, now: time.Now, after: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
-		reported: map[string]time.Time{}, navigated: map[string]time.Time{}}
+		reported: map[string]time.Time{}, navigated: map[string]time.Time{}, more: map[string]bool{}}
 }
 
 // markNavigated marks host as the agent's own navigation (its main frame), for a while.
@@ -111,7 +112,10 @@ func (r *refusals) refused(host, reason string) {
 	}
 	// (the agent's own navigation is always said: it isn't a page's flood)
 	if !askable && r.inWin >= refusalsPerWin {
-		r.more++
+		// (hosts, not requests: a page asking for one host a hundred times is one more)
+		if len(r.more) < maxRefusalKeys {
+			r.more[host] = true
+		}
 		if !r.flushing {
 			r.flushing = true
 			r.after(r.winStart.Add(refusalWindow).Sub(now), r.flush)
@@ -135,8 +139,8 @@ func (r *refusals) refused(host, reason string) {
 // flush says how many hosts the minute's cap held back.
 func (r *refusals) flush() {
 	r.mu.Lock()
-	n := r.more
-	r.more, r.flushing = 0, false
+	n := len(r.more)
+	r.more, r.flushing = map[string]bool{}, false
 	r.mu.Unlock()
 	if n > 0 {
 		r.out(Refusal{More: n})
@@ -151,9 +155,15 @@ func prune(m map[string]time.Time, now time.Time, keep time.Duration) {
 	}
 }
 
+// normHost is a refused host as it is said to the chat: a host name or an address, nothing
+// else ("": not said). What reports it is the chat's egress, which heard it from the browser's
+// unit: a line of the chat's, which its agent reads, takes no other text from there.
 func normHost(h string) string {
 	h = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
-	if len(h) > 253 {
+	if a, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil && a.Zone() == "" {
+		return a.String()
+	}
+	if !hostName(h) {
 		return ""
 	}
 	return h

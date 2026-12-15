@@ -123,7 +123,11 @@ export function register(port: number): Promise<() => void> {
       if (!strict && (e?.code === "ENOENT" || e?.code === "ECONNREFUSED")) resolve(() => {});
       else reject(e);
     });
-    c.on("close", () => clearTimeout(timer));
+    c.on("close", () => {
+      clearTimeout(timer);
+      // (closed before its answer: not registered. After it, this changes nothing)
+      reject(new Error("the runner closed the port's registration"));
+    });
     c.write(`REFUSE ${port}\n`);
   });
 }

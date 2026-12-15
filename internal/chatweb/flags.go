@@ -59,7 +59,8 @@ const (
 // nothing itself through a proxy) or address literals. A name of the chat's localhost goes to
 // the chat's loopback (loopbackHost), any other to the chat's egress, which decides as it does
 // for the chat itself (loop.go). Refused here, for a clear page: an unspecified address
-// (Chrome refuses 0.0.0.0 and [::] itself; this doesn't rely on it), an interface's zone, and
+// (Chrome refuses 0.0.0.0 and [::] itself; this doesn't rely on it), an interface's zone, an
+// address in another form than its one (endsInNumber), and
 // Switchboard's own ports on the chat's localhost (the runner and the manager refuse those
 // again, outside the unit, which is what holds).
 func proxyTarget(hostport string) (host, port string, err error) {
@@ -84,11 +85,40 @@ func proxyTarget(hostport string) (host, port string, err error) {
 		if !hostName(h) {
 			return "", "", fmt.Errorf("%q isn't a host name", h)
 		}
+		// (127.1, 2130706433, 0x7f.1, 0177.0.0.1: Chrome sends an address in its one form, so
+		// this isn't Chrome's, and a resolver further on might still read it as an address)
+		if endsInNumber(h) {
+			return "", "", fmt.Errorf("%q is an address in a form of its own", h)
+		}
 	}
 	if loopbackHost(h) && switchboardPort(n) {
 		return "", "", fmt.Errorf("port %d of the chat's localhost is Switchboard's own: its browser can't open it", n)
 	}
 	return h, p, nil
+}
+
+// endsInNumber: h's last label is a number, decimal or 0x hexadecimal: what the URL standard
+// reads as an IPv4 address in one of its old forms, never as a name.
+func endsInNumber(h string) bool {
+	l := h[strings.LastIndexByte(h, '.')+1:]
+	if l == "" {
+		return false
+	}
+	if strings.HasPrefix(l, "0x") {
+		l = l[2:]
+		for _, c := range l {
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+				return false
+			}
+		}
+		return true
+	}
+	for _, c := range l {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // hostName: letters, digits, '-' and '_' in dot-separated labels of 1 to 63, at most 253.
