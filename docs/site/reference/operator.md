@@ -55,6 +55,7 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
   "title": "Why is the booking agent stuck?",
   "created": 1797310590000,
   "updated": 1797310620000,
+  "chat": "t5f6a7b8c9d",
   "running": false,
   "waiting": 1
 }
@@ -62,6 +63,7 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 
 - `scope`: a project id, or `""` for **Server** (settings, machines, models, health; no transcripts).
 - `title`: the first user message, clipped to 60 characters (no model call).
+- `chat`: the chat the conversation was opened about ("Ask Operator about this chat"), or omitted.
 - `running`: a turn is under way.
 - `waiting`: the number of its proposals in state `waiting`.
 
@@ -104,7 +106,7 @@ All under `/api/v1`. Writes need the usual cross-site guard (no foreign `Origin`
 
 | Route | Body / query | Answer |
 |---|---|---|
-| `GET /operator` | | `{"settings", "conversations": [Conversation…]}` newest first (at most 50) |
+| `GET /operator` | | `{"settings", "conversations": [Conversation…], "last_event": N}`: conversations newest first (at most 50); `last_event` is the newest stored id of Operator's stream, so a client that has just read this snapshot opens the stream with `since=N` instead of replaying it all |
 | `PUT /operator/settings` | `{"enabled"?, "model_id"?, "daily_cap"?}` | Settings |
 | `POST /operator/conversations` | `{"scope": "" \| "pj_…", "chat"?: "t…"}` | Conversation. `chat` attaches a chat of that project (the "Ask Operator about this chat" entry); the first turn then starts with that chat's id in context. |
 | `DELETE /operator/conversations/{id}` | | `{"ok": true}`; its waiting proposals become `cancelled` |
