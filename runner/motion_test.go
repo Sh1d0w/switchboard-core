@@ -259,7 +259,9 @@ console.log(JSON.stringify(out));
 `
 	cmd := exec.Command(node, "--input-type=module", "-e", script)
 	cmd.Dir = "."
-	cmd.Env = append(noBrowserEnv(t), "SB_WORK_DIR="+work, "HOME="+work, "SB_MOTION_PAGE_WAIT=3000")
+	// (a page's wait, short for the loop's sake; 3 s was too short for a sheet with the whole
+	// runner suite drawing beside it)
+	cmd.Env = append(noBrowserEnv(t), "SB_WORK_DIR="+work, "HOME="+work, "SB_MOTION_PAGE_WAIT=8000")
 	b, err := cmd.CombinedOutput()
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	var out struct {
