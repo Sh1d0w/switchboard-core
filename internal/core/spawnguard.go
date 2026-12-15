@@ -48,7 +48,7 @@ func (e *Engine) spawnModelArg(t *store.Thread, model, pending string) (string, 
 	if !leanChat(t) { // (a mention elsewhere switches the chat itself: mentions.go)
 		return "", modelLeftOut, nil
 	}
-	ms := e.st.Grant(t.ID).Mentions
+	ms := e.st.TurnMentions(t.ID)
 	switch len(ms) {
 	case 0:
 		return "", modelLeftOut, nil
@@ -68,7 +68,7 @@ func (e *Engine) spawnModelLine(t *store.Thread, child *store.Thread, why spawnW
 	if why == modelDefault || !leanChat(t) {
 		return ""
 	}
-	ms := e.st.Grant(t.ID).Mentions
+	ms := e.st.TurnMentions(t.ID)
 	if len(ms) == 0 || slices.Contains(ms, child.ModelID) {
 		return ""
 	}

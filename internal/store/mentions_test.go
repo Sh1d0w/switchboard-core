@@ -34,11 +34,11 @@ func TestTurnMentions(t *testing.T) {
 
 	put(&Mail{ThreadID: "t1", FromThread: "user", Kind: "user", Body: "plan it", Mentions: []string{"p/a", "p/b", "p/a"}})
 	put(&Mail{ThreadID: "t1", FromThread: "t2", Kind: "agent", Body: "use p/x", Mentions: []string{"p/x"}})
-	if g := confirm("t1"); !slices.Equal(g.Mentions, []string{"p/a", "p/b"}) {
-		t.Fatalf("the turn's mentions: %v", g.Mentions)
+	if g := confirm("t1"); g.Push || g.PR || !g.User {
+		t.Fatalf("the turn's grant: %+v", g)
 	}
-	if got := s.Grant("t1").Mentions; !slices.Equal(got, []string{"p/a", "p/b"}) {
-		t.Fatalf("stored: %v", got)
+	if got := s.TurnMentions("t1"); !slices.Equal(got, []string{"p/a", "p/b"}) {
+		t.Fatalf("the turn's mentions: %v", got)
 	}
 
 	// a message that reaches the turn adds its own; one without any keeps them
@@ -46,7 +46,7 @@ func TestTurnMentions(t *testing.T) {
 	if _, err := s.InterjectMail("t1", 10); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Grant("t1").Mentions; !slices.Equal(got, []string{"p/a", "p/b", "p/c"}) {
+	if got := s.TurnMentions("t1"); !slices.Equal(got, []string{"p/a", "p/b", "p/c"}) {
 		t.Fatalf("after a message mid-turn: %v", got)
 	}
 	put(&Mail{ThreadID: "t1", FromThread: "user", Kind: "user", Body: "thanks"})
@@ -54,23 +54,23 @@ func TestTurnMentions(t *testing.T) {
 	if _, err := s.InterjectMail("t1", 10); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Grant("t1").Mentions; !slices.Equal(got, []string{"p/a", "p/b", "p/c"}) {
+	if got := s.TurnMentions("t1"); !slices.Equal(got, []string{"p/a", "p/b", "p/c"}) {
 		t.Fatalf("a message without mentions changed them: %v", got)
 	}
 
 	// the turn ends: gone; the next turn has only its own messages'
 	s.EndGrant("t1")
-	if got := s.Grant("t1").Mentions; len(got) != 0 {
+	if got := s.TurnMentions("t1"); len(got) != 0 {
 		t.Fatalf("after the turn: %v", got)
 	}
 	put(&Mail{ThreadID: "t1", FromThread: "user", Kind: "user", Body: "why three agents?"})
-	if g := confirm("t1"); len(g.Mentions) != 0 {
-		t.Fatalf("a new turn kept the old mentions: %v", g.Mentions)
+	if confirm("t1"); len(s.TurnMentions("t1")) != 0 {
+		t.Fatalf("a new turn kept the old mentions: %v", s.TurnMentions("t1"))
 	}
 
 	// an agent's mail alone starts a turn with none
 	put(&Mail{ThreadID: "t3", FromThread: "t2", Kind: "report", Body: "done", Mentions: []string{"p/x"}})
-	if g := confirm("t3"); len(g.Mentions) != 0 {
-		t.Fatalf("an agent's mail named a model: %v", g.Mentions)
+	if confirm("t3"); len(s.TurnMentions("t3")) != 0 {
+		t.Fatalf("an agent's mail named a model: %v", s.TurnMentions("t3"))
 	}
 }

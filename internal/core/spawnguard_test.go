@@ -38,7 +38,7 @@ func TestMentionsReachTheTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	startTurn(t, e, orch.ID)
-	if got := e.st.Grant(orch.ID).Mentions; !slices.Equal(got, []string{opus}) {
+	if got := e.st.TurnMentions(orch.ID); !slices.Equal(got, []string{opus}) {
 		t.Fatalf("the turn's mentions: %v", got)
 	}
 
@@ -49,7 +49,7 @@ func TestMentionsReachTheTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	startTurn(t, e, chat.ID)
-	if got := e.st.Grant(chat.ID).Mentions; len(got) != 0 {
+	if got := e.st.TurnMentions(chat.ID); len(got) != 0 {
 		t.Fatalf("a plain chat's turn has mentions: %v", got)
 	}
 }

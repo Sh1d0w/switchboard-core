@@ -1747,7 +1747,7 @@ type Mail struct {
 	// which bubble the agent took (QueuedEvents, and the interjected event)
 	EventID int64 `json:"-"`
 	// Mentions: the models the user @mentioned in a message to the coordinator (their ids; the
-	// user's own mail only). They join the turn the message starts or reaches (Grant.Mentions).
+	// user's own mail only). They join the turn the message starts or reaches (TurnMentions).
 	Mentions []string `json:"-"`
 }
 
@@ -1923,6 +1923,7 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 	var g Grant
 	err := s.inTx(func(tx *sql.Tx) error {
 		g = Grant{}
+		var mentioned []string
 		level := 0 // userTurnOf, the largest
 		asked := 0 // answers about a request among these messages: two different ones cancel out
 		for _, id := range ids {
@@ -1946,7 +1947,7 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 				}
 			}
 			g.Push, g.PR = g.Push || p == 1, g.PR || r == 1
-			g.Mentions = addMentions(g.Mentions, parseMentions(ms)) // (not a permission: an old message's still names its model)
+			mentioned = addMentions(mentioned, parseMentions(ms)) // (not a permission: an old message's still names its model)
 			level = max(level, userTurnOf(from, kind))
 			if _, err := tx.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, now(), id); err != nil {
 				return err
@@ -1956,8 +1957,8 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 			return err
 		}
 		g.User, g.Wrote = level > 0, level > 1
-		if g.Push || g.PR || g.User || g.Ask != nil || len(g.Mentions) > 0 {
-			if _, err := tx.Exec(`INSERT INTO grants(thread_id,push,pr,user_turn,active,created,ask,mentions) VALUES(?,?,?,?,1,?,?,?)`, threadID, b2i(g.Push), b2i(g.PR), level, now(), askJSON(g.Ask), mentionsJSON(g.Mentions)); err != nil {
+		if g.Push || g.PR || g.User || g.Ask != nil || len(mentioned) > 0 {
+			if _, err := tx.Exec(`INSERT INTO grants(thread_id,push,pr,user_turn,active,created,ask,mentions) VALUES(?,?,?,?,1,?,?,?)`, threadID, b2i(g.Push), b2i(g.PR), level, now(), askJSON(g.Ask), mentionsJSON(mentioned)); err != nil {
 				return err
 			}
 		}
@@ -2533,10 +2534,16 @@ type Grant struct {
 	// nothing else — never a push, never another request. Never sent by clients: it is made
 	// from the answer itself (core.AnswerInboxAlways).
 	Ask *AskedPR `json:"-"`
-	// Mentions: the models (ids) the user @mentioned in the coordinator's messages of this turn,
-	// in order. Not a permission: what a spawn_agent without `model` runs (core). Never sent by
-	// clients; made from the mail (Mail.Mentions).
-	Mentions []string `json:"-"`
+}
+
+// TurnMentions are the models (ids) the user @mentioned in the messages of the chat's turn, in
+// order (Mail.Mentions; ConfirmMail and InterjectMail keep them on the turn's grants row, and
+// EndGrant drops them). Not a permission, so not on Grant: what a coordinator's spawn_agent
+// without `model` runs (core).
+func (s *Store) TurnMentions(threadID string) []string {
+	var ms string
+	_ = s.db.QueryRow(`SELECT mentions FROM grants WHERE thread_id=? AND active=1 AND created>?`, threadID, now()-grantTTL.Milliseconds()).Scan(&ms)
+	return parseMentions(ms)
 }
 
 // mentionsJSON stores model ids ("" none); parseMentions reads them back.
@@ -2644,9 +2651,9 @@ func stale(created int64) bool { return created <= now()-grantTTL.Milliseconds()
 
 func (s *Store) Grant(threadID string) Grant {
 	var p, r, u int
-	var ask, ms string
-	_ = s.db.QueryRow(`SELECT push,pr,user_turn,ask,mentions FROM grants WHERE thread_id=? AND active=1 AND created>?`, threadID, now()-grantTTL.Milliseconds()).Scan(&p, &r, &u, &ask, &ms)
-	return Grant{Push: p == 1, PR: r == 1, User: u >= 1, Wrote: u >= 2, Ask: parseAsked(ask), Mentions: parseMentions(ms)}
+	var ask string
+	_ = s.db.QueryRow(`SELECT push,pr,user_turn,ask FROM grants WHERE thread_id=? AND active=1 AND created>?`, threadID, now()-grantTTL.Milliseconds()).Scan(&p, &r, &u, &ask)
+	return Grant{Push: p == 1, PR: r == 1, User: u >= 1, Wrote: u >= 2, Ask: parseAsked(ask)}
 }
 
 // UseAskGrant spends the turn's answer permission on one action: it reports whether the
