@@ -52,7 +52,7 @@ A Node script drives the chat's browser (Switchboard runs it beside the chat: no
 install, and don't install one). Under `switchboard_record` the browser films the page at the
 recording's size and a pointer glides to every click; run alone nothing is filmed, for
 screenshots. Each `open()` gets a fresh browser profile of its own, closed with the page. A
-`file://` page works too. In a chat without a browser (the project turned it off, or its
+`file://` page works too, with the files in its folder (anywhere in `/work` for a page there). In a chat without a browser (the project turned it off, or its
 machine can't run one) `open()` says so: then say you couldn't show the page, and why; graphics,
 motion videos and HTML to PDF still work there (Switchboard's renderer in the image draws those,
 offline: it is those tools', never a browser for you to run or to point Playwright at).
