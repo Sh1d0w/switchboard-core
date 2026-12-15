@@ -31,6 +31,7 @@ func TestRecord(t *testing.T) {
 #d{position:fixed;left:0;top:0;bottom:0;width:300px;background:#334;color:#fff;transform:translateX(-100%);transition:transform .3s}
 #d.open{transform:none}</style><button id=m>Menu</button><input id=q placeholder=Name><div id=d>Drawer</div>
 <script>m.onclick=()=>d.classList.toggle('open');addEventListener('keydown',e=>{if(e.key==='Escape')d.classList.remove('open')})</script>`), 0o644)
+	os.Symlink("/etc/passwd", filepath.Join(work, "link"))
 	sharp := filepath.Join(work, "sharp.mjs")
 	os.WriteFile(sharp, []byte(`import { open } from "`+mustAbs(t, "browser.ts")+`";
 const p = await open("file://`+page+`", { width: 640, height: 400, scale: 2 });
@@ -66,6 +67,13 @@ out.contexts = (await b.send("Target.getBrowserContexts")).browserContextIds.len
 out.pages = (await b.send("Target.getTargets")).targetInfos.filter((t) => t.type === "page" && t.url !== "about:blank").length;
 out.browser = String(v.Browser);
 b.close();
+// a file:// page's server gives the page's folder (the workspace), not the machine's files
+{
+  const { open } = await import("./browser.ts");
+  const p = await open("file://` + page + `");
+  out.files = await p.eval(async (inside, link) => { const t = "/" + location.pathname.split("/")[1]; const st = async (f) => (await fetch(t + f)).status; return [await st(inside), await st("/etc/passwd"), await st("/proc/self/environ"), await st(link)]; }, "` + page + `", "` + filepath.Join(work, "link") + `");
+  await p.close();
+}
 // a chat with no browser: the flow fails, and the tool says why
 const keep = process.env.SB_BROWSER_CDP;
 delete process.env.SB_BROWSER_CDP;
@@ -121,6 +129,7 @@ console.log(JSON.stringify(out));
 	}
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	var out struct {
+		Files                                       []int
 		Contexts, Pages                             int
 		Browser                                     string
 		Web, Sharp, None, Blank, NoCommand, BadSize struct {
@@ -173,6 +182,9 @@ console.log(JSON.stringify(out));
 	}
 	if !strings.Contains(out.Browser, "Chrome") || out.Contexts != 0 || out.Pages != 0 {
 		t.Errorf("after the flows the browser (%q) holds %d contexts, %d pages", out.Browser, out.Contexts, out.Pages)
+	}
+	if fmt.Sprint(out.Files) != "[200 403 403 403]" {
+		t.Errorf("a file:// page's server: %v for a file beside the page, /etc/passwd, /proc/self/environ and a link out of the workspace; want [200 403 403 403]", out.Files)
 	}
 	if !out.None.IsError || !strings.Contains(out.None.Text, "Web recordings need the chat's browser") {
 		t.Errorf("a flow in a chat with no browser: %+v", out.None)

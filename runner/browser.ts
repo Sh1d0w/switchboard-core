@@ -582,9 +582,35 @@ const MIME: Record<string, string> = {
 
 // One server per script, while it has pages: http://127.0.0.1:<port>/<token>/<the file's path>.
 // The token keeps other pages from guessing it (the browser's own rules already keep a site from
-// reading the chat's localhost, plan §4.5); the agent's own files, nothing it couldn't read itself.
+// reading the chat's localhost, plan §4.5). It serves the folders of the pages the script opened,
+// not the machine: a file:// page can't read other files with fetch, but these pages share one
+// http origin, in a browser with a network, so a script in one (a library from a CDN) could
+// otherwise read any file of the chat's (/proc/self/environ, a key in the home folder) and send
+// it away. A page in the workspace gets the workspace, as a dev server started there gives; a
+// page elsewhere, its own folder.
 let files: { base: string; srv: http.Server; pages: number } | null = null;
 let filesStarting: Promise<string> | null = null;
+const roots = new Set<string>();
+const WORK = path.resolve(process.env.SB_WORK_DIR || "/work");
+const within = (f: string, dir: string) => f === dir || f.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+const real = (f: string) => {
+  try {
+    return fs.realpathSync(f);
+  } catch {
+    return f;
+  }
+};
+
+/** A page's file may be served, with its folder (the workspace, for a page in it). */
+function allowPage(file: string) {
+  const f = path.resolve(file);
+  const dir = [WORK, real(WORK)].some((w) => within(f, w) || within(real(f), w)) ? WORK : path.dirname(f);
+  roots.add(dir);
+  roots.add(real(dir));
+}
+
+// (by its name and by where a link in it leads: both inside what's served)
+const served = (f: string) => [f, real(f)].every((x) => [...roots].some((r) => within(x, r)));
 
 function startFiles(): Promise<string> {
   if (files) return Promise.resolve(files.base);
@@ -598,6 +624,10 @@ function startFiles(): Promise<string> {
         return res.end();
       }
       const f = path.resolve("/", ...u.pathname.slice(token.length + 2).split("/").map(decodeURIComponent));
+      if (!served(f)) {
+        res.writeHead(403, { "content-type": "text/plain" });
+        return res.end(`not served: ${f} is outside the folders of the pages this script opened (${[...roots].join(", ")}). Put the file there, or open it with open("file://…")`);
+      }
       const st = fs.statSync(f, { throwIfNoEntry: false });
       if (!st?.isFile()) {
         res.writeHead(404, { "content-type": "text/plain" });
@@ -645,6 +675,7 @@ function startFiles(): Promise<string> {
 export async function browserURL(url: string): Promise<string> {
   if (!/^file:/i.test(url)) return url;
   const u = new URL(url);
+  allowPage(decodeURIComponent(u.pathname));
   const base = await startFiles();
   return base + u.pathname + u.search + u.hash;
 }
