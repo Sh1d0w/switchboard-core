@@ -433,14 +433,14 @@ func (e *Engine) opHealthAgents(scope string) opArea {
 	var running, failed, stuck int
 	slow := time.Now().Add(-10 * time.Minute).UnixMilli()
 	mail, _ := e.st.PendingMailCounts()
-	var waiting []string // chats with messages they can't take: no machine to run them on
+	waiting := 0 // chats with messages they can't take: no machine to run them on
 	fits := map[string]bool{}
 	for _, t := range ts {
 		if t.Archived {
 			continue
 		}
 		if mail[t.ID] > 0 && t.Status != "running" && t.Status != "starting" && t.Status != "error" && e.opWaitsForMachine(&t, fits) {
-			waiting = append(waiting, clip(oneLine(stripHidden(cmp.Or(t.Title, t.ID)), 240), 60))
+			waiting++
 		}
 		switch t.Status {
 		case "running":
@@ -463,16 +463,15 @@ func (e *Engine) opHealthAgents(scope string) opArea {
 			a.Text += fmt.Sprintf("; %d starting for over 10 minutes", stuck)
 		}
 	}
-	if n := len(waiting); n > 0 { // (a message sent, and nothing running it: "0 running" alone would read as fine)
+	if n := waiting; n > 0 { // (a message sent, and nothing running it: "0 running" alone would read as fine)
 		a.Level = "warn"
-		verb, more := "waits", ""
+		// The count only, never the chats' titles: an agent or its model can write a title, and the
+		// card's "look into it" sends this line to Operator as the user's own message.
+		verb := "chat waits"
 		if n > 1 {
-			verb = "wait"
+			verb = "chats wait"
 		}
-		if n > 3 {
-			more, waiting = fmt.Sprintf(" and %d more", n-3), waiting[:3]
-		}
-		a.Text += fmt.Sprintf("; %d %s for a machine, with messages not delivered: %s%s", n, verb, strings.Join(waiting, ", "), more)
+		a.Text += fmt.Sprintf("; %d %s for a machine, with messages not delivered", n, verb)
 	}
 	return a
 }

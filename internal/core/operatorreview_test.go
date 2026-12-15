@@ -515,7 +515,7 @@ func TestOperatorHealthWaitingForMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, scope := range []string{"", s.p.ID} {
-		if a := s.e.opHealthAgents(scope); a.Level != "warn" || a.Text != "0 running; 1 waits for a machine, with messages not delivered: Booking regression tests" {
+		if a := s.e.opHealthAgents(scope); a.Level != "warn" || a.Text != "0 running; 1 chat waits for a machine, with messages not delivered" {
 			t.Errorf("scope %q: %+v", scope, a)
 		}
 	}
@@ -536,7 +536,7 @@ func TestOperatorHealthWaitingForMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := s.e.opHealthAgents(s.p.ID)
-	if a.Level != "warn" || !strings.Contains(a.Text, "2 wait for a machine") || !strings.Contains(a.Text, "Second") || strings.Contains(a.Text, "Nothing waits here") {
+	if a.Level != "warn" || !strings.Contains(a.Text, "2 chats wait for a machine") || strings.Contains(a.Text, "Second") || strings.Contains(a.Text, "Nothing waits here") {
 		t.Errorf("two waiting: %+v", a)
 	}
 	// a chat of a project that needs no label isn't waiting for one (this computer runs it)
