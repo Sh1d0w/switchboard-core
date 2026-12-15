@@ -214,19 +214,20 @@ func TestE2E(t *testing.T) {
 	// ---- (b) the other chat's profile through /proc: not read; its own: read ----
 	a, b := threads[0], threads[1]
 	secret := "sbe2e-secret-of-" + b
+	// (the markers: B's secret, A's own file, read again after the kill below)
+	if err := os.WriteFile(filepath.Join(m.chatDir(b), "profile", "sbe2e-secret.txt"), []byte(secret), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.chatDir(a), "profile", "sbe2e-own.txt"), []byte("sbe2e-own-of-"+a), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if m.system {
+		if uid, gid, err := lookupIDs(cfg.User); err == nil {
+			_ = os.Lchown(filepath.Join(m.chatDir(b), "profile", "sbe2e-secret.txt"), uid, gid)
+			_ = os.Lchown(filepath.Join(m.chatDir(a), "profile", "sbe2e-own.txt"), uid, gid)
+		}
+	}
 	if !skip("proc") {
-		if err := os.WriteFile(filepath.Join(m.chatDir(b), "profile", "sbe2e-secret.txt"), []byte(secret), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(m.chatDir(a), "profile", "sbe2e-own.txt"), []byte("sbe2e-own-of-"+a), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if m.system {
-			if uid, gid, err := lookupIDs(cfg.User); err == nil {
-				_ = os.Lchown(filepath.Join(m.chatDir(b), "profile", "sbe2e-secret.txt"), uid, gid)
-				_ = os.Lchown(filepath.Join(m.chatDir(a), "profile", "sbe2e-own.txt"), uid, gid)
-			}
-		}
 		bPids := cgroupPids(m.units.Cgroup(ctx, m.UnitName(b)))
 		if len(bPids) == 0 {
 			t.Fatal("the other chat's unit has no processes to try")
