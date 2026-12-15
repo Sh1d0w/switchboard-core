@@ -138,6 +138,9 @@ func TestViewWithChrome(t *testing.T) {
 	agent.click(agent.center("#b"))
 	agent.click(agent.center("#email"))
 	agent.call("Input.insertText", map[string]any{"text": "hunter2-canary"}, nil)
+	// (the run's look at its field before the focus moves on: one that comes after the next
+	// field, a password, got the keys can't tell whose they were, and keeps the count out)
+	time.Sleep(300 * time.Millisecond)
 	agent.key("Tab", "Tab", 9, "")
 	for _, c := range "pw-canary" {
 		agent.key(string(c), "Key"+strings.ToUpper(string(c)), 0, string(c))
