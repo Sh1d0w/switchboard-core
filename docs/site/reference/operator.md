@@ -95,8 +95,8 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 ### Feed post (in a conversation)
 
 Operator's own feed items are ordinary feed items (`GET /feed`) with `"from": "operator"` and
-`"source": "Operator"`. They never have `url` or `artifact`, their title and body hold no link
-of any kind, and their keys start `operator/` (which agents can't post with). Undo is the usual
+`"source": "Operator"`. They never have `url` or `artifact`, their title, body and labels hold no link
+of any kind and no invisible character, and their keys start `operator/` (which agents can't post with). Undo is the usual
 `PATCH /feed/{id}` with `{"dismissed": true}`.
 
 ## Routes

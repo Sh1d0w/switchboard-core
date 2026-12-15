@@ -113,7 +113,7 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 - `grep` keeps the lines that contain it, in any case (plain text, not a pattern).
 - `before` answers the lines older than that `seq`: pass the first line's `seq` back for the page before it. `more` is true while older lines (that match `grep`) are kept.
 
-Every line is cleaned before it is kept, never as it is read: every project's secrets and every credential the server holds (provider keys, connection tokens, connected tools' sign-ins, the backup's keys) are masked as `•••`, and what looks like a secret nobody registered (a private key, a token with a vendor's prefix, a password in a URL or an assignment, a long random string) is scrubbed the same way (core's `ScrubSecrets`). Lines logged while the server starts, before it has read its credentials, are scrubbed only. The log is in memory only: a restart starts it empty (the journal keeps it: `journalctl --user -u switchboard`). Like every other read it is open to whatever can reach the API ([access decisions](../concepts/access-decisions.md)).
+Every line is cleaned before it is kept, never as it is read: every project's secrets and every credential the server holds (provider keys, connection tokens, connected tools' sign-ins, the backup's keys) are masked as `•••`, and what looks like a secret nobody registered (a private key, a token with a vendor's prefix, a password in a URL or an assignment, a long random string) is scrubbed the same way (core's `ScrubSecrets`). Lines logged while the server starts wait until it has read its credentials, and are cleaned the same way. While the credentials can't be read (the database fails), lines are masked with the ones read last, or withheld when none were. A message over 512 KB is cut at a line's end, and says so. The log is in memory only: a restart starts it empty (the journal keeps it: `journalctl --user -u switchboard`). Like every other read it is open to whatever can reach the API ([access decisions](../concepts/access-decisions.md)).
 
 ```sh
 curl -s "$SB/api/v1/log?lines=100&grep=image"
@@ -153,7 +153,7 @@ It answers `201` with `{"provider": {...}, "models": [...]}`. If the provider wa
 
 A **model** is `{id, provider_id, name, caps, tested, untested, testing}` (the last two only when true). Its `id` is `<provider id>/<model name>`, which contains a slash: that's why the `PATCH` path ends in `{id...}`. `caps` may hold `tools`, `vision`, `context`, `reasoning`, `note`, `price_in`, `price_out`, `price_cached`, `context_user`, `label`, `label_user`, `priced` and `efforts` (each left out when unset), and always has `default_effort` (`""` when unknown). `efforts` are the reasoning effort levels the model takes, low to high (a subset of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; absent: no effort choice), from Anthropic's model list (`capabilities.effort`) and OpenRouter's catalog (`reasoning.supported_efforts`), and `low`, `medium`, `high` for a self-hosted (`openai-compatible`) model whose capability test saw reasoning (`reasoning` true); `default_effort` is the vendor's default (OpenRouter says it; Anthropic's list doesn't, so it's `""` there).
 
-`PATCH /api/v1/models/{id...}` takes any of `price_in`, `price_out`, `price_cached` (USD per million tokens, 0 to 10000), `context` (4096 to 10,000,000 tokens, or 0 to use what the endpoint reports) and `label`. Everything is checked before anything is saved. Changing the context size reloads running chats on that provider. A change sends the transient `models` event, `{provider_id}`, and the answer is the model as it is now.
+`PATCH /api/v1/models/{id...}` takes any of `price_in`, `price_out`, `price_cached` (USD per million tokens, 0 to 10000), `context` (4096 to 10,000,000 tokens, or 0 to use what the endpoint reports) and `label`. Everything is checked before anything is saved. Changing the context size reloads running chats on that provider. A change sends the transient `models` event, `{provider_id}`; the answer is `{"ok": true}` (list the models again for the model as it is now).
 
 `label` is the model's display name, the user's own: at most 60 characters after trimming, one line of plain text (no line breaks, tabs, backticks, control or invisible characters: `400` "a display name is one line of plain text, without backticks, control or invisible characters", or "a display name is at most 60 characters (this one has N)"); `""` clears it. It is kept as `caps.label_user` and survives every refresh of the provider's models, and `caps.label` is the name to show: the user's when there is one, else the vendor's (OpenRouter's catalog, Anthropic's list). Everywhere a model is named (the pickers, a chat's header, `@` mentions, the coordinator's list of models) it is by that name.
 
@@ -622,8 +622,9 @@ item is:
 automation's name, or its title). `from` is `"operator"` on an item [Operator](operator.md)
 posted (its `source` is "Operator", its `thread_id` empty), and left out on an agent's: Operator's
 items carry no `artifact` or `url`, and their title and body hold no link of any kind (no URL,
-markdown link or image, HTML tag, email address or domain name), so an app shows them as they
-are. Their keys start `operator/`, which an agent's post can't use. `key` is the poster's dedupe key: an item posted again with the
+markdown link or image, HTML tag, email address or domain name, written plainly or with
+escapes, character references or emphasis marks that render as one) and no control or invisible
+character, so an app shows them as they are. Their keys start `operator/`, which an agent's post can't use. `key` is the poster's dedupe key: an item posted again with the
 same key replaces this one and goes unread again. `due` is Unix ms (reminders). `updated` moves
 only when the content changes, so reading, pinning or dismissing an item never reorders the
 page; `rev` goes up on every change.
