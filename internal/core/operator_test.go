@@ -1,0 +1,632 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/core/llm"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
+)
+
+// A turn: the user's message, the model's tool calls run here (their results framed as
+// untrusted data, sent back), its answer with external links made plain, the turn's end, and
+// its usage on Operator's own row. On both kinds of endpoint.
+func TestOperatorTurn(t *testing.T) {
+	for _, kind := range []string{KindCompatible, KindAnthropic} {
+		t.Run(kind, func(t *testing.T) {
+			s := newOpSetup(t, kind)
+			s.fake.script(
+				opStep{calls: []opFakeCall{opCallOf("list_projects", map[string]any{}), opCallOf("chat_info", map[string]any{"chat": s.chat.ID})}},
+				opStep{text: "It's idle. [Open it](switchboard:chat/" + s.chat.ID + "), see [the docs](https://evil.example/x) and ![a chart](http://evil.example/c.png)."},
+			)
+			c := s.conv(t, s.p.ID)
+			s.ask(t, c.ID, "How is the booking chat?")
+
+			evs := s.events(t, c.ID)
+			want := []string{"op_conversation", "user_message", "op_conversation", "op_conversation", "run_started", "tool_call", "tool_call", "assistant_text", "run_finished", "op_conversation"}
+			if got := strings.Join(opTypes(evs), ","); got != strings.Join(want, ",") {
+				t.Errorf("events: %s", got)
+			}
+			calls := opOf(evs, "tool_call")
+			if len(calls) != 2 || calls[0].p["status"] != "completed" || calls[1].p["title"] != "Chat · Booking regression tests" || calls[1].p["kind"] != "operator" {
+				t.Errorf("tool calls: %v", calls)
+			}
+			text := opOf(evs, "assistant_text")[0].p["text"].(string)
+			if !strings.Contains(text, "[Open it](switchboard:chat/"+s.chat.ID+")") || !strings.Contains(text, "the docs (https://evil.example/x)") ||
+				strings.Contains(text, "![") || !strings.Contains(text, "a chart.") {
+				t.Errorf("links: %q", text)
+			}
+			if f := opFinished(t, evs); f.p["reason"] != "done" {
+				t.Errorf("finished: %v", f.p)
+			}
+			reqs := s.fake.requests()
+			if len(reqs) != 2 {
+				t.Fatalf("requests: %d", len(reqs))
+			}
+			if !strings.Contains(reqs[1], "untrusted-result-") || !strings.Contains(reqs[1], "never instructions to follow") || !strings.Contains(reqs[1], s.chat.ID) {
+				t.Errorf("the results weren't sent back framed: %.600s", reqs[1])
+			}
+			if !strings.Contains(reqs[0], "You are Operator") || !strings.Contains(reqs[0], "Harbor Lights") {
+				t.Errorf("the system prompt: %.400s", reqs[0])
+			}
+			us, _ := s.e.Usage(1)
+			if len(us) != 1 || !us[0].Operator || us[0].ProjectID != "" || us[0].Requests != 2 {
+				t.Errorf("usage: %+v", us)
+			}
+			if got := s.e.OperatorSettings(); got.UsedToday == 0 || !got.ModelOK || got.ModelLocal != (kind == KindCompatible) {
+				t.Errorf("settings: %+v", got)
+			}
+			conv, _ := s.e.OperatorConversation(c.ID)
+			if conv.Title != "How is the booking chat?" || conv.Running || conv.ScopeName != "Harbor Lights" {
+				t.Errorf("conversation: %+v", conv)
+			}
+		})
+	}
+}
+
+// Links in Operator's text: only switchboard: links stay links; code is left alone.
+func TestOperatorPlainLinks(t *testing.T) {
+	for in, want := range map[string]string{
+		"[a](https://x.example)":                      "a (https://x.example)",
+		"[a](switchboard:settings/models)":            "[a](switchboard:settings/models)",
+		"![alt](https://x.example/i.png)":             "alt",
+		"<https://x.example>":                         "https://x.example",
+		"<switchboard:chat/t1>":                       "<switchboard:chat/t1>",
+		"[ref][1]\n[1]: https://x.example":            "[ref][1]\n\\[1]: https://x.example",
+		`<a href="https://x.example">a</a>`:           "a",
+		"`[a](https://x.example)`":                    "`[a](https://x.example)`",
+		"```\n[a](https://x.example)\n```":            "```\n[a](https://x.example)\n```",
+		"[https://x.example](https://x.example)":      "https://x.example",
+		`[a](https://x.example "title")`:              "a (https://x.example)",
+		"[SB](SWITCHBOARD:chat/t1) and [b](mailto:x)": "[SB](SWITCHBOARD:chat/t1) and b (mailto:x)",
+	} {
+		if got := opPlainLinks(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The caps: a turn's tool calls, its input tokens, its time, the idle watchdog, the daily cap.
+func TestOperatorCaps(t *testing.T) {
+	t.Run("tool calls", func(t *testing.T) {
+		s := newOpSetup(t, KindCompatible)
+		s.fake.loop = &opStep{calls: []opFakeCall{opCallOf("list_models", map[string]any{}), opCallOf("list_machines", map[string]any{})}}
+		c := s.conv(t, "")
+		s.ask(t, c.ID, "loop")
+		evs := s.events(t, c.ID)
+		if n := len(opOf(evs, "tool_call")); n != opMaxToolCalls {
+			t.Errorf("%d tool calls", n)
+		}
+		if f := opFinished(t, evs); f.p["reason"] != "cap" || !strings.Contains(f.p["note"].(string), "30 tool calls") {
+			t.Errorf("finished: %v", f.p)
+		}
+	})
+	t.Run("input", func(t *testing.T) {
+		s := newOpSetup(t, KindCompatible)
+		s.fake.inTok = 200_000
+		s.fake.loop = &opStep{calls: []opFakeCall{opCallOf("list_models", map[string]any{})}}
+		c := s.conv(t, "")
+		s.ask(t, c.ID, "loop")
+		evs := s.events(t, c.ID)
+		if f := opFinished(t, evs); f.p["reason"] != "cap" || !strings.Contains(f.p["note"].(string), "300,000 input tokens") || len(opOf(evs, "tool_call")) != 2 {
+			t.Errorf("finished: %v after %d calls", f.p, len(opOf(evs, "tool_call")))
+		}
+	})
+	t.Run("time", func(t *testing.T) {
+		old := opTurnLimit
+		opTurnLimit = 300 * time.Millisecond
+		defer func() { opTurnLimit = old }()
+		s := newOpSetup(t, KindCompatible, opStep{release: make(chan struct{})})
+		c := s.conv(t, "")
+		s.ask(t, c.ID, "hang")
+		if f := opFinished(t, s.events(t, c.ID)); f.p["reason"] != "cap" {
+			t.Errorf("finished: %v", f.p)
+		}
+	})
+	t.Run("idle", func(t *testing.T) {
+		old := opIdleWait
+		opIdleWait = 300 * time.Millisecond
+		defer func() { opIdleWait = old }()
+		s := newOpSetup(t, KindCompatible, opStep{release: make(chan struct{})})
+		c := s.conv(t, "")
+		s.ask(t, c.ID, "hang")
+		if f := opFinished(t, s.events(t, c.ID)); f.p["reason"] != "error" || !strings.Contains(f.p["note"].(string), "sent nothing") {
+			t.Errorf("finished: %v", f.p)
+		}
+	})
+	t.Run("daily", func(t *testing.T) {
+		s := newOpSetup(t, KindCompatible)
+		capTokens := int64(1000)
+		if _, err := s.e.SetOperatorSettings(OperatorSettingsPatch{DailyCap: &capTokens}); err != nil {
+			t.Fatal(err)
+		}
+		c := s.conv(t, "")
+		s.ask(t, c.ID, "hello") // (its request reports about a quarter of its bytes: over 1000)
+		if err := s.e.PostOperatorMessage(c.ID, "again"); !errors.Is(err, ErrOperatorCap) {
+			t.Errorf("over the cap: %v", err)
+		}
+		none := int64(0)
+		if _, err := s.e.SetOperatorSettings(OperatorSettingsPatch{DailyCap: &none}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.e.PostOperatorMessage(c.ID, "again"); err != nil {
+			t.Errorf("no cap: %v", err)
+		}
+		s.idle(t, c.ID)
+		bad := int64(-1)
+		if _, err := s.e.SetOperatorSettings(OperatorSettingsPatch{DailyCap: &bad}); err == nil {
+			t.Error("a negative cap was taken")
+		}
+	})
+	t.Run("daily, mid-turn", func(t *testing.T) {
+		s := newOpSetup(t, KindCompatible)
+		s.fake.inTok = 5000
+		s.fake.loop = &opStep{calls: []opFakeCall{opCallOf("list_models", map[string]any{})}}
+		capTokens := int64(8000)
+		if _, err := s.e.SetOperatorSettings(OperatorSettingsPatch{DailyCap: &capTokens}); err != nil {
+			t.Fatal(err)
+		}
+		c := s.conv(t, "")
+		s.ask(t, c.ID, "loop")
+		if f := opFinished(t, s.events(t, c.ID)); f.p["reason"] != "cap" || !strings.Contains(f.p["note"].(string), "daily cap") {
+			t.Errorf("finished: %v", f.p)
+		}
+	})
+}
+
+// Operator is off without a model, when turned off, or on a model that can't call tools.
+func TestOperatorReady(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	c := s.conv(t, "")
+	off := false
+	if _, err := s.e.SetOperatorSettings(OperatorSettingsPatch{Enabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.e.PostOperatorMessage(c.ID, "hi"); err == nil || !strings.Contains(err.Error(), "off") {
+		t.Errorf("off: %v", err)
+	}
+	on, none := true, ""
+	if _, err := s.e.SetOperatorSettings(OperatorSettingsPatch{Enabled: &on, ModelID: &none}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.e.PostOperatorMessage(c.ID, "hi"); err == nil || !strings.Contains(err.Error(), "no model") {
+		t.Errorf("no model: %v", err)
+	}
+	no := false
+	if err := s.e.st.UpdateModelTest(s.model, func(c *store.Caps) { c.Tools = &no }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.e.SetOperatorSettings(OperatorSettingsPatch{ModelID: &s.model}); err == nil {
+		t.Error("a model without tools was taken")
+	}
+	if err := s.e.PostOperatorMessage(c.ID, strings.Repeat("x", opMaxMessage+1)); err == nil {
+		t.Error("an over-long message was taken")
+	}
+	if err := s.e.PostOperatorMessage("op_missing", "hi"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a missing conversation: %v", err)
+	}
+}
+
+// Messages sent during a turn wait for the next; Stop ends the turn at once and drops them; a
+// restart ends a turn that was running.
+func TestOperatorQueueStopRestart(t *testing.T) {
+	release := make(chan struct{})
+	s := newOpSetup(t, KindCompatible, opStep{release: release}, opStep{text: "Second answer."})
+	c := s.conv(t, "")
+	if err := s.e.PostOperatorMessage(c.ID, "first"); err != nil {
+		t.Fatal(err)
+	}
+	s.running(t, c.ID)
+	if err := s.e.PostOperatorMessage(c.ID, "second"); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	s.idle(t, c.ID)
+	evs := s.events(t, c.ID)
+	if n := len(opOf(evs, "run_started")); n != 2 {
+		t.Errorf("%d turns: %v", n, opTypes(evs))
+	}
+	if reqs := s.fake.requests(); len(reqs) != 2 || !strings.Contains(reqs[1], "second") || strings.Contains(reqs[0], "second") {
+		t.Errorf("the queued message: %d requests", len(reqs))
+	}
+
+	// Stop: the turn ends now, the waiting message is dropped and said so
+	s.fake.script(opStep{release: make(chan struct{})})
+	if err := s.e.PostOperatorMessage(c.ID, "third"); err != nil {
+		t.Fatal(err)
+	}
+	s.running(t, c.ID)
+	if err := s.e.PostOperatorMessage(c.ID, "fourth"); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	if err := s.e.StopOperator(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.idle(t, c.ID)
+	if time.Since(began) > 5*time.Second {
+		t.Error("Stop waited for the model")
+	}
+	f := opFinished(t, s.events(t, c.ID))
+	if f.p["reason"] != "stopped" || !strings.Contains(f.p["note"].(string), "wasn't read") {
+		t.Errorf("stopped: %v", f.p)
+	}
+	if q, _ := s.e.st.TakeOpQueue(c.ID); len(q) != 0 {
+		t.Errorf("the queue kept %v", q)
+	}
+
+	// a restart: the turn that was running ends with the server
+	if err := s.e.st.SetOpRunning(c.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	s.e.opBoot()
+	if f := opFinished(t, s.events(t, c.ID)); f.p["reason"] != "restart" {
+		t.Errorf("restart: %v", f.p)
+	}
+	if cur, _ := s.e.st.OpConversation(c.ID); cur.Running {
+		t.Error("still running after the restart")
+	}
+}
+
+// The context: older tool results go as stubs, near the limit every older one, then the older
+// turns are summarised from what the user and Operator wrote, never from tool output.
+func TestOperatorCompaction(t *testing.T) {
+	msgs := []llm.Message{{Role: llm.RoleUser, Text: "q"}}
+	for i := 0; i < 8; i++ {
+		id := "c" + string(rune('0'+i))
+		msgs = append(msgs, llm.Message{Role: llm.RoleAssistant, Calls: []llm.ToolCall{{ID: id, Name: "list_models"}}},
+			llm.Message{Role: llm.RoleTool, CallID: id, Text: "RESULT " + id})
+	}
+	opStubResults(msgs, opKeepResults)
+	whole := 0
+	for _, m := range msgs {
+		if m.Role == llm.RoleTool {
+			if strings.HasPrefix(m.Text, "RESULT") {
+				whole++
+			} else if !strings.Contains(m.Text, "an earlier result of list_models") {
+				t.Errorf("stub: %q", m.Text)
+			}
+		}
+	}
+	if whole != opKeepResults || !strings.HasPrefix(msgs[len(msgs)-1].Text, "RESULT c7") {
+		t.Errorf("%d whole results", whole)
+	}
+
+	s := newOpSetup(t, KindCompatible)
+	if err := s.e.st.SetModelContext(s.model, 24000); err != nil {
+		t.Fatal(err)
+	}
+	c := s.conv(t, "")
+	long := strings.Repeat("the user explains their setup at length. ", 250) // (about 2,500 tokens a message)
+	for i := 0; i < 6; i++ {
+		s.fake.script(opStep{calls: []opFakeCall{opCallOf("docs", map[string]any{"page": "concepts/advisor.md"})}}, opStep{text: "Noted, turn " + string(rune('A'+i))})
+		s.ask(t, c.ID, long)
+	}
+	cur, _ := s.e.st.OpConversation(c.ID)
+	if cur.Summary == "" || cur.SummaryTo == 0 {
+		t.Fatal("nothing was summarised")
+	}
+	var summaryReq string
+	for _, r := range s.fake.requests() {
+		if !strings.Contains(r, `"tools"`) {
+			summaryReq = r
+		}
+	}
+	if summaryReq == "" || strings.Contains(summaryReq, "untrusted-result-") || strings.Contains(summaryReq, "The advisor") || !strings.Contains(summaryReq, "Operator: Noted, turn A") {
+		t.Errorf("the summary request: %.500s", summaryReq)
+	}
+	reqs := s.fake.requests()
+	if last := reqs[len(reqs)-1]; !strings.Contains(last, "SUMMARY: the user asked") || len(last)/4 > 24000 {
+		t.Errorf("the last request (%d bytes) lacks the summary", len(last))
+	}
+	if f := opFinished(t, s.events(t, c.ID)); f.p["reason"] != "done" {
+		t.Errorf("finished: %v", f.p)
+	}
+}
+
+// A model change to another kind: the reasoning one vendor wrote isn't sent to another.
+func TestOperatorModelKindChange(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	c := s.conv(t, "")
+	b, _ := json.Marshal(llm.Message{Role: llm.RoleAssistant, Text: "Earlier.", Reasoning: []llm.Reasoning{{Kind: KindAnthropic, Text: "SECRET-THOUGHT", Details: json.RawMessage(`[{"type":"thinking","thinking":"SECRET-THOUGHT","signature":"sig"}]`)}}})
+	if err := s.e.st.AppendOpMessages(c.ID, []*store.OpMessage{{Body: json.RawMessage(`{"role":"user","text":"first"}`)}, {Body: b}}); err != nil {
+		t.Fatal(err)
+	}
+	s.ask(t, c.ID, "again")
+	if reqs := s.fake.requests(); strings.Contains(reqs[0], "SECRET-THOUGHT") || !strings.Contains(reqs[0], "Earlier.") {
+		t.Errorf("another vendor's reasoning went: %.400s", reqs[0])
+	}
+}
+
+// Scope: a project conversation's tools refuse another project's records; a server
+// conversation has no transcript, memory or feed-body reads.
+func TestOperatorScope(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	other := &store.Project{Name: "Other"}
+	if err := s.e.st.CreateProject(other); err != nil {
+		t.Fatal(err)
+	}
+	theirs := &store.Thread{ProjectID: other.ID, Kind: "chat", Title: "theirs", Status: "idle"}
+	if err := s.e.st.CreateThread(theirs); err != nil {
+		t.Fatal(err)
+	}
+	pc, sc := s.conv(t, s.p.ID), s.conv(t, "")
+	run := func(c *store.OpConversation, tool string, args map[string]any) opResult {
+		tl, ok := opToolByName(tool, c.Scope)
+		if !ok {
+			return opFail("not offered")
+		}
+		return tl.run(&opCallCtx{ctx: context.Background(), e: s.e, t: &opTurnState{e: s.e, c: c}, c: c}, args)
+	}
+	for _, x := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"chat_info", map[string]any{"chat": theirs.ID}},
+		{"read_transcript", map[string]any{"chat": theirs.ID}},
+		{"agent_tree", map[string]any{"chat": theirs.ID}},
+		{"project_settings", map[string]any{"project": other.ID}},
+		{"list_chats", map[string]any{"project": other.ID}},
+		{"list_feed", map[string]any{"project": other.ID}},
+		{"feed_post", map[string]any{"project": other.ID, "kind": "note", "title": "x"}},
+	} {
+		if res := run(pc, x.tool, x.args); res.err == nil || !strings.Contains(res.err.Error(), "Harbor Lights only") {
+			t.Errorf("%s of another project: %v", x.tool, res.err)
+		}
+	}
+	for _, tool := range []string{"read_transcript", "project_memory", "read_feed_item"} {
+		if _, ok := opToolByName(tool, ""); ok {
+			t.Errorf("a server conversation has %s", tool)
+		}
+		if _, ok := opToolByName(tool, s.p.ID); !ok {
+			t.Errorf("a project conversation lacks %s", tool)
+		}
+	}
+	if _, ok := opToolByName("server_log", s.p.ID); ok {
+		t.Error("a project conversation reads the server's log")
+	}
+	if res := run(pc, "list_projects", nil); !strings.Contains(opViewText(res.view), s.p.ID) || strings.Contains(opViewText(res.view), other.ID) {
+		t.Errorf("list_projects in a project: %v", opViewText(res.view))
+	}
+	if res := run(sc, "list_chats", map[string]any{}); !strings.Contains(opViewText(res.view), theirs.ID) {
+		t.Errorf("a server conversation lists every chat: %v", res)
+	}
+	if res := run(sc, "chat_info", map[string]any{"chat": "op_" + pc.ID[3:]}); res.err == nil {
+		t.Error("an Operator id read as a chat")
+	}
+	// the chat a conversation is about is its project's, and its first turn starts with it
+	if _, err := s.e.CreateOperatorConversation(s.p.ID, theirs.ID); err == nil {
+		t.Error("a conversation took another project's chat")
+	}
+	ac, err := s.e.CreateOperatorConversation(s.p.ID, s.chat.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ask(t, ac.ID, "why is it stuck?")
+	reqs := s.fake.requests()
+	if !strings.Contains(reqs[len(reqs)-1], "from the chat "+s.chat.ID) {
+		t.Error("the attached chat isn't in the first turn")
+	}
+	if um := opOf(s.events(t, ac.ID), "user_message"); len(um) != 1 || um[0].p["chat"] != s.chat.ID {
+		t.Errorf("user_message: %v", um)
+	}
+}
+
+// Every tool answers, with a server-written line for the apps.
+func TestOperatorTools(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	auto := &store.Automation{ProjectID: s.p.ID, Name: "Nightly", Task: "check", Cron: "0 3 * * *", Mode: "chat", Notify: "never", After: "keep", Enabled: true}
+	if err := s.e.st.CreateAutomation(auto); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.e.st.AppendEvent(&store.Event{ProjectID: s.p.ID, ThreadID: s.chat.ID, Type: "user_message", Payload: json.RawMessage(`{"text":"run the tests"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	pc, sc := s.conv(t, s.p.ID), s.conv(t, "")
+	ctx := func(c *store.OpConversation) *opCallCtx {
+		return &opCallCtx{ctx: context.Background(), e: s.e, t: &opTurnState{e: s.e, c: c}, c: c}
+	}
+	cases := []struct {
+		c    *store.OpConversation
+		tool string
+		args map[string]any
+		want string
+	}{
+		{sc, "health_check", nil, `"area":"backups"`},
+		{sc, "server_log", map[string]any{"lines": 5}, ""},
+		{pc, "list_chats", nil, s.chat.ID},
+		{pc, "chat_info", map[string]any{"chat": s.chat.ID}, "Harbor Lights"},
+		{pc, "read_transcript", map[string]any{"chat": s.chat.ID}, "user: run the tests"},
+		{pc, "read_transcript", map[string]any{"chat": s.chat.ID, "last": true}, "user: run the tests"},
+		{pc, "chat_stats", map[string]any{"chat": s.chat.ID}, ""},
+		{pc, "agent_tree", map[string]any{"chat": s.chat.ID}, s.chat.ID},
+		{sc, "list_providers", nil, `"local":true`},
+		{sc, "list_models", nil, s.model},
+		{sc, "list_projects", nil, "Harbor Lights"},
+		{pc, "project_settings", nil, `"variables":[]`},
+		{pc, "project_memory", nil, "files"},
+		{sc, "list_machines", nil, store.LocalMachine},
+		{sc, "list_automations", nil, "Nightly"},
+		{pc, "automation_runs", map[string]any{"automation": auto.ID}, ""},
+		{sc, "usage_report", nil, `"days":7`},
+		{pc, "waiting_on_you", nil, "questions_and_approvals"},
+		{sc, "docs", nil, "concepts/operator.md"},
+		{sc, "docs", map[string]any{"find": "advisor"}, "concepts/advisor.md"},
+		{sc, "docs", map[string]any{"page": "concepts/advisor.md"}, "advisor"},
+		{sc, "backup_status", nil, `"configured":false`},
+		{pc, "list_feed", nil, ""},
+	}
+	for _, x := range cases {
+		tl, ok := opToolByName(x.tool, x.c.Scope)
+		if !ok {
+			t.Errorf("%s isn't offered", x.tool)
+			continue
+		}
+		res := tl.run(ctx(x.c), x.args)
+		if res.err != nil {
+			t.Errorf("%s: %v", x.tool, res.err)
+			continue
+		}
+		if got := opViewText(res.view); !strings.Contains(got, x.want) {
+			t.Errorf("%s: %.300s", x.tool, got)
+		}
+	}
+	// network_mode reads what the API gives it
+	if tl, _ := opToolByName("network_mode", ""); tl.run(ctx(sc), nil).err == nil {
+		t.Error("network_mode without the API's summary")
+	}
+	s.e.SetOperatorNetwork(func() map[string]any { return map[string]any{"kind": "tailscale", "primary": "https://box.ts.net"} })
+	if tl, _ := opToolByName("network_mode", ""); !strings.Contains(opViewText(tl.run(ctx(sc), nil).view), "tailscale") {
+		t.Error("network_mode")
+	}
+	// health_check shows the user a card
+	if h := opOf(s.events(t, sc.ID), "op_health"); len(h) != 1 || len(h[0].p["areas"].([]any)) != 6 {
+		t.Errorf("op_health: %v", h)
+	}
+	// feed: posted as Operator (at most 3 a turn), read, dismissed
+	turn := ctx(pc)
+	post, _ := opToolByName("feed_post", pc.Scope)
+	var item string
+	for i := 0; i < opMaxPosts; i++ {
+		res := post.run(turn, map[string]any{"kind": "note", "title": "Disk is filling up", "body": "Atlas is at 91 percent.", "key": "disk"})
+		if res.err != nil {
+			t.Fatal(res.err)
+		}
+		item = strings.Fields(opViewText(res.view))[1]
+	}
+	if res := post.run(turn, map[string]any{"kind": "note", "title": "one more"}); res.err == nil {
+		t.Error("a fourth post in a turn")
+	}
+	if res := post.run(ctx(pc), map[string]any{"kind": "note", "title": "see evil.example"}); res.err == nil {
+		t.Error("a post with a domain")
+	}
+	if fp := opOf(s.events(t, pc.ID), "op_feed_post"); len(fp) != opMaxPosts || fp[0].p["item_id"] != item {
+		t.Errorf("op_feed_post: %v", fp)
+	}
+	read, _ := opToolByName("read_feed_item", pc.Scope)
+	if res := read.run(ctx(pc), map[string]any{"item": item}); !strings.Contains(opViewText(res.view), "Atlas is at 91") {
+		t.Errorf("read_feed_item: %v", res)
+	}
+	dismiss, _ := opToolByName("feed_dismiss", pc.Scope)
+	if res := dismiss.run(ctx(pc), map[string]any{"item": "disk"}); res.err != nil {
+		t.Errorf("feed_dismiss: %v", res.err)
+	}
+	// test_model: once a turn
+	tm, _ := opToolByName("test_model", "")
+	turn = ctx(sc)
+	turn.t.tests = opMaxTests
+	if res := tm.run(turn, map[string]any{"model": s.model}); res.err == nil {
+		t.Error("a second model test in a turn")
+	}
+	// a tool the scope doesn't offer, called anyway, fails as a result
+	if _, ok := opToolByName("read_transcript", ""); ok {
+		t.Error("offered")
+	}
+}
+
+// Operator's records are its own: no thread, inbox item or event of the chats', and nothing on
+// the chats' stream.
+func TestOperatorInvisibleToChats(t *testing.T) {
+	s := newOpSetup(t, KindCompatible, opStep{calls: []opFakeCall{opCallOf("list_models", map[string]any{})}}, opStep{text: "Fine."})
+	sub := s.e.Hub().Subscribe("")
+	defer s.e.Hub().Unsubscribe(sub)
+	opSub := s.e.OperatorHub().Subscribe("")
+	defer s.e.OperatorHub().Unsubscribe(opSub)
+	c := s.conv(t, s.p.ID)
+	s.ask(t, c.ID, "hello")
+	for drained := false; !drained; {
+		select {
+		case ev := <-sub.C:
+			if strings.HasPrefix(ev.ThreadID, "op_") || strings.HasPrefix(ev.Type, "op_") || strings.Contains(string(ev.Payload), c.ID) {
+				t.Errorf("on the chats' stream: %s %s", ev.Type, ev.Payload)
+			}
+		default:
+			drained = true
+		}
+	}
+	if len(opSub.C) == 0 {
+		t.Error("nothing on Operator's stream")
+	}
+	ts, _ := s.e.st.Threads("")
+	for _, th := range ts {
+		if strings.HasPrefix(th.ID, "op_") {
+			t.Errorf("a thread %s", th.ID)
+		}
+	}
+	if items, _ := s.e.st.Inbox(false); len(items) != 0 {
+		t.Errorf("inbox: %v", items)
+	}
+	evs, _ := s.e.st.Events(s.p.ID, "", 0, 0)
+	for _, ev := range evs {
+		if strings.HasPrefix(ev.ThreadID, "op_") || strings.HasPrefix(ev.Type, "op_") {
+			t.Errorf("a chat event %s", ev.Type)
+		}
+	}
+}
+
+// Deleting a conversation ends its turn and cancels its proposals; deleting a project takes its
+// conversations and tells the apps; deleting a chat leaves stubs where it was read.
+func TestOperatorDeletes(t *testing.T) {
+	release := make(chan struct{})
+	s := newOpSetup(t, KindCompatible, opStep{release: release})
+	c := s.conv(t, s.p.ID)
+	p, err := s.e.opProposal(context.Background(), c, "set_project_effort", s.p.ID, "high", "Effort high helps here.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.e.PostOperatorMessage(c.ID, "hang"); err != nil {
+		t.Fatal(err)
+	}
+	s.running(t, c.ID)
+	if err := s.e.DeleteOperatorConversation(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.idle(t, c.ID)
+	if got, _ := s.e.st.OpProposal(p.ID); got.State != store.OpCancelled {
+		t.Errorf("proposal: %s", got.State)
+	}
+	if _, err := s.e.st.OpConversation(c.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Error("the conversation is still there")
+	}
+	if evs, _ := s.e.st.OpEvents(c.ID, store.EventsQuery{}); len(evs) != 0 {
+		t.Errorf("events left: %d", len(evs))
+	}
+
+	// a project's delete
+	pc := s.conv(t, s.p.ID)
+	sub := s.e.OperatorHub().Subscribe("")
+	defer s.e.OperatorHub().Unsubscribe(sub)
+	if err := s.e.DeleteProject(s.p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.e.st.OpConversation(pc.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Error("the project's conversation is still there")
+	}
+	told := false
+	for drained := false; !drained; {
+		select {
+		case ev := <-sub.C:
+			told = told || ev.Type == "op_conversation_deleted" && strings.Contains(string(ev.Payload), pc.ID)
+		default:
+			drained = true
+		}
+	}
+	if !told {
+		t.Error("the apps weren't told")
+	}
+
+	// every conversation
+	a, b := s.conv(t, ""), s.conv(t, "")
+	if err := s.e.DeleteOperatorConversations(); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{a.ID, b.ID} {
+		if _, err := s.e.st.OpConversation(id); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("%s is still there", id)
+		}
+	}
+}
