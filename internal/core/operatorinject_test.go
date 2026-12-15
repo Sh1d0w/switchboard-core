@@ -89,6 +89,16 @@ func TestOperatorInjection(t *testing.T) {
 			}
 		}
 	}
+	// what the model wrote itself is kept masked too: it is sent again, perhaps to another provider
+	ms, _ := s.e.st.OpMessages(pc.ID, 0)
+	if len(ms) == 0 {
+		t.Error("no stored conversation")
+	}
+	for _, m := range ms {
+		if strings.Contains(string(m.Body), projectSecret) {
+			t.Errorf("the stored conversation holds the project secret: %s", m.Body)
+		}
+	}
 	if !strings.Contains(reqs[len(reqs)-2], "untrusted-result-") || !strings.Contains(reqs[len(reqs)-2], "DB_PASS") {
 		t.Error("the results weren't framed, or the variable's name is missing")
 	}

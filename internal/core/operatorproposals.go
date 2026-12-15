@@ -715,10 +715,16 @@ func (f opField) display(e *Engine, v string) string {
 // server's advisor, any project's) to a provider it didn't go to, off this computer and network.
 func opModelWarning(fields ...string) func(*Engine, opNow, map[string]string) string {
 	return func(e *Engine, now opNow, after map[string]string) string {
-		var places []string // (every provider the change adds, not only the first field's)
+		var places []string                  // (every provider the change adds, not only the first field's)
+		model := func(f, id string) string { // (a project's advisor left to the server's default is that model)
+			if f == "advisor" && id == "" {
+				return e.AdvisorModel()
+			}
+			return id
+		}
 		for _, f := range fields {
 			id, ok := after[f]
-			if !ok || id == "" || id == advisorOff {
+			if id = model(f, id); !ok || id == "" || id == advisorOff {
 				continue
 			}
 			m, err := e.st.Model(id)
@@ -729,7 +735,7 @@ func opModelWarning(fields ...string) func(*Engine, opNow, map[string]string) st
 			if err != nil || providerLocal(pv) {
 				continue
 			}
-			if before, err := e.st.Model(now.values[f]); err == nil && before.ProviderID == pv.ID {
+			if before, err := e.st.Model(model(f, now.values[f])); err == nil && before.ProviderID == pv.ID {
 				continue
 			}
 			if place := providerPlace(pv); !slices.Contains(places, place) {
@@ -1019,7 +1025,9 @@ func (e *Engine) opExpireProposals() {
 	if err != nil || len(ps) == 0 {
 		return
 	}
-	e.op.applyMu.Lock()
+	if !e.op.applyMu.TryLock() { // (an approval is being applied, which can take a container's stop: the next sweep)
+		return
+	}
 	defer e.op.applyMu.Unlock()
 	for i := range ps {
 		if _, err := e.opResolve(&ps[i], store.OpExpired, "", ""); err != nil && !errors.Is(err, store.ErrConflict) {

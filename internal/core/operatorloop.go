@@ -79,12 +79,14 @@ func (e *Engine) opTurn(ctx context.Context, id string, queued []store.OpQueued,
 // do is the turn's steps; it says how the turn ended ("" when its conversation was deleted).
 func (t *opTurnState) do(ctx context.Context, queued []store.OpQueued) (reason, note string) {
 	e := t.e
+	// (the messages first: they're on the page already, and the next turn's model must read them
+	// even when this one finds none)
+	if err := t.addMessages(queued); err != nil {
+		return t.ended(ctx, err)
+	}
 	var err error
 	if t.m, t.pv, err = e.opModel(); err != nil {
 		return t.failed(err)
-	}
-	if err := t.addMessages(queued); err != nil {
-		return t.ended(ctx, err)
 	}
 	ctx, cancel := context.WithTimeoutCause(ctx, opTurnLimit, errOpTimeLimit)
 	defer cancel()
@@ -313,10 +315,19 @@ func (e *Engine) opShowAnswer(c *store.OpConversation, id string, msg llm.Messag
 }
 
 // answered stores the model's message, to be sent back to it (an empty one isn't: some
-// endpoints refuse an assistant message without content).
+// endpoints refuse an assistant message without content). Its text and its calls' arguments are
+// kept masked and scrubbed, as everything else of the conversation is: what is stored is sent
+// again at every step, to another provider once the user chooses another model.
 func (t *opTurnState) answered(msg llm.Message) error {
 	if msg.Text == "" && len(msg.Calls) == 0 && len(msg.Reasoning) == 0 {
 		return nil
+	}
+	msg.Text = t.clean(msg.Text)
+	msg.Calls = slices.Clone(msg.Calls)
+	for i := range msg.Calls {
+		if args := t.clean(msg.Calls[i].Args); json.Valid([]byte(args)) {
+			msg.Calls[i].Args = args
+		}
 	}
 	b, err := json.Marshal(msg)
 	if err != nil {

@@ -388,6 +388,21 @@ func TestOperatorProposalWarning(t *testing.T) {
 	if !strings.Contains(r.Warning, "server's advisor") {
 		t.Errorf("server advisor: %q", r.Warning)
 	}
+	// a project's advisor left to the server's default goes where that model is
+	if _, err := s.e.ChangeAdvisorModel(cloud.ID + "/big"); err != nil {
+		t.Fatal(err)
+	}
+	off := advisorOff
+	if _, err := s.e.PatchProject(ctx, s.p.ID, ProjectPatch{Advisor: &off}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.e.opProposal(ctx, s.conv(t, s.p.ID), "set_project_advisor", s.p.ID, "", "why")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(d.Warning, "api.cloud.example") {
+		t.Errorf("the server's default advisor, on another provider: %q", d.Warning)
+	}
 	// every provider the change adds is named, not only the first field's
 	far, err := s.e.st.CreateProvider("far", KindAnthropic, "https://api.far.example/v1", "k2")
 	if err != nil {
