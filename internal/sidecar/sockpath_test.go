@@ -141,3 +141,54 @@ func TestLimitListener(t *testing.T) {
 	default:
 	}
 }
+
+// A listener closed again (an http.Server closes its listener once more as its Serve
+// returns, which can be late) or closed only after a new listener took its path leaves the
+// new one's socket in place. (A device's next start lost its control socket this way: its
+// unit up, nothing to reach, "didn't boot in 4m".)
+func TestSocketCloseLeavesTheNextOne(t *testing.T) {
+	for _, long := range []bool{false, true} {
+		dir := t.TempDir()
+		if long {
+			dir = filepath.Join(dir, strings.Repeat("deep-folder/", 10))
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		path := filepath.Join(dir, "ctl.sock")
+		reach := func() error {
+			c, err := DialUnix(context.Background(), path)
+			if err == nil {
+				c.Close()
+			}
+			return err
+		}
+		// closed, then closed again after the next listener
+		first, err := ListenUnix(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first.Close()
+		next, err := ListenUnix(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first.Close()
+		if err := reach(); err != nil {
+			t.Fatalf("long %v: the next listener's socket went with the last one's second close: %v", long, err)
+		}
+		// a listener left open, then closed after the next one took its path
+		third, err := ListenUnix(path) // (as a start after a kill: the stale socket is replaced)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next.Close()
+		if err := reach(); err != nil {
+			t.Fatalf("long %v: the newest listener's socket went with an older one's close: %v", long, err)
+		}
+		third.Close()
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("long %v: the socket stayed after its own close: %v", long, err)
+		}
+	}
+}

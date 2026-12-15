@@ -44,18 +44,30 @@ func ListenUnix(path string) (net.Listener, error) {
 		return nil, err
 	}
 	ln.(*net.UnixListener).SetUnlinkOnClose(false) // (its bound name is the folder's fd, gone after this call)
-	return &unixListener{Listener: ln, path: path}, nil
+	fi, _ := os.Lstat(path)
+	return &unixListener{Listener: ln, path: path, made: fi}, nil
 }
 
 type unixListener struct {
 	net.Listener
-	path string
+	path  string
+	made  os.FileInfo // the socket as it was made (nil: unknown)
+	close sync.Once
+	err   error
 }
 
+// Close closes the listener and removes its socket, once, and only while the path is still
+// that socket: an http.Server closes its listener again when its Serve returns, which can be
+// after a new listener (a device or browser started again) took the same path, whose
+// socket a second removal would take away.
 func (l *unixListener) Close() error {
-	err := l.Listener.Close()
-	_ = os.Remove(l.path)
-	return err
+	l.close.Do(func() {
+		l.err = l.Listener.Close()
+		if fi, err := os.Lstat(l.path); err == nil && l.made != nil && os.SameFile(fi, l.made) {
+			_ = os.Remove(l.path)
+		}
+	})
+	return l.err
 }
 
 // DialUnix connects to the socket at path, whatever its length.
