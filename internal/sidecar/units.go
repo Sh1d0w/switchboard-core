@@ -214,6 +214,11 @@ func ParseSystemdVersion(out string) int {
 	if len(f) < 2 || f[0] != "systemd" {
 		return 0
 	}
-	n, _ := strconv.Atoi(f[1])
+	// (the number's digits only: "257~rc1", "257.1")
+	digits := f[1]
+	if i := strings.IndexFunc(digits, func(r rune) bool { return r < '0' || r > '9' }); i >= 0 {
+		digits = digits[:i]
+	}
+	n, _ := strconv.Atoi(digits)
 	return n
 }

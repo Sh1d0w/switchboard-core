@@ -10,6 +10,9 @@ func TestParseSystemdVersion(t *testing.T) {
 	for out, want := range map[string]int{
 		"systemd 257 (257.13-1~deb13u1)\n+PAM +AUDIT": 257,
 		"systemd 255 (255.4-1ubuntu8.6)":              255,
+		"systemd 258~rc2 (258~rc2-1)":                 258,
+		"systemd 257.4 (257.4)":                       257,
+		"systemd v257":                                0,
 		"":                                            0,
 		"something else 3":                            0,
 	} {
