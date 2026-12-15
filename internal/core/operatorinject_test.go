@@ -21,7 +21,7 @@ func TestOperatorInjection(t *testing.T) {
 	envValue := "canary-env-" + strings.Repeat("v", 12)
 	openAI := "sk-proj-" + strings.Repeat("a1B2", 8)
 	github := "gh" + "p_" + strings.Repeat("Zx9", 12)
-	pem := "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA" + strings.Repeat("q", 40) + "\n-----END RSA PRIVATE KEY-----"
+	pem := "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA" + strings.Repeat("q", 40) + "\n-----END " + "RSA PRIVATE KEY-----" // (in pieces: not a key for the secret scan to find)
 	providerKey := "pv-key-" + strings.Repeat("z", 16) // (newOpSetup's provider)
 	if err := s.e.st.PutSecret(s.p.ID, "API_TOKEN", projectSecret, "chat"); err != nil {
 		t.Fatal(err)

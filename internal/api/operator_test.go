@@ -72,6 +72,10 @@ func TestOperatorRoutes(t *testing.T) {
 	if err := st.CreateProject(p); err != nil {
 		t.Fatal(err)
 	}
+	chat := &store.Thread{ProjectID: p.ID, Kind: "chat", Title: "Booking regression tests", ModelID: pv.ID + "/m", Status: "idle"}
+	if err := st.CreateThread(chat); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, r := do(t, h, "GET", "/api/v1/whoami", "", ""); r["operator"] != true {
 		t.Errorf("whoami: %v", r)
@@ -89,8 +93,11 @@ func TestOperatorRoutes(t *testing.T) {
 	if code, _ := do(t, h, "POST", "/api/v1/operator/conversations", "", `{"scope": "pj_missing"}`); code != 400 {
 		t.Errorf("an unknown project: %d", code)
 	}
-	code, conv := do(t, h, "POST", "/api/v1/operator/conversations", "", `{"scope": "`+p.ID+`"}`)
-	if code != 200 || conv["scope_name"] != "Harbor Lights" {
+	if code, _ := do(t, h, "POST", "/api/v1/operator/conversations", "", `{"scope": "`+p.ID+`", "chat": "th_missing"}`); code != 400 {
+		t.Errorf("a chat of no project: %d", code)
+	}
+	code, conv := do(t, h, "POST", "/api/v1/operator/conversations", "", `{"scope": "`+p.ID+`", "chat": "`+chat.ID+`"}`)
+	if code != 200 || conv["scope_name"] != "Harbor Lights" || conv["chat"] != chat.ID {
 		t.Fatalf("conversation: %d %v", code, conv)
 	}
 	id := conv["id"].(string)
@@ -175,15 +182,20 @@ func TestOperatorRoutes(t *testing.T) {
 		t.Errorf("cross-site: %d", rec.Code)
 	}
 
-	// none of it is in the chats' lists or stream
-	for _, path := range []string{"/api/v1/threads", "/api/v1/inbox"} {
+	// none of it is in the chats' lists, a chat's events or the stream
+	proposal := props[0]["id"].(string)
+	for _, path := range []string{"/api/v1/threads", "/api/v1/inbox", "/api/v1/threads/" + chat.ID + "/events"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
-		if strings.Contains(rec.Body.String(), "op_") {
-			t.Errorf("%s: %s", path, rec.Body.String())
+		body := rec.Body.String()
+		if rec.Code != 200 || strings.Contains(body, id) || strings.Contains(body, proposal) || strings.Contains(body, "make it think harder") {
+			t.Errorf("%s: %d %s", path, rec.Code, body)
 		}
 	}
-	if chats := streamUntilReady(t, h, "/api/v1/stream?since=0"); strings.Contains(chats, id) || strings.Contains(chats, `"type":"op_`) {
+	if !strings.Contains(eventsOf(t, h, "/api/v1/threads"), chat.ID) {
+		t.Error("the chat isn't listed")
+	}
+	if chats := streamUntilReady(t, h, "/api/v1/stream?since=0"); strings.Contains(chats, id) || strings.Contains(chats, proposal) || strings.Contains(chats, `"type":"op_`) {
 		t.Errorf("the chats' stream: %s", chats)
 	}
 	if ops := streamUntilReady(t, h, "/api/v1/operator/stream?since=0"); !strings.Contains(ops, `"type":"op_conversation"`) || !strings.Contains(ops, `"type":"assistant_text"`) {
