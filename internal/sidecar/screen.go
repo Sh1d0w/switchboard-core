@@ -17,13 +17,22 @@ import (
 //
 // Records (the wire the apps read, client-contract.md "The live screen"): one type byte, a
 // 4-byte big-endian length, the payload. M: JSON meta; F: 8 bytes of time (ms) then a JPEG;
-// K: empty keep-alive; E: JSON {reason, by}, the last.
+// K: empty keep-alive; E: JSON {reason, by}, the last. A browser's stream adds A: JSON, one
+// line of its action log (Log), and C (take control's, reserved).
 
 const (
-	RecMeta  = 'M'
-	RecFrame = 'F'
-	RecKeep  = 'K'
-	RecEnd   = 'E'
+	RecMeta    = 'M'
+	RecFrame   = 'F'
+	RecKeep    = 'K'
+	RecEnd     = 'E'
+	RecAction  = 'A'
+	RecControl = 'C'
+
+	// LogKeep: the action log's last lines a viewer gets when it joins.
+	LogKeep = 200
+	// logQueue: a viewer's lines not written yet (past it the oldest go: the log is for
+	// people, and a viewer that can't keep up loses lines, never the stream)
+	logQueue = 256
 
 	// KeepEvery: a keep-alive after this long without a record.
 	KeepEvery = 5 * time.Second
@@ -128,11 +137,17 @@ type Hub struct {
 	capture func(ctx context.Context, gen int)
 	// meta is the M record's payload, told how many watch.
 	meta func(viewers int) []byte
+	// log: the action log's last LogKeep A records, oldest first (Log)
+	log [][]byte
 }
 
 type viewer struct {
 	slot chan []byte // one record (newest wins)
 	meta chan []byte // meta records (rare, never dropped while there's room)
+	// logq: A records not written yet, in order (logMu); logc says there are some
+	logMu sync.Mutex
+	logq  [][]byte
+	logc  chan struct{}
 }
 
 // NewHub makes a hub: capture is the kind's capture loop, meta its M record.
@@ -145,7 +160,7 @@ var errTooMany = &ScreenEnd{Reason: fmt.Sprintf("%d are watching already", MaxVi
 // Watch adds a viewer and streams records to w until ctx ends, the sidecar stops or a write
 // fails. flush is called after each record.
 func (h *Hub) Watch(ctx context.Context, w io.Writer, flush func()) error {
-	v := &viewer{slot: make(chan []byte, 1), meta: make(chan []byte, 8)}
+	v := &viewer{slot: make(chan []byte, 1), meta: make(chan []byte, 8), logc: make(chan struct{}, 1)}
 	h.mu.Lock()
 	if h.ended != nil {
 		e := *h.ended
@@ -166,6 +181,10 @@ func (h *Hub) Watch(ctx context.Context, w io.Writer, flush func()) error {
 		go h.capture(cctx, h.gen)
 	}
 	h.metaChangedLocked()
+	if len(h.log) > 0 { // (the log so far: after the M record, before the picture)
+		v.logq = append(v.logq, h.log...)
+		v.logc <- struct{}{}
+	}
 	if h.last != nil { // (a still screen sends nothing new: the newcomer gets what the others see)
 		v.slot <- h.last
 	}
@@ -183,12 +202,40 @@ func (h *Hub) Watch(ctx context.Context, w io.Writer, flush func()) error {
 		}
 		return nil
 	}
+	// writeLog writes the lines waiting, after any meta (a line's x, y are the frame's that
+	// follows its M record)
+	writeLog := func() error {
+		v.logMu.Lock()
+		q := v.logq
+		v.logq = nil
+		v.logMu.Unlock()
+		for _, rec := range q {
+			if err := write(rec); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case m := <-v.meta:
 			if err := write(m); err != nil {
+				return err
+			}
+		case <-v.logc:
+			for pending := true; pending; {
+				select {
+				case m := <-v.meta:
+					if err := write(m); err != nil {
+						return err
+					}
+				default:
+					pending = false
+				}
+			}
+			if err := writeLog(); err != nil {
 				return err
 			}
 		case f := <-v.slot:
@@ -200,6 +247,11 @@ func (h *Hub) Watch(ctx context.Context, w io.Writer, flush func()) error {
 					}
 				default:
 					pending = false
+				}
+			}
+			if f[0] == RecEnd { // (the log's last lines before the end)
+				if err := writeLog(); err != nil {
+					return err
 				}
 			}
 			if err := write(f); err != nil {
@@ -244,6 +296,62 @@ func (h *Hub) metaChangedLocked() {
 	for v := range h.viewers {
 		select {
 		case v.meta <- rec:
+		default:
+		}
+	}
+}
+
+// Viewers is how many watch now.
+func (h *Hub) Viewers() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.viewers)
+}
+
+// Log adds one A record (its JSON payload) to the action log: every viewer gets it, in
+// order, and a viewer that joins later gets the last LogKeep. Lines are kept whether or not
+// anyone watches.
+func (h *Hub) Log(payload []byte) {
+	rec := Record(RecAction, payload)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ended != nil {
+		return
+	}
+	if len(h.log) >= LogKeep {
+		h.log = append(h.log[:0:0], h.log[len(h.log)-LogKeep+1:]...)
+	}
+	h.log = append(h.log, rec)
+	for v := range h.viewers {
+		v.logMu.Lock()
+		if len(v.logq) >= logQueue {
+			v.logq = v.logq[1:]
+		}
+		v.logq = append(v.logq, rec)
+		v.logMu.Unlock()
+		select {
+		case v.logc <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// NewPicture forgets the last frame (a newcomer gets none of it, and a frame waiting in a
+// viewer's slot is dropped): the picture shown is another page now, and its M record goes
+// before its first frame.
+func (h *Hub) NewPicture() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.last = nil
+	for v := range h.viewers {
+		select {
+		case rec := <-v.slot:
+			if rec[0] != RecFrame { // (only a frame is the old picture's)
+				select {
+				case v.slot <- rec:
+				default:
+				}
+			}
 		default:
 		}
 	}

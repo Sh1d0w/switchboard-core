@@ -1,12 +1,13 @@
 package chatweb
 
 import (
+	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
@@ -158,6 +160,7 @@ type Manager struct {
 	planFix string
 	system  bool
 	mu      sync.Mutex
+	saveMu  sync.Mutex // state files: read and written in one step (save)
 	webs    map[string]*browser
 	prep    *prepJob
 	freeing map[string]*freeMark
@@ -247,7 +250,12 @@ type savedWeb struct {
 	Held            bool `json:",omitempty"` // the user stopped it (lazy.go)
 }
 
+// save writes a browser's state file. The state is read and written in one step (saveMu):
+// two saves of one browser can't land in the other order than they read it, so the file ends
+// with the browser's latest state (a hold the user's Stop set, the agent's start cleared).
 func (m *Manager) save(d *browser) error {
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
 	m.mu.Lock()
 	s := savedWeb{Thread: d.thread, Project: d.project, Width: d.width, Height: d.height, Started: d.started, Held: d.held}
 	m.mu.Unlock()
@@ -665,15 +673,56 @@ func (m *Manager) relay(d *browser, c net.Conn) {
 		return
 	}
 	defer up.Close()
+	fromAgent, fromChrome := m.navTaps(d.thread)
 	done := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(up, c)
+		tapCopy(up, c, fromAgent)
 		sidecar.CloseWrite(up)
 		close(done)
 	}()
-	_, _ = io.Copy(c, up)
+	tapCopy(c, up, fromChrome)
 	sidecar.CloseWrite(c)
 	<-done
+}
+
+// navTaps read a relayed debugging connection for the agent's own navigations (Page.navigate,
+// Target.createTarget, PUT /json/new?<url>): their hosts are marked (Navigated) before the
+// command goes on to Chrome, so the refusal its request may meet is askable (refusals.go).
+// Only the agent's commands mark a host, never a navigation of a page's own (a page can go
+// anywhere by itself, and must not line up an "allow" card).
+func (m *Manager) navTaps(thread string) (fromAgent, fromChrome *wsTap) {
+	up := &atomic.Bool{}
+	mark := func(raw string) {
+		if u, err := url.Parse(raw); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
+			m.Navigated(thread, u.Hostname())
+		}
+	}
+	fromAgent = &wsTap{client: true, max: 64 << 10, up: up,
+		onHead: func(h []byte) {
+			req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(h)))
+			if err == nil && req.URL.Path == "/json/new" && req.URL.RawQuery != "" {
+				if u, err := url.QueryUnescape(req.URL.RawQuery); err == nil {
+					mark(u)
+				}
+			}
+		},
+		onMsg: func(op byte, p []byte) {
+			if op != opText || !bytes.Contains(p, []byte(`"Page.navigate"`)) && !bytes.Contains(p, []byte(`"Target.createTarget"`)) {
+				return
+			}
+			var cmd struct {
+				Method string `json:"method"`
+				Params struct {
+					URL string `json:"url"`
+				} `json:"params"`
+			}
+			if json.Unmarshal(p, &cmd) == nil && (cmd.Method == "Page.navigate" || cmd.Method == "Target.createTarget") {
+				mark(cmd.Params.URL)
+			}
+		}}
+	// (Chrome's side is read only for its answer to the upgrade: no message is kept)
+	fromChrome = &wsTap{up: up}
+	return fromAgent, fromChrome
 }
 
 // Release stops serving a chat's socket and leaves its browser to the idle rule (the chat's

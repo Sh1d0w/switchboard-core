@@ -1,8 +1,11 @@
 package chatweb
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/jpeg"
 	"io"
 	"net"
 	"net/http"
@@ -15,8 +18,10 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
-// FakeUnits runs fake browser units for tests: each serves its ctl.sock (status, stop) and
-// a cdp.sock that echoes, in the chat's run folder, as a launcher whose Chrome started would.
+// FakeUnits runs fake browser units for tests: each serves its ctl.sock (status, stop, the
+// live view, refused hosts) and a cdp.sock that echoes, in the chat's run folder, as a
+// launcher whose Chrome started would. Its live view sends an M record, the action log's
+// lines given with Log, and one frame (a small JPEG) to each viewer.
 type FakeUnits struct {
 	mu      sync.Mutex
 	units   map[string]*fakeLauncher
@@ -26,10 +31,19 @@ type FakeUnits struct {
 }
 
 type fakeLauncher struct {
-	run   string
-	lns   []net.Listener
-	ended bool
+	run     string
+	lns     []net.Listener
+	ended   bool
+	hub     *sidecar.Hub
+	blocked []string
 }
+
+// fakeJPEG is a frame of the fake's live view.
+var fakeJPEG = func() []byte {
+	var b bytes.Buffer
+	_ = jpeg.Encode(&b, image.NewRGBA(image.Rect(0, 0, 16, 10)), nil)
+	return b.Bytes()
+}()
 
 // NewFakeUnits makes an empty FakeUnits.
 func NewFakeUnits() *FakeUnits { return &FakeUnits{units: map[string]*fakeLauncher{}} }
@@ -56,6 +70,14 @@ func runOf(s UnitSpec) string {
 func (f *FakeUnits) Start(ctx context.Context, name string, s UnitSpec) error {
 	run := runOf(s)
 	l := &fakeLauncher{run: run}
+	l.hub = sidecar.NewHub(func(ctx context.Context, gen int) {
+		l.hub.Offer(sidecar.FrameRecord(time.Now(), fakeJPEG))
+		<-ctx.Done()
+	}, func(viewers int) []byte {
+		b, _ := json.Marshal(sidecar.BrowserMeta{Width: 16, Height: 10, CSSWidth: 16, CSSHeight: 10, URL: "https://example.test/", Title: "Example",
+			Tabs: 1, Chrome: "159.0.8154.59", MaxFPS: castFPS, Viewers: viewers, N: 1})
+		return b
+	})
 	f.mu.Lock()
 	f.started = append(f.started, s)
 	fail := f.FailStart
@@ -81,6 +103,18 @@ func (f *FakeUnits) Start(ctx context.Context, name string, s UnitSpec) error {
 		defer mu.Unlock()
 		_ = json.NewEncoder(w).Encode(st)
 	})
+	mux.HandleFunc("GET /screen", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", sidecar.ScreenType)
+		w.WriteHeader(http.StatusOK)
+		rc := http.NewResponseController(w)
+		_ = l.hub.Watch(r.Context(), w, func() { _ = rc.Flush() })
+	})
+	mux.HandleFunc("POST /blocked", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		l.blocked = append(l.blocked, r.URL.RawQuery)
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		st.State, st.By, st.Reason = "stopped", r.URL.Query().Get("by"), r.URL.Query().Get("reason")
@@ -99,7 +133,9 @@ func (f *FakeUnits) Start(ctx context.Context, name string, s UnitSpec) error {
 		return err
 	}
 	l.lns = []net.Listener{ctl, cdp}
-	go func() { _ = http.Serve(ctl, mux) }()
+	go func() {
+		_ = (&http.Server{Handler: mux, BaseContext: func(net.Listener) context.Context { return context.Background() }}).Serve(ctl)
+	}()
 	go func() {
 		for {
 			c, err := cdp.Accept()
@@ -122,6 +158,7 @@ func (f *FakeUnits) end(name string) {
 	if l == nil {
 		return
 	}
+	l.hub.End(sidecar.ScreenEnd{Reason: "the browser stopped", By: ByMachine})
 	for _, ln := range l.lns {
 		ln.Close()
 	}
@@ -170,6 +207,27 @@ func (f *FakeUnits) List(ctx context.Context) ([]string, error) {
 }
 
 func (f *FakeUnits) Cgroup(ctx context.Context, name string) string { return "" }
+
+// Log adds a line (an A record's payload) to a fake unit's action log.
+func (f *FakeUnits) Log(name string, a sidecar.BrowserAction) {
+	f.mu.Lock()
+	l := f.units[name]
+	f.mu.Unlock()
+	if l != nil {
+		b, _ := json.Marshal(a)
+		l.hub.Log(b)
+	}
+}
+
+// Blocked is what the manager said a fake unit's browser was refused (each a query).
+func (f *FakeUnits) Blocked(name string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if l := f.units[name]; l != nil {
+		return append([]string(nil), l.blocked...)
+	}
+	return nil
+}
 
 // Started is every spec started so far.
 func (f *FakeUnits) Started() []UnitSpec {

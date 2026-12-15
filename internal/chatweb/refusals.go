@@ -1,8 +1,12 @@
 package chatweb
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"net/netip"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -192,7 +196,33 @@ func (m *Manager) refusalsOf(thread string) *refusals {
 			if m.cfg.Refused != nil {
 				m.cfg.Refused(thread, r)
 			}
+			go m.tellBlocked(thread, r)
 		})
 	}
 	return d.refusals
+}
+
+// tellBlocked gives the browser's launcher a refusal's line for its action log (the viewers'
+// only: the launcher has it from here, coalesced, as the chat does).
+func (m *Manager) tellBlocked(thread string, r Refusal) {
+	m.mu.Lock()
+	d := m.webs[thread]
+	running := d != nil && d.state == Running
+	m.mu.Unlock()
+	if !running {
+		return
+	}
+	q := url.Values{}
+	if r.More > 0 {
+		q.Set("more", strconv.Itoa(r.More))
+	} else {
+		q.Set("host", r.Host)
+		q.Set("reason", clip(r.Reason, 120))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://browser/blocked?"+q.Encode(), nil)
+	if resp, err := m.ctlClient(thread).Do(req); err == nil {
+		resp.Body.Close()
+	}
 }

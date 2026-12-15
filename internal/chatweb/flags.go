@@ -14,7 +14,8 @@ import (
 // --breakpad-dump-location; --force-webrtc-ip-handling-policy is the WebRtcIPHandling policy).
 // width × height is the page's viewport: headless Chrome's window is that plus the 200 px it
 // keeps for its own frame (spike S2: --window-size=1280,800 gave a 1280 × 600 viewport).
-func chromeArgs(width, height int) []string {
+// version is the pinned Chrome's (the user agent's).
+func chromeArgs(version string, width, height int) []string {
 	return []string{
 		"--headless=new",
 		"--user-data-dir=" + viewProfile, "--disk-cache-dir=" + viewCache, "--disk-cache-size=268435456",
@@ -35,12 +36,23 @@ func chromeArgs(width, height int) []string {
 		"--disable-prompt-on-repost", "--disable-popup-blocking",
 		"--disable-features=Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider,AutofillServerCommunication",
 		"--disable-quic",
-		"--enable-automation",
+		// (D21 (b): a normal Chrome's user agent, not "HeadlessChrome", which sites refuse; not
+		// a disguise: navigator.webdriver stays true with --enable-automation, and a client may
+		// still set its own per page)
+		"--enable-automation", "--user-agent=" + userAgent(version),
 		fmt.Sprintf("--window-size=%d,%d", width, height+headlessFrame), "--force-device-scale-factor=1",
 		"--lang=en-US", "--force-color-profile=srgb",
 		"--disable-gpu",
 		"about:blank",
 	}
+}
+
+// userAgent is a normal Chrome's user agent of version's major version, as Chrome itself says
+// it on Linux (its reduced form: the platform and the minor version fixed), where headless
+// Chrome says HeadlessChrome/<major>.0.0.0. version is the pin's, checked by LaunchSpec.check.
+func userAgent(version string) string {
+	major, _, _ := strings.Cut(version, ".")
+	return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + major + ".0.0.0 Safari/537.36"
 }
 
 // headlessFrame is what headless Chrome takes off its window's height for its frame.

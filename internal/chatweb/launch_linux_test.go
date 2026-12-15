@@ -1,7 +1,6 @@
 package chatweb
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,9 +23,31 @@ var spikeFlags = strings.Fields(`--headless=new --user-data-dir=/sb/profile --di
 --disable-quic --enable-automation --window-size=1280,800 --force-device-scale-factor=1
 --lang=en-US --force-color-profile=srgb --disable-gpu about:blank`)
 
+// The spikes' line, and D21's user agent (not measured in the spikes, so a flag of its own).
 func TestChromeArgsAreTheSpikes(t *testing.T) {
-	if got := chromeArgs(1280, 600); !slices.Equal(got, spikeFlags) {
+	const ua = "--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+	got := chromeArgs("159.0.8154.59", 1280, 600)
+	if i := slices.Index(got, ua); i < 0 || got[i-1] != "--enable-automation" {
+		t.Errorf("no user agent of Chrome 159's after --enable-automation: %v", got)
+	} else {
+		got = slices.Delete(got, i, i+1)
+	}
+	if !slices.Equal(got, spikeFlags) {
 		t.Errorf("flags differ from the measured launch line:\n got %v\nwant %v", got, spikeFlags)
+	}
+}
+
+// D21 (b): a normal Chrome's user agent of the pinned version, never "Headless"; navigator.webdriver
+// stays true (--enable-automation is kept).
+func TestUserAgentIsAPlainChromes(t *testing.T) {
+	for v, major := range map[string]string{"159.0.8154.59": "159", "160.0.1.2": "160"} {
+		ua := userAgent(v)
+		if strings.Contains(ua, "Headless") || !strings.Contains(ua, " Chrome/"+major+".0.0.0 ") || strings.ContainsAny(ua, "\"\n") {
+			t.Errorf("%s: %q", v, ua)
+		}
+		if !slices.Contains(chromeArgs(v, 1280, 800), "--enable-automation") {
+			t.Error("navigator.webdriver would go")
+		}
 	}
 }
 
@@ -151,14 +172,5 @@ func TestROFlagsKeepLockedOnes(t *testing.T) {
 	}
 	if f&unix.MS_NOATIME != 0 {
 		t.Error("noatime added")
-	}
-}
-
-func TestCopyTouch(t *testing.T) {
-	var out bytes.Buffer
-	n := 0
-	copyTouch(&out, strings.NewReader("hello"), func() { n++ })
-	if out.String() != "hello" || n != 1 {
-		t.Errorf("%q %d", out.String(), n)
 	}
 }
