@@ -119,10 +119,12 @@ func (a *Agent) browserEgress(thread string) http.Handler {
 
 // browserRefused tells the control plane what a chat's browser was refused (coalesced).
 func (a *Agent) browserRefused(thread string, r chatweb.Refusal) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_, _, _ = a.post(ctx, "/machine/v1/t/"+thread+"/egress", map[string]any{"host": r.Host, "reason": r.Reason, "via": "browser",
-		"askable": r.Askable, "more": r.More}, nil)
+	go func() { // (the coalescer isn't held up by the network)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _, _ = a.post(ctx, "/machine/v1/t/"+thread+"/egress", map[string]any{"host": r.Host, "reason": r.Reason, "via": "browser",
+			"askable": r.Askable, "more": r.More}, nil)
+	}()
 }
 
 // browserReport adds the browsers to a report.
@@ -205,8 +207,12 @@ func (a *Agent) browserResource(ctx context.Context, payload json.RawMessage) er
 		a.mu.Unlock()
 		if ch != nil {
 			ch.mu.Lock()
-			ch.saved.Browser = nil // (no lazy start either)
+			ch.saved.Browser = nil // (no lazy start either, also after this agent restarts)
+			saved := ch.saved
 			ch.mu.Unlock()
+			if err := a.save(saved); err != nil {
+				log.Printf("chat %s: %v", p.ThreadID, err)
+			}
 		}
 	case "free":
 		err = a.webs.Free(p.ThreadID)

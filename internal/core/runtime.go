@@ -670,6 +670,7 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 	e.dockerChats.Store(t.ID, docker)                      // (before its config: the preamble says so)
 	android := androidOn(p) && !leanChat(t) && !isConsult(t)
 	e.androidChats.Store(t.ID, android)
+	// (on a machine that can't run one too: its tools and prompt line say why, plan §9.2)
 	browser := browserOn(p) && !leanChat(t) && !isConsult(t)
 	e.browserChats.Store(t.ID, browser)
 	files, err := e.agentFiles(p, t)

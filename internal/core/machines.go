@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -542,15 +543,24 @@ func (e *Engine) takeBackStatus(chatID string, busy *[]string, boot string) stri
 }
 
 // dockerStillOff: a chat of a project whose Docker was turned off while its machine was away
-// loses its Docker now (the machine's answer to the switch got lost).
+// loses its Docker now (the machine's answer to the switch got lost); likewise its browser
+// (a running one is told of by browserStillOff, from the machine's report).
 func (e *Engine) dockerStillOff(machineID, threadID string) {
 	t, err := e.st.Thread(threadID)
 	if err != nil {
 		return
 	}
-	if p, err := e.st.Project(t.ProjectID); err == nil && !dockerOn(p) {
+	p, err := e.st.Project(t.ProjectID)
+	if err != nil {
+		return
+	}
+	if !dockerOn(p) {
 		e.dockerChats.Store(threadID, false)
 		_ = e.command(nil, machineID, "resource", map[string]string{"thread_id": threadID, "kind": KindDocker, "action": "detach", "why": chatvm.WhySwitchedOff})
+	}
+	if !browserOn(p) {
+		e.browserChats.Store(threadID, false)
+		_ = e.command(nil, machineID, "resource", map[string]string{"thread_id": threadID, "kind": KindBrowser, "action": "detach", "why": chatweb.WhySwitchedOff})
 	}
 }
 

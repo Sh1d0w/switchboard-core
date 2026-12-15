@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
@@ -68,8 +70,9 @@ const browserDocs = "https://github.com/Sh1d0w/switchboard-core/blob/main/docs/s
 // is a per-page override a client sets itself (Emulation.setDeviceMetricsOverride): headless
 // Chrome clamps a window that narrow (spike S4: 390 wide gave a 500-wide page).
 type BrowserShape struct {
-	ID            string `json:"id"`
-	Width, Height int
+	ID     string `json:"id"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
 }
 
 // BrowserShapes are the shapes offered, the default first.
@@ -730,7 +733,7 @@ func browserAnswer(s chatweb.Status) BrowserAnswer {
 // browserTool runs the agent's browser_start, browser_status and browser_stop.
 func (e *Engine) browserTool(ctx context.Context, rt *threadRT, t *store.Thread, name string, raw json.RawMessage) (string, error) {
 	if !e.browserFor(t) {
-		return "", errors.New("this project's browser is off (the user turns it on in Project settings → Docker & devices)")
+		return "", errors.New(e.noBrowserWhy(t))
 	}
 	var args struct {
 		Shape string `json:"shape"`
@@ -793,6 +796,10 @@ func (e *Engine) browserTool(ctx context.Context, rt *threadRT, t *store.Thread,
 	return string(out), nil
 }
 
+// limitRefusedMu guards the refusals at a machine's limit counted (deviceRefused,
+// browserRefusedAtLimit).
+var limitRefusedMu sync.Mutex
+
 // browserRefusedAtLimit: a start refused at the machine's limit three times in an hour makes
 // a notice (the user may raise the limit or stop one).
 func (e *Engine) browserRefusedAtLimit(machineID, why string) {
@@ -801,6 +808,8 @@ func (e *Engine) browserRefusedAtLimit(machineID, why string) {
 	}
 	key := "weblimit:" + machineID
 	now := time.Now()
+	limitRefusedMu.Lock()
+	defer limitRefusedMu.Unlock()
 	v, _ := e.prepFails.LoadOrStore(key, &[]time.Time{})
 	ts := v.(*[]time.Time)
 	kept := (*ts)[:0]
@@ -825,12 +834,27 @@ func (e *Engine) browserPreamble(p *store.Project, t *store.Thread) string {
 	if v, ok := e.browserChats.Load(t.ID); ok && !v.(bool) {
 		return ""
 	}
+	if machine := cmp.Or(t.MachineID, store.LocalMachine); !e.browserRuns(machine) {
+		return "- Browser: none on this machine (" + clip(e.browserCapabilityFor(machine).Reason, 200) + "). Never install or download a browser: " +
+			"if a task needs one, tell the user. Graphics, motion videos and HTML to PDF still work.\n"
+	}
 	return "- Browser: a Chrome of your own (headless, sandboxed, beside your container) answers the DevTools protocol at " +
 		"`127.0.0.1:9222`: connect to it (Playwright `chromium.connectOverCDP(\"http://127.0.0.1:9222\")`, Puppeteer " +
 		"`puppeteer.connect({browserURL: \"http://127.0.0.1:9222\"})`; see the browser skill). Your first request starts it. " +
 		"Never install or download a browser, and don't run Switchboard's own renderer from the image (it is for graphics and videos only). " +
 		"It reaches the network only as you do, and your own servers at `localhost` (or `*.localhost` names). " +
 		"Its downloads land in `/sb/browser/downloads`; put files to upload in `/sb/browser/uploads`.\n"
+}
+
+// noBrowserWhy says why a chat has no browser.
+func (e *Engine) noBrowserWhy(t *store.Thread) string {
+	if p, err := e.st.Project(t.ProjectID); err == nil && !browserOn(p) {
+		return "this project's browser is off (the user turns it on in Project settings → Docker & devices)"
+	}
+	if leanChat(t) || isConsult(t) {
+		return "this chat has no browser (it has no shell)"
+	}
+	return "this chat has no browser yet: the browser was turned on after its container started (it gets one when its container next starts)"
 }
 
 // ---------- the project's switch ----------
@@ -944,7 +968,7 @@ func (e *Engine) StartBrowser(ctx context.Context, thread string) error {
 		return err
 	}
 	if !e.browserFor(t) {
-		return resErr{"this project's browser is off", store.ErrConflict}
+		return resErr{e.noBrowserWhy(t), store.ErrConflict}
 	}
 	rt := e.liveRuntime(t.ID)
 	if rt == nil {
@@ -985,11 +1009,8 @@ func (e *Engine) prepareBrowserOn(machineID string) error {
 // browserPrepareFailed: three failed preparations in a row make a notice.
 func (e *Engine) browserPrepareFailed(machineID string, err error) {
 	key := "resfail:" + KindBrowser + ":" + machineID
-	n, _ := e.prepFails.LoadOrStore(key, new(int))
-	p := n.(*int)
-	*p++
-	if *p >= 3 {
-		*p = 0
+	n, _ := e.prepFails.LoadOrStore(key, new(atomic.Int32)) // (this server's and a machine's at once: atomic)
+	if n.(*atomic.Int32).Add(1)%3 == 0 {
 		e.resourceNotice(machineID, KindBrowser, "prepare", "Agents' browser couldn't be prepared on "+cmp.Or(e.machineName(machineID), machineID), clip(err.Error(), 300))
 	}
 }

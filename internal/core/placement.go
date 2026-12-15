@@ -62,6 +62,9 @@ const (
 
 	wCPU, wMem, wDisk, wSlots = 0.35, 0.25, 0.10, 0.30
 	wImage, wRepos, wPrice    = 0.10, 0.03, 0.03
+	// wBrowser: the machine can run the project's browser (or it has none): a project with the
+	// browser on prefers such machines, about as much as a warm image and a little more
+	wBrowser = 0.15
 )
 
 // usageSample is what placement keeps of a machine's usage.
@@ -88,7 +91,7 @@ type placeCandidate struct {
 	Image     bool         // the project's current image is already there (pulled, or built here)
 	Repos     bool         // its repositories are there
 	// NoBrowser: the project's agents have a browser and this machine can't run one (D18: a
-	// preference, after the floors and before the score)
+	// preference in the score, wBrowser)
 	NoBrowser bool
 }
 
@@ -151,13 +154,13 @@ func scoreCandidates(cs []placeCandidate) []placeScore {
 		if c.Repos {
 			s.Score += wRepos
 		}
+		if !c.NoBrowser {
+			s.Score += wBrowser // (D18: a preference, not a rule)
+		}
 		out[i] = s
 	}
 	slices.SortStableFunc(out, func(a, b placeScore) int {
 		if d := cmp.Compare(a.tier(), b.tier()); d != 0 {
-			return d
-		}
-		if d := boolInt(a.c.NoBrowser) - boolInt(b.c.NoBrowser); d != 0 { // (a machine that can run the project's browser first)
 			return d
 		}
 		switch a.tier() { // below a floor: the one nearest to it
@@ -201,7 +204,7 @@ func placementReason(ranked []placeScore) string {
 	next := ranked[len(ranked)-1]
 	for _, s := range ranked[1:] {
 		// (below a floor, the order is by what's short, not the score: no ties there)
-		if s.tier() != best.tier() || s.c.NoBrowser != best.c.NoBrowser || best.tier() >= 2 || best.Score-s.Score > 1e-9 {
+		if s.tier() != best.tier() || best.tier() >= 2 || best.Score-s.Score > 1e-9 {
 			next = s
 			break
 		}
@@ -227,13 +230,11 @@ func placementReason(ranked []placeScore) string {
 	add(wSlots*(best.Slots-next.Slots), fmt.Sprintf("%d of %d chats", best.c.Running+best.c.Pending, best.c.Capacity))
 	add(wImage*float64(boolInt(best.c.Image)-boolInt(next.c.Image)), "its image is already there")
 	add(wRepos*float64(boolInt(best.c.Repos)-boolInt(next.c.Repos)), "its repositories are there")
+	add(wBrowser*float64(boolInt(next.c.NoBrowser)-boolInt(best.c.NoBrowser)), "it can run the project's browser")
 	if best.c.Price == 0 {
 		add(wPrice*(best.Price-next.Price), "costs nothing extra")
 	} else {
 		add(wPrice*(best.Price-next.Price), fmt.Sprintf("cheaper (%.2f an hour)", best.c.Price))
-	}
-	if best.tier() == next.tier() && !best.c.NoBrowser && next.c.NoBrowser {
-		fs = append([]factor{{1, "it can run the project's browser"}}, fs...)
 	}
 	if best.tier() < next.tier() {
 		switch next.tier() {

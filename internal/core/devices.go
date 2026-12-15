@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
@@ -653,6 +654,8 @@ func (e *Engine) deviceRefused(machineID, why string) {
 	}
 	key := "devlimit:" + machineID
 	now := time.Now()
+	limitRefusedMu.Lock() // (two chats' tools at once)
+	defer limitRefusedMu.Unlock()
 	v, _ := e.prepFails.LoadOrStore(key, &[]time.Time{})
 	ts := v.(*[]time.Time)
 	kept := (*ts)[:0]
@@ -899,11 +902,8 @@ func (e *Engine) preparationFailedKind(machineID, kind string, err error) {
 		return
 	}
 	key := "resfail:" + kind + ":" + machineID
-	n, _ := e.prepFails.LoadOrStore(key, new(int))
-	p := n.(*int)
-	*p++
-	if *p >= 3 {
-		*p = 0
+	n, _ := e.prepFails.LoadOrStore(key, new(atomic.Int32)) // (machines report at once: atomic)
+	if n.(*atomic.Int32).Add(1)%3 == 0 {
 		e.resourceNotice(machineID, kind, "prepare", "Android devices couldn't be prepared on "+cmp.Or(e.machineName(machineID), machineID), clip(err.Error(), 300))
 	}
 }

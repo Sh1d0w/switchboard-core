@@ -29,7 +29,7 @@ import (
 // chat is a chat running here: its sockets and what's needed to serve them again.
 type chat struct {
 	saved    savedChat
-	mu       sync.Mutex // guards saved.Policy
+	mu       sync.Mutex // guards saved.Policy and saved.Browser
 	servers  []*http.Server
 	starting bool         // its container is being started (guarded by Agent.mu)
 	egress   http.Handler // its egress proxy (its Docker's VM goes out through it too: resources.go)
