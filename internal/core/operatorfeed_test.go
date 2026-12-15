@@ -33,15 +33,15 @@ func TestOperatorFeedPost(t *testing.T) {
 	defer e.hub.Unsubscribe(sub)
 	it, err := e.OperatorFeedPost(p.ID, "op_1", map[string]any{"kind": "reminder", "title": "Check pier's power supply",
 		"body": "The key " + secret + " and gh" + "p_" + strings.Repeat("Zx9", 12) + " were in the log.", "key": "pier/power",
-		"due": "2026-12-16 09:00", "tz": "Europe/Sofia", "labels": []any{"pier"}})
+		"due": "2026-12-16 09:00", "tz": "Europe/Sofia", "labels": []any{"pier", secret}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if it.Source != "Operator" || it.From != store.FromOperator || it.ThreadID != "" || it.Key != "operator/pier/power" || it.Due == 0 {
 		t.Errorf("item %+v", it)
 	}
-	if it.Body != "The key ••• and ghp_••• were in the log." {
-		t.Errorf("body %q", it.Body)
+	if it.Body != "The key ••• and ghp_••• were in the log." || strings.Join(it.Labels, ",") != "pier,•••" {
+		t.Errorf("body %q, labels %q", it.Body, it.Labels)
 	}
 	if ev := waitEvent(t, sub, "feed"); !strings.Contains(string(ev.Payload), `"from":"operator"`) || ev.ThreadID != "" {
 		t.Errorf("feed event %s (thread %q)", ev.Payload, ev.ThreadID)

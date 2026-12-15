@@ -266,8 +266,8 @@ func (e *Engine) feedPost(t *store.Thread, a map[string]any) (string, error) {
 // OperatorFeedPost posts an item to a project's feed for an Operator conversation, with the
 // arguments of an agent's feed_post and stricter rules: no url or artifact, no link of any kind
 // in its text (feedLinkIn), its key in Operator's own (operatorKeys), its source "Operator",
-// and the hourly cap counted per conversation. Its title and body are masked (the project's
-// secrets, the server's credentials) and scrubbed. It returns the item as it is in the feed.
+// and the hourly cap counted per conversation. Its title, body and labels are masked (the
+// project's secrets, the server's credentials) and scrubbed. It returns the item as it is in the feed.
 func (e *Engine) OperatorFeedPost(projectID, conversationID string, args map[string]any) (*store.FeedItem, error) {
 	if conversationID == "" {
 		return nil, fmt.Errorf("a post needs its conversation")
@@ -282,6 +282,9 @@ func (e *Engine) OperatorFeedPost(projectID, conversationID string, args map[str
 	}
 	mask := e.ServerMask(projectID)
 	it.Title, it.Body = ScrubSecrets(mask(it.Title)), ScrubSecrets(mask(it.Body))
+	for i, l := range it.Labels {
+		it.Labels[i] = ScrubSecrets(mask(l))
+	}
 	if _, err := e.postFeed(p, it); err != nil {
 		return nil, err
 	}
