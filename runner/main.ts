@@ -19,7 +19,7 @@ import { forwardDockerPorts } from "./dockerports.ts";
 import { relayADB } from "./adbrelay.ts";
 import { relayCDP } from "./cdprelay.ts";
 import { relayWeb } from "./webrelay.ts";
-import { listenTCP, servePorts } from "./listeners.ts";
+import { listenTCP, PORTS_SOCK, servePorts } from "./listeners.ts";
 
 // ---------- local forwarders ----------
 
@@ -342,7 +342,17 @@ async function runStartHook(): Promise<boolean> {
 
 // ---------- session lifecycle ----------
 
-const MCP = [{ name: "switchboard", command: "node", args: ["/sb/runner/mcp.ts"], env: [{ name: "SB_RUNNER_FLUSH", value: FLUSH_SOCK }] }];
+const MCP = [
+  {
+    name: "switchboard",
+    command: "node",
+    args: ["/sb/runner/mcp.ts"],
+    env: [
+      { name: "SB_RUNNER_FLUSH", value: FLUSH_SOCK },
+      { name: "SB_RUNNER_PORTS", value: PORTS_SOCK }, // (its tools' ports are refused to the chat's browser: listeners.ts)
+    ],
+  },
+];
 let acp: Acp;
 let sessionId = "";
 let preface = "";

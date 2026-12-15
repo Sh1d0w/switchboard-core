@@ -15,7 +15,8 @@
 //
 // A tool in another process (the MCP server's motion) registers its ports with the runner over
 // a local socket (PORTS_SOCK), and holds that connection while the port is open: its end, a
-// crash included, ends the registration.
+// crash included, ends the registration. The Chromium browser.ts starts listens on a debugging
+// port of its own choosing, no .listen( of ours: browser.ts registers it the same way.
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -56,6 +57,9 @@ function hold(port: number): () => void {
 // "REFUSE <port>\n", is answered "OK\n", and holds the registration until it ends.
 export function servePorts(sock = PORTS_SOCK): net.Server {
   serving = true;
+  // (every process started from here finds it whatever its TMPDIR: the agent's, its scripts',
+  // the MCP server's, a consult agent's runner)
+  process.env.SB_RUNNER_PORTS = sock;
   try {
     fs.rmSync(sock, { force: true });
   } catch {}
@@ -91,10 +95,13 @@ export function servePorts(sock = PORTS_SOCK): net.Server {
 }
 
 // register tells the host runner port is Switchboard's own, until the returned call (or this
-// process's end). Without the registry (no host runner here, as in a tool's tests) there is no
-// browser to refuse it to.
-function register(port: number, sock = PORTS_SOCK): Promise<() => void> {
+// process's end). A process the host runner started (SB_RUNNER_PORTS set) fails closed when the
+// registry doesn't answer; without one (no host runner, as in a tool's tests) there is no browser
+// to refuse the port to.
+export function register(port: number): Promise<() => void> {
   if (serving) return Promise.resolve(hold(port));
+  const sock = process.env.SB_RUNNER_PORTS || PORTS_SOCK;
+  const strict = !!process.env.SB_RUNNER_PORTS;
   return new Promise((resolve, reject) => {
     const c = net.connect(sock);
     let got = "";
@@ -111,8 +118,9 @@ function register(port: number, sock = PORTS_SOCK): Promise<() => void> {
     });
     c.on("error", (e: any) => {
       clearTimeout(timer);
-      // (no socket, or one nobody serves: no host runner, so nothing answers the browser either)
-      if (e?.code === "ENOENT" || e?.code === "ECONNREFUSED") resolve(() => {});
+      // (no socket, or one nobody serves, and no host runner said where: nothing answers the
+      // browser either)
+      if (!strict && (e?.code === "ENOENT" || e?.code === "ECONNREFUSED")) resolve(() => {});
       else reject(e);
     });
     c.on("close", () => clearTimeout(timer));

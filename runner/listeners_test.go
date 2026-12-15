@@ -160,6 +160,14 @@ const { listenTCP } = await import("./listeners.ts");
 const p = await listenTCP(net.createServer(() => {}), "switchboard", 0, "127.0.0.1");
 console.log(p);
 setInterval(() => {}, 1000);`, env)
+	// a tool told where the registry is, which doesn't answer: its listener doesn't stay open
+	if got := startNode(t, node, `
+const net = await import("node:net");
+const { listenTCP } = await import("./listeners.ts");
+const srv = net.createServer(() => {});
+listenTCP(srv, "switchboard", 0, "127.0.0.1").then(() => console.log("open"), () => console.log(srv.listening ? "open" : "closed"));`, "SB_RUNNER_PORTS="+filepath.Join(dir, "none.sock")); got != "closed" {
+		t.Errorf("without the registry: %q", got)
+	}
 	echo := func(network, addr string) int {
 		l, err := net.Listen(network, addr)
 		if err != nil {
@@ -249,9 +257,11 @@ func TestCDPRelay(t *testing.T) {
 		}
 	}()
 	startNode(t, node, fmt.Sprintf(`
+const { servePorts } = await import("./listeners.ts");
 const { relayCDP } = await import("./cdprelay.ts");
+servePorts(process.env.SB_RUNNER_PORTS);
 console.log("on");
-await relayCDP(%q, %d, ["127.0.0.1"]);`, sock, port), "SB_RUNNER_PORTS="+filepath.Join(dir, "none.sock"))
+await relayCDP(%q, %d, ["127.0.0.1"]);`, sock, port), "SB_RUNNER_PORTS="+filepath.Join(dir, "ports.sock"))
 	for end := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
 		if err == nil {

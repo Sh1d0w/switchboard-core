@@ -19,6 +19,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { register } from "./listeners.ts";
 
 export type OpenOptions = {
   width?: number; // the page's size (default: the recorded screen's, else 1280×800)
@@ -543,6 +544,12 @@ async function start(proc: ChildProcess, dir: string, url: string, opts: OpenOpt
   if (!port) {
     throw new Error("Chromium didn't start: " + stderr.trim().split("\n").slice(-5).join(" | "));
   }
+  // (its debugging port drives this Chromium, which runs as the agent: refused to the chat's
+  // browser like Switchboard's own listeners, while it runs; listeners.ts)
+  const release = await register(port).catch((e) => {
+    throw new Error("Chromium's debugging port couldn't be kept from the chat's browser: " + e.message);
+  });
+  proc.once("exit", release);
   const targets: any[] = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const tab = targets.find((t) => t.type === "page");
   if (!tab) throw new Error("Chromium has no page open");
