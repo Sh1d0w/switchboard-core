@@ -609,8 +609,11 @@ func (e *Engine) deviceTool(ctx context.Context, rt *threadRT, t *store.Thread, 
 		for _, r := range e.resourcesOf(func(r Resource) bool {
 			return r.MachineID == machine && r.Kind == KindAndroid && r.State != ResStopped && r.State != ResFailed
 		}) {
-			if th, err := e.st.Thread(r.ThreadID); err == nil {
+			// (a title is its chat's words: the agent hears those of its own project's chats only)
+			if th, err := e.st.Thread(r.ThreadID); err == nil && th.ProjectID == t.ProjectID {
 				req.Holders[r.ThreadID] = cmp.Or(th.Title, th.ID)
+			} else {
+				req.Holders[r.ThreadID] = "a chat of another project"
 			}
 		}
 	}
