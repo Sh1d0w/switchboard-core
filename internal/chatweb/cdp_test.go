@@ -71,6 +71,12 @@ func fakeChrome(t *testing.T, text string) *httptest.Server {
 			if err != nil || op == opClose {
 				return
 			}
+			if op == opPong { // (the answer to its ping)
+				if string(p) != "hi" {
+					t.Errorf("pong %q", p)
+				}
+				continue
+			}
 			var req struct {
 				ID        int64  `json:"id"`
 				Method    string `json:"method"`
@@ -220,7 +226,7 @@ func TestDialCDPRefusesWhatIsNotLocal(t *testing.T) {
 
 func TestWSAccept(t *testing.T) {
 	// RFC 6455 §1.3's example
-	if got := wsAccept("dGhlIHNhbXBsZSBub25jZQ=="); got != "s3pPLMBiTxaQ9kYxmmzOo+xbK+o=" {
+	if got := wsAccept("dGhlIHNhbXBsZSBub25jZQ=="); got != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" {
 		t.Errorf("%s", got)
 	}
 }
