@@ -206,3 +206,75 @@ func TestAnthropicSender(t *testing.T) {
 		t.Errorf("%d requests", len(f.requests()))
 	}
 }
+
+// A tool call cut off by max_tokens is malformed, with what came of its input: never a call
+// without arguments (which the SDK's own accumulator makes of it). The stream's usage is
+// there whether the turn ended or not.
+func TestAnthropicCutOffCall(t *testing.T) {
+	events := []string{ev(claudeStart),
+		ev(`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_01A","name":"read_file","input":{}}}`),
+		ev(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\": \"ma"}}`),
+		ev(`{"type":"content_block_stop","index":0}`)}
+	f := newFake(t, streamed(sse(append(append([]string{}, events...), claudeEnd("max_tokens", 2)...)...)))
+	r := turn(t, Request{Provider: claude(f), Model: "claude-opus-5-5", Messages: []Message{{Role: RoleUser, Text: "Look"}}, Tools: testTools, MaxTokens: 16})
+	want := []ToolCall{{ID: "toolu_01A", Name: "read_file", Args: `{"path": "ma`, Malformed: "its arguments aren't a JSON object"}}
+	if got := r.calls(); !reflect.DeepEqual(got, want) {
+		t.Errorf("calls %+v", got)
+	}
+	u, stop := r.tail(t)
+	if stop != StopMaxTokens || u != (Usage{Input: 12, Cached: 4096, CacheWrite: 2048, Output: 99}) || r.usage != u {
+		t.Errorf("stop %s, usage %+v, the stream's %+v", stop, u, r.usage)
+	}
+
+	// the stream cut short: no usage event, but the input the vendor counted at the start
+	f = newFake(t, streamed(sse(events...)))
+	r = turn(t, Request{Provider: claude(f), Model: "claude-opus-5-5", Messages: []Message{{Role: RoleUser, Text: "Look"}}, Tools: testTools, MaxTokens: 16})
+	if !errors.Is(r.err, errEarlyEnd) || r.usage != (Usage{Input: 12, Cached: 4096, CacheWrite: 2048, Output: 1}) {
+		t.Errorf("cut short: %v, usage %+v", r.err, r.usage)
+	}
+}
+
+// An empty text block the model wrote between its thinking and a call isn't kept, and one
+// in a stored message isn't sent: the API refuses empty text. Nor is a message of spaces.
+func TestAnthropicEmptyText(t *testing.T) {
+	f := newFake(t, streamed(sse(append([]string{ev(claudeStart),
+		ev(`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`),
+		ev(`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Read it."}}`),
+		ev(`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"EqQBCkgIBxABGAIiQ"}}`),
+		ev(`{"type":"content_block_stop","index":0}`),
+		ev(`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`),
+		ev(`{"type":"content_block_stop","index":1}`),
+		ev(`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_01B","name":"health_check","input":{}}}`),
+		ev(`{"type":"content_block_stop","index":2}`)}, claudeEnd("tool_use", 2)...)...)), streamed(claudeOK))
+	r := turn(t, Request{Provider: claude(f), Model: "claude-opus-5-5", Messages: []Message{{Role: RoleUser, Text: "Look"}}, Tools: testTools, MaxTokens: 1024})
+	if r.err != nil || len(r.msg.Reasoning) != 1 {
+		t.Fatalf("%v, message %+v", r.err, r.msg)
+	}
+	sameJSON(t, "the blocks kept", r.msg.Reasoning[0].Details, `[
+		{"type":"thinking","thinking":"Read it.","signature":"EqQBCkgIBxABGAIiQ"},
+		{"type":"tool_use","id":"toolu_01B","name":"health_check","input":{}}]`)
+
+	stored := r.msg
+	stored.Reasoning = []Reasoning{{Kind: KindAnthropic, Text: "Read it.", Details: json.RawMessage(`[
+		{"type":"thinking","thinking":"Read it.","signature":"EqQBCkgIBxABGAIiQ"},
+		{"type":"text","text":""},
+		{"type":"tool_use","id":"toolu_01B","name":"health_check","input":{}}]`)}}
+	r = turn(t, Request{Provider: claude(f), Model: "claude-opus-5-5", MaxTokens: 1024, Messages: []Message{
+		{Role: RoleUser, Text: "Look"}, stored, {Role: RoleTool, CallID: "toolu_01B"}, {Role: RoleAssistant, Text: " \n"}, {Role: RoleUser, Text: "And?"}}})
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	var body struct {
+		Messages json.RawMessage `json:"messages"`
+	}
+	reqs := f.requests()
+	_ = json.Unmarshal(reqs[len(reqs)-1].body, &body)
+	sameJSON(t, "messages", body.Messages, `[
+		{"role":"user","content":[{"type":"text","text":"Look"}]},
+		{"role":"assistant","content":[
+			{"type":"thinking","thinking":"Read it.","signature":"EqQBCkgIBxABGAIiQ"},
+			{"type":"tool_use","id":"toolu_01B","name":"health_check","input":{}}]},
+		{"role":"user","content":[
+			{"type":"tool_result","tool_use_id":"toolu_01B"},
+			{"type":"text","text":"And?","cache_control":{"type":"ephemeral"}}]}]`)
+}

@@ -27,6 +27,7 @@ func anthropicTurn(ctx context.Context, r Request) (*Stream, error) {
 		return nil, anthropicError(err, r.Provider.APIKey)
 	}
 	var msg anthropic.Message
+	inputs := map[int64]*strings.Builder{} // each tool call's input as it was streamed, by its block
 	return newStream(ctx, KindAnthropic, st, func(a *assembly) error {
 		if !st.Next() {
 			if err := st.Err(); err != nil {
@@ -38,6 +39,7 @@ func anthropicTurn(ctx context.Context, r Request) (*Stream, error) {
 		if err := msg.Accumulate(ev); err != nil {
 			return err
 		}
+		a.usage = AnthropicUsage(msg.Usage) // (so far: the input from the start, the output as it grows)
 		switch ev.Type {
 		case "content_block_delta":
 			switch ev.Delta.Type {
@@ -45,16 +47,28 @@ func anthropicTurn(ctx context.Context, r Request) (*Stream, error) {
 				a.say(ev.Delta.Text)
 			case "thinking_delta":
 				a.thought(ev.Delta.Thinking)
+			case "input_json_delta":
+				in := inputs[ev.Index]
+				if in == nil {
+					in = &strings.Builder{}
+					inputs[ev.Index] = in
+				}
+				in.WriteString(ev.Delta.PartialJSON)
 			}
 		case "content_block_stop":
 			if b := msg.Content[ev.Index]; b.Type == "tool_use" {
-				a.call(ToolCall{ID: b.ID, Name: b.Name, Args: string(b.Input)})
+				// The input as it was streamed: the SDK makes "{}" of one that was cut off
+				// (max_tokens), which would pass for a call without arguments.
+				args := string(b.Input)
+				if in := inputs[ev.Index]; in != nil && in.Len() > 0 {
+					args = in.String()
+				}
+				a.call(ToolCall{ID: b.ID, Name: b.Name, Args: args})
 			}
 		case "message_stop":
 			if rs, ok := anthropicReasoning(msg.Content, a.calls); ok {
 				a.reason = []Reasoning{rs}
 			}
-			a.usage = AnthropicUsage(msg.Usage)
 			a.finish(anthropicStop(msg.StopReason))
 		}
 		return nil
@@ -118,6 +132,7 @@ func anthropicParams(r Request) (anthropic.MessageNewParams, error) {
 // anthropicMessages is the conversation as the Messages API takes it: tool results in the
 // user's turn, consecutive messages of one role in one turn. An assistant message that
 // thought goes back as it came (anthropicReplay); others are made of their text and calls.
+// Text that is empty or only spaces is left out: the API refuses such a block.
 func anthropicMessages(ms []Message) []anthropic.MessageParam {
 	type turn struct {
 		assistant bool
@@ -137,12 +152,12 @@ func anthropicMessages(ms []Message) []anthropic.MessageParam {
 	for _, m := range ms {
 		switch m.Role {
 		case RoleUser:
-			if m.Text != "" {
+			if strings.TrimSpace(m.Text) != "" {
 				add(false, anthropic.NewTextBlock(m.Text))
 			}
 		case RoleTool:
 			res := anthropic.ToolResultBlockParam{ToolUseID: m.CallID}
-			if m.Text != "" { // (an empty text block is refused)
+			if strings.TrimSpace(m.Text) != "" { // (an empty text block is refused)
 				res.Content = []anthropic.ToolResultBlockParamContentUnion{{OfText: &anthropic.TextBlockParam{Text: m.Text}}}
 			}
 			if m.IsError {
@@ -155,7 +170,7 @@ func anthropicMessages(ms []Message) []anthropic.MessageParam {
 				continue
 			}
 			var blocks []anthropic.ContentBlockParamUnion
-			if m.Text != "" {
+			if strings.TrimSpace(m.Text) != "" {
 				blocks = append(blocks, anthropic.NewTextBlock(m.Text))
 			}
 			for _, c := range m.Calls {
@@ -205,7 +220,9 @@ func anthropicReasoning(content []anthropic.ContentBlockUnion, calls []ToolCall)
 			thought = true
 			blocks = append(blocks, anthropicBlock{Type: b.Type, Data: b.Data})
 		case "text":
-			blocks = append(blocks, anthropicBlock{Type: b.Type, Text: b.Text})
+			if strings.TrimSpace(b.Text) != "" { // (the model may write an empty one; it can't go back)
+				blocks = append(blocks, anthropicBlock{Type: b.Type, Text: b.Text})
+			}
 		case "tool_use":
 			for _, c := range calls {
 				if c.ID == b.ID {
@@ -236,7 +253,9 @@ func anthropicReplay(m Message) ([]anthropic.ContentBlockParamUnion, bool) {
 			case "redacted_thinking":
 				out = append(out, anthropic.NewRedactedThinkingBlock(b.Data))
 			case "text":
-				out = append(out, anthropic.NewTextBlock(b.Text))
+				if strings.TrimSpace(b.Text) != "" {
+					out = append(out, anthropic.NewTextBlock(b.Text))
+				}
 			case "tool_use":
 				out = append(out, anthropic.NewToolUseBlock(b.ID, b.Input, b.Name))
 			}
