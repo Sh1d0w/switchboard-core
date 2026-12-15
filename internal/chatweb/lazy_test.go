@@ -176,6 +176,49 @@ func TestLazyStartTakesTheRunningOne(t *testing.T) {
 	}
 }
 
+// A page's request for the debugging port (in a browser of the chat's own) isn't a debugging
+// client's: it starts nothing.
+func TestLazyStartNotByAPage(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		header [2]string
+		page   bool
+	}{
+		{"Playwright, curl", [2]string{}, false},
+		{"node's fetch", [2]string{"Sec-Fetch-Mode", "cors"}, false},
+		{"an address typed into a browser", [2]string{"Sec-Fetch-Site", "none"}, false},
+		{"a public page's <img>", [2]string{"Sec-Fetch-Site", "cross-site"}, true},
+		{"a localhost page's fetch", [2]string{"Sec-Fetch-Site", "same-site"}, true},
+		{"a page's WebSocket", [2]string{"Origin", "https://example.com"}, true},
+		{"a sandboxed page's WebSocket", [2]string{"Origin", "null"}, true},
+	} {
+		r := httptest.NewRequest("GET", "/json/version", nil)
+		if c.header[0] != "" {
+			r.Header.Set(c.header[0], c.header[1])
+		}
+		if got := pageRequest(r); got != c.page {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+	m, f, _ := newTestManager(t, debian13)
+	dir := t.TempDir()
+	if err := m.Attach("c1", "p1", dir, Owner{}); err != nil {
+		t.Fatal(err)
+	}
+	var asked atomic.Int32
+	m.cfg.LazyStart = func(ctx context.Context, thread string) (StartOpts, error) {
+		asked.Add(1)
+		return StartOpts{}, nil
+	}
+	req := "GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:9222\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\nSec-Fetch-Dest: image\r\n\r\n"
+	if got := ask(t, filepath.Join(dir, cdpSock), req, -1); !strings.Contains(got, " 403 ") {
+		t.Errorf("%q", got)
+	}
+	if asked.Load() != 0 || len(f.Started()) != 0 {
+		t.Errorf("a page started the browser: asked %d, %d starts", asked.Load(), len(f.Started()))
+	}
+}
+
 func TestCDPRequest(t *testing.T) {
 	for _, c := range []struct {
 		line string
