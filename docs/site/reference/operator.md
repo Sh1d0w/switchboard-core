@@ -167,8 +167,11 @@ The envelope is the usual one: `thread_id` is the conversation id (`op_…`), `p
 conversation's scope (`""` for Server).
 
 A conversation's events are stored until it is deleted. Events of no conversation
-(`op_settings`, `op_conversation_deleted`) are kept 30 days: a client whose cursor is older than
-that reads `GET /operator` again rather than rely on the replay (the newest id is never reused).
+(`op_settings`, `op_conversation_deleted`) are kept 30 days (the newest id is never reused). A
+replay from a cursor older than that no longer carries them: `GET /operator` is what says which
+conversations exist and what the settings are. Android reads it on every `ready`; the desktop
+reads it when it connects, so one that resumes a cursor older than 30 days may list a deleted
+conversation until it reconnects (opening it answers `404`).
 
 ## Events
 

@@ -905,7 +905,7 @@ var opLinkPlain = lazyRegexp(`^switchboard:(?:settings/(?:models|connections|ope
 	`|project/pj_[A-Za-z0-9_-]{1,64}/(?:general|image|environment|models|permissions|network|machines|automations|resources|danger)` +
 	`|(?:machine|automation)/[A-Za-z0-9][A-Za-z0-9_.:-]{0,63})$`)
 
-var opLinkChat = lazyRegexp(`^switchboard:(?:chat/(t[0-9a-z]{4,40})|draft/(t[0-9a-z]{4,40})\?text=(?:[A-Za-z0-9._~!*,;:@/$+=-]|%[0-9A-Fa-f]{2})+)$`)
+var opLinkChat = lazyRegexp(`^switchboard:(?:chat/(t[0-9a-z]{4,40})|draft/(t[0-9a-z]{4,40})\?text=(?:[A-Za-z0-9._~!*'(,;:@/$+=-]|%[0-9A-Fa-f]{2})+)$`)
 
 // opDeepLink reads a link's target: form says it is one of the contract's deep links, which the
 // apps open inside themselves, and chat is the chat it opens ("" for a form that names none).
