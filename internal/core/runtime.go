@@ -702,6 +702,9 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 	// Every chat's: a browser library never downloads one (the agent's browser is the one at
 	// 127.0.0.1:9222; a downloaded Chrome wouldn't run in the container anyway)
 	spec.Env = append(spec.Env, browserSkipEnv...)
+	if !browser { // (the runner's web tools say why there is none: runner/browser.ts)
+		spec.Env = append(spec.Env, "SB_BROWSER_NONE="+e.noBrowserWhy(t))
+	}
 	if !lean { // (first: the project's own variables override them)
 		spec.Env = append(spec.Env, cacheEnv()...)
 	}

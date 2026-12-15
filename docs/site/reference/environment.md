@@ -130,6 +130,7 @@ Every chat container gets, in this order:
 | `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` | `http://127.0.0.1:3128`, the egress proxy. Not set when the project's network is `none`. |
 | `NO_PROXY`, `no_proxy` | `127.0.0.1,localhost`. Not set when the network is `none`. |
 | `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD`, `PUPPETEER_SKIP_DOWNLOAD` | `1`, in every chat (set before the project's variables, which may override them): Playwright and Puppeteer don't download a browser. Agents use [their browser](../how-to/browser-for-agents.md) at `127.0.0.1:9222`. |
+| `SB_BROWSER_NONE` | In a chat without a browser (its project's is off, or a chat without a shell): why, in words. The runner's web tools (`/sb/runner/browser.ts`, `switchboard_record`'s web flows) say it, and the proof gates don't ask such a chat for web screenshots or recordings. |
 | `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS`, `OPENCODE_DISABLE_EXTERNAL_SKILLS` | `1`. Passed with `-e` on `docker run`: OpenCode doesn't load skills from places the agent can write. The project's skills come from Switchboard's skill tool instead. |
 
 The base image adds `OPENCODE_DISABLE_AUTOUPDATE=1` and `NPM_CONFIG_UPDATE_NOTIFIER=false`. Switchboard doesn't set `PATH`: it comes from the image.

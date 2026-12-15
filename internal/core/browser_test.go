@@ -819,3 +819,67 @@ func TestBrowserEnvAndMount(t *testing.T) {
 		t.Fatalf("mounted without a browser: %s", args)
 	}
 }
+
+// A chat without a browser (its project's is off, or its machine can't run one) isn't asked
+// for web screenshots or recordings: the gates leave its web files out (its coordinator is
+// told why), still ask for the rest, and say no web page in how to show it; its runner is
+// told why there is none (SB_BROWSER_NONE).
+func TestNoWebProofWithoutABrowser(t *testing.T) {
+	e := newTestEngine(t)
+	ctx := context.Background()
+	model := chatOn(t, e, KindCompatible, "http://127.0.0.1:1/v1", "").ModelID
+	mk := func(name, browser string) *store.Thread {
+		p := &store.Project{Name: name}
+		if err := e.st.CreateProject(p); err != nil {
+			t.Fatal(err)
+		}
+		if browser != "" {
+			if _, err := e.PatchProject(ctx, p.ID, ProjectPatch{Browser: &browser}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		th := &store.Thread{ProjectID: p.ID, Kind: "chat", ModelID: model}
+		if err := e.st.CreateThread(th); err != nil {
+			t.Fatal(err)
+		}
+		return th
+	}
+	on, off := mk("on", ""), mk("off", "off")
+	changed := func(files ...string) map[string]any {
+		var l []any
+		for _, f := range files {
+			l = append(l, f)
+		}
+		return map[string]any{"changed_files": l}
+	}
+	if ui, web, noWeb := e.showable(off, []string{"app/src/App.tsx", "app/Main.qml"}); len(ui) != 1 || ui[0] != "app/Main.qml" || web || len(noWeb) != 1 {
+		t.Fatalf("without a browser: %v %v %v", ui, web, noWeb)
+	}
+	a := changed("app/src/style.css", "app/src/app.js")
+	if err := e.proofGate(off, runLedger{}, a); err != nil {
+		t.Fatalf("a web change asked for on a chat without a browser: %v", err)
+	}
+	if n := proofNote(a); !strings.Contains(n, "this chat has no browser (this project's browser is off") || !strings.Contains(n, "app/src/style.css") {
+		t.Errorf("the coordinator's note: %q", n)
+	}
+	err := e.proofGate(off, runLedger{}, changed("app/src/style.css", "app/Main.qml"))
+	if err == nil || !strings.Contains(err.Error(), "(app/Main.qml)") || strings.Contains(err.Error(), "browser.ts") {
+		t.Fatalf("a window's change without a browser: %v", err)
+	}
+	if err := e.proofGate(on, runLedger{}, changed("app/src/style.css")); err == nil || !strings.Contains(err.Error(), "/sb/runner/browser.ts, in the chat's browser") {
+		t.Fatalf("a web change with a browser: %v", err)
+	}
+	for th, want := range map[*store.Thread]bool{on: false, off: true} {
+		p := mustProject(t, e, th.ProjectID)
+		spec, err := e.chatSpec(ctx, th, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := slices.ContainsFunc(spec.Env, func(v string) bool {
+			return strings.HasPrefix(v, "SB_BROWSER_NONE=") && strings.Contains(v, "browser is off")
+		})
+		if got != want {
+			t.Errorf("%s: SB_BROWSER_NONE %v, want %v (%v)", p.Name, got, want, spec.Env)
+		}
+	}
+}

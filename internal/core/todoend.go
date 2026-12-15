@@ -225,15 +225,20 @@ func (e *Engine) unverifiedAtEnd(t *store.Thread, turn int64) (string, int64) {
 		what = fmt.Sprintf("You changed code this turn, and everything you ran after your last change only builds or lints it (%s): that shows it compiles, not that it works.", lastCmds(led.Runs))
 	}
 	ui := ""
-	if len(led.UIFiles) > 0 && !e.shownSince(t, led.UIKnownID).any() {
-		ui = fmt.Sprintf(" Your change touches the user interface (%s) and you haven't shown it as it is now. %s", fileList(led.UIFiles), showHow)
+	uiFiles, web, _ := e.showable(t, led.UIFiles) // (a chat without a browser isn't asked to show web pages)
+	if len(uiFiles) > 0 && !e.shownSince(t, led.UIKnownID).any() {
+		ui = fmt.Sprintf(" Your change touches the user interface (%s) and you haven't shown it as it is now. %s", fileList(uiFiles), showHow(web))
+	}
+	screen := "click through the screen; with no display: xvfb-run, QT_QPA_PLATFORM=offscreen, /sb/runner/browser.ts in the chat's browser"
+	if !e.webProof(t) {
+		screen = "click through the screen; with no display: xvfb-run, QT_QPA_PLATFORM=offscreen"
 	}
 	tell := " Then tell the user in a line or two what you ran and how it went (a failure named, with its error). If it really can't be run here, " +
 		"tell the user exactly why instead. Don't repeat your earlier answer."
 	switch {
 	case what != "":
 		return what + " Before the user relies on it, verify it now: run the tests that cover it, and exercise the change itself (run the app or the command, " +
-			"hit the endpoint, click through the screen; with no display: xvfb-run, QT_QPA_PLATFORM=offscreen, /sb/runner/browser.ts in the chat's browser) and look at the result." +
+			"hit the endpoint, " + screen + ") and look at the result." +
 			ui + fixed + tell, upto
 	case ui != "":
 		return strings.TrimSpace(ui) + tell, upto
