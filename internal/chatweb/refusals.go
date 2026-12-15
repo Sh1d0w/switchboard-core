@@ -33,9 +33,11 @@ const (
 
 // quietHosts are Chrome's own requests with every flag and policy set (spike S2, fresh and
 // kept profiles, 300 s and 120 s idle): CONNECT www.google.com:443 once a start and the
-// network-time check at clients2.google.com once a fresh profile. Still decided by the chat's
-// policy; only not reported, unless the agent navigated there itself.
-var quietHosts = map[string]bool{"www.google.com": true, "clients2.google.com": true}
+// network-time check at clients2.google.com once a fresh profile; and redirector.gvt1.com,
+// Chrome's component downloads (seen once on a real unit, Chrome 159, a few seconds into its
+// first page, --disable-component-update notwithstanding). Still
+// decided by the chat's policy; only not reported, unless the agent navigated there itself.
+var quietHosts = map[string]bool{"www.google.com": true, "clients2.google.com": true, "redirector.gvt1.com": true}
 
 // Refusal is one line for the chat about its browser's refused hosts: a host (Host, Reason;
 // Askable when the agent's own navigation was refused), or More hosts past the minute's cap.

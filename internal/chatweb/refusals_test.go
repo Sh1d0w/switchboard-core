@@ -32,6 +32,7 @@ func TestRefusalsCoalesce(t *testing.T) {
 	// Chrome's own hosts: never said
 	r.refused("www.google.com", "not in this project's allowlist")
 	r.refused("CLIENTS2.google.com.", "not in this project's allowlist")
+	r.refused("redirector.gvt1.com", "not in this project's allowlist")
 	if len(*got) != 0 {
 		t.Fatalf("%+v", *got)
 	}

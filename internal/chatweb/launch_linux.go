@@ -217,7 +217,7 @@ func (l *launcher) closeListeners() {
 func (l *launcher) fail(reason string, err error) error {
 	l.set(func(s *launchState) { s.State, s.Reason, s.By = "failed", clip(reason, 400), ByError })
 	if l.view != nil {
-		l.view.end(ByError, clip(reason, 400))
+		l.view.end(ByError, "")
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", reason, err)
@@ -708,10 +708,10 @@ func (l *launcher) idleAfter() time.Duration {
 }
 
 func (l *launcher) stop(r stopReq) error {
-	if l.view != nil {
-		defer l.view.end(r.by, r.reason)
-	}
 	l.set(func(s *launchState) { s.State = "stopping" })
+	if l.view != nil { // (first: the launcher may be gone soon after its state says stopped)
+		l.view.end(r.by, r.reason)
+	}
 	l.endChrome()
 	emptyDir(viewCache)
 	l.set(func(s *launchState) { s.State, s.By, s.Reason = "stopped", r.by, r.reason })

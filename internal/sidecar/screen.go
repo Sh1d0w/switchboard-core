@@ -357,10 +357,15 @@ func (h *Hub) NewPicture() {
 	}
 }
 
-// Offer gives every viewer the record, replacing a frame it hasn't taken yet.
+// Offer gives every viewer the record, replacing a frame it hasn't taken yet. An end record
+// is never replaced, and once the hub has ended only end records are offered (a capture's
+// last frame may come after its end).
 func (h *Hub) Offer(rec []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.ended != nil && rec[0] != RecEnd {
+		return
+	}
 	if rec[0] == RecFrame {
 		h.last = rec
 	}
@@ -369,7 +374,11 @@ func (h *Hub) Offer(rec []byte) {
 		case v.slot <- rec:
 		default:
 			select {
-			case <-v.slot:
+			case old := <-v.slot:
+				if old[0] == RecEnd {
+					v.slot <- old
+					continue
+				}
 			default:
 			}
 			select {
@@ -377,6 +386,14 @@ func (h *Hub) Offer(rec []byte) {
 			default:
 			}
 		}
+	}
+}
+
+// Drained waits until every viewer has gone (each took its end record) or d has passed: a
+// process that ends its hub before it exits lets its viewers' streams end with their reason.
+func (h *Hub) Drained(d time.Duration) {
+	for end := time.Now().Add(d); time.Now().Before(end) && h.Viewers() > 0; {
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
