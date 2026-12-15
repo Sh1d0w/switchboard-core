@@ -30,11 +30,11 @@ import (
 // testdata/e2e/chat.sh: an empty network namespace of its own), with the runner's real relays.
 // SB_BROWSER_E2E_PLAYWRIGHT is a folder with node_modules/playwright-core (the attach check is
 // skipped without it); SB_BROWSER_E2E_SOAK the soak's seconds (default 60; 0 skips it).
-// SB_BROWSER_E2E_SKIP lists phases to leave out (proc,loop,soak).
+// SB_BROWSER_E2E_SKIP lists phases to leave out (policy,proc,loop,soak).
 // SB_BROWSER_E2E_APPARMOR=1 installs the AppArmor profile first (as root, as Set up does);
 // SB_BROWSER_E2E_EXPECT=none expects a host where browsers can't run: its reason, and no start.
 //
-// What it checks: the start gate passes for real (Chrome's sandbox as chrome://sandbox says,
+// What it checks: every managed policy applied, OK or Deprecated; the start gate passes for real (Chrome's sandbox as chrome://sandbox says,
 // read again from the chat; the proxy and /proc checks); one chat's browser can't read the
 // other's profile through /proc/<pid>/root, over CDP, while its own reads; ten heavy tabs for a
 // minute with no seccomp kill (kernel audit records, where this user may read them) and no
@@ -209,6 +209,39 @@ func TestE2E(t *testing.T) {
 
 	skip := func(phase string) bool {
 		return strings.Contains(","+os.Getenv("SB_BROWSER_E2E_SKIP")+",", ","+phase+",")
+	}
+
+	// ---- the managed policy: every policy of the root's file applied, OK or Deprecated (an
+	// Error or Unknown policy is one a new Chrome dropped or changed: scripts/bump-browser) ----
+	if !skip("policy") {
+		var want map[string]any
+		if b, err := os.ReadFile(filepath.Join(here, "..", "..", "images", "browser", "policy.json")); err != nil || json.Unmarshal(b, &want) != nil {
+			t.Fatalf("images/browser/policy.json: %v", err)
+		}
+		rows, _ := chat(threads[0], "policy")["rows"].([]any)
+		got := map[string]string{}
+		for _, r := range rows {
+			row, _ := r.(map[string]any)
+			status := strings.TrimSpace(fmt.Sprint(row["status"]))
+			if status == "" || status == "<nil>" {
+				status = fmt.Sprint(row["all"])
+			}
+			got[fmt.Sprint(row["name"])] = status
+		}
+		for name := range want {
+			st, ok := got[name]
+			switch {
+			case !ok:
+				t.Errorf("policy %s: not in chrome://policy (%d rows)", name, len(rows))
+			case !policyFine(st):
+				t.Errorf("policy %s: %q", name, st)
+			}
+		}
+		for name, st := range got {
+			if strings.Contains(st, "Unknown") || strings.HasPrefix(st, "Error") {
+				t.Errorf("chrome://policy: %s %q", name, st)
+			}
+		}
 	}
 
 	// ---- (b) the other chat's profile through /proc: not read; its own: read ----
@@ -470,4 +503,16 @@ func seccompRecords(t time.Time) ([]string, error) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	return recs, nil
+}
+
+// policyFine: a chrome://policy status that is OK or only Deprecated (the row's status, or its
+// whole text where the status didn't show: "OK", "Deprecated", "Error, …", "Unknown policy").
+func policyFine(status string) bool {
+	for _, w := range strings.FieldsFunc(status, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+		switch w {
+		case "Error", "Unknown", "Ignored", "Warning":
+			return false
+		}
+	}
+	return strings.HasPrefix(status, "OK") || strings.HasPrefix(status, "Deprecated") || strings.Contains(" "+status+" ", " OK ") || strings.Contains(" "+status+" ", " Deprecated ")
 }

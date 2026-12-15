@@ -1,0 +1,71 @@
+name: Bump the browser
+
+# Weekly: moves the agents' browser and the image's renderer to Chrome for Testing's new Stable
+# (scripts/bump-browser: browser.lock with both products for linux64 and linux-arm64, their sizes
+# and SHA-256; every launch switch in the new binary; the end-to-end run with every managed
+# policy OK or Deprecated and the ten-tab soak), then opens a pull request and starts CI on it.
+# Nothing is merged: a person reviews it.
+#
+# This file lives in scripts/ because the token that wrote it can't push workflows; it belongs in
+# .github/workflows/bump-browser.yml, moved there by someone with the `workflow` scope. The
+# repository is private: each run (about 30 minutes when there is a new version, a minute when
+# there isn't) counts against the plan's Actions minutes.
+
+on:
+  schedule:
+    - cron: "23 5 * * 2" # Tuesdays: Chrome's Stable usually moves on Tuesdays or Wednesdays (US time)
+  workflow_dispatch:
+    inputs:
+      version:
+        description: stable, or a Chrome for Testing version (a.b.c.d)
+        default: stable
+
+permissions:
+  contents: write # the bump's branch
+  pull-requests: write # its pull request
+  actions: write # CI on it (ci.yml runs by hand only)
+
+concurrency:
+  group: bump-browser
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bump:
+    runs-on: ubuntu-24.04 # systemd, Docker, AppArmor confining user namespaces: what the e2e covers
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version || 'stable' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: A new Stable?
+        id: check
+        run: scripts/bump-browser --version "$VERSION" --pr --check
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.check.outputs.new != ''
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.check.outputs.new != ''
+        with:
+          node-version: 24 # the chats' side runs TypeScript (--experimental-strip-types)
+      - name: The browsers' user
+        if: steps.check.outputs.new != ''
+        run: sudo useradd --system --no-create-home --shell /usr/sbin/nologin sbe2e
+      - name: Bump, check, open the pull request
+        if: steps.check.outputs.new != ''
+        env:
+          # the e2e as root (system units), the rest as the runner's user
+          SB_BROWSER_E2E_SUDO: "1"
+          SB_BROWSER_E2E_USER: sbe2e
+          SB_BROWSER_E2E_APPARMOR: "1"
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          scripts/bump-browser --version "${{ steps.check.outputs.new }}" --pr

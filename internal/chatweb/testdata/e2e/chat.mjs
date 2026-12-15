@@ -8,7 +8,7 @@
 //
 // SB_E2E_CDP points the checks at another debugging address (a hand-run Chrome, for a control).
 //
-// Checks: sandbox | fileread <path>... | loop | soak <seconds> <tabs> | bare | cdpreq |
+// Checks: sandbox | policy | fileread <path>... | loop | soak <seconds> <tabs> | bare | cdpreq |
 // playwright <dir with node_modules/playwright-core>
 import fs from "node:fs";
 import http from "node:http";
@@ -178,6 +178,26 @@ switch (check) {
     await c.send("Target.closeTarget", { targetId: s.targetId });
     c.close();
     done({ text: t, browser: c.version.Browser, ua });
+  }
+  case "policy": {
+    // chrome://policy as rows (name, status: "OK", "Deprecated", "Error, …"), its rows in
+    // shadow roots (the spikes' files/policy.js)
+    const c = await cdp();
+    const s = await c.page("chrome://policy");
+    const rowsJS = `(()=>{const out=[];const walk=n=>{if(!n)return;if(n.localName==='policy-row'){const r=n.shadowRoot;` +
+      `const g=q=>{const e=r&&r.querySelector(q);return e?e.textContent.replace(/\\s+/g,' ').trim():''};` +
+      `out.push({name:g('.name'),status:g('.messages'),source:g('.source'),level:g('.level'),scope:g('.scope'),` +
+      `all:(r?r.textContent:'').replace(/\\s+/g,' ').trim().slice(0,300)})}` +
+      `for(const ch of n.children||[])walk(ch);if(n.shadowRoot)walk(n.shadowRoot)};walk(document.documentElement);return out})()`;
+    let rows = [];
+    for (let i = 0; i < 50 && rows.length === 0; i++) {
+      await sleep(200);
+      rows = await c.ev(s, rowsJS);
+      if (!Array.isArray(rows)) rows = [];
+    }
+    await c.send("Target.closeTarget", { targetId: s.targetId });
+    c.close();
+    done({ rows });
   }
   case "fileread": {
     const c = await cdp();
