@@ -459,7 +459,7 @@ func (l *launcher) serveCtl(ln net.Listener) {
 // other process of the machine (spike S1 case 3: Chrome's sandbox active that way, nothing in
 // the unit relaxed; Chrome as pid 1 reaps its own).
 func (l *launcher) startChrome() error {
-	cmd := exec.Command(viewChrome, chromeArgs(l.spec.Width, l.spec.Height)...)
+	cmd := exec.Command(viewChrome, chromeArgs(l.spec.Chrome, l.spec.Width, l.spec.Height)...)
 	cmd.Dir = "/"
 	cmd.Env = append([]string(nil), unitEnv...)
 	logf, err := os.OpenFile(filepath.Join(viewRun, chromeLog), os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
