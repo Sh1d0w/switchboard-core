@@ -1211,7 +1211,8 @@ func (e *Engine) browserQuietIdle(ctx context.Context, now time.Time) {
 		if now.Sub(since) < idle {
 			continue
 		}
-		if err := e.stopBrowserIdle(ctx, r, int(idle.Minutes()), rule == idleQuiet); err != nil {
+		// (cutoff: the use the rule asks for, after since; the machine looks again before it stops)
+		if err := e.stopBrowserIdle(ctx, r, now.Add(-idle), int(idle.Minutes()), rule == idleQuiet); err != nil {
 			log.Printf("browsers: the idle rule couldn't stop %s's browser: %v", t.ID, err)
 		}
 	}
@@ -1226,11 +1227,14 @@ func BrowserIdleReason(min int, quiet bool) string {
 	return fmt.Sprintf("no use for %d min", min)
 }
 
-func (e *Engine) stopBrowserIdle(ctx context.Context, r Resource, min int, quiet bool) error {
+func (e *Engine) stopBrowserIdle(ctx context.Context, r Resource, cutoff time.Time, min int, quiet bool) error {
 	cctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	if r.MachineID == store.LocalMachine {
 		if e.webs == nil {
+			return nil
+		}
+		if e.webs.UsedAfter(cctx, r.ThreadID, cutoff) { // (used since the record the rule read)
 			return nil
 		}
 		return e.webs.StopWhy(cctx, r.ThreadID, ByIdle, BrowserIdleReason(min, quiet))

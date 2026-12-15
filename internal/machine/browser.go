@@ -193,7 +193,7 @@ func (a *Agent) browserResource(ctx context.Context, payload json.RawMessage) er
 		by, why := p.By, ""
 		if n, err := strconv.Atoi(p.IdleMin); by == chatweb.ByIdle && err == nil && n >= 1 && n <= 24*60 {
 			// (the control plane saw its use in a report up to a minute old: used since, it stays)
-			if s, ok := a.webs.Get(p.ThreadID); ok && s.State == chatweb.Running && time.Since(latest(s.LastUsed, s.StartedAt)) < time.Duration(n)*time.Minute {
+			if a.webs.UsedAfter(ctx, p.ThreadID, time.Now().Add(-time.Duration(n)*time.Minute)) {
 				return nil
 			}
 			why = core.BrowserIdleReason(n, p.Quiet == "1")
@@ -290,11 +290,4 @@ func (a *Agent) browserScreen(thread, sid string) error {
 		}
 	}()
 	return nil
-}
-
-func latest(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
-	}
-	return b
 }

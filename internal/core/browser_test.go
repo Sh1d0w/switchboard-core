@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -530,6 +532,31 @@ func TestBrowserCapabilityNone(t *testing.T) {
 	}
 	if got := BrowserCapabilityOf(e.webs.Capability(), true); got.Fix != chatweb.FixAppArmor {
 		t.Fatalf("as root: %+v", got)
+	}
+	// the chat's start carries the browser's options all the same (its files' folder made, no
+	// failure), and the agent's request to 127.0.0.1:9222 is answered 503 with the reason
+	on := chatOn(t, e, KindCompatible, "http://127.0.0.1:1/v1", "")
+	ch := &store.Thread{ProjectID: on.ProjectID, Kind: "chat", ModelID: on.ModelID}
+	if err := e.st.CreateThread(ch); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := e.chatSpec(context.Background(), ch, mustProject(t, e, ch.ProjectID))
+	if err != nil || spec.Browser == nil {
+		t.Fatalf("no browser options: %v", err)
+	}
+	if _, err := e.webs.ShareDir(ch.ID, chatweb.Owner{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("unix", filepath.Join(e.sockDir(th.ID), "cdp.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	_, _ = conn.Write([]byte("GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:9222\r\n\r\n"))
+	answer, _ := io.ReadAll(io.LimitReader(conn, 4096))
+	if !bytes.HasPrefix(answer, []byte("HTTP/1.1 503")) || !bytes.Contains(answer, []byte("can't run")) {
+		t.Fatalf("9222: %q", answer)
 	}
 }
 
