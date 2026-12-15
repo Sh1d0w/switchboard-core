@@ -62,7 +62,10 @@ func proxyTarget(hostport string) (host, port string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	if _, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil {
+	if a, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil {
+		if a.Zone() != "" { // (an interface of this machine's is nothing a page may name)
+			return "", "", fmt.Errorf("%q names an interface", h)
+		}
 		return h, p, nil
 	}
 	h = strings.ToLower(strings.TrimSuffix(h, "."))

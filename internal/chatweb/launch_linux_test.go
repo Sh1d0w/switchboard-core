@@ -86,7 +86,7 @@ func TestProxyTarget(t *testing.T) {
 			t.Errorf("%s: %s:%s %v", in, h, p, err)
 		}
 	}
-	for _, in := range []string{"no-port", "bad host:80", "-x.com:80", "a..b:80", strings.Repeat("a", 64) + ".com:80", "x/y:80"} {
+	for _, in := range []string{"[fe80::1%eth0]:80", "no-port", "bad host:80", "-x.com:80", "a..b:80", strings.Repeat("a", 64) + ".com:80", "x/y:80"} {
 		if _, _, err := proxyTarget(in); err == nil {
 			t.Errorf("%q taken", in)
 		}
@@ -125,6 +125,15 @@ func TestChainPlan(t *testing.T) {
 	}
 	if !slices.Equal(devs, chainDevices) {
 		t.Errorf("devices %v", devs)
+	}
+	ro := 0
+	for i, o := range ops {
+		if o.kind == opRemountRO && o.dst == "/d/root/sb/net" && ops[i-1].dst == o.dst {
+			ro++
+		}
+	}
+	if ro != 1 {
+		t.Error("the manager's net folder isn't read-only in the chain")
 	}
 	want := []string{"/d/chats/c1/profile→/sb/profile", "/d/chats/c1/cache→/sb/cache", "/d/chats/c1/share→/sb/browser",
 		"/d/chats/c1/run→/sb/run", "/d/chats/c1/net→/sb/net"}
