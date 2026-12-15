@@ -763,7 +763,11 @@ function serveWeb(sock: string, web: WebSource): net.Server {
       target = m[1];
       web.add(target, Number(m[2])).then(
         // (a page that gave up waiting, or closed, before it was filmed: not filmed on)
-        () => (gone ? void web.remove(target) : c.write("OK\n")),
+        () => {
+          if (!gone) return void c.write("OK\n");
+          web.err ||= "a page stopped waiting for the recorder before it was filmed";
+          void web.remove(target);
+        },
         (e) => {
           web.err ||= String(e?.message ?? e);
           c.end(`ERR ${String(e?.message ?? e).replace(/\s+/g, " ")}\n`);
