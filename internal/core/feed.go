@@ -296,14 +296,11 @@ func (e *Engine) OperatorFeedPost(projectID, conversationID string, args map[str
 // Operator's to dismiss.
 func (e *Engine) OperatorFeedDismiss(projectID, idOrKey string) (*store.FeedItem, error) {
 	idOrKey = strings.TrimSpace(idOrKey)
-	var it *store.FeedItem
-	var err error
-	switch {
-	case idOrKey == "":
+	if idOrKey == "" {
 		return nil, fmt.Errorf("give the item's id (fi_…) or the key it was posted with")
-	case strings.HasPrefix(idOrKey, "fi_"):
-		it, err = e.st.FeedItemByID(idOrKey)
-	default:
+	}
+	it, err := e.st.FeedItemByID(idOrKey)
+	if err != nil { // (not an id: a key, which may look like one)
 		it, err = e.st.FeedItemByKey(projectID, operatorKeys+strings.TrimPrefix(idOrKey, operatorKeys))
 	}
 	if err != nil || it.ProjectID != projectID {
@@ -335,7 +332,7 @@ var feedLinks = []*lazyRE{
 	lazyRegexp(`(?i)\b(?:mailto|javascript|data|file|tel|sms|vbscript):\S+`),
 	lazyRegexp(`(?i)\bwww\.\S*`),
 	lazyRegexp(`!?\[[^\]]*\]\s*[(\[]`),
-	lazyRegexp(`(?m)^\s*\[[^\]]+\]:\s*\S+`),
+	lazyRegexp(`(?m)^[\s>*+\-\d.)]*\[[^\]]+\]:\s*\S+`), // (a reference's definition, in a quote or a list too)
 	lazyRegexp(`<[A-Za-z!/?][^<>]*>|<[^<>\s]+[:@.][^<>\s]*>`),
 	lazyRegexp(`[\p{L}\p{N}_%+\-]+(?:\.[\p{L}\p{N}_%+\-]+)*@[\p{L}\p{N}\-]+(?:\.[\p{L}\p{N}\-]+)+`),
 	lazyRegexp(`[\p{L}\p{N}][\p{L}\p{N}_\-]*(?:\.[\p{L}\p{N}_\-]+)*\.\p{L}[\p{L}\p{N}\-]*\p{L}`),

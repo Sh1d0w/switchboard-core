@@ -85,6 +85,9 @@ func TestOperatorFeedPostRefusesLinks(t *testing.T) {
 		{"body", "![chart](img)"},
 		{"body", "[ref][1]"},
 		{"body", "text\n\n[1]: /somewhere"},
+		{"body", "> [a]: //localhost/x\n\nsee [a]"},
+		{"body", "- [a]: /x"},
+		{"body", "1. [a]: /x"},
 		{"body", "<https://example.com>"},
 		{"body", "<a href=x>here</a>"},
 		{"body", "<img src=x>"},
@@ -121,6 +124,7 @@ func TestOperatorFeedPostRefusesLinks(t *testing.T) {
 		"sha256 a1b2c3d4, model pv_a8d80dffd4/unsloth/Qwen4-35B-A3B-GGUF",
 		"a < b > c, x/y, 2 * 3",
 		"Mr. Smith. Then: done. Data: 3 rows, file: none",
+		"[WARN] disk at 91%; - [x] done",
 	} {
 		if _, err := e.OperatorFeedPost(p.ID, "op_links", map[string]any{"kind": "note", "title": "Fine " + string(rune('a'+i)), "body": ok}); err != nil {
 			t.Errorf("%q refused: %v", ok, err)
@@ -176,6 +180,14 @@ func TestOperatorAndAgentKeysApart(t *testing.T) {
 	}
 	if _, err := e.OperatorFeedDismiss(p.ID, ""); err == nil {
 		t.Error("dismissed nothing named")
+	}
+	// a key that looks like an id is still a key
+	idLike, err := e.OperatorFeedPost(p.ID, "op_keys", map[string]any{"kind": "note", "title": "id-like", "key": "fi_soon"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.OperatorFeedDismiss(p.ID, "fi_soon"); err != nil || got.ID != idLike.ID {
+		t.Errorf("dismissed by a key like an id: %+v %v", got, err)
 	}
 }
 
