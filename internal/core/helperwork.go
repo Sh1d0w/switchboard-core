@@ -250,7 +250,9 @@ var webFile = lazyRegexp(`(?i)\.(tsx|jsx|vue|svelte|css|scss|sass|less|html?)$`)
 
 // webProof: the chat can show a web page (it has a browser, on a machine that runs one).
 func (e *Engine) webProof(t *store.Thread) bool {
-	return e.browserFor(t) && e.browserRuns(cmp.Or(t.MachineID, store.LocalMachine))
+	// (a machine that hasn't said yet, just connected or this server just started, isn't
+	// counted out, as placement doesn't count it out: browserKnownNone)
+	return e.browserFor(t) && !e.browserKnownNone(cmp.Or(t.MachineID, store.LocalMachine))
 }
 
 // noWebWhy: why a chat without webProof has no browser for web pages.
