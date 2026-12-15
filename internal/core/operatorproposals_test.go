@@ -127,6 +127,9 @@ func TestOperatorProposalKinds(t *testing.T) {
 	if _, err := s.e.opProposal(ctx, c, "set_project_effort", s.p.ID, "high", "why"); err == nil || !strings.Contains(err.Error(), "already") {
 		t.Errorf("no change: %v", err)
 	}
+	if err := s.e.st.SetThreadStatus(s.chat.ID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.e.opProposal(ctx, c, "stop_chat", s.chat.ID, "", "why"); err == nil {
 		t.Error("stopping a stopped chat")
 	}
