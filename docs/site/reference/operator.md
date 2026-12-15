@@ -1,0 +1,178 @@
+---
+title: Operator (API and client contract)
+---
+
+# Operator: API and client contract
+
+Operator is one assistant built into the server. It runs inside `swbctl serve`, not in a container.
+This page is the contract between the server and the apps: routes, the stream, objects, events,
+deep links and the rendering rules. The user guide is [Operator](../concepts/operator.md); the
+access decisions are rows `operator-*` in [Access decisions](../concepts/access-decisions.md).
+
+<!-- source: internal/core/operator/, internal/api/operator.go -->
+
+## Gate
+
+Operator exists from API level 3. A client shows the **Operator** entry only when
+`/whoami` has `"operator": true`. With `"operator": false` (or the field missing, an older server)
+the entry is hidden, and no `/operator` route is called. `/whoami` also has `"log": true` when
+`GET /log` is served.
+
+Operator data never appears in `GET /threads`, `GET /inbox`, `GET /stream` or any project's
+events: it has its own routes and its own stream, below. An older app sees nothing of it, except
+the feed items Operator posts, which are ordinary feed items with `"from": "operator"`.
+
+## Objects
+
+### Settings
+
+```json
+{
+  "enabled": true,
+  "model_id": "pv_a8d80dffd4/unsloth/Qwen4-35B-A3B-GGUF",
+  "model_ok": true,
+  "model_local": true,
+  "daily_cap": 2000000,
+  "used_today": 183402,
+  "proposable": ["set_model_label", "..."]
+}
+```
+
+- `model_id`: the model Operator runs on; `""` when none is chosen (Operator is then off, whatever `enabled` says).
+- `model_ok`: the model exists, is enabled and passed the tool-call test. When false, the page says so and offers Settings.
+- `model_local`: the model's provider is an openai-compatible endpoint on a loopback, private, tailnet or mesh address. When false, Settings shows the notice "Operator sends what it reads (masked) to *provider · host*".
+- `daily_cap`: total input + output tokens a day (server's local midnight). `0` means no cap.
+- `used_today`: tokens used since midnight.
+- `proposable`: the change kinds Operator may propose (read-only; for the Settings list).
+
+### Conversation
+
+```json
+{
+  "id": "op_3f2a9c1b7e",
+  "scope": "pj_7a2a88628a",
+  "scope_name": "Harbor Lights",
+  "title": "Why is the booking agent stuck?",
+  "created": 1797310590000,
+  "updated": 1797310620000,
+  "running": false,
+  "waiting": 1
+}
+```
+
+- `scope`: a project id, or `""` for **Server** (settings, machines, models, health; no transcripts).
+- `title`: the first user message, clipped to 60 characters (no model call).
+- `running`: a turn is under way.
+- `waiting`: the number of its proposals in state `waiting`.
+
+### Proposal
+
+```json
+{
+  "id": "opp_9c1b7e3f2a",
+  "conversation_id": "op_3f2a9c1b7e",
+  "kind": "set_project_machines",
+  "title": "Change Harbor Lights · machines",
+  "target": {"type": "project", "id": "pj_7a2a88628a", "name": "Harbor Lights"},
+  "changes": [{"field": "machines", "label": "Machines", "before": "pier", "after": "pier, atlas"}],
+  "effects": ["1 waiting agent can start on atlas", "Nothing running is restarted"],
+  "warning": "",
+  "note": "pier has been offline since 04:12; atlas is at 12% CPU.",
+  "state": "waiting",
+  "error": "",
+  "created": 1797310600000,
+  "expires": 1797397000000,
+  "resolved": 0
+}
+```
+
+- `title`, `target`, `changes`, `effects` and `warning` are written by the server from its own templates and the stored change. `note` is the only model-written text: plain text, one line, at most 200 characters. Show it last, dimmed, prefixed "Operator:".
+- `target.name` is clipped to 60 characters; always show `target.id` beside it (small, monospace).
+- `warning`: non-empty when the change sends data somewhere new (a model on another provider or host). Show it as a red line with the alert icon.
+- `state`: `waiting` | `applied` | `denied` | `stale` (a value changed since it was proposed; nothing applied) | `expired` (24 h) | `cancelled` (its conversation was deleted) | `failed` (`error` says why).
+- There is no approve-all and no "always". A conversation has at most 2 waiting proposals.
+
+### Feed post (in a conversation)
+
+Operator's own feed items are ordinary feed items (`GET /feed`) with `"from": "operator"` and
+`"source": "Operator"`. They never have `url` or `artifact`. Undo is the usual
+`PATCH /feed/{id}` with `{"dismissed": true}`.
+
+## Routes
+
+All under `/api/v1`. Writes need the usual cross-site guard (no foreign `Origin`, no cross-site `Sec-Fetch-Site`).
+
+| Route | Body / query | Answer |
+|---|---|---|
+| `GET /operator` | | `{"settings", "conversations": [Conversation…]}` newest first (at most 50) |
+| `PUT /operator/settings` | `{"enabled"?, "model_id"?, "daily_cap"?}` | Settings |
+| `POST /operator/conversations` | `{"scope": "" \| "pj_…", "chat"?: "t…"}` | Conversation. `chat` attaches a chat of that project (the "Ask Operator about this chat" entry); the first turn then starts with that chat's id in context. |
+| `DELETE /operator/conversations/{id}` | | `{"ok": true}`; its waiting proposals become `cancelled` |
+| `DELETE /operator/conversations` | | `{"ok": true}`: deletes every conversation |
+| `GET /operator/conversations/{id}/events` | `last=N`, `before=id`, `since=id` | `[Event…]` oldest first, same paging as a chat's events |
+| `POST /operator/conversations/{id}/messages` | `{"text"}` (at most 16 KB) | `{"ok": true}`. While a turn runs, the message is queued and starts the next turn. |
+| `POST /operator/conversations/{id}/stop` | | `{"ok": true}`: ends the turn now |
+| `GET /operator/proposals` | `state=waiting` (optional) | `[Proposal…]` |
+| `POST /operator/proposals/{id}/answer` | `{"answer": "approve" \| "deny"}` | Proposal, in its new state. Approving a stale one answers `200` with `state: "stale"`. |
+| `GET /operator/stream` | `since=id` | SSE, below |
+| `GET /log` | `lines=N` (≤ 2000, default 300), `grep=text`, `before=seq` | `{"lines": [{"seq", "ts", "text"}], "more": bool}` |
+| `PATCH /models/{id}` | adds `"label"`: string (`""` clears; at most 60 characters, no line breaks or hidden characters) | as before |
+
+Errors are the usual `{"error": "..."}` with 400 (bad input), 404, 409 (a proposal no longer `waiting`), 429 (the daily cap is reached: the message says so).
+
+## The stream
+
+`GET /operator/stream?since=<id>` is the same SSE format as `/stream`: stored events replay with
+an increasing `id` (Operator's own sequence, not `/stream`'s), then `event: ready`, then live
+events, a `: ping` every 20 s. A client opens it only while the Operator page is open or a badge
+must stay current; it reopens 1.5 s after it drops, with `since=<highest id>`.
+
+The envelope is the usual one: `thread_id` is the conversation id (`op_…`), `project_id` is the
+conversation's scope (`""` for Server).
+
+## Events
+
+The chat event types keep their usual payloads, so the transcript renders with the chat's own
+row delegates:
+
+| Type | Stored | Payload |
+|---|---|---|
+| `user_message` | yes | `{"text", "chat"?}` |
+| `run_started` | yes | `{}` |
+| `assistant_delta` | no | `{"message_id", "text"}` |
+| `assistant_text` | yes | `{"message_id", "text"}` |
+| `reasoning_delta` | no | `{"message_id", "text"}` |
+| `reasoning` | yes | `{"message_id", "text"}` |
+| `tool_progress` | no | `{"id", "title"}` |
+| `tool_call` | yes | `{"id", "title", "kind": "operator", "status": "completed" \| "failed", "input", "output"}`; `output` clipped to 4000 characters |
+| `run_finished` | yes | `{"reason": "done" \| "stopped" \| "cap" \| "error" \| "restart", "note"?}` |
+| `error` | yes | `{"message"}` |
+
+Operator-only types:
+
+| Type | Stored | Payload |
+|---|---|---|
+| `op_conversation` | yes | Conversation (created, retitled, running changed, waiting changed) |
+| `op_conversation_deleted` | yes | `{"id"}` (`"*"`: all) |
+| `op_proposal` | yes | Proposal (new, or its state changed) |
+| `op_feed_post` | yes | `{"item_id", "project_id", "kind", "title", "due"?}` |
+| `op_settings` | yes | Settings |
+| `op_health` | yes | `{"areas": [{"area": "server" \| "machines" \| "models" \| "agents" \| "automations" \| "backups", "level": "ok" \| "warn" \| "bad", "text"}], "took_ms"}`, written by the `health_check` tool from server data (no model text) |
+
+A `tool_call`'s `title` is a short server-written line ("Read transcript · Booking regression tests · page 41"). Consecutive tool calls collapse into one step row, as in a chat's tidy view.
+
+## Rendering rules
+
+- **No external links.** Operator's markdown (its `assistant_text`) renders in a no-external-links mode: a link whose target isn't a `switchboard:` deep link shows as plain text (its label, then the URL in parentheses), never clickable. Images are shown as their alt text. The server also strips them, so this is a second net.
+- **Deep links** are `switchboard:` URIs, shown as small buttons with an icon:
+  - `switchboard:settings/<tab>`, tab one of `models`, `connections`, `operator`, `web-search`, `chat`, `notifications`, `server`, `machines`, `resources`, `backups`, `usage`, `export`;
+  - `switchboard:project/<pj_…>/<section>`, section one of `general`, `image`, `environment`, `models`, `permissions`, `network`, `machines`, `automations`, `resources`, `danger`;
+  - `switchboard:machine/<id>`;
+  - `switchboard:chat/<t…>`;
+  - `switchboard:automation/<id>`;
+  - `switchboard:draft/<t…>?text=<urlencoded>`: opens that chat with the text in its composer (never sent by the app on its own).
+  An unknown form shows as plain text.
+- **Proposal cards** show `title`, `target.id`, the `changes` as a diff (`before` red, `after` green, monospace), `effects` as dim lines, `warning` as a red line, `note` last, then **Approve** / **Deny** while `waiting`, or the state as a pill otherwise.
+- **Health board**: an `op_health` event is a card titled "Health check" with one line per area: a dot (ok green, warn amber, bad red), the area's name, its `text`, and "look into it", which sends "Look into <area>: <text>" as a message.
+- **Suggestions** on a new conversation: "Run a health check", "What did agents cost this week?", "Anything waiting on me?", "Which models are slow?". Tapping one sends it.
+- **Badge**: the sidebar/drawer entry shows the total `waiting` over all conversations.
