@@ -278,3 +278,67 @@ func TestAnthropicEmptyText(t *testing.T) {
 			{"type":"tool_result","tool_use_id":"toolu_01B"},
 			{"type":"text","text":"And?","cache_control":{"type":"ephemeral"}}]}]`)
 }
+
+// A conversation that started on another vendor goes on with Anthropic: the calls' ids that
+// vendor wrote ("call:0", one with dots, a long one) are sent in the form Anthropic takes, the
+// same form in the call and in its result, and two ids that clean to the same text stay apart.
+func TestAnthropicForeignCallIDs(t *testing.T) {
+	f := newFake(t, streamed(claudeOK))
+	long := strings.Repeat("x", 80)
+	msgs := []Message{
+		{Role: RoleUser, Text: "Look"},
+		{Role: RoleAssistant, Calls: []ToolCall{
+			{ID: "call:0", Name: "health_check", Args: "{}"},
+			{ID: "call.0", Name: "health_check", Args: "{}"},
+			{ID: long, Name: "health_check", Args: "{}"},
+			{ID: "toolu_01A", Name: "health_check", Args: "{}"},
+		}},
+		{Role: RoleTool, CallID: "call:0", Text: "a"},
+		{Role: RoleTool, CallID: "call.0", Text: "b"},
+		{Role: RoleTool, CallID: long, Text: "c"},
+		{Role: RoleTool, CallID: "toolu_01A", Text: "d"},
+	}
+	r := turn(t, Request{Provider: claude(f), Model: "claude-opus-5-5", Tools: testTools, MaxTokens: 100, Messages: msgs})
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	var body struct {
+		Messages []struct {
+			Content []struct {
+				Type      string `json:"type"`
+				ID        string `json:"id"`
+				ToolUseID string `json:"tool_use_id"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(f.only(t).body, &body); err != nil {
+		t.Fatal(err)
+	}
+	var uses, results []string
+	for _, m := range body.Messages {
+		for _, c := range m.Content {
+			switch c.Type {
+			case "tool_use":
+				uses = append(uses, c.ID)
+			case "tool_result":
+				results = append(results, c.ToolUseID)
+			}
+		}
+	}
+	if !reflect.DeepEqual(uses, results) || len(uses) != 4 {
+		t.Fatalf("calls %v, results %v: want the same ids, in order", uses, results)
+	}
+	seen := map[string]bool{}
+	for _, id := range uses {
+		if strings.Trim(id, callIDChars) != "" || len(id) > maxCallID || id == "" || seen[id] {
+			t.Errorf("id %q: want letters, digits, _ and - only, at most 64, each its own", id)
+		}
+		seen[id] = true
+	}
+	if uses[3] != "toolu_01A" {
+		t.Errorf("an id Anthropic takes was changed: %q", uses[3])
+	}
+	if SafeCallID("call:0") != uses[0] || SafeCallID("") == "" {
+		t.Errorf("SafeCallID isn't stable, or makes an empty id")
+	}
+}

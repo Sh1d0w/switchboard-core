@@ -130,7 +130,8 @@ func anthropicParams(r Request) (anthropic.MessageNewParams, error) {
 }
 
 // anthropicMessages is the conversation as the Messages API takes it: tool results in the
-// user's turn, consecutive messages of one role in one turn. An assistant message that
+// user's turn, consecutive messages of one role in one turn, call ids another vendor wrote in
+// the form Anthropic takes (SafeCallID). An assistant message that
 // thought goes back as it came (anthropicReplay); others are made of their text and calls.
 // Text that is empty or only spaces is left out: the API refuses such a block.
 func anthropicMessages(ms []Message) []anthropic.MessageParam {
@@ -156,7 +157,7 @@ func anthropicMessages(ms []Message) []anthropic.MessageParam {
 				add(false, anthropic.NewTextBlock(m.Text))
 			}
 		case RoleTool:
-			res := anthropic.ToolResultBlockParam{ToolUseID: m.CallID}
+			res := anthropic.ToolResultBlockParam{ToolUseID: SafeCallID(m.CallID)}
 			if strings.TrimSpace(m.Text) != "" { // (an empty text block is refused)
 				res.Content = []anthropic.ToolResultBlockParamContentUnion{{OfText: &anthropic.TextBlockParam{Text: m.Text}}}
 			}
@@ -174,7 +175,7 @@ func anthropicMessages(ms []Message) []anthropic.MessageParam {
 				blocks = append(blocks, anthropic.NewTextBlock(m.Text))
 			}
 			for _, c := range m.Calls {
-				blocks = append(blocks, anthropic.NewToolUseBlock(c.ID, json.RawMessage(c.sendArgs()), c.Name))
+				blocks = append(blocks, anthropic.NewToolUseBlock(SafeCallID(c.ID), json.RawMessage(c.sendArgs()), c.Name))
 			}
 			add(true, blocks...)
 		}
