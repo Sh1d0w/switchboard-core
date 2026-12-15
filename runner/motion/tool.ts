@@ -585,7 +585,7 @@ export default {
   size: ${q(size)},
   fps: 30,
   ${m ? `audio: { src: ${q(m.src)}, fadeOut: 2 },` : "// audio: { src: \"/work/…/music.mp3\", fadeOut: 2 },"}
-  ${m ? "" : "duration: 36,\n  "}theme: ${q(theme)},
+  ${m ? "" : "duration: 46,\n  "}theme: ${q(theme)},
   background: { type: "solid" },
   transition: "slide-left", // between slides: cut, fade, slide-left, slide-up, zoom, wipe, circle, blur, whip, flash, glitch
   beat: false, // no camera punch: a calm talk

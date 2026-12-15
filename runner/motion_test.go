@@ -217,6 +217,11 @@ const nw = await motion({ action: "new", name: "song", audio: "c120.wav", title:
 out.new = { text: nw.text, isError: nw.isError };
 const st = await motion({ action: "stills", name: "song", times: ["bar 2", "drop", 3.5] });
 out.stills = { text: st.text, isError: st.isError, image: !!st.image };
+// the templates without music: their scenes fit the duration they set
+for (const [k, template] of [["pres", "presentation"], ["promo", "promo"]]) {
+  const n = await motion({ action: "new", name: k, template, title: "No Music", lines: ["one", "two"] });
+  out[k] = n.isError ? n : await motion({ action: "stills", name: k });
+}
 out.clips = await motion({ action: "stills", name: "clips", times: [1, 3.5, 5.5] });
 out.mask = await motion({ action: "stills", name: "mask", times: [0.5, 1.9, 3.5] });
 out.lines = await motion({ action: "stills", name: "lines", times: [0.9, 1.9, 2.5, 3.9, 5.9, 7.9, 8.9, 9.9] });
@@ -269,7 +274,7 @@ console.log(JSON.stringify(out));
 			Bpm              float64
 			Beats, Downbeats []float64
 		}
-		Analyze, New, Bad, Syntax, Nothing, Clips, Mask, Lines, Low, Serif, Caps, Long, Terminal, Seek, Heads, Placeholder, Loop, Every0, Percent, Exit, Later1, Later2 struct {
+		Analyze, New, Pres, Promo, Bad, Syntax, Nothing, Clips, Mask, Lines, Low, Serif, Caps, Long, Terminal, Seek, Heads, Placeholder, Loop, Every0, Percent, Exit, Later1, Later2 struct {
 			Text    string
 			IsError bool
 		}
@@ -557,6 +562,14 @@ console.log(JSON.stringify({ text: r.text, isError: r.isError, ms: Date.now() - 
 	}
 	if out.Stills.IsError || !out.Stills.Image || !strings.Contains(out.Stills.Text, "Timeline") || !strings.Contains(out.Stills.Text, "EDIT ME") {
 		t.Errorf("stills: %+v", out.Stills)
+	}
+	for name, r := range map[string]struct {
+		Text    string
+		IsError bool
+	}{"presentation": out.Pres, "promo": out.Promo} {
+		if r.IsError {
+			t.Errorf("the %s template without music doesn't build: %s", name, r.Text)
+		}
 	}
 	// errors that say what's wrong
 	if !out.Bad.IsError || !strings.Contains(out.Bad.Text, `layout "nope" doesn't exist`) {
