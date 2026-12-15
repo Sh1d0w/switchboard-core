@@ -150,10 +150,11 @@ func TestStartFailsWithTheLaunchersReason(t *testing.T) {
 	m, f, _ := newTestManager(t, debian13)
 	f.FailStart = "Chrome's sandbox isn't active here (PID namespaces: No): the browser wasn't started"
 	_, err := m.Start(context.Background(), "c1", "", StartOpts{})
-	if err == nil || err.Error() != f.FailStart {
+	const said = "Chrome's sandbox isn't active here" // (the launcher's phrase: the unit's tail isn't passed on)
+	if err == nil || err.Error() != said {
 		t.Fatalf("%v", err)
 	}
-	if s, _ := m.Get("c1"); s.State != Failed || s.By != ByError || s.Reason != f.FailStart {
+	if s, _ := m.Get("c1"); s.State != Failed || s.By != ByError || s.Reason != said {
 		t.Errorf("%+v", s)
 	}
 	if ok, _ := f.Active(context.Background(), m.UnitName("c1")); ok {
@@ -205,9 +206,9 @@ func TestTickLeavesANewerRunAlone(t *testing.T) {
 		t.Fatal("the newer run's unit was stopped")
 	}
 	// (and its own end is still seen)
-	f.Crash(m.UnitName("c1"), "gone")
+	f.Crash(m.UnitName("c1"), "Chrome stopped by itself: its log")
 	m.TickForTests()
-	if s, _ := m.Get("c1"); s.State != Failed || s.Reason != "gone" {
+	if s, _ := m.Get("c1"); s.State != Failed || s.Reason != "Chrome stopped by itself" {
 		t.Fatalf("%+v", s)
 	}
 }

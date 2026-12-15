@@ -249,10 +249,10 @@ func (m *Manager) start(ctx context.Context, d *browser, o StartOpts) error {
 		return err
 	}
 	m.mu.Lock()
-	d.state, d.startMs, d.used, d.version = Running, time.Since(t0).Milliseconds(), time.Now(), clip(st.Version, 40)
+	d.state, d.startMs, d.used, d.version = Running, time.Since(t0).Milliseconds(), time.Now(), unitVersion(st.Version)
 	m.mu.Unlock()
-	if st.Note != "" && m.cfg.Note != nil {
-		m.cfg.Note(d.thread, clip(st.Note, 400))
+	if note := unitWords(st.Note, ""); note != "" && m.cfg.Note != nil {
+		m.cfg.Note(d.thread, note)
 	}
 	return nil
 }
@@ -407,7 +407,7 @@ func (m *Manager) waitStart(ctx context.Context, d *browser, unit string) (launc
 		}
 		if ok, _ := m.units.Active(ctx, unit); !ok {
 			if ls := m.lastState(d.thread); ls.Reason != "" {
-				return ls, errors.New(clip(ls.Reason, 400))
+				return ls, errors.New(unitWords(ls.Reason, "the browser's unit ended while it started"))
 			}
 			return launchState{}, errors.New("the browser's unit ended while it started")
 		}

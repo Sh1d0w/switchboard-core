@@ -522,12 +522,11 @@ func (m *Manager) ended(ctx context.Context, d *browser, gen int) {
 	}
 	d.ended, d.cgroup = time.Now(), ""
 	// (the last word is a file in the unit's own folder: only a known `by`, the reason clipped)
-	ls.Reason = clip(ls.Reason, 400)
 	switch {
 	case ls.State == "stopped" && knownBy(ls.By):
-		d.state, d.by, d.reason = Stopped, ls.By, cmp.Or(ls.Reason, stopReason(ls.By, m.cfg.IdleAfter))
+		d.state, d.by, d.reason = Stopped, ls.By, unitWords(ls.Reason, stopReason(ls.By, m.cfg.IdleAfter))
 	case ls.State == "failed":
-		d.state, d.by, d.reason = Failed, ByError, cmp.Or(ls.Reason, "the browser stopped by itself")
+		d.state, d.by, d.reason = Failed, ByError, unitWords(ls.Reason, "the browser stopped by itself")
 	default:
 		d.state, d.by, d.reason = Failed, ByError, "the browser stopped by itself"
 	}

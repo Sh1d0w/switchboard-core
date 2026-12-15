@@ -73,7 +73,7 @@ func (f *FakeUnits) Start(ctx context.Context, name string, s UnitSpec) error {
 		return nil
 	}
 	var mu sync.Mutex
-	st := launchState{State: "running", StartedAt: time.Now().UnixMilli(), Version: "HeadlessChrome-fake", LastUse: time.Now().UnixMilli()}
+	st := launchState{State: "running", StartedAt: time.Now().UnixMilli(), Version: "143.0.7499.40", LastUse: time.Now().UnixMilli()}
 	write(st)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
