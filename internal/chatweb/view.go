@@ -1003,8 +1003,16 @@ func (r *castRun) offer(b []byte, cssW, cssH int) {
 
 // end ends every viewer's stream: the browser stopped.
 func (v *browserView) end(by, reason string) {
-	if reason == "" {
+	// (the contract: the reason names the browser; a stop's reason is one of the launcher's
+	// and the manager's fixed phrases, a failure's may be anything: not passed on)
+	switch {
+	case by == ByError:
+		reason = "the browser stopped with an error"
+	case reason == "":
 		reason = "the browser stopped"
+	default:
+		reason = "the browser stopped: " + reason
 	}
 	v.hub.End(sidecar.ScreenEnd{Reason: reason, By: by})
+	v.hub.Drained(2 * time.Second)
 }

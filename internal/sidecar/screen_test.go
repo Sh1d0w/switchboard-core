@@ -217,3 +217,37 @@ func TestBrowserFilter(t *testing.T) {
 		t.Errorf("C: %q", out)
 	}
 }
+
+// An end record stays a viewer's last: a frame offered after it (a capture's last, or after
+// the hub's end) never takes its place, and Drained waits for the viewers to go.
+func TestEndStaysLast(t *testing.T) {
+	h := NewHub(func(ctx context.Context, gen int) { <-ctx.Done() }, func(int) []byte { return []byte(`{}`) })
+	v := &viewer{slot: make(chan []byte, 1)}
+	h.mu.Lock()
+	h.viewers[v] = struct{}{}
+	h.mu.Unlock()
+	h.Fail(0, ScreenEnd{Reason: "x"})
+	h.Offer(FrameRecord(time.Now(), []byte{0xFF, 0xD8, 0xFF, 1}))
+	if rec := <-v.slot; rec[0] != RecEnd {
+		t.Errorf("after Fail: %q", rec[0])
+	}
+	h.End(ScreenEnd{Reason: "the browser stopped"})
+	h.Offer(FrameRecord(time.Now(), []byte{0xFF, 0xD8, 0xFF, 1}))
+	h.Log([]byte(`{}`))
+	if rec := <-v.slot; rec[0] != RecEnd {
+		t.Errorf("after End: %q", rec[0])
+	}
+	t0 := time.Now()
+	h.Drained(50 * time.Millisecond)
+	if time.Since(t0) < 50*time.Millisecond {
+		t.Error("drained with a viewer")
+	}
+	h.mu.Lock()
+	delete(h.viewers, v)
+	h.mu.Unlock()
+	t0 = time.Now()
+	h.Drained(time.Second)
+	if time.Since(t0) > 100*time.Millisecond {
+		t.Error("waited without viewers")
+	}
+}
