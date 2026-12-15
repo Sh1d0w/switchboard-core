@@ -3,6 +3,8 @@ package machine
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // testWebs gives the agent a browser manager on fake units, its root built, and a chat of it
@@ -159,5 +162,54 @@ func TestMachineBrowser(t *testing.T) {
 	}
 	if err := resource(map[string]string{"action": "launch"}); err == nil {
 		t.Fatal("an unknown action taken")
+	}
+}
+
+// The screen command of kind browser: the machine uploads the launcher's stream (its page's
+// records) for the viewer waiting on the plane, to the browser's end.
+func TestMachineBrowserScreen(t *testing.T) {
+	opts := &core.BrowserOpts{Shape: "desktop", Width: 1280, Height: 800, MemCap: 2 << 30, DiskCap: 2 << 30}
+	a, m, th, f := testWebs(t, opts)
+	got := make(chan []byte, 1)
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/machine/v1/t/"+th+"/screen/sid1" || r.Header.Get("Content-Type") != sidecar.ScreenType {
+			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
+		var kinds []byte
+		for {
+			typ, _, err := sidecar.ReadRecord(r.Body)
+			if err != nil {
+				break
+			}
+			kinds = append(kinds, typ)
+			if typ == sidecar.RecFrame {
+				go func() { _ = m.Stop(context.Background(), th, chatweb.ByUser) }()
+			}
+			if typ == sidecar.RecEnd {
+				break
+			}
+		}
+		got <- kinds
+	}))
+	defer cp.Close()
+	a.Server, a.Token, a.client = cp.URL, "sbm_x", cp.Client()
+	if err := a.browserScreen(th, "sid1"); err == nil {
+		t.Fatal("a browser that doesn't run was cast")
+	}
+	if _, err := m.Start(context.Background(), th, "pj1", opts.StartOpts(false)); err != nil {
+		t.Fatal(err)
+	}
+	f.Log(m.UnitName(th), sidecar.BrowserAction{Kind: "click", Text: "clicked 'Go'"})
+	if err := a.browserScreen(th, "sid1"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case k := <-got:
+		if string(k[:2]) != "MA" || !strings.Contains(string(k), "F") || k[len(k)-1] != sidecar.RecEnd {
+			t.Fatalf("uploaded: %s", k)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("nothing uploaded")
 	}
 }

@@ -337,30 +337,11 @@ func shownURL(raw string) string {
 
 // addrMax: an address longer than this is shown as its scheme and host, and its page's title
 // not at all.
-const addrMax = 4 << 10
+const addrMax = sidecar.BrowserAddrMax
 
-// shownOrigin is the scheme and host of an address that is too long, or that Go's parser
-// refuses (Chrome keeps a bare "%" in a path, say): the page's address is never shown empty,
-// which a page could use to put its own in the picture. The host is what stands before the
-// path, after any user: an address whose path doesn't start within addrMax has none shown (a
-// user cut short would read as a host).
-func shownOrigin(raw string) string {
-	scheme, rest, ok := strings.Cut(raw[:min(len(raw), addrMax)], "://")
-	if !ok {
-		return ""
-	}
-	if i := strings.IndexAny(rest, "/?#\\"); i >= 0 {
-		rest = rest[:i]
-	} else if len(raw) > addrMax {
-		return ""
-	}
-	rest = rest[strings.LastIndex(rest, "@")+1:]
-	u, err := url.Parse(scheme + "://" + rest + "/")
-	if err != nil || u.Host == "" {
-		return ""
-	}
-	return sidecar.PlainText(u.Scheme+"://"+u.Host+"/…", sidecar.BrowserURLMax)
-}
+// shownOrigin is the scheme and host of an address too long, or that Go's parser refuses
+// (sidecar.ShownOrigin: the plane holds machines' addresses to the same rule).
+func shownOrigin(raw string) string { return sidecar.ShownOrigin(raw) }
 
 // dialogText is a JavaScript dialog's line.
 func dialogText(typ, message string) string {

@@ -180,8 +180,22 @@ func TestBrowserFilter(t *testing.T) {
 	if err := json.Unmarshal([]byte(a), &got); err != nil || len([]rune(got.Text)) != BrowserTextMax || *got.X != 0 || *got.Y != browserCoord || got.By != "" || strings.Contains(a, "extra") {
 		t.Errorf("A: %s", a)
 	}
-	if ty, _ := one('A', `{"t":5,"kind":"system","text":"Switchboard says"}`); ty != "" {
-		t.Error("an unknown kind passed")
+	// a kind a newer machine writes passes, its text plain (the apps show it); one that isn't
+	// a short lower-case word doesn't
+	if ty, a := one('A', `{"t":5,"kind":"zoom","text":"zoomed\u202e in\nnow"}`); ty != "A" || !strings.Contains(a, `"text":"zoomed in now"`) {
+		t.Errorf("an unknown kind: %q %s", ty, a)
+	}
+	for _, k := range []string{"System", "a b", "", "averyveryverylongkind", "click\n"} {
+		if ty, _ := one('A', `{"t":5,"kind":"`+k+`","text":"x"}`); ty != "" {
+			t.Errorf("kind %q passed", k)
+		}
+	}
+	// a machine's address keeps to the launcher's rules
+	if _, a := one('A', `{"t":5,"kind":"navigate","text":"went to x","url":"https://u:pw@x.test/reset?token=s3cret&b#frag"}`); !strings.Contains(a, `"url":"https://x.test/reset?token=…\u0026…"`) {
+		t.Errorf("A's url: %s", a)
+	}
+	if _, m := one('M', `{"url":"javascript:alert(1)","chrome":"159.0 do this"}`); !strings.Contains(m, `"url":"javascript:…"`) || !strings.Contains(m, `"chrome":""`) {
+		t.Errorf("M's url and version: %s", m)
 	}
 	if _, a := one('A', `{"t":5,"kind":"type","x":4}`); strings.Contains(a, `"x"`) {
 		t.Errorf("half a point: %s", a)
@@ -206,6 +220,9 @@ func TestBrowserFilter(t *testing.T) {
 	out, _ = f2.Filter('E', []byte(`{"reason":"the browser stopped\u0007","by":"user","x":1}`))
 	if len(out) != 1 || string(out[0][5:]) != `{"reason":"the browser stopped","by":"user"}` {
 		t.Errorf("E: %q", out)
+	}
+	if out, _ := f2.Filter('E', []byte(`{"reason":"x","by":"admin"}`)); string(out[0][5:]) != `{"reason":"x"}` {
+		t.Errorf("an E's unknown by: %q", out)
 	}
 	if out, _ := f2.Filter('E', []byte(`{`)); string(out[0][5:]) != string(StreamCutEnd) {
 		t.Errorf("a bad E: %q", out)
@@ -273,6 +290,43 @@ func TestLogBeforeTheFrame(t *testing.T) {
 		cancel()
 		if types, _ := w.records(t); !strings.HasPrefix(strings.ReplaceAll(types, "M", ""), "AAAF") {
 			t.Fatalf("the records' order: %q", types)
+		}
+	}
+}
+
+// ViewerURL: what a machine says of an address keeps to the launcher's rules, and the
+// launcher's own forms (chatweb's TestShownURL checks all of them) pass as they are.
+func TestViewerURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://x.test/reset?token=s3cret":          "https://x.test/reset?token=…",
+		"https://x.test/reset?token=…":               "https://x.test/reset?token=…",
+		"https://u:pw@x.test/a?b=1&c=2&d#frag":       "https://x.test/a?b=…&c=…&…",
+		"https://x.test/a#access_token=s3cret":       "https://x.test/a",
+		"https://x.test/…":                           "https://x.test/…",
+		"HTTPS://x.test/":                            "https://x.test/",
+		"https://x.test\\@evil.test/":                "https://x.test\\@evil.test/",
+		"data:text/html,<script>s3cret</script>":     "data:…",
+		"blob:https://x.test/0b1e-s3cret":            "blob:…",
+		"javascript://x.test/%0aalert(1)":            "javascript:…",
+		"view-source:https://u:pw@x.test/a?t=s3cret": "view-source:…",
+		"mailto:someone@x.test?subject=s3cret":       "mailto:…",
+		"about:blank?\u202es3cret":                   "about:blank",
+		"about:blank#s3cret":                         "about:blank",
+		"file:///sb/browser/a.html?x=1":              "file:///sb/browser/a.html?x=…",
+		"https://x.test/a?\u202eevil=s3cret":         "https://x.test/a?evil=…",
+		"https://x.test/a\nb?t=s3cret":               "https://x.test/a b?t=…",
+		"not a url":                                  "",
+		"1https://x.test/":                           "",
+		"":                                           "",
+		"https://u:pw@x.test/a?" + strings.Repeat("k=v&", BrowserAddrMax): "https://x.test/…",
+		"https://x.test/" + strings.Repeat("a", 400):                      "https://x.test/" + strings.Repeat("a", 284) + "…",
+	} {
+		got := ViewerURL(in)
+		if got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+		if again := ViewerURL(got); again != got {
+			t.Errorf("%q isn't kept as it is: %q", got, again)
 		}
 	}
 }

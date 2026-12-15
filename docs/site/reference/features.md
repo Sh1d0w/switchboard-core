@@ -1736,7 +1736,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 - **Behaviour:** A running browser's row offers **Watch**: its page live with its address, title and tab count, and an action log of what the agent does (navigations without query values, clicks with their labels, typing as "typed N characters into …", scripts, screenshots, dialogs, downloads, refused hosts), shown as plain text. Up to 4 viewers; watching keeps an idle browser up to 30 minutes. The server re-encodes every record (known fields, clipped, no control characters, 20 log lines a second).
 - **Acceptance:** the page within a second; a fifth viewer `429`; no client header `400`; a page title with markup shows as text; the log never shows typed text or query values.
-- **API / events / tools:** `GET /threads/{id}/resources/browser/screen` (records `M`, `F`, `K`, `A`, `E`; `C` reserved); `detail.viewers`. Today the server answers with the end record "the browser's live view isn't available on this machine yet" until the page's frames are produced.
+- **API / events / tools:** `GET /threads/{id}/resources/browser/screen` (records `M`, `F`, `K`, `A`, `E`; `C` reserved); `detail.viewers`. The page's frames, its address and title, and the agent's action log (`A`: the whole line in `text`), each viewer's stream re-encoded by the server.
 - **Desktop:** planned (the viewer window with the address line and the log).
 - **Android:** planned (the same).
 - **Parity:** Desktop ☐ (planned) · Android ☐ (planned) · swbctl n/a

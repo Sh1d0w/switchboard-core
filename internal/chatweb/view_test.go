@@ -39,6 +39,11 @@ func TestShownURL(t *testing.T) {
 		if got := shownURL(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
+		// (the plane holds a machine's addresses to the same rules: the launcher's pass as
+		// they are)
+		if got := sidecar.ViewerURL(want); got != want {
+			t.Errorf("the plane makes %q of the launcher's %q", got, want)
+		}
 	}
 	for title, want := range map[[2]string]string{
 		{"127.0.0.1:3000/?token=s3cret#f", "http://127.0.0.1:3000/?token=s3cret#f"}: "",

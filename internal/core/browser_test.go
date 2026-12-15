@@ -508,74 +508,173 @@ type writeFlusher struct{ io.Writer }
 
 func (writeFlusher) Flush() error { return nil }
 
-// The sanitizer: known fields only, page strings clipped and plain, 20 actions a second and
-// one "more" line, anything else ends the stream.
-func TestBrowserScreenSanitizer(t *testing.T) {
-	now := time.UnixMilli(1_000_000)
-	s := newScreenSanitizer("v1")
-	s.now = func() time.Time { return now }
-	rec := func(typ byte, v any) []byte {
+// The plane's filter on a viewer's stream (sidecar.BrowserFilter, through copyBrowser): known
+// fields only, page strings one plain line, addresses by the launcher's rules (a query's names
+// kept, its values not), the log's 200-line backlog to a viewer that joins, then about 20 a
+// second with the rest one "more" line, said by the next keepalive; anything else ends the
+// stream with an end record.
+func TestBrowserScreenFilter(t *testing.T) {
+	var src bytes.Buffer
+	rec := func(typ byte, v any) {
 		b, _ := json.Marshal(v)
-		out, err := s.record(typ, b)
+		_ = sidecar.WriteRecord(&src, typ, b)
+	}
+	rec('M', map[string]any{"width": 1280, "height": 800, "url": "https://u:pw@x.example/reset?token=abc&next=%2F#frag",
+		"title": "<img src=x>\x1b[31mhi\u202e\u2028x\u2029" + strings.Repeat("t", 300), "chrome": "159.0.8154.59 or so",
+		"tabs": 2, "viewers": 1, "n": 3, "viewer": "forged", "evil": "field"})
+	for i := range 250 { // (the launcher's backlog for a viewer that joins: the last 200, and more)
+		rec('A', map[string]any{"t": i, "kind": "click", "text": "clicked 'Sign in'", "x": 10, "y": -5, "by": "admin"})
+	}
+	var later bytes.Buffer // (read two seconds on)
+	rec = func(typ byte, v any) {
+		b, _ := json.Marshal(v)
+		_ = sidecar.WriteRecord(&later, typ, b)
+	}
+	_ = sidecar.WriteRecord(&later, sidecar.RecKeep, nil)
+	rec('A', map[string]any{"kind": "Bad Kind", "text": "x"})
+	rec('A', map[string]any{"kind": "zoom", "text": "zoomed in\u2028twice"})
+	_ = sidecar.WriteRecord(&later, 'Q', []byte("x"))
+	_ = sidecar.WriteRecord(&later, sidecar.RecEnd, []byte(`{"reason":"never"}`))
+	now := time.UnixMilli(1_000_000)
+	f := sidecar.NewBrowserFilter("v1")
+	sidecar.SetFilterClockForTests(f, func() time.Time { return now })
+	var dst bytes.Buffer
+	in := io.MultiReader(&src, readerFunc(func([]byte) (int, error) { now = now.Add(2 * time.Second); return 0, io.EOF }), &later)
+	if err := copyBrowser(context.Background(), f, in, &nopFlusher{&dst}); err != nil {
+		t.Fatal(err)
+	}
+	typ, p, _ := sidecar.ReadRecord(&dst)
+	var m map[string]any
+	_ = json.Unmarshal(p, &m)
+	if typ != 'M' || m["viewer"] != "v1" || m["evil"] != nil || m["url"] != "https://x.example/reset?token=…&next=…" || m["chrome"] != "" ||
+		strings.ContainsAny(m["title"].(string), "\x1b\u202e\u2028\u2029") || len([]rune(m["title"].(string))) > sidecar.BrowserTextMax {
+		t.Fatalf("M: %s", p)
+	}
+	clicks, more, unknown := 0, "", ""
+	var last byte
+	for dst.Len() > 0 {
+		typ, p, err := sidecar.ReadRecord(&dst)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return out
-	}
-	var in bytes.Buffer
-	in.Write(rec('M', map[string]any{"width": 1280, "height": 800, "url": "https://x.example/reset?token=abc#frag", "title": "<img src=x>\x1b[31mhi‮\u2028x\u2029" + strings.Repeat("t", 300),
-		"tabs": 2, "viewers": 1, "n": 3, "viewer": "forged", "evil": "field"}))
-	typ, p, _ := sidecar.ReadRecord(&in)
-	var m map[string]any
-	_ = json.Unmarshal(p, &m)
-	if typ != 'M' || m["viewer"] != "v1" || m["evil"] != nil || m["url"] != "https://x.example/reset?…" || strings.ContainsAny(m["title"].(string), "\x1b‮\u2028\u2029") || len([]rune(m["title"].(string))) > 200 {
-		t.Fatalf("M: %s", p)
-	}
-	in.Write(rec('M', map[string]any{"width": 1280}))
-	_, p, _ = sidecar.ReadRecord(&in)
-	if strings.Contains(string(p), `"viewer":`) {
-		t.Errorf("the viewer's id again: %s", p)
-	}
-	for i := 0; i < 25; i++ {
-		in.Write(rec('A', map[string]any{"t": 1, "kind": "click", "text": "clicked 'Sign in'", "x": 10, "y": -5, "by": "admin"}))
-	}
-	if got := rec('A', map[string]any{"kind": "Bad Kind"}); got != nil {
-		t.Errorf("a kind that isn't one passed: %q", got)
-	}
-	n := 0
-	for in.Len() > 0 {
-		typ, p, err := sidecar.ReadRecord(&in)
-		if err != nil || typ != 'A' {
-			t.Fatal(typ, err)
+		last = typ
+		if typ != 'A' {
+			continue
 		}
-		if n == 0 && (strings.Contains(string(p), "admin") || !strings.Contains(string(p), `"y":0`)) {
+		var a sidecar.BrowserAction
+		_ = json.Unmarshal(p, &a)
+		switch a.Kind {
+		case "click":
+			clicks++
+			if a.By != "" || *a.Y != 0 || a.Text != "clicked 'Sign in'" {
+				t.Errorf("A: %s", p)
+			}
+		case "more":
+			more = a.Text
+		case "zoom":
+			unknown = a.Text
+		default:
 			t.Errorf("A: %s", p)
 		}
-		n++
 	}
-	if n != maxActionsPerSec {
-		t.Fatalf("%d actions in a second", n)
+	if clicks != sidecar.BrowserLogBurst || more != "…and 30 more" {
+		t.Errorf("%d clicks at once (want the burst, %d), then %q", clicks, sidecar.BrowserLogBurst, more)
 	}
-	now = now.Add(time.Second)
-	in.Write(rec('A', map[string]any{"kind": "navigate", "url": "http://localhost:3000/"}))
-	typ, p, _ = sidecar.ReadRecord(&in)
-	if typ != 'A' || !strings.Contains(string(p), "and 5 more") {
-		t.Fatalf("more: %c %s", typ, p)
+	if unknown != "zoomed in twice" {
+		t.Errorf("a kind the plane doesn't know: %q", unknown)
 	}
-	if _, err := s.record('Z', nil); err == nil {
-		t.Error("an unknown record passed")
+	if last != sidecar.RecEnd {
+		t.Errorf("a record that isn't one ended with %c", last)
 	}
-	if _, err := s.record('M', []byte("{")); err == nil {
-		t.Error("bad JSON passed")
-	}
-	// a stream with a record it can't read ends with an end record
-	var src, dst bytes.Buffer
-	_ = sidecar.WriteRecord(&src, 'Q', []byte("x"))
-	if err := newScreenSanitizer("v").copy(context.Background(), &src, &nopFlusher{&dst}); err != nil {
+}
+
+// A machine's browser: the viewer's request becomes the screen command, and the machine's
+// upload (the launcher's stream, as the machine's manager passes it on) reaches the viewer
+// through the filter: the page's words plain, its addresses without their values.
+func TestWatchBrowserFromMachine(t *testing.T) {
+	e := newTestEngine(t)
+	// (the machine's manager: it reports to its machine, not to this server)
+	dir, err := os.MkdirTemp("", "mweb")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if typ, _, _ := sidecar.ReadRecord(&dst); typ != sidecar.RecEnd {
-		t.Fatalf("ended with %c", typ)
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	f := chatweb.NewFakeUnits()
+	mgr, err := chatweb.New(chatweb.Config{Dir: dir, Program: "/bin/true", Units: f, Machine: "m1", Facts: chatweb.FactsForTests(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chatweb.SeedRootForTests(mgr); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("runs as a non-root install")
+	}
+	m, _, err := e.st.CreateMachine("m1", nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &store.Project{Name: "rp"}
+	_ = e.st.CreateProject(p)
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", MachineID: m.ID}
+	_ = e.st.CreateThread(th)
+	e.machineResourceReport(m, MachineResourceReport{Full: true, Resources: []Resource{{ID: ResourceID(th.ID, KindBrowser), Kind: KindBrowser,
+		ThreadID: th.ID, State: ResRunning, Browser: &BrowserDetail{Shape: "desktop"}}}})
+	c := e.conn(m.ID)
+	c.mu.Lock()
+	c.lastPoll = time.Now().Add(time.Hour) // online for the test
+	c.mu.Unlock()
+	sock := dir + "/s"
+	_ = os.MkdirAll(sock, 0o700)
+	if err := mgr.Attach(th.ID, p.ID, sock, chatweb.Owner{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Start(context.Background(), th.ID, p.ID, chatweb.StartOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	f.Log(mgr.UnitName(th.ID), sidecar.BrowserAction{Kind: "navigate", Text: "went to x.test\u2028now", URL: "https://x.test/cb?code=s3cret#t"})
+	out := &flushBuf{}
+	done := make(chan error, 1)
+	go func() { done <- e.WatchScreenKind(context.Background(), th.ID, KindBrowser, out, func() {}) }()
+	var sid string
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && sid == ""; time.Sleep(10 * time.Millisecond) {
+		e.screens.mu.Lock()
+		for id := range e.screens.m {
+			sid = id
+		}
+		e.screens.mu.Unlock()
+	}
+	if sid == "" {
+		t.Fatal("no stream waits")
+	}
+	// the machine's side: its manager's stream, uploaded until the browser stops
+	pr, pw := io.Pipe()
+	go func() { pw.CloseWithError(mgr.Screen(context.Background(), th.ID, pw, func() {})) }()
+	go func() {
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && !strings.Contains(out.str(), "x.test/cb"); time.Sleep(10 * time.Millisecond) {
+		}
+		_ = mgr.Stop(context.Background(), th.ID, chatweb.ByUser)
+	}()
+	if err := e.ScreenUpload(context.Background(), m, th.ID, sid, pr); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var kinds []byte
+	b := bytes.NewBufferString(out.str())
+	for b.Len() > 0 {
+		typ, p, err := sidecar.ReadRecord(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kinds = append(kinds, typ)
+		if typ == 'A' && string(p) != `{"t":`+string(p[5:strings.IndexByte(string(p), ',')])+`,"kind":"navigate","text":"went to x.test now","url":"https://x.test/cb?code=…"}` {
+			t.Errorf("A: %s", p)
+		}
+	}
+	if !bytes.Contains(kinds, []byte("MA")) || !bytes.Contains(kinds, []byte("F")) || kinds[len(kinds)-1] != 'E' {
+		t.Errorf("records: %s", kinds)
 	}
 }
 
