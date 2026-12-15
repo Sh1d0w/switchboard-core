@@ -360,6 +360,7 @@ func (e *Engine) stateNote(t *store.Thread) (string, error) {
 		}
 		b.WriteString(strings.Join(clipList(rows, statePending), "\n") + "\n")
 	}
+	b.WriteString(e.mentionsLine(t)) // (the models the user mentioned for work not started yet: spawnguard.go)
 	return b.String(), nil
 }
 

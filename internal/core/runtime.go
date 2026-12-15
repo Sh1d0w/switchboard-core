@@ -1764,20 +1764,28 @@ func (e *Engine) wake(threadID string) {
 
 // Stop interrupts a chat (and optionally all its descendants) and drops what the user queued
 // for it (StopMail).
-func (e *Engine) Stop(threadID string, tree bool) error {
+func (e *Engine) Stop(threadID string, tree bool) error { return e.stop(threadID, tree, "") }
+
+// stop is Stop; by: "" the user's (or Switchboard's), else the chat that started it
+// (stop_agent: spawnguard.go), which keeps what the user queued for it, and says who stopped it.
+func (e *Engine) stop(threadID string, tree bool, by string) error {
 	t, err := e.st.Thread(threadID)
 	if err != nil {
 		return err
 	}
 	if isConsult(t) { // a consult agent stopped is ended (consult.go)
 		if openConsult(t) {
-			e.endConsult(t.ID, outcomeCancelled, "the user stopped it")
+			why := "the user stopped it"
+			if by != "" {
+				why = "its chat was stopped by " + e.agentLabel(by)
+			}
+			e.endConsult(t.ID, outcomeCancelled, why)
 		}
 		return nil
 	}
-	_ = e.stopMail(t)      // (its agents' reports and messages stay, for its next turn)
-	e.starts.giveUp(t.ID)  // (a start under way: the user stopped it)
-	e.endWait(t.ID, false) // (no longer waiting for its model: modelwait.go; "stopped" follows)
+	_ = e.stopMail(t, by != "") // (its agents' reports and messages stay, for its next turn)
+	e.starts.giveUp(t.ID)       // (a start under way: the user stopped it)
+	e.endWait(t.ID, false)      // (no longer waiting for its model: modelwait.go; "stopped" follows)
 	e.st.EndGrant(t.ID)
 	e.denyPermissions(t.ID)
 	e.declineMcpApprovals(t.ID) // its connected-tool calls waiting for the user (mcp.go)
@@ -1795,7 +1803,7 @@ func (e *Engine) Stop(threadID string, tree bool) error {
 	if tree {
 		kids, _ := e.st.Children(t.ID)
 		for _, k := range kids {
-			_ = e.Stop(k.ID, true)
+			_ = e.stop(k.ID, true, by)
 		}
 	}
 	return nil
@@ -1806,8 +1814,8 @@ func (e *Engine) Stop(threadID string, tree bool) error {
 // (from no chat: tellParent, pull requests, a container that exited), and a model switch's
 // handoff brief. What the user queued goes, and so do Switchboard's nudges to carry on (a
 // timer, a todo or rate-limit continue, a free slot, an automation's task): the user stopped
-// that.
-func (e *Engine) stopMail(t *store.Thread) error {
+// that. keepUser: what the user queued stays too (its coordinator stopped it, not the user).
+func (e *Engine) stopMail(t *store.Thread, keepUser bool) error {
 	ms, err := e.st.WaitingMail(t.ID)
 	if err != nil || len(ms) == 0 {
 		return err
@@ -1817,7 +1825,7 @@ func (e *Engine) stopMail(t *store.Thread) error {
 	var kept []store.Mail
 	for _, m := range ms {
 		upTo = max(upTo, m.ID)
-		if e.keptOnStop(t, m) {
+		if e.keptOnStop(t, m) || keepUser && m.Kind == "user" {
 			kept = append(kept, m)
 		}
 	}

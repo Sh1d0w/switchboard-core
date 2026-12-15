@@ -113,7 +113,7 @@ func TestHeldMailKeptOnStop(t *testing.T) {
 	h := &store.Thread{ProjectID: p.ID, ParentID: lead.ID, Kind: "sub", Status: "running"}
 	_ = e.st.CreateThread(h)
 	_ = e.st.PutMail(&store.Mail{ThreadID: lead.ID, FromThread: h.ID, Kind: store.HeldMail, Body: "found the root cause"})
-	if err := e.stopMail(lead); err != nil {
+	if err := e.stopMail(lead, false); err != nil {
 		t.Fatal(err)
 	}
 	ms, _ := e.st.WaitingMail(lead.ID)

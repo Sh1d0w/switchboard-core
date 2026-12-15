@@ -40,6 +40,7 @@ func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 		`DELETE FROM mcp_calls WHERE thread_id IN ` + in,              // (the call log follows its chat)
 		`DELETE FROM pull_requests WHERE thread_id IN ` + in,          // (pulls.go: the request itself stays on its host)
 		`DELETE FROM pending_spawns WHERE thread_id IN ` + in,         // (pending.go)
+		`DELETE FROM open_mentions WHERE thread_id IN ` + in,          // (mentions.go)
 		`DELETE FROM timers WHERE thread_id IN ` + in,                 // (timers.go)
 		`UPDATE feed_items SET thread_id='' WHERE thread_id IN ` + in, // (feed.go: a posted item outlives its chat)
 		`DELETE FROM artifact_versions WHERE artifact_id IN (SELECT id FROM artifacts WHERE thread_id IN ` + in + `)`,

@@ -385,8 +385,8 @@ func (e *Engine) awaitHandover(id string) {
 			why = fmt.Sprintf("it didn't hand over within %d minutes", int(consultHandoverWait.get().Minutes()))
 		case asker.Status == "error" && e.ModelWaitOf(asker.ID) == nil: // (waiting for its model, it carries on: modelwait.go)
 			why = "its chat failed"
-		case e.userStopped(asker):
-			why = "the user stopped it"
+		case e.userStopped(asker): // (the user's Stop, or its coordinator's stop_agent)
+			why = "its chat was stopped"
 		case rec.Mail != 0 && e.mailDropped(rec.Mail):
 			why = "the user's message didn't reach it"
 		}

@@ -37,7 +37,7 @@ type MentionSnap struct {
 const (
 	maxMentions    = 10
 	maxMentionText = 120
-	mentionHint    = "To run work on a model the user mentioned, pass its id as spawn_agent's `model` (left out, an agent you start in this turn runs the model mentioned when there's one)."
+	mentionHint    = "To run work on a model the user mentioned, pass its id as spawn_agent's `model` (left out, the first agent you start runs the one model mentioned)."
 )
 
 // mentionPlan is a message's checked mentions: the text (with tokens the server wrote) and
