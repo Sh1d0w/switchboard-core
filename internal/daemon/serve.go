@@ -57,10 +57,9 @@ func Serve(args []string) error {
 		return usageErr("swbctl serve takes flags only (swbctl serve -h), not %q", fs.Arg(0))
 	}
 	// The server's own log goes to stderr (the journal) and is kept in memory too, for
-	// GET /api/v1/log: scrubbed from the first line on, and masked with every credential once
-	// the engine is up (core.Config.Log).
-	logRing := logring.New(logring.DefaultBytes)
-	logRing.SetClean(core.ScrubSecrets)
+	// GET /api/v1/log: what is logged before the engine is up waits, and is masked with every
+	// credential and scrubbed like the lines after it (core.Config.Log).
+	logRing := logring.NewHeld(logring.DefaultBytes)
 	log.SetOutput(io.MultiWriter(logRing, os.Stderr))
 	// A release build ignores the flag rather than refusing it: an update restarts the server
 	// with the same command line, so a development server started with it that is updated to a

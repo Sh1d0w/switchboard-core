@@ -7,10 +7,12 @@
 // cleaning reads the credentials (the database), and doing that under the logger's lock would
 // stall every goroutine that logs, or deadlock one that logs while it holds what the cleaner
 // needs. A goroutine of the ring's own cleans the queue as it fills; a reader cleans what's left
-// first, so it sees every line logged before it asked.
+// first, so it sees every line logged before it asked. Nothing is ever kept, or read, uncleaned:
+// a ring made with NewHeld only queues until it's told how to clean.
 package logring
 
 import (
+	"bytes"
 	"fmt"
 	"sort"
 	"strings"
@@ -48,6 +50,7 @@ type message struct {
 type Ring struct {
 	max   int
 	clean atomic.Pointer[func(string) string]
+	held  atomic.Bool // no cleaner yet (NewHeld): messages wait in the queue
 
 	in      sync.Mutex // the messages written and not cleaned yet
 	queue   []message
@@ -81,9 +84,27 @@ func newRing(max int) *Ring {
 	return r
 }
 
+// NewHeld starts a ring that keeps no line until SetClean says how lines are cleaned: what is
+// logged before then waits (up to a quarter of the ring's size) and is cleaned then. For the
+// server's log, which starts before the engine that knows the credentials does.
+func NewHeld(max int) *Ring {
+	r := newRing(max)
+	r.held.Store(true)
+	go r.run()
+	return r
+}
+
 // SetClean sets what every message goes through before it's kept (masking, scrubbing); it
 // gets the whole message, so a secret over several lines is seen whole.
-func (r *Ring) SetClean(clean func(string) string) { r.clean.Store(&clean) }
+func (r *Ring) SetClean(clean func(string) string) {
+	r.clean.Store(&clean)
+	if r.held.CompareAndSwap(true, false) {
+		select {
+		case r.wake <- struct{}{}:
+		default:
+		}
+	}
+}
 
 // Close stops the ring's goroutine. Lines are still kept, cleaned when they're read.
 func (r *Ring) Close() { r.stop.Do(func() { close(r.done) }) }
@@ -91,13 +112,26 @@ func (r *Ring) Close() { r.stop.Do(func() { close(r.done) }) }
 // Write queues one message from the logger. It never blocks on cleaning: when messages come
 // faster than they're cleaned (a quarter of the ring's size waits), the oldest queued ones are
 // dropped and a line says how many.
+// A message longer than that is cut at a line's end (never inside a line: a cut there could
+// leave part of a secret the cleaner then doesn't know), and dropped when it has none.
 func (r *Ring) Write(p []byte) (int, error) {
-	m := message{time.Now().UnixMilli(), string(p)}
+	n, limit := len(p), r.max/4
+	rest := ""
+	if len(p) > limit {
+		p = p[:bytes.LastIndexByte(p[:limit], '\n')+1]
+		rest = fmt.Sprintf("(the rest of this log message was dropped: it was %d bytes)\n", n)
+	}
+	m := message{time.Now().UnixMilli(), string(p) + rest}
 	r.in.Lock()
-	r.queue = append(r.queue, m)
-	r.queued += len(m.msg)
-	for r.queued > r.max/4 && len(r.queue) > 1 {
+	if len(p) == 0 && rest != "" { // (one line too long to queue)
+		r.dropped++
+	} else {
+		r.queue = append(r.queue, m)
+		r.queued += len(m.msg)
+	}
+	for r.queued > limit && len(r.queue) > 1 {
 		r.queued -= len(r.queue[0].msg)
+		r.queue[0] = message{} // (its text is let go now)
 		r.queue = r.queue[1:]
 		r.dropped++
 	}
@@ -106,7 +140,7 @@ func (r *Ring) Write(p []byte) (int, error) {
 	case r.wake <- struct{}{}:
 	default:
 	}
-	return len(p), nil
+	return n, nil
 }
 
 func (r *Ring) run() {
@@ -124,6 +158,9 @@ func (r *Ring) run() {
 func (r *Ring) drain() {
 	r.cleaning.Lock()
 	defer r.cleaning.Unlock()
+	if r.held.Load() {
+		return
+	}
 	r.in.Lock()
 	queue, dropped := r.queue, r.dropped
 	r.queue, r.queued, r.dropped = nil, 0, 0
@@ -137,7 +174,7 @@ func (r *Ring) drain() {
 		add = append(add, Line{TS: time.Now().UnixMilli(), Text: fmt.Sprintf("(%d log messages dropped: they came faster than they could be masked)", dropped)})
 	}
 	for _, m := range queue {
-		text := clean(stripStamp(m.msg))
+		text := cleaned(clean, stripStamp(m.msg))
 		for _, l := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
 			add = append(add, Line{TS: m.ts, Text: clip(l)})
 		}
@@ -157,6 +194,17 @@ func (r *Ring) drain() {
 		drop++
 	}
 	r.lines = r.lines[drop:]
+}
+
+// cleaned is the message as clean leaves it; one clean fails on (a panic) is withheld, since it
+// can't be kept as it is, and the server's log must never bring the server down.
+func cleaned(clean func(string) string, msg string) (out string) {
+	defer func() {
+		if recover() != nil {
+			out = "(a log message withheld: it couldn't be masked)"
+		}
+	}()
+	return clean(msg)
 }
 
 // stampLen is the standard logger's date and time prefix ("2026/12/15 07:26:45 "): a line's

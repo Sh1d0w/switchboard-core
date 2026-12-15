@@ -192,3 +192,71 @@ func TestRingConcurrent(t *testing.T) {
 		last[w] = n
 	}
 }
+
+// A held ring keeps nothing, and shows nothing, until it has its cleaner: what was logged
+// before then is cleaned like what comes after.
+func TestRingHeldUntilItHasACleaner(t *testing.T) {
+	r := NewHeld(DefaultBytes)
+	defer r.Close()
+	fmt.Fprint(r, "starting with secret\n")
+	fmt.Fprint(r, "still starting\n")
+	if ls, more := r.Lines(Query{}); len(ls) != 0 || more {
+		t.Fatalf("read before the cleaner was set: %q", texts(ls))
+	}
+	r.mu.Lock()
+	kept := len(r.lines)
+	r.mu.Unlock()
+	if kept != 0 {
+		t.Fatalf("%d lines kept uncleaned", kept)
+	}
+	r.SetClean(strings.NewReplacer("secret", "•••").Replace)
+	fmt.Fprint(r, "up, secret and all\n")
+	ls, _ := r.Lines(Query{})
+	if got := strings.Join(texts(ls), "|"); got != "starting with •••|still starting|up, ••• and all" {
+		t.Errorf("lines %q", got)
+	}
+}
+
+// A message over a quarter of the ring is cut at a line's end and says so; one long line with
+// no end to cut at is dropped. Neither holds the ring's memory.
+func TestRingCutsAMessageTooLong(t *testing.T) {
+	r := newRing(64 << 10) // (a message may be 16 KB)
+	r.SetClean(strings.ToUpper)
+	var msg strings.Builder
+	for i := 0; i < 200; i++ {
+		fmt.Fprintf(&msg, "part %03d %s\n", i, strings.Repeat("-", 191)) // (200 characters and the line's end)
+	}
+	if n, err := fmt.Fprint(r, msg.String()); err != nil || n != msg.Len() {
+		t.Fatalf("wrote %d of %d: %v", n, msg.Len(), err)
+	}
+	ls, _ := r.Lines(Query{N: MaxLines})
+	if len(ls) != 82 || !strings.HasPrefix(ls[0].Text, "PART 000 ") || !strings.Contains(ls[81].Text, "THE REST OF THIS LOG MESSAGE WAS DROPPED") {
+		t.Fatalf("%d lines, first %.20q, last %q", len(ls), ls[0].Text, ls[len(ls)-1].Text)
+	}
+	if last := ls[80].Text; len(last) != 200 || !strings.HasPrefix(last, "PART 080 ") {
+		t.Errorf("cut inside a line: %d characters, %.20q", len(last), last)
+	}
+	fmt.Fprint(r, strings.Repeat("x", 20000)+"\n")
+	fmt.Fprint(r, "after\n")
+	ls, _ = r.Lines(Query{N: 2})
+	if len(ls) != 2 || !strings.Contains(ls[0].Text, "(1 log messages dropped") || ls[1].Text != "AFTER" {
+		t.Errorf("after a line too long: %q", texts(ls))
+	}
+}
+
+// A cleaner that fails on a message costs that message, not the server.
+func TestRingCleanerPanics(t *testing.T) {
+	r := newRing(DefaultBytes)
+	r.SetClean(func(s string) string {
+		if strings.Contains(s, "bad") {
+			panic("cleaner")
+		}
+		return s
+	})
+	fmt.Fprint(r, "good\nbad secret\n")
+	fmt.Fprint(r, "fine\n")
+	ls, _ := r.Lines(Query{})
+	if len(ls) != 2 || !strings.Contains(ls[0].Text, "withheld") || ls[1].Text != "fine" {
+		t.Errorf("lines %q", texts(ls))
+	}
+}
