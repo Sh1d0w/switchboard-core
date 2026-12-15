@@ -91,8 +91,13 @@ type launcher struct {
 	lastUse atomic.Int64 // unix ms
 	lastAgt atomic.Int64 // unix ms: the machine agent was last on ctl.sock
 	stopReq chan stopReq
-	lns     []io.Closer
-	conns   atomic.Int32
+	// stopping is closed by the first stop asked for (a start under way gives up)
+	stopping chan struct{}
+	stopOnce sync.Once
+	lns      []io.Closer
+	conns    atomic.Int32
+	// open: the start gate passed. The debugging socket relays nothing before.
+	open atomic.Bool
 }
 
 type stopReq struct{ by, reason string }
@@ -114,14 +119,12 @@ func Launch(specPath string) error {
 			return writeFailed(filepath.Join(s.Chat, "run"), "the browser's walls couldn't be built", err)
 		}
 	}
-	// Not dumpable: every browser's unit is the same user, and a dumpable process of it is
-	// one whose /proc/<pid>/root another chat's escaped renderer could walk into (spike S2).
-	// Chrome itself is made non-dumpable by the kernel (a root-owned program run in a user
-	// namespace that doesn't map root).
-	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
-		return err
+	l := &launcher{spec: s, exited: make(chan struct{}), stopReq: make(chan stopReq, 4), stopping: make(chan struct{})}
+	if !l.mapsChrome() {
+		if err := notDumpable(); err != nil {
+			return err
+		}
 	}
-	l := &launcher{spec: s, exited: make(chan struct{}), stopReq: make(chan stopReq, 4)}
 	now := time.Now().UnixMilli()
 	l.st = launchState{State: "starting", StartedAt: now}
 	l.lastUse.Store(now)
@@ -130,6 +133,18 @@ func Launch(specPath string) error {
 	l.closeListeners()
 	return err
 }
+
+// notDumpable: every browser's unit is the same user, and a dumpable process of it is one
+// whose /proc/<pid>/root, memory and descriptors another process of that user may open
+// (spike S2).
+func notDumpable() error { return unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0) }
+
+// mapsChrome: this launcher, as a plain user, writes the user mapping of the namespace it
+// starts Chrome in (a unit without process ids of its own: systemd before 257). The kernel
+// gives a non-dumpable process's /proc files to root, its forked child's uid_map included,
+// and the write is then refused: there the launcher becomes non-dumpable once Chrome has
+// started. (The chain's launcher is root of its own user namespace, which owns those files.)
+func (l *launcher) mapsChrome() bool { return l.spec.OwnPIDs && l.spec.Mode != "chain" }
 
 func readSpec(path string) (LaunchSpec, error) {
 	var s LaunchSpec
@@ -212,7 +227,20 @@ func (l *launcher) main() error {
 	if err := l.startChrome(); err != nil {
 		return l.fail("Chrome didn't start", err)
 	}
+	if l.mapsChrome() {
+		if err := notDumpable(); err != nil {
+			l.endChrome()
+			return l.fail("the browser's launcher couldn't be closed to others", err)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(l.spec.StartS)*time.Second)
+	go func() { // (a stop asked for meanwhile ends the wait)
+		select {
+		case <-l.stopping:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	version, err := l.gate(ctx)
 	cancel()
 	if err != nil {
@@ -224,6 +252,7 @@ func (l *launcher) main() error {
 		}
 		return l.fail(err.Error(), nil)
 	}
+	l.open.Store(true)
 	l.set(func(s *launchState) {
 		s.State, s.Version, s.StartMs = "running", version, time.Since(start).Milliseconds()
 	})
@@ -302,11 +331,17 @@ func (l *launcher) listen() error {
 }
 
 // serveCDP relays the debugging socket to Chrome's port; what the chat sends counts as use.
+// Nothing is relayed before the start gate has passed: until then Chrome's sandbox isn't
+// known to be active, and a client could put its own page where the gate reads Chrome's.
 func (l *launcher) serveCDP(ln net.Listener) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			return
+		}
+		if !l.open.Load() {
+			c.Close()
+			continue
 		}
 		if l.conns.Add(1) > maxCDPConns {
 			l.conns.Add(-1)
@@ -469,7 +504,7 @@ func (l *launcher) gate(ctx context.Context) (string, error) {
 		case <-l.exited:
 			return "", errors.New("Chrome stopped while starting: " + l.logTail())
 		case <-ctx.Done():
-			return "", fmt.Errorf("Chrome didn't answer within %d s: %s", l.spec.StartS, l.logTail())
+			return "", fmt.Errorf("Chrome didn't answer in time (%d s): %s", l.spec.StartS, l.logTail())
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -513,6 +548,7 @@ func (l *launcher) requestStop(by, reason string) {
 	case l.stopReq <- stopReq{by, reason}:
 	default:
 	}
+	l.stopOnce.Do(func() { close(l.stopping) })
 }
 
 // serve runs the browser until it stops: by request, by its own clock, or because Chrome
