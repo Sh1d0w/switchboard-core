@@ -123,6 +123,7 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 		boot := make(chan struct{})
 		bctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 		d.boot, d.bootErr, d.cancelBoot, d.stopBy, d.stopWhy = boot, nil, cancel, "", ""
+		d.gen++
 		d.state, d.reason, d.by, d.progress = Preparing, "", "", nil
 		m.mu.Unlock()
 		go func() {
@@ -200,6 +201,7 @@ func (m *Manager) start(ctx context.Context, d *browser, o StartOpts) error {
 		IdleS: int(m.cfg.IdleAfter.Seconds()), AgentS: int(agentGone.Seconds()), StartS: 60}
 	us, err := m.unitFor(d.thread, spec)
 	if err != nil {
+		m.stopEgress(d)
 		return err
 	}
 	_ = sidecar.RemoveBeneath(m.chatDir(d.thread), stateFile, "run")

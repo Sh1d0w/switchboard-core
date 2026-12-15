@@ -125,6 +125,7 @@ type browser struct {
 	cancelBoot        context.CancelFunc
 	stopBy, stopWhy   string // who stopped it while it started, and why
 	conns             int
+	gen               int // its starts, counted: which run of it a tick looked at
 }
 
 // Owner is who a chat runs as (its cdp.sock's owner).
@@ -366,9 +367,11 @@ func (m *Manager) diskOwn(t string) int64 {
 func (m *Manager) tick(ctx context.Context) {
 	m.mu.Lock()
 	var run []*browser
+	gens := map[*browser]int{}
 	for _, d := range m.webs {
 		if d.state == Running {
 			run = append(run, d)
+			gens[d] = d.gen
 		}
 	}
 	m.mu.Unlock()
@@ -392,24 +395,38 @@ func (m *Manager) tick(ctx context.Context) {
 		if ok, _ := m.units.Active(ctx, m.UnitName(d.thread)); ok {
 			continue // (stopping, or the launcher didn't answer this once: the next tick sees)
 		}
-		m.ended(ctx, d)
+		m.ended(ctx, d, gens[d])
 	}
 }
 
 // diskFull is the reason a browser over the disk cap fails with (n: what it holds).
 func (m *Manager) diskFull(n int64) string {
+	if n >= sidecar.SizeTooDeep {
+		return "the browser's folders are nested too deep to measure: free its files or start it fresh"
+	}
 	return fmt.Sprintf("the browser's files (%s) passed its %s: free them or start it fresh", gb(n), gb(m.cfg.DiskCap))
 }
 
 func gb(n int64) string { return fmt.Sprintf("%.1f GB", float64(n)/(1<<30)) }
 
-// ended records a browser whose unit is gone by itself (its launcher's clock, a crash).
-func (m *Manager) ended(ctx context.Context, d *browser) {
+// ended records a browser whose unit is gone by itself (its launcher's clock, a crash): the
+// run the tick looked at (gen). One stopped and started again since is another run, whose
+// unit and network aren't this one's to take down; the state is taken (Stopping) before
+// anything is, so no start of the chat begins under the cleaning up.
+func (m *Manager) ended(ctx context.Context, d *browser, gen int) {
+	m.mu.Lock()
+	if d.state != Running || d.gen != gen {
+		m.mu.Unlock()
+		return
+	}
+	d.state = Stopping
+	m.mu.Unlock()
 	ls := m.lastState(d.thread)
 	_ = m.units.Stop(ctx, m.UnitName(d.thread)) // (a failed unit's leftovers)
 	m.stopEgress(d)
+	m.dropCache(d.thread)
 	m.mu.Lock()
-	if d.state != Running {
+	if d.state != Stopping { // (a stop asked for meanwhile has said how it ended)
 		m.mu.Unlock()
 		return
 	}
@@ -772,6 +789,7 @@ func (m *Manager) stop(ctx context.Context, thread, by, why, end string) error {
 	}
 	err := m.units.Stop(ctx, unit)
 	m.stopEgress(d)
+	m.dropCache(thread)
 	m.mu.Lock()
 	d.state, d.by, d.ended, d.cgroup, d.progress, d.reason = end, by, time.Now(), "", nil, reason
 	m.mu.Unlock()
@@ -785,6 +803,14 @@ func (m *Manager) stop(ctx context.Context, thread, by, why, end string) error {
 		}
 	}
 	return err
+}
+
+// dropCache removes a stopped browser's cache folder (the next start makes it again): Chrome's
+// cache and its crash dumps, which hold page memory. The launcher empties it when it stops
+// Chrome itself; one that was killed (the unit's stop timeout, its memory) leaves it.
+func (m *Manager) dropCache(t string) {
+	// (RemoveAll follows no link: the folder is the unit's to write)
+	_ = os.RemoveAll(filepath.Join(m.chatDir(t), "cache"))
 }
 
 // StopAll stops every browser (the machine agent's uninstall, a server's end of service).
