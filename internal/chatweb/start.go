@@ -129,7 +129,21 @@ func (m *Manager) startFor(ctx context.Context, thread, project string, o StartO
 			m.mu.Unlock()
 			return Status{}, ErrHeld
 		}
+		// The agent's start ends the user's hold, and says so in the state file before
+		// anything can fail: one written only by the start's own save (after the root and
+		// the folders) would keep the hold where the start failed first, and the next run of
+		// this machine's agent would read it back.
+		unheld := d.held
 		d.held = false
+		if unheld {
+			m.mu.Unlock()
+			if _, err := os.Stat(m.statePath(thread)); err == nil {
+				if err := m.save(d); err != nil {
+					return Status{}, err
+				}
+			}
+			continue // (looked at again: anything may have changed meanwhile)
+		}
 		// The start runs on its own clock: a caller that stops waiting leaves it going, and a
 		// second call waits for it. A stop or the chat's end cancel it.
 		boot := make(chan struct{})

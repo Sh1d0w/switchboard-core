@@ -158,6 +158,7 @@ type Manager struct {
 	planFix string
 	system  bool
 	mu      sync.Mutex
+	saveMu  sync.Mutex // state files: read and written in one step (save)
 	webs    map[string]*browser
 	prep    *prepJob
 	freeing map[string]*freeMark
@@ -247,7 +248,12 @@ type savedWeb struct {
 	Held            bool `json:",omitempty"` // the user stopped it (lazy.go)
 }
 
+// save writes a browser's state file. The state is read and written in one step (saveMu):
+// two saves of one browser can't land in the other order than they read it, so the file ends
+// with the browser's latest state (a hold the user's Stop set, the agent's start cleared).
 func (m *Manager) save(d *browser) error {
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
 	m.mu.Lock()
 	s := savedWeb{Thread: d.thread, Project: d.project, Width: d.width, Height: d.height, Started: d.started, Held: d.held}
 	m.mu.Unlock()

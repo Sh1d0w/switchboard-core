@@ -234,3 +234,35 @@ func TestCDPRequest(t *testing.T) {
 		}
 	}
 }
+
+// The agent's start ends the user's hold for good, also when it fails before the browser's
+// state is written again: the next run of this machine's agent doesn't bring the hold back.
+func TestHoldEndedByAFailedStartStaysEnded(t *testing.T) {
+	m, _, _ := newTestManager(t, debian13)
+	ctx := context.Background()
+	if _, err := m.Start(ctx, "c1", "p1", StartOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Stop(ctx, "c1", ByUser); err != nil || !m.Held("c1") {
+		t.Fatalf("not held: %v", err)
+	}
+	// (the cache folder, which a stop removes, in the way as a file: the start fails on the
+	// chat's folders, before the launch)
+	if err := os.WriteFile(filepath.Join(m.chatDir("c1"), "cache"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(ctx, "c1", "", StartOpts{}); err == nil {
+		t.Fatal("started")
+	}
+	if m.Held("c1") {
+		t.Fatal("held after the agent's start")
+	}
+	m2, err := New(m.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2.adopt(ctx)
+	if m2.Held("c1") {
+		t.Error("the hold came back after a restart")
+	}
+}
