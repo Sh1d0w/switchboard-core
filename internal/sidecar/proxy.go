@@ -337,17 +337,20 @@ func (p *Proxy) forwardLocal(c net.Conn, req *http.Request, port string) bool {
 // PeekHead peeks an HTTP request's head (through its blank line) without taking it from br,
 // at most br's size (an error: no whole head in that).
 func PeekHead(br *bufio.Reader) ([]byte, error) {
-	n := 1
 	for {
-		b, err := br.Peek(n)
+		// (what is buffered first: a Peek past it waits for more, which may never come)
+		b, _ := br.Peek(br.Buffered())
 		if i := bytes.Index(b, []byte("\r\n\r\n")); i >= 0 {
 			return b[:i+4], nil
 		}
-		if err != nil {
-			return nil, err
-		}
-		if n = max(br.Buffered(), len(b)) + 1; n > br.Size() {
+		if len(b) >= br.Size() {
 			return nil, errors.New("a request's head too long")
+		}
+		if _, err := br.Peek(len(b) + 1); err != nil {
+			if b, _ := br.Peek(br.Buffered()); bytes.Contains(b, []byte("\r\n\r\n")) {
+				continue
+			}
+			return nil, err
 		}
 	}
 }
