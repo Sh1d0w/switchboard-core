@@ -32,11 +32,14 @@ export async function relaySock(sock: string, port: number, hosts: string[], war
           await listenTCP(s, "switchboard", port, host);
           servers.push(s);
         } catch (e: any) {
-          // (::1 where the container has no IPv6 is no news)
-          if (host === hosts[0] && !warned) {
+          // (::1 where the container has no IPv6 is no news; the first host is the port: taken,
+          // it is tried again later)
+          if (host !== hosts[0]) continue;
+          if (!warned) {
             warned = true;
             process.stderr.write(`${host}:${port}: ${e?.code ?? e}: ${warn}\n`);
           }
+          break;
         }
       }
     } else if (!there && servers.length) {
