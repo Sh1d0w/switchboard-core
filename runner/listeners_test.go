@@ -93,9 +93,19 @@ func nodeOrSkip(t *testing.T) string {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("node is not installed")
+		skipOrFail(t, "node is not installed")
 	}
 	return node
+}
+
+// skipOrFail skips a test that can't run here. On GitHub's runners it can and must (go test
+// says nothing of a skip, so a run that tested nothing would look like one that passed).
+func skipOrFail(t *testing.T, why string) {
+	t.Helper()
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		t.Fatal("this run must not skip this test: ", why)
+	}
+	t.Skip(why)
 }
 
 // startNode runs script (an ES module) under node; its first line of output is returned.
@@ -171,7 +181,7 @@ listenTCP(srv, "switchboard", 0, "127.0.0.1").then(() => console.log("open"), ()
 	echo := func(network, addr string) int {
 		l, err := net.Listen(network, addr)
 		if err != nil {
-			t.Skip("no ", addr, ": ", err)
+			skipOrFail(t, fmt.Sprint("no ", addr, ": ", err))
 		}
 		t.Cleanup(func() { l.Close() })
 		go func() {

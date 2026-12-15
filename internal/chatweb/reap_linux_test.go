@@ -20,7 +20,7 @@ func TestReaperTakesOnlyOrphans(t *testing.T) {
 		cmd.Env = append(os.Environ(), "SB_REAPER_TEST=1")
 		out, err := cmd.CombinedOutput()
 		if strings.Contains(string(out), "--- SKIP") {
-			t.Skip(string(out))
+			skipOrFail(t, string(out))
 		}
 		if err != nil || !strings.Contains(string(out), "--- PASS") {
 			t.Fatalf("%v\n%s", err, out)
@@ -28,7 +28,7 @@ func TestReaperTakesOnlyOrphans(t *testing.T) {
 		return
 	}
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
-		t.Skip("no subreaper here:", err)
+		t.Skip("no subreaper here:", err) // (the parent test decides whether that may be)
 	}
 	r := newReaper()
 	own := exec.Command("sh", "-c", "sleep 0.3; exit 7")
@@ -70,6 +70,16 @@ func TestReaperTakesOnlyOrphans(t *testing.T) {
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 7 {
 		t.Errorf("its own child's end was taken: %v", err)
 	}
+}
+
+// skipOrFail skips a test that can't run here. On GitHub's runners it can and must (go test
+// says nothing of a skip, so a run that tested nothing would look like one that passed).
+func skipOrFail(t *testing.T, why string) {
+	t.Helper()
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		t.Fatal("this run must not skip this test: ", why)
+	}
+	t.Skip(why)
 }
 
 func TestProcStat(t *testing.T) {
