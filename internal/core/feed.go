@@ -1,8 +1,10 @@
 package core
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"html"
 	"log"
 	"net/url"
 	"regexp"
@@ -199,6 +201,9 @@ func (p feedPoster) feedItem(a map[string]any) (*store.FeedItem, error) {
 		texts := map[string][]string{"title": {it.Title}, "body": {it.Body}, "labels": it.Labels}
 		for _, name := range []string{"title", "body", "labels"} {
 			for _, text := range texts[name] {
+				if h := hiddenIn(text); h != "" || !utf8.ValidString(text) {
+					return nil, fmt.Errorf("the %s holds a control or invisible character (%s): Operator's feed items are plain visible text", name, cmp.Or(h, "not UTF-8"))
+				}
 				if link := feedLinkIn(text); link != "" {
 					return nil, fmt.Errorf("the %s holds %q, which could show as a link: Operator's feed items hold no URL, link, image, HTML tag, email address or domain name (write a file name like README.md without its dot)", name, link)
 				}
@@ -332,21 +337,54 @@ var feedLinks = []*lazyRE{
 	lazyRegexp(`(?i)\b(?:mailto|javascript|data|file|tel|sms|vbscript):\S+`),
 	lazyRegexp(`(?i)\bwww\.\S*`),
 	lazyRegexp(`!?\[[^\]]*\]\s*[(\[]`),
+	lazyRegexp(`\]\s*[(\[]\S*`),                        // (a link whose text holds brackets of its own)
 	lazyRegexp(`(?m)^[\s>*+\-\d.)]*\[[^\]]+\]:\s*\S+`), // (a reference's definition, in a quote or a list too)
+	lazyRegexp(`(?m)^[\s>*+\-\d.)]*\[.*\]:\s*\S+`),     // (one whose label holds brackets)
 	lazyRegexp(`<[A-Za-z!/?][^<>]*>|<[^<>\s]+[:@.][^<>\s]*>`),
 	lazyRegexp(`[\p{L}\p{N}_%+\-]+(?:\.[\p{L}\p{N}_%+\-]+)*@[\p{L}\p{N}\-]+(?:\.[\p{L}\p{N}\-]+)+`),
 	lazyRegexp(`[\p{L}\p{N}][\p{L}\p{N}_\-]*(?:\.[\p{L}\p{N}_\-]+)*\.\p{L}[\p{L}\p{N}\-]*\p{L}`),
 	lazyRegexp(`\b\d{1,3}(?:\.\d{1,3}){3}\b`),
 }
 
-// feedLinkIn returns the first thing in s that could show as a link, or "".
+// feedLinkIn returns the first thing in s that could show as a link, or "". It reads s as it
+// is written and as a renderer shows it (feedRendered): `evil\.com`, `evil&#46;com` and
+// `evil.**com**` are all shown, and then linked, as evil.com.
 func feedLinkIn(s string) string {
-	for _, re := range feedLinks {
-		if m := re.FindString(s); m != "" {
-			return m
+	texts := []string{s}
+	if r := feedRendered(s); r != s {
+		texts = append(texts, r)
+	}
+	for _, text := range texts {
+		for _, re := range feedLinks {
+			if m := re.FindString(text); m != "" {
+				return m
+			}
 		}
 	}
 	return ""
+}
+
+// feedRendered is roughly the text a markdown renderer shows for s, for feedLinkIn: character
+// references decoded, backslash escapes and the marks of emphasis and code taken out, and the
+// characters a host name reads as a dot or an ASCII character (the full stops and full-width
+// forms of East Asian text) as those. It leans to joining text: what it joins into a link's
+// shape is refused, which costs a rewording.
+func feedRendered(s string) string {
+	s = html.UnescapeString(s)
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\\' || r == '*' || r == '_' || r == '`' || r == '~':
+		case r == '。' || r == '｡' || r == '．' || r == '․' || r == '﹒':
+			b.WriteByte('.')
+		case r >= 0xFF01 && r <= 0xFF5E: // (full-width ASCII)
+			b.WriteRune(r - 0xFEE0)
+		case hiddenRune(r) && r != '\n' && r != '\t': // (a soft hyphen or joiner a reference decoded to)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // parseFeedDue reads "YYYY-MM-DD HH:MM" in the item's zone (the server's when none is given).

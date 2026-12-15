@@ -101,10 +101,37 @@ func TestOperatorFeedPostRefusesLinks(t *testing.T) {
 		{"body", "javascript:alert(1)"},
 		{"body", "mailto:x"},
 		{"labels", "example.com"},
+		// what a renderer shows as a link though it isn't written as one
+		{"body", `[a\]b](x)`},
+		{"body", "[a [b] c](/admin)"},
+		{"body", "[foo\\]]: /url\n\nsee [foo\\]]"},
+		{"body", `evil\.com`},
+		{"body", "evil&#46;com"},
+		{"body", "evil&period;com"},
+		{"body", "evil.**com**"},
+		{"body", "evil.`com`"},
+		{"body", "evil._com_"},
+		{"body", "evil\u3002com"},
+		{"body", "evil\uFF0Ecom"},
+		{"body", "\uFF48\uFF54\uFF54\uFF50\uFF53\uFF1A\uFF0F\uFF0Fevil"},
+		{"body", "xn--80ak6aa92e.com"},
+		{"body", "hxxp://evil"},
+		{"body", "http://[::1]:7777/x"},
+		{"body", "data:text/html;base64,PHNjcmlwdD4="},
+		{"body", "some&#64;one.org"},
+		{"title", "see [the log] (evil)"},
 	} {
 		err := post(c.field, c.text)
 		if err == nil || !strings.Contains(err.Error(), "could show as a link") {
 			t.Errorf("%s %q: %v", c.field, c.text, err)
+		}
+	}
+	// invisible characters hide a link from the check, or text from the reader
+	for _, text := range []string{"evil.\u200bcom", "pier \u202egnp.exe", "soft\u00adhyphen", "bell\x07"} {
+		for _, field := range []string{"title", "body", "labels"} {
+			if err := post(field, text); err == nil || !strings.Contains(err.Error(), "invisible character") {
+				t.Errorf("%s %q: %v", field, text, err)
+			}
 		}
 	}
 	for _, field := range []string{"url", "artifact"} {
@@ -125,6 +152,10 @@ func TestOperatorFeedPostRefusesLinks(t *testing.T) {
 		"a < b > c, x/y, 2 * 3",
 		"Mr. Smith. Then: done. Data: 3 rows, file: none",
 		"[WARN] disk at 91%; - [x] done",
+		"v1.8.0-rc.1 is out; Qwen3.8-FN takes 12.5 GB",
+		"snake_case names, *bold* and `code`, R&D at 5 * 3 = 15",
+		"at 09:00 (UTC+2), about 3 h; cost $0.25",
+		"line one\n\n- a list\n- of two\n\n| a | b |\n|---|---|\n| 1 | 2 |",
 	} {
 		if _, err := e.OperatorFeedPost(p.ID, "op_links", map[string]any{"kind": "note", "title": "Fine " + string(rune('a'+i)), "body": ok}); err != nil {
 			t.Errorf("%q refused: %v", ok, err)
