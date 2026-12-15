@@ -2,7 +2,9 @@ package core
 
 import (
 	"encoding/json"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -32,53 +34,115 @@ type maskKey struct {
 	key    string
 }
 
+// maskRetire: how long a server credential that was removed or replaced is still masked. The
+// log is cleaned a moment after it is written, and a line written just before a secret was
+// deleted must not be cleaned without it; a replaced key may also still work at its vendor.
+const maskRetire = 10 * time.Minute
+
+// maskEntry is one set of forms.
+type maskEntry struct {
+	vals    []string  // what to mask: built, and the retired forms still held
+	built   []string  // as they were read from the credentials
+	expires time.Time // when a retired form leaves vals (zero: none is held)
+}
+
 // maskCache holds the forms the masks mask, made at one credVersion and made again once the
 // credentials change.
 type maskCache struct {
 	mu    sync.Mutex
 	ver   credVersion
-	forms map[maskKey][]string // made at ver
+	forms map[maskKey]maskEntry // made at ver
 	// stale: the forms last made before ver, used while the credentials can't be read (a
 	// failed read is never kept as "no secrets")
-	stale map[maskKey][]string
+	stale map[maskKey]maskEntry
+	// retired: a ServerMask scope's forms that left its credentials, and until when each is
+	// still masked
+	retired map[maskKey]map[string]time.Time
 }
 
 // get returns the forms cached under k, made with build when they aren't there. The version is
 // read before build reads the credentials, so a change made meanwhile has them made again on
 // the next call. When build fails nothing is cached: the forms made last come back, and ok is
-// false when there are none (the caller then has nothing to mask with).
+// false when there are none (the caller then has nothing to mask with). build runs outside the
+// cache's lock (it reads the database): two callers may build the same forms at once.
 func (c *maskCache) get(e *Engine, k maskKey, build func() ([]string, error)) (vals []string, ok bool) {
+	now := time.Now()
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if v := (credVersion{e.st.CredentialsVersion(), tokensMinted.Load()}); v != c.ver || c.forms == nil {
 		if c.stale == nil {
-			c.stale = map[maskKey][]string{}
+			c.stale, c.retired = map[maskKey]maskEntry{}, map[maskKey]map[string]time.Time{}
 		}
-		for k, vals := range c.forms {
-			c.stale[k] = vals
+		for k, ent := range c.forms {
+			c.stale[k] = ent
 		}
-		c.ver, c.forms = v, map[maskKey][]string{}
+		c.ver, c.forms = v, map[maskKey]maskEntry{}
 	}
-	if vals, ok := c.forms[k]; ok {
-		return vals, true
+	if ent, ok := c.forms[k]; ok {
+		if ent.expires.IsZero() || now.Before(ent.expires) {
+			c.mu.Unlock()
+			return ent.vals, true
+		}
+		c.stale[k] = ent // (a retired form is due: made again without it)
+		delete(c.forms, k)
 	}
-	vals, err := build()
+	ver := c.ver
+	c.mu.Unlock()
+
+	built, err := build()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	prev, had := c.stale[k]
 	if err != nil {
-		vals, ok = c.stale[k]
-		return vals, ok
+		return prev.vals, had
 	}
-	c.forms[k] = vals
-	delete(c.stale, k)
-	return vals, true
+	ent := maskEntry{vals: built, built: built}
+	if k.server {
+		ret := c.retired[k]
+		if had {
+			for _, v := range prev.built {
+				if _, found := slices.BinarySearchFunc(built, v, compareForms); !found {
+					if ret == nil {
+						ret = map[string]time.Time{}
+						c.retired[k] = ret
+					}
+					if _, held := ret[v]; !held {
+						ret[v] = now.Add(maskRetire)
+					}
+				}
+			}
+		}
+		var held []string
+		for v, until := range ret {
+			if !now.Before(until) {
+				delete(ret, v)
+				continue
+			}
+			held = append(held, v)
+			if ent.expires.IsZero() || until.Before(ent.expires) {
+				ent.expires = until
+			}
+		}
+		if len(held) > 0 {
+			ent.vals = sortForms(append(held, built...))
+		}
+	}
+	if c.ver == ver { // (not when the credentials changed meanwhile: the next call reads them again)
+		c.forms[k] = ent
+		delete(c.stale, k)
+	}
+	return ent.vals, true
 }
 
-// forget drops what is held of a project that is gone.
+// forget drops what is held of a project that is gone (the log's own scope, AllProjects, keeps
+// its secrets masked for maskRetire).
 func (c *maskCache) forget(projectID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, k := range []maskKey{{false, projectID}, {true, projectID}} {
 		delete(c.forms, k)
 		delete(c.stale, k)
+		delete(c.retired, k)
 	}
 }
 
@@ -166,6 +230,8 @@ func (e *Engine) serverCredentialForms() ([]string, error) {
 		}
 		add(v)
 	}
+	// the server's own keys: what chats' note keys and the built images' marks are made from
+	add(e.st.Setting(noteKeySetting), e.st.Setting(imageMarkSetting))
 	return vals, nil
 }
 

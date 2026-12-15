@@ -469,9 +469,12 @@ func secretsForms(secs []store.Secret) []string {
 // sortForms puts forms longest first, so a value that contains another is masked whole, and
 // drops repeats.
 func sortForms(vals []string) []string {
-	slices.SortFunc(vals, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+	slices.SortFunc(vals, compareForms)
 	return slices.Compact(vals)
 }
+
+// compareForms is sortForms' order.
+func compareForms(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) }
 
 // secretForms: what to mask for a secret value. The value itself, the lines of a multi-line
 // one (a key file: logs print it a line at a time, behind prefixes), and its base64 and URL

@@ -45,9 +45,10 @@ var scrubRules = []scrubRule{
 	{lazyRegexp(`(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:)([^\s/@]+)@`), []string{"://"}, notMark},
 	// an Authorization header's value after its scheme
 	{lazyRegexp(`(?i)(\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|bot|digest)\s+)([^\s"',;]{4,})`), nil, notMark},
-	// and with no scheme, unless it reads as a word ("authorization: invalid_grant" is an error)
-	{lazyRegexp(`(?i)(\bauthorization["']?\s*[:=]\s*["']?)([^\s"',;]{4,})`), nil,
-		func(s string) bool { return notMark(s) && (hasDigit(s) || len(s) >= 20) }},
+	// after any other scheme's word, when it reads as a token ("authorization: invalid grant" is an error)
+	{lazyRegexp(`(?i)(\bauthorization["']?\s*[:=]\s*["']?[a-z][a-z0-9_\-]*\s+)([^\s"',;]{4,})`), nil, tokenLike},
+	// and with no scheme, unless it reads as a word ("authorization: invalid_grant")
+	{lazyRegexp(`(?i)(\bauthorization["']?\s*[:=]\s*["']?)([^\s"',;]{4,})`), nil, tokenLike},
 	// a bearer token anywhere else (one with a digit: "Bearer authentication" is prose)
 	{lazyRegexp(`\b((?i:bearer)\s+)([A-Za-z0-9\-._~+/]{16,}=*)`), nil, hasDigit},
 	// name=value and name: value, where the name ends in password, secret, token or a key's word
@@ -58,7 +59,7 @@ var scrubRules = []scrubRule{
 	{lazyRegexp(`(?i)(\b[a-z0-9_.\-]*(?:password|passwd|passphrase|secret|token|(?:api|access|private|secret|signing|encryption)[_\-]?key)["']?\s*[=:]\s*["']?)([^\s"'&;,<>]{4,})`),
 		nil, func(s string) bool {
 			return notMark(s) && strings.Trim(s, "0123456789.") != "" && !scrubStateWords[strings.ToLower(strings.TrimRight(s, ".:)]}"))] &&
-				strings.Trim(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") != ""
+				!(strings.Contains(s, "_") && strings.Trim(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") == "")
 		}},
 }
 
@@ -115,6 +116,9 @@ func containsAny(s string, subs []string) bool {
 }
 
 func hasDigit(s string) bool { return strings.ContainsAny(s, "0123456789") }
+
+// tokenLike: s has a digit or is long, as a token is and a word of an error isn't.
+func tokenLike(s string) bool { return notMark(s) && (hasDigit(s) || len(s) >= 20) }
 
 func notMark(s string) bool { return !strings.Contains(s, secretMark) }
 

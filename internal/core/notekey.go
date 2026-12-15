@@ -32,6 +32,7 @@ func (e *Engine) noteKey(threadID string) string {
 			if err := e.st.SetSetting(noteKeySetting, secret); err != nil {
 				log.Printf("note key: not saved (chats get new keys after a restart): %v", err)
 			}
+			tokensMinted.Add(1) // (the server's masks take it in: servermask.go)
 		}
 		e.noteSecret = secret
 	}

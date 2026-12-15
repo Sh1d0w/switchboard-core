@@ -69,6 +69,7 @@ func (e *Engine) startPusher() (*pusher, error) {
 			return
 		}
 		pass := randomHex(24)
+		tokenMinted(pass, time.Now().AddDate(100, 0, 0)) // (masked for as long as the server runs)
 		p.host = ln.Addr().String()
 		env, err := registryDockerEnv(filepath.Join(e.cfg.RunDir, "docker"), p.host, pass)
 		if err != nil {

@@ -179,7 +179,7 @@ func TestServerMaskFollowsChanges(t *testing.T) {
 func TestMaskCacheNeverKeepsAFailedRead(t *testing.T) {
 	e := newTestEngine(t)
 	var c maskCache
-	k := maskKey{true, "x"}
+	k := maskKey{false, "x"}
 	fail := func() ([]string, error) { return nil, errors.New("database is locked") }
 	forms := func(v string) func() ([]string, error) {
 		return func() ([]string, error) { return []string{v}, nil }
@@ -282,5 +282,59 @@ func TestServerMaskCoversMintedTokens(t *testing.T) {
 	tokenMinted(gone, time.Now().Add(-time.Hour))
 	if got := e.ServerMask("")(live + " " + gone); got != "••• "+gone {
 		t.Errorf("masked %q", got)
+	}
+}
+
+// A secret that is removed stays masked on the server's side for a while: the log is cleaned a
+// moment after it's written, and a line from just before the removal must not be kept with it.
+// The project's own events stop masking it at once.
+func TestServerMaskKeepsARemovedSecretForAWhile(t *testing.T) {
+	e := newTestEngine(t)
+	p := &store.Project{Name: "p"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.PutSecret(p.ID, "T", canary("removed"), "chat"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.PutSecret(p.ID, "KEPT", canary("kept"), "chat"); err != nil {
+		t.Fatal(err)
+	}
+	text := "x " + canary("removed") + " " + canary("kept")
+	if got := e.ServerMask(AllProjects)(text); got != "x ••• •••" {
+		t.Fatalf("masked %q", got)
+	}
+	if err := e.st.DeleteSecret(p.ID, "T"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.ServerMask(AllProjects)(text); got != "x ••• •••" {
+		t.Errorf("right after it was removed: %q", got)
+	}
+	if got := e.cleanLog(text); got != "x ••• •••" {
+		t.Errorf("the log's cleaner right after: %q", got)
+	}
+	ev, _ := json.Marshal(map[string]string{"t": canary("removed")})
+	if got := string(e.mask(p.ID, ev)); strings.Contains(got, "•••") {
+		t.Errorf("the project's own mask still masks it: %s", got)
+	}
+	// once maskRetire has passed
+	k := maskKey{true, AllProjects}
+	past := time.Now().Add(-time.Second)
+	e.masks.mu.Lock()
+	if len(e.masks.retired[k]) == 0 {
+		t.Error("nothing is held as retired")
+	}
+	for v := range e.masks.retired[k] {
+		e.masks.retired[k][v] = past
+	}
+	for _, m := range []map[maskKey]maskEntry{e.masks.forms, e.masks.stale} {
+		if ent, ok := m[k]; ok {
+			ent.expires = past
+			m[k] = ent
+		}
+	}
+	e.masks.mu.Unlock()
+	if got := e.ServerMask(AllProjects)(text); got != "x "+canary("removed")+" •••" {
+		t.Errorf("after the while: %q", got)
 	}
 }
