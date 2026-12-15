@@ -33,20 +33,40 @@ func TestGoogleText(t *testing.T) {
 }
 
 // Parallel calls arrive whole, the first with its thought signature; Gemini gives them no
-// ids, so they get the client's own.
+// ids, so they get the client's own: random ones, which never repeat from turn to turn (a
+// conversation's ids must differ when it goes on with another kind).
 func TestGoogleToolCalls(t *testing.T) {
 	f := newFake(t, streamed(sse(
 		`{"candidates": [{"content": {"parts": [{"functionCall": {"name": "read_file","args": {"path": "main.go"}},"thoughtSignature": "CiQBjz1rX3b0"},{"functionCall": {"name": "health_check","args": {}}}],"role": "model"},"finishReason": "STOP","index": 0}],"usageMetadata": {"promptTokenCount": 300,"candidatesTokenCount": 20,"totalTokenCount": 320},"modelVersion": "gemini-3-pro"}`)))
 	r := turn(t, Request{Provider: google(f), Model: "gemini-3-pro", Messages: []Message{{Role: RoleUser, Text: "Look"}}, Tools: testTools, MaxTokens: 256})
-	want := []ToolCall{
-		{ID: "call_1", Name: "read_file", Args: `{"path": "main.go"}`, Signature: "CiQBjz1rX3b0"},
-		{ID: "call_2", Name: "health_check", Args: `{}`},
+	got := r.calls()
+	if len(got) != 2 || !strings.HasPrefix(got[0].ID, "call_") || len(got[0].ID) != 21 || got[0].ID == got[1].ID {
+		t.Fatalf("calls %+v", got)
 	}
-	if got := r.calls(); !reflect.DeepEqual(got, want) {
+	if !reflect.DeepEqual(r.msg.Calls, got) {
+		t.Errorf("message calls %+v", r.msg.Calls)
+	}
+	ids := map[string]bool{got[0].ID: true, got[1].ID: true}
+	want := []ToolCall{
+		{Name: "read_file", Args: `{"path": "main.go"}`, Signature: "CiQBjz1rX3b0"},
+		{Name: "health_check", Args: `{}`},
+	}
+	got[0].ID, got[1].ID = "", ""
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("calls\n got %+v\nwant %+v", got, want)
 	}
 	if _, stop := r.tail(t); stop != StopToolUse {
 		t.Errorf("stop %s", stop)
+	}
+	// the same answer to a second turn: other ids
+	again := turn(t, Request{Provider: google(f), Model: "gemini-3-pro", Messages: []Message{{Role: RoleUser, Text: "Look"}}, Tools: testTools, MaxTokens: 256})
+	for _, c := range again.calls() {
+		if ids[c.ID] {
+			t.Errorf("the id %s came twice", c.ID)
+		}
+	}
+	if len(again.calls()) != 2 {
+		t.Errorf("second turn's calls %+v", again.calls())
 	}
 }
 

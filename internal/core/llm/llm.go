@@ -14,6 +14,8 @@ package llm
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -127,11 +129,14 @@ type Event struct {
 type StopReason string
 
 const (
-	StopEnd       StopReason = "end"        // the model finished
-	StopToolUse   StopReason = "tool_use"   // the model called tools and waits for their results
-	StopMaxTokens StopReason = "max_tokens" // MaxTokens (or the context) ran out
-	StopRefusal   StopReason = "refusal"    // the vendor or the model declined
-	StopOther     StopReason = "other"      // anything else the vendor says
+	StopEnd     StopReason = "end"      // the model finished
+	StopToolUse StopReason = "tool_use" // the model called tools and waits for their results
+	// MaxTokens (or the context) ran out. The message may still hold calls (one that was cut
+	// off is Malformed): they aren't to be run, and a conversation that goes on must answer
+	// each or leave the message out.
+	StopMaxTokens StopReason = "max_tokens"
+	StopRefusal   StopReason = "refusal" // the vendor or the model declined
+	StopOther     StopReason = "other"   // anything else the vendor says
 )
 
 // Turn sends a turn to the model. The stream says what the model writes, as it writes it.
@@ -228,6 +233,11 @@ func (s *Stream) Err() error { return s.err }
 // Message is the model's message, as far as it came: complete after the stop event.
 func (s *Stream) Message() Message { return s.a.message() }
 
+// Usage is the turn's tokens as far as the vendor has reported them: what the usage event
+// says once the turn ended, and what there is to record when the stream failed first (the
+// input is charged all the same; chat completions report nothing before the end).
+func (s *Stream) Usage() Usage { return s.a.usage }
+
 // Close lets go of the response.
 func (s *Stream) Close() error {
 	if s.closed {
@@ -264,7 +274,8 @@ func (a *assembly) thought(s string) {
 }
 
 // call tells a complete tool call: arguments trimmed ("" becomes "{}"), checked, and an id
-// given when the vendor gave none.
+// given when the vendor gave none (Gemini): a random one, since a conversation's call ids
+// must differ from turn to turn (Anthropic refuses a conversation that repeats one).
 func (a *assembly) call(c ToolCall) {
 	c.Args = strings.TrimSpace(c.Args)
 	if c.Args == "" {
@@ -278,17 +289,28 @@ func (a *assembly) call(c ToolCall) {
 		c.Malformed = "its arguments aren't a JSON object"
 	}
 	if c.ID == "" {
-		c.ID = fmt.Sprintf("call_%d", len(a.calls)+1)
+		c.ID = newCallID()
 	}
 	a.calls = append(a.calls, c)
 	a.out = append(a.out, Event{Kind: EventToolCall, Call: c})
 }
 
+// newCallID is an id for a call whose vendor gave it none.
+func newCallID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return "call_" + hex.EncodeToString(b[:])
+}
+
 // finish ends the turn: its usage, then its stop. A model that called tools waits for their
-// results, whatever its vendor says (some say it stopped).
+// results, whatever its vendor says (some say it stopped); one that called none doesn't
+// (some say it called tools, and a loop would wait for results nobody owes).
 func (a *assembly) finish(stop StopReason) {
-	if stop == StopEnd && len(a.calls) > 0 {
+	switch {
+	case stop == StopEnd && len(a.calls) > 0:
 		stop = StopToolUse
+	case stop == StopToolUse && len(a.calls) == 0:
+		stop = StopEnd
 	}
 	if a.usage != (Usage{}) {
 		a.out = append(a.out, Event{Kind: EventUsage, Usage: a.usage})

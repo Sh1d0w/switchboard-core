@@ -169,8 +169,12 @@ func TestStreamLimits(t *testing.T) {
 func TestCancelMidStream(t *testing.T) {
 	gone := make(chan struct{})
 	release := make(chan struct{})
-	defer close(release)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var srv *httptest.Server
+	defer func() { // (the handler let go first: Close waits for it)
+		close(release)
+		srv.Close()
+	}()
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, sse(`{"choices":[{"index":0,"delta":{"content":"Hel"},"finish_reason":null}]}`))
@@ -181,7 +185,6 @@ func TestCancelMidStream(t *testing.T) {
 		case <-release:
 		}
 	}))
-	defer srv.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s, err := Turn(ctx, ask(Provider{Kind: KindCompatible, BaseURL: srv.URL + "/v1"}))

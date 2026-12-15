@@ -96,6 +96,7 @@ func (f *fake) only(t *testing.T) seen {
 type result struct {
 	events []Event
 	msg    Message
+	usage  Usage // the stream's own count, as far as it came
 	err    error
 }
 
@@ -151,7 +152,7 @@ func turn(t *testing.T, r Request) result {
 	for s.Next() {
 		out.events = append(out.events, s.Event())
 	}
-	out.err, out.msg = s.Err(), s.Message()
+	out.err, out.msg, out.usage = s.Err(), s.Message(), s.Usage()
 	return out
 }
 
