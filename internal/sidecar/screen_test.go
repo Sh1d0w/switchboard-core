@@ -251,3 +251,28 @@ func TestEndStaysLast(t *testing.T) {
 		t.Error("waited without viewers")
 	}
 }
+
+// A newcomer's log goes before its first frame, every time: a line's point is in the frame
+// that follows it.
+func TestLogBeforeTheFrame(t *testing.T) {
+	for range 30 {
+		h := NewHub(func(ctx context.Context, gen int) { <-ctx.Done() }, func(n int) []byte { return []byte(`{}`) })
+		for i := range 3 {
+			h.Log([]byte(fmt.Sprintf(`{"t":%d}`, i)))
+		}
+		// (a capture runs once someone watches: the frame is offered to a first viewer, and
+		// the one looked at joins after it)
+		ctx, cancel := context.WithCancel(context.Background())
+		first := &recWriter{}
+		go func() { _ = h.Watch(ctx, first, nil) }()
+		waitFor(t, "the first viewer", func() bool { return h.Viewers() == 1 })
+		h.Offer(FrameRecord(time.Now(), []byte{0xFF, 0xD8, 0xFF, 1}))
+		w := &recWriter{}
+		go func() { _ = h.Watch(ctx, w, nil) }()
+		waitFor(t, "the newcomer's records", func() bool { s, _ := w.records(t); return len(s) >= 5 })
+		cancel()
+		if types, _ := w.records(t); !strings.HasPrefix(strings.ReplaceAll(types, "M", ""), "AAAF") {
+			t.Fatalf("the records' order: %q", types)
+		}
+	}
+}

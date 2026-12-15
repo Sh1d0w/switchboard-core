@@ -249,10 +249,10 @@ func (h *Hub) Watch(ctx context.Context, w io.Writer, flush func()) error {
 					pending = false
 				}
 			}
-			if f[0] == RecEnd { // (the log's last lines before the end)
-				if err := writeLog(); err != nil {
-					return err
-				}
+			// (the log's lines waiting go before a frame, as a newcomer's log does, and before
+			// the end)
+			if err := writeLog(); err != nil {
+				return err
 			}
 			if err := write(f); err != nil {
 				return err
