@@ -102,6 +102,11 @@ export async function relayWeb(sock = path.join(SOCK_DIR, "web.sock"), park = PA
       c.destroy();
     });
     c.on("close", unpark);
+    // (allowHalfOpen: a parked connection the manager ends, as a server's restart or a new
+    // attach does, would stay half open and parked for ever, and nothing would park again)
+    c.on("end", () => {
+      if (waiting) c.destroy();
+    });
     const onData = (d: Buffer) => {
       buf = Buffer.concat([buf, d]);
       const nl = buf.indexOf(10);

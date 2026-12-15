@@ -264,6 +264,26 @@ listenTCP(srv, "switchboard", 0, "127.0.0.1").then(() => console.log("open"), ()
 	} else {
 		c.Close()
 	}
+	// the manager goes (a server's restart): the connections it held parked end, and its
+	// socket comes back at the same path; the runner parks on the new one
+	_ = ln.(*net.UnixListener).SetDeadline(time.Now().Add(2 * time.Second))
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			break
+		}
+		c.Close()
+	}
+	ln.Close()
+	if ln, err = net.Listen("unix", web); err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if l, c := dialLine(strconv.Itoa(app)); l != "OK" {
+		t.Errorf("after the manager came back: %q", l)
+	} else {
+		c.Close()
+	}
 }
 
 // The chat's debugging port is relayed to cdp.sock while it is there (cdprelay.ts).
