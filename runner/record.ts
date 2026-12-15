@@ -587,6 +587,7 @@ const exited = (p: ChildProcess) => p.exitCode !== null || p.signalCode !== null
 // is filmed; when it closes, the one before it, if one is still open. Every frame is fitted into
 // the recording's size (never enlarged) on the screen's background.
 type WebPage = { targetId: string; scale: number; sessionId?: string; off?: () => void };
+const PIPE_AHEAD = 48 << 20; // (frames waiting for the encoder: a second or two of a large page's)
 
 class WebSource {
   readonly raw: string;
@@ -666,7 +667,10 @@ class WebSource {
     if (!this.latest || !this.ff || exited(this.ff)) return;
     if (!this.t0) this.t0 = Date.now();
     const due = Math.floor(((Date.now() - this.t0) * this.fps) / 1000) + 1;
-    while (this.written < due) {
+    // (an encoder that falls behind isn't fed faster than it reads: the frames it missed are
+    // written when it has caught up, the newest one then, so the video keeps its length and
+    // this process its memory)
+    while (this.written < due && this.ff.stdin!.writableLength < PIPE_AHEAD) {
       this.ff.stdin!.write(this.latest);
       this.written++;
     }
@@ -744,6 +748,7 @@ function serveWeb(sock: string, web: WebSource): net.Server {
   const srv = net.createServer((c) => {
     let buf = "";
     let target = "";
+    let gone = false;
     c.setEncoding("latin1");
     c.on("data", (d: string) => {
       if (target) return;
@@ -757,7 +762,8 @@ function serveWeb(sock: string, web: WebSource): net.Server {
       if (!m) return void c.destroy();
       target = m[1];
       web.add(target, Number(m[2])).then(
-        () => c.write("OK\n"),
+        // (a page that gave up waiting, or closed, before it was filmed: not filmed on)
+        () => (gone ? void web.remove(target) : c.write("OK\n")),
         (e) => {
           web.err ||= String(e?.message ?? e);
           c.end(`ERR ${String(e?.message ?? e).replace(/\s+/g, " ")}\n`);
@@ -765,6 +771,7 @@ function serveWeb(sock: string, web: WebSource): net.Server {
       );
     });
     const end = () => {
+      gone = true;
       if (target) void web.remove(target);
     };
     c.on("close", end);
