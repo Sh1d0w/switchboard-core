@@ -61,24 +61,39 @@ type ScreenFlusher interface {
 // started is called once, right before the first byte (the API writes its headers then);
 // an error returned before it is the answer's.
 func (e *Engine) WatchScreen(ctx context.Context, thread string, w ScreenFlusher, started func()) error {
-	r, err := e.resourceOf(thread, KindAndroid)
+	return e.WatchScreenKind(ctx, thread, KindAndroid, w, started)
+}
+
+// WatchScreenKind is WatchScreen for a chat's resource of a kind: its Android device, or its
+// browser (the page, with the action log: its records re-encoded, screenSanitizer).
+func (e *Engine) WatchScreenKind(ctx context.Context, thread, kind string, w ScreenFlusher, started func()) error {
+	if kind != KindAndroid && kind != KindBrowser {
+		return ErrNoResource
+	}
+	r, err := e.resourceOf(thread, kind)
 	if err != nil {
 		return err
 	}
 	if r.State != ResRunning {
+		if kind == KindBrowser {
+			return ErrBrowserNotRunning
+		}
 		return ErrScreenNotRunning
 	}
-	v, _ := e.screenViewers.LoadOrStore(thread, &viewerCount{})
+	v, _ := e.screenViewers.LoadOrStore(viewerKey(thread, kind), &viewerCount{})
 	vc := v.(*viewerCount)
 	if vc.n.Add(1) > maxScreenViewers {
 		vc.n.Add(-1)
 		return ErrScreenTooMany
 	}
-	e.viewersChanged(thread)
+	e.viewersChangedKind(thread, kind)
 	defer func() {
 		vc.n.Add(-1)
-		e.viewersChanged(thread)
+		e.viewersChangedKind(thread, kind)
 	}()
+	if kind == KindBrowser {
+		return e.watchBrowser(ctx, r, w, started)
+	}
 	flush := func() { _ = w.Flush() }
 	if r.MachineID == store.LocalMachine {
 		if e.devs == nil {
@@ -116,16 +131,9 @@ func (e *Engine) WatchScreen(ctx context.Context, thread string, w ScreenFlusher
 		delete(e.screens.m, id)
 		e.screens.mu.Unlock()
 	}()
-	if err := e.command(nil, r.MachineID, "screen", map[string]string{"thread_id": thread, "sid": id}); err != nil {
-		return ErrScreenUnavailable
-	}
-	var up screenUpload
-	select {
-	case up = <-ch:
-	case <-time.After(15 * time.Second):
-		return ErrScreenUnavailable
-	case <-ctx.Done():
-		return nil
+	up, err := e.screenFromMachine(ctx, r, id, ch)
+	if err != nil || up.body == nil {
+		return err
 	}
 	var once sync.Once
 	finish := func() { once.Do(func() { close(up.done) }) } // (the machine's POST ends: its body with it)
@@ -134,6 +142,27 @@ func (e *Engine) WatchScreen(ctx context.Context, thread string, w ScreenFlusher
 	defer stop()
 	started()
 	return copyRecords(ctx, up.body, w)
+}
+
+// screenFromMachine asks a resource's machine for its stream (id, the upload's channel ch,
+// registered by the caller) and waits for its upload (a nil body: ctx ended first).
+func (e *Engine) screenFromMachine(ctx context.Context, r Resource, id string, ch chan screenUpload) (screenUpload, error) {
+	cmd := map[string]string{"thread_id": r.ThreadID, "sid": id}
+	if r.Kind != KindAndroid {
+		cmd["kind"] = r.Kind
+	}
+	if err := e.command(nil, r.MachineID, "screen", cmd); err != nil {
+		return screenUpload{}, ErrScreenUnavailable
+	}
+	var up screenUpload
+	select {
+	case up = <-ch:
+	case <-time.After(15 * time.Second):
+		return screenUpload{}, ErrScreenUnavailable
+	case <-ctx.Done():
+		return screenUpload{}, nil
+	}
+	return up, nil
 }
 
 // copyRecords passes well-formed records on, flushing each, until the end record, the
@@ -190,6 +219,38 @@ func (e *Engine) ScreenUpload(ctx context.Context, m *store.Machine, thread, sid
 	case <-ctx.Done():
 	}
 	return nil
+}
+
+// viewersChangedKind sends a resource again with its viewer count.
+func (e *Engine) viewersChangedKind(thread, kind string) {
+	if kind == KindAndroid {
+		e.viewersChanged(thread)
+		return
+	}
+	n := e.viewersOf(thread, kind)
+	e.res.mu.Lock()
+	var mid string
+	var r Resource
+	found := false
+	for id, mr := range e.res.m {
+		if x, ok := mr.res[ResourceID(thread, kind)]; ok && id != store.LocalMachine {
+			mid, r, found = id, x, true
+			break
+		}
+	}
+	e.res.mu.Unlock()
+	if !found && e.webs != nil {
+		if s, ok := e.webs.Get(thread); ok {
+			mid, r, found = store.LocalMachine, e.browserResource(store.LocalMachine, e.localMachineName(), s), true
+		}
+	}
+	if !found || r.Browser == nil {
+		return
+	}
+	d := *r.Browser
+	d.Viewers = n
+	r.Browser = &d
+	e.resourceChanged(mid, r)
 }
 
 // viewersChanged sends the device's resource again with its viewer count.

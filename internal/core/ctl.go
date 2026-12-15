@@ -399,7 +399,8 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				// the background: freeing it closes this server)
 				e.goBG(func() { e.finishDone(t.ID) })
 				if cur, err := thread(); err == nil {
-					e.deviceTurnEnded(cur) // (its Android device: the quiet rule counts from now; a reminder if it still runs, devicequiet.go)
+					e.deviceTurnEnded(cur)  // (its Android device: the quiet rule counts from now; a reminder if it still runs, devicequiet.go)
+					e.browserTurnEnded(cur) // (its browser: likewise, browser.go)
 				}
 				e.goBG(func() { e.tidyTurnEnded(t.ID, fin.StopReason) }) // a memory tidy that ended without reporting
 				e.goBG(func() {                                          // a plain chat that ended with its todo list open (todoend.go)

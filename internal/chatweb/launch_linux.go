@@ -42,9 +42,10 @@ type LaunchSpec struct {
 	Chrome   string `json:"chrome"` // the pinned version (the profile's downgrade check)
 	Width    int    `json:"width"`  // the viewport
 	Height   int    `json:"height"`
-	IdleS    int    `json:"idle_s"`       // stop after this long without CDP use (0: never)
-	AgentS   int    `json:"agent_gone_s"` // stop after this long without the machine agent on ctl.sock
-	StartS   int    `json:"start_s"`      // give up Chrome's start (and its gate) after this long
+	WebGL    bool   `json:"webgl,omitempty"` // software WebGL (the project's switch, D15)
+	IdleS    int    `json:"idle_s"`          // stop after this long without CDP use (0: never)
+	AgentS   int    `json:"agent_gone_s"`    // stop after this long without the machine agent on ctl.sock
+	StartS   int    `json:"start_s"`         // give up Chrome's start (and its gate) after this long
 	// Chain only (host paths, read before the launcher moves into the root): the root and the
 	// chat's folder; UID is Chrome's user inside (Chrome refuses uid 0)
 	Root string `json:"root,omitempty"`
@@ -486,7 +487,7 @@ func (l *launcher) serveCtl(ln net.Listener) {
 // other process of the machine (spike S1 case 3: Chrome's sandbox active that way, nothing in
 // the unit relaxed; Chrome as pid 1 reaps its own).
 func (l *launcher) startChrome() error {
-	cmd := exec.Command(viewChrome, chromeArgs(l.spec.Chrome, l.spec.Width, l.spec.Height)...)
+	cmd := exec.Command(viewChrome, chromeArgs(l.spec.Chrome, l.spec.Width, l.spec.Height, l.spec.WebGL)...)
 	cmd.Dir = "/"
 	cmd.Env = append([]string(nil), unitEnv...)
 	logf, err := os.OpenFile(filepath.Join(viewRun, chromeLog), os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)

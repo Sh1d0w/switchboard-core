@@ -62,6 +62,9 @@ const (
 
 	wCPU, wMem, wDisk, wSlots = 0.35, 0.25, 0.10, 0.30
 	wImage, wRepos, wPrice    = 0.10, 0.03, 0.03
+	// wBrowser: the machine can run the project's browser (or it has none): a project with the
+	// browser on prefers such machines, about as much as a warm image and a little more
+	wBrowser = 0.15
 )
 
 // usageSample is what placement keeps of a machine's usage.
@@ -87,6 +90,9 @@ type placeCandidate struct {
 	Usage     *usageSample // nil: no recent sample
 	Image     bool         // the project's current image is already there (pulled, or built here)
 	Repos     bool         // its repositories are there
+	// NoBrowser: the project's agents have a browser and this machine can't run one (D18: a
+	// preference in the score, wBrowser)
+	NoBrowser bool
 }
 
 // placeScore is a candidate's score and its parts.
@@ -147,6 +153,9 @@ func scoreCandidates(cs []placeCandidate) []placeScore {
 		}
 		if c.Repos {
 			s.Score += wRepos
+		}
+		if !c.NoBrowser {
+			s.Score += wBrowser // (D18: a preference, not a rule)
 		}
 		out[i] = s
 	}
@@ -221,6 +230,7 @@ func placementReason(ranked []placeScore) string {
 	add(wSlots*(best.Slots-next.Slots), fmt.Sprintf("%d of %d chats", best.c.Running+best.c.Pending, best.c.Capacity))
 	add(wImage*float64(boolInt(best.c.Image)-boolInt(next.c.Image)), "its image is already there")
 	add(wRepos*float64(boolInt(best.c.Repos)-boolInt(next.c.Repos)), "its repositories are there")
+	add(wBrowser*float64(boolInt(next.c.NoBrowser)-boolInt(best.c.NoBrowser)), "it can run the project's browser")
 	if best.c.Price == 0 {
 		add(wPrice*(best.Price-next.Price), "costs nothing extra")
 	} else {
@@ -459,8 +469,11 @@ func (e *Engine) placeNew(t *store.Thread, p *store.Project, ms []store.Machine)
 	}
 	key := e.imageKey(p)
 	warm := make([]string, len(ms))
+	noBrowser := make([]bool, len(ms))
+	wantBrowser := browserOn(p) && !leanChat(t) && !isConsult(t)
 	for i, m := range ms {
 		warm[i] = e.st.Setting("warm:" + m.ID + ":" + p.ID)
+		noBrowser[i] = wantBrowser && e.browserKnownNone(m.ID)
 	}
 	e.place.mu.Lock()
 	now := time.Now()
@@ -485,6 +498,7 @@ func (e *Engine) placeNew(t *store.Thread, p *store.Project, ms []store.Machine)
 		}
 		c.Image = warm[i] == key
 		c.Repos = warm[i] != "" || m.ID == store.LocalMachine // (the control plane holds them)
+		c.NoBrowser = noBrowser[i]
 		cs = append(cs, c)
 	}
 	ranked := scoreCandidates(cs)

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"io"
 	"log"
 	"net"
@@ -28,7 +29,7 @@ import (
 // chat is a chat running here: its sockets and what's needed to serve them again.
 type chat struct {
 	saved    savedChat
-	mu       sync.Mutex // guards saved.Policy
+	mu       sync.Mutex // guards saved.Policy and saved.Browser
 	servers  []*http.Server
 	starting bool         // its container is being started (guarded by Agent.mu)
 	egress   http.Handler // its egress proxy (its Docker's VM goes out through it too: resources.go)
@@ -44,6 +45,8 @@ type savedChat struct {
 	Policy    core.NetPolicy `json:"policy"`
 	Docker    bool           `json:"docker,omitempty"`  // Docker for agents (resources.go)
 	Android   bool           `json:"android,omitempty"` // Android devices (devices.go)
+	// Browser: its browser's options (browser.go; nil: none). Guarded by chatRT.mu once served.
+	Browser *core.BrowserOpts `json:"browser,omitempty"`
 }
 
 // skillsDir is this machine's copy of a project's skills, mounted at /sb/skills in its chats.
@@ -152,11 +155,22 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 	if spec.Android && a.devs != nil {
 		paths.Android = a.devs.PubDir()
 	}
+	var browser *core.BrowserOpts
+	if spec.Browser != nil && a.webs != nil && spec.Browser.Check() == nil {
+		if dir, err := a.webs.ShareDir(spec.ThreadID, chatweb.Owner(owner)); err != nil {
+			log.Printf("chat %s: the browser's files: %v", spec.ThreadID, err) // (the browser runs; its downloads stay in it)
+		} else {
+			paths.Browser = dir
+		}
+		o := *spec.Browser
+		browser = &o
+		a.heardBrowserLimit(o.Limit)
+	}
 	if err := core.WriteChatFiles(spec, paths); err != nil {
 		return nil, err
 	}
 	defer os.Remove(paths.EnvFile)
-	saved := savedChat{ThreadID: spec.ThreadID, ProjectID: spec.ProjectID, Branch: spec.Branch, Repos: spec.Repos, Policy: spec.Policy, Docker: docker, Android: spec.Android && a.devs != nil}
+	saved := savedChat{ThreadID: spec.ThreadID, ProjectID: spec.ProjectID, Branch: spec.Branch, Repos: spec.Repos, Policy: spec.Policy, Docker: docker, Android: spec.Android && a.devs != nil, Browser: browser}
 	if err := a.serve(saved, true); err != nil {
 		return nil, err
 	}
@@ -225,6 +239,13 @@ func (a *Agent) stopChat(threadID string, restart bool) {
 	} else if a.devs != nil { // its Android device too
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		a.devs.Detach(ctx, threadID, chatdev.ByChat)
+		cancel()
+	}
+	if a.webs != nil && restart {
+		a.webs.Release(threadID)
+	} else if a.webs != nil { // and its browser
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		a.webs.Detach(ctx, threadID, chatweb.ByChat)
 		cancel()
 	}
 	_ = os.RemoveAll(p.Sock)
@@ -386,6 +407,11 @@ func (a *Agent) serve(s savedChat, starting bool) error {
 	if s.Android && a.devs != nil { // its Android device's adb socket (devices.go)
 		if err := a.devs.Attach(s.ThreadID, s.ProjectID, dir, chatdev.Owner(owner)); err != nil {
 			log.Printf("chat %s: adb.sock: %v", s.ThreadID, err)
+		}
+	}
+	if s.Browser != nil && a.webs != nil { // its browser's debugging socket (browser.go)
+		if err := a.webs.Attach(s.ThreadID, s.ProjectID, dir, chatweb.Owner(owner)); err != nil {
+			log.Printf("chat %s: cdp.sock: %v", s.ThreadID, err)
 		}
 	}
 	return nil

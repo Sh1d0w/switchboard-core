@@ -102,29 +102,39 @@ func (a *API) resourceRoutes(h func(pattern string, fn func(w http.ResponseWrite
 	// is required: a web page can't send it without a preflight the server never grants, so
 	// no page can read the stream.
 	h("GET /api/v1/threads/{id}/resources/android/screen", func(w http.ResponseWriter, r *http.Request) error {
-		if r.Header.Get("Switchboard-Client-Api") == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the live screen is for Switchboard's apps (Switchboard-Client-Api header)"})
+		return a.watchScreen(w, r, core.KindAndroid)
+	})
+	// The live view of a chat's browser (its page, with the action log: core/browserscreen.go)
+	h("GET /api/v1/threads/{id}/resources/browser/screen", func(w http.ResponseWriter, r *http.Request) error {
+		return a.watchScreen(w, r, core.KindBrowser)
+	})
+	// The user's start of a chat's browser: it ends the hold of their own Stop (core/browser.go)
+	h("POST /api/v1/threads/{id}/resources/browser/start", func(w http.ResponseWriter, r *http.Request) error {
+		return ok(w, a.e.StartBrowser(r.Context(), r.PathValue("id")))
+	})
+	// Reserved for take control (browser-sidecar plan §13): 501 until capability.browser.control
+	for _, route := range []string{"control", "input"} {
+		h("POST /api/v1/threads/{id}/resources/browser/"+route, func(w http.ResponseWriter, r *http.Request) error {
+			if r.Header.Get("Switchboard-Client-Api") == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "taking control is for Switchboard's apps (Switchboard-Client-Api header)"})
+				return nil
+			}
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "taking control of the browser isn't offered yet"})
 			return nil
-		}
-		rc := http.NewResponseController(w)
-		begun := false
-		err := a.e.WatchScreen(r.Context(), r.PathValue("id"), screenFlusher{w: w, rc: rc}, func() {
-			begun = true
-			core.ScreenHeaders(w.Header())
-			w.WriteHeader(http.StatusOK)
-			_ = rc.Flush()
 		})
-		switch {
-		case begun || err == nil: // (once the stream has begun, it just ends)
-			return nil
-		case errors.Is(err, core.ErrScreenTooMany):
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
-			return nil
-		case errors.Is(err, core.ErrScreenUnavailable):
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
-			return nil
+	}
+	h("PUT /api/v1/machines/{id}/resources/browser-limit", func(w http.ResponseWriter, r *http.Request) error {
+		var req struct {
+			Limit int `json:"limit"`
 		}
-		return err
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		if err := a.e.SetBrowserLimit(r.PathValue("id"), req.Limit); err != nil {
+			return err
+		}
+		writeJSON(w, 200, map[string]int{"limit": req.Limit})
+		return nil
 	})
 	h("PUT /api/v1/machines/{id}/resources/android-limit", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
@@ -185,6 +195,10 @@ func (a *API) resourceRoutes(h func(pattern string, fn func(w http.ResponseWrite
 			DockerKeep          *bool `json:"docker_keep"`
 			AndroidKeep         []int `json:"android_keep"`
 			AndroidIdleQuietMin *int  `json:"android_idle_quiet_min"`
+			BrowserOn           *bool `json:"browser_on"`
+			BrowserMemoryGB     *int  `json:"browser_memory_gb"`
+			BrowserDiskGB       *int  `json:"browser_disk_gb"`
+			BrowserIdleQuietMin *int  `json:"browser_idle_quiet_min"`
 		}
 		if err := decode(r, &req); err != nil {
 			return err
@@ -199,12 +213,53 @@ func (a *API) resourceRoutes(h func(pattern string, fn func(w http.ResponseWrite
 		if req.AndroidIdleQuietMin != nil {
 			s.AndroidIdleQuietMin = *req.AndroidIdleQuietMin
 		}
+		if req.BrowserOn != nil {
+			s.BrowserOn = *req.BrowserOn
+		}
+		if req.BrowserMemoryGB != nil {
+			s.BrowserMemoryGB = *req.BrowserMemoryGB
+		}
+		if req.BrowserDiskGB != nil {
+			s.BrowserDiskGB = *req.BrowserDiskGB
+		}
+		if req.BrowserIdleQuietMin != nil {
+			s.BrowserIdleQuietMin = *req.BrowserIdleQuietMin
+		}
 		if err := a.e.SetResourceSettings(s); err != nil {
 			return err
 		}
 		writeJSON(w, 200, s)
 		return nil
 	})
+}
+
+// watchScreen serves the live screen of a chat's resource of a kind (its Android device, its
+// browser). The client header is required: a web page can't send it without a preflight the
+// server never grants, so no page can read the stream.
+func (a *API) watchScreen(w http.ResponseWriter, r *http.Request, kind string) error {
+	if r.Header.Get("Switchboard-Client-Api") == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the live screen is for Switchboard's apps (Switchboard-Client-Api header)"})
+		return nil
+	}
+	rc := http.NewResponseController(w)
+	begun := false
+	err := a.e.WatchScreenKind(r.Context(), r.PathValue("id"), kind, screenFlusher{w: w, rc: rc}, func() {
+		begun = true
+		core.ScreenHeaders(w.Header())
+		w.WriteHeader(http.StatusOK)
+		_ = rc.Flush()
+	})
+	switch {
+	case begun || err == nil: // (once the stream has begun, it just ends)
+		return nil
+	case errors.Is(err, core.ErrScreenTooMany):
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
+		return nil
+	case errors.Is(err, core.ErrScreenUnavailable):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return nil
+	}
+	return err
 }
 
 // screenFlusher writes the live screen's records, flushing each through the response's

@@ -46,7 +46,7 @@ func TestViewWithChrome(t *testing.T) {
 	}
 	defer os.RemoveAll(profile) // (after Chrome is gone: deferred first)
 	var args []string
-	for _, a := range chromeArgs("159.0.8154.59", 1280, 800) {
+	for _, a := range chromeArgs("159.0.8154.59", 1280, 800, false) {
 		switch {
 		case strings.HasPrefix(a, "--user-data-dir"), strings.HasPrefix(a, "--disk-cache-dir"), strings.HasPrefix(a, "--remote-debugging-port"),
 			strings.HasPrefix(a, "--proxy-"), strings.HasPrefix(a, "--breakpad-dump-location"), a == "about:blank":

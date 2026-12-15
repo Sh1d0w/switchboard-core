@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"log"
 	"net"
 	"net/http"
@@ -306,6 +308,16 @@ func (e *Engine) runtimeOn(threadID, machine string) (*threadRT, error) {
 			}
 		}
 	}
+	// agents' browser (browser.go). By the project's switch as it is now, as the two above: a
+	// chat whose browser was switched off and on again gets its socket back with this start
+	// (browserChats still says "off" until chatSpec, which runs after this)
+	if t, err := e.st.Thread(threadID); err == nil && e.webs != nil && !leanChat(t) && !isConsult(t) {
+		if p, err := e.st.Project(t.ProjectID); err == nil && browserOn(p) {
+			if err := e.webs.Attach(threadID, p.ID, dir, chatweb.Owner(owner)); err != nil {
+				log.Printf("chat %s: cdp.sock: %v", threadID, err)
+			}
+		}
+	}
 	e.rts[threadID] = rt
 	e.goBG(e.machinesChanged) // its machine's load
 	return rt, nil
@@ -522,6 +534,9 @@ func (e *Engine) startChat(threadID string, warm bool) {
 				if e.devs != nil { // (and its Android device's)
 					_ = e.devs.Forget(ctx, t.ID)
 				}
+				if e.webs != nil { // (and its browser's profile)
+					_ = e.webs.Forget(ctx, t.ID)
+				}
 				td := e.threadDir(t.ID)
 				_ = RemoveTree(filepath.Join(td, "work"), e.images.BaseTag())
 				_ = RemoveTree(filepath.Join(td, "home"), e.images.BaseTag())
@@ -629,6 +644,10 @@ type ChatSpec struct {
 	// Android: its agents may start an Android device (internal/chatdev): the machine serves
 	// adb.sock and mounts adb at /sb/android
 	Android bool `json:"android,omitempty"`
+	// Browser: its agents have a browser (internal/chatweb), with these options: the machine
+	// serves cdp.sock, mounts the browser's files at /sb/browser and starts it on the agent's
+	// first debugging request (nil: the project's browser is off)
+	Browser *BrowserOpts `json:"browser,omitempty"`
 	// Lean: a project's orchestrator: no repositories, no checkout (leanChat)
 	Lean bool `json:"lean,omitempty"`
 	// Only: the chat sees just Repos (an automation's choice), and only their upstream copies
@@ -656,6 +675,9 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 	e.dockerChats.Store(t.ID, docker)                      // (before its config: the preamble says so)
 	android := androidOn(p) && !leanChat(t) && !isConsult(t)
 	e.androidChats.Store(t.ID, android)
+	// (on a machine that can't run one too: its tools and prompt line say why, plan §9.2)
+	browser := browserOn(p) && !leanChat(t) && !isConsult(t)
+	e.browserChats.Store(t.ID, browser)
 	files, err := e.agentFiles(p, t)
 	if err != nil {
 		return nil, err
@@ -669,7 +691,17 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 	}
 	spec.Docker = docker
 	spec.Android = android
+	if browser {
+		o, err := e.browserOpts(p, cmp.Or(t.MachineID, store.LocalMachine), "")
+		if err != nil {
+			return nil, err
+		}
+		spec.Browser = &o
+	}
 	secs, _ := e.st.Secrets(p.ID)
+	// Every chat's: a browser library never downloads one (the agent's browser is the one at
+	// 127.0.0.1:9222; a downloaded Chrome wouldn't run in the container anyway)
+	spec.Env = append(spec.Env, browserSkipEnv...)
 	if !lean { // (first: the project's own variables override them)
 		spec.Env = append(spec.Env, cacheEnv()...)
 	}
@@ -748,6 +780,7 @@ type ChatPaths struct {
 	Owner                                                                    Owner  // who the chat runs as (projectOwner: chatuser.go; unset: this process's user)
 	Docker                                                                   string // the Docker command's folder (chatvm's pub, mounted at /sb/docker; "": Docker is off)
 	Android                                                                  string // adb's folder (chatdev's pub, mounted at /sb/android; "": Android devices are off)
+	Browser                                                                  string // the browser's files (chatweb's share, mounted at /sb/browser; "": no browser)
 }
 
 // owner is who the chat runs as: Owner, or this process's user when it isn't set (a zero
@@ -819,6 +852,9 @@ func containerArgs(spec *ChatSpec, paths ChatPaths, host, image string, uid, gid
 	}
 	if paths.Android != "" { // Android devices: adb (the runner relays 127.0.0.1:5555 to /sb/sock/adb.sock: internal/chatdev)
 		args = append(args, "-v", paths.Android+":/sb/android:ro")
+	}
+	if paths.Browser != "" { // agents' browser: its downloads and uploads (the runner relays 127.0.0.1:9222 to /sb/sock/cdp.sock: internal/chatweb)
+		args = append(args, "-v", paths.Browser+":/sb/browser")
 	}
 	if paths.Skills != "" { // (the folder, not each skill: a skill added later shows up in running chats)
 		if err := os.MkdirAll(paths.Skills, 0o755); err == nil {
@@ -1194,6 +1230,12 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 	if e.devs != nil && spec.Android {
 		paths.Android = e.devs.PubDir()
 	}
+	if e.webs != nil && spec.Browser != nil {
+		if paths.Browser, err = e.webs.ShareDir(t.ID, chatweb.Owner(paths.owner())); err != nil {
+			log.Printf("chat %s: the browser's files: %v", t.ID, err) // (the browser runs; its downloads stay in it)
+			paths.Browser = ""
+		}
+	}
 	if paths.Identity, err = HostIdentity(e.cfg.DataDir); err != nil {
 		return err
 	}
@@ -1297,6 +1339,11 @@ func (e *Engine) StopContainer(threadID string) {
 		if e.devs != nil { // its Android device too (devices.go)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			e.devs.Detach(ctx, threadID, chatdev.ByChat)
+			cancel()
+		}
+		if e.webs != nil { // and its browser (browser.go)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			e.webs.Detach(ctx, threadID, chatweb.ByChat)
 			cancel()
 		}
 	}
@@ -1800,8 +1847,9 @@ func (e *Engine) stop(threadID string, tree bool, by string) error {
 	} else {
 		e.setStatus(t, "stopped")
 	}
-	e.dropTimers(t.ID)         // (after "stopped": a set_timer still in flight is refused. A stop by the user takes what the chat waited for; an idle pause keeps them)
-	e.stopDeviceWithChat(t.ID) // (its Android device stops at once, its disk kept: devicequiet.go)
+	e.dropTimers(t.ID)          // (after "stopped": a set_timer still in flight is refused. A stop by the user takes what the chat waited for; an idle pause keeps them)
+	e.stopDeviceWithChat(t.ID)  // (its Android device stops at once, its disk kept: devicequiet.go)
+	e.stopBrowserWithChat(t.ID) // (its browser too, its profile kept: browser.go)
 	if tree {
 		kids, _ := e.st.Children(t.ID)
 		for _, k := range kids {

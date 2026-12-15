@@ -131,8 +131,12 @@ func TestStartStopFree(t *testing.T) {
 	if err := m.Free("c1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(m.chatDir("c1")); !os.IsNotExist(err) {
-		t.Errorf("its folder stayed: %v", err)
+	// (its shared folder stays, emptied: the chat's container has it bound at /sb/browser)
+	if ents, err := os.ReadDir(m.chatDir("c1")); err != nil || len(ents) != 1 || ents[0].Name() != "share" {
+		t.Errorf("its folder after Free: %v %v", ents, err)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(m.chatDir("c1"), "share")); len(ents) != 0 {
+		t.Errorf("its shared folder wasn't emptied: %v", ents)
 	}
 	if _, err := os.Stat(m.specPath(m.UnitName("c1"))); !os.IsNotExist(err) {
 		t.Error("its spec stayed")
@@ -146,10 +150,11 @@ func TestStartFailsWithTheLaunchersReason(t *testing.T) {
 	m, f, _ := newTestManager(t, debian13)
 	f.FailStart = "Chrome's sandbox isn't active here (PID namespaces: No): the browser wasn't started"
 	_, err := m.Start(context.Background(), "c1", "", StartOpts{})
-	if err == nil || err.Error() != f.FailStart {
+	const said = "Chrome's sandbox isn't active here" // (the launcher's phrase: the unit's tail isn't passed on)
+	if err == nil || err.Error() != said {
 		t.Fatalf("%v", err)
 	}
-	if s, _ := m.Get("c1"); s.State != Failed || s.By != ByError || s.Reason != f.FailStart {
+	if s, _ := m.Get("c1"); s.State != Failed || s.By != ByError || s.Reason != said {
 		t.Errorf("%+v", s)
 	}
 	if ok, _ := f.Active(context.Background(), m.UnitName("c1")); ok {
@@ -201,9 +206,9 @@ func TestTickLeavesANewerRunAlone(t *testing.T) {
 		t.Fatal("the newer run's unit was stopped")
 	}
 	// (and its own end is still seen)
-	f.Crash(m.UnitName("c1"), "gone")
+	f.Crash(m.UnitName("c1"), "Chrome stopped by itself: its log")
 	m.TickForTests()
-	if s, _ := m.Get("c1"); s.State != Failed || s.Reason != "gone" {
+	if s, _ := m.Get("c1"); s.State != Failed || s.Reason != "Chrome stopped by itself" {
 		t.Fatalf("%+v", s)
 	}
 }

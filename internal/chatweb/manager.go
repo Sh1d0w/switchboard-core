@@ -106,8 +106,11 @@ type Status struct {
 	Width, Height       int
 	StartMs             int64
 	Version             string // Chrome's
-	IdleAfter           time.Duration
-	IdleAt              time.Time
+	// Held: the user stopped it (no debugging request starts it again: lazy.go); WebGL: its
+	// last start's switch
+	Held, WebGL bool
+	IdleAfter   time.Duration
+	IdleAt      time.Time
 }
 
 // Progress is a preparation's step (the root's build, Chrome's download).
@@ -143,6 +146,9 @@ type browser struct {
 	loop   net.Listener
 	// held: the user stopped it; no request starts it again until the agent does (lazy.go)
 	held bool
+	// its last start's caps and WebGL switch (StartOpts)
+	memCap, diskCap int64
+	webgl           bool
 	// refusals: its pages' refused hosts, coalesced (refusals.go)
 	refusals *refusals
 }
@@ -155,9 +161,13 @@ type Manager struct {
 	cfg     Config
 	units   Units
 	unitPre string
+	// plan: how browsers run here; planErr why they can't ("": they can), planFix what fixes
+	// that. Read through planNow: Recheck may change them (pmu).
+	pmu     sync.RWMutex
 	plan    plan
-	planErr string // why browsers can't run here ("": they can)
+	planErr string
 	planFix string
+	ownUnit *unitsBox // the units planFor chose (nil: Config's own, kept)
 	system  bool
 	mu      sync.Mutex
 	saveMu  sync.Mutex // state files: read and written in one step (save)
@@ -181,8 +191,11 @@ func New(cfg Config) (*Manager, error) {
 	}
 	system := os.Geteuid() == 0
 	p, why, fix := planFor(cfg.Facts())
+	var box *unitsBox
 	if cfg.Units == nil {
-		cfg.Units = webUnits(p)
+		box = &unitsBox{}
+		box.set(webUnits(p))
+		cfg.Units = box
 	}
 	for _, d := range []string{cfg.Dir, filepath.Join(cfg.Dir, "chats"), filepath.Join(cfg.Dir, "state"),
 		filepath.Join(cfg.Dir, "shared", "specs"), filepath.Join(cfg.Dir, "shared", "images"), filepath.Join(cfg.Dir, "shared", "downloads")} {
@@ -198,7 +211,49 @@ func New(cfg Config) (*Manager, error) {
 		_ = os.Chmod(filepath.Join(cfg.Dir, d), 0o755)
 	}
 	return &Manager{cfg: cfg, units: cfg.Units, unitPre: sidecar.UnitPrefix(unitPrefix, cfg.Dir), plan: p, planErr: why, planFix: fix,
-		system: system, webs: map[string]*browser{}}, nil
+		ownUnit: box, system: system, webs: map[string]*browser{}}, nil
+}
+
+// planNow is how browsers run here now, or why they can't (and the fix).
+func (m *Manager) planNow() (plan, string, string) {
+	m.pmu.RLock()
+	defer m.pmu.RUnlock()
+	return m.plan, m.planErr, m.planFix
+}
+
+// Recheck reads the machine's facts again (after Set up loaded the AppArmor profile, an
+// administrator turned user namespaces on): a machine that couldn't run browsers may now.
+// One that could keeps its plan: browsers may be running under it.
+func (m *Manager) Recheck() Capability {
+	m.pmu.Lock()
+	if m.planErr != "" {
+		p, why, fix := planFor(m.cfg.Facts())
+		m.plan, m.planErr, m.planFix = p, why, fix
+		if why == "" && m.ownUnit != nil {
+			m.ownUnit.set(webUnits(p))
+		}
+	}
+	m.pmu.Unlock()
+	return m.Capability()
+}
+
+// unitsBox is the units planFor chose, swapped by Recheck.
+type unitsBox struct{ v atomic.Value }
+
+type unitsVal struct{ u Units }
+
+func (b *unitsBox) set(u Units) { b.v.Store(unitsVal{u}) }
+func (b *unitsBox) get() Units  { return b.v.Load().(unitsVal).u }
+func (b *unitsBox) Start(ctx context.Context, name string, s UnitSpec) error {
+	return b.get().Start(ctx, name, s)
+}
+func (b *unitsBox) Stop(ctx context.Context, name string) error { return b.get().Stop(ctx, name) }
+func (b *unitsBox) Active(ctx context.Context, name string) (bool, error) {
+	return b.get().Active(ctx, name)
+}
+func (b *unitsBox) List(ctx context.Context) ([]string, error) { return b.get().List(ctx) }
+func (b *unitsBox) Cgroup(ctx context.Context, name string) string {
+	return b.get().Cgroup(ctx, name)
 }
 
 // IdleAfter is the idle rule's time.
@@ -247,7 +302,9 @@ type savedWeb struct {
 	Thread, Project string
 	Width, Height   int
 	Started         time.Time
-	Held            bool `json:",omitempty"` // the user stopped it (lazy.go)
+	Held            bool  `json:",omitempty"` // the user stopped it (lazy.go)
+	MemCap, DiskCap int64 `json:",omitempty"`
+	WebGL           bool  `json:",omitempty"`
 }
 
 // save writes a browser's state file. The state is read and written in one step (saveMu):
@@ -257,7 +314,8 @@ func (m *Manager) save(d *browser) error {
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
 	m.mu.Lock()
-	s := savedWeb{Thread: d.thread, Project: d.project, Width: d.width, Height: d.height, Started: d.started, Held: d.held}
+	s := savedWeb{Thread: d.thread, Project: d.project, Width: d.width, Height: d.height, Started: d.started, Held: d.held,
+		MemCap: d.memCap, DiskCap: d.diskCap, WebGL: d.webgl}
 	m.mu.Unlock()
 	b, _ := json.Marshal(s)
 	return writeFileAtomic(m.statePath(d.thread), b, 0o600)
@@ -300,6 +358,7 @@ func (m *Manager) adopt(ctx context.Context) {
 		d := m.webLocked(t)
 		d.project, d.width, d.height, d.started, d.used = s.Project, s.Width, s.Height, s.Started, time.Now()
 		d.state, d.cgroup, d.held = Running, cg, s.Held
+		d.memCap, d.diskCap, d.webgl = s.MemCap, s.DiskCap, s.WebGL
 		m.mu.Unlock()
 		if err := m.serveNet(d); err != nil {
 			log.Printf("browsers: %s: its network: %v", t, err)
@@ -320,6 +379,7 @@ func (m *Manager) adopt(ctx context.Context) {
 		if _, there := m.webs[t]; !there {
 			d := m.webLocked(t)
 			d.project, d.width, d.height, d.held = s.Project, s.Width, s.Height, s.Held
+			d.memCap, d.diskCap, d.webgl = s.MemCap, s.DiskCap, s.WebGL
 			d.state, d.by = Stopped, ByMachine
 			if fi, err := os.Stat(m.statePath(t)); err == nil {
 				d.ended = fi.ModTime()
@@ -376,6 +436,31 @@ func (m *Manager) launcherStatus(ctx context.Context, t string) (launchState, er
 	return st, nil
 }
 
+// UsedAfter asks a running browser's launcher when the agent last used it (the manager's
+// own record moves at its tick only) and says whether that was after t: an idle stop
+// decided on an older record holds off (core's idle rule). A browser that doesn't run, or
+// doesn't answer, wasn't.
+func (m *Manager) UsedAfter(ctx context.Context, thread string, t time.Time) bool {
+	m.mu.Lock()
+	b := m.webs[thread]
+	running := b != nil && b.state == Running
+	m.mu.Unlock()
+	if !running {
+		return false
+	}
+	st, err := m.launcherStatus(ctx, thread)
+	if err != nil || st.State != "running" {
+		return false
+	}
+	m.mu.Lock()
+	used := b.used
+	if u := time.UnixMilli(st.LastUse); st.LastUse > 0 && u.After(used) && !u.After(time.Now()) {
+		b.used, used = u, u
+	}
+	m.mu.Unlock()
+	return used.After(t)
+}
+
 // lastState is what the launcher wrote last (why it stopped).
 func (m *Manager) lastState(t string) launchState {
 	var st launchState
@@ -406,8 +491,8 @@ func (m *Manager) tick(ctx context.Context) {
 	}
 	m.mu.Unlock()
 	for _, d := range run {
-		if n := m.diskOwn(d.thread); n > m.cfg.DiskCap {
-			_ = m.stopFailed(ctx, d.thread, ByDisk, m.diskFull(n))
+		if n, c := m.diskOwn(d.thread), m.diskCapOf(d); n > c {
+			_ = m.stopFailed(ctx, d.thread, ByDisk, diskFull(n, c))
 			continue
 		}
 		st, err := m.launcherStatus(ctx, d.thread)
@@ -429,12 +514,19 @@ func (m *Manager) tick(ctx context.Context) {
 	}
 }
 
-// diskFull is the reason a browser over the disk cap fails with (n: what it holds).
-func (m *Manager) diskFull(n int64) string {
+// diskFull is the reason a browser over its disk cap c fails with (n: what it holds).
+func diskFull(n, c int64) string {
 	if n >= sidecar.SizeTooDeep {
 		return "the browser's folders are nested too deep to measure: free its files or start it fresh"
 	}
-	return fmt.Sprintf("the browser's files (%s) passed its %s: free them or start it fresh", gb(n), gb(m.cfg.DiskCap))
+	return fmt.Sprintf("the browser's files (%s) passed its %s: free them or start it fresh", gb(n), gb(c))
+}
+
+// diskCapOf is a browser's disk cap: its start's, else the manager's.
+func (m *Manager) diskCapOf(d *browser) int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return cmp.Or(d.diskCap, m.cfg.DiskCap)
 }
 
 func gb(n int64) string { return fmt.Sprintf("%.1f GB", float64(n)/(1<<30)) }
@@ -462,12 +554,11 @@ func (m *Manager) ended(ctx context.Context, d *browser, gen int) {
 	}
 	d.ended, d.cgroup = time.Now(), ""
 	// (the last word is a file in the unit's own folder: only a known `by`, the reason clipped)
-	ls.Reason = clip(ls.Reason, 400)
 	switch {
 	case ls.State == "stopped" && knownBy(ls.By):
-		d.state, d.by, d.reason = Stopped, ls.By, cmp.Or(ls.Reason, stopReason(ls.By, m.cfg.IdleAfter))
+		d.state, d.by, d.reason = Stopped, ls.By, unitWords(ls.Reason, stopReason(ls.By, m.cfg.IdleAfter))
 	case ls.State == "failed":
-		d.state, d.by, d.reason = Failed, ByError, cmp.Or(ls.Reason, "the browser stopped by itself")
+		d.state, d.by, d.reason = Failed, ByError, unitWords(ls.Reason, "the browser stopped by itself")
 	default:
 		d.state, d.by, d.reason = Failed, ByError, "the browser stopped by itself"
 	}
@@ -513,11 +604,12 @@ func stopReason(by string, idle time.Duration) string {
 
 func (m *Manager) statusOf(d *browser) Status {
 	s := Status{Thread: d.thread, Project: d.project, State: d.state, Reason: d.reason, By: d.by, Progress: d.progress,
-		Width: d.width, Height: d.height, StartMs: d.startMs, Version: d.version, IdleAfter: m.cfg.IdleAfter}
+		Width: d.width, Height: d.height, StartMs: d.startMs, Version: d.version, IdleAfter: m.cfg.IdleAfter,
+		Held: d.held, WebGL: d.webgl}
 	if d.state == Running || d.state == Stopping {
 		s.StartedAt, s.LastUsed = d.started, d.used
 		s.IdleAt = d.used.Add(m.cfg.IdleAfter)
-		s.MemLimit = unitMem
+		s.MemLimit = cmp.Or(d.memCap, unitMem)
 		if d.cgroup != "" {
 			s.MemUsed = sidecar.CgroupMemory(d.cgroup)
 		}
@@ -531,13 +623,20 @@ func (m *Manager) statusOf(d *browser) Status {
 // List is every browser this manager knows, by chat.
 func (m *Manager) List() []Status {
 	m.mu.Lock()
-	var out []Status
+	var all []Status
 	for _, d := range m.webs {
-		out = append(out, m.statusOf(d))
+		all = append(all, m.statusOf(d))
 	}
 	m.mu.Unlock()
-	for i := range out {
-		out[i].DiskOwn = m.diskOwn(out[i].Thread)
+	out := all[:0]
+	for _, s := range all {
+		if s.State == Stopped {
+			if _, err := os.Lstat(filepath.Join(m.chatDir(s.Thread), "profile")); err != nil {
+				continue // (an attached chat's that never started, or was freed: nothing to list)
+			}
+		}
+		s.DiskOwn = m.diskOwn(s.Thread)
+		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Thread < out[j].Thread })
 	return out
@@ -742,8 +841,30 @@ func (m *Manager) Release(thread string) {
 // Detach stops serving a chat's socket and stops its browser (the chat stopped; its files
 // are kept).
 func (m *Manager) Detach(ctx context.Context, thread, by string) {
+	m.DetachWhy(ctx, thread, by, "")
+}
+
+// DetachWhy is Detach with the stop's reason told (SwitchedOffReason: the project's browser
+// was turned off).
+func (m *Manager) DetachWhy(ctx context.Context, thread, by, why string) {
 	m.Release(thread)
-	_ = m.Stop(ctx, thread, by)
+	_ = m.StopWhy(ctx, thread, by, why)
+}
+
+// SwitchedOffReason is why a browser stopped when its project's browser switch was turned off
+// (by: user, as the switch is the user's; the reason tells it from the user's own Stop).
+const SwitchedOffReason = "the browser was turned off for this project"
+
+// WhySwitchedOff is SwitchedOffReason's name in a machine's "resource" command (`why`): a
+// machine takes the reason's name, never its words, from the control plane.
+const WhySwitchedOff = "switch_off"
+
+// StopReasonOf is the reason a named why stands for ("": none, the one `by` gives).
+func StopReasonOf(why string) string {
+	if why == WhySwitchedOff {
+		return SwitchedOffReason
+	}
+	return ""
 }
 
 // ---------- its network ----------
@@ -849,8 +970,10 @@ func (m *Manager) stop(ctx context.Context, thread, by, why, end string) error {
 	d := m.webs[thread]
 	// The user's Stop holds whatever it finds: a browser that runs, one that starts (an
 	// hour's preparation included), one already stopped. No request starts it again until
-	// the agent does (lazy.go); the hold outlives a restart of this machine's agent.
-	if d != nil && by == ByUser && !d.held {
+	// the agent does (lazy.go); the hold outlives a restart of this machine's agent. A stop
+	// with its own reason (the project's switch turned off) is the user's too, but holds
+	// nothing: the chat loses its socket instead, and gets it back when the switch is on.
+	if d != nil && by == ByUser && why == "" && !d.held {
 		d.held = true
 		// (saved where the browser has a state: a chat that never had one gets none from it)
 		if _, err := os.Stat(m.statePath(thread)); err == nil || d.boot != nil {
@@ -948,7 +1071,7 @@ func (m *Manager) Free(thread string) error {
 	}
 	done := m.freeingLocked(thread)
 	m.mu.Unlock()
-	err := m.remove(thread)
+	err := m.removeKeepShare(thread)
 	done()
 	if err != nil {
 		return err
@@ -984,6 +1107,40 @@ func (m *Manager) freeingLocked(thread string) func() {
 type freeMark struct {
 	n    int
 	gone chan struct{}
+}
+
+// removeKeepShare is remove for a chat that lives on (Free): its shared folder is emptied, not
+// removed, since its container has that folder bound at /sb/browser.
+func (m *Manager) removeKeepShare(thread string) error {
+	dir := m.chatDir(thread)
+	ents, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return m.remove(thread)
+	}
+	if err != nil {
+		return err
+	}
+	keep := false
+	for _, e := range ents {
+		if e.Name() == "share" && e.IsDir() && e.Type()&os.ModeSymlink == 0 {
+			keep = true
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	if !keep {
+		return m.remove(thread)
+	}
+	if err := emptyShare(dir); err != nil {
+		return err
+	}
+	_ = os.Remove(m.specPath(m.UnitName(thread)))
+	if err := os.Remove(m.statePath(thread)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) remove(thread string) error {

@@ -298,7 +298,8 @@ func TestDeviceCleanupPaths(t *testing.T) {
 	}
 }
 
-// The machine's limit: a third device refused, the holders named by their titles.
+// The machine's limit: a third device refused, the holders named by their titles when they
+// are chats of the agent's own project (another project's title isn't told).
 func TestDeviceLimit(t *testing.T) {
 	e := newTestEngine(t)
 	fakeDevs(t, e)
@@ -308,14 +309,20 @@ func TestDeviceLimit(t *testing.T) {
 	if err := e.SetAndroidLimit(store.LocalMachine, -1); err == nil {
 		t.Fatal("a negative limit")
 	}
-	for range 2 {
-		if _, err := devTool(t, e, devChat(t, e), "device_start", `{}`); err != nil {
+	first := devChat(t, e)
+	for _, th := range []*store.Thread{first, devChat(t, e)} {
+		if _, err := devTool(t, e, th, "device_start", `{}`); err != nil {
 			t.Fatal(err)
 		}
 	}
-	_, err := devTool(t, e, devChat(t, e), "device_start", `{}`)
-	if err == nil || !strings.Contains(err.Error(), "with a device, with a device") {
+	third := devChat(t, e)
+	_, err := devTool(t, e, third, "device_start", `{}`)
+	if err == nil || !strings.Contains(err.Error(), "a chat of another project, a chat of another project") || strings.Contains(err.Error(), "with a device") {
 		t.Fatalf("third: %v", err)
+	}
+	third.ProjectID = first.ProjectID // (as a chat of the first's project hears it)
+	if _, err := devTool(t, e, third, "device_start", `{}`); err == nil || strings.Count(err.Error(), "with a device") != 1 || strings.Count(err.Error(), "a chat of another project") != 1 {
+		t.Fatalf("third, of the first's project: %v", err)
 	}
 	if c := e.capabilityOf(store.LocalMachine); c.Android == nil || c.Android.Limit != 2 {
 		t.Fatalf("capability: %+v", c.Android)

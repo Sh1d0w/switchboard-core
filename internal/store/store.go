@@ -236,6 +236,11 @@ var migrations = []struct{ add, then string }{
 	// Docker for agents: how much the machine's registry cache keeps, in bytes (0: the
 	// default, 20 GiB)
 	{`ALTER TABLE machines ADD COLUMN docker_cache_max INTEGER NOT NULL DEFAULT 0`, ""},
+	// Agents' browser: "on" or "off" set for the project ("": the server's default,
+	// BrowserDefaultKey), the default shape and the software WebGL switch (internal/chatweb)
+	{`ALTER TABLE projects ADD COLUMN browser TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE projects ADD COLUMN browser_shape TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE projects ADD COLUMN browser_webgl INTEGER NOT NULL DEFAULT 0`, ""},
 	// the models the user @mentioned in a message to the coordinator (ids, JSON): taken with
 	// it, they are the chat's open mentions (mentions.go)
 	{`ALTER TABLE mailbox ADD COLUMN mentions TEXT NOT NULL DEFAULT ''`, ""},
@@ -936,14 +941,24 @@ type Project struct {
 	Docker string `json:"docker"`
 	// Android: "on" when its agents may start an Android device ("": off; internal/chatdev),
 	// AndroidAPI and AndroidProfile the device they get (0, "": the defaults)
-	Android        string   `json:"android"`
-	AndroidAPI     int      `json:"android_api"`
-	AndroidProfile string   `json:"android_profile"`
-	Allow          []string `json:"allow"` // restricted: domains, *.wildcards, or @presets
-	Image          string   `json:"image"`
-	ImageHash      string   `json:"image_hash"`
-	BuildStatus    string   `json:"build_status"`
-	BuildLog       string   `json:"build_log,omitempty"`
+	Android        string `json:"android"`
+	AndroidAPI     int    `json:"android_api"`
+	AndroidProfile string `json:"android_profile"`
+	// Browser: "on" or "off" when the project set its agents' browser, "" when it follows the
+	// server's default (BrowserDefaultKey: on unless turned off). In JSON: "on" or "off", with
+	// browser_default (MarshalJSON). BrowserShape its browsers' shape ("": desktop);
+	// BrowserWebGL software WebGL in them (internal/chatweb).
+	Browser      string `json:"browser"`
+	BrowserShape string `json:"browser_shape"`
+	BrowserWebGL bool   `json:"browser_webgl"`
+	// browserDefaultOff: the server's default was off when the store read the project (what
+	// browser reads as while it's "")
+	browserDefaultOff bool
+	Allow             []string `json:"allow"` // restricted: domains, *.wildcards, or @presets
+	Image             string   `json:"image"`
+	ImageHash         string   `json:"image_hash"`
+	BuildStatus       string   `json:"build_status"`
+	BuildLog          string   `json:"build_log,omitempty"`
 	// BuildMachine (its id) and BuildMachineName: the machine that built the image last; with
 	// BuildSeconds, how long that took (0: not known, or it was there already)
 	BuildMachine     string `json:"build_machine,omitempty"`
@@ -955,20 +970,45 @@ type Project struct {
 	Created     int64  `json:"created"`
 }
 
-const projectCols = `id,name,repos,bootstrap,start_hook,env,default_model,network,allow,image,image_hash,build_status,build_log,created,permission,machine_labels,fallback_model,advisor,default_effort,default_agent_model,build_machine,build_machine_name,build_seconds,build_reason,docker,android,android_api,android_profile`
+const projectCols = `id,name,repos,bootstrap,start_hook,env,default_model,network,allow,image,image_hash,build_status,build_log,created,permission,machine_labels,fallback_model,advisor,default_effort,default_agent_model,build_machine,build_machine_name,build_seconds,build_reason,docker,android,android_api,android_profile,browser,browser_shape,browser_webgl`
 
-// MarshalJSON writes the project with its effective Docker setting: "on" or "off", and
-// docker_default when it's the default (the apps show it without guessing).
+// BrowserDefaultKey is the server's default for its projects' browser ("0": off; anything
+// else, or none: on).
+const BrowserDefaultKey = "resources_browser_on"
+
+// BrowserOn: the project's agents get a browser (its own switch, else the server's default as
+// the store read it).
+func (p *Project) BrowserOn() bool {
+	if p.Browser == "" {
+		return !p.browserDefaultOff
+	}
+	return p.Browser == "on"
+}
+
+// SetBrowserDefault records the server's default for a project read elsewhere (on: true).
+func (p *Project) SetBrowserDefault(on bool) { p.browserDefaultOff = !on }
+
+// MarshalJSON writes the project with its effective Docker and browser settings: "on" or
+// "off", and docker_default and browser_default when it's the default (the apps show it
+// without guessing); browser_shape "" as desktop.
 func (p Project) MarshalJSON() ([]byte, error) {
 	type plain Project
 	def := p.Docker == ""
 	if def {
 		p.Docker = "on"
 	}
+	bdef := p.Browser == ""
+	if bdef {
+		p.Browser = map[bool]string{true: "on", false: "off"}[!p.browserDefaultOff]
+	}
+	if p.BrowserShape == "" {
+		p.BrowserShape = "desktop"
+	}
 	return json.Marshal(struct {
 		plain
-		DockerDefault bool `json:"docker_default"`
-	}{plain(p), def})
+		DockerDefault  bool `json:"docker_default"`
+		BrowserDefault bool `json:"browser_default"`
+	}{plain(p), def, bdef})
 }
 
 // UnmarshalJSON reads what MarshalJSON writes: "on" with docker_default is the default's
@@ -977,13 +1017,18 @@ func (p *Project) UnmarshalJSON(b []byte) error {
 	type plain Project
 	var x struct {
 		plain
-		DockerDefault bool `json:"docker_default"`
+		DockerDefault  bool `json:"docker_default"`
+		BrowserDefault bool `json:"browser_default"`
 	}
 	if err := json.Unmarshal(b, &x); err != nil {
 		return err
 	}
 	if x.Docker == "on" && x.DockerDefault {
 		x.Docker = ""
+	}
+	if x.BrowserDefault {
+		x.browserDefaultOff = x.Browser == "off"
+		x.Browser = ""
 	}
 	*p = Project(x.plain)
 	return nil
@@ -993,7 +1038,8 @@ func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
 	var p Project
 	var env, repos, allow, labels string
 	if err := sc.Scan(&p.ID, &p.Name, &repos, &p.Bootstrap, &p.StartHook, &env, &p.DefaultModel, &p.Network, &allow, &p.Image, &p.ImageHash, &p.BuildStatus, &p.BuildLog, &p.Created, &p.Permission, &labels, &p.FallbackModel, &p.Advisor, &p.DefaultEffort, &p.DefaultAgentModel,
-		&p.BuildMachine, &p.BuildMachineName, &p.BuildSeconds, &p.BuildReason, &p.Docker, &p.Android, &p.AndroidAPI, &p.AndroidProfile); err != nil {
+		&p.BuildMachine, &p.BuildMachineName, &p.BuildSeconds, &p.BuildReason, &p.Docker, &p.Android, &p.AndroidAPI, &p.AndroidProfile,
+		&p.Browser, &p.BrowserShape, &p.BrowserWebGL); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(labels), &p.MachineLabels)
@@ -1034,9 +1080,10 @@ func (s *Store) CreateProject(p *Project) error {
 	repos, _ := json.Marshal(nonNilRepos(p.Repos))
 	allow, _ := json.Marshal(nonNilStrings(p.Allow))
 	labels, _ := json.Marshal(nonNilStrings(p.MachineLabels))
-	_, err := s.db.Exec(`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.db.Exec(`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		p.ID, p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Created, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel,
-		p.BuildMachine, p.BuildMachineName, p.BuildSeconds, p.BuildReason, p.Docker, p.Android, p.AndroidAPI, p.AndroidProfile)
+		p.BuildMachine, p.BuildMachineName, p.BuildSeconds, p.BuildReason, p.Docker, p.Android, p.AndroidAPI, p.AndroidProfile, p.Browser, p.BrowserShape, p.BrowserWebGL)
+	p.browserDefaultOff = s.browserDefaultOffLocked()
 	return err
 }
 
@@ -1047,8 +1094,9 @@ func (s *Store) UpdateProject(p *Project) error {
 	repos, _ := json.Marshal(nonNilRepos(p.Repos))
 	allow, _ := json.Marshal(nonNilStrings(p.Allow))
 	labels, _ := json.Marshal(nonNilStrings(p.MachineLabels))
-	_, err := s.db.Exec(`UPDATE projects SET name=?,repos=?,bootstrap=?,start_hook=?,env=?,default_model=?,network=?,allow=?,image=?,image_hash=?,build_status=?,build_log=?,permission=?,machine_labels=?,fallback_model=?,advisor=?,default_effort=?,default_agent_model=?,docker=?,android=?,android_api=?,android_profile=? WHERE id=?`,
-		p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel, p.Docker, p.Android, p.AndroidAPI, p.AndroidProfile, p.ID)
+	_, err := s.db.Exec(`UPDATE projects SET name=?,repos=?,bootstrap=?,start_hook=?,env=?,default_model=?,network=?,allow=?,image=?,image_hash=?,build_status=?,build_log=?,permission=?,machine_labels=?,fallback_model=?,advisor=?,default_effort=?,default_agent_model=?,docker=?,android=?,android_api=?,android_profile=?,browser=?,browser_shape=?,browser_webgl=? WHERE id=?`,
+		p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel, p.Docker, p.Android, p.AndroidAPI, p.AndroidProfile,
+		p.Browser, p.BrowserShape, p.BrowserWebGL, p.ID)
 	return err
 }
 
@@ -1127,7 +1175,17 @@ func (s *Store) Project(id string) (*Project, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	if p != nil {
+		p.browserDefaultOff = s.Setting(BrowserDefaultKey) == "0"
+	}
 	return p, err
+}
+
+// browserDefaultOffLocked is the server's browser default (s.mu held: read without it).
+func (s *Store) browserDefaultOffLocked() bool {
+	var v string
+	_ = s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, BrowserDefaultKey).Scan(&v)
+	return v == "0"
 }
 
 func (s *Store) Projects() ([]Project, error) {
@@ -1136,13 +1194,14 @@ func (s *Store) Projects() ([]Project, error) {
 		return nil, err
 	}
 	defer rows.Close()
+	off := s.Setting(BrowserDefaultKey) == "0"
 	var out []Project
 	for rows.Next() {
 		p, err := scanProject(rows)
 		if err != nil {
 			return nil, err
 		}
-		p.BuildLog = ""
+		p.BuildLog, p.browserDefaultOff = "", off
 		out = append(out, *p)
 	}
 	return out, rows.Err()

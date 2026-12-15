@@ -38,6 +38,11 @@ type ProjectPatch struct {
 	Android        *string `json:"android"`
 	AndroidAPI     *int    `json:"android_api"`
 	AndroidProfile *string `json:"android_profile"`
+	// Agents' browser: "on" or "off", or "" (back to the server's default); its shape ("":
+	// desktop) and software WebGL (browser.go)
+	Browser      *string `json:"browser"`
+	BrowserShape *string `json:"browser_shape"`
+	BrowserWebGL *bool   `json:"browser_webgl"`
 }
 
 // apply checks the patch's fields and sets them on p.
@@ -123,6 +128,27 @@ func (req ProjectPatch) apply(p *store.Project, st *store.Store) error {
 			return fmt.Errorf("android_profile: phone, phone_hd or tablet, not %q", *req.AndroidProfile)
 		}
 		p.AndroidProfile = *req.AndroidProfile
+	}
+	if req.Browser != nil {
+		switch v := strings.TrimSpace(*req.Browser); v {
+		case "on", "off", "":
+			p.Browser = v
+		default:
+			return fmt.Errorf("browser: on, off or \"\" (the default), not %q", v)
+		}
+	}
+	if req.BrowserShape != nil {
+		v := strings.TrimSpace(*req.BrowserShape)
+		if _, ok := browserShape(v); !ok {
+			return fmt.Errorf("browser_shape: %s, not %q", shapeIDs(), v)
+		}
+		if v == BrowserShapes[0].ID {
+			v = "" // (the default, as it reads)
+		}
+		p.BrowserShape = v
+	}
+	if req.BrowserWebGL != nil {
+		p.BrowserWebGL = *req.BrowserWebGL
 	}
 	if req.Docker != nil {
 		switch v := strings.TrimSpace(*req.Docker); v {
@@ -218,6 +244,7 @@ type projectChange struct {
 	p                                                *store.Project
 	before                                           []store.Repo
 	permission, advisor, agentModel, docker, android string
+	browser                                          bool // (its browser was on: browserOn)
 }
 
 // checkProjectPatch checks all of a patch against the project as it is now, saving nothing:
@@ -228,7 +255,7 @@ func (e *Engine) checkProjectPatch(ctx context.Context, id string, req ProjectPa
 		return nil, err
 	}
 	c := &projectChange{p: p, before: p.Repos,
-		permission: p.Permission, advisor: p.Advisor, agentModel: p.DefaultAgentModel, docker: p.Docker, android: p.Android}
+		permission: p.Permission, advisor: p.Advisor, agentModel: p.DefaultAgentModel, docker: p.Docker, android: p.Android, browser: browserOn(p)}
 	if err := req.apply(p, e.st); err != nil {
 		return nil, err
 	}
@@ -271,6 +298,9 @@ func (e *Engine) PatchProject(ctx context.Context, id string, req ProjectPatch) 
 	}
 	if p.Android != c.android {
 		e.AndroidSwitched(p)
+	}
+	if browserOn(p) != c.browser {
+		e.BrowserSwitched(p)
 	}
 	// running chats switch modes, or learn of their advisor (its tool and instructions), after
 	// their current turn

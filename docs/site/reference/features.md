@@ -1722,9 +1722,39 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`project registry-login`)
 - **Status:** shipped in swbctl 1.7.0 (end to end on KVM: a private gcr.io image through k3d with no pull secret, served to a second chat of the project and to none of a project without a login, the login removed and added back, the key found nowhere); the apps' screens in desktop 1.5.0 and Android
 
+### RES-017 · A browser for agents
+
+- **Behaviour:** In a project with the **Browser** on (the server's **Browser for agents**, on by default, until the project sets its own switch; Project settings → Docker & devices, with its shape and WebGL), each chat's agents have a sandboxed headless Chrome of their own beside the container, on machines that can run it (a chat on one that can't has none: its tools answer the machine's reason, its prompt says so). The agent drives it over the DevTools protocol at `127.0.0.1:9222` (Playwright's `connectOverCDP`, Puppeteer's `connect`); its first request starts it, and `switchboard_browser_start` (shape, fresh), `switchboard_browser_status` and `switchboard_browser_stop` (wipe) give options, state and stopping. It reaches the network only through the chat's policy (refusals `via: browser`, coalesced; only the agent's own navigations askable) and the chat's own `localhost` and `*.localhost`; downloads and uploads go through `/sb/browser`. Every chat's environment keeps Playwright and Puppeteer from downloading a browser. Its profile is kept while the chat lives; it stops after 5 minutes without use while the chat isn't working (a setting), 20 during a turn, up to 30 while watched, with its chat, or when the user stops it (the user's Stop holds: only the agent's start or the user's **Start** brings it back). New chats prefer a machine that runs browsers. Memory and disk per browser (2 GB each by default) and a machine's **Browsers at once** bound them.
+- **Acceptance:** a Playwright script in the chat runs against `connectOverCDP("http://127.0.0.1:9222")` with no browser downloaded; the dev server at `localhost:3000` loads in the browser; a host the policy refuses shows once as the browser's; a browser idle 5 minutes after its chat's turn ended stops, one in a turn doesn't; the project's switch off stops it with "the browser was turned off for this project" and the tools go; the user's Stop holds until a start; a machine that can't run it says why (AppArmor: **Set up** loads the profile on a root machine).
+- **API / events / tools:** tools `browser_start`, `browser_status`, `browser_stop`; the skill `browser`; `browser`, `browser_shape`, `browser_webgl` on `PATCH /projects/{id}`; `browser_on`, `browser_memory_gb`, `browser_disk_gb`, `browser_idle_quiet_min` on `/settings/resources`; `capability.browser`; `PUT /machines/{id}/resources/browser-limit`; `POST /projects/{id}/resources/browser/prepare`; `GET`/`POST /resources/setup` (`browser`); `POST /threads/{id}/resources/browser/start`; `DELETE /machines/{id}/resources/shared/browser-root`; events `resource` (kind `browser`), `resource_shared`, `resource_note`, `egress_blocked` (`via: browser`); machine protocol 5.
+- **Desktop:** planned (the project switch with shape and WebGL, Settings → Docker & devices' Browser card, the browser row with **Start**, the machine's limit).
+- **Android:** planned (the same).
+- **Parity:** Desktop ☐ (planned) · Android ☐ (planned) · swbctl ☐
+- **Status:** control plane on `feat/browser-plane` (the sidecar on `feat/browser-sidecar`); the image and runner side, and the apps, to come
+
+### RES-018 · Watch an agent's browser (view only)
+
+- **Behaviour:** A running browser's row offers **Watch**: its page live with its address, title and tab count, and an action log of what the agent does (navigations without query values, clicks with their labels, typing as "typed N characters into …", scripts, screenshots, dialogs, downloads, refused hosts), shown as plain text. Up to 4 viewers; watching keeps an idle browser up to 30 minutes. The server re-encodes every record (known fields, clipped, no control characters, 20 log lines a second).
+- **Acceptance:** the page within a second; a fifth viewer `429`; no client header `400`; a page title with markup shows as text; the log never shows typed text or query values.
+- **API / events / tools:** `GET /threads/{id}/resources/browser/screen` (records `M`, `F`, `K`, `A`, `E`; `C` reserved); `detail.viewers`. Today the server answers with the end record "the browser's live view isn't available on this machine yet" until the page's frames are produced.
+- **Desktop:** planned (the viewer window with the address line and the log).
+- **Android:** planned (the same).
+- **Parity:** Desktop ☐ (planned) · Android ☐ (planned) · swbctl n/a
+- **Status:** the route and the sanitizer on `feat/browser-plane`; the frames and the log to come
+
+### RES-019 · Take control of an agent's browser
+
+- **Behaviour:** From the viewer, **Take control**: the user clicks and types in the agent's browser (a sign-in, a CAPTCHA, a consent screen) while the agent's input and navigation are refused with a fixed error; **Give back** (or 5 minutes without input) returns it, and the agent is told. One viewer at a time.
+- **Acceptance:** while held, the agent's click fails with the fixed error and the user's lands; release on idle; the log marks the user's actions `by: user`.
+- **API / events / tools:** reserved: `POST /threads/{id}/resources/browser/control`, `…/input` (`501` until `capability.browser.control`); record `C`; `detail.control`.
+- **Desktop:** planned.
+- **Android:** planned.
+- **Parity:** Desktop ☐ (planned) · Android ☐ (planned) · swbctl n/a
+- **Status:** routes reserved (`501`); not built
+
 ### How the apps' parity lines map
 
-The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, ••• row and `resource_note` lines: RES-002; the coordinator's chip and sheet, Overview section and kind icons: RES-008; the first-use card: RES-009; Project settings → Docker & devices: RES-003; the machine sheet's Resources tab, Usage tile and Storage, and the machine rows: RES-004; Settings → Docker & devices: RES-005; the Needs you notice: RES-006; ports: RES-010; the image cache: RES-011; Project settings → Registry logins: RES-016; Android devices (the project switch, Settings' Android card, the device row, the machine's limit): RES-013; Watch: RES-014.
+The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, ••• row and `resource_note` lines: RES-002; the coordinator's chip and sheet, Overview section and kind icons: RES-008; the first-use card: RES-009; Project settings → Docker & devices: RES-003; the machine sheet's Resources tab, Usage tile and Storage, and the machine rows: RES-004; Settings → Docker & devices: RES-005; the Needs you notice: RES-006; ports: RES-010; the image cache: RES-011; Project settings → Registry logins: RES-016; Android devices (the project switch, Settings' Android card, the device row, the machine's limit): RES-013; Watch: RES-014; the browser (the project switch, Settings' Browser card, the browser row, the machine's limit): RES-017; watching it: RES-018; taking control: RES-019.
 
 ---
 

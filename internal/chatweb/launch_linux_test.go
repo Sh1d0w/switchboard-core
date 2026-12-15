@@ -26,7 +26,7 @@ var spikeFlags = strings.Fields(`--headless=new --user-data-dir=/sb/profile --di
 // The spikes' line, and D21's user agent (not measured in the spikes, so a flag of its own).
 func TestChromeArgsAreTheSpikes(t *testing.T) {
 	const ua = "--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
-	got := chromeArgs("159.0.8154.59", 1280, 600)
+	got := chromeArgs("159.0.8154.59", 1280, 600, false)
 	if i := slices.Index(got, ua); i < 0 || got[i-1] != "--enable-automation" {
 		t.Errorf("no user agent of Chrome 159's after --enable-automation: %v", got)
 	} else {
@@ -45,7 +45,7 @@ func TestUserAgentIsAPlainChromes(t *testing.T) {
 		if strings.Contains(ua, "Headless") || !strings.Contains(ua, " Chrome/"+major+".0.0.0 ") || strings.ContainsAny(ua, "\"\n") {
 			t.Errorf("%s: %q", v, ua)
 		}
-		if !slices.Contains(chromeArgs(v, 1280, 800), "--enable-automation") {
+		if !slices.Contains(chromeArgs(v, 1280, 800, false), "--enable-automation") {
 			t.Error("navigator.webdriver would go")
 		}
 	}
@@ -172,5 +172,15 @@ func TestROFlagsKeepLockedOnes(t *testing.T) {
 	}
 	if f&unix.MS_NOATIME != 0 {
 		t.Error("noatime added")
+	}
+}
+
+func TestChromeArgsWebGL(t *testing.T) {
+	got := chromeArgs("159.0.8154.59", 1280, 600, true)
+	if got[len(got)-1] != "about:blank" || got[len(got)-2] != "--enable-unsafe-swiftshader" {
+		t.Errorf("WebGL on: want --enable-unsafe-swiftshader before the page, got %v", got[len(got)-3:])
+	}
+	if slices.Contains(chromeArgs("159.0.8154.59", 1280, 600, false), "--enable-unsafe-swiftshader") {
+		t.Error("WebGL off: the flag is there")
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"io"
 	"log"
 	"net/http"
@@ -79,7 +80,12 @@ type Agent struct {
 	vms *chatvm.Manager // its chats' Docker VMs (resources.go; nil: none here)
 	// devs: its chats' Android devices (devices.go; nil: none here)
 	devs *chatdev.Manager
-	rep  resReports
+	// webs: its chats' browsers (browser.go; nil: none here)
+	webs *chatweb.Manager
+	// webLimit: the machine's browser limit as the control plane last said it, plus one (0: not
+	// heard since this agent started; browser.go)
+	webLimit atomic.Int32
+	rep      resReports
 }
 
 var (
@@ -170,9 +176,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.startRegistryProxy(ctx); err != nil {
 		return fmt.Errorf("the image registry's proxy: %v", err)
 	}
-	a.startVMs(ctx)     // Docker for agents (resources.go)
-	a.startDevices(ctx) // Android devices (devices.go)
-	a.startReports(ctx) // the resource reports (resources.go), after both managers are set
+	a.startVMs(ctx)      // Docker for agents (resources.go)
+	a.startDevices(ctx)  // Android devices (devices.go)
+	a.startBrowsers(ctx) // agents' browser (browser.go)
+	a.startReports(ctx)  // the resource reports (resources.go), after the managers are set
 	// the commands' context: ended (and their workers waited for) before an uninstall, so no
 	// chat starts under it
 	var wcancel context.CancelFunc
@@ -614,6 +621,13 @@ func (a *Agent) gc(threads, projects []string, since time.Time) ([]string, int64
 		}
 		cancel()
 	}
+	if a.webs != nil { // the browsers' profiles of chats this machine no longer holds
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		for _, t := range a.webs.Sweep(ctx, func(t string) bool { return keep[t] || a.inUse(t) || a.touchedSince(t, since) }) {
+			removed = append(removed, "freed the browser of chat "+t)
+		}
+		cancel()
+	}
 	return removed, freed
 }
 
@@ -656,6 +670,11 @@ func (a *Agent) removeAll() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		a.devs.Sweep(ctx, func(string) bool { return false })
 		a.devs.RemoveAll(ctx)
+		cancel()
+	}
+	if a.webs != nil { // every browser stopped and its profile removed
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		a.webs.Sweep(ctx, func(string) bool { return false })
 		cancel()
 	}
 }
@@ -799,6 +818,11 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 						log.Printf("chat %s: android device: %v", p.ThreadID, derr)
 					}
 				}
+				if a.webs != nil {
+					if werr := a.webs.Forget(ctx, p.ThreadID); werr != nil {
+						log.Printf("chat %s: browser: %v", p.ThreadID, werr)
+					}
+				}
 				err = core.RemoveTree(filepath.Join(a.DataDir, "threads", p.ThreadID), a.images.BaseTag())
 				a.pushed.Range(func(k, _ any) bool {
 					if strings.HasPrefix(k.(string), p.ThreadID+"/") {
@@ -862,7 +886,9 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 			err = a.resource(ctx, c.Payload)
 		case "device": // an agent's device tool (devices.go)
 			data, err = a.device(ctx, c.Payload)
-		case "screen": // a viewer waits for a device's screen (devices.go)
+		case "browser": // an agent's browser tool (browser.go)
+			data, err = a.browser(ctx, c.Payload)
+		case "screen": // a viewer waits for a device's screen or a browser's page (devices.go)
 			err = a.screen(c.Payload)
 		case "registry_logins": // the projects' registry logins for the image cache, in memory only (registry.go)
 			err = a.registryLogins(c.Payload)

@@ -28,6 +28,23 @@ type FakeUnits struct {
 	started []UnitSpec
 	// FailStart: the next starts end at once, failed with this reason ("": they run)
 	FailStart string
+	lastUse   time.Time // (SetLastUse)
+}
+
+// SetLastUse makes every running launcher say the agent last used its browser at t.
+func (f *FakeUnits) SetLastUse(t time.Time) {
+	f.mu.Lock()
+	f.lastUse = t
+	f.mu.Unlock()
+}
+
+// SetUsedForTests sets when the manager last saw the chat's browser used.
+func (m *Manager) SetUsedForTests(thread string, t time.Time) {
+	m.mu.Lock()
+	if b := m.webs[thread]; b != nil {
+		b.used = t
+	}
+	m.mu.Unlock()
 }
 
 type fakeLauncher struct {
@@ -95,12 +112,18 @@ func (f *FakeUnits) Start(ctx context.Context, name string, s UnitSpec) error {
 		return nil
 	}
 	var mu sync.Mutex
-	st := launchState{State: "running", StartedAt: time.Now().UnixMilli(), Version: "HeadlessChrome-fake", LastUse: time.Now().UnixMilli()}
+	st := launchState{State: "running", StartedAt: time.Now().UnixMilli(), Version: "143.0.7499.40", LastUse: time.Now().UnixMilli()}
 	write(st)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		lu := f.lastUse
+		f.mu.Unlock()
 		mu.Lock()
 		defer mu.Unlock()
+		if !lu.IsZero() {
+			st.LastUse = lu.UnixMilli()
+		}
 		_ = json.NewEncoder(w).Encode(st)
 	})
 	mux.HandleFunc("GET /screen", func(w http.ResponseWriter, r *http.Request) {
@@ -246,3 +269,10 @@ func SeedRootForTests(m *Manager) error {
 
 // TickForTests runs one tick of the manager's loop.
 func (m *Manager) TickForTests() { m.tick(context.Background()) }
+
+// FactsForTests is a Config.Facts for tests in other packages: a non-root install on
+// systemd 257 whose browsers run, or (restricted) one whose AppArmor keeps Chrome's sandbox
+// from user namespaces until Switchboard's profile is loaded.
+func FactsForTests(restricted bool) func() hostFacts {
+	return func() hostFacts { return hostFacts{systemd: 257, restricted: restricted} }
+}
