@@ -589,8 +589,8 @@ func (c *agentConn) gate(p []byte) int {
 		SessionID string          `json:"sessionId"`
 		Params    json.RawMessage `json:"params"`
 	}
-	// (Chrome's reader takes comments, and a member said twice isn't read the same by all:
-	// what Go's reader and Chrome's may not agree on isn't judged)
+	// (what Go's reader and Chrome's may not read the same, a comment or a member said
+	// twice, isn't judged)
 	if !utf8.Valid(p) || dupKeys(p) || exact(p, &m) != nil || !cdpID(m.ID) || len(m.SessionID) > sessionIDMax {
 		return gateEnd
 	}
@@ -683,7 +683,7 @@ func dupKeys(p []byte) bool {
 	return false
 }
 
-// cdpID: a command's id as Chrome may take it: a JSON number (Chrome reads 1.0 and 1e0 as 1),
+// cdpID: a command's id as Chrome may take it: a JSON number (1.0 and 1e0 may be 1 to Chrome),
 // said back as it came.
 func cdpID(id json.RawMessage) bool {
 	if len(id) == 0 || len(id) > 32 || !(id[0] == '-' || id[0] >= '0' && id[0] <= '9') {

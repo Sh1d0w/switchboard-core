@@ -31,7 +31,7 @@ const popupPage = `<!doctype html><title>Popup</title><body style="margin:0">
 // click and typing land on the page shown (keys from the table, text, Backspace, an arrow,
 // Ctrl+A); the agent's click is refused while the user is in control and works after; a
 // pop-up the user's click opens is shown and the picture goes back when it closes; a dialog
-// is in M and answered; the log has the user's actions without what was typed.
+// is in M and answered by the user alone; the log has the user's actions without what was typed.
 func TestControlWithChrome(t *testing.T) {
 	bin := os.Getenv("SB_TEST_CHROME")
 	if bin == "" {
@@ -197,6 +197,17 @@ func TestControlWithChrome(t *testing.T) {
 	// a dialog: in M, answered
 	clickAt(agent.center("#ask"))
 	waitFor(t, "the dialog in M", func() bool { d := w.lastMeta(t).Dialog; return d != nil && d.Type == "confirm" && d.Text == "Sure?" })
+	// (the dialog is the user's to answer: the agent's answer, as a client that dismisses
+	// dialogs by itself would send it, is refused)
+	cctx, ccancel = context.WithTimeout(ctx, 5*time.Second)
+	err = agent.c.call(cctx, agent.sid, "Page.handleJavaScriptDialog", map[string]any{"accept": false}, nil)
+	ccancel()
+	if err == nil || !strings.Contains(err.Error(), ctlRefusal) {
+		t.Fatalf("the agent's answer to the user's dialog: %v", err)
+	}
+	if d := w.lastMeta(t).Dialog; d == nil {
+		t.Fatal("the agent answered the user's dialog")
+	}
 	send(`{"type":"dialog","accept":true}`)
 	waitFor(t, "the dialog gone", func() bool { return w.lastMeta(t).Dialog == nil })
 	if got := agent.evalString("String(window.answer)"); got != "true" {
