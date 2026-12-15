@@ -579,7 +579,7 @@ func (e *Engine) installationToken(ctx context.Context, connID string, sec githu
 		conns.tokens[key] = cachedToken{r.Token, r.ExpiresAt}
 	}
 	conns.mu.Unlock()
-	tokensMinted.Add(1) // (the server's masks take it in: servermask.go)
+	tokenMinted(r.Token, r.ExpiresAt) // (the server's masks take it in: servermask.go)
 	return r.Token, nil
 }
 
@@ -587,13 +587,46 @@ func (e *Engine) installationToken(ctx context.Context, connID string, sec githu
 // of the credentials the server's masks were made from.
 var tokensMinted atomic.Uint64
 
-// installationTokens are the installation tokens held now.
+// minted: every installation token made and when it expires. The masks cover a token for as
+// long as GitHub takes it, whether or not it is still cached (one made while its connection
+// was forgotten never is, and a renewed one replaces the last while that still works).
+var minted = struct {
+	sync.Mutex
+	m map[string]time.Time
+}{m: map[string]time.Time{}}
+
+// tokenMinted records an installation token for the masks.
+func tokenMinted(token string, expires time.Time) {
+	if token == "" {
+		return
+	}
+	if expires.IsZero() { // (GitHub's tokens last an hour)
+		expires = time.Now().Add(time.Hour)
+	}
+	minted.Lock()
+	minted.m[token] = expires
+	minted.Unlock()
+	tokensMinted.Add(1)
+}
+
+// installationTokens are the installation tokens that may still work: the cached ones and
+// every one made that hasn't expired.
 func installationTokens() []string {
 	conns.mu.Lock()
-	defer conns.mu.Unlock()
 	out := make([]string, 0, len(conns.tokens))
 	for _, t := range conns.tokens {
 		out = append(out, t.token)
+	}
+	conns.mu.Unlock()
+	minted.Lock()
+	defer minted.Unlock()
+	now := time.Now()
+	for tok, exp := range minted.m {
+		if now.After(exp.Add(time.Minute)) {
+			delete(minted.m, tok)
+			continue
+		}
+		out = append(out, tok)
 	}
 	return out
 }

@@ -238,6 +238,12 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	images := &ImageBuilder{ImagesDir: cfg.ImagesDir, WorkDir: filepath.Join(cfg.DataDir, "build"), SecretDir: filepath.Join(cfg.RunDir, "b")}
 	e := &Engine{cfg: cfg, st: st, hub: NewHub(), rts: map[string]*threadRT{}, images: images, stats: map[string]ChatStats{}}
 	images.Owner = e.hostLabel // (the instance is read below)
+	// The log is cleaned from here on: what the engine logs as it starts (migrations, sweeps)
+	// can hold a project's text too.
+	if e.log = cfg.Log; e.log == nil {
+		e.log, e.ownLog = logring.New(logring.DefaultBytes), true
+	}
+	e.log.SetClean(e.cleanLog)
 	e.reg = NewRegistry(filepath.Join(cfg.DataDir, "registry"))
 	e.bgCtx, e.bgStop = context.WithCancel(context.Background())
 	if err := e.ensureLocalMachine(); err != nil {
@@ -259,10 +265,6 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	e.migrateMemoryLayouts() // (rules out of MEMORY.md, into RULES.md: memlayout.go)
 	e.recheckCanvases()      // (once: canvases taken by their marks, checked as a save is now)
 	e.sweepParts(true)       // (part files of uploads that went, and of streams a stop cut: chunkupload.go)
-	if e.log = cfg.Log; e.log == nil {
-		e.log, e.ownLog = logring.New(logring.DefaultBytes), true
-	}
-	e.log.SetClean(e.cleanLog)
 	return e, nil
 }
 
@@ -439,10 +441,14 @@ func (e *Engine) flushEmits(b *emitBatch) {
 // secretValues: the forms of a project's secrets to mask, longest first (cached until a
 // credential changes: Store.CredentialsVersion).
 func (e *Engine) secretValues(projectID string) []string {
-	return e.masks.get(e, false, projectID, func() []string {
-		secs, _ := e.st.Secrets(projectID)
-		return sortForms(secretsForms(secs))
+	vals, _ := e.masks.get(e, maskKey{false, projectID}, func() ([]string, error) {
+		secs, err := e.st.Secrets(projectID)
+		if err != nil { // (not kept: read again on the next call; until then, the forms made last)
+			return nil, err
+		}
+		return sortForms(secretsForms(secs)), nil
 	})
+	return vals
 }
 
 // secretsForms: the forms of secrets' values to mask.

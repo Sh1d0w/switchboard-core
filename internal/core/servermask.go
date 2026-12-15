@@ -26,41 +26,71 @@ const AllProjects = "*"
 // many installation tokens were made (they're held in memory only).
 type credVersion struct{ store, tokens uint64 }
 
+// maskKey names a set of forms: a project's own (Engine.mask) or a ServerMask scope's.
+type maskKey struct {
+	server bool
+	key    string
+}
+
 // maskCache holds the forms the masks mask, made at one credVersion and made again once the
 // credentials change.
 type maskCache struct {
-	mu       sync.Mutex
-	ver      credVersion
-	projects map[string][]string // project -> its secrets' forms (Engine.mask)
-	server   map[string][]string // ServerMask's scope -> its forms
+	mu    sync.Mutex
+	ver   credVersion
+	forms map[maskKey][]string // made at ver
+	// stale: the forms last made before ver, used while the credentials can't be read (a
+	// failed read is never kept as "no secrets")
+	stale map[maskKey][]string
 }
 
-// get returns the forms cached under key (a project's or a ServerMask scope's), made with build
-// when they aren't there. The version is read before build reads the credentials, so a change
-// made meanwhile has them made again on the next call.
-func (c *maskCache) get(e *Engine, server bool, key string, build func() []string) []string {
+// get returns the forms cached under k, made with build when they aren't there. The version is
+// read before build reads the credentials, so a change made meanwhile has them made again on
+// the next call. When build fails nothing is cached: the forms made last come back, and ok is
+// false when there are none (the caller then has nothing to mask with).
+func (c *maskCache) get(e *Engine, k maskKey, build func() ([]string, error)) (vals []string, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if v := (credVersion{e.st.CredentialsVersion(), tokensMinted.Load()}); v != c.ver || c.projects == nil {
-		c.ver, c.projects, c.server = v, map[string][]string{}, map[string][]string{}
+	if v := (credVersion{e.st.CredentialsVersion(), tokensMinted.Load()}); v != c.ver || c.forms == nil {
+		if c.stale == nil {
+			c.stale = map[maskKey][]string{}
+		}
+		for k, vals := range c.forms {
+			c.stale[k] = vals
+		}
+		c.ver, c.forms = v, map[maskKey][]string{}
 	}
-	m := c.projects
-	if server {
-		m = c.server
+	if vals, ok := c.forms[k]; ok {
+		return vals, true
 	}
-	if vals, ok := m[key]; ok {
-		return vals
+	vals, err := build()
+	if err != nil {
+		vals, ok = c.stale[k]
+		return vals, ok
 	}
-	vals := build()
-	m[key] = vals
-	return vals
+	c.forms[k] = vals
+	delete(c.stale, k)
+	return vals, true
+}
+
+// forget drops what is held of a project that is gone.
+func (c *maskCache) forget(projectID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, k := range []maskKey{{false, projectID}, {true, projectID}} {
+		delete(c.forms, k)
+		delete(c.stale, k)
+	}
 }
 
 // serverForms: what ServerMask masks for a scope (a project id, AllProjects, or "" for none of
-// the projects' own secrets), longest first.
-func (e *Engine) serverForms(scope string) []string {
-	return e.masks.get(e, true, scope, func() []string {
-		all, _ := e.st.AllSecrets()
+// the projects' own secrets), longest first; ok is false when the credentials couldn't be read
+// and none were read before.
+func (e *Engine) serverForms(scope string) (vals []string, ok bool) {
+	return e.masks.get(e, maskKey{true, scope}, func() ([]string, error) {
+		all, err := e.st.AllSecrets()
+		if err != nil {
+			return nil, err
+		}
 		var secs []store.Secret
 		for _, x := range all { // (every project's registry logins: the server pulls with them)
 			if scope == AllProjects || x.Scope == store.ScopeRegistry {
@@ -68,59 +98,111 @@ func (e *Engine) serverForms(scope string) []string {
 			}
 		}
 		if scope != "" && scope != AllProjects {
-			own, _ := e.st.Secrets(scope)
+			own, err := e.st.Secrets(scope)
+			if err != nil {
+				return nil, err
+			}
 			secs = append(secs, own...)
 		}
-		return sortForms(append(secretsForms(secs), e.serverCredentialForms()...))
+		server, err := e.serverCredentialForms()
+		if err != nil {
+			return nil, err
+		}
+		return sortForms(append(secretsForms(secs), server...)), nil
 	})
 }
 
 // serverCredentialForms: the forms of the server's own credentials (registry logins aside).
-func (e *Engine) serverCredentialForms() []string {
+func (e *Engine) serverCredentialForms() ([]string, error) {
 	var vals []string
 	add := func(vs ...string) {
 		for _, v := range vs {
 			vals = append(vals, secretForms(v)...)
 		}
 	}
-	if ps, err := e.st.Providers(); err == nil {
-		for _, p := range ps {
-			add(p.APIKey)
-		}
+	ps, err := e.st.Providers()
+	if err != nil {
+		return nil, err
 	}
-	if cs, err := e.st.Connections(); err == nil {
-		for _, c := range cs {
-			add(connectionSecretValues(c.Secret)...)
-		}
+	for _, p := range ps {
+		add(p.APIKey)
+	}
+	cs, err := e.st.Connections()
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cs {
+		add(connectionSecretValues(c.Secret)...)
 	}
 	add(installationTokens()...)
-	if ms, err := e.st.McpServers(); err == nil {
-		for i := range ms {
-			cred, client := readCred(&ms[i]), readClient(&ms[i])
-			add(cred.Access, cred.Refresh, cred.Value, client.Secret)
-		}
+	ms, err := e.st.McpServers()
+	if err != nil {
+		return nil, err
 	}
-	if b, err := e.st.BackupConfig(); err == nil && b != nil {
+	for i := range ms {
+		cred, client := readCred(&ms[i]), readClient(&ms[i])
+		add(cred.Access, cred.Refresh, cred.Value, client.Secret)
+	}
+	b, err := e.st.BackupConfig()
+	if err != nil {
+		return nil, err
+	}
+	if b != nil {
 		add(b.AccessKey, b.SecretKey, b.Key)
 	}
-	if ss, err := e.st.SealedSettings(); err == nil {
-		for _, v := range ss {
-			add(v)
-		}
+	ss, err := e.st.SealedSettings()
+	if err != nil {
+		return nil, err
 	}
-	return vals
+	for _, v := range ss {
+		add(v)
+	}
+	// (the sealed settings by name too: without a vault key, a development server, they
+	// aren't told apart from the other settings)
+	for _, k := range []string{webSecretKey, searxngSecretKey} {
+		v, err := e.st.SealedSetting(k)
+		if err != nil {
+			return nil, err
+		}
+		add(v)
+	}
+	return vals, nil
 }
+
+// maskWithheld stands for text that couldn't be masked: the credentials couldn't be read (the
+// database failed), so nothing of the text is shown rather than all of it.
+const maskWithheld = "(withheld: the server's credentials couldn't be read to mask this)"
 
 // ServerMask masks text read on the server's side: the scope's project secrets (a project id;
 // AllProjects for every project's; "" for none) and every server credential, as they are now.
-// Mask before clipping, so a cut can't leave part of a secret behind.
+// Mask before clipping, so a cut can't leave part of a secret behind. When the credentials can't
+// be read, and never were, the text is withheld (maskWithheld).
 func (e *Engine) ServerMask(scope string) func(string) string {
-	vals := e.serverForms(scope)
+	vals, ok := e.serverForms(scope)
+	if !ok {
+		return func(s string) string {
+			if s == "" {
+				return s
+			}
+			return maskWithheld
+		}
+	}
 	return func(s string) string { return maskString(s, vals) }
 }
 
 // ServerMaskJSON is ServerMask for a JSON payload: the values in its strings (never its keys).
+// A payload that isn't JSON comes back as a JSON string of its text, masked.
 func (e *Engine) ServerMaskJSON(scope string) func(json.RawMessage) json.RawMessage {
-	vals := e.serverForms(scope)
-	return func(raw json.RawMessage) json.RawMessage { return maskPayload(raw, vals) }
+	mask := e.ServerMask(scope)
+	vals, ok := e.serverForms(scope)
+	return func(raw json.RawMessage) json.RawMessage {
+		switch {
+		case !json.Valid(raw):
+			b, _ := json.Marshal(mask(string(raw)))
+			return b
+		case !ok:
+			return MapJSONStrings(raw, mask)
+		}
+		return maskPayload(raw, vals)
+	}
 }

@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,5 +171,116 @@ func TestServerMaskFollowsChanges(t *testing.T) {
 	tokensMinted.Add(1)
 	if got := mask(canary("installation")); got != "•••" {
 		t.Errorf("an installation token: %q", got)
+	}
+}
+
+// A failed read of the credentials is never kept as "no secrets": the forms made last go on
+// masking, the next call reads again, and with none made yet the caller is told.
+func TestMaskCacheNeverKeepsAFailedRead(t *testing.T) {
+	e := newTestEngine(t)
+	var c maskCache
+	k := maskKey{true, "x"}
+	fail := func() ([]string, error) { return nil, errors.New("database is locked") }
+	forms := func(v string) func() ([]string, error) {
+		return func() ([]string, error) { return []string{v}, nil }
+	}
+	if vals, ok := c.get(e, k, fail); ok || len(vals) != 0 {
+		t.Fatalf("a failed first read: %q %v", vals, ok)
+	}
+	if vals, ok := c.get(e, k, forms("one")); !ok || strings.Join(vals, ",") != "one" {
+		t.Fatalf("the read after a failed one: %q %v", vals, ok)
+	}
+	if vals, ok := c.get(e, k, fail); !ok || strings.Join(vals, ",") != "one" {
+		t.Errorf("cached forms were made again: %q %v", vals, ok)
+	}
+	if err := e.st.SetSealedSetting("mask_test", "changed"); err != nil { // (a credential changes)
+		t.Fatal(err)
+	}
+	if vals, ok := c.get(e, k, fail); !ok || strings.Join(vals, ",") != "one" {
+		t.Errorf("a failed read after a change: %q %v, want the forms made last", vals, ok)
+	}
+	if vals, ok := c.get(e, k, forms("two")); !ok || strings.Join(vals, ",") != "two" {
+		t.Errorf("the failed read was kept: %q %v", vals, ok)
+	}
+	c.forget("x")
+	if vals, ok := c.get(e, k, fail); ok || len(vals) != 0 {
+		t.Errorf("a forgotten project's forms: %q %v", vals, ok)
+	}
+}
+
+// While the credentials can't be read, ServerMask masks with what it read last, and withholds
+// text for a scope it never read: nothing goes out unmasked, in text or JSON.
+func TestServerMaskWithholdsWhenCredentialsCantBeRead(t *testing.T) {
+	e := newTestEngine(t)
+	p := &store.Project{Name: "p"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.PutSecret(p.ID, "T", canary("known"), "chat"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.ServerMask(AllProjects)("x " + canary("known")); got != "x •••" {
+		t.Fatalf("masked %q", got)
+	}
+	// a provider whose key can't be opened (sealed, and this store has no vault key): every
+	// read of the providers fails from here on
+	bad, err := e.st.CreateProvider("broken", "openai-compatible", "http://127.0.0.1:1/v1", "enc1:AAAA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.Providers(); err == nil {
+		t.Fatal("the providers still read: this test needs them to fail")
+	}
+	if got := e.ServerMask(AllProjects)("x " + canary("known")); got != "x •••" {
+		t.Errorf("with the forms made last: %q", got)
+	}
+	if got := e.cleanLog("container said " + canary("known") + "\n"); strings.Contains(got, canary("known")) {
+		t.Errorf("the log's cleaner: %q", got)
+	}
+	if got := e.ServerMask(p.ID)("x " + canary("known")); got != maskWithheld {
+		t.Errorf("a scope never read: %q", got)
+	}
+	if got := e.ServerMask(p.ID)(""); got != "" {
+		t.Errorf("empty text: %q", got)
+	}
+	raw, _ := json.Marshal(map[string]any{"text": canary("known"), "n": 1})
+	if got := string(e.ServerMaskJSON(p.ID)(raw)); strings.Contains(got, canary("known")) || !strings.Contains(got, `"n":1`) || !strings.Contains(got, "withheld") {
+		t.Errorf("JSON for a scope never read: %s", got)
+	}
+	ev, _ := json.Marshal(map[string]string{"t": canary("known")})
+	if got := string(e.mask(p.ID, ev)); got != `{"t":"•••"}` { // (the project's own mask reads only its secrets)
+		t.Errorf("the project's own mask: %s", got)
+	}
+	if err := e.st.DeleteProvider(bad.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.ServerMask(p.ID)("x " + canary("known")); got != "x •••" {
+		t.Errorf("once they read again: %q", got)
+	}
+}
+
+// A payload that isn't JSON is masked as text, not passed through.
+func TestServerMaskJSONOfWhatIsntJSON(t *testing.T) {
+	e := newTestEngine(t)
+	if _, err := e.st.CreateProvider("pv", "openai-compatible", "http://127.0.0.1:1/v1", canary("provider")); err != nil {
+		t.Fatal(err)
+	}
+	got := e.ServerMaskJSON("")(json.RawMessage("not json: " + canary("provider")))
+	var text string
+	if err := json.Unmarshal(got, &text); err != nil || text != "not json: •••" {
+		t.Errorf("got %s (%v)", got, err)
+	}
+}
+
+// Every installation token made is masked until it expires, cached or not (one made while its
+// connection was being forgotten isn't cached, and is still good at GitHub).
+func TestServerMaskCoversMintedTokens(t *testing.T) {
+	e := newTestEngine(t)
+	live, gone := canary("minted-live"), canary("minted-gone")
+	t.Cleanup(func() { minted.Lock(); delete(minted.m, live); delete(minted.m, gone); minted.Unlock() })
+	tokenMinted(live, time.Now().Add(time.Hour))
+	tokenMinted(gone, time.Now().Add(-time.Hour))
+	if got := e.ServerMask("")(live + " " + gone); got != "••• "+gone {
+		t.Errorf("masked %q", got)
 	}
 }

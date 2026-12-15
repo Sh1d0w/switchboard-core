@@ -229,8 +229,9 @@ func (s *Store) SealedSettings() (map[string]string, error) {
 		if err := rows.Scan(&k, &v); err != nil {
 			return nil, err
 		}
-		if out[k], err = s.unseal("settings."+k, v); err != nil {
-			return nil, err
+		// (one that can't be opened is left out: nothing else can read it either)
+		if plain, err := s.unseal("settings."+k, v); err == nil {
+			out[k] = plain
 		}
 	}
 	return out, rows.Err()
