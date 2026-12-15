@@ -744,8 +744,12 @@ func (v *browserView) castTarget() string {
 }
 
 // shownTitle is a page's title as viewers see it. A page without a title of its own has its
-// address as its title in Chrome's target list (with or without the scheme): that isn't
-// shown, since it holds what shownURL leaves out.
+// address as its title in Chrome's target list: that isn't shown, since it holds what
+// shownURL leaves out. Chrome writes it for reading (measured, Chrome 159:
+// http://user:pw@127.0.0.1:38211/a%20b.html?token=s3cret&x=%C3%A9#frag has the title
+// "127.0.0.1:38211/a b.html?token=s3cret&x=é#frag"): no scheme, no user, escapes decoded, a
+// host in its own letters. So a title that looks like the page's address in any of these
+// ways isn't shown.
 func shownTitle(title, rawURL string) string {
 	if title == "" || title == rawURL || title == "about:blank" {
 		return ""
@@ -753,8 +757,29 @@ func shownTitle(title, rawURL string) string {
 	if _, rest, ok := strings.Cut(rawURL, "://"); ok && title == rest {
 		return ""
 	}
-	if u, err := url.Parse(rawURL); err == nil && len(u.RawQuery) >= 4 && strings.Contains(title, u.RawQuery) {
+	u, err := url.Parse(rawURL)
+	if err != nil { // (an address Go can't read: a title with an address's marks isn't shown)
+		if strings.ContainsAny(title, "?#") || strings.Contains(title, "://") {
+			return ""
+		}
+		return sidecar.PlainText(title, sidecar.BrowserTextMax)
+	}
+	t := strings.TrimPrefix(title, u.Scheme+"://")
+	if rest, ok := strings.CutPrefix(t, u.Host); ok && u.Host != "" && (rest == "" || strings.ContainsRune("/?#", rune(rest[0]))) {
+		return "" // (it starts as the address does)
+	}
+	says := func(s string) bool { return len(s) >= 4 && strings.Contains(title, s) }
+	if q, _ := url.QueryUnescape(u.RawQuery); says(u.RawQuery) || says(q) {
 		return "" // (a title that says the address's query: not shown either)
+	}
+	for _, kv := range strings.Split(u.RawQuery, "&") { // (or one of its names, as an address has it)
+		k, _, _ := strings.Cut(kv, "=")
+		if k, err := url.QueryUnescape(k); err == nil && k != "" && (strings.Contains(title, "?"+k+"=") || strings.Contains(title, "&"+k+"=")) {
+			return ""
+		}
+	}
+	if says("#"+u.Fragment) || says("#"+u.EscapedFragment()) {
+		return ""
 	}
 	return sidecar.PlainText(title, sidecar.BrowserTextMax)
 }

@@ -40,8 +40,17 @@ func TestShownURL(t *testing.T) {
 		{"127.0.0.1:3000/?token=s3cret#f", "http://127.0.0.1:3000/?token=s3cret#f"}: "",
 		{"http://x.test/?token=s3cret", "http://x.test/?token=s3cret"}:              "",
 		{"Reset s3cret0001", "https://x.test/?s3cret0001"}:                          "",
-		{"Sign <b>in</b>\n", "https://x.test/"}:                                     "Sign <b>in</b>",
-		{"about:blank", "about:blank"}:                                              "",
+		// (as Chrome 159 says an untitled page: no user, escapes decoded)
+		{"127.0.0.1:38211/a b.html?token=s3cret&x=é#frag", "http://user:pw@127.0.0.1:38211/a%20b.html?token=s3cret&x=%C3%A9#frag"}: "",
+		{"x.test/cb?next=/a b", "https://x.test/cb?next=%2Fa%20b"}:                                                                 "",
+		{"bücher.example/r?token=s3cret", "https://xn--bcher-kva.example/r?token=s3cret"}:                                          "",
+		{"bücher.example/cb#access_token=s3cret", "https://xn--bcher-kva.example/cb#access_token=s3cret"}:                          "",
+		{"x.test", "https://x.test/"}:                                    "",
+		{"x.test/100%?token=s3cret", "https://x.test/100%?token=s3cret"}: "",
+		{"Sign in", "https://x.test/login?next=%2Fhome#top"}:             "Sign in",
+		{"x.test news: the latest", "https://x.test/"}:                   "x.test news: the latest",
+		{"Sign <b>in</b>\n", "https://x.test/"}:                          "Sign <b>in</b>",
+		{"about:blank", "about:blank"}:                                   "",
 	} {
 		if got := shownTitle(title[0], title[1]); got != want {
 			t.Errorf("%q: %q", title, got)
