@@ -30,6 +30,7 @@ const (
 	runMax     = 8 * time.Second         // and is said after this long at the latest
 	logTick    = 250 * time.Millisecond
 	labelMax   = 40
+	linesMax   = 256 // lines waiting to be said (past them none waits for its label or its run)
 )
 
 // logLine is one line of the log, said when ready.
@@ -61,6 +62,7 @@ type fieldLabel struct {
 type actionLog struct {
 	out   func(payload []byte) // the hub's Log
 	now   func() time.Time
+	outMu sync.Mutex // one flush at a time: the lines go out in their order
 	mu    sync.Mutex
 	lines []*logLine
 }
@@ -82,8 +84,10 @@ func (g *actionLog) add(l *logLine, n int) *logLine {
 			return nil
 		}
 	}
+	full := len(g.lines) >= linesMax
 	for _, x := range g.lines { // (another kind of line ends every run)
 		x.open = false
+		x.ready = x.ready || full
 	}
 	l.count, l.started, l.lastAt = n, now, now
 	l.open = l.key != ""
@@ -122,6 +126,8 @@ func (g *actionLog) tick() {
 
 // flush says the lines at the head that are done.
 func (g *actionLog) flush() {
+	g.outMu.Lock()
+	defer g.outMu.Unlock()
 	g.mu.Lock()
 	var out [][]byte
 	for len(g.lines) > 0 {
@@ -291,34 +297,53 @@ func keyText(name string) func(*logLine) string {
 func shownURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return ""
+		return shownOrigin(raw)
 	}
-	switch u.Scheme {
-	case "data", "javascript", "blob", "filesystem":
-		return u.Scheme + ":…"
-	case "about":
-		return "about:" + strings.SplitN(u.Opaque, "?", 2)[0]
+	switch {
+	case u.Scheme == "about":
+		return sidecar.PlainText("about:"+strings.SplitN(u.Opaque, "?", 2)[0], sidecar.BrowserURLMax)
+	case u.Opaque != "", u.Scheme == "data", u.Scheme == "javascript", u.Scheme == "blob", u.Scheme == "filesystem":
+		// (and any other address that isn't scheme://host/path, view-source:https://u:pw@… say)
+		return sidecar.PlainText(u.Scheme, 32) + ":…"
 	}
 	u.User, u.Fragment, u.RawFragment = nil, "", ""
-	if u.RawQuery != "" {
-		var names []string
-		for _, kv := range strings.Split(u.RawQuery, "&") {
-			k, _, _ := strings.Cut(kv, "=")
-			if k, err := url.QueryUnescape(k); err == nil && k != "" {
-				names = append(names, url.QueryEscape(k)+"=…")
-			} else if k == "" {
-				continue
-			}
+	var names []string
+	for _, kv := range strings.Split(u.RawQuery, "&") {
+		k, _, named := strings.Cut(kv, "=")
+		k, err := url.QueryUnescape(k)
+		switch {
+		case kv == "":
+		case !named || err != nil || k == "": // (?s3cret: a value without a name)
+			names = append(names, "…")
+		default:
+			names = append(names, url.QueryEscape(k)+"=…")
 		}
-		u.RawQuery = ""
-		u.ForceQuery = false
-		s := u.String()
-		if len(names) > 0 {
-			s += "?" + strings.Join(names, "&")
-		}
-		return sidecar.PlainText(s, sidecar.BrowserURLMax)
 	}
-	return sidecar.PlainText(u.String(), sidecar.BrowserURLMax)
+	u.RawQuery, u.ForceQuery = "", false
+	s := u.String()
+	if len(names) > 0 {
+		s += "?" + strings.Join(names, "&")
+	}
+	return sidecar.PlainText(s, sidecar.BrowserURLMax)
+}
+
+// shownOrigin is the scheme and host of an address Go's parser refuses (Chrome keeps a bare
+// "%" in a path, say): the page's address is never shown empty, which a page could use to
+// put its own in the picture.
+func shownOrigin(raw string) string {
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return ""
+	}
+	if i := strings.IndexAny(rest, "/?#\\"); i >= 0 {
+		rest = rest[:i]
+	}
+	rest = rest[strings.LastIndex(rest, "@")+1:]
+	u, err := url.Parse(scheme + "://" + rest + "/")
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return sidecar.PlainText(u.Scheme+"://"+u.Host+"/…", sidecar.BrowserURLMax)
 }
 
 // dialogText is a JavaScript dialog's line.

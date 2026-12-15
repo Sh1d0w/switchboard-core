@@ -53,16 +53,25 @@ const (
 	callWait    = 3 * time.Second
 	maxTargets  = 1024
 	sawMax      = 256
+	lookupsMax  = 8 // labels looked up at once (a line past them has none)
+	// pageRate, pageBurst: the lines a page can cause by itself (tabs, addresses, dialogs,
+	// downloads) a second; past them they are counted in one "more" line, so a page can't
+	// push the agent's own actions out of the log
+	pageRate  = 2
+	pageBurst = 20
 )
 
 // pageTarget is one of Chrome's page targets (its tabs).
 type pageTarget struct {
-	id, url, title string
-	shownURL       string // the last address said in the log
-	seq            int64  // its creation's order
-	cssW, cssH     int    // its viewport, when the agent set one (0: the launch's)
-	sid            string // the launcher's session on it ("": none yet)
-	world          int64  // the launcher's isolated world there (0: none)
+	id string
+	// addr, title: its address and title as viewers see them (shownURL, shownTitle: clipped,
+	// what Chrome says of them may be megabytes)
+	addr, title string
+	shownURL    string // the last address said in the log
+	seq         int64  // its creation's order
+	cssW, cssH  int    // its viewport, when the agent set one (0: the launch's)
+	sid         string // the launcher's session on it ("": none yet)
+	world       int64  // the launcher's isolated world there (0: none)
 }
 
 // browserView is the launcher's view of its browser.
@@ -87,6 +96,13 @@ type browserView struct {
 	cast       castState
 	frames     chan castFrame
 	wake       chan struct{}
+	// capMu: one capture at a time (a new viewer's waits for the last one's stop)
+	capMu   sync.Mutex
+	lookups chan struct{}
+	// the page's own lines (pageLine)
+	pageTokens float64
+	pageLast   time.Time
+	pageMore   int
 }
 
 // castState is the picture being sent (mu).
@@ -107,7 +123,8 @@ type castFrame struct {
 
 func newBrowserView(chrome string, w, h int) *browserView {
 	v := &browserView{chrome: chrome, defW: w, defH: h, now: time.Now, targets: map[string]*pageTarget{},
-		saw: map[string]time.Time{}, frames: make(chan castFrame, 2), wake: make(chan struct{}, 1)}
+		saw: map[string]time.Time{}, frames: make(chan castFrame, 2), wake: make(chan struct{}, 1),
+		lookups: make(chan struct{}, lookupsMax), pageTokens: pageBurst}
 	v.hub = sidecar.NewHub(v.capture, v.metaRecord)
 	v.log = newActionLog(v.hub.Log)
 	return v
@@ -307,9 +324,9 @@ func (v *browserView) targetInfo(ti targetInfo, created bool) {
 		v.targets[ti.TargetID] = t
 		created = true
 	}
-	t.url, t.title = ti.URL, ti.Title
-	synced := v.synced
 	shown := shownURL(ti.URL)
+	t.addr, t.title = shown, shownTitle(ti.Title, ti.URL)
+	synced := v.synced
 	nav := shown != "" && shown != "about:blank" && shown != t.shownURL
 	if nav {
 		t.shownURL = shown
@@ -320,12 +337,12 @@ func (v *browserView) targetInfo(ti targetInfo, created bool) {
 		return
 	}
 	if created {
-		v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "tab", Text: "opened a tab"}, ready: true}, 1)
+		v.pageLine(sidecar.BrowserAction{Kind: "tab", Text: "opened a tab"})
 		v.hub.MetaChanged() // (the count of tabs)
 		v.poke()
 	}
 	if nav {
-		v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "navigate", Text: "went to " + shown, URL: shown}, ready: true}, 1)
+		v.pageLine(sidecar.BrowserAction{Kind: "navigate", Text: "went to " + shown, URL: shown})
 	}
 	if isCast {
 		v.hub.MetaChanged()
@@ -339,7 +356,7 @@ func (v *browserView) targetGone(id string, crashed bool) {
 		v.mu.Unlock()
 		return
 	}
-	title := shownTitle(t.title, t.url)
+	title := t.title
 	if !crashed {
 		delete(v.targets, id)
 		if v.acted == id {
@@ -358,16 +375,60 @@ func (v *browserView) targetGone(id string, crashed bool) {
 	if title = sidecar.PlainText(title, 80); title != "" {
 		text += ": " + title
 	}
-	v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "tab", Text: text}, ready: true}, 1)
+	v.pageLine(sidecar.BrowserAction{Kind: "tab", Text: text})
 	v.hub.MetaChanged()
 	v.poke()
+}
+
+// pageLine says a line a page can cause by itself, at most pageRate a second on average.
+func (v *browserView) pageLine(a sidecar.BrowserAction) {
+	v.mu.Lock()
+	now := v.now()
+	v.pageTokens = min(pageBurst, v.pageTokens+now.Sub(v.pageLast).Seconds()*pageRate)
+	v.pageLast = now
+	if v.pageTokens < 1 {
+		v.pageMore++
+		v.mu.Unlock()
+		return
+	}
+	v.pageTokens--
+	more := v.pageMore
+	v.pageMore = 0
+	v.mu.Unlock()
+	if more > 0 {
+		v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "more", Text: fmt.Sprintf("…and %d more", more)}, ready: true}, 1)
+	}
+	v.log.add(&logLine{a: a, ready: true}, 1)
+}
+
+// look gives a line its label from a lookup of its own, when there is room for one more.
+func (v *browserView) look(l *logLine, target, expr string, then func(*fieldLabel)) {
+	select {
+	case v.lookups <- struct{}{}:
+	default:
+		v.log.labelled(l, nil)
+		return
+	}
+	go func() {
+		var f *fieldLabel
+		defer func() {
+			if recover() != nil { // (whatever a page answers, the launcher goes on)
+				f = nil
+			}
+			<-v.lookups
+			v.log.labelled(l, f)
+		}()
+		if f = v.lookup(target, expr); f != nil && then != nil {
+			then(f)
+		}
+	}()
 }
 
 // ---------- what the agent did (agent.go) ----------
 
 // actedOn: the agent sent an input or a navigation to a page (the one the cast shows).
 func (v *browserView) actedOn(target string) {
-	if target == "" {
+	if target == "" || len(target) > targetIDMax {
 		return
 	}
 	v.mu.Lock()
@@ -412,16 +473,14 @@ func (v *browserView) click(target string, x, y float64, verb string) {
 	if l == nil {
 		return
 	}
-	go func() {
-		f := v.lookup(target, fmt.Sprintf("(%s)(%g,%g)", jsAt, x, y))
-		v.log.labelled(l, f)
-		if f != nil && f.Select {
+	v.look(l, target, fmt.Sprintf("(%s)(%g,%g)", jsAt, x, y), func(f *fieldLabel) {
+		if f.Select {
 			v.mu.Lock()
 			v.shotsFor, v.shotsUntil = target, v.now().Add(selectShots)
 			v.mu.Unlock()
 			v.poke()
 		}
-	}()
+	})
 }
 
 func (v *browserView) typed(target string, n int) {
@@ -430,7 +489,7 @@ func (v *browserView) typed(target string, n int) {
 	if l == nil {
 		return
 	}
-	go func() { v.log.labelled(l, v.lookup(target, "("+jsFocus+")()")) }()
+	v.look(l, target, "("+jsFocus+")()", nil)
 }
 
 func (v *browserView) key(target, name string) {
@@ -484,21 +543,22 @@ func (v *browserView) seen(key string, within time.Duration) bool {
 func (v *browserView) dialog(target, typ, message string) {
 	// (the agent's session and the launcher's see one dialog: said once, whichever names
 	// its page)
-	if v.seen("dialog/"+typ+"/"+message, 3*time.Second) {
+	text := dialogText(typ, message) // (clipped: the key too, a page's text may be megabytes)
+	if v.seen("dialog/"+text, 3*time.Second) {
 		return
 	}
-	v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "dialog", Text: dialogText(typ, message)}, ready: true}, 1)
+	v.pageLine(sidecar.BrowserAction{Kind: "dialog", Text: text})
 }
 
 func (v *browserView) download(guid, name string) {
-	if guid == "" || v.seen("download/"+guid, time.Hour) {
+	if guid == "" || len(guid) > 64 || v.seen("download/"+guid, time.Hour) {
 		return
 	}
 	text := "started a download"
 	if n := sidecar.PlainText(name, 120); n != "" {
 		text += ": " + n
 	}
-	v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "download", Text: text}, ready: true}, 1)
+	v.pageLine(sidecar.BrowserAction{Kind: "download", Text: text})
 }
 
 // blocked: the chat's network refused a host the browser asked for (the manager says it,
@@ -537,8 +597,9 @@ func (v *browserView) shotSoon() {
 
 // jsDescribe names an element the way a line says it: its accessible name (aria-label, the
 // elements aria-labelledby names, its <label>), a button's value or an image's alt, else its
-// text when it is short, else its title; never a field's value or an editable element's text
-// (what was typed).
+// text when it is short, else its title; never a field's value, an editable element's text
+// or the text of an element with an editable one inside (what was typed). A field whose
+// autocomplete names a password is a password field whatever its type (one being shown).
 const jsDescribe = `function(t){const clip=s=>(s||'').replace(/\s+/g,' ').trim().slice(0,80);` +
 	`const tag=t.tagName.toLowerCase(),type=(t.getAttribute('type')||'').toLowerCase(),edit=t.isContentEditable;` +
 	`let n=t.getAttribute('aria-label')||'';` +
@@ -546,9 +607,9 @@ const jsDescribe = `function(t){const clip=s=>(s||'').replace(/\s+/g,' ').trim()
 	`if(!n&&t.labels&&t.labels.length)n=t.labels[0].textContent;` +
 	`if(!n){if(tag==='input'){if(['submit','button','reset'].includes(type))n=t.value;else if(type==='image')n=t.alt;else n=t.placeholder||''}` +
 	`else if(tag==='textarea')n=t.placeholder||'';` +
-	`else if(tag!=='select'&&!edit&&t.textContent.length<2000)n=t.innerText}` +
+	`else if(tag!=='select'&&!edit&&t.textContent.length<2000&&!t.querySelector('[contenteditable]:not([contenteditable=false])'))n=t.innerText}` +
 	`if(!n)n=t.getAttribute('alt')||t.getAttribute('title')||'';` +
-	`return {name:clip(n),tag,id:clip(t.id),field:clip(t.getAttribute('name')),password:tag==='input'&&type==='password',select:tag==='select'}}`
+	`return {name:clip(n),tag,id:clip(t.id),field:clip(t.getAttribute('name')),password:tag==='input'&&(type==='password'||/password/i.test(t.getAttribute('autocomplete')||'')),select:tag==='select'}}`
 
 // jsAt describes the element at a point (its clickable ancestor).
 const jsAt = `function(x,y){const d=` + jsDescribe + `;const e=document.elementFromPoint(x,y);if(!e)return null;` +
@@ -706,7 +767,7 @@ func (v *browserView) metaRecord(viewers int) []byte {
 	m := sidecar.BrowserMeta{Width: v.cast.w, Height: v.cast.h, CSSWidth: v.cast.cssW, CSSHeight: v.cast.cssH,
 		Tabs: v.tabsLocked(), Chrome: v.chrome, MaxFPS: castFPS, Viewers: viewers, N: v.cast.n}
 	if t := v.targets[v.cast.target]; t != nil {
-		m.URL, m.Title = shownURL(t.url), shownTitle(t.title, t.url)
+		m.URL, m.Title = t.addr, t.title
 	}
 	b, _ := json.Marshal(m)
 	return b
@@ -916,11 +977,12 @@ func (r *castRun) poll() {
 			TargetInfo targetInfo `json:"targetInfo"`
 		}
 		if r.call("", "Target.getTargetInfo", map[string]any{"targetId": target}, &ti) == nil && ti.TargetInfo.TargetID == target {
+			addr, title := shownURL(ti.TargetInfo.URL), shownTitle(ti.TargetInfo.Title, ti.TargetInfo.URL)
 			v.mu.Lock()
 			t := v.targets[target]
-			changed := t != nil && (t.title != ti.TargetInfo.Title || t.url != ti.TargetInfo.URL)
+			changed := t != nil && (t.title != title || t.addr != addr)
 			if changed {
-				t.title, t.url = ti.TargetInfo.Title, ti.TargetInfo.URL
+				t.title, t.addr = title, addr
 			}
 			v.mu.Unlock()
 			if changed {

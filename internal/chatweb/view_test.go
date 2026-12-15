@@ -15,14 +15,21 @@ import (
 func TestShownURL(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://x.test/reset?token=abc123":          "https://x.test/reset?token=…",
-		"https://u:pw@x.test/a?b=1&c=2&d#frag":       "https://x.test/a?b=…&c=…&d=…",
+		"https://u:pw@x.test/a?b=1&c=2&d#frag":       "https://x.test/a?b=…&c=…&…",
 		"https://x.test/a#access_token=s3cret":       "https://x.test/a",
 		"http://127.0.0.1:3000/":                     "http://127.0.0.1:3000/",
 		"data:text/html,<script>secret</script>":     "data:…",
 		"javascript:alert(document.cookie)":          "javascript:…",
 		"blob:https://x.test/0b1e-secret":            "blob:…",
 		"about:blank":                                "about:blank",
-		"https://x.test/a?%E2%80%AEevil=1&=x":        "https://x.test/a?%E2%80%AEevil=…",
+		"https://x.test/a?%E2%80%AEevil=1&=x":        "https://x.test/a?%E2%80%AEevil=…&…",
+		"https://x.test/unsubscribe?s3cret0001":      "https://x.test/unsubscribe?…",
+		"view-source:https://u:pw@x.test/a?t=s3cret": "view-source:…",
+		"mailto:someone@x.test?subject=s3cret":       "mailto:…",
+		"https://u:pw@x.test/100%?token=s3cret":      "https://x.test/…",
+		"https://x.test/%zz#s3cret":                  "https://x.test/…",
+		"about:blank?\u202es3cret":                   "about:blank",
+		"%":                                          "",
 		"https://x.test/" + strings.Repeat("a", 400): "https://x.test/" + strings.Repeat("a", 284) + "…",
 	} {
 		if got := shownURL(in); got != want {
@@ -293,5 +300,100 @@ func TestWatchedIdle(t *testing.T) {
 	l.spec.IdleS = 0
 	if l.idleAfter() != 0 {
 		t.Error("no idle rule became one")
+	}
+}
+
+// What a page or the agent sends doesn't grow the launcher: the queue of an agent's messages
+// is bounded in bytes, a dialog's text and a page's address and title are kept clipped, and
+// the ids an agent names are bounded.
+func TestViewKeepsLittle(t *testing.T) {
+	v, _ := testView()
+	c := &agentConn{v: v, sessions: map[string]string{}, pending: map[pendingKey]pendingCall{}, q: make(chan agentMsg, agentQueue)}
+	big := []byte(`{"method":"Runtime.evaluate","params":{"expression":"` + strings.Repeat("x", agentMsgMax-100) + `"}}`)
+	for range 64 {
+		c.queue(agentMsg{fromAgent: true, p: big})
+	}
+	if n := len(c.q); n < 1 || n*len(big) > agentQueueBytes+len(big) {
+		t.Errorf("%d messages of %d bytes queued", n, len(big))
+	}
+	long := strings.Repeat("A", 1<<20)
+	for i := range 5 {
+		v.dialog("", "alert", fmt.Sprint(i, long))
+	}
+	v.event(cdpEvent{Method: "Target.targetCreated", Params: json.RawMessage(`{"targetInfo":{"targetId":"T1","type":"page","url":"https://x.test/?` + long + `=1","title":"` + long + `"}}`)})
+	c.fromAgent([]byte(`{"id":1,"method":"Target.attachToTarget","params":{"targetId":"` + long + `"}}`))
+	c.fromAgent([]byte(`{"id":2,"method":"Target.activateTarget","params":{"targetId":"` + long + `"}}`))
+	c.fromAgent([]byte(`{"id":3,"sessionId":"` + long + `","method":"Target.attachToTarget","params":{"targetId":"T1"}}`))
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	kept := len(v.acted)
+	for k := range v.saw {
+		kept += len(k)
+	}
+	for _, t := range v.targets {
+		kept += len(t.addr) + len(t.title) + len(t.shownURL)
+	}
+	for k, p := range c.pending {
+		kept += len(k.session) + len(p.target)
+	}
+	if kept > 8<<10 {
+		t.Errorf("%d bytes kept of what was sent", kept)
+	}
+}
+
+// A page can't flood the log (and push the agent's lines out of it): its own lines are held
+// to a rate, the rest counted.
+func TestPageLinesAreHeld(t *testing.T) {
+	v, now := testView()
+	v.event(cdpEvent{Method: "Target.targetCreated", Params: json.RawMessage(`{"targetInfo":{"targetId":"T1","type":"page","url":"about:blank"}}`)})
+	for i := range 500 {
+		v.event(cdpEvent{Method: "Target.targetInfoChanged", Params: json.RawMessage(fmt.Sprintf(`{"targetInfo":{"targetId":"T1","type":"page","url":"https://x.test/%d"}}`, i))})
+	}
+	if n := len(logged(t, v, now)); n != pageBurst {
+		t.Fatalf("%d lines", n)
+	}
+	v.event(cdpEvent{Method: "Target.targetInfoChanged", Params: json.RawMessage(`{"targetInfo":{"targetId":"T1","type":"page","url":"https://x.test/last"}}`)})
+	got := texts(logged(t, v, now))
+	if !strings.HasSuffix(got, fmt.Sprintf("more: …and %d more\nnavigate: went to https://x.test/last\n", 500+1-pageBurst)) {
+		t.Errorf("lines:\n%s", got)
+	}
+}
+
+// Lines don't pile up waiting: past linesMax none waits for its label, and labels are looked
+// up a few at a time.
+func TestLogDoesntPileUp(t *testing.T) {
+	said := 0
+	g := newActionLog(func([]byte) { said++ })
+	for range linesMax + 10 {
+		g.add(&logLine{a: sidecar.BrowserAction{Kind: "click"}, render: clickText("clicked")}, 1)
+	}
+	if said < linesMax || len(g.lines) > linesMax {
+		t.Errorf("%d said, %d waiting", said, len(g.lines))
+	}
+	v, _ := testView()
+	for range lookupsMax * 4 {
+		v.click("T1", 1, 1, "clicked")
+	}
+	if n := len(v.lookups); n > lookupsMax {
+		t.Errorf("%d lookups", n)
+	}
+}
+
+// The launcher's session between two of Chrome's connections is no session, not a crash.
+func TestNoSessionIsAnError(t *testing.T) {
+	v, _ := testView()
+	if err := v.session().call(context.Background(), "", "Target.getTargets", nil, nil); err == nil {
+		t.Error("a call without a session")
+	}
+	v.session().notify("", "Page.stopScreencast", nil)
+	if f := v.lookup("T1", "1"); f != nil {
+		t.Error(f)
+	}
+	v.event(cdpEvent{Method: "Target.targetCreated", Params: json.RawMessage(`{"targetInfo":{"targetId":"T1","type":"page","url":"about:blank"}}`)})
+	v.mu.Lock()
+	v.targets["T1"].sid = "S1" // (attached by the session that just ended)
+	v.mu.Unlock()
+	if f := v.lookup("T1", "1"); f != nil {
+		t.Error(f)
 	}
 }
