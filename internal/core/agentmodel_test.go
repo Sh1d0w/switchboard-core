@@ -81,7 +81,7 @@ func TestDefaultAgentModel(t *testing.T) {
 	// a default that's gone, or can't call tools: the parent's model, no error
 	for _, stale := range []string{pv.ID + "/deleted", pv.ID + "/chatty"} {
 		setDefault(stale)
-		if k := spawn(lead, `{"role":"f","task":"task f 7"}`); k.ModelID != opus {
+		if k := spawn(lead, `{"role":"f","task":"task f for `+stale+`"}`); k.ModelID != opus {
 			t.Errorf("stale default %s: %s", stale, k.ModelID)
 		}
 		if sec := e.helperModelsSection(lead); !strings.Contains(sec, "An agent runs on your model") {
