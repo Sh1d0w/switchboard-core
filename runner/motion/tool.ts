@@ -1,7 +1,7 @@
 // switchboard_motion: motion graphics videos, rendered in the container. A composition is a
 // video.js (engine.js reads it: scenes, a theme, the music); this tool analyses the music, starts
 // a composition from a template fitted to it, renders stills to look at, and renders the video
-// frame by frame in headless Chromium (two at a time), with the music, into an MP4.
+// frame by frame in the image's renderer (render.ts, two at a time), with the music, into an MP4.
 //
 // Rendering runs on in this process when the call returns before it's done: the next render call
 // for the same video waits for it (it isn't started again).
@@ -227,7 +227,7 @@ async function loadSpec(file: string): Promise<any> {
 // ---------------------------------------------------------------- the server the pages load from
 
 // (pages: the HTML it serves by name; page: its first one's URL)
-type Served = { url: string; page: string; pages: Map<string, string>; close: () => void };
+type Served = { url: string; port: number; page: string; pages: Map<string, string>; close: () => void };
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -292,8 +292,8 @@ function serve(html: string): Promise<Served> {
     }
   });
   // (Switchboard's own: the chat's browser is refused it, D9 (c), listeners.ts; the image's
-  // renderer loads it, never the sidecar)
-  return listenTCP(server, "switchboard", 0, "127.0.0.1").then((port) => ({ url: `http://127.0.0.1:${port}`, page, pages, close: () => server.close() }));
+  // renderer loads it, the one loopback port its offline launch lets it reach: render.ts)
+  return listenTCP(server, "switchboard", 0, "127.0.0.1").then((port) => ({ url: `http://127.0.0.1:${port}`, port, page, pages, close: () => server.close() }));
 }
 
 // a file's URL path on the server (/work/…, each part %-encoded: a name with # or ? in it)
@@ -391,7 +391,7 @@ async function prepare(file: string, fpsOverride?: number): Promise<Prepared> {
 type Meta = { width: number; height: number; fps: number; duration: number; timeline: { scene: number; layout: string; from: number; to: number; transition: string; title: string }[] };
 
 // A page's answer, or the page ended: one that doesn't answer is stuck in a loop (its own scene's
-// code, an `every` of 0) and would hang the call and keep its Chromium spinning.
+// code, an `every` of 0) and would hang the call and keep its renderer spinning.
 const PAGE_WAIT = Number(process.env.SB_MOTION_PAGE_WAIT) || 30_000; // (tests: shorter)
 async function timed<T>(page: any, work: Promise<T>, what: string, ms = PAGE_WAIT): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -409,8 +409,9 @@ async function timed<T>(page: any, work: Promise<T>, what: string, ms = PAGE_WAI
 }
 
 async function openPage(p: Prepared, srv: Served, scale = 1) {
-  const { open } = await import("../browser.ts");
-  const page = await open(srv.url + srv.page, { width: p.W, height: p.H, headless: true, scale });
+  const { openRender } = await import("../render.ts");
+  // (the image's renderer, offline but for this render's own server: render.ts)
+  const page = await openRender(srv.url + srv.page, { width: p.W, height: p.H, scale, allowPort: srv.port });
   try {
     const t0 = Date.now();
     for (;;) {
@@ -449,7 +450,7 @@ async function frameAt(page: any, t: number, format: "png" | "jpeg", quality?: n
   return timed(page, page.capture(format, quality), `at ${t.toFixed(2)} s`);
 }
 
-// Heavy work, one at a time: a render (two Chromiums and their encoders) and stills (one) each
+// Heavy work, one at a time: a render (two renderers and their encoders) and stills (one) each
 // wait for the one before of their kind, so calls at the same time don't fill the container.
 function queue() {
   let last: Promise<unknown> = Promise.resolve();
@@ -690,8 +691,8 @@ ${shots.map((s) => `<div><img src="${esc(urlOf(s.file))}" style="width:${tw}px;h
 </div></body></html>`;
   const name = "/__sheet-" + crypto.randomBytes(6).toString("hex") + ".html";
   srv.pages.set(name, html);
-  const { open } = await import("../browser.ts");
-  const page = await open("about:blank", { width: pw, height: ph, headless: true });
+  const { openRender } = await import("../render.ts");
+  const page = await openRender("about:blank", { width: pw, height: ph, allowPort: srv.port });
   try {
     await timed(page, page.goto(srv.url + name), "the sheet");
     await timed(page, page.eval(`Promise.all([...document.images].map((i) => i.decode().catch(() => {})))`), "the sheet");
@@ -839,7 +840,7 @@ async function doRender(a: Args, isMail: () => Promise<boolean>): Promise<Result
   }
 }
 
-const WORKERS = 2; // (Chromiums rendering at once: 4 was slower than 2 on 4 cores, and twice the memory)
+const WORKERS = 2; // (renderers drawing at once: 4 was slower than 2 on 4 cores, and twice the memory)
 
 async function render(file: string, draft: boolean, job: Job): Promise<Result> {
   const t0 = Date.now();

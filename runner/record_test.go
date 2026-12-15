@@ -11,31 +11,34 @@ import (
 )
 
 // switchboard_record (record.ts) and the look before attach, run by Node where the chat image's
-// tools are (Xvfb, ffmpeg, xdotool, Chromium; elsewhere it skips): a web flow driven by
-// browser.ts, recorded, trimmed to what was drawn, its changes found, a frame sheet and the full
-// last frame made; a recording of a screen nothing drew on, refused; arguments it refuses; and
-// attach: an unseen picture comes back to look at first, then goes; a broken file never goes; a
-// model without vision gets no look; a recording it made goes at once.
+// tools are (Xvfb, ffmpeg, xdotool, the renderer as a stand-in for the chat's browser; there a
+// missing one fails, elsewhere it skips): a web flow driven by browser.ts, filmed by the browser
+// (its screencast frames at a constant rate), trimmed to what was drawn, its changes found, a frame
+// sheet and the full last frame made; the same page at device scale 2, filmed by screenshots at
+// the recording's size; a flow in a chat with no browser says why; the browser is the chat's: the
+// flows leave it running with none of their contexts; a recording of a screen nothing drew on,
+// refused; arguments it refuses; and attach: an unseen picture comes back to look at first, then
+// goes; a broken file never goes; a model without vision gets no look; a recording it made goes
+// at once. (The sidecar's own ways, its relay and lazy start, are the e2e's: standInBrowser.)
 func TestRecord(t *testing.T) {
 	// (it starts X servers and a browser: in the chat image, or when asked, never on a desktop by surprise)
-	if _, err := os.Stat("/.dockerenv"); err != nil && os.Getenv("SB_TEST_RECORD") == "" {
-		t.Skip("runs in a container (the chat image) or with SB_TEST_RECORD=1")
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	for _, tool := range []string{"Xvfb", "ffmpeg", "ffprobe", "xdotool", "chromium"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s is not installed (it is in the chat image)", tool)
-		}
-	}
+	needImage(t, "SB_TEST_RECORD", "node", "Xvfb", "ffmpeg", "ffprobe", "xdotool", renderer)
+	node := "node"
+	cdp := standInBrowser(t)
 	work := t.TempDir()
 	page := filepath.Join(work, "page.html")
 	os.WriteFile(page, []byte(`<!doctype html><style>body{font:20px sans-serif;margin:40px}
 #d{position:fixed;left:0;top:0;bottom:0;width:300px;background:#334;color:#fff;transform:translateX(-100%);transition:transform .3s}
 #d.open{transform:none}</style><button id=m>Menu</button><input id=q placeholder=Name><div id=d>Drawer</div>
 <script>m.onclick=()=>d.classList.toggle('open');addEventListener('keydown',e=>{if(e.key==='Escape')d.classList.remove('open')})</script>`), 0o644)
+	os.Symlink("/etc/passwd", filepath.Join(work, "link"))
+	sharp := filepath.Join(work, "sharp.mjs")
+	os.WriteFile(sharp, []byte(`import { open } from "`+mustAbs(t, "browser.ts")+`";
+const p = await open("file://`+page+`", { width: 640, height: 400, scale: 2 });
+await p.click("#m");
+await p.wait(800);
+await p.close();
+`), 0o644)
 	flow := filepath.Join(work, "flow.mjs")
 	os.WriteFile(flow, []byte(`import { open } from "`+mustAbs(t, "browser.ts")+`";
 const p = await open("file://`+page+`");
@@ -54,6 +57,29 @@ import { record, beforeAttach } from "./record.ts";
 const out = {};
 const r = await record({ command: "node ` + flow + `", name: "web-flow", timeout_seconds: 60 });
 out.web = { text: r.text, isError: r.isError, image: !!r.image };
+const s2 = await record({ command: "node ` + sharp + `", name: "sharp", size: "1280x800", timeout_seconds: 60 });
+out.sharp = { text: s2.text, isError: s2.isError, image: !!s2.image };
+// the browser lives on, and holds none of the flows' contexts or pages
+const v = await (await fetch(process.env.SB_BROWSER_CDP + "/json/version")).json();
+const { attachBrowser } = await import("./browser.ts");
+const b = await attachBrowser();
+out.contexts = (await b.send("Target.getBrowserContexts")).browserContextIds.length;
+out.pages = (await b.send("Target.getTargets")).targetInfos.filter((t) => t.type === "page" && t.url !== "about:blank").length;
+out.browser = String(v.Browser);
+b.close();
+// a file:// page's server gives the page's folder (the workspace), not the machine's files
+{
+  const { open } = await import("./browser.ts");
+  const p = await open("file://` + page + `");
+  out.files = await p.eval(async (inside, link) => { const t = "/" + location.pathname.split("/")[1]; const st = async (f) => (await fetch(t + f)).status; return [await st(inside), await st("/etc/passwd"), await st("/proc/self/environ"), await st(link)]; }, "` + page + `", "` + filepath.Join(work, "link") + `");
+  await p.close();
+}
+// a chat with no browser: the flow fails, and the tool says why
+const keep = process.env.SB_BROWSER_CDP;
+delete process.env.SB_BROWSER_CDP;
+const none = await record({ command: "node ` + flow + `", name: "none", timeout_seconds: 30 });
+out.none = { text: none.text, isError: none.isError };
+process.env.SB_BROWSER_CDP = keep;
 const blank = await record({ command: "sleep 1.5; xsetroot -solid '#336'; sleep 1.5", name: "blank", timeout_seconds: 30 });
 out.blank = { text: blank.text, isError: blank.isError };
 // a low frame rate still gets its sheet (its last frame is one frame before the end)
@@ -96,14 +122,17 @@ console.log(JSON.stringify(out));
 `
 	cmd := exec.Command(node, "--input-type=module", "-e", script)
 	cmd.Dir = "."
-	cmd.Env = append(os.Environ(), "SB_WORK_DIR="+work, "HOME="+work)
+	cmd.Env = append(noBrowserEnv(t), "SB_WORK_DIR="+work, "HOME="+work, "SB_BROWSER_CDP="+cdp)
 	b, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, b)
 	}
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	var out struct {
-		Web, Blank, NoCommand, BadSize struct {
+		Files                                       []int
+		Contexts, Pages                             int
+		Browser                                     string
+		Web, Sharp, None, Blank, NoCommand, BadSize struct {
 			Text    string
 			IsError bool
 			Image   bool
@@ -143,6 +172,22 @@ console.log(JSON.stringify(out));
 		t.Errorf("no duration: %q", out.Web.Text)
 	} else if fmt.Sscanf(out.Web.Text[i+6:], "%f s", &secs); secs < 4 {
 		t.Errorf("the video is %.1f s: trimmed into the flow", secs)
+	}
+	// filmed by the browser, at the recording's size; at scale 2 by screenshots, fitted to it
+	if !strings.Contains(out.Web.Text, "1280×800") || !strings.Contains(out.Web.Text, "CSS pixels") {
+		t.Errorf("the web flow wasn't filmed by the browser at 1280×800: %q", out.Web.Text)
+	}
+	if out.Sharp.IsError || !out.Sharp.Image || !strings.Contains(out.Sharp.Text, "1280×800") {
+		t.Errorf("a page at scale 2: %+v", out.Sharp)
+	}
+	if !strings.Contains(out.Browser, "Chrome") || out.Contexts != 0 || out.Pages != 0 {
+		t.Errorf("after the flows the browser (%q) holds %d contexts, %d pages", out.Browser, out.Contexts, out.Pages)
+	}
+	if fmt.Sprint(out.Files) != "[200 403 403 403]" {
+		t.Errorf("a file:// page's server: %v for a file beside the page, /etc/passwd, /proc/self/environ and a link out of the workspace; want [200 403 403 403]", out.Files)
+	}
+	if !out.None.IsError || !strings.Contains(out.None.Text, "Web recordings need the chat's browser") {
+		t.Errorf("a flow in a chat with no browser: %+v", out.None)
 	}
 	if !out.LastFrame || !strings.Contains(out.Web.Text, "web-flow.last.png") {
 		t.Errorf("no full-size last frame: %v %q", out.LastFrame, out.Web.Text)

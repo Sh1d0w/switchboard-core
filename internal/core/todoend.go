@@ -233,7 +233,7 @@ func (e *Engine) unverifiedAtEnd(t *store.Thread, turn int64) (string, int64) {
 	switch {
 	case what != "":
 		return what + " Before the user relies on it, verify it now: run the tests that cover it, and exercise the change itself (run the app or the command, " +
-			"hit the endpoint, click through the screen; with no display: xvfb-run, QT_QPA_PLATFORM=offscreen, /sb/runner/browser.ts headless) and look at the result." +
+			"hit the endpoint, click through the screen; with no display: xvfb-run, QT_QPA_PLATFORM=offscreen, /sb/runner/browser.ts in the chat's browser) and look at the result." +
 			ui + fixed + tell, upto
 	case ui != "":
 		return strings.TrimSpace(ui) + tell, upto

@@ -123,15 +123,18 @@ Display / Inter), `swiss` (paper, black, red; tight Helvetica: Nimbus Sans), `ed
 P052 italics / Lato), `pastel` (Comfortaa / Manrope), `ocean` (Manrope), `clean` (white, blue:
 slides; Inter Display / Inter), `midnight` (navy, periwinkle; Sora / Inter), `terminal` (black,
 green; JetBrains Mono).
-Fonts installed: Inter, Inter Display, Montserrat, Lato, Open Sans, Manrope, Sora, Bebas Neue
+The video is drawn offline by Switchboard's renderer (the tool's own: not a browser, and not
+yours to run; your browser is the chat's): fonts, pictures and clips come from this
+machine (`/work`, a font file through `css`), never from a URL (a web font or a remote picture
+never loads). Fonts installed: Inter, Inter Display, Montserrat, Lato, Open Sans, Manrope, Sora, Bebas Neue
 (capitals only), League Spartan, Comfortaa, JetBrains Mono, Courier Prime, Noto Color Emoji
 (emoji show in colour), and the URW faces: Nimbus Sans (Helvetica), Nimbus Sans Narrow, URW Gothic,
 P052 (Palatino), C059, plus DejaVu. Another family: a theme override names it, a CSS font list
 ending in a fallback, e.g. `theme: { base: "clean", display: '"Manrope", sans-serif', font:
 '"Lato", sans-serif', weight: 800, upper: true }` (`display` the big type, `font` the rest,
 `mono` code; `weight`, `tracking`, `upper` the display's); a font file of the user's works with
-`css: "@font-face{…}"` and its family in `display`/`font` (a font that doesn't load in 4 s is
-dropped: its fallback is drawn, and the result says "font X didn't load in 4 s"). Sora and League Spartan have no
+`css: "@font-face{…}"` and its family in `display`/`font` (a font that doesn't load, or not in 4 s, is
+dropped: its fallback is drawn, and the result says "font X didn't load"). Sora and League Spartan have no
 Cyrillic or Greek, Montserrat and Bebas Neue no Greek: the themes fall back to a face of the same
 kind; in an override, follow such a face with Inter or Manrope (both cover them).
 Emoji are in colour: those that are emoji by default (😀 🚀 ⚡ ✅ ❌ ❓ ❗ ⭐ ⭕ ➕ ➖ ⬛ ⬜ ◾ ⚫ ⚪
@@ -169,7 +172,7 @@ does (read its code; don't show a feature it doesn't have).
    tasks, names, numbers; the state each shot starts from), not the user's data and not
    "test 1". Leave the repository as it is unless the user asked.
 3. **Film each flow** with `switchboard_record`: start the app's server in the background, then
-   a Node script with `/sb/runner/browser.ts` drives it. For a vertical video, `size: "1080x1920"`
+   a Node script with `/sb/runner/browser.ts` drives it in the chat's browser. For a vertical video, `size: "1080x1920"`
    and `open(url, { zoom: 2.77 })` (its phone layout, filling the screen, sharp); for a wide one
    `size: "1920x1080"`, `zoom: 1.5`. `type("input", "Buy milk")`, `press("Enter")`,
    `click("text=Buy milk")`, `wait(600)` between steps so each one reads, deliberate like a demo. A clip a shot

@@ -214,6 +214,11 @@ func TestBuildCachePruneMatchesOnlySwitchboardSteps(t *testing.T) {
 		"[stage-0 2/3] COPY bootstrap.sh /sb/bootstrap.sh",
 		"mount / from exec /bin/sh -c npm install -g opencode-ai@1.19.6 && opencode --version",
 		"mount / from exec /bin/sh -c apt-get update  && apt-get install -y --no-install-recommends       chromium ffmpeg imagemagick scrot xvfb",
+		// (its first layer without Debian's chromium, and the renderer's stage, copy and check)
+		"mount / from exec /bin/sh -c apt-get update  && apt-get install -y --no-install-recommends       ffmpeg imagemagick scrot xvfb xauth x11-apps dbus-x11 fonts-dejavu fonts-urw-base35",
+		`mount / from exec /bin/sh -c case "$(uname -m)" in       x86_64) p=linux64 sum="$RENDER_SHA256_AMD64" ;;       aarch64) p=linux-arm64 sum="$RENDER_SHA256_ARM64" ;;`,
+		"[stage-4 13/17] COPY --from=render /out/render /usr/lib/switchboard/render",
+		"mount / from exec /bin/sh -c ! ldd /usr/lib/switchboard/render/chrome-headless-shell | grep 'not found'",
 		"mount / from exec /bin/sh -c apt-get update  && apt-get install -y --no-install-recommends       git ca-certificates curl ripgrep procps less jq unzip",
 		"mount / from exec /bin/sh -c mkdir -p /home/sb /sb && chmod 1777 /home/sb",
 		"copy /out/opencode /usr/local/bin/opencode",
@@ -246,6 +251,8 @@ func TestBuildCachePruneMatchesOnlySwitchboardSteps(t *testing.T) {
 		"[sbvm-rootfs-mine  6/10] COPY a b",
 		"mount / from exec /bin/sh -c echo sbvm-docker 2",
 		"[sbweb-root-mine 3/5] COPY a b",
+		"mount / from exec /bin/sh -c apt-get install -y ffmpeg imagemagick",
+		"mount / from exec /bin/sh -c unzip chrome-headless-shell-linux64.zip -d /opt",
 	} {
 		if re.MatchString(d) {
 			t.Errorf("another build's step is pruned: %q", d)

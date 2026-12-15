@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// canvasBrowser finds a headless Chromium for the tests that draw the canvas page (the chat
-// image has chromium, GitHub's runners google-chrome). Without one the test skips, except where
+// canvasBrowser finds a headless Chromium for the tests that draw the canvas page (GitHub's
+// runners have google-chrome; the chat image has no browser on PATH). Without one the test skips, except where
 // there must be one: on GitHub's runners (GITHUB_ACTIONS; go test says nothing of a skip, so
 // one there would hide the test for good) and with SB_TEST_BROWSER=1.
 func canvasBrowser(t *testing.T) string {

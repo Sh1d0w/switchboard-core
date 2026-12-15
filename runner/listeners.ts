@@ -15,8 +15,8 @@
 //
 // A tool in another process (the MCP server's motion) registers its ports with the runner over
 // a local socket (PORTS_SOCK), and holds that connection while the port is open: its end, a
-// crash included, ends the registration. The Chromium browser.ts starts listens on a debugging
-// port of its own choosing, no .listen( of ours: browser.ts registers it the same way.
+// crash included, ends the registration. The image's renderer (render.ts) listens on nothing: its
+// DevTools are a pipe.
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
