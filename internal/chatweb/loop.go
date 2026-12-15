@@ -90,6 +90,11 @@ func loopRequest(r *http.Request) error {
 	// navigation is taken first, spike S3's B rows)
 	if r.Method == http.MethodGet && strings.EqualFold(r.Header.Get("Sec-Fetch-Mode"), "navigate") &&
 		strings.EqualFold(r.Header.Get("Sec-Fetch-Dest"), "document") {
+		// (a link the page only tells Chrome to load ahead, speculation rules' prefetch or
+		// prerender, looks the same and nobody opened it: refused, and loaded when opened)
+		if r.Header.Get("Sec-Purpose") != "" || r.Header.Get("Purpose") != "" {
+			return errors.New("a page of another site may not load the chat's localhost ahead of a link being opened")
+		}
 		return nil
 	}
 	if loopbackInitiator(r.Header) {

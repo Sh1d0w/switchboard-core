@@ -71,6 +71,21 @@ func TestProxyRoutes(t *testing.T) {
 		"localhost:65536":    {"refused", ""},
 		"localhost:08":       {"refused", ""},
 		"localhost:+80":      {"refused", ""},
+		// addresses in the forms Chrome never sends (it sends 127.0.0.1 for each): no names
+		"127.1:80":           {"refused", ""},
+		"2130706433:80":      {"refused", ""},
+		"0x7f000001:80":      {"refused", ""},
+		"0x7f.1:80":          {"refused", ""},
+		"0177.0.0.1:80":      {"refused", ""},
+		"127.0.0.1.:80":      {"refused", ""},
+		"example.0x:80":      {"refused", ""},
+		"1.example.com:80":   {"egress", "1.example.com"},
+		"0xcafe.dev:443":     {"egress", "0xcafe.dev"},
+		"user@localhost:80":  {"refused", ""},
+		"[::1%lo]:80":        {"refused", ""},
+		"[fe80::1%eth0]:80":  {"refused", ""},
+		"xn--lcalhost-9ib:1": {"egress", "xn--lcalhost-9ib"},
+		"ｌocalhost:80":       {"refused", ""},
 	} {
 		h, _, err := proxyTarget(in)
 		got := route{"refused", ""}
@@ -176,6 +191,9 @@ func TestLoopRuleEdges(t *testing.T) {
 		{"an unknown site", "GET", h("Sec-Fetch-Site", "same-planet"), false},
 		{"the agent's navigation", "GET", h("Sec-Fetch-Site", "none", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document"), true},
 		{"upper case values", "GET", h("Sec-Fetch-Site", "Cross-Site", "Sec-Fetch-Mode", "Navigate", "Sec-Fetch-Dest", "Document"), true},
+		{"a cross-site link loaded ahead (prefetch)", "GET", h("Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document", "Sec-Purpose", "prefetch"), false},
+		{"a cross-site prerender", "GET", h("Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document", "Sec-Purpose", "prefetch;prerender"), false},
+		{"a localhost page's own prefetch", "GET", h("Sec-Fetch-Site", "same-origin", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document", "Sec-Purpose", "prefetch"), true},
 		{"a cross-site POST navigation", "POST", h("Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document"), false},
 		{"a cross-site HEAD navigation", "HEAD", h("Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document"), false},
 		{"a cross-site frame", "GET", h("Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "iframe"), false},
