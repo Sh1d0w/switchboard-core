@@ -1,6 +1,8 @@
 package sidecar
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -109,15 +111,25 @@ func TestParseInput(t *testing.T) {
 		`{"type":"move","x":0,"y":32768,"mods":9},` +
 		`{"type":"wheel","x":1,"y":1,"dx":-10000,"dy":10000},` +
 		`{"type":"down","x":1,"y":1,"button":"right","count":1},` +
-		`{"type":"key","mods":8,"code":"KeyA","key":"ä"},` +
-		`{"type":"key","down":true,"code":"Enter","key":"Enter"},` +
+		`{"type":"key","mods":8,"code":"KeyA","key":"ä","down":false},` +
+		`{"type":"key","code":"Enter","key":"Enter","down":true},` +
 		`{"type":"text","text":"héllo","paste":true},` +
 		`{"type":"touch","phase":"move","points":[{"id":31,"x":0,"y":32768}]},` +
 		`{"type":"touch","phase":"end"},` +
 		`{"type":"go","url":"https://x.test/a"},` +
-		`{"type":"dialog","text":"ok"}]}`
+		`{"type":"dialog","text":"ok","accept":false}]}`
 	if got != want {
 		t.Errorf("written again as\n%s\nwant\n%s", got, want)
+	}
+	// what the plane writes is read again beside the browser as the same events (a key's
+	// release and a dialog's Cancel included)
+	var raw struct{ Events json.RawMessage }
+	if err := json.Unmarshal([]byte(got), &raw); err != nil {
+		t.Fatal(err)
+	}
+	evs2, text2, err := ParseInput(raw.Events)
+	if err != nil || text2 != text || !reflect.DeepEqual(evs2, evs) {
+		t.Errorf("read again: %v, text %d (want %d), the same events: %v", err, text2, text, reflect.DeepEqual(evs2, evs))
 	}
 	for code, def := range InputKeys {
 		if def.VK < 8 || def.VK > 255 || def.Location < 0 || def.Location > 2 || (def.Mod != 0) != (def.Location != 0) {

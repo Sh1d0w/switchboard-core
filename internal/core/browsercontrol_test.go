@@ -209,7 +209,7 @@ func TestBrowserControlLease(t *testing.T) {
 	waitUntil(t, "the input", func() bool { _, in := f.Control(unit); return len(in) == 1 })
 	time.Sleep(100 * time.Millisecond)
 	_, in := f.Control(unit)
-	if len(in) != 1 || string(in[0]) != `{"m":7,"events":[{"type":"text","text":"`+inputCanary+`"},{"type":"key","down":true,"code":"Enter","key":"Enter"}]}` {
+	if len(in) != 1 || string(in[0]) != `{"m":7,"events":[{"type":"text","text":"`+inputCanary+`"},{"type":"key","code":"Enter","key":"Enter","down":true}]}` {
 		t.Fatalf("what went on: %q", in)
 	}
 	if err := e.BrowserInput(th.ID, "x", 2, 7, json.RawMessage(click(1, 1))); !errors.Is(err, ErrControlGone) {

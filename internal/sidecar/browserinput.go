@@ -324,6 +324,25 @@ func checkEvent(e rawEvent) (InputEvent, int, bool) {
 	return ev, 0, false
 }
 
+// MarshalJSON writes an event as ParseInput reads it again: a key's down and a dialog's
+// accept are always written (false too: without them the event isn't one Switchboard sends,
+// and beside the browser a key's release or a dialog's Cancel took its whole message down).
+func (e InputEvent) MarshalJSON() ([]byte, error) {
+	type plain InputEvent
+	w := struct {
+		plain
+		Down   *bool `json:"down,omitempty"`
+		Accept *bool `json:"accept,omitempty"`
+	}{plain: plain(e)}
+	switch e.Type {
+	case "key":
+		w.Down = &e.Down
+	case "dialog":
+		w.Accept = &e.Accept
+	}
+	return json.Marshal(w)
+}
+
 // EncodeInput writes a message again as the plane passes it on (no HTML escapes: they'd only
 // make it longer).
 func EncodeInput(m InputMsg) []byte {
