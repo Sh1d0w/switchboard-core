@@ -133,7 +133,7 @@ const (
 	DefaultBrowserQuietMin = 5
 	MaxBrowserMemGB        = 8
 	MaxBrowserDiskGB       = 20
-	MaxBrowserQuietMin     = 120
+	MaxBrowserQuietMin     = 20 // (the quiet rule stops sooner than a turn's 20 minutes, never later)
 
 	// browserTurnIdle: a browser without the agent's use stops after this during a turn;
 	// browserWatchedIdle: a watched one waits this long whatever the turn (D8). The latter is
@@ -541,7 +541,9 @@ func (e *Engine) browserStops(r *Resource) {
 	quiet := e.browserQuietMin()
 	after := browserTurnIdle
 	if t, err := e.st.Thread(r.ThreadID); err == nil {
-		after = e.browserIdleFor(t, r)
+		// (the turn from the chat's stored status: this runs in the manager's Changed, where
+		// the runtime's lock mustn't be taken)
+		after, _ = e.browserIdleFor(t, r, t.Status == "running")
 	}
 	r.Stops.AfterS = int(after.Seconds())
 	if r.LastUsedAt > 0 {
@@ -554,20 +556,27 @@ func (e *Engine) browserStops(r *Resource) {
 	}
 }
 
-// browserIdleFor is how long a running browser may go without the agent's use now: 30
-// minutes while someone watches it (D8), 20 during a turn, else the quiet rule's minutes
-// (0: 20).
-func (e *Engine) browserIdleFor(t *store.Thread, r *Resource) time.Duration {
+// The idle rule's cases (browserIdleFor).
+const (
+	idleWatched = iota // someone watches it
+	idleTurn           // its chat is working (or the quiet rule is off)
+	idleQuiet          // its chat isn't working: the quiet rule
+)
+
+// browserIdleFor is how long a running browser may go without the agent's use now, and
+// which case that is: 30 minutes while someone watches it (D8), 20 during a turn (inTurn),
+// else the quiet rule's minutes (0: the turn's 20).
+func (e *Engine) browserIdleFor(t *store.Thread, r *Resource, inTurn bool) (time.Duration, int) {
 	switch {
 	case r.Browser != nil && r.Browser.Viewers > 0 || e.viewersOf(t.ID, KindBrowser) > 0:
-		return browserWatchedIdle
-	case e.inTurn(t):
-		return browserTurnIdle
+		return browserWatchedIdle, idleWatched
+	case inTurn:
+		return browserTurnIdle, idleTurn
 	}
 	if q := e.browserQuietMin(); q > 0 {
-		return time.Duration(q) * time.Minute
+		return time.Duration(q) * time.Minute, idleQuiet
 	}
-	return browserTurnIdle
+	return browserTurnIdle, idleTurn
 }
 
 // BrowserShared is a browser manager's machine-wide item: its root (none while not built nor
@@ -1194,16 +1203,15 @@ func (e *Engine) browserQuietIdle(ctx context.Context, now time.Time) {
 		if err != nil {
 			continue
 		}
-		idle := e.browserIdleFor(t, &r)
+		idle, rule := e.browserIdleFor(t, &r, e.inTurn(t))
 		since := time.UnixMilli(max(r.LastUsedAt, r.StartedAt))
-		if v, ok := e.devTurnEnded.Load(t.ID); ok && v.(time.Time).After(since) && idle != browserWatchedIdle && !e.inTurn(t) {
-			since = v.(time.Time)
+		if v, ok := e.devTurnEnded.Load(t.ID); ok && v.(time.Time).After(since) && rule == idleQuiet {
+			since = v.(time.Time) // (the quiet rule counts from the turn's end)
 		}
 		if now.Sub(since) < idle {
 			continue
 		}
-		quiet := idle != browserTurnIdle && idle != browserWatchedIdle
-		if err := e.stopBrowserIdle(ctx, r, int(idle.Minutes()), quiet); err != nil {
+		if err := e.stopBrowserIdle(ctx, r, int(idle.Minutes()), rule == idleQuiet); err != nil {
 			log.Printf("browsers: the idle rule couldn't stop %s's browser: %v", t.ID, err)
 		}
 	}

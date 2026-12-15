@@ -240,7 +240,7 @@ func TestBrowserProjectSwitch(t *testing.T) {
 func TestBrowserSettingsChecked(t *testing.T) {
 	e := newTestEngine(t)
 	for _, bad := range []ResourceSettings{{BrowserMemoryGB: 0, BrowserDiskGB: 2}, {BrowserMemoryGB: 9, BrowserDiskGB: 2},
-		{BrowserMemoryGB: 2, BrowserDiskGB: 21}, {BrowserMemoryGB: 2, BrowserDiskGB: 2, BrowserIdleQuietMin: 121}} {
+		{BrowserMemoryGB: 2, BrowserDiskGB: 21}, {BrowserMemoryGB: 2, BrowserDiskGB: 2, BrowserIdleQuietMin: 21}} {
 		s := e.ResourceSettings()
 		s.BrowserMemoryGB, s.BrowserDiskGB, s.BrowserIdleQuietMin = bad.BrowserMemoryGB, bad.BrowserDiskGB, bad.BrowserIdleQuietMin
 		s.AndroidIdleQuietMin = 7

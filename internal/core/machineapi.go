@@ -162,7 +162,7 @@ func (e *Engine) MachineAPI() http.Handler {
 			http.Error(w, "bad report", http.StatusBadRequest)
 			return
 		}
-		if len(rep.Resources) > 5000 || len(rep.Shared) > 100 || len(rep.Notes) > 100 || len(rep.Gone) > 5000 || len(rep.Failed) > 10 || len(rep.FailedAndroid) > 10 {
+		if len(rep.Resources) > 5000 || len(rep.Shared) > 100 || len(rep.Notes) > 100 || len(rep.Gone) > 5000 || len(rep.Failed) > 10 || len(rep.FailedAndroid) > 10 || len(rep.FailedBrowser) > 10 {
 			http.Error(w, "report too large", http.StatusBadRequest)
 			return
 		}

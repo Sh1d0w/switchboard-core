@@ -46,7 +46,8 @@ func testWebs(t *testing.T, opts *core.BrowserOpts) (*Agent, *chatweb.Manager, s
 
 // The browser command runs only for a chat whose start brought a browser, with checked
 // options; the resource command's stops name their reasons from the plane's numbers and
-// names only; a detach also ends the lazy start.
+// names only, and an idle stop holds off a browser used since the plane looked; a detach
+// also ends the lazy start.
 func TestMachineBrowser(t *testing.T) {
 	opts := &core.BrowserOpts{Shape: "tablet", Width: 820, Height: 1180, MemCap: 2 << 30, DiskCap: 2 << 30}
 	a, m, th := testWebs(t, opts)
@@ -84,11 +85,17 @@ func TestMachineBrowser(t *testing.T) {
 		b, _ := json.Marshal(p)
 		return a.resource(ctx, b)
 	}
+	// (the plane's idle stop rests on a report up to a minute old: a browser used since stays)
+	if err := resource(map[string]string{"action": "stop", "by": chatweb.ByIdle, "idle_min": "5", "quiet": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := m.Get(th); s.State != chatweb.Running {
+		t.Fatalf("an idle stop of a browser just used: %+v", s)
+	}
 	for _, c := range []struct {
 		p      map[string]string
 		by, in string
 	}{
-		{map[string]string{"action": "stop", "by": chatweb.ByIdle, "idle_min": "5", "quiet": "1"}, chatweb.ByIdle, "while its chat wasn't working"},
 		{map[string]string{"action": "stop", "by": chatweb.ByUser, "why": "words the plane says"}, chatweb.ByUser, "you stopped it"},
 		{map[string]string{"action": "stop", "by": "root"}, chatweb.ByUser, "you stopped it"},
 		{map[string]string{"action": "detach", "why": chatweb.WhySwitchedOff}, chatweb.ByUser, chatweb.SwitchedOffReason},
