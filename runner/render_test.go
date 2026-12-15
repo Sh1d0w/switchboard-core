@@ -90,14 +90,25 @@ func standInBrowser(t *testing.T) string {
 // proxy variables set (as a chat with network has them), a page served by the render's own
 // loopback server (motion's way) and a file:// page (graphic's) load, and every request they
 // make elsewhere fails without a connection: a public name, a literal address, the chat's egress
-// (the proxy the variables name) and another loopback port.
+// (the proxy the variables name) and another loopback port; a WebSocket is refused like a fetch,
+// and a page's RTCPeerConnection sends no STUN datagram (UDP asks no HTTP proxy: without the
+// WebRTC policy four arrived, on a machine with a network interface). What it keeps of the chat's
+// environment is how pages draw: the user's own font settings (HOME) are the renderer's too.
 func TestRenderOffline(t *testing.T) {
 	needImage(t, "SB_TEST_RECORD", "node", renderer)
 	page := filepath.Join(t.TempDir(), "probe.html")
 	os.WriteFile(page, []byte(`<!doctype html><title>file</title>`), 0o644)
+	// the user's font settings: an installed family they turned off (the renderer takes a family
+	// by its own name only, so an alias would show nothing)
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".config", "fontconfig"), 0o755)
+	os.WriteFile(filepath.Join(home, ".config", "fontconfig", "fonts.conf"), []byte(`<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig><selectfont><rejectfont><pattern><patelt name="family"><string>Bebas Neue</string></patelt></pattern></rejectfont></selectfont></fontconfig>`), 0o644)
 	script := `
+import dgram from "node:dgram";
 import http from "node:http";
 import net from "node:net";
+import os from "node:os";
 import { openRender } from "./render.ts";
 const hits = [];
 const logger = () => new Promise((r) => {
@@ -113,33 +124,56 @@ const P = own.address().port;
 const urls = ["http://example.com/", "https://example.com/", "http://1.1.1.1/", "http://127.0.0.1:" + egress + "/", "http://localhost:" + egress + "/",
   "http://127.0.0.1:" + other + "/", "http://[::1]:" + other + "/", "http://0.0.0.0:" + other + "/"];
 const probe = "(async () => { const out = {}; await Promise.all(" + JSON.stringify(urls) + ".map(async (u) => { try { await fetch(u, { mode: 'no-cors', signal: AbortSignal.timeout(4000) }); out[u] = 'answered'; } catch { out[u] = 'refused'; } })); return out; })()";
+// a STUN server of the test's own, at this machine's address (WebRTC gathers nothing on loopback alone)
+let datagrams = 0;
+const udp = dgram.createSocket("udp4").on("message", () => datagrams++);
+await new Promise((r) => udp.bind(0, "0.0.0.0", r));
+const addr = Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === "IPv4" && !i.internal)?.address ?? "127.0.0.1";
+const more = "(async () => { const r = {};" +
+  " r.ws = await new Promise((res) => { const w = new WebSocket('ws://127.0.0.1:" + other + "/'); w.onopen = () => res('answered'); w.onerror = () => res('refused'); setTimeout(() => res('no answer'), 4000); });" +
+  " const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:" + addr + ":" + udp.address().port + "' }] }); pc.createDataChannel('x'); await pc.setLocalDescription(await pc.createOffer()); await new Promise((res) => setTimeout(res, 1500));" +
+  " const c = document.createElement('canvas').getContext('2d'); const w = (f) => { c.font = '40px ' + f; return c.measureText('Switchboard 123').width; };" +
+  " r.font = [w('\"Bebas Neue\", monospace'), w('monospace'), w('\"Lato\", monospace')]; return r; })()";
 const out = {};
 for (const [k, url, allowPort] of [["own", "http://127.0.0.1:" + P + "/", P], ["file", "file://` + page + `", 0]]) {
   const p = await openRender(url, { width: 400, height: 300, allowPort });
-  out[k] = { title: await p.eval("document.title"), fetch: await p.eval(probe) };
+  out[k] = { title: await p.eval("document.title"), fetch: await p.eval(probe), more: await p.eval(more) };
   await p.close();
 }
 await new Promise((r) => setTimeout(r, 500));
 out.hits = hits;
 out.served = served;
+out.datagrams = datagrams;
 console.log(JSON.stringify(out));
 process.exit(0);
 `
 	cmd := exec.Command("node", "--input-type=module", "-e", script)
 	cmd.Dir = "."
-	cmd.Env = noBrowserEnv(t)
+	// (the settings are found under HOME: no XDG folder of the test's machine in their place)
+	for _, e := range noBrowserEnv(t) {
+		if !strings.HasPrefix(e, "XDG_") && !strings.HasPrefix(e, "HOME=") {
+			cmd.Env = append(cmd.Env, e)
+		}
+	}
+	cmd.Env = append(cmd.Env, "HOME="+home)
 	b, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, b)
 	}
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	var out struct {
-		Own, File struct {
-			Title string
-			Fetch map[string]string
+	type answers struct {
+		Title string
+		Fetch map[string]string
+		More  struct {
+			WS   string
+			Font []float64
 		}
-		Hits   []string
-		Served int
+	}
+	var out struct {
+		Own, File answers
+		Hits      []string
+		Served    int
+		Datagrams int
 	}
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &out); err != nil {
 		t.Fatalf("%v\n%s", err, b)
@@ -159,5 +193,16 @@ process.exit(0);
 	}
 	if len(out.Hits) != 0 {
 		t.Errorf("the renderer reached: %q", out.Hits)
+	}
+	for k, p := range map[string]answers{"own": out.Own, "file": out.File} {
+		if p.More.WS != "refused" {
+			t.Errorf("%s page: a WebSocket to another loopback port: %s", k, p.More.WS)
+		}
+		if f := p.More.Font; len(f) != 3 || f[0] != f[1] || f[0] == f[2] {
+			t.Errorf("%s page: the user's font settings aren't the renderer's: widths %v (the family they turned off, the fallback, another family)", k, f)
+		}
+	}
+	if out.Datagrams != 0 {
+		t.Errorf("WebRTC sent %d datagrams past the proxy", out.Datagrams)
 	}
 }

@@ -6,8 +6,9 @@
 //
 // No network, by its launch: a clean environment (no HTTP(S)_PROXY: the chat's egress is at
 // 127.0.0.1:3128), every request through a proxy that refuses (a port nothing serves), loopback
-// included (<-loopback>) but for the one page server the render names (motion's), and no name
-// resolved. Its pages come from file:// (graphic) or that server (motion); a web font or a
+// included (<-loopback>) but for the one page server the render names (motion's), no name
+// resolved, and no WebRTC datagrams past that proxy (a page's RTCPeerConnection sent its STUN
+// requests straight to any address, measured 2026-12-15: UDP asks no HTTP proxy). Its pages come from file:// (graphic) or that server (motion); a web font or a
 // remote picture in them falls back, as offline. Spike S6 (browser-spikes/S6.md): with these
 // flags it reached nothing (a public name, a literal address, the egress, other loopback ports)
 // while its own server's page loaded; today's launch with the chat's environment reached them all.
@@ -28,11 +29,14 @@ import { CDP, Page, prepare } from "./browser.ts";
 export const RENDERER = "/usr/lib/switchboard/render/chrome-headless-shell";
 
 // What the renderer's environment keeps of the runner's (what decides how a page draws: its
-// language, time zone and fonts), nothing else.
-const KEEP = /^(LANG|LANGUAGE|LC_[A-Z]+|TZ|FONTCONFIG_[A-Z_]+|TMPDIR)$/;
+// language, time zone and fonts), nothing else. HOME and the XDG folders are fontconfig's: the
+// fonts and font settings of the chat's user (~/.local/share/fonts, ~/.fonts,
+// ~/.config/fontconfig) draw in a render as they do everywhere else in the chat. The renderer's
+// own files are in its profile (--user-data-dir), which goes with it.
+const KEEP = /^(LANG|LANGUAGE|LC_[A-Z]+|TZ|FONTCONFIG_[A-Z_]+|TMPDIR|XDG_(DATA|CONFIG|CACHE)_HOME)$/;
 
-function cleanEnv(home: string): Record<string, string> {
-  const env: Record<string, string> = { PATH: "/usr/bin:/bin", HOME: home };
+function cleanEnv(profile: string): Record<string, string> {
+  const env: Record<string, string> = { PATH: "/usr/bin:/bin", HOME: process.env.HOME || profile };
   for (const [k, v] of Object.entries(process.env)) if (KEEP.test(k) && v !== undefined) env[k] = v;
   return env;
 }
@@ -43,6 +47,7 @@ export function offlineFlags(allowPort = 0): string[] {
     "--proxy-server=http://127.0.0.1:9", // (discard's port: nothing serves it in a chat)
     `--proxy-bypass-list=<-loopback>${allowPort ? `;127.0.0.1:${allowPort}` : ""}`,
     "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
   ];
 }
 
