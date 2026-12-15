@@ -1722,7 +1722,7 @@ API level 2. `@model` in an agent's chat or a plain chat asks that model as a co
 
 Additive within API level 2 (the level isn't raised: Android still compares it by equality, and `compat.json` refuses a raise until it states a range). **Detect it** by the `capability` object on each machine of `GET /machines`; a server without chat resources has none, and the client shows nothing of this section.
 
-A **chat resource** is something heavy a chat holds on its machine beside its container. Today one kind, `docker`: a small virtual machine of the chat's own that runs its Docker ([Docker for agents](../how-to/docker-for-agents.md)). Later kinds (an Android device) use the same object, calls and events: a client written against this section shows them without changes, using `kind` only for its icon and title (an unknown kind: a generic icon and the kind as text). A chat has at most one resource of each kind; a resource exists from its first use until its disk is freed.
+A **chat resource** is something heavy a chat holds on its machine beside its container. Today one kind, `docker`: a small virtual machine of the chat's own that runs its Docker ([Docker for agents](../how-to/docker-for-agents.md)). Later kinds (an Android device, a browser) use the same object, calls and events: a client written against this section shows them without changes, using `kind` only for its icon and title (an unknown kind: a generic icon and the kind as text). A chat has at most one resource of each kind; a resource exists from its first use until its disk is freed.
 
 **The resource object** (sizes in bytes, times in milliseconds since the epoch):
 
@@ -1751,7 +1751,7 @@ A **chat resource** is something heavy a chat holds on its machine beside its co
 
 **Totals** (`totals`): `{running, resources, memory_used, memory_limit, disk_own, disk_shared}`: resources running and in all, memory of the running ones now and at most, the chats' own disks, and the shared items (each once).
 
-**Capability** (`capability` on machines, and the same shape everywhere it appears: `GET /machines`, `GET /machines/{id}/resources`, `GET /projects/{id}/resources`' machines, `GET /resources/setup`' lines, `POST /machines/{id}/resources/setup`): `{docker: {tier, reason?, fix?, docs?, command?, offer?, registry_logins}}`; `tier` `vm`, `compose` ([Docker without a VM](#docker-without-a-vm-the-compose-tier), on), or `none` with `reason` to show as is ("no KVM: no /dev/kvm …", "Update this machine …"), `docs` (the how-to page's part about it: **How to fix**), and `fix` when the user can act (`kvm`, `packages`) with `command`, the root command that fixes it on that computer (`sudo …/swbctl machine setup --kvm --user …`: show it with a copy button, then **Check again**). `offer` `compose` (only with `none`): the machine has no KVM but can run Docker without a VM once its owner turns it on: show the offer (below). `registry_logins` `true`: the machine's image cache takes the projects' [registry logins](#registry-logins) (`false` on a machine running an older Switchboard). An unknown `tier` reads as `none`; a later kind is a sibling key of `docker` (`android`).
+**Capability** (`capability` on machines, and the same shape everywhere it appears: `GET /machines`, `GET /machines/{id}/resources`, `GET /projects/{id}/resources`' machines, `GET /resources/setup`' lines, `POST /machines/{id}/resources/setup`): `{docker: {tier, reason?, fix?, docs?, command?, offer?, registry_logins}}`; `tier` `vm`, `compose` ([Docker without a VM](#docker-without-a-vm-the-compose-tier), on), or `none` with `reason` to show as is ("no KVM: no /dev/kvm …", "Update this machine …"), `docs` (the how-to page's part about it: **How to fix**), and `fix` when the user can act (`kvm`, `packages`) with `command`, the root command that fixes it on that computer (`sudo …/swbctl machine setup --kvm --user …`: show it with a copy button, then **Check again**). `offer` `compose` (only with `none`): the machine has no KVM but can run Docker without a VM once its owner turns it on: show the offer (below). `registry_logins` `true`: the machine's image cache takes the projects' [registry logins](#registry-logins) (`false` on a machine running an older Switchboard). An unknown `tier` reads as `none`; a later kind is a sibling key of `docker` (`android`, `browser`).
 
 **Calls** (under `/api/v1`):
 
@@ -1857,9 +1857,69 @@ A chat's **Android device** is a resource of kind `android`: an Android emulator
 
 <!-- source: internal/core/devices.go; internal/chatdev; internal/api/resources.go -->
 
+### Agents' browser
+
+Additive within API level 2, like the two sections above. **Detect it** by `capability.browser` on a machine of `GET /machines`; a server without it has none, and the client shows nothing of this section.
+
+A chat's **browser** is a resource of kind `browser`: a Chrome of the chat's own, sandboxed, running headless beside its container on its machine. Its agent drives it over the DevTools protocol at `127.0.0.1:9222` in its container (Playwright's `connectOverCDP`, Puppeteer's `connect`, or its own CDP client); the first such request starts it (a bare connection doesn't), and `switchboard_browser_start` starts it with options. It is agents' only browser (the image has none). Its name is **Browser**, its icon Lucide's `app-window`, its detail line "Chrome 159". Everything in "Chat resources" holds for it (the object, Stop, Free disk, the events); what differs:
+
+- `detail` (kind `browser`): `{chrome, shape, width, height, viewers, held, webgl, start_ms?, control?}`:
+
+  | Field | Type | Meaning |
+  |---|---|---|
+  | `chrome` | string | Chrome's version: the running one's, else the one its next start gets (`159.0.8154.59`) |
+  | `shape` | string | `desktop` (1280×800, the default), `laptop` (1440×900), `tablet` (820×1180), `phone` (390×844); an unknown one: show `width`×`height` |
+  | `width`, `height` | int | Its pages' viewport in CSS pixels |
+  | `viewers` | int | How many watch it now |
+  | `held` | bool | The user stopped it (**Stop**): the agent's next debugging request doesn't start it, only the agent's `switchboard_browser_start` does. Show "Stopped by you" on a stopped row with it |
+  | `webgl` | bool | Software WebGL is on for it (the project's switch, at its start) |
+  | `start_ms` | int, optional | Its last start's time |
+  | `control` | string, optional | Reserved for take control (below): `user` while a viewer holds it; absent otherwise |
+
+- `progress.step` while `preparing`: `root` (its machine builds the browser's root folder from Switchboard's image, once per machine and Chrome version: `unit` `steps`, `total` 0) and `chrome` (Chrome's download: `unit` `bytes`). A start after that is about a second.
+- `memory` `{used, limit}`: `limit` the server's **Memory per browser** (2 GiB by default). `disk.own` its profile, downloads and uploads (capped by **Disk per browser**, 2 GiB by default; past it the browser is `failed` with that reason and doesn't start until it's freed or the agent starts it `fresh`); `disk.shared_id` `browser-root`.
+- `stops.rule` `idle`: it stops after `after_s` seconds without the agent's use (5 minutes while its chat isn't working, `browser_idle_quiet_min`; 20 minutes during a turn; a watched browser waits up to 30 minutes), or with its chat. `text` says which.
+- `by`: `idle`; `agent` (the agent stopped it, or its client closed Chrome: the next debugging request starts it again); `user` with `reason` "you stopped it" (**Stop**: `held` follows) or "the browser was turned off for this project"; `error` with `reason` (its memory cap, its disk cap, Chrome's crash: the agent starts it again); `chat`, `machine` as for every resource. Show `reason` as it comes.
+- **Watch** on a `running` row opens the viewer ([The live screen](#the-live-screen), `kind` `browser`).
+
+**Shared items** of a machine: `browser-root` (kind `browser-root`): the root folder every browser of the machine runs from, Chrome included, with `chrome` (its Chrome's version), `state` (`preparing` with `progress`, `ready`, `failed` with `reason`), `disk` (about 1 GB) and `used_by` (browsers running from it). `DELETE /machines/{id}/resources/shared/browser-root` removes it (`409` while a browser runs; the next start builds it again). A root of an older Chrome goes by itself once no browser runs from it.
+
+**Capability** `capability.browser`: `{tier, reason?, fix?, command?, docs?, limit, chrome, control}`; `tier` `browser` (browsers run here) or `none` with `reason` (show as is: "Chrome's sandbox needs user namespaces, and …", "Docker isn't there to build the browser") and `docs` (the how-to's "What a machine needs"); `fix` `apparmor` when the machine's AppArmor needs Switchboard's profile (Ubuntu 24.04 and later). Where `fix` is `apparmor` and `command` is absent, **Set up** (`POST /machines/{id}/resources/setup` `{kind: "browser"}`) writes and loads it: show first "Set up adds an AppArmor profile, switchboard-browser, which lets Switchboard's browser units (and any local program that asks for it by name) use user namespaces, as Ubuntu's own profiles for browsers do." With `command` (a machine whose agent isn't root), show the command to copy and **Check again**. `limit`: the machine's **Browsers at once** (0: no limit, the default). `chrome`: the version its browsers get. `control`: `true` once the server offers take control (below); `false` today. A machine on an older Switchboard has no `browser` key: show "Update this machine to give its agents a browser" where it matters.
+
+**Not on such a machine:** a chat there has no browser. Web screenshots, web recordings and browser tests answer the reason; graphics, motion videos and HTML to PDF still work (they render on their own, inside the chat).
+
+**The project's switch.** `GET`/`PATCH /projects/{id}` `{browser, browser_shape, browser_webgl}`:
+
+| Field | Reads | `PATCH` takes |
+|---|---|---|
+| `browser` | `on` or `off`, with `browser_default` (`true`: the project never set it and follows the server's **Browser for agents**) | `on`, `off`, or `""` (the default again). Off: its chats have no browser (no tools, nothing at `:9222`); running ones stop at once (`by` `user`, `reason` "the browser was turned off for this project"), their profiles kept until the chats are done; each agent whose browser ran is told once. On: a running chat gets it at its container's next start |
+| `browser_shape` | `desktop`, `laptop`, `tablet`, `phone` (`""` reads `desktop`) | one of them, or `""` |
+| `browser_webgl` | bool, `false` by default | `true` or `false`: software WebGL in the project's browsers (slower, more CPU; for pages that need a WebGL context). From each browser's next start |
+
+New chats of a project with the browser on prefer a machine whose `capability.browser.tier` is `browser` (a preference: a chat is still placed where none can).
+
+**Calls** besides those of "Chat resources":
+
+| Call | Answer |
+|---|---|
+| `POST /projects/{id}/resources/browser/prepare` (`{machines?}`) | Prepare now: builds the browser's root on the project's machines that can run it |
+| `GET /resources/setup` | `browser`: `{on, chrome, memory_gb, disk_gb, idle_quiet_min, machines}`; `machines` `[{machine_id, machine, online, capability, state, bytes, items, running}]` (`capability` nested: `{browser: {tier, …}}`), `state` `ready`, `preparing`, `failed`, `missing` or `cant`, `running` its browsers running now |
+| `POST /resources/setup` (`{kind: "browser", machines?}`) | **Set up**: builds the root on every machine that can run browsers (or those named) |
+| `POST /machines/{id}/resources/setup` (`{kind: "browser"}`) | **Check again** / **Set up again**; with `fix` `apparmor` on a machine whose agent is root, writes and loads the AppArmor profile first |
+| `GET`/`PUT /settings/resources` | `browser_on` (bool, default `true`): **Browser for agents**, the default of every project that hasn't set its own switch; `browser_memory_gb` (1 to 8, default 2): **Memory per browser**; `browser_disk_gb` (1 to 20, default 2): **Disk per browser**; `browser_idle_quiet_min` (0 to 120, default 5; 0: only the 20-minute rule): a browser stops after this long without use while its chat isn't working. Caps apply from each browser's next start |
+| `PUT /machines/{id}/resources/browser-limit` `{limit}` | The machine's **Browsers at once** (0 to 64; 0: no limit). A start past it is refused to the agent with the chats holding them; three in an hour make a notice (cause `limit`) |
+| `GET /threads/{id}/resources/browser/screen` | The live view ([The live screen](#the-live-screen)) |
+| `POST /threads/{id}/resources/browser/control`, `POST /threads/{id}/resources/browser/input` | **Reserved for take control** (coming): `501` until `capability.browser.control` is `true`. Their shapes, for planning: `control` `{action: "take" \| "release", viewer}` → `{control, idle_s}` (`409` "another viewer is in control"), `viewer` the id the server puts in that stream's first `M` record; `input` `{control, seq, m, events}` → `204` (`409` control gone, `429` past 60 a second), one message at a time, `m` the `M` record the events' coordinates belong to. Same required header as the stream |
+
+**Refusals** the browser's network makes reach the chat as `egress_blocked` with `via: "browser"`, coalesced: one per host a minute, Chrome's own background hosts not at all. Only a host the agent navigated to is askable (the network question's card); a page's own requests to other hosts are reported, not asked. The transcript's `resource_note` (`kind` `browser`) says when it stopped by itself or failed.
+
+**Storage** (`GET /machines/{id}/storage`): a `browser` line per chat (`clean` `resource_disk`, refused while it runs) and the machine's `browser-root` (`resource_shared`, refused while a browser runs).
+
+<!-- source: internal/core/browser.go; internal/chatweb; internal/api/resources.go -->
+
 ### The live screen
 
-A view of a chat's running Android device's screen, **view only** (no input, no sound, no clipboard). Offered on a device row that is `running` (**Watch**).
+A view of a chat's running Android device's screen, or of its browser's page (kind `browser`: [below](#the-browsers-live-view)), **view only** (no input, no sound, no clipboard). Offered on a device or browser row that is `running` (**Watch**).
 
 `GET /api/v1/threads/{id}/resources/android/screen` with the `Switchboard-Client-Api` header (required: `400` without it, so a web page can't read the stream). Before the stream: `404` no such chat or device, `409` the device isn't running, `429` four watch it already, `503` its machine isn't answering. Then `200`, `Content-Type: application/vnd.switchboard.screen`, a stream of records until the device stops or the client closes it:
 
@@ -1872,7 +1932,21 @@ A view of a chat's running Android device's screen, **view only** (no input, no 
 
 **Frames are upright**: when an app or setting turns the device's screen, the server turns the frames with it (it asks the chat's own adb for the rotation every 2 s while someone watches), so the frames' `width` and `height` swap and a client just shows them. Until the server has seen the turn, frames still come as the device drew them before it: sideways for a moment. That is usually under 2 s (the question's interval; it answers in about 0.1 s); a question that meets the agent's own adb at work waits for it, up to 4 s before it gives up and the next one starts, so a turn can show sideways for up to about 6 s then. A frame comes at most 5 a second while the picture changes, about once a second after 3 seconds still, and not at all while nothing changes (a still screen shows its last frame: a newcomer gets it at once). A client shows the latest frame scaled to fit (never upscaled past 2×), the count of viewers, and closes the stream when its window or view is hidden or closed. Nothing a client sends reaches the device. The `viewers` count is also on the resource's `detail`.
 
-<!-- source: internal/core/screen.go; internal/chatdev/screen.go; internal/api/resources.go -->
+#### The browser's live view
+
+`GET /api/v1/threads/{id}/resources/browser/screen`: the same stream, header and refusals (`409` the browser isn't running), a cap of four viewers of its own (a chat's device and browser each have four), and Chrome's page instead of the device's screen. A browser's viewer is **view only today**; take control comes later on the reserved routes above, with the `C` record. What differs:
+
+| Record | Payload (kind `browser`) |
+|---|---|
+| `M` | `{width, height, css_width, css_height, url, title, tabs, chrome, max_fps, viewers, n, viewer?}`: the frames' size in pixels; the page's size in CSS pixels (frames are scaled down to a long edge of 1280 at most); the page shown (`url` without its query values and fragment: `/reset?token=…`; `title`); `tabs` the browser's pages; Chrome's version; `n` the record's number (take control names it); `viewer` this stream's id, in its first `M` only. No `rotation` or `device_*`. Again whenever the page shown, its size or the count changes: before the first frame of a new page |
+| `F` | As for the device: the page's frames, at most about 10 a second while it changes, none while it's still |
+| `A` | An **action** of the agent's, for the action log: `{t, kind, by?, text?, x?, y?, url?}`. `t` ms since the epoch; `kind` `navigate` (`url`), `click` (`x`, `y` in the frame's pixels: draw a ring there; `text` the element's label), `type` (`text` names the field, never what was typed: "typed 12 characters into #email", "a password field"), `key` (the key's name), `scroll`, `script`, `shot`, `tab`, `dialog`, `download`, `blocked` (`text` the host), `more` (`text` "…and 12 more": the server sends at most 20 a second); an unknown `kind`: show `text`. `by` `user` for what a viewer in control did (absent: the agent). The server sends the last 200 to a viewer that joins, then each as it happens. Strings are the page's words, re-encoded and clipped by the server (`url` 300, `text` 200 characters): **show them as plain text only**, never as rich text or links |
+| `C` | Reserved for take control: `{held, you, idle_s}` (someone holds control; it's this viewer; seconds until it lapses without input). Skip it until the feature ships |
+| `K`, `E` | As for the device; `E`'s `reason` names the browser ("the browser stopped") |
+
+Clients skip record types they don't know, so a viewer written for the device shows a browser's picture as it is. A server or machine that can't cast the page yet answers the stream with one `E` record, `{reason: "the browser's live view isn't available on this machine yet", by: "error"}`: show the reason in place of the picture. Nothing a viewer sends reaches the browser.
+
+<!-- source: internal/core/screen.go; internal/chatdev/screen.go; internal/sidecar/screen.go; internal/api/resources.go -->
 
 ### Preferences kept on the device
 
