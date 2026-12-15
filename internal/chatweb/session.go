@@ -97,6 +97,9 @@ func (s *cdpSession) Close() error { return s.c.Close() }
 func (s *cdpSession) Done() <-chan struct{} { return s.done }
 
 func (s *cdpSession) send(sessionID, method string, params any, ch chan cdpReply) (int64, error) {
+	if s == nil { // (browserView.session() between two of Chrome's connections)
+		return 0, errSessionClosed
+	}
 	s.mu.Lock()
 	if s.err != nil {
 		err := s.err
@@ -119,6 +122,7 @@ func (s *cdpSession) send(sessionID, method string, params any, ch chan cdpReply
 	b, _ := json.Marshal(req)
 	if err := s.c.write(opText, b); err != nil {
 		s.forget(id)
+		_ = s.c.Close() // (a frame may be half written: the connection is over)
 		return 0, err
 	}
 	return id, nil

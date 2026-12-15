@@ -27,6 +27,9 @@ import (
 // cdpAddr is Chrome's debugging port, in the unit's own network namespace.
 const cdpAddr = "127.0.0.1:9222"
 
+// writeWait bounds the writing of one frame to Chrome.
+const writeWait = 10 * time.Second
+
 // maxCDPMessage bounds one message from Chrome (a screenshot's base64 is the largest).
 const maxCDPMessage = 32 << 20
 
@@ -49,6 +52,9 @@ type cdpConn struct {
 func (c *cdpConn) write(op byte, p []byte) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	// (Chrome reads what it is sent at once; one that doesn't must not hold the writer, and
+	// the session's reader with it, for ever)
+	_ = c.c.SetWriteDeadline(time.Now().Add(writeWait))
 	return writeFrame(c.c, op, p)
 }
 

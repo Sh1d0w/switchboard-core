@@ -139,9 +139,7 @@ func (v *browserView) run(ctx context.Context, addr string) {
 			}
 			v.mu.Lock()
 			v.sess, v.synced = nil, false
-			for _, t := range v.targets {
-				t.sid, t.world = "", 0
-			}
+			clear(v.targets) // (the next session's discovery says the ones still there)
 			v.cast.sid = ""
 			v.mu.Unlock()
 			v.poke()
