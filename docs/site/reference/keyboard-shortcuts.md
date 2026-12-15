@@ -29,7 +29,7 @@ them, including the ones that work only in a panel or dialog.
 | **Ctrl+I** | Needs you: approvals and questions waiting for you |
 | **Ctrl+↑** / **Ctrl+↓** | Previous / next chat in the sidebar |
 | **Ctrl+Shift+B** | Show or hide the sidebar (projects and chats); it stays as you left it. In a coordinator chat in a window under 1164 px the sidebar has tucked away for the Overview panel: the key opens it over the chat until you pick something in it, press Esc, click outside it or press the key again |
-| **Ctrl+Shift+O** | The coordinator's Overview panel: the focus goes to its first row (pressed again, or Esc: back to the message box) |
+| **Ctrl+Shift+L** | The coordinator's Overview panel: the focus goes to its first row (pressed again, or Esc: back to the message box) |
 | **Ctrl+Shift+D** | Changes on the chat's branch, over the window (the dock's views: the key again closes it, another view's key switches to that one) |
 | **Ctrl+Shift+A** | Artifacts: the list and the one picked |
 | **Ctrl+Shift+M** | Project memory |
@@ -37,6 +37,7 @@ them, including the ones that work only in a panel or dialog.
 | **Ctrl+Shift+P** | Pull requests (the project's, by the agent that opened them; the coordinator's: open ones only) |
 | **Ctrl+Shift+F** | Search and manage artifacts (the Artifacts browser; when a project is open) |
 | **Ctrl+Shift+T** | Automations (pressed again: the same as Esc) |
+| **Ctrl+Shift+O** | Operator, the assistant built into the server (pressed again, or Esc: back to the chat) |
 | **Ctrl+Shift+H** | Dashboard: every project at a glance (pressed again, or Esc: back to the chat) |
 | **Esc** | Close the help, the image viewer, the open artifact or the Dashboard (when no dialog is open); dialogs close with Esc too |
 | **Ctrl+Q** | Quit |

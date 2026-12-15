@@ -158,7 +158,7 @@ Operator-only types:
 | `op_conversation` | yes | Conversation (created, retitled, running changed, waiting changed) |
 | `op_conversation_deleted` | yes | `{"id"}` (`"*"`: all) |
 | `op_proposal` | yes | Proposal (new, or its state changed) |
-| `op_feed_post` | yes | `{"item_id", "project_id", "kind", "title", "due"?}` |
+| `op_feed_post` | yes | `{"item_id", "project_id", "kind", "title", "due"?}`; `due` is Unix milliseconds, as a feed item's |
 | `op_settings` | yes | Settings |
 | `op_health` | yes | `{"areas": [{"area": "server" \| "machines" \| "models" \| "agents" \| "automations" \| "backups", "level": "ok" \| "warn" \| "bad", "text"}], "took_ms"}`, written by the `health_check` tool from server data (no model text) |
 

@@ -92,7 +92,7 @@ plan), their open **pull requests** (the ones in trouble first) and the project'
 agent's chat, the request in your browser, the artifact. Only the coordinator has it; the
 chat itself is unchanged.
 
-On the desktop, **Ctrl+Shift+O** puts the focus on the panel (the arrow keys move between
+On the desktop, **Ctrl+Shift+L** puts the focus on the panel (the arrow keys move between
 rows, Enter opens); press it again or Esc to go back to the message box. In a window narrower
 than 1164 px the projects sidebar tucks away to make room (your setting isn't changed): open it
 over the chat with its button or **Ctrl+Shift+B**. On an Android phone the panel is a sheet
