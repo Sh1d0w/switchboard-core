@@ -20,7 +20,11 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
 import path from "node:path";
+import { attachBrowser, type CDP } from "./browser.ts";
+import { listenUnix } from "./listeners.ts";
 
 export type Result = { text: string; isError: boolean; image?: string };
 
@@ -571,12 +575,215 @@ async function stopX(x: ChildProcess, n: number) {
 
 const exited = (p: ChildProcess) => p.exitCode !== null || p.signalCode !== null;
 
+// ---- web pages: the chat's browser's own frames ----
+
+// A web page is filmed by the chat's browser itself (it has no screen here: browser-sidecar plan
+// §3.5): a page browser.ts opens under switchboard_record tells the recorder its target over
+// SB_RECORD_SOCK, and the recorder casts it on a DevTools session of its own, feeding the newest
+// frame to ffmpeg at a constant rate (the last one repeated while nothing changes). Spike S4: 30 s
+// at 25 fps, 750 frames, the largest gap between the browser's frames 56 ms. Screencast frames are
+// CSS pixels, so a page at device scale above 1 is filmed by screenshots at a fixed rate instead
+// (about 10 a second at scale 2, every gap under 160 ms: sharp, not smooth). The page newest opened
+// is filmed; when it closes, the one before it, if one is still open. Every frame is fitted into
+// the recording's size (never enlarged) on the screen's background.
+type WebPage = { targetId: string; scale: number; sessionId?: string; off?: () => void };
+
+class WebSource {
+  readonly raw: string;
+  started = false;
+  err = "";
+  frames = 0; // (frames the browser gave)
+  ff: ChildProcess | null = null;
+  fferr = "";
+  private cdp: CDP | null = null;
+  private pages: WebPage[] = [];
+  private current: WebPage | null = null;
+  private latest: Buffer | null = null;
+  private t0 = 0;
+  private written = 0;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private starting: Promise<void> | null = null;
+  private stopped = false;
+  private w: number;
+  private h: number;
+  private fps: number;
+  private maxSeconds: number;
+  constructor(raw: string, w: number, h: number, fps: number, maxSeconds: number) {
+    this.raw = raw;
+    this.w = w;
+    this.h = h;
+    this.fps = fps;
+    this.maxSeconds = maxSeconds;
+  }
+
+  /** A page to film (browser.ts's word): it is filmed from now on, until it closes. */
+  async add(targetId: string, scale: number): Promise<void> {
+    if (this.stopped) throw new Error("the recording has ended");
+    if (!this.starting) this.starting = this.start();
+    await this.starting;
+    const p: WebPage = { targetId, scale };
+    this.pages.push(p);
+    await this.film(p);
+  }
+
+  /** The page closed: the one opened before it, if still open, is filmed again. */
+  async remove(targetId: string) {
+    const p = this.pages.find((x) => x.targetId === targetId);
+    if (!p) return;
+    this.pages = this.pages.filter((x) => x !== p);
+    if (this.current === p) {
+      this.current = null;
+      await this.unfilm(p);
+      const back = this.pages.at(-1);
+      if (back && !this.stopped) await this.film(back).catch(() => {});
+    } else await this.unfilm(p);
+  }
+
+  private async start() {
+    this.cdp = await attachBrowser();
+    const { w, h, fps } = this;
+    // (shrunk to fit, never enlarged; centred on the screen's background)
+    // (JPEG's full range made the video's limited one: a full-range H.264 reads as yuvj420p, which the apps may not play)
+    const fit = `scale=w='if(gt(iw/ih,${w}/${h}),min(iw,${w}),-2)':h='if(gt(iw/ih,${w}/${h}),-2,min(ih,${h}))':out_range=tv,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf2f2f2,format=yuv420p`;
+    const ff = spawn(
+      "nice",
+      ["-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+        "-f", "image2pipe", "-framerate", String(fps), "-c:v", "mjpeg", "-i", "-",
+        "-vf", fit, "-t", String(this.maxSeconds + 15), "-fs", String(MAX_BYTES + (8 << 20)),
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "17", "-pix_fmt", "yuv420p", "-color_range", "tv", "-threads", "2", "-g", String(fps * 2), "-r", String(fps), this.raw],
+      { stdio: ["pipe", "ignore", "pipe"], detached: true },
+    );
+    track(ff);
+    this.ff = ff;
+    ff.stderr!.on("data", (d) => (this.fferr = (this.fferr + d).slice(-3000)));
+    ff.stdin!.on("error", () => {}); // (ffmpeg gone: its exit says why)
+    this.started = true;
+    // the pacer: frame n goes out at t0 + n/fps, the newest one there is (a late tick catches up)
+    this.timer = setInterval(() => this.pace(), Math.max(5, Math.floor(1000 / fps / 2)));
+  }
+
+  private pace() {
+    if (!this.latest || !this.ff || exited(this.ff)) return;
+    if (!this.t0) this.t0 = Date.now();
+    const due = Math.floor(((Date.now() - this.t0) * this.fps) / 1000) + 1;
+    while (this.written < due) {
+      this.ff.stdin!.write(this.latest);
+      this.written++;
+    }
+  }
+
+  private async film(p: WebPage) {
+    const cdp = this.cdp!;
+    if (this.current && this.current !== p) await this.unfilm(this.current);
+    this.current = p;
+    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: p.targetId, flatten: true });
+    p.sessionId = sessionId;
+    const s = cdp.session(sessionId);
+    await s.send("Page.enable").catch(() => {});
+    if (p.scale > 1) {
+      // sharp: the page's own pixels, by screenshots as fast as they come
+      let on = true;
+      p.off = () => (on = false);
+      void (async () => {
+        while (on && this.current === p && !this.stopped) {
+          // (a shot asked for as the page goes to another document is never answered, and one
+          // between two documents fails: either way, try again)
+          const r = await Promise.race([s.send("Page.captureScreenshot", { format: "jpeg", quality: 92, optimizeForSpeed: true }).catch(() => null), sleep(1500).then(() => null)]);
+          if (!r) {
+            if (this.cdp?.isClosed) break;
+            await sleep(50);
+            continue;
+          }
+          if (on && this.current === p) {
+            this.latest = Buffer.from(r.data, "base64");
+            this.frames++;
+          }
+        }
+      })();
+      return;
+    }
+    p.off = s.on((m, params) => {
+      if (m !== "Page.screencastFrame") return;
+      void s.send("Page.screencastFrameAck", { sessionId: params.sessionId }).catch(() => {});
+      if (this.current !== p) return;
+      this.latest = Buffer.from(params.data, "base64");
+      this.frames++;
+    });
+    await s.send("Page.startScreencast", { format: "jpeg", quality: 90, maxWidth: this.w, maxHeight: this.h, everyNthFrame: 1 });
+  }
+
+  private async unfilm(p: WebPage) {
+    p.off?.();
+    p.off = undefined;
+    if (!p.sessionId || !this.cdp) return;
+    const s = this.cdp.session(p.sessionId);
+    if (p.scale <= 1) await s.send("Page.stopScreencast").catch(() => {});
+    await this.cdp.send("Target.detachFromTarget", { sessionId: p.sessionId }).catch(() => {});
+    p.sessionId = undefined;
+  }
+
+  /** The recording's end: the last frame written, ffmpeg finishes its file. */
+  async stop() {
+    this.stopped = true;
+    if (this.starting) await this.starting.catch(() => {});
+    this.pace();
+    if (this.timer) clearInterval(this.timer);
+    for (const p of this.pages) p.off?.();
+    this.cdp?.close();
+    const ff = this.ff;
+    if (!ff) return;
+    ff.stdin!.end();
+    if (!(await until(() => exited(ff), 15_000))) stopProc(ff, "SIGKILL");
+    if (ff.pid) live.delete(ff.pid);
+  }
+}
+
+// The recorder's door for browser.ts: "PAGE <target> <scale>\n", answered "OK\n" once the page is
+// filmed (or "ERR <why>\n"); the connection's end is the page's.
+function serveWeb(sock: string, web: WebSource): net.Server {
+  const srv = net.createServer((c) => {
+    let buf = "";
+    let target = "";
+    c.setEncoding("latin1");
+    c.on("data", (d: string) => {
+      if (target) return;
+      buf += d;
+      const nl = buf.indexOf("\n");
+      if (nl < 0) {
+        if (buf.length > 200) c.destroy();
+        return;
+      }
+      const m = /^PAGE ([A-Za-z0-9]{8,64}) (\d+(?:\.\d+)?)$/.exec(buf.slice(0, nl));
+      if (!m) return void c.destroy();
+      target = m[1];
+      web.add(target, Number(m[2])).then(
+        () => c.write("OK\n"),
+        (e) => {
+          web.err ||= String(e?.message ?? e);
+          c.end(`ERR ${String(e?.message ?? e).replace(/\s+/g, " ")}\n`);
+        },
+      );
+    });
+    const end = () => {
+      if (target) void web.remove(target);
+    };
+    c.on("close", end);
+    c.on("error", () => {});
+  });
+  srv.on("error", () => {});
+  return listenUnix(srv, sock, () => {
+    try {
+      fs.chmodSync(sock, 0o600);
+    } catch {}
+  });
+}
+
 let busy = false;
 
 export async function record(a: Args, isMail: () => Promise<boolean> = async () => false): Promise<Result> {
   const command = String(a.command ?? "").trim();
   if (!command)
-    return { text: "command is required: the shell command that starts the app on the recorded screen and drives it (for a web app, a script using /sb/runner/browser.ts). It runs with DISPLAY set; the recording ends when it ends.", isError: true };
+    return { text: "command is required: the shell command that starts the app on the recorded screen and drives it (for a web app, a script using /sb/runner/browser.ts: the page it opens in the chat's browser is filmed). It runs with DISPLAY set; the recording ends when it ends.", isError: true };
   if (busy) return { text: "a recording is already running in this chat: wait for it to finish", isError: true };
   if (a.device === true || a.device === "true") return await recordDevice(a, command, isMail);
   const m = /^(\d{3,4})x(\d{3,4})$/.exec(String(a.size ?? "1280x800").trim());
@@ -592,6 +799,11 @@ export async function record(a: Args, isMail: () => Promise<boolean> = async () 
   const out = path.join(dir, `${name}.mp4`);
   const log = path.join(dir, `${name}.log`);
   busy = true;
+  // a web page opened by the command is filmed by the chat's browser (WebSource, above)
+  const web = new WebSource(path.join(dir, `.${name}.web.mkv`), w, h, fps, timeout);
+  const webSock = path.join(os.tmpdir(), `sb-record-${process.pid}-${crypto.randomBytes(4).toString("hex")}.sock`);
+  const webSrv = serveWeb(webSock, web);
+  let screenStopped = false;
   let xvfb: ChildProcess | null = null;
   let wm: ChildProcess | null = null;
   let ff: ChildProcess | null = null;
@@ -654,6 +866,8 @@ export async function record(a: Args, isMail: () => Promise<boolean> = async () 
         QT_QPA_PLATFORM: "xcb", GDK_BACKEND: "x11", SDL_VIDEODRIVER: "x11", ELECTRON_OZONE_PLATFORM_HINT: "x11", WAYLAND_DISPLAY: "",
         ...qtDelays(command, a.pace !== false),
         ...(a.pace === false ? { SB_RECORD_PACE: "0" } : {}), // (browser.ts: no pacing pauses either)
+        SB_RECORD_SOCK: webSock, // (browser.ts: the page it opens is filmed)
+        ...(a.show_pointer === false ? { SB_RECORD_POINTER: "0" } : {}),
       },
     }));
     fs.closeSync(logFd);
@@ -664,11 +878,18 @@ export async function record(a: Args, isMail: () => Promise<boolean> = async () 
     while (!exited(job)) {
       await Promise.race([done, sleep(500)]);
       if (exited(job)) break;
+      // a web page is filmed by the browser: the screen's recording stops (one or the other)
+      if (web.started && !screenStopped) {
+        screenStopped = true;
+        stopProc(ff, "SIGINT");
+      }
+      const enc = web.started ? web.ff : ff;
+      const out_ = web.started ? web.raw : raw;
       if (Date.now() > deadline) {
         why = `stopped after ${timeout} s (timeout_seconds): the command was still running. A server the app needs belongs in the background before you record; the command should end when the flow is done`;
         break;
       }
-      if (fs.existsSync(raw) && fs.statSync(raw).size > MAX_BYTES) {
+      if (fs.existsSync(out_) && fs.statSync(out_).size > MAX_BYTES) {
         why = "stopped: the recording reached 45 MB. Record a shorter flow, or a smaller size";
         break;
       }
@@ -676,8 +897,8 @@ export async function record(a: Args, isMail: () => Promise<boolean> = async () 
         why = "stopped: a message arrived for you (it's below). The recording so far is kept";
         break;
       }
-      if (exited(ff)) {
-        why = `ffmpeg stopped recording: ${fferr.trim() || "no reason given"}`;
+      if (enc && exited(enc)) {
+        why = `ffmpeg stopped recording: ${(web.started ? web.fferr : fferr).trim() || "no reason given"}`;
         break;
       }
     }
@@ -692,16 +913,30 @@ export async function record(a: Args, isMail: () => Promise<boolean> = async () 
     if (wm) stopProc(wm, "SIGKILL");
     await stopX(xvfb, n);
     xvfb = null;
+    await web.stop();
     const tail = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").slice(-25).join("\n") : "";
-    if (!fs.existsSync(raw) || fs.statSync(raw).size === 0)
-      return { text: `Nothing was recorded. ${why || `The command ended (exit ${code}) after ${secs} s.`}${tail ? `\nIts output (${log}):\n${tail}` : ""}`, isError: true };
-    return await finish({ raw, out, dir, name, fps, paced: a.pace !== false, code, secs, why, tail, log, w, h, coords: "the screen's own coordinates" });
+    // what the browser couldn't do, in the tool's own words (the script's error is in its output)
+    const noWeb = /no browser on this machine/.test(tail)
+      ? " Web recordings need the chat's browser, which this chat doesn't have: apps that open a window can still be recorded; for a web page, say you couldn't record it, and why."
+      : web.err
+        ? ` The chat's browser couldn't film the page: ${web.err}.`
+        : "";
+    const filmed = web.started ? web.raw : raw;
+    if (web.started) fs.rmSync(raw, { force: true });
+    if (!fs.existsSync(filmed) || fs.statSync(filmed).size === 0)
+      return { text: `Nothing was recorded. ${why || `The command ended (exit ${code}) after ${secs} s.`}${noWeb}${tail ? `\nIts output (${log}):\n${tail}` : ""}`, isError: true };
+    const res = await finish({ raw: filmed, out, dir, name, fps, paced: a.pace !== false, code, secs, why, tail, log, w, h, coords: web.started ? "the page as filmed, fitted into the video: a page of the recording's size at scale 1 is in its own CSS pixels, for page.click({x, y})" : "the screen's own coordinates" });
+    return noWeb ? { ...res, text: res.text + "\n" + noWeb.trim() } : res;
   } catch (e: any) {
     return { text: `record failed: ${e?.message ?? e}`, isError: true };
   } finally {
     for (const p of [job, ff, wm]) if (p) stopProc(p, "SIGKILL");
     if (xvfb) await stopX(xvfb, n);
     for (const p of [job, ff, wm, xvfb]) if (p?.pid) live.delete(p.pid);
+    await web.stop().catch(() => {});
+    webSrv.close();
+    fs.rmSync(webSock, { force: true });
+    fs.rmSync(web.raw, { force: true });
     busy = false;
   }
 }
