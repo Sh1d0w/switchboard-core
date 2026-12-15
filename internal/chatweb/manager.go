@@ -691,7 +691,7 @@ func (m *Manager) relay(d *browser, c net.Conn) {
 // Only the agent's commands mark a host, never a navigation of a page's own (a page can go
 // anywhere by itself, and must not line up an "allow" card).
 func (m *Manager) navTaps(thread string) (fromAgent, fromChrome *wsTap) {
-	up := &atomic.Bool{}
+	up := &atomic.Int32{}
 	mark := func(raw string) {
 		if u, err := url.Parse(raw); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
 			m.Navigated(thread, u.Hostname())

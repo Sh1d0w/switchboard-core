@@ -460,6 +460,12 @@ func (v *browserView) shot(target string) {
 	v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "shot"}, key: "shot/" + target, render: countText("took a screenshot", "screenshots taken"), ready: true}, 1)
 }
 
+// unread: n of the agent's commands the launcher couldn't read (agent.go), said as a count.
+func (v *browserView) unread(n int) {
+	v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "more"}, key: "unread",
+		render: countText("a command the log couldn't read", "commands the log couldn't read"), ready: true}, n)
+}
+
 // seen: a dialog or download both sessions report is said once.
 func (v *browserView) seen(key string, within time.Duration) bool {
 	v.mu.Lock()

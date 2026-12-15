@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"unicode"
@@ -16,13 +17,23 @@ import (
 // events of Chrome's that say which page a command was for (sessions) or that the agent
 // should see in its log (dialogs, downloads). The reading runs beside the relay, on a queue
 // of its own: nothing waits for it, and what doesn't fit the queue isn't read.
+//
+// The log is for the people who watch the agent, so what the launcher can't read is said
+// too, as a count ("3 commands the log couldn't read"): a message too large, a binary one,
+// one that isn't the JSON it reads, one the queue had no room for, a connection whose frames
+// it can't follow. And it reads a command as Chrome does, by its members' exact names
+// (encoding/json alone takes "Type" for "type", and the last one wins).
 
 const (
-	agentMsgMax  = 1 << 20   // the agent's messages read whole (a script's source past it isn't)
-	chromeMsgMax = 256 << 10 // Chrome's (its large answers, screenshots and DOM, aren't of interest)
-	agentQueue   = 512
-	agentMapsMax = 4096
-	pendingMax   = 4096
+	agentMsgMax     = 1 << 20   // the agent's messages read whole (a script's source past it isn't)
+	chromeMsgMax    = 256 << 10 // Chrome's (its large answers, screenshots and DOM, aren't of interest)
+	agentQueue      = 512
+	agentQueueBytes = 4 << 20 // the queue's messages together
+	agentMapsMax    = 4096
+	pendingMax      = 4096
+	sessionIDMax    = 128 // a session's id (Chrome's are 32 characters)
+	targetIDMax     = 64  // a target's
+	nestMax         = 3   // Target.sendMessageToTarget inside itself
 )
 
 // agentMarks: an agent's message is read only when it may be one of these (a cheap look
@@ -30,7 +41,9 @@ const (
 var agentMarks = [][]byte{[]byte(`"Input.`), []byte(`"Page.navigate`), []byte(`"Page.reload"`),
 	[]byte(`"Page.captureScreenshot"`), []byte(`"Runtime.evaluate"`), []byte(`"Runtime.callFunctionOn"`),
 	[]byte(`"Target.attachToTarget"`), []byte(`"Target.createTarget"`), []byte(`"Target.activateTarget"`),
-	[]byte(`"Emulation.setDeviceMetricsOverride"`), []byte(`"Emulation.clearDeviceMetricsOverride"`)}
+	[]byte(`"Emulation.setDeviceMetricsOverride"`), []byte(`"Emulation.clearDeviceMetricsOverride"`),
+	// (a name may be written with escapes, "\u0049nput.…": anything escaped that way is read)
+	[]byte(`\u`)}
 
 // chromeMarks: Chrome's message is read only when it may be one of these.
 var chromeMarks = [][]byte{[]byte(`"Target.attachedToTarget"`), []byte(`"Target.detachedFromTarget"`),
@@ -48,6 +61,7 @@ func marked(p []byte, marks [][]byte) bool {
 
 type agentMsg struct {
 	fromAgent bool
+	unread    bool // one the taps couldn't read (in the queue for its place in the log)
 	p         []byte
 }
 
@@ -60,7 +74,9 @@ type agentConn struct {
 	sessions map[string]string
 	pending  map[pendingKey]pendingCall
 	q        chan agentMsg
-	lost     atomic.Int64 // messages the queue had no room for
+	queued   atomic.Int64  // the bytes in q
+	offSaid  atomic.Bool   // the connection's frames can't be read: said once
+	done     chan struct{} // closed when everything queued is read (after close)
 }
 
 type pendingKey struct {
@@ -71,7 +87,7 @@ type pendingKey struct {
 type pendingCall struct{ method, target string }
 
 func (v *browserView) newAgentConn() *agentConn {
-	c := &agentConn{v: v, sessions: map[string]string{}, pending: map[pendingKey]pendingCall{}, q: make(chan agentMsg, agentQueue)}
+	c := &agentConn{v: v, sessions: map[string]string{}, pending: map[pendingKey]pendingCall{}, q: make(chan agentMsg, agentQueue), done: make(chan struct{})}
 	go c.work()
 	return c
 }
@@ -79,12 +95,23 @@ func (v *browserView) newAgentConn() *agentConn {
 // taps are the two readers of the connection; use is told of the agent's real use (a request
 // or a data message: not a ping).
 func (c *agentConn) taps(use func()) (fromAgent, fromChrome *wsTap) {
-	up := &atomic.Bool{}
+	up := &atomic.Int32{}
 	fromAgent = &wsTap{client: true, max: agentMsgMax, up: up,
 		onHead: func(h []byte) { use(); c.head(h) }, onData: use,
 		onMsg: func(op byte, p []byte) {
-			if op == opText && marked(p, agentMarks) {
+			switch {
+			case op != opText: // (CBOR, which Chrome's port may take: not read)
+				c.queue(agentMsg{fromAgent: true, unread: true})
+			case marked(p, agentMarks):
 				c.queue(agentMsg{fromAgent: true, p: p})
+			}
+		},
+		onSkip: func() { c.queue(agentMsg{fromAgent: true, unread: true}) },
+		// (a connection that can't be read: its bytes count as use, and the log says so once)
+		onOff: func() {
+			use()
+			if c.offSaid.CompareAndSwap(false, true) {
+				c.queue(agentMsg{fromAgent: true, unread: true})
 			}
 		}}
 	fromChrome = &wsTap{max: chromeMsgMax, up: up,
@@ -97,10 +124,24 @@ func (c *agentConn) taps(use func()) (fromAgent, fromChrome *wsTap) {
 }
 
 func (c *agentConn) queue(m agentMsg) {
+	n := int64(len(m.p))
+	if c.queued.Add(n) > agentQueueBytes && n < c.queued.Load() { // (one message alone always fits)
+		c.queued.Add(-n)
+		c.lost(m)
+		return
+	}
 	select {
 	case c.q <- m:
 	default:
-		c.lost.Add(1)
+		c.queued.Add(-n)
+		c.lost(m)
+	}
+}
+
+// lost: the queue had no room for m.
+func (c *agentConn) lost(m agentMsg) {
+	if m.fromAgent {
+		c.v.unread(1)
 	}
 }
 
@@ -108,13 +149,49 @@ func (c *agentConn) queue(m agentMsg) {
 func (c *agentConn) close() { close(c.q) }
 
 func (c *agentConn) work() {
+	defer close(c.done)
 	for m := range c.q {
-		if m.fromAgent {
-			c.fromAgent(m.p)
-		} else {
-			c.fromChrome(m.p)
+		c.queued.Add(-int64(len(m.p)))
+		c.read(m)
+	}
+}
+
+func (c *agentConn) read(m agentMsg) {
+	defer func() { // (it reads what anyone sends: whatever happens, the launcher goes on)
+		if recover() != nil && m.fromAgent {
+			c.v.unread(1)
+		}
+	}()
+	switch {
+	case m.unread:
+		c.v.unread(1)
+	case m.fromAgent:
+		c.fromAgent(m.p)
+	default:
+		c.fromChrome(m.p)
+	}
+}
+
+// exact unmarshals a JSON object into the struct v points to, taking only the members named
+// exactly as v's fields are tagged: as Chrome reads a command.
+func exact(p []byte, v any) error {
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(p, &all); err != nil {
+		return err
+	}
+	t := reflect.TypeOf(v).Elem()
+	keep := make(map[string]json.RawMessage, t.NumField())
+	for i := range t.NumField() {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if raw, ok := all[name]; ok {
+			keep[name] = raw
 		}
 	}
+	b, err := json.Marshal(keep)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
 }
 
 // head reads the agent's request head: a page's own connection names its target.
@@ -157,18 +234,63 @@ type cdpMessage struct {
 }
 
 // fromAgent reads one of the agent's commands.
-func (c *agentConn) fromAgent(p []byte) {
+func (c *agentConn) fromAgent(p []byte) { c.command(p, nil, 0) }
+
+// command reads a command: the connection's own (on nil), or one inside
+// Target.sendMessageToTarget for the page *on (the sessions of before "flatten").
+func (c *agentConn) command(p []byte, on *string, depth int) {
 	var m cdpMessage
-	if json.Unmarshal(p, &m) != nil || m.Method == "" {
+	if exact(p, &m) != nil || len(m.SessionID) > sessionIDMax {
+		c.v.unread(1)
+		return
+	}
+	if m.Method == "" {
 		return
 	}
 	v, target := c.v, c.targetOf(m.SessionID)
+	if on != nil {
+		target = *on
+	}
+	// params reads the command's (false, said as not read: Chrome may still have taken it)
+	params := func(a any) bool {
+		if len(m.Params) == 0 {
+			return true
+		}
+		if exact(m.Params, a) != nil {
+			v.unread(1)
+			return false
+		}
+		return true
+	}
 	switch m.Method {
+	case "Target.sendMessageToTarget":
+		var a struct {
+			Message   string `json:"message"`
+			SessionID string `json:"sessionId"`
+			TargetID  string `json:"targetId"`
+		}
+		if !params(&a) {
+			return
+		}
+		if depth >= nestMax || len(a.SessionID) > sessionIDMax {
+			v.unread(1)
+			return
+		}
+		to := c.sessions[a.SessionID]
+		if to == "" && len(a.TargetID) <= targetIDMax {
+			to = a.TargetID
+		}
+		c.command([]byte(a.Message), &to, depth+1)
 	case "Target.attachToTarget", "Target.createTarget":
 		var a struct {
 			TargetID string `json:"targetId"`
 		}
-		_ = json.Unmarshal(m.Params, &a)
+		if on != nil || !params(&a) { // (an answer inside a message isn't read)
+			return
+		}
+		if len(a.TargetID) > targetIDMax {
+			a.TargetID = ""
+		}
 		if len(c.pending) >= pendingMax {
 			clear(c.pending)
 		}
@@ -177,8 +299,9 @@ func (c *agentConn) fromAgent(p []byte) {
 		var a struct {
 			TargetID string `json:"targetId"`
 		}
-		_ = json.Unmarshal(m.Params, &a)
-		v.actedOn(a.TargetID)
+		if params(&a) {
+			v.actedOn(a.TargetID)
+		}
 	case "Page.navigate", "Page.reload", "Page.navigateToHistoryEntry":
 		v.actedOn(target)
 	case "Input.dispatchMouseEvent":
@@ -191,7 +314,7 @@ func (c *agentConn) fromAgent(p []byte) {
 			DeltaX     float64 `json:"deltaX"`
 			DeltaY     float64 `json:"deltaY"`
 		}
-		if json.Unmarshal(m.Params, &a) != nil {
+		if !params(&a) {
 			return
 		}
 		switch a.Type {
@@ -215,7 +338,7 @@ func (c *agentConn) fromAgent(p []byte) {
 				Y float64 `json:"y"`
 			} `json:"touchPoints"`
 		}
-		if json.Unmarshal(m.Params, &a) == nil && a.Type == "touchStart" && len(a.TouchPoints) > 0 {
+		if params(&a) && a.Type == "touchStart" && len(a.TouchPoints) > 0 {
 			v.click(target, a.TouchPoints[0].X, a.TouchPoints[0].Y, "tapped")
 		}
 	case "Input.dispatchKeyEvent":
@@ -225,7 +348,7 @@ func (c *agentConn) fromAgent(p []byte) {
 			Text      string `json:"text"`
 			Modifiers int    `json:"modifiers"`
 		}
-		if json.Unmarshal(m.Params, &a) != nil {
+		if !params(&a) {
 			return
 		}
 		down := a.Type == "keyDown" || a.Type == "rawKeyDown"
@@ -240,7 +363,7 @@ func (c *agentConn) fromAgent(p []byte) {
 		var a struct {
 			Text string `json:"text"`
 		}
-		if json.Unmarshal(m.Params, &a) == nil && a.Text != "" {
+		if params(&a) && a.Text != "" {
 			v.typed(target, utf8.RuneCountInString(a.Text))
 		}
 	case "Page.captureScreenshot":
@@ -252,7 +375,7 @@ func (c *agentConn) fromAgent(p []byte) {
 			Width  int `json:"width"`
 			Height int `json:"height"`
 		}
-		if json.Unmarshal(m.Params, &a) == nil {
+		if params(&a) {
 			v.viewport(target, a.Width, a.Height)
 		}
 	case "Emulation.clearDeviceMetricsOverride":

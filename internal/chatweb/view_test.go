@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -88,9 +89,9 @@ func TestLineWords(t *testing.T) {
 func testView() (*browserView, *time.Time) {
 	v := newBrowserView("159.0.8154.59", 1280, 800)
 	v.log.out = func(b []byte) {
-		v.mu.Lock()
+		testLinesMu.Lock()
 		testLines[v] = append(testLines[v], b)
-		v.mu.Unlock()
+		testLinesMu.Unlock()
 		v.hub.Log(b)
 	}
 	now := time.Unix(1_000_000, 0)
@@ -107,8 +108,8 @@ func logged(t *testing.T, v *browserView, now *time.Time) []sidecar.BrowserActio
 	t.Helper()
 	*now = now.Add(runMax)
 	v.log.tick()
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	testLinesMu.Lock()
+	defer testLinesMu.Unlock()
 	var out []sidecar.BrowserAction
 	for _, rec := range testLines[v] {
 		var a sidecar.BrowserAction
@@ -120,7 +121,11 @@ func logged(t *testing.T, v *browserView, now *time.Time) []sidecar.BrowserActio
 	return out
 }
 
-var testLines = map[*browserView][][]byte{}
+// testLines: what each test's view said (one lock: a test's late lookups still say theirs).
+var (
+	testLinesMu sync.Mutex
+	testLines   = map[*browserView][][]byte{}
+)
 
 func texts(as []sidecar.BrowserAction) string {
 	var b strings.Builder

@@ -50,7 +50,7 @@ type tapped struct {
 }
 
 func newTaps(max int) (*wsTap, *wsTap, *tapped, *tapped) {
-	up := &atomic.Bool{}
+	up := &atomic.Int32{}
 	ca, cc := &tapped{}, &tapped{}
 	mk := func(client bool, got *tapped) *wsTap {
 		return &wsTap{client: client, max: max, up: up,
@@ -159,10 +159,53 @@ func FuzzTap(f *testing.F) {
 		if step < 1 || step > 64 {
 			step = 1
 		}
-		fa, fc, _, _ := newTaps(256)
+		fa, fc, ga, gc := newTaps(256)
 		feedAll(t, fa, req, step)
 		feedAll(t, fc, resp, step)
 		feedAll(t, fa, agent, step)
 		feedAll(t, fc, agent, step)
+		// (feed recovers from a panic so that the relay goes on: one is a bug all the same)
+		if fa.panicked || fc.panicked {
+			t.Fatal("the reading panicked")
+		}
+		for _, m := range append(ga.msgs, gc.msgs...) {
+			if len(m) > 256 {
+				t.Fatalf("a message of %d bytes past the bound", len(m))
+			}
+		}
+		if len(fa.msg) > 256 || len(fc.msg) > 256 || len(fa.head) > tapHeadMax+64 || len(fc.head) > tapHeadMax+64 {
+			t.Fatal("more kept than the bounds")
+		}
 	})
+}
+
+// A client that sends its first frames along with its request is read like any other: no
+// connection goes unread for the order its bytes came in.
+func TestTapReadsFramesSentWithTheRequest(t *testing.T) {
+	for _, step := range []int{0, 1, 5} {
+		fa, fc, ga, _ := newTaps(64)
+		b := append([]byte(upgradeReq), frame(opPing, true, true, nil, 0)...)
+		b = append(b, frame(opText, true, true, []byte(`{"id":1}`), 0)...)
+		feedAll(t, fa, b, step)
+		feedAll(t, fc, []byte(upgradeResp), step)
+		feedAll(t, fa, frame(opText, true, true, []byte(`{"id":2}`), 0), step)
+		if strings.Join(ga.msgs, "|") != `{"id":1}|{"id":2}` || ga.off != 0 {
+			t.Errorf("step %d: read %q, off %d", step, ga.msgs, ga.off)
+		}
+	}
+}
+
+// A message too large is told (the log says what it couldn't read).
+func TestTapTellsWhatItSkips(t *testing.T) {
+	fa, fc, ga, _ := newTaps(16)
+	skipped := 0
+	fa.onSkip = func() { skipped++ }
+	feedAll(t, fa, []byte(upgradeReq), 0)
+	feedAll(t, fc, []byte(upgradeResp), 0)
+	feedAll(t, fa, frame(opText, false, true, []byte(`0123456789`), 0), 3)
+	feedAll(t, fa, frame(opCont, true, true, []byte(`0123456789`), 0), 3)
+	feedAll(t, fa, frame(opText, true, true, []byte(`{"id":1}`), 0), 3)
+	if skipped != 1 || strings.Join(ga.msgs, "|") != `{"id":1}` {
+		t.Errorf("skipped %d, read %q", skipped, ga.msgs)
+	}
 }

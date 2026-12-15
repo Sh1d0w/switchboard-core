@@ -417,7 +417,6 @@ func (l *launcher) relayAgent(c, up net.Conn) {
 	ac := l.view.newAgentConn()
 	defer ac.close()
 	fromAgent, fromChrome := ac.taps(touch)
-	fromAgent.onOff = touch // (a connection that can't be read: its bytes count, as before)
 	done := make(chan struct{})
 	go func() {
 		tapCopy(up, c, fromAgent)

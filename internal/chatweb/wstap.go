@@ -18,8 +18,13 @@ import (
 // has answered the upgrade, WebSocket frames (RFC 6455), and hands each whole message of at
 // most max bytes to onMsg. What it can't read (a frame with reserved bits, as a compression
 // extension would send, a masking the wrong way, an opcode out of place, a message past max)
-// is simply not interpreted: a message too large is skipped to its end, anything else stops
-// the reading of that connection. The relay is the same either way.
+// is simply not interpreted: a message too large is skipped to its end (onSkip is told),
+// anything else stops the reading of that connection (onOff is told of what passes after).
+// The relay is the same either way.
+//
+// The agent's side doesn't wait for Chrome's yes to read frames: a client that sends its
+// first frame along with its request (Chrome reads it once it has answered) is read like any
+// other. Only Chrome's no (another answer than 101) keeps frames from being read.
 
 const (
 	tapHead   = iota // reading an HTTP head
@@ -28,21 +33,30 @@ const (
 	tapOff // not read any more
 
 	tapHeadMax = 16 << 10
+
+	// Chrome's answer to the agent's upgrade (wsTap.up)
+	upAsked = iota
+	upYes
+	upNo
 )
 
 // wsTap reads one direction of a debugging connection.
 type wsTap struct {
-	client bool         // the agent's side: its frames are masked, Chrome's aren't
-	max    int          // the largest message handed on
-	up     *atomic.Bool // shared by both directions: Chrome answered the upgrade (101)
+	client bool          // the agent's side: its frames are masked, Chrome's aren't
+	max    int           // the largest message handed on
+	up     *atomic.Int32 // shared by both directions: Chrome's answer to the upgrade (upAsked…)
 	// onHead is told of each HTTP head (a request from the agent, an answer from Chrome)
 	onHead func(head []byte)
 	// onData is told of each data message's start (text or binary: real use, unlike a ping)
 	onData func()
 	// onMsg is handed each whole message of at most max bytes; p is its own.
 	onMsg func(op byte, p []byte)
+	// onSkip is told of each data message too large to read
+	onSkip func()
 	// onOff is told of bytes that pass once the reading has stopped
 	onOff func()
+	// panicked: the reading stopped on a panic (never expected: the tests look)
+	panicked bool
 
 	state     int
 	head      []byte
@@ -63,20 +77,25 @@ type wsTap struct {
 
 // feed reads p, the next bytes of its direction (before they are written on).
 func (t *wsTap) feed(p []byte) {
-	defer func() { // (it reads what anyone sends: whatever happens, the relay goes on)
-		if recover() != nil {
-			t.state = tapOff
+	if len(p) == 0 {
+		return
+	}
+	defer func() { // (bytes passed that weren't read)
+		if t.state == tapOff && t.onOff != nil {
+			t.onOff()
 		}
 	}()
-	if t.state == tapOff && t.onOff != nil && len(p) > 0 {
-		t.onOff()
-	}
+	defer func() { // (it reads what anyone sends: whatever happens, the relay goes on)
+		if recover() != nil {
+			t.state, t.panicked, t.msg, t.head = tapOff, true, nil, nil
+		}
+	}()
 	for len(p) > 0 && t.state != tapOff {
 		switch t.state {
 		case tapHead:
 			p = t.feedHead(p)
 		case tapWaitUp:
-			if t.up == nil || !t.up.Load() { // (frames before Chrome's yes: not a WebSocket of Chrome's)
+			if t.up != nil && t.up.Load() == upNo { // (Chrome refused the WebSocket: these aren't frames)
 				t.state = tapOff
 				return
 			}
@@ -121,6 +140,9 @@ func (t *wsTap) feedHead(p []byte) []byte {
 			return nil
 		}
 		if strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
+			if t.up != nil {
+				t.up.Store(upAsked)
+			}
 			t.state = tapWaitUp
 		} else if req.ContentLength > 0 {
 			t.bodyLeft = req.ContentLength
@@ -134,10 +156,13 @@ func (t *wsTap) feedHead(p []byte) []byte {
 	}
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		if t.up != nil {
-			t.up.Store(true)
+			t.up.Store(upYes)
 		}
 		t.state = tapFrames
 		return rest
+	}
+	if t.up != nil {
+		t.up.Store(upNo)
 	}
 	switch {
 	case resp.TransferEncoding != nil, resp.ContentLength < 0 && resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotModified:
@@ -261,6 +286,9 @@ func (t *wsTap) startFrame() bool {
 	}
 	if !t.skip && uint64(len(t.msg))+n > uint64(t.max) {
 		t.skip, t.msg = true, nil // (too large to read: passed over to its end)
+		if t.onSkip != nil {
+			t.onSkip()
+		}
 	}
 	return true
 }
