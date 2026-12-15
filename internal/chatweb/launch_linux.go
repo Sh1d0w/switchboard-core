@@ -1,0 +1,600 @@
+package chatweb
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
+)
+
+// The launcher (`swbctl browser launch <spec>`) is the main process of a browser's unit, in
+// the unit's own root and empty network namespace. It serves the proxy Chrome's requests go
+// through, the debugging socket the chat reaches Chrome by and its control socket, starts
+// Chrome, refuses to go on unless Chrome's sandbox is active (the start gate), and stops it by
+// its own clock when nobody uses it or the machine agent went away.
+
+// LaunchSpec is what the manager hands the launcher (/sb/spec.json in the unit).
+type LaunchSpec struct {
+	Mode string `json:"mode"` // system | user | chain (units.go)
+	// OwnPIDs: Chrome in a user and pid namespace of its own (systemd before 257; the chain)
+	OwnPIDs bool `json:"own_pids"`
+	// PIDsUnit: the launcher is pid 1 of the unit's own pid namespace (PrivatePIDs=yes)
+	PIDsUnit bool   `json:"pids_unit"`
+	Chrome   string `json:"chrome"` // the pinned version (the profile's downgrade check)
+	Width    int    `json:"width"`  // the viewport
+	Height   int    `json:"height"`
+	IdleS    int    `json:"idle_s"`       // stop after this long without CDP use (0: never)
+	AgentS   int    `json:"agent_gone_s"` // stop after this long without the machine agent on ctl.sock
+	StartS   int    `json:"start_s"`      // give up Chrome's start (and its gate) after this long
+	// Chain only (host paths, read before the launcher moves into the root): the root and the
+	// chat's folder; UID is Chrome's user inside (Chrome refuses uid 0)
+	Root string `json:"root,omitempty"`
+	Chat string `json:"chat,omitempty"`
+	UID  int    `json:"uid,omitempty"`
+}
+
+func (s LaunchSpec) check() error {
+	switch s.Mode {
+	case "system", "user":
+	case "chain":
+		if !filepath.IsAbs(s.Root) || !filepath.IsAbs(s.Chat) || s.UID <= 0 {
+			return errors.New("launch: a chain needs the root, the chat's folder and a user")
+		}
+	default:
+		return fmt.Errorf("launch: mode %q", s.Mode)
+	}
+	if !versionRe.MatchString(s.Chrome) {
+		return errors.New("launch: no Chrome version")
+	}
+	if s.Width < minSide || s.Width > maxSide || s.Height < minSide || s.Height > maxSide {
+		return fmt.Errorf("launch: a viewport of %d × %d", s.Width, s.Height)
+	}
+	return nil
+}
+
+// launchState is what the launcher says about its browser (ctl.sock status, state.json).
+type launchState struct {
+	State     string `json:"state"` // starting | running | stopping | stopped | failed
+	Reason    string `json:"reason,omitempty"`
+	By        string `json:"by,omitempty"`
+	StartedAt int64  `json:"started_at"`
+	StartMs   int64  `json:"start_ms,omitempty"`
+	LastUse   int64  `json:"last_use,omitempty"` // ms since the epoch: CDP use
+	Version   string `json:"version,omitempty"`  // Chrome's, as it says
+	// Note is one line for the chat (the profile was reset, …)
+	Note string `json:"note,omitempty"`
+}
+
+type launcher struct {
+	spec    LaunchSpec
+	mu      sync.Mutex
+	st      launchState
+	chrome  *exec.Cmd
+	exited  chan struct{}
+	lastUse atomic.Int64 // unix ms
+	lastAgt atomic.Int64 // unix ms: the machine agent was last on ctl.sock
+	stopReq chan stopReq
+	lns     []io.Closer
+	conns   atomic.Int32
+}
+
+type stopReq struct{ by, reason string }
+
+// maxCDPConns bounds the debugging socket's connections at once.
+const maxCDPConns = 64
+
+// Launch runs a browser from its spec file until it stops.
+func Launch(specPath string) error {
+	s, err := readSpec(specPath)
+	if err != nil {
+		return err
+	}
+	if s.Mode == "chain" {
+		if os.Getenv(chainEnv) == "" {
+			return enterChain(specPath)
+		}
+		if err := setUpChain(s); err != nil {
+			return writeFailed(filepath.Join(s.Chat, "run"), "the browser's walls couldn't be built", err)
+		}
+	}
+	// Not dumpable: every browser's unit is the same user, and a dumpable process of it is
+	// one whose /proc/<pid>/root another chat's escaped renderer could walk into (spike S2).
+	// Chrome itself is made non-dumpable by the kernel (a root-owned program run in a user
+	// namespace that doesn't map root).
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		return err
+	}
+	l := &launcher{spec: s, exited: make(chan struct{}), stopReq: make(chan stopReq, 4)}
+	now := time.Now().UnixMilli()
+	l.st = launchState{State: "starting", StartedAt: now}
+	l.lastUse.Store(now)
+	l.lastAgt.Store(now)
+	err = l.main()
+	l.closeListeners()
+	return err
+}
+
+func readSpec(path string) (LaunchSpec, error) {
+	var s LaunchSpec
+	f, err := os.Open(path)
+	if err != nil {
+		return s, err
+	}
+	defer f.Close()
+	if err := json.NewDecoder(io64k(f)).Decode(&s); err != nil {
+		return s, err
+	}
+	if s.StartS <= 0 {
+		s.StartS = 60
+	}
+	return s, s.check()
+}
+
+// writeFailed leaves a failure's word in run/state.json where the launcher couldn't start.
+func writeFailed(run, reason string, err error) error {
+	st := launchState{State: "failed", By: ByError, Reason: reason, StartedAt: time.Now().UnixMilli()}
+	if b, jerr := json.Marshal(st); jerr == nil {
+		_ = writeFileAtomic(filepath.Join(run, stateFile), b, 0o600)
+	}
+	return fmt.Errorf("%s: %w", reason, err)
+}
+
+func (l *launcher) set(f func(*launchState)) {
+	l.mu.Lock()
+	f(&l.st)
+	st := l.st
+	l.mu.Unlock()
+	if b, err := json.Marshal(st); err == nil {
+		_ = writeFileAtomic(filepath.Join(viewRun, stateFile), b, 0o600)
+	}
+}
+
+func (l *launcher) state() launchState {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := l.st
+	s.LastUse = l.lastUse.Load()
+	return s
+}
+
+func (l *launcher) closeListeners() {
+	for _, c := range l.lns {
+		_ = c.Close()
+	}
+}
+
+func (l *launcher) fail(reason string, err error) error {
+	l.set(func(s *launchState) { s.State, s.Reason, s.By = "failed", clip(reason, 400), ByError })
+	if err != nil {
+		return fmt.Errorf("%s: %w", reason, err)
+	}
+	return errors.New(reason)
+}
+
+func (l *launcher) main() error {
+	for _, f := range []string{ctlSock, cdpSock, stateFile} {
+		_ = os.Remove(filepath.Join(viewRun, f))
+	}
+	if why := l.walls(); why != "" {
+		return l.fail("the browser's unit isn't walled in: "+why, nil)
+	}
+	if note := resetIfNewer(viewProfile, l.spec.Chrome); note != "" {
+		l.set(func(s *launchState) { s.Note = note })
+	}
+	emptyDir(viewCache) // (a crash's dumps from last time hold page memory)
+	if err := l.listen(); err != nil {
+		return l.fail("the browser's sockets couldn't be set up", err)
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		<-sig
+		l.requestStop(ByMachine, "")
+	}()
+	start := time.Now()
+	if err := l.startChrome(); err != nil {
+		return l.fail("Chrome didn't start", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(l.spec.StartS)*time.Second)
+	version, err := l.gate(ctx)
+	cancel()
+	if err != nil {
+		l.endChrome()
+		emptyDir(viewCache)
+		if r, ok := l.stopRequested(); ok { // (stopped while starting: not a failure)
+			l.set(func(s *launchState) { s.State, s.By, s.Reason = "stopped", r.by, r.reason })
+			return nil
+		}
+		return l.fail(err.Error(), nil)
+	}
+	l.set(func(s *launchState) {
+		s.State, s.Version, s.StartMs = "running", version, time.Since(start).Milliseconds()
+	})
+	return l.serve()
+}
+
+// walls checks what the unit's spec promises, from inside ("": all there): this root is the
+// image's (not the host's, as a unit whose RootDirectory= didn't apply would see), and where
+// the unit or the chain gives the launcher a pid namespace, it is pid 1 there.
+func (l *launcher) walls() string {
+	b, err := os.ReadFile(rootMarker)
+	if err != nil || string(b) != rootMarkerText {
+		return "its root isn't the browser's"
+	}
+	if (l.spec.PIDsUnit || l.spec.Mode == "chain") && os.Getpid() != 1 {
+		return "it has no process ids of its own"
+	}
+	return ""
+}
+
+// resetIfNewer empties the profile when a newer Chrome than this one last wrote it (its
+// "Last Version" file): Chrome can't read a newer one's profile and may damage it. A
+// one-line note says so ("": nothing done).
+func resetIfNewer(profile, chrome string) string {
+	b, err := os.ReadFile(filepath.Join(profile, "Last Version"))
+	if err != nil {
+		return ""
+	}
+	last := strings.TrimSpace(string(clipBytes(b, 64)))
+	if !olderVersion(chrome, last) {
+		return ""
+	}
+	emptyDir(profile)
+	return fmt.Sprintf("The browser's profile was made by a newer Chrome (%s) than this machine's (%s) and was reset: its sign-ins and site data are gone.", last, chrome)
+}
+
+func clipBytes(b []byte, n int) []byte {
+	if len(b) > n {
+		return b[:n]
+	}
+	return b
+}
+
+// emptyDir removes what a folder holds, keeping the folder (a mount point in the unit).
+func emptyDir(dir string) {
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+	}
+}
+
+func (l *launcher) listen() error {
+	px, err := net.Listen("tcp", proxyAddr)
+	if err != nil {
+		return err
+	}
+	l.lns = append(l.lns, px)
+	egress := filepath.Join(viewNet, egressSock)
+	go sidecar.NewProxy(proxyTarget, func(ctx context.Context) (net.Conn, error) { return sidecar.DialUnix(ctx, egress) }).Serve(px)
+	for _, s := range []struct {
+		name  string
+		serve func(net.Listener)
+	}{{cdpSock, l.serveCDP}, {ctlSock, l.serveCtl}} {
+		path := filepath.Join(viewRun, s.name)
+		ln, err := sidecar.ListenUnix(path)
+		if err != nil {
+			return err
+		}
+		l.lns = append(l.lns, ln)
+		if err := os.Chmod(path, 0o600); err != nil {
+			return err
+		}
+		go s.serve(ln)
+	}
+	return nil
+}
+
+// serveCDP relays the debugging socket to Chrome's port; what the chat sends counts as use.
+func (l *launcher) serveCDP(ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		if l.conns.Add(1) > maxCDPConns {
+			l.conns.Add(-1)
+			c.Close()
+			continue
+		}
+		go func() {
+			defer l.conns.Add(-1)
+			defer c.Close()
+			up, err := net.DialTimeout("tcp", cdpAddr, 5*time.Second)
+			if err != nil {
+				return
+			}
+			defer up.Close()
+			done := make(chan struct{})
+			go func() {
+				copyTouch(up, c, func() { l.lastUse.Store(time.Now().UnixMilli()) })
+				sidecar.CloseWrite(up)
+				close(done)
+			}()
+			_, _ = io.Copy(c, up)
+			sidecar.CloseWrite(c)
+			<-done
+		}()
+	}
+}
+
+// copyTouch copies src to dst, calling touch at most once a second while data flows.
+func copyTouch(dst io.Writer, src io.Reader, touch func()) {
+	buf := make([]byte, 32<<10)
+	var last time.Time
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			if now := time.Now(); now.Sub(last) >= time.Second {
+				last = now
+				touch()
+			}
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// ctl.sock: the machine agent's line to the launcher (HTTP over the unix socket, 0600 in the
+// browser's run folder). GET /status; POST /stop?by=&reason=. Every request counts as the
+// machine agent being there.
+func (l *launcher) serveCtl(ln net.Listener) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(l.state())
+	})
+	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
+		by := r.URL.Query().Get("by")
+		if !knownBy(by) {
+			by = ByMachine
+		}
+		l.requestStop(by, clip(r.URL.Query().Get("reason"), 300))
+		w.WriteHeader(http.StatusAccepted)
+	})
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			l.lastAgt.Store(time.Now().UnixMilli())
+			mux.ServeHTTP(w, r)
+		}),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	_ = srv.Serve(ln)
+}
+
+// startChrome runs Chrome as the launcher's child. Where the unit has no pid namespace of its
+// own (systemd before 257), or in the chain, Chrome gets a user and pid namespace of its own:
+// it is pid 1 there, the user mapped to itself (or to the chain's plain uid), and sees no
+// other process of the machine (spike S1 case 3: Chrome's sandbox active that way, nothing in
+// the unit relaxed; Chrome as pid 1 reaps its own).
+func (l *launcher) startChrome() error {
+	cmd := exec.Command(viewChrome, chromeArgs(l.spec.Width, l.spec.Height)...)
+	cmd.Dir = "/"
+	cmd.Env = append([]string(nil), unitEnv...)
+	logf, err := os.OpenFile(filepath.Join(viewRun, chromeLog), os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		logf.Close()
+		return err
+	}
+	cmd.Stdout, cmd.Stderr = pw, pw
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	if l.spec.OwnPIDs || l.spec.Mode == "chain" {
+		in, out := os.Getuid(), os.Getuid()
+		gin, gout := os.Getgid(), os.Getgid()
+		if l.spec.Mode == "chain" {
+			in, gin = l.spec.UID, l.spec.UID
+		}
+		cmd.SysProcAttr.Cloneflags = syscall.CLONE_NEWUSER | syscall.CLONE_NEWPID
+		cmd.SysProcAttr.UidMappings = []syscall.SysProcIDMap{{ContainerID: in, HostID: out, Size: 1}}
+		cmd.SysProcAttr.GidMappings = []syscall.SysProcIDMap{{ContainerID: gin, HostID: gout, Size: 1}}
+		cmd.SysProcAttr.GidMappingsEnableSetgroups = false
+	}
+	err = startNoNewPrivs(cmd, func() { close(l.exited) })
+	pw.Close()
+	if err != nil {
+		pr.Close()
+		logf.Close()
+		return err
+	}
+	go sidecar.KeepLog(pr, logf, filepath.Join(viewRun, chromeLog), chromeLogMax)
+	l.mu.Lock()
+	l.chrome = cmd
+	l.mu.Unlock()
+	return nil
+}
+
+// chromeLogMax: chrome.log's cap (it holds no page console output; never sent to a model).
+const chromeLogMax = 1 << 20
+
+// startNoNewPrivs starts cmd with no_new_privs set (Chrome's seccomp sandbox needs it, and
+// nothing it runs may gain privileges), waits for it and then calls exited. The system and user
+// units set the flag for everything; the chain's unit doesn't (its launcher mounts), so it is
+// set here, on the thread that forks: the flag is a thread's and a fork inherits the forking
+// thread's. That thread stays until the child ends, as Pdeathsig needs: the kernel sends it when
+// the thread that started the child ends, not the process.
+func startNoNewPrivs(cmd *exec.Cmd, exited func()) error {
+	errc := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread() // (never unlocked: the thread ends with this goroutine)
+		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+			errc <- err
+			return
+		}
+		if err := cmd.Start(); err != nil {
+			errc <- err
+			return
+		}
+		errc <- nil
+		_ = cmd.Wait()
+		exited()
+	}()
+	return <-errc
+}
+
+// gate waits for Chrome's debugging port, then reads chrome://sandbox: Chrome runs only with
+// its sandbox active (fail closed: a page that doesn't load, or says less, stops it). It
+// returns Chrome's version.
+func (l *launcher) gate(ctx context.Context) (string, error) {
+	var v cdpVersion
+	for {
+		var err error
+		if v, err = browserVersion(ctx, cdpAddr); err == nil {
+			break
+		}
+		select {
+		case <-l.exited:
+			return "", errors.New("Chrome stopped while starting: " + l.logTail())
+		case <-ctx.Done():
+			return "", fmt.Errorf("Chrome didn't answer within %d s: %s", l.spec.StartS, l.logTail())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	c, err := dialCDP(ctx, v.WS)
+	if err != nil {
+		return "", fmt.Errorf("Chrome's debugging port: %v", err)
+	}
+	defer c.Close()
+	text, err := c.pageText(ctx, "chrome://sandbox", sandboxDone)
+	if err != nil {
+		return "", fmt.Errorf("Chrome's sandbox couldn't be checked: %v", err)
+	}
+	if ok, why := sandboxCheck(text); !ok {
+		return "", errors.New("Chrome's sandbox isn't active here (" + why + "): the browser wasn't started")
+	}
+	_, ver, _ := strings.Cut(v.Browser, "/")
+	return clip(ver, 40), nil
+}
+
+// logTail is chrome.log's last line, for a failure's reason.
+func (l *launcher) logTail() string {
+	b, err := os.ReadFile(filepath.Join(viewRun, chromeLog))
+	if err != nil {
+		return "no output"
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	return clip(strings.TrimSpace(lines[len(lines)-1]), 200)
+}
+
+func (l *launcher) stopRequested() (stopReq, bool) {
+	select {
+	case r := <-l.stopReq:
+		return r, true
+	default:
+		return stopReq{}, false
+	}
+}
+
+func (l *launcher) requestStop(by, reason string) {
+	select {
+	case l.stopReq <- stopReq{by, reason}:
+	default:
+	}
+}
+
+// serve runs the browser until it stops: by request, by its own clock, or because Chrome
+// ended.
+func (l *launcher) serve() error {
+	tick := time.NewTicker(15 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-l.exited:
+			emptyDir(viewCache)
+			reason := "Chrome stopped by itself: " + l.logTail()
+			if r := oomReason(ownCgroup()); r != "" {
+				reason = r
+			}
+			return l.fail(reason, nil)
+		case r := <-l.stopReq:
+			return l.stop(r)
+		case <-tick.C:
+			now := time.Now()
+			if l.spec.IdleS > 0 && now.Sub(time.UnixMilli(l.lastUse.Load())) > time.Duration(l.spec.IdleS)*time.Second {
+				return l.stop(stopReq{by: ByIdle, reason: fmt.Sprintf("no use for %d min", l.spec.IdleS/60)})
+			}
+			if l.spec.AgentS > 0 && now.Sub(time.UnixMilli(l.lastAgt.Load())) > time.Duration(l.spec.AgentS)*time.Second {
+				return l.stop(stopReq{by: ByMachine, reason: "the machine's agent went away"})
+			}
+		}
+	}
+}
+
+func (l *launcher) stop(r stopReq) error {
+	l.set(func(s *launchState) { s.State = "stopping" })
+	l.endChrome()
+	emptyDir(viewCache)
+	l.set(func(s *launchState) { s.State, s.By, s.Reason = "stopped", r.by, r.reason })
+	return nil
+}
+
+// endChrome stops Chrome: SIGTERM (it writes its profile out), SIGKILL 5 s later.
+func (l *launcher) endChrome() {
+	l.mu.Lock()
+	cmd := l.chrome
+	l.mu.Unlock()
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-l.exited:
+		return
+	case <-time.After(5 * time.Second):
+	}
+	_ = cmd.Process.Kill()
+	<-l.exited
+}
+
+func ownCgroup() string {
+	b, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return ""
+	}
+	_, path, ok := strings.Cut(strings.TrimSpace(string(b)), "::")
+	if !ok {
+		return ""
+	}
+	return filepath.Join("/sys/fs/cgroup", path)
+}
+
+// oomReason is why the browser ended when the kernel killed something of the unit for its
+// memory limit ("" otherwise). The unit has OOMPolicy=continue: the launcher stays to say why.
+func oomReason(cg string) string {
+	if cg == "" {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(cg, "memory.events"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == "oom_kill" && f[1] != "0" {
+			return "Chrome ran out of the browser's memory"
+		}
+	}
+	return ""
+}
