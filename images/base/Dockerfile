@@ -122,14 +122,16 @@ LABEL org.opencontainers.image.title="switchboard-base" \
 # xsetroot, a window manager (a Qt app takes no keys until a window manager activates its
 # window; this one fills the screen with it, without a title bar), and the Liberation fonts web
 # pages expect (Arial, Times, Courier metrics). The libraries after the fonts are the renderer's
-# (the render stage above; spike S6: what it lacks on node's image, by ldd), and the URW faces
+# (the render stage above; spike S6: what it lacks on node's image, by ldd), GTK 3 is kept for
+# apps with windows that need it at run time (an Electron app; it came with Debian's Chromium,
+# 32 MB), and the URW faces
 # (Nimbus Sans, URW Gothic, P052, C059: motion's themes name them) are named, not left to come
 # with ImageMagick's Ghostscript.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      chromium ffmpeg imagemagick scrot xvfb xauth x11-apps dbus-x11 fonts-dejavu fonts-urw-base35 \
+      ffmpeg imagemagick scrot xvfb xauth x11-apps dbus-x11 fonts-dejavu fonts-urw-base35 \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libdbus-1-3 libexpat1 libgbm1 libglib2.0-0t64 \
-      libnspr4 libnss3 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
+      libnspr4 libnss3 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 libgtk-3-0t64 \
  && rm -rf /var/lib/apt/lists/*
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \

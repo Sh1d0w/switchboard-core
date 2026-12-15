@@ -21,7 +21,9 @@ arm64; its packages include Qt 6.8 via apt — not preinstalled — Python 3.13 
   aren't installed);
 - git, ca-certificates, curl, jq, ripgrep, unzip, xz-utils, procps, less, make, gcc/g++;
 - screenshot/video: ImageMagick (`import`), `scrot`, `ffmpeg`;
-- browser: `chromium`;
+- no browser: web pages, browser tests and recordings use the chat's browser, beside the
+  container (Switchboard's renderer, Chrome for Testing's `chrome-headless-shell` in
+  `/usr/lib/switchboard/render`, off `PATH`, draws graphics, motion videos and HTML to PDF only);
 - documents: LibreOffice without its UI (Writer and Impress: `soffice --headless`), poppler-utils
   (`pdftotext`, `pdftoppm`, `pdfinfo`), `qpdf`, python-docx, pypdf, lxml, Pillow and XlsxWriter
   (`python3-docx`, `python3-pypdf`, `python3-lxml`, `python3-pil`, `python3-xlsxwriter`),

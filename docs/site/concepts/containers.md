@@ -24,7 +24,7 @@ what leaves it is guarded.
   arm64) and a pinned GitHub CLI (gh 2.107.0, from its GitHub release, checked against the release's checksums file;
   only its binary). The apt packages are in four layers: media, X and the renderer's libraries first, the everyday
   tools second, the fonts third, the document tools last (396 MB of the size below, and python-pptx's 3 MB in a layer after them). It's
-  about 2.5 GB unpacked and about 950 MB compressed. Its tag is a hash of the Dockerfile, so
+  about 3.1 GB unpacked and about 1.6 GB compressed (measured 2026-12-15). Its tag is a hash of the Dockerfile, so
   changing it makes a new base. The server builds it in the background when it starts.
 - **A project image** `switchboard/p-<project>:<hash>` is the base plus the project's
   bootstrap script, run once as root. Its tag is a hash of the base image, the script, the

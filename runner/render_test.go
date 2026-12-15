@@ -213,3 +213,21 @@ process.exit(0);
 		t.Log("no network interface but loopback here: WebRTC gathers nothing on it, so the datagram check proved nothing in this run")
 	}
 }
+
+// The chat image has one browser for agents, the chat's (beside the container), and its own
+// renderer off PATH: no Chromium or Chrome an agent's tools would find and start instead
+// (browser-sidecar plan D9 c, §12.6). The renderer is there and starts.
+func TestImageHasNoBrowserOnPath(t *testing.T) {
+	if !chatImage() {
+		t.Skip("runs in a container (the chat image)")
+	}
+	for _, name := range []string{"chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome", "chrome-headless-shell", "headless_shell"} {
+		if p, err := exec.LookPath(name); err == nil {
+			t.Errorf("%s is on PATH: %s", name, p)
+		}
+	}
+	b, err := exec.Command(renderer, "--version").CombinedOutput()
+	if err != nil || !strings.HasPrefix(string(b), "Google Chrome for Testing ") {
+		t.Errorf("the renderer: %v %q", err, b)
+	}
+}
