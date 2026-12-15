@@ -112,7 +112,7 @@ Until the client is connected and has at least one provider and one project, the
 | Call | Answer |
 |---|---|
 | `GET /api/v1/health` | `{"ok": true, "mode": "local", "version": "<build>", "api": <n>, "api_min": <n>, "time": "<RFC 3339>"}` |
-| `GET /api/v1/whoami` | `{"version", "api", "api_min", "arch", "updatable", "restartable", "url", "network"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, and how it's reached (below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it). `api_min` is the oldest client level the server still serves (`core.APIMin`; missing from servers older than it: treat it as equal to `api`) |
+| `GET /api/v1/whoami` | `{"version", "api", "api_min", "arch", "updatable", "restartable", "url", "network"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, and how it's reached (below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it). `api_min` is the oldest client level the server still serves (`core.APIMin`; missing from servers older than it: treat it as equal to `api`). Additive features say they're there with a key of their own, no level: `"feed": true` (the Dashboard's feed), `"log": true` (`GET /log`, the server's own log); a server without the key hasn't the feature |
 
 Every API response also carries `Switchboard-Api: <api_min>-<api>` (today `1-2`), the host
 guard's `421 unknown host` included. A client may send `Switchboard-Client-Api: <its level>` on
@@ -551,7 +551,7 @@ curl -s -X POST $S/api/v1/inbox/ib_1a2b3c4d5e/answer -H 'Content-Type: applicati
 | Connected tools: servers | `GET /mcp/catalog`, `GET`/`POST /mcp/servers` (`scope`, `global_on`), `PATCH /mcp/servers/{id}` (`global_on`, …), `DELETE /mcp/servers/{id}`, `POST /mcp/servers/{id}/disconnect`, `POST /mcp/servers/{id}/refresh-tools` | Settings → Connections → Connected tools: the servers with `project_id` empty, each with its **Everywhere** switch (`global_on`); then **Projects' own tools**, the others grouped by `project_id`, read only, each group linking to that project's settings. See [MCP-001…004, MCP-014, MCP-015](features.md#mcp-connected-tools). Never shows a key: `has_key` only. |
 | Connected tools: sign-in | `POST /mcp/servers/{id}/auth` `{callback_url}` → `{url, state, callback_url, scopes, issuer}`, `POST /mcp/auth/complete` `{state, code, iss?, error?}` or `{redirect}`, `DELETE /mcp/auth/{state}` | Section 4, "Connected tool sign-in". |
 | Connected tools: a project | `GET /projects/{id}/mcp` (`servers` with `enabled`, `choice`, `project_id`, `global_on`; `context`), `PUT /projects/{id}/mcp/{server}` `{enabled?, tools?}` (send `tools` alone to leave the switch), `DELETE /projects/{id}/mcp/{server}`, `POST /mcp/servers` with `scope: "project:<id>"`, `DELETE /mcp/servers/{id}` (its own), `GET /projects/{id}/mcp/calls?limit=&before=`; `GET /projects/{id}` (`mcp_reach`) | Project settings → Network & tools → Connected tools: Everywhere (`global_on`), This project's own (`project_id`), Off everywhere; the line from `context`; the Network line. Changes apply at once (no Save). See [MCP-005, MCP-015, MCP-016](features.md#mcp-connected-tools). |
-| Providers and models | `GET /providers`, `POST /providers` `{name, kind, base_url, api_key}`, `DELETE /providers/{id}`, `POST /providers/{id}/refresh`, `GET /models`, `PATCH /models/{id...}` `{price_in, price_out, price_cached, context}`, `POST /models/test` `{id}` | Model ids contain `/` (`provider/model`): the PATCH route takes the rest of the path as the id, and the desktop sends it unencoded. `/models/test` can take minutes. |
+| Providers and models | `GET /providers`, `POST /providers` `{name, kind, base_url, api_key}`, `DELETE /providers/{id}`, `POST /providers/{id}/refresh`, `GET /models`, `PATCH /models/{id...}` `{price_in, price_out, price_cached, context, label}`, `POST /models/test` `{id}` | Model ids contain `/` (`provider/model`): the PATCH route takes the rest of the path as the id, and the desktop sends it unencoded. `/models/test` can take minutes. `label` is the user's display name for the model (at most 60 characters, one line of plain text; `""` clears it): show `caps.label` wherever a model is named (it is the user's name when there is one, else the vendor's), and put `caps.label_user` in the rename field. |
 | Usage | `GET /usage?days=` (1 to 366, default 30) | Settings → Usage |
 | Archive retention | `GET /settings/retention` → `{days}`, `PUT /settings/retention` `{days}` | Section 4 |
 | Git connections | `GET /connections`, `POST /connections/github` `{name}` → `{url}`, `POST /connections/github/token` `{name, token}`, `POST /connections/gitlab` `{base_url, token}`, `PATCH /connections/{id}` `{name}` and/or `{token}`, `GET /connections/{id}/repos?q=`, `DELETE /connections/{id}` | GitHub App setup finishes in the browser; several named accounts; a token connection shows its expiry (`expires` absent: never) and offers Replace token |
@@ -1554,8 +1554,20 @@ The feed is one card of the Dashboard, beside **On it now**, and both are the sa
 - **Actions:** pin and read are one `PATCH` each; dismiss is a `PATCH` with `dismissed: true` and a toast with **Undo** (`dismissed: false`). **Mark all read** is `POST /feed/read-all` for the scope. All of them patch the page in place.
 - **Live:** a `feed` event patches the item by id (upsert, or remove when dismissed), so a post from an agent appears without a reload; `read_all` reloads the first page. A reconnect reloads rather than replays.
 - **Scope:** the Dashboard's project chip narrows the page (`project=`); with none, it is every project's items, the source line naming each project.
+- **Operator's items:** an item with `"from": "operator"` was posted by [Operator](operator.md), its source "Operator" and no chat. It never has `artifact` or `url`, and the server refuses any link in its title and body (URLs, markdown links and images, HTML tags, email addresses, domain names), so it is shown as any other item; an app that reads `from` may give its source line Operator's icon. A server or an item without `from` is an agent's.
 
-<!-- source: internal/api/feed.go, internal/store/feed.go, Sh1d0w/switchboard:src/DashboardPage.qml, Sh1d0w/switchboard:src/backend.cpp (feed) -->
+<!-- source: internal/api/feed.go, internal/store/feed.go, internal/core/feed.go (OperatorFeedPost), Sh1d0w/switchboard:src/DashboardPage.qml, Sh1d0w/switchboard:src/backend.cpp (feed) -->
+
+### The server's log
+
+The server's own recent log, for a viewer in Settings → Server (planned in both apps) and for Operator. Every line is masked and scrubbed by the server before it is kept, so an app shows it as it comes, as plain text (never rendered as markdown, never with links made clickable).
+
+- **The gate:** ask only when `/whoami` says `"log": true`; otherwise the viewer says "The server's log needs a newer server". No API level marks it.
+- **The page:** `GET /log?lines=300` answers `{"lines": [{"seq", "ts", "text"}], "more"}`, oldest first: show it in a monospace list, newest at the bottom, each line with its time (`ts`, Unix ms, in the user's zone). `more` true: offer older lines at the top, `GET /log?lines=300&before=<the first line's seq>`. `lines` is at most 2000.
+- **Filter:** a field sends `grep=<text>` (any case, plain text), from the newest again; clearing it reloads.
+- **Fresh lines:** no event carries them: **Refresh** asks for the newest page again. A newest `seq` lower than the last one shown means the server restarted: start over from that page.
+
+<!-- source: internal/api/log.go, internal/logring/logring.go, internal/api/update.go (info) -->
 
 ### Skills and the `/` picker
 

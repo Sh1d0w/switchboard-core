@@ -174,6 +174,15 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Desktop:** first run → On this computer / On a server; Settings → Machines → Set it up; Settings → Server → Update server.
 - **Parity:** Desktop ✅ · Android n/a (it drives no swbctl) · swbctl n/a
 
+### SRV-015 · The server's log
+
+- **Status:** `in progress` (the server's half is built; the apps' viewer is planned)
+- **Behaviour:** The server keeps the last ~2 MB of its own log in memory (what `swbctl serve` writes to the journal, which it still gets), each line masked and scrubbed once, before it is kept: every project's secrets and every credential the server holds as `•••`, and what looks like a secret nobody registered (core's `ScrubSecrets`). The apps' log viewer will show it newest at the bottom, with a filter (`grep`) and older pages (`before`); Operator reads it to answer what went wrong. A restart starts it empty.
+- **Acceptance:** a line holding a project's secret, a provider key or an unregistered token reads back with `•••` in its place; `lines` defaults to 300, at most 2000, a bad value is a 400; `before` and `more` page back to the oldest line kept; the ring never holds more than its size, and a logger is never blocked by the cleaning (`internal/logring`, `TestServerLog`).
+- **API / events / tools:** API: `GET /log?lines=&grep=&before=`; `/whoami` `"log": true` (no API level; the apps gate the viewer on it). No events.
+- **Desktop:** planned (Settings → Server → Log).
+- **Parity:** Desktop ☐ (planned) · Android ☐ (planned) · swbctl ☐ (API only; `journalctl --user -u switchboard` on the server)
+
 
 ---
 
@@ -1290,6 +1299,15 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **API / events / tools:** API: `POST /projects`, `PATCH /projects/{id}` (`default_agent_model`); events: `project`; tools: `spawn_agent` (`model` left out).
 - **Desktop:** Project settings → Models → Agent model.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`project set --agent-model`)
+
+### MODEL-010 · Display names for models
+
+- **Status:** `in progress` (the server's half is built; the apps' field is planned)
+- **Behaviour:** A model can be given a display name of the user's own ("Qwen on the box", "Fast Claude"): at most 60 characters, one line of plain text (no backticks, control or invisible characters); empty brings back the vendor's. It is kept apart from the vendor's label, so refreshing the provider's models never loses it, and it is the name shown everywhere a model is named: the pickers, a chat's header, `@` mentions (which match it) and the agents' list of models.
+- **Acceptance:** a name over 60 characters, or with a line break, backtick or invisible character, is refused with 400 and nothing is saved; a refresh keeps it; `""` brings back the vendor's label; other clients show it after the `models` event.
+- **API / events / tools:** API: `PATCH /models/{id}` (`label`), `GET /models` (`caps.label` the name to show, `caps.label_user` the user's); events: `models` (transient).
+- **Desktop:** planned (Settings → Models → a model's row → Rename).
+- **Parity:** Desktop ☐ (planned) · Android ☐ (planned) · swbctl ☐ (API only)
 
 ---
 
