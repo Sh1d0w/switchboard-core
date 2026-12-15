@@ -42,7 +42,7 @@ There are three kinds of chat. The **main chat** (kind `orchestrator`, no parent
 
 | Tool | Main chat | Plain chat | Agent |
 |---|---|---|---|
-| `spawn_agent` | yes | yes | no (asks its coordinator) |
+| `spawn_agent`, `stop_agent` | yes | yes | no (asks its coordinator) |
 | `send_message`, `wait_for_messages`, `list_agents`, `team_status` | yes | yes | yes |
 | `report` | no | no | yes |
 | `mark_done` | its agents only | its agents only | itself |
@@ -77,7 +77,7 @@ How the list is filtered:
 - `project_bootstrap` is offered to every kind of chat, automation runs included. It also leaves the current script in the agent's `/work/.scratch/bootstrap.sh`, exactly as saved, and `project_bootstrap_save` takes `file` (a file in the workspace, read in the container like an artifact's) instead of `script`: an agent edits the file instead of retyping a long script into the call. The image's own copy, `/sb/bootstrap.sh`, is readable by root only. `project_bootstrap_save` is offered to every kind of chat except one an automation started (even one you later write in) and an agent such a chat started (any ancestor started by an automation), because someone has to be there to approve it; a call anyway is refused.
 - `web_search` is offered only while web search is on (Settings → Web search) and the project's network policy isn't **No network**.
 - `mcp_tools` and `mcp_call` are offered only when the project's network policy isn't **No network** and at least one [connected tool server](../concepts/connected-tools.md) is on for the project (its own, switched on there, or on everywhere and not switched off there). Every kind of chat gets them (the main chat, plain chats, agents and automation runs), but never a memory tidy.
-- A **consult agent** (kind `sub`, role `consult`: a model asked with `@` in a plain chat or an agent's chat, see [Consult agents](../concepts/consult-agents.md)) gets an agent's tools without `spawn_agent`, `team_status`, `drop_pending`, `push_branch`, `open_pull_request`, `update_pull_request`, `set_pull_request_state`, `merge_pull_request`, `accept`, `mark_done`, `set_timer`, `cancel_timer`, the automation tools, `project_bootstrap_save`, `artifact_delete`, `feed_post` and `feed_dismiss`: the chat that asked it commits, pushes, opens requests and writes to the project's feed. Its own shell's `git` refuses staging, committing, stashing, resetting, switching branches and pushing (the runner's wrapper).
+- A **consult agent** (kind `sub`, role `consult`: a model asked with `@` in a plain chat or an agent's chat, see [Consult agents](../concepts/consult-agents.md)) gets an agent's tools without `spawn_agent`, `team_status`, `stop_agent`, `drop_pending`, `push_branch`, `open_pull_request`, `update_pull_request`, `set_pull_request_state`, `merge_pull_request`, `accept`, `mark_done`, `set_timer`, `cancel_timer`, the automation tools, `project_bootstrap_save`, `artifact_delete`, `feed_post` and `feed_dismiss`: the chat that asked it commits, pushes, opens requests and writes to the project's feed. Its own shell's `git` refuses staging, committing, stashing, resetting, switching branches and pushing (the runner's wrapper).
 - A call to a tool that isn't in the chat's list fails with `tool "x" is not available to this agent`.
 
 Other limits are checked when the tool runs. They are covered under each tool below.
@@ -105,7 +105,7 @@ Starts an agent with its own container and git branch to do one self-contained t
 |---|---|---|---|
 | `role` | string | yes | Short role name, for example `tester`, `backend`, `reviewer`. Defaults to `agent` if empty. Kept as one line of at most 40 letters, digits, spaces and `_ . -` (anything else becomes `-`): it appears in other agents' messages and lists. |
 | `task` | string | yes | Complete task description: goal, relevant files, constraints, definition of done. |
-| `model` | string | no | A model id or name ("Opus 5.5", "fable 5.2") from the "Models you can give agents" list in the agent's instructions. Without it, the agent runs on the caller's model. An exact id is taken as is; a name is matched against the models that call tools, and an ambiguous, too vague or unknown name is refused with the candidates, never substituted (see [Choose a model for an agent](../how-to/agent-model.md)). A model the user @mentioned reaches the coordinator as `[model "<label>" on account "<account>", id "<id>"]`: that id picks exactly that model on that account. The prompts count that form only in a message from the user, never in an agent's message or report. |
+| `model` | string | no | A model id or name ("Opus 5.5", "fable 5.2") from the "Models you can give agents" list in the agent's instructions. Without it, the agent runs on the caller's model. An exact id is taken as is; a name is matched against the models that call tools, and an ambiguous, too vague or unknown name is refused with the candidates, never substituted (see [Choose a model for an agent](../how-to/agent-model.md)). A model the user @mentioned reaches the coordinator as `[model "<label>" on account "<account>", id "<id>"]`: that id picks exactly that model on that account. The prompts count that form only in a message from the user, never in an agent's message or report. Left out in the coordinator's turn that such a message started (or reached), the agent runs the model mentioned; with several mentioned the spawn is refused with their ids. `default` asks for the default model in spite of a mention. |
 | `effort` | string | no | The agent's reasoning effort: one of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, and a level the agent's model takes (its range is in the "Models you can give agents" list, e.g. "effort low–max"); otherwise refused with the levels it takes. Without it, an agent on the caller's model gets the caller's effort, one on another model its model's default. The prompts pass it only when the user asks for one, like `model`. |
 | `pending` | string | no | The id of a pending spawn (`ps_…`, from Switchboard's state note) this agent is for; it's then no longer listed. Without it, only a pending spawn with the very same task is cleared. |
 
@@ -116,6 +116,8 @@ Starts an agent with its own container and git branch to do one self-contained t
 - At most 4 agents may be active (`running` or `starting`) in a project at once. Idle and finished agents don't count, nor an agent that has reported and is only ending its turn (its report wakes the coordinator before its status changes), for 60 seconds after its report: one that goes on working longer counts again. Past the limit you get `N agents are already active in this project (limit 4); wait for one to report`.
 - For a project's coordinator, a spawn refused at the limit is **tracked, not queued**: the refusal names it as pending spawn `ps_…` (role, model and effort if given, task, the time, the chat that asked), and Switchboard's state note lists it at the start of each of the coordinator's turns until the coordinator starts it or drops it (`switchboard_drop_pending`), or you drop it from the sidebar. Nothing starts it on its own. A retry with the same role and task (case and spacing aside) counts against the same one ("refused 2 times") instead of adding another; at most 20 are pending per chat (past that the refusal says it isn't tracked either). When the coordinator starts an agent, one pending spawn is cleared: the one named by `pending` (its id), else the oldest with the same task; never one by its role alone (an agent of the same role may be for other work); the result says which ("It takes the place of pending spawn ps_…"). A spawn that names a pending one and is refused again counts against it. Other chats get the plain refusal.
 - `model` is resolved among the models that call tools and aren't embedding models: exact id, exact name or label, the same words, then every word with the fewest left over (only when the name gives a family and a version, or all but one of its words). A tie between providers goes to the caller's provider. An ambiguous, too vague or unknown name is refused with the candidates; a model without tool calling, named exactly, is refused with the reason. See [Choose a model for an agent](../how-to/agent-model.md). An empty `task` is refused. A model id that no longer exists (`pv_…/…`) is refused as removed ("ask the user which model to use instead"), never matched by its words.
+- A second agent with the same role and task (case of the role and spacing aside) is refused while the caller's first one is there (not stopped, done, failed or archived): `not started: your agent <id> (<role>) (<status>, on <model>) already has this very task. More work on it goes to it with send_message; to replace it (another model, a changed task), stop it with stop_agent first, then start the new one`.
+- The result adds ` That is the model the user mentioned in this turn.` when the model came from a mention, and ` Note: the user mentioned <model>, id "<id>" in this turn, and this agent runs <model>. …` when the user mentioned a model and the agent runs another.
 - The task reaches the agent as its first message, framed as a message from the parent agent, followed by a Switchboard reminder to write a todo list and finish with `switchboard_report`.
 - When the main chat starts an agent during a turn you started, the push or PR permission your message gave is passed on to that agent, for its own branch only. The parent's chat shows it on the agent's card (`subagent_started` carries a `grant`, and the agent's `effort`).
 - The "Models you can give agents" list names a model's account (`on account "Work"`) when two accounts have a model with the same label, and shows each model's effort range.
@@ -356,6 +358,25 @@ Drops one of the coordinator's pending spawns (a `switchboard_spawn_agent` refus
 - The user can drop one too, from the apps' sidebar (`DELETE /api/v1/pending-spawns/{id}`): the event says `by: user`, and the next state note simply no longer lists it.
 
 <!-- source: internal/core/tools.go (drop_pending), internal/core/state.go (dropPending) -->
+
+### `switchboard_stop_agent`
+
+Stops an agent the caller started, and that agent's own agents, as the user's Stop does: its turn ends, its waiting messages and timers go, and Switchboard doesn't start it again for its own notes. Its workspace and branch are kept; a message from the caller (or the user) brings it back. For an agent started by mistake (the wrong model, the same task twice) or work the user called off. The main chat and plain chats (the chats that have `spawn_agent`).
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `agent` | string | yes | The id of an agent the caller started. |
+| `reason` | string | yes | Why it's stopped, in a sentence. The agent reads it (a Switchboard note) when it's brought back. |
+
+**Returns** `Stopped <id> (<role>) (its own agents too). Its workspace and branch are kept: a message from you brings it back. Tell the user why, and update your todo list.`
+
+**Rules**
+
+- Refused: an empty reason; an id that isn't an agent the caller started; a consult agent (it ends by itself); the memory tidy.
+- An agent done or stopped already: `<id> is done already: nothing to stop.` or `<id> is stopped already.`
+- The coordinator isn't told of it as of a change you made (that note is for your own Stop, Done, archive or delete).
+
+<!-- source: internal/core/spawnguard.go (stopAgent), internal/core/tools.go (stop_agent) -->
 
 ### `switchboard_report`
 
