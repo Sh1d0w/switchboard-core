@@ -45,6 +45,15 @@ type logLine struct {
 	// render makes the line's text from its count and label (nil: a.Text as it is)
 	render func(l *logLine) string
 	label  *fieldLabel
+	// a typing run's looks at its field (one at a time, again while the run grows: a page may
+	// move the focus): looking, those under way (the line waits for them, labelWait each);
+	// again, one asked for while one was under way; pw, a look saw a password field, or input
+	// into one since the run began; blind, a look saw nothing. Either: no count.
+	looking int
+	lookAt  time.Time
+	again   bool
+	pw      bool
+	blind   bool
 }
 
 // fieldLabel is what the launcher found at a click's point or in the focused field.
@@ -56,6 +65,24 @@ type fieldLabel struct {
 	Password bool   `json:"password"`
 	Select   bool   `json:"select"` // a <select>: its list is open
 	Frame    bool   `json:"frame"`  // inside a frame the launcher didn't look into
+	None     bool   `json:"none"`   // no field has the focus
+	// the page's password input as the launcher's own listener saw it (jsTrack, a field's
+	// look only): PwAgo ms since a password field last got input (nil or -1: none since the
+	// listener was put there); Fresh, the listener was put there by this look (it knows
+	// nothing before it), HasPw, the page has a password field
+	PwAgo *int `json:"pw_ago"`
+	Fresh bool `json:"fresh"`
+	HasPw bool `json:"has_pw"`
+}
+
+// passwordIn: the look says the run's keys may have gone to a password field: the focused
+// one is, one got input since the run began (elapsed ago; a page that moved the focus on
+// after it), or the page has one and nothing is known of its input before this look.
+func (f *fieldLabel) passwordIn(elapsed time.Duration) bool {
+	if f == nil {
+		return false
+	}
+	return f.Password || f.PwAgo != nil && *f.PwAgo >= 0 && time.Duration(*f.PwAgo)*time.Millisecond <= elapsed+20*time.Millisecond || f.Fresh && f.HasPw
 }
 
 // actionLog orders, coalesces and says the lines.
@@ -102,10 +129,50 @@ func (g *actionLog) add(l *logLine, n int) *logLine {
 	return l
 }
 
-// labelled gives a line its label (nil: none found) and says what can be said.
+// looking: a look at the line's field starts.
+func (g *actionLog) looking(l *logLine) {
+	g.mu.Lock()
+	l.looking++
+	l.lookAt = g.now()
+	g.mu.Unlock()
+}
+
+// relook: a typing run grew; true when a look at its field may start now (none under way:
+// otherwise the one under way is followed by another, again).
+func (g *actionLog) relook(l *logLine) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !l.open {
+		return false
+	}
+	if l.looking > 0 {
+		l.again = true
+		return false
+	}
+	return true
+}
+
+// takeAgain: a look ended, and the run asked for another meanwhile.
+func (g *actionLog) takeAgain(l *logLine) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	again := l.again && l.open
+	l.again = false
+	return again
+}
+
+// labelled gives a line what a look found (nil: nothing) and says what can be said. The
+// first look's label names the field; any look that saw a password, or saw nothing, holds
+// for the whole run.
 func (g *actionLog) labelled(l *logLine, f *fieldLabel) {
 	g.mu.Lock()
-	l.label, l.ready = f, true
+	if !l.ready || l.label == nil && !l.blind {
+		l.label = f
+	}
+	l.pw = l.pw || f.passwordIn(g.now().Sub(l.started))
+	l.blind = l.blind || f == nil || f.Frame || f.None
+	l.looking = max(l.looking-1, 0)
+	l.ready = true
 	g.mu.Unlock()
 	g.flush()
 }
@@ -121,6 +188,9 @@ func (g *actionLog) tick() {
 		if !l.ready && now.Sub(l.started) >= labelWait {
 			l.ready = true
 		}
+		if l.looking > 0 && now.Sub(l.lookAt) >= labelWait { // (a look that doesn't end: nothing seen)
+			l.looking, l.blind, l.ready = 0, true, true
+		}
 	}
 	g.mu.Unlock()
 	g.flush()
@@ -134,7 +204,7 @@ func (g *actionLog) flush() {
 	var out [][]byte
 	for len(g.lines) > 0 {
 		l := g.lines[0]
-		if !l.ready || l.open {
+		if !l.ready || l.open || l.looking > 0 {
 			break
 		}
 		g.lines = g.lines[1:]
@@ -227,14 +297,15 @@ func clickText(verb string) func(*logLine) string {
 	}
 }
 
-// typeText: "typed 12 characters into #email"; a password field: no count; a field the
-// launcher couldn't look at or name: no count either (it may be a password's).
+// typeText: "typed 12 characters into #email"; a field that is or was a password one in the
+// run (any look said so): no count; a field the launcher couldn't look at or name: no count
+// either (it may be a password's).
 func typeText(l *logLine) string {
 	f := l.label
 	switch {
-	case f != nil && f.Password:
+	case l.pw || f != nil && f.Password:
 		return "typed into a password field"
-	case f == nil || f.Frame:
+	case l.blind || f == nil || f.Frame || f.None:
 		return "typed into a field"
 	}
 	n := f.fieldNamed()

@@ -102,6 +102,7 @@ type browserView struct {
 	// capMu: one capture at a time (a new viewer's waits for the last one's stop)
 	capMu   sync.Mutex
 	lookups chan struct{}
+	typing  *logLine // the last typing run's line (mu)
 	// the page's own lines (pageLine)
 	pageTokens float64
 	pageLast   time.Time
@@ -445,6 +446,7 @@ func (v *browserView) navigated(target string) {
 
 // look gives a line its label from a lookup of its own, when there is room for one more.
 func (v *browserView) look(l *logLine, target, expr string, then func(*fieldLabel)) {
+	v.log.looking(l)
 	select {
 	case v.lookups <- struct{}{}:
 	default:
@@ -459,6 +461,9 @@ func (v *browserView) look(l *logLine, target, expr string, then func(*fieldLabe
 			}
 			<-v.lookups
 			v.log.labelled(l, f)
+			if v.log.takeAgain(l) { // (the run grew while this look was under way)
+				v.look(l, target, expr, then)
+			}
 		}()
 		if f = v.lookup(target, expr); f != nil && then != nil {
 			then(f)
@@ -525,10 +530,21 @@ func (v *browserView) click(target string, x, y float64, verb string) {
 	})
 }
 
+// typed: keys typed into a page. A run's field is looked at as it starts and again as it
+// grows (one look at a time), so a page that moves the focus from a password field to
+// another (or back) can't put a password's count under the other's name: any look that sees
+// a password field, or the page's input into one since the run began, keeps the count out.
 func (v *browserView) typed(target string, n int) {
 	v.actedOn(target)
 	l := v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "type"}, key: "type/" + target, render: typeText}, n)
-	if l == nil {
+	v.mu.Lock()
+	if l != nil {
+		v.typing = l
+	} else {
+		l = v.typing
+	}
+	v.mu.Unlock()
+	if l == nil || l.key != "type/"+target || !v.log.relook(l) {
 		return
 	}
 	v.look(l, target, "("+jsFocus+")()", nil)
@@ -653,16 +669,25 @@ const jsDescribe = `function(t){const clip=s=>(s||'').replace(/\s+/g,' ').trim()
 	`if(!n)n=t.getAttribute('alt')||t.getAttribute('title')||'';` +
 	`return {name:clip(n),tag,id:clip(t.id),field:clip(t.getAttribute('name')),password:tag==='input'&&(type==='password'||/password/i.test(t.getAttribute('autocomplete')||'')),select:tag==='select'}}`
 
+// jsTrack puts the launcher's listener on the page once (in its own world: the page can't
+// see or change it): the time a password field last got input, so a look after a page moved
+// the focus on still knows (fieldLabel.PwAgo). fresh: put there by this look.
+const jsTrack = `let fresh=false;if(globalThis.__sbPw===undefined){fresh=true;globalThis.__sbPw=-1;` +
+	`const pw=t=>!!t&&t.tagName==='INPUT'&&((t.getAttribute('type')||'').toLowerCase()==='password'||/password/i.test(t.getAttribute('autocomplete')||''));` +
+	`const on=e=>{const t=e.composedPath?e.composedPath()[0]:e.target;if(pw(t))globalThis.__sbPw=Date.now()};` +
+	`for(const k of ['keydown','beforeinput','input'])document.addEventListener(k,on,true)}`
+
 // jsAt describes the element at a point (its clickable ancestor).
-const jsAt = `function(x,y){const d=` + jsDescribe + `;const e=document.elementFromPoint(x,y);if(!e)return null;` +
+const jsAt = `function(x,y){` + jsTrack + `;const d=` + jsDescribe + `;const e=document.elementFromPoint(x,y);if(!e)return null;` +
 	`if(e.tagName==='IFRAME'||e.tagName==='FRAME')return {tag:'iframe',frame:true};` +
 	`return d(e.closest('a,button,input,select,textarea,label,summary,option,[role=button],[role=link],[role=menuitem],[role=tab],[role=checkbox],[role=radio],[role=option],[role=switch]')||e)}`
 
-// jsFocus describes the focused field.
-const jsFocus = `function(){const d=` + jsDescribe + `;let e=document.activeElement;` +
+// jsFocus describes the focused field, with what the listener saw of password input.
+const jsFocus = `function(){` + jsTrack + `;const d=` + jsDescribe + `;let e=document.activeElement;` +
 	`while(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;` +
-	`if(!e||e===document.body||e===document.documentElement)return null;` +
-	`if(e.tagName==='IFRAME'||e.tagName==='FRAME')return {tag:'iframe',frame:true};return d(e)}`
+	`const r=(!e||e===document.body||e===document.documentElement)?{none:true}:(e.tagName==='IFRAME'||e.tagName==='FRAME')?{tag:'iframe',frame:true}:d(e);` +
+	`r.pw_ago=globalThis.__sbPw<0?-1:Math.max(0,Date.now()-globalThis.__sbPw);r.fresh=fresh;` +
+	`r.has_pw=!!document.querySelector('input[type=password i],input[autocomplete*=password i]');return r}`
 
 // lookup evaluates expr in the launcher's isolated world on a page (nil: no answer).
 func (v *browserView) lookup(target, expr string) *fieldLabel {

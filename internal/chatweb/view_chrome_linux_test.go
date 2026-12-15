@@ -143,6 +143,14 @@ func TestViewWithChrome(t *testing.T) {
 		agent.key(string(c), "Key"+strings.ToUpper(string(c)), 0, string(c))
 	}
 	agent.key("Enter", "Enter", 13, "\r")
+	// a PIN field that moves the focus on by itself once full: what follows goes to 'Name',
+	// and the line still counts none of it (a password's length never under another's name)
+	agent.click(agent.center("#pin"))
+	agent.call("Input.insertText", map[string]any{"text": "4321"}, nil)
+	agent.call("Input.insertText", map[string]any{"text": "zed-canary"}, nil)
+	if f := agent.evalString("document.activeElement.id"); f != "nm" {
+		t.Errorf("the PIN didn't move the focus on: %q", f)
+	}
 	agent.call("Page.captureScreenshot", map[string]any{"format": "png"}, nil)
 	for range 3 {
 		agent.evalString("'x'")
@@ -171,6 +179,9 @@ func TestViewWithChrome(t *testing.T) {
 		if !strings.Contains(lines, "\n"+want+"\n") {
 			t.Errorf("no line %q in\n%s", want, lines)
 		}
+	}
+	if n := strings.Count(lines, "\ntyped into a password field\n"); n != 2 || strings.Contains(lines, "'Name'") {
+		t.Errorf("the PIN's run: %d password lines, or a count under 'Name', in\n%s", n, lines)
 	}
 	if !strings.Contains(lines, "scripts run") {
 		t.Errorf("no scripts line in\n%s", lines)
@@ -229,7 +240,7 @@ func TestViewWithChrome(t *testing.T) {
 
 	// the page's words and the agent's secrets
 	all := w.raw()
-	for _, s := range []string{"hunter2", "pw-canary", "secret-canary", "#frag"} {
+	for _, s := range []string{"hunter2", "pw-canary", "secret-canary", "#frag", "zed-canary"} {
 		if bytes.Contains(all, []byte(s)) {
 			t.Errorf("%q is in the stream", s)
 		}
@@ -243,6 +254,7 @@ const testPage = `<!doctype html><title>Test &lt;b&gt;page&lt;/b&gt;</title>
 <style>body{margin:0;font:16px sans-serif}button,input,select{display:block;margin:12px;width:200px;height:32px}</style>
 <button id="b" onclick="window.clicked=(window.clicked||0)+1">Sign <b>in</b></button>
 <input id="email" name="email" aria-label="Email address"><input id="pw" type="password">
+<input id="pin" type="password" maxlength="4" aria-label="PIN" oninput="if(this.value.length>=4)document.getElementById('nm').focus()"><input id="nm" aria-label="Name">
 <select id="s"><option>one</option><option>two</option><option>three</option></select>
 <a id="dl" href="/file.txt" download="report.txt">download</a>`
 

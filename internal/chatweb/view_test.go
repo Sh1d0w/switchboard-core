@@ -465,3 +465,86 @@ func TestNoSessionIsAnError(t *testing.T) {
 		t.Error(f)
 	}
 }
+
+// A password's length never shows under another field's name: a typing run's field is
+// looked at again as the run grows, and any look that saw a password field (focused, or given
+// input since the run began, as the page's own listener saw it, or on a page the listener
+// knew nothing of yet) keeps the count out of the whole run; so does a look that saw nothing.
+// The line waits for a look under way.
+func TestTypedCountNeverAPasswords(t *testing.T) {
+	ms := func(n int) *int { return &n }
+	email := func(ago *int) *fieldLabel { return &fieldLabel{Name: "Email", Tag: "input", PwAgo: ago} }
+	for name, c := range map[string]struct {
+		looks []*fieldLabel
+		want  string
+	}{
+		"focus moved off the password before the look": {[]*fieldLabel{email(ms(50))}, "typed into a password field"},
+		"focus moved onto the password":                {[]*fieldLabel{email(ms(-1)), {Name: "Password", Password: true}}, "typed into a password field"},
+		"focus moved off the password":                 {[]*fieldLabel{{Name: "Password", Password: true}, email(ms(-1))}, "typed into a password field"},
+		"a page the listener knew nothing of":          {[]*fieldLabel{{Name: "Email", Fresh: true, HasPw: true, PwAgo: ms(-1)}}, "typed into a password field"},
+		"a password typed before the run":              {[]*fieldLabel{email(ms(5000)), email(ms(5100))}, "typed 5 characters into 'Email'"},
+		"the focus gone at the second look":            {[]*fieldLabel{email(ms(-1)), {None: true, PwAgo: ms(-1)}}, "typed into a field"},
+		"one look saw nothing":                         {[]*fieldLabel{email(ms(-1)), nil}, "typed into a field"},
+		"one field all along":                          {[]*fieldLabel{email(ms(-1)), email(ms(-1)), email(nil)}, "typed 7 characters into 'Email'"},
+	} {
+		var out []string
+		g := newActionLog(func(b []byte) {
+			var a sidecar.BrowserAction
+			_ = json.Unmarshal(b, &a)
+			out = append(out, a.Text)
+		})
+		now := time.Unix(0, 0)
+		g.now = func() time.Time { return now }
+		l := g.add(&logLine{a: sidecar.BrowserAction{Kind: "type"}, key: "type/T", render: typeText}, 3)
+		for i, f := range c.looks {
+			if i > 0 {
+				if g.add(&logLine{a: sidecar.BrowserAction{Kind: "type"}, key: "type/T", render: typeText}, 2) != nil || !g.relook(l) {
+					t.Fatalf("%s: the run's next keys don't look again", name)
+				}
+			}
+			g.looking(l)
+			now = now.Add(100 * time.Millisecond)
+			g.labelled(l, f)
+		}
+		now = now.Add(quietClose)
+		g.tick()
+		if len(out) != 1 || out[0] != c.want {
+			t.Errorf("%s: %q, want %q", name, out, c.want)
+		}
+	}
+
+	// a look under way: the run's next keys ask for another after it; the run's end waits for it
+	var out []string
+	g := newActionLog(func(b []byte) { out = append(out, string(b)) })
+	now := time.Unix(0, 0)
+	g.now = func() time.Time { return now }
+	l := g.add(&logLine{a: sidecar.BrowserAction{Kind: "type"}, key: "type/T", render: typeText}, 3)
+	g.looking(l)
+	g.add(&logLine{a: sidecar.BrowserAction{Kind: "type"}, key: "type/T", render: typeText}, 1)
+	if g.relook(l) {
+		t.Fatal("two looks at once")
+	}
+	g.labelled(l, email(ms(-1)))
+	if !g.takeAgain(l) || g.takeAgain(l) {
+		t.Fatal("the look asked for meanwhile: not once")
+	}
+	g.looking(l)
+	now = now.Add(quietClose)
+	g.tick() // (the run ends; its look is under way)
+	if len(out) != 0 {
+		t.Fatalf("said before its look ended: %q", out)
+	}
+	g.labelled(l, &fieldLabel{Name: "PIN", Password: true})
+	if len(out) != 1 || !strings.Contains(out[0], "typed into a password field") {
+		t.Fatalf("%q", out)
+	}
+	// a look that never ends: the line goes after labelWait, without a count
+	out = nil
+	l = g.add(&logLine{a: sidecar.BrowserAction{Kind: "type"}, key: "type/U", render: typeText}, 3)
+	g.looking(l)
+	now = now.Add(labelWait)
+	g.tick()
+	if len(out) != 1 || !strings.Contains(out[0], `"typed into a field"`) {
+		t.Fatalf("a look that never ended: %q", out)
+	}
+}
