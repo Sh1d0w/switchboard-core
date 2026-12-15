@@ -220,11 +220,11 @@ The chat's own sandboxed Chrome ([A browser for agents](../how-to/browser-for-ag
 | Tool | Parameter | Type | Description |
 |---|---|---|---|
 | `browser_start` | `shape` | string | `desktop` (1280×800), `laptop` (1440×900) or `tablet` (820×1180); the project's by default. A phone's viewport is set per page |
-| | `fresh` | boolean | Start from an empty profile: sign-ins, site data, downloads and uploads go |
+| | `fresh` | boolean | Start from an empty profile: sign-ins, site data, downloads and uploads go. A running browser is stopped and started again for it |
 | `browser_status` | none | | |
 | `browser_stop` | `wipe` | boolean | Also free its profile and `/sb/browser` |
 
-**Returns.** Fixed words and numbers only (state, endpoint, Chrome's version, viewport, start time, uptime, what stops it, whether the user stopped it): never a page's title or address. `browser_start` is refused with why when the machine can't run a browser, or its **Browsers at once** is reached (with the chats holding them); another shape than the running browser's is refused (stop it first). After the user's **Stop**, debugging requests don't start it again; `browser_start` does.
+**Returns.** Fixed words and numbers only (state, endpoint, Chrome's version, viewport, start time, uptime, what stops it, whether the user stopped it): never a page's title or address. `browser_start` is refused with why when the machine can't run a browser, or its **Browsers at once** is reached (with the chats holding them); a `shape` other than the running browser's is refused (stop it first); without `shape`, a running browser is answered as it is. An argument of the wrong type is refused. After the user's **Stop**, debugging requests don't start it again; `browser_start` does.
 
 **Stops by itself** after 20 minutes without use during a turn, 5 minutes (the setting) while its chat isn't working, up to 30 minutes while someone watches it, and with its chat. A turn's end with it still running brings one note, once per start.
 

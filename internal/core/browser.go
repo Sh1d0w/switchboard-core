@@ -606,10 +606,10 @@ var browserTools = []ToolDef{
 	{"browser_start", "Start your browser (or answer at once when it runs): a Chrome of your own, headless and sandboxed, beside your container. " +
 		"You rarely need this: your first DevTools request to 127.0.0.1:9222 starts it with the project's options. Use it for another shape, a fresh profile, " +
 		"or after the user stopped it. Load the skill \"browser\" first (switchboard_skill browser): it has the recipes (Playwright's connectOverCDP, Puppeteer's connect). " +
-		"Its profile (sign-ins, site data) is kept when it stops (fresh: start from an empty one).",
+		"Its profile (sign-ins, site data) is kept when it stops (fresh: start from an empty one; a running browser is stopped and started again for it).",
 		obj(map[string]any{
 			"shape": map[string]any{"type": "string", "enum": shapeIDList(), "description": "Optional: its pages' viewport (the project's by default): desktop 1280x800, laptop 1440x900, tablet 820x1180. A phone: set it per page (Emulation.setDeviceMetricsOverride, Playwright's devices)"},
-			"fresh": map[string]any{"type": "boolean", "description": "Optional: start from an empty profile: its sign-ins, site data, downloads and uploads go"}})},
+			"fresh": map[string]any{"type": "boolean", "description": "Optional: start from an empty profile: its sign-ins, site data, downloads and uploads go (a running browser restarts)"}})},
 	{"browser_status", "Your browser's state (running, stopped, preparing…), its Chrome version, its viewport, what stops it, and whether the user stopped it.", obj(map[string]any{})},
 	{"browser_stop", "Stop your browser. Its profile is kept for the next start (wipe: freed too, with its downloads and uploads). It also stops by itself when unused.",
 		obj(map[string]any{"wipe": map[string]any{"type": "boolean", "description": "Optional: also free its profile, downloads and uploads"}})},
@@ -633,6 +633,9 @@ type BrowserRequest struct {
 	Opts      BrowserOpts `json:"opts"`
 	Fresh     bool        `json:"fresh,omitempty"`
 	Wipe      bool        `json:"wipe,omitempty"`
+	// AsRuns: the start named no shape, so a browser that runs is answered as it is, whatever
+	// its shape (Opts' shape is the project's, for a browser that has to start)
+	AsRuns bool `json:"as_runs,omitempty"`
 	// Holders names the chats a refusal at the limit names (their titles)
 	Holders map[string]string `json:"holders,omitempty"`
 }
@@ -672,6 +675,16 @@ func RunBrowserRequest(ctx context.Context, m *chatweb.Manager, req BrowserReque
 		sctx, cancel := context.WithTimeout(ctx, browserStartWait)
 		defer cancel()
 		o := req.Opts.StartOpts(req.Fresh)
+		if cur, ok := m.Get(req.ThreadID); ok && cur.State == chatweb.Running {
+			if req.AsRuns {
+				o.Width, o.Height = cur.Width, cur.Height
+			}
+			if req.Fresh { // (plan §3.1: fresh on a running browser stops it, empties its profile and starts it again)
+				if err := m.Stop(sctx, req.ThreadID, ByAgent); err != nil {
+					return BrowserAnswer{State: "failed", Error: err.Error()}
+				}
+			}
+		}
 		s, err := m.Start(sctx, req.ThreadID, req.ProjectID, o)
 		var lim chatweb.ErrLimit
 		switch {
@@ -749,7 +762,12 @@ func (e *Engine) browserTool(ctx context.Context, rt *threadRT, t *store.Thread,
 		Fresh bool   `json:"fresh"`
 		Wipe  bool   `json:"wipe"`
 	}
-	_ = json.Unmarshal(raw, &args)
+	if len(raw) > 0 && string(raw) != "null" { // (the user's Start has none)
+		// (an option it can't read is refused, not dropped: a start taken for fresh, a stop for a wipe)
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return "", fmt.Errorf("arguments: shape is one of %s, fresh and wipe are true or false", shapeIDs())
+		}
+	}
 	p, err := e.st.Project(t.ProjectID)
 	if err != nil {
 		return "", err
@@ -758,7 +776,8 @@ func (e *Engine) browserTool(ctx context.Context, rt *threadRT, t *store.Thread,
 	if rt != nil && rt.machine != "" {
 		machine = rt.machine
 	}
-	req := BrowserRequest{ThreadID: t.ID, ProjectID: t.ProjectID, Action: strings.TrimPrefix(name, "browser_"), Fresh: args.Fresh, Wipe: args.Wipe}
+	req := BrowserRequest{ThreadID: t.ID, ProjectID: t.ProjectID, Action: strings.TrimPrefix(name, "browser_"), Fresh: args.Fresh, Wipe: args.Wipe,
+		AsRuns: args.Shape == ""}
 	if req.Opts, err = e.browserOpts(p, machine, args.Shape); err != nil {
 		return "", err
 	}

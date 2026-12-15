@@ -130,6 +130,43 @@ func TestBrowserTools(t *testing.T) {
 	if a, err := webTool(t, e, th, "browser_status", `{}`); err != nil || a.State != chatweb.Running || a.Uptime == "" {
 		t.Fatalf("status: %+v %v", a, err)
 	}
+	// a start that names no shape answers the browser that runs (the project's is desktop);
+	// one that names another is refused; options it can't read are refused, not dropped
+	if a, err := webTool(t, e, th, "browser_start", `{}`); err != nil || a.State != chatweb.Running || a.Shape != "laptop" {
+		t.Fatalf("start again, no shape: %+v %v", a, err)
+	}
+	if _, err := webTool(t, e, th, "browser_start", `{"shape":"tablet"}`); err == nil || !strings.Contains(err.Error(), "another shape") {
+		t.Fatalf("another shape while it runs: %v", err)
+	}
+	for _, bad := range []string{`{"fresh":"yes"}`, `{"wipe":1}`, `{"shape":7}`, `[]`} {
+		for _, tool := range []string{"browser_start", "browser_stop"} {
+			if _, err := webTool(t, e, th, tool, bad); err == nil || !strings.Contains(err.Error(), "arguments") {
+				t.Fatalf("%s %s: %v", tool, bad, err)
+			}
+		}
+	}
+	if r, _ := oneRes(t, e, th.ID); r.State != ResRunning {
+		t.Fatalf("stopped by a call it refused: %+v", r)
+	}
+	// fresh on a running browser: stopped, its profile emptied, started again
+	share, err := e.webs.ShareDir(th.ID, chatweb.Owner{UID: os.Getuid(), GID: os.Getgid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark := filepath.Join(filepath.Dir(share), "profile", "mark")
+	if err := os.WriteFile(mark, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := oneRes(t, e, th.ID)
+	if a, err := webTool(t, e, th, "browser_start", `{"fresh":true}`); err != nil || a.State != chatweb.Running || a.Shape != "laptop" {
+		t.Fatalf("fresh while it runs: %+v %v", a, err)
+	}
+	if _, err := os.Stat(mark); !os.IsNotExist(err) {
+		t.Fatalf("the profile after a fresh start: %v", err)
+	}
+	if r, _ := oneRes(t, e, th.ID); r.State != ResRunning || r.StartedAt < before.StartedAt {
+		t.Fatalf("after a fresh start: %+v", r)
+	}
 	if a, err := webTool(t, e, th, "browser_stop", `{}`); err != nil || a.State != "stopped" {
 		t.Fatalf("stop: %+v %v", a, err)
 	}

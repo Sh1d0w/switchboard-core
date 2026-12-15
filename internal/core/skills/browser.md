@@ -83,8 +83,9 @@ Python Playwright: `p.chromium.connect_over_cdp("http://127.0.0.1:9222")`.
 ## 4. The tools
 
 - `switchboard_browser_start {shape?, fresh?}`: start it with another viewport (`desktop`
-  1280x800, `laptop` 1440x900, `tablet` 820x1180), from an empty profile (`fresh`), or after the
-  user stopped it. A phone viewport is per page: Playwright's `devices["iPhone 15"]` in
+  1280x800, `laptop` 1440x900, `tablet` 820x1180), from an empty profile (`fresh`: a running
+  browser is stopped and started again, your connections drop), or after the user stopped it.
+  Another `shape` than the running browser's: stop it first. A phone viewport is per page: Playwright's `devices["iPhone 15"]` in
   `newContext`, or `Emulation.setDeviceMetricsOverride`.
 - `switchboard_browser_status`: running or not, its Chrome version, its viewport, what stops it.
 - `switchboard_browser_stop {wipe?}`: stop it when you're done; `wipe` frees its profile and files.
