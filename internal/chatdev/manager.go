@@ -178,7 +178,7 @@ func New(cfg Config) (*Manager, error) {
 	}
 	system := os.Geteuid() == 0
 	if cfg.Units == nil {
-		cfg.Units = systemdUnits{user: !system}
+		cfg.Units = systemdUnits{user: !system, systemd: sidecar.SystemdVersion()}
 	}
 	for _, d := range []string{cfg.Dir, filepath.Join(cfg.Dir, "chats"), filepath.Join(cfg.Dir, "state"), filepath.Join(cfg.Dir, "shared")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {

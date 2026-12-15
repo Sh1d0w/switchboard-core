@@ -3,9 +3,11 @@ package chatdev
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
@@ -22,6 +24,8 @@ type UnitSpec = sidecar.UnitSpec
 
 const unitPrefix = "sb-dev-"
 
+var oldSystemd sync.Once
+
 // systemdUnits is Units on systemd: system units (as root, with the VM user and the sandbox
 // measured in spike S4), or the agent's user manager's units otherwise (the launcher then
 // makes its own user and network namespaces).
@@ -30,6 +34,8 @@ type systemdUnits struct {
 	// of: whose user manager, when it isn't this process's own (root stopping the units of an
 	// install that ran as another user: StopUnitsOf). A name or a uid.
 	of string
+	// systemd is the host's systemd's version (PrivatePIDs= is 257's)
+	systemd int
 }
 
 // sd is the shared runner with the device's sandbox.
@@ -93,6 +99,22 @@ func (u systemdUnits) unitArgs(name string, s UnitSpec) []string {
 	// are taken from the machine's own view, hidden here or not).
 	for _, h := range s.Hide {
 		args = append(args, "-p", "TemporaryFileSystem="+h+":ro")
+	}
+	// Hidden folders aren't enough on their own: /proc/<pid>/root of another device's launcher
+	// or emulator, the same user's, is a way into that unit's view, its bound device folder
+	// included (ProtectProc=invisible hides other users' processes only). Measured for the
+	// browser's unit, which has the same shape (browser spike S2: another chat's file read
+	// through /proc/<its pid>/root, closed by PrivatePIDs=yes). With process ids of its own,
+	// the unit sees no other unit's processes at all. systemd before 257 has no PrivatePIDs=
+	// (it ignores the line): there the hole stays open, since the alternative, a pid namespace
+	// made by the launcher, means loosening RestrictNamespaces=yes under an emulator that was
+	// never booted that way.
+	if u.systemd >= 257 {
+		args = append(args, "-p", "PrivatePIDs=yes")
+	} else {
+		oldSystemd.Do(func() {
+			log.Printf("android devices: systemd %d is older than 257: a device's unit sees the other devices' processes (no PrivatePIDs)", u.systemd)
+		})
 	}
 	for _, b := range s.Binds {
 		args = append(args, "-p", "BindPaths="+b[0]+":"+b[1])
