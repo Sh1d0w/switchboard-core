@@ -142,12 +142,16 @@ var errWSClosed = errors.New("the debugging connection closed")
 // readMessage reads one whole message (text or binary), answering pings.
 func (c *cdpConn) readMessage() ([]byte, error) {
 	var msg []byte
+	started := false
 	for {
 		var h [2]byte
 		if _, err := io.ReadFull(c.br, h[:]); err != nil {
 			return nil, err
 		}
 		fin, op := h[0]&0x80 != 0, h[0]&0x0F
+		if h[0]&0x70 != 0 { // (no extension was asked for)
+			return nil, errors.New("a WebSocket frame with reserved bits from Chrome")
+		}
 		if h[1]&0x80 != 0 {
 			return nil, errors.New("a masked frame from Chrome")
 		}
@@ -169,6 +173,9 @@ func (c *cdpConn) readMessage() ([]byte, error) {
 		if n > maxCDPMessage || uint64(len(msg))+n > maxCDPMessage {
 			return nil, errors.New("a message from Chrome too large")
 		}
+		if op >= opClose && (n > 125 || !fin) { // (RFC 6455 §5.5: a control frame is short and whole)
+			return nil, errors.New("a WebSocket control frame from Chrome too long, or in parts")
+		}
 		p := make([]byte, n)
 		if _, err := io.ReadFull(c.br, p); err != nil {
 			return nil, err
@@ -184,6 +191,11 @@ func (c *cdpConn) readMessage() ([]byte, error) {
 		case opClose:
 			return nil, errWSClosed
 		case opText, opBin, opCont:
+			// (a message starts with a text or binary frame and goes on with continuations)
+			if (op == opCont) != started {
+				return nil, errors.New("WebSocket frames from Chrome out of order")
+			}
+			started = true
 			msg = append(msg, p...)
 			if fin {
 				return msg, nil
@@ -217,10 +229,13 @@ func (c *cdpConn) call(ctx context.Context, sessionID, method string, params any
 		req["sessionId"] = sessionID
 	}
 	b, _ := json.Marshal(req)
-	if dl, ok := ctx.Deadline(); ok {
-		_ = c.c.SetDeadline(dl)
-		defer c.c.SetDeadline(time.Time{})
-	}
+	// (ctx's end, by its deadline or cancelled, ends the wait: the connection's deadline is
+	// what interrupts a read)
+	dl, _ := ctx.Deadline()
+	_ = c.c.SetDeadline(dl)
+	defer c.c.SetDeadline(time.Time{})
+	stop := context.AfterFunc(ctx, func() { _ = c.c.SetDeadline(time.Now()) })
+	defer stop()
 	if err := writeFrame(c.c, opText, b); err != nil {
 		return err
 	}
@@ -251,7 +266,9 @@ func (c *cdpConn) call(ctx context.Context, sessionID, method string, params any
 }
 
 // pageText opens url in a target of its own, waits for its text (at most until ctx ends) and
-// closes it again. want says whether the text is complete yet.
+// closes it again. want says whether the text is complete yet. Only the text of url itself
+// counts: the target is another client's to navigate too (the debugging port has no
+// sessions of its own), and a page from elsewhere could say anything.
 func (c *cdpConn) pageText(ctx context.Context, url string, want func(string) bool) (string, error) {
 	var t struct {
 		TargetID string `json:"targetId"`
@@ -278,12 +295,22 @@ func (c *cdpConn) pageText(ctx context.Context, url string, want func(string) bo
 			} `json:"result"`
 		}
 		err := c.call(ctx, s.SessionID, "Runtime.evaluate", map[string]any{
-			"expression": "document.body ? document.body.innerText : ''", "returnByValue": true}, &r)
-		if err == nil {
-			text = r.Result.Value
-			if want(text) {
-				return text, nil
+			"expression": "JSON.stringify([location.href, document.body ? document.body.innerText : ''])", "returnByValue": true}, &r)
+		var ce *cdpError
+		switch {
+		case err == nil:
+			var at [2]string
+			if json.Unmarshal([]byte(r.Result.Value), &at) == nil && samePage(at[0], url) {
+				text = at[1]
+				if want(text) {
+					return text, nil
+				}
+			} else {
+				text = ""
 			}
+		case errors.As(err, &ce): // (the page isn't there to ask yet)
+		case ctx.Err() == nil: // (the connection is gone: nothing more will come)
+			return "", err
 		}
 		select {
 		case <-ctx.Done():
@@ -294,6 +321,11 @@ func (c *cdpConn) pageText(ctx context.Context, url string, want func(string) bo
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+}
+
+// samePage: a page's address (location.href) is url's.
+func samePage(href, url string) bool {
+	return strings.TrimSuffix(href, "/") == strings.TrimSuffix(url, "/")
 }
 
 // sandboxCheck reads chrome://sandbox's text: whether Chrome's sandbox is active for its

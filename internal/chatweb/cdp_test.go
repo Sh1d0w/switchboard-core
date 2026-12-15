@@ -45,7 +45,7 @@ func TestSandboxCheck(t *testing.T) {
 
 // fakeChrome answers the debugging port as Chrome does, as far as the start gate goes: it
 // sends an event, a ping and a fragmented answer among its answers.
-func fakeChrome(t *testing.T, text string) *httptest.Server {
+func fakeChrome(t *testing.T, href, text string) *httptest.Server {
 	mux := http.NewServeMux()
 	var srv *httptest.Server
 	mux.HandleFunc("GET /json/version", func(w http.ResponseWriter, r *http.Request) {
@@ -96,11 +96,12 @@ func fakeChrome(t *testing.T, text string) *httptest.Server {
 					t.Errorf("evaluate outside the page's session")
 				}
 				evals++
-				v := text
+				at := [2]string{href, text}
 				if evals == 1 { // (the page isn't there yet)
-					v = ""
+					at = [2]string{"about:blank", ""}
 				}
-				result = map[string]any{"result": map[string]string{"type": "string", "value": v}}
+				v, _ := json.Marshal(at)
+				result = map[string]any{"result": map[string]string{"type": "string", "value": string(v)}}
 			}
 			serverFrame(c, opText, true, []byte(`{"method":"Target.targetCreated","params":{}}`))
 			serverFrame(c, opPing, true, []byte("hi"))
@@ -165,7 +166,7 @@ func serverFrame(w io.Writer, op byte, fin bool, p []byte) {
 }
 
 func TestGateReadsTheSandboxOverCDP(t *testing.T) {
-	srv := fakeChrome(t, spikeSandbox)
+	srv := fakeChrome(t, "chrome://sandbox/", spikeSandbox)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	v, err := browserVersion(ctx, strings.TrimPrefix(srv.URL, "http://"))
@@ -193,6 +194,116 @@ func TestGateReadsTheSandboxOverCDP(t *testing.T) {
 	}
 	if err := c.call(ctx, "S1", "Runtime.evaluate", map[string]string{"expression": big}, &r); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The gate reads Chrome's own page only: the sandbox's words on a page from anywhere else
+// (a client of the debugging port that navigated the gate's target) are not an answer.
+func TestGateTakesOnlyChromesOwnPage(t *testing.T) {
+	srv := fakeChrome(t, "data:text/html,<pre>"+spikeSandbox, spikeSandbox)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	v, err := browserVersion(ctx, strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := dialCDP(ctx, v.WS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if text, err := c.pageText(ctx, "chrome://sandbox", sandboxDone); err == nil {
+		t.Fatalf("another page's text was taken: %q", text)
+	}
+	if !samePage("chrome://sandbox/", "chrome://sandbox") || samePage("chrome://sandbox/x", "chrome://sandbox") || samePage("", "chrome://sandbox") {
+		t.Error("samePage")
+	}
+}
+
+// wsServer is a debugging port that, once the WebSocket is open, sends what frames writes.
+func wsServer(t *testing.T, frames func(w io.Writer)) *cdpConn {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		req, err := http.ReadRequest(br)
+		if err != nil {
+			return
+		}
+		io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+wsAccept(req.Header.Get("Sec-WebSocket-Key"))+"\r\n\r\n")
+		frames(c)
+		_, _ = io.Copy(io.Discard, br) // (until the client hangs up)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := dialCDP(ctx, "ws://"+ln.Addr().String()+"/devtools/browser/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+// Frames no Chrome sends end the connection instead of being taken: a control frame over
+// 125 bytes or in parts, reserved bits, a continuation of nothing, a new message inside
+// another, a masked frame, a message past the cap.
+func TestReadMessageRefusesBadFrames(t *testing.T) {
+	for name, frames := range map[string]func(w io.Writer){
+		"long ping":     func(w io.Writer) { serverFrame(w, opPing, true, make([]byte, 126)) },
+		"ping in parts": func(w io.Writer) { serverFrame(w, opPing, false, []byte("hi")) },
+		"reserved bits": func(w io.Writer) { w.Write([]byte{0x80 | 0x40 | opText, 2, '{', '}'}) },
+		"continuation":  func(w io.Writer) { serverFrame(w, opCont, true, []byte("{}")) },
+		"message inside": func(w io.Writer) {
+			serverFrame(w, opText, false, []byte("{"))
+			serverFrame(w, opText, true, []byte("}"))
+		},
+		"masked":          func(w io.Writer) { w.Write([]byte{0x80 | opText, 0x80 | 2, 0, 0, 0, 0, '{', '}'}) },
+		"too large":       func(w io.Writer) { w.Write(binary.BigEndian.AppendUint64([]byte{0x80 | opText, 127}, maxCDPMessage+1)) },
+		"too large parts": func(w io.Writer) { w.Write(binary.BigEndian.AppendUint64([]byte{opText, 127}, 1<<62)) },
+		"unknown opcode":  func(w io.Writer) { serverFrame(w, 0x3, true, []byte("{}")) },
+	} {
+		c := wsServer(t, frames)
+		_ = c.c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if m, err := c.readMessage(); err == nil {
+			t.Errorf("%s: taken as %q", name, m)
+		} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			t.Errorf("%s: waited for more instead of refusing", name)
+		}
+	}
+	// (and what Chrome does send: a ping between a message's parts)
+	c := wsServer(t, func(w io.Writer) {
+		serverFrame(w, opText, false, []byte(`{"a"`))
+		serverFrame(w, opPing, true, []byte("hi"))
+		serverFrame(w, opCont, true, []byte(`:1}`))
+	})
+	if m, err := c.readMessage(); err != nil || string(m) != `{"a":1}` {
+		t.Errorf("a message in parts around a ping: %q %v", m, err)
+	}
+}
+
+// A call ends when its context does, deadline or not: a Chrome that never answers doesn't
+// hold the launcher.
+func TestCallEndsWithItsContext(t *testing.T) {
+	c := wsServer(t, func(io.Writer) {})
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	done := make(chan error, 1)
+	go func() { done <- c.call(ctx, "", "Browser.getVersion", nil, nil) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a call nothing answered returned without an error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call outlived its context")
 	}
 }
 
