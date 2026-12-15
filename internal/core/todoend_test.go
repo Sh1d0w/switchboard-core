@@ -146,6 +146,7 @@ func TestUnverifiedAtTurnEnd(t *testing.T) {
 	defer func(d time.Duration) { todoEndSettle = d }(todoEndSettle)
 	todoEndSettle = 10 * time.Millisecond
 	e := newTestEngine(t)
+	fakeWebs(t, e, false) // (web pages are asked for only where the chat's browser runs: here, whatever this machine is)
 	o := chatOn(t, e, KindCompatible, "http://127.0.0.1:1/v1", "")
 	c := &store.Thread{ProjectID: o.ProjectID, Kind: "chat", ModelID: o.ModelID, Status: "idle"} // (a working chat: its own container, a browser)
 	if err := e.st.CreateThread(c); err != nil {

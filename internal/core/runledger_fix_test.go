@@ -11,6 +11,7 @@ import (
 // A coverage report's HTML (or any tool output) isn't a user-interface change to show.
 func TestProofGateLeavesToolOutput(t *testing.T) {
 	e := newTestEngine(t)
+	fakeWebs(t, e, false) // (web pages are asked for only where the chat's browser runs: here, whatever this machine is)
 	p := &store.Project{Name: "demo"}
 	_ = e.st.CreateProject(p)
 	h := &store.Thread{ProjectID: p.ID, Kind: "sub"}
@@ -28,6 +29,7 @@ func TestProofGateLeavesToolOutput(t *testing.T) {
 // A video artifact the chat delivered (switchboard_video's deliver) shows the change as a video.
 func TestProofGateCountsADeliveredVideo(t *testing.T) {
 	e := newTestEngine(t)
+	fakeWebs(t, e, false) // (web pages are asked for only where the chat's browser runs: here, whatever this machine is)
 	p := &store.Project{Name: "demo"}
 	_ = e.st.CreateProject(p)
 	h := &store.Thread{ProjectID: p.ID, Kind: "sub"}

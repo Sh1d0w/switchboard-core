@@ -831,6 +831,7 @@ func TestBrowserEnvAndMount(t *testing.T) {
 // told why there is none (SB_BROWSER_NONE).
 func TestNoWebProofWithoutABrowser(t *testing.T) {
 	e := newTestEngine(t)
+	fakeWebs(t, e, false) // (web pages are asked for only where the chat's browser runs: here, whatever this machine is)
 	ctx := context.Background()
 	model := chatOn(t, e, KindCompatible, "http://127.0.0.1:1/v1", "").ModelID
 	mk := func(name, browser string) *store.Thread {
