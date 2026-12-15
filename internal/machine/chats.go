@@ -241,6 +241,8 @@ func (a *Agent) save(s savedChat) error {
 }
 
 // setPolicy applies a project's network policy to its running chats, now and after a restart.
+// Each chat keeps its own network grants (core/netask.go): the project's push changes the
+// allowlist, not what the user let individual chats through.
 func (a *Agent) setPolicy(projectID string, policy core.NetPolicy) {
 	a.mu.Lock()
 	var chats []*chat
@@ -252,12 +254,32 @@ func (a *Agent) setPolicy(projectID string, policy core.NetPolicy) {
 	a.mu.Unlock()
 	for _, ch := range chats {
 		ch.mu.Lock()
+		policy.Grants = ch.saved.Policy.Grants
 		ch.saved.Policy = policy
 		s := ch.saved
 		ch.mu.Unlock()
 		if err := a.save(s); err != nil {
 			log.Printf("policy for %s: %v", s.ThreadID, err)
 		}
+	}
+}
+
+// setChatPolicy applies one chat's policy (its project's with its own network grants) to
+// that chat alone, now and after a restart. A chat not running here picks it up at its next
+// start (its ChatSpec carries it).
+func (a *Agent) setChatPolicy(threadID string, policy core.NetPolicy) {
+	a.mu.Lock()
+	ch := a.chats[threadID]
+	a.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	ch.mu.Lock()
+	ch.saved.Policy = policy
+	s := ch.saved
+	ch.mu.Unlock()
+	if err := a.save(s); err != nil {
+		log.Printf("policy for %s: %v", s.ThreadID, err)
 	}
 }
 

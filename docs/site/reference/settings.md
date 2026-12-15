@@ -325,7 +325,15 @@ swbctl project set pj_abc --network restricted --allow @npm,@github,api.example.
 
 [Connected tools](../concepts/connected-tools.md) don't go through this policy: the control plane calls them. With **No network** a project has none; with **Allowlist** or **Full internet**, a server being on for the project is its allowance. The Network section lists them: "Also reachable through Switchboard: mcp.atlassian.com (Jira)".
 
-<!-- source: internal/core/net.go:21-38, internal/core/net.go:40-80, internal/api/api.go:816-823, Sh1d0w/switchboard:src/ProjectDialog.qml -->
+When the proxy refuses a host in **Allowlist** mode, the chat's agent may ask you for access instead of giving up: you get a card naming the host — taken from the server's own record of the refusal, never from the agent's text — with three fixed answers:
+
+- **Deny** — the chat is told not to retry this host; it may not ask again for 24 hours.
+- **Allow for this chat** — this chat alone may reach the host for 24 hours, or until it is archived. Other chats stay blocked.
+- **Always allow** — the host joins the project's allowlist: every chat in the project may reach it.
+
+One card per chat at a time; the answer is applied at your click, and the chat is woken with it. Every decision is recorded next to the chat's question and answer events, in the server's `net_grant_log` (what was asked, the host, deny / chat / project, when). See [Open-by-design decisions](../concepts/access-decisions.md) for what the agent can and can't do here.
+
+<!-- source: internal/core/net.go:21-38, internal/core/net.go:40-80, internal/core/netask.go, internal/api/api.go:816-823, Sh1d0w/switchboard:src/ProjectDialog.qml -->
 
 ### Default model, agent model and fallback model
 

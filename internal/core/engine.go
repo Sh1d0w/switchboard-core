@@ -75,6 +75,9 @@ type Engine struct {
 	uploadRefused sync.Map
 	// planRefused: chat id -> time.Time its plan was last sent back for the format (planpage.go)
 	planRefused sync.Map
+	// netBlocks: each chat's recent record of its proxy refusing a host it could ask about
+	// (thread id + "\x00" + host → time.Time; netask.go)
+	netBlocks sync.Map
 	// todoEndAsked: chats asked to update their list at a turn's end, with the user's latest
 	// message then (thread id → its event id; todoend.go)
 	todoEndAsked sync.Map

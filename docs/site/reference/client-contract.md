@@ -440,7 +440,7 @@ In the last column, **state** is what the desktop updates, **tidy** is the defau
 | `pull_request` | yes | `repo`, `number`, `title`, `url`, `kind` (`pull_request`, `merge_request`), `base`, `branch`, `exists`, `draft`; in the coordinator's chat also `from` (the agent's chat) | A Git card "Opened pull request #N" or "Updated merge request #N" with the repository and title, the request's status chips, and in the coordinator's chat "by" and the agent's title; **Copy link** copies `url`, **Open** goes to it (section 4). |
 | `pulls` | no | `project` | Project-level: the project's list of requests changed. If it's the open project, reloads `GET /projects/{id}/pulls` (once for a burst). |
 | `pushed` | yes | `repo`, `branch`, `commit`, `url` | A Git card "Pushed branch to repo"; **Open** goes to `url`. |
-| `question` | yes | `id`, `text`, `ask`: `{kind, options, allow_other}` | Reloads the inbox. A question card (section 4). In another chat: marks it unread. |
+| `question` | yes | `id`, `text`, `ask`: `{kind, options, allow_other, network?}` (`network: {host}` on a network access request, NOTIF-006) | Reloads the inbox. A question card (section 4). In another chat: marks it unread. |
 | `rate_limited` | yes | `provider`, `retry_after` (seconds) | A warning line "provider is limiting requests; retrying in N s". |
 | `relayed` | yes | `to` | Not emitted any more (older servers only). Show nothing. |
 | `schedule_ran` | yes | `schedule`, `child` | (Older transcripts.) In the main chat: "Scheduled run started: name"; tap opens the new chat. |
@@ -997,7 +997,7 @@ What the app tells the user outside its window while it runs (feature NOTIF-005;
 
 ### Ask cards
 
-A question's `ask` is `{kind, options, allow_other}`:
+A question's `ask` is `{kind, options, allow_other, network?}`:
 
 | `kind` | Control | Sent answer |
 |---|---|---|
@@ -1007,6 +1007,8 @@ A question's `ask` is `{kind, options, allow_other}`:
 | `text` | A text field and **Answer** | The text |
 
 Unless `allow_other` is false (always true for `text`), **Something else…** opens a field to answer in your own words; for `multi`, the typed answer is sent after the ticked labels. A missing `ask` means `text`.
+
+`network`, when present, is `{host}`: the card is a **network access request** (NOTIF-006, the server's card asking you to let the chat reach one host the project's allowlist refused). Show the host as the card's anchor (a globe icon and the host name, above the question text); the options are the server's fixed three (Deny / Allow for this chat / Always allow) and the answer is one of those exact labels — the server sends `allow_other: false`, so "Something else…" is already hidden. A client that ignores `network` renders a plain choice card and still answers correctly; the host shown is the server's, from its own record of the refusal, and only that exact host is ever granted.
 
 Behaviour to copy:
 

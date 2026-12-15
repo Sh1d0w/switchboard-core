@@ -121,13 +121,18 @@ func (e *Engine) MachineAPI() http.Handler {
 			// (machinePolled), so what waits for a machine coming online is started here
 			e.machineBack(m.ID)
 		}
-		// The agent (re)started: its chats' network policies may have changed meanwhile.
+		// The agent (re)started: its chats' network policies may have changed meanwhile —
+		// its project's for each, and each chat's own too: a grant made while it was away
+		// rides along (netask.go; a per-chat push an older machine reads as the project's).
 		sent := map[string]bool{}
 		for _, id := range e.chatsOn(m.ID) {
-			if t, err := e.st.Thread(id); err == nil && !sent[t.ProjectID] {
+			if t, err := e.st.Thread(id); err == nil {
 				if p, err := e.st.Project(t.ProjectID); err == nil {
-					sent[p.ID] = true
-					_ = e.command(nil, m.ID, "policy", policyPayload(p))
+					if !sent[p.ID] {
+						sent[p.ID] = true
+						_ = e.command(nil, m.ID, "policy", policyPayload(p))
+					}
+					_ = e.command(nil, m.ID, "policy", map[string]any{"project_id": p.ID, "thread_id": t.ID, "policy": e.policyFor(t, p)})
 				}
 			}
 		}
