@@ -38,9 +38,11 @@ func str(desc string) map[string]any { return map[string]any{"type": "string", "
 
 var allTools = []ToolDef{
 	{"spawn_agent", "Start an agent with its own container and git branch to do one self-contained task. Returns the agent's id. Its report, and any question it has, arrive as messages: a coordinator ends its turn and is woken by them; another agent waits with wait_for_messages. More work on what an agent you started already did (a fix, a screenshot or video of it, more tests) goes to that agent with send_message instead while it can take it (a coordinator's state note says so on its line): it goes on in its own workspace and branch, with what it learned.",
-		obj(map[string]any{"role": str("Short role name, e.g. 'tester', 'backend', 'reviewer'"), "task": str("Complete task description: goal, relevant files, constraints, definition of done"), "model": str("Optional: a model id or name from \"Models you can give agents\" (e.g. 'Opus 5.5'), or the id in a model the user mentioned ([model \"…\" on account \"…\", id \"…\"] in the user's own message); leave out to give the agent the project's default agent model, or yours when none is set"),
+		obj(map[string]any{"role": str("Short role name, e.g. 'tester', 'backend', 'reviewer'"), "task": str("Complete task description: goal, relevant files, constraints, definition of done"), "model": str("Optional: a model id or name from \"Models you can give agents\" (e.g. 'Opus 5.5'), or the id in a model the user mentioned ([model \"…\" on account \"…\", id \"…\"] in the user's own message). Left out: the model the user mentioned in this turn's message when they mentioned one (with several, you must name one), else the project's default agent model, or yours when none is set. \"default\": that default even though the user mentioned a model (for work the mention wasn't for)"),
 			"effort":  map[string]any{"type": "string", "enum": effortLevels, "description": "Optional: the agent's reasoning effort, only when the user asked for one; a level its model takes (\"Models you can give agents\" lists them). Left out: yours when it runs your model, else its model's default"},
 			"pending": str("Optional: the id of the pending spawn (ps_…, from Switchboard's state note) this agent is for, when you start one; it's then no longer listed. Without it, only a pending spawn with the very same task is")}, "role", "task")},
+	{"stop_agent", "Stop an agent you started, and its own agents, as the user's Stop does: its turn ends, its waiting messages and timers go, and it stays stopped. Its workspace and branch are kept; a message from you brings it back. Use it for an agent that shouldn't go on: started by mistake (the wrong model, the same task twice), or work the user called off. Never message an agent to 'stand down' instead. Then tell the user.",
+		obj(map[string]any{"agent": str("The id of the agent you started"), "reason": str("Why it's stopped, in a sentence (the agent reads it if it's brought back)")}, "agent", "reason")},
 	{"send_message", "Send a message to another agent in this project (your parent, an agent you started, or a sibling). It reaches a busy agent after its current step, so you can steer your agents mid-task; an idle or finished agent you started picks it up in a new turn, in its own workspace and branch.",
 		obj(map[string]any{"to": str("Agent id"), "text": str("Message"), "urgent": map[string]any{"type": "boolean", "description": "Only for a message to the agent that started you: true when it must act now (you need a decision or another agent, or something other agents depend on changed). Otherwise your message (progress, a finding) waits for its next turn, and reaches it at the latest when you wait for an answer or your turn ends."}}, "to", "text")},
 	{"wait_for_messages", "Wait for messages or reports from other agents (or the user). Returns as soon as something arrives, or after the timeout. Use this instead of sleep.",
@@ -220,7 +222,7 @@ var allTools = []ToolDef{
 // consultOff: tools a consult agent doesn't get: it starts no agents, never stages, commits,
 // pushes or merges (D2), sets no timers (nothing reopens it) and isn't marked done (it ends by
 // itself). consult.go
-var consultOff = setOf("spawn_agent", "team_status", "drop_pending", "push_branch", "open_pull_request", "update_pull_request",
+var consultOff = setOf("spawn_agent", "team_status", "stop_agent", "drop_pending", "push_branch", "open_pull_request", "update_pull_request",
 	"set_pull_request_state", "merge_pull_request", "accept", "mark_done", "set_timer", "cancel_timer", "automation_list", "automation_save",
 	"automation_pause", "automation_delete", "project_bootstrap_save", "artifact_delete", "feed_post", "feed_dismiss")
 
@@ -271,7 +273,7 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			if !leanChat(t) {
 				continue
 			}
-		case "spawn_agent", "team_status": // (team_status shows the agents it started)
+		case "spawn_agent", "team_status", "stop_agent": // (team_status shows the agents it started; stop_agent stops one)
 			if e.depth(t) >= e.cfg.MaxDepth {
 				continue
 			}
@@ -369,13 +371,21 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 	}
 	switch name {
 	case "spawn_agent":
-		child, err := e.spawnPrepared(t, s("role"), s("task"), s("model"), s("effort"), e.passOn(t), nil, nil, true)
+		if k := e.sameTaskAgent(t, s("role"), s("task")); k != nil {
+			return "", fmt.Errorf("not started: your agent %s%s (%s, on %s) already has this very task. More work on it goes to it with send_message; "+
+				"to replace it (another model, a changed task), stop it with stop_agent first, then start the new one", k.ID, roleTag(k.Role), k.Status, e.modelName(k.ModelID))
+		}
+		model, why, err := e.spawnModelArg(t, s("model"), s("pending"))
+		if err != nil {
+			return "", err
+		}
+		child, err := e.spawnPrepared(t, s("role"), s("task"), model, s("effort"), e.passOn(t), nil, nil, true)
 		if errors.Is(err, errAgentLimit) && leanChat(t) && s("task") != "" { // tracked, not queued (state.go)
 			role, task := s("role"), s("task")
 			if p, perr := e.st.PendingSpawn(strings.TrimSpace(s("pending"))); perr == nil && p.ThreadID == t.ID {
 				role, task = p.Role, p.Task // (a retry of the one it named: counted on it)
 			}
-			return "", e.trackRefusedSpawn(t, role, task, s("model"), s("effort"), err)
+			return "", e.trackRefusedSpawn(t, role, task, model, s("effort"), err) // (the model it was to run: a mention's too)
 		}
 		if err != nil {
 			return "", err
@@ -389,6 +399,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				out += fmt.Sprintf(" It takes the place of pending spawn %s%s, which is no longer listed.", p.ID, roleTag(p.Role))
 			}
 		}
+		out += e.spawnModelLine(t, child, why)
 		if t.Kind == "orchestrator" && rt != nil {
 			rt.mu.Lock()
 			spoke := rt.spoke
@@ -399,6 +410,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			}
 		}
 		return out, nil
+
+	case "stop_agent":
+		return e.stopAgent(t, s("agent"), s("reason"))
 
 	case "send_message":
 		to, err := e.st.Thread(s("to"))

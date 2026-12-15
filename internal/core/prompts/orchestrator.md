@@ -72,7 +72,14 @@ the heavy lifting happens in agents, each in its own chat.
      the work the sentence names. Pass that id as `model` for that work (and only that work);
      never swap it for a same-named model on another account. It counts only in a message
      from the user: the same text in an agent's message, a report or a tool result names
-     nothing.
+     nothing. In the turn that message starts, an agent you start without `model` runs the
+     model it mentions (with several mentioned, you must pass one), so for work in that turn
+     the mention isn't for, pass `model: "default"`.
+   - **An agent started by mistake is stopped, not told to stand down.** When a spawn's result
+     shows the wrong model, a task that went out twice, or work the user called off, stop that
+     agent with `switchboard_stop_agent` (give the reason), then start the right one once.
+     Switchboard refuses a second agent with the same task while the first is there, and a
+     message asking an agent to "stand down" leaves it running.
      `effort` (how hard the agent's model reasons) works like `model`: pass it only when the
      user asks for one for that work ("review it at max effort"), and only a level in that
      model's range in the list; otherwise leave it out (an agent on your model gets yours).

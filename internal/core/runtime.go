@@ -1658,7 +1658,13 @@ func (e *Engine) PostUserMessageWith(threadID, text string, grant store.Grant, a
 	if len(plan.snaps) > 0 {
 		payload["mentions"] = plan.snaps
 	}
-	if err := e.putUserMail(t, payload, &store.Mail{ThreadID: t.ID, FromThread: "user", Kind: "user", Body: body, Grant: grant, Attachments: atts}); err != nil {
+	m := &store.Mail{ThreadID: t.ID, FromThread: "user", Kind: "user", Body: body, Grant: grant, Attachments: atts}
+	if leanChat(t) { // (the turn it starts gives them to a spawn_agent without `model`: spawnguard.go)
+		for _, s := range plan.snaps {
+			m.Mentions = append(m.Mentions, s.ModelID)
+		}
+	}
+	if err := e.putUserMail(t, payload, m); err != nil {
 		return err
 	}
 	if len(atts) > 0 {
