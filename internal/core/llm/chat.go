@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"slices"
+	"errors"
 	"strings"
 )
 
@@ -31,7 +31,7 @@ func chatTurn(ctx context.Context, r Request) (*Stream, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &chatDecoder{key: r.Provider.APIKey, calls: map[int]*chatCall{}}
+	d := &chatDecoder{key: r.Provider.APIKey, byIndex: map[int]int{}}
 	return sseTurn(ctx, r.Provider.Kind, resp, d.event, d.end), nil
 }
 
@@ -51,9 +51,9 @@ func chatMessages(r Request) []map[string]any {
 		case RoleTool:
 			out = append(out, map[string]any{"role": "tool", "tool_call_id": m.CallID, "content": resultText(m)})
 		case RoleAssistant:
-			x := map[string]any{"role": "assistant", "content": nil}
-			if m.Text != "" {
-				x["content"] = m.Text
+			x := map[string]any{"role": "assistant", "content": m.Text}
+			if m.Text == "" && len(m.Calls) > 0 { // (null only beside calls: alone, servers refuse it)
+				x["content"] = nil
 			}
 			if len(m.Calls) > 0 {
 				calls := make([]map[string]any, 0, len(m.Calls))
@@ -96,8 +96,8 @@ type chatChunk struct {
 				Index    *int   `json:"index"`
 				ID       string `json:"id"`
 				Function struct {
-					Name      string `json:"name"`
-					Arguments string `json:"arguments"`
+					Name      string          `json:"name"`
+					Arguments json.RawMessage `json:"arguments"` // a string; some servers: the object itself
 				} `json:"function"`
 			} `json:"tool_calls"`
 			ReasoningDetails []map[string]any `json:"reasoning_details"`
@@ -114,9 +114,10 @@ type chatCall struct {
 
 type chatDecoder struct {
 	key     string
-	calls   map[int]*chatCall // by the vendor's index
-	last    int               // the index of the last fragment
-	stop    StopReason        // "" until a finish reason came
+	calls   []*chatCall // in the order they began
+	byIndex map[int]int // the vendor's index: the call it is putting together
+	last    int         // the call of the last fragment
+	stop    StopReason  // "" until a finish reason came
 	refused bool
 	details []map[string]any // OpenRouter's reasoning_details, merged by index
 }
@@ -134,9 +135,13 @@ func (d *chatDecoder) event(a *assembly, _ string, data []byte) error {
 			a.usage.Read(v)
 		}
 	}
+	// A field of another type than expected is skipped (the rest of the chunk, a call's
+	// fragment say, is still read); data that isn't JSON at all is a comment or keep-alive
+	// some servers send.
 	var c chatChunk
-	if err := json.Unmarshal(data, &c); err != nil {
-		return nil // (a comment or keep-alive some servers send as data)
+	var odd *json.UnmarshalTypeError
+	if err := json.Unmarshal(data, &c); err != nil && !errors.As(err, &odd) {
+		return nil
 	}
 	for _, ch := range c.Choices {
 		dl := ch.Delta
@@ -151,7 +156,7 @@ func (d *chatDecoder) event(a *assembly, _ string, data []byte) error {
 			a.say(dl.Refusal)
 		}
 		for _, tc := range dl.ToolCalls {
-			d.fragment(tc.Index, tc.ID, tc.Function.Name, tc.Function.Arguments)
+			d.fragment(tc.Index, tc.ID, tc.Function.Name, argText(tc.Function.Arguments))
 		}
 		d.reasoningDetails(dl.ReasoningDetails)
 		if ch.FinishReason != "" && d.stop == "" {
@@ -194,25 +199,43 @@ func (d *chatDecoder) content(a *assembly, raw json.RawMessage) {
 	}
 }
 
+// argText is a fragment of a call's arguments: a string, or the object itself.
+func argText(raw json.RawMessage) string {
+	if len(raw) == 0 || raw[0] == 'n' {
+		return ""
+	}
+	if raw[0] == '"' {
+		var s string
+		_ = json.Unmarshal(raw, &s)
+		return s
+	}
+	return string(raw)
+}
+
 // fragment adds a piece of a tool call. The first piece of a call has its id and name; the
 // rest, more of its arguments, by the call's index (calls may interleave). A server that
-// gives no index starts a new call with each new id.
+// gives no index starts a new call with each new id; so does one that gives every call the
+// same index (Gemini's OpenAI-compatible endpoint: each call whole, all at index 0).
 func (d *chatDecoder) fragment(index *int, id, name, args string) {
-	i := d.last
-	switch {
-	case index != nil:
-		i = *index
-	case id != "" && (len(d.calls) == 0 || d.calls[d.last].id != id):
-		i = len(d.calls)
-		for d.calls[i] != nil {
-			i++
+	at := -1
+	if index != nil {
+		if i, ok := d.byIndex[*index]; ok {
+			at = i
+		}
+	} else if len(d.calls) > 0 {
+		at = d.last
+	}
+	if at >= 0 && id != "" && d.calls[at].id != id && (index == nil || d.calls[at].id != "" && name != "") {
+		at = -1 // another call's id (at an index in use: with its name, as a call begins)
+	}
+	if at < 0 {
+		d.calls = append(d.calls, &chatCall{})
+		at = len(d.calls) - 1
+		if index != nil {
+			d.byIndex[*index] = at
 		}
 	}
-	c := d.calls[i]
-	if c == nil {
-		c = &chatCall{}
-		d.calls[i] = c
-	}
+	c := d.calls[at]
 	if id != "" {
 		c.id = id
 	}
@@ -220,27 +243,25 @@ func (d *chatDecoder) fragment(index *int, id, name, args string) {
 		c.name = name
 	}
 	c.args.WriteString(args)
-	d.last = i
+	d.last = at
 }
 
-// tellCalls tells the calls, complete once the model finished, in their order.
+// tellCalls tells the calls, complete once the model finished, in the order they began.
 func (d *chatDecoder) tellCalls(a *assembly) {
-	keys := make([]int, 0, len(d.calls))
-	for i := range d.calls {
-		keys = append(keys, i)
-	}
-	slices.Sort(keys)
-	for _, i := range keys {
-		c := d.calls[i]
+	for _, c := range d.calls {
 		a.call(ToolCall{ID: c.id, Name: c.name, Args: c.args.String()})
 	}
-	clear(d.calls)
+	d.calls = nil
+	clear(d.byIndex)
 }
 
 // reasoningDetails merges OpenRouter's streamed reasoning_details: pieces of one detail share
 // its index; their text, summary and data add up, other fields take the latest value.
 func (d *chatDecoder) reasoningDetails(parts []map[string]any) {
 	for _, p := range parts {
+		if len(p) == 0 { // (not an object)
+			continue
+		}
 		var into map[string]any
 		if idx, ok := p["index"].(float64); ok {
 			for _, have := range d.details {

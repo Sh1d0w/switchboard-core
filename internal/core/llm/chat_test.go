@@ -112,6 +112,65 @@ func TestChatCallsWithoutIndex(t *testing.T) {
 	}
 }
 
+// Servers that give every call the same index, each whole with its own id (Gemini's
+// OpenAI-compatible endpoint): the calls stay apart.
+func TestChatCallsSharingAnIndex(t *testing.T) {
+	f := newFake(t, streamed(sse(
+		`{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"function-call-1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a\"}"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"function-call-2","type":"function","function":{"name":"health_check","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
+		`[DONE]`)))
+	r := turn(t, Request{Provider: compat(f), Model: "m", Messages: []Message{{Role: RoleUser, Text: "Look"}}, MaxTokens: 64})
+	want := []ToolCall{{ID: "function-call-1", Name: "read_file", Args: `{"path":"a"}`}, {ID: "function-call-2", Name: "health_check", Args: `{}`}}
+	if got := r.calls(); !reflect.DeepEqual(got, want) {
+		t.Errorf("calls %+v", got)
+	}
+	if _, stop := r.tail(t); stop != StopToolUse {
+		t.Errorf("stop %s", stop)
+	}
+}
+
+// A chunk with a field of an unexpected type isn't dropped: the call in it is still read.
+// Arguments may come as the object itself; a call's id repeated with each fragment is the
+// same call.
+func TestChatOddChunks(t *testing.T) {
+	f := newFake(t, streamed(sse(
+		`{"choices":[{"index":0,"delta":{"role":"assistant","reasoning":{"text":"an object, not a string"},"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"read_file","arguments":{"path":"a"}}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"refusal":0,"reasoning_details":["odd"],"tool_calls":[{"index":1,"id":"c2","function":{"name":"read_file","arguments":"{\"path\":"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"c2","function":{"arguments":"\"b\"}"}}]},"finish_reason":"tool_calls"}]}`,
+		`not json`,
+		`[DONE]`)))
+	r := turn(t, Request{Provider: compat(f), Model: "m", Messages: []Message{{Role: RoleUser, Text: "Look"}}, MaxTokens: 64})
+	want := []ToolCall{{ID: "c1", Name: "read_file", Args: `{"path":"a"}`}, {ID: "c2", Name: "read_file", Args: `{"path":"b"}`}}
+	if got := r.calls(); !reflect.DeepEqual(got, want) {
+		t.Errorf("calls %+v", got)
+	}
+	if _, stop := r.tail(t); stop != StopToolUse {
+		t.Errorf("stop %s", stop)
+	}
+	if r.msg.Reasoning != nil {
+		t.Errorf("reasoning %+v", r.msg.Reasoning)
+	}
+}
+
+// An assistant message with nothing in it goes back with an empty text, not null (null is
+// only for a message that is all calls).
+func TestChatEmptyAssistant(t *testing.T) {
+	f := newFake(t, streamed(okStream))
+	r := turn(t, Request{Provider: compat(f), Model: "m", MaxTokens: 8, Messages: []Message{
+		{Role: RoleUser, Text: "a"}, {Role: RoleAssistant},
+		{Role: RoleAssistant, Calls: []ToolCall{{ID: "c1", Name: "health_check", Args: "{}"}}}, {Role: RoleTool, CallID: "c1", Text: "ok"}}})
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	var body struct {
+		Messages json.RawMessage `json:"messages"`
+	}
+	_ = json.Unmarshal(f.only(t).body, &body)
+	sameJSON(t, "messages", body.Messages, `[{"role":"user","content":"a"},{"role":"assistant","content":""},
+		{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"health_check","arguments":"{}"}}]},
+		{"role":"tool","tool_call_id":"c1","content":"ok"}]`)
+}
+
 func TestChatStops(t *testing.T) {
 	for _, c := range []struct {
 		name, delta, finish string
@@ -121,6 +180,7 @@ func TestChatStops(t *testing.T) {
 		{"filtered", `{"content":"no"}`, "content_filter", StopRefusal},
 		{"refused", `{"refusal":"I can't help with that."}`, "stop", StopRefusal},
 		{"something else", `{"content":"x"}`, "eos_token", StopOther},
+		{"tool calls said, none made", `{"content":"x"}`, "tool_calls", StopEnd},
 	} {
 		f := newFake(t, streamed(sse(`{"choices":[{"index":0,"delta":`+c.delta+`,"finish_reason":"`+c.finish+`"}]}`, `[DONE]`)))
 		r := turn(t, Request{Provider: compat(f), Model: "m", Messages: []Message{{Role: RoleUser, Text: "x"}}, MaxTokens: 8})
