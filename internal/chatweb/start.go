@@ -43,8 +43,15 @@ var ErrOther = errors.New("this chat's browser runs with another viewport: stop 
 const startTimeout = time.Hour
 
 // Start starts a chat's browser (preparing the machine's root first if it must) and waits
-// until Chrome runs with its sandbox active, or says why not.
+// until Chrome runs with its sandbox active, or says why not. It is the agent's start (or
+// the user's): it ends the hold of the user's Stop (lazy.go).
 func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts) (Status, error) {
+	return m.startFor(ctx, thread, project, o, false)
+}
+
+// startFor is Start; lazy is a debugging request's start (lazy.go): it takes the browser that
+// runs whatever its viewport, and starts none while the user's Stop holds.
+func (m *Manager) startFor(ctx context.Context, thread, project string, o StartOpts, lazy bool) (Status, error) {
 	if !validThread(thread) {
 		return Status{}, errors.New("bad chat id")
 	}
@@ -85,7 +92,7 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 			}
 		}
 		if d.state == Running || d.state == Stopping {
-			same := d.width == o.Width && d.height == o.Height && !o.Fresh
+			same := lazy || d.width == o.Width && d.height == o.Height && !o.Fresh
 			state := d.state
 			m.mu.Unlock()
 			if state == Stopping {
@@ -118,6 +125,11 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 				return Status{}, ErrLimit{Machine: m.machine(), Holders: strings.Join(holders, ", ")}
 			}
 		}
+		if lazy && d.held {
+			m.mu.Unlock()
+			return Status{}, ErrHeld
+		}
+		d.held = false
 		// The start runs on its own clock: a caller that stops waiting leaves it going, and a
 		// second call waits for it. A stop or the chat's end cancel it.
 		boot := make(chan struct{})
@@ -193,7 +205,7 @@ func (m *Manager) start(ctx context.Context, d *browser, o StartOpts) error {
 	if err := m.save(d); err != nil {
 		return err
 	}
-	if err := m.serveEgress(d); err != nil {
+	if err := m.serveNet(d); err != nil {
 		return fmt.Errorf("the browser's network: %w", err)
 	}
 	spec := LaunchSpec{Mode: m.plan.mode.String(), OwnPIDs: m.plan.ownPIDs, PIDsUnit: m.plan.pidsUnit,
@@ -201,20 +213,20 @@ func (m *Manager) start(ctx context.Context, d *browser, o StartOpts) error {
 		IdleS: int(m.cfg.IdleAfter.Seconds()), AgentS: int(agentGone.Seconds()), StartS: 60}
 	us, err := m.unitFor(d.thread, spec)
 	if err != nil {
-		m.stopEgress(d)
+		m.stopNet(d)
 		return err
 	}
 	_ = sidecar.RemoveBeneath(m.chatDir(d.thread), stateFile, "run")
 	if err := m.units.Start(ctx, unit, us); err != nil {
 		// (a start cut short, by a stop or the chat's end, may have made the unit all the same)
 		_ = m.units.Stop(context.Background(), unit)
-		m.stopEgress(d)
+		m.stopNet(d)
 		return err
 	}
 	cg := m.units.Cgroup(ctx, unit)
 	if !sidecar.MemoryCapped(cg, us.MemoryMax) {
 		_ = m.units.Stop(context.Background(), unit)
-		m.stopEgress(d)
+		m.stopNet(d)
 		return errors.New(noMemoryCap)
 	}
 	m.mu.Lock()
@@ -223,7 +235,7 @@ func (m *Manager) start(ctx context.Context, d *browser, o StartOpts) error {
 	st, err := m.waitStart(ctx, d, unit)
 	if err != nil {
 		_ = m.units.Stop(context.Background(), unit)
-		m.stopEgress(d)
+		m.stopNet(d)
 		return err
 	}
 	m.mu.Lock()

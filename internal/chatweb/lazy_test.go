@@ -1,0 +1,163 @@
+package chatweb
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
+)
+
+const versionReq = "GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:9222\r\n\r\n"
+
+// ask sends what on the chat's cdp.sock and reads n bytes of the answer (all of it, n < 0).
+func ask(t *testing.T, sock, what string, n int) string {
+	t.Helper()
+	c, err := sidecar.DialUnix(context.Background(), sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	io.WriteString(c, what)
+	if n < 0 {
+		b, _ := io.ReadAll(c)
+		return string(b)
+	}
+	b := make([]byte, n)
+	if _, err := io.ReadFull(c, b); err != nil {
+		t.Fatalf("%v (%q)", err, b)
+	}
+	return string(b)
+}
+
+func TestLazyStart(t *testing.T) {
+	m, f, _ := newTestManager(t, debian13)
+	ctx := context.Background()
+	dir := t.TempDir()
+	if err := m.Attach("c1", "p1", dir, Owner{}); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(dir, cdpSock)
+	// no lazy start on this machine: said, nothing started
+	if got := ask(t, sock, versionReq, -1); !strings.Contains(got, " 503 ") || !strings.Contains(got, "switchboard_browser_start") {
+		t.Errorf("%q", got)
+	}
+	var asked atomic.Int32
+	var refuse atomic.Value
+	refuse.Store("")
+	m.cfg.LazyStart = func(ctx context.Context, thread string) (StartOpts, error) {
+		asked.Add(1)
+		if thread != "c1" {
+			t.Errorf("thread %q", thread)
+		}
+		if r := refuse.Load().(string); r != "" {
+			return StartOpts{}, errors.New(r)
+		}
+		return StartOpts{}, nil
+	}
+	// a bare connection (a port scan), a request that isn't a debugging one: nothing starts
+	c, err := sidecar.DialUnix(ctx, sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	c.Close()
+	for _, probe := range []string{"HELLO\r\n\r\n", "GET / HTTP/1.1\r\nHost: x\r\n\r\n", "GET /admin HTTP/1.1\r\nHost: x\r\n\r\n", "DELETE /json/version HTTP/1.1\r\nHost: x\r\n\r\n"} {
+		if got := ask(t, sock, probe, -1); strings.Contains(got, " 503 ") {
+			t.Errorf("%q: %q", probe, got)
+		}
+	}
+	if asked.Load() != 0 || len(f.Started()) != 0 {
+		t.Fatalf("started by a probe: %d %d", asked.Load(), len(f.Started()))
+	}
+	// the control plane says no (the project's browser is off): said
+	refuse.Store("this project's browser is off")
+	if got := ask(t, sock, versionReq, -1); !strings.Contains(got, " 503 ") || !strings.Contains(got, "this project's browser is off") {
+		t.Errorf("%q", got)
+	}
+	refuse.Store("")
+	// a debugging request starts it, and goes on to Chrome's port (the fake's echoes)
+	if got := ask(t, sock, versionReq, len(versionReq)); got != versionReq {
+		t.Fatalf("%q", got)
+	}
+	if s, _ := m.Get("c1"); s.State != Running || len(f.Started()) != 1 {
+		t.Fatalf("%+v", s)
+	}
+	// a WebSocket to a target while it runs: relayed as it is
+	ws := "GET /devtools/browser/x HTTP/1.1\r\nUpgrade: websocket\r\n\r\n"
+	if got := ask(t, sock, ws, len(ws)); got != ws {
+		t.Errorf("%q", got)
+	}
+	// the user's Stop holds: no request starts it, the agent is told why
+	if err := m.Stop(ctx, "c1", ByUser); err != nil {
+		t.Fatal(err)
+	}
+	if got := ask(t, sock, versionReq, -1); !strings.Contains(got, " 503 ") || !strings.Contains(got, "the user stopped") {
+		t.Errorf("held: %q", got)
+	}
+	if len(f.Started()) != 1 || !m.Held("c1") {
+		t.Fatal("started past the user's Stop")
+	}
+	// and after this machine's agent restarts
+	m2, err := New(m.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2.adopt(ctx)
+	if !m2.Held("c1") {
+		t.Error("the hold was forgotten")
+	}
+	// the agent's own start ends it; a stop by idle doesn't hold
+	if _, err := m.Start(ctx, "c1", "", StartOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if m.Held("c1") {
+		t.Error("held after the agent's start")
+	}
+	if err := m.Stop(ctx, "c1", ByIdle); err != nil {
+		t.Fatal(err)
+	}
+	if got := ask(t, sock, versionReq, len(versionReq)); got != versionReq {
+		t.Fatalf("after an idle stop: %q", got)
+	}
+	if len(f.Started()) != 3 {
+		t.Errorf("%d starts", len(f.Started()))
+	}
+}
+
+// A lazy start takes the browser that runs, whatever its viewport.
+func TestLazyStartTakesTheRunningOne(t *testing.T) {
+	m, f, _ := newTestManager(t, debian13)
+	if _, err := m.Start(context.Background(), "c1", "p1", StartOpts{Width: 390, Height: 844}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.startFor(context.Background(), "c1", "", StartOpts{}, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Started()) != 1 {
+		t.Errorf("%d starts", len(f.Started()))
+	}
+}
+
+func TestCDPRequest(t *testing.T) {
+	for _, c := range []struct {
+		line string
+		want bool
+	}{
+		{"GET /json/version", true}, {"GET /json", true}, {"GET /json/list", true}, {"PUT /json/new?about:blank", true},
+		{"GET /devtools/browser/abc", true}, {"HEAD /json/version", true},
+		{"GET /", false}, {"GET /jsonx", false}, {"GET /devtools", false}, {"DELETE /json/version", false}, {"OPTIONS /json", false},
+	} {
+		method, path, _ := strings.Cut(c.line, " ")
+		if got := cdpRequest(httptest.NewRequest(method, path, nil)); got != c.want {
+			t.Errorf("%s: %v", c.line, got)
+		}
+	}
+}

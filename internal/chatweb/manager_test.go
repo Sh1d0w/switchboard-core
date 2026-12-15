@@ -123,13 +123,9 @@ func TestStartStopFree(t *testing.T) {
 	if !strings.Contains(n.all(), "c1: The browser was stopped: you stopped it") {
 		t.Errorf("notes: %s", n.all())
 	}
-	// stopped: the chat's socket closes at once
-	if c, err := sidecar.DialUnix(ctx, filepath.Join(sock, cdpSock)); err == nil {
-		c.SetDeadline(time.Now().Add(5 * time.Second))
-		if _, err := c.Read(buf); err == nil {
-			t.Error("a stopped browser's socket answered")
-		}
-		c.Close()
+	// stopped by the user: a debugging request is answered why, and starts nothing
+	if got := ask(t, filepath.Join(sock, cdpSock), versionReq, -1); !strings.Contains(got, " 503 ") {
+		t.Errorf("a stopped browser's socket answered %q", got)
 	}
 	m.Release("c1")
 	if err := m.Free("c1"); err != nil {

@@ -34,7 +34,7 @@ import (
 //	chats/<chat>/cache/            --disk-cache-dir (emptied at every stop)
 //	chats/<chat>/share/            downloads/ and uploads/ (the chat's too: next phase)
 //	chats/<chat>/run/              ctl.sock, cdp.sock, state.json, chrome.log (the unit's)
-//	chats/<chat>/net/              egress.sock (the manager's; the unit's read-only)
+//	chats/<chat>/net/              egress.sock, loop.sock (the manager's; the unit's read-only)
 
 const (
 	// defaultIdle: no CDP use for this long, the browser stops (plan §7.1: 5 minutes while
@@ -72,6 +72,14 @@ type Config struct {
 	Gone    func(thread string)
 	// Note is a line for a chat's transcript.
 	Note func(thread, text string)
+	// LazyStart is asked when a debugging request finds a chat's browser stopped (D7,
+	// lazy.go): the options to start it with, or why it may not start (the project's
+	// browser is off, the machine runs as many as it may). nil: no lazy start, such a
+	// request is answered 503 and the agent starts it with its tool.
+	LazyStart func(ctx context.Context, thread string) (StartOpts, error)
+	// Refused is told of the hosts a chat's browser was refused, coalesced (refusals.go):
+	// the control plane's event, and for an askable one the network question's record.
+	Refused func(thread string, r Refusal)
 	// Build builds the root's folder tree from images/browser (Docker's build: DockerBuild).
 	Build func(ctx context.Context, spec BuildSpec, progress func(line string)) error
 	// Facts says how this machine is (nil: it is read, capability.go).
@@ -126,6 +134,15 @@ type browser struct {
 	stopBy, stopWhy   string // who stopped it while it started, and why
 	conns             int
 	gen               int // its starts, counted: which run of it a tick looked at
+	// the way to the chat's loopback (webrelay.go): the chat's web.sock and the runner's
+	// parked connections to it, the unit's loop.sock
+	web    net.Listener
+	parked chan net.Conn
+	loop   net.Listener
+	// held: the user stopped it; no request starts it again until the agent does (lazy.go)
+	held bool
+	// refusals: its pages' refused hosts, coalesced (refusals.go)
+	refusals *refusals
 }
 
 // Owner is who a chat runs as (its cdp.sock's owner).
@@ -198,6 +215,7 @@ func (m *Manager) Run(ctx context.Context) {
 				if d.ln != nil {
 					d.ln.Close()
 				}
+				d.closeWebLocked()
 			}
 			m.mu.Unlock()
 			return
@@ -226,10 +244,14 @@ type savedWeb struct {
 	Thread, Project string
 	Width, Height   int
 	Started         time.Time
+	Held            bool `json:",omitempty"` // the user stopped it (lazy.go)
 }
 
 func (m *Manager) save(d *browser) error {
-	b, _ := json.Marshal(savedWeb{Thread: d.thread, Project: d.project, Width: d.width, Height: d.height, Started: d.started})
+	m.mu.Lock()
+	s := savedWeb{Thread: d.thread, Project: d.project, Width: d.width, Height: d.height, Started: d.started, Held: d.held}
+	m.mu.Unlock()
+	b, _ := json.Marshal(s)
 	return writeFileAtomic(m.statePath(d.thread), b, 0o600)
 }
 
@@ -269,9 +291,9 @@ func (m *Manager) adopt(ctx context.Context) {
 		m.mu.Lock()
 		d := m.webLocked(t)
 		d.project, d.width, d.height, d.started, d.used = s.Project, s.Width, s.Height, s.Started, time.Now()
-		d.state, d.cgroup = Running, cg
+		d.state, d.cgroup, d.held = Running, cg, s.Held
 		m.mu.Unlock()
-		if err := m.serveEgress(d); err != nil {
+		if err := m.serveNet(d); err != nil {
 			log.Printf("browsers: %s: its network: %v", t, err)
 		}
 		m.changed(d)
@@ -289,7 +311,7 @@ func (m *Manager) adopt(ctx context.Context) {
 		m.mu.Lock()
 		if _, there := m.webs[t]; !there {
 			d := m.webLocked(t)
-			d.project, d.width, d.height = s.Project, s.Width, s.Height
+			d.project, d.width, d.height, d.held = s.Project, s.Width, s.Height, s.Held
 			d.state, d.by = Stopped, ByMachine
 			if fi, err := os.Stat(m.statePath(t)); err == nil {
 				d.ended = fi.ModTime()
@@ -423,7 +445,7 @@ func (m *Manager) ended(ctx context.Context, d *browser, gen int) {
 	m.mu.Unlock()
 	ls := m.lastState(d.thread)
 	_ = m.units.Stop(ctx, m.UnitName(d.thread)) // (a failed unit's leftovers)
-	m.stopEgress(d)
+	m.stopNet(d)
 	m.dropCache(d.thread)
 	m.mu.Lock()
 	if d.state != Stopping { // (a stop asked for meanwhile has said how it ended)
@@ -558,10 +580,11 @@ var ErrRunning = errors.New("the browser runs for this chat: stop it first")
 
 // ---------- the chat's socket ----------
 
-// Attach serves cdp.sock in a chat's socket folder (sockDir, which its container mounts):
-// each connection is relayed to Chrome's debugging port through the launcher, which counts
-// what the chat sends as use. While the browser doesn't run, a connection is closed at once
-// (a start on the first connection is the control plane's side, the next phase).
+// Attach serves cdp.sock and web.sock in a chat's socket folder (sockDir, which its container
+// mounts). Each connection to cdp.sock is relayed to Chrome's debugging port through the
+// launcher, which counts what the chat sends as use; while the browser doesn't run, its first
+// debugging request starts it (lazy.go). web.sock takes the runner's parked connections, the
+// browser's way to the chat's localhost (webrelay.go).
 func (m *Manager) Attach(thread, project, sockDir string, owner Owner) error {
 	if !validThread(thread) {
 		return errors.New("bad chat id")
@@ -570,9 +593,12 @@ func (m *Manager) Attach(thread, project, sockDir string, owner Owner) error {
 	// (one step under the lock: two attaches of a chat can't cross; see chatdev's Attach)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if d := m.webs[thread]; d != nil && d.ln != nil {
-		d.ln.Close()
-		d.ln = nil
+	if d := m.webs[thread]; d != nil {
+		if d.ln != nil {
+			d.ln.Close()
+			d.ln = nil
+		}
+		d.closeWebLocked()
 	}
 	_ = os.Remove(path)
 	ln, err := sidecar.ListenUnix(path)
@@ -590,6 +616,10 @@ func (m *Manager) Attach(thread, project, sockDir string, owner Owner) error {
 		}
 	}
 	d := m.webLocked(thread)
+	if err := m.serveWebLocked(d, sockDir, owner); err != nil {
+		ln.Close()
+		return err
+	}
 	d.ln, d.owner = ln, owner
 	if project != "" {
 		d.project = project
@@ -605,7 +635,7 @@ func (m *Manager) accept(d *browser, ln net.Listener) {
 			return
 		}
 		m.mu.Lock()
-		ok := d.state == Running && d.conns < maxSockConns
+		ok := d.conns < maxSockConns
 		if ok {
 			d.conns++
 		}
@@ -620,11 +650,12 @@ func (m *Manager) accept(d *browser, ln net.Listener) {
 				d.conns--
 				m.mu.Unlock()
 			}()
-			m.relay(d, c)
+			m.serveChat(d, c)
 		}()
 	}
 }
 
+// relay joins a connection of the chat's to Chrome's debugging port, through the launcher.
 func (m *Manager) relay(d *browser, c net.Conn) {
 	defer c.Close()
 	dctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -650,9 +681,12 @@ func (m *Manager) relay(d *browser, c net.Conn) {
 func (m *Manager) Release(thread string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if d := m.webs[thread]; d != nil && d.ln != nil {
-		d.ln.Close()
-		d.ln = nil
+	if d := m.webs[thread]; d != nil {
+		if d.ln != nil {
+			d.ln.Close()
+			d.ln = nil
+		}
+		d.closeWebLocked()
 	}
 }
 
@@ -698,6 +732,24 @@ func (m *Manager) serveEgress(d *browser) error {
 	m.mu.Unlock()
 	go func() { _ = srv.Serve(ln) }()
 	return nil
+}
+
+// serveNet serves a browser's two ways out: its egress and the chat's loopback (a chat without
+// network still reaches its own localhost).
+func (m *Manager) serveNet(d *browser) error {
+	if err := m.serveEgress(d); err != nil {
+		return err
+	}
+	if err := m.serveLoop(d); err != nil {
+		m.stopEgress(d)
+		return err
+	}
+	return nil
+}
+
+func (m *Manager) stopNet(d *browser) {
+	m.stopEgress(d)
+	m.stopLoop(d)
 }
 
 // ownSocket: only the units' user (and this process) may connect.
@@ -788,11 +840,16 @@ func (m *Manager) stop(ctx context.Context, thread, by, why, end string) error {
 		cancel()
 	}
 	err := m.units.Stop(ctx, unit)
-	m.stopEgress(d)
+	m.stopNet(d)
 	m.dropCache(thread)
 	m.mu.Lock()
 	d.state, d.by, d.ended, d.cgroup, d.progress, d.reason = end, by, time.Now(), "", nil, reason
+	d.held = d.held || by == ByUser
+	held := d.held
 	m.mu.Unlock()
+	if held {
+		_ = m.save(d) // (the hold outlives a restart of this machine's agent)
+	}
 	m.changed(d)
 	if m.cfg.Note != nil {
 		switch {
@@ -894,9 +951,12 @@ func (m *Manager) Forget(ctx context.Context, thread string) error {
 	}
 	m.mu.Lock()
 	d := m.webs[thread]
-	if d != nil && d.ln != nil {
-		d.ln.Close()
-		d.ln = nil
+	if d != nil {
+		if d.ln != nil {
+			d.ln.Close()
+			d.ln = nil
+		}
+		d.closeWebLocked()
 	}
 	done := m.freeingLocked(thread)
 	defer done()
