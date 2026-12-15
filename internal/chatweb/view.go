@@ -1007,8 +1007,8 @@ func (r *castRun) stop() {
 	sid := r.v.cast.sid
 	r.v.mu.Unlock()
 	// (always: a start whose answer didn't come in time may have started it all the same)
-	if sid != "" {
-		r.v.session().notify(sid, "Page.stopScreencast", nil)
+	if s := r.v.session(); sid != "" && s != nil {
+		s.notify(sid, "Page.stopScreencast", nil)
 	}
 	r.every, r.held = 0, nil
 }

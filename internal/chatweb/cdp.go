@@ -2,6 +2,7 @@ package chatweb
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha1"
@@ -46,6 +47,7 @@ type cdpConn struct {
 	mu   sync.Mutex // one call at a time
 	wmu  sync.Mutex // one frame written at a time (a pong among a session's calls)
 	next int64
+	wait time.Duration // a frame's write deadline (0: writeWait)
 }
 
 // write writes one frame.
@@ -54,7 +56,7 @@ func (c *cdpConn) write(op byte, p []byte) error {
 	defer c.wmu.Unlock()
 	// (Chrome reads what it is sent at once; one that doesn't must not hold the writer, and
 	// the session's reader with it, for ever)
-	_ = c.c.SetWriteDeadline(time.Now().Add(writeWait))
+	_ = c.c.SetWriteDeadline(time.Now().Add(cmp.Or(c.wait, writeWait)))
 	return writeFrame(c.c, op, p)
 }
 
