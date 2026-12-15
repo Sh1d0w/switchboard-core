@@ -42,9 +42,9 @@ type LaunchSpec struct {
 	Width    int    `json:"width"`  // the viewport
 	Height   int    `json:"height"`
 	WebGL    bool   `json:"webgl,omitempty"` // software WebGL (the project's switch, D15)
-	IdleS    int    `json:"idle_s"`       // stop after this long without CDP use (0: never)
-	AgentS   int    `json:"agent_gone_s"` // stop after this long without the machine agent on ctl.sock
-	StartS   int    `json:"start_s"`      // give up Chrome's start (and its gate) after this long
+	IdleS    int    `json:"idle_s"`          // stop after this long without CDP use (0: never)
+	AgentS   int    `json:"agent_gone_s"`    // stop after this long without the machine agent on ctl.sock
+	StartS   int    `json:"start_s"`         // give up Chrome's start (and its gate) after this long
 	// Chain only (host paths, read before the launcher moves into the root): the root and the
 	// chat's folder; UID is Chrome's user inside (Chrome refuses uid 0)
 	Root string `json:"root,omitempty"`

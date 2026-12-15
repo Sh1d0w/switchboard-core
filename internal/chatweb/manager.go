@@ -107,9 +107,9 @@ type Status struct {
 	Version             string // Chrome's
 	// Held: the user stopped it (no debugging request starts it again: lazy.go); WebGL: its
 	// last start's switch
-	Held, WebGL         bool
-	IdleAfter           time.Duration
-	IdleAt              time.Time
+	Held, WebGL bool
+	IdleAfter   time.Duration
+	IdleAt      time.Time
 }
 
 // Progress is a preparation's step (the root's build, Chrome's download).
@@ -300,7 +300,7 @@ type savedWeb struct {
 	Thread, Project string
 	Width, Height   int
 	Started         time.Time
-	Held            bool `json:",omitempty"` // the user stopped it (lazy.go)
+	Held            bool  `json:",omitempty"` // the user stopped it (lazy.go)
 	MemCap, DiskCap int64 `json:",omitempty"`
 	WebGL           bool  `json:",omitempty"`
 }
