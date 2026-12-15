@@ -61,17 +61,22 @@ type wsTap struct {
 	panicked bool
 
 	// Take control (control.go): on the agent's side of the launcher's relay the tap writes
-	// the bytes on itself (emit, gatedCopy), and while holdIf says so it holds a message
-	// sent in one text frame until it has all of it; gate then says whether it goes on
-	// (false) or is dropped (true: its answer is the gate's to give). Anything else (a
-	// message in several frames, one too large to read, a connection the tap can't follow)
-	// passes as it comes.
-	emit    func(p []byte) error
-	holdIf  func() bool
-	gate    func(p []byte) bool
-	holding bool
-	held    []byte
-	werr    error // emit's error, or the reading's panic: the copy ends
+	// the bytes on itself (emit, gatedCopy). It holds every message it can read (in one
+	// frame or several, at most max bytes) until it has all of it; if holdIf then says a user
+	// is in control, gate says whether the message goes on (gatePass), is dropped (gateDrop:
+	// its answer is the gate's to give) or ends the connection (gateEnd). While a user is in
+	// control nothing passes unread: a message too large, a binary one, a request to an
+	// address refuseHead names, or a connection the tap can't follow ends the connection
+	// (errTapHeld; onEnd is told first) instead of passing as if it were allowed. With no
+	// one in control all of that passes as it comes.
+	emit       func(p []byte) error
+	holdIf     func() bool
+	gate       func(p []byte) int
+	refuseHead func(head []byte) bool
+	onEnd      func()
+	holding    bool
+	held       []byte
+	werr       error // emit's error, the reading's panic, or errTapHeld: the copy ends
 
 	state     int
 	head      []byte
@@ -108,7 +113,7 @@ func (t *wsTap) feed(p []byte) {
 			}
 		}
 	}()
-	for len(p) > 0 && t.state != tapOff {
+	for len(p) > 0 && t.state != tapOff && t.werr == nil {
 		switch t.state {
 		case tapHead:
 			rest := t.feedHead(p)
@@ -124,7 +129,11 @@ func (t *wsTap) feed(p []byte) {
 			p = t.feedFrames(p)
 		}
 	}
-	if t.state == tapOff { // (what isn't read passes as it comes)
+	if t.state == tapOff && t.emit != nil && t.werr == nil { // (what isn't read passes as it comes: never under a user in control)
+		if t.inControl() {
+			t.end()
+			return
+		}
 		if t.holding {
 			t.out(t.held)
 			t.holding, t.held = false, nil
@@ -133,7 +142,35 @@ func (t *wsTap) feed(p []byte) {
 	}
 }
 
-var errTapPanic = errors.New("the relay's reading failed")
+var (
+	errTapPanic = errors.New("the relay's reading failed")
+	// errTapHeld: bytes the tap couldn't read came while a user was in control
+	errTapHeld = errors.New("the user is in control of this browser")
+)
+
+// The gate's answers (wsTap.gate).
+const (
+	gatePass = iota
+	gateDrop
+	gateEnd
+)
+
+// heldMax bounds what is held of one message: its payload (max) and its frames' headers.
+func (t *wsTap) heldMax() int { return 2*t.max + 64 }
+
+func (t *wsTap) inControl() bool { return t.holdIf != nil && t.holdIf() }
+
+// end ends the connection: nothing more is written on (what was held is dropped).
+func (t *wsTap) end() {
+	if t.werr != nil {
+		return
+	}
+	t.werr = errTapHeld
+	t.holding, t.held = false, nil
+	if t.onEnd != nil {
+		t.onEnd()
+	}
+}
 
 // out writes bytes on (emit's tap only).
 func (t *wsTap) out(p []byte) {
@@ -176,6 +213,10 @@ func (t *wsTap) feedHead(p []byte) []byte {
 		t.onHead(head)
 	}
 	if t.client {
+		if t.emit != nil && t.refuseHead != nil && t.inControl() && t.refuseHead(head) {
+			t.end() // (what of the head passed already is a request Chrome never gets whole)
+			return nil
+		}
 		req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(head)))
 		if err != nil || req.TransferEncoding != nil {
 			t.state = tapOff
@@ -242,18 +283,14 @@ func (t *wsTap) feedFrames(p []byte) []byte {
 			p = p[take:]
 		}
 		ok := t.startFrame()
-		if !ok {
-			t.out(t.hdr)
+		if !ok { // (not read from here: the header passes with the rest, after what is held)
+			rest := append(append([]byte(nil), t.hdr...), p...)
 			t.hdr = t.hdr[:0]
 			t.state = tapOff
-			return p
+			return rest
 		}
 		if t.emit != nil {
-			if t.op == opText && t.fin && !t.skip && t.left <= uint64(t.max) && t.holdIf != nil && t.holdIf() {
-				t.holding, t.held = true, append(make([]byte, 0, len(t.hdr)+int(t.left)), t.hdr...)
-			} else {
-				t.out(t.hdr)
-			}
+			t.emitHeader()
 		}
 		t.hdr = t.hdr[:0]
 		t.inPayload = true
@@ -267,9 +304,13 @@ func (t *wsTap) feedFrames(p []byte) []byte {
 	if n > t.left {
 		n = t.left
 	}
-	if t.holding {
+	switch {
+	case t.emit == nil:
+	case t.holding && t.data():
 		t.held = append(t.held, p[:n]...)
-	} else {
+	case t.data() && t.inControl(): // (a message that isn't read, under a user in control)
+		t.end()
+	default:
 		t.out(p[:n])
 	}
 	if t.data() && !t.skip {
@@ -291,6 +332,38 @@ func (t *wsTap) feedFrames(p []byte) []byte {
 }
 
 func (t *wsTap) data() bool { return t.op == opText || t.op == opBin || t.op == opCont }
+
+// emitHeader: a frame's header has been read (emit's tap). A control frame's goes on; a
+// message's frames are held while the message can still be read whole, and pass as they come
+// once it can't (never under a user in control).
+func (t *wsTap) emitHeader() {
+	if !t.data() {
+		t.out(t.hdr)
+		return
+	}
+	if t.op != opCont && !t.skip {
+		t.holding, t.held = true, nil
+	}
+	if t.holding && !t.skip && uint64(len(t.held))+uint64(len(t.hdr))+t.left <= uint64(t.heldMax()) {
+		t.held = append(t.held, t.hdr...)
+		return
+	}
+	if !t.skip { // (too many frames to hold: not read either)
+		t.skip, t.msg = true, nil
+		if t.onSkip != nil {
+			t.onSkip()
+		}
+	}
+	if t.inControl() {
+		t.end()
+		return
+	}
+	if t.holding {
+		t.out(t.held)
+		t.holding, t.held = false, nil
+	}
+	t.out(t.hdr)
+}
 
 // startFrame reads a whole header (false: not one to read).
 func (t *wsTap) startFrame() bool {
@@ -357,7 +430,19 @@ func (t *wsTap) endFrame() {
 	t.inMsg = false
 	dropped := false
 	if t.holding {
-		dropped = t.gate != nil && !t.skip && t.gate(t.msg)
+		if t.inControl() {
+			verdict := gateEnd // (a binary message isn't read)
+			if t.msgOp == opText && !t.skip && t.gate != nil {
+				verdict = t.gate(t.msg)
+			}
+			switch verdict {
+			case gateEnd:
+				t.end()
+				dropped = true
+			case gateDrop:
+				dropped = true
+			}
+		}
 		if !dropped {
 			t.out(t.held)
 		}
@@ -462,16 +547,16 @@ func (o *wsOut) flushLocked() error {
 	return nil
 }
 
-// send writes one text message of the launcher's to the agent (an unmasked frame: Chrome's
-// side), now if Chrome's bytes are between two messages, else at the next gap. false: it
+// send writes one message of the launcher's to the agent (an unmasked frame: Chrome's
+// side; a text message, or a close), now if Chrome's bytes are between two messages, else at the next gap. false: it
 // can't (the connection's frames can't be followed, or too many wait).
-func (o *wsOut) send(msg []byte) bool {
+func (o *wsOut) send(op byte, msg []byte) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.err != nil || o.tap.state != tapFrames || len(o.queue) >= wsOutQueue {
 		return false
 	}
-	f := unmaskedFrame(opText, msg)
+	f := unmaskedFrame(op, msg)
 	if o.tap.boundary() {
 		if _, err := o.w.Write(f); err != nil {
 			o.err = err

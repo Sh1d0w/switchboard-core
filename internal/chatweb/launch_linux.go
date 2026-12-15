@@ -421,7 +421,11 @@ func (l *launcher) relayAgent(c, up net.Conn) {
 	// (take control: the agent's commands on the page under control are answered by the
 	// launcher, between Chrome's messages: control.go)
 	ac.out = &wsOut{w: c, tap: fromChrome}
-	fromAgent.holdIf, fromAgent.gate = l.view.held, ac.gate
+	fromAgent.holdIf, fromAgent.gate, fromAgent.refuseHead = l.view.held, ac.gate, ac.refuseHead
+	// (what it can't read under a user in control ends the connection, with a close that says so)
+	fromAgent.onEnd = func() {
+		ac.out.send(opClose, append([]byte{0x03, 0xF0}, ctlRefusal...)) // 1008: policy
+	}
 	done := make(chan struct{})
 	go func() {
 		gatedCopy(up, c, fromAgent)

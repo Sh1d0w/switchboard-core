@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
@@ -112,16 +113,21 @@ func (v *browserView) letGoLocked() {
 	v.ctl.buttons, v.ctl.btnSid = 0, ""
 }
 
-// controlled: control is held and the page is under it (shown, or one it came from).
-// known false: the agent's command named a session the launcher doesn't know (refused while
-// held: it may be the page's).
+// refuses: control is held and the agent's command isn't for a page of its own. known false:
+// the command named a session the launcher hasn't seen attached (it may be the page's).
+// A target that isn't one of the browser's pages (a frame or a worker of a page, which may
+// be the one under control) is refused too.
 func (v *browserView) refuses(target string, known bool) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if !v.ctl.held {
 		return false
 	}
-	return !known || slices.Contains(v.ctl.chain, target)
+	if !known || slices.Contains(v.ctl.chain, target) {
+		return true
+	}
+	_, page := v.targets[target]
+	return !page
 }
 
 // held says whether a user is in control.
@@ -362,14 +368,17 @@ func (d *dispatch) event(e sidecar.InputEvent) {
 
 // ---------- the agent's commands while the user is in control (agent.go) ----------
 
-// refusedMethods are the agent's commands refused on a page under control: input, and what
-// moves or closes the page.
-var refusedMethods = map[string]bool{"Input.dispatchMouseEvent": true, "Input.dispatchKeyEvent": true,
-	"Input.insertText": true, "Input.dispatchTouchEvent": true, "Input.dispatchDragEvent": true,
-	"Input.emulateTouchFromMouseEvent": true, "Input.synthesizePinchGesture": true, "Input.synthesizeScrollGesture": true,
-	"Input.synthesizeTapGesture": true, "Input.imeSetComposition": true,
+// refusedMethods are the agent's commands refused on a page under control, with all of
+// Input's (refusedMethod): what moves, replaces or closes the page, and a dialog's answer
+// (the user's to give: an agent's client that dismisses dialogs by itself would take it away).
+var refusedMethods = map[string]bool{
 	"Page.navigate": true, "Page.reload": true, "Page.navigateToHistoryEntry": true, "Page.close": true,
+	"Page.crash": true, "Page.setDocumentContent": true, "Page.handleJavaScriptDialog": true,
 	"Target.closeTarget": true, "Target.activateTarget": true}
+
+func refusedMethod(method string) bool {
+	return strings.HasPrefix(method, "Input.") || refusedMethods[method]
+}
 
 // refusalFrame is the answer to a refused command: its id (as it came) and session, with the
 // error.

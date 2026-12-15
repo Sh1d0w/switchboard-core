@@ -511,10 +511,6 @@ func (c *agentConn) gateAttach(p []byte) {
 	c.gpending[pendingKey{m.SessionID, m.ID}] = m.Params.TargetID
 }
 
-// refuseMarks: an agent's message is looked at by the gate only when it may be one it refuses.
-var refuseMarks = [][]byte{[]byte(`"Input.`), []byte(`"Page.navigate`), []byte(`"Page.reload"`), []byte(`"Page.close"`),
-	[]byte(`"Target.closeTarget"`), []byte(`"Target.activateTarget"`), []byte(`"Target.sendMessageToTarget"`), []byte(`\u`)}
-
 // gateSee keeps the gate's record of the client's sessions (on Chrome's side's goroutine, as
 // the bytes pass).
 func (c *agentConn) gateSee(p []byte) {
@@ -578,12 +574,14 @@ func (c *agentConn) gateTarget(session string) (string, bool) {
 	return t, ok
 }
 
-// gate says whether one of the agent's messages is refused (true: it doesn't go to Chrome,
-// and the agent has its error): input, navigation or closing on a page under the user's
-// control. What the gate can't answer passes.
-func (c *agentConn) gate(p []byte) bool {
-	if c.out == nil || !marked(p, refuseMarks) {
-		return false
+// gate is asked about each of the agent's messages while a user is in control (wsTap.gate):
+// input, navigation, closing or a dialog's answer on a page under control is dropped and
+// answered with the CDP error (gateDrop); a message that can't be read as Chrome would read
+// it, or whose refusal can't be sent, ends the connection (gateEnd); the rest passes. Nothing
+// passes because it couldn't be read.
+func (c *agentConn) gate(p []byte) int {
+	if c.out == nil {
+		return gatePass
 	}
 	var m struct {
 		ID        json.RawMessage `json:"id"`
@@ -591,67 +589,106 @@ func (c *agentConn) gate(p []byte) bool {
 		SessionID string          `json:"sessionId"`
 		Params    json.RawMessage `json:"params"`
 	}
-	if exact(p, &m) != nil || !cdpID(m.ID) || len(m.SessionID) > sessionIDMax {
-		return false
+	// (Chrome's reader takes comments, and a member said twice isn't read the same by all:
+	// what Go's reader and Chrome's may not agree on isn't judged)
+	if !utf8.Valid(p) || dupKeys(p) || exact(p, &m) != nil || !cdpID(m.ID) || len(m.SessionID) > sessionIDMax {
+		return gateEnd
 	}
-	method, session, target, known := m.Method, m.SessionID, "", false
-	for depth := 0; ; depth++ {
-		if method != "Target.sendMessageToTarget" {
-			break
+	refuse := func() int {
+		if !c.out.send(opText, refusalFrame(m.ID, m.SessionID)) {
+			return gateEnd
 		}
+		return gateDrop
+	}
+	method, params, session, target, known := m.Method, m.Params, m.SessionID, "", false
+	for depth := 0; method == "Target.sendMessageToTarget"; depth++ {
 		var a struct {
 			Message   string `json:"message"`
 			SessionID string `json:"sessionId"`
 			TargetID  string `json:"targetId"`
 		}
 		var inner struct {
-			Method string `json:"method"`
-		}
-		if depth >= nestMax || len(m.Params) == 0 || exact(m.Params, &a) != nil || exact([]byte(a.Message), &inner) != nil {
-			return false
-		}
-		var ip struct {
+			Method string          `json:"method"`
 			Params json.RawMessage `json:"params"`
 		}
-		_ = exact([]byte(a.Message), &ip)
-		method, m.Params = inner.Method, ip.Params
+		if depth >= nestMax || len(params) == 0 || dupKeys(params) || exact(params, &a) != nil ||
+			dupKeys([]byte(a.Message)) || exact([]byte(a.Message), &inner) != nil || len(a.SessionID) > sessionIDMax {
+			return refuse()
+		}
+		method, params = inner.Method, inner.Params
 		if a.SessionID != "" {
-			session = a.SessionID
-			target, known = "", false
+			session, target, known = a.SessionID, "", false
 		} else if a.TargetID != "" {
 			session, target, known = "", a.TargetID, true
 		}
 	}
-	if !refusedMethods[method] {
-		return false
+	if !refusedMethod(method) {
+		return gatePass
 	}
 	switch {
 	case method == "Target.closeTarget" || method == "Target.activateTarget":
 		var a struct {
 			TargetID string `json:"targetId"`
 		}
-		if len(m.Params) == 0 || exact(m.Params, &a) != nil {
-			return false
+		if len(params) == 0 || dupKeys(params) || exact(params, &a) != nil {
+			return refuse()
 		}
 		target, known = a.TargetID, true
 	case !known:
 		target, known = c.gateTarget(session)
 	}
 	if !c.v.refuses(target, known) {
-		return false
+		return gatePass
 	}
-	return c.out.send(refusalFrame(m.ID, m.SessionID))
+	return refuse()
 }
 
-// cdpID: a command's id as Chrome takes it (an integer).
-func cdpID(id json.RawMessage) bool {
-	if len(id) == 0 || len(id) > 20 {
+// refuseHead says whether an HTTP request of the agent's is refused while a user is in
+// control: Chrome's /json/close and /json/activate for a page under control.
+func (c *agentConn) refuseHead(h []byte) bool {
+	req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(h)))
+	if err != nil {
+		return false // (the tap stops reading there, which ends the connection under control)
+	}
+	for _, pre := range []string{"/json/close/", "/json/activate/"} {
+		if id, ok := strings.CutPrefix(req.URL.Path, pre); ok {
+			return c.v.refuses(id, true)
+		}
+	}
+	return false
+}
+
+// dupKeys: a JSON object says one of its members twice.
+func dupKeys(p []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(p))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
 		return false
 	}
-	for i, b := range id {
-		if !(b >= '0' && b <= '9' || b == '-' && i == 0) {
+	seen := map[string]bool{}
+	for d.More() {
+		t, err := d.Token()
+		k, ok := t.(string)
+		if err != nil || !ok {
+			return false
+		}
+		if seen[k] {
+			return true
+		}
+		seen[k] = true
+		var v json.RawMessage
+		if d.Decode(&v) != nil {
 			return false
 		}
 	}
-	return true
+	return false
+}
+
+// cdpID: a command's id as Chrome may take it: a JSON number (Chrome reads 1.0 and 1e0 as 1),
+// said back as it came.
+func cdpID(id json.RawMessage) bool {
+	if len(id) == 0 || len(id) > 32 || !(id[0] == '-' || id[0] >= '0' && id[0] <= '9') {
+		return false
+	}
+	var n json.Number
+	return json.Unmarshal(id, &n) == nil
 }

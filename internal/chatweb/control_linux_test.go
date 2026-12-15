@@ -266,7 +266,7 @@ func TestControlPinAndPopups(t *testing.T) {
 	if got := v.castTarget(); got != "P1" {
 		t.Fatalf("the pop-up isn't shown: %s", got)
 	}
-	if !v.refuses("P1", true) || !v.refuses("T1", true) || v.refuses("T2", true) || v.refuses("X", true) || !v.refuses("", false) {
+	if !v.refuses("P1", true) || !v.refuses("T1", true) || v.refuses("T2", true) || v.refuses("X", true) || !v.refuses("", false) || !v.refuses("FRAME-OF-T1", true) {
 		t.Error("the pages under control")
 	}
 	v.targetGone("P1", false)
@@ -348,8 +348,13 @@ func TestControlRefusesTheAgent(t *testing.T) {
 	if err := c.call(ctx, att.SessionID, "Runtime.evaluate", map[string]any{"expression": "1"}, nil); err != nil {
 		t.Errorf("a script while held: %v", err)
 	}
+	v.targetInfo(targetInfo{TargetID: "OTHER", Type: "page"}, true)
 	if err := c.call(ctx, "", "Target.closeTarget", map[string]any{"targetId": "OTHER"}, nil); err != nil {
 		t.Errorf("another page while held: %v", err)
+	}
+	// (a target that isn't a page of the browser's: a frame of the page under control, maybe)
+	if err := c.call(ctx, "", "Target.closeTarget", map[string]any{"targetId": "FRAME"}, nil); err == nil || !strings.Contains(err.Error(), ctlRefusal) {
+		t.Errorf("a frame's target while held: %v", err)
 	}
 	if got := sent(f, from, "Input.dispatchMouseEvent", "Input.insertText", "Page.navigate"); len(got) != 0 {
 		t.Errorf("Chrome got the agent's refused input: %v", got)
