@@ -144,23 +144,29 @@ export async function openRender(url: string, o: RenderOptions): Promise<Page> {
     onClose: (f) => (onClose = f),
     close: () => {},
   });
+  // (its pipes, which would hold the script open after it's gone)
+  const hangUp = () => {
+    for (const s of [toIt, fromIt, proc.stderr]) (s as any)?.destroy?.();
+  };
   const ending = {
     close: async () => {
       await cdp.send("Browser.close").catch(() => {});
       cdp.close();
-      if (proc.exitCode === null) await Promise.race([new Promise((r) => proc.once("exit", r)), new Promise((r) => setTimeout(r, 1500))]);
+      if (proc.exitCode === null) await Promise.race([new Promise((r) => proc.once("exit", r)), new Promise((r) => setTimeout(r, 1500).unref())]);
       kill(proc);
+      hangUp();
     },
     kill: () => {
       cdp.close();
       kill(proc);
+      hangUp();
     },
   };
   try {
     const started = await Promise.race([
       cdp.send("Browser.getVersion").then(() => true),
       new Promise<boolean>((r) => proc.once("exit", () => r(false))),
-      new Promise<boolean>((r) => setTimeout(() => r(false), 20_000)),
+      new Promise<boolean>((r) => setTimeout(() => r(false), 20_000).unref()),
     ]);
     if (!started) throw new Error("Switchboard's renderer didn't start: " + (stderr.trim().split("\n").slice(-5).join(" | ") || "no answer in 20 s"));
     const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });

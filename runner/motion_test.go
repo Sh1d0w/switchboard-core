@@ -478,7 +478,8 @@ console.log(JSON.stringify(out));
 			t.Errorf("a two-line chart heading at a large size runs into the chart: its ink ends at row %d, the bar starts at %d", titleEnd, barTop)
 		}
 	}
-	// a font that never loads: the build goes on with its fallback, in about 5 s, saying so
+	// a font that never loads (from the network: the renderer is offline and refuses it at once;
+	// one that takes too long is dropped after 4 s): the build goes on with its fallback, saying so
 	{
 		st := exec.Command(node, "--input-type=module", "-e", `
 import { motion } from "./motion/tool.ts";
@@ -496,7 +497,7 @@ console.log(JSON.stringify({ text: r.text, isError: r.isError, ms: Date.now() - 
 		}
 		if err := json.Unmarshal([]byte(ls[len(ls)-1]), &r); err != nil {
 			t.Errorf("stall: %v\n%s", err, b)
-		} else if r.IsError || r.Ms > 7500 || !strings.Contains(r.Text, `font "Stall" didn't load in 4 s`) || !strings.Contains(r.Text, `font "Later" didn't load in 4 s`) {
+		} else if r.IsError || r.Ms > 7500 || !strings.Contains(r.Text, `font "Stall" didn't load`) || !strings.Contains(r.Text, `font "Later" didn't load`) {
 			t.Errorf("a font file that never answers: %d ms, error %v: %s", r.Ms, r.IsError, r.Text)
 		} else {
 			t.Logf("a font file that never answers: built and shot in %d ms", r.Ms)
