@@ -3,6 +3,7 @@ package chatweb
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -207,5 +208,47 @@ func TestTapTellsWhatItSkips(t *testing.T) {
 	feedAll(t, fa, frame(opText, true, true, []byte(`{"id":1}`), 0), 3)
 	if skipped != 1 || strings.Join(ga.msgs, "|") != `{"id":1}` {
 		t.Errorf("skipped %d, read %q", skipped, ga.msgs)
+	}
+}
+
+// The launcher's side writes the agent's request on without its offer of compression
+// (Playwright offers permessage-deflate: a compressed frame can't be read, and under a user in
+// control it would end the connection), the rest of the head and what follows as they came,
+// however the bytes arrive.
+func TestGatedTapDropsTheOfferOfCompression(t *testing.T) {
+	req := "GET /devtools/browser/B1 HTTP/1.1\r\nHost: 127.0.0.1:9222\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+		"sec-websocket-extensions: permessage-deflate;\r\n client_max_window_bits\r\nSec-WebSocket-Key: x\r\nSec-WebSocket-Version: 13\r\n" +
+		"Sec-WebSocket-Extensions: x-webkit-deflate-frame\r\n\r\n"
+	want := "GET /devtools/browser/B1 HTTP/1.1\r\nHost: 127.0.0.1:9222\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+		"Sec-WebSocket-Key: x\r\nSec-WebSocket-Version: 13\r\n\r\n"
+	msg := frame(opText, true, true, []byte(`{"id":1,"method":"Input.insertText","params":{"text":"a"}}`), 0)
+	for _, n := range []int{0, 1, 7, 64} {
+		tap, _, got, _ := newTaps(1 << 20)
+		tap.up.Store(upYes)
+		var out bytes.Buffer
+		b := append([]byte(req), msg...)
+		if n <= 0 {
+			n = len(b)
+		}
+		r, w := io.Pipe()
+		go func() {
+			for len(b) > 0 {
+				k := min(n, len(b))
+				_, _ = w.Write(b[:k])
+				b = b[k:]
+			}
+			w.Close()
+		}()
+		gatedCopy(&out, r, tap)
+		if g := out.String(); g != want+string(msg) {
+			t.Fatalf("pieces of %d: written on\n%q\nwant\n%q", n, g, want+string(msg))
+		}
+		if len(got.msgs) != 1 || got.heads != 1 {
+			t.Fatalf("pieces of %d: read %d heads, messages %q", n, got.heads, got.msgs)
+		}
+	}
+	// a head without an offer is written on as it came
+	if g := string(withoutOffers([]byte(upgradeReq))); g != upgradeReq {
+		t.Fatalf("a head without an offer: %q", g)
 	}
 }

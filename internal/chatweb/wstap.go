@@ -76,7 +76,10 @@ type wsTap struct {
 	onEnd      func()
 	holding    bool
 	held       []byte
-	werr       error // emit's error, the reading's panic, or errTapHeld: the copy ends
+	// headDone: the agent's request head, whole, to write on (emit's agent side holds a head
+	// until it has all of it, and writes it without its offer of compression: withoutOffers)
+	headDone []byte
+	werr     error // emit's error, the reading's panic, or errTapHeld: the copy ends
 
 	state     int
 	head      []byte
@@ -116,8 +119,14 @@ func (t *wsTap) feed(p []byte) {
 	for len(p) > 0 && t.state != tapOff && t.werr == nil {
 		switch t.state {
 		case tapHead:
+			hold := t.client && t.emit != nil && t.bodyLeft == 0
 			rest := t.feedHead(p)
-			t.out(p[:len(p)-len(rest)])
+			if !hold {
+				t.out(p[:len(p)-len(rest)])
+			} else if t.headDone != nil {
+				t.out(t.headDone)
+				t.headDone = nil
+			}
 			p = rest
 		case tapWaitUp:
 			if t.up != nil && t.up.Load() == upNo { // (Chrome refused the WebSocket: these aren't frames)
@@ -197,18 +206,23 @@ func (t *wsTap) feedHead(p []byte) []byte {
 	i := bytes.Index(t.head[from:], []byte("\r\n\r\n"))
 	if i < 0 {
 		if len(t.head) > tapHeadMax {
+			t.headDone = t.head // (not read: what was held goes as it came)
 			t.state, t.head = tapOff, nil
 		}
 		return nil
 	}
 	end := from + i + 4
 	if end > tapHeadMax {
+		t.headDone = t.head[:end]
 		t.state, t.head = tapOff, nil
 		return nil
 	}
 	head := t.head[:end]
 	rest := p[end-old:]
 	t.head = nil
+	if t.client && t.emit != nil {
+		t.headDone = withoutOffers(head)
+	}
 	if t.onHead != nil {
 		t.onHead(head)
 	}
@@ -255,6 +269,32 @@ func (t *wsTap) feedHead(p []byte) []byte {
 		t.bodyLeft = resp.ContentLength
 	}
 	return rest
+}
+
+// withoutOffers is a request head without its Sec-WebSocket-Extensions lines. A client that
+// offers compression (Playwright's: permessage-deflate for every message past 10 KB) would
+// get it from Chrome, and a compressed frame can't be read: the log would stop at its first
+// large message, and under a user in control the connection would end at the agent's next
+// command (nothing passes unread) instead of the command being refused. Without the offer
+// Chrome agrees to none, and every frame both ways is plain.
+func withoutOffers(head []byte) []byte {
+	lines := bytes.SplitAfter(head, []byte("\r\n"))
+	out := make([]byte, 0, len(head))
+	drop := false
+	for i, l := range lines {
+		if i > 0 && len(l) > 0 && (l[0] == ' ' || l[0] == '\t') { // (a header folded onto its next line)
+			if !drop {
+				out = append(out, l...)
+			}
+			continue
+		}
+		name, _, ok := bytes.Cut(l, []byte(":"))
+		drop = i > 0 && ok && strings.EqualFold(string(bytes.TrimSpace(name)), "Sec-WebSocket-Extensions")
+		if !drop {
+			out = append(out, l...)
+		}
+	}
+	return out
 }
 
 func (t *wsTap) feedFrames(p []byte) []byte {
