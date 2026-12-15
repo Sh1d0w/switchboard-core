@@ -238,6 +238,8 @@ var migrations = []struct{ add, then string }{
 	// the models the user @mentioned in a message to the coordinator (ids, JSON): taken with
 	// it, they are the chat's open mentions (mentions.go)
 	{`ALTER TABLE mailbox ADD COLUMN mentions TEXT NOT NULL DEFAULT ''`, ""},
+	// who posted a feed item: "" an agent, "operator" Operator (feed.go)
+	{`ALTER TABLE feed_items ADD COLUMN from_kind TEXT NOT NULL DEFAULT ''`, ""},
 }
 
 type Store struct {

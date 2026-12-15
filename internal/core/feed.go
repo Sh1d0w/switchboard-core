@@ -19,7 +19,8 @@ import (
 // An item is short by design: five kinds, a plain-text title, a bounded markdown body, a link
 // to the full report when there is one. It's posted from a chat's own tool call (the server
 // runs the tool, so no credential enters a container), and its project and source come from
-// the chat record: an item can't claim to come from somewhere else.
+// the chat record: an item can't claim to come from somewhere else. Operator posts too
+// (OperatorFeedPost), as "Operator", with no link of any kind and keys of its own.
 
 const (
 	feedTitleMax  = 120
@@ -40,29 +41,30 @@ var (
 	feedDueRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$`)
 )
 
-// feedPostHour: when each chat last posted, for the hourly cap (in memory: a restart forgives
-// at most an hour of posts, which the per-project cap still bounds).
+// feedPostHour: when each poster (a chat, an Operator conversation: feedPoster.capKey) last
+// posted, for the hourly cap (in memory: a restart forgives at most an hour of posts, which the
+// per-project cap still bounds).
 var feedPostHour = struct {
 	sync.Mutex
 	m map[string][]time.Time
 }{m: map[string][]time.Time{}}
 
-// feedAllowed says whether this chat may post now, and records it when it may.
-func feedAllowed(threadID string, at time.Time) bool {
+// feedAllowed says whether this poster may post now, and records it when it may.
+func feedAllowed(poster string, at time.Time) bool {
 	feedPostHour.Lock()
 	defer feedPostHour.Unlock()
 	cut := at.Add(-time.Hour)
-	kept := feedPostHour.m[threadID][:0]
-	for _, t := range feedPostHour.m[threadID] {
+	kept := feedPostHour.m[poster][:0]
+	for _, t := range feedPostHour.m[poster] {
 		if t.After(cut) {
 			kept = append(kept, t)
 		}
 	}
 	if len(kept) >= feedHourMax {
-		feedPostHour.m[threadID] = kept
+		feedPostHour.m[poster] = kept
 		return false
 	}
-	feedPostHour.m[threadID] = append(kept, at)
+	feedPostHour.m[poster] = append(kept, at)
 	return true
 }
 
@@ -85,13 +87,34 @@ func (e *Engine) feedSource(t *store.Thread) string {
 	return "Chat"
 }
 
-// feedPost validates one tool call and writes the item (or replaces the one its key names).
-func (e *Engine) feedPost(t *store.Thread, a map[string]any) (string, error) {
+// feedPoster is who posts to a project's feed: a chat, from its tool call, or Operator. The
+// project, source and kind of poster come from the server, never from what is posted.
+type feedPoster struct {
+	projectID string
+	threadID  string // the chat ("" for Operator)
+	source    string // what the Dashboard names it
+	from      string // "" a chat; store.FromOperator
+	capKey    string // whose posts the hourly cap counts (a chat, an Operator conversation)
+	who       string // how a refusal names it ("this chat")
+}
+
+// chatPoster: a chat posting to its project's feed.
+func (e *Engine) chatPoster(t *store.Thread) feedPoster {
+	return feedPoster{projectID: t.ProjectID, threadID: t.ID, source: e.feedSource(t), capKey: t.ID, who: "this chat"}
+}
+
+// operatorKeys: the keys of Operator's items. Operator's keys are put in it, agents' may not
+// be, so neither can ever replace the other's items.
+const operatorKeys = "operator/"
+
+// feedItem reads and checks one post's arguments; Operator's are held to more (feedLinkIn).
+func (p feedPoster) feedItem(a map[string]any) (*store.FeedItem, error) {
 	str := func(k string) string { v, _ := a[k].(string); return strings.TrimSpace(v) }
 	it := &store.FeedItem{
-		ProjectID: t.ProjectID,
-		ThreadID:  t.ID,
-		Source:    e.feedSource(t),
+		ProjectID: p.projectID,
+		ThreadID:  p.threadID,
+		Source:    p.source,
+		From:      p.from,
 		Kind:      strings.ToLower(str("kind")),
 		Severity:  strings.ToLower(str("severity")),
 		Title:     str("title"),
@@ -102,39 +125,50 @@ func (e *Engine) feedPost(t *store.Thread, a map[string]any) (string, error) {
 		URL:       str("url"),
 	}
 	if !feedKinds[it.Kind] {
-		return "", fmt.Errorf("kind must be one of digest, list, alert, reminder, note")
+		return nil, fmt.Errorf("kind must be one of digest, list, alert, reminder, note")
 	}
 	if it.Title == "" {
-		return "", fmt.Errorf("a title is required (one line, plain text, at most %d characters)", feedTitleMax)
+		return nil, fmt.Errorf("a title is required (one line, plain text, at most %d characters)", feedTitleMax)
 	}
 	if utf8.RuneCountInString(it.Title) > feedTitleMax {
-		return "", fmt.Errorf("the title is longer than %d characters: shorten it and put the detail in the body", feedTitleMax)
+		return nil, fmt.Errorf("the title is longer than %d characters: shorten it and put the detail in the body", feedTitleMax)
 	}
 	if strings.ContainsAny(it.Title, "\r\n") {
-		return "", fmt.Errorf("the title is one line: put line breaks in the body")
+		return nil, fmt.Errorf("the title is one line: put line breaks in the body")
 	}
 	if len(it.Body) > feedBodyMax {
-		return "", fmt.Errorf("the body is over %d KB: write a short summary here and attach the full report as an artifact (artifact_create) and link it", feedBodyMax>>10)
+		return nil, fmt.Errorf("the body is over %d KB: write a short summary here and attach the full report as an artifact (artifact_create) and link it", feedBodyMax>>10)
 	}
-	if it.Key != "" && !feedKeyRe.MatchString(it.Key) {
-		return "", fmt.Errorf("key must be at most %d characters of a-z, 0-9, '.', '_', '/' and '-': the same key replaces the earlier item", feedKeyMax)
+	keyMax := feedKeyMax
+	if p.from == store.FromOperator {
+		it.Key = strings.TrimPrefix(it.Key, operatorKeys)
+		keyMax -= len(operatorKeys)
+	}
+	if it.Key != "" && (!feedKeyRe.MatchString(it.Key) || len(it.Key) > keyMax) {
+		return nil, fmt.Errorf("key must be at most %d characters of a-z, 0-9, '.', '_', '/' and '-': the same key replaces the earlier item", keyMax)
+	}
+	switch {
+	case p.from == store.FromOperator && it.Key != "":
+		it.Key = operatorKeys + it.Key
+	case strings.HasPrefix(it.Key, operatorKeys):
+		return nil, fmt.Errorf("keys starting %q are Operator's: use another key", operatorKeys)
 	}
 	if it.Severity == "" {
 		it.Severity = "info"
 	}
 	if !feedSevs[it.Severity] {
-		return "", fmt.Errorf("severity must be info, attention or urgent")
+		return nil, fmt.Errorf("severity must be info, attention or urgent")
 	}
 	if it.Severity != "info" && it.Kind != "alert" {
-		return "", fmt.Errorf("severity applies to alerts only: other kinds are always info")
+		return nil, fmt.Errorf("severity applies to alerts only: other kinds are always info")
 	}
 	if raw, ok := a["labels"]; ok && raw != nil {
 		list, ok := raw.([]any)
 		if !ok {
-			return "", fmt.Errorf("labels must be a list of strings")
+			return nil, fmt.Errorf("labels must be a list of strings")
 		}
 		if len(list) > feedLabelsMax {
-			return "", fmt.Errorf("at most %d labels", feedLabelsMax)
+			return nil, fmt.Errorf("at most %d labels", feedLabelsMax)
 		}
 		for _, v := range list {
 			lab, _ := v.(string)
@@ -143,44 +177,81 @@ func (e *Engine) feedPost(t *store.Thread, a map[string]any) (string, error) {
 				continue
 			}
 			if utf8.RuneCountInString(lab) > feedLabelLen {
-				return "", fmt.Errorf("each label is at most %d characters", feedLabelLen)
+				return nil, fmt.Errorf("each label is at most %d characters", feedLabelLen)
 			}
 			it.Labels = append(it.Labels, lab)
 		}
 	}
 	if due, ok := a["due"]; ok && due != nil && str("due") != "" {
 		if it.Kind != "reminder" {
-			return "", fmt.Errorf("due applies to reminders only")
+			return nil, fmt.Errorf("due applies to reminders only")
 		}
 		ms, err := parseFeedDue(str("due"), it.TZ)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		it.Due = ms
 	}
+	if p.from == store.FromOperator {
+		if it.Artifact != "" || it.URL != "" {
+			return nil, fmt.Errorf("Operator's feed items carry no url or artifact: they stay inside the app")
+		}
+		texts := map[string][]string{"title": {it.Title}, "body": {it.Body}, "labels": it.Labels}
+		for _, name := range []string{"title", "body", "labels"} {
+			for _, text := range texts[name] {
+				if link := feedLinkIn(text); link != "" {
+					return nil, fmt.Errorf("the %s holds %q, which could show as a link: Operator's feed items hold no URL, link, image, HTML tag, email address or domain name (write a file name like README.md without its dot)", name, link)
+				}
+			}
+		}
+	}
 	if it.Artifact != "" && !strings.HasPrefix(it.Artifact, "ar_") {
-		return "", fmt.Errorf("artifact must be an artifact id (ar_…), or open it in the body as a link")
+		return nil, fmt.Errorf("artifact must be an artifact id (ar_…), or open it in the body as a link")
 	}
 	if it.URL != "" {
 		u, err := url.Parse(it.URL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return "", fmt.Errorf("url must be an http or https address")
+			return nil, fmt.Errorf("url must be an http or https address")
 		}
 	}
-	if !feedAllowed(t.ID, time.Now()) {
-		return "", fmt.Errorf("this chat has posted %d items in the last hour: put the next ones in one item (an update with the same key replaces it), or post again later", feedHourMax)
+	return it, nil
+}
+
+// postFeed writes a checked item for its poster, within the hourly and per-project caps, and
+// tells every open Dashboard. posted is false when the key's item had that content already.
+func (e *Engine) postFeed(p feedPoster, it *store.FeedItem) (posted bool, err error) {
+	if !feedAllowed(p.capKey, time.Now()) {
+		return false, fmt.Errorf("%s has posted %d items in the last hour: put the next ones in one item (an update with the same key replaces it), or post again later", p.who, feedHourMax)
 	}
-	posted, err := e.st.PostFeedItem(it, feedCap)
-	if errors.Is(err, store.ErrFeedFull) {
-		return "", fmt.Errorf("the project's feed has %d items already: dismiss some (feed_dismiss) or wait for the sweep, then post again", feedCap)
+	posted, err = e.st.PostFeedItem(it, feedCap)
+	switch {
+	case errors.Is(err, store.ErrFeedFull):
+		return false, fmt.Errorf("the project's feed has %d items already: dismiss some (feed_dismiss) or wait for the sweep, then post again", feedCap)
+	case errors.Is(err, store.ErrFeedKeyTaken):
+		return false, fmt.Errorf("the key %q names an item someone else posted: use another key", it.Key)
+	case err != nil:
+		return false, err
 	}
+	if posted {
+		e.Emit(it.ProjectID, p.threadID, "feed", map[string]any{"item": it}, true)
+	}
+	return posted, nil
+}
+
+// feedPost validates one tool call and writes the item (or replaces the one its key names).
+func (e *Engine) feedPost(t *store.Thread, a map[string]any) (string, error) {
+	p := e.chatPoster(t)
+	it, err := p.feedItem(a)
+	if err != nil {
+		return "", err
+	}
+	posted, err := e.postFeed(p, it)
 	if err != nil {
 		return "", err
 	}
 	if !posted {
 		return fmt.Sprintf("Unchanged: \"%s\" is already in the feed with that content, so nothing was written.", it.Title), nil
 	}
-	e.Emit(it.ProjectID, t.ID, "feed", map[string]any{"item": it}, true)
 	kind := it.Kind
 	if it.Severity != "info" {
 		kind += ", " + it.Severity
@@ -190,6 +261,92 @@ func (e *Engine) feedPost(t *store.Thread, a map[string]any) (string, error) {
 		out += fmt.Sprintf(" Posting with the key %q again replaces it and marks it unread.", it.Key)
 	}
 	return out, nil
+}
+
+// OperatorFeedPost posts an item to a project's feed for an Operator conversation, with the
+// arguments of an agent's feed_post and stricter rules: no url or artifact, no link of any kind
+// in its text (feedLinkIn), its key in Operator's own (operatorKeys), its source "Operator",
+// and the hourly cap counted per conversation. Its title and body are masked (the project's
+// secrets, the server's credentials) and scrubbed. It returns the item as it is in the feed.
+func (e *Engine) OperatorFeedPost(projectID, conversationID string, args map[string]any) (*store.FeedItem, error) {
+	if conversationID == "" {
+		return nil, fmt.Errorf("a post needs its conversation")
+	}
+	if _, err := e.st.Project(projectID); err != nil {
+		return nil, err
+	}
+	p := feedPoster{projectID: projectID, source: "Operator", from: store.FromOperator, capKey: "operator:" + conversationID, who: "this conversation"}
+	it, err := p.feedItem(args)
+	if err != nil {
+		return nil, err
+	}
+	mask := e.ServerMask(projectID)
+	it.Title, it.Body = ScrubSecrets(mask(it.Title)), ScrubSecrets(mask(it.Body))
+	if _, err := e.postFeed(p, it); err != nil {
+		return nil, err
+	}
+	return it, nil
+}
+
+// OperatorFeedDismiss dismisses one of Operator's items in a project's feed, by its id (fi_…)
+// or the key it was posted with; it returns the item as it is now. Agents' items aren't
+// Operator's to dismiss.
+func (e *Engine) OperatorFeedDismiss(projectID, idOrKey string) (*store.FeedItem, error) {
+	idOrKey = strings.TrimSpace(idOrKey)
+	var it *store.FeedItem
+	var err error
+	switch {
+	case idOrKey == "":
+		return nil, fmt.Errorf("give the item's id (fi_…) or the key it was posted with")
+	case strings.HasPrefix(idOrKey, "fi_"):
+		it, err = e.st.FeedItemByID(idOrKey)
+	default:
+		it, err = e.st.FeedItemByKey(projectID, operatorKeys+strings.TrimPrefix(idOrKey, operatorKeys))
+	}
+	if err != nil || it.ProjectID != projectID {
+		return nil, fmt.Errorf("no such item in this project's feed")
+	}
+	if it.From != store.FromOperator {
+		return nil, fmt.Errorf("Operator didn't post %s: it dismisses only its own items", it.ID)
+	}
+	return e.dismissFeedItem(it, "")
+}
+
+// dismissFeedItem dismisses an item its poster may dismiss, and tells every open Dashboard.
+func (e *Engine) dismissFeedItem(it *store.FeedItem, threadID string) (*store.FeedItem, error) {
+	yes := true
+	it, err := e.st.PatchFeed(it.ID, nil, nil, &yes)
+	if err != nil {
+		return nil, err
+	}
+	e.Emit(it.ProjectID, threadID, "feed", map[string]any{"item": it}, true)
+	return it, nil
+}
+
+// feedLinks: what a renderer could show as a link, in any app: a URL, a markdown link, image or
+// reference, an autolink or HTML tag, an email address, a domain name (a dot, then a label of
+// two letters or more: example.com, foo.io/bar, README.md) or an IPv4 address. The feed's
+// renderer makes links clickable, older apps' too, so Operator's text is refused at the server.
+var feedLinks = []*lazyRE{
+	lazyRegexp(`(?i)\b[a-z][a-z0-9+.\-]*://\S*`),
+	lazyRegexp(`(?i)\b(?:mailto|javascript|data|file|tel|sms|vbscript):\S+`),
+	lazyRegexp(`(?i)\bwww\.\S*`),
+	lazyRegexp(`!?\[[^\]]*\]\s*[(\[]`),
+	lazyRegexp(`(?m)^\s*\[[^\]]+\]:\s*\S+`),
+	lazyRegexp(`<[A-Za-z!/?][^<>]*>|<[^<>\s]+[:@.][^<>\s]*>`),
+	lazyRegexp(`[\p{L}\p{N}_%+\-]+(?:\.[\p{L}\p{N}_%+\-]+)*@[\p{L}\p{N}\-]+(?:\.[\p{L}\p{N}\-]+)+`),
+	lazyRegexp(`[\p{L}\p{N}][\p{L}\p{N}_\-]*(?:\.[\p{L}\p{N}_\-]+)*\.\p{L}[\p{L}\p{N}\-]*\p{L}`),
+	lazyRegexp(`\b\d{1,3}(?:\.\d{1,3}){3}\b`),
+}
+
+// feedLinkIn returns the first thing in s that could show as a link, or "".
+func feedLinkIn(s string) string {
+	for _, re := range feedLinks {
+		if m := re.FindString(s); m != "" {
+			return m
+		}
+	}
+	return ""
 }
 
 // parseFeedDue reads "YYYY-MM-DD HH:MM" in the item's zone (the server's when none is given).
@@ -238,12 +395,9 @@ func (e *Engine) feedDismiss(t *store.Thread, a map[string]any) (string, error) 
 	if it.ProjectID != t.ProjectID || !e.feedOwns(t, it) {
 		return "", fmt.Errorf("this chat didn't post %s: a chat may dismiss only the items it published", it.ID)
 	}
-	yes := true
-	it, err = e.st.PatchFeed(it.ID, nil, nil, &yes)
-	if err != nil {
+	if it, err = e.dismissFeedItem(it, t.ID); err != nil {
 		return "", err
 	}
-	e.Emit(it.ProjectID, t.ID, "feed", map[string]any{"item": it}, true)
 	return fmt.Sprintf("Dismissed \"%s\" from the feed.", it.Title), nil
 }
 

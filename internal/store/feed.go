@@ -32,12 +32,20 @@ CREATE INDEX IF NOT EXISTS feed_items_list ON feed_items(project_id, dismissed, 
 // ErrFeedFull: the project's feed is at its cap (replacing an item it already has still fits).
 var ErrFeedFull = errors.New("feed full")
 
+// ErrFeedKeyTaken: the key names an item of another kind of poster (an agent's, Operator's),
+// which a post never replaces.
+var ErrFeedKeyTaken = errors.New("feed key taken by another poster")
+
+// FromOperator is a feed item's From when Operator posted it.
+const FromOperator = "operator"
+
 // FeedItem is one item of a project's feed.
 type FeedItem struct {
 	ID        string   `json:"id"`
 	ProjectID string   `json:"project_id"`
 	ThreadID  string   `json:"thread_id,omitempty"` // the chat that posted it ("" once that chat is gone)
 	Source    string   `json:"source"`              // the automation's or chat's name, filled by the server
+	From      string   `json:"from,omitempty"`      // who posted it: "" an agent, FromOperator Operator
 	Kind      string   `json:"kind"`                // digest | list | alert | reminder | note
 	Severity  string   `json:"severity"`            // info | attention | urgent (alerts only)
 	Title     string   `json:"title"`               // plain text, one line
@@ -61,14 +69,14 @@ type FeedItem struct {
 	Settled int64 `json:"-"`
 }
 
-const feedCols = `id,project_id,thread_id,source,kind,severity,title,body,labels,item_key,due,tz,artifact,url,read,pinned,dismissed,rev,created,updated,settled`
+const feedCols = `id,project_id,thread_id,source,kind,severity,title,body,labels,item_key,due,tz,artifact,url,read,pinned,dismissed,rev,created,updated,settled,from_kind`
 
 func scanFeed(sc interface{ Scan(...any) error }) (*FeedItem, error) {
 	var f FeedItem
 	var labels string
 	var read, pinned, dismissed int
 	if err := sc.Scan(&f.ID, &f.ProjectID, &f.ThreadID, &f.Source, &f.Kind, &f.Severity, &f.Title, &f.Body,
-		&labels, &f.Key, &f.Due, &f.TZ, &f.Artifact, &f.URL, &read, &pinned, &dismissed, &f.Rev, &f.Created, &f.Updated, &f.Settled); err != nil {
+		&labels, &f.Key, &f.Due, &f.TZ, &f.Artifact, &f.URL, &read, &pinned, &dismissed, &f.Rev, &f.Created, &f.Updated, &f.Settled, &f.From); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(labels), &f.Labels)
@@ -108,7 +116,8 @@ func feedOne(sc interface{ Scan(...any) error }) (*FeedItem, error) {
 
 // PostFeedItem writes an item: a new one, or the one its key names, replaced (same id, kept
 // pin, unread and not dismissed again, rev bumped, moved up the list). A new item over the
-// project's cap is refused with ErrFeedFull; pinned items and replacements don't count.
+// project's cap is refused with ErrFeedFull; pinned items and replacements don't count. A key
+// naming another kind of poster's item (From) is refused with ErrFeedKeyTaken.
 // posted is false when the key's item was unchanged (nothing written).
 func (s *Store) PostFeedItem(f *FeedItem, cap int) (posted bool, err error) {
 	s.mu.Lock()
@@ -121,6 +130,9 @@ func (s *Store) PostFeedItem(f *FeedItem, cap int) (posted bool, err error) {
 	t := now()
 	if f.Key != "" {
 		old, err := feedOne(tx.QueryRow(`SELECT `+feedCols+` FROM feed_items WHERE project_id=? AND item_key=?`, f.ProjectID, f.Key))
+		if err == nil && old.From != f.From {
+			return false, ErrFeedKeyTaken
+		}
 		if err == nil {
 			if sameFeedContent(old, f) && !old.Dismissed && !old.Read { // an idempotent retry: nothing to show or tell
 				*f = *old
@@ -157,9 +169,9 @@ func (s *Store) PostFeedItem(f *FeedItem, cap int) (posted bool, err error) {
 	if f.Severity == "" {
 		f.Severity = "info"
 	}
-	if _, err := tx.Exec(`INSERT INTO feed_items(`+feedCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	if _, err := tx.Exec(`INSERT INTO feed_items(`+feedCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		f.ID, f.ProjectID, f.ThreadID, f.Source, f.Kind, f.Severity, f.Title, f.Body, feedLabels(f), f.Key, f.Due, f.TZ,
-		f.Artifact, f.URL, 0, boolInt(nil, f.Pinned), 0, f.Rev, f.Created, f.Updated, t); err != nil {
+		f.Artifact, f.URL, 0, boolInt(nil, f.Pinned), 0, f.Rev, f.Created, f.Updated, t, f.From); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
