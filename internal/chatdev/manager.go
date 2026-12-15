@@ -139,6 +139,7 @@ type device struct {
 	stopBy            string             // who stopped it while it started
 	stopWhy           string             // and why, when told ("": the reason stopBy gives)
 	conns             int
+	gen               int // its starts, counted: which run of it a tick looked at
 }
 
 // Owner is who a chat runs as (its adb socket's owner).
@@ -383,9 +384,11 @@ func (m *Manager) lastState(t string) launchState {
 func (m *Manager) tick(ctx context.Context) {
 	m.mu.Lock()
 	var run []*device
+	gens := map[*device]int{}
 	for _, d := range m.devs {
 		if d.state == Running {
 			run = append(run, d)
+			gens[d] = d.gen
 		}
 	}
 	m.mu.Unlock()
@@ -405,18 +408,27 @@ func (m *Manager) tick(ctx context.Context) {
 		if ok, _ := m.units.Active(ctx, m.UnitName(d.thread)); ok {
 			continue // (stopping, or the launcher didn't answer this once: the next tick sees)
 		}
-		m.ended(ctx, d)
+		m.ended(ctx, d, gens[d])
 	}
 }
 
 // ended records a device whose unit is gone by itself (its launcher's idle rule or agent
-// rule, a crash).
-func (m *Manager) ended(ctx context.Context, d *device) {
+// rule, a crash): the run the tick looked at (gen). One stopped and started again since is
+// another run, whose unit and network aren't this one's to take down; the state is taken
+// (Stopping) before anything is, so no start of the chat begins under the cleaning up.
+func (m *Manager) ended(ctx context.Context, d *device, gen int) {
+	m.mu.Lock()
+	if d.state != Running || d.gen != gen {
+		m.mu.Unlock()
+		return
+	}
+	d.state = Stopping
+	m.mu.Unlock()
 	ls := m.lastState(d.thread)
 	_ = m.units.Stop(ctx, m.UnitName(d.thread)) // (a failed unit's leftovers)
 	m.stopEgress(d)
 	m.mu.Lock()
-	if d.state != Running {
+	if d.state != Stopping { // (a stop asked for meanwhile has said how it ended)
 		m.mu.Unlock()
 		return
 	}

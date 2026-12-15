@@ -334,6 +334,7 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 		boot := make(chan struct{})
 		bctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 		d.boot, d.bootErr, d.cancelBoot, d.stopBy, d.stopWhy = boot, nil, cancel, "", ""
+		d.gen++
 		d.state, d.reason, d.by, d.progress = Preparing, "", "", nil
 		m.mu.Unlock()
 		go func() {
