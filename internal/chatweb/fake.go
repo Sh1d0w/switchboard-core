@@ -50,9 +50,13 @@ func (m *Manager) SetUsedForTests(thread string, t time.Time) {
 type fakeLauncher struct {
 	run     string
 	lns     []net.Listener
+	srv     *http.Server
 	ended   bool
 	hub     *sidecar.Hub
 	blocked []string
+	// take control: the lease in control ("": none), the input messages it got
+	lease  string
+	inputs [][]byte
 }
 
 // fakeJPEG is a frame of the fake's live view.
@@ -138,6 +142,46 @@ func (f *FakeUnits) Start(ctx context.Context, name string, s UnitSpec) error {
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// (take control: the lease, then the input messages, each checked as the launcher does)
+	mux.HandleFunc("POST /control", func(w http.ResponseWriter, r *http.Request) {
+		typ, p, err := sidecar.ReadRecordMax(r.Body, 64)
+		if err != nil || typ != sidecar.RecLease {
+			http.Error(w, "no lease", http.StatusBadRequest)
+			return
+		}
+		f.mu.Lock()
+		if l.lease != "" {
+			f.mu.Unlock()
+			http.Error(w, "another viewer is in control", http.StatusConflict)
+			return
+		}
+		l.lease = string(p)
+		f.mu.Unlock()
+		defer func() {
+			f.mu.Lock()
+			l.lease = ""
+			f.mu.Unlock()
+		}()
+		rc := http.NewResponseController(w)
+		_ = rc.EnableFullDuplex()
+		w.WriteHeader(http.StatusOK)
+		_ = rc.Flush()
+		for {
+			typ, p, err := sidecar.ReadRecordMax(r.Body, sidecar.InputRecordMax)
+			if err != nil {
+				return
+			}
+			var m inputMsg
+			if typ != sidecar.RecInput || json.Unmarshal(p, &m) != nil {
+				continue
+			}
+			if _, _, err := sidecar.ParseInput(m.Events); err == nil {
+				f.mu.Lock()
+				l.inputs = append(l.inputs, p)
+				f.mu.Unlock()
+			}
+		}
+	})
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		st.State, st.By, st.Reason = "stopped", r.URL.Query().Get("by"), r.URL.Query().Get("reason")
@@ -156,9 +200,8 @@ func (f *FakeUnits) Start(ctx context.Context, name string, s UnitSpec) error {
 		return err
 	}
 	l.lns = []net.Listener{ctl, cdp}
-	go func() {
-		_ = (&http.Server{Handler: mux, BaseContext: func(net.Listener) context.Context { return context.Background() }}).Serve(ctl)
-	}()
+	l.srv = &http.Server{Handler: mux, BaseContext: func(net.Listener) context.Context { return context.Background() }}
+	go func() { _ = l.srv.Serve(ctl) }()
 	go func() {
 		for {
 			c, err := cdp.Accept()
@@ -184,6 +227,12 @@ func (f *FakeUnits) end(name string) {
 	l.hub.End(sidecar.ScreenEnd{Reason: "the browser stopped", By: ByMachine})
 	for _, ln := range l.lns {
 		ln.Close()
+	}
+	if l.srv != nil {
+		go func() { // (its requests end with it: take control's among them)
+			time.Sleep(200 * time.Millisecond)
+			_ = l.srv.Close()
+		}()
 	}
 	f.mu.Lock()
 	l.ended = true
@@ -275,4 +324,15 @@ func (m *Manager) TickForTests() { m.tick(context.Background()) }
 // from user namespaces until Switchboard's profile is loaded.
 func FactsForTests(restricted bool) func() hostFacts {
 	return func() hostFacts { return hostFacts{systemd: 257, restricted: restricted} }
+}
+
+// Control is a fake unit's take control: the lease in control ("": none) and the input
+// messages it was sent (each an I record's payload, checked as the launcher checks them).
+func (f *FakeUnits) Control(name string) (string, [][]byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if l := f.units[name]; l != nil {
+		return l.lease, append([][]byte(nil), l.inputs...)
+	}
+	return "", nil
 }

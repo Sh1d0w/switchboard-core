@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -197,6 +198,27 @@ func (e *Engine) MachineAPI() http.Handler {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	// A machine's dial for the input stream of a viewer in control of a chat's browser
+	// (browsercontrol.go): it lasts as long as control does. Never logged.
+	mux.HandleFunc("GET /machine/v1/t/{tid}/input/{cid}", auth(func(w http.ResponseWriter, r *http.Request, m *store.Machine) {
+		rc := http.NewResponseController(w)
+		flush := func() error {
+			_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
+			return rc.Flush()
+		}
+		begun := false
+		err := e.BrowserInputStream(r.Context(), m, r.PathValue("tid"), r.PathValue("cid"), w, flush, func() {
+			begun = true
+			w.Header().Set("Content-Type", sidecar.ScreenType)
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusOK)
+			_ = flush()
+		})
+		if err != nil && !begun {
+			http.Error(w, "no control waits for this stream", http.StatusNotFound)
+		}
 	}))
 
 	// The machine's long poll: it reports what runs there and gets its commands.

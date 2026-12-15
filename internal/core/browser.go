@@ -40,7 +40,7 @@ type BrowserDetail struct {
 	Held    bool   `json:"held"`    // the user stopped it: no debugging request starts it again
 	WebGL   bool   `json:"webgl"`
 	StartMs int64  `json:"start_ms,omitempty"`
-	// Control: "user" while a viewer holds control (take control: a later phase)
+	// Control: "user" while a viewer is in control of it (browsercontrol.go)
 	Control string `json:"control,omitempty"`
 }
 
@@ -52,7 +52,8 @@ const (
 
 // BrowserCapability: Tier browser, or none with Reason (Fix "apparmor": Set up loads
 // Switchboard's AppArmor profile there). Limit: browsers at once (0: no limit). Chrome: the
-// pinned version its browsers get. Control: take control is offered (a later phase).
+// pinned version its browsers get. Control: take control is offered (browsercontrol.go:
+// every machine this server pairs with, where browsers run).
 type BrowserCapability struct {
 	Tier    string `json:"tier"`
 	Reason  string `json:"reason,omitempty"`
@@ -428,9 +429,9 @@ func (e *Engine) localBrowserCapability() *BrowserCapability {
 // BrowserCapabilityOf is a manager's capability as machines report it (root: its agent runs
 // as root, so Set up can load the AppArmor profile).
 func BrowserCapabilityOf(c chatweb.Capability, root bool) *BrowserCapability {
-	out := &BrowserCapability{Tier: TierBrowser, Chrome: chatweb.Pins().Chrome.Version}
+	out := &BrowserCapability{Tier: TierBrowser, Chrome: chatweb.Pins().Chrome.Version, Control: true}
 	if !c.Runs {
-		out.Tier, out.Reason, out.Docs = TierNoBrowser, c.Reason, browserDocs
+		out.Tier, out.Reason, out.Docs, out.Control = TierNoBrowser, c.Reason, browserDocs, false
 		if c.Fix == chatweb.FixAppArmor && root {
 			out.Fix = chatweb.FixAppArmor
 		}
@@ -454,7 +455,8 @@ func tidyBrowserCapability(b BrowserCapability) *BrowserCapability {
 	if !chromeVersionOK(b.Chrome) {
 		b.Chrome = ""
 	}
-	b.Limit, b.Control = 0, false // (the limit is this server's setting; take control isn't offered yet)
+	b.Limit = 0 // (the limit is this server's setting)
+	b.Control = b.Control && b.Tier == TierBrowser
 	return &b
 }
 
@@ -549,6 +551,7 @@ func (e *Engine) browserKnownNone(machineID string) bool {
 func (e *Engine) browserResource(machineID, machineName string, s chatweb.Status) Resource {
 	r := BrowserResource(machineID, machineName, s)
 	r.Browser.Viewers = e.viewersOf(s.Thread, KindBrowser)
+	r.Browser.Control = e.browserControlOf(s.Thread)
 	e.browserStops(&r)
 	return r
 }
@@ -704,6 +707,8 @@ type BrowserAnswer struct {
 	Note     string  `json:"note,omitempty"`
 	Error    string  `json:"error,omitempty"`
 	Progress string  `json:"progress,omitempty"`
+	// Control: "user" while a viewer is in control (its input and navigation are refused)
+	Control string `json:"control,omitempty"`
 }
 
 // browserStartWait: a start answers within this (a machine's first preparation builds the
@@ -862,6 +867,10 @@ func (e *Engine) browserTool(ctx context.Context, rt *threadRT, t *store.Thread,
 		if err := json.Unmarshal(b, &a); err != nil {
 			return "", fmt.Errorf("the machine's answer: %w", err)
 		}
+	}
+	if a.Error == "" && e.browserHeld(t.ID) {
+		a.Control = "user"
+		a.Note = strings.TrimSpace(a.Note + " The user is in control of it: don't click, type or navigate in it until they hand it back; reading the page and screenshots still work.")
 	}
 	if a.Error != "" {
 		if a.State == "failed" && req.Action == "start" {
@@ -1284,6 +1293,9 @@ func (e *Engine) browserQuietIdle(ctx context.Context, now time.Time) {
 		if err != nil {
 			continue
 		}
+		if e.browserHeld(t.ID) { // (a user in control: control's own 5 minutes bound it)
+			continue
+		}
 		idle, rule := e.browserIdleFor(t, &r, e.inTurn(t))
 		since := time.UnixMilli(max(r.LastUsedAt, r.StartedAt))
 		if v, ok := e.devTurnEnded.Load(t.ID); ok && v.(time.Time).After(since) && rule == idleQuiet {
@@ -1395,7 +1407,7 @@ func (e *Engine) freeDoneBrowsersLowDisk(machineID string) []string {
 func (e *Engine) UseBrowsersForTests(m *chatweb.Manager) { e.webs = m }
 
 // tidyBrowserDetail bounds a machine's report of a browser (who watches is known here).
-func tidyBrowserDetail(r *Resource, viewers int) {
+func tidyBrowserDetail(r *Resource, viewers int, control string) {
 	if r.Browser == nil {
 		r.Browser = &BrowserDetail{}
 	}
@@ -1406,7 +1418,7 @@ func tidyBrowserDetail(r *Resource, viewers int) {
 	d.Width, d.Height = min(max(d.Width, 0), 16384), min(max(d.Height, 0), 16384)
 	d.Shape = shapeOf(d.Width, d.Height)
 	d.StartMs = min(max(d.StartMs, 0), int64(time.Hour/time.Millisecond))
-	d.Viewers, d.Control = viewers, ""
+	d.Viewers, d.Control = viewers, control
 	r.Browser = &d
 	r.Disk.SharedID = "browser-root"
 }

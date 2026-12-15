@@ -23,7 +23,10 @@ type castChrome struct {
 	hold  func(method string) bool
 	mu    sync.Mutex
 	calls []string
+	raws  []string // each call's message as it came
 	conns []net.Conn
+	// answer, when it gives one, is a call's result (take control's tests)
+	answer func(method string) any
 }
 
 func newCastChrome(t *testing.T, hold func(string) bool) *castChrome {
@@ -67,6 +70,8 @@ func newCastChrome(t *testing.T, hold func(string) bool) *castChrome {
 			}
 			f.mu.Lock()
 			f.calls = append(f.calls, fmt.Sprintf("%s@%s#%d", req.Method, req.SessionID, n))
+			f.raws = append(f.raws, string(p))
+			answer := f.answer
 			f.mu.Unlock()
 			if f.hold != nil && f.hold(req.Method) {
 				continue
@@ -80,6 +85,11 @@ func newCastChrome(t *testing.T, hold func(string) bool) *castChrome {
 				result = map[string]string{"sessionId": fmt.Sprintf("S%d", n)}
 			case "Runtime.evaluate", "Page.captureScreenshot":
 				result = map[string]any{"result": map[string]any{"type": "undefined"}}
+			}
+			if answer != nil {
+				if r := answer(req.Method); r != nil {
+					result = r
+				}
 			}
 			send(map[string]any{"id": req.ID, "result": result})
 		}

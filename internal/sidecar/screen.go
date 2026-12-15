@@ -18,7 +18,7 @@ import (
 // Records (the wire the apps read, client-contract.md "The live screen"): one type byte, a
 // 4-byte big-endian length, the payload. M: JSON meta; F: 8 bytes of time (ms) then a JPEG;
 // K: empty keep-alive; E: JSON {reason, by}, the last. A browser's stream adds A: JSON, one
-// line of its action log (Log), and C (take control's, reserved).
+// line of its action log (Log); the control plane adds C, who is in control (take control).
 
 const (
 	RecMeta    = 'M'
@@ -77,6 +77,24 @@ func ReadRecord(r io.Reader) (byte, []byte, error) {
 	}
 	n := binary.BigEndian.Uint32(h[1:])
 	if n > MaxRecord {
+		return 0, nil, io.ErrUnexpectedEOF
+	}
+	b := make([]byte, n)
+	if _, err := io.ReadFull(r, b); err != nil {
+		return 0, nil, err
+	}
+	return h[0], b, nil
+}
+
+// ReadRecordMax reads one record of at most max bytes (larger: io.ErrUnexpectedEOF, the
+// stream is over).
+func ReadRecordMax(r io.Reader, max int) (byte, []byte, error) {
+	var h [5]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return 0, nil, err
+	}
+	n := binary.BigEndian.Uint32(h[1:])
+	if uint64(n) > uint64(max) {
 		return 0, nil, io.ErrUnexpectedEOF
 	}
 	b := make([]byte, n)

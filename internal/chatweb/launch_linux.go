@@ -418,20 +418,25 @@ func (l *launcher) relayAgent(c, up net.Conn) {
 	ac := l.view.newAgentConn()
 	defer ac.close()
 	fromAgent, fromChrome := ac.taps(touch)
+	// (take control: the agent's commands on the page under control are answered by the
+	// launcher, between Chrome's messages: control.go)
+	ac.out = &wsOut{w: c, tap: fromChrome}
+	fromAgent.holdIf, fromAgent.gate = l.view.held, ac.gate
 	done := make(chan struct{})
 	go func() {
-		tapCopy(up, c, fromAgent)
+		gatedCopy(up, c, fromAgent)
 		sidecar.CloseWrite(up)
 		close(done)
 	}()
-	tapCopy(c, up, fromChrome)
+	ac.out.copy(up)
 	sidecar.CloseWrite(c)
 	<-done
 }
 
 // ctl.sock: the machine agent's line to the launcher (HTTP over the unix socket, 0600 in the
 // browser's run folder). GET /status; POST /stop?by=&reason=; GET /screen, the live view's
-// records (view.go); POST /blocked?host=&reason=&more=, a refused host for the action log.
+// records (view.go); POST /blocked?host=&reason=&more=, a refused host for the action log;
+// POST /control, take control's input stream (control.go).
 // Every request counts as the machine agent being there. Nothing of the page's is in
 // /status (nor state.json): its words go to viewers only.
 func (l *launcher) serveCtl(ln net.Listener) {
@@ -461,6 +466,42 @@ func (l *launcher) serveCtl(ln net.Listener) {
 		}
 		l.view.blocked(host, sidecar.PlainText(q.Get("reason"), 120), min(max(more, 0), 1<<20))
 		w.WriteHeader(http.StatusNoContent)
+	})
+	// take control (control.go): the request is control; its body the input stream, an L
+	// record (the lease's id) then I records, K now and then; control ends with it
+	mux.HandleFunc("POST /control", func(w http.ResponseWriter, r *http.Request) {
+		if !l.open.Load() {
+			http.Error(w, "the browser isn't running", http.StatusConflict)
+			return
+		}
+		typ, p, err := sidecar.ReadRecordMax(r.Body, 64)
+		if err != nil || typ != sidecar.RecLease || len(p) == 0 {
+			http.Error(w, "no lease", http.StatusBadRequest)
+			return
+		}
+		lease := string(p)
+		if !l.view.take(lease) {
+			http.Error(w, "another viewer is in control", http.StatusConflict)
+			return
+		}
+		defer l.view.release(lease)
+		rc := http.NewResponseController(w)
+		_ = rc.EnableFullDuplex()
+		w.WriteHeader(http.StatusOK)
+		_ = rc.Flush()
+		use := func() { l.lastUse.Store(time.Now().UnixMilli()) }
+		done := make(chan struct{})
+		defer close(done)
+		go controlTouch(use, 30*time.Second, done) // (no idle stop while held)
+		for {
+			typ, p, err := sidecar.ReadRecordMax(r.Body, sidecar.InputRecordMax)
+			if err != nil {
+				return
+			}
+			if typ == sidecar.RecInput && l.view.input(p) {
+				use()
+			}
+		}
 	})
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
 		by := r.URL.Query().Get("by")

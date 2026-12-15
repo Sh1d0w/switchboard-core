@@ -53,24 +53,41 @@ type BrowserMeta struct {
 	// control names it; an event for another N is dropped)
 	N      int64  `json:"n"`
 	Viewer string `json:"viewer,omitempty"` // added by the plane, in a stream's first M
+	// Dialog: a JavaScript dialog open on the page shown (take control answers it)
+	Dialog *BrowserDialog `json:"dialog,omitempty"`
 }
+
+// BrowserDialog is a JavaScript dialog open on the page shown.
+type BrowserDialog struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// dialogTypes are a dialog's types (another: none said).
+var dialogTypes = map[string]bool{"alert": true, "confirm": true, "prompt": true, "beforeunload": true}
 
 // BrowserAction is one line of a browser's action log (an A record).
 type BrowserAction struct {
 	T    int64  `json:"t"` // ms since the epoch
 	Kind string `json:"kind"`
-	By   string `json:"by,omitempty"` // "user": a viewer in control; absent: the agent
+	// By: "user" a viewer in control (the plane writes "you" in that viewer's own stream);
+	// absent: the agent
+	By   string `json:"by,omitempty"`
 	Text string `json:"text,omitempty"`
 	X    *int   `json:"x,omitempty"` // a click's, in the frame's pixels
 	Y    *int   `json:"y,omitempty"`
 	URL  string `json:"url,omitempty"`
+	// Lease: the control lease a user's line was done in (the launcher's; the plane reads it
+	// and never passes it on)
+	Lease string `json:"lease,omitempty"`
 }
 
-// BrowserControl is a C record (take control: reserved).
+// BrowserControl is a C record: who is in control (the plane writes it, per viewer).
 type BrowserControl struct {
-	Held  bool `json:"held"`
-	You   bool `json:"you"`
-	IdleS int  `json:"idle_s"`
+	Held   bool   `json:"held"`
+	You    bool   `json:"you"`
+	IdleS  int    `json:"idle_s"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // The A records' kinds the launcher writes (client-contract.md): navigate, click, type, key,
@@ -224,20 +241,31 @@ func SanitizeBrowserMeta(p []byte, viewer string) ([]byte, bool) {
 		m.Chrome = ""
 	}
 	m.Viewer = PlainText(viewer, 64)
+	if m.Dialog != nil {
+		if !dialogTypes[m.Dialog.Type] {
+			m.Dialog = nil
+		} else {
+			m.Dialog = &BrowserDialog{Type: m.Dialog.Type, Text: PlainText(m.Dialog.Text, BrowserTextMax)}
+		}
+	}
 	b, _ := json.Marshal(m)
 	return b, true
 }
 
 // SanitizeBrowserAction re-encodes an A record's payload. ok false: not one (or a kind that
-// isn't a short lower-case word).
-func SanitizeBrowserAction(p []byte) ([]byte, bool) {
+// isn't a short lower-case word). mine (nil: none) says whether a user's line was done in a
+// lease of this viewer's: its by is "you" then.
+func SanitizeBrowserAction(p []byte, mine func(lease string) bool) ([]byte, bool) {
 	var a BrowserAction
 	if len(p) > browserLineMax || !decodeStrict(p, &a) || !browserKindRe.MatchString(a.Kind) {
 		return nil, false
 	}
 	if a.By != "user" {
 		a.By = ""
+	} else if mine != nil && a.Lease != "" && mine(a.Lease) {
+		a.By = "you"
 	}
+	a.Lease = ""
 	a.Text, a.URL = PlainText(a.Text, BrowserTextMax), ViewerURL(a.URL)
 	a.X, a.Y = clampCoord(a.X), clampCoord(a.Y)
 	if a.X == nil || a.Y == nil {
@@ -267,6 +295,8 @@ func SanitizeScreenEnd(p []byte) []byte {
 // BrowserFilter re-encodes one viewer's stream of a browser's records.
 type BrowserFilter struct {
 	viewer string
+	// Mine (nil: none) says whether a lease was this viewer's (its user lines read "you")
+	Mine   func(lease string) bool
 	sent   bool // the first M (with the viewer's id) went
 	tokens float64
 	last   time.Time
@@ -317,7 +347,7 @@ func (f *BrowserFilter) Filter(typ byte, p []byte) (out [][]byte, cut bool) {
 		flushMore()
 		return append(out, Record(RecFrame, p)), false
 	case RecAction:
-		b, ok := SanitizeBrowserAction(p)
+		b, ok := SanitizeBrowserAction(p, f.Mine)
 		if !ok {
 			return nil, false
 		}
@@ -332,14 +362,8 @@ func (f *BrowserFilter) Filter(typ byte, p []byte) (out [][]byte, cut bool) {
 		}
 		f.tokens--
 		return append(out, Record(RecAction, b)), false
-	case RecControl:
-		var c BrowserControl
-		if len(p) > browserLineMax || !decodeStrict(p, &c) {
-			return nil, false
-		}
-		c.IdleS = min(max(c.IdleS, 0), 3600)
-		b, _ := json.Marshal(c)
-		return [][]byte{Record(RecControl, b)}, false
+	case RecControl: // (the plane's own: who is in control is known there, not on a machine)
+		return nil, false
 	case RecKeep:
 		flushMore()
 		return append(out, Record(RecKeep, nil)), false

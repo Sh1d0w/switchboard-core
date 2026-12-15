@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
@@ -77,6 +78,14 @@ type agentConn struct {
 	queued   atomic.Int64  // the bytes in q
 	offSaid  atomic.Bool   // the connection's frames can't be read: said once
 	done     chan struct{} // closed when everything queued is read (after close)
+
+	// The gate (take control, control.go): the client's sessions as Chrome's events name
+	// them, kept as the bytes pass (the queue's record is behind them), and the way to answer
+	// the agent (out: its side of the launcher's relay; nil: the manager's, which doesn't).
+	gmu       sync.Mutex
+	gsessions map[string]string
+	gpending  map[pendingKey]string // its Target.attachToTarget calls → their pages
+	out       *wsOut
 }
 
 type pendingKey struct {
@@ -87,7 +96,8 @@ type pendingKey struct {
 type pendingCall struct{ method, target string }
 
 func (v *browserView) newAgentConn() *agentConn {
-	c := &agentConn{v: v, sessions: map[string]string{}, pending: map[pendingKey]pendingCall{}, q: make(chan agentMsg, agentQueue), done: make(chan struct{})}
+	c := &agentConn{v: v, sessions: map[string]string{}, pending: map[pendingKey]pendingCall{}, q: make(chan agentMsg, agentQueue), done: make(chan struct{}),
+		gsessions: map[string]string{}, gpending: map[pendingKey]string{}}
 	go c.work()
 	return c
 }
@@ -99,6 +109,9 @@ func (c *agentConn) taps(use func()) (fromAgent, fromChrome *wsTap) {
 	fromAgent = &wsTap{client: true, max: agentMsgMax, up: up,
 		onHead: func(h []byte) { use(); c.head(h) }, onData: use,
 		onMsg: func(op byte, p []byte) {
+			if op == opText && bytes.Contains(p, []byte(`attachToTarget`)) {
+				c.gateAttach(p)
+			}
 			switch {
 			case op != opText: // (CBOR, which Chrome's port may take: not read)
 				c.queue(agentMsg{fromAgent: true, unread: true})
@@ -116,6 +129,9 @@ func (c *agentConn) taps(use func()) (fromAgent, fromChrome *wsTap) {
 		}}
 	fromChrome = &wsTap{max: chromeMsgMax, up: up,
 		onMsg: func(op byte, p []byte) {
+			if op == opText && marked(p, gateMarks) {
+				c.gateSee(p)
+			}
 			if op == opText && marked(p, chromeMarks) {
 				c.queue(agentMsg{p: p})
 			}
@@ -467,4 +483,175 @@ func (c *agentConn) attached(session, target string) {
 		clear(c.sessions)
 	}
 	c.sessions[session] = target
+}
+
+// ---------- the gate: the agent's input refused while the user is in control ----------
+
+// gateMarks: Chrome's messages the gate reads (a session attached or gone).
+var gateMarks = [][]byte{[]byte(`"Target.attachedToTarget"`), []byte(`"Target.detachedFromTarget"`), []byte(`"result":{"sessionId"`)}
+
+// gateAttach notes the agent's Target.attachToTarget call (the answer names its session).
+func (c *agentConn) gateAttach(p []byte) {
+	var m struct {
+		ID        int64  `json:"id"`
+		Method    string `json:"method"`
+		SessionID string `json:"sessionId"`
+		Params    struct {
+			TargetID string `json:"targetId"`
+		} `json:"params"`
+	}
+	if exact(p, &m) != nil || m.Method != "Target.attachToTarget" || m.Params.TargetID == "" || len(m.Params.TargetID) > targetIDMax || len(m.SessionID) > sessionIDMax {
+		return
+	}
+	c.gmu.Lock()
+	defer c.gmu.Unlock()
+	if len(c.gpending) >= pendingMax {
+		clear(c.gpending)
+	}
+	c.gpending[pendingKey{m.SessionID, m.ID}] = m.Params.TargetID
+}
+
+// refuseMarks: an agent's message is looked at by the gate only when it may be one it refuses.
+var refuseMarks = [][]byte{[]byte(`"Input.`), []byte(`"Page.navigate`), []byte(`"Page.reload"`), []byte(`"Page.close"`),
+	[]byte(`"Target.closeTarget"`), []byte(`"Target.activateTarget"`), []byte(`"Target.sendMessageToTarget"`), []byte(`\u`)}
+
+// gateSee keeps the gate's record of the client's sessions (on Chrome's side's goroutine, as
+// the bytes pass).
+func (c *agentConn) gateSee(p []byte) {
+	var m struct {
+		ID        int64  `json:"id"`
+		SessionID string `json:"sessionId"`
+		Method    string `json:"method"`
+		Result    struct {
+			SessionID string `json:"sessionId"`
+		} `json:"result"`
+		Params struct {
+			SessionID  string `json:"sessionId"`
+			TargetInfo struct {
+				TargetID string `json:"targetId"`
+			} `json:"targetInfo"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(p, &m) != nil {
+		return
+	}
+	c.gmu.Lock()
+	defer c.gmu.Unlock()
+	if m.ID != 0 { // (an answer to the agent's attachToTarget)
+		k := pendingKey{m.SessionID, m.ID}
+		if t, ok := c.gpending[k]; ok {
+			delete(c.gpending, k)
+			if s := m.Result.SessionID; s != "" && len(s) <= sessionIDMax {
+				if len(c.gsessions) >= agentMapsMax {
+					clear(c.gsessions)
+				}
+				c.gsessions[s] = t
+			}
+		}
+		return
+	}
+	if m.Params.SessionID == "" || len(m.Params.SessionID) > sessionIDMax {
+		return
+	}
+	switch m.Method {
+	case "Target.attachedToTarget":
+		if t := m.Params.TargetInfo.TargetID; t != "" && len(t) <= targetIDMax {
+			if len(c.gsessions) >= agentMapsMax {
+				clear(c.gsessions)
+			}
+			c.gsessions[m.Params.SessionID] = t
+		}
+	case "Target.detachedFromTarget":
+		delete(c.gsessions, m.Params.SessionID)
+	}
+}
+
+// gateTarget is the page a command is for, and whether the gate knows it (a session it
+// hasn't seen attached: not known).
+func (c *agentConn) gateTarget(session string) (string, bool) {
+	if session == "" {
+		return c.page, true
+	}
+	c.gmu.Lock()
+	defer c.gmu.Unlock()
+	t, ok := c.gsessions[session]
+	return t, ok
+}
+
+// gate says whether one of the agent's messages is refused (true: it doesn't go to Chrome,
+// and the agent has its error): input, navigation or closing on a page under the user's
+// control. What the gate can't answer passes.
+func (c *agentConn) gate(p []byte) bool {
+	if c.out == nil || !marked(p, refuseMarks) {
+		return false
+	}
+	var m struct {
+		ID        json.RawMessage `json:"id"`
+		Method    string          `json:"method"`
+		SessionID string          `json:"sessionId"`
+		Params    json.RawMessage `json:"params"`
+	}
+	if exact(p, &m) != nil || !cdpID(m.ID) || len(m.SessionID) > sessionIDMax {
+		return false
+	}
+	method, session, target, known := m.Method, m.SessionID, "", false
+	for depth := 0; ; depth++ {
+		if method != "Target.sendMessageToTarget" {
+			break
+		}
+		var a struct {
+			Message   string `json:"message"`
+			SessionID string `json:"sessionId"`
+			TargetID  string `json:"targetId"`
+		}
+		var inner struct {
+			Method string `json:"method"`
+		}
+		if depth >= nestMax || len(m.Params) == 0 || exact(m.Params, &a) != nil || exact([]byte(a.Message), &inner) != nil {
+			return false
+		}
+		var ip struct {
+			Params json.RawMessage `json:"params"`
+		}
+		_ = exact([]byte(a.Message), &ip)
+		method, m.Params = inner.Method, ip.Params
+		if a.SessionID != "" {
+			session = a.SessionID
+			target, known = "", false
+		} else if a.TargetID != "" {
+			session, target, known = "", a.TargetID, true
+		}
+	}
+	if !refusedMethods[method] {
+		return false
+	}
+	switch {
+	case method == "Target.closeTarget" || method == "Target.activateTarget":
+		var a struct {
+			TargetID string `json:"targetId"`
+		}
+		if len(m.Params) == 0 || exact(m.Params, &a) != nil {
+			return false
+		}
+		target, known = a.TargetID, true
+	case !known:
+		target, known = c.gateTarget(session)
+	}
+	if !c.v.refuses(target, known) {
+		return false
+	}
+	return c.out.send(refusalFrame(m.ID, m.SessionID))
+}
+
+// cdpID: a command's id as Chrome takes it (an integer).
+func cdpID(id json.RawMessage) bool {
+	if len(id) == 0 || len(id) > 20 {
+		return false
+	}
+	for i, b := range id {
+		if !(b >= '0' && b <= '9' || b == '-' && i == 0) {
+			return false
+		}
+	}
+	return true
 }

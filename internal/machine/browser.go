@@ -313,3 +313,61 @@ func (a *Agent) browserScreen(thread, sid string) error {
 	}()
 	return nil
 }
+
+// browserControl runs the "control" command (take control, client-contract.md): a viewer took
+// control of a chat's browser. Once the launcher has it, the machine dials out for the input
+// stream (GET /machine/v1/t/{tid}/input/{cid}, the mirror of the screen's upload) and passes
+// it to the launcher until the control plane ends it, the browser stops or this agent does.
+// The stream's records are never logged: they can hold passwords.
+func (a *Agent) browserControl(payload json.RawMessage) error {
+	var p struct {
+		ThreadID string `json:"thread_id"`
+		CID      string `json:"cid"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return errors.New("bad control command")
+	}
+	if !validID(p.ThreadID) || len(p.CID) != 32 || !isHex(p.CID) {
+		return errors.New("bad control stream")
+	}
+	if a.webs == nil {
+		return errors.New("the browser isn't running on this machine")
+	}
+	if s, ok := a.webs.Get(p.ThreadID); !ok || s.State != chatweb.Running {
+		return chatweb.ErrNotRunning
+	}
+	go func() { // (the command answers at once; control lasts as long as the stream)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		resp, err := a.inputStream(ctx, p.ThreadID, p.CID)
+		if err != nil {
+			log.Printf("chat %s: browser control: the input stream: %v", p.ThreadID, err)
+			return
+		}
+		defer resp.Body.Close()
+		// (the plane's records as they come: the launcher reads each again; it lets go when
+		// the stream ends, and the stream ends when it lets go)
+		if err := a.webs.Control(ctx, p.ThreadID, resp.Body, func() {}); err != nil {
+			log.Printf("chat %s: browser control: %v", p.ThreadID, err)
+		}
+	}()
+	return nil
+}
+
+// inputStream opens the control plane's input stream for a chat's browser.
+func (a *Agent) inputStream(ctx context.Context, thread, cid string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.Server+"/machine/v1/t/"+thread+"/input/"+cid, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+a.Token)
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return resp, nil
+}

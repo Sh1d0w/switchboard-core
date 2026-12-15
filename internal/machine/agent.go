@@ -890,6 +890,8 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 			data, err = a.browser(ctx, c.Payload)
 		case "screen": // a viewer waits for a device's screen or a browser's page (devices.go)
 			err = a.screen(c.Payload)
+		case "control": // a viewer took control of a chat's browser (browser.go)
+			err = a.browserControl(c.Payload)
 		case "registry_logins": // the projects' registry logins for the image cache, in memory only (registry.go)
 			err = a.registryLogins(c.Payload)
 		default:

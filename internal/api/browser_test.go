@@ -73,9 +73,16 @@ func TestBrowserRoutes(t *testing.T) {
 		if c, _ := do("POST", base+route, "{}", false); c != 400 {
 			t.Errorf("%s without the header: %d", route, c)
 		}
-		if c, _ := do("POST", base+route, "{}", true); c != 501 {
-			t.Errorf("%s: %d", route, c)
-		}
+	}
+	// (no action; no control: input is refused as control gone)
+	if c, _ := do("POST", base+"control", "{}", true); c != 400 {
+		t.Errorf("control without an action: %d", c)
+	}
+	if c, _ := do("POST", base+"input", "{}", true); c != 409 {
+		t.Errorf("input without control: %d", c)
+	}
+	if c, _ := do("POST", base+"control", `{"action":"take","viewer":"x"}`, true); c != 404 {
+		t.Errorf("take, a browser that never started: %d", c)
 	}
 	if c, _ := do("POST", "/api/v1/threads/"+th.ID+"/resources/android/control", "{}", true); c != 404 && c != 405 {
 		t.Errorf("android control: %d", c)

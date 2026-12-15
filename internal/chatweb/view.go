@@ -73,6 +73,7 @@ type pageTarget struct {
 	seq         int64     // its creation's order
 	cssW, cssH  int       // its viewport, when the agent set one (0: the launch's)
 	navAt       time.Time // the agent's last navigation of it (navigated)
+	navLease    string    // that navigation was the user's, in control (its lease)
 	sid         string    // the launcher's session on it ("": none yet)
 	world       int64     // the launcher's isolated world there (0: none)
 }
@@ -100,9 +101,13 @@ type browserView struct {
 	frames     chan castFrame
 	wake       chan struct{}
 	// capMu: one capture at a time (a new viewer's waits for the last one's stop)
-	capMu   sync.Mutex
-	lookups chan struct{}
-	typing  *logLine // the last typing run's line (mu)
+	capMu      sync.Mutex
+	lookups    chan struct{}
+	typingLine *logLine // the last typing run's line (mu)
+	// ctl: take control (control.go); dialogs: the JavaScript dialogs open, by page (the
+	// launcher's own session sees those of the page it shows)
+	ctl     ctlState
+	dialogs map[string]*sidecar.BrowserDialog
 	// the page's own lines (pageLine)
 	pageTokens float64
 	pageLast   time.Time
@@ -128,7 +133,7 @@ type castFrame struct {
 
 func newBrowserView(chrome string, w, h int) *browserView {
 	v := &browserView{chrome: chrome, defW: w, defH: h, now: time.Now, targets: map[string]*pageTarget{},
-		saw: map[string]time.Time{}, frames: make(chan castFrame, 2), wake: make(chan struct{}, 1),
+		saw: map[string]time.Time{}, dialogs: map[string]*sidecar.BrowserDialog{}, frames: make(chan castFrame, 2), wake: make(chan struct{}, 1),
 		lookups: make(chan struct{}, lookupsMax), pageTokens: pageBurst}
 	v.hub = sidecar.NewHub(v.capture, v.metaRecord)
 	v.log = newActionLog(v.hub.Log)
@@ -163,7 +168,9 @@ func (v *browserView) run(ctx context.Context, addr string) {
 			v.mu.Lock()
 			v.sess, v.synced = nil, false
 			clear(v.targets) // (the next session's discovery says the ones still there)
+			clear(v.dialogs)
 			v.cast.sid = ""
+			v.ctl.keys, v.ctl.buttons, v.ctl.btnSid = map[string]string{}, 0, "" // (gone with Chrome's session)
 			v.mu.Unlock()
 			v.poke()
 		}
@@ -211,6 +218,7 @@ type targetInfo struct {
 	Type     string `json:"type"`
 	URL      string `json:"url"`
 	Title    string `json:"title"`
+	OpenerID string `json:"openerId"`
 }
 
 // event is one of Chrome's events on the launcher's session (on its reading goroutine).
@@ -293,8 +301,12 @@ func (v *browserView) event(ev cdpEvent) {
 			Message string `json:"message"`
 		}
 		if json.Unmarshal(ev.Params, &p) == nil {
-			v.dialog(v.targetOfSession(ev.SessionID), p.Type, p.Message)
+			target := v.targetOfSession(ev.SessionID)
+			v.dialog(target, p.Type, p.Message)
+			v.dialogOpen(target, &sidecar.BrowserDialog{Type: p.Type, Text: sidecar.PlainText(p.Message, sidecar.BrowserTextMax)})
 		}
+	case "Page.javascriptDialogClosed":
+		v.dialogOpen(v.targetOfSession(ev.SessionID), nil)
 	case "Page.downloadWillBegin", "Browser.downloadWillBegin":
 		var p struct {
 			GUID string `json:"guid"`
@@ -329,17 +341,21 @@ func (v *browserView) targetInfo(ti targetInfo, created bool) {
 		t = &pageTarget{id: ti.TargetID, seq: v.seq}
 		v.targets[ti.TargetID] = t
 		created = true
+		v.openedLocked(ti.TargetID, ti.OpenerID)
 	}
 	shown := shownURL(ti.URL)
 	t.addr, t.title = shown, shownTitle(ti.Title, ti.URL)
 	synced := v.synced
 	nav := shown != "" && shown != "about:blank" && shown != t.shownURL
-	byAgent := false
+	byAgent, lease := false, ""
 	if nav {
 		t.shownURL = shown
 		// (the agent's own navigation is always said: a page's flood doesn't count it away)
 		byAgent = !t.navAt.IsZero() && v.now().Sub(t.navAt) < navWait
-		t.navAt = time.Time{}
+		if byAgent {
+			lease = t.navLease
+		}
+		t.navAt, t.navLease = time.Time{}, ""
 	}
 	isCast := v.cast.target == ti.TargetID
 	v.mu.Unlock()
@@ -351,7 +367,11 @@ func (v *browserView) targetInfo(ti targetInfo, created bool) {
 		v.hub.MetaChanged() // (the count of tabs)
 		v.poke()
 	}
-	if a := (sidecar.BrowserAction{Kind: "navigate", Text: "went to " + shown, URL: shown}); nav && byAgent {
+	a := sidecar.BrowserAction{Kind: "navigate", Text: "went to " + shown, URL: shown}
+	if lease != "" {
+		a.By, a.Lease = "user", lease
+	}
+	if nav && byAgent {
 		v.log.add(&logLine{a: a, ready: true}, 1)
 	} else if nav {
 		v.pageLine(a)
@@ -371,6 +391,8 @@ func (v *browserView) targetGone(id string, crashed bool) {
 	title := t.title
 	if !crashed {
 		delete(v.targets, id)
+		delete(v.dialogs, id)
+		v.goneLocked(id)
 		if v.acted == id {
 			v.acted = ""
 		}
@@ -435,11 +457,14 @@ func (v *browserView) pageMoreSaid() {
 }
 
 // navigated: the agent sent a page somewhere (its next address is the agent's doing).
-func (v *browserView) navigated(target string) {
+func (v *browserView) navigated(target string) { v.navigatedBy(target, "") }
+
+// navigatedBy: the agent or the user in control (lease) sent a page somewhere.
+func (v *browserView) navigatedBy(target, lease string) {
 	v.actedOn(target)
 	v.mu.Lock()
 	if t := v.targets[target]; t != nil {
-		t.navAt = v.now()
+		t.navAt, t.navLease = v.now(), lease
 	}
 	v.mu.Unlock()
 }
@@ -514,9 +539,22 @@ func (v *browserView) framePoint(target string, x, y float64) (*int, *int) {
 }
 
 func (v *browserView) click(target string, x, y float64, verb string) {
+	v.clickBy(target, x, y, verb, "")
+}
+
+// by is a line's mark: the agent's (""), or the user's in control (its lease).
+func by(a sidecar.BrowserAction, lease string) sidecar.BrowserAction {
+	if lease != "" {
+		a.By, a.Lease = "user", lease
+	}
+	return a
+}
+
+// clickBy: a click at a page's CSS point, the agent's or the user's (lease).
+func (v *browserView) clickBy(target string, x, y float64, verb, lease string) {
 	v.actedOn(target)
 	fx, fy := v.framePoint(target, x, y)
-	l := v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "click", X: fx, Y: fy}, render: clickText(verb)}, 1)
+	l := v.log.add(&logLine{a: by(sidecar.BrowserAction{Kind: "click", X: fx, Y: fy}, lease), render: clickText(verb)}, 1)
 	if l == nil {
 		return
 	}
@@ -534,28 +572,48 @@ func (v *browserView) click(target string, x, y float64, verb string) {
 // grows (one look at a time), so a page that moves the focus from a password field to
 // another (or back) can't put a password's count under the other's name: any look that sees
 // a password field, or the page's input into one since the run began, keeps the count out.
-func (v *browserView) typed(target string, n int) {
+func (v *browserView) typed(target string, n int) { v.typing(target, n, "", false) }
+
+// typedBy: the user in control typed (or pasted) into a page: its line has no count.
+func (v *browserView) typedBy(target, lease string, paste bool) { v.typing(target, 1, lease, paste) }
+
+func (v *browserView) typing(target string, n int, lease string, paste bool) {
 	v.actedOn(target)
-	l := v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "type"}, key: "type/" + target, render: typeText}, n)
+	key := "type/" + target
+	if lease != "" {
+		key = "utype/" + lease + "/" + strconvBool(paste) + "/" + target
+	}
+	l := v.log.add(&logLine{a: by(sidecar.BrowserAction{Kind: "type"}, lease), key: key, render: typeText, user: lease != "", paste: paste}, n)
 	v.mu.Lock()
 	if l != nil {
-		v.typing = l
+		v.typingLine = l
 	} else {
-		l = v.typing
+		l = v.typingLine
 	}
 	v.mu.Unlock()
-	if l == nil || l.key != "type/"+target || !v.log.relook(l) {
+	if l == nil || l.key != key || !v.log.relook(l) {
 		return
 	}
 	v.look(l, target, "("+jsFocus+")()", nil)
 }
 
-func (v *browserView) key(target, name string) {
-	v.actedOn(target)
-	v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "key"}, key: "key/" + target + "/" + name, render: keyText(name), ready: true}, 1)
+func strconvBool(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
 }
 
-func (v *browserView) scroll(target string, dx, dy float64) {
+func (v *browserView) key(target, name string) { v.keyBy(target, name, "") }
+
+func (v *browserView) keyBy(target, name, lease string) {
+	v.actedOn(target)
+	v.log.add(&logLine{a: by(sidecar.BrowserAction{Kind: "key"}, lease), key: "key/" + lease + "/" + target + "/" + name, render: keyText(name), ready: true}, 1)
+}
+
+func (v *browserView) scroll(target string, dx, dy float64) { v.scrollBy(target, dx, dy, "") }
+
+func (v *browserView) scrollBy(target string, dx, dy float64, lease string) {
 	v.actedOn(target)
 	dir := "down"
 	switch {
@@ -566,7 +624,7 @@ func (v *browserView) scroll(target string, dx, dy float64) {
 	case dy < 0:
 		dir = "up"
 	}
-	v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "scroll", Text: "scrolled " + dir}, key: "scroll/" + target + "/" + dir, ready: true}, 1)
+	v.log.add(&logLine{a: by(sidecar.BrowserAction{Kind: "scroll", Text: "scrolled " + dir}, lease), key: "scroll/" + lease + "/" + target + "/" + dir, ready: true}, 1)
 }
 
 func (v *browserView) script(target string) {
@@ -792,10 +850,23 @@ func (v *browserView) world(ctx context.Context, target string) (string, int64, 
 
 // ---------- the picture ----------
 
-// castTarget is the page to show: the one the agent last acted on, else the newest.
+// castTarget is the page to show: while the user is in control, the last page of control's
+// chain still there (control.go); else the one the agent last acted on, else the newest.
 func (v *browserView) castTarget() string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.ctl.held {
+		for i := len(v.ctl.chain) - 1; i >= 0; i-- {
+			if _, ok := v.targets[v.ctl.chain[i]]; ok {
+				return v.ctl.chain[i]
+			}
+		}
+	}
+	return v.castTargetLocked()
+}
+
+// castTargetLocked is castTarget without control's chain (mu held).
+func (v *browserView) castTargetLocked() string {
 	if _, ok := v.targets[v.acted]; ok {
 		return v.acted
 	}
@@ -862,6 +933,7 @@ func (v *browserView) metaRecord(viewers int) []byte {
 	if t := v.targets[v.cast.target]; t != nil {
 		m.URL, m.Title = t.addr, t.title
 	}
+	m.Dialog = v.dialogs[v.cast.target]
 	b, _ := json.Marshal(m)
 	return b
 }
@@ -939,11 +1011,13 @@ func (r *castRun) follow() {
 	v.mu.Lock()
 	cur, sid := v.cast.target, v.cast.sid
 	_, curThere := v.targets[cur]
+	held := v.ctl.held
 	v.mu.Unlock()
 	if want == cur && (sid != "" || want == "") {
 		return
 	}
-	if want != cur && curThere && sid != "" && now.Sub(r.switched) < castSwitch {
+	// (the user's own switches, to a pop-up and back, aren't held back)
+	if want != cur && curThere && sid != "" && now.Sub(r.switched) < castSwitch && !held {
 		return
 	}
 	if want == cur && now.Sub(r.switched) < castSwitch { // (its session couldn't be had: not tried at every tick)
@@ -952,6 +1026,9 @@ func (r *castRun) follow() {
 	r.stop()
 	r.switched = now
 	v.mu.Lock()
+	if v.ctl.held && want != cur { // (keys and buttons held on the page left are let go there)
+		v.letGoLocked()
+	}
 	v.cast = castState{target: want, n: v.cast.n + 1}
 	t := v.targets[want]
 	if t != nil {

@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -58,6 +60,19 @@ type wsTap struct {
 	// panicked: the reading stopped on a panic (never expected: the tests look)
 	panicked bool
 
+	// Take control (control.go): on the agent's side of the launcher's relay the tap writes
+	// the bytes on itself (emit, gatedCopy), and while holdIf says so it holds a message
+	// sent in one text frame until it has all of it; gate then says whether it goes on
+	// (false) or is dropped (true: its answer is the gate's to give). Anything else (a
+	// message in several frames, one too large to read, a connection the tap can't follow)
+	// passes as it comes.
+	emit    func(p []byte) error
+	holdIf  func() bool
+	gate    func(p []byte) bool
+	holding bool
+	held    []byte
+	werr    error // emit's error, or the reading's panic: the copy ends
+
 	state     int
 	head      []byte
 	bodyLeft  int64
@@ -88,22 +103,49 @@ func (t *wsTap) feed(p []byte) {
 	defer func() { // (it reads what anyone sends: whatever happens, the relay goes on)
 		if recover() != nil {
 			t.state, t.panicked, t.msg, t.head = tapOff, true, nil, nil
+			if t.emit != nil { // (where the bytes stood isn't known: the connection ends)
+				t.werr = errTapPanic
+			}
 		}
 	}()
 	for len(p) > 0 && t.state != tapOff {
 		switch t.state {
 		case tapHead:
-			p = t.feedHead(p)
+			rest := t.feedHead(p)
+			t.out(p[:len(p)-len(rest)])
+			p = rest
 		case tapWaitUp:
 			if t.up != nil && t.up.Load() == upNo { // (Chrome refused the WebSocket: these aren't frames)
 				t.state = tapOff
-				return
+				continue
 			}
 			t.state = tapFrames
 		case tapFrames:
 			p = t.feedFrames(p)
 		}
 	}
+	if t.state == tapOff { // (what isn't read passes as it comes)
+		if t.holding {
+			t.out(t.held)
+			t.holding, t.held = false, nil
+		}
+		t.out(p)
+	}
+}
+
+var errTapPanic = errors.New("the relay's reading failed")
+
+// out writes bytes on (emit's tap only).
+func (t *wsTap) out(p []byte) {
+	if t.emit != nil && t.werr == nil && len(p) > 0 {
+		t.werr = t.emit(p)
+	}
+}
+
+// boundary: the bytes passed so far end between two messages' frames (a frame of the tap's
+// own may go now).
+func (t *wsTap) boundary() bool {
+	return t.state == tapFrames && !t.inPayload && len(t.hdr) == 0 && !t.inMsg
 }
 
 func (t *wsTap) feedHead(p []byte) []byte {
@@ -200,11 +242,20 @@ func (t *wsTap) feedFrames(p []byte) []byte {
 			p = p[take:]
 		}
 		ok := t.startFrame()
-		t.hdr = t.hdr[:0]
 		if !ok {
+			t.out(t.hdr)
+			t.hdr = t.hdr[:0]
 			t.state = tapOff
-			return nil
+			return p
 		}
+		if t.emit != nil {
+			if t.op == opText && t.fin && !t.skip && t.left <= uint64(t.max) && t.holdIf != nil && t.holdIf() {
+				t.holding, t.held = true, append(make([]byte, 0, len(t.hdr)+int(t.left)), t.hdr...)
+			} else {
+				t.out(t.hdr)
+			}
+		}
+		t.hdr = t.hdr[:0]
 		t.inPayload = true
 		if t.left == 0 {
 			t.inPayload = false
@@ -215,6 +266,11 @@ func (t *wsTap) feedFrames(p []byte) []byte {
 	n := uint64(len(p))
 	if n > t.left {
 		n = t.left
+	}
+	if t.holding {
+		t.held = append(t.held, p[:n]...)
+	} else {
+		t.out(p[:n])
 	}
 	if t.data() && !t.skip {
 		at := len(t.msg)
@@ -299,7 +355,15 @@ func (t *wsTap) endFrame() {
 		return
 	}
 	t.inMsg = false
-	if !t.skip && t.onMsg != nil {
+	dropped := false
+	if t.holding {
+		dropped = t.gate != nil && !t.skip && t.gate(t.msg)
+		if !dropped {
+			t.out(t.held)
+		}
+		t.holding, t.held = false, nil
+	}
+	if !t.skip && !dropped && t.onMsg != nil { // (a command refused isn't the agent's doing)
 		m := t.msg
 		t.msg = nil
 		t.onMsg(t.msgOp, m)
@@ -322,6 +386,116 @@ func tapCopy(dst io.Writer, src io.Reader, tap *wsTap) {
 			return
 		}
 	}
+}
+
+// gatedCopy copies src to dst through tap, which writes the bytes on itself (emit): a
+// message it holds goes when the gate lets it.
+func gatedCopy(dst io.Writer, src io.Reader, tap *wsTap) {
+	tap.emit = func(p []byte) error {
+		_, err := dst.Write(p)
+		return err
+	}
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			tap.feed(buf[:n])
+			if tap.werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// wsOut is the agent's side of the launcher's relay, Chrome's bytes copied to it: the
+// launcher's own frames (a refused command's answer) go between Chrome's messages, never
+// inside one.
+type wsOut struct {
+	mu    sync.Mutex
+	w     io.Writer
+	tap   *wsTap // Chrome's side's
+	queue [][]byte
+	err   error
+}
+
+// wsOutQueue bounds the frames waiting for a gap between Chrome's.
+const wsOutQueue = 64
+
+// copy copies Chrome's side to the agent's, every byte read by the tap first.
+func (o *wsOut) copy(src io.Reader) {
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			o.mu.Lock()
+			o.tap.feed(buf[:n])
+			_, werr := o.w.Write(buf[:n])
+			if werr == nil && o.tap.boundary() {
+				werr = o.flushLocked()
+			}
+			if o.err == nil {
+				o.err = werr
+			}
+			o.mu.Unlock()
+			if werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (o *wsOut) flushLocked() error {
+	for len(o.queue) > 0 {
+		f := o.queue[0]
+		o.queue = o.queue[1:]
+		if _, err := o.w.Write(f); err != nil {
+			return err
+		}
+	}
+	o.queue = nil
+	return nil
+}
+
+// send writes one text message of the launcher's to the agent (an unmasked frame: Chrome's
+// side), now if Chrome's bytes are between two messages, else at the next gap. false: it
+// can't (the connection's frames can't be followed, or too many wait).
+func (o *wsOut) send(msg []byte) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.err != nil || o.tap.state != tapFrames || len(o.queue) >= wsOutQueue {
+		return false
+	}
+	f := unmaskedFrame(opText, msg)
+	if o.tap.boundary() {
+		if _, err := o.w.Write(f); err != nil {
+			o.err = err
+			return false
+		}
+		return true
+	}
+	o.queue = append(o.queue, f)
+	return true
+}
+
+// unmaskedFrame is one frame as a server sends it (a server's frames aren't masked).
+func unmaskedFrame(op byte, p []byte) []byte {
+	h := []byte{0x80 | op}
+	switch n := len(p); {
+	case n < 126:
+		h = append(h, byte(n))
+	case n <= 0xFFFF:
+		h = append(h, 126, byte(n>>8), byte(n))
+	default:
+		h = append(h, 127)
+		h = binary.BigEndian.AppendUint64(h, uint64(n))
+	}
+	return append(h, p...)
 }
 
 // every limits a function to once per interval (use, which is told of every message).

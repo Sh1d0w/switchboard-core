@@ -12,8 +12,8 @@ import (
 )
 
 // The browser's live view (client-contract.md, "The browser's live view"): the device's record
-// stream, with the page's frames, M's page fields and the action log's A records (C, take
-// control's, reserved). What the launcher writes is the page's words: the plane never passes
+// stream, with the page's frames, M's page fields and the action log's A records, and the C
+// records this server writes itself (who is in control: browsercontrol.go). What the launcher writes is the page's words: the plane never passes
 // a browser's M, A, C or E on as bytes. Each viewer's stream goes through its own
 // sidecar.BrowserFilter (plan §2.3): it parses each record, keeps the known fields, clips
 // every string to plain text, holds addresses to the launcher's rules, writes the record
@@ -25,10 +25,28 @@ var ErrBrowserNotRunning error = resErr{"the browser isn't running", store.ErrCo
 
 // watchBrowser streams a chat's browser's page to w: from this server's manager or from its
 // machine's upload, through the sanitizer either way.
-func (e *Engine) watchBrowser(ctx context.Context, r Resource, w ScreenFlusher, started func()) error {
+func (e *Engine) watchBrowser(ctx context.Context, r Resource, wf ScreenFlusher, begin func()) error {
 	vid := make([]byte, 8)
 	_, _ = rand.Read(vid)
 	san := sidecar.NewBrowserFilter(hex.EncodeToString(vid))
+	// (take control: this stream is a viewer that may take it; its C records are written
+	// beside the records passed on, browsercontrol.go)
+	view := e.browserView(r.ThreadID, hex.EncodeToString(vid))
+	defer e.browserUnview(r.ThreadID, view)
+	san.Mine = e.mineFn(view)
+	w := &lockedFlusher{w: wf}
+	cctx, cancelC := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait() // (no write after the answer's handler returns)
+	defer cancelC()
+	started := func() {
+		begin()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.ctlRecords(cctx, r.ThreadID, view, w)
+		}()
+	}
 	if r.MachineID == store.LocalMachine {
 		if e.webs == nil {
 			return ErrScreenUnavailable
@@ -75,7 +93,7 @@ func (e *Engine) watchBrowser(ctx context.Context, r Resource, w ScreenFlusher, 
 // copyBrowser passes src's records on to w through one viewer's filter
 // (sidecar.BrowserFilter), until the end record, the source's end or ctx's. A record that
 // isn't one of a browser's, or that can't be read, ends the stream with an end record.
-func copyBrowser(ctx context.Context, f *sidecar.BrowserFilter, src io.Reader, w ScreenFlusher) error {
+func copyBrowser(ctx context.Context, f *sidecar.BrowserFilter, src io.Reader, w *lockedFlusher) error {
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -90,10 +108,7 @@ func copyBrowser(ctx context.Context, f *sidecar.BrowserFilter, src io.Reader, w
 			out, cut = f.Filter(typ, p)
 		}
 		if cut {
-			if werr := sidecar.WriteRecord(w, sidecar.RecEnd, sidecar.StreamCutEnd); werr != nil {
-				return werr
-			}
-			return w.Flush()
+			return w.record(sidecar.RecEnd, sidecar.StreamCutEnd)
 		}
 		for _, rec := range out {
 			if _, err := w.Write(rec); err != nil {

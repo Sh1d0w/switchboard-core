@@ -248,7 +248,7 @@ func (e *Engine) viewersChangedKind(thread, kind string) {
 		return
 	}
 	d := *r.Browser
-	d.Viewers = n
+	d.Viewers, d.Control = n, e.browserControlOf(thread)
 	r.Browser = &d
 	e.resourceChanged(mid, r)
 }

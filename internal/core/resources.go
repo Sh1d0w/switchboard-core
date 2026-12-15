@@ -1356,7 +1356,7 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 		}
 		if r.Kind == KindBrowser {
 			r.Detail, r.Device = nil, nil
-			tidyBrowserDetail(&r, e.viewersOf(r.ThreadID, KindBrowser))
+			tidyBrowserDetail(&r, e.viewersOf(r.ThreadID, KindBrowser), e.browserControlOf(r.ThreadID))
 			e.browserStops(&r)
 		} else if r.Kind == KindAndroid {
 			r.Detail = nil

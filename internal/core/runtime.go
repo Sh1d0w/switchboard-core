@@ -1641,6 +1641,9 @@ func (e *Engine) reconcileOne(ctx context.Context, id string, rt *threadRT, runn
 	if busy || working || pending > 0 { // (working: a render that outlives its turn, ctl POST /working)
 		return
 	}
+	if e.browserHeld(id) { // (a user in control of its browser: its container isn't idled under it)
+		return
+	}
 	if (t.Status == "done" && idleFor > 2*time.Minute) || idleFor > idleStop {
 		if len(e.hostedConsults(id)) > 0 { // (consult agents work in it: consult.go)
 			return

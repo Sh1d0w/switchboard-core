@@ -487,6 +487,10 @@ func TestWatchBrowserLocal(t *testing.T) {
 	}()
 	<-started
 	typ, p, err := sidecar.ReadRecord(pr)
+	if err != nil || typ != sidecar.RecControl || string(p) != `{"held":false,"you":false,"idle_s":0}` { // (who is in control, first)
+		t.Fatalf("%c %s %v", typ, p, err)
+	}
+	typ, p, err = sidecar.ReadRecord(pr)
 	if err != nil || typ != sidecar.RecMeta || !strings.Contains(string(p), `"viewer":"`) {
 		t.Fatalf("%c %s %v", typ, p, err)
 	}
@@ -545,7 +549,7 @@ func TestBrowserScreenFilter(t *testing.T) {
 	sidecar.SetFilterClockForTests(f, func() time.Time { return now })
 	var dst bytes.Buffer
 	in := io.MultiReader(&src, readerFunc(func([]byte) (int, error) { now = now.Add(2 * time.Second); return 0, io.EOF }), &later)
-	if err := copyBrowser(context.Background(), f, in, &nopFlusher{&dst}); err != nil {
+	if err := copyBrowser(context.Background(), f, in, &lockedFlusher{w: &nopFlusher{&dst}}); err != nil {
 		t.Fatal(err)
 	}
 	typ, p, _ := sidecar.ReadRecord(&dst)
@@ -708,7 +712,7 @@ func TestBrowserMachineReport(t *testing.T) {
 		t.Fatalf("%+v %v", got.Browser, err)
 	}
 	c := e.capabilityOf(m.ID)
-	if c.Browser == nil || c.Browser.Tier != TierBrowser || c.Browser.Control || c.Browser.Limit != 0 || len(c.Browser.Reason) > 410 {
+	if c.Browser == nil || c.Browser.Tier != TierBrowser || !c.Browser.Control || c.Browser.Limit != 0 || len(c.Browser.Reason) > 410 {
 		t.Fatalf("capability: %+v", c.Browser)
 	}
 	// a machine speaks for its own chats only: another machine's report of this chat's browser

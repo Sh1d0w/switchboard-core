@@ -1,11 +1,14 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // resourceRoutes: chat resources (core/resources.go; docs/site/reference/client-contract.md,
@@ -112,17 +115,60 @@ func (a *API) resourceRoutes(h func(pattern string, fn func(w http.ResponseWrite
 	h("POST /api/v1/threads/{id}/resources/browser/start", func(w http.ResponseWriter, r *http.Request) error {
 		return ok(w, a.e.StartBrowser(r.Context(), r.PathValue("id")))
 	})
-	// Reserved for take control (browser-sidecar plan §13): 501 until capability.browser.control
-	for _, route := range []string{"control", "input"} {
-		h("POST /api/v1/threads/{id}/resources/browser/"+route, func(w http.ResponseWriter, r *http.Request) error {
-			if r.Header.Get("Switchboard-Client-Api") == "" {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "taking control is for Switchboard's apps (Switchboard-Client-Api header)"})
-				return nil
-			}
-			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "taking control of the browser isn't offered yet"})
+	// Take control of a chat's browser (core/browsercontrol.go; client-contract.md "Take
+	// control"). The client header is required: a web page can't send it without a preflight
+	// the server never grants, so no page can drive the browser. Nothing of a body is ever said
+	// back or logged: the input can hold passwords.
+	h("POST /api/v1/threads/{id}/resources/browser/control", func(w http.ResponseWriter, r *http.Request) error {
+		if !clientHeader(w, r) {
 			return nil
-		})
-	}
+		}
+		var req struct {
+			Action  string `json:"action"`
+			Viewer  string `json:"viewer"`
+			Control string `json:"control"`
+		}
+		if !decodeInput(w, r, &req) {
+			return nil
+		}
+		thread := r.PathValue("id")
+		switch req.Action {
+		case "take":
+			tok, idle, err := a.e.TakeBrowserControl(r.Context(), thread, req.Viewer, req.Control)
+			if err != nil {
+				return controlErr(w, err)
+			}
+			writeJSON(w, 200, map[string]any{"control": tok, "idle_s": idle})
+		case "release":
+			if _, err := a.e.ThreadResources(thread, false); err != nil {
+				return err
+			}
+			a.e.ReleaseBrowserControl(thread, req.Control)
+			writeJSON(w, 200, map[string]any{"control": "", "idle_s": 0})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action is take or release"})
+		}
+		return nil
+	})
+	h("POST /api/v1/threads/{id}/resources/browser/input", func(w http.ResponseWriter, r *http.Request) error {
+		if !clientHeader(w, r) {
+			return nil
+		}
+		var req struct {
+			Control string          `json:"control"`
+			Seq     int64           `json:"seq"`
+			M       int64           `json:"m"`
+			Events  json.RawMessage `json:"events"`
+		}
+		if !decodeInput(w, r, &req) {
+			return nil
+		}
+		if err := a.e.BrowserInput(r.PathValue("id"), req.Control, req.Seq, req.M, req.Events); err != nil {
+			return controlErr(w, err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	})
 	h("PUT /api/v1/machines/{id}/resources/browser-limit", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
 			Limit int `json:"limit"`
@@ -282,3 +328,46 @@ func (f screenFlusher) Write(p []byte) (int, error) {
 	return f.w.Write(p)
 }
 func (f screenFlusher) Flush() error { return f.rc.Flush() }
+
+// clientHeader answers 400 to a request without the client header (false): take control is
+// for Switchboard's apps.
+func clientHeader(w http.ResponseWriter, r *http.Request) bool {
+	if r.Header.Get("Switchboard-Client-Api") == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "taking control is for Switchboard's apps (Switchboard-Client-Api header)"})
+		return false
+	}
+	return true
+}
+
+// decodeInput reads take control's body (at most sidecar.InputMsgMax), answering a fixed
+// 400 when it can't (false): a decoder's error would quote the input.
+func decodeInput(w http.ResponseWriter, r *http.Request, v any) bool {
+	b, err := io.ReadAll(io.LimitReader(r.Body, sidecar.InputMsgMax+1))
+	if err != nil || len(b) > sidecar.InputMsgMax {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "an input message is 16 KB and 64 events at most"})
+		return false
+	}
+	if json.Unmarshal(b, v) != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": sidecar.ErrInput.Error()})
+		return false
+	}
+	return true
+}
+
+// controlErr answers take control's refusals with their codes.
+func controlErr(w http.ResponseWriter, err error) error {
+	code := 0
+	switch {
+	case errors.Is(err, core.ErrInputTooFast), errors.Is(err, core.ErrInputTooMuchText):
+		code = http.StatusTooManyRequests
+	case errors.Is(err, core.ErrControlNoMachine):
+		code = http.StatusServiceUnavailable
+	case errors.Is(err, sidecar.ErrInput), errors.Is(err, core.ErrControlNoViewer), errors.Is(err, core.ErrControlUnoffered):
+		code = http.StatusBadRequest
+	}
+	if code == 0 {
+		return err // (404, 409 by their kind)
+	}
+	writeJSON(w, code, map[string]string{"error": err.Error()})
+	return nil
+}

@@ -230,8 +230,9 @@ func TestBrowserFilter(t *testing.T) {
 	if _, cut := f2.Filter('Z', nil); !cut {
 		t.Error("an unknown record didn't cut the stream")
 	}
-	if out, _ := f2.Filter('C', []byte(`{"held":true,"you":false,"idle_s":99999,"who":"x"}`)); string(out[0][5:]) != `{"held":true,"you":false,"idle_s":3600}` {
-		t.Errorf("C: %q", out)
+	// (who is in control is the plane's to say: a machine's C record goes no further)
+	if out, cut := f2.Filter('C', []byte(`{"held":true,"you":true,"idle_s":300}`)); len(out) != 0 || cut {
+		t.Errorf("a machine's C: %q", out)
 	}
 }
 

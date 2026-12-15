@@ -45,6 +45,8 @@ type logLine struct {
 	// render makes the line's text from its count and label (nil: a.Text as it is)
 	render func(l *logLine) string
 	label  *fieldLabel
+	// user: a line of the user's in control (typing: no count); paste: what it typed was a paste
+	user, paste bool
 	// a typing run's looks at its field (one at a time, again while the run grows: a page may
 	// move the focus): looking, those under way (the line waits for them, labelWait each);
 	// again, one asked for while one was under way; pw, a look saw a password field, or input
@@ -303,17 +305,27 @@ func clickText(verb string) func(*logLine) string {
 // typeText: "typed 12 characters into #email"; a field that is or was a password one in the
 // run (any look said so): no count; a field the launcher couldn't look at or name: no count
 // either (it may be a password's).
+//
+// The user's own typing in control never has a count: "typed into #email", "pasted into
+// 'Email'".
 func typeText(l *logLine) string {
 	f := l.label
+	verb := "typed"
+	if l.paste {
+		verb = "pasted"
+	}
 	switch {
 	case l.pw || f != nil && f.Password:
-		return "typed into a password field"
+		return verb + " into a password field"
 	case l.blind || f == nil || f.Frame || f.None:
-		return "typed into a field"
+		return verb + " into a field"
 	}
 	n := f.fieldNamed()
 	if n == "" {
 		n = "a field"
+	}
+	if l.user {
+		return verb + " into " + n
 	}
 	return "typed " + plural(l.count, "1 character", "characters") + " into " + n
 }
