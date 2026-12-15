@@ -2,12 +2,14 @@ package sidecar
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -16,13 +18,31 @@ import (
 // namespace, the program's only way out. Each CONNECT and absolute-URI request goes on to the
 // chat's egress proxy (Egress), which decides as it does for the chat itself, once Target
 // has said where it goes: the kind's rule (a device's fake addresses back to names; a
-// browser's host names) refuses the rest.
+// browser's host names) refuses the rest. A browser's proxy has a second way, Local: the
+// chat's own loopback.
 type Proxy struct {
 	// Target is where a request for hostport goes (an error: refused, 403).
 	Target func(hostport string) (host, port string, err error)
 	// Egress connects to the chat's egress proxy (nil, or failing: refused, 502).
 	Egress func(ctx context.Context) (net.Conn, error)
-	sem    chan struct{}
+	// Local, when set, takes the hosts it claims (as Target named them) to the program's own
+	// side instead of the egress, each request checked first (nil: everything goes out).
+	Local Local
+	sem   chan struct{}
+}
+
+// Local is a proxy's way to the chat's own side (a browser's: the chat container's loopback).
+// It is chosen by the name a request carries, never by what the name resolves to.
+type Local interface {
+	// Claims: host (Target's answer) goes this way.
+	Claims(host string) bool
+	// Dial connects to port there.
+	Dial(ctx context.Context, port string) (net.Conn, error)
+	// Request checks a plain request before it goes (an error: refused, with its words).
+	Request(r *http.Request) error
+	// Tunnel checks a tunnel by its first bytes, which it may only Peek: they go on as they
+	// came (an error: refused).
+	Tunnel(br *bufio.Reader) error
 }
 
 // maxProxyConns: connections at once; more are refused.
@@ -58,9 +78,42 @@ func Refuse(c net.Conn, status string) {
 	_, _ = io.WriteString(c, "HTTP/1.1 "+status+"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 }
 
+// RefuseWhy answers a proxy request with status and a line of plain text saying why (what
+// the program shows for it), and closes.
+func RefuseWhy(w io.Writer, status, why string) {
+	body := "Switchboard: " + oneLine(why) + "\n"
+	_, _ = fmt.Fprintf(w, "HTTP/1.1 %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", status, len(body), body)
+}
+
+// oneLine keeps a reason to printable text of a line (it may hold a runner's words).
+func oneLine(s string) string {
+	if len(s) > 300 {
+		s = s[:300]
+	}
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// refuse answers a request Target refused: with its reason where there is a page to show it
+// (a browser's), as it always was otherwise (a device's).
+func (p *Proxy) refuse(c net.Conn, err error) {
+	if p.Local == nil {
+		Refuse(c, "403 Forbidden")
+		return
+	}
+	RefuseWhy(c, "403 Forbidden", err.Error())
+}
+
+// headMax bounds a request's head the proxy reads or peeks (a browser's cookies included).
+const headMax = 16 << 10
+
 func (p *Proxy) conn(c net.Conn) {
 	defer c.Close()
-	br := bufio.NewReader(c)
+	br := bufio.NewReaderSize(c, headMax)
 	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
 	req, err := http.ReadRequest(br)
 	if err != nil {
@@ -95,7 +148,11 @@ func (p *Proxy) dialEgress() (net.Conn, error) {
 func (p *Proxy) connect(c net.Conn, br *bufio.Reader, req *http.Request) {
 	host, port, err := p.Target(req.Host)
 	if err != nil {
-		Refuse(c, "403 Forbidden")
+		p.refuse(c, err)
+		return
+	}
+	if p.Local != nil && p.Local.Claims(host) {
+		p.connectLocal(c, br, port)
 		return
 	}
 	up, err := p.dialEgress()
@@ -143,9 +200,16 @@ func (p *Proxy) forward(c net.Conn, req *http.Request) bool {
 		hp = net.JoinHostPort(hp, "80")
 	}
 	host, port, err := p.Target(hp)
-	if err != nil || req.URL.Scheme != "http" {
+	if err != nil {
+		p.refuse(c, err)
+		return false
+	}
+	if req.URL.Scheme != "http" {
 		Refuse(c, "403 Forbidden")
 		return false
+	}
+	if p.Local != nil && p.Local.Claims(host) {
+		return p.forwardLocal(c, req, port)
 	}
 	up, err := p.dialEgress()
 	if err != nil {
@@ -176,6 +240,131 @@ func (p *Proxy) forward(c net.Conn, req *http.Request) bool {
 		return false
 	}
 	return keep
+}
+
+// connectLocal runs a tunnel to the program's own side: answered at once (the program sends
+// nothing before), then checked by its first bytes, and only then connected.
+func (p *Proxy) connectLocal(c net.Conn, br *bufio.Reader, port string) {
+	_, _ = io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
+	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
+	err := p.Local.Tunnel(br)
+	_ = c.SetReadDeadline(time.Time{})
+	plain := false // (an HTTP request in the tunnel is answered in kind; TLS is just closed)
+	if b, perr := br.Peek(1); perr == nil && b[0] >= 'A' && b[0] <= 'Z' {
+		plain = true
+	}
+	if err != nil {
+		if plain {
+			RefuseWhy(c, "403 Forbidden", err.Error())
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	up, err := p.Local.Dial(ctx, port)
+	cancel()
+	if err != nil {
+		if plain {
+			RefuseWhy(c, "502 Bad Gateway", err.Error())
+		}
+		return
+	}
+	defer up.Close()
+	if n := br.Buffered(); n > 0 {
+		b, _ := br.Peek(n)
+		if _, err := up.Write(b); err != nil {
+			return
+		}
+	}
+	Splice(c, up)
+}
+
+// forwardLocal sends one plain request to the program's own side, as its server gets it from
+// a client there (origin form, the Host the program gave), on a connection of its own;
+// false: the program's connection is done.
+func (p *Proxy) forwardLocal(c net.Conn, req *http.Request, port string) bool {
+	if err := p.Local.Request(req); err != nil {
+		RefuseWhy(c, "403 Forbidden", err.Error())
+		return false
+	}
+	if req.Header.Get("Upgrade") != "" { // (a program upgrades through a tunnel: never here)
+		RefuseWhy(c, "403 Forbidden", "an upgrade is made through a tunnel")
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	up, err := p.Local.Dial(ctx, port)
+	cancel()
+	if err != nil {
+		RefuseWhy(c, "502 Bad Gateway", err.Error())
+		return false
+	}
+	defer up.Close()
+	keep := !req.Close
+	req.Header.Del("Proxy-Connection")
+	req.Header.Del("Proxy-Authorization")
+	req.Close = true // (one request on each connection there)
+	if err := req.Write(up); err != nil {
+		return false
+	}
+	ubr := bufio.NewReader(up)
+	resp, err := http.ReadResponse(ubr, req)
+	// (an informational answer, 103 Early Hints, goes on ahead of the real one)
+	for err == nil && resp.StatusCode >= 100 && resp.StatusCode < 200 && resp.StatusCode != http.StatusSwitchingProtocols {
+		if err = resp.Write(c); err != nil {
+			return false
+		}
+		resp, err = http.ReadResponse(ubr, req)
+	}
+	if err != nil {
+		RefuseWhy(c, "502 Bad Gateway", "no answer from the chat's port "+port)
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusSwitchingProtocols { // (asked for nothing of the kind)
+		return false
+	}
+	// (the answer's Connection is the server's with this proxy, not the program's: the
+	// program's connection is kept when the answer's length is known)
+	if resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 {
+		keep = false
+	}
+	resp.Close = !keep
+	if err := resp.Write(c); err != nil {
+		return false
+	}
+	return keep
+}
+
+// PeekHead peeks an HTTP request's head (through its blank line) without taking it from br,
+// at most br's size (an error: no whole head in that).
+func PeekHead(br *bufio.Reader) ([]byte, error) {
+	n := 1
+	for {
+		b, err := br.Peek(n)
+		if i := bytes.Index(b, []byte("\r\n\r\n")); i >= 0 {
+			return b[:i+4], nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if n = max(br.Buffered(), len(b)) + 1; n > br.Size() {
+			return nil, errors.New("a request's head too long")
+		}
+	}
+}
+
+// BufConn is a connection whose first bytes were read into R (a peek, a reply's line):
+// reads take them first.
+type BufConn struct {
+	net.Conn
+	R *bufio.Reader
+}
+
+func (b *BufConn) Read(p []byte) (int, error) { return b.R.Read(p) }
+
+// CloseWrite ends the sending half (the whole connection when it has none).
+func (b *BufConn) CloseWrite() error {
+	CloseWrite(b.Conn)
+	return nil
 }
 
 // Splice copies both ways until both ends are done.
