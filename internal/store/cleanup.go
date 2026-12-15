@@ -51,6 +51,9 @@ func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 			return nil, err
 		}
 	}
+	if err := opForgetChats(tx, in, args); err != nil { // (what Operator read of them: operator.go)
+		return nil, err
+	}
 	for _, id := range ids {
 		if _, err := tx.Exec(`DELETE FROM settings WHERE key IN (?,?,?,?,?) OR key LIKE ? OR key LIKE ?`, "fresh:"+id, "lean:"+id, "memory_tidy_run:"+id, "clearing:"+id, "refreshing:"+id, "tip:"+id+"/%", "pin:"+id+"/%"); err != nil {
 			return nil, err
@@ -120,6 +123,9 @@ func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 		if _, err := tx.Exec(q, id); err != nil {
 			return nil, err
 		}
+	}
+	if err := opForgetProject(tx, id); err != nil { // (its Operator conversations, and what others read of it: operator.go)
+		return nil, err
 	}
 	// embeddings no project's memory uses any more
 	if _, err := tx.Exec(`DELETE FROM memory_vectors WHERE hash NOT IN (SELECT hash FROM memory_fts)`); err != nil {

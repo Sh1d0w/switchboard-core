@@ -240,6 +240,15 @@ var migrations = []struct{ add, then string }{
 	{`ALTER TABLE mailbox ADD COLUMN mentions TEXT NOT NULL DEFAULT ''`, ""},
 	// who posted a feed item: "" an agent, "operator" Operator (feed.go)
 	{`ALTER TABLE feed_items ADD COLUMN from_kind TEXT NOT NULL DEFAULT ''`, ""},
+	// Operator: its conversations, transcript, model messages, queue, the records each tool
+	// result came from, its proposals and their audit (operator.go)
+	{opConversationsTable, opConversationsIndex},
+	{opEventsTable, opEventsIndex},
+	{opMessagesTable, opMessagesIndex},
+	{opQueueTable, opQueueIndex},
+	{opRefsTable, opRefsIndex},
+	{opProposalsTable, opProposalsIndex},
+	{opAuditTable, opAuditIndex},
 }
 
 type Store struct {
@@ -1428,6 +1437,9 @@ type Usage struct {
 	CacheWrite int64   `json:"cache_write"`
 	Cost       float64 `json:"cost"`
 	Requests   int64   `json:"requests"`
+	// Operator: these are Operator's own requests (thread op_…, no project): the usage report's
+	// "Operator" row
+	Operator bool `json:"operator,omitempty"`
 }
 
 func (s *Store) AddUsage(u Usage) error {
@@ -1471,8 +1483,9 @@ func (s *Store) ThreadUsage(threadID string, limit int) ([]RequestUsage, error) 
 
 // UsageSince sums usage per project and model since a time (unix ms).
 func (s *Store) UsageSince(since int64) ([]Usage, error) {
-	rows, err := s.db.Query(`SELECT project_id, model_id, SUM(input), SUM(output), SUM(cached), SUM(cache_write), SUM(cost), COUNT(*)
-		FROM usage WHERE ts >= ? GROUP BY project_id, model_id ORDER BY SUM(input)+SUM(output)+SUM(cached) DESC`, since)
+	rows, err := s.db.Query(`SELECT project_id, model_id, SUM(input), SUM(output), SUM(cached), SUM(cache_write), SUM(cost), COUNT(*),
+		project_id='' AND thread_id LIKE 'op\_%' ESCAPE '\' AS operator
+		FROM usage WHERE ts >= ? GROUP BY project_id, model_id, operator ORDER BY SUM(input)+SUM(output)+SUM(cached) DESC`, since)
 	if err != nil {
 		return nil, err
 	}
@@ -1480,7 +1493,7 @@ func (s *Store) UsageSince(since int64) ([]Usage, error) {
 	var out []Usage
 	for rows.Next() {
 		var u Usage
-		if err := rows.Scan(&u.ProjectID, &u.ModelID, &u.Input, &u.Output, &u.Cached, &u.CacheWrite, &u.Cost, &u.Requests); err != nil {
+		if err := rows.Scan(&u.ProjectID, &u.ModelID, &u.Input, &u.Output, &u.Cached, &u.CacheWrite, &u.Cost, &u.Requests, &u.Operator); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
