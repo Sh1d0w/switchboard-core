@@ -373,6 +373,37 @@ func TestE2E(t *testing.T) {
 	if s, _ := m.Get(a); s.State != Stopped || unitActive(a) || !m.Held(a) {
 		t.Errorf("after the user's Stop and a request the browser is %s (held %v)", s.State, m.Held(a))
 	}
+
+	// ---- killed (everything of the unit, as an OOM kill of the whole would): it ends failed,
+	// and starts again with the profile it had (Chrome's SingletonLock names the killed
+	// browser's pid, which in a pid namespace of the unit's own is the next one's too) ----
+	if _, err := m.Start(ctx, a, "pe2e", StartOpts{}); err != nil {
+		t.Fatalf("the agent's start after the user's Stop: %v", err)
+	}
+	kill := []string{"kill", "-s", "KILL", "--kill-whom=all", m.UnitName(a) + ".service"}
+	if !m.system {
+		kill = append([]string{"--user"}, kill...)
+	}
+	if out, err := exec.Command("systemctl", kill...).CombinedOutput(); err != nil {
+		t.Fatalf("systemctl kill: %v: %s", err, out)
+	}
+	for end := time.Now().Add(60 * time.Second); time.Now().Before(end); time.Sleep(time.Second) {
+		m.tick(ctx)
+		if s, _ := m.Get(a); s.State != Running {
+			break
+		}
+	}
+	s, _ := m.Get(a)
+	logf("after a kill: %s (%s)", s.State, s.Reason)
+	if s.State == Running {
+		t.Error("a killed browser still shows running")
+	}
+	s, err = m.Start(ctx, a, "pe2e", StartOpts{})
+	if err != nil {
+		t.Errorf("a start after a kill: %v (chrome.log: %s)", err, tail(filepath.Join(m.chatDir(a), "run", chromeLog)))
+	} else if r := chat(a, "fileread", "/sb/profile/sbe2e-own.txt"); !strings.Contains(fmt.Sprint(r["own"]), "READ") {
+		t.Errorf("after a kill the profile isn't the one it had: %v", r["own"])
+	}
 }
 
 func withoutKey(m map[string]any, k string) map[string]any {
