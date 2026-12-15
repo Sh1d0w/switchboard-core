@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"io"
 	"log"
 	"net/http"
@@ -399,9 +400,15 @@ func (e *Engine) MachineAPI() http.Handler {
 	}))
 
 	mux.HandleFunc("POST /machine/v1/t/{tid}/egress", chat(func(w http.ResponseWriter, r *http.Request, m *store.Machine, t *store.Thread, rt *threadRT) {
-		var req struct{ Host, Reason, Via string }
+		var req struct {
+			Host, Reason, Via string
+			Askable           bool // (a browser's: the agent's own navigation, chatweb.Navigated)
+			More              int  // (a browser's: more hosts past the minute's cap)
+		}
 		if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req) == nil {
-			if req.Via == "device" { // (its Android device's: devices.go)
+			if req.Via == "browser" { // (its browser's, coalesced there: browser.go)
+				e.browserRefused(t.ID, chatweb.Refusal{Host: req.Host, Reason: req.Reason, Askable: req.Askable, More: min(max(req.More, 0), 1<<20)})
+			} else if req.Via == "device" { // (its Android device's: devices.go)
 				e.egressBlockedVia(t.ID, clip(req.Host, 255), clip(req.Reason, 500), "device")
 			} else {
 				e.egressBlocked(t.ID, clip(req.Host, 255), clip(req.Reason, 500))

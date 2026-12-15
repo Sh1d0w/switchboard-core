@@ -18,6 +18,7 @@ import (
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -910,11 +911,23 @@ func (e *Engine) preparationFailedKind(machineID, kind string, err error) {
 // ---------- the live screen ----------
 
 // viewers is how many watch a chat's device now.
-func (e *Engine) viewers(thread string) int {
-	if v, ok := e.screenViewers.Load(thread); ok {
+func (e *Engine) viewers(thread string) int { return e.viewersOf(thread, KindAndroid) }
+
+// viewersOf is how many watch a chat's resource of a kind now (a device's and a browser's
+// viewers are counted apart: each has its own four).
+func (e *Engine) viewersOf(thread, kind string) int {
+	if v, ok := e.screenViewers.Load(viewerKey(thread, kind)); ok {
 		return int(v.(*viewerCount).n.Load())
 	}
 	return 0
+}
+
+// viewerKey is a resource's key among the counts (a device's is its chat's, as before).
+func viewerKey(thread, kind string) string {
+	if kind == KindAndroid {
+		return thread
+	}
+	return ResourceID(thread, kind)
 }
 
 // resourceJSON is Resource's wire shape: its detail by kind.
@@ -931,6 +944,8 @@ func (r Resource) MarshalJSON() ([]byte, error) {
 	switch {
 	case r.Kind == KindAndroid && r.Device != nil:
 		out.Detail, err = json.Marshal(r.Device)
+	case r.Kind == KindBrowser && r.Browser != nil:
+		out.Detail, err = json.Marshal(r.Browser)
 	case r.Detail != nil:
 		out.Detail, err = json.Marshal(r.Detail)
 	}
@@ -953,6 +968,10 @@ func (r *Resource) UnmarshalJSON(b []byte) error {
 		r.Device = &DeviceDetail{}
 		return json.Unmarshal(in.Detail, r.Device)
 	}
+	if r.Kind == KindBrowser {
+		r.Browser = &BrowserDetail{}
+		return json.Unmarshal(in.Detail, r.Browser)
+	}
 	r.Detail = &DockerDetail{}
 	return json.Unmarshal(in.Detail, r.Detail)
 }
@@ -961,6 +980,12 @@ func (r *Resource) UnmarshalJSON(b []byte) error {
 
 // localStop stops a chat's resource on this server (why: stopResource; a device's only).
 func (e *Engine) localStop(ctx context.Context, thread, kind, by, why string) error {
+	if kind == KindBrowser {
+		if e.webs == nil {
+			return nil
+		}
+		return e.webs.StopWhy(ctx, thread, by, chatweb.StopReasonOf(why))
+	}
 	if kind == KindAndroid {
 		if e.devs == nil {
 			return nil
@@ -974,6 +999,12 @@ func (e *Engine) localStop(ctx context.Context, thread, kind, by, why string) er
 }
 
 func (e *Engine) localFree(thread, kind string) error {
+	if kind == KindBrowser {
+		if e.webs == nil {
+			return nil
+		}
+		return e.webs.Free(thread)
+	}
 	if kind == KindAndroid {
 		if e.devs == nil {
 			return nil
@@ -987,6 +1018,12 @@ func (e *Engine) localFree(thread, kind string) error {
 }
 
 func (e *Engine) localForget(ctx context.Context, thread, kind string) error {
+	if kind == KindBrowser {
+		if e.webs == nil {
+			return nil
+		}
+		return e.webs.Forget(ctx, thread)
+	}
 	if kind == KindAndroid {
 		if e.devs == nil {
 			return nil

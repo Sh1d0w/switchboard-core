@@ -169,11 +169,11 @@ var opKinds = map[string]*opKind{
 			return []string{"Running chats learn of it after their current turn"}
 		},
 		warning: opModelWarning("advisor")},
-	"set_project_resources": {target: "project", verb: "Change", help: "value: {\"docker\": \"on\"|\"off\", \"android\": \"on\"|\"off\"}, either",
-		fields: []opField{{name: "docker", label: "Docker for agents"}, {name: "android", label: "Android devices"}},
+	"set_project_resources": {target: "project", verb: "Change", help: "value: {\"docker\": \"on\"|\"off\", \"android\": \"on\"|\"off\", \"browser\": \"on\"|\"off\"}, any of them",
+		fields: []opField{{name: "docker", label: "Docker for agents"}, {name: "android", label: "Android devices"}, {name: "browser", label: "Browser for agents"}},
 		read:   opReadProject,
 		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
-			out, err := opStrings(opJSON(v), "docker", "android")
+			out, err := opStrings(opJSON(v), "docker", "android", "browser")
 			for k, s := range out {
 				if s != "on" && s != "off" {
 					return nil, fmt.Errorf("%s is on or off", k)
@@ -183,6 +183,9 @@ var opKinds = map[string]*opKind{
 		},
 		check: opCheckProject, apply: opApplyProject,
 		effects: func(_ *Engine, _ opNow, after map[string]string) []string {
+			if after["browser"] == "off" {
+				return []string{"Running chats' browsers stop now (their profiles kept); the rest is got or lost when a chat's container next starts"}
+			}
 			return []string{"Running chats get or lose it when their container next starts"}
 		}},
 	"set_project_machines": {target: "project", verb: "Change", help: "value: the labels a chat's machine must ALL carry (a list; a chat starts only on a machine that has every one of them, so to let chats run on either of two machines give one label both carry, never one label of each; empty: any machine)",
@@ -386,7 +389,7 @@ func opReadProject(e *Engine, id string) (opNow, error) {
 	}
 	return opNow{name: p.Name, project: p.ID, values: map[string]string{"default_model": p.DefaultModel, "default_agent_model": p.DefaultAgentModel,
 		"fallback_model": p.FallbackModel, "default_effort": p.DefaultEffort, "advisor": p.Advisor, "docker": cmp.Or(p.Docker, "on"),
-		"android": cmp.Or(p.Android, "off"), "machines": strings.Join(p.MachineLabels, ", "), "permission": p.Permission,
+		"android": cmp.Or(p.Android, "off"), "browser": onOff(browserOn(p)), "machines": strings.Join(p.MachineLabels, ", "), "permission": p.Permission,
 		"network": p.Network, "allow": strings.Join(p.Allow, ", ")}}, nil
 }
 
@@ -586,6 +589,7 @@ func opProjectPatch(after map[string]string) ProjectPatch {
 	}
 	p.DefaultModel, p.DefaultAgentModel, p.FallbackModel = set("default_model"), set("default_agent_model"), set("fallback_model")
 	p.DefaultEffort, p.Advisor, p.Docker, p.Android = set("default_effort"), set("advisor"), set("docker"), set("android")
+	p.Browser = set("browser")
 	p.Permission, p.Network = set("permission"), set("network")
 	if v, ok := after["machines"]; ok {
 		labels := opSplit(v)

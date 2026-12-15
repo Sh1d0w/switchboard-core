@@ -87,6 +87,9 @@ type placeCandidate struct {
 	Usage     *usageSample // nil: no recent sample
 	Image     bool         // the project's current image is already there (pulled, or built here)
 	Repos     bool         // its repositories are there
+	// NoBrowser: the project's agents have a browser and this machine can't run one (D18: a
+	// preference, after the floors and before the score)
+	NoBrowser bool
 }
 
 // placeScore is a candidate's score and its parts.
@@ -154,6 +157,9 @@ func scoreCandidates(cs []placeCandidate) []placeScore {
 		if d := cmp.Compare(a.tier(), b.tier()); d != 0 {
 			return d
 		}
+		if d := boolInt(a.c.NoBrowser) - boolInt(b.c.NoBrowser); d != 0 { // (a machine that can run the project's browser first)
+			return d
+		}
 		switch a.tier() { // below a floor: the one nearest to it
 		case 3:
 			if d := cmp.Compare(b.free, a.free); d != 0 {
@@ -195,7 +201,7 @@ func placementReason(ranked []placeScore) string {
 	next := ranked[len(ranked)-1]
 	for _, s := range ranked[1:] {
 		// (below a floor, the order is by what's short, not the score: no ties there)
-		if s.tier() != best.tier() || best.tier() >= 2 || best.Score-s.Score > 1e-9 {
+		if s.tier() != best.tier() || s.c.NoBrowser != best.c.NoBrowser || best.tier() >= 2 || best.Score-s.Score > 1e-9 {
 			next = s
 			break
 		}
@@ -225,6 +231,9 @@ func placementReason(ranked []placeScore) string {
 		add(wPrice*(best.Price-next.Price), "costs nothing extra")
 	} else {
 		add(wPrice*(best.Price-next.Price), fmt.Sprintf("cheaper (%.2f an hour)", best.c.Price))
+	}
+	if best.tier() == next.tier() && !best.c.NoBrowser && next.c.NoBrowser {
+		fs = append([]factor{{1, "it can run the project's browser"}}, fs...)
 	}
 	if best.tier() < next.tier() {
 		switch next.tier() {
@@ -459,8 +468,11 @@ func (e *Engine) placeNew(t *store.Thread, p *store.Project, ms []store.Machine)
 	}
 	key := e.imageKey(p)
 	warm := make([]string, len(ms))
+	noBrowser := make([]bool, len(ms))
+	wantBrowser := browserOn(p) && !leanChat(t) && !isConsult(t)
 	for i, m := range ms {
 		warm[i] = e.st.Setting("warm:" + m.ID + ":" + p.ID)
+		noBrowser[i] = wantBrowser && !e.browserRuns(m.ID)
 	}
 	e.place.mu.Lock()
 	now := time.Now()
@@ -485,6 +497,7 @@ func (e *Engine) placeNew(t *store.Thread, p *store.Project, ms []store.Machine)
 		}
 		c.Image = warm[i] == key
 		c.Repos = warm[i] != "" || m.ID == store.LocalMachine // (the control plane holds them)
+		c.NoBrowser = noBrowser[i]
 		cs = append(cs, c)
 	}
 	ranked := scoreCandidates(cs)

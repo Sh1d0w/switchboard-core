@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"log"
 	"net/url"
 	"os"
@@ -60,10 +61,17 @@ type Engine struct {
 	androidSwitching, androidOffDone sync.Map
 	screenViewers                    sync.Map
 	screens                          screenWaits
-	res                              resBook
-	regLogins                        registryBook // what the machines hold of the projects' registry logins (registrylogins.go)
-	prepFails                        sync.Map
-	reconcileMu                      sync.Mutex // one reconcileRuns pass at a time (automations.go)
+	// webs: this server's own chats' browsers (browser.go; nil when it couldn't start);
+	// browserChats whether each chat's container started with one; browserSwitching and
+	// browserOffDone as androidSwitching and androidOffDone; webReminded the browser start each
+	// chat was last reminded of at a turn's end
+	webs                                           *chatweb.Manager
+	browserChats, browserSwitching, browserOffDone sync.Map
+	webReminded                                    sync.Map
+	res                                            resBook
+	regLogins                                      registryBook // what the machines hold of the projects' registry logins (registrylogins.go)
+	prepFails                                      sync.Map
+	reconcileMu                                    sync.Mutex // one reconcileRuns pass at a time (automations.go)
 	// repoFlagged: repositories a chat's start refused for what their host resolved to
 	// (project id + "\x00" + repo name → message), shown in project settings (repopolicy.go)
 	repoFlagged sync.Map
@@ -253,8 +261,9 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	if err := e.ensureLocalMachine(); err != nil {
 		return nil, err
 	}
-	e.startVMs()     // (Docker for agents: resources.go; RunResources runs it)
-	e.startDevices() // (Android devices: devices.go; RunDevices runs it)
+	e.startVMs()      // (Docker for agents: resources.go; RunResources runs it)
+	e.startDevices()  // (Android devices: devices.go; RunDevices runs it)
+	e.startBrowsers() // (agents' browser: browser.go; RunBrowsers runs it)
 	var err error
 	if e.instance, err = instanceID(cfg.DataDir); err != nil {
 		return nil, err

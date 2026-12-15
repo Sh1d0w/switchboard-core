@@ -101,6 +101,13 @@ func (e *Engine) removeChatFiles(id string) {
 		}
 		cancel()
 	}
+	if e.webs != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		if err := e.webs.Forget(ctx, id); err != nil {
+			log.Printf("cleanup %s: browser: %v", id, err)
+		}
+		cancel()
+	}
 	for _, p := range []string{e.threadDir(id), e.sockDir(id), filepath.Join(e.cfg.RunDir, "s", id), filepath.Join(e.cfg.RunDir, "s", id+".env")} {
 		if err := RemoveTree(p, e.images.BaseTag()); err != nil {
 			log.Printf("cleanup %s: %v", p, err)
