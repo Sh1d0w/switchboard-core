@@ -278,8 +278,11 @@ func checkEvent(e rawEvent) (InputEvent, int, bool) {
 				return ev, 0, false
 			}
 			seen[int(id)] = true
-			cx, _ := coord(&x)
-			cy, _ := coord(&y)
+			cx, okX := coord(&x)
+			cy, okY := coord(&y)
+			if !okX || !okY {
+				return ev, 0, false
+			}
 			ev.Points = append(ev.Points, TouchPoint{ID: int(id), X: *cx, Y: *cy})
 		}
 		if e.Phase == "end" || e.Phase == "cancel" {
@@ -328,14 +331,15 @@ func EncodeInput(m InputMsg) []byte {
 	return bytes.TrimRight(b.Bytes(), "\n")
 }
 
-// InputURL is an address the address line may go to: http or https, with a host, at most
+// InputURL is an address the address line may go to: http or https, with a host and without
+// a user or password (they'd sign in where the address line shows the host alone), at most
 // InputURLMax, written again by Go's parser (false: refused).
 func InputURL(s string) (string, bool) {
 	if s == "" || len(s) > InputURLMax || strings.ContainsAny(s, "\x00\r\n\t") {
 		return "", false
 	}
 	u, err := url.Parse(s)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Opaque != "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Opaque != "" {
 		return "", false
 	}
 	out := u.String()
