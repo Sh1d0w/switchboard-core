@@ -91,11 +91,15 @@ func RemoveBeneath(root string, name string, dir ...string) error {
 // level holds a descriptor open).
 const sizeDepth = 64
 
+// SizeTooDeep is what SizeBeneath answers for a folder nested past what it enters: more than
+// any cap, since what lies below wasn't measured (a unit could keep anything there).
+const SizeTooDeep = 1 << 50
+
 // SizeBeneath is the space the folder root/rel… takes on disk (allocated blocks), walked
 // through descriptors: no step, the first included, follows a link, so a unit that swaps a
 // folder for a link while it is measured (a link to /, to another chat's folder) gets
 // nothing counted from outside its own. A folder that can't be opened counts as empty;
-// folders past sizeDepth aren't entered.
+// folders past sizeDepth aren't entered, and the answer is then SizeTooDeep.
 func SizeBeneath(root string, rel ...string) int64 {
 	fd, err := OpenBeneath(root, syscall.S_IFDIR, -1, rel...)
 	if err != nil {
@@ -107,14 +111,18 @@ func SizeBeneath(root string, rel ...string) int64 {
 	if err != nil {
 		return 0
 	}
-	return sizeDir(dfd, 0)
+	n, deep := sizeDir(dfd, 0)
+	if deep {
+		return SizeTooDeep
+	}
+	return n
 }
 
-// sizeDir measures the open folder dfd (and closes it).
-func sizeDir(dfd, depth int) int64 {
+// sizeDir measures the open folder dfd (and closes it); deep: it holds folders past
+// sizeDepth, which weren't entered.
+func sizeDir(dfd, depth int) (n int64, deep bool) {
 	d := os.NewFile(uintptr(dfd), "")
 	defer d.Close()
-	var n int64
 	for {
 		names, err := d.Readdirnames(256)
 		for _, name := range names {
@@ -127,16 +135,18 @@ func sizeDir(dfd, depth int) int64 {
 				continue
 			}
 			if depth >= sizeDepth {
+				deep = true
 				continue
 			}
 			sub, err := unix.Openat(dfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 			if err != nil {
 				continue
 			}
-			n += sizeDir(sub, depth+1)
+			subN, subDeep := sizeDir(sub, depth+1)
+			n, deep = n+subN, deep || subDeep
 		}
 		if err != nil || len(names) == 0 {
-			return n
+			return n, deep
 		}
 	}
 }

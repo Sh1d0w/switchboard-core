@@ -38,3 +38,25 @@ func TestSizeBeneathFollowsNoLink(t *testing.T) {
 		t.Fatalf("a missing folder measured %d", n)
 	}
 }
+
+// Folders nested past what the walk enters aren't counted as empty: what they hold wasn't
+// measured, and the answer is more than any cap.
+func TestSizeBeneathTooDeep(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "share")
+	for i := 0; i <= sizeDepth; i++ {
+		p = filepath.Join(p, "d")
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if n := SizeBeneath(root, "share"); n >= SizeTooDeep {
+		t.Fatalf("%d folders deep measured %d", sizeDepth, n)
+	}
+	if err := os.Mkdir(p, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if n := SizeBeneath(root, "share"); n != SizeTooDeep {
+		t.Fatalf("a folder past the depth measured %d", n)
+	}
+}

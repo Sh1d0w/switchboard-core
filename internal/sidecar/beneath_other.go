@@ -26,6 +26,9 @@ func RemoveBeneath(root string, name string, dir ...string) error {
 	return os.Remove(filepath.Join(append(append([]string{root}, dir...), name)...))
 }
 
+// SizeTooDeep is what SizeBeneath answers on Linux for a folder nested past what it enters.
+const SizeTooDeep = 1 << 50
+
 // SizeBeneath is the space the folder root/rel… takes (sizes, links not followed).
 func SizeBeneath(root string, rel ...string) int64 {
 	var n int64
