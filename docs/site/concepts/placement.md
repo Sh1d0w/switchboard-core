@@ -57,7 +57,7 @@ extra time.
 | Disk | 0.10 | free ÷ total, on the disk Docker keeps images and containers on |
 | Chats | 0.30 | 1 − (chats there ÷ its capacity) |
 | Image | +0.10 | the project's current image (for its current bootstrap) is already there: no pull needed |
-| Browser | +0.15 | the machine can run [agents' browser](../how-to/browser-for-agents.md), or the project's browser is off |
+| Browser | +0.15 | the machine hasn't said it can't run [agents' browser](../how-to/browser-for-agents.md) (it runs it, or hasn't reported since it connected), or the project's browser is off |
 | Repositories | +0.03 | the project's repositories are already there (always true on the server) |
 | Price | up to +0.03 | cheaper machines score more; a machine without a price counts as free |
 

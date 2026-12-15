@@ -1894,9 +1894,11 @@ A chat's **browser** is a resource of kind `browser`: a Chrome of the chat's own
 |---|---|---|
 | `browser` | `on` or `off`, with `browser_default` (`true`: the project never set it and follows the server's **Browser for agents**) | `on`, `off`, or `""` (the default again). Off: its chats have no browser (no tools, nothing at `:9222`); running ones stop at once (`by` `user`, `reason` "the browser was turned off for this project"), their profiles kept until the chats are done; each agent whose browser ran is told once. On: a running chat gets it at its container's next start |
 | `browser_shape` | `desktop`, `laptop` or `tablet` (`""` reads `desktop`) | one of them, or `""` |
-| `browser_webgl` | bool, `false` by default | `true` or `false`: software WebGL in the project's browsers (slower, more CPU; for pages that need a WebGL context). From each browser's next start |
+| `browser_webgl` | bool, `false` by default | `true` or `false`: software WebGL in the project's browsers (slower, more CPU; for pages that need a WebGL context) |
 
-New chats of a project with the browser on prefer a machine whose `capability.browser.tier` is `browser` (a preference in placement's score, about as strong as a machine that has the project's image already: a busy machine that can run it can still lose to an idle one that can't, and a chat is placed where none can).
+The shape and WebGL hold from each browser's next start on this server; on another machine a debugging request starts the browser with the options its chat's container start brought (the agent's `switchboard_browser_start` and the user's **Start** always use the project's as they are now).
+
+New chats of a project with the browser on prefer a machine whose `capability.browser.tier` is `browser` (a preference in placement's score, about as strong as a machine that has the project's image already: a busy machine that can run it can still lose to an idle one that can't, and a chat is placed where none can; a machine that hasn't reported its capability yet isn't counted out).
 
 **Calls** besides those of "Chat resources":
 
