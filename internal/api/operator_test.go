@@ -117,10 +117,15 @@ func TestOperatorRoutes(t *testing.T) {
 			t.Errorf("events lack %s", want)
 		}
 	}
-	var page []store.Event
+	var every, page []store.Event
+	_ = json.Unmarshal([]byte(all), &every)
 	_ = json.Unmarshal([]byte(eventsOf(t, h, base+"/events?last=2")), &page)
-	if len(page) != 2 || page[1].Type != "op_conversation" {
+	if len(every) < 4 || len(page) != 2 || page[0].ID != every[len(every)-2].ID || page[1].ID != every[len(every)-1].ID {
 		t.Errorf("last=2: %+v", page)
+	}
+	_ = json.Unmarshal([]byte(eventsOf(t, h, fmt.Sprintf("%s/events?before=%d&last=1", base, every[1].ID))), &page)
+	if len(page) != 1 || page[0].ID != every[0].ID {
+		t.Errorf("before: %+v", page)
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/operator/proposals?state=waiting", nil))
