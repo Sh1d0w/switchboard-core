@@ -335,6 +335,7 @@ func (l *launcher) startEmulator() error {
 		return err
 	}
 	_ = os.RemoveAll(filepath.Join(l.run, "avd", "running")) // (a previous run's discovery files)
+	clearAVDLocks(avdDir(l.spec.Dev))
 	args := []string{"-avd", avdName, "-no-window", "-no-audio", "-no-boot-anim", "-gpu", "swiftshader",
 		"-port", consolePort, "-grpc", strings.TrimPrefix(grpcAddr, "127.0.0.1:"), "-grpc-use-token", "-no-metrics",
 		"-http-proxy", "http://127.0.0.1:3128", "-dns-server", "127.0.0.1", "-no-snapshot"}
@@ -363,6 +364,22 @@ func (l *launcher) startEmulator() error {
 }
 
 const logMax = 512 << 10
+
+// clearAVDLocks removes the lock files an emulator that was killed left in its AVD folder
+// (hardware-qemu.ini.lock holds its pid). The emulator takes a lock whose pid still runs for
+// another emulator's ("Running multiple emulators with the same AVD is an experimental
+// feature"), and with process ids of the unit's own (PrivatePIDs=yes) the next run's emulator
+// has the same pid as the killed one: it found its own pid in the lock and refused to start
+// (measured on Debian 13, systemd 257). The AVD is this unit's alone, and its unit has just
+// started: every lock in it is a dead run's.
+func clearAVDLocks(dir string) {
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), ".lock") {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name())) // (a link is removed, not followed)
+		}
+	}
+}
 
 // oomAdjMu: the launcher's oom_score_adj is raised only around one start at a time.
 var oomAdjMu sync.Mutex
