@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // The launcher (`swbctl device launch <spec>`) is the main process of a device's unit, as
@@ -386,31 +388,7 @@ func startOOMFirst(cmd *exec.Cmd) error {
 
 // keepLog writes the emulator's output into path, keeping at most logMax (the previous half
 // in path.1): the emulator mustn't fill the disk.
-func keepLog(r io.Reader, f *os.File, path string) {
-	var n int64
-	buf := make([]byte, 32<<10)
-	for {
-		k, err := r.Read(buf)
-		if k > 0 {
-			if n+int64(k) > logMax {
-				f.Close()
-				_ = os.Rename(path, path+".1")
-				nf, oerr := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-				if oerr != nil {
-					_, _ = io.Copy(io.Discard, r)
-					return
-				}
-				f, n = nf, 0
-			}
-			w, _ := f.Write(buf[:k])
-			n += int64(w)
-		}
-		if err != nil {
-			f.Close()
-			return
-		}
-	}
-}
+func keepLog(r io.Reader, f *os.File, path string) { sidecar.KeepLog(r, f, path, logMax) }
 
 // consoleTail is the emulator's last meaningful error line, for a failure's reason.
 func (l *launcher) consoleTail() string {

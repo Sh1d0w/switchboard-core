@@ -3,8 +3,6 @@ package chatdev
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // Android devices for agents (docs/site/concepts/android-devices.md): each chat may run one
@@ -190,9 +190,8 @@ func New(cfg Config) (*Manager, error) {
 		_ = os.Chmod(d, 0o711)
 	}
 	_ = os.Chmod(filepath.Join(cfg.Dir, "shared"), 0o755)
-	sum := sha256.Sum256([]byte(filepath.Clean(cfg.Dir)))
 	m := &Manager{cfg: cfg, units: cfg.Units, system: system, devs: map[string]*device{}, jobs: map[string]*prepJob{},
-		lastUse: map[string]time.Time{}, closed: make(chan struct{}), rotEvery: rotationEvery, unitPre: unitPrefix + hex.EncodeToString(sum[:3]) + "-"}
+		lastUse: map[string]time.Time{}, closed: make(chan struct{}), rotEvery: rotationEvery, unitPre: sidecar.UnitPrefix(unitPrefix, cfg.Dir)}
 	return m, nil
 }
 

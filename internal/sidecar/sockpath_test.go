@@ -1,4 +1,4 @@
-package chatdev
+package sidecar
 
 import (
 	"context"
@@ -20,7 +20,7 @@ func TestLongSocketPath(t *testing.T) {
 	if len(path) < 110 {
 		t.Fatalf("not long: %d", len(path))
 	}
-	ln, err := listenUnix(path)
+	ln, err := ListenUnix(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestLongSocketPath(t *testing.T) {
 			c.Close()
 		}
 	}()
-	c, err := dialUnix(context.Background(), path)
+	c, err := DialUnix(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestLongSocketPath(t *testing.T) {
 		t.Fatalf("removed too much: %v", err)
 	}
 	short := filepath.Join(t.TempDir(), "s.sock")
-	if p, done, err := shortSock(short); err != nil || p != short {
+	if p, done, err := ShortSock(short); err != nil || p != short {
 		t.Fatalf("a short path changed: %q %v", p, err)
 	} else {
 		done()
@@ -64,7 +64,7 @@ func TestListenOverStaleSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "adb.sock")
-	old, err := listenUnix(path)
+	old, err := ListenUnix(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,14 +72,14 @@ func TestListenOverStaleSocket(t *testing.T) {
 	if _, err := os.Lstat(path); err != nil {
 		t.Fatalf("no stale socket to test with: %v", err)
 	}
-	ln, err := listenUnix(path)
+	ln, err := ListenUnix(path)
 	if err != nil {
 		t.Fatalf("over a stale socket: %v", err)
 	}
 	ln.Close()
 	plain := filepath.Join(dir, "plain")
 	_ = os.WriteFile(plain, []byte("x"), 0o600)
-	if _, err := listenUnix(plain); err == nil {
+	if _, err := ListenUnix(plain); err == nil {
 		t.Fatal("bound over a plain file")
 	}
 	if b, _ := os.ReadFile(plain); string(b) != "x" {

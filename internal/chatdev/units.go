@@ -2,42 +2,23 @@ package chatdev
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"os"
-	"os/exec"
-	"os/user"
-	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
-// Units runs the devices as transient systemd units: a reboot leaves none running, and
-// stopping one ends everything it started (its control group).
-type Units interface {
-	Start(ctx context.Context, name string, s UnitSpec) error
-	Stop(ctx context.Context, name string) error
-	Active(ctx context.Context, name string) (bool, error)
-	List(ctx context.Context) ([]string, error) // the loaded units with the prefix
-	Cgroup(ctx context.Context, name string) string
-}
+// Units runs the devices as transient systemd units (internal/sidecar's, shared with the
+// browser): a reboot leaves none running, and stopping one ends everything it started (its
+// control group).
+type Units = sidecar.Units
 
 // UnitSpec is a device unit: its program, user, limits and the paths it sees (Binds: host
 // path → path in the unit, read-write; ROBinds read-only; Hide: folders it sees empty, a
 // system unit's only).
-type UnitSpec struct {
-	Hide           []string
-	Argv           []string
-	User, Group    string // "": the unit manager's user (a user unit)
-	Groups         []string
-	MemoryMax      int64
-	CPUQuotaPct    int
-	Binds, ROBinds [][2]string
-	Sysctl         string // the sysctl program (system units: the port-53 step)
-}
+type UnitSpec = sidecar.UnitSpec
 
 const unitPrefix = "sb-dev-"
 
@@ -51,26 +32,13 @@ type systemdUnits struct {
 	of string
 }
 
-// ctlArgs is systemctl's arguments for args.
-func (u systemdUnits) ctlArgs(args ...string) []string {
-	// (never a password prompt: a stop this process may not do is refused)
-	pre := []string{"--no-ask-password"}
-	if u.user {
-		pre = append(pre, "--user")
-		if u.of != "" {
-			// (root's own `--user` is root's manager, or none under sudo: another user's is
-			// reached as that user on this host)
-			pre = append(pre, "--machine="+u.of+"@.host")
-		}
-	}
-	return append(pre, args...)
+// sd is the shared runner with the device's sandbox.
+func (u systemdUnits) sd() sidecar.Systemd {
+	return sidecar.Systemd{User: u.user, Of: u.of, Prefix: unitPrefix, Args: u.unitArgs}
 }
 
-func (u systemdUnits) ctl(ctx context.Context, args ...string) (string, error) {
-	args = u.ctlArgs(args...)
-	out, err := exec.CommandContext(ctx, "systemctl", args...).CombinedOutput()
-	return strings.TrimSpace(string(out)), err
-}
+// ctlArgs is systemctl's arguments for args.
+func (u systemdUnits) ctlArgs(args ...string) []string { return u.sd().CtlArgs(args...) }
 
 // unitArgs are systemd-run's arguments for a device unit.
 func (u systemdUnits) unitArgs(name string, s UnitSpec) []string {
@@ -136,59 +104,19 @@ func (u systemdUnits) unitArgs(name string, s UnitSpec) []string {
 }
 
 func (u systemdUnits) Start(ctx context.Context, name string, s UnitSpec) error {
-	args := append(u.unitArgs(name, s), "--")
-	if !u.user {
-		// (systemd-run looks the program up on the host, where its path inside the unit,
-		// bound in above, doesn't exist: env runs it there)
-		args = append(args, "/usr/bin/env")
-	}
-	args = append(args, s.Argv...)
-	out, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("systemd-run: %v: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return u.sd().Start(ctx, name, s)
 }
 
-func (u systemdUnits) Stop(ctx context.Context, name string) error {
-	out, err := u.ctl(ctx, "stop", name+".service")
-	if err != nil && !strings.Contains(out, "not loaded") {
-		return fmt.Errorf("systemctl stop %s: %v: %s", name, err, out)
-	}
-	_, _ = u.ctl(ctx, "reset-failed", name+".service")
-	return nil
-}
+func (u systemdUnits) Stop(ctx context.Context, name string) error { return u.sd().Stop(ctx, name) }
 
 func (u systemdUnits) Active(ctx context.Context, name string) (bool, error) {
-	out, _ := u.ctl(ctx, "is-active", name+".service")
-	switch out {
-	case "active", "activating", "deactivating", "reloading":
-		return true, nil
-	}
-	return false, nil
+	return u.sd().Active(ctx, name)
 }
 
-func (u systemdUnits) List(ctx context.Context) ([]string, error) {
-	out, err := u.ctl(ctx, "list-units", "--all", "--plain", "--no-legend", "--no-pager", unitPrefix+"*")
-	if err != nil {
-		return nil, err
-	}
-	var names []string
-	for _, l := range strings.Split(out, "\n") {
-		f := strings.Fields(l)
-		if len(f) > 0 && strings.HasPrefix(f[0], unitPrefix) && strings.HasSuffix(f[0], ".service") {
-			names = append(names, strings.TrimSuffix(f[0], ".service"))
-		}
-	}
-	return names, nil
-}
+func (u systemdUnits) List(ctx context.Context) ([]string, error) { return u.sd().List(ctx) }
 
 func (u systemdUnits) Cgroup(ctx context.Context, name string) string {
-	out, err := u.ctl(ctx, "show", "-p", "ControlGroup", "--value", name+".service")
-	if err != nil || !strings.HasPrefix(out, "/") {
-		return ""
-	}
-	return "/sys/fs/cgroup" + out
+	return u.sd().Cgroup(ctx, name)
 }
 
 // StopUnitsOf stops every unit of the devices kept in dir (an uninstall, with no manager
@@ -207,46 +135,12 @@ func StopUnitsOf(ctx context.Context, dir string) int {
 
 // OtherOwner is the user dir belongs to when this process runs as root and dir is another
 // user's (an uninstall run with sudo for an install that ran as that user); "" otherwise.
-func OtherOwner(dir string) string { return otherOwner(dir, os.Geteuid()) }
+func OtherOwner(dir string) string { return sidecar.OtherOwner(dir) }
 
 // otherOwner is the user dir belongs to (its name, or its uid where it has none) when root
 // (euid 0) asks about another user's folder; "" otherwise.
-func otherOwner(dir string, euid int) string {
-	if euid != 0 {
-		return ""
-	}
-	fi, err := os.Stat(dir)
-	if err != nil {
-		return ""
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid == 0 {
-		return ""
-	}
-	uid := strconv.FormatUint(uint64(st.Uid), 10)
-	if u, err := user.LookupId(uid); err == nil && userNameRe.MatchString(u.Username) {
-		return u.Username
-	}
-	return uid
-}
-
-// userNameRe: a user name that is safe as systemctl's --machine=<user>@.host.
-var userNameRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+func otherOwner(dir string, euid int) string { return sidecar.OtherOwnerAs(dir, euid) }
 
 func stopUnitsOf(ctx context.Context, dir string, kinds ...Units) int {
-	sum := sha256.Sum256([]byte(filepath.Clean(dir)))
-	pre := unitPrefix + hex.EncodeToString(sum[:3]) + "-"
-	n := 0
-	for _, u := range kinds {
-		names, err := u.List(ctx)
-		if err != nil {
-			continue
-		}
-		for _, name := range names {
-			if strings.HasPrefix(name, pre) && u.Stop(ctx, name) == nil {
-				n++
-			}
-		}
-	}
-	return n
+	return sidecar.StopUnitsOf(ctx, unitPrefix, dir, kinds...)
 }
