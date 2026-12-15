@@ -1081,3 +1081,34 @@ func TestBrowserDownloadNote(t *testing.T) {
 		t.Errorf("a chat without a browser was told: %+v", m)
 	}
 }
+
+// A machine's chat: the machine says a browser download started (egress via "download"),
+// and the plane tells the agent once, as for a local chat.
+func TestMachineBrowserDownloadNote(t *testing.T) {
+	e := newTestEngine(t)
+	a, _ := twoChats(t, e)
+	m, tok, err := e.st.CreateMachine("box", nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = e.st.SetThreadMachine(a.ID, m.ID)
+	e.mu.Lock()
+	e.rts[a.ID] = &threadRT{id: a.ID, ch: make(chan struct{}), machine: m.ID}
+	e.mu.Unlock()
+	defer func() { e.mu.Lock(); delete(e.rts, a.ID); e.mu.Unlock() }()
+	post := func() {
+		req := httptest.NewRequest("POST", "/machine/v1/t/"+a.ID+"/egress", strings.NewReader(`{"via":"download"}`))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		e.MachineAPI().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+	}
+	post()
+	post()
+	mail, _ := e.st.TakeMail(a.ID, 10, false)
+	if len(mail) != 1 || mail[0].Body != browserDownloadNoteText {
+		t.Fatalf("%+v", mail)
+	}
+}

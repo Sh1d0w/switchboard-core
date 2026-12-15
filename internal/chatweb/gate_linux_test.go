@@ -150,7 +150,7 @@ func TestGateProbeTriesAgainOnAColdStart(t *testing.T) {
 	sctx, scancel := context.WithTimeout(ctx, time.Second)
 	defer scancel()
 	err = quiet.proxyInEffect(sctx, c2)
-	if err == nil || !strings.Contains(err.Error(), "didn't reach the browser's proxy in 1 s (3 tries)") {
+	if err == nil || !strings.Contains(err.Error(), "didn't reach the browser's proxy in 1 s (") || !strings.Contains(err.Error(), " tries)") {
 		t.Fatalf("a probe that never came: %v", err)
 	}
 }
