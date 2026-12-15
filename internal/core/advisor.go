@@ -41,6 +41,25 @@ func (e *Engine) SetAdvisorModel(id string) error {
 	return e.st.SetSetting(advisorSetting, id)
 }
 
+// ChangeAdvisorModel sets the server's default advisor ("" for none) as Settings and Operator
+// do, and puts it into effect: running chats of the projects on the server's default learn of
+// it (after their current turn), and every app's settings follow. It returns the advisor now.
+func (e *Engine) ChangeAdvisorModel(id string) (string, error) {
+	before := e.AdvisorModel()
+	if err := e.SetAdvisorModel(strings.TrimSpace(id)); err != nil {
+		return "", err
+	}
+	now := e.AdvisorModel()
+	if now != before {
+		e.ReloadAgents(func(t *store.Thread) bool {
+			p, err := e.st.Project(t.ProjectID)
+			return err == nil && p.Advisor == ""
+		})
+	}
+	e.Emit("", "", "advisor", map[string]string{"model": now}, true)
+	return now, nil
+}
+
 // advisorFor is the advisor a chat may consult: its project's, or the server's; none for the
 // coordinator (it only delegates), a memory tidy, a project that turned it off, or a model
 // that was removed.

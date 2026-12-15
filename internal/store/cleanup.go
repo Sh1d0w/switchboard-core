@@ -67,6 +67,7 @@ func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged() // (its secrets, registry logins and connected tools go with it)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err

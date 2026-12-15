@@ -64,7 +64,6 @@ func TestMaskOnlyStringValues(t *testing.T) {
 	if _, ok := got["text"]; !ok {
 		t.Error("JSON key was damaged")
 	}
-	e.InvalidateSecrets(p.ID)
 }
 
 func TestMailInFlightIsRecoverable(t *testing.T) {

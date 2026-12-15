@@ -94,7 +94,6 @@ func (e *Engine) SetRegistryLogin(projectID, host, username, password string) (s
 	if len(have) >= maxRegistryLogins && !slices.ContainsFunc(have, func(l store.RegistryLogin) bool { return l.Host == ns }) {
 		return "", fmt.Errorf("a project holds at most %d registry logins", maxRegistryLogins)
 	}
-	defer e.InvalidateSecrets(projectID)
 	if err := e.st.PutRegistryLogin(projectID, ns, username, password); err != nil {
 		return "", err
 	}
@@ -112,7 +111,6 @@ func (e *Engine) RemoveRegistryLogin(projectID, host string) error {
 	if _, err := e.st.Project(projectID); err != nil {
 		return err
 	}
-	defer e.InvalidateSecrets(projectID)
 	if err := e.st.DeleteRegistryLogin(projectID, ns); err != nil {
 		return err
 	}

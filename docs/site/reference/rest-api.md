@@ -80,11 +80,12 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 | --- | --- | --- |
 | `GET` | `/api/v1/whoami` | The server's build, whether it can update itself, and its network (read-only) |
 | `GET` | `/api/v1/health` | A liveness check |
+| `GET` | `/api/v1/log?lines=&grep=&before=` | The server's own recent log, masked and scrubbed: `{lines, more}` |
 
 `GET /api/v1/whoami` answers:
 
 ```json
-{"version": "<build>", "api": 2, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "url": "http://127.0.0.1:7777",
+{"version": "<build>", "api": 2, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "log": true, "url": "http://127.0.0.1:7777",
  "network": {"kind": "local", "primary": "http://127.0.0.1:7777", "urls": ["http://127.0.0.1:7777"], "machines": false,
              "listeners": [{"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true}]}}
 ```
@@ -97,7 +98,28 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 
 `api` is the client API level this server speaks, `api_min` the oldest it still serves (the same two numbers as the `Switchboard-Api` header).
 
-<!-- source: internal/api/api.go (whoami, health), internal/api/network.go (Summary), internal/api/update.go (info) -->
+`feed` and `log` say the server has [the feed](#the-feed) and its own log (below): both are additive, so no API level marks them, and a server that doesn't say one hasn't it.
+
+### The server's log
+
+`GET /api/v1/log` answers the last lines `swbctl serve` logged (the journal's lines, kept in memory: about 2 MB, so the last few thousand), oldest first:
+
+```json
+{"lines": [{"seq": 4180, "ts": 1765790805123, "text": "project pj_…: image built on box"}], "more": true}
+```
+
+- `seq` goes up by one a line, across the server's life (it starts again at 1 on a restart); `ts` is when the line was logged (Unix ms). A message of several lines is that many lines, each with its own `seq`; a line over 8 KB is cut, with `…`.
+- `lines` is how many to answer: 300 when left out, at most 2000 (more is taken as 2000); 0, a negative number or not a number is a `400`.
+- `grep` keeps the lines that contain it, in any case (plain text, not a pattern).
+- `before` answers the lines older than that `seq`: pass the first line's `seq` back for the page before it. `more` is true while older lines (that match `grep`) are kept.
+
+Every line is cleaned before it is kept, never as it is read: every project's secrets and every credential the server holds (provider keys, connection tokens, connected tools' sign-ins, the backup's keys) are masked as `•••`, and what looks like a secret nobody registered (a private key, a token with a vendor's prefix, a password in a URL or an assignment, a long random string) is scrubbed the same way (core's `ScrubSecrets`). Lines logged while the server starts wait until it has read its credentials, and are cleaned the same way. A secret that is removed or replaced stays masked here for ten more minutes (a line logged just before is cleaned just after). While the credentials can't be read (the database fails), lines are masked with the ones read last, or withheld when none were. A message over 512 KB is cut at a line's end, and says so. The log is in memory only: a restart starts it empty (the journal keeps it: `journalctl --user -u switchboard`). Like every other read it is open to whatever can reach the API ([access decisions](../concepts/access-decisions.md)).
+
+```sh
+curl -s "$SB/api/v1/log?lines=100&grep=image"
+```
+
+<!-- source: internal/api/api.go (whoami, health), internal/api/network.go (Summary), internal/api/update.go (info), internal/api/log.go, internal/logring/logring.go, internal/core/scrub.go -->
 
 ## Providers and models
 
@@ -116,7 +138,7 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 | `POST` | `/api/v1/openrouter/connect` | Finish it: exchange the code for the key |
 | `GET` | `/api/v1/models/resolve` | What a model name resolves to (`?q=`, optional `prefer=` provider id) |
 | `GET` | `/api/v1/models` | All known models |
-| `PATCH` | `/api/v1/models/{id...}` | Set a model's prices and context size |
+| `PATCH` | `/api/v1/models/{id...}` | Set a model's prices, context size and display name |
 | `POST` | `/api/v1/models/test` | Check that a model answers |
 
 A **provider** is `{id, name, kind, base_url, has_key, created, service_tier}`. The API key is never returned; `has_key` says whether one is set. `name` is unique among providers, whatever the case (a server that had two with the same name renamed the later ones "Name (2)", "Name (3)"… once, by creation order). `service_tier` is OpenRouter's tier sent with every request of the provider (`""` for the others, and for OpenRouter's own default).
@@ -129,9 +151,11 @@ A **provider** is `{id, name, kind, base_url, has_key, created, service_tier}`. 
 
 It answers `201` with `{"provider": {...}, "models": [...]}`. If the provider was saved but its models couldn't be listed, the answer also has a `warning`.
 
-A **model** is `{id, provider_id, name, caps, tested, untested, testing}` (the last two only when true). Its `id` is `<provider id>/<model name>`, which contains a slash: that's why the `PATCH` path ends in `{id...}`. `caps` may hold `tools`, `vision`, `context`, `reasoning`, `note`, `price_in`, `price_out`, `price_cached`, `context_user`, `label`, `priced` and `efforts` (each left out when unset), and always has `default_effort` (`""` when unknown). `efforts` are the reasoning effort levels the model takes, low to high (a subset of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; absent: no effort choice), from Anthropic's model list (`capabilities.effort`) and OpenRouter's catalog (`reasoning.supported_efforts`), and `low`, `medium`, `high` for a self-hosted (`openai-compatible`) model whose capability test saw reasoning (`reasoning` true); `default_effort` is the vendor's default (OpenRouter says it; Anthropic's list doesn't, so it's `""` there).
+A **model** is `{id, provider_id, name, caps, tested, untested, testing}` (the last two only when true). Its `id` is `<provider id>/<model name>`, which contains a slash: that's why the `PATCH` path ends in `{id...}`. `caps` may hold `tools`, `vision`, `context`, `reasoning`, `note`, `price_in`, `price_out`, `price_cached`, `context_user`, `label`, `label_user`, `priced` and `efforts` (each left out when unset), and always has `default_effort` (`""` when unknown). `efforts` are the reasoning effort levels the model takes, low to high (a subset of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; absent: no effort choice), from Anthropic's model list (`capabilities.effort`) and OpenRouter's catalog (`reasoning.supported_efforts`), and `low`, `medium`, `high` for a self-hosted (`openai-compatible`) model whose capability test saw reasoning (`reasoning` true); `default_effort` is the vendor's default (OpenRouter says it; Anthropic's list doesn't, so it's `""` there).
 
-`PATCH /api/v1/models/{id...}` takes any of `price_in`, `price_out`, `price_cached` (USD per million tokens, 0 to 10000) and `context` (4096 to 10,000,000 tokens, or 0 to use what the endpoint reports). Everything is checked before anything is saved. Changing the context size reloads running chats on that provider.
+`PATCH /api/v1/models/{id...}` takes any of `price_in`, `price_out`, `price_cached` (USD per million tokens, 0 to 10000), `context` (4096 to 10,000,000 tokens, or 0 to use what the endpoint reports) and `label`. Everything is checked before anything is saved. Changing the context size reloads running chats on that provider. A change sends the transient `models` event, `{provider_id}`; the answer is `{"ok": true}` (list the models again for the model as it is now).
+
+`label` is the model's display name, the user's own: at most 60 characters after trimming, one line of plain text (no line breaks, tabs, backticks, control or invisible characters: `400` "a display name is one line of plain text, without backticks, control or invisible characters", or "a display name is at most 60 characters (this one has N)"); `""` clears it. It is kept as `caps.label_user` and survives every refresh of the provider's models, and `caps.label` is the name to show: the user's when there is one, else the vendor's (OpenRouter's catalog, Anthropic's list). Everywhere a model is named (the pickers, a chat's header, `@` mentions, the coordinator's list of models) it is by that name.
 
 `POST /api/v1/models/test` takes `{"id": "<model id>"}` and answers the updated model, with the result in `caps.note`. A test of the model already running (the server's own) is joined, not run twice. A failed call (a timeout, a 5xx, an unreachable endpoint) is an error that saves nothing. When the result changes what chats are told, the provider's running chats reload.
 
@@ -595,7 +619,12 @@ item is:
 
 `kind` is `digest`, `list`, `alert`, `reminder` or `note`; `severity` (`info`, `attention`,
 `urgent`) is `alert`'s alone. `source` is filled by the server from the chat that posted it (its
-automation's name, or its title). `key` is the poster's dedupe key: an item posted again with the
+automation's name, or its title). `from` is `"operator"` on an item [Operator](operator.md)
+posted (its `source` is "Operator", its `thread_id` empty), and left out on an agent's: Operator's
+items carry no `artifact` or `url`, and their title and body hold no link of any kind (no URL,
+markdown link or image, HTML tag, email address or domain name, written plainly or with
+escapes, character references or emphasis marks that render as one) and no control or invisible
+character, so an app shows them as they are. Their keys start `operator/`, which an agent's post can't use. `key` is the poster's dedupe key: an item posted again with the
 same key replaces this one and goes unread again. `due` is Unix ms (reminders). `updated` moves
 only when the content changes, so reading, pinning or dismissing an item never reorders the
 page; `rev` goes up on every change.

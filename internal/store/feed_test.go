@@ -227,3 +227,32 @@ func TestListFeedLimit(t *testing.T) {
 		t.Fatalf("limit 500: %d items (%v)", len(items), err)
 	}
 }
+
+// Who posted an item (From) is kept, and a key never moves an item from one kind of poster to
+// another: Operator's post can't replace an agent's item, nor an agent's Operator's.
+func TestPostFeedItemKeepsItsPoster(t *testing.T) {
+	s := openTest(t)
+	op := &FeedItem{ProjectID: "p1", Source: "Operator", From: FromOperator, Kind: "note", Title: "Disk", Key: "operator/disk"}
+	if posted, err := s.PostFeedItem(op, 200); err != nil || !posted {
+		t.Fatalf("Operator's post: %v %v", posted, err)
+	}
+	if got, err := s.FeedItemByID(op.ID); err != nil || got.From != FromOperator {
+		t.Fatalf("read back: %+v %v", got, err)
+	}
+	agents := &FeedItem{ProjectID: "p1", ThreadID: "t1", Source: "Digest", Kind: "note", Title: "Disk", Key: "operator/disk"}
+	if _, err := s.PostFeedItem(agents, 200); !errors.Is(err, ErrFeedKeyTaken) {
+		t.Errorf("an agent's post over Operator's item: %v", err)
+	}
+	mine := &FeedItem{ProjectID: "p1", ThreadID: "t1", Source: "Digest", Kind: "note", Title: "Mine", Key: "digest"}
+	if _, err := s.PostFeedItem(mine, 200); err != nil {
+		t.Fatal(err)
+	}
+	over := &FeedItem{ProjectID: "p1", Source: "Operator", From: FromOperator, Kind: "note", Title: "Over", Key: "digest"}
+	if _, err := s.PostFeedItem(over, 200); !errors.Is(err, ErrFeedKeyTaken) {
+		t.Errorf("Operator's post over an agent's item: %v", err)
+	}
+	again := &FeedItem{ProjectID: "p1", Source: "Operator", From: FromOperator, Kind: "note", Title: "Disk full", Key: "operator/disk"}
+	if posted, err := s.PostFeedItem(again, 200); err != nil || !posted || again.ID != op.ID || again.From != FromOperator {
+		t.Errorf("Operator replacing its own: %+v %v %v", again, posted, err)
+	}
+}

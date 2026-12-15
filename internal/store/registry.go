@@ -77,6 +77,7 @@ func (s *Store) DeleteRegistryLogin(projectID, host string) error {
 func (s *Store) changeRegistryLogins(projectID, change string, args ...any) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err

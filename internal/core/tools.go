@@ -82,7 +82,7 @@ var allTools = []ToolDef{
 			"body":     str("Markdown, at most 8 KB: paragraphs, lists, tables, quotes, inline code, links. The full report stays an artifact, linked from here"),
 			"severity": map[string]any{"type": "string", "enum": []string{"info", "attention", "urgent"}, "description": "Alerts only: every unread alert sits in the feed's \"needs a look\" band (the urgent ones marked)"},
 			"labels":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "At most 6 tags, each at most 24 characters (shown grey)"},
-			"key":      str("Optional: a stable key (a-z, 0-9, . _ / -, at most 64) such as \"digest/storefront\": posting it again replaces the earlier item"),
+			"key":      str("Optional: a stable key (a-z, 0-9, . _ / -, at most 64; not starting operator/) such as \"digest/storefront\": posting it again replaces the earlier item"),
 			"due":      str("Reminders only: \"YYYY-MM-DD HH:MM\" in tz"),
 			"tz":       str("Reminders only: the time zone name the due time is in, e.g. Europe/Berlin (default: the server's)"),
 			"artifact": str("Optional: an artifact id (ar_…) to open from the item's footer"),

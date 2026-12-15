@@ -437,8 +437,8 @@ func (e *Engine) DeleteProject(id string) error {
 			log.Printf("cleanup %s: %v", dir, err)
 		}
 	}
-	e.InvalidateSecrets(id)
 	e.RegistryLoginsChanged(id) // (its registry logins leave the machines' image caches)
+	e.masks.forget(id)          // (its secrets leave the masks' memory)
 	e.memIndexed.Delete(id)
 	e.forgetProject(id)
 	go pruneImages("switchboard/p-"+id, "", e.hostLabel()) // all of its images this server built

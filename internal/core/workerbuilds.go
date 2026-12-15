@@ -61,6 +61,7 @@ func (e *Engine) imageMarkKey() []byte {
 	if err := e.st.SetSetting(imageMarkSetting, hex.EncodeToString(k)); err != nil {
 		log.Printf("image mark key: not saved (images are built again after a restart): %v", err)
 	}
+	tokensMinted.Add(1) // (the server's masks take it in: servermask.go)
 	e.markKey = k
 	return k
 }

@@ -159,7 +159,6 @@ func TestAdvisorConsultation(t *testing.T) {
 	a := newAdvisorSetup(t)
 	_ = a.e.SetAdvisorModel(a.advisor)
 	_ = a.e.st.PutSecret(a.p.ID, "DB_PASSWORD", "hunter2-secret", "chat")
-	a.e.InvalidateSecrets(a.p.ID)
 	h, _ := a.e.st.Thread(a.helper.ID)
 	_ = a.e.st.SetTodos(h.ID, []byte(`[{"content":"Upload endpoint","status":"in_progress"},{"content":"Tests","status":"pending"}]`))
 	// the task, as the helper's chat shows it (it has its own part of the brief, once)

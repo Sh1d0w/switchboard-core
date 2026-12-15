@@ -205,6 +205,7 @@ func (s *Store) SealedSetting(key string) (string, error) {
 func (s *Store) SetSealedSetting(key, value string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	if value == "" {
 		_, err := s.db.Exec(`DELETE FROM settings WHERE key=?`, key)
 		return err
@@ -212,3 +213,37 @@ func (s *Store) SetSealedSetting(key, value string) error {
 	_, err := s.db.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, s.seal("settings."+key, value))
 	return err
 }
+
+// SealedSettings are the settings stored with SetSealedSetting, by key, decrypted. The backup
+// settings, sealed too, aren't among them: BackupConfig reads those. Without a vault key (tests)
+// nothing is sealed, so there are none.
+func (s *Store) SealedSettings() (map[string]string, error) {
+	rows, err := s.db.Query(`SELECT key, value FROM settings WHERE value LIKE ? AND key != ?`, sealedPrefix+"%", backupKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		// (one that can't be opened is left out: nothing else can read it either)
+		if plain, err := s.unseal("settings."+k, v); err == nil {
+			out[k] = plain
+		}
+	}
+	return out, rows.Err()
+}
+
+// CredentialsVersion counts the changes to stored credentials since the store opened: writing
+// or removing a provider's key, a project's secret or registry login, a connection's secret, a
+// connected tool's sign-in or token, the backup settings or a sealed setting moves it on, once
+// the change is in. What keeps credentials in memory (the engine's masks) reads it before it
+// reads them, and reads them again when it moved.
+func (s *Store) CredentialsVersion() uint64 { return s.creds.Load() }
+
+// credentialsChanged moves CredentialsVersion on: deferred by every writer of credentials, it
+// runs after the change is committed.
+func (s *Store) credentialsChanged() { s.creds.Add(1) }

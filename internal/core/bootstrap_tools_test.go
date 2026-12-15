@@ -139,7 +139,6 @@ func TestBootstrapToolsProposeApproveAndBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = e.st.PutSecret(p.ID, "PIP_TOKEN", "another-secret-value", "build")
-	e.InvalidateSecrets(p.ID)
 	items = bootstrapInbox(t, e)
 	_ = e.AnswerInbox(items[0].ID, "approve")
 	waitMail(t, e, th.ID, "changed after you proposed")
