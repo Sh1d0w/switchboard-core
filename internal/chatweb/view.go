@@ -60,6 +60,7 @@ const (
 	// push the agent's own actions out of the log
 	pageRate  = 2
 	pageBurst = 20
+	navWait   = 10 * time.Second // a page's new address this long after the agent's navigation is the agent's
 )
 
 // pageTarget is one of Chrome's page targets (its tabs).
@@ -68,11 +69,12 @@ type pageTarget struct {
 	// addr, title: its address and title as viewers see them (shownURL, shownTitle: clipped,
 	// what Chrome says of them may be megabytes)
 	addr, title string
-	shownURL    string // the last address said in the log
-	seq         int64  // its creation's order
-	cssW, cssH  int    // its viewport, when the agent set one (0: the launch's)
-	sid         string // the launcher's session on it ("": none yet)
-	world       int64  // the launcher's isolated world there (0: none)
+	shownURL    string    // the last address said in the log
+	seq         int64     // its creation's order
+	cssW, cssH  int       // its viewport, when the agent set one (0: the launch's)
+	navAt       time.Time // the agent's last navigation of it (navigated)
+	sid         string    // the launcher's session on it ("": none yet)
+	world       int64     // the launcher's isolated world there (0: none)
 }
 
 // browserView is the launcher's view of its browser.
@@ -129,6 +131,7 @@ func newBrowserView(chrome string, w, h int) *browserView {
 		lookups: make(chan struct{}, lookupsMax), pageTokens: pageBurst}
 	v.hub = sidecar.NewHub(v.capture, v.metaRecord)
 	v.log = newActionLog(v.hub.Log)
+	v.log.onTick = v.pageMoreSaid
 	return v
 }
 
@@ -330,8 +333,12 @@ func (v *browserView) targetInfo(ti targetInfo, created bool) {
 	t.addr, t.title = shown, shownTitle(ti.Title, ti.URL)
 	synced := v.synced
 	nav := shown != "" && shown != "about:blank" && shown != t.shownURL
+	byAgent := false
 	if nav {
 		t.shownURL = shown
+		// (the agent's own navigation is always said: a page's flood doesn't count it away)
+		byAgent = !t.navAt.IsZero() && v.now().Sub(t.navAt) < navWait
+		t.navAt = time.Time{}
 	}
 	isCast := v.cast.target == ti.TargetID
 	v.mu.Unlock()
@@ -343,8 +350,10 @@ func (v *browserView) targetInfo(ti targetInfo, created bool) {
 		v.hub.MetaChanged() // (the count of tabs)
 		v.poke()
 	}
-	if nav {
-		v.pageLine(sidecar.BrowserAction{Kind: "navigate", Text: "went to " + shown, URL: shown})
+	if a := (sidecar.BrowserAction{Kind: "navigate", Text: "went to " + shown, URL: shown}); nav && byAgent {
+		v.log.add(&logLine{a: a, ready: true}, 1)
+	} else if nav {
+		v.pageLine(a)
 	}
 	if isCast {
 		v.hub.MetaChanged()
@@ -385,10 +394,7 @@ func (v *browserView) targetGone(id string, crashed bool) {
 // pageLine says a line a page can cause by itself, at most pageRate a second on average.
 func (v *browserView) pageLine(a sidecar.BrowserAction) {
 	v.mu.Lock()
-	now := v.now()
-	v.pageTokens = min(pageBurst, v.pageTokens+now.Sub(v.pageLast).Seconds()*pageRate)
-	v.pageLast = now
-	if v.pageTokens < 1 {
+	if v.pageTake(); v.pageTokens < 1 {
 		v.pageMore++
 		v.mu.Unlock()
 		return
@@ -397,10 +403,44 @@ func (v *browserView) pageLine(a sidecar.BrowserAction) {
 	more := v.pageMore
 	v.pageMore = 0
 	v.mu.Unlock()
-	if more > 0 {
-		v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "more", Text: fmt.Sprintf("…and %d more", more)}, ready: true}, 1)
-	}
+	v.saidMore(more)
 	v.log.add(&logLine{a: a, ready: true}, 1)
+}
+
+// pageTake fills the page's lines' bucket (mu).
+func (v *browserView) pageTake() {
+	now := v.now()
+	v.pageTokens = min(pageBurst, v.pageTokens+now.Sub(v.pageLast).Seconds()*pageRate)
+	v.pageLast = now
+}
+
+func (v *browserView) saidMore(n int) {
+	if n > 0 {
+		v.log.add(&logLine{a: sidecar.BrowserAction{Kind: "more", Text: fmt.Sprintf("…and %d more", n)}, ready: true}, 1)
+	}
+}
+
+// pageMoreSaid says the count of the page's lines held back, once there is room for a line
+// (the log's tick: no later line of the page's is needed for it).
+func (v *browserView) pageMoreSaid() {
+	v.mu.Lock()
+	more := 0
+	if v.pageTake(); v.pageMore > 0 && v.pageTokens >= 1 {
+		v.pageTokens--
+		more, v.pageMore = v.pageMore, 0
+	}
+	v.mu.Unlock()
+	v.saidMore(more)
+}
+
+// navigated: the agent sent a page somewhere (its next address is the agent's doing).
+func (v *browserView) navigated(target string) {
+	v.actedOn(target)
+	v.mu.Lock()
+	if t := v.targets[target]; t != nil {
+		t.navAt = v.now()
+	}
+	v.mu.Unlock()
 }
 
 // look gives a line its label from a lookup of its own, when there is room for one more.
@@ -751,9 +791,10 @@ func (v *browserView) castTarget() string {
 // host in its own letters. So a title that looks like the page's address in any of these
 // ways isn't shown.
 func shownTitle(title, rawURL string) string {
-	if title == "" || title == rawURL || title == "about:blank" {
+	if title == "" || title == rawURL || title == "about:blank" || len(rawURL) > addrMax {
 		return ""
 	}
+	title = title[:min(len(title), addrMax)]
 	if _, rest, ok := strings.Cut(rawURL, "://"); ok && title == rest {
 		return ""
 	}

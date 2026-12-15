@@ -303,7 +303,7 @@ func (c *agentConn) command(p []byte, on *string, depth int) {
 			v.actedOn(a.TargetID)
 		}
 	case "Page.navigate", "Page.reload", "Page.navigateToHistoryEntry":
-		v.actedOn(target)
+		v.navigated(target)
 	case "Input.dispatchMouseEvent":
 		var a struct {
 			Type       string  `json:"type"`

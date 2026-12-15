@@ -60,11 +60,13 @@ type fieldLabel struct {
 
 // actionLog orders, coalesces and says the lines.
 type actionLog struct {
-	out   func(payload []byte) // the hub's Log
-	now   func() time.Time
-	outMu sync.Mutex // one flush at a time: the lines go out in their order
-	mu    sync.Mutex
-	lines []*logLine
+	out func(payload []byte) // the hub's Log
+	now func() time.Time
+	// onTick is called at every tick of run (the view's own count of lines held back)
+	onTick func()
+	outMu  sync.Mutex // one flush at a time: the lines go out in their order
+	mu     sync.Mutex
+	lines  []*logLine
 }
 
 func newActionLog(out func([]byte)) *actionLog {
@@ -162,6 +164,9 @@ func (g *actionLog) run(stop <-chan struct{}) {
 			return
 		case <-t.C:
 			g.tick()
+			if g.onTick != nil {
+				g.onTick()
+			}
 		}
 	}
 }
@@ -295,6 +300,9 @@ func keyText(name string) func(*logLine) string {
 // fragment, and the query's names without their values (/reset?token=…): links that carry a
 // secret stay out. data:, blob: and javascript: addresses show their scheme only.
 func shownURL(raw string) string {
+	if len(raw) > addrMax { // (read on the session's own goroutine: a long one isn't taken apart)
+		return shownOrigin(raw)
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return shownOrigin(raw)
@@ -327,16 +335,24 @@ func shownURL(raw string) string {
 	return sidecar.PlainText(s, sidecar.BrowserURLMax)
 }
 
-// shownOrigin is the scheme and host of an address Go's parser refuses (Chrome keeps a bare
-// "%" in a path, say): the page's address is never shown empty, which a page could use to
-// put its own in the picture.
+// addrMax: an address longer than this is shown as its scheme and host, and its page's title
+// not at all.
+const addrMax = 4 << 10
+
+// shownOrigin is the scheme and host of an address that is too long, or that Go's parser
+// refuses (Chrome keeps a bare "%" in a path, say): the page's address is never shown empty,
+// which a page could use to put its own in the picture. The host is what stands before the
+// path, after any user: an address whose path doesn't start within addrMax has none shown (a
+// user cut short would read as a host).
 func shownOrigin(raw string) string {
-	scheme, rest, ok := strings.Cut(raw, "://")
+	scheme, rest, ok := strings.Cut(raw[:min(len(raw), addrMax)], "://")
 	if !ok {
 		return ""
 	}
 	if i := strings.IndexAny(rest, "/?#\\"); i >= 0 {
 		rest = rest[:i]
+	} else if len(raw) > addrMax {
+		return ""
 	}
 	rest = rest[strings.LastIndex(rest, "@")+1:]
 	u, err := url.Parse(scheme + "://" + rest + "/")

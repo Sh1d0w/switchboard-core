@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,23 +16,25 @@ import (
 
 func TestShownURL(t *testing.T) {
 	for in, want := range map[string]string{
-		"https://x.test/reset?token=abc123":          "https://x.test/reset?token=…",
-		"https://u:pw@x.test/a?b=1&c=2&d#frag":       "https://x.test/a?b=…&c=…&…",
-		"https://x.test/a#access_token=s3cret":       "https://x.test/a",
-		"http://127.0.0.1:3000/":                     "http://127.0.0.1:3000/",
-		"data:text/html,<script>secret</script>":     "data:…",
-		"javascript:alert(document.cookie)":          "javascript:…",
-		"blob:https://x.test/0b1e-secret":            "blob:…",
-		"about:blank":                                "about:blank",
-		"https://x.test/a?%E2%80%AEevil=1&=x":        "https://x.test/a?%E2%80%AEevil=…&…",
-		"https://x.test/unsubscribe?s3cret0001":      "https://x.test/unsubscribe?…",
-		"view-source:https://u:pw@x.test/a?t=s3cret": "view-source:…",
-		"mailto:someone@x.test?subject=s3cret":       "mailto:…",
-		"https://u:pw@x.test/100%?token=s3cret":      "https://x.test/…",
-		"https://x.test/%zz#s3cret":                  "https://x.test/…",
-		"about:blank?\u202es3cret":                   "about:blank",
-		"%":                                          "",
-		"https://x.test/" + strings.Repeat("a", 400): "https://x.test/" + strings.Repeat("a", 284) + "…",
+		"https://x.test/reset?token=abc123":                              "https://x.test/reset?token=…",
+		"https://u:pw@x.test/a?b=1&c=2&d#frag":                           "https://x.test/a?b=…&c=…&…",
+		"https://x.test/a#access_token=s3cret":                           "https://x.test/a",
+		"http://127.0.0.1:3000/":                                         "http://127.0.0.1:3000/",
+		"data:text/html,<script>secret</script>":                         "data:…",
+		"javascript:alert(document.cookie)":                              "javascript:…",
+		"blob:https://x.test/0b1e-secret":                                "blob:…",
+		"about:blank":                                                    "about:blank",
+		"https://x.test/a?%E2%80%AEevil=1&=x":                            "https://x.test/a?%E2%80%AEevil=…&…",
+		"https://x.test/unsubscribe?s3cret0001":                          "https://x.test/unsubscribe?…",
+		"view-source:https://u:pw@x.test/a?t=s3cret":                     "view-source:…",
+		"mailto:someone@x.test?subject=s3cret":                           "mailto:…",
+		"https://u:pw@x.test/100%?token=s3cret":                          "https://x.test/…",
+		"https://x.test/%zz#s3cret":                                      "https://x.test/…",
+		"about:blank?\u202es3cret":                                       "about:blank",
+		"%":                                                              "",
+		"https://u:pw@x.test/a?" + strings.Repeat("k=v&", addrMax):       "https://x.test/…",
+		"https://x.test:" + strings.Repeat("1", addrMax) + "@real.test/": "",
+		"https://x.test/" + strings.Repeat("a", 400):                     "https://x.test/" + strings.Repeat("a", 284) + "…",
 	} {
 		if got := shownURL(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
@@ -45,12 +49,13 @@ func TestShownURL(t *testing.T) {
 		{"x.test/cb?next=/a b", "https://x.test/cb?next=%2Fa%20b"}:                                                                 "",
 		{"bücher.example/r?token=s3cret", "https://xn--bcher-kva.example/r?token=s3cret"}:                                          "",
 		{"bücher.example/cb#access_token=s3cret", "https://xn--bcher-kva.example/cb#access_token=s3cret"}:                          "",
-		{"x.test", "https://x.test/"}:                                    "",
-		{"x.test/100%?token=s3cret", "https://x.test/100%?token=s3cret"}: "",
-		{"Sign in", "https://x.test/login?next=%2Fhome#top"}:             "Sign in",
-		{"x.test news: the latest", "https://x.test/"}:                   "x.test news: the latest",
-		{"Sign <b>in</b>\n", "https://x.test/"}:                          "Sign <b>in</b>",
-		{"about:blank", "about:blank"}:                                   "",
+		{"x.test", "https://x.test/"}:                                     "",
+		{"x.test/100%?token=s3cret", "https://x.test/100%?token=s3cret"}:  "",
+		{"Sign in", "https://x.test/login?next=%2Fhome#top"}:              "Sign in",
+		{"x.test news: the latest", "https://x.test/"}:                    "x.test news: the latest",
+		{"A title", "https://x.test/?" + strings.Repeat("k=v&", addrMax)}: "",
+		{"Sign <b>in</b>\n", "https://x.test/"}:                           "Sign <b>in</b>",
+		{"about:blank", "about:blank"}:                                    "",
 	} {
 		if got := shownTitle(title[0], title[1]); got != want {
 			t.Errorf("%q: %q", title, got)
@@ -366,6 +371,21 @@ func TestPageLinesAreHeld(t *testing.T) {
 	if !strings.HasSuffix(got, fmt.Sprintf("more: …and %d more\nnavigate: went to https://x.test/last\n", 500+1-pageBurst)) {
 		t.Errorf("lines:\n%s", got)
 	}
+	// the count is said by the log's tick too (no later line of the page's needed), and the
+	// agent's own navigation is said whatever the page does
+	for i := range 100 {
+		v.event(cdpEvent{Method: "Target.targetInfoChanged", Params: json.RawMessage(fmt.Sprintf(`{"targetInfo":{"targetId":"T1","type":"page","url":"https://x.test/again/%d"}}`, i))})
+	}
+	c := &agentConn{v: v, page: "T1", sessions: map[string]string{}, pending: map[pendingKey]pendingCall{}}
+	c.fromAgent([]byte(`{"id":1,"method":"Page.navigate","params":{"url":"https://x.test/agent"}}`))
+	v.event(cdpEvent{Method: "Target.targetInfoChanged", Params: json.RawMessage(`{"targetInfo":{"targetId":"T1","type":"page","url":"https://x.test/agent"}}`)})
+	v.event(cdpEvent{Method: "Target.targetInfoChanged", Params: json.RawMessage(`{"targetInfo":{"targetId":"T1","type":"page","url":"https://x.test/page"}}`)})
+	*now = now.Add(time.Second)
+	v.log.onTick()
+	got = texts(logged(t, v, now))
+	if !strings.HasSuffix(got, "navigate: went to https://x.test/agent\nmore: …and 81 more\n") || strings.Contains(got, "x.test/page") {
+		t.Errorf("lines:\n%s", got)
+	}
 }
 
 // Lines don't pile up waiting: past linesMax none waits for its label, and labels are looked
@@ -379,12 +399,46 @@ func TestLogDoesntPileUp(t *testing.T) {
 	if said < linesMax || len(g.lines) > linesMax {
 		t.Errorf("%d said, %d waiting", said, len(g.lines))
 	}
-	v, _ := testView()
-	for range lookupsMax * 4 {
-		v.click("T1", 1, 1, "clicked")
+	v, now := testView()
+	for range lookupsMax { // (lookups that don't end)
+		v.lookups <- struct{}{}
 	}
-	if n := len(v.lookups); n > lookupsMax {
-		t.Errorf("%d lookups", n)
+	v.click("T1", 1, 1, "clicked")
+	testLinesMu.Lock()
+	n := len(testLines[v])
+	testLinesMu.Unlock()
+	if n != 1 || texts(logged(t, v, now)) != "click: clicked\n" {
+		t.Errorf("a click past the lookups waits for one: %d lines said", n)
+	}
+}
+
+// Lines go out in the order they were added, whoever flushes.
+func TestLogKeepsItsOrder(t *testing.T) {
+	var mu sync.Mutex
+	var out []int64
+	g := newActionLog(func(b []byte) {
+		var a sidecar.BrowserAction
+		_ = json.Unmarshal(b, &a)
+		mu.Lock()
+		out = append(out, a.T)
+		mu.Unlock()
+		runtime.Gosched()
+	})
+	var clock int64 // (read under the log's lock as a line is added: a line's T is its place)
+	g.now = func() time.Time { clock++; return time.UnixMilli(clock) }
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 500 {
+				g.add(&logLine{a: sidecar.BrowserAction{Kind: "key", Text: "x"}, ready: true}, 1)
+			}
+		}()
+	}
+	wg.Wait()
+	if len(out) != 4000 || !slices.IsSorted(out) {
+		t.Errorf("%d lines, in order: %v", len(out), slices.IsSorted(out))
 	}
 }
 
