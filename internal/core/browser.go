@@ -353,7 +353,11 @@ func (e *Engine) browserRefused(threadID string, r chatweb.Refusal) {
 		e.Emit(t.ProjectID, t.ID, "resource_note", map[string]string{"kind": KindBrowser, "text": clip(r.Text(), 500)}, false)
 		return
 	}
-	host, reason := clip(r.Host, 255), clip(r.Reason, 500)
+	// (a machine's word too: a host name or an address, nothing else)
+	host, reason := chatweb.NormHost(r.Host), clip(r.Reason, 500)
+	if host == "" {
+		return
+	}
 	if r.Askable && strings.Contains(reason, netAllowlistWord) {
 		e.recordNetBlock(t.ID, host)
 	}

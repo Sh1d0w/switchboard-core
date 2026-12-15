@@ -169,6 +169,10 @@ func normHost(h string) string {
 	return h
 }
 
+// NormHost is a refused host as it may be said to a chat (a host name or an address; "":
+// neither): the control plane checks a machine's report of one with it.
+func NormHost(h string) string { return normHost(h) }
+
 // Refusals hooks a chat's browser's refused hosts to the chat: the control plane's egress for
 // the browser (Config.Egress) reports each refusal here, and Config.Refused hears them
 // coalesced.

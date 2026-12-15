@@ -15,7 +15,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -53,11 +52,7 @@ func (e *Engine) watchBrowser(ctx context.Context, r Resource, w ScreenFlusher, 
 		go func() { pw.CloseWithError(e.webs.Screen(cctx, r.ThreadID, pw, func() {})) }()
 		defer pr.Close()
 		started()
-		err := san.copy(ctx, pr, w)
-		if errors.Is(err, chatweb.ErrNotRunning) {
-			return nil
-		}
-		return err
+		return san.copy(ctx, pr, w) // (a browser that stopped meanwhile: the stream's end record)
 	}
 	if !e.machineReady(ctx, r.MachineID) {
 		return ErrScreenUnavailable
@@ -148,7 +143,7 @@ func (s *screenSanitizer) record(typ byte, p []byte) ([]byte, error) {
 		}
 		return sidecar.Record(typ, p), nil
 	case sidecar.RecKeep:
-		return sidecar.Record(typ, nil), nil
+		return s.withMore(sidecar.Record(typ, nil)), nil
 	case sidecar.RecMeta:
 		var m browserMeta
 		if json.Unmarshal(p, &m) != nil {
@@ -294,7 +289,7 @@ func bound(n, hi int) int { return min(max(n, 0), hi) }
 func pageText(s string, n int) string {
 	s = strings.Map(func(r rune) rune {
 		switch {
-		case r == '\n' || r == '\r' || r == '\t':
+		case r == '\n' || r == '\r' || r == '\t' || r == '\u2028' || r == '\u2029': // (line and paragraph separators too)
 			return ' '
 		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == unicode.ReplacementChar:
 			return -1
