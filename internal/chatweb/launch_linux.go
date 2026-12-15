@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -96,8 +97,15 @@ type launcher struct {
 	stopOnce sync.Once
 	lns      []io.Closer
 	conns    atomic.Int32
-	// open: the start gate passed. The debugging socket relays nothing before.
+	// open: the start gate passed. The debugging socket relays nothing before, and the proxy
+	// takes no request anywhere (target).
 	open atomic.Bool
+	// gateWant is the address the gate's probe page asks the proxy for; gateSeen: it did
+	gateMu   sync.Mutex
+	gateWant string
+	gateSeen bool
+	// reaper: where the launcher is pid 1, the ends of the processes Chrome leaves behind
+	reaper *reaper
 }
 
 type stopReq struct{ by, reason string }
@@ -107,6 +115,9 @@ const maxCDPConns = 64
 
 // Launch runs a browser from its spec file until it stops.
 func Launch(specPath string) error {
+	if os.Getenv(procViewEnv) != "" { // (the start gate's probe: proc_linux.go)
+		return procView()
+	}
 	s, err := readSpec(specPath)
 	if err != nil {
 		return err
@@ -119,7 +130,7 @@ func Launch(specPath string) error {
 			return writeFailed(filepath.Join(s.Chat, "run"), "the browser's walls couldn't be built", err)
 		}
 	}
-	l := &launcher{spec: s, exited: make(chan struct{}), stopReq: make(chan stopReq, 4), stopping: make(chan struct{})}
+	l := &launcher{spec: s, exited: make(chan struct{}), stopReq: make(chan stopReq, 4), stopping: make(chan struct{}), reaper: newReaper()}
 	if !l.mapsChrome() {
 		if err := notDumpable(); err != nil {
 			return err
@@ -129,6 +140,11 @@ func Launch(specPath string) error {
 	l.st = launchState{State: "starting", StartedAt: now}
 	l.lastUse.Store(now)
 	l.lastAgt.Store(now)
+	if os.Getpid() == 1 {
+		stop := make(chan struct{})
+		defer close(stop)
+		go l.reaper.run(stop)
+	}
 	err = l.main()
 	l.closeListeners()
 	return err
@@ -260,8 +276,9 @@ func (l *launcher) main() error {
 }
 
 // walls checks what the unit's spec promises, from inside ("": all there): this root is the
-// image's (not the host's, as a unit whose RootDirectory= didn't apply would see), and where
-// the unit or the chain gives the launcher a pid namespace, it is pid 1 there.
+// image's (not the host's, as a unit whose RootDirectory= didn't apply would see), where the
+// unit or the chain gives the launcher a pid namespace it is pid 1 there, and no other unit's
+// processes are in Chrome's sight (procCheck).
 func (l *launcher) walls() string {
 	b, err := os.ReadFile(rootMarker)
 	if err != nil || string(b) != rootMarkerText {
@@ -269,6 +286,9 @@ func (l *launcher) walls() string {
 	}
 	if (l.spec.PIDsUnit || l.spec.Mode == "chain") && os.Getpid() != 1 {
 		return "it has no process ids of its own"
+	}
+	if err := l.procCheck(); err != nil {
+		return "other processes are in its sight (" + clip(err.Error(), 200) + ")"
 	}
 	return ""
 }
@@ -311,7 +331,9 @@ func (l *launcher) listen() error {
 	}
 	l.lns = append(l.lns, px)
 	egress := filepath.Join(viewNet, egressSock)
-	go sidecar.NewProxy(proxyTarget, func(ctx context.Context) (net.Conn, error) { return sidecar.DialUnix(ctx, egress) }).Serve(px)
+	proxy := sidecar.NewProxy(l.target, func(ctx context.Context) (net.Conn, error) { return sidecar.DialUnix(ctx, egress) })
+	proxy.Local = loopRoute{sock: filepath.Join(viewNet, loopSock)}
+	go proxy.Serve(px)
 	for _, s := range []struct {
 		name  string
 		serve func(net.Listener)
@@ -328,6 +350,20 @@ func (l *launcher) listen() error {
 		go s.serve(ln)
 	}
 	return nil
+}
+
+// target is the proxy's Target (proxyTarget) once the start gate has passed. Before, nothing
+// goes anywhere: the gate's probe is only noted (proxyInEffect).
+func (l *launcher) target(hostport string) (string, string, error) {
+	if !l.open.Load() {
+		l.gateMu.Lock()
+		if l.gateWant != "" && hostport == l.gateWant {
+			l.gateSeen = true
+		}
+		l.gateMu.Unlock()
+		return "", "", errors.New("the browser hasn't started yet")
+	}
+	return proxyTarget(hostport)
 }
 
 // serveCDP relays the debugging socket to Chrome's port; what the chat sends counts as use.
@@ -437,18 +473,8 @@ func (l *launcher) startChrome() error {
 	}
 	cmd.Stdout, cmd.Stderr = pw, pw
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-	if l.spec.OwnPIDs || l.spec.Mode == "chain" {
-		in, out := os.Getuid(), os.Getuid()
-		gin, gout := os.Getgid(), os.Getgid()
-		if l.spec.Mode == "chain" {
-			in, gin = l.spec.UID, l.spec.UID
-		}
-		cmd.SysProcAttr.Cloneflags = syscall.CLONE_NEWUSER | syscall.CLONE_NEWPID
-		cmd.SysProcAttr.UidMappings = []syscall.SysProcIDMap{{ContainerID: in, HostID: out, Size: 1}}
-		cmd.SysProcAttr.GidMappings = []syscall.SysProcIDMap{{ContainerID: gin, HostID: gout, Size: 1}}
-		cmd.SysProcAttr.GidMappingsEnableSetgroups = false
-	}
-	err = startNoNewPrivs(cmd, func() { close(l.exited) })
+	l.chromeNS(cmd.SysProcAttr)
+	err = l.startNoNewPrivs(cmd, func() { close(l.exited) })
 	pw.Close()
 	if err != nil {
 		pr.Close()
@@ -462,6 +488,24 @@ func (l *launcher) startChrome() error {
 	return nil
 }
 
+// chromeNS puts a process where Chrome goes: where the unit has no process ids of its own
+// (systemd before 257), or in the chain, a user and pid namespace of its own, the user mapped
+// to itself (or to the chain's plain uid).
+func (l *launcher) chromeNS(a *syscall.SysProcAttr) {
+	if !l.spec.OwnPIDs && l.spec.Mode != "chain" {
+		return
+	}
+	in, out := os.Getuid(), os.Getuid()
+	gin, gout := os.Getgid(), os.Getgid()
+	if l.spec.Mode == "chain" {
+		in, gin = l.spec.UID, l.spec.UID
+	}
+	a.Cloneflags = syscall.CLONE_NEWUSER | syscall.CLONE_NEWPID
+	a.UidMappings = []syscall.SysProcIDMap{{ContainerID: in, HostID: out, Size: 1}}
+	a.GidMappings = []syscall.SysProcIDMap{{ContainerID: gin, HostID: gout, Size: 1}}
+	a.GidMappingsEnableSetgroups = false
+}
+
 // chromeLogMax: chrome.log's cap (it holds no page console output; never sent to a model).
 const chromeLogMax = 1 << 20
 
@@ -470,8 +514,9 @@ const chromeLogMax = 1 << 20
 // units set the flag for everything; the chain's unit doesn't (its launcher mounts), so it is
 // set here, on the thread that forks: the flag is a thread's and a fork inherits the forking
 // thread's. That thread stays until the child ends, as Pdeathsig needs: the kernel sends it when
-// the thread that started the child ends, not the process.
-func startNoNewPrivs(cmd *exec.Cmd, exited func()) error {
+// the thread that started the child ends, not the process. The reaper leaves the child's end
+// to this Wait.
+func (l *launcher) startNoNewPrivs(cmd *exec.Cmd, exited func()) error {
 	errc := make(chan error, 1)
 	go func() {
 		runtime.LockOSThread() // (never unlocked: the thread ends with this goroutine)
@@ -479,12 +524,19 @@ func startNoNewPrivs(cmd *exec.Cmd, exited func()) error {
 			errc <- err
 			return
 		}
-		if err := cmd.Start(); err != nil {
+		done, err := l.reaper.start(func() (int, error) {
+			if err := cmd.Start(); err != nil {
+				return 0, err
+			}
+			return cmd.Process.Pid, nil
+		})
+		if err != nil {
 			errc <- err
 			return
 		}
 		errc <- nil
 		_ = cmd.Wait()
+		done()
 		exited()
 	}()
 	return <-errc
@@ -520,8 +572,43 @@ func (l *launcher) gate(ctx context.Context) (string, error) {
 	if ok, why := sandboxCheck(text); !ok {
 		return "", errors.New("Chrome's sandbox isn't active here (" + why + "): the browser wasn't started")
 	}
+	if err := l.proxyInEffect(ctx, c); err != nil {
+		return "", err
+	}
 	_, ver, _ := strings.Cut(v.Browser, "/")
 	return clip(ver, 40), nil
+}
+
+// proxyInEffect: Chrome's requests go through the launcher's proxy, its loopback's included
+// (--proxy-server with --proxy-bypass-list=<-loopback>, spike S3). Without the proxy Chrome
+// has no way out at all (the unit has only its loopback), but without the bypass rule a page
+// would reach the unit's own loopback, Chrome's debugging port on it included. A page of the
+// gate's own asks for a loopback address no one listens on; only the proxy can have seen it.
+// (The managed policy's own check, chrome://policy, is for the end-to-end run's.)
+func (l *launcher) proxyInEffect(ctx context.Context, c *cdpConn) error {
+	want := fmt.Sprintf("127.0.0.1:%d", 20000+mrand.IntN(40000))
+	l.gateMu.Lock()
+	l.gateWant, l.gateSeen = want, false
+	l.gateMu.Unlock()
+	defer func() {
+		l.gateMu.Lock()
+		l.gateWant = ""
+		l.gateMu.Unlock()
+	}()
+	seen := func() bool {
+		l.gateMu.Lock()
+		defer l.gateMu.Unlock()
+		return l.gateSeen
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := c.visit(cctx, "http://"+want+"/switchboard-start-gate", seen); err != nil && !seen() {
+		return fmt.Errorf("Chrome's proxy couldn't be checked: %v", err)
+	}
+	if !seen() {
+		return errors.New("Chrome's requests don't go through the browser's proxy: the browser wasn't started")
+	}
+	return nil
 }
 
 // logTail is chrome.log's last line, for a failure's reason.

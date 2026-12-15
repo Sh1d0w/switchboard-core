@@ -46,6 +46,12 @@ func TestSandboxCheck(t *testing.T) {
 // fakeChrome answers the debugging port as Chrome does, as far as the start gate goes: it
 // sends an event, a ping and a fragmented answer among its answers.
 func fakeChrome(t *testing.T, href, text string) *httptest.Server {
+	return fakeChromeVisits(t, href, text, nil)
+}
+
+// fakeChromeVisits is fakeChrome, telling visit of each page a target is created for (as
+// Chrome would ask the proxy for it).
+func fakeChromeVisits(t *testing.T, href, text string, visit func(url string)) *httptest.Server {
 	mux := http.NewServeMux()
 	var srv *httptest.Server
 	mux.HandleFunc("GET /json/version", func(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +87,9 @@ func fakeChrome(t *testing.T, href, text string) *httptest.Server {
 				ID        int64  `json:"id"`
 				Method    string `json:"method"`
 				SessionID string `json:"sessionId"`
+				Params    struct {
+					URL string `json:"url"`
+				} `json:"params"`
 			}
 			if json.Unmarshal(p, &req) != nil {
 				return
@@ -89,6 +98,9 @@ func fakeChrome(t *testing.T, href, text string) *httptest.Server {
 			switch req.Method {
 			case "Target.createTarget":
 				result = map[string]string{"targetId": "T1"}
+				if visit != nil {
+					go visit(req.Params.URL)
+				}
 			case "Target.attachToTarget":
 				result = map[string]string{"sessionId": "S1"}
 			case "Runtime.evaluate":

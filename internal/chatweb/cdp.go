@@ -323,6 +323,30 @@ func (c *cdpConn) pageText(ctx context.Context, url string, want func(string) bo
 	}
 }
 
+// visit opens url in a target of its own and closes it again once done says so, or ctx ends
+// (what the page loads is the caller's to watch: the gate's proxy check).
+func (c *cdpConn) visit(ctx context.Context, url string, done func() bool) error {
+	var t struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := c.call(ctx, "", "Target.createTarget", map[string]any{"url": url, "newWindow": true}, &t); err != nil {
+		return err
+	}
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = c.call(cctx, "", "Target.closeTarget", map[string]any{"targetId": t.TargetID}, nil)
+		cancel()
+	}()
+	for !done() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	return nil
+}
+
 // samePage: a page's address (location.href) is url's.
 func samePage(href, url string) bool {
 	return strings.TrimSuffix(href, "/") == strings.TrimSuffix(url, "/")
