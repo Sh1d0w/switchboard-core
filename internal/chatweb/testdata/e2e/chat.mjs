@@ -22,7 +22,16 @@ const [runnerDir, sockDir, check, ...args] = process.argv.slice(2);
 const say = (s) => process.stderr.write(`chat.mjs: ${s}\n`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const done = (r) => {
-  process.stdout.write("RESULT " + JSON.stringify(r) + "\n");
+  // (written whole before the exit: a pipe's process.stdout.write is asynchronous, and the
+  // exit would cut a long result)
+  const b = Buffer.from("RESULT " + JSON.stringify(r) + "\n");
+  for (let off = 0; off < b.length; ) {
+    try {
+      off += fs.writeSync(1, b, off);
+    } catch (e) {
+      if (e.code !== "EAGAIN") throw e;
+    }
+  }
   process.exit(0);
 };
 setTimeout(() => {
@@ -197,7 +206,8 @@ switch (check) {
     }
     await c.send("Target.closeTarget", { targetId: s.targetId });
     c.close();
-    done({ rows });
+    // (the policies set: Chrome lists every one it knows, "Not set." for the rest)
+    done({ rows: rows.filter((r) => r.status !== "Not set.") });
   }
   case "fileread": {
     const c = await cdp();

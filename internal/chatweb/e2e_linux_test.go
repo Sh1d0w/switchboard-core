@@ -516,3 +516,14 @@ func policyFine(status string) bool {
 	}
 	return strings.HasPrefix(status, "OK") || strings.HasPrefix(status, "Deprecated") || strings.Contains(" "+status+" ", " OK ") || strings.Contains(" "+status+" ", " Deprecated ")
 }
+
+func TestPolicyFine(t *testing.T) {
+	for st, want := range map[string]bool{
+		"OK": true, "Deprecated": true, "Error": false, "Error, Warning": false, "Unknown policy.": false, "Ignored": false, "": false,
+		"GenAiDefaultSettings Error Mandatory 2": false, "AlternateErrorPagesEnabled OK Mandatory false": true,
+	} {
+		if policyFine(st) != want {
+			t.Errorf("%q: %v", st, !want)
+		}
+	}
+}
