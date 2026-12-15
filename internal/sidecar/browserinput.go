@@ -25,10 +25,10 @@ const (
 	// carry it, so the plane can tell an app its own).
 	RecLease = 'L'
 
-	InputMsgMax     = 16 << 10 // an app's message, as sent
+	InputMsgMax = 16 << 10 // an app's message, as sent
 	// InputRecordMax: an I record, a message as the plane wrote it again (escapes can make
 	// its text longer than it came)
-	InputRecordMax = 8 * InputMsgMax
+	InputRecordMax  = 8 * InputMsgMax
 	InputEventsMax  = 64
 	InputTextMax    = 16 << 10 // a text event's UTF-8
 	InputTextPerMin = 256 << 10
