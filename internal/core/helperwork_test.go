@@ -701,7 +701,6 @@ func TestReportLeftUncommitted(t *testing.T) {
 	if err := e.st.PutSecret(lead.ProjectID, "API_KEY", "sk-live-0123456789abcdef", "chat"); err != nil {
 		t.Fatal(err)
 	}
-	e.InvalidateSecrets(lead.ProjectID) // (as the API does when a secret is set)
 	if _, err := call(t, e, h, "report", `{"result":"Found the cause; patch below","uncommitted":"The task says do NOT commit",`+
 		`"workspace_changes":"### app\n\n$ git diff HEAD\n-a\n+b\n+.env: API_KEY=sk-live-0123456789abcdef"}`); err != nil {
 		t.Fatal(err)

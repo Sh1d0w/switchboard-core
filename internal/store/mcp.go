@@ -99,6 +99,7 @@ func (s *Store) scanMcpServer(sc interface{ Scan(...any) error }) (*McpServer, e
 func (s *Store) CreateMcpServer(x *McpServer) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	if x.ID == "" {
 		x.ID = NewID("ms_")
 	}
@@ -192,8 +193,12 @@ func (s *Store) UpdateMcpServer(id string, f func(*McpServer) error) (*McpServer
 	if err != nil {
 		return nil, err
 	}
+	client, cred := x.Client, x.Credential
 	if err := f(x); err != nil {
 		return nil, err
+	}
+	if x.Client != client || x.Credential != cred { // (a sign-in or a token refresh, not a rename)
+		defer s.credentialsChanged()
 	}
 	x.Updated = now()
 	if len(x.Tools) == 0 {
@@ -230,6 +235,7 @@ func (s *Store) SetMcpGlobalOn(id string, on bool) error {
 func (s *Store) DeleteMcpServer(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err

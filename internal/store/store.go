@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -244,6 +245,8 @@ type Store struct {
 	path string
 	aead cipher.AEAD // credentials encryption (vault.go); nil in tests
 	mu   sync.Mutex  // serialises writes; SQLite has one writer anyway
+	// creds: CredentialsVersion (vault.go)
+	creds atomic.Uint64
 }
 
 // Durable makes every commit so far survive a power cut (synchronous NORMAL leaves the last
@@ -591,6 +594,7 @@ const modelCols = `id,provider_id,name,caps,tested,
 func (s *Store) CreateProvider(name, kind, baseURL, key string) (*Provider, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	name = strings.TrimSpace(name)
 	if taken, err := s.nameTaken(name, ""); err != nil {
 		return nil, err
@@ -641,6 +645,7 @@ func (s *Store) Provider(id string) (*Provider, error) {
 func (s *Store) SetProviderKey(id, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	res, err := s.db.Exec(`UPDATE providers SET api_key=? WHERE id=?`, s.seal("providers.api_key", key), id)
 	if err != nil {
 		return err
@@ -685,6 +690,7 @@ func (s *Store) updateProvider(q string, args ...any) error {
 func (s *Store) DeleteProvider(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	if _, err := s.db.Exec(`DELETE FROM models WHERE provider_id=?`, id); err != nil {
 		return err
 	}
@@ -1136,6 +1142,7 @@ type Secret struct {
 func (s *Store) PutSecret(projectID, name, value, scope string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	_, err := s.db.Exec(`INSERT INTO secrets(project_id,name,value,scope) VALUES(?,?,?,?)
 	  ON CONFLICT(project_id,name) DO UPDATE SET value=excluded.value, scope=excluded.scope`, projectID, name, s.seal("secrets.value", value), scope)
 	return err
@@ -1144,6 +1151,7 @@ func (s *Store) PutSecret(projectID, name, value, scope string) error {
 func (s *Store) DeleteSecret(projectID, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	_, err := s.db.Exec(`DELETE FROM secrets WHERE project_id=? AND name=?`, projectID, name)
 	return err
 }
@@ -1167,7 +1175,17 @@ func (s *Store) SecretNames(projectID, scope string) ([]string, error) {
 }
 
 func (s *Store) Secrets(projectID string) ([]Secret, error) {
-	rows, err := s.db.Query(`SELECT name,value,scope FROM secrets WHERE project_id=? ORDER BY name`, projectID)
+	return s.secrets(`SELECT name,value,scope FROM secrets WHERE project_id=? ORDER BY name`, projectID)
+}
+
+// AllSecrets lists every project's secrets, registry logins too (what the server's own log is
+// masked with).
+func (s *Store) AllSecrets() ([]Secret, error) {
+	return s.secrets(`SELECT name,value,scope FROM secrets ORDER BY project_id, name`)
+}
+
+func (s *Store) secrets(q string, args ...any) ([]Secret, error) {
+	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2706,6 +2724,7 @@ type Connection struct {
 func (s *Store) PutConnection(c *Connection) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	if c.ID == "" {
 		c.ID = NewID("cn_")
 		c.Created = now()
@@ -2721,6 +2740,7 @@ func (s *Store) PutConnection(c *Connection) error {
 func (s *Store) UpdateConnection(c *Connection) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	res, err := s.db.Exec(`UPDATE connections SET name=?, account=?, secret=? WHERE id=?`,
 		c.Name, c.Account, s.seal("connections.secret", string(c.Secret)), c.ID)
 	if err != nil {
@@ -2772,6 +2792,7 @@ func (s *Store) Connections() ([]Connection, error) {
 func (s *Store) DeleteConnection(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	_, err := s.db.Exec(`DELETE FROM connections WHERE id=?`, id)
 	return err
 }

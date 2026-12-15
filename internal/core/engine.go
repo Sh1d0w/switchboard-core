@@ -6,6 +6,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -123,14 +124,13 @@ type Engine struct {
 	consultSeams     *consultSeams        // tests: Docker and the config write stood in for (nil: the real ones)
 	queued           map[string][]Command // control for a chat whose runtime is being made (contextactions.go; under mu)
 	emitMu           sync.Mutex           // keeps event ids and publish order identical
-	secMu            sync.Mutex
-	secrets          map[string][]string // project -> secret values to mask (cache)
-	noteSecret       string              // what chats' note keys come from (notekey.go; under noteKeyMu)
-	locks            sync.Map            // "build:<project>" / "memory:<project>" -> *sync.Mutex
-	reg              *Registry           // the images machines pull (registry.go, imageshare.go)
-	push             pusher              // the registry's loopback listener for this process's pushes
-	imageIDs         sync.Map            // image tag -> cachedID (imageshare.go)
-	baseJobs         sync.Map            // machine id -> *baseJob under way (imageshare.go)
+	masks            maskCache            // what the masks mask (servermask.go)
+	noteSecret       string               // what chats' note keys come from (notekey.go; under noteKeyMu)
+	locks            sync.Map             // "build:<project>" / "memory:<project>" -> *sync.Mutex
+	reg              *Registry            // the images machines pull (registry.go, imageshare.go)
+	push             pusher               // the registry's loopback listener for this process's pushes
+	imageIDs         sync.Map             // image tag -> cachedID (imageshare.go)
+	baseJobs         sync.Map             // machine id -> *baseJob under way (imageshare.go)
 
 	// project images built on the machines that run them (workerbuilds.go)
 	markMu        sync.Mutex
@@ -230,7 +230,7 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 		cfg.MaxActive = 4
 	}
 	images := &ImageBuilder{ImagesDir: cfg.ImagesDir, WorkDir: filepath.Join(cfg.DataDir, "build"), SecretDir: filepath.Join(cfg.RunDir, "b")}
-	e := &Engine{cfg: cfg, st: st, hub: NewHub(), rts: map[string]*threadRT{}, secrets: map[string][]string{}, images: images, stats: map[string]ChatStats{}}
+	e := &Engine{cfg: cfg, st: st, hub: NewHub(), rts: map[string]*threadRT{}, images: images, stats: map[string]ChatStats{}}
 	images.Owner = e.hostLabel // (the instance is read below)
 	e.reg = NewRegistry(filepath.Join(cfg.DataDir, "registry"))
 	e.bgCtx, e.bgStop = context.WithCancel(context.Background())
@@ -414,20 +414,17 @@ func (e *Engine) flushEmits(b *emitBatch) {
 	}
 }
 
-// InvalidateSecrets drops the masking cache after a secret changes.
-func (e *Engine) InvalidateSecrets(projectID string) {
-	e.secMu.Lock()
-	delete(e.secrets, projectID)
-	e.secMu.Unlock()
+// secretValues: the forms of a project's secrets to mask, longest first (cached until a
+// credential changes: Store.CredentialsVersion).
+func (e *Engine) secretValues(projectID string) []string {
+	return e.masks.get(e, false, projectID, func() []string {
+		secs, _ := e.st.Secrets(projectID)
+		return sortForms(secretsForms(secs))
+	})
 }
 
-func (e *Engine) secretValues(projectID string) []string {
-	e.secMu.Lock()
-	defer e.secMu.Unlock()
-	if v, ok := e.secrets[projectID]; ok {
-		return v
-	}
-	secs, _ := e.st.Secrets(projectID)
+// secretsForms: the forms of secrets' values to mask.
+func secretsForms(secs []store.Secret) []string {
 	var vals []string
 	for _, x := range secs {
 		if x.Scope == store.ScopeRegistry { // (a registry login: its password, not the envelope it's kept in)
@@ -438,10 +435,14 @@ func (e *Engine) secretValues(projectID string) []string {
 		}
 		vals = append(vals, secretForms(x.Value)...)
 	}
-	// longest first: a value that contains another is masked whole
-	slices.SortFunc(vals, func(a, b string) int { return len(b) - len(a) })
-	e.secrets[projectID] = slices.Compact(vals)
-	return e.secrets[projectID]
+	return vals
+}
+
+// sortForms puts forms longest first, so a value that contains another is masked whole, and
+// drops repeats.
+func sortForms(vals []string) []string {
+	slices.SortFunc(vals, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+	return slices.Compact(vals)
 }
 
 // secretForms: what to mask for a secret value. The value itself, the lines of a multi-line
@@ -478,7 +479,11 @@ func (e *Engine) mask(projectID string, raw json.RawMessage) json.RawMessage {
 	if projectID == "" {
 		return raw
 	}
-	vals := e.secretValues(projectID)
+	return maskPayload(raw, e.secretValues(projectID))
+}
+
+// maskPayload masks the values in a JSON payload, decoding it only when one may be there.
+func maskPayload(raw json.RawMessage, vals []string) json.RawMessage {
 	if len(vals) == 0 || (!maskMayMatch(raw, vals) && !bytes.Contains(raw, []byte(" more chars)"))) {
 		return raw
 	}
@@ -503,13 +508,13 @@ func maskAtCuts(s string, vals []string) string {
 		for _, v := range vals {
 			for k := len(v) - 1; k >= minCutPart; k-- {
 				if strings.HasSuffix(before, v[:k]) {
-					before = before[:len(before)-k] + "•••"
+					before = before[:len(before)-k] + secretMark
 					break
 				}
 			}
 			for k := len(v) - 1; k >= minCutPart && after != ""; k-- {
 				if strings.HasPrefix(after, v[len(v)-k:]) {
-					after = "•••" + after[k:]
+					after = secretMark + after[k:]
 					break
 				}
 			}
@@ -549,6 +554,25 @@ func plainInJSON(v string) bool {
 
 // maskJSON replaces the values inside the JSON's string values (decoding it).
 func maskJSON(raw json.RawMessage, vals []string) json.RawMessage {
+	return MapJSONStrings(raw, func(s string) string { return maskString(s, vals) })
+}
+
+// maskString replaces the values in s, and their parts at a cut mark.
+func maskString(s string, vals []string) string {
+	for _, v := range vals {
+		if strings.Contains(s, v) {
+			s = strings.ReplaceAll(s, v, secretMark)
+		}
+	}
+	if strings.Contains(s, " more chars)") {
+		s = maskAtCuts(s, vals)
+	}
+	return s
+}
+
+// MapJSONStrings applies f to every string value in a JSON document (never to keys). The
+// document comes back as it was when f changed none of them, or when it isn't JSON.
+func MapJSONStrings(raw json.RawMessage, f func(string) string) json.RawMessage {
 	var v any
 	if json.Unmarshal(raw, &v) != nil {
 		return raw
@@ -558,14 +582,9 @@ func maskJSON(raw json.RawMessage, vals []string) json.RawMessage {
 	walk = func(x any) any {
 		switch t := x.(type) {
 		case string:
-			for _, s := range vals {
-				if strings.Contains(t, s) {
-					t = strings.ReplaceAll(t, s, "•••")
-					changed = true
-				}
-			}
-			if m := maskAtCuts(t, vals); m != t {
-				t, changed = m, true
+			if m := f(t); m != t {
+				changed = true
+				return m
 			}
 			return t
 		case map[string]any:
@@ -592,10 +611,7 @@ func maskJSON(raw json.RawMessage, vals []string) json.RawMessage {
 
 // maskText masks secret values in plain text (build logs).
 func (e *Engine) maskText(projectID, s string) string {
-	for _, v := range e.secretValues(projectID) {
-		s = strings.ReplaceAll(s, v, "•••")
-	}
-	return s
+	return maskString(s, e.secretValues(projectID))
 }
 
 func (e *Engine) projectDir(id string) string { return filepath.Join(e.cfg.DataDir, "projects", id) }

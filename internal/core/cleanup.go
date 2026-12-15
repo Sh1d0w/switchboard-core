@@ -437,7 +437,6 @@ func (e *Engine) DeleteProject(id string) error {
 			log.Printf("cleanup %s: %v", dir, err)
 		}
 	}
-	e.InvalidateSecrets(id)
 	e.RegistryLoginsChanged(id) // (its registry logins leave the machines' image caches)
 	e.memIndexed.Delete(id)
 	e.forgetProject(id)

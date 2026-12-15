@@ -347,7 +347,6 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if strings.HasPrefix(r.PathValue("name"), store.RegistryLoginPrefix) {
 			return fmt.Errorf("that's a registry login: remove it with DELETE /api/v1/projects/{id}/registry-logins/{host}")
 		}
-		defer a.e.InvalidateSecrets(r.PathValue("id"))
 		before := a.e.ImageKey(r.PathValue("id"))
 		if err := a.st.DeleteSecret(r.PathValue("id"), r.PathValue("name")); err != nil {
 			return err
@@ -1314,7 +1313,6 @@ func (a *API) putSecret(w http.ResponseWriter, r *http.Request) error {
 	if _, err := a.st.Project(r.PathValue("id")); err != nil {
 		return err
 	}
-	defer a.e.InvalidateSecrets(r.PathValue("id"))
 	before := a.e.ImageKey(r.PathValue("id"))
 	if err := a.st.PutSecret(r.PathValue("id"), name, req.Value, req.Scope); err != nil {
 		return err

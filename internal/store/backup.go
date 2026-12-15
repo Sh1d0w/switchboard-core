@@ -56,6 +56,7 @@ func (s *Store) BackupConfig() (*BackupConfig, error) {
 
 // PutBackupConfig saves the backup settings (nil turns backups off).
 func (s *Store) PutBackupConfig(c *BackupConfig) error {
+	defer s.credentialsChanged() // (its access keys and recovery key)
 	if c == nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()

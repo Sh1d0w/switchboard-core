@@ -306,7 +306,6 @@ func TestSkillLimitsAndSecrets(t *testing.T) {
 	e := newTestEngine(t)
 	p, _ := skillProject(t, e)
 	_ = e.st.PutSecret(p.ID, "TOKEN", "s3cr3t-value", "chat")
-	e.InvalidateSecrets(p.ID)
 	if _, err := e.SaveSkill(p.ID, "", Skill{Name: "x", Description: "d", Body: "use s3cr3t-value"}, ""); err == nil {
 		t.Error("a skill holding a secret's value was saved")
 	}
