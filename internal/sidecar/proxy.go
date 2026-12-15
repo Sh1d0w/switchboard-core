@@ -286,7 +286,8 @@ func (p *Proxy) forward(c net.Conn, br *bufio.Reader, req *http.Request) bool {
 		hp = req.Host
 	}
 	if _, _, err := net.SplitHostPort(hp); err != nil {
-		hp = net.JoinHostPort(hp, "80")
+		// (no port: plain http's. An IPv6 address comes in its brackets, which JoinHostPort adds)
+		hp = net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(hp, "["), "]"), "80")
 	}
 	host, port, err := p.Target(hp)
 	if err != nil {
@@ -307,8 +308,8 @@ func (p *Proxy) forward(c net.Conn, br *bufio.Reader, req *http.Request) bool {
 	}
 	defer up.Close()
 	req.URL.Host = net.JoinHostPort(host, port)
-	if port == "80" {
-		req.URL.Host = host
+	if port == "80" { // (an IPv6 address keeps its brackets)
+		req.URL.Host = strings.TrimSuffix(req.URL.Host, ":80")
 	}
 	req.Host = req.URL.Host
 	req.Header.Del("Proxy-Connection")

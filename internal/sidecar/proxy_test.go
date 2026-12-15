@@ -153,8 +153,9 @@ func TestProxyKeepsTheConnectionAfterAWatch(t *testing.T) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(10 * time.Second))
 	br := bufio.NewReader(c)
-	for _, path := range []string{"/1", "/2", "/3"} {
-		io.WriteString(c, "GET http://localhost"+path+" HTTP/1.1\r\nHost: localhost\r\n\r\n")
+	// (an IPv6 address without a port among them: http://[::1]/ is port 80's)
+	for host, path := range map[string]string{"localhost": "/1", "[::1]": "/2", "[::1]:8080": "/3", "127.0.0.1": "/4"} {
+		io.WriteString(c, "GET http://"+host+path+" HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
 		resp, err := http.ReadResponse(br, nil)
 		if err != nil {
 			t.Fatal(path, err)
