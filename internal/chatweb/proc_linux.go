@@ -87,7 +87,17 @@ func (l *launcher) procCheck() error {
 	l.chromeNS(cmd.SysProcAttr)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
-	err = cmd.Run()
+	// (the probe's end is this Wait's, not the reaper's, should it run here)
+	done, err := l.reaper.start(func() (int, error) {
+		if err := cmd.Start(); err != nil {
+			return 0, err
+		}
+		return cmd.Process.Pid, nil
+	})
+	if err == nil {
+		err = cmd.Wait()
+		done()
+	}
 	if text := string(bytes.TrimSpace(clipBytes(out.Bytes(), 400))); err != nil || text != "ok" {
 		if text == "" && err != nil {
 			text = err.Error()
