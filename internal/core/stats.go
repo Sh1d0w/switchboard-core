@@ -57,11 +57,11 @@ const (
 // tokens. It's what a model server reports as its decode speed. A step too short to
 // measure leaves the speed as it was.
 func decodeSpeed(recent []decode, u tokenUsage, tm timing) ([]decode, float64) {
-	n := u.output // the vendor's count, reasoning included
+	n := u.Output // the vendor's count, reasoning included
 	if !tm.reasoning {
-		n -= u.reasoning // reasoning it counted but didn't stream (OpenAI's, Google's hidden thinking)
+		n -= u.Reasoning // reasoning it counted but didn't stream (OpenAI's, Google's hidden thinking)
 	}
-	if u.output == 0 {
+	if u.Output == 0 {
 		n = tm.chunks // no usage reported: about a token per event on compatible servers
 	}
 	span := tm.last.Sub(tm.first)
@@ -108,7 +108,7 @@ func (e *Engine) modelStats(t *store.Thread, m *store.Model, u tokenUsage, tm ti
 	}
 	e.statsMu.Lock()
 	prev := e.stats[t.ID]
-	s := ChatStats{Model: m.ID, Context: u.input + u.cached + u.cacheWrite + u.output, Limit: limit, Known: known, Output: u.output, Compact: prev.Compact,
+	s := ChatStats{Model: m.ID, Context: u.Input + u.Cached + u.CacheWrite + u.Output, Limit: limit, Known: known, Output: u.Output, Compact: prev.Compact,
 		Breakdown: scaleBreakdown(est, u)}
 	if own && limit > 0 { // where OpenCode starts summarising: the chat's own model's working context, less the reserve (agentcfg.go)
 		out := outputLimit(limit)

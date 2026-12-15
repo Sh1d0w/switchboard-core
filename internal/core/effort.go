@@ -12,7 +12,7 @@ import (
 
 // Reasoning effort: how hard a model thinks. A chat may set its own level (one its model
 // takes); otherwise its project's default applies to models that take it; otherwise nothing
-// is sent and the vendor's default holds. The gateway adds it to each request (shapeBody),
+// is sent and the vendor's default holds. The gateway adds it to each request (llm.Shape),
 // so a change applies from the next request on (and re-reads the conversation once: the
 // vendor's prompt cache doesn't carry over a changed effort).
 

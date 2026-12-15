@@ -10,8 +10,8 @@ import (
 	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
-	"github.com/anthropics/anthropic-sdk-go/v2/option"
 
+	"github.com/Sh1d0w/switchboard-core/internal/core/llm"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -24,40 +24,30 @@ type providerKind struct {
 	prefix  string // the version path OpenCode sends, e.g. "/v1"
 	// what the gateway forwards, as "METHOD /path" after the prefix: inference (POST) and
 	// model lists (GET) only, so a chat can't reach a vendor's file, batch, fine-tuning or
-	// admin APIs with the user's key
+	// admin APIs with the user's key (signed with llm.SetHeaders)
 	routes *regexp.Regexp
-	auth   func(h http.Header, key string)
-	// whether the vendor's input token count includes the cached part
-	inputIncludesCached bool
-	// headers Switchboard adds to every call to the vendor (app attribution), or nil
-	headers func(h http.Header)
-	// the vendor reports each request's cost in its usage (OpenRouter's usage.cost, USD)
-	reportsCost bool
 }
 
 const (
-	KindCompatible = "openai-compatible"
-	KindAnthropic  = "anthropic"
-	KindOpenAI     = "openai"
-	KindGoogle     = "google"
-	KindOpenRouter = "openrouter"
+	KindCompatible = llm.KindCompatible
+	KindAnthropic  = llm.KindAnthropic
+	KindOpenAI     = llm.KindOpenAI
+	KindGoogle     = llm.KindGoogle
+	KindOpenRouter = llm.KindOpenRouter
 )
 
 var kinds = map[string]providerKind{
 	KindCompatible: {
 		npm: "@ai-sdk/openai-compatible", prefix: "/v1",
 		routes: regexp.MustCompile(`^(POST /(chat/completions|completions|responses)|GET /models(/[^/]+)?)$`),
-		auth:   bearer, inputIncludesCached: true,
 	},
 	KindOpenAI: {
 		npm: "@ai-sdk/openai", baseURL: "https://api.openai.com/v1", prefix: "/v1",
 		routes: regexp.MustCompile(`^(POST /(responses|chat/completions)|GET /models(/[^/]+)?)$`),
-		auth:   bearer, inputIncludesCached: true,
 	},
 	KindAnthropic: {
 		npm: "@ai-sdk/anthropic", baseURL: "https://api.anthropic.com/v1", prefix: "/v1",
 		routes: regexp.MustCompile(`^(POST /messages(/count_tokens)?|GET /models(/[^/]+)?)$`),
-		auth:   func(h http.Header, key string) { h.Set("x-api-key", key) },
 	},
 	// OpenRouter: an OpenAI-style API in front of many vendors' models. OpenCode's own
 	// OpenRouter package (bundled) passes reasoning settings the way OpenRouter reads them
@@ -65,12 +55,10 @@ var kinds = map[string]providerKind{
 	KindOpenRouter: {
 		npm: "@openrouter/ai-sdk-provider", baseURL: "https://openrouter.ai/api/v1", prefix: "/v1",
 		routes: regexp.MustCompile(`^(POST /chat/completions|GET /models(/[^/]+)?)$`),
-		auth:   bearer, inputIncludesCached: true, headers: openRouterHeaders, reportsCost: true,
 	},
 	KindGoogle: {
 		npm: "@ai-sdk/google", baseURL: "https://generativelanguage.googleapis.com/v1beta", prefix: "/v1beta",
 		routes: regexp.MustCompile(`^(POST /models/[A-Za-z0-9._-]+:(generateContent|streamGenerateContent|countTokens)|GET /models(/[A-Za-z0-9._-]+)?)$`),
-		auth:   func(h http.Header, key string) { h.Set("x-goog-api-key", key) }, inputIncludesCached: true,
 	},
 }
 
@@ -104,21 +92,21 @@ func forwardableHeaders(in http.Header, openNetwork bool) http.Header {
 	return out
 }
 
-func bearer(h http.Header, key string) { h.Set("Authorization", "Bearer "+key) }
-
-// openRouterHeaders name the app to OpenRouter: a generic title only, never anything about
-// the user or their machine. No HTTP-Referer: Switchboard has no public site, and a
-// referer would create a public app page in OpenRouter's rankings.
-func openRouterHeaders(h http.Header) {
-	h.Set("X-OpenRouter-Title", "Switchboard")
-	h.Set("X-Title", "Switchboard") // the older spelling
-}
-
 func kindOf(pv *store.Provider) providerKind {
 	if k, ok := kinds[pv.Kind]; ok {
 		return k
 	}
 	return kinds[KindCompatible]
+}
+
+// providerOf is a provider as the model client (and the request signing it shares) takes
+// it; an unknown kind is an OpenAI-compatible endpoint's, as in kindOf.
+func providerOf(pv *store.Provider) llm.Provider {
+	kind := pv.Kind
+	if _, ok := kinds[kind]; !ok {
+		kind = KindCompatible
+	}
+	return llm.Provider{Kind: kind, BaseURL: pv.BaseURL, APIKey: pv.APIKey, Tier: pv.ServiceTier}
 }
 
 // NormalizeProvider checks a new provider's kind and fills in the vendor's URL.
@@ -335,7 +323,7 @@ func completeWith(ctx context.Context, pv *store.Provider, model, system, user s
 	}
 	switch pv.Kind {
 	case KindAnthropic:
-		c := anthropicClientWith(pv, clientFor(ctx))
+		c := llm.AnthropicClient(providerOf(pv), clientFor(ctx))
 		msg, err := c.Messages.New(ctx, anthropic.MessageNewParams{
 			Model:     model,
 			MaxTokens: int64(budget(1024)),
@@ -351,8 +339,7 @@ func completeWith(ctx context.Context, pv *store.Provider, model, system, user s
 				out.WriteString(t.Text)
 			}
 		}
-		u := msg.Usage
-		return out.String(), tokenUsage{input: u.InputTokens, output: u.OutputTokens, cached: u.CacheReadInputTokens, cacheWrite: u.CacheCreationInputTokens}, nil
+		return out.String(), llm.AnthropicUsage(msg.Usage), nil
 	case KindGoogle:
 		b, err := providerRequest(ctx, pv, "POST", "/models/"+url.PathEscape(model)+":generateContent", map[string]any{
 			"systemInstruction": map[string]any{"parts": []map[string]string{{"text": system}}},
@@ -435,10 +422,6 @@ func bodyUsage(b []byte) tokenUsage {
 	return m.raw
 }
 
-func anthropicClient(pv *store.Provider) anthropic.Client { return anthropicClientWith(pv, httpClient) }
-
-func anthropicClientWith(pv *store.Provider, hc *http.Client) anthropic.Client {
-	// Only the provider's own key and URL: nothing from the daemon's environment.
-	return anthropic.NewClient(option.WithoutEnvironmentDefaults(), option.WithAPIKey(pv.APIKey),
-		option.WithBaseURL(strings.TrimSuffix(pv.BaseURL, "/v1")+"/"), option.WithHTTPClient(hc), option.WithMaxRetries(1))
+func anthropicClient(pv *store.Provider) anthropic.Client {
+	return llm.AnthropicClient(providerOf(pv), httpClient)
 }

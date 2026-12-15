@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+
+	"github.com/Sh1d0w/switchboard-core/internal/core/llm"
 )
 
 // Images in a model request, and a model's limit on them.
@@ -106,16 +108,15 @@ func capImages(kind, suffix string, body []byte, limit int) (out []byte, n int, 
 	if limit < 0 || !imageRoute(kind, suffix) || !bytes.Contains(body, []byte("image")) {
 		return body, 0, nil
 	}
-	fields, err := topLevel(body)
+	fields, err := llm.TopLevel(body)
 	if err != nil {
 		return nil, 0, err
 	}
-	s := &shaper{fields: fields}
-	i := s.find("messages")
+	i := fields.Find("messages")
 	if i < 0 {
 		return body, 0, nil
 	}
-	d := json.NewDecoder(bytes.NewReader(s.fields[i].raw))
+	d := json.NewDecoder(bytes.NewReader(fields[i].Raw))
 	d.UseNumber() // (numbers go back as they came)
 	var msgs any
 	if err := d.Decode(&msgs); err != nil {
@@ -142,8 +143,8 @@ func capImages(kind, suffix string, body []byte, limit int) (out []byte, n int, 
 	if err := enc.Encode(msgs); err != nil {
 		return nil, 0, err
 	}
-	s.put(i, s.fields[i].key, bytes.TrimRight(buf.Bytes(), "\n"))
-	return s.body(len(body)), drop, nil
+	fields[i].Raw = bytes.TrimRight(buf.Bytes(), "\n")
+	return fields.JSON(len(body)), drop, nil
 }
 
 // imageCapTransport sends a model request and, when its server refuses it for holding more

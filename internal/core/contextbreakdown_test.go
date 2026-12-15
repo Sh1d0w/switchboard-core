@@ -191,7 +191,7 @@ func TestScaleBreakdownSumsToVendorInput(t *testing.T) {
 		t.Fatalf("estimate total %d, want 25000", total)
 	}
 	// vendor input = input + cached + cacheWrite = 60000 + 30000 + 10000 = 100000
-	u := tokenUsage{input: 60_000, cached: 30_000, cacheWrite: 10_000}
+	u := tokenUsage{Input: 60_000, Cached: 30_000, CacheWrite: 10_000}
 	const vendor int64 = 100_000
 	bd := scaleBreakdown(est, u)
 	if bd == nil {
@@ -220,14 +220,14 @@ func TestScaleBreakdownNilCases(t *testing.T) {
 	if scaleBreakdown(est, tokenUsage{}) != nil {
 		t.Error("zero input should give no breakdown")
 	}
-	if scaleBreakdown(est, tokenUsage{input: -5}) != nil {
+	if scaleBreakdown(est, tokenUsage{Input: -5}) != nil {
 		t.Error("negative input should give no breakdown")
 	}
-	if scaleBreakdown(nil, tokenUsage{input: 100}) != nil {
+	if scaleBreakdown(nil, tokenUsage{Input: 100}) != nil {
 		t.Error("nil estimate should give no breakdown")
 	}
 	empty := &categoryEstimate{}
-	if scaleBreakdown(empty, tokenUsage{input: 100}) != nil {
+	if scaleBreakdown(empty, tokenUsage{Input: 100}) != nil {
 		t.Error("nothing classified should give no breakdown")
 	}
 }
@@ -912,7 +912,7 @@ func TestCompactAtCoordinatorOtherModel(t *testing.T) {
 	}
 	other := *m
 	other.ID = m.ID + "-other" // (the step ran on another model, its window the same)
-	u := tokenUsage{input: 1000, output: 50}
+	u := tokenUsage{Input: 1000, Output: 50}
 	e.modelStats(th, &other, u, timing{}, true, nil)
 	s, _ := e.Stats(th.ID)
 	if s.CompactAt != 150_000 || s.CompactKind != "refresh" {
@@ -981,7 +981,7 @@ func TestGatewayImageRetryClassifiesTheResentBody(t *testing.T) {
 	if !ok || s.Breakdown == nil {
 		t.Fatal("no breakdown after the retried step")
 	}
-	u := tokenUsage{input: 3000, output: 10}
+	u := tokenUsage{Input: 3000, Output: 10}
 	resent := scaleBreakdown(classifyBody(KindCompatible, bodies[1]), u)
 	first := scaleBreakdown(classifyBody(KindCompatible, bodies[0]), u)
 	if *resent == *first {

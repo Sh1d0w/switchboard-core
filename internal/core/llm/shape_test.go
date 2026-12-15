@@ -1,8 +1,8 @@
-package core
+package llm
 
 import "testing"
 
-func TestShapeBody(t *testing.T) {
+func TestShape(t *testing.T) {
 	for _, c := range []struct {
 		name, kind, suffix, body string
 		step                     bool
@@ -67,25 +67,12 @@ func TestShapeBody(t *testing.T) {
 			`{"model":"m"}`, false, "", "flex", `{"model":"m"}`},
 		{"openai: untouched", KindOpenAI, "/chat/completions", `{"model":"gpt"}`, true, "high", "flex", `{"model":"gpt"}`},
 	} {
-		got, err := shapeBody(c.kind, c.suffix, []byte(c.body), c.step, c.effort, c.tier)
+		got, err := Shape(c.kind, c.suffix, []byte(c.body), c.step, c.effort, c.tier)
 		if err != nil || string(got) != c.want {
 			t.Errorf("%s:\n got %s (%v)\nwant %s", c.name, got, err, c.want)
 		}
 	}
-	if _, err := shapeBody(KindAnthropic, "/messages", []byte(`[1]`), true, "high", ""); err == nil {
+	if _, err := Shape(KindAnthropic, "/messages", []byte(`[1]`), true, "high", ""); err == nil {
 		t.Error("a body that isn't an object was shaped")
-	}
-}
-
-// What a 403 sent with a tier says: the tier when OpenRouter's error names it, else only as
-// a possible cause, with OpenRouter's own message.
-func TestTierRefusalNotice(t *testing.T) {
-	if got := tierRefusalNotice("OR", "priority", []byte(`{"error":{"message":"Service tier 'priority' is not enabled for this workspace"}}`)); got !=
-		`OR refused the "priority" service tier (HTTP 403): the account's workspace doesn't allow it. Set the service tier back to OpenRouter's default in Settings → Models (OR), or switch this chat to another model.` {
-		t.Errorf("tier: %s", got)
-	}
-	if got := tierRefusalNotice("OR", "flex", []byte(`{"error":{"message":"This model is not available in your region"}}`)); got !=
-		`OR refused a request (HTTP 403): This model is not available in your region. The provider's "flex" service tier may be the cause, if its workspace doesn't allow it (Settings → Models, OR).` {
-		t.Errorf("other: %s", got)
 	}
 }

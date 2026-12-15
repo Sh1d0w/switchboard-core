@@ -7,16 +7,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/core/llm"
 )
 
-// tokenUsage is one model response's tokens: input not served from cache, cache reads,
-// cache writes, and output (reasoning included; reasoning alone, when the vendor says).
-type tokenUsage struct {
-	input, cached, cacheWrite, output, reasoning int64
-	// cost in USD as the vendor charged it, for vendors that report it (OpenRouter's
-	// usage.cost); 0 otherwise, and then the model's prices give the cost
-	cost float64
-}
+// tokenUsage is one model response's tokens (llm.Usage: the model client reads them the same
+// way).
+type tokenUsage = llm.Usage
 
 // meter passes a model response through unchanged while reading the vendor's usage report
 // from it: the JSON body, or the events of a stream (taking the largest value each field
@@ -203,65 +200,17 @@ func modelText(v any, delta bool) string {
 	return out.String()
 }
 
-// walk reads the usage objects where vendors put them: at the top ("usage", Google's
-// "usageMetadata"), or in "message" (Anthropic's message_start) or "response" (OpenAI
-// Responses events). Not deeper: a model's own output could contain a "usage" key.
+// walk reads an error the vendor sent after the response began, and the usage objects
+// (llm.Usage.Read says where vendors put them).
 func (m *meter) walk(v any) {
-	x, ok := v.(map[string]any)
-	if !ok {
-		return
-	}
-	if e, ok := x["error"].(map[string]any); ok { // an error after the response began
-		if c, ok := e["code"].(float64); ok && c >= 400 && c < 600 {
-			m.errCode = int(c)
-		}
-	}
-	for _, k := range []string{"usage", "usageMetadata"} {
-		if u, ok := x[k].(map[string]any); ok {
-			m.take(u)
-		}
-	}
-	for _, k := range []string{"message", "response"} {
-		if inner, ok := x[k].(map[string]any); ok {
-			if u, ok := inner["usage"].(map[string]any); ok {
-				m.take(u)
+	if x, ok := v.(map[string]any); ok {
+		if e, ok := x["error"].(map[string]any); ok { // an error after the response began
+			if c, ok := e["code"].(float64); ok && c >= 400 && c < 600 {
+				m.errCode = int(c)
 			}
 		}
 	}
-}
-
-func num(v any) int64 {
-	f, _ := v.(float64)
-	if f < 0 || f > 1e12 {
-		return 0
-	}
-	return int64(f)
-}
-
-func (m *meter) take(u map[string]any) {
-	up := func(dst *int64, v int64) { *dst = max(*dst, v) }
-	sub := func(k, f string) any { d, _ := u[k].(map[string]any); return d[f] }
-	// Anthropic, OpenAI Responses
-	up(&m.raw.input, num(u["input_tokens"]))
-	up(&m.raw.output, num(u["output_tokens"]))
-	up(&m.raw.cached, num(u["cache_read_input_tokens"]))
-	up(&m.raw.cacheWrite, num(u["cache_creation_input_tokens"]))
-	up(&m.raw.cached, num(sub("input_tokens_details", "cached_tokens")))
-	up(&m.raw.reasoning, num(sub("output_tokens_details", "reasoning_tokens")))
-	// OpenAI Chat Completions and compatible servers
-	up(&m.raw.input, num(u["prompt_tokens"]))
-	up(&m.raw.output, num(u["completion_tokens"]))
-	up(&m.raw.cached, num(sub("prompt_tokens_details", "cached_tokens")))
-	up(&m.raw.cacheWrite, num(sub("prompt_tokens_details", "cache_write_tokens"))) // OpenRouter
-	up(&m.raw.reasoning, num(sub("completion_tokens_details", "reasoning_tokens")))
-	if c, ok := u["cost"].(float64); ok && c > 0 && c < 1e6 { // OpenRouter: USD charged
-		m.raw.cost = max(m.raw.cost, c)
-	}
-	// Google
-	up(&m.raw.input, num(u["promptTokenCount"]))
-	up(&m.raw.output, num(u["candidatesTokenCount"])+num(u["thoughtsTokenCount"]))
-	up(&m.raw.cached, num(u["cachedContentTokenCount"]))
-	up(&m.raw.reasoning, num(u["thoughtsTokenCount"]))
+	m.raw.Read(v)
 }
 
 func (m *meter) finish() {
@@ -273,17 +222,4 @@ func (m *meter) finish() {
 		}
 		m.done(m.raw, m.t)
 	})
-}
-
-// normalise makes a vendor's count of input exclude cache reads and writes, as Anthropic
-// counts (a vendor that counts them in input and reports writes: OpenRouter). A cost is
-// kept only from a vendor known to report what it charged.
-func (u tokenUsage) normalise(k providerKind) tokenUsage {
-	if k.inputIncludesCached {
-		u.input = max(0, u.input-u.cached-u.cacheWrite)
-	}
-	if !k.reportsCost {
-		u.cost = 0
-	}
-	return u
 }

@@ -26,7 +26,7 @@ module is added only with the user's approval, recorded here with what it costs.
 
 | Module | Version | Why | In the binary |
 |---|---|---|---|
-| `github.com/anthropics/anthropic-sdk-go/v2` | v2.15.0 | Anthropic's API (providers of kind `anthropic`) | yes |
+| `github.com/anthropics/anthropic-sdk-go/v2` | v2.15.0 | Anthropic's API (providers of kind `anthropic`): `internal/core` and its model client `internal/core/llm` | yes |
 | `modernc.org/sqlite` | v1.62.0 | the server's database, without cgo | yes |
 | `golang.org/x/sys` | v0.49.0 (unchanged by the setup engine) | tests read terminal modes with it (the pty end-to-end runs); already required indirectly, by sqlite (Charm needs it too) | yes (through sqlite and Charm) |
 | `charm.land/bubbletea/v2` | v2.2.0 | the terminal UI of `swbctl setup` and of `swbctl` alone: the event loop, keys, resize | yes |

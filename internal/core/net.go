@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/core/llm"
 )
 
 // Containers run with --network none. Their only ways out are two unix sockets the
@@ -629,7 +631,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			tier = pv.ServiceTier
 		}
 		step := len(req.Tools) > 0 && !isCompaction
-		if body, err = shapeBody(pv.Kind, suffix, body, step, effortFor(t, m, p), tier); err != nil {
+		if body, err = llm.Shape(pv.Kind, suffix, body, step, effortFor(t, m, p), tier); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -687,12 +689,8 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// no Accept-Encoding: the transport asks for gzip itself and hands back plain
 			// bytes, which the usage meter reads
 			pr.Out.Header = forwardableHeaders(r.Header, openNetwork)
-			if k.headers != nil { // Switchboard's own (generic) attribution, never the chat's
-				k.headers(pr.Out.Header)
-			}
-			if pv.APIKey != "" {
-				k.auth(pr.Out.Header, pv.APIKey)
-			}
+			// Switchboard's own (generic) attribution, never the chat's, and the key
+			llm.SetHeaders(pr.Out.Header, pv.Kind, pv.APIKey)
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			// whether the model's endpoint answers (modelwait.go): a 502, 503 or 504 is a server
@@ -735,7 +733,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					case http.StatusPaymentRequired:
 						outOfCredits()
 					}
-					u = u.normalise(k)
+					u = u.Normalise(pv.Kind)
 					g.e.recordUsage(t, m, u)
 					if compaction {
 						g.e.compacted(t, mt.text.String())

@@ -250,7 +250,7 @@ func (e *Engine) consult(ctx context.Context, rt *threadRT, t *store.Thread, raw
 	if err != nil {
 		return "", "", fmt.Errorf("the advisor (%s) didn't answer: %v", e.modelName(m.ID), err)
 	}
-	e.recordUsage(t, m, used.normalise(kindOf(pv))) // the chat's to pay, like its own requests
+	e.recordUsage(t, m, used.Normalise(pv.Kind)) // the chat's to pay, like its own requests
 	ans = strings.TrimSpace(stripThinking(ans))
 	if ans == "" {
 		return "", "", fmt.Errorf("the advisor (%s) gave an empty answer; carry on with your own judgement", e.modelName(m.ID))

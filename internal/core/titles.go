@@ -209,7 +209,7 @@ func (e *Engine) autoTitle(t *store.Thread, task string) {
 			return
 		}
 		// the chat's to pay, like its own requests
-		e.recordUsage(t, m, used.normalise(kindOf(pv)))
+		e.recordUsage(t, m, used.Normalise(pv.Kind))
 		title := titleReply(ans)
 		if title == "" {
 			log.Printf("title for %s: not a title, keeping the fallback: %q", t.ID, clip(ans, 120))

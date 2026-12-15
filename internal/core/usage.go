@@ -15,7 +15,7 @@ import (
 // recordUsage stores one model response's tokens (measured by the gateway) with its cost at
 // the model's current prices.
 func (e *Engine) recordUsage(t *store.Thread, m *store.Model, u tokenUsage) {
-	if u.input+u.output+u.cached+u.cacheWrite == 0 {
+	if u.Input+u.Output+u.Cached+u.CacheWrite == 0 {
 		return
 	}
 	c := m.Caps
@@ -23,12 +23,12 @@ func (e *Engine) recordUsage(t *store.Thread, m *store.Model, u tokenUsage) {
 	if cachedPrice == 0 {
 		cachedPrice = c.PriceIn
 	}
-	cost := (float64(u.input+u.cacheWrite)*c.PriceIn + float64(u.cached)*cachedPrice + float64(u.output)*c.PriceOut) / 1e6
-	if u.cost > 0 { // what the vendor charged (routing and cache writes included)
-		cost = u.cost
+	cost := (float64(u.Input+u.CacheWrite)*c.PriceIn + float64(u.Cached)*cachedPrice + float64(u.Output)*c.PriceOut) / 1e6
+	if u.Cost > 0 { // what the vendor charged (routing and cache writes included)
+		cost = u.Cost
 	}
 	_ = e.st.AddUsage(store.Usage{ProjectID: t.ProjectID, ThreadID: t.ID, ModelID: m.ID,
-		Input: u.input, Output: u.output, Cached: u.cached, CacheWrite: u.cacheWrite, Cost: cost})
+		Input: u.Input, Output: u.Output, Cached: u.Cached, CacheWrite: u.CacheWrite, Cost: cost})
 }
 
 // Usage sums usage per project and model since local midnight days-1 days ago (days=1 is
