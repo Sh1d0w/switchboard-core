@@ -1727,30 +1727,30 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Behaviour:** In a project with the **Browser** on (the server's **Browser for agents**, on by default, until the project sets its own switch; Project settings → Docker & devices, with its shape and WebGL), each chat's agents have a sandboxed headless Chrome of their own beside the container, on machines that can run it (a chat on one that can't has none: its tools answer the machine's reason, its prompt says so). The agent drives it over the DevTools protocol at `127.0.0.1:9222` (Playwright's `connectOverCDP`, Puppeteer's `connect`); its first request starts it, and `switchboard_browser_start` (shape, fresh), `switchboard_browser_status` and `switchboard_browser_stop` (wipe) give options, state and stopping. It reaches the network only through the chat's policy (refusals `via: browser`, coalesced; only the agent's own navigations askable) and the chat's own `localhost` and `*.localhost`; downloads and uploads go through `/sb/browser`. Every chat's environment keeps Playwright and Puppeteer from downloading a browser. Its profile is kept while the chat lives; it stops after 5 minutes without use while the chat isn't working (a setting), 20 during a turn, up to 30 while watched, with its chat, or when the user stops it (the user's Stop holds: only the agent's start or the user's **Start** brings it back). New chats prefer a machine that runs browsers. Memory and disk per browser (2 GB each by default) and a machine's **Browsers at once** bound them.
 - **Acceptance:** a Playwright script in the chat runs against `connectOverCDP("http://127.0.0.1:9222")` with no browser downloaded; the dev server at `localhost:3000` loads in the browser; a host the policy refuses shows once as the browser's; a browser idle 5 minutes after its chat's turn ended stops, one in a turn doesn't; the project's switch off stops it with "the browser was turned off for this project" and the tools go; the user's Stop holds until a start; a machine that can't run it says why (AppArmor: **Set up** loads the profile on a root machine).
 - **API / events / tools:** tools `browser_start`, `browser_status`, `browser_stop`; the skill `browser`; `browser`, `browser_shape`, `browser_webgl` on `PATCH /projects/{id}`; `browser_on`, `browser_memory_gb`, `browser_disk_gb`, `browser_idle_quiet_min` on `/settings/resources`; `capability.browser`; `PUT /machines/{id}/resources/browser-limit`; `POST /projects/{id}/resources/browser/prepare`; `GET`/`POST /resources/setup` (`browser`); `POST /threads/{id}/resources/browser/start`; `DELETE /machines/{id}/resources/shared/browser-root`; events `resource` (kind `browser`), `resource_shared`, `resource_note`, `egress_blocked` (`via: browser`); machine protocol 5.
-- **Desktop:** planned (the project switch with shape and WebGL, Settings → Docker & devices' Browser card, the browser row with **Start**, the machine's limit).
-- **Android:** planned (the same).
-- **Parity:** Desktop ☐ (planned) · Android ☐ (planned) · swbctl ☐
-- **Status:** control plane on `feat/browser-plane` (the sidecar on `feat/browser-sidecar`); the image and runner side, and the apps, to come
+- **Desktop:** ◐ the project switch with shape and WebGL, Settings → Docker & devices' Browser card, the browser row with **Start**, the machine's limit, the can't-start card (switchboard#119, in review).
+- **Android:** ◐ the same (switchboard-android#68, in review).
+- **Parity:** Desktop ◐ (switchboard#119, in review) · Android ◐ (switchboard-android#68, in review) · swbctl ☐
+- **Status:** in progress: built on `feat/browser-sidecar` (the control plane, the browser's unit and launcher, the runner's attach-only helper, the image's renderer in place of Debian's Chromium, the pin's bump script), not released
 
 ### RES-018 · Watch an agent's browser (view only)
 
-- **Behaviour:** A running browser's row offers **Watch**: its page live with its address, title and tab count, and an action log of what the agent does (navigations without query values, clicks with their labels, typing as "typed N characters into …", scripts, screenshots, dialogs, downloads, refused hosts), shown as plain text. Up to 4 viewers; watching keeps an idle browser up to 30 minutes. The server re-encodes every record (known fields, clipped, no control characters, 20 log lines a second).
+- **Behaviour:** A running browser's row offers **Watch**: its page live with its address, title and tab count, and an action log of what the agent does (navigations without query values, clicks with their labels, typing as "typed N characters into …" (never a count for a password field), scripts, screenshots, dialogs, downloads, refused hosts), shown as plain text. Up to 4 viewers; watching keeps an idle browser up to 30 minutes. The server re-encodes every record (known fields, clipped, no control characters, 20 log lines a second).
 - **Acceptance:** the page within a second; a fifth viewer `429`; no client header `400`; a page title with markup shows as text; the log never shows typed text or query values.
 - **API / events / tools:** `GET /threads/{id}/resources/browser/screen` (records `M`, `F`, `K`, `A`, `E`; `C` reserved); `detail.viewers`. The page's frames, its address and title, and the agent's action log (`A`: the whole line in `text`), each viewer's stream re-encoded by the server.
-- **Desktop:** planned (the viewer window with the address line and the log).
-- **Android:** planned (the same).
-- **Parity:** Desktop ☐ (planned) · Android ☐ (planned) · swbctl n/a
-- **Status:** the route and the sanitizer on `feat/browser-plane`; the frames and the log to come
+- **Desktop:** ◐ the viewer window with the address line and the log (switchboard#119, in review).
+- **Android:** ◐ the same (switchboard-android#68, in review).
+- **Parity:** Desktop ◐ (switchboard#119, in review) · Android ◐ (switchboard-android#68, in review) · swbctl n/a
+- **Status:** in progress: built on `feat/browser-sidecar` (the frames, the action log, one live-view filter on the server), not released
 
 ### RES-019 · Take control of an agent's browser
 
 - **Behaviour:** From the viewer, **Take control**: the user clicks and types in the agent's browser (a sign-in, a CAPTCHA, a consent screen) while the agent's input and navigation are refused with a fixed error; **Give back** (or 5 minutes without input) returns it, and the agent is told. One viewer at a time.
 - **Acceptance:** while held, the agent's click fails with the fixed error and the user's lands; release on idle; the log marks the user's actions `by: user`.
 - **API / events / tools:** reserved: `POST /threads/{id}/resources/browser/control`, `…/input` (`501` until `capability.browser.control`); record `C`; `detail.control`.
-- **Desktop:** planned.
-- **Android:** planned.
+- **Desktop:** planned (the viewer of switchboard#119 offers no Take control while `capability.browser.control` is false).
+- **Android:** planned (the same, switchboard-android#68).
 - **Parity:** Desktop ☐ (planned) · Android ☐ (planned) · swbctl n/a
-- **Status:** routes reserved (`501`); not built
+- **Status:** planned: routes reserved (`501`), `capability.browser.control` false; the next phase
 
 ### How the apps' parity lines map
 
