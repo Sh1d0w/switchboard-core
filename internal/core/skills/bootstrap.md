@@ -98,7 +98,8 @@ For each repository under `/work` (`ls /work`), read rather than guess:
   `justfile`, `Taskfile.yml`, `scripts/`, `bin/`. Note native dependencies: Qt, CMake,
   pkg-config libraries, protobuf, database client libraries, OpenSSL headers, browsers.
 - **Tests**: the exact commands (`make test`, `npm test`, `go test ./...`, `pytest`…) and what
-  they need: a database or service (Postgres, Redis…), browsers (Playwright), a display
+  they need: a database or service (Postgres, Redis…), a browser (Playwright, Puppeteer: the
+  chat's browser serves them; don't install one), a display
   (Xvfb, or `QT_QPA_PLATFORM=offscreen`), the linters and formatters CI runs.
 
 Search across all of them, for example

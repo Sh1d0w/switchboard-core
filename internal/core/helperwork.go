@@ -196,7 +196,7 @@ func (e *Engine) proofGate(t *store.Thread, led runLedger, a map[string]any) err
 			if v, _ := e.videoAsked.Load(t.ID); v != led.Since { // (once a task)
 				e.videoAsked.Store(t.ID, led.Since)
 				return fmt.Errorf("Your task is about behaviour (what happens when the user does something), and you showed it only in still pictures. "+
-					"Record the flow with switchboard_record (for a web app, a script with /sb/runner/browser.ts that does the steps the task names, "+
+					"Record the flow with switchboard_record (for a web app, a script with /sb/runner/browser.ts in the chat's browser that does the steps the task names, "+
 					"pausing on each state), look at its frames, then attach the video too. If a still picture really shows all of it, report again: "+
 					"you won't be asked twice. Changed: %s", fileList(ui))
 			}
@@ -224,7 +224,7 @@ func (e *Engine) proofGate(t *store.Thread, led runLedger, a map[string]any) err
 }
 
 // showHow: how to show a change, for the gates that ask for it.
-const showHow = "Run the app (with no display: xvfb-run, QT_QPA_PLATFORM=offscreen; a web page: /sb/runner/browser.ts, headless) and show it: " +
+const showHow = "Run the app (with no display: xvfb-run, QT_QPA_PLATFORM=offscreen; a web page: /sb/runner/browser.ts, in the chat's browser; a chat without one can't show a web page: say so, and why) and show it: " +
 	"a screenshot for how it looks (a style, layout, text), a video (switchboard_record) for how it behaves (opening and closing, clicking through steps, " +
 	"typing, an animation, a bug's steps). Look at each one before you send it (switchboard_attach shows it to you first) and fix what's wrong."
 
