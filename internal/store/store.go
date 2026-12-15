@@ -529,8 +529,12 @@ type Caps struct {
 	PriceCached float64 `json:"price_cached,omitempty"`
 	// The user's context size for the model, over what the endpoint reports (Context).
 	ContextUser int `json:"context_user,omitempty"`
-	// The vendor's name for the model ("Claude Opus 5.5"), when it gives one.
+	// The model's display name. Stored: the vendor's ("Claude Opus 5.5"), when it gives one,
+	// refreshed with the model list. Read (Model, Models): the user's LabelUser when they gave
+	// one, else the vendor's: what every app and message shows.
 	Label string `json:"label,omitempty"`
+	// LabelUser: the user's own display name for the model ("": none), kept through refreshes.
+	LabelUser string `json:"label_user,omitempty"`
 	// Priced: the prices come from the vendor's catalog (OpenRouter) and follow it on every
 	// refresh, rather than being set by the user.
 	Priced bool `json:"priced,omitempty"`
@@ -783,6 +787,24 @@ func (s *Store) SetModelNote(id, note string) error {
 	return err
 }
 
+// SetModelLabel records the user's display name for a model ("" goes back to the vendor's).
+func (s *Store) SetModelLabel(id, label string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	q, args := `UPDATE models SET caps=json_set(caps, '$.label_user', ?) WHERE id=?`, []any{label, id}
+	if label == "" {
+		q, args = `UPDATE models SET caps=json_remove(caps, '$.label_user') WHERE id=?`, []any{id}
+	}
+	res, err := s.db.Exec(q, args...)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // SetModelContext records the user's context size for a model (0: what the endpoint says).
 func (s *Store) SetModelContext(id string, tokens int) error {
 	s.mu.Lock()
@@ -825,7 +847,7 @@ func (s *Store) Models() ([]Model, error) {
 		if err := rows.Scan(&m.ID, &m.ProviderID, &m.Name, &caps, &m.Tested, &m.Untested); err != nil {
 			return nil, err
 		}
-		_ = json.Unmarshal([]byte(caps), &m.Caps)
+		m.Caps = readCaps(caps)
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -838,8 +860,19 @@ func (s *Store) Model(id string) (*Model, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	_ = json.Unmarshal([]byte(caps), &m.Caps)
+	m.Caps = readCaps(caps)
 	return &m, err
+}
+
+// readCaps reads a model's stored caps as they're shown: its label the user's, when they gave
+// one. (What changes caps reads them as stored, so the vendor's label stays there.)
+func readCaps(raw string) Caps {
+	var c Caps
+	_ = json.Unmarshal([]byte(raw), &c)
+	if c.LabelUser != "" {
+		c.Label = c.LabelUser
+	}
+	return c
 }
 
 // ---------- projects & secrets ----------
