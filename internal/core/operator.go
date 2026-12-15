@@ -60,7 +60,7 @@ const (
 )
 
 // ErrOperatorCap: Operator has used its daily tokens (the API answers 429).
-var ErrOperatorCap = errors.New("Operator has used its tokens for today (its daily cap): raise the cap in Settings → Agents → Operator, or wait until midnight")
+var ErrOperatorCap = errors.New("Operator has used its tokens for today (its daily cap): raise the cap in Settings → Operator, or wait until midnight")
 
 // Why a turn ended early (the turn's context's cause).
 var (
@@ -96,7 +96,7 @@ func (e *Engine) OperatorHub() *Hub { return e.op.hub }
 
 // ---------- settings ----------
 
-// OperatorSettings is what Settings → Agents → Operator shows.
+// OperatorSettings is what Settings → Operator shows.
 type OperatorSettings struct {
 	Enabled bool   `json:"enabled"`
 	ModelID string `json:"model_id"`
@@ -206,15 +206,15 @@ func (e *Engine) opCapReached() bool {
 func (e *Engine) opModel() (*store.Model, *store.Provider, error) {
 	id := e.st.Setting(opModelSetting)
 	if id == "" {
-		return nil, nil, errors.New("Operator has no model: choose one in Settings → Agents → Operator")
+		return nil, nil, errors.New("Operator has no model: choose one in Settings → Operator")
 	}
 	m, err := e.st.Model(id)
 	if err != nil {
-		return nil, nil, fmt.Errorf("Operator's model (%s) is gone: choose another in Settings → Agents → Operator", id)
+		return nil, nil, fmt.Errorf("Operator's model (%s) is gone: choose another in Settings → Operator", id)
 	}
 	pv, err := e.st.Provider(m.ProviderID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("the provider of Operator's model (%s) is gone: choose another model in Settings → Agents → Operator", id)
+		return nil, nil, fmt.Errorf("the provider of Operator's model (%s) is gone: choose another model in Settings → Operator", id)
 	}
 	return m, pv, nil
 }
@@ -222,7 +222,7 @@ func (e *Engine) opModel() (*store.Model, *store.Provider, error) {
 // opReady says why Operator can't take a message now (nil: it can).
 func (e *Engine) opReady() error {
 	if e.st.Setting(opEnabledSetting) == "0" {
-		return errors.New("Operator is off: turn it on in Settings → Agents → Operator")
+		return errors.New("Operator is off: turn it on in Settings → Operator")
 	}
 	m, _, err := e.opModel()
 	if err != nil {
@@ -405,6 +405,8 @@ func (e *Engine) PostOperatorMessage(id, text string) error {
 	if err := e.opReady(); err != nil {
 		return err
 	}
+	// A secret the user pasted goes no further than here: not to the model, not into the record.
+	text = ScrubSecrets(e.ServerMask(opMaskScope(c.Scope))(text))
 	q := store.OpQueued{Text: text}
 	if c.Title == "" { // (its first message carries the chat it's about)
 		q.Chat = c.Chat

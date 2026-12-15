@@ -771,7 +771,10 @@ func opPropose(c *opCallCtx, a opArgs) opResult {
 // opProposal checks a change and stores its card.
 func (e *Engine) opProposal(ctx context.Context, c *store.OpConversation, kind, target, value, note string) (*store.OpProposal, error) {
 	k := opKinds[kind]
-	note = clip(ScrubSecrets(e.ServerMask(opMaskScope(c.Scope))(stripHidden(oneLine(note, 4*opNoteMax)))), opNoteMax)
+	clean := func(s string, n int) string { // (the card is stored and sent as it is: masked and scrubbed here)
+		return clip(ScrubSecrets(e.ServerMask(opMaskScope(c.Scope))(stripHidden(oneLine(s, 4*n)))), n)
+	}
+	note = clean(note, opNoteMax)
 	if note == "" {
 		return nil, errors.New("a note is required: why, in one line")
 	}
@@ -820,7 +823,7 @@ func (e *Engine) opProposal(ctx context.Context, c *store.OpConversation, kind, 
 		plan.Before = map[string]string{"status": now.values["status"]}
 	}
 	raw, _ := json.Marshal(plan)
-	name := clip(oneLine(now.name, 400), opTitleMax)
+	name := clean(now.name, opTitleMax)
 	title := k.verb + " " + name
 	if k.verb == "Change" || k.verb == "Tighten" {
 		title += " · " + strings.Join(labels, ", ")

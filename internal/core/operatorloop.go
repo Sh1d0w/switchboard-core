@@ -90,7 +90,7 @@ func (t *opTurnState) do(ctx context.Context, queued []store.OpQueued) (reason, 
 	for {
 		switch {
 		case e.opCapReached():
-			return "cap", "Operator has used its tokens for today (its daily cap in Settings → Agents → Operator). It can carry on after midnight, or once the cap is raised."
+			return "cap", "Operator has used its tokens for today (its daily cap in Settings → Operator). It can carry on after midnight, or once the cap is raised."
 		case t.input >= opMaxTurnInput:
 			return "cap", fmt.Sprintf("This turn reached its limit of %s input tokens. Ask again to carry on from here.", groupDigits(opMaxTurnInput))
 		}
@@ -221,8 +221,9 @@ func (t *opTurnState) step(ctx context.Context, msgs []llm.Message) (llm.Message
 	defer cancel(nil)
 	idle := time.AfterFunc(opIdleWait, func() { cancel(errOpIdle) })
 	defer idle.Stop()
+	limit, _ := t.m.Caps.ContextLimit()
 	s, err := llm.Turn(sctx, llm.Request{Provider: providerOf(t.pv), Model: t.m.Name, System: t.e.opSystem(t.c),
-		Messages: msgs, Tools: opToolDefs(t.c.Scope), MaxTokens: opMaxOutput})
+		Messages: msgs, Tools: opToolDefs(t.c.Scope), MaxTokens: int(opReserve(limit))})
 	if err != nil {
 		return llm.Message{}, "", opCause(sctx, err)
 	}
@@ -417,7 +418,7 @@ func opViewText(v any) string {
 // then the messages since, older tool results as stubs; made to fit the model's context.
 func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 	limit, _ := t.m.Caps.ContextLimit()
-	budget := int64(limit) - opMaxOutput - estimateTokensText(t.e.opSystem(t.c)) - opToolsTokens(t.c.Scope)
+	budget := int64(limit) - opReserve(limit) - estimateTokensText(t.e.opSystem(t.c)) - opToolsTokens(t.c.Scope)
 	for summarised := false; ; summarised = true {
 		c, err := t.e.st.OpConversation(t.c.ID)
 		if err != nil {
@@ -440,6 +441,10 @@ func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 		}
 	}
 }
+
+// opReserve is what a step keeps of the model's context for its answer: opMaxOutput, or a
+// quarter of a small context.
+func opReserve(limit int) int64 { return int64(min(opMaxOutput, limit/4)) }
 
 // opDecode is the stored messages as the model client takes them, with their ids.
 func opDecode(rows []store.OpMessage) ([]llm.Message, []int64) {
