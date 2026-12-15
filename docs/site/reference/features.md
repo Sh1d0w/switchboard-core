@@ -1736,7 +1736,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 - **Behaviour:** A running browser's row offers **Watch**: its page live with its address, title and tab count, and an action log of what the agent does (navigations without query values, clicks with their labels, typing as "typed N characters into …" (never a count for a password field), scripts, screenshots, dialogs, downloads, refused hosts), shown as plain text. Up to 4 viewers; watching keeps an idle browser up to 30 minutes. The server re-encodes every record (known fields, clipped, no control characters, 20 log lines a second).
 - **Acceptance:** the page within a second; a fifth viewer `429`; no client header `400`; a page title with markup shows as text; the log never shows typed text or query values.
-- **API / events / tools:** `GET /threads/{id}/resources/browser/screen` (records `M`, `F`, `K`, `A`, `E`; `C` reserved); `detail.viewers`. The page's frames, its address and title, and the agent's action log (`A`: the whole line in `text`), each viewer's stream re-encoded by the server.
+- **API / events / tools:** `GET /threads/{id}/resources/browser/screen` (records `C`, `M`, `F`, `K`, `A`, `E`; `C`: RES-019); `detail.viewers`. The page's frames, its address and title, and the agent's action log (`A`: the whole line in `text`), each viewer's stream re-encoded by the server.
 - **Desktop:** ◐ the viewer window with the address line and the log (switchboard#119, in review).
 - **Android:** ◐ the same (switchboard-android#68, in review).
 - **Parity:** Desktop ◐ (switchboard#119, in review) · Android ◐ (switchboard-android#68, in review) · swbctl n/a
@@ -1744,13 +1744,13 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### RES-019 · Take control of an agent's browser
 
-- **Behaviour:** From the viewer, **Take control**: the user clicks and types in the agent's browser (a sign-in, a CAPTCHA, a consent screen) while the agent's input and navigation are refused with a fixed error; **Give back** (or 5 minutes without input) returns it, and the agent is told. One viewer at a time.
-- **Acceptance:** while held, the agent's click fails with the fixed error and the user's lands; release on idle; the log marks the user's actions `by: user`.
-- **API / events / tools:** reserved: `POST /threads/{id}/resources/browser/control`, `…/input` (`501` until `capability.browser.control`); record `C`; `detail.control`.
-- **Desktop:** planned (the viewer of switchboard#119 offers no Take control while `capability.browser.control` is false).
+- **Behaviour:** From the viewer, **Take control**: the user's pointer, wheel, keys (a fixed table), text and touch go to the page shown (a sign-in, a CAPTCHA, a consent screen), with an address line (empty while in control, the host shown in full), back, forward and reload, and a page's dialogs to answer; pop-ups the page opens are followed and returned from. The agent's DevTools input and navigation on that page are refused with "the user is in control of this browser", and it gets fixed notes on take and hand-back; `switchboard_browser_status` says `control: "user"`. **Hand back**, 5 minutes without input, the view gone 10 s, or the browser's stop ends it; one viewer at a time; a reconnecting app takes it back with its token. The bar says "What you type goes to this page and to this chat's agent."
+- **Acceptance:** a second viewer's take `409`; no client header `400`; a message too big, too long, too fast (`429`) or with an unknown key does nothing; input for a replaced picture (`m`) is dropped; held keys are let go on hand-back; while held the agent's click fails with the fixed error and the user's lands, and after hand-back the agent's works; the log marks the user's lines (`by: you`/`user`) with no typed text and no count; no input in any log or model input.
+- **API / events / tools:** `POST /threads/{id}/resources/browser/control` (`take`/`release`, a lease token), `POST …/input` (`{control, seq, m, events}`), record `C` `{held, you, idle_s, reason?}`, `M.dialog`, `A.by`; `capability.browser.control`; `detail.control`.
+- **Desktop:** planned (the viewer of switchboard#119 offers Take control when `capability.browser.control` is true).
 - **Android:** planned (the same, switchboard-android#68).
 - **Parity:** Desktop ☐ (planned) · Android ☐ (planned) · swbctl n/a
-- **Status:** planned: routes reserved (`501`), `capability.browser.control` false; the next phase
+- **Status:** in progress: the server side built on `feat/browser-sidecar` (real-Chrome tested), not released; the apps next
 
 ### How the apps' parity lines map
 

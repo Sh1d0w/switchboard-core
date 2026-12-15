@@ -58,6 +58,36 @@ bootstrap script.
 - **Files**: downloads land in `/sb/browser/downloads`; files to upload go in
   `/sb/browser/uploads` first.
 
+## Taking control
+
+When a page needs you (a sign-in, a CAPTCHA, a consent screen, a two-factor code), open the
+chat's browser with **Watch** and choose **Take control**. Your clicks, wheel, keys and text
+then go to the page shown, and **Hand back** returns it to the agent.
+
+- **One person at a time.** Someone else in control? The app says so. Control ends when you
+  hand it back, after 5 minutes without input, when your view of the browser has been closed
+  for 10 s, or when the browser stops. A short drop in your connection doesn't end it: the app
+  takes it back where you left off.
+- **The agent waits.** While you're in control, the agent's clicks, typing and navigation on
+  that page (and on the pop-ups it opens) fail with "the user is in control of this browser".
+  It can still read the page. It gets a fixed note when you take control and another when you
+  hand it back. `switchboard_browser_status` answers `control: "user"` meanwhile, and the
+  browser doesn't stop for being idle while you hold it.
+- **The page stays put.** The view stays on your page while you're in control. A pop-up or
+  new tab it opens (a "Sign in with…" window) is shown, and when it closes the view goes back.
+  A dialog (`alert`, `confirm`, `prompt`) shows in the app for you to answer. Choosing files
+  for an upload isn't offered: put the file in `/sb/browser/uploads` and let the agent do it.
+- **The address line** starts empty while you're in control, and shows the page's host in
+  full. Type an `http` or `https` address to go there; back, forward and reload work too.
+- **The log** marks your actions, without what you typed: "typed into Email", never the
+  characters or how many.
+
+**What you sign in to belongs to that chat's agent.** The cookies stay in the chat's profile,
+and the agent can use the session until the chat is done or its profile is wiped
+(`switchboard_browser_stop` with wipe, or **Free disk**). What you type reaches the page and,
+through the page, the agent: it can read the fields, as it can read anything on the page.
+Sign in with an account you're happy for the agent to use.
+
 ## When it stops
 
 - after 5 minutes without the agent's use while its chat isn't working (**Settings → Docker &
@@ -113,7 +143,8 @@ browser. New chats of a project with the browser on prefer a machine that can ru
 
 ## Who can see it
 
-Anyone who reaches the server can watch any chat's browser (view only), as with Android devices'
-screens. Cookies and sign-ins are stored unencrypted in the chat's profile on its machine. See
+Anyone who reaches the server can watch any chat's browser, as with Android devices' screens,
+and take control of it: your mesh is the boundary (the owner's decision of 15 December 2026).
+Cookies and sign-ins are stored unencrypted in the chat's profile on its machine. See
 [the security model](../concepts/security-model.md) and [access
 decisions](../concepts/access-decisions.md#browser).

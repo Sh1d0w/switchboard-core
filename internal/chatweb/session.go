@@ -8,7 +8,7 @@ import (
 )
 
 // cdpSession is the launcher's own long-lived connection to Chrome's browser target (its
-// screencast, the target list, the action log's labels; take control's input later): many
+// screencast, the target list, the action log's labels; and take control's input): many
 // calls at once, on the browser or on a page's session (flat mode), and Chrome's events. One
 // goroutine reads; it never waits on a call, so onEvent must not block either (a screencast
 // frame's ack is sent without waiting for its answer: notify).
