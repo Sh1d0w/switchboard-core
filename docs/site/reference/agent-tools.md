@@ -61,6 +61,7 @@ There are three kinds of chat. The **main chat** (kind `orchestrator`, no parent
 | `skill`, `skill_save`, `skill_import`, `skill_delete` | yes | yes | yes |
 | `wait_for`, `design_kit`, `record`, `motion`, `video`, `graphic` | no (no shell) | yes | yes |
 | `device_start`, `device_status`, `device_stop` | no (no shell) | when the project's Android devices are on | the same |
+| `browser_start`, `browser_status`, `browser_stop` | no (no shell) | when the project's browser is on (on a machine that can't run it, they answer its reason) | the same |
 | `review_reply` | listed (no branch: never reviewed) | yes | yes |
 | `project_bootstrap` | yes | yes | yes |
 | `project_bootstrap_save` | yes (not in a chat an automation started) | yes (not in a chat an automation started) | yes (not in a chat an automation started, nor an agent of one) |
@@ -211,6 +212,23 @@ A stopped device is ordinary: the next `device_start` brings it back with its ap
 **Returns.** `device_start` waits until the device has booted (about 20 seconds; up to 4 minutes) and answers `Android 15 (API 35) Phone 720x1600 is running as emulator-5554: use adb from your shell …`, with what stops it. A first use on a machine that hasn't set the version up yet answers `still preparing: … call switchboard_device_start again in a few minutes` while the download goes on. It is refused, with why, when the project's switch is off, the Android SDK licence isn't accepted in Settings, the machine can't run devices (no KVM, missing packages), or the machine's **Android devices at once** is reached (with the chats holding them). `device_status` gives the state, the stop rule, and the versions ready on this machine. Another version or shape than the running device's is refused (stop it first); a stopped device started with another version or shape (or after its system image's pin moved) starts fresh, and the answer says its apps and data went.
 
 <!-- source: internal/core/devices.go (deviceTools, deviceTool, RunDeviceRequest), internal/core/skills/android-device.md -->
+
+### `switchboard_browser_start`, `switchboard_browser_status`, `switchboard_browser_stop`
+
+The chat's own sandboxed Chrome ([A browser for agents](../how-to/browser-for-agents.md)). Offered only in a project with the **Browser** on, to chats with a shell (on a machine that can't run a browser, `browser_start` answers its reason at once, and the prompt says there is none). The agent drives it over the DevTools protocol at `127.0.0.1:9222` (Playwright's `connectOverCDP`, Puppeteer's `connect`); its first request starts it, so the tools are for options, state and stopping. The system skill `browser` has the recipes. Every chat's environment has `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` and `PUPPETEER_SKIP_DOWNLOAD=1`, and the prompt tells the agent never to install a browser.
+
+| Tool | Parameter | Type | Description |
+|---|---|---|---|
+| `browser_start` | `shape` | string | `desktop` (1280×800), `laptop` (1440×900) or `tablet` (820×1180); the project's by default. A phone's viewport is set per page |
+| | `fresh` | boolean | Start from an empty profile: sign-ins, site data, downloads and uploads go |
+| `browser_status` | none | | |
+| `browser_stop` | `wipe` | boolean | Also free its profile and `/sb/browser` |
+
+**Returns.** Fixed words and numbers only (state, endpoint, Chrome's version, viewport, start time, uptime, what stops it, whether the user stopped it): never a page's title or address. `browser_start` is refused with why when the machine can't run a browser, or its **Browsers at once** is reached (with the chats holding them); another shape than the running browser's is refused (stop it first). After the user's **Stop**, debugging requests don't start it again; `browser_start` does.
+
+**Stops by itself** after 20 minutes without use during a turn, 5 minutes (the setting) while its chat isn't working, up to 30 minutes while someone watches it, and with its chat. A turn's end with it still running brings one note, once per start.
+
+<!-- source: internal/core/browser.go (browserTools, browserTool, RunBrowserRequest), internal/core/skills/browser.md -->
 
 ### `switchboard_motion`
 

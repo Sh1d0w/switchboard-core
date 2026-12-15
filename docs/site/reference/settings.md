@@ -26,6 +26,10 @@ These apply to every project on the server. They are stored in the server's data
 | Android devices: the versions kept ready on every machine, and the Android SDK licence | none, not accepted | Settings → Docker & devices → Android devices | `PUT /api/v1/settings/resources` with `android_keep`; `POST /api/v1/resources/setup` with `kind: "android", accept_license: true` |
 | Android devices: stop an idle device after (while its chat isn't working) | 5 minutes (0: only the 20-minute rule) | Settings → Docker & devices → Android devices | `PUT /api/v1/settings/resources` with `android_idle_quiet_min` (0 to 120) |
 | A machine's Android devices at once | 0 (no limit) | Settings → Machines → edit | `PUT /api/v1/machines/{id}/resources/android-limit` |
+| Browser for agents (every project's default) | on | Settings → Docker & devices → Browser | `PUT /api/v1/settings/resources` with `browser_on`; per project: `browser` on `PATCH /api/v1/projects/{id}` |
+| Browser: memory and disk per browser | 2 GB each (memory 1 to 8, disk 1 to 20) | Settings → Docker & devices → Browser | `PUT /api/v1/settings/resources` with `browser_memory_gb`, `browser_disk_gb` |
+| Browser: stop an idle browser after (while its chat isn't working) | 5 minutes (0: only the 20-minute rule) | Settings → Docker & devices → Browser | `PUT /api/v1/settings/resources` with `browser_idle_quiet_min` (0 to 120) |
+| A machine's browsers at once | 0 (no limit) | Settings → Machines → edit | `PUT /api/v1/machines/{id}/resources/browser-limit` |
 | Memory search embedding model | none (keyword search only) | Settings → Models → Memory search | `PUT /api/v1/memory-search` with `embedding_model` |
 | Delete archived chats after (retention) | `0` (never) | Settings → Chat → Delete archived chats after | `PUT /api/v1/settings/retention` with `days` |
 | Git connections (GitHub, GitLab) | none | Settings → Connections | `POST /api/v1/connections/github`, `POST /api/v1/connections/gitlab` |
@@ -294,6 +298,12 @@ Off (the default) or on, with the Android version (14, 15 or 16; the server's de
 
 <!-- source: internal/api/api.go (projectReq.Android), internal/core/devices.go (AndroidSwitched) -->
 
+### Browser
+
+On or off, following the server's **Browser for agents** (on) until the project sets its own, with the browsers' shape (Desktop 1280×800, Laptop 1440×900, Tablet 820×1180) and **WebGL** (software WebGL, off by default: slower, for pages that need it). On: each chat's agents get a sandboxed Chrome of their own on machines that can run it, reached over the DevTools protocol at `127.0.0.1:9222`. Off: its chats have no browser, and their running browsers stop at once (their profiles are kept until the chats are done). See [A browser for agents](../how-to/browser-for-agents.md). API: `browser` (`on`, `off` or `""` for the default), `browser_shape`, `browser_webgl` on `PATCH /api/v1/projects/{id}`.
+
+<!-- source: internal/core/projectpatch.go, internal/core/browser.go (BrowserSwitched) -->
+
 ### Network
 
 | Mode | In the app | What the container can reach |
@@ -496,6 +506,10 @@ Apart from the idle stop, which has a `swbctl serve` flag, you can't change thes
 | Android devices: a device stops after | 20 minutes without adb use during a turn; 5 minutes (the setting) while its chat isn't working; at once when the user stops the chat, it's done, archived or deleted, or its container stops | `internal/chatdev/manager.go`, `internal/core/devicequiet.go` |
 | Android devices: `switchboard_device_start` waits | 4 minutes, then answers "still preparing" (the preparation goes on) | `internal/core/devices.go` |
 | Android devices: viewers of one screen | 4 | `internal/core/screen.go` |
+| Browser: each browser | 2 GB of memory (the setting) and 2 CPUs; its profile, downloads and uploads up to 2 GB (the setting). Past its memory Chrome ends and the browser fails with the reason; past its disk it fails until freed or started `fresh` | `internal/chatweb` |
+| Browser: a browser stops after | 20 minutes without the agent's use during a turn; 5 minutes (the setting) while its chat isn't working; up to 30 minutes while someone watches it; at once when its chat stops | `internal/core/browser.go` |
+| Browser: viewers of one browser | 4 | `internal/core/screen.go` |
+| Browser: the live view's action log | 20 lines a second per viewer, the rest counted in one line; addresses 300 characters (no query values), text 200 | `internal/core/browserscreen.go` |
 | Push and pull-request permission from your message | the turn it started, and 2 hours at most; a message that waited longer than 2 hours carries none | `internal/store/store.go:1418-1424` |
 | Ask mode: unanswered approval denied after | 30 minutes | `internal/core/permissions.go:16` |
 | Automations checked every | 20 seconds; a failed start is retried every 5 minutes; at most one run every 15 minutes; 50 runs kept | `internal/core/automations.go`, `internal/core/timetable.go` |

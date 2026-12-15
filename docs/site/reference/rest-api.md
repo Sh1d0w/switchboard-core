@@ -1012,6 +1012,7 @@ What runs beside the chats (today: each chat's Docker VM), per chat, project and
 | `GET`, `PUT` | `/api/v1/settings/resources` | `{docker_keep, android_keep, android_idle_quiet_min, browser_on, browser_memory_gb, browser_disk_gb, browser_idle_quiet_min}`: new machines set them up; the browser's server-wide settings |
 | `GET` | `/api/v1/threads/{id}/resources/android/screen` | The live screen of a chat's Android device (records; the `Switchboard-Client-Api` header required) |
 | `PUT` | `/api/v1/machines/{id}/resources/android-limit` | `{limit}`: the machine's Android devices at once (0: no limit) |
+| `POST` | `/api/v1/threads/{id}/resources/browser/start` | Start a live chat's browser with the project's options; ends the hold of the user's own Stop (`409`: the project's browser is off, or the chat isn't running) |
 | `GET` | `/api/v1/threads/{id}/resources/browser/screen` | The live view of a chat's browser (records, with the action log; the `Switchboard-Client-Api` header required) |
 | `POST` | `/api/v1/threads/{id}/resources/browser/control`, `/api/v1/threads/{id}/resources/browser/input` | Reserved for take control: `501` until `capability.browser.control` is `true` |
 | `PUT` | `/api/v1/machines/{id}/resources/browser-limit` | `{limit}`: the machine's browsers at once (0: no limit) |
