@@ -314,11 +314,13 @@ func (a *Agent) browserScreen(thread, sid string) error {
 	return nil
 }
 
-// browserControl runs the "control" command (take control, client-contract.md): a viewer took
-// control of a chat's browser. Once the launcher has it, the machine dials out for the input
-// stream (GET /machine/v1/t/{tid}/input/{cid}, the mirror of the screen's upload) and passes
-// it to the launcher until the control plane ends it, the browser stops or this agent does.
-// The stream's records are never logged: they can hold passwords.
+// browserControl runs the "control" command (take control, client-contract.md): a viewer takes
+// control of a chat's browser. The machine dials out for the input stream (GET
+// /machine/v1/t/{tid}/input/{cid}, the mirror of the screen's upload) and passes it to the
+// launcher until the control plane ends it, the browser stops or this agent does. The command
+// answers once the launcher has control (or with why it hasn't): the control plane tells the
+// viewer it is in control only then. The stream's records are never logged: they can hold
+// passwords.
 func (a *Agent) browserControl(payload json.RawMessage) error {
 	var p struct {
 		ThreadID string `json:"thread_id"`
@@ -336,23 +338,36 @@ func (a *Agent) browserControl(payload json.RawMessage) error {
 	if s, ok := a.webs.Get(p.ThreadID); !ok || s.State != chatweb.Running {
 		return chatweb.ErrNotRunning
 	}
-	go func() { // (the command answers at once; control lasts as long as the stream)
-		ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	ready, failed := make(chan struct{}), make(chan error, 1)
+	go func() { // (control lasts as long as the stream)
 		defer cancel()
 		resp, err := a.inputStream(ctx, p.ThreadID, p.CID)
 		if err != nil {
-			log.Printf("chat %s: browser control: the input stream: %v", p.ThreadID, err)
+			failed <- fmt.Errorf("the input stream: %w", err)
 			return
 		}
 		defer resp.Body.Close()
 		// (the plane's records as they come: the launcher reads each again; it lets go when
 		// the stream ends, and the stream ends when it lets go)
-		if err := a.webs.Control(ctx, p.ThreadID, resp.Body, func() {}); err != nil {
-			log.Printf("chat %s: browser control: %v", p.ThreadID, err)
+		if err := a.webs.Control(ctx, p.ThreadID, resp.Body, func() { close(ready) }); err != nil {
+			failed <- err
 		}
 	}()
-	return nil
+	select {
+	case <-ready:
+		return nil
+	case err := <-failed:
+		return err
+	case <-time.After(browserControlWait):
+		cancel()
+		return errors.New("the browser didn't take control in time")
+	}
 }
+
+// browserControlWait: the launcher takes control within this (the control plane waits 15 s
+// for the command).
+const browserControlWait = 10 * time.Second
 
 // inputStream opens the control plane's input stream for a chat's browser.
 func (a *Agent) inputStream(ctx context.Context, thread, cid string) (*http.Response, error) {

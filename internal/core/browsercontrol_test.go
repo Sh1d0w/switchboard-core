@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -159,6 +160,14 @@ func TestBrowserControlLease(t *testing.T) {
 	if c, ok := a.lastC(); !ok || c.Held {
 		t.Fatalf("before: %+v %v", c, ok)
 	}
+	for _, vs := range []*viewStream{a, b} { // (the contract: C is a stream's first record)
+		vs.mu.Lock()
+		first := vs.recs[0].typ
+		vs.mu.Unlock()
+		if first != sidecar.RecControl {
+			t.Fatalf("a stream's first record is %c", first)
+		}
+	}
 	if _, _, err := e.TakeBrowserControl(ctx, th.ID, "nobody", ""); !errors.Is(err, ErrControlNoViewer) {
 		t.Fatalf("an unknown viewer: %v", err)
 	}
@@ -268,8 +277,18 @@ func TestBrowserControlLease(t *testing.T) {
 		t.Fatalf("the row after: %+v", r.Browser)
 	}
 	// the other viewer takes it now
-	if _, _, err := e.TakeBrowserControl(ctx, th.ID, b.id, ""); err != nil {
-		t.Fatal(err)
+	// a token handed back is worth nothing: the next take is a new lease with a new token,
+	// and the old one neither sends input in it nor ends it
+	tok2, _, err := e.TakeBrowserControl(ctx, th.ID, b.id, tok)
+	if err != nil || tok2 == tok || len(tok2) != 32 {
+		t.Fatalf("a take with a token handed back: %q %v", tok2, err)
+	}
+	if err := e.BrowserInput(th.ID, tok, 1, 7, json.RawMessage(click(1, 1))); !errors.Is(err, ErrControlGone) {
+		t.Fatalf("an old token's input in another's control: %v", err)
+	}
+	e.ReleaseBrowserControl(th.ID, tok)
+	if _, _, err := e.TakeBrowserControl(ctx, th.ID, a.id, tok); !errors.Is(err, ErrControlHeld) || !e.browserHeld(th.ID) {
+		t.Fatalf("an old token against another's control: %v", err)
 	}
 	a.close()
 	b.close()
@@ -416,7 +435,9 @@ func TestBrowserControlEnds(t *testing.T) {
 }
 
 // A machine's browser: the take is a control command, the machine dials for the input
-// stream, the plane writes the lease and the messages on it; the machine's end ends control.
+// stream, the plane writes the lease and the messages on it, and the take answers only once
+// the launcher there has control (a launcher that doesn't take it: no control, and nobody is
+// told there is); the machine's end ends control, and so does the machine going offline.
 func TestBrowserControlFromMachine(t *testing.T) {
 	e := newTestEngine(t)
 	dir, err := os.MkdirTemp("", "mweb")
@@ -437,7 +458,8 @@ func TestBrowserControlFromMachine(t *testing.T) {
 	}
 	var m *store.Machine
 	var dialed sync.WaitGroup
-	streamEnd := make(chan context.CancelFunc, 1)
+	var deaf atomic.Bool // the machine dials, but its launcher never takes control
+	streamEnd := make(chan context.CancelFunc, 4)
 	m, _ = fakeMachine(t, e, "m1", func(cmd MachineCommand) (any, error) {
 		if cmd.Type != "control" {
 			return nil, nil
@@ -447,20 +469,35 @@ func TestBrowserControlFromMachine(t *testing.T) {
 			CID      string `json:"cid"`
 		}
 		_ = json.Unmarshal(cmd.Payload, &p)
+		ctx, cancel := context.WithCancel(context.Background())
+		pr, pw := io.Pipe()
+		go func() {
+			err := e.BrowserInputStream(ctx, m, p.ThreadID, p.CID, pw, nil, func() {})
+			pw.CloseWithError(err)
+		}()
+		if deaf.Load() {
+			if typ, _, err := sidecar.ReadRecord(pr); err != nil || typ != sidecar.RecLease {
+				t.Errorf("the stream's first record: %c %v", typ, err)
+			}
+			cancel()
+			return nil, errors.New("the browser didn't take control in time")
+		}
+		streamEnd <- cancel
+		ready, failed := make(chan struct{}), make(chan error, 1)
 		dialed.Add(1)
-		go func() { // (the machine: its dial, passed to its manager)
+		go func() { // (the machine: its dial, passed to its manager; as machine.browserControl)
 			defer dialed.Done()
-			ctx, cancel := context.WithCancel(context.Background())
-			streamEnd <- cancel
-			pr, pw := io.Pipe()
-			go func() {
-				err := e.BrowserInputStream(ctx, m, p.ThreadID, p.CID, pw, nil, func() {})
-				pw.CloseWithError(err)
-			}()
-			_ = mgr.Control(ctx, p.ThreadID, pr, func() {})
+			if err := mgr.Control(ctx, p.ThreadID, pr, func() { close(ready) }); err != nil {
+				failed <- err
+			}
 			cancel()
 		}()
-		return nil, nil
+		select {
+		case <-ready:
+			return nil, nil
+		case err := <-failed:
+			return nil, err
+		}
 	})
 	p := &store.Project{Name: "rp"}
 	_ = e.st.CreateProject(p)
@@ -481,11 +518,23 @@ func TestBrowserControlFromMachine(t *testing.T) {
 	// (a viewer: registered as the stream starts; the machine's screen upload isn't needed)
 	v := e.browserView(th.ID, "v1")
 	defer e.browserUnview(th.ID, v)
+	// a launcher that doesn't take control: the take fails, nobody was in control meanwhile
+	deaf.Store(true)
+	if _, _, err := e.TakeBrowserControl(context.Background(), th.ID, "v1", ""); !errors.Is(err, ErrControlNoMachine) {
+		t.Fatalf("a take the launcher didn't confirm: %v", err)
+	}
+	if e.browserHeld(th.ID) || len(notes(e, th.ID)) != 0 {
+		t.Fatalf("in control without the launcher: held %v, notes %v", e.browserHeld(th.ID), notes(e, th.ID))
+	}
+	deaf.Store(false)
 	tok, _, err := e.TakeBrowserControl(context.Background(), th.ID, "v1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, "the launcher has control", func() bool { l, _ := f.Control(unit); return l != "" })
+	// (no waiting: the take's answer says the launcher has it)
+	if l, _ := f.Control(unit); l == "" {
+		t.Fatal("the take answered before the launcher had control")
+	}
 	if err := e.BrowserInput(th.ID, tok, 1, 3, json.RawMessage(click(10, 20))); err != nil {
 		t.Fatal(err)
 	}
@@ -499,4 +548,18 @@ func TestBrowserControlFromMachine(t *testing.T) {
 	waitUntil(t, "control ends", func() bool { return !e.browserHeld(th.ID) })
 	dialed.Wait()
 	waitUntil(t, "the launcher lets go", func() bool { l, _ := f.Control(unit); return l == "" })
+	// the machine goes offline under a holder: control ends, and its stream with it
+	if _, _, err := e.TakeBrowserControl(context.Background(), th.ID, "v1", ""); err != nil {
+		t.Fatal(err)
+	}
+	c := e.conn(m.ID)
+	c.mu.Lock()
+	c.lastPoll = time.Now().Add(-time.Hour)
+	c.mu.Unlock()
+	waitUntil(t, "control ends with the machine", func() bool { return !e.browserHeld(th.ID) })
+	if st := e.bctl.stateLocked(th.ID, v, time.Now()); st.Reason != ctlByMachine {
+		t.Errorf("the holder is told %q", st.Reason)
+	}
+	dialed.Wait()
+	waitUntil(t, "the launcher lets go again", func() bool { l, _ := f.Control(unit); return l == "" })
 }

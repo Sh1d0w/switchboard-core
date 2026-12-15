@@ -41,6 +41,9 @@ func (e *Engine) watchBrowser(ctx context.Context, r Resource, wf ScreenFlusher,
 	defer cancelC()
 	started := func() {
 		begin()
+		if e.ctlRecord(r.ThreadID, view, w) != nil { // (the stream's first record)
+			return
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

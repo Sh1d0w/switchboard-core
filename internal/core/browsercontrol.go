@@ -3,10 +3,12 @@ package core
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -107,6 +109,11 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+// sameToken: a token an app sent is the lease's (compared in constant time).
+func sameToken(sent, held string) bool {
+	return sent != "" && subtle.ConstantTimeCompare([]byte(sent), []byte(held)) == 1
+}
+
 func (e *Engine) ctls() *browserCtls {
 	c := &e.bctl
 	if c.views == nil {
@@ -181,25 +188,30 @@ func (c *browserCtls) stateLocked(thread string, v *ctlView, now time.Time) side
 	return st
 }
 
-// ctlRecords writes a viewer's C records (lw: its stream) until ctx ends: one now, one at
-// each change, one every ctlSay.
+// ctlRecord writes a viewer's C record as it is now (lw: its stream).
+func (e *Engine) ctlRecord(thread string, v *ctlView, lw *lockedFlusher) error {
+	c := &e.bctl
+	c.mu.Lock()
+	st := c.stateLocked(thread, v, time.Now())
+	c.mu.Unlock()
+	b, _ := json.Marshal(st)
+	return lw.record(sidecar.RecControl, b)
+}
+
+// ctlRecords writes a viewer's C records until ctx ends: one at each change, one every
+// ctlSay (the stream's first is written before it: watchBrowser).
 func (e *Engine) ctlRecords(ctx context.Context, thread string, v *ctlView, lw *lockedFlusher) {
 	t := time.NewTicker(ctlSay)
 	defer t.Stop()
 	for {
-		c := &e.bctl
-		c.mu.Lock()
-		st := c.stateLocked(thread, v, time.Now())
-		c.mu.Unlock()
-		b, _ := json.Marshal(st)
-		if lw.record(sidecar.RecControl, b) != nil {
-			return
-		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-v.poke:
 		case <-t.C:
+		}
+		if e.ctlRecord(thread, v, lw) != nil {
+			return
 		}
 	}
 }
@@ -245,7 +257,7 @@ func (e *Engine) TakeBrowserControl(ctx context.Context, thread, viewer, token s
 		return "", 0, ErrControlNoViewer
 	}
 	if l := c.leases[thread]; l != nil {
-		if token != "" && token == l.token || l.viewer == viewer {
+		if sameToken(token, l.token) || l.viewer == viewer {
 			// (its own again: a reconnect's new stream, or a second take; seq starts again)
 			l.viewer, l.goneAt, l.seq = viewer, time.Time{}, 0
 			v.mine[l.id] = true
@@ -291,7 +303,8 @@ func (e *Engine) TakeBrowserControl(ctx context.Context, thread, viewer, token s
 }
 
 // startControl starts a lease's input stream to its launcher and waits until the launcher
-// has control (this server's browser) or the machine has dialed for it.
+// has control: this server's browser through the manager, a machine's by its "control"
+// command, which answers once the machine has dialed for the stream and its launcher took it.
 func (e *Engine) startControl(ctx context.Context, l *ctlLease) error {
 	ready := make(chan struct{})
 	ended := make(chan error, 1)
@@ -323,9 +336,20 @@ func (e *Engine) startControl(ctx context.Context, l *ctlLease) error {
 		err := e.command(cctx, l.machine, "control", map[string]string{"thread_id": l.thread, "cid": l.cid})
 		cancel()
 		if err != nil {
+			if strings.Contains(err.Error(), chatweb.ErrNotRunning.Error()) {
+				return ErrBrowserNotRunning
+			}
 			return ErrControlNoMachine
 		}
-		ready = l.dialedC // (closed by the machine's dial: BrowserInputStream)
+		// (the command answers once the launcher beside the browser has control, with the
+		// stream the machine dialed for: BrowserInputStream. The viewer isn't told it is in
+		// control before that.)
+		select {
+		case <-l.dialedC:
+			return nil
+		default:
+			return ErrControlNoMachine
+		}
 	}
 	select {
 	case <-ready:
@@ -418,7 +442,7 @@ func (e *Engine) ReleaseBrowserControl(thread, token string) {
 	c := &e.bctl
 	c.mu.Lock()
 	l := c.leases[thread]
-	mine := l != nil && token != "" && l.token == token
+	mine := l != nil && sameToken(token, l.token)
 	c.mu.Unlock()
 	if mine {
 		e.endControl(l, ctlByUser)
@@ -470,6 +494,11 @@ func (e *Engine) watchControl(l *ctlLease) {
 			switch {
 			case !current:
 				return
+			case l.machine != store.LocalMachine && !e.machineOnline(l.machine):
+				// (offline, or its agent restarting: a stream to a machine that went quiet
+				// would only fail at its next write)
+				e.endControl(l, ctlByMachine)
+				return
 			case gone:
 				e.endControl(l, ctlByViewer)
 				return
@@ -488,7 +517,7 @@ func (e *Engine) BrowserInput(thread, token string, seq, m int64, events json.Ra
 	c := &e.bctl
 	c.mu.Lock()
 	l := c.leases[thread]
-	if l == nil || !l.ready || token == "" || l.token != token {
+	if l == nil || !l.ready || !sameToken(token, l.token) {
 		c.mu.Unlock()
 		return ErrControlGone
 	}
@@ -514,14 +543,13 @@ func (e *Engine) BrowserInput(thread, token string, seq, m int64, events json.Ra
 	if seq <= l.seq {
 		return nil
 	}
+	if len(l.out) == cap(l.out) { // (never queued past a few; nothing of the text budget taken)
+		return ErrInputTooFast
+	}
 	if !l.text.Take(now, text) {
 		return ErrInputTooMuchText
 	}
-	select {
-	case l.out <- b:
-	default: // (never queued past a few)
-		return ErrInputTooFast
-	}
+	l.out <- b // (mu held, and only this writes to it: there is room)
 	l.seq, l.last = seq, now
 	return nil
 }
