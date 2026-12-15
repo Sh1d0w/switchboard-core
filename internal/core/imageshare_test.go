@@ -228,6 +228,10 @@ func TestBuildCachePruneMatchesOnlySwitchboardSteps(t *testing.T) {
 		"[sbvm-rootfs 12/14] COPY sb-guest-start /usr/local/sbin/sb-guest-start",
 		"[sbvm-pack   7/100] COPY --from=sbvm-rootfs / /rootfs",
 		"[sbvm-engine 1/1] COPY --from=sbvm-engine-pack /pack/guest.tar /guest.tar",
+		// the agents' browser's root (images/browser)
+		"mount / from exec /usr/bin/env SBWEB_IMAGE=1 /bin/sh -c fc-cache -f",
+		"[sbweb-root 3/5] COPY policy.json /etc/opt/chrome_for_testing/policies/managed/switchboard.json",
+		"[sbweb-out 1/1] COPY --from=sbweb-root / /",
 	} {
 		if !re.MatchString(d) {
 			t.Errorf("not pruned: %q", d)
@@ -241,6 +245,7 @@ func TestBuildCachePruneMatchesOnlySwitchboardSteps(t *testing.T) {
 		"mount / from exec /bin/sh -c echo sbvm-image",
 		"[sbvm-rootfs-mine  6/10] COPY a b",
 		"mount / from exec /bin/sh -c echo sbvm-docker 2",
+		"[sbweb-root-mine 3/5] COPY a b",
 	} {
 		if re.MatchString(d) {
 			t.Errorf("another build's step is pruned: %q", d)
