@@ -80,8 +80,10 @@ never becomes an instruction to an agent.
   most one link: an artifact (the full report) or a web address. Opening it is your click.
 - **The same key replaces.** An automation that posts its morning digest with the same key
   every day replaces yesterday's item and marks it unread again, instead of stacking up.
-- **Reading is quiet:** nothing auto-opens, read items shrink to one line, and you can pin,
-  mark read or dismiss (Undo puts it back).
+- **Reading is quiet:** nothing auto-opens, read items shrink to one line, and on hover an item
+  offers three things: the **bookmark** pins it — it keeps a place in *Pinned* and is never
+  pruned — the **check mark** reads or unreads it, and the **cross** dismisses it, with **Undo**
+  in the toast putting it back. Each acts at once on the item and on the page.
 - **Kept and capped:** read or dismissed items go after 30 days, unread ones after 90, pinned
   ones stay; a project holds 200 items and a chat may post 30 an hour, refused with what to do
   over that, never silently dropped.
