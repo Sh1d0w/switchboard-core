@@ -1744,7 +1744,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### RES-019 · Take control of an agent's browser
 
-- **Behaviour:** From the viewer, **Take control**: the user clicks and types in the agent's browser (a sign-in, a CAPTCHA, a consent screen) while the agent's input and navigation are refused with a fixed error; **Give back** (or 2 minutes without input) returns it, and the agent is told. One viewer at a time.
+- **Behaviour:** From the viewer, **Take control**: the user clicks and types in the agent's browser (a sign-in, a CAPTCHA, a consent screen) while the agent's input and navigation are refused with a fixed error; **Give back** (or 5 minutes without input) returns it, and the agent is told. One viewer at a time.
 - **Acceptance:** while held, the agent's click fails with the fixed error and the user's lands; release on idle; the log marks the user's actions `by: user`.
 - **API / events / tools:** reserved: `POST /threads/{id}/resources/browser/control`, `…/input` (`501` until `capability.browser.control`); record `C`; `detail.control`.
 - **Desktop:** planned.
