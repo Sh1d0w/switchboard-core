@@ -114,9 +114,14 @@ export class CDP {
   /** A connection to a WebSocket debugging URL (ws://…/devtools/browser/…). */
   static async websocket(url: string): Promise<CDP> {
     const ws = new WebSocket(url);
-    await new Promise((res, rej) => {
-      ws.addEventListener("open", res, { once: true });
-      ws.addEventListener("error", () => rej(new Error("couldn't connect to the browser")), { once: true });
+    await new Promise<void>((res, rej) => {
+      // (a relay that takes the connection and a browser behind it that never answers: not a wait for ever)
+      const t = setTimeout(() => {
+        ws.close();
+        rej(new Error("the browser didn't answer in 20 s"));
+      }, 20_000);
+      ws.addEventListener("open", () => (clearTimeout(t), res()), { once: true });
+      ws.addEventListener("error", () => (clearTimeout(t), rej(new Error("couldn't connect to the browser"))), { once: true });
     });
     return new CDP({
       send: (s) => ws.send(s),
@@ -567,7 +572,9 @@ export async function attachBrowser(): Promise<CDP> {
   const u = new URL(ws);
   const e = new URL(cdpEndpoint());
   u.host = e.host;
-  return await CDP.websocket(u.toString());
+  return await CDP.websocket(u.toString()).catch((err) => {
+    throw new Error(noBrowser(String(err?.message ?? err)));
+  });
 }
 
 // ---- file:// pages, served to the browser from this container's loopback ----
