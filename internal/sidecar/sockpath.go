@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 // A Unix socket's path is at most 107 bytes (sun_path), and a sidecar's folders sit deep in a
@@ -66,4 +67,49 @@ func DialUnix(ctx context.Context, path string) (net.Conn, error) {
 	defer done()
 	var d net.Dialer
 	return d.DialContext(ctx, "unix", p)
+}
+
+// LimitListener is ln taking at most max connections at once: one past that is closed as it
+// comes. For a socket a unit connects to and this process serves (a sidecar's egress): what
+// runs in the unit, were it broken out of, can't take this process's descriptors with it.
+func LimitListener(ln net.Listener, max int) net.Listener {
+	return &limitListener{Listener: ln, sem: make(chan struct{}, max)}
+}
+
+type limitListener struct {
+	net.Listener
+	sem chan struct{}
+}
+
+func (l *limitListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case l.sem <- struct{}{}:
+			return &limitConn{Conn: c, free: func() { <-l.sem }}, nil
+		default:
+			_ = c.Close()
+		}
+	}
+}
+
+type limitConn struct {
+	net.Conn
+	once sync.Once
+	free func()
+}
+
+func (c *limitConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.free)
+	return err
+}
+
+// CloseWrite ends the sending half (a tunnel's end goes on to the other side).
+func (c *limitConn) CloseWrite() error {
+	CloseWrite(c.Conn)
+	return nil
 }

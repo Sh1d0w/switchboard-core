@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
+	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,12 +48,13 @@ type Local interface {
 	Tunnel(br *bufio.Reader) error
 }
 
-// maxProxyConns: connections at once; more are refused.
-const maxProxyConns = 512
+// MaxProxyConns: connections at once; more are refused. (As many reach the egress socket this
+// process serves for the proxy: LimitListener.)
+const MaxProxyConns = 512
 
 // NewProxy makes a Proxy.
 func NewProxy(target func(string) (string, string, error), egress func(ctx context.Context) (net.Conn, error)) *Proxy {
-	return &Proxy{Target: target, Egress: egress, sem: make(chan struct{}, maxProxyConns)}
+	return &Proxy{Target: target, Egress: egress, sem: make(chan struct{}, MaxProxyConns)}
 }
 
 // Serve accepts the program's proxy connections on ln until it's closed.
@@ -108,31 +112,116 @@ func (p *Proxy) refuse(c net.Conn, err error) {
 	RefuseWhy(c, "403 Forbidden", err.Error())
 }
 
-// headMax bounds a request's head the proxy reads or peeks (a browser's cookies included).
+// headMax bounds what the proxy peeks of a tunnel's first bytes (a WebSocket's handshake, a
+// browser's cookies included): the reader's size.
 const headMax = 16 << 10
+
+// requestHeadMax bounds a request's head (its line and headers; a browser's address may be
+// long, and its cookies many). http.ReadRequest reads a line of any length by itself: past
+// this the connection is closed.
+const requestHeadMax = 256 << 10
 
 func (p *Proxy) conn(c net.Conn) {
 	defer c.Close()
-	br := bufio.NewReaderSize(c, headMax)
+	lim := &io.LimitedReader{R: c, N: requestHeadMax}
+	br := bufio.NewReaderSize(lim, headMax)
 	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		return // (the emulator's own probe at start: a connection closed at once)
 	}
+	lim.N = math.MaxInt64 // (a body, a tunnel: as long as they are)
 	_ = c.SetReadDeadline(time.Time{})
 	if req.Method == http.MethodConnect {
 		p.connect(c, br, req)
 		return
 	}
 	for {
-		if !p.forward(c, req) {
+		if !p.forward(c, br, req) {
 			return
 		}
+		lim.N = requestHeadMax
 		_ = c.SetReadDeadline(time.Now().Add(2 * time.Minute))
 		if req, err = http.ReadRequest(br); err != nil {
 			return
 		}
+		lim.N = math.MaxInt64
 		_ = c.SetReadDeadline(time.Time{})
+	}
+}
+
+// goneIdle: how long a request whose program has ended its side waits for more of its answer
+// (as the chat's egress does: core's halfCloseIdle).
+const goneIdle = time.Minute
+
+// watchGone watches the program's connection while one of its requests waits upstream, from
+// the request's last byte to its answer's: nothing reads the connection then, so a program
+// that left (a page closed, a fetch given up) would go unseen while the server says nothing
+// (a long poll, an event stream), and its place here and upstream be held for as long. Once
+// the program's end is seen the request lasts while its answer moves (a client that only ends
+// its sending side still gets its answer): an upstream silent for idle is closed. touch notes
+// that the answer moved; stop ends the watch and leaves the connection ready for the next
+// request (what the program sent meanwhile stays in br).
+func watchGone(c net.Conn, br *bufio.Reader, up net.Conn, idle time.Duration) (touch, stop func()) {
+	var last atomic.Int64
+	touch = func() { last.Store(time.Now().UnixNano()) }
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		// (the next request's first byte, left in br: the program is there. stop's deadline
+		// ends the wait)
+		if _, err := br.Peek(1); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			return
+		}
+		touch()
+		t := time.NewTicker(idle / 4)
+		defer t.Stop()
+		for {
+			select {
+			case <-quit:
+				return
+			case <-t.C:
+				if time.Since(time.Unix(0, last.Load())) > idle {
+					_ = up.Close()
+					return
+				}
+			}
+		}
+	}()
+	stop = func() {
+		close(quit)
+		_ = c.SetReadDeadline(time.Now())
+		<-done
+		_ = c.SetReadDeadline(time.Time{})
+	}
+	return touch, stop
+}
+
+// movingBody is an answer's body that notes when it moved.
+type movingBody struct {
+	io.ReadCloser
+	touch func()
+}
+
+func (m movingBody) Read(p []byte) (int, error) {
+	n, err := m.ReadCloser.Read(p)
+	if n > 0 {
+		m.touch()
+	}
+	return n, err
+}
+
+// readAnswer reads the answer to req from an upstream, sending the informational ones before
+// it (103 Early Hints) on to the program; a 101 is returned as it is.
+func readAnswer(ubr *bufio.Reader, req *http.Request, c net.Conn) (*http.Response, error) {
+	for {
+		resp, err := http.ReadResponse(ubr, req)
+		if err != nil || resp.StatusCode < 100 || resp.StatusCode >= 200 || resp.StatusCode == http.StatusSwitchingProtocols {
+			return resp, err
+		}
+		if err := resp.Write(c); err != nil {
+			return nil, err
+		}
 	}
 }
 
@@ -191,13 +280,14 @@ func (p *Proxy) connect(c net.Conn, br *bufio.Reader, req *http.Request) {
 
 // forward sends one absolute-URI request (plain http) on to the egress proxy and its answer
 // back; false: the connection is done.
-func (p *Proxy) forward(c net.Conn, req *http.Request) bool {
+func (p *Proxy) forward(c net.Conn, br *bufio.Reader, req *http.Request) bool {
 	hp := req.URL.Host
 	if hp == "" {
 		hp = req.Host
 	}
 	if _, _, err := net.SplitHostPort(hp); err != nil {
-		hp = net.JoinHostPort(hp, "80")
+		// (no port: plain http's. An IPv6 address comes in its brackets, which JoinHostPort adds)
+		hp = net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(hp, "["), "]"), "80")
 	}
 	host, port, err := p.Target(hp)
 	if err != nil {
@@ -209,7 +299,7 @@ func (p *Proxy) forward(c net.Conn, req *http.Request) bool {
 		return false
 	}
 	if p.Local != nil && p.Local.Claims(host) {
-		return p.forwardLocal(c, req, port)
+		return p.forwardLocal(c, br, req, port)
 	}
 	up, err := p.dialEgress()
 	if err != nil {
@@ -218,20 +308,23 @@ func (p *Proxy) forward(c net.Conn, req *http.Request) bool {
 	}
 	defer up.Close()
 	req.URL.Host = net.JoinHostPort(host, port)
-	if port == "80" {
-		req.URL.Host = host
+	if port == "80" { // (an IPv6 address keeps its brackets)
+		req.URL.Host = strings.TrimSuffix(req.URL.Host, ":80")
 	}
 	req.Host = req.URL.Host
 	req.Header.Del("Proxy-Connection")
 	if err := req.WriteProxy(up); err != nil {
 		return false
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(up), req)
+	touch, stop := watchGone(c, br, up, goneIdle)
+	defer stop()
+	resp, err := readAnswer(bufio.NewReader(up), req, c)
 	if err != nil {
 		Refuse(c, "502 Bad Gateway")
 		return false
 	}
 	defer resp.Body.Close()
+	resp.Body = movingBody{resp.Body, touch}
 	keep := !resp.Close && !req.Close
 	if !keep {
 		resp.Close = true
@@ -250,8 +343,11 @@ func (p *Proxy) connectLocal(c net.Conn, br *bufio.Reader, port string) {
 	err := p.Local.Tunnel(br)
 	_ = c.SetReadDeadline(time.Time{})
 	plain := false // (an HTTP request in the tunnel is answered in kind; TLS is just closed)
-	if b, perr := br.Peek(1); perr == nil && b[0] >= 'A' && b[0] <= 'Z' {
-		plain = true
+	// (only what has come: a tunnel that sent nothing in its time isn't waited for again)
+	if br.Buffered() > 0 {
+		if b, perr := br.Peek(1); perr == nil && b[0] >= 'A' && b[0] <= 'Z' {
+			plain = true
+		}
 	}
 	if err != nil {
 		if plain {
@@ -281,7 +377,11 @@ func (p *Proxy) connectLocal(c net.Conn, br *bufio.Reader, port string) {
 // forwardLocal sends one plain request to the program's own side, as its server gets it from
 // a client there (origin form, the Host the program gave), on a connection of its own;
 // false: the program's connection is done.
-func (p *Proxy) forwardLocal(c net.Conn, req *http.Request, port string) bool {
+func (p *Proxy) forwardLocal(c net.Conn, br *bufio.Reader, req *http.Request, port string) bool {
+	return p.forwardLocalIdle(c, br, req, port, goneIdle)
+}
+
+func (p *Proxy) forwardLocalIdle(c net.Conn, br *bufio.Reader, req *http.Request, port string, idle time.Duration) bool {
 	if err := p.Local.Request(req); err != nil {
 		RefuseWhy(c, "403 Forbidden", err.Error())
 		return false
@@ -305,20 +405,15 @@ func (p *Proxy) forwardLocal(c net.Conn, req *http.Request, port string) bool {
 	if err := req.Write(up); err != nil {
 		return false
 	}
-	ubr := bufio.NewReader(up)
-	resp, err := http.ReadResponse(ubr, req)
-	// (an informational answer, 103 Early Hints, goes on ahead of the real one)
-	for err == nil && resp.StatusCode >= 100 && resp.StatusCode < 200 && resp.StatusCode != http.StatusSwitchingProtocols {
-		if err = resp.Write(c); err != nil {
-			return false
-		}
-		resp, err = http.ReadResponse(ubr, req)
-	}
+	touch, stop := watchGone(c, br, up, idle)
+	defer stop()
+	resp, err := readAnswer(bufio.NewReader(up), req, c)
 	if err != nil {
 		RefuseWhy(c, "502 Bad Gateway", "no answer from the chat's port "+port)
 		return false
 	}
 	defer resp.Body.Close()
+	resp.Body = movingBody{resp.Body, touch}
 	if resp.StatusCode == http.StatusSwitchingProtocols { // (asked for nothing of the kind)
 		return false
 	}

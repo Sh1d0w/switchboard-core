@@ -1,20 +1,56 @@
 package chatweb
 
 import (
+	"bufio"
 	"context"
+	"fmt"
+	"net"
+	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // Before its gate has passed, the launcher's proxy takes nothing anywhere; it only notes the
 // gate's own probe, which only Chrome's requests through the proxy can bring.
 func TestGateChecksTheProxyIsInEffect(t *testing.T) {
 	l := &launcher{}
+	// (the launcher's proxy as it is served, and the request as Chrome sends it there: the
+	// probe is known by the proxy's own reading of it, and one not known is no browser at all)
+	px := sidecar.NewProxy(l.target, nil)
+	px.Local = loopRoute{sock: filepath.Join(t.TempDir(), loopSock)}
+	pln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pln.Close()
+	go px.Serve(pln)
 	srv := fakeChromeVisits(t, "", "", func(u string) {
-		if p, err := url.Parse(u); err == nil {
-			_, _, _ = l.target(p.Host)
+		p, err := url.Parse(u)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		c, err := net.Dial("tcp", pln.Addr().String())
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: %s\r\nProxy-Connection: keep-alive\r\nUpgrade-Insecure-Requests: 1\r\nSec-Fetch-Site: none\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n\r\n", u, p.Host)
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden { // (nothing goes anywhere before the gate)
+			t.Errorf("the probe was answered %s", resp.Status)
 		}
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

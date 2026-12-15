@@ -828,7 +828,8 @@ func (m *Manager) serveEgress(d *browser) error {
 	m.mu.Lock()
 	d.egress = srv
 	m.mu.Unlock()
-	go func() { _ = srv.Serve(ln) }()
+	// (the unit's side is not trusted with this process's descriptors)
+	go func() { _ = srv.Serve(sidecar.LimitListener(ln, sidecar.MaxProxyConns)) }()
 	return nil
 }
 

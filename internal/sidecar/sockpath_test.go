@@ -3,10 +3,12 @@ package sidecar
 import (
 	"context"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A socket whose path is past sun_path's limit is bound and reached through its folder;
@@ -84,5 +86,58 @@ func TestListenOverStaleSocket(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(plain); string(b) != "x" {
 		t.Fatal("a plain file was removed")
+	}
+}
+
+// A limited listener closes the connections past its bound, and takes one again once one of
+// its own has closed.
+func TestLimitListener(t *testing.T) {
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := LimitListener(raw, 2)
+	defer ln.Close()
+	got := make(chan net.Conn, 8)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			got <- c
+		}
+	}()
+	dial := func() net.Conn {
+		t.Helper()
+		c, err := net.Dial("tcp", raw.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		return c
+	}
+	dial()
+	dial()
+	first, second := <-got, <-got
+	defer second.Close()
+	if _, err := dial().Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("a third connection wasn't closed: %v", err)
+	}
+	first.Close()
+	first.Close() // (its place is given back once)
+	dial()
+	select {
+	case c := <-got:
+		c.Close()
+	case <-time.After(5 * time.Second):
+		t.Fatal("no place after one closed")
+	}
+	select {
+	case c := <-got:
+		c.Close()
+		t.Fatal("the closed third connection was served")
+	default:
 	}
 }

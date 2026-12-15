@@ -93,9 +93,19 @@ func nodeOrSkip(t *testing.T) string {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("node is not installed")
+		skipOrFail(t, "node is not installed")
 	}
 	return node
+}
+
+// skipOrFail skips a test that can't run here. On GitHub's runners it can and must (go test
+// says nothing of a skip, so a run that tested nothing would look like one that passed).
+func skipOrFail(t *testing.T, why string) {
+	t.Helper()
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		t.Fatal("this run must not skip this test: ", why)
+	}
+	t.Skip(why)
 }
 
 // startNode runs script (an ES module) under node; its first line of output is returned.
@@ -168,10 +178,32 @@ const srv = net.createServer(() => {});
 listenTCP(srv, "switchboard", 0, "127.0.0.1").then(() => console.log("open"), () => console.log(srv.listening ? "open" : "closed"));`, "SB_RUNNER_PORTS="+filepath.Join(dir, "none.sock")); got != "closed" {
 		t.Errorf("without the registry: %q", got)
 	}
+	// a registry that hangs up without its answer: the same
+	hang, err := net.Listen("unix", filepath.Join(dir, "hang.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hang.Close()
+	go func() {
+		for {
+			c, err := hang.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	if got := startNode(t, node, `
+const net = await import("node:net");
+const { listenTCP } = await import("./listeners.ts");
+const srv = net.createServer(() => {});
+listenTCP(srv, "switchboard", 0, "127.0.0.1").then(() => console.log("open"), () => console.log(srv.listening ? "open" : "closed"));`, "SB_RUNNER_PORTS="+filepath.Join(dir, "hang.sock")); got != "closed" {
+		t.Errorf("a registry that hangs up: %q", got)
+	}
 	echo := func(network, addr string) int {
 		l, err := net.Listen(network, addr)
 		if err != nil {
-			t.Skip("no ", addr, ": ", err)
+			skipOrFail(t, fmt.Sprint("no ", addr, ": ", err))
 		}
 		t.Cleanup(func() { l.Close() })
 		go func() {
