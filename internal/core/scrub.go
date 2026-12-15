@@ -1,0 +1,194 @@
+package core
+
+import (
+	"strings"
+)
+
+// ---------- the pattern scrubber: secrets nobody registered ----------
+
+// The mask (engine.go) replaces the values Switchboard knows: projects' secrets, provider keys,
+// connection and MCP tokens. ScrubSecrets is the net under it for the ones it can't know: a key
+// an agent pasted, a token a tool printed. It goes by shape: vendors' token prefixes, private key
+// blocks, JWTs, Authorization values, password= style assignments and URL passwords, and long
+// random-looking strings. What it leaves alone matters as much: lowercase hex (commits, image
+// digests), UUIDs, ids, paths, model names and ordinary words, so text it ran over can still be
+// debugged. Like the mask, it's a safety net, not a guarantee.
+
+// secretMark replaces a secret wherever one is masked or scrubbed.
+const secretMark = "•••"
+
+// scrubRule finds a secret by its shape: group 1 is what stays in front of it (a vendor's prefix,
+// a header's name: they tell the reader what was there), group 2 the secret, replaced by
+// secretMark when ok says so (nil: always). A rule runs only on text holding one of its hints
+// (none: every text), which keeps the scrubber cheap on the many lines that hold no secret.
+type scrubRule struct {
+	re    *lazyRE
+	hints []string
+	ok    func(secret string) bool
+}
+
+var scrubRules = []scrubRule{
+	// a private key's block, up to its END line (or to where a clip cut it)
+	{lazyRegexp(`(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)([A-Za-z0-9+/=\s\\:,.\-]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[A-Za-z0-9+/=\s\\:,.\-]*)`),
+		[]string{"PRIVATE KEY-----"}, func(s string) bool { return strings.TrimSpace(s) != "" }},
+	// a JSON Web Token: header.payload.signature, the first two base64url JSON objects
+	{lazyRegexp(`\b()(eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*)`), []string{"eyJ"}, nil},
+	// vendors' API keys and tokens
+	{lazyRegexp(`\b(sk-(?:ant-|or-|proj-|svcacct-)?)([A-Za-z0-9_\-]{20,})`), []string{"sk-"}, hasDigit},
+	{lazyRegexp(`\b(gh[pousr]_)([A-Za-z0-9]{30,})`), []string{"gh"}, nil},
+	{lazyRegexp(`\b(github_pat_)([A-Za-z0-9_]{30,})`), []string{"github_pat_"}, nil},
+	{lazyRegexp(`\b(glpat-)([A-Za-z0-9_\-]{20,})`), []string{"glpat-"}, nil},
+	{lazyRegexp(`\b(xox[baprs]-)([A-Za-z0-9\-]{10,})`), []string{"xox"}, nil},
+	{lazyRegexp(`\b(AKIA|ASIA)([A-Z0-9]{16})\b`), []string{"AKIA", "ASIA"}, nil},
+	{lazyRegexp(`\b(AIza)([0-9A-Za-z_\-]{35})`), []string{"AIza"}, nil},
+	// a password in a URL (https://user:password@host)
+	{lazyRegexp(`(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:)([^\s/@]+)@`), []string{"://"}, notMark},
+	// an Authorization header's value, whatever its scheme
+	{lazyRegexp(`(?i)(\bauthorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token|bot|digest)\s+)?)([^\s"',;]{4,})`), nil, notMark},
+	// a bearer token anywhere else (one with a digit: "Bearer authentication" is prose)
+	{lazyRegexp(`\b((?i:bearer)\s+)([A-Za-z0-9\-._~+/]{16,}=*)`), nil, hasDigit},
+	// name=value and name: value, where the name ends in password, secret, token or a key's word
+	// (an environment line, a query string, a config file, JSON); a number is left alone
+	// ("token: 5000" in a usage line), and "max_tokens=" or "token_type:" don't end so
+	{lazyRegexp(`(?i)(\b[a-z0-9_.\-]*(?:password|passwd|passphrase|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)["']?\s*[=:]\s*["']?)([^\s"'&;,<>]{4,})`),
+		nil, func(s string) bool { return notMark(s) && strings.Trim(s, "0123456789.") != "" }},
+}
+
+// ScrubSecrets replaces what looks like a secret in s with secretMark. Pure, and idempotent: the
+// mark matches no rule.
+func ScrubSecrets(s string) string {
+	for _, r := range scrubRules {
+		if len(r.hints) > 0 && !containsAny(s, r.hints) {
+			continue
+		}
+		s = r.apply(s)
+	}
+	return scrubRandom(s)
+}
+
+func (r scrubRule) apply(s string) string {
+	locs := r.re.FindAllStringSubmatchIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for _, l := range locs {
+		from, to := l[4], l[5]
+		if from < 0 || from == to || (r.ok != nil && !r.ok(s[from:to])) {
+			continue
+		}
+		b.WriteString(s[last:from])
+		b.WriteString(secretMark)
+		last = to
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func containsAny(s string, subs []string) bool {
+	for _, x := range subs {
+		if strings.Contains(s, x) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDigit(s string) bool { return strings.ContainsAny(s, "0123456789") }
+
+func notMark(s string) bool { return !strings.Contains(s, secretMark) }
+
+// randomMin is the shortest run of token characters scrubRandom looks at, and randomPart the
+// shortest stretch of it between '-' and '_' that must look random: names made of short words
+// joined by dashes (model names: DeepSeek-R1-Distill-Qwen-32B-GGUF) have none that long.
+const (
+	randomMin  = 32
+	randomPart = 16
+)
+
+// scrubRandom replaces long random-looking tokens (a key with no known prefix): a run of at
+// least randomMin letters, digits, '+', '-' and '_' with a stretch that mixes upper and lower
+// case and digits the way random text does. '/', '.' and '=' end a run, so paths, URLs, dotted
+// names and name=value pairs are read piece by piece (base64's padding stays after the mark).
+func scrubRandom(s string) string {
+	var b strings.Builder
+	last, start := 0, -1
+	for i := 0; i <= len(s); i++ {
+		if i < len(s) && tokenByte(s[i]) {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 && i-start >= randomMin && randomRun(s[start:i]) {
+			b.WriteString(s[last:start])
+			b.WriteString(secretMark)
+			last = i
+		}
+		start = -1
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func tokenByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '-' || c == '_'
+}
+
+// randomRun: a stretch of the run between '-' and '_' is long and looks random.
+func randomRun(run string) bool {
+	for _, part := range strings.FieldsFunc(run, func(r rune) bool { return r == '-' || r == '_' }) {
+		if len(part) >= randomPart && looksRandom(part) {
+			return true
+		}
+	}
+	return false
+}
+
+// looksRandom: upper case, lower case and digits, in short pieces. Words have pieces of about
+// five characters (TestFeedPostRefusesLinks2: Test Feed Post Refuses Links 2), random text
+// changes between upper case, lower case and digits every two or so. Lowercase hex (commit ids,
+// digests) has no upper case, so it never counts.
+func looksRandom(p string) bool {
+	const (
+		none = iota
+		upper
+		lower
+		digit
+		other
+	)
+	class := func(c byte) int {
+		switch {
+		case c >= 'A' && c <= 'Z':
+			return upper
+		case c >= 'a' && c <= 'z':
+			return lower
+		case c >= '0' && c <= '9':
+			return digit
+		}
+		return other
+	}
+	var seen [5]bool
+	pieces, chars, prev := 0, 0, none
+	for i := 0; i < len(p); i++ {
+		c := class(p[i])
+		seen[c] = true
+		if c == other {
+			prev = none
+			continue
+		}
+		chars++
+		if c != prev && !(prev == upper && c == lower) { // (Upper then lower starts a word, not a new piece)
+			pieces++
+		}
+		prev = c
+	}
+	return seen[upper] && seen[lower] && seen[digit] && chars < 3*pieces
+}
