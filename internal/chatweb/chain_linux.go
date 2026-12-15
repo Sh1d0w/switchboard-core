@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -35,6 +36,9 @@ func enterChain(specPath string) error {
 	}
 	cmd := exec.Command(exe, "browser", "launch", specPath)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, os.Stdout, os.Stderr
+	// (Pdeathsig is sent when the thread that started the child ends: this one stays)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	cmd.Env = append(append([]string(nil), unitEnv...), chainEnv+"=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWNET | syscall.CLONE_NEWPID,
@@ -113,6 +117,9 @@ func chainPlan(root, chat string) []mountOp {
 	)
 	for _, b := range chatBinds(chat) {
 		ops = append(ops, mountOp{kind: opMount, src: b[0], dst: in(b[1]), flags: unix.MS_BIND})
+		if b[1] == viewNet { // (the manager's folder: read-only, as a system unit has it)
+			ops = append(ops, mountOp{kind: opRemountRO, dst: in(b[1])})
+		}
 	}
 	return append(ops, mountOp{kind: opPivot, dst: root})
 }
