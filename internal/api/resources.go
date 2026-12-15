@@ -344,7 +344,7 @@ func clientHeader(w http.ResponseWriter, r *http.Request) bool {
 func decodeInput(w http.ResponseWriter, r *http.Request, v any) bool {
 	b, err := io.ReadAll(io.LimitReader(r.Body, sidecar.InputMsgMax+1))
 	if err != nil || len(b) > sidecar.InputMsgMax {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "an input message is 16 KB and 64 events at most"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "an input message is 128 KB and 64 events at most"})
 		return false
 	}
 	if json.Unmarshal(b, v) != nil {

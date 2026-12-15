@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"image/jpeg"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,5 +76,34 @@ func TestControlLetsGoOfTouchAndOnResize(t *testing.T) {
 	v.mu.Unlock()
 	if left != 0 || !held {
 		t.Errorf("after the new size: %d still held down, in control %v", left, held)
+	}
+}
+
+// A text event's 16 KB is done beside the browser too, as the plane writes it on: every
+// character escaped (six bytes each) is still one record the launcher reads.
+func TestControlTakesAFullPaste(t *testing.T) {
+	v, f := controlView(t)
+	if !v.take("L") {
+		t.Fatal("take")
+	}
+	n := sized(v, 16, 16, 16, 16)
+	evs, _, err := sidecar.ParseInput([]byte(`[{"type":"text","paste":true,"text":"` + strings.Repeat(`\u0001`, sidecar.InputTextMax) + `"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := sidecar.EncodeInput(sidecar.InputMsg{M: n, Events: evs})
+	if len(rec) < 6*sidecar.InputTextMax || len(rec) > sidecar.InputRecordMax {
+		t.Fatalf("the record: %d bytes", len(rec))
+	}
+	from := mark(f)
+	if !v.input(rec) {
+		t.Fatal("a 16 KB paste wasn't done")
+	}
+	waitFor(t, "the paste", func() bool { return len(sent(f, from, "Input.insertText")) == 1 })
+	if got := sent(f, from, "Input.insertText")[0]["params"].(map[string]any)["text"].(string); len(got) != sidecar.InputTextMax {
+		t.Errorf("pasted %d bytes", len(got))
+	}
+	if v.input(append(rec, make([]byte, sidecar.InputRecordMax)...)) {
+		t.Error("a record past the bound was done")
 	}
 }
