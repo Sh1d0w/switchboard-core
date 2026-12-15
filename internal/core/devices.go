@@ -168,8 +168,9 @@ func (b *capBuf) Write(p []byte) (int, error) {
 }
 
 // deviceEgress is a device's way out on this server: its chat's network policy as it is at
-// each request (read from the store: right after a restart too), refusals reported as the
-// device's (the platform's own background hosts not at all).
+// each request — its project's with the grants the user gave the chat (read from the store:
+// right after a restart too) — refusals reported as the device's (the platform's own
+// background hosts not at all).
 func (e *Engine) deviceEgress(threadID string) http.Handler {
 	return NewEgressProxy(func() (NetPolicy, error) {
 		t, err := e.st.Thread(threadID)
@@ -180,7 +181,7 @@ func (e *Engine) deviceEgress(threadID string) http.Handler {
 		if err != nil {
 			return NetPolicy{}, err
 		}
-		return NetPolicy{Network: p.Network, Allow: p.Allow}, nil
+		return e.policyFor(t, p), nil
 	}, func(host, reason string) {
 		if !chatdev.Quiet(host) {
 			e.egressBlockedVia(threadID, host, reason, "device")
@@ -188,8 +189,12 @@ func (e *Engine) deviceEgress(threadID string) http.Handler {
 	})
 }
 
-// egressBlockedVia tells a chat its network policy refused a host its device asked for.
+// egressBlockedVia tells a chat its network policy refused a host its device asked for. A
+// device's allowlist refusal is a block record like the chat's own: askable (netask.go).
 func (e *Engine) egressBlockedVia(threadID, host, reason, via string) {
+	if strings.Contains(reason, netAllowlistWord) {
+		e.recordNetBlock(threadID, host)
+	}
 	if t, err := e.st.Thread(threadID); err == nil {
 		e.Emit(t.ProjectID, t.ID, "egress_blocked", map[string]string{"host": host, "reason": reason, "via": via}, false)
 	}

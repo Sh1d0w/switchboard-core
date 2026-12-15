@@ -302,6 +302,9 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(feedSchema); err != nil { // the project's feed (feed.go)
 		return nil, fmt.Errorf("feed schema: %w", err)
 	}
+	if _, err := db.Exec(netGrantSchema); err != nil { // network requests' chat grants and their audit (netgrant.go)
+		return nil, fmt.Errorf("net grants schema: %w", err)
+	}
 	for _, f := range []string{path, path + "-wal", path + "-shm"} { // transcripts: this user's only
 		if err := os.Chmod(f, 0o600); err != nil && !os.IsNotExist(err) {
 			return nil, err
@@ -2761,6 +2764,11 @@ type InboxItem struct {
 func (s *Store) PutInbox(it *InboxItem) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.putInbox(it)
+}
+
+// putInbox is PutInbox's core, for callers already holding the lock (PutNetworkQuestion).
+func (s *Store) putInbox(it *InboxItem) error {
 	it.ID = NewID("ib_")
 	it.Created = now()
 	tokens := blobTokens(it.Body)

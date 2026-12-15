@@ -32,6 +32,15 @@ type Ask struct {
 	// PR: the question asks the user to let the agent take one pull request out of draft or
 	// merge it. A plain Yes to it is the user's say-so for that request alone (askgrant.go).
 	PR *store.AskedPR `json:"pull_request,omitempty"`
+	// Network: the question asks the user to let this chat reach one host the project's
+	// allowlist refused. The server builds the card from its own block record and applies the
+	// answer itself (netask.go); the agent's question text and options never reach the card.
+	Network *AskNetwork `json:"network,omitempty"`
+}
+
+// AskNetwork is a network request's subject: the exact host the chat's proxy refused.
+type AskNetwork struct {
+	Host string `json:"host"`
 }
 
 var askSchema = obj(map[string]any{
@@ -47,6 +56,9 @@ var askSchema = obj(map[string]any{
 		}, "label")},
 	"allow_other":  map[string]any{"type": "boolean", "description": "Let the user answer in their own words too (default true)"},
 	"pull_request": prAskSchema(),
+	"network": obj(map[string]any{
+		"host": str("The exact host the project's allowlist refused, e.g. 'api.example.com'"),
+	}, "host"),
 }, "question")
 
 // prAskSchema: the subject of a yes/no question that asks for one pull request action.
@@ -71,9 +83,18 @@ func parseAsk(raw json.RawMessage) (string, Ask, error) {
 		Options    []AskOption    `json:"options"`
 		AllowOther *bool          `json:"allow_other"`
 		PR         *store.AskedPR `json:"pull_request"`
+		Network    *AskNetwork    `json:"network"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return "", Ask{}, fmt.Errorf("bad arguments: %v", err)
+	}
+	if in.Network != nil { // a network request: the card is the server's, not the agent's (netask.go)
+		host := strings.ToLower(strings.TrimSpace(in.Network.Host))
+		host = strings.TrimSuffix(host, ".")
+		if !netAskHostOK(host) {
+			return "", Ask{}, fmt.Errorf("network needs an exact host name (no wildcards, presets, ports, paths or addresses)")
+		}
+		return "", Ask{Kind: "choice", AllowOther: false, Network: &AskNetwork{Host: host}}, nil
 	}
 	q := strings.TrimSpace(in.Question)
 	if q == "" || len(q) > 2000 {

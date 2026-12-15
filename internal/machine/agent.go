@@ -756,6 +756,8 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 			err = fmt.Errorf("bad consult id")
 		case (c.Type == "memory" || c.Type == "policy" || c.Type == "skills") && !validID(p.ProjectID):
 			err = fmt.Errorf("bad project id")
+		case c.Type == "policy" && p.ThreadID != "" && !validID(p.ThreadID):
+			err = fmt.Errorf("bad chat id")
 		}
 	}
 	if err == nil {
@@ -826,7 +828,11 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 		case "skills":
 			err = a.syncSkills(ctx, p.ProjectID)
 		case "policy":
-			a.setPolicy(p.ProjectID, p.Policy)
+			if p.ThreadID != "" { // one chat's policy: its project's with its own network grants (core/netask.go)
+				a.setChatPolicy(p.ThreadID, p.Policy)
+			} else {
+				a.setPolicy(p.ProjectID, p.Policy)
+			}
 		case "gc":
 			var keep struct {
 				Threads  []string `json:"threads"`

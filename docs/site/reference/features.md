@@ -1751,6 +1751,14 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Desktop:** Settings → Notifications; freedesktop notifications over D-Bus (the Omarchy shell, mako, GNOME, KDE), the chime with Qt Multimedia. See [Get notified](../how-to/notifications.md).
 - **Parity:** Desktop ✅ (tried on the Omarchy desktop: the notification, and its closing when the item is answered) · Android ✅ (channels "Needs you" and "Agent finished", the phone's notification sound; tried on an emulator: the permission prompt, Settings → Notifications, Test notification; Android also tells a top-level chat's error under Needs you, and "N chats finished" opens the Dashboard; switchboard-android PARITY.md) · swbctl n/a
 
+### NOTIF-006 · A network access request card
+
+- **Behaviour:** When a project's egress proxy refuses a host (**Allowlist** mode), the chat's agent may ask you for access (NOTIF-003's card, server-built): the card anchors on the host — from the server's own record of the refusal, never from the agent's text — with three fixed options: **Deny** (the chat is told not to retry; 24-hour cooldown), **Allow for this chat** (that chat alone, exact host, 24 hours, ends with the chat) and **Always allow** (the host joins the project's allowlist). One card per chat at a time; the ask is refused without a real, recent, unused refusal of that exact host (no wildcards, presets, ports or addresses are askable), and the answer is revalidated at the click (still Allowlist, card at most 30 minutes old, host not already allowed). The chat is woken with the answer as mail; every decision is audited (`net_grant_log`). The agent has no tool that grants anything.
+- **Acceptance:** an ask without a recent block record, a second pending card, an answer after the project left Allowlist or the card aged out, a replayed answer and free text are all refused; a grant applies to that chat alone and dies with it; "Always allow" persists for the project; a denial blocks re-asking for 24 hours.
+- **API / events / tools:** events: `question` (its `ask` carries `network: {host}`), `answer`; API: `POST /inbox/{id}/answer`; store: `net_grants`, `net_grant_log`.
+- **Desktop:** transcript and Needs you (the host above the question, the three options as the usual choice rows).
+- **Parity:** Desktop ✅ (tried against a scratch server: card, click, grant, audit, wake) · Android ✅ (same card from the same payload; tried on an emulator) · swbctl n/a
+
 
 ---
 

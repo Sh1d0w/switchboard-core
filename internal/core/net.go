@@ -138,6 +138,30 @@ func denied(format string, a ...any) error { return policyError{fmt.Sprintf(form
 type NetPolicy struct {
 	Network string   `json:"network"` // open | restricted | none
 	Allow   []string `json:"allow"`
+	// Grants: the hosts the user let this one chat through (a card's "Allow for this
+	// chat"; core/netask.go). They're this chat's alone, checked at every dial like the
+	// allowlist is, and expire on their own — so they're kept apart from Allow, which the
+	// project's policy pushes replace whole.
+	Grants []NetGrantEntry `json:"grants,omitempty"`
+}
+
+// NetGrantEntry is one chat's leave to reach one host, until Expires (unix ms).
+type NetGrantEntry struct {
+	Host    string `json:"host"`
+	Expires int64  `json:"expires"`
+}
+
+// granted tells whether the policy lets this chat reach host by its chat grant (exact host,
+// not yet expired).
+func (p NetPolicy) granted(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	now := time.Now().UnixMilli()
+	for _, g := range p.Grants {
+		if g.Expires > now && strings.EqualFold(g.Host, host) {
+			return true
+		}
+	}
+	return false
 }
 
 // policyDial resolves host, refuses non-public addresses, and dials the checked IP
@@ -149,7 +173,7 @@ func (p NetPolicy) allows(host string) error {
 	case "none":
 		return denied("network access is disabled for this project")
 	case "restricted":
-		if !hostAllowed(host, p.Allow) {
+		if !hostAllowed(host, p.Allow) && !p.granted(host) {
 			return denied("%s is not in this project's allowlist", host)
 		}
 	}
@@ -243,12 +267,17 @@ func (e *Engine) egressFor(threadID string) http.Handler {
 		if err != nil {
 			return NetPolicy{}, err
 		}
-		return NetPolicy{Network: p.Network, Allow: p.Allow}, nil
+		return e.policyFor(t, p), nil // the project's policy with this chat's grants (netask.go)
 	}, func(host, reason string) { e.egressBlocked(threadID, host, reason) })
 }
 
-// egressBlocked tells a chat its network policy refused a host.
+// egressBlocked tells a chat its network policy refused a host. An allowlist refusal is
+// kept as a record the chat can ask the user about (netask.go); the others (a private
+// address, the network off) aren't askable.
 func (e *Engine) egressBlocked(threadID, host, reason string) {
+	if strings.Contains(reason, netAllowlistWord) {
+		e.recordNetBlock(threadID, host)
+	}
 	if t, err := e.st.Thread(threadID); err == nil {
 		e.Emit(t.ProjectID, t.ID, "egress_blocked", map[string]string{"host": host, "reason": reason}, false)
 	}
