@@ -336,8 +336,11 @@ func (e *Engine) startControl(ctx context.Context, l *ctlLease) error {
 		err := e.command(cctx, l.machine, "control", map[string]string{"thread_id": l.thread, "cid": l.cid})
 		cancel()
 		if err != nil {
-			if strings.Contains(err.Error(), chatweb.ErrNotRunning.Error()) {
+			switch { // (the command's error is the machine's text)
+			case strings.Contains(err.Error(), chatweb.ErrNotRunning.Error()):
 				return ErrBrowserNotRunning
+			case strings.Contains(err.Error(), chatweb.ErrControlHeld.Error()):
+				return ErrControlHeld
 			}
 			return ErrControlNoMachine
 		}

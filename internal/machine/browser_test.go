@@ -216,7 +216,9 @@ func TestMachineBrowserScreen(t *testing.T) {
 
 // The control command: checked (a bad id, a browser that doesn't run), then the machine dials
 // the plane's input stream for that cid with its token and passes it to the launcher, which
-// gets the lease and the input; the stream's end hands control back.
+// gets the lease and the input; the command answers only once the launcher has control, and
+// with an error when it doesn't take it (no stream for that cid, another's control there);
+// the stream's end hands control back.
 func TestMachineBrowserControl(t *testing.T) {
 	opts := &core.BrowserOpts{Shape: "desktop", Width: 1280, Height: 800, MemCap: 2 << 30, DiskCap: 2 << 30}
 	a, m, th, f := testWebs(t, opts)
@@ -231,7 +233,10 @@ func TestMachineBrowserControl(t *testing.T) {
 		_ = sidecar.WriteRecord(w, sidecar.RecLease, []byte("lease1"))
 		_ = sidecar.WriteRecord(w, sidecar.RecInput, []byte(`{"m":1,"events":[{"type":"key","down":true,"code":"KeyA","key":"a"}]}`))
 		w.(http.Flusher).Flush()
-		<-end
+		select {
+		case <-end:
+		case <-r.Context().Done():
+		}
 	}))
 	defer cp.Close()
 	defer close(end)
@@ -251,10 +256,23 @@ func TestMachineBrowserControl(t *testing.T) {
 			t.Errorf("control %q: no error", bad)
 		}
 	}
+	// (a stream the plane doesn't have: the command says so, it isn't taken as control)
+	if err := cmd(th, strings.Repeat("cd", 16)); err == nil {
+		t.Fatal("control without its stream: no error")
+	}
+	unit := m.UnitName(th)
 	if err := cmd(th, cid); err != nil {
 		t.Fatal(err)
 	}
-	unit := m.UnitName(th)
+	// (no waiting: the command's answer says the launcher has it)
+	if lease, _ := f.Control(unit); lease != "lease1" {
+		t.Fatalf("the command answered before the launcher had control (%q)", lease)
+	}
+	// (a launcher that has another's control doesn't take this one: the command says so)
+	if err := cmd(th, cid); err == nil || !strings.Contains(err.Error(), chatweb.ErrControlHeld.Error()) {
+		t.Fatalf("control over another's: %v", err)
+	}
+	time.Sleep(200 * time.Millisecond) // (that second stream's request has ended at the plane)
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		lease, inputs := f.Control(unit)
