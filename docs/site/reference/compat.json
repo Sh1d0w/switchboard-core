@@ -13,6 +13,6 @@
   },
   "keys": {
     "health": ["api", "api_min", "mode", "ok", "time", "version"],
-    "whoami": ["api", "api_min", "arch", "feed", "network", "restartable", "updatable", "url", "version"]
+    "whoami": ["api", "api_min", "arch", "feed", "log", "network", "restartable", "updatable", "url", "version"]
   }
 }

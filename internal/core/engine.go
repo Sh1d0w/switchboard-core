@@ -27,6 +27,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Sh1d0w/switchboard-core/internal/logring"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -38,6 +39,9 @@ type Config struct {
 	UID, GID  int    // who chats run as (ChatUser; their git and clean-up containers too)
 	MaxDepth  int
 	MaxActive int // per project
+	// Log: the server's own log, as `swbctl serve` tees it (GET /api/v1/log); the engine sets
+	// how its lines are cleaned (cleanLog). nil: a ring of the engine's own.
+	Log *logring.Ring
 }
 
 type Engine struct {
@@ -125,6 +129,8 @@ type Engine struct {
 	queued           map[string][]Command // control for a chat whose runtime is being made (contextactions.go; under mu)
 	emitMu           sync.Mutex           // keeps event ids and publish order identical
 	masks            maskCache            // what the masks mask (servermask.go)
+	log              *logring.Ring        // the server's own log (Config.Log)
+	ownLog           bool                 // the engine made log (Close stops it)
 	noteSecret       string               // what chats' note keys come from (notekey.go; under noteKeyMu)
 	locks            sync.Map             // "build:<project>" / "memory:<project>" -> *sync.Mutex
 	reg              *Registry            // the images machines pull (registry.go, imageshare.go)
@@ -253,8 +259,21 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	e.migrateMemoryLayouts() // (rules out of MEMORY.md, into RULES.md: memlayout.go)
 	e.recheckCanvases()      // (once: canvases taken by their marks, checked as a save is now)
 	e.sweepParts(true)       // (part files of uploads that went, and of streams a stop cut: chunkupload.go)
+	if e.log = cfg.Log; e.log == nil {
+		e.log, e.ownLog = logring.New(logring.DefaultBytes), true
+	}
+	e.log.SetClean(e.cleanLog)
 	return e, nil
 }
+
+// Log is the server's own recent log, its lines masked and scrubbed (GET /api/v1/log).
+func (e *Engine) Log() *logring.Ring { return e.log }
+
+// cleanLog is what a message of the server's own log goes through before it's kept: the log
+// records text agents wrote (container output, chat titles), from any project, so every
+// project's secrets and the server's credentials are masked, and what looks like a secret
+// nobody registered is scrubbed.
+func (e *Engine) cleanLog(s string) string { return ScrubSecrets(e.ServerMask(AllProjects)(s)) }
 
 // goBG runs f in the background, tracked so Close can wait for it. After Close it doesn't run
 // (and goBG reports false): the engine is shutting down.
@@ -294,6 +313,9 @@ func (e *Engine) Close() {
 	}
 	e.mu.Unlock()
 	e.srvWG.Wait()
+	if e.ownLog {
+		e.log.Close()
+	}
 }
 
 // SecureDir makes sure a directory holding sockets, secrets or data is this user's alone:

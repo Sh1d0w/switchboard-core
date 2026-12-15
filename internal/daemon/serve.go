@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/api"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/listen"
+	"github.com/Sh1d0w/switchboard-core/internal/logring"
 	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -54,6 +56,12 @@ func Serve(args []string) error {
 	if fs.NArg() > 0 {
 		return usageErr("swbctl serve takes flags only (swbctl serve -h), not %q", fs.Arg(0))
 	}
+	// The server's own log goes to stderr (the journal) and is kept in memory too, for
+	// GET /api/v1/log: scrubbed from the first line on, and masked with every credential once
+	// the engine is up (core.Config.Log).
+	logRing := logring.New(logring.DefaultBytes)
+	logRing.SetClean(core.ScrubSecrets)
+	log.SetOutput(io.MultiWriter(logRing, os.Stderr))
 	// A release build ignores the flag rather than refusing it: an update restarts the server
 	// with the same command line, so a development server started with it that is updated to a
 	// release must still start (access-decisions.md, 2026-12-09).
@@ -125,6 +133,7 @@ func Serve(args []string) error {
 		DataDir: *data, RunDir: *run,
 		RunnerDir: runnerDir, ImagesDir: imagesDir,
 		UID: chatUID, GID: chatGID,
+		Log: logRing,
 	}, st)
 	if err != nil {
 		return err

@@ -71,6 +71,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	a.webSearchRoutes(h)
 	a.backupRoutes(h)
 	a.feedRoutes(h)
+	a.logRoutes(h)
 	h("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, 200, map[string]any{"ok": true, "mode": "local", "version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "time": time.Now().UTC()})
 		return nil
