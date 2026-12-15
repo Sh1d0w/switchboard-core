@@ -173,7 +173,7 @@ func (s *Store) HasPendingNetworkQuestion(threadID string) (bool, error) {
 		var a struct {
 			Network json.RawMessage `json:"network"`
 		}
-		if json.Unmarshal([]byte(ask), &a) == nil && len(a.Network) > 0 {
+		if json.Unmarshal([]byte(ask), &a) == nil && len(a.Network) > 0 && string(a.Network) != "null" {
 			return true, nil
 		}
 	}

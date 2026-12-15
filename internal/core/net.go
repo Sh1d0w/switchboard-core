@@ -136,8 +136,8 @@ func denied(format string, a ...any) error { return policyError{fmt.Sprintf(form
 
 // NetPolicy is a project's network policy, as the egress proxy applies it.
 type NetPolicy struct {
-	Network string `json:"network"` // open | restricted | none
-	Allow   []string
+	Network string   `json:"network"` // open | restricted | none
+	Allow   []string `json:"allow"`
 	// Grants: the hosts the user let this one chat through (a card's "Allow for this
 	// chat"; core/netask.go). They're this chat's alone, checked at every dial like the
 	// allowlist is, and expire on their own — so they're kept apart from Allow, which the
