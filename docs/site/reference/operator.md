@@ -112,7 +112,7 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 | `set_project_models` | project | Default model, agent model, fallback model |
 | `set_project_effort` | project | Default effort |
 | `set_project_advisor` | project | Advisor |
-| `set_project_resources` | project | Docker for agents, Android devices |
+| `set_project_resources` | project | Docker for agents, Android devices, Browser for agents |
 | `set_project_machines` | project | Machines (labels) |
 | `tighten_project_permissions` | project | Permission mode, network, allowed domains (only ever stricter) |
 | `set_machine_limits` | machine | Capacity, image cache |

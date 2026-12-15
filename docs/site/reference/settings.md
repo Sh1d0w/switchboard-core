@@ -28,7 +28,7 @@ These apply to every project on the server. They are stored in the server's data
 | A machine's Android devices at once | 0 (no limit) | Settings → Machines → edit | `PUT /api/v1/machines/{id}/resources/android-limit` |
 | Browser for agents (every project's default) | on | Settings → Docker & devices → Browser | `PUT /api/v1/settings/resources` with `browser_on`; per project: `browser` on `PATCH /api/v1/projects/{id}` |
 | Browser: memory and disk per browser | 2 GB each (memory 1 to 8, disk 1 to 20) | Settings → Docker & devices → Browser | `PUT /api/v1/settings/resources` with `browser_memory_gb`, `browser_disk_gb` |
-| Browser: stop an idle browser after (while its chat isn't working) | 5 minutes (0: only the 20-minute rule) | Settings → Docker & devices → Browser | `PUT /api/v1/settings/resources` with `browser_idle_quiet_min` (0 to 120) |
+| Browser: stop an idle browser after (while its chat isn't working) | 5 minutes (0: only the 20-minute rule) | Settings → Docker & devices → Browser | `PUT /api/v1/settings/resources` with `browser_idle_quiet_min` (0 to 20) |
 | A machine's browsers at once | 0 (no limit) | Settings → Machines → edit | `PUT /api/v1/machines/{id}/resources/browser-limit` |
 | Memory search embedding model | none (keyword search only) | Settings → Models → Memory search | `PUT /api/v1/memory-search` with `embedding_model` |
 | Delete archived chats after (retention) | `0` (never) | Settings → Chat → Delete archived chats after | `PUT /api/v1/settings/retention` with `days` |

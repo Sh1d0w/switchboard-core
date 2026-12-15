@@ -57,6 +57,7 @@ extra time.
 | Disk | 0.10 | free ÷ total, on the disk Docker keeps images and containers on |
 | Chats | 0.30 | 1 − (chats there ÷ its capacity) |
 | Image | +0.10 | the project's current image (for its current bootstrap) is already there: no pull needed |
+| Browser | +0.15 | the machine can run [agents' browser](../how-to/browser-for-agents.md), or the project's browser is off |
 | Repositories | +0.03 | the project's repositories are already there (always true on the server) |
 | Price | up to +0.03 | cheaper machines score more; a machine without a price counts as free |
 
@@ -70,6 +71,12 @@ loses to an idle one without it. A new bootstrap script, or a new base image, me
 machine has the current image until it pulls the new one. (A machine with another kind of
 CPU than the server builds its own images; for it, the bonus means it has built the current
 one.)
+
+**The browser** is a preference, not a rule. New chats of a project with the browser on lean to
+machines that can run it (a chat on one that can't has no browser): the bonus is a little more
+than the image's, so a much busier machine that can run it still loses to an idle one that
+can't, and a project whose machines can't run it still gets one of them. The placement's
+reason says "it can run the project's browser" when that decided it.
 
 **Price** is a tie-breaker. Set a machine's cost per hour in **Settings → Machines** (the machine's pencil button),
 in any currency (use the same one for every machine). It decides between machines with

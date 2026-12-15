@@ -69,6 +69,9 @@ A chat started before your server had this needs a restart to get the `/sb/skill
     the structured page; see [Plans](artifacts.md#plans).
   - `record-flows` shows a change on screen as proof: a screenshot, or a video of the app driven
     on a virtual screen (`record`).
+  - `browser` drives the chat's own Chrome at `127.0.0.1:9222` (Playwright, Puppeteer, CDP),
+    shows what it reaches and how to watch for its refusals; see
+    [A browser for agents](../how-to/browser-for-agents.md).
   - `motion-video` makes a motion graphics video cut to music; see
     [Motion graphics videos](../how-to/motion-videos.md).
   - `video-edit` edits the videos you send (`video`): cuts them clean, adds captions, zooms,
