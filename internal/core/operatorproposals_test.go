@@ -75,6 +75,15 @@ func TestOperatorProposalKinds(t *testing.T) {
 		}},
 		{"restart_chat", s.chat.ID, "", "", "Restart Booking regression tests", func() bool { return chatSaid(s.chat.ID, "Restarted by Operator, approved by you.") }},
 		{"retry_start", failed.ID, "", "", "Retry Broken start", func() bool { return chatSaid(failed.ID, "Started again by Operator, approved by you.") }},
+		{"send_message", s.chat.ID, "Rebase first, then carry on.", "/deploy", "Send a message · Booking regression tests (Harbor Lights)", func() bool {
+			evs, _ := s.e.st.Events("", s.chat.ID, 0, 0)
+			for _, ev := range evs {
+				if ev.Type == "user_message" && strings.Contains(string(ev.Payload), `"via":"operator"`) && strings.Contains(string(ev.Payload), "Rebase first, then carry on.") {
+					return true
+				}
+			}
+			return false
+		}},
 	}
 	if len(cases) != len(opKinds) {
 		t.Errorf("%d kinds tested of %d", len(cases), len(opKinds))

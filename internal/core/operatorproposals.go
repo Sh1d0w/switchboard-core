@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -26,6 +27,12 @@ import (
 // from those it was proposed against, nothing is applied (stale); otherwise it goes through the
 // same Engine method the API's route does, and the audit keeps a row. No tool answers one: only
 // the user's POST …/answer does.
+//
+// One kind changes no setting: send_message, a message for a chat. Its text is the model's (the
+// one thing on a card that is, besides the note), shown whole and stored as it will be sent:
+// one a mask or the scrubber would change is refused. Approved, it is the user's message in
+// every way (postUserMessage, as POST /threads/{id}/messages), marked `via: operator`. It is
+// sent once: an approval the server stopped in ends failed, never sent again.
 
 // opKind is one kind of change.
 type opKind struct {
@@ -71,7 +78,15 @@ const opNoteMax = 200 // the model's note, in characters
 
 // opFreeText: the fields whose value is the model's own text (the others are ids, numbers and
 // fixed words): the scrubber reads these too before one is stored (opProposal).
-var opFreeText = map[string]bool{"label": true, "machines": true, "allow": true}
+var opFreeText = map[string]bool{"label": true, "machines": true, "allow": true, "text": true}
+
+// opSendMessage is the kind that sends a chat a message, and opMessageMax its text's length in
+// characters. It isn't a setting: nothing is compared but whether the chat is still there and
+// out of the archive, and it is sent once (opApply, opReconcileProposals).
+const (
+	opSendMessage = "send_message"
+	opMessageMax  = 4000
+)
 
 // opApplyingSetting names the proposal whose approved change is being made ("" none): what a
 // stop in the middle leaves for opReconcileProposals.
@@ -339,6 +354,52 @@ var opKinds = map[string]*opKind{
 		effects: func(*Engine, opNow, map[string]string) []string {
 			return []string{"Its start is tried again, on the machine placement picks"}
 		}},
+	opSendMessage: {target: "chat", verb: "Send a message", help: "value: the message's text, as the user asked for it to be said (plain text, at most 4000 characters, one message; it can't start with /). The user reads it whole on the card; approved, it reaches the chat as the user's own message",
+		fields: []opField{{name: "text", label: "Message", show: func(_ *Engine, v string) string { return v }}},
+		read:   opReadRecipient,
+		value: func(_ *Engine, now opNow, v string) (map[string]string, error) {
+			if err := opCanReceive(now); err != nil {
+				return nil, err
+			}
+			text := strings.TrimSpace(v)
+			switch {
+			case text == "":
+				return nil, errors.New("value is the message's text")
+			case utf8.RuneCountInString(text) > opMessageMax:
+				return nil, fmt.Errorf("a message is at most %d characters: say it shorter, or write a draft link for the user to edit", opMessageMax)
+			case strings.HasPrefix(text, "/"): // (the server would run a skill with it, which the card doesn't say)
+				return nil, errors.New("a message that starts with / runs a skill or a command: write a draft link, and the user sends it themselves")
+			}
+			if bad := hiddenIn(text); bad != "" {
+				return nil, fmt.Errorf("the message holds an invisible character (%s): it can't be proposed", bad)
+			}
+			return map[string]string{"text": text}, nil
+		},
+		check: func(_ context.Context, e *Engine, id string, after map[string]string) error {
+			now, err := opReadRecipient(e, id)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(after["text"]) == "" {
+				return errors.New("the message is empty")
+			}
+			return opCanReceive(now)
+		},
+		apply: func(_ context.Context, e *Engine, id string, after map[string]string) error {
+			// the user's own message in every way (queued while the agent works, mail, the wake),
+			// with no grant of its own and nothing attached; its event says it came through Operator
+			return e.postUserMessage(id, after["text"], store.Grant{}, nil, nil, "operator")
+		},
+		effects: func(e *Engine, now opNow, _ map[string]string) []string {
+			out := []string{"The agent reads it as your message and acts on it with " + opCardName(e, e.projectLabel(now.project)) + "'s permissions"}
+			switch now.values["delivery"] {
+			case "machine":
+				return append(out, "It waits until the chat's machine is back")
+			case "queued":
+				return append(out, "It waits for the agent's current step, then the agent reads it")
+			}
+			return append(out, "It starts the chat's next turn")
+		}},
 }
 
 // opProposable are the kinds' names, sorted.
@@ -416,6 +477,54 @@ func opReadChat(e *Engine, id string) (opNow, error) {
 		return opNow{}, fmt.Errorf("no chat %q", id)
 	}
 	return opNow{name: cmp.Or(t.Title, t.ID), project: t.ProjectID, values: map[string]string{"status": t.Status, "archived": opYes(t.Archived)}}, nil
+}
+
+// opReadRecipient is a chat as a message's recipient: opReadChat's values, whether it is a
+// consult agent's ended chat (a read-only archive), and how a message sent now would reach it
+// ("delivery": machine, its machine is offline; queued, its agent is in a turn; turn, it starts
+// the next one). A chat whose project is gone is no chat.
+func opReadRecipient(e *Engine, id string) (opNow, error) {
+	now, err := opReadChat(e, id)
+	if err != nil {
+		return now, err
+	}
+	t, err := e.st.Thread(id)
+	if err != nil {
+		return opNow{}, fmt.Errorf("no chat %q", id)
+	}
+	if _, err := e.st.Project(t.ProjectID); err != nil {
+		return opNow{}, fmt.Errorf("no chat %q", id)
+	}
+	now.values["consult"] = t.Consult
+	delivery := "turn"
+	if t.MachineID != "" && !e.machineOnline(t.MachineID) {
+		delivery = "machine"
+	} else if rt := e.liveRuntime(t.ID); rt != nil {
+		rt.mu.Lock()
+		if (rt.busy || rt.handed) && !rt.compacting { // (as putUserMail says "queued")
+			delivery = "queued"
+		}
+		rt.mu.Unlock()
+	}
+	now.values["delivery"] = delivery
+	return now, nil
+}
+
+// opCanReceive: whether a message may be proposed for (and sent to) the chat as it is.
+func opCanReceive(now opNow) error {
+	if now.values["archived"] == "yes" { // (a message would take it out of the archive, which the card doesn't say)
+		return errors.New("it is archived")
+	}
+	if now.values["consult"] == consultEnded {
+		return errConsultEnded
+	}
+	return nil
+}
+
+// opCardName is a name (a project's, a chat's) as a card's server-written line carries it: one
+// line, masked for every project, scrubbed and clipped.
+func opCardName(e *Engine, name string) string {
+	return clip(ScrubSecrets(e.ServerMask(AllProjects)(stripHidden(oneLine(name, 4*opTitleMax)))), opTitleMax)
 }
 
 func opYes(b bool) string {
@@ -886,11 +995,17 @@ func (e *Engine) opProposal(ctx context.Context, c *store.OpConversation, kind, 
 	if k.target == "chat" { // (a chat's state is compared, and whether it's archived, which isn't shown: a restart takes it out of the archive)
 		plan.Before = map[string]string{"status": now.values["status"], "archived": now.values["archived"]}
 	}
+	if kind == opSendMessage { // (a message isn't a value to compare, and the chat's state moves on its own: only the archive is)
+		plan.Before = map[string]string{"archived": now.values["archived"]}
+	}
 	raw, _ := json.Marshal(plan)
 	name := clean(now.name, opTitleMax)
 	title := k.verb + " " + name
 	if k.verb == "Change" || k.verb == "Tighten" {
 		title += " · " + strings.Join(labels, ", ")
+	}
+	if kind == opSendMessage { // ("Send a message · Booking flow (Harbor Lights)")
+		title = k.verb + " · " + name + " (" + clean(e.projectLabel(now.project), opTitleMax) + ")"
 	}
 	p := &store.OpProposal{ConversationID: c.ID, Scope: c.Scope, Kind: kind, Title: title,
 		Target: store.OpTarget{Type: k.target, ID: target, Name: name}, TargetProject: now.project,
@@ -964,6 +1079,9 @@ func (e *Engine) opApply(ctx context.Context, p *store.OpProposal) (state, errTe
 	}
 	now, err := k.read(e, p.Target.ID)
 	if err != nil {
+		if p.Kind == opSendMessage { // (the chat, or its project, is gone: its delete cancels the card, so this is one that raced it)
+			return store.OpStale, ""
+		}
 		return store.OpFailed, err.Error()
 	}
 	for f, v := range plan.Before {

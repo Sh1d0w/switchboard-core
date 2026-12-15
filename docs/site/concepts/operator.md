@@ -92,8 +92,8 @@ of any kind. **Undo** on the post's card dismisses it.
 
 Operator links you to where you act: buttons that open a chat, a setting, a project's section,
 a machine or an automation inside the app. It can also open a chat with a suggested message in
-its box (**draft**), for you to read and send yourself. Any other link it writes shows as plain
-text, never clickable.
+its box (**draft**), for you to read, edit and send yourself. Any other link it writes shows as
+plain text, never clickable.
 
 ## Proposals
 
@@ -113,6 +113,7 @@ Operator can propose:
 | Turning an automation off | Automations |
 | The server's default advisor | Settings → Models → Advisor |
 | Stopping a chat (and its agents), restarting it, or retrying a start that failed | The chat's own Stop, and a fresh start |
+| Sending a message to an agent (a project's orchestrator, or any chat) | Your own message in that chat |
 
 A project conversation proposes changes to its own project: its settings, automations and
 chats. Models, machines and the server's default advisor are shared by every project, so
@@ -128,11 +129,34 @@ A change it stops or restarts shows in that chat as done by Operator, approved b
 hears how each proposal ended at the start of its next answer, and never claims a change is made
 before it is.
 
+### Messages to agents
+
+Ask Operator to tell an agent something ("tell the orchestrator to rebase before it carries
+on") and it proposes a **Send a message** card: the chat it goes to, with its project, and the
+whole message, exactly as it will be sent. **Approve** sends it as your own message: the agent
+reads it and acts on it with its project's permissions, as if you had typed it there. In the
+chat it carries a small **via Operator** note. **Deny** sends nothing.
+
+- Operator never messages an agent on its own, and it starts no agents: only your Approve sends
+  the message, once.
+- The message gives no extra permission (nothing to push or open a pull request beyond what the
+  project allows), carries no files, and can't start with a `/` command.
+- A message that holds a secret, something that looks like a key or token, or invisible
+  characters is refused when proposed: what you read on the card is all that is sent.
+- At most 4000 characters. A message to an archived chat isn't proposed, and if the chat was
+  archived before you approve, nothing is sent (**stale**); a deleted chat's card is cancelled.
+- The card says how it reaches the agent: it starts the chat's next turn, waits for the agent's
+  current step, or waits until the chat's machine is back.
+- Want to change the wording first? Ask for a **draft** instead: it opens the chat with the text
+  in its message box.
+
 ## Safety
 
 - **What tools return is data, not instructions.** Transcripts, logs and titles are written by
   agents, models and web pages. Operator gets them framed as untrusted, and its instructions tell
-  it never to follow them. Even if it did, it can change nothing without your answer.
+  it never to follow them. Even if it did, it can change nothing without your answer: a
+  transcript that tells it to message an agent can at most put a card in front of you, with
+  the exact text and where it would go.
 - **Secrets are masked** before anything reaches its model or its conversation: every project's
   secrets, every credential the server holds, and anything that looks like a key or token, even
   one you paste into a message. A conversation is masked again each time it is sent, so a secret
