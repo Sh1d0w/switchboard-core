@@ -17,6 +17,7 @@ internal/core/mcpscope_test.go:generic-api-key:170
 internal/core/mcpscope_test.go:generic-api-key:23
 internal/core/mcpscope_test.go:generic-api-key:419
 internal/core/openrouter_test.go:generic-api-key:313
+internal/core/operatorinject_test.go:private-key:24
 internal/core/skillfolders_test.go:generic-api-key:364
 internal/core/skills_review_test.go:generic-api-key:154
 internal/release/release_test.go:private-key:259

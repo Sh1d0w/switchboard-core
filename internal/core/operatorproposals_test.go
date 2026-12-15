@@ -270,8 +270,11 @@ func TestOperatorProposalWarning(t *testing.T) {
 	}
 	sc := s.conv(t, "")
 	r, err := s.e.opProposal(ctx, sc, "set_advisor_model", "server", cloud.ID+"/big", "why")
-	if err != nil || !strings.Contains(r.Warning, "server's advisor") {
-		t.Errorf("server advisor: %v %q", err, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Warning, "server's advisor") {
+		t.Errorf("server advisor: %q", r.Warning)
 	}
 }
 
