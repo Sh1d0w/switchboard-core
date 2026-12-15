@@ -48,12 +48,13 @@ type Local interface {
 	Tunnel(br *bufio.Reader) error
 }
 
-// maxProxyConns: connections at once; more are refused.
-const maxProxyConns = 512
+// MaxProxyConns: connections at once; more are refused. (As many reach the egress socket this
+// process serves for the proxy: LimitListener.)
+const MaxProxyConns = 512
 
 // NewProxy makes a Proxy.
 func NewProxy(target func(string) (string, string, error), egress func(ctx context.Context) (net.Conn, error)) *Proxy {
-	return &Proxy{Target: target, Egress: egress, sem: make(chan struct{}, maxProxyConns)}
+	return &Proxy{Target: target, Egress: egress, sem: make(chan struct{}, MaxProxyConns)}
 }
 
 // Serve accepts the program's proxy connections on ln until it's closed.
