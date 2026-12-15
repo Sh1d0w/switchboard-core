@@ -181,6 +181,31 @@ func TestBrowserTools(t *testing.T) {
 	}
 }
 
+// A start past the machine's limit is refused with the chats that hold the browsers: by
+// title those of the agent's own project, never another project's.
+func TestBrowserLimitRefused(t *testing.T) {
+	e := newTestEngine(t)
+	fakeWebs(t, e, false)
+	holder, other := webChat(t, e), webChat(t, e)
+	if _, err := webTool(t, e, holder, "browser_start", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SetBrowserLimit(store.LocalMachine, 1); err != nil {
+		t.Fatal(err)
+	}
+	_, err := webTool(t, e, other, "browser_start", `{}`)
+	if err == nil || !strings.Contains(err.Error(), "as many browsers as it may (a chat of another project)") || strings.Contains(err.Error(), holder.Title) {
+		t.Fatalf("another project's chat at the limit: %v", err)
+	}
+	other.ProjectID = holder.ProjectID // (as a chat of the holder's project hears it)
+	if _, err := webTool(t, e, other, "browser_start", `{}`); err == nil || !strings.Contains(err.Error(), "("+holder.Title+")") {
+		t.Fatalf("the project's own chat at the limit: %v", err)
+	}
+	if r, ok := oneRes(t, e, other.ID); ok && r.State == ResRunning {
+		t.Fatalf("started past the limit: %+v", r)
+	}
+}
+
 // The user's Stop holds: the agent is told, its debugging requests don't start it; the
 // user's own start (or the agent's tool) ends the hold.
 func TestBrowserUserStopHolds(t *testing.T) {
