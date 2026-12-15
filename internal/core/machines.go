@@ -509,7 +509,8 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string, busy *[]st
 		}
 		_ = e.st.SetSetting("fresh:"+id, "")                 // it started there, even if the answer got lost
 		if p, err := e.st.Project(t.ProjectID); err == nil { // its policy may have changed meanwhile
-			_ = e.command(nil, m.ID, "policy", policyPayload(p))
+			// per-chat: with its network grants too, so a grant made while it was away arrives (netask.go)
+			_ = e.command(nil, m.ID, "policy", map[string]any{"project_id": p.ID, "thread_id": t.ID, "policy": e.policyFor(t, p)})
 		}
 		e.dockerStillOff(m.ID, id)
 		log.Printf("machine %s: chat %s carries on", m.Name, id)

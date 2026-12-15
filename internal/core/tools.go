@@ -204,7 +204,9 @@ var allTools = []ToolDef{
 	adviseTool, // (advisor.go)
 	{"ask_user", "Ask the user a question; the answer arrives later as a message (carry on with other work meanwhile). " +
 		"With a few clear choices, give them as options: the user picks with a click. If the user answers in a plain message instead, close the question with close_question " +
-		"(not one asking for a pull request permission: only the user's Yes on its card gives that).",
+		"(not one asking for a pull request permission: only the user's Yes on its card gives that). " +
+		"When a project's network allowlist refuses a host and it blocks your work, ask for access with network: {\"network\": {\"host\": \"...\"}} right after the refusal " +
+		"(exact host only, one pending request per chat); the user's answer arrives as a message.",
 		askSchema},
 	closeQuestionTool, // (askclose.go)
 	// consult agents (consult.go)
@@ -841,6 +843,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		if err != nil {
 			return "", err
 		}
+		if ask.Network != nil { // a network request: validated against the server's block record, card built server-side (netask.go)
+			return e.networkAsk(t, ask.Network.Host)
+		}
 		if ask.PR != nil { // a question for one pull request's sake: name it as the user will read it
 			_, r, err := e.issueRepoFor(t, ask.PR.Repo)
 			if err != nil {
@@ -1363,6 +1368,9 @@ func (e *Engine) AnswerInboxAlways(id, answer string, always bool) error {
 	}
 	if it.Kind == "approval" {
 		return e.resolveApproval(it, answer, always)
+	}
+	if asked.Network != nil { // a network request: the grant or denial is applied here (netask.go)
+		return e.resolveNetworkAsk(it, answer)
 	}
 	if rule, err := e.ruleAnswered(it); rule { // a memory tidy's question: applied here (memtidy.go)
 		return err

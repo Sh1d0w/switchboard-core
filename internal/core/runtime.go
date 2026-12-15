@@ -662,7 +662,7 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 	}
 	spec := &ChatSpec{ThreadID: t.ID, ProjectID: p.ID, Branch: t.Branch, Config: files, StartSecrets: map[string]string{},
 		Image:  ImageRequest{ProjectID: p.ID, Bootstrap: p.Bootstrap, BuildSecrets: map[string]string{}},
-		Policy: NetPolicy{Network: p.Network, Allow: p.Allow}}
+		Policy: e.policyFor(t, p)} // the project's policy with this chat's network grants (netask.go)
 	lean := leanChat(t) // the base image, no repositories, no start hook (nor its secrets)
 	if lean {
 		spec.Image.Bootstrap, spec.Lean = "", true

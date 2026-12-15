@@ -248,6 +248,9 @@ func (e *Engine) SetArchived(threadID string, archived bool) error {
 	if err := e.st.SetArchived(t.ID, archived); err != nil {
 		return err
 	}
+	if archived {
+		_ = e.st.DeleteNetGrants(t.ID) // the chat's network leave ends with it (netask.go)
+	}
 	t.Archived, t.Disk, t.DoneBy = archived, "", ""
 	e.Emit(t.ProjectID, t.ID, "thread", t, false)
 	if archived { // its Docker stops at once; its disk goes with its workspace (resources.go)
