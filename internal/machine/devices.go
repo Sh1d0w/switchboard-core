@@ -230,12 +230,19 @@ func (a *Agent) screen(payload json.RawMessage) error {
 	var p struct {
 		ThreadID string `json:"thread_id"`
 		SID      string `json:"sid"`
+		Kind     string `json:"kind"` // "" (an Android device: as before) or "browser"
 	}
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return err
 	}
 	if !validID(p.ThreadID) || len(p.SID) != 32 || !isHex(p.SID) {
 		return errors.New("bad stream")
+	}
+	if p.Kind == core.KindBrowser {
+		return a.browserScreen(p.ThreadID, p.SID)
+	}
+	if p.Kind != "" && p.Kind != core.KindAndroid {
+		return fmt.Errorf("unknown kind %q", p.Kind)
 	}
 	if a.devs == nil {
 		return errors.New("Android devices aren't running on this machine")
