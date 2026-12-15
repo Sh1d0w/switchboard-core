@@ -4,11 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // controlView is a view on the fake Chrome, watched (its cast on T1, session S<n>), with
@@ -109,6 +115,14 @@ func TestControlDispatchAndMapping(t *testing.T) {
 		if p := ms[4]["params"].(map[string]any); !near(p["deltaY"], 120) {
 			t.Errorf("%s: wheel %v", sc.name, p)
 		}
+		from = mark(f)
+		v.input(msg(n, `[{"type":"touch","phase":"start","points":[{"id":0,"x":100,"y":50},{"id":3,"x":200,"y":300}]},{"type":"touch","phase":"end"}]`))
+		waitFor(t, "the touch", func() bool { return len(sent(f, from, "Input.dispatchTouchEvent")) == 2 })
+		tp := sent(f, from, "Input.dispatchTouchEvent")[0]["params"].(map[string]any)["touchPoints"].([]any)
+		p0, p1 := tp[0].(map[string]any), tp[1].(map[string]any)
+		if len(tp) != 2 || !near(p0["x"], 100*sx) || !near(p0["y"], 50*sy) || !near(p1["x"], 200*sx) || !near(p1["y"], 300*sy) || !near(p1["id"], 3) {
+			t.Errorf("%s: touch %v", sc.name, tp)
+		}
 	}
 	n := sized(v, 1280, 800, 1280, 800)
 	from := mark(f)
@@ -202,6 +216,9 @@ func TestControlDispatchAndMapping(t *testing.T) {
 func TestControlLines(t *testing.T) {
 	v, now := testView()
 	v.targetInfo(targetInfo{TargetID: "T1", Type: "page", URL: "https://x.test/"}, true)
+	for len(v.lookups) < cap(v.lookups) { // (no page to look at: the lines are labelled at once)
+		v.lookups <- struct{}{}
+	}
 	v.typedBy("T1", "L1", false)
 	v.typedBy("T1", "L1", false)
 	v.typedBy("T1", "L1", true)
@@ -343,5 +360,69 @@ func TestControlRefusesTheAgent(t *testing.T) {
 	}
 	if got := sent(f, from, "Input.dispatchMouseEvent"); len(got) != 1 {
 		t.Errorf("after the hand back: %v", got)
+	}
+}
+
+// Control through the launcher's ctl.sock, as the manager's request carries it: the L record
+// takes it (a second request 409), I records are done, the request outlives the server's
+// header timeout, and its end hands control back with the keys still held let go.
+func TestControlOverCtlSock(t *testing.T) {
+	v, f := controlView(t)
+	l := &launcher{view: v}
+	l.open.Store(true)
+	dir, err := os.MkdirTemp("", "ctl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	ln, err := net.Listen("unix", filepath.Join(dir, "ctl.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go l.serveCtl(ln)
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(dir, "ctl.sock"))
+		}}}
+	open := func(lease string) (*io.PipeWriter, *http.Response) {
+		pr, pw := io.Pipe()
+		go func() { _ = sidecar.WriteRecord(pw, sidecar.RecLease, []byte(lease)) }()
+		req, _ := http.NewRequest(http.MethodPost, "http://browser/control", pr)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pw, resp
+	}
+	pw, resp := open("L1")
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || !v.held() {
+		t.Fatalf("take: %d", resp.StatusCode)
+	}
+	pw2, resp2 := open("L2")
+	resp2.Body.Close()
+	pw2.Close()
+	if resp2.StatusCode != 409 {
+		t.Fatalf("a second take: %d", resp2.StatusCode)
+	}
+	n := sized(v, 1280, 800, 1280, 800)
+	from := mark(f)
+	if err := sidecar.WriteRecord(pw, sidecar.RecInput, msg(n, `[{"type":"key","down":true,"code":"ShiftLeft","mods":8}]`)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the key", func() bool { return len(sent(f, from, "Input.dispatchKeyEvent")) == 1 })
+	time.Sleep(11 * time.Second) // (past the server's ReadHeaderTimeout: control is still on)
+	from = mark(f)
+	if err := sidecar.WriteRecord(pw, sidecar.RecInput, msg(n, `[{"type":"down","x":5,"y":5,"button":"left"}]`)); err != nil {
+		t.Fatalf("after 11 s: %v", err)
+	}
+	waitFor(t, "the press", func() bool { return len(sent(f, from, "Input.dispatchMouseEvent")) == 1 })
+	from = mark(f)
+	pw.Close()
+	waitFor(t, "the hand back", func() bool { return !v.held() })
+	waitFor(t, "the let-go", func() bool { return len(sent(f, from, "Input.dispatchKeyEvent", "Input.dispatchMouseEvent")) == 2 })
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		t.Errorf("the response's end: %v", err)
 	}
 }

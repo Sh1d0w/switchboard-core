@@ -213,3 +213,66 @@ func TestMachineBrowserScreen(t *testing.T) {
 		t.Fatal("nothing uploaded")
 	}
 }
+
+// The control command: checked (a bad id, a browser that doesn't run), then the machine dials
+// the plane's input stream for that cid with its token and passes it to the launcher, which
+// gets the lease and the input; the stream's end hands control back.
+func TestMachineBrowserControl(t *testing.T) {
+	opts := &core.BrowserOpts{Shape: "desktop", Width: 1280, Height: 800, MemCap: 2 << 30, DiskCap: 2 << 30}
+	a, m, th, f := testWebs(t, opts)
+	cid := strings.Repeat("ab", 16)
+	end := make(chan struct{})
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/machine/v1/t/"+th+"/input/"+cid || r.Header.Get("Authorization") != "Bearer sbm_x" {
+			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = sidecar.WriteRecord(w, sidecar.RecLease, []byte("lease1"))
+		_ = sidecar.WriteRecord(w, sidecar.RecInput, []byte(`{"m":1,"events":[{"type":"key","down":true,"code":"KeyA","key":"a"}]}`))
+		w.(http.Flusher).Flush()
+		<-end
+	}))
+	defer cp.Close()
+	defer close(end)
+	a.Server, a.Token, a.client = cp.URL, "sbm_x", cp.Client()
+	cmd := func(tid, c string) error {
+		b, _ := json.Marshal(map[string]string{"thread_id": tid, "cid": c})
+		return a.browserControl(b)
+	}
+	if err := cmd(th, cid); err == nil {
+		t.Fatal("control of a browser that doesn't run")
+	}
+	if _, err := m.Start(context.Background(), th, "pj1", opts.StartOpts(false)); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][2]string{{"../x", cid}, {th, "short"}, {th, strings.Repeat("zz", 16)}} {
+		if err := cmd(bad[0], bad[1]); err == nil {
+			t.Errorf("control %q: no error", bad)
+		}
+	}
+	if err := cmd(th, cid); err != nil {
+		t.Fatal(err)
+	}
+	unit := m.UnitName(th)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		lease, inputs := f.Control(unit)
+		if lease == "lease1" && len(inputs) == 1 && strings.Contains(string(inputs[0]), `"code":"KeyA"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the launcher got %q %v", lease, inputs)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	end <- struct{}{}
+	for deadline = time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if lease, _ := f.Control(unit); lease == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("control wasn't handed back at the stream's end")
+		}
+	}
+}

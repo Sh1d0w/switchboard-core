@@ -19,7 +19,7 @@ import (
 const controlPage = `<!doctype html><title>Control</title>
 <style>body{margin:0;font:16px sans-serif}button,input{display:block;margin:12px;width:200px;height:32px}</style>
 <button id="b" onclick="window.clicked=(window.clicked||0)+1">Sign in</button>
-<input id="email" aria-label="Email">
+<form onsubmit="window.submitted=(window.submitted||0)+1;return false"><input id="email" aria-label="Email"></form>
 <button id="pop" onclick="window.open('/popup','signin','width=500,height=400')">Open</button>
 <button id="ask" onclick="window.answer=confirm('Sure?')">Ask</button>
 <a id="blank" href="/popup" target="_blank" style="display:block;margin:12px;width:200px;height:32px">New tab</a>`
@@ -166,6 +166,15 @@ func TestControlWithChrome(t *testing.T) {
 	if got := agent.evalString("document.querySelector('#email').value"); got != "yz" {
 		t.Fatalf("Ctrl+A, an arrow: %q", got)
 	}
+	key("Enter", "", 0)
+	if got := agent.evalString("String(window.submitted)"); got != "1" {
+		t.Fatalf("Enter didn't submit the form: %s", got)
+	}
+
+	// a tap
+	tx, ty := at(agent.center("#b"))
+	send(fmt.Sprintf(`{"type":"touch","phase":"start","points":[{"id":0,"x":%g,"y":%g}]}`, tx, ty), `{"type":"touch","phase":"end","points":[]}`)
+	waitFor(t, "the tap's click", func() bool { return agent.evalString("String(window.clicked)") == "2" })
 
 	// the agent's click is refused meanwhile; its script isn't
 	x, y := agent.center("#b")
@@ -181,7 +190,7 @@ func TestControlWithChrome(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), ctlRefusal) {
 		t.Fatalf("the agent's navigation while held: %v", err)
 	}
-	if got := agent.evalString("String(window.clicked)"); got != "1" {
+	if got := agent.evalString("String(window.clicked)"); got != "2" {
 		t.Fatalf("the agent's click landed: %s", got)
 	}
 
@@ -228,7 +237,7 @@ func TestControlWithChrome(t *testing.T) {
 	// hand back: the agent's click works again
 	v.release("L1")
 	agent.click(x, y)
-	if got := agent.evalString("String(window.clicked)"); got != "2" {
+	if got := agent.evalString("String(window.clicked)"); got != "3" {
 		t.Fatalf("the agent's click after: %s", got)
 	}
 	if v.castTarget() != tid {
@@ -246,7 +255,7 @@ func TestControlWithChrome(t *testing.T) {
 		}
 	}
 	got := strings.Join(user, "\n")
-	for _, want := range []string{"clicked 'Sign in'", "typed into 'Email'", "pressed Backspace", "pressed Ctrl+A", "clicked 'Open'"} {
+	for _, want := range []string{"clicked 'Sign in'", "typed into 'Email'", "pressed Backspace", "pressed Ctrl+A", "pressed Enter", "tapped 'Sign in'", "clicked 'Open'"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in the user's lines:\n%s", want, got)
 		}

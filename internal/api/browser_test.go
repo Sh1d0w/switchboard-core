@@ -14,8 +14,8 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
-// The browser's routes: take control's two are reserved (400 without the client header, else
-// 501), the live view needs the header and a running browser, the user's start, the
+// The browser's routes: take control's two need the client header (400) and a browser it
+// can hand over, the device's have none (404), the live view needs the header and a running browser, the user's start, the
 // machine's limit and the server's settings are checked.
 func TestBrowserRoutes(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -84,8 +84,10 @@ func TestBrowserRoutes(t *testing.T) {
 	if c, _ := do("POST", base+"control", `{"action":"take","viewer":"x"}`, true); c != 404 {
 		t.Errorf("take, a browser that never started: %d", c)
 	}
-	if c, _ := do("POST", "/api/v1/threads/"+th.ID+"/resources/android/control", "{}", true); c != 404 && c != 405 {
-		t.Errorf("android control: %d", c)
+	for _, route := range []string{"control", "input"} {
+		if c, _ := do("POST", "/api/v1/threads/"+th.ID+"/resources/android/"+route, "{}", true); c != 404 && c != 405 {
+			t.Errorf("android %s: %d", route, c)
+		}
 	}
 	if c, _ := do("GET", base+"screen", "", false); c != 400 {
 		t.Errorf("screen without the header: %d", c)
