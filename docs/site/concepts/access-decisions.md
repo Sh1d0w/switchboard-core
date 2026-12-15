@@ -224,7 +224,7 @@ When accounts exist, every event and memory commit authored "user" should record
 | Connected tools policy: Allow / Ask / Off per tool; "always allow" from an approval card | `PUT /projects/{id}/mcp/{server}`, `POST /inbox/{id}/answer` (`always`) | Maintainer |
 | Automations: **May use 'Ask' tools without asking** | `allow_mcp_ask` on `POST`/`PATCH /automations…` | **Maintainer only** (as with the push/PR toggles) |
 | Read the connected-tools call log | `GET /projects/{id}/mcp/calls` | Viewer of that project |
-| Start or delete an Operator conversation about a project (deleting one cancels its waiting proposals); Operator's feed notes in it ([decision log](#operator-feed) 2026-12-15) | `POST /operator/conversations` (`scope`), `DELETE /operator/conversations/{id}` | Viewer of that project to start one; its owner to delete it (Maintainer: anyone's) |
+| Start or delete an Operator conversation about a project (deleting one deletes its waiting proposals, audited as cancelled); Operator's feed notes in it ([decision log](#operator-feed) 2026-12-15) | `POST /operator/conversations` (`scope`), `DELETE /operator/conversations/{id}` | Viewer of that project to start one; its owner to delete it (Maintainer: anyone's) |
 
 ### Server-level
 

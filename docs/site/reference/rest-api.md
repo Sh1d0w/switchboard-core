@@ -737,7 +737,7 @@ The assistant built into the server ([guide](../concepts/operator.md)). Its obje
 | `GET` | `/api/v1/operator` | `{"settings", "conversations", "last_event"}`: the newest 50 conversations, and the newest id of Operator's stream |
 | `PUT` | `/api/v1/operator/settings` | Any of `{"enabled", "model_id", "daily_cap"}`; answers the settings |
 | `POST` | `/api/v1/operator/conversations` | `{"scope": "" \| "pj_…", "chat"?}`; answers the conversation |
-| `DELETE` | `/api/v1/operator/conversations/{id}` | Delete one (its turn ends, its waiting proposals are cancelled) |
+| `DELETE` | `/api/v1/operator/conversations/{id}` | Delete one (its turn ends, its proposals go with it) |
 | `DELETE` | `/api/v1/operator/conversations` | Delete every conversation |
 | `GET` | `/api/v1/operator/conversations/{id}/events` | Its events, `last=N`, `before=id`, `since=id` as a chat's |
 | `POST` | `/api/v1/operator/conversations/{id}/messages` | `{"text"}` (at most 16 KB); during a turn it waits for the next. `429` at the daily cap |

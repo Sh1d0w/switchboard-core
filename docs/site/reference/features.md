@@ -2521,7 +2521,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 - **Acceptance:**
   - an unknown project, or an attached chat of another project, is refused;
   - the snapshot lists the newest 50, newest first, with `last_event` (open the stream from it);
-  - deleting one ends its turn first and cancels its waiting proposals; deleting all does so for each;
+  - deleting one ends its turn first and deletes its proposals (a waiting one is audited as cancelled); deleting all does so for each;
   - deleting a project deletes its conversations (the apps get `op_conversation_deleted`); deleting a chat leaves Operator's records that read it as stubs ("Removed: its chat was deleted.").
 - **API / events / tools:** API: `POST /operator/conversations`, `DELETE /operator/conversations[/{id}]`, `GET /operator/conversations/{id}/events`; events: `op_conversation`, `op_conversation_deleted`.
 - **Desktop:** the Operator page (sidebar, Ctrl+Shift+O); a chat's menu.

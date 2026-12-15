@@ -66,7 +66,7 @@ carry on from there. Long conversations stay small on their own: Operator keeps 
 latest results whole and, near its model's limit, summarises the older part of the
 conversation (what you and it wrote, never what tools returned).
 
-Deleting a conversation deletes everything in it and cancels the proposals still waiting.
+Deleting a conversation deletes everything in it, the proposals still waiting too.
 
 ## What it can do
 

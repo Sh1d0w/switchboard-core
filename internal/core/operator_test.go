@@ -217,11 +217,11 @@ func TestOperatorQueueStopRestart(t *testing.T) {
 	release := make(chan struct{})
 	s := newOpSetup(t, KindCompatible, opStep{release: release}, opStep{text: "Second answer."})
 	c := s.conv(t, "")
-	if err := s.e.PostOperatorMessage(c.ID, "first"); err != nil {
+	if err := s.e.PostOperatorMessage(c.ID, "message-alpha"); err != nil {
 		t.Fatal(err)
 	}
 	s.running(t, c.ID)
-	if err := s.e.PostOperatorMessage(c.ID, "second"); err != nil {
+	if err := s.e.PostOperatorMessage(c.ID, "message-bravo"); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -230,7 +230,7 @@ func TestOperatorQueueStopRestart(t *testing.T) {
 	if n := len(opOf(evs, "run_started")); n != 2 {
 		t.Errorf("%d turns: %v", n, opTypes(evs))
 	}
-	if reqs := s.fake.requests(); len(reqs) != 2 || !strings.Contains(reqs[1], "second") || strings.Contains(reqs[0], "second") {
+	if reqs := s.fake.requests(); len(reqs) != 2 || !strings.Contains(reqs[1], "message-bravo") || strings.Contains(reqs[0], "message-bravo") {
 		t.Errorf("the queued message: %d requests", len(reqs))
 	}
 
@@ -586,8 +586,11 @@ func TestOperatorDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.idle(t, c.ID)
-	if got, _ := s.e.st.OpProposal(p.ID); got.State != store.OpCancelled {
-		t.Errorf("proposal: %s", got.State)
+	if _, err := s.e.st.OpProposal(p.ID); !errors.Is(err, store.ErrNotFound) { // (it goes with its conversation; the audit keeps it)
+		t.Errorf("the proposal is still there: %v", err)
+	}
+	if audit, _ := s.e.st.OpAuditOf(p.ID); len(audit) != 1 || audit[0].Outcome != store.OpCancelled {
+		t.Errorf("audit: %+v", audit)
 	}
 	if _, err := s.e.st.OpConversation(c.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Error("the conversation is still there")

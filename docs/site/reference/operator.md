@@ -91,7 +91,7 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 - `title`, `target`, `changes`, `effects` and `warning` are written by the server from its own templates and the stored change. `note` is the only model-written text: plain text, one line, at most 200 characters. Show it last, dimmed, prefixed "Operator:".
 - `target.name` is clipped to 60 characters; always show `target.id` beside it (small, monospace).
 - `warning`: non-empty when the change sends data somewhere new (a model on another provider or host). Show it as a red line with the alert icon.
-- `state`: `waiting` | `applied` | `denied` | `stale` (a value changed since it was proposed; nothing applied) | `expired` (24 h) | `cancelled` (its conversation was deleted) | `failed` (`error` says why).
+- `state`: `waiting` | `applied` | `denied` | `stale` (a value changed since it was proposed; nothing applied) | `expired` (24 h) | `cancelled` (what it changes was deleted; a proposal whose conversation is deleted goes with it, and only the audit keeps it, as cancelled) | `failed` (`error` says why).
 - There is no approve-all and no "always". A conversation has at most 2 waiting proposals.
 
 ### Proposal kinds
@@ -137,7 +137,7 @@ All under `/api/v1`. Writes need the usual cross-site guard (no foreign `Origin`
 | `GET /operator` | | `{"settings", "conversations": [Conversation…], "last_event": N}`: conversations newest first (at most 50); `last_event` is the newest stored id of Operator's stream, so a client that has just read this snapshot opens the stream with `since=N` instead of replaying it all |
 | `PUT /operator/settings` | `{"enabled"?, "model_id"?, "daily_cap"?}` | Settings |
 | `POST /operator/conversations` | `{"scope": "" \| "pj_…", "chat"?: "t…"}` | Conversation. `chat` attaches a chat of that project (the "Ask Operator about this chat" entry); the first turn then starts with that chat's id in context. |
-| `DELETE /operator/conversations/{id}` | | `{"ok": true}`; its waiting proposals become `cancelled` |
+| `DELETE /operator/conversations/{id}` | | `{"ok": true}`; its proposals go with it (a waiting one is audited as `cancelled`): drop them, and their count in the badge, on `op_conversation_deleted` |
 | `DELETE /operator/conversations` | | `{"ok": true}`: deletes every conversation |
 | `GET /operator/conversations/{id}/events` | `last=N`, `before=id`, `since=id` | `[Event…]` oldest first, same paging as a chat's events |
 | `POST /operator/conversations/{id}/messages` | `{"text"}` (at most 16 KB) | `{"ok": true}`. While a turn runs, the message is queued and starts the next turn. |
