@@ -36,7 +36,8 @@ var claudeOK = sse(append([]string{ev(claudeStart),
 	ev(`{"type":"content_block_stop","index":0}`)}, claudeEnd("end_turn", 1)...)...)
 
 // Thinking (signed), text, and two tool calls, the first's input in pieces, as the Messages
-// API streams them; the usage with its cache reads and writes.
+// API streams them; the usage with its cache reads and writes. (The SDK signs with the key
+// as a bearer token, as core's own Anthropic calls always have.)
 func TestAnthropicStream(t *testing.T) {
 	f := newFake(t, streamed(sse(append([]string{ev(claudeStart),
 		ev(`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`),
@@ -76,7 +77,7 @@ func TestAnthropicStream(t *testing.T) {
 		{"type":"tool_use","id":"toolu_01A","name":"read_file","input":{"path":"main.go"}},
 		{"type":"tool_use","id":"toolu_01B","name":"health_check","input":{}}]`)
 	req := f.only(t)
-	if req.path != "/v1/messages" || req.header.Get("X-Api-Key") != testKey || req.header.Get("Anthropic-Version") == "" {
+	if req.path != "/v1/messages" || req.header.Get("Authorization") != "Bearer "+testKey || req.header.Get("Anthropic-Version") == "" {
 		t.Errorf("%s %v", req.path, req.header)
 	}
 }
