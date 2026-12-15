@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -106,6 +107,8 @@ type launcher struct {
 	gateSeen bool
 	// reaper: where the launcher is pid 1, the ends of the processes Chrome leaves behind
 	reaper *reaper
+	// view: what viewers see of the browser (view.go), made before open is set
+	view *browserView
 }
 
 type stopReq struct{ by, reason string }
@@ -213,6 +216,9 @@ func (l *launcher) closeListeners() {
 
 func (l *launcher) fail(reason string, err error) error {
 	l.set(func(s *launchState) { s.State, s.Reason, s.By = "failed", clip(reason, 400), ByError })
+	if l.view != nil {
+		l.view.end(ByError, clip(reason, 400))
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", reason, err)
 	}
@@ -268,6 +274,11 @@ func (l *launcher) main() error {
 		}
 		return l.fail(err.Error(), nil)
 	}
+	// (what viewers see: the launcher's own session to Chrome, for as long as it runs)
+	l.view = newBrowserView(version, l.spec.Width, l.spec.Height)
+	vctx, vcancel := context.WithCancel(context.Background())
+	defer vcancel()
+	go l.view.run(vctx, cdpAddr)
 	l.open.Store(true)
 	l.set(func(s *launchState) {
 		s.State, s.Version, s.StartMs = "running", version, time.Since(start).Milliseconds()
@@ -392,48 +403,64 @@ func (l *launcher) serveCDP(ln net.Listener) {
 				return
 			}
 			defer up.Close()
-			done := make(chan struct{})
-			go func() {
-				copyTouch(up, c, func() { l.lastUse.Store(time.Now().UnixMilli()) })
-				sidecar.CloseWrite(up)
-				close(done)
-			}()
-			_, _ = io.Copy(c, up)
-			sidecar.CloseWrite(c)
-			<-done
+			l.relayAgent(c, up)
 		}()
 	}
 }
 
-// copyTouch copies src to dst, calling touch at most once a second while data flows.
-func copyTouch(dst io.Writer, src io.Reader, touch func()) {
-	buf := make([]byte, 32<<10)
-	var last time.Time
-	for {
-		n, err := src.Read(buf)
-		if n > 0 {
-			if now := time.Now(); now.Sub(last) >= time.Second {
-				last = now
-				touch()
-			}
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
+// relayAgent relays one of the chat's debugging connections to Chrome's port, read beside the
+// relay for the action log and the page to show (agent.go). Only what the agent really sends
+// counts as use: a request, a data message (a command); not a ping, not a viewer watching.
+func (l *launcher) relayAgent(c, up net.Conn) {
+	use := &every{d: time.Second}
+	touch := func() { use.do(func() { l.lastUse.Store(time.Now().UnixMilli()) }) }
+	ac := l.view.newAgentConn()
+	defer ac.close()
+	fromAgent, fromChrome := ac.taps(touch)
+	fromAgent.onOff = touch // (a connection that can't be read: its bytes count, as before)
+	done := make(chan struct{})
+	go func() {
+		tapCopy(up, c, fromAgent)
+		sidecar.CloseWrite(up)
+		close(done)
+	}()
+	tapCopy(c, up, fromChrome)
+	sidecar.CloseWrite(c)
+	<-done
 }
 
 // ctl.sock: the machine agent's line to the launcher (HTTP over the unix socket, 0600 in the
-// browser's run folder). GET /status; POST /stop?by=&reason=. Every request counts as the
-// machine agent being there.
+// browser's run folder). GET /status; POST /stop?by=&reason=; GET /screen, the live view's
+// records (view.go); POST /blocked?host=&reason=&more=, a refused host for the action log.
+// Every request counts as the machine agent being there. Nothing of the page's is in
+// /status (nor state.json): its words go to viewers only.
 func (l *launcher) serveCtl(ln net.Listener) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(l.state())
+	})
+	mux.HandleFunc("GET /screen", func(w http.ResponseWriter, r *http.Request) {
+		if !l.open.Load() {
+			http.Error(w, "the browser isn't running", http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", sidecar.ScreenType)
+		w.WriteHeader(http.StatusOK)
+		rc := http.NewResponseController(w)
+		_ = l.view.hub.Watch(r.Context(), w, func() { _ = rc.Flush() })
+	})
+	// (the manager's line about a refused host, coalesced: refusals.go)
+	mux.HandleFunc("POST /blocked", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		more, _ := strconv.Atoi(q.Get("more"))
+		host := normHost(q.Get("host"))
+		if !l.open.Load() || host == "" && more <= 0 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		l.view.blocked(host, sidecar.PlainText(q.Get("reason"), 120), min(max(more, 0), 1<<20))
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
 		by := r.URL.Query().Get("by")
@@ -449,6 +476,7 @@ func (l *launcher) serveCtl(ln net.Listener) {
 			mux.ServeHTTP(w, r)
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return context.Background() },
 	}
 	_ = srv.Serve(ln)
 }
@@ -656,8 +684,8 @@ func (l *launcher) serve() error {
 			return l.stop(r)
 		case <-tick.C:
 			now := time.Now()
-			if l.spec.IdleS > 0 && now.Sub(time.UnixMilli(l.lastUse.Load())) > time.Duration(l.spec.IdleS)*time.Second {
-				return l.stop(stopReq{by: ByIdle, reason: fmt.Sprintf("no use for %d min", l.spec.IdleS/60)})
+			if idle := l.idleAfter(); idle > 0 && now.Sub(time.UnixMilli(l.lastUse.Load())) > idle {
+				return l.stop(stopReq{by: ByIdle, reason: fmt.Sprintf("no use for %d min", int(idle.Minutes()))})
 			}
 			if l.spec.AgentS > 0 && now.Sub(time.UnixMilli(l.lastAgt.Load())) > time.Duration(l.spec.AgentS)*time.Second {
 				return l.stop(stopReq{by: ByMachine, reason: "the machine's agent went away"})
@@ -666,7 +694,23 @@ func (l *launcher) serve() error {
 	}
 }
 
+// watchedIdle: a watched browser waits this long without use (D8: spared the idle rule, for
+// at most this long).
+const watchedIdle = 30 * time.Minute
+
+// idleAfter is how long the browser runs without the agent's use (0: no limit).
+func (l *launcher) idleAfter() time.Duration {
+	idle := time.Duration(l.spec.IdleS) * time.Second
+	if idle > 0 && l.view != nil && l.view.hub.Viewers() > 0 {
+		idle = max(idle, watchedIdle)
+	}
+	return idle
+}
+
 func (l *launcher) stop(r stopReq) error {
+	if l.view != nil {
+		defer l.view.end(r.by, r.reason)
+	}
 	l.set(func(s *launchState) { s.State = "stopping" })
 	l.endChrome()
 	emptyDir(viewCache)

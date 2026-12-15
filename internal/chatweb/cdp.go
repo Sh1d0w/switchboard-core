@@ -41,7 +41,15 @@ type cdpConn struct {
 	c    net.Conn
 	br   *bufio.Reader
 	mu   sync.Mutex // one call at a time
+	wmu  sync.Mutex // one frame written at a time (a pong among a session's calls)
 	next int64
+}
+
+// write writes one frame.
+func (c *cdpConn) write(op byte, p []byte) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	return writeFrame(c.c, op, p)
 }
 
 // browserVersion asks Chrome's debugging port for its version and browser target.
@@ -182,7 +190,7 @@ func (c *cdpConn) readMessage() ([]byte, error) {
 		}
 		switch op {
 		case opPing:
-			if err := writeFrame(c.c, opPong, p); err != nil {
+			if err := c.write(opPong, p); err != nil {
 				return nil, err
 			}
 			continue
@@ -236,7 +244,7 @@ func (c *cdpConn) call(ctx context.Context, sessionID, method string, params any
 	defer c.c.SetDeadline(time.Time{})
 	stop := context.AfterFunc(ctx, func() { _ = c.c.SetDeadline(time.Now()) })
 	defer stop()
-	if err := writeFrame(c.c, opText, b); err != nil {
+	if err := c.write(opText, b); err != nil {
 		return err
 	}
 	for {

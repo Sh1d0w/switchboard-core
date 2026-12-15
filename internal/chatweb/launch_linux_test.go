@@ -1,7 +1,6 @@
 package chatweb
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -173,14 +172,5 @@ func TestROFlagsKeepLockedOnes(t *testing.T) {
 	}
 	if f&unix.MS_NOATIME != 0 {
 		t.Error("noatime added")
-	}
-}
-
-func TestCopyTouch(t *testing.T) {
-	var out bytes.Buffer
-	n := 0
-	copyTouch(&out, strings.NewReader("hello"), func() { n++ })
-	if out.String() != "hello" || n != 1 {
-		t.Errorf("%q %d", out.String(), n)
 	}
 }
