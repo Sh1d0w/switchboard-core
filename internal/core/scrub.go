@@ -43,15 +43,31 @@ var scrubRules = []scrubRule{
 	{lazyRegexp(`\b(AIza)([0-9A-Za-z_\-]{35})`), []string{"AIza"}, nil},
 	// a password in a URL (https://user:password@host)
 	{lazyRegexp(`(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:)([^\s/@]+)@`), []string{"://"}, notMark},
-	// an Authorization header's value, whatever its scheme
-	{lazyRegexp(`(?i)(\bauthorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token|bot|digest)\s+)?)([^\s"',;]{4,})`), nil, notMark},
+	// an Authorization header's value after its scheme
+	{lazyRegexp(`(?i)(\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|bot|digest)\s+)([^\s"',;]{4,})`), nil, notMark},
+	// and with no scheme, unless it reads as a word ("authorization: invalid_grant" is an error)
+	{lazyRegexp(`(?i)(\bauthorization["']?\s*[:=]\s*["']?)([^\s"',;]{4,})`), nil,
+		func(s string) bool { return notMark(s) && (hasDigit(s) || len(s) >= 20) }},
 	// a bearer token anywhere else (one with a digit: "Bearer authentication" is prose)
 	{lazyRegexp(`\b((?i:bearer)\s+)([A-Za-z0-9\-._~+/]{16,}=*)`), nil, hasDigit},
 	// name=value and name: value, where the name ends in password, secret, token or a key's word
 	// (an environment line, a query string, a config file, JSON); a number is left alone
-	// ("token: 5000" in a usage line), and "max_tokens=" or "token_type:" don't end so
-	{lazyRegexp(`(?i)(\b[a-z0-9_.\-]*(?:password|passwd|passphrase|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key)["']?\s*[=:]\s*["']?)([^\s"'&;,<>]{4,})`),
-		nil, func(s string) bool { return notMark(s) && strings.Trim(s, "0123456789.") != "" }},
+	// ("token: 5000" in a usage line), so are a word that says how the value is ("token:
+	// expired") and a variable's name ("secret: GITHUB_TOKEN"), and "max_tokens=" or
+	// "token_type:" don't end so
+	{lazyRegexp(`(?i)(\b[a-z0-9_.\-]*(?:password|passwd|passphrase|secret|token|(?:api|access|private|secret|signing|encryption)[_\-]?key)["']?\s*[=:]\s*["']?)([^\s"'&;,<>]{4,})`),
+		nil, func(s string) bool {
+			return notMark(s) && strings.Trim(s, "0123456789.") != "" && !scrubStateWords[strings.ToLower(strings.TrimRight(s, ".:)]}"))] &&
+				strings.Trim(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") != ""
+		}},
+}
+
+// scrubStateWords: what stands after "token:" or "secret=" to say how the value is, not what.
+var scrubStateWords = map[string]bool{
+	"true": true, "false": true, "null": true, "none": true, "nil": true, "empty": true, "unset": true, "undefined": true,
+	"missing": true, "required": true, "optional": true, "expired": true, "invalid": true, "revoked": true, "rejected": true,
+	"refused": true, "denied": true, "failed": true, "unknown": true, "redacted": true, "hidden": true, "masked": true,
+	"changed": true, "unchanged": true, "removed": true, "saved": true, "rotated": true, "refreshed": true, "mismatch": true,
 }
 
 // ScrubSecrets replaces what looks like a secret in s with secretMark. Pure, and idempotent: the
@@ -115,6 +131,10 @@ const (
 // case and digits the way random text does. '/', '.' and '=' end a run, so paths, URLs, dotted
 // names and name=value pairs are read piece by piece (base64's padding stays after the mark).
 func scrubRandom(s string) string {
+	var sums [][]int // (Go modules' hashes, left as they are)
+	if strings.Contains(s, "h1:") {
+		sums = goSumRe.get().FindAllStringIndex(s, -1)
+	}
 	var b strings.Builder
 	last, start := 0, -1
 	for i := 0; i <= len(s); i++ {
@@ -124,7 +144,7 @@ func scrubRandom(s string) string {
 			}
 			continue
 		}
-		if start >= 0 && i-start >= randomMin && randomRun(s[start:i]) {
+		if start >= 0 && i-start >= randomMin && randomRun(s[start:i]) && !inSpans(sums, start, i) {
 			b.WriteString(s[last:start])
 			b.WriteString(secretMark)
 			last = i
@@ -136,6 +156,20 @@ func scrubRandom(s string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// goSumRe: a Go module's hash as go.sum and a checksum mismatch print it: a checksum anyone can
+// compute, and what a failed download is debugged with.
+var goSumRe = lazyRegexp(`\bh1:[A-Za-z0-9+/]{43}=`)
+
+// inSpans: from..to lies inside one of the spans.
+func inSpans(spans [][]int, from, to int) bool {
+	for _, sp := range spans {
+		if from >= sp[0] && to <= sp[1] {
+			return true
+		}
+	}
+	return false
 }
 
 func tokenByte(c byte) bool {
