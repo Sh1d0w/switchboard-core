@@ -779,8 +779,37 @@ func CleanLabels(labels []string) []string {
 	return out
 }
 
-// UpdateMachine changes a machine's name, labels, capacity, price or state (active | draining).
+// UpdateMachine changes a machine's name, labels, capacity, price or state (active | draining),
+// and tells every app.
 func (e *Engine) UpdateMachine(m *store.Machine) error {
+	if err := CheckMachine(m); err != nil {
+		return err
+	}
+	prev, err := e.st.Machine(m.ID)
+	if err != nil {
+		return err
+	}
+	if err := e.st.UpdateMachine(m); err != nil {
+		return err
+	}
+	defer e.machinesChanged()
+	if prev.DockerNoVM != m.DockerNoVM {
+		id, on := m.ID, m.DockerNoVM
+		e.goBG(func() { e.applyNoVM(id, on) })
+	}
+	if prev.DockerCacheMax != m.DockerCacheMax {
+		id, n := m.ID, m.DockerCacheMax
+		e.goBG(func() { e.applyCacheMax(id, n) })
+	}
+	if m.State == "active" { // taking it back cancels a removal
+		return e.st.SetSetting("remove_machine:"+m.ID, "")
+	}
+	return nil
+}
+
+// CheckMachine checks a machine's settings as UpdateMachine takes them (its labels cleaned),
+// saving nothing.
+func CheckMachine(m *store.Machine) error {
 	if m.State != "active" && m.State != "draining" {
 		return fmt.Errorf("state is active or draining")
 	}
@@ -794,24 +823,6 @@ func (e *Engine) UpdateMachine(m *store.Machine) error {
 		return fmt.Errorf("the image cache keeps 1 GiB to 64 TiB (0: the default, 20 GiB)")
 	}
 	m.Labels = CleanLabels(m.Labels)
-	prev, err := e.st.Machine(m.ID)
-	if err != nil {
-		return err
-	}
-	if err := e.st.UpdateMachine(m); err != nil {
-		return err
-	}
-	if prev.DockerNoVM != m.DockerNoVM {
-		id, on := m.ID, m.DockerNoVM
-		e.goBG(func() { e.applyNoVM(id, on) })
-	}
-	if prev.DockerCacheMax != m.DockerCacheMax {
-		id, n := m.ID, m.DockerCacheMax
-		e.goBG(func() { e.applyCacheMax(id, n) })
-	}
-	if m.State == "active" { // taking it back cancels a removal
-		return e.st.SetSetting("remove_machine:"+m.ID, "")
-	}
 	return nil
 }
 

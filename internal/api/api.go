@@ -45,6 +45,7 @@ func New(e *core.Engine, base string, restart func()) http.Handler {
 // NewWithNetwork serves the API, reached as n says, taking updates as up says.
 func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	a := &API{e: e, st: e.Store(), base: n.Primary(), net: n, up: newUpdater(filepath.Join(e.DataDir(), "update"), up)}
+	e.SetOperatorNetwork(n.Summary) // (Operator's network_mode tool reads what whoami shows)
 	mux := http.NewServeMux()
 	h := func(pattern string, fn func(w http.ResponseWriter, r *http.Request) error) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +56,8 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 					code = http.StatusNotFound
 				case errors.Is(err, store.ErrConflict):
 					code = http.StatusConflict
+				case errors.Is(err, core.ErrOperatorCap):
+					code = http.StatusTooManyRequests
 				}
 				writeJSON(w, code, map[string]string{"error": err.Error()})
 			}
@@ -64,6 +67,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		out := a.up.info() // the server's version, and whether it can update itself
 		out["url"] = a.base
 		out["network"] = a.net.Summary() // read-only: it changes only from the server's shell
+		out["operator"] = true           // Operator's routes and stream are served (operator.go)
 		writeJSON(w, 200, out)
 		return nil
 	})
@@ -72,6 +76,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	a.backupRoutes(h)
 	a.feedRoutes(h)
 	a.logRoutes(h)
+	a.operatorRoutes(h)
 	h("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, 200, map[string]any{"ok": true, "mode": "local", "version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "time": time.Now().UTC()})
 		return nil
@@ -1377,17 +1382,26 @@ func (a *API) createThread(w http.ResponseWriter, r *http.Request) error {
 }
 
 // stream is the SSE event feed: replay stored events after ?since=, then live events
-// (including ephemeral text deltas). Filter with ?project=. Every write has a deadline
-// (streamWriteWait): a client that stops reading ends its stream instead of holding it.
+// (including ephemeral text deltas). Filter with ?project=.
 func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
-	rc := http.NewResponseController(w)
 	project := r.URL.Query().Get("project")
+	return serveStream(w, r, a.e.Hub(), project, func(since int64, limit int) ([]store.Event, error) {
+		return a.st.StreamEvents(project, since, limit)
+	})
+}
+
+// serveStream serves an SSE stream of a hub (/stream's, Operator's): the stored events after
+// ?since= (or Last-Event-ID), read a page at a time with read, then "ready", then live events
+// of the project ("" all) and a ping every 20 s. Every write has a deadline (streamWriteWait):
+// a client that stops reading ends its stream instead of holding it.
+func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project string, read func(since int64, limit int) ([]store.Event, error)) error {
+	rc := http.NewResponseController(w)
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
 	if v := r.Header.Get("Last-Event-ID"); v != "" {
 		since, _ = strconv.ParseInt(v, 10, 64)
 	}
-	sub := a.e.Hub().SubscribeWire(project)
-	defer a.e.Hub().Unsubscribe(sub)
+	sub := hub.SubscribeWire(project)
+	defer hub.Unsubscribe(sub)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -1416,7 +1430,7 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
 	last := since
 	replay := func() bool { // stored events after `last`, in pages
 		for {
-			evs, err := a.st.StreamEvents(project, last, 1000)
+			evs, err := read(last, 1000)
 			if err != nil {
 				return false
 			}

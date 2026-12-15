@@ -229,7 +229,9 @@ const (
 )
 
 // AppendOpEvents stores events of Operator's stream in one transaction, in order, with the
-// records each came from (refs: by event, nil for none), and sets their ids.
+// records each came from (refs: by event, nil for none), and sets their ids. An event of a
+// conversation that is gone isn't stored (its id stays 0); one of none (ThreadID "": settings,
+// a deletion) always is.
 func (s *Store) AppendOpEvents(evs []*Event, refs [][]OpRef) error {
 	if len(evs) == 0 {
 		return nil
@@ -249,9 +251,14 @@ func (s *Store) AppendOpEvents(evs []*Event, refs [][]OpRef) error {
 		if len(e.Payload) == 0 {
 			e.Payload = json.RawMessage("{}")
 		}
-		res, err := tx.Exec(`INSERT INTO op_events(conversation_id,scope,type,payload,ts) VALUES(?,?,?,?,?)`, e.ThreadID, e.ProjectID, e.Type, string(e.Payload), e.TS)
+		// (an event of a conversation deleted meanwhile, by a turn that was ending, isn't kept)
+		res, err := tx.Exec(`INSERT INTO op_events(conversation_id,scope,type,payload,ts) SELECT ?1,?2,?3,?4,?5
+			WHERE ?1='' OR EXISTS (SELECT 1 FROM op_conversations WHERE id=?1)`, e.ThreadID, e.ProjectID, e.Type, string(e.Payload), e.TS)
 		if err != nil {
 			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue
 		}
 		if ids[i], err = res.LastInsertId(); err != nil {
 			return err
@@ -340,7 +347,8 @@ type OpMessage struct {
 	Refs []OpRef // what it came from (a tool result's projects and chats)
 }
 
-// AppendOpMessages stores messages of a conversation, in order, and sets their ids.
+// AppendOpMessages stores messages of a conversation, in order, and sets their ids
+// (ErrNotFound: the conversation is gone, and none is stored).
 func (s *Store) AppendOpMessages(conv string, ms []*OpMessage) error {
 	if len(ms) == 0 {
 		return nil
@@ -354,9 +362,12 @@ func (s *Store) AppendOpMessages(conv string, ms []*OpMessage) error {
 	defer tx.Rollback()
 	ids := make([]int64, len(ms))
 	for i, m := range ms {
-		res, err := tx.Exec(`INSERT INTO op_messages(conversation_id,body,ts) VALUES(?,?,?)`, conv, string(m.Body), now())
+		res, err := tx.Exec(`INSERT INTO op_messages(conversation_id,body,ts) SELECT ?1,?2,?3 WHERE EXISTS (SELECT 1 FROM op_conversations WHERE id=?1)`, conv, string(m.Body), now())
 		if err != nil {
 			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound // (its conversation is gone)
 		}
 		if ids[i], err = res.LastInsertId(); err != nil {
 			return err
@@ -403,12 +414,18 @@ type OpQueued struct {
 	TS   int64
 }
 
-// QueueOpMessage keeps a message for the conversation's next turn.
+// QueueOpMessage keeps a message for the conversation's next turn (ErrNotFound: it is gone).
 func (s *Store) QueueOpMessage(conv string, m OpQueued) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`INSERT INTO op_queue(conversation_id,text,chat,ts) VALUES(?,?,?,?)`, conv, m.Text, m.Chat, now())
-	return err
+	res, err := s.db.Exec(`INSERT INTO op_queue(conversation_id,text,chat,ts) SELECT ?1,?2,?3,?4 WHERE EXISTS (SELECT 1 FROM op_conversations WHERE id=?1)`, conv, m.Text, m.Chat, now())
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // TakeOpQueue takes a conversation's waiting messages, oldest first (they're gone after).

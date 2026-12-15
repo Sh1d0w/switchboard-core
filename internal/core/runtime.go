@@ -1413,8 +1413,9 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 		if n == 0 {
 			e.resumePreviews() // (documents' previews a restart stopped: previews.go)
 		}
-		e.sweepStranded()   // (before docker is asked: it needs only the database)
-		e.sweepModelWaits() // (chats waiting for a model that couldn't be reached: modelwait.go)
+		e.sweepStranded()     // (before docker is asked: it needs only the database)
+		e.sweepModelWaits()   // (chats waiting for a model that couldn't be reached: modelwait.go)
+		e.opExpireProposals() // (Operator's proposals past their 24 hours: operatorproposals.go)
 		e.sweepHeld()
 		e.sweepFreeSlots()
 		if n%8 == 0 { // every 2 minutes: how the open pull requests stand (pulls.go)

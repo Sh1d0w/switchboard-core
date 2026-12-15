@@ -1,0 +1,1449 @@
+package core
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Sh1d0w/switchboard-core/docs/site"
+	"github.com/Sh1d0w/switchboard-core/internal/core/llm"
+	"github.com/Sh1d0w/switchboard-core/internal/logring"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
+)
+
+// ---------- Operator's tools ----------
+
+// Every tool reads the server through a view: a struct of the fields Operator may see, never a
+// record as it's stored (no key, token, environment value or prompt). Records are read by id
+// or by index (a page, an event id), never searched: Operator finds a chat from the lists, not
+// by what was said in it. A tool is for one scope: a project conversation's tools refuse
+// another project's ids, and a server conversation has no tool that reads a transcript, a
+// feed item's body or a project's memory. What a tool returns is masked and scrubbed, then
+// framed as untrusted data, in opCall.
+
+// opArgs are a call's arguments.
+type opArgs map[string]any
+
+func (a opArgs) str(k string) string {
+	v, _ := a[k].(string)
+	return strings.TrimSpace(v)
+}
+
+// num is an integer argument (def when it's missing or isn't a number), within lo..hi.
+func (a opArgs) num(k string, def, lo, hi int) int {
+	n := def
+	switch v := a[k].(type) {
+	case float64:
+		n = int(v)
+	case string:
+		if _, err := fmt.Sscan(v, &n); err != nil {
+			n = def
+		}
+	}
+	return min(max(n, lo), hi)
+}
+
+func (a opArgs) flag(k string) bool {
+	v, _ := a[k].(bool)
+	return v
+}
+
+// opResult is what a tool gives back: its view (text, or a value written as JSON), the line
+// the apps show for the call, the projects and chats it read (their deletes reach it), or why it
+// failed.
+type opResult struct {
+	view  any
+	title string
+	refs  []store.OpRef
+	err   error
+}
+
+func opFail(format string, args ...any) opResult { return opResult{err: fmt.Errorf(format, args...)} }
+
+// opCallCtx is one call: its turn, its conversation.
+type opCallCtx struct {
+	ctx context.Context
+	e   *Engine
+	t   *opTurnState
+	c   *store.OpConversation
+}
+
+// Where a tool is offered.
+const (
+	opAnyScope     = iota
+	opProjectScope // a project conversation's only (it reads a project's content)
+	opServerScope  // a server conversation's only
+)
+
+type opTool struct {
+	name, title, desc string
+	params            map[string]any
+	required          []string
+	scope             int
+	run               func(*opCallCtx, opArgs) opResult
+}
+
+const (
+	opPage      = 12000 // a transcript's or a document's page, in characters
+	opListPage  = 50    // rows a list gives at a time
+	opTreeMax   = 100   // agents agent_tree shows
+	opInboxBody = 300   // a question's text in waiting_on_you, in characters
+)
+
+func opInt(desc string) map[string]any { return map[string]any{"type": "integer", "description": desc} }
+
+func opBool(desc string) map[string]any {
+	return map[string]any{"type": "boolean", "description": desc}
+}
+
+func opEnum(desc string, values ...string) map[string]any {
+	return map[string]any{"type": "string", "enum": values, "description": desc}
+}
+
+// opProjectArg: the project argument, which a project conversation may leave out.
+var opProjectArg = str("The project's id (pj_…); in a project conversation, left out: this one")
+
+// opTools are every tool, in the order the model is given them. (A func, not a variable: a
+// tool's run reaches back to the table through opProposalHelp's kinds.)
+func opTools() []opTool {
+	return []opTool{
+		{name: "health_check", title: "Health check", desc: "Check the server's health: the server, machines, models, agents, automations and backups, each ok, warn or bad with a line on why. The user sees the result as a card. Start here when something seems wrong.",
+			run: opHealthCheck},
+		{name: "server_log", title: "Server log", scope: opServerScope, desc: "Read the server's log, newest lines last (masked). Narrow it with grep (any case); page back with before (the first line's seq).",
+			params: map[string]any{"lines": opInt("How many lines (default 100, at most 300)"), "grep": str("Only lines holding this text"), "before": opInt("Only lines older than this seq (the previous page's first)")},
+			run:    opServerLog},
+		{name: "list_chats", title: "List chats", desc: "List chats with their status, kind, model and when they last changed, newest first, a page at a time. In a server conversation, every project's (titles and states only).",
+			params: map[string]any{"project": opProjectArg, "status": opEnum("Only chats in this state", "idle", "starting", "running", "done", "stopped", "error"),
+				"archived": opBool("Include archived chats"), "page": opInt("The page, from 1")},
+			run: opListChats},
+		{name: "chat_info", title: "Chat", desc: "One chat's record: its state, model, effort, machine, where its start is, whether it waits for its model, its open questions and its agents.",
+			params: map[string]any{"chat": str("The chat's id (t…)")}, required: []string{"chat"}, run: opChatInfo},
+		{name: "read_transcript", title: "Read transcript", scope: opProjectScope, desc: "Read a chat's transcript, a page (about 12,000 characters) at a time: from the start (from 0), from an event id (the previous page's next), or its last page (last true). Tool output is clipped; reasoning is left out.",
+			params: map[string]any{"chat": str("The chat's id (t…)"), "from": opInt("Events after this id (0: from the start)"), "last": opBool("The last page instead")}, required: []string{"chat"},
+			run: opReadTranscript},
+		{name: "chat_stats", title: "Chat stats", desc: "A chat's context use and speed: tokens in its context, its model's limit, tokens per second, time to first token, compactions.",
+			params: map[string]any{"chat": str("The chat's id (t…)")}, required: []string{"chat"}, run: opChatStats},
+		{name: "agent_tree", title: "Agents", desc: "The agents a chat started, and theirs, with their state, role and model.",
+			params: map[string]any{"chat": str("The chat's id (t…)")}, required: []string{"chat"}, run: opAgentTree},
+		{name: "list_providers", title: "Providers", desc: "The providers models come from: kind, host, whether requests stay on this computer or network, and how many models each has. Keys are never shown.",
+			run: opListProviders},
+		{name: "list_models", title: "Models", desc: "The models: display name, provider, what they can do (tools, images, reasoning, efforts), context size, prices (USD per million tokens), whether a self-hosted one was tested.",
+			params: map[string]any{"provider": str("Only this provider's (its id)")}, run: opListModels},
+		{name: "test_model", title: "Test model", desc: "Test a model now (at most once a turn): a short request that checks it answers and calls tools. It costs a little.",
+			params: map[string]any{"model": str("The model's id")}, required: []string{"model"}, run: opTestModel},
+		{name: "list_projects", title: "Projects", desc: "The projects, with their default models and how many chats run. In a project conversation, this one only.",
+			run: opListProjects},
+		{name: "project_settings", title: "Project settings", desc: "A project's settings: models, advisor, effort, network and allow list, permission mode, machine labels, Docker and Android for agents, repositories, and its variables' names (never their values).",
+			params: map[string]any{"project": opProjectArg}, run: opProjectSettings},
+		{name: "project_memory", title: "Project memory", scope: opProjectScope, desc: "The project's memory: its files (no file given), or one file, a page at a time.",
+			params: map[string]any{"file": str("A file from the list"), "page": opInt("The page, from 1")}, run: opProjectMemory},
+		{name: "list_machines", title: "Machines", desc: "The machines chats run on: online or not, draining, capacity, chats running, labels, CPUs, memory, free disk, whether one is out of date.",
+			run: opListMachines},
+		{name: "machine_usage", title: "Machine usage", desc: "A machine's CPU, memory, disks and Docker right now.",
+			params: map[string]any{"machine": str("The machine's id")}, required: []string{"machine"}, run: opMachineUsage},
+		{name: "machine_storage", title: "Machine storage", desc: "What takes a machine's disk: images, build cache, projects' workspaces, chats, and what can be reclaimed.",
+			params: map[string]any{"machine": str("The machine's id")}, required: []string{"machine"}, run: opMachineStorage},
+		{name: "list_automations", title: "Automations", desc: "Automations: when they run, on what model, whether they're on, and their last run.",
+			params: map[string]any{"project": opProjectArg}, run: opListAutomations},
+		{name: "automation_runs", title: "Automation runs", desc: "An automation's recent runs, newest first: when, how it ended, its chat, its error.",
+			params: map[string]any{"automation": str("The automation's id"), "limit": opInt("How many (default 10, at most 30)")}, required: []string{"automation"}, run: opAutomationRuns},
+		{name: "usage_report", title: "Usage", desc: "Tokens and cost by project and model over the last days (Operator's own as its own row in a server conversation).",
+			params: map[string]any{"days": opInt("Days back (default 7, at most 90)")}, run: opUsageReport},
+		{name: "waiting_on_you", title: "Waiting on you", desc: "What waits for the user: agents' questions and approvals, and your own proposals not answered yet.",
+			params: map[string]any{"project": opProjectArg}, run: opWaitingOnYou},
+		{name: "docs", title: "User guide", desc: "Switchboard's user guide: its pages (no page given), pages whose text holds find, or a page, 12,000 characters at a time. Answer how-to questions from it.",
+			params: map[string]any{"page": str("A page's path, e.g. concepts/operator.md"), "find": str("A word or phrase to look for"), "part": opInt("The part, from 1")}, run: opDocs},
+		{name: "backup_status", title: "Backups", desc: "Whether backups are set up and on, when they run, the last success and failure, and one under way.",
+			run: opBackupStatus},
+		{name: "network_mode", title: "Network", desc: "How the server is reached: local, Tailscale, a mesh network or a proxy, and its addresses.",
+			run: opNetworkMode},
+		{name: "list_feed", title: "Feed", desc: "A project's feed, newest first: titles, kinds and states (read an item with read_feed_item in a project conversation).",
+			params: map[string]any{"project": opProjectArg, "unread": opBool("Only unread items")}, run: opListFeed},
+		{name: "read_feed_item", title: "Read feed item", scope: opProjectScope, desc: "One feed item of this project, whole.",
+			params: map[string]any{"item": str("The item's id (fi_…)")}, required: []string{"item"}, run: opReadFeedItem},
+		{name: "feed_post", title: "Post to feed", desc: fmt.Sprintf("Post one short item to a project's feed, as Operator (at most %d a turn): a note, a reminder, a list. Plain text only: no link, URL, domain name, email address or HTML of any kind. Posting with the same key replaces your earlier item.", opMaxPosts),
+			params: map[string]any{"project": opProjectArg,
+				"kind":     opEnum("note: one thing to know. list: a set of things. reminder: a due time. digest: what changed. alert: something needs a look.", "note", "list", "reminder", "digest", "alert"),
+				"title":    str("One line of plain text, at most 120 characters"),
+				"body":     str("Plain text or simple markdown (lists, tables, emphasis), at most 8 KB, no links"),
+				"severity": opEnum("Alerts only", "info", "attention", "urgent"),
+				"labels":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "At most 6 tags, each at most 24 characters"},
+				"key":      str("Optional: a stable key (a-z, 0-9, . _ / -) so posting again replaces the item"),
+				"due":      str("Reminders only: \"YYYY-MM-DD HH:MM\""),
+				"tz":       str("Reminders only: the time zone name, e.g. Europe/Berlin (default: the server's)")}, required: []string{"kind", "title"},
+			run: opFeedPost},
+		{name: "feed_dismiss", title: "Dismiss feed item", desc: "Dismiss one of your own feed items (by its id or the key you posted it with).",
+			params: map[string]any{"project": opProjectArg, "item": str("The item's id (fi_…) or key")}, required: []string{"item"}, run: opFeedDismiss},
+		{name: "propose", title: "Propose", desc: "Propose a change for the user to approve or deny: it shows as a card with the change as the server will apply it. Nothing changes until the user approves, and you can't approve it. At most 2 of yours wait at a time. Kinds and their fields: " + opProposalHelp(),
+			params: map[string]any{"kind": opEnum("The kind of change", opProposable()...),
+				"target": str("What it changes: a model id, project id (pj_…), machine id, automation id or chat id (t…), as the kind says"),
+				"value":  str("The new value, as the kind says: text, a number, or an object or list written as JSON"),
+				"note":   str("Why, in one line of plain text (at most 200 characters): shown on the card as yours")}, required: []string{"kind", "target", "note"},
+			run: opPropose},
+	}
+}
+
+// opToolByName is a tool offered in a scope.
+func opToolByName(name, scope string) (opTool, bool) {
+	for _, t := range opTools() {
+		if t.name == name && opOffered(t, scope) {
+			return t, true
+		}
+	}
+	return opTool{}, false
+}
+
+func opOffered(t opTool, scope string) bool {
+	switch t.scope {
+	case opProjectScope:
+		return scope != ""
+	case opServerScope:
+		return scope == ""
+	}
+	return true
+}
+
+// opToolTitle is the line for a call of a tool that isn't offered.
+func opToolTitle(name string) string { return "Unknown tool · " + clip(oneLine(name, 200), 40) }
+
+// opToolDefs are the tools as the model is given them, for a scope.
+func opToolDefs(scope string) []llm.Tool {
+	var out []llm.Tool
+	for _, t := range opTools() {
+		if !opOffered(t, scope) {
+			continue
+		}
+		params := t.params
+		if params == nil {
+			params = map[string]any{}
+		}
+		schema, _ := json.Marshal(obj(params, t.required...))
+		out = append(out, llm.Tool{Name: t.name, Description: t.desc, Schema: schema})
+	}
+	return out
+}
+
+// opToolsTokens is about what the tools' definitions take of the context.
+func opToolsTokens(scope string) int64 {
+	var n int64
+	for _, t := range opToolDefs(scope) {
+		n += estimateTokensText(t.Name+t.Description+string(t.Schema)) + 8
+	}
+	return n
+}
+
+// ---------- scope ----------
+
+// project is the project a call is about: the argument, which must be the conversation's
+// project in a project conversation (where it may be left out), and is needed in a server one.
+func (c *opCallCtx) project(a opArgs) (*store.Project, error) {
+	id := a.str("project")
+	if c.c.Scope != "" {
+		if id != "" && id != c.c.Scope {
+			return nil, c.otherProject()
+		}
+		id = c.c.Scope
+	}
+	if id == "" {
+		return nil, errors.New("this is a server conversation: name the project (its id, pj_…, from list_projects)")
+	}
+	p, err := c.e.st.Project(id)
+	if err != nil {
+		return nil, fmt.Errorf("no project %q", id)
+	}
+	return p, nil
+}
+
+// optionalProject is the project a call is limited to: the conversation's, else the argument's
+// ("" in a server conversation without one: every project).
+func (c *opCallCtx) optionalProject(a opArgs) (string, error) {
+	if c.c.Scope == "" && a.str("project") == "" {
+		return "", nil
+	}
+	p, err := c.project(a)
+	if err != nil {
+		return "", err
+	}
+	return p.ID, nil
+}
+
+func (c *opCallCtx) otherProject() error {
+	return fmt.Errorf("this conversation is about %s only: for another project, the user opens a conversation there", c.e.projectLabel(c.c.Scope))
+}
+
+// chat is a chat a call may read: one of the conversation's project in a project conversation.
+func (c *opCallCtx) chat(id string) (*store.Thread, error) {
+	if id == "" {
+		return nil, errors.New("name the chat (its id, t…, from list_chats)")
+	}
+	t, err := c.e.st.Thread(id)
+	if err != nil {
+		return nil, fmt.Errorf("no chat %q", id)
+	}
+	if c.c.Scope != "" && t.ProjectID != c.c.Scope {
+		return nil, c.otherProject()
+	}
+	return t, nil
+}
+
+// inScope: a record of this project is one the conversation may see.
+func (c *opCallCtx) inScope(projectID string) bool { return c.c.Scope == "" || projectID == c.c.Scope }
+
+func opChatRef(t *store.Thread) []store.OpRef {
+	return []store.OpRef{{ProjectID: t.ProjectID, ChatID: t.ID}}
+}
+
+func opProjectRef(id string) []store.OpRef { return []store.OpRef{{ProjectID: id}} }
+
+// opTime writes a time for the model: the server's local time, to the minute.
+func opTime(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	return time.UnixMilli(ms).Local().Format("2006-01-02 15:04")
+}
+
+// opGB writes bytes in GB.
+func opGB(b uint64) string { return fmt.Sprintf("%.1f GB", float64(b)/(1<<30)) }
+
+// ---------- health ----------
+
+// opArea is one area of a health check.
+type opArea struct {
+	Area  string `json:"area"`
+	Level string `json:"level"` // ok | warn | bad
+	Text  string `json:"text"`
+}
+
+func opHealthCheck(c *opCallCtx, _ opArgs) opResult {
+	began := time.Now()
+	e := c.e
+	areas := []opArea{e.opHealthServer(), e.opHealthMachines(), e.opHealthModels(), e.opHealthAgents(c.c.Scope), e.opHealthAutomations(c.c.Scope), e.opHealthBackups()}
+	took := time.Since(began).Milliseconds()
+	e.opEmit(c.c.ID, c.c.Scope, "op_health", map[string]any{"areas": areas, "took_ms": took}, false)
+	return opResult{view: map[string]any{"areas": areas, "note": "The user sees this as a health card."}}
+}
+
+func (e *Engine) opHealthServer() opArea {
+	lines, _ := e.Log().Lines(logring.Query{N: logring.MaxLines})
+	since := time.Now().Add(-time.Hour).UnixMilli()
+	errs := 0
+	for _, l := range lines {
+		if l.TS >= since && opErrorLine(l.Text) {
+			errs++
+		}
+	}
+	a := opArea{Area: "server", Level: "ok", Text: "Version " + Build}
+	if errs > 0 {
+		a.Level = "warn"
+		a.Text += fmt.Sprintf("; %d error lines in the log in the last hour", errs)
+	}
+	return a
+}
+
+// opErrorLine: a log line that reports a failure.
+func opErrorLine(s string) bool {
+	s = strings.ToLower(s)
+	return strings.Contains(s, "error") || strings.Contains(s, "failed") || strings.Contains(s, "panic")
+}
+
+func (e *Engine) opHealthMachines() opArea {
+	ms, err := e.Machines()
+	if err != nil {
+		return opArea{Area: "machines", Level: "bad", Text: "The machines couldn't be read: " + err.Error()}
+	}
+	var offline, low, outdated []string
+	running := 0
+	for _, m := range ms {
+		running += m.Running
+		if !m.Online && m.State != "draining" {
+			offline = append(offline, m.Name)
+		}
+		if m.Disk != nil && m.Disk.Low {
+			low = append(low, m.Name)
+		}
+		if m.Outdated != nil {
+			outdated = append(outdated, m.Name)
+		}
+	}
+	a := opArea{Area: "machines", Level: "ok", Text: fmt.Sprintf("%d machines, %d chats running", len(ms), running)}
+	var issues []string
+	if len(offline) > 0 {
+		issues = append(issues, "offline: "+strings.Join(offline, ", "))
+	}
+	if len(low) > 0 {
+		issues = append(issues, "low on disk: "+strings.Join(low, ", "))
+	}
+	if len(outdated) > 0 {
+		issues = append(issues, "out of date: "+strings.Join(outdated, ", "))
+	}
+	if len(issues) > 0 {
+		a.Level, a.Text = "warn", a.Text+"; "+strings.Join(issues, "; ")
+		if len(offline) == len(ms) {
+			a.Level = "bad"
+		}
+	}
+	return a
+}
+
+func (e *Engine) opHealthModels() opArea {
+	ms, err := e.st.Models()
+	if err != nil {
+		return opArea{Area: "models", Level: "bad", Text: "The models couldn't be read: " + err.Error()}
+	}
+	untested := 0
+	for _, m := range ms {
+		if m.Untested {
+			untested++
+		}
+	}
+	ts, _ := e.st.Threads("")
+	waiting := 0
+	for _, t := range ts {
+		if e.ModelWaitOf(t.ID) != nil {
+			waiting++
+		}
+	}
+	a := opArea{Area: "models", Level: "ok", Text: fmt.Sprintf("%d models", len(ms))}
+	switch {
+	case len(ms) == 0:
+		a.Level, a.Text = "bad", "No models: add a provider in Settings → Models"
+	case waiting > 0:
+		a.Level, a.Text = "warn", a.Text+fmt.Sprintf("; %d chats wait for a model that can't be reached", waiting)
+	case untested > 0:
+		a.Text += fmt.Sprintf("; %d self-hosted not tested yet", untested)
+	}
+	return a
+}
+
+func (e *Engine) opHealthAgents(scope string) opArea {
+	ts, err := e.st.Threads(scope)
+	if err != nil {
+		return opArea{Area: "agents", Level: "bad", Text: "The chats couldn't be read: " + err.Error()}
+	}
+	var running, failed, stuck int
+	slow := time.Now().Add(-10 * time.Minute).UnixMilli()
+	for _, t := range ts {
+		if t.Archived {
+			continue
+		}
+		switch t.Status {
+		case "running":
+			running++
+		case "error":
+			failed++
+		case "starting":
+			if ph := e.StartPhaseOf(t.ID); ph != nil && ph.Began > 0 && ph.Began < slow {
+				stuck++
+			}
+		}
+	}
+	a := opArea{Area: "agents", Level: "ok", Text: fmt.Sprintf("%d running", running)}
+	if failed > 0 || stuck > 0 {
+		a.Level = "warn"
+		if failed > 0 {
+			a.Text += fmt.Sprintf("; %d ended with an error", failed)
+		}
+		if stuck > 0 {
+			a.Text += fmt.Sprintf("; %d starting for over 10 minutes", stuck)
+		}
+	}
+	return a
+}
+
+func (e *Engine) opHealthAutomations(scope string) opArea {
+	xs, err := e.Automations(scope)
+	if err != nil {
+		return opArea{Area: "automations", Level: "bad", Text: "The automations couldn't be read: " + err.Error()}
+	}
+	on, failing := 0, []string{}
+	for _, x := range xs {
+		if !x.Enabled {
+			continue
+		}
+		on++
+		if x.Failing {
+			failing = append(failing, x.Name)
+		}
+	}
+	a := opArea{Area: "automations", Level: "ok", Text: fmt.Sprintf("%d on", on)}
+	if len(failing) > 0 {
+		a.Level, a.Text = "warn", a.Text+"; last run failed: "+strings.Join(failing, ", ")
+	}
+	return a
+}
+
+func (e *Engine) opHealthBackups() opArea {
+	b, err := e.Backups()
+	if err != nil {
+		return opArea{Area: "backups", Level: "bad", Text: "The backup settings couldn't be read: " + err.Error()}
+	}
+	st := b.Status
+	switch {
+	case !b.Settings.Configured || !b.Settings.Enabled:
+		return opArea{Area: "backups", Level: "warn", Text: "Backups aren't set up (Settings → Backups)"}
+	case st.LastFailure != nil && (st.LastSuccess == nil || st.LastFailure.At > st.LastSuccess.At):
+		return opArea{Area: "backups", Level: "bad", Text: "The last backup failed (" + opTime(st.LastFailure.At) + "): " + clip(st.LastFailure.Error, 160)}
+	case st.LastSuccess == nil:
+		return opArea{Area: "backups", Level: "warn", Text: "No backup has succeeded yet"}
+	case b.Settings.Daily && time.Since(time.UnixMilli(st.LastSuccess.At)) > 48*time.Hour:
+		return opArea{Area: "backups", Level: "warn", Text: "The last backup is from " + opTime(st.LastSuccess.At)}
+	}
+	return opArea{Area: "backups", Level: "ok", Text: "Last backup " + opTime(st.LastSuccess.At)}
+}
+
+// ---------- the log ----------
+
+func opServerLog(c *opCallCtx, a opArgs) opResult {
+	lines, more := c.e.Log().Lines(logring.Query{N: a.num("lines", 100, 1, 300), Grep: a.str("grep"), Before: uint64(a.num("before", 0, 0, 1<<62))})
+	var b strings.Builder
+	for _, l := range lines {
+		fmt.Fprintf(&b, "%d %s %s\n", l.Seq, time.UnixMilli(l.TS).Local().Format("01-02 15:04:05"), l.Text)
+	}
+	if more && len(lines) > 0 {
+		fmt.Fprintf(&b, "(older lines match too: before=%d)\n", lines[0].Seq)
+	}
+	if len(lines) == 0 {
+		b.WriteString("(no lines)")
+	}
+	title := "Server log"
+	if g := a.str("grep"); g != "" {
+		title += " · " + clip(oneLine(g, 200), 40)
+	}
+	return opResult{view: b.String(), title: title}
+}
+
+// ---------- chats ----------
+
+type opChatRow struct {
+	ID       string `json:"id"`
+	Project  string `json:"project,omitempty"`
+	Title    string `json:"title"`
+	Kind     string `json:"kind"`
+	Role     string `json:"role,omitempty"`
+	Status   string `json:"status"`
+	Model    string `json:"model"`
+	Parent   string `json:"parent,omitempty"`
+	Archived bool   `json:"archived,omitempty"`
+	Updated  string `json:"updated"`
+}
+
+func opChatRowOf(t *store.Thread, project string) opChatRow {
+	return opChatRow{ID: t.ID, Project: project, Title: clip(t.Title, 100), Kind: t.Kind, Role: t.Role, Status: t.Status,
+		Model: t.ModelID, Parent: t.ParentID, Archived: t.Archived, Updated: opTime(t.Updated)}
+}
+
+func opListChats(c *opCallCtx, a opArgs) opResult {
+	pid, err := c.optionalProject(a)
+	if err != nil {
+		return opResult{err: err}
+	}
+	ts, err := c.e.st.Threads(pid)
+	if err != nil {
+		return opResult{err: err}
+	}
+	status, archived := a.str("status"), a.flag("archived")
+	ts = slices.DeleteFunc(ts, func(t store.Thread) bool {
+		return (t.Archived && !archived) || (status != "" && t.Status != status) || t.Consult != ""
+	})
+	sort.SliceStable(ts, func(i, j int) bool { return ts[i].Updated > ts[j].Updated })
+	page := a.num("page", 1, 1, 1000)
+	from := (page - 1) * opListPage
+	rows := []opChatRow{}
+	names := map[string]string{}
+	for i := from; i < len(ts) && i < from+opListPage; i++ {
+		name := ""
+		if pid == "" {
+			if _, ok := names[ts[i].ProjectID]; !ok {
+				names[ts[i].ProjectID] = c.e.projectLabel(ts[i].ProjectID) + " (" + ts[i].ProjectID + ")"
+			}
+			name = names[ts[i].ProjectID]
+		}
+		rows = append(rows, opChatRowOf(&ts[i], name))
+	}
+	out := map[string]any{"chats": rows, "total": len(ts), "page": page}
+	if from+opListPage < len(ts) {
+		out["next_page"] = page + 1
+	}
+	title := "List chats"
+	if pid != "" {
+		title += " · " + c.e.projectLabel(pid)
+	}
+	var refs []store.OpRef
+	if pid != "" {
+		refs = opProjectRef(pid)
+	}
+	return opResult{view: out, title: title, refs: refs}
+}
+
+type opChatView struct {
+	opChatRow
+	ProjectName string                  `json:"project_name"`
+	Effort      string                  `json:"effort,omitempty"`
+	Branch      string                  `json:"branch,omitempty"`
+	Machine     string                  `json:"machine,omitempty"`
+	Created     string                  `json:"created"`
+	DoneBy      string                  `json:"done_by,omitempty"`
+	Automation  string                  `json:"automation,omitempty"`
+	Starting    *StartPhase             `json:"starting,omitempty"`
+	ModelWait   *store.ModelWait        `json:"waiting_for_model,omitempty"`
+	Questions   int                     `json:"open_questions"`
+	Agents      map[string]int          `json:"agents,omitempty"` // by state
+	Resources   []store.ResourceSummary `json:"resources,omitempty"`
+}
+
+func opChatInfo(c *opCallCtx, a opArgs) opResult {
+	t, err := c.chat(a.str("chat"))
+	if err != nil {
+		return opResult{err: err}
+	}
+	e := c.e
+	v := opChatView{opChatRow: opChatRowOf(t, t.ProjectID), ProjectName: e.projectLabel(t.ProjectID), Effort: t.Effort, Branch: t.Branch,
+		Created: opTime(t.Created), DoneBy: t.DoneBy, Automation: t.Automation, Starting: e.StartPhaseOf(t.ID), ModelWait: e.ModelWaitOf(t.ID)}
+	if m, err := e.st.Machine(t.MachineID); err == nil {
+		v.Machine = m.Name + " (" + m.ID + ")"
+	}
+	if qs, err := e.st.OpenQuestions(t.ID); err == nil {
+		v.Questions = len(qs)
+	}
+	if kids, err := e.st.Children(t.ID); err == nil && len(kids) > 0 {
+		v.Agents = map[string]int{}
+		for _, k := range kids {
+			v.Agents[k.Status]++
+		}
+	}
+	v.Resources = e.ResourceSummary(t.ID)
+	return opResult{view: v, title: "Chat · " + opChatName(t), refs: opChatRef(t)}
+}
+
+// opChatName names a chat on a tool call's line.
+func opChatName(t *store.Thread) string {
+	if t.Title != "" {
+		return clip(oneLine(t.Title, 200), 50)
+	}
+	return t.ID
+}
+
+func opChatStats(c *opCallCtx, a opArgs) opResult {
+	t, err := c.chat(a.str("chat"))
+	if err != nil {
+		return opResult{err: err}
+	}
+	s, ok := c.e.Stats(t.ID)
+	if !ok {
+		return opResult{view: "No steps recorded for this chat since the server started.", title: "Chat stats · " + opChatName(t), refs: opChatRef(t)}
+	}
+	v := struct {
+		Model       string  `json:"model"`
+		Context     int64   `json:"context_tokens"`
+		Limit       int     `json:"context_limit"`
+		Known       bool    `json:"limit_known"`
+		Output      int64   `json:"last_output_tokens"`
+		TPS         float64 `json:"tokens_per_second"`
+		TTFT        int64   `json:"time_to_first_token_ms"`
+		Compactions int     `json:"compactions"`
+		CompactAt   int     `json:"compacts_at,omitempty"`
+	}{s.Model, s.Context, s.Limit, s.Known, s.Output, s.TPS, s.TTFT, s.Compact, s.CompactAt}
+	return opResult{view: v, title: "Chat stats · " + opChatName(t), refs: opChatRef(t)}
+}
+
+type opTreeNode struct {
+	ID     string        `json:"id"`
+	Role   string        `json:"role,omitempty"`
+	Title  string        `json:"title"`
+	Status string        `json:"status"`
+	Model  string        `json:"model"`
+	Agents []*opTreeNode `json:"agents,omitempty"`
+}
+
+func opAgentTree(c *opCallCtx, a opArgs) opResult {
+	t, err := c.chat(a.str("chat"))
+	if err != nil {
+		return opResult{err: err}
+	}
+	n := 0
+	var walk func(t *store.Thread, depth int) *opTreeNode
+	walk = func(t *store.Thread, depth int) *opTreeNode {
+		n++
+		node := &opTreeNode{ID: t.ID, Role: t.Role, Title: clip(t.Title, 80), Status: t.Status, Model: t.ModelID}
+		if depth >= 6 {
+			return node
+		}
+		kids, _ := c.e.st.Children(t.ID)
+		for i := range kids {
+			if n >= opTreeMax {
+				break
+			}
+			node.Agents = append(node.Agents, walk(&kids[i], depth+1))
+		}
+		return node
+	}
+	root := walk(t, 0)
+	out := map[string]any{"tree": root}
+	if n >= opTreeMax {
+		out["note"] = fmt.Sprintf("Only the first %d agents are shown.", opTreeMax)
+	}
+	return opResult{view: out, title: "Agents · " + opChatName(t), refs: opChatRef(t)}
+}
+
+// ---------- transcripts ----------
+
+// opTranscriptLine is one event of a chat's transcript as Operator reads it, "" for one it
+// skips (reasoning, deltas, the server's bookkeeping).
+func opTranscriptLine(ev store.Event) string {
+	var p map[string]any
+	_ = json.Unmarshal(ev.Payload, &p)
+	s := func(k string) string { v, _ := p[k].(string); return v }
+	at := time.UnixMilli(ev.TS).Local().Format("01-02 15:04")
+	head := fmt.Sprintf("#%d %s ", ev.ID, at)
+	switch ev.Type {
+	case "user_message":
+		return head + "user: " + s("text")
+	case "assistant_text":
+		return head + "agent: " + s("text")
+	case "agent_message", "mail":
+		return head + "message: " + clip(s("text")+s("body"), 2000)
+	case "tool_call":
+		out := head + "tool " + s("status") + ": " + clip(oneLine(s("title"), 400), 200)
+		if in := s("input"); in != "" {
+			out += "\n  input: " + clip(oneLine(in, 2000), 400)
+		}
+		if o := s("output"); o != "" {
+			out += "\n  output: " + clip(o, 800)
+		}
+		return out
+	case "run_started":
+		return head + "turn started"
+	case "run_finished":
+		return head + "turn ended " + s("reason") + " " + s("note")
+	case "error", "warning":
+		return head + ev.Type + ": " + s("message")
+	case "reasoning", "assistant_delta", "reasoning_delta", "tool_progress", "usage", "todo", "stats":
+		return ""
+	}
+	return head + ev.Type + ": " + clip(string(ev.Payload), 300)
+}
+
+func opReadTranscript(c *opCallCtx, a opArgs) opResult {
+	t, err := c.chat(a.str("chat"))
+	if err != nil {
+		return opResult{err: err}
+	}
+	var lines []string
+	size := 0
+	var next int64
+	if a.flag("last") {
+		err = c.e.st.ThreadEvents(t.ID, store.EventsQuery{Last: 400}, func(evs []store.Event) error {
+			for _, ev := range evs {
+				if l := opTranscriptLine(ev); l != "" {
+					lines = append(lines, clip(l, opPage))
+				}
+			}
+			return nil
+		})
+		first := len(lines) // (the newest lines that fit a page)
+		for first > 0 && size+len(lines[first-1]) <= opPage {
+			first--
+			size += len(lines[first]) + 1
+		}
+		lines = lines[min(first, max(len(lines)-1, 0)):]
+	} else {
+		from := int64(a.num("from", 0, 0, 1<<62))
+		full := errors.New("full")
+		err = c.e.st.ThreadEvents(t.ID, store.EventsQuery{Since: from}, func(evs []store.Event) error {
+			for _, ev := range evs {
+				l := opTranscriptLine(ev)
+				if l == "" {
+					next = ev.ID
+					continue
+				}
+				if size+len(l) > opPage && len(lines) > 0 {
+					return full
+				}
+				lines = append(lines, clip(l, opPage))
+				size += len(l) + 1
+				next = ev.ID
+			}
+			return nil
+		})
+		if errors.Is(err, full) {
+			err = nil
+			lines = append(lines, fmt.Sprintf("(more: read_transcript with from=%d)", next))
+		}
+	}
+	if err != nil {
+		return opResult{err: err}
+	}
+	if len(lines) == 0 {
+		lines = []string{"(no events here)"}
+	}
+	title := "Read transcript · " + opChatName(t)
+	if a.flag("last") {
+		title += " · last page"
+	} else if from := a.num("from", 0, 0, 1<<62); from > 0 {
+		title += fmt.Sprintf(" · from #%d", from)
+	}
+	return opResult{view: strings.Join(lines, "\n"), title: title, refs: opChatRef(t)}
+}
+
+// ---------- providers and models ----------
+
+type opProviderView struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	Host   string `json:"host"`
+	Local  bool   `json:"local"`
+	HasKey bool   `json:"has_key"`
+	Models int    `json:"models"`
+}
+
+func opListProviders(c *opCallCtx, _ opArgs) opResult {
+	pvs, err := c.e.st.Providers()
+	if err != nil {
+		return opResult{err: err}
+	}
+	ms, _ := c.e.st.Models()
+	count := map[string]int{}
+	for _, m := range ms {
+		count[m.ProviderID]++
+	}
+	out := []opProviderView{}
+	for i := range pvs {
+		pv := &pvs[i]
+		out = append(out, opProviderView{ID: pv.ID, Name: pv.Name, Kind: pv.Kind, Host: providerHost(pv),
+			Local: providerLocal(pv), HasKey: pv.HasKey, Models: count[pv.ID]})
+	}
+	return opResult{view: out}
+}
+
+type opModelView struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Label     string   `json:"label,omitempty"`
+	Provider  string   `json:"provider"`
+	Tools     *bool    `json:"tools,omitempty"`
+	Vision    *bool    `json:"vision,omitempty"`
+	Reasoning *bool    `json:"reasoning,omitempty"`
+	Efforts   []string `json:"efforts,omitempty"`
+	Context   int      `json:"context"`
+	PriceIn   float64  `json:"price_in"`
+	PriceOut  float64  `json:"price_out"`
+	Untested  bool     `json:"untested,omitempty"`
+	Tested    string   `json:"tested,omitempty"`
+}
+
+func opModelViewOf(m *store.Model) opModelView {
+	limit, _ := m.Caps.ContextLimit()
+	tested := ""
+	if m.Tested > 0 {
+		tested = opTime(m.Tested)
+	}
+	return opModelView{ID: m.ID, Name: m.Name, Label: m.Caps.Label, Provider: m.ProviderID, Tools: m.Caps.Tools, Vision: m.Caps.Vision,
+		Reasoning: m.Caps.Reason, Efforts: m.Caps.Efforts, Context: limit, PriceIn: m.Caps.PriceIn, PriceOut: m.Caps.PriceOut,
+		Untested: m.Untested, Tested: tested}
+}
+
+func opListModels(c *opCallCtx, a opArgs) opResult {
+	ms, err := c.e.st.Models()
+	if err != nil {
+		return opResult{err: err}
+	}
+	pv := a.str("provider")
+	out := []opModelView{}
+	for i := range ms {
+		if pv == "" || ms[i].ProviderID == pv {
+			out = append(out, opModelViewOf(&ms[i]))
+		}
+	}
+	return opResult{view: out}
+}
+
+func opTestModel(c *opCallCtx, a opArgs) opResult {
+	if c.t.tests >= opMaxTests {
+		return opFail("a model is tested at most once a turn: ask the user before testing another")
+	}
+	id := a.str("model")
+	if _, err := c.e.st.Model(id); err != nil {
+		return opFail("no model %q", id)
+	}
+	c.t.tests++
+	m, err := c.e.TestModel(c.ctx, id)
+	if err != nil {
+		return opResult{err: fmt.Errorf("the test failed: %v", err), title: "Test model · " + id}
+	}
+	return opResult{view: opModelViewOf(m), title: "Test model · " + id}
+}
+
+// ---------- projects ----------
+
+type opProjectRow struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	DefaultModel string `json:"default_model"`
+	AgentModel   string `json:"agent_model,omitempty"`
+	Chats        int    `json:"chats"`
+	Running      int    `json:"running"`
+}
+
+func opListProjects(c *opCallCtx, _ opArgs) opResult {
+	ps, err := c.e.st.Projects()
+	if err != nil {
+		return opResult{err: err}
+	}
+	ts, _ := c.e.st.Threads(c.c.Scope)
+	chats, running := map[string]int{}, map[string]int{}
+	for _, t := range ts {
+		if !t.Archived {
+			chats[t.ProjectID]++
+		}
+		if t.Status == "running" || t.Status == "starting" {
+			running[t.ProjectID]++
+		}
+	}
+	out := []opProjectRow{}
+	for _, p := range ps {
+		if c.inScope(p.ID) {
+			out = append(out, opProjectRow{ID: p.ID, Name: p.Name, DefaultModel: p.DefaultModel, AgentModel: p.DefaultAgentModel, Chats: chats[p.ID], Running: running[p.ID]})
+		}
+	}
+	return opResult{view: out}
+}
+
+type opProjectView struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	DefaultModel   string   `json:"default_model"`
+	AgentModel     string   `json:"default_agent_model"`
+	FallbackModel  string   `json:"fallback_model"`
+	Advisor        string   `json:"advisor"`
+	DefaultEffort  string   `json:"default_effort"`
+	Network        string   `json:"network"`
+	Allow          []string `json:"allow,omitempty"`
+	Permission     string   `json:"permission"`
+	MachineLabels  []string `json:"machine_labels"`
+	Docker         string   `json:"docker"`
+	Android        string   `json:"android"`
+	Repos          []string `json:"repos"`
+	Variables      []string `json:"variables"` // names only
+	BuildStatus    string   `json:"build_status,omitempty"`
+	AdvisorDefault string   `json:"server_advisor,omitempty"`
+}
+
+func opProjectSettings(c *opCallCtx, a opArgs) opResult {
+	p, err := c.project(a)
+	if err != nil {
+		return opResult{err: err}
+	}
+	v := opProjectView{ID: p.ID, Name: p.Name, DefaultModel: p.DefaultModel, AgentModel: p.DefaultAgentModel, FallbackModel: p.FallbackModel,
+		Advisor: p.Advisor, DefaultEffort: p.DefaultEffort, Network: p.Network, Allow: p.Allow, Permission: p.Permission,
+		MachineLabels: nonNilStrings(p.MachineLabels), Docker: cmp.Or(p.Docker, "on"), Android: cmp.Or(p.Android, "off"),
+		Repos: []string{}, Variables: slices.Sorted(maps.Keys(p.Env)), BuildStatus: p.BuildStatus, AdvisorDefault: c.e.AdvisorModel()}
+	if v.Variables == nil {
+		v.Variables = []string{}
+	}
+	for _, r := range p.Repos {
+		s := r.Name + " (" + r.URL
+		if r.Branch != "" {
+			s += ", branch " + r.Branch
+		}
+		v.Repos = append(v.Repos, s+")")
+	}
+	return opResult{view: v, title: "Project settings · " + clip(p.Name, 50), refs: opProjectRef(p.ID)}
+}
+
+func opProjectMemory(c *opCallCtx, a opArgs) opResult {
+	p, err := c.project(a)
+	if err != nil {
+		return opResult{err: err}
+	}
+	file := a.str("file")
+	if file == "" {
+		files, err := c.e.MemoryList(p.ID)
+		if err != nil {
+			return opResult{err: err}
+		}
+		return opResult{view: map[string]any{"files": nonNilStrings(files)}, title: "Project memory", refs: opProjectRef(p.ID)}
+	}
+	text, err := c.e.MemoryRead(p.ID, file)
+	if err != nil {
+		return opFail("no memory file %q", file)
+	}
+	return opResult{view: opPageOf(text, a.num("part", a.num("page", 1, 1, 1000), 1, 1000)), title: "Project memory · " + clip(oneLine(file, 200), 50), refs: opProjectRef(p.ID)}
+}
+
+// opPageOf is part n (from 1) of a long text, opPage characters at a time, with how many
+// parts it has.
+func opPageOf(text string, n int) string {
+	parts := max(1, (len(text)+opPage-1)/opPage)
+	if n > parts {
+		return fmt.Sprintf("(it has %d parts)", parts)
+	}
+	from := (n - 1) * opPage
+	to := min(len(text), from+opPage)
+	for from > 0 && from < len(text) && !utf8.RuneStart(text[from]) {
+		from--
+	}
+	for to < len(text) && !utf8.RuneStart(text[to]) {
+		to--
+	}
+	out := text[from:to]
+	if parts > 1 {
+		out = fmt.Sprintf("(part %d of %d)\n", n, parts) + out
+	}
+	return out
+}
+
+// ---------- machines ----------
+
+type opMachineRow struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Online   bool     `json:"online"`
+	State    string   `json:"state"`
+	Capacity int      `json:"capacity"`
+	Running  int      `json:"running"`
+	Labels   []string `json:"labels"`
+	CPUs     int      `json:"cpus,omitempty"`
+	Memory   string   `json:"memory,omitempty"`
+	DiskFree string   `json:"disk_free,omitempty"`
+	DiskLow  bool     `json:"disk_low,omitempty"`
+	Outdated bool     `json:"outdated,omitempty"`
+	LastSeen string   `json:"last_seen,omitempty"`
+}
+
+func opListMachines(c *opCallCtx, _ opArgs) opResult {
+	ms, err := c.e.Machines()
+	if err != nil {
+		return opResult{err: err}
+	}
+	out := []opMachineRow{}
+	for _, m := range ms {
+		r := opMachineRow{ID: m.ID, Name: m.Name, Online: m.Online, State: m.State, Capacity: m.Capacity, Running: m.Running,
+			Labels: nonNilStrings(m.Labels), CPUs: m.Info.CPUs, Outdated: m.Outdated != nil, LastSeen: opTime(m.LastSeen)}
+		if m.Info.MemoryMB > 0 {
+			r.Memory = fmt.Sprintf("%.1f GB", float64(m.Info.MemoryMB)/1024)
+		}
+		if m.Disk != nil {
+			r.DiskFree, r.DiskLow = opGB(m.Disk.Free)+" of "+opGB(m.Disk.Total), m.Disk.Low
+		}
+		out = append(out, r)
+	}
+	return opResult{view: out}
+}
+
+func (c *opCallCtx) machine(id string) (*store.Machine, error) {
+	if id == "" {
+		return nil, errors.New("name the machine (its id, from list_machines)")
+	}
+	m, err := c.e.st.Machine(id)
+	if err != nil {
+		return nil, fmt.Errorf("no machine %q", id)
+	}
+	return m, nil
+}
+
+func opMachineUsage(c *opCallCtx, a opArgs) opResult {
+	m, err := c.machine(a.str("machine"))
+	if err != nil {
+		return opResult{err: err}
+	}
+	u, err := c.e.MachineUsage(c.ctx, m.ID)
+	if err != nil {
+		return opResult{err: err, title: "Machine usage · " + m.Name}
+	}
+	disks := []string{}
+	for _, d := range u.Disks {
+		disks = append(disks, fmt.Sprintf("%s: %s free of %s (%.0f%% used; %s)", d.Mount, opGB(d.Free), opGB(d.Total), d.Percent, strings.Join(d.Roles, ", ")))
+	}
+	v := map[string]any{"machine": m.Name, "os": u.OS, "arch": u.Arch, "uptime_hours": u.UptimeS / 3600,
+		"cpu":    map[string]any{"cores": u.CPU.Cores, "percent": u.CPU.Percent, "load": u.CPU.Load},
+		"memory": map[string]any{"total": opGB(u.Memory.Total), "used": opGB(u.Memory.Used), "available": opGB(u.Memory.Available), "swap_used": opGB(u.Memory.SwapUsed)},
+		"disks":  disks}
+	if u.Docker != nil {
+		v["docker"] = map[string]any{"chats": u.Docker.Chats, "containers": u.Docker.Containers, "images": u.Docker.Images,
+			"images_size": opGB(u.Docker.ImagesBytes), "build_cache": opGB(u.Docker.CacheBytes)}
+	}
+	return opResult{view: v, title: "Machine usage · " + m.Name}
+}
+
+func opMachineStorage(c *opCallCtx, a opArgs) opResult {
+	m, err := c.machine(a.str("machine"))
+	if err != nil {
+		return opResult{err: err}
+	}
+	r, err := c.e.MachineStorage(c.ctx, m.ID, false)
+	if err != nil {
+		return opResult{err: err, title: "Machine storage · " + m.Name}
+	}
+	gb := func(n int64) string { return opGB(uint64(max(n, 0))) }
+	projects := []string{}
+	for _, p := range r.Projects {
+		if c.inScope(p.ID) {
+			projects = append(projects, fmt.Sprintf("%s (%s): %s", p.Name, p.ID, gb(p.Size)))
+		}
+	}
+	v := map[string]any{"machine": m.Name, "taken": r.Taken, "partial": r.Partial,
+		"disk":   map[string]any{"total": opGB(r.Disk.Total), "used": opGB(r.Disk.Used), "free": opGB(r.Disk.Free)},
+		"totals": map[string]any{"images": gb(r.Totals.Images), "build_cache": gb(r.Totals.BuildCache), "projects": gb(r.Totals.Projects), "chats": gb(r.Totals.Chats), "other": gb(r.Totals.Other), "resources": gb(r.Totals.Resources), "reclaimable": gb(r.Totals.Reclaimable)},
+		"images": len(r.Images), "projects": projects,
+		"clean_up": "Settings → Machines → " + m.Name + " → Storage"}
+	return opResult{view: v, title: "Machine storage · " + m.Name}
+}
+
+// ---------- automations ----------
+
+type opAutomationRow struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Name    string `json:"name"`
+	Task    string `json:"task"`
+	When    string `json:"when"`
+	TZ      string `json:"tz,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Mode    string `json:"mode"`
+	Enabled bool   `json:"enabled"`
+	Failing bool   `json:"failing,omitempty"`
+	Running string `json:"running_chat,omitempty"`
+	LastRun string `json:"last_run,omitempty"`
+	// LastStatus: how its last run ended (or where it is)
+	LastStatus string `json:"last_status,omitempty"`
+	Error      string `json:"last_error,omitempty"`
+}
+
+func opListAutomations(c *opCallCtx, a opArgs) opResult {
+	pid, err := c.optionalProject(a)
+	if err != nil {
+		return opResult{err: err}
+	}
+	xs, err := c.e.Automations(pid)
+	if err != nil {
+		return opResult{err: err}
+	}
+	out := []opAutomationRow{}
+	for _, x := range xs {
+		r := opAutomationRow{ID: x.ID, Project: x.ProjectID, Name: x.Name, Task: clip(x.Task, 200), When: cmp.Or(x.Describe, x.Cron), TZ: x.TZ,
+			Model: x.Model, Mode: x.Mode, Enabled: x.Enabled, Failing: x.Failing, Running: x.RunningThread}
+		if l := x.Last; l != nil {
+			r.LastRun, r.LastStatus, r.Error = opTime(l.Started), l.Status, clip(l.Error, 200)
+		}
+		out = append(out, r)
+	}
+	var refs []store.OpRef
+	if pid != "" {
+		refs = opProjectRef(pid)
+	}
+	return opResult{view: out, refs: refs}
+}
+
+// automation is an automation the conversation may see.
+func (c *opCallCtx) automation(id string) (*store.Automation, error) {
+	x, err := c.e.st.Automation(id)
+	if err != nil {
+		return nil, fmt.Errorf("no automation %q", id)
+	}
+	if !c.inScope(x.ProjectID) {
+		return nil, c.otherProject()
+	}
+	return x, nil
+}
+
+func opAutomationRuns(c *opCallCtx, a opArgs) opResult {
+	x, err := c.automation(a.str("automation"))
+	if err != nil {
+		return opResult{err: err}
+	}
+	rs, err := c.e.AutomationRuns(x.ID, a.num("limit", 10, 1, 30))
+	if err != nil {
+		return opResult{err: err}
+	}
+	type run struct {
+		Started string `json:"started"`
+		Ended   string `json:"ended,omitempty"`
+		Status  string `json:"status"`
+		Trigger string `json:"trigger"`
+		Chat    string `json:"chat,omitempty"`
+		Error   string `json:"error,omitempty"`
+		Repeats int    `json:"repeats,omitempty"`
+	}
+	out := []run{}
+	for _, r := range rs {
+		chat := r.ThreadID
+		if r.ThreadGone {
+			chat = ""
+		}
+		out = append(out, run{Started: opTime(r.Started), Ended: opTime(r.Ended), Status: r.Status, Trigger: r.Trigger, Chat: chat, Error: clip(r.Error, 300), Repeats: r.Repeats})
+	}
+	return opResult{view: out, title: "Automation runs · " + clip(x.Name, 50), refs: opProjectRef(x.ProjectID)}
+}
+
+// ---------- usage ----------
+
+func opUsageReport(c *opCallCtx, a opArgs) opResult {
+	days := a.num("days", 7, 1, 90)
+	us, err := c.e.Usage(days)
+	if err != nil {
+		return opResult{err: err}
+	}
+	type row struct {
+		Project  string  `json:"project"`
+		Model    string  `json:"model"`
+		Input    int64   `json:"input"`
+		Output   int64   `json:"output"`
+		Cached   int64   `json:"cached"`
+		Cost     float64 `json:"cost_usd"`
+		Requests int64   `json:"requests"`
+	}
+	out := []row{}
+	var cost float64
+	names := map[string]string{}
+	for _, u := range us {
+		if !c.inScope(u.ProjectID) || (c.c.Scope != "" && u.Operator) {
+			continue
+		}
+		name := "Operator"
+		if !u.Operator {
+			if _, ok := names[u.ProjectID]; !ok {
+				names[u.ProjectID] = c.e.projectLabel(u.ProjectID)
+			}
+			name = names[u.ProjectID]
+		}
+		out = append(out, row{Project: name, Model: u.ModelID, Input: u.Input + u.CacheWrite, Output: u.Output, Cached: u.Cached, Cost: u.Cost, Requests: u.Requests})
+		cost += u.Cost
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Cost > out[j].Cost })
+	return opResult{view: map[string]any{"days": days, "rows": out, "total_cost_usd": cost, "note": "Costs use the models' prices as set (0 for a model without prices)."},
+		title: fmt.Sprintf("Usage · %d days", days)}
+}
+
+// ---------- what waits ----------
+
+func opWaitingOnYou(c *opCallCtx, a opArgs) opResult {
+	pid, err := c.optionalProject(a)
+	if err != nil {
+		return opResult{err: err}
+	}
+	items, err := c.e.st.Inbox(true)
+	if err != nil {
+		return opResult{err: err}
+	}
+	type item struct {
+		ID      string `json:"id"`
+		Project string `json:"project"`
+		Chat    string `json:"chat"`
+		Kind    string `json:"kind"`
+		Asked   string `json:"asked"`
+		Text    string `json:"text,omitempty"` // a project conversation's only
+	}
+	out := []item{}
+	for _, it := range items {
+		if pid != "" && it.ProjectID != pid {
+			continue
+		}
+		v := item{ID: it.ID, Project: it.ProjectID, Chat: it.ThreadID, Kind: it.Kind, Asked: opTime(it.Created)}
+		if c.c.Scope != "" {
+			v.Text = clip(oneLine(it.Body, 4*opInboxBody), opInboxBody)
+		}
+		out = append(out, v)
+	}
+	props, _ := c.e.st.OpProposals(store.OpWaiting)
+	mine := []string{}
+	for _, p := range props {
+		if c.inScope(p.Scope) {
+			mine = append(mine, p.ID+": "+p.Title)
+		}
+	}
+	var refs []store.OpRef
+	if pid != "" {
+		refs = opProjectRef(pid)
+	}
+	return opResult{view: map[string]any{"questions_and_approvals": out, "operator_proposals_waiting": mine,
+		"note": "The user answers questions in their chat (switchboard:chat/<id>)."}, refs: refs}
+}
+
+// ---------- the user guide ----------
+
+func opDocs(c *opCallCtx, a opArgs) opResult {
+	page, find := a.str("page"), strings.ToLower(a.str("find"))
+	if page != "" {
+		page = strings.TrimPrefix(strings.TrimSuffix(page, ".md")+".md", "/")
+		b, err := fs.ReadFile(site.Guide, page)
+		if err != nil {
+			return opFail("no page %q in the user guide: docs without a page lists them", page)
+		}
+		return opResult{view: opPageOf(string(b), a.num("part", 1, 1, 1000)), title: "User guide · " + clip(page, 60)}
+	}
+	var pages []string
+	_ = fs.WalkDir(site.Guide, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".md") {
+			return err
+		}
+		b, _ := fs.ReadFile(site.Guide, path)
+		if find != "" && !strings.Contains(strings.ToLower(string(b)), find) {
+			return nil
+		}
+		pages = append(pages, path+": "+opDocTitle(string(b)))
+		return nil
+	})
+	title := "User guide"
+	if find != "" {
+		title += " · " + clip(oneLine(find, 200), 40)
+	}
+	if len(pages) == 0 {
+		return opResult{view: "(no page holds it)", title: title}
+	}
+	return opResult{view: strings.Join(pages, "\n"), title: title}
+}
+
+// opDocTitle is a page's title and description, from its front matter.
+func opDocTitle(page string) string {
+	var title, desc string
+	for _, l := range strings.SplitN(page, "\n", 12) {
+		switch {
+		case strings.HasPrefix(l, "title:"):
+			title = strings.Trim(strings.TrimSpace(strings.TrimPrefix(l, "title:")), `"'`)
+		case strings.HasPrefix(l, "description:"):
+			desc = strings.Trim(strings.TrimSpace(strings.TrimPrefix(l, "description:")), `"'`)
+		}
+	}
+	if desc != "" {
+		return title + " — " + clip(desc, 160)
+	}
+	return title
+}
+
+// ---------- backups and the network ----------
+
+func opBackupStatus(c *opCallCtx, _ opArgs) opResult {
+	b, err := c.e.Backups()
+	if err != nil {
+		return opResult{err: err}
+	}
+	s := b.Settings
+	v := map[string]any{"configured": s.Configured, "enabled": s.Enabled, "daily": s.Daily, "hour": s.Hour, "keep": s.Keep, "paused": s.Paused,
+		"next": opTime(b.Next), "warning": b.Warning}
+	run := func(r *BackupRun) map[string]any {
+		if r == nil {
+			return nil
+		}
+		return map[string]any{"at": opTime(r.At), "size": opGB(uint64(max(r.Size, 0))), "seconds": r.Seconds, "error": clip(r.Error, 300), "skipped": len(r.Skipped)}
+	}
+	v["last_success"], v["last_failure"] = run(b.Status.LastSuccess), run(b.Status.LastFailure)
+	if j := b.Job; j != nil {
+		v["job"] = map[string]any{"kind": j.Kind, "phase": j.Phase, "started": opTime(j.Started), "error": clip(j.Error, 300)}
+	}
+	return opResult{view: v}
+}
+
+// SetOperatorNetwork gives Operator's network_mode tool how the server is reached (the API
+// knows; nil until it's set).
+func (e *Engine) SetOperatorNetwork(summary func() map[string]any) { e.op.network = summary }
+
+func opNetworkMode(c *opCallCtx, _ opArgs) opResult {
+	if c.e.op.network == nil {
+		return opFail("the server's network isn't known here")
+	}
+	n := c.e.op.network()
+	v := map[string]any{"kind": n["kind"], "primary": n["primary"], "urls": n["urls"], "machines_can_join": n["machines"],
+		"guide": "how-to/networks.md"}
+	return opResult{view: v}
+}
+
+// ---------- the feed ----------
+
+func opListFeed(c *opCallCtx, a opArgs) opResult {
+	p, err := c.project(a)
+	if err != nil {
+		return opResult{err: err}
+	}
+	items, _, err := c.e.st.ListFeed(store.FeedFilter{Project: p.ID, Unread: a.flag("unread"), Limit: opListPage})
+	if err != nil {
+		return opResult{err: err}
+	}
+	type row struct {
+		ID       string `json:"id"`
+		Kind     string `json:"kind"`
+		Severity string `json:"severity,omitempty"`
+		Title    string `json:"title"`
+		Source   string `json:"source"`
+		Mine     bool   `json:"yours,omitempty"`
+		Read     bool   `json:"read"`
+		Pinned   bool   `json:"pinned,omitempty"`
+		Updated  string `json:"updated"`
+	}
+	out := []row{}
+	for _, it := range items {
+		if it.Dismissed {
+			continue
+		}
+		sev := ""
+		if it.Severity != "info" {
+			sev = it.Severity
+		}
+		out = append(out, row{ID: it.ID, Kind: it.Kind, Severity: sev, Title: it.Title, Source: it.Source, Mine: it.From == store.FromOperator,
+			Read: it.Read, Pinned: it.Pinned, Updated: opTime(it.Updated)})
+	}
+	return opResult{view: out, title: "Feed · " + clip(p.Name, 50), refs: opProjectRef(p.ID)}
+}
+
+func opReadFeedItem(c *opCallCtx, a opArgs) opResult {
+	it, err := c.e.st.FeedItemByID(a.str("item"))
+	if err != nil {
+		return opFail("no feed item %q", a.str("item"))
+	}
+	if !c.inScope(it.ProjectID) {
+		return opResult{err: c.otherProject()}
+	}
+	v := map[string]any{"id": it.ID, "kind": it.Kind, "severity": it.Severity, "title": it.Title, "body": it.Body, "labels": it.Labels,
+		"source": it.Source, "chat": it.ThreadID, "due": opTime(it.Due), "read": it.Read, "pinned": it.Pinned, "dismissed": it.Dismissed, "updated": opTime(it.Updated)}
+	refs := opProjectRef(it.ProjectID)
+	if it.ThreadID != "" {
+		refs = []store.OpRef{{ProjectID: it.ProjectID, ChatID: it.ThreadID}}
+	}
+	return opResult{view: v, title: "Read feed item · " + clip(it.Title, 50), refs: refs}
+}
+
+func opFeedPost(c *opCallCtx, a opArgs) opResult {
+	if c.t.posts >= opMaxPosts {
+		return opFail("at most %d feed posts a turn", opMaxPosts)
+	}
+	p, err := c.project(a)
+	if err != nil {
+		return opResult{err: err}
+	}
+	args := map[string]any(maps.Clone(a))
+	delete(args, "project")
+	c.t.posts++
+	it, err := c.e.OperatorFeedPost(p.ID, c.c.ID, args)
+	if err != nil {
+		return opResult{err: err, title: "Post to feed · " + clip(p.Name, 50)}
+	}
+	post := map[string]any{"item_id": it.ID, "project_id": it.ProjectID, "kind": it.Kind, "title": it.Title}
+	if it.Due > 0 {
+		post["due"] = it.Due
+	}
+	c.e.opEmit(c.c.ID, c.c.Scope, "op_feed_post", post, false, store.OpRef{ProjectID: p.ID})
+	return opResult{view: fmt.Sprintf("Posted %s to %s's feed. The user can undo it from the card.", it.ID, p.Name),
+		title: "Post to feed · " + clip(it.Title, 50), refs: opProjectRef(p.ID)}
+}
+
+func opFeedDismiss(c *opCallCtx, a opArgs) opResult {
+	p, err := c.project(a)
+	if err != nil {
+		return opResult{err: err}
+	}
+	it, err := c.e.OperatorFeedDismiss(p.ID, a.str("item"))
+	if err != nil {
+		return opResult{err: err}
+	}
+	return opResult{view: fmt.Sprintf("Dismissed %s.", it.ID), title: "Dismiss feed item · " + clip(it.Title, 50), refs: opProjectRef(p.ID)}
+}

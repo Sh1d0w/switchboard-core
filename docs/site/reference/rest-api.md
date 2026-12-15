@@ -85,7 +85,7 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 `GET /api/v1/whoami` answers:
 
 ```json
-{"version": "<build>", "api": 2, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "log": true, "url": "http://127.0.0.1:7777",
+{"version": "<build>", "api": 2, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "log": true, "operator": true, "url": "http://127.0.0.1:7777",
  "network": {"kind": "local", "primary": "http://127.0.0.1:7777", "urls": ["http://127.0.0.1:7777"], "machines": false,
              "listeners": [{"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true}]}}
 ```

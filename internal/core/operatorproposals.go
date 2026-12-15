@@ -1,0 +1,967 @@
+package core
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/store"
+)
+
+// ---------- Operator's proposals ----------
+
+// Operator changes nothing itself. A change it suggests is a proposal: a card the server writes
+// from its own templates (the title, the target, the diff, the effects, the warning), with the
+// model's one-line note as the only text it wrote. The change is checked as the API checks it
+// (the Engine's Check* methods) when it's proposed, and stored with the values it changes
+// from. Approving it applies it under one lock: the values are read again, and when one differs
+// from those it was proposed against, nothing is applied (stale); otherwise it goes through the
+// same Engine method the API's route does, and the audit keeps a row. No tool answers one: only
+// the user's POST …/answer does.
+
+// opKind is one kind of change.
+type opKind struct {
+	target string    // what it changes: model | project | machine | automation | chat | server
+	fields []opField // the fields it may change, in the card's order
+	help   string    // its value, for the tool's description
+	// verb: the title's ("Change": "Change Harbor Lights · Machines")
+	verb string
+	// read is the target as it is: its name, its project ("" none) and the fields' values
+	read func(e *Engine, id string) (opNow, error)
+	// value reads the model's value (text: JSON for an object or a list) into the fields' new
+	// values (only those it changes)
+	value func(e *Engine, now opNow, v string) (map[string]string, error)
+	// check says whether the API would take the change now; apply makes it
+	check func(ctx context.Context, e *Engine, id string, after map[string]string) error
+	apply func(ctx context.Context, e *Engine, id string, after map[string]string) error
+	// effects: what the change does beyond its fields (server-written lines)
+	effects func(e *Engine, now opNow, after map[string]string) []string
+	// warning: a red line when the change sends data somewhere new ("" none)
+	warning func(e *Engine, now opNow, after map[string]string) string
+}
+
+// opField is one field of a kind: its name, its card label, and how a value shows.
+type opField struct {
+	name, label string
+	show        func(e *Engine, v string) string // nil: as it is, "(none)" when empty
+}
+
+// opNow is a target as it is now.
+type opNow struct {
+	name, project string
+	values        map[string]string
+}
+
+// opPlan is what a proposal stores of its change: the fields' values it was proposed against,
+// and those it sets.
+type opPlan struct {
+	Before map[string]string `json:"before"`
+	After  map[string]string `json:"after"`
+}
+
+const opNoteMax = 200 // the model's note, in characters
+
+// opKinds are the kinds Operator may propose. There is no server-wide default effort to set
+// (efforts are per chat and per project), so set_default_effort isn't one.
+var opKinds = map[string]*opKind{
+	"set_model_label": {target: "model", verb: "Change", help: `value: the display name ("" for the vendor's)`,
+		fields: []opField{{name: "label", label: "Display name", show: opShowOr("the vendor's")}},
+		read:   opReadModel,
+		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
+			label, err := ModelLabel(opText(v))
+			return map[string]string{"label": label}, err
+		},
+		check: func(_ context.Context, e *Engine, id string, after map[string]string) error {
+			return e.CheckModelPatch(id, opModelPatch(after))
+		},
+		apply: func(_ context.Context, e *Engine, id string, after map[string]string) error {
+			_, err := e.PatchModel(id, opModelPatch(after))
+			return err
+		},
+		effects: func(*Engine, opNow, map[string]string) []string {
+			return []string{"Every app and agent shows the model by this name", "Nothing running is restarted"}
+		}},
+	"set_model_prices": {target: "model", verb: "Change", help: "value: {\"price_in\", \"price_out\", \"price_cached\"}, USD per million tokens, any of them",
+		fields: []opField{{name: "price_in", label: "Input price", show: opShowPrice}, {name: "price_out", label: "Output price", show: opShowPrice},
+			{name: "price_cached", label: "Cached input price", show: opShowPrice}},
+		read: opReadModel,
+		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
+			return opNumbers(opJSON(v), []string{"price_in", "price_out", "price_cached"}, 0, 10000, "prices are USD per million tokens, from 0 to 10000")
+		},
+		check: func(_ context.Context, e *Engine, id string, after map[string]string) error {
+			return e.CheckModelPatch(id, opModelPatch(after))
+		},
+		apply: func(_ context.Context, e *Engine, id string, after map[string]string) error {
+			_, err := e.PatchModel(id, opModelPatch(after))
+			return err
+		},
+		effects: func(*Engine, opNow, map[string]string) []string {
+			return []string{"Costs from now on use these prices; what was spent before keeps its cost"}
+		}},
+	"set_model_context": {target: "model", verb: "Change", help: "value: the context size in tokens, 4096 to 10,000,000 (0: what the endpoint reports)",
+		fields: []opField{{name: "context", label: "Context size", show: opShowContext}},
+		read:   opReadModel,
+		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
+			out, err := opNumbers(map[string]any{"context": opJSON(v)}, []string{"context"}, 0, 10_000_000, "the context size is a number of tokens, 4096 to 10,000,000 (0 uses what the endpoint reports)")
+			if err == nil && out["context"] != "0" {
+				if n, _ := strconv.Atoi(out["context"]); n < 4096 {
+					return nil, errors.New("a context size is between 4096 and 10,000,000 tokens (0 uses what the endpoint reports)")
+				}
+			}
+			return out, err
+		},
+		check: func(_ context.Context, e *Engine, id string, after map[string]string) error {
+			return e.CheckModelPatch(id, opModelPatch(after))
+		},
+		apply: func(_ context.Context, e *Engine, id string, after map[string]string) error {
+			_, err := e.PatchModel(id, opModelPatch(after))
+			return err
+		},
+		effects: func(*Engine, opNow, map[string]string) []string {
+			return []string{"Running chats on its provider take the new size after their current turn"}
+		}},
+	"set_project_models": {target: "project", verb: "Change", help: "value: {\"default_model\", \"default_agent_model\", \"fallback_model\"}, model ids, any of them (\"\" for none)",
+		fields: []opField{{name: "default_model", label: "Default model", show: opShowModel("none")}, {name: "default_agent_model", label: "Agent model", show: opShowModel("the starting chat's")},
+			{name: "fallback_model", label: "Fallback model", show: opShowModel("none: wait")}},
+		read: opReadProject,
+		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
+			return opStrings(opJSON(v), "default_model", "default_agent_model", "fallback_model")
+		},
+		check: opCheckProject, apply: opApplyProject,
+		effects: func(*Engine, opNow, map[string]string) []string {
+			return []string{"Chats and agents started from now on use it; running chats keep their model"}
+		},
+		warning: opModelWarning("default_model", "default_agent_model", "fallback_model")},
+	"set_project_effort": {target: "project", verb: "Change", help: "value: the reasoning effort (minimal, low, medium, high, xhigh, max; \"\" for the model's default)",
+		fields: []opField{{name: "default_effort", label: "Default effort", show: opShowOr("the model's default")}},
+		read:   opReadProject,
+		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
+			return map[string]string{"default_effort": opText(v)}, nil
+		},
+		check: opCheckProject, apply: opApplyProject,
+		effects: func(*Engine, opNow, map[string]string) []string {
+			return []string{"Chats that set no effort use it from their next request"}
+		}},
+	"set_project_advisor": {target: "project", verb: "Change", help: "value: a model id, \"off\", or \"\" for the server's default",
+		fields: []opField{{name: "advisor", label: "Advisor", show: opShowAdvisor}},
+		read:   opReadProject,
+		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
+			return map[string]string{"advisor": opText(v)}, nil
+		},
+		check: opCheckProject, apply: opApplyProject,
+		effects: func(*Engine, opNow, map[string]string) []string {
+			return []string{"Running chats learn of it after their current turn"}
+		},
+		warning: opModelWarning("advisor")},
+	"set_project_resources": {target: "project", verb: "Change", help: "value: {\"docker\": \"on\"|\"off\", \"android\": \"on\"|\"off\"}, either",
+		fields: []opField{{name: "docker", label: "Docker for agents"}, {name: "android", label: "Android devices"}},
+		read:   opReadProject,
+		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
+			out, err := opStrings(opJSON(v), "docker", "android")
+			for k, s := range out {
+				if s != "on" && s != "off" {
+					return nil, fmt.Errorf("%s is on or off", k)
+				}
+			}
+			return out, err
+		},
+		check: opCheckProject, apply: opApplyProject,
+		effects: func(_ *Engine, _ opNow, after map[string]string) []string {
+			return []string{"Running chats get or lose it when their container next starts"}
+		}},
+	"set_project_machines": {target: "project", verb: "Change", help: "value: the machine labels chats need (a list; empty: any machine)",
+		fields: []opField{{name: "machines", label: "Machines", show: opShowOr("any machine")}},
+		read:   opReadProject,
+		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
+			labels, err := opList(opJSON(v))
+			return map[string]string{"machines": strings.Join(CleanLabels(labels), ", ")}, err
+		},
+		check: opCheckProject, apply: opApplyProject,
+		effects: func(e *Engine, _ opNow, after map[string]string) []string {
+			out := []string{"Chats start only on machines with all of these labels", "Nothing running is restarted"}
+			if after["machines"] != "" && len(opMachinesWith(e, opSplit(after["machines"]))) == 0 {
+				out[0] = "No machine has all of these labels now: chats can't start until one does"
+			}
+			return out
+		}},
+	"tighten_project_permissions": {target: "project", verb: "Tighten", help: "value: {\"permission\": \"ask\", \"network\": \"restricted\"|\"none\", \"allow\": [domains]}, any of them; only stricter than now",
+		fields: []opField{{name: "permission", label: "Permission mode"}, {name: "network", label: "Network"}, {name: "allow", label: "Allowed domains", show: opShowOr("none")}},
+		read:   opReadProject,
+		value:  opTightenValue,
+		check:  opCheckProject, apply: opApplyProject,
+		effects: func(*Engine, opNow, map[string]string) []string {
+			return []string{"Running chats switch after their current turn", "Agents may stop to ask you, or fail to reach sites they used"}
+		}},
+	"set_machine_limits": {target: "machine", verb: "Change", help: "value: {\"capacity\": chats at once (1-256), \"cache_gb\": its image cache in GiB (0: the default)}, either",
+		fields: []opField{{name: "capacity", label: "Capacity (chats)"}, {name: "cache_gb", label: "Image cache (GiB)", show: opShowOr("the default (20)")}},
+		read:   opReadMachine,
+		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
+			out, err := opNumbers(opJSON(v), []string{"capacity", "cache_gb"}, 0, 65536, "capacity is 1 to 256 chats, cache_gb 1 to 65536 (0: the default)")
+			if out["cache_gb"] == "0" {
+				out["cache_gb"] = ""
+			}
+			return out, err
+		},
+		check: func(_ context.Context, e *Engine, id string, after map[string]string) error {
+			m, err := opMachineWith(e, id, after)
+			if err != nil {
+				return err
+			}
+			return CheckMachine(m)
+		},
+		apply: func(_ context.Context, e *Engine, id string, after map[string]string) error {
+			m, err := opMachineWith(e, id, after)
+			if err != nil {
+				return err
+			}
+			return e.UpdateMachine(m)
+		},
+		effects: func(*Engine, opNow, map[string]string) []string {
+			return []string{"Placement uses it for the next chats that start", "Nothing running is moved or stopped"}
+		}},
+	"disable_automation": {target: "automation", verb: "Turn off", help: "no value",
+		fields: []opField{{name: "enabled", label: "On"}},
+		read:   opReadAutomation,
+		value: func(_ *Engine, now opNow, _ string) (map[string]string, error) {
+			if now.values["enabled"] != "yes" {
+				return nil, errors.New("it is off already")
+			}
+			return map[string]string{"enabled": "no"}, nil
+		},
+		check: func(context.Context, *Engine, string, map[string]string) error { return nil },
+		apply: func(_ context.Context, e *Engine, id string, _ map[string]string) error {
+			return e.SetAutomationEnabled(id, false, "user", "Operator's proposal, approved by the user")
+		},
+		effects: func(*Engine, opNow, map[string]string) []string {
+			return []string{"It doesn't run again until it's switched back on", "A run under way finishes"}
+		}},
+	"set_advisor_model": {target: "server", verb: "Change", help: "target: \"server\"; value: a model id, or \"\" for none",
+		fields: []opField{{name: "advisor_model", label: "Server's advisor", show: opShowModel("none")}},
+		read: func(e *Engine, _ string) (opNow, error) {
+			return opNow{name: "Server", values: map[string]string{"advisor_model": e.AdvisorModel()}}, nil
+		},
+		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
+			return map[string]string{"advisor_model": opText(v)}, nil
+		},
+		check: func(_ context.Context, e *Engine, _ string, after map[string]string) error {
+			if id := after["advisor_model"]; id != "" {
+				if _, err := e.st.Model(id); err != nil {
+					return fmt.Errorf("unknown model %q", id)
+				}
+			}
+			return nil
+		},
+		apply: func(_ context.Context, e *Engine, _ string, after map[string]string) error {
+			_, err := e.ChangeAdvisorModel(after["advisor_model"])
+			return err
+		},
+		effects: func(*Engine, opNow, map[string]string) []string {
+			return []string{"Projects on the server's default advisor use it; running chats learn of it after their current turn"}
+		},
+		warning: opModelWarning("advisor_model")},
+	"stop_chat": {target: "chat", verb: "Stop", help: "no value: stops the chat and its agents, as the user's Stop",
+		fields: []opField{{name: "status", label: "State"}},
+		read:   opReadChat,
+		value: func(_ *Engine, now opNow, _ string) (map[string]string, error) {
+			if s := now.values["status"]; s == "stopped" || s == "done" {
+				return nil, fmt.Errorf("it is %s already", s)
+			}
+			return map[string]string{"status": "stopped"}, nil
+		},
+		check: func(context.Context, *Engine, string, map[string]string) error { return nil },
+		apply: func(_ context.Context, e *Engine, id string, _ map[string]string) error {
+			if err := e.UserStop(id, true); err != nil {
+				return err
+			}
+			e.opTellChat(id, "Stopped by Operator, approved by you.")
+			return nil
+		},
+		effects: func(*Engine, opNow, map[string]string) []string {
+			return []string{"Its turn ends now, and its agents' too", "Its workspace and branch are kept: a message brings it back"}
+		}},
+	"restart_chat": {target: "chat", verb: "Restart", help: "no value: its container is stopped and started again",
+		fields: []opField{{name: "status", label: "State"}},
+		read:   opReadChat,
+		value: func(_ *Engine, now opNow, _ string) (map[string]string, error) {
+			if now.values["archived"] == "yes" {
+				return nil, errors.New("it is archived")
+			}
+			return map[string]string{"status": "restarted"}, nil
+		},
+		check: func(context.Context, *Engine, string, map[string]string) error { return nil },
+		apply: func(_ context.Context, e *Engine, id string, _ map[string]string) error {
+			t, err := e.st.Thread(id)
+			if err != nil {
+				return err
+			}
+			e.StopContainer(id)
+			e.wakeForUser(t)
+			e.opTellChat(id, "Restarted by Operator, approved by you.")
+			return nil
+		},
+		effects: func(*Engine, opNow, map[string]string) []string {
+			return []string{"Its container is stopped and started again; a turn under way ends", "Its conversation, workspace and branch are kept"}
+		}},
+	"retry_start": {target: "chat", verb: "Retry", help: "no value: a chat whose start failed (state error) tries again",
+		fields: []opField{{name: "status", label: "State"}},
+		read:   opReadChat,
+		value: func(_ *Engine, now opNow, _ string) (map[string]string, error) {
+			if now.values["status"] != "error" {
+				return nil, fmt.Errorf("its start didn't fail (it is %s)", now.values["status"])
+			}
+			return map[string]string{"status": "starting"}, nil
+		},
+		check: func(context.Context, *Engine, string, map[string]string) error { return nil },
+		apply: func(_ context.Context, e *Engine, id string, _ map[string]string) error {
+			t, err := e.st.Thread(id)
+			if err != nil {
+				return err
+			}
+			e.wakeForUser(t)
+			e.opTellChat(id, "Started again by Operator, approved by you.")
+			return nil
+		},
+		effects: func(*Engine, opNow, map[string]string) []string {
+			return []string{"Its start is tried again, on the machine placement picks"}
+		}},
+}
+
+// opProposable are the kinds' names, sorted.
+func opProposable() []string {
+	out := make([]string, 0, len(opKinds))
+	for k := range opKinds {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// opProposalHelp is the kinds for propose's description.
+func opProposalHelp() string {
+	var b strings.Builder
+	for _, k := range opProposable() {
+		fmt.Fprintf(&b, "%s (target: a %s; %s). ", k, opKinds[k].target, opKinds[k].help)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// opTellChat shows the user, in a chat, what Operator's approved change did to it.
+func (e *Engine) opTellChat(id, msg string) {
+	if t, err := e.st.Thread(id); err == nil {
+		e.Emit(t.ProjectID, t.ID, "warning", map[string]string{"message": msg}, false)
+	}
+}
+
+// ---------- reading targets ----------
+
+func opReadModel(e *Engine, id string) (opNow, error) {
+	m, err := e.st.Model(id)
+	if err != nil {
+		return opNow{}, fmt.Errorf("no model %q", id)
+	}
+	f := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+	return opNow{name: cmp.Or(m.Caps.Label, m.Name), values: map[string]string{"label": m.Caps.LabelUser,
+		"price_in": f(m.Caps.PriceIn), "price_out": f(m.Caps.PriceOut), "price_cached": f(m.Caps.PriceCached), "context": strconv.Itoa(m.Caps.ContextUser)}}, nil
+}
+
+func opReadProject(e *Engine, id string) (opNow, error) {
+	p, err := e.st.Project(id)
+	if err != nil {
+		return opNow{}, fmt.Errorf("no project %q", id)
+	}
+	return opNow{name: p.Name, project: p.ID, values: map[string]string{"default_model": p.DefaultModel, "default_agent_model": p.DefaultAgentModel,
+		"fallback_model": p.FallbackModel, "default_effort": p.DefaultEffort, "advisor": p.Advisor, "docker": cmp.Or(p.Docker, "on"),
+		"android": cmp.Or(p.Android, "off"), "machines": strings.Join(p.MachineLabels, ", "), "permission": p.Permission,
+		"network": p.Network, "allow": strings.Join(p.Allow, ", ")}}, nil
+}
+
+func opReadMachine(e *Engine, id string) (opNow, error) {
+	m, err := e.st.Machine(id)
+	if err != nil {
+		return opNow{}, fmt.Errorf("no machine %q", id)
+	}
+	cache := ""
+	if m.DockerCacheMax > 0 {
+		cache = strconv.FormatInt(m.DockerCacheMax>>30, 10)
+	}
+	return opNow{name: m.Name, values: map[string]string{"capacity": strconv.Itoa(m.Capacity), "cache_gb": cache}}, nil
+}
+
+func opReadAutomation(e *Engine, id string) (opNow, error) {
+	x, err := e.st.Automation(id)
+	if err != nil {
+		return opNow{}, fmt.Errorf("no automation %q", id)
+	}
+	return opNow{name: x.Name, project: x.ProjectID, values: map[string]string{"enabled": opYes(x.Enabled)}}, nil
+}
+
+func opReadChat(e *Engine, id string) (opNow, error) {
+	t, err := e.st.Thread(id)
+	if err != nil {
+		return opNow{}, fmt.Errorf("no chat %q", id)
+	}
+	return opNow{name: cmp.Or(t.Title, t.ID), project: t.ProjectID, values: map[string]string{"status": t.Status, "archived": opYes(t.Archived)}}, nil
+}
+
+func opYes(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+// ---------- values ----------
+
+// opJSON reads a value written as JSON (an object, a list, a number); text that isn't JSON is
+// the text itself.
+func opJSON(v string) any {
+	var out any
+	if err := json.Unmarshal([]byte(v), &out); err != nil {
+		return strings.TrimSpace(v)
+	}
+	return out
+}
+
+// opText reads a value that is text (written as a JSON string, or as it is).
+func opText(v string) string {
+	if s, ok := opJSON(v).(string); ok {
+		return s
+	}
+	return strings.TrimSpace(v)
+}
+
+// opStrings reads an object's string fields (only those it has).
+func opStrings(v any, keys ...string) (map[string]string, error) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("value is an object with any of: %s", strings.Join(keys, ", "))
+	}
+	out := map[string]string{}
+	for _, k := range keys {
+		if raw, ok := m[k]; ok {
+			s, ok := raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s is a string", k)
+			}
+			out[k] = strings.TrimSpace(s)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("value changes nothing: give any of %s", strings.Join(keys, ", "))
+	}
+	return out, nil
+}
+
+// opNumbers reads an object's number fields (only those it has), each lo..hi.
+func opNumbers(v any, keys []string, lo, hi float64, bounds string) (map[string]string, error) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("value is an object with any of: %s", strings.Join(keys, ", "))
+	}
+	out := map[string]string{}
+	for _, k := range keys {
+		raw, ok := m[k]
+		if !ok {
+			continue
+		}
+		n, ok := raw.(float64)
+		if !ok || math.IsNaN(n) || n < lo || n > hi {
+			return nil, errors.New(bounds)
+		}
+		out[k] = strconv.FormatFloat(n, 'f', -1, 64)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("value changes nothing: give any of %s", strings.Join(keys, ", "))
+	}
+	return out, nil
+}
+
+// opList reads a list of strings (or one comma-separated string).
+func opList(v any) ([]string, error) {
+	switch x := v.(type) {
+	case string:
+		return opSplit(x), nil
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, s := range x {
+			str, ok := s.(string)
+			if !ok {
+				return nil, errors.New("value is a list of strings")
+			}
+			out = append(out, str)
+		}
+		return out, nil
+	case nil:
+		return nil, nil
+	}
+	return nil, errors.New("value is a list of strings")
+}
+
+func opSplit(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// opTightenValue reads a tightening of a project's permissions: each field only stricter than
+// it is now (ask over auto; none over restricted over open; fewer allowed domains).
+func opTightenValue(_ *Engine, now opNow, v string) (map[string]string, error) {
+	m, ok := opJSON(v).(map[string]any)
+	if !ok {
+		return nil, errors.New("value is an object with any of: permission, network, allow")
+	}
+	out := map[string]string{}
+	for _, k := range []string{"permission", "network"} {
+		if raw, ok := m[k]; ok && raw != nil {
+			s, ok := raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s is a string", k)
+			}
+			out[k] = strings.TrimSpace(s)
+		}
+	}
+	if p, ok := out["permission"]; ok && p != "ask" {
+		return nil, errors.New("permission can only be tightened to ask")
+	}
+	rank := map[string]int{"open": 0, "restricted": 1, "none": 2}
+	network := now.values["network"]
+	if n, ok := out["network"]; ok {
+		r, known := rank[n]
+		if !known || r < rank[network] {
+			return nil, errors.New("network can only be tightened: open → restricted → none")
+		}
+		network = n
+	}
+	if raw, ok := m["allow"]; ok && raw != nil {
+		allow, err := opList(raw)
+		if err != nil {
+			return nil, err
+		}
+		if network != "restricted" {
+			return nil, errors.New("allowed domains apply to a restricted network only")
+		}
+		if now.values["network"] == "restricted" {
+			for _, d := range allow {
+				if !slices.Contains(opSplit(now.values["allow"]), d) {
+					return nil, fmt.Errorf("%q isn't allowed now: a tightening only takes domains away", d)
+				}
+			}
+		}
+		out["allow"] = strings.Join(allow, ", ")
+	}
+	if len(out) == 0 {
+		return nil, errors.New("value changes nothing: give any of permission, network, allow")
+	}
+	return out, nil
+}
+
+// opProjectPatch is the change to a project's fields, as the API takes it.
+func opProjectPatch(after map[string]string) ProjectPatch {
+	var p ProjectPatch
+	set := func(k string) *string {
+		if v, ok := after[k]; ok {
+			return &v
+		}
+		return nil
+	}
+	p.DefaultModel, p.DefaultAgentModel, p.FallbackModel = set("default_model"), set("default_agent_model"), set("fallback_model")
+	p.DefaultEffort, p.Advisor, p.Docker, p.Android = set("default_effort"), set("advisor"), set("docker"), set("android")
+	p.Permission, p.Network = set("permission"), set("network")
+	if v, ok := after["machines"]; ok {
+		labels := opSplit(v)
+		p.MachineLabels = &labels
+	}
+	if v, ok := after["allow"]; ok {
+		allow := opSplit(v)
+		p.Allow = &allow
+	}
+	return p
+}
+
+func opCheckProject(ctx context.Context, e *Engine, id string, after map[string]string) error {
+	return e.CheckProjectPatch(ctx, id, opProjectPatch(after))
+}
+
+func opApplyProject(ctx context.Context, e *Engine, id string, after map[string]string) error {
+	_, err := e.PatchProject(ctx, id, opProjectPatch(after))
+	return err
+}
+
+// opModelPatch is the change to a model's fields, as the API takes it.
+func opModelPatch(after map[string]string) ModelPatch {
+	var p ModelPatch
+	num := func(k string) *float64 {
+		if v, ok := after[k]; ok {
+			n, _ := strconv.ParseFloat(v, 64)
+			return &n
+		}
+		return nil
+	}
+	p.PriceIn, p.PriceOut, p.PriceCached = num("price_in"), num("price_out"), num("price_cached")
+	if v, ok := after["context"]; ok {
+		n, _ := strconv.Atoi(v)
+		p.Context = &n
+	}
+	if v, ok := after["label"]; ok {
+		p.Label = &v
+	}
+	return p
+}
+
+// opMachineWith is a machine with the change's values.
+func opMachineWith(e *Engine, id string, after map[string]string) (*store.Machine, error) {
+	m, err := e.st.Machine(id)
+	if err != nil {
+		return nil, err
+	}
+	if v, ok := after["capacity"]; ok {
+		m.Capacity, _ = strconv.Atoi(v)
+	}
+	if v, ok := after["cache_gb"]; ok {
+		n, _ := strconv.ParseInt(cmp.Or(v, "0"), 10, 64)
+		m.DockerCacheMax = n << 30
+	}
+	return m, nil
+}
+
+// opMachinesWith are the machines with all of these labels.
+func opMachinesWith(e *Engine, labels []string) []string {
+	ms, _ := e.st.Machines()
+	var out []string
+	for _, m := range ms {
+		ok := true
+		for _, l := range labels {
+			ok = ok && slices.Contains(m.Labels, l)
+		}
+		if ok {
+			out = append(out, m.Name)
+		}
+	}
+	return out
+}
+
+// ---------- how values show ----------
+
+func opShowOr(empty string) func(*Engine, string) string {
+	return func(_ *Engine, v string) string { return cmp.Or(v, empty) }
+}
+
+func opShowPrice(_ *Engine, v string) string {
+	if v == "" || v == "0" {
+		return "0 (free or unknown)"
+	}
+	return "$" + v + " / M tokens"
+}
+
+func opShowContext(_ *Engine, v string) string {
+	if v == "" || v == "0" {
+		return "what the endpoint reports"
+	}
+	n, _ := strconv.Atoi(v)
+	return groupDigits(n) + " tokens"
+}
+
+func opShowModel(empty string) func(*Engine, string) string {
+	return func(e *Engine, v string) string {
+		if v == "" {
+			return empty
+		}
+		if m, err := e.st.Model(v); err == nil && m.Caps.Label != "" {
+			return m.Caps.Label + " (" + v + ")"
+		}
+		return v
+	}
+}
+
+func opShowAdvisor(e *Engine, v string) string {
+	switch v {
+	case "":
+		return "the server's default"
+	case advisorOff:
+		return "off"
+	}
+	return opShowModel("")(e, v)
+}
+
+func (f opField) display(e *Engine, v string) string {
+	if f.show != nil {
+		return f.show(e, v)
+	}
+	return cmp.Or(v, "(none)")
+}
+
+// opModelWarning warns when a change of these model fields sends a project's data (or, for the
+// server's advisor, any project's) to a provider it didn't go to, off this computer and network.
+func opModelWarning(fields ...string) func(*Engine, opNow, map[string]string) string {
+	return func(e *Engine, now opNow, after map[string]string) string {
+		for _, f := range fields {
+			id, ok := after[f]
+			if !ok || id == "" || id == advisorOff {
+				continue
+			}
+			m, err := e.st.Model(id)
+			if err != nil {
+				continue
+			}
+			pv, err := e.st.Provider(m.ProviderID)
+			if err != nil || providerLocal(pv) {
+				continue
+			}
+			if before, err := e.st.Model(now.values[f]); err == nil && before.ProviderID == pv.ID {
+				continue
+			}
+			whose := "Chats of " + now.name
+			if now.project == "" {
+				whose = "Agents that consult the server's advisor"
+			}
+			return whose + " will send their conversations, code and files to " + providerPlace(pv) + ", which is outside this computer and your network."
+		}
+		return ""
+	}
+}
+
+// ---------- proposing ----------
+
+// opPropose is the propose tool: it checks the change, writes the card and shows it.
+func opPropose(c *opCallCtx, a opArgs) opResult {
+	kind := a.str("kind")
+	k := opKinds[kind]
+	if k == nil {
+		return opFail("no kind %q: one of %s", kind, strings.Join(opProposable(), ", "))
+	}
+	var value string // (text: a model may write an object or a list as it is, not as JSON text)
+	switch v := a["value"].(type) {
+	case string:
+		value = v
+	case nil:
+	default:
+		b, _ := json.Marshal(v)
+		value = string(b)
+	}
+	p, err := c.e.opProposal(c.ctx, c.c, kind, a.str("target"), value, a.str("note"))
+	if err != nil {
+		return opResult{err: err, title: "Propose · " + kind}
+	}
+	var refs []store.OpRef
+	if p.TargetProject != "" {
+		ref := store.OpRef{ProjectID: p.TargetProject}
+		if p.Target.Type == "chat" {
+			ref.ChatID = p.Target.ID
+		}
+		refs = []store.OpRef{ref}
+	}
+	c.e.opEmit(c.c.ID, c.c.Scope, "op_proposal", p, false, refs...)
+	c.e.opChanged(c.c.ID)
+	return opResult{view: fmt.Sprintf("Proposed %s: %q. It waits for the user's answer on its card (it expires in %d hours); nothing has changed yet. You'll be told how it ended.",
+		p.ID, p.Title, int(opProposalTTL/time.Hour)), title: "Propose · " + p.Title, refs: refs}
+}
+
+// opProposal checks a change and stores its card.
+func (e *Engine) opProposal(ctx context.Context, c *store.OpConversation, kind, target, value, note string) (*store.OpProposal, error) {
+	k := opKinds[kind]
+	note = clip(ScrubSecrets(e.ServerMask(opMaskScope(c.Scope))(stripHidden(oneLine(note, 4*opNoteMax)))), opNoteMax)
+	if note == "" {
+		return nil, errors.New("a note is required: why, in one line")
+	}
+	if k.target == "server" {
+		target = "server"
+	}
+	now, err := k.read(e, target)
+	if err != nil {
+		return nil, err
+	}
+	if c.Scope != "" && now.project != "" && now.project != c.Scope {
+		return nil, fmt.Errorf("this conversation is about %s only: for another project, the user opens a conversation there", e.projectLabel(c.Scope))
+	}
+	after, err := k.value(e, now, value)
+	if err != nil {
+		return nil, err
+	}
+	if err := k.check(ctx, e, target, after); err != nil {
+		return nil, err
+	}
+	plan := opPlan{Before: map[string]string{}, After: after}
+	var changes []store.OpChange
+	var labels []string
+	for _, f := range k.fields {
+		v, ok := after[f.name]
+		if !ok {
+			continue
+		}
+		plan.Before[f.name] = now.values[f.name]
+		if v == now.values[f.name] && k.target != "chat" {
+			delete(after, f.name)
+			continue
+		}
+		changes = append(changes, store.OpChange{Field: f.name, Label: f.label, Before: f.display(e, now.values[f.name]), After: f.display(e, v)})
+		labels = append(labels, f.label)
+	}
+	if len(changes) == 0 {
+		return nil, errors.New("it is set that way already: nothing to change")
+	}
+	for f := range plan.Before {
+		if _, ok := after[f]; !ok {
+			delete(plan.Before, f)
+		}
+	}
+	if k.target == "chat" { // (a chat's state is all that's compared: archived isn't shown)
+		plan.Before = map[string]string{"status": now.values["status"]}
+	}
+	raw, _ := json.Marshal(plan)
+	name := clip(oneLine(now.name, 400), opTitleMax)
+	title := k.verb + " " + name
+	if k.verb == "Change" || k.verb == "Tighten" {
+		title += " · " + strings.Join(labels, ", ")
+	}
+	p := &store.OpProposal{ConversationID: c.ID, Scope: c.Scope, Kind: kind, Title: title,
+		Target: store.OpTarget{Type: k.target, ID: target, Name: name}, TargetProject: now.project,
+		Changes: changes, Effects: k.effects(e, now, after), Note: note, Plan: raw, Expires: e.now().Add(opProposalTTL).UnixMilli()}
+	if k.warning != nil {
+		p.Warning = k.warning(e, now, after)
+	}
+	if p.Effects == nil {
+		p.Effects = []string{}
+	}
+	switch err := e.st.AddOpProposal(p, opMaxWaiting); {
+	case errors.Is(err, store.ErrOpTooManyWaiting):
+		return nil, fmt.Errorf("%d of your proposals already wait for the user's answer: wait for those before proposing more", opMaxWaiting)
+	case errors.Is(err, store.ErrNotFound):
+		return nil, errOpDeleted
+	case err != nil:
+		return nil, err
+	}
+	return p, nil
+}
+
+// ---------- answering ----------
+
+// OperatorProposals are the proposals (state "" every state), newest first.
+func (e *Engine) OperatorProposals(state string) ([]store.OpProposal, error) {
+	return e.st.OpProposals(state)
+}
+
+// AnswerOperatorProposal is the user's answer to a proposal: "deny" ends it; "approve" applies
+// it, unless it has expired, or what it changes is no longer as it was proposed against
+// (stale: nothing applied), or applying fails (failed, with why). ErrConflict: it was answered
+// already. It returns the proposal as it is now.
+func (e *Engine) AnswerOperatorProposal(ctx context.Context, id, answer string) (*store.OpProposal, error) {
+	if answer != "approve" && answer != "deny" {
+		return nil, errors.New("answer is approve or deny")
+	}
+	e.op.applyMu.Lock()
+	defer e.op.applyMu.Unlock()
+	p, err := e.st.OpProposal(id)
+	if err != nil {
+		return nil, err
+	}
+	if p.State != store.OpWaiting {
+		return nil, fmt.Errorf("%w: the proposal is %s already", store.ErrConflict, p.State)
+	}
+	state, errText := store.OpDenied, ""
+	if answer == "approve" {
+		state, errText = e.opApply(ctx, p)
+	}
+	return e.opResolve(p, state, answer, errText)
+}
+
+// opApply applies an approved proposal, as its state says.
+func (e *Engine) opApply(ctx context.Context, p *store.OpProposal) (state, errText string) {
+	if e.now().UnixMilli() > p.Expires {
+		return store.OpExpired, ""
+	}
+	k := opKinds[p.Kind]
+	var plan opPlan
+	if k == nil || json.Unmarshal(p.Plan, &plan) != nil {
+		return store.OpFailed, "this kind of change can't be applied by this server"
+	}
+	now, err := k.read(e, p.Target.ID)
+	if err != nil {
+		return store.OpFailed, err.Error()
+	}
+	for f, v := range plan.Before {
+		if now.values[f] != v {
+			return store.OpStale, ""
+		}
+	}
+	if err := k.check(ctx, e, p.Target.ID, plan.After); err != nil {
+		return store.OpFailed, err.Error()
+	}
+	if err := k.apply(ctx, e, p.Target.ID, plan.After); err != nil {
+		return store.OpFailed, err.Error()
+	}
+	return store.OpApplied, ""
+}
+
+// opResolve ends a proposal and tells the apps.
+func (e *Engine) opResolve(p *store.OpProposal, state, answer, errText string) (*store.OpProposal, error) {
+	p, err := e.st.ResolveOpProposal(p.ID, state, answer, errText)
+	if err != nil {
+		return nil, err
+	}
+	e.opEmit(p.ConversationID, p.Scope, "op_proposal", p, false)
+	e.opChanged(p.ConversationID)
+	return p, nil
+}
+
+// opReconcileProposals settles waiting proposals at boot: one whose change is in place already
+// (the user made it by hand, or the server stopped after applying it) is applied, and one past
+// its time expires.
+func (e *Engine) opReconcileProposals() {
+	e.op.applyMu.Lock()
+	defer e.op.applyMu.Unlock()
+	ps, err := e.st.OpProposals(store.OpWaiting)
+	if err != nil {
+		log.Printf("operator: the waiting proposals: %v", err)
+		return
+	}
+	for i := range ps {
+		p := &ps[i]
+		k := opKinds[p.Kind]
+		var plan opPlan
+		if k != nil && json.Unmarshal(p.Plan, &plan) == nil && k.target != "chat" {
+			if now, err := k.read(e, p.Target.ID); err == nil && opInPlace(now, plan.After) {
+				_, _ = e.opResolve(p, store.OpApplied, "", "")
+				continue
+			}
+		}
+		if e.now().UnixMilli() > p.Expires {
+			_, _ = e.opResolve(p, store.OpExpired, "", "")
+		}
+	}
+}
+
+func opInPlace(now opNow, after map[string]string) bool {
+	for f, v := range after {
+		if now.values[f] != v {
+			return false
+		}
+	}
+	return len(after) > 0
+}
+
+// opExpireProposals ends the proposals past their time (the runtime's sweep calls it).
+func (e *Engine) opExpireProposals() {
+	ps, err := e.st.OpWaitingBefore(e.now().UnixMilli())
+	if err != nil || len(ps) == 0 {
+		return
+	}
+	e.op.applyMu.Lock()
+	defer e.op.applyMu.Unlock()
+	for i := range ps {
+		if _, err := e.opResolve(&ps[i], store.OpExpired, "", ""); err != nil && !errors.Is(err, store.ErrConflict) {
+			log.Printf("operator: expiring %s: %v", ps[i].ID, err)
+		}
+	}
+}

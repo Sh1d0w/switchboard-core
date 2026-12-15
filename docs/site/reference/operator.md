@@ -9,12 +9,12 @@ This page is the contract between the server and the apps: routes, the stream, o
 deep links and the rendering rules. The user guide is [Operator](../concepts/operator.md); the
 access decisions are rows `operator-*` in [Access decisions](../concepts/access-decisions.md).
 
-<!-- source: internal/core/operator/, internal/api/operator.go -->
+<!-- source: internal/core/operator*.go, internal/core/prompts/operator.md, internal/store/operator.go, internal/api/operator.go -->
 
 ## Gate
 
-Operator exists from API level 3. A client shows the **Operator** entry only when
-`/whoami` has `"operator": true`. With `"operator": false` (or the field missing, an older server)
+Operator is an additive feature, gated by its key, not by an API level (as `feed` and `log`
+are): a client shows the **Operator** entry only when `/whoami` has `"operator": true`. With `"operator": false` (or the field missing, an older server)
 the entry is hidden, and no `/operator` route is called. `/whoami` also has `"log": true` when
 `GET /log` is served.
 

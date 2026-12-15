@@ -118,6 +118,7 @@ type Engine struct {
 	cfg              Config
 	st               *store.Store
 	hub              *Hub
+	op               opState // Operator: its own stream, turns and proposals (operator.go)
 	mu               sync.Mutex
 	rts              map[string]*threadRT // live thread runtimes, by thread id
 	guests           map[string]*threadRT // live consult agents' runtimes, by thread id (no container of their own: consult.go; under mu)
@@ -236,7 +237,7 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 		cfg.MaxActive = 4
 	}
 	images := &ImageBuilder{ImagesDir: cfg.ImagesDir, WorkDir: filepath.Join(cfg.DataDir, "build"), SecretDir: filepath.Join(cfg.RunDir, "b")}
-	e := &Engine{cfg: cfg, st: st, hub: NewHub(), rts: map[string]*threadRT{}, images: images, stats: map[string]ChatStats{}}
+	e := &Engine{cfg: cfg, st: st, hub: NewHub(), op: opState{hub: NewHub()}, rts: map[string]*threadRT{}, images: images, stats: map[string]ChatStats{}}
 	images.Owner = e.hostLabel // (the instance is read below)
 	// The log is cleaned from here on: what the engine logs as it starts (migrations, sweeps)
 	// can hold a project's text too.
@@ -265,6 +266,7 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	e.migrateMemoryLayouts() // (rules out of MEMORY.md, into RULES.md: memlayout.go)
 	e.recheckCanvases()      // (once: canvases taken by their marks, checked as a save is now)
 	e.sweepParts(true)       // (part files of uploads that went, and of streams a stop cut: chunkupload.go)
+	e.opBoot()               // (Operator's turns a stop cut, its proposals settled: operator.go)
 	return e, nil
 }
 

@@ -90,7 +90,6 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		if err := a.e.UpdateMachine(m); err != nil {
 			return err
 		}
-		a.e.Emit("", "", "machines", nil, true)
 		writeJSON(w, 200, m)
 		return nil
 	})
