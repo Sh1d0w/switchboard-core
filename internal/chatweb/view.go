@@ -49,6 +49,7 @@ const (
 	maxEdge     = 1280
 	jpegQuality = 70
 	castFPS     = 10 // the M record's max_fps
+	castBurst   = 2  // frames at once
 	worldName   = "switchboard-view"
 	callWait    = 3 * time.Second
 	maxTargets  = 1024
@@ -116,7 +117,8 @@ type castState struct {
 
 type castFrame struct {
 	sid  string
-	data string
+	data string // a screencast frame's base64
+	jpeg []byte // a held picture's bytes
 	cssW int
 	cssH int
 }
@@ -796,11 +798,20 @@ type castRun struct {
 	lastInfo   time.Time
 	switched   time.Time
 	shot       bool // the last poll took the picture from screenshots
+	// held: the newest picture not sent yet (over the stream's cap or its rate), sent by a
+	// later poll: a page that then stands still sends no other
+	held    *castFrame
+	fps     float64 // frames that may go now (castFPS a second, castBurst at once)
+	fpsLast time.Time
 }
 
 // capture shows the page while anyone watches (ctx ends when nobody does).
 func (v *browserView) capture(ctx context.Context, gen int) {
-	r := &castRun{v: v, ctx: ctx, bucket: sidecar.NewBucket(v.now())}
+	// (one at a time: the last capture's stop of the screencast, sent as its viewer left,
+	// must not land after this one's start)
+	v.capMu.Lock()
+	defer v.capMu.Unlock()
+	r := &castRun{v: v, ctx: ctx, bucket: sidecar.NewBucket(v.now()), fps: castBurst}
 	tick := time.NewTicker(castTick)
 	defer tick.Stop()
 	defer r.stop()
@@ -842,6 +853,9 @@ func (r *castRun) follow() {
 		return
 	}
 	if want != cur && curThere && sid != "" && now.Sub(r.switched) < castSwitch {
+		return
+	}
+	if want == cur && now.Sub(r.switched) < castSwitch { // (its session couldn't be had: not tried at every tick)
 		return
 	}
 	r.stop()
@@ -901,12 +915,11 @@ func (r *castRun) stop() {
 	r.v.mu.Lock()
 	sid := r.v.cast.sid
 	r.v.mu.Unlock()
-	if r.every != 0 && sid != "" {
-		if s := r.v.session(); s != nil {
-			s.notify(sid, "Page.stopScreencast", nil)
-		}
+	// (always: a start whose answer didn't come in time may have started it all the same)
+	if sid != "" {
+		r.v.session().notify(sid, "Page.stopScreencast", nil)
 	}
-	r.every = 0
+	r.every, r.held = 0, nil
 }
 
 // shooting: the picture comes from screenshots now (a hidden page, an open <select>).
@@ -932,7 +945,7 @@ func (r *castRun) screencastFrame(f castFrame) {
 	if err != nil {
 		return
 	}
-	r.offer(b, f.cssW, f.cssH)
+	r.offerJPEG(b, f.cssW, f.cssH)
 }
 
 // poll takes the screenshots the picture needs and steps the screencast's rate.
@@ -945,6 +958,12 @@ func (r *castRun) poll() {
 	v.mu.Unlock()
 	if sid == "" {
 		return
+	}
+	if h := r.held; h != nil {
+		r.held = nil
+		if h.sid == sid {
+			r.offerJPEG(h.jpeg, h.cssW, h.cssH)
+		}
 	}
 	shooting := r.shooting()
 	if r.shot && !shooting && r.every != 0 { // (the screencast again: its start sends the page as it is now)
@@ -1026,15 +1045,17 @@ func (r *castRun) screenshot(sid string) {
 	still := sid == v.cast.sid
 	v.mu.Unlock()
 	if still {
-		r.offer(b, cw, ch)
+		r.offerJPEG(b, cw, ch)
 	}
 }
 
-// offer sends a JPEG of the page shown: a new size first in an M record (a new picture
+// offerJPEG sends a JPEG of the page shown: a new size first in an M record (a new picture
 // number); a picture like the last one isn't sent again; the bucket holds the stream under
-// its cap.
-func (r *castRun) offer(b []byte, cssW, cssH int) {
+// its cap and the frames under castFPS a second, and a picture that must wait is held for
+// the next poll (the newest only).
+func (r *castRun) offerJPEG(b []byte, cssW, cssH int) {
 	v := r.v
+	r.held = nil
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(b))
 	if err != nil || cfg.Width < 1 || cfg.Height < 1 {
 		return
@@ -1059,12 +1080,18 @@ func (r *castRun) offer(b []byte, cssW, cssH int) {
 	if sum == r.lastSum {
 		return
 	}
-	r.lastSum, r.lastChange = sum, now
-	if r.bucket.Take(now, len(b)) {
-		v.hub.Offer(sidecar.FrameRecord(now, b))
-	} else {
-		r.lastSum = 0 // (over the cap: this picture goes when there's room)
+	r.lastChange = now
+	r.fps = min(castBurst, r.fps+now.Sub(r.fpsLast).Seconds()*castFPS)
+	r.fpsLast = now
+	if r.fps < 1 || !r.bucket.Take(now, len(b)) {
+		v.mu.Lock()
+		r.held = &castFrame{sid: v.cast.sid, jpeg: b, cssW: cssW, cssH: cssH}
+		v.mu.Unlock()
+		return
 	}
+	r.fps--
+	r.lastSum = sum
+	v.hub.Offer(sidecar.FrameRecord(now, b))
 }
 
 // end ends every viewer's stream: the browser stopped.
