@@ -85,6 +85,7 @@ func TestPolicyHasOnlyKnownPolicies(t *testing.T) {
 	// What the unit relies on: no other page than the shared folder's from file:, downloads
 	// into it without asking, the debugging port allowed (the launcher's start gate uses it)
 	for k, want := range map[string]string{
+		"URLBlocklist":              `["file://*"]`,
 		"URLAllowlist":              `["file:///sb/browser/"]`,
 		"DownloadDirectory":         `"/sb/browser/downloads"`,
 		"PromptForDownloadLocation": `false`,

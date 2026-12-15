@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/images"
@@ -264,10 +265,12 @@ var rootNeeds = []string{"opt/chrome/chrome", "etc/sb-browser-root", "sb/spec.js
 	"etc/opt/chrome_for_testing/policies/managed/switchboard.json", "etc/fonts/conf.d/61-switchboard-system-ui.conf"}
 
 // tidyRoot makes the built tree fit to be a unit's whole filesystem: files, folders and links
-// only (no device, pipe or socket), no setuid or setgid program (nothing in a unit may gain
-// privileges: NoNewPrivileges= says so too), nothing writable but by its owner, every
-// folder readable by the units' user; the marker the launcher checks, and what it needs.
+// only (no device, pipe or socket), all of them this process's user's, no setuid or setgid
+// program (nothing in a unit may gain privileges: NoNewPrivileges= says so too), nothing
+// writable but by its owner, every folder readable by the units' user; the marker the
+// launcher checks, and what it needs.
 func tidyRoot(root string) error {
+	uid, gid := os.Geteuid(), os.Getegid()
 	err := filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -275,13 +278,21 @@ func tidyRoot(root string) error {
 		t := e.Type()
 		switch {
 		case t&fs.ModeSymlink != 0:
-			return nil // (read inside the root: RootDirectory= and the chain's pivot resolve it there)
+			// (read inside the root: RootDirectory= and the chain's pivot resolve it there)
+			return os.Lchown(p, uid, gid)
 		case !t.IsDir() && !t.IsRegular():
 			return fmt.Errorf("the browser's root has %s, not a file", strings.TrimPrefix(p, root))
 		}
 		fi, err := e.Info()
 		if err != nil {
 			return err
+		}
+		// (its builder's, whoever the image says: a user of this machine who happens to have
+		// an id the image uses, apt's for one, owns nothing in it)
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && (int(st.Uid) != uid || int(st.Gid) != gid) {
+			if err := os.Lchown(p, uid, gid); err != nil {
+				return err
+			}
 		}
 		mode := fi.Mode() &^ (fs.ModeSetuid | fs.ModeSetgid | 0o022)
 		if t.IsDir() {
@@ -342,10 +353,17 @@ func (m *Manager) pruneDownloads(keep string) {
 
 // RemoveRoot removes the root (refused while a browser runs); the next start builds it again.
 func (m *Manager) RemoveRoot() error {
-	if len(m.Running()) > 0 {
-		return ErrRunning
-	}
+	// One step under the lock: a start takes its place (Preparing) under the same lock, so
+	// none begins between the look and the root's going, and none finds half a root (one
+	// whose policy file is gone and whose Chrome is still there). The root goes by one
+	// rename; what it held is removed after.
 	m.mu.Lock()
+	for _, d := range m.webs {
+		if d.state != Stopped && d.state != Failed {
+			m.mu.Unlock()
+			return ErrRunning
+		}
+	}
 	if j := m.prep; j != nil {
 		select {
 		case <-j.done:
@@ -355,8 +373,16 @@ func (m *Manager) RemoveRoot() error {
 			return errors.New("the browser is being built")
 		}
 	}
+	gone := filepath.Join(m.imagesDir(), ".gone-"+sidecar.RandomHex(6))
+	err := os.Rename(m.imageDir(), gone)
 	m.mu.Unlock()
-	return os.RemoveAll(m.imageDir())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(gone)
 }
 
 func copyFS(src fs.FS, sub, dst string) error {

@@ -176,6 +176,66 @@ func TestCrashIsSeenOnTheTick(t *testing.T) {
 	}
 }
 
+// A tick that saw a browser's unit gone acts on that run only: one stopped and started again
+// meanwhile keeps its new unit and its network.
+func TestTickLeavesANewerRunAlone(t *testing.T) {
+	m, f, _ := newTestManager(t, debian13)
+	ctx := context.Background()
+	if _, err := m.Start(ctx, "c1", "", StartOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	d := m.webs["c1"]
+	seen := d.gen
+	m.mu.Unlock()
+	if err := m.Stop(ctx, "c1", ByUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(m.chatDir("c1"), "cache")); !os.IsNotExist(err) {
+		t.Error("a stop kept the cache folder (Chrome's crash dumps)")
+	}
+	if _, err := m.Start(ctx, "c1", "", StartOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	m.ended(ctx, d, seen) // (the tick's late word about the first run)
+	if s, _ := m.Get("c1"); s.State != Running {
+		t.Fatalf("the newer run: %+v", s)
+	}
+	if ok, _ := f.Active(ctx, m.UnitName("c1")); !ok {
+		t.Fatal("the newer run's unit was stopped")
+	}
+	// (and its own end is still seen)
+	f.Crash(m.UnitName("c1"), "gone")
+	m.TickForTests()
+	if s, _ := m.Get("c1"); s.State != Failed || s.Reason != "gone" {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// The root goes only while no browser runs or starts, and then at once.
+func TestRemoveRoot(t *testing.T) {
+	m, _, _ := newTestManager(t, debian13)
+	ctx := context.Background()
+	if _, err := m.Start(ctx, "c1", "", StartOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RemoveRoot(); err != ErrRunning || !m.RootReady() {
+		t.Fatalf("with a browser running: %v, root ready %v", err, m.RootReady())
+	}
+	if err := m.Stop(ctx, "c1", ByUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RemoveRoot(); err != nil || m.RootReady() {
+		t.Fatalf("%v, root ready %v", err, m.RootReady())
+	}
+	if ents, _ := os.ReadDir(m.imagesDir()); len(ents) != 0 {
+		t.Errorf("left behind: %v", ents)
+	}
+	if err := m.RemoveRoot(); err != nil {
+		t.Errorf("no root to remove: %v", err)
+	}
+}
+
 func TestDiskCap(t *testing.T) {
 	m, _, n := newTestManager(t, debian13)
 	m.cfg.DiskCap = 64 << 10
