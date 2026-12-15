@@ -100,7 +100,9 @@ function killTree(pid: number) {
     } catch {}
 }
 function kill(p: ChildProcess) {
-  if (p.pid) killTree(p.pid);
+  // (one that has ended is left alone: its number may be another process's by now, and its
+  // helpers end with it, their channel to it closed)
+  if (p.pid && p.exitCode === null && p.signalCode === null) killTree(p.pid);
   const dir = running.get(p);
   running.delete(p);
   if (dir) fs.rmSync(dir, { recursive: true, force: true });
@@ -123,7 +125,13 @@ export async function openRender(url: string, o: RenderOptions): Promise<Page> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sb-render-"));
   const args = [...baseFlags(dir), ...offlineFlags(o.allowPort ?? 0), "--remote-debugging-pipe", `--window-size=${o.width},${o.height}`, "about:blank"];
   // (fd 3: its commands, fd 4: its answers, each a JSON text ended by a NUL)
-  const proc = spawn(RENDERER, args, { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"], env: cleanEnv(dir) });
+  let proc: ChildProcess;
+  try {
+    proc = spawn(RENDERER, args, { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"], env: cleanEnv(dir) });
+  } catch (e: any) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw new Error("Switchboard's renderer didn't start: " + (e?.message ?? e));
+  }
   running.set(proc, dir);
   let stderr = "";
   proc.stderr!.on("data", (d) => (stderr = (stderr + d).slice(-4000)));
@@ -143,6 +151,15 @@ export async function openRender(url: string, o: RenderOptions): Promise<Page> {
     }
   });
   proc.once("exit", () => onClose());
+  // (a start that fails, EACCES or EAGAIN: said below, never an uncaught 'error' in the tool's process)
+  let failed = "";
+  const noStart = new Promise<boolean>((r) =>
+    proc.once("error", (e) => {
+      failed = String(e?.message ?? e);
+      onClose();
+      r(false);
+    }),
+  );
   const cdp = new CDP({
     send: (s) => void toIt.write(s + "\0"),
     onMessage: (f) => (onMsg = f),
@@ -171,9 +188,10 @@ export async function openRender(url: string, o: RenderOptions): Promise<Page> {
     const started = await Promise.race([
       cdp.send("Browser.getVersion").then(() => true),
       new Promise<boolean>((r) => proc.once("exit", () => r(false))),
+      noStart,
       new Promise<boolean>((r) => setTimeout(() => r(false), 20_000).unref()),
     ]);
-    if (!started) throw new Error("Switchboard's renderer didn't start: " + (stderr.trim().split("\n").slice(-5).join(" | ") || "no answer in 20 s"));
+    if (!started) throw new Error("Switchboard's renderer didn't start: " + (failed || stderr.trim().split("\n").slice(-5).join(" | ") || "no answer in 20 s"));
     const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
     const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
     const page = new Page(cdp.session(sessionId), ending, { pointer: false, slowMo: 0 });
@@ -210,7 +228,7 @@ export function printToPDF(src: string, out: string, timeoutMs = 120_000): Promi
     proc.on("error", (e) => (err += String(e)));
     proc.once("close", (code, sig) => {
       clearTimeout(t);
-      kill(proc); // (its helpers, and its profile)
+      kill(proc); // (its profile; after a timeout, its helpers)
       resolve({ code: code ?? (sig ? 128 : -1), err });
     });
   });
