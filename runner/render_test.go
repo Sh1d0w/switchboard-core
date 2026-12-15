@@ -144,6 +144,7 @@ await new Promise((r) => setTimeout(r, 500));
 out.hits = hits;
 out.served = served;
 out.datagrams = datagrams;
+out.stun = addr;
 console.log(JSON.stringify(out));
 process.exit(0);
 `
@@ -174,6 +175,7 @@ process.exit(0);
 		Hits      []string
 		Served    int
 		Datagrams int
+		Stun      string
 	}
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &out); err != nil {
 		t.Fatalf("%v\n%s", err, b)
@@ -204,5 +206,10 @@ process.exit(0);
 	}
 	if out.Datagrams != 0 {
 		t.Errorf("WebRTC sent %d datagrams past the proxy", out.Datagrams)
+	}
+	if out.Stun == "127.0.0.1" {
+		// (the image's tests usually run without a network: with one, the launch without the
+		// policy sent 4 to 6 datagrams)
+		t.Log("no network interface but loopback here: WebRTC gathers nothing on it, so the datagram check proved nothing in this run")
 	}
 }
