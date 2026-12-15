@@ -380,12 +380,10 @@ func TestE2E(t *testing.T) {
 	if _, err := m.Start(ctx, a, "pe2e", StartOpts{}); err != nil {
 		t.Fatalf("the agent's start after the user's Stop: %v", err)
 	}
-	kill := []string{"kill", "-s", "KILL", "--kill-whom=all", m.UnitName(a) + ".service"}
-	if !m.system {
-		kill = append([]string{"--user"}, kill...)
-	}
-	if out, err := exec.Command("systemctl", kill...).CombinedOutput(); err != nil {
-		t.Fatalf("systemctl kill: %v: %s", err, out)
+	// (the cgroup's own kill: systemd 255's `systemctl kill --kill-whom=all` refuses a unit
+	// without auxiliary processes)
+	if err := os.WriteFile(filepath.Join(m.units.Cgroup(ctx, m.UnitName(a)), "cgroup.kill"), []byte("1"), 0); err != nil {
+		t.Fatalf("cgroup.kill: %v", err)
 	}
 	for end := time.Now().Add(60 * time.Second); time.Now().Before(end); time.Sleep(time.Second) {
 		m.tick(ctx)
