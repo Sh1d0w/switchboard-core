@@ -18,22 +18,14 @@ import (
 // has them in a lane over the arrows: no problem); a path outside the workspace, a bad name and an empty source are refused. Names
 // every object has ("constructor") are no size, theme, block or place; "image:" inside a block is no picture; a
 // run of fewer pages leaves none of the run before.
-// In the chat image (Chromium); elsewhere it skips.
+// In the chat image, with its renderer and no browser (render.ts): there a missing renderer fails
+// the test; elsewhere it skips.
 func TestGraphic(t *testing.T) {
-	if _, err := os.Stat("/.dockerenv"); err != nil && os.Getenv("SB_TEST_RECORD") == "" {
-		t.Skip("runs in a container (the chat image) or with SB_TEST_RECORD=1")
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	if _, err := exec.LookPath("chromium"); err != nil {
-		t.Skip("chromium is not installed (it is in the chat image)")
-	}
+	needImage(t, "SB_TEST_RECORD", "node", renderer)
 	work := t.TempDir()
-	cmd := exec.Command(node, "--input-type=module", "-e", graphicScript)
+	cmd := exec.Command("node", "--input-type=module", "-e", graphicScript)
 	cmd.Dir = "."
-	cmd.Env = append(os.Environ(), "SB_WORK_DIR="+work, "HOME="+work)
+	cmd.Env = append(noBrowserEnv(t), "SB_WORK_DIR="+work, "HOME="+work)
 	b, err := cmd.CombinedOutput()
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	type res struct {
@@ -42,8 +34,8 @@ func TestGraphic(t *testing.T) {
 		Image   string
 	}
 	var out map[string]res
-	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &out); err != nil {
-		t.Fatalf("node: %v\n%s", err, b)
+	if jerr := json.Unmarshal([]byte(lines[len(lines)-1]), &out); jerr != nil {
+		t.Fatalf("node: %v (%v)\n%s", err, jerr, b)
 	}
 	good := out["good"]
 	if good.IsError || !strings.Contains(good.Text, "Drew 2 pages") || strings.Count(good.Text, "no problems found") != 2 {

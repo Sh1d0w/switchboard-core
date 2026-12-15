@@ -19,20 +19,10 @@ import (
 // composition fitted to a track and its stills; a composition that flashes white on every beat,
 // rendered with its sound, whose flashes land on the beats heard in the MP4 itself (the analysis,
 // the renderer and the mux agree); clear errors for a broken composition. In the chat image
-// (Chromium, ffmpeg); elsewhere it skips.
+// (its renderer, ffmpeg; no browser: render.ts), where a missing one fails; elsewhere it skips.
 func TestMotion(t *testing.T) {
-	if _, err := os.Stat("/.dockerenv"); err != nil && os.Getenv("SB_TEST_RECORD") == "" {
-		t.Skip("runs in a container (the chat image) or with SB_TEST_RECORD=1")
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	for _, tool := range []string{"ffmpeg", "ffprobe", "chromium"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s is not installed (it is in the chat image)", tool)
-		}
-	}
+	needImage(t, "SB_TEST_RECORD", "node", "ffmpeg", "ffprobe", renderer)
+	node := "node"
 	work := t.TempDir()
 	// click tracks: a kick on every beat from 0.5 s, the bar's first beat louder, a hat between
 	click := func(name string, bpm float64, secs int) string {
@@ -269,7 +259,7 @@ console.log(JSON.stringify(out));
 `
 	cmd := exec.Command(node, "--input-type=module", "-e", script)
 	cmd.Dir = "."
-	cmd.Env = append(os.Environ(), "SB_WORK_DIR="+work, "HOME="+work, "SB_MOTION_PAGE_WAIT=3000")
+	cmd.Env = append(noBrowserEnv(t), "SB_WORK_DIR="+work, "HOME="+work, "SB_MOTION_PAGE_WAIT=3000")
 	b, err := cmd.CombinedOutput()
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	var out struct {
@@ -496,7 +486,7 @@ const t0 = Date.now();
 const r = await motion({ action: "stills", name: "stall", times: [0.9, 1.9] });
 console.log(JSON.stringify({ text: r.text, isError: r.isError, ms: Date.now() - t0 }));`)
 		st.Dir = "."
-		st.Env = append(os.Environ(), "SB_WORK_DIR="+work, "HOME="+work, "SB_MOTION_PAGE_WAIT=20000")
+		st.Env = append(noBrowserEnv(t), "SB_WORK_DIR="+work, "HOME="+work, "SB_MOTION_PAGE_WAIT=20000")
 		b, _ := st.CombinedOutput()
 		ls := strings.Split(strings.TrimSpace(string(b)), "\n")
 		var r struct {

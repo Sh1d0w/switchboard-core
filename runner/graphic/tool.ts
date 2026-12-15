@@ -1,6 +1,6 @@
 // switchboard_graphic: still graphics (store screenshots, feature graphics, social cards,
 // infographics, diagrams) drawn from a short source the agent writes (engine.js has its format),
-// in the container's Chromium. The design is Switchboard's: layouts, themes, device frames, notes
+// in the image's renderer, offline (render.ts). The design is Switchboard's: layouts, themes, device frames, notes
 // and the plan blocks (blocks.js); the agent writes the words and picks the pieces. Each page
 // becomes a PNG; the agent gets a sheet of them and what doesn't fit, then attaches the PNGs.
 
@@ -130,10 +130,10 @@ type Report = { w: number; h: number; layout?: string; problems: string[] };
 
 /** Draws page n (from 1) of the page at file into out; its report. */
 async function drawPage(file: string, n: number, size: [number, number], out: string): Promise<Report> {
-  const { open } = await import("../browser.ts");
+  const { openRender } = await import("../render.ts");
   // (a window taller than the graphic, captured to its size: a headless window can be shorter
   // than asked, and a capture past it repeats the page)
-  const page = await open(pathToFileURL(file).href + "#p=" + n, { width: size[0], height: size[1] + SPARE, headless: true });
+  const page = await openRender(pathToFileURL(file).href + "#p=" + n, { width: size[0], height: size[1] + SPARE });
   try {
     const report: Report = await timed(
       page,
@@ -167,8 +167,8 @@ ${rows.map((r) => `<div style="display:flex;gap:16px;padding:16px 16px 0">${r.ma
 </body></html>`;
   const f = path.join(tmp, "sheet.html");
   fs.writeFileSync(f, html);
-  const { open } = await import("../browser.ts");
-  const page = await open(pathToFileURL(f).href, { width: pw, height: ph + SPARE, headless: true });
+  const { openRender } = await import("../render.ts");
+  const page = await openRender(pathToFileURL(f).href, { width: pw, height: ph + SPARE });
   try {
     await timed(page, page.eval(`Promise.all([...document.images].map((i) => i.decode().catch(() => {})))`), "the sheet");
     await timed(page, page.screenshot(out, { clip: { x: 0, y: 0, width: pw, height: ph } }), "the sheet");
@@ -204,8 +204,8 @@ async function render(a: Args): Promise<Result> {
     const file = path.join(tmp, "page.html");
     fs.writeFileSync(file, pageHTML(src, assets));
     // how many pages, and each one's size (engine.js knows: it draws them)
-    const { open } = await import("../browser.ts");
-    const probe = await open(pathToFileURL(file).href + "#p=1", { width: 800, height: 600, headless: true });
+    const { openRender } = await import("../render.ts");
+    const probe = await openRender(pathToFileURL(file).href + "#p=1", { width: 800, height: 600 });
     let sizes: [number, number][] = [];
     try {
       sizes = await timed(probe, probe.eval(`new Promise((r) => { const t = () => window.SB_SIZES ? r(window.SB_SIZES) : setTimeout(t, 30); t(); })`), "reading the source");
