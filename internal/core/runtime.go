@@ -308,9 +308,14 @@ func (e *Engine) runtimeOn(threadID, machine string) (*threadRT, error) {
 			}
 		}
 	}
-	if t, err := e.st.Thread(threadID); err == nil && e.webs != nil && e.browserFor(t) { // agents' browser (browser.go)
-		if err := e.webs.Attach(threadID, t.ProjectID, dir, chatweb.Owner(owner)); err != nil {
-			log.Printf("chat %s: cdp.sock: %v", threadID, err)
+	// agents' browser (browser.go). By the project's switch as it is now, as the two above: a
+	// chat whose browser was switched off and on again gets its socket back with this start
+	// (browserChats still says "off" until chatSpec, which runs after this)
+	if t, err := e.st.Thread(threadID); err == nil && e.webs != nil && !leanChat(t) && !isConsult(t) {
+		if p, err := e.st.Project(t.ProjectID); err == nil && browserOn(p) {
+			if err := e.webs.Attach(threadID, p.ID, dir, chatweb.Owner(owner)); err != nil {
+				log.Printf("chat %s: cdp.sock: %v", threadID, err)
+			}
 		}
 	}
 	e.rts[threadID] = rt

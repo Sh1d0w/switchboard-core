@@ -213,6 +213,23 @@ func TestBrowserProjectSwitch(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.sockDir(th.ID), "cdp.sock")); !os.IsNotExist(err) {
 		t.Fatalf("socket left: %v", err)
 	}
+	// on again: the chat gets its socket back when its container next starts (its runtime is
+	// made before the start's spec says the chat has a browser again)
+	on := "on"
+	if _, err := e.PatchProject(context.Background(), th.ProjectID, ProjectPatch{Browser: &on}); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	delete(e.rts, th.ID)
+	e.mu.Unlock()
+	if _, err := e.runtime(th.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, sockErr := os.Stat(filepath.Join(e.sockDir(th.ID), "cdp.sock"))
+	e.StopContainer(th.ID) // (its sockets' servers, before anything fails)
+	if sockErr != nil {
+		t.Fatalf("no socket after the switch went on again: %v", sockErr)
+	}
 
 	// the server's default: a project that follows it goes off, one that set "on" doesn't
 	follows := &store.Project{Name: "follows"}
