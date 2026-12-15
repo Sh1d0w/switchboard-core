@@ -14,8 +14,10 @@ import (
 // --breakpad-dump-location; --force-webrtc-ip-handling-policy is the WebRtcIPHandling policy).
 // width × height is the page's viewport: headless Chrome's window is that plus the 200 px it
 // keeps for its own frame (spike S2: --window-size=1280,800 gave a 1280 × 600 viewport).
-func chromeArgs(width, height int) []string {
-	return []string{
+// webgl adds software WebGL (D15, the project's switch: without the flag getContext("webgl")
+// is null, spike S2; the EnableUnsafeSwiftShader policy would be machine-wide, so not that).
+func chromeArgs(width, height int, webgl bool) []string {
+	args := []string{
 		"--headless=new",
 		"--user-data-dir=" + viewProfile, "--disk-cache-dir=" + viewCache, "--disk-cache-size=268435456",
 		// (on the unit's own loopback: only the launcher reaches it, and it relays cdp.sock)
@@ -39,8 +41,11 @@ func chromeArgs(width, height int) []string {
 		fmt.Sprintf("--window-size=%d,%d", width, height+headlessFrame), "--force-device-scale-factor=1",
 		"--lang=en-US", "--force-color-profile=srgb",
 		"--disable-gpu",
-		"about:blank",
 	}
+	if webgl {
+		args = append(args, "--enable-unsafe-swiftshader")
+	}
+	return append(args, "about:blank")
 }
 
 // headlessFrame is what headless Chrome takes off its window's height for its frame.

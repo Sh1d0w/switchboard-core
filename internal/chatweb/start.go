@@ -20,6 +20,10 @@ type StartOpts struct {
 	Fresh         bool // start from an empty profile: sign-ins, site data and downloads go
 	Width, Height int  // the viewport (0: DefaultWidth × DefaultHeight)
 	Limit         int  // browsers at once on this machine (0: no limit)
+	// MemCap and DiskCap are this start's caps (0: the defaults, 2 GiB each); WebGL turns
+	// software WebGL on (D15: --enable-unsafe-swiftshader, the project's switch)
+	MemCap, DiskCap int64
+	WebGL           bool
 }
 
 // The default viewport: a laptop's page.
@@ -62,9 +66,12 @@ func (m *Manager) startFor(ctx context.Context, thread, project string, o StartO
 	if c := m.Capability(); !c.Runs {
 		return Status{}, errors.New("agents' browser can't run on " + m.machine() + ": " + c.Reason)
 	}
+	if o.MemCap < 0 || o.DiskCap < 0 {
+		return Status{}, errors.New("a cap below zero")
+	}
 	if !o.Fresh {
-		if n := m.diskOwn(thread); n > m.cfg.DiskCap {
-			return Status{}, errors.New(m.diskFull(n))
+		if n, c := m.diskOwn(thread), cmp.Or(o.DiskCap, m.cfg.DiskCap); n > c {
+			return Status{}, errors.New(diskFull(n, c))
 		}
 	}
 	for {
@@ -201,6 +208,8 @@ func (m *Manager) start(ctx context.Context, d *browser, o StartOpts) error {
 	}
 	m.mu.Lock()
 	d.width, d.height, d.started, d.used, d.version = o.Width, o.Height, time.Now(), time.Now(), ""
+	d.memCap, d.diskCap, d.webgl = cmp.Or(o.MemCap, unitMem), cmp.Or(o.DiskCap, m.cfg.DiskCap), o.WebGL
+	memCap := d.memCap
 	m.mu.Unlock()
 	if err := m.save(d); err != nil {
 		return err
@@ -208,10 +217,11 @@ func (m *Manager) start(ctx context.Context, d *browser, o StartOpts) error {
 	if err := m.serveNet(d); err != nil {
 		return fmt.Errorf("the browser's network: %w", err)
 	}
-	spec := LaunchSpec{Mode: m.plan.mode.String(), OwnPIDs: m.plan.ownPIDs, PIDsUnit: m.plan.pidsUnit,
-		Chrome: Pins().Chrome.Version, Width: o.Width, Height: o.Height,
+	p, _, _ := m.planNow()
+	spec := LaunchSpec{Mode: p.mode.String(), OwnPIDs: p.ownPIDs, PIDsUnit: p.pidsUnit,
+		Chrome: Pins().Chrome.Version, Width: o.Width, Height: o.Height, WebGL: o.WebGL,
 		IdleS: int(m.cfg.IdleAfter.Seconds()), AgentS: int(agentGone.Seconds()), StartS: 60}
-	us, err := m.unitFor(d.thread, spec)
+	us, err := m.unitFor(d.thread, spec, memCap)
 	if err != nil {
 		m.stopNet(d)
 		return err
@@ -257,13 +267,75 @@ func (m *Manager) chatFolders(t string, fresh bool) error {
 	}
 	_ = os.Chmod(dir, 0o711)
 	if fresh {
-		for _, sub := range []string{"profile", "share"} {
-			// (RemoveAll follows no link: the folders are the unit's to write)
-			if err := os.RemoveAll(filepath.Join(dir, sub)); err != nil {
-				return err
-			}
+		// (RemoveAll follows no link: the folders are the unit's to write)
+		if err := os.RemoveAll(filepath.Join(dir, "profile")); err != nil {
+			return err
+		}
+		if err := emptyShare(dir); err != nil {
+			return err
 		}
 	}
+	if err := m.ownFolders(dir, "profile", "cache", "share", "share/downloads", "share/uploads", "run"); err != nil {
+		return err
+	}
+	net := filepath.Join(dir, "net")
+	if err := os.MkdirAll(net, 0o755); err != nil {
+		return err
+	}
+	return os.Chmod(net, 0o755)
+}
+
+// emptyShare empties a chat's shared folder but keeps the folder itself: the chat's
+// container has it bound at /sb/browser, and a folder made again would not be the one it
+// sees.
+func emptyShare(dir string) error {
+	ents, err := os.ReadDir(filepath.Join(dir, "share"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		if err := os.RemoveAll(filepath.Join(dir, "share", e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ShareDir makes a chat's shared folder ready (its downloads/ and uploads/) and gives its
+// path: the chat's container binds it read-write at /sb/browser, as the unit does (plan
+// §3.5). It is the units' user's, which must be the user the chat's container runs as
+// (owner): a chat of another user (a project's older one) gets none.
+func (m *Manager) ShareDir(thread string, owner Owner) (string, error) {
+	if !validThread(thread) {
+		return "", errors.New("bad chat id")
+	}
+	uid := os.Getuid()
+	if m.system {
+		var err error
+		if uid, _, err = sidecar.LookupUser(m.cfg.User); err != nil {
+			return "", err
+		}
+	}
+	if owner.UID != uid {
+		return "", fmt.Errorf("the chat runs as user %d and its browser as %d: no shared folder", owner.UID, uid)
+	}
+	dir := m.chatDir(thread)
+	if err := os.MkdirAll(dir, 0o711); err != nil {
+		return "", err
+	}
+	_ = os.Chmod(dir, 0o711)
+	if err := m.ownFolders(dir, "share", "share/downloads", "share/uploads"); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "share"), nil
+}
+
+// ownFolders makes each of subs under dir a folder of the units' user (0700), never through a
+// link the unit left there.
+func (m *Manager) ownFolders(dir string, subs ...string) error {
 	uid, gid := -1, -1
 	if m.system {
 		var err error
@@ -271,7 +343,7 @@ func (m *Manager) chatFolders(t string, fresh bool) error {
 			return err
 		}
 	}
-	for _, sub := range []string{"profile", "cache", "share", "share/downloads", "share/uploads", "run"} {
+	for _, sub := range subs {
 		p := filepath.Join(dir, sub)
 		if err := os.Mkdir(p, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
@@ -289,19 +361,15 @@ func (m *Manager) chatFolders(t string, fresh bool) error {
 			}
 		}
 	}
-	net := filepath.Join(dir, "net")
-	if err := os.MkdirAll(net, 0o755); err != nil {
-		return err
-	}
-	return os.Chmod(net, 0o755)
+	return nil
 }
 
 // unitFor writes a browser's launch spec and gives its unit.
-func (m *Manager) unitFor(t string, spec LaunchSpec) (UnitSpec, error) {
+func (m *Manager) unitFor(t string, spec LaunchSpec, memCap int64) (UnitSpec, error) {
 	unit, chat := m.UnitName(t), m.chatDir(t)
-	us := UnitSpec{MemoryMax: unitMem, CPUQuotaPct: unitCPUPct, User: m.cfg.User, Group: m.cfg.Group, AppArmor: AppArmorName}
+	us := UnitSpec{MemoryMax: cmp.Or(memCap, unitMem), CPUQuotaPct: unitCPUPct, User: m.cfg.User, Group: m.cfg.Group, AppArmor: AppArmorName}
 	specPath := m.specPath(unit)
-	if m.plan.mode == modeChain {
+	if p, _, _ := m.planNow(); p.mode == modeChain {
 		// (the launcher reads it on the host, as this process's user, before it moves into
 		// the root it builds)
 		spec.Root, spec.Chat, spec.UID = m.rootDir(), chat, chainUID

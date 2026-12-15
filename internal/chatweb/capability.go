@@ -18,8 +18,9 @@ type Capability struct {
 
 // Capability says whether browsers run here.
 func (m *Manager) Capability() Capability {
-	if m.planErr != "" {
-		return Capability{Reason: m.planErr, Fix: m.planFix}
+	p, why, fix := m.planNow()
+	if why != "" {
+		return Capability{Reason: why, Fix: fix}
 	}
 	if _, ok := Pins().ForArch(runtime.GOARCH); !ok {
 		return Capability{Reason: "no Chrome is pinned for its CPU (" + runtime.GOARCH + ")"}
@@ -27,7 +28,7 @@ func (m *Manager) Capability() Capability {
 	if !m.RootReady() && m.cfg.Build == nil {
 		return Capability{Reason: "Docker isn't there to build the browser"}
 	}
-	return Capability{Runs: true, Mode: m.plan.mode.String()}
+	return Capability{Runs: true, Mode: p.mode.String()}
 }
 
 // readFacts reads how this machine is.

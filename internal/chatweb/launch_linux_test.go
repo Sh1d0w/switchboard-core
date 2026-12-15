@@ -25,7 +25,7 @@ var spikeFlags = strings.Fields(`--headless=new --user-data-dir=/sb/profile --di
 --lang=en-US --force-color-profile=srgb --disable-gpu about:blank`)
 
 func TestChromeArgsAreTheSpikes(t *testing.T) {
-	if got := chromeArgs(1280, 600); !slices.Equal(got, spikeFlags) {
+	if got := chromeArgs(1280, 600, false); !slices.Equal(got, spikeFlags) {
 		t.Errorf("flags differ from the measured launch line:\n got %v\nwant %v", got, spikeFlags)
 	}
 }
@@ -160,5 +160,15 @@ func TestCopyTouch(t *testing.T) {
 	copyTouch(&out, strings.NewReader("hello"), func() { n++ })
 	if out.String() != "hello" || n != 1 {
 		t.Errorf("%q %d", out.String(), n)
+	}
+}
+
+func TestChromeArgsWebGL(t *testing.T) {
+	got := chromeArgs(1280, 600, true)
+	if got[len(got)-1] != "about:blank" || got[len(got)-2] != "--enable-unsafe-swiftshader" {
+		t.Errorf("WebGL on: want --enable-unsafe-swiftshader before the page, got %v", got[len(got)-3:])
+	}
+	if slices.Contains(chromeArgs(1280, 600, false), "--enable-unsafe-swiftshader") {
+		t.Error("WebGL off: the flag is there")
 	}
 }

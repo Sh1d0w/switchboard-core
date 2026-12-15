@@ -131,8 +131,12 @@ func TestStartStopFree(t *testing.T) {
 	if err := m.Free("c1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(m.chatDir("c1")); !os.IsNotExist(err) {
-		t.Errorf("its folder stayed: %v", err)
+	// (its shared folder stays, emptied: the chat's container has it bound at /sb/browser)
+	if ents, err := os.ReadDir(m.chatDir("c1")); err != nil || len(ents) != 1 || ents[0].Name() != "share" {
+		t.Errorf("its folder after Free: %v %v", ents, err)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(m.chatDir("c1"), "share")); len(ents) != 0 {
+		t.Errorf("its shared folder wasn't emptied: %v", ents)
 	}
 	if _, err := os.Stat(m.specPath(m.UnitName("c1"))); !os.IsNotExist(err) {
 		t.Error("its spec stayed")
