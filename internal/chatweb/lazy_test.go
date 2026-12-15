@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -104,6 +105,35 @@ func TestLazyStart(t *testing.T) {
 	}
 	if len(f.Started()) != 1 || !m.Held("c1") {
 		t.Fatal("started past the user's Stop")
+	}
+	// a Stop of the user's on a browser already stopped holds too
+	if err := m.Stop(ctx, "c2", ByUser); err != nil || m.Held("c2") {
+		t.Errorf("a chat without a browser: %v", err)
+	}
+	if err := m.Attach("c3", "p1", t.TempDir(), Owner{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Stop(ctx, "c3", ByUser); err != nil || !m.Held("c3") {
+		t.Errorf("a stopped browser's Stop didn't hold: %v", err)
+	}
+	if _, err := os.Stat(m.statePath("c3")); err == nil {
+		t.Error("a chat that never had a browser got a state")
+	}
+	// one that starts (its boot is cancelled, by this Stop): held, and saved
+	if err := m.Attach("c4", "p1", t.TempDir(), Owner{}); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	d := m.webs["c4"]
+	boot := make(chan struct{})
+	d.state, d.boot = Starting, boot
+	d.cancelBoot = func() { d.state, d.boot = Stopped, nil; close(boot) } // (called under m.mu)
+	m.mu.Unlock()
+	if err := m.Stop(ctx, "c4", ByUser); err != nil || !m.Held("c4") {
+		t.Errorf("a Stop during the start didn't hold: %v", err)
+	}
+	if _, err := os.Stat(m.statePath("c4")); err != nil {
+		t.Errorf("the hold wasn't saved: %v", err)
 	}
 	// and after this machine's agent restarts
 	m2, err := New(m.cfg)

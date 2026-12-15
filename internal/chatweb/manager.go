@@ -797,6 +797,16 @@ func (m *Manager) stopFailed(ctx context.Context, thread, by, why string) error 
 func (m *Manager) stop(ctx context.Context, thread, by, why, end string) error {
 	m.mu.Lock()
 	d := m.webs[thread]
+	// The user's Stop holds whatever it finds: a browser that runs, one that starts (an
+	// hour's preparation included), one already stopped. No request starts it again until
+	// the agent does (lazy.go); the hold outlives a restart of this machine's agent.
+	if d != nil && by == ByUser && !d.held {
+		d.held = true
+		// (saved where the browser has a state: a chat that never had one gets none from it)
+		if _, err := os.Stat(m.statePath(thread)); err == nil || d.boot != nil {
+			defer func() { _ = m.save(d) }()
+		}
+	}
 	if d == nil || (d.state == Stopped || d.state == Failed) && d.boot == nil {
 		m.mu.Unlock()
 		return nil
@@ -844,12 +854,7 @@ func (m *Manager) stop(ctx context.Context, thread, by, why, end string) error {
 	m.dropCache(thread)
 	m.mu.Lock()
 	d.state, d.by, d.ended, d.cgroup, d.progress, d.reason = end, by, time.Now(), "", nil, reason
-	d.held = d.held || by == ByUser
-	held := d.held
 	m.mu.Unlock()
-	if held {
-		_ = m.save(d) // (the hold outlives a restart of this machine's agent)
-	}
 	m.changed(d)
 	if m.cfg.Note != nil {
 		switch {
