@@ -1,0 +1,140 @@
+package core
+
+import (
+	"database/sql"
+	"encoding/json"
+	"net/http/httptest"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/store"
+)
+
+// Machine token rotation (protocol 6): a token's 90 days, hello says rotate_required before
+// they're up, a route answers the rotation header in the 30-day grace while hello and the
+// rotation itself still work, and past the grace only the Owner's rotate or re-enrol does.
+func TestMachineTokenRotation(t *testing.T) {
+	dir := t.TempDir()
+	e, _ := plane(t, dir)
+	m, tok, err := e.CreateMachine("box", nil, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	age := func(d time.Duration) {
+		t.Helper()
+		db, err := sql.Open("sqlite", dir+"/switchboard.db")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.Exec(`UPDATE machines SET token_issued=? WHERE id=?`, time.Now().Add(-d).UnixMilli(), m.ID)
+		db.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := func(method, path, token, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		e.MachineAPI().ServeHTTP(rec, req)
+		return rec
+	}
+	helloBody := func() string {
+		b, _ := json.Marshal(map[string]any{"info": map[string]any{"version": Version, "build": Build, "arch": runtime.GOARCH}, "boot": "b1"})
+		return string(b)
+	}
+	hello := func(token string) *httptest.ResponseRecorder {
+		return call("POST", "/machine/v1/hello", token, helloBody())
+	}
+	rotate := func(token string) (string, int) {
+		t.Helper()
+		rec := call("POST", "/machine/v1/token/rotate", token, "{}")
+		var out struct {
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.Token, rec.Code
+	}
+
+	// a fresh machine: hello works and says nothing about rotating (its 90 days start here)
+	rec := hello(tok)
+	if rec.Code != 200 {
+		t.Fatalf("hello: %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		RotateRequired bool `json:"rotate_required"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out.RotateRequired {
+		t.Fatal("a fresh machine's hello says rotate_required")
+	}
+
+	// nearing expiry (within the week before): hello says rotate, and the rotation gives a
+	// new token — idempotently within its window, and the old one still works meanwhile
+	age(84 * 24 * time.Hour)
+	rec = hello(tok)
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if rec.Code != 200 || !out.RotateRequired {
+		t.Fatalf("hello near expiry: %d %s", rec.Code, rec.Body)
+	}
+	t1, c := rotate(tok)
+	if c != 200 || !strings.HasPrefix(t1, "sbm_") || t1 == tok {
+		t.Fatalf("rotate: %d %q", c, t1)
+	}
+	if t2, c := rotate(t1); c != 200 || t2 != t1 {
+		t.Fatalf("a retry within the window got a different token: %d %q", c, t2)
+	}
+	if rec := hello(tok); rec.Code != 200 {
+		t.Fatalf("the replaced token stopped working inside its window: %d", rec.Code)
+	}
+	if rec := hello(t1); rec.Code != 200 {
+		t.Fatalf("the new token: %d", rec.Code)
+	}
+
+	// in the grace (90–120 days): hello and the rotation still work, every other route
+	// answers the rotation header
+	age(91 * 24 * time.Hour)
+	rec = hello(t1)
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if rec.Code != 200 || !out.RotateRequired {
+		t.Fatalf("hello in the grace: %d %s", rec.Code, rec.Body)
+	}
+	rec = call("POST", "/machine/v1/resources", t1, "{}")
+	if rec.Code != 403 || rec.Header().Get(MachineRotateHeader) != "1" {
+		t.Fatalf("a route in the grace: %d (header %q)", rec.Code, rec.Header().Get(MachineRotateHeader))
+	}
+	graceTok, c := rotate(t1)
+	if c != 200 || graceTok == "" {
+		t.Fatalf("the rotation in the grace: %d", c)
+	}
+	if rec := hello(graceTok); rec.Code != 200 {
+		t.Fatalf("the token rotated out of the grace: %d", rec.Code)
+	}
+
+	// past the grace (120 days): nothing works, not even the rotation — the Owner's rotate
+	// (or re-enrol) is the way back. An Owner's rotation ends the old token at once: the
+	// machine has to pick the new one up.
+	age(121 * 24 * time.Hour)
+	owned, rerr := e.RotateMachineToken(m.ID, false)
+	if rerr != nil || !strings.HasPrefix(owned, "sbm_") {
+		t.Fatalf("the Owner's rotate: %v", rerr)
+	}
+	rec = hello(graceTok)
+	if rec.Code != 401 {
+		t.Fatalf("a token past the grace, after the Owner's rotate: %d %s", rec.Code, rec.Body)
+	}
+	if _, c := rotate(graceTok); c != 401 {
+		t.Fatalf("the rotation past the grace: %d", c)
+	}
+	if rec := hello(owned); rec.Code != 200 {
+		t.Fatalf("the Owner's token: %d", rec.Code)
+	}
+
+	// "this machine" enrols without a token: it gets none
+	if _, err := e.RotateMachineToken(store.LocalMachine, false); err == nil {
+		t.Fatal("this machine was given a token")
+	}
+}

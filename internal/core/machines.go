@@ -619,6 +619,49 @@ func (e *Engine) Machines() ([]MachineView, error) {
 	return out, nil
 }
 
+// MachineTokenLife is how long a machine token lasts before it must rotate, and the
+// rotate-only grace after that: expired tokens keep working for rotation alone (the machine
+// rotates at its next hello), and after the grace only the Owner's rotate or re-enrol works.
+const (
+	MachineTokenLife  = 90 * 24 * time.Hour
+	MachineTokenGrace = 30 * 24 * time.Hour
+	// machineRotateHeadsUp: hello says rotate_required this long before expiry, so a machine
+	// rotates on its own before its token dies rather than after.
+	machineRotateHeadsUp = 7 * 24 * time.Hour
+)
+
+// RotateMachineToken gives a machine a new token, shown once. keepOld: the machine's own
+// rotation — the token it replaces works for the rotation window (a rotation in flight isn't
+// cut off, and a retry gets the same token). An Owner's rotation ends the old token at once:
+// the machine has to pick the new one up.
+func (e *Engine) RotateMachineToken(id string, keepOld bool) (string, error) {
+	if keepOld {
+		// a rotation's retries get the same token (the answer may have been lost)
+		if tok, ok, err := e.st.PendingMachineToken(id); err == nil && ok {
+			return tok, nil
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return "", err
+		}
+	}
+	tok, err := e.st.IssueMachineToken(id, keepOld)
+	if err != nil {
+		return "", err
+	}
+	e.st.LogAuthAudit("", "machine", "rotate", id, "")
+	e.machinesChanged()
+	return tok, nil
+}
+
+// machineTokenAge is how old a machine's token is (0 before token rotation began: its 90
+// days start at its first hello under the scheme).
+func (e *Engine) machineTokenAge(id string) time.Duration {
+	issued, err := e.st.MachineTokenIssued(id)
+	if err != nil || issued == 0 {
+		return 0
+	}
+	return time.Since(time.UnixMilli(issued))
+}
+
 // machineOnline: the machine can take work (placement, consults, usage, storage, its tidying):
 // it polled lately and its agent hasn't said it's stopping.
 func (e *Engine) machineOnline(id string) bool {

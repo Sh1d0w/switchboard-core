@@ -265,6 +265,15 @@ var migrations = []struct{ add, then string }{
 	// wake long-finished chats with messages that aren't true.
 	{`ALTER TABLE inbox ADD COLUMN outcome TEXT NOT NULL DEFAULT ''`,
 		`UPDATE inbox SET outcome='pre-upgrade' WHERE kind='approval' AND answered!=0 AND json_valid(body) AND json_extract(body,'$.action')='bootstrap_save'`},
+	// machine token rotation (protocol 6): when a machine's token was issued (90 days from
+	// then it must rotate; 0 until its first hello under the new scheme), the token it
+	// replaced and until when it still works (the 10-minute rotation window), and the newest
+	// token, sealed, for a rotation's retries to get the same one
+	{`ALTER TABLE machines ADD COLUMN token_issued INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN token_prev TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN token_prev_until INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN token_pending TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN token_pending_at INTEGER NOT NULL DEFAULT 0`, ""},
 }
 
 type Store struct {

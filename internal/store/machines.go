@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
+	"time"
 )
 
 // Machines run chat containers for the control plane. "local" (this machine) is built in;
@@ -113,7 +115,9 @@ func (s *Store) CreateMachine(name string, labels []string, capacity int) (*Mach
 }
 
 func (s *Store) MachineByToken(token string) (*Machine, error) {
-	m, err := scanMachine(s.db.QueryRow(`SELECT `+machineCols+` FROM machines WHERE token_hash=?`, tokenHash(token)))
+	// the current token, or the one it replaced within its rotation window
+	h := tokenHash(token)
+	m, err := scanMachine(s.db.QueryRow(`SELECT `+machineCols+` FROM machines WHERE token_hash=? OR (token_prev=? AND token_prev_until>?)`, h, h, now()))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -227,4 +231,86 @@ func (s *Store) CreateLocalMachine(capacity int) error {
 func tokenHash(token string) string {
 	h := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(h[:])
+}
+
+// MachineRotateWindow is how long a machine token rotation is idempotent, and how long the
+// token it replaces keeps working: a rotation whose answer was lost gets the same token on
+// retry, and a rotation in flight isn't cut off mid-way.
+const MachineRotateWindow = 10 * time.Minute
+
+// IssueMachineToken gives a machine a new token, shown once: its token's 90 days start now,
+// and the new one is kept sealed for the rotation window (a retry of the rotation gets the
+// same token). keepOld: the agent's own rotation — the token it replaces keeps working for
+// the window, so a rotation in flight isn't cut off. An Owner's rotation ends it at once
+// (the Owner is replacing it: the machine has to pick the new one up).
+func (s *Store) IssueMachineToken(id string, keepOld bool) (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	token := "sbm_" + hex.EncodeToString(b)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var old string
+	if err := s.db.QueryRow(`SELECT token_hash FROM machines WHERE id=?`, id).Scan(&old); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+	if old == "" {
+		return "", errors.New("this machine has no token") // "this machine" enrols without one
+	}
+	if strings.HasPrefix(old, "unusable:") {
+		return "", errors.New("this machine doesn't use a token")
+	}
+	t := now()
+	prev, prevUntil := "", int64(0)
+	if keepOld {
+		prev, prevUntil = old, t+MachineRotateWindow.Milliseconds()
+	}
+	_, err := s.db.Exec(`UPDATE machines SET token_hash=?, token_prev=?, token_prev_until=?, token_pending=?, token_pending_at=?, token_issued=? WHERE id=?`,
+		tokenHash(token), prev, prevUntil, s.seal("machines.token_pending", token), t, t, id)
+	return token, err
+}
+
+// PendingMachineToken is the token a rotation issued within its window (so a retry of the
+// rotation gets the same token), when there is one.
+func (s *Store) PendingMachineToken(id string) (string, bool, error) {
+	var sealed string
+	var at int64
+	if err := s.db.QueryRow(`SELECT token_pending, token_pending_at FROM machines WHERE id=?`, id).Scan(&sealed, &at); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, ErrNotFound
+		}
+		return "", false, err
+	}
+	if sealed == "" || at == 0 || now()-at > MachineRotateWindow.Milliseconds() {
+		return "", false, nil
+	}
+	v, err := s.unseal("machines.token_pending", sealed)
+	if err != nil {
+		return "", false, err
+	}
+	return v, true, nil
+}
+
+// StampMachineTokenIssued starts a machine enrolled before token rotation on the scheme: its
+// token's 90 days begin at its first hello under it. Machines without a token (this machine)
+// are left alone.
+func (s *Store) StampMachineTokenIssued(id string) error {
+	_, err := s.db.Exec(`UPDATE machines SET token_issued=? WHERE id=? AND token_issued=0 AND token_hash!=''`, now(), id)
+	return err
+}
+
+// MachineTokenIssued is when a machine's token was issued (0 before token rotation began).
+func (s *Store) MachineTokenIssued(id string) (int64, error) {
+	var v int64
+	if err := s.db.QueryRow(`SELECT token_issued FROM machines WHERE id=?`, id).Scan(&v); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrNotFound
+		}
+		return 0, err
+	}
+	return v, nil
 }

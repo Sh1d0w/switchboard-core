@@ -139,7 +139,7 @@ func (s *Store) UseVaultKey(key []byte) error {
 }
 
 var sealedColumns = []struct{ table, col string }{{"providers", "api_key"}, {"secrets", "value"}, {"connections", "secret"},
-	{"mcp_servers", "client"}, {"mcp_servers", "credential"}}
+	{"mcp_servers", "client"}, {"mcp_servers", "credential"}, {"machines", "token_pending"}}
 
 func (s *Store) sealColumn(table, col string) (int, error) {
 	rows, err := s.db.Query(`SELECT rowid, ` + col + ` FROM ` + table + ` WHERE ` + col + ` != '' AND ` + col + ` NOT LIKE '` + sealedPrefix + `%'`)
@@ -444,7 +444,7 @@ func (s *Store) DiscardSealedCredentials() error {
 	}
 	defer tx.Rollback()
 	for _, c := range sealedColumns {
-		if _, err := tx.Exec(`UPDATE ` + c.table + ` SET ` + c.col + `='' WHERE ` + c.col + ` LIKE ?`, sealedPrefix+"%"); err != nil {
+		if _, err := tx.Exec(`UPDATE `+c.table+` SET `+c.col+`='' WHERE `+c.col+` LIKE ?`, sealedPrefix+"%"); err != nil {
 			return err
 		}
 	}

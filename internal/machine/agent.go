@@ -45,6 +45,9 @@ type Agent struct {
 	DataDir string // repositories, chat workspaces
 	RunDir  string // sockets, secrets (tmpfs, short path)
 	PlainOK bool   // SB_PLAIN_OK=1: http to a private (mesh) IP address is fine
+	// TokenFile is where a rotated token is kept (SB_TOKEN_FILE, or the data directory's
+	// own): a rotation outlives this process. Empty: the token doesn't survive a restart.
+	TokenFile string
 
 	client    *http.Client
 	images    *core.ImageBuilder
@@ -94,9 +97,13 @@ var (
 	// errUninstall: the control plane says it removed this machine (core.MachineRemovedHeader):
 	// it uninstalls itself. A bare 401 (a server that never knew it) only stops it.
 	errUninstall = fmt.Errorf("%w: uninstalling", ErrRemoved)
-	errOutdated  = errors.New("outdated")
-	idRe         = regexp.MustCompile(`^[A-Za-z0-9_]{3,40}$`)
-	envNameRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+	// errTokenRotate: the control plane says this machine's token has expired: rotate it (a
+	// route answers 403 with the rotation header; hello says rotate_required). The agent then
+	// rotates and carries on with the new token.
+	errTokenRotate = errors.New("this machine's token has expired: rotating it")
+	errOutdated    = errors.New("outdated")
+	idRe           = regexp.MustCompile(`^[A-Za-z0-9_]{3,40}$`)
+	envNameRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 )
 
 func validID(s string) bool { return idRe.MatchString(s) }
@@ -219,6 +226,13 @@ func (a *Agent) Run(ctx context.Context) error {
 		case errors.Is(err, ErrRemoved):
 			a.removeAll()
 			return err
+		case errors.Is(err, errTokenRotate):
+			// the token's 90 days are up (its rotate-only grace): rotate now, and the polls
+			// carry on with the new token
+			if rerr := a.rotateToken(ctx); rerr != nil {
+				log.Printf("token rotation: %v (reconnecting)", rerr)
+			}
+			sleep(ctx, 2*time.Second)
 		case err != nil && ctx.Err() == nil:
 			log.Printf("control plane: %v (reconnecting)", err)
 			sleep(ctx, 5*time.Second)
@@ -254,8 +268,9 @@ func (a *Agent) session(ctx context.Context) error {
 	info := store.MachineInfo{Hostname: host, OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), MemoryMB: memoryMB(), Version: core.Version, Build: core.Build, TailscaleVersion: core.TailscaleVersion(),
 		Docker: core.ReadDockerHostNow(ctx)}
 	var hello struct {
-		MachineID string `json:"machine_id"`
-		Name      string `json:"name"`
+		MachineID      string `json:"machine_id"`
+		Name           string `json:"name"`
+		RotateRequired bool   `json:"rotate_required"`
 	}
 	status, body, err := a.post(ctx, "/machine/v1/hello", map[string]any{"info": info, "boot": a.boot}, &hello)
 	if status == http.StatusConflict {
@@ -289,6 +304,13 @@ func (a *Agent) session(ctx context.Context) error {
 	}
 	a.greeted.Store(true)
 	log.Printf("connected to %s as %q (%s)", a.Server, hello.Name, hello.MachineID)
+	if hello.RotateRequired {
+		// the control plane says the token is due (or past) its 90 days: rotate before the
+		// polls start, so the machine never runs on a token that's about to die
+		if err := a.rotateToken(ctx); err != nil {
+			return err
+		}
+	}
 	running, err := core.RunningChats(ctx, a.hostLabel(), a.DataDir)
 	if err != nil {
 		return fmt.Errorf("docker: %v", err)
@@ -945,6 +967,8 @@ func (a *Agent) do(ctx context.Context, method, path string, body io.Reader, out
 		return resp.StatusCode, b, errUninstall
 	case resp.StatusCode == http.StatusUnauthorized:
 		return resp.StatusCode, b, ErrRemoved
+	case resp.StatusCode == http.StatusForbidden && resp.Header.Get(core.MachineRotateHeader) == "1" && path != "/machine/v1/token/rotate":
+		return resp.StatusCode, b, errTokenRotate
 	case resp.StatusCode >= 300 && resp.StatusCode != http.StatusAccepted:
 		return resp.StatusCode, b, fmt.Errorf("%s %s: HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(b)))
 	}
@@ -954,6 +978,87 @@ func (a *Agent) do(ctx context.Context, method, path string, body io.Reader, out
 		}
 	}
 	return resp.StatusCode, b, nil
+}
+
+// rotateToken asks the control plane for a new machine token (it said to: hello flagged it,
+// or a route answered the rotation header), keeps it where the service reads it from, and
+// carries on with it. The rotation is idempotent for its window: a retry after a lost answer
+// gets the same token, and the one it replaces works meanwhile.
+func (a *Agent) rotateToken(ctx context.Context) error {
+	a.mu.Lock()
+	tok := a.Token
+	a.mu.Unlock()
+	req, err := http.NewRequestWithContext(ctx, "POST", a.Server+"/machine/v1/token/rotate", bytes.NewReader([]byte("{}")))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("token rotate: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(b, &out); err != nil || !strings.HasPrefix(out.Token, "sbm_") {
+		return errors.New("the control plane sent no machine token")
+	}
+	if a.TokenFile == "" {
+		log.Print("token rotated, but there's no token file to keep it in (SB_TOKEN_FILE): it won't survive a restart")
+	} else if err := a.writeTokenFile(out.Token); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.Token = out.Token
+	a.mu.Unlock()
+	log.Printf("machine token rotated (kept in %s)", a.TokenFile)
+	return nil
+}
+
+// writeTokenFile keeps the new token where the service reads it from (0600, atomically), and
+// the env file beside it in step: a restart — or an older agent's, which reads SB_TOKEN —
+// gets the token that works, not the one it replaced.
+func (a *Agent) writeTokenFile(tok string) error {
+	dir := filepath.Dir(a.TokenFile)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp := a.TokenFile + ".new"
+	if err := os.WriteFile(tmp, []byte(tok+"\n"), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, a.TokenFile); err != nil {
+		return err
+	}
+	envPath := filepath.Join(dir, "env")
+	b, err := os.ReadFile(envPath)
+	if err != nil {
+		return nil // no env file beside the token file (SB_TOKEN_FILE elsewhere): nothing to keep in step
+	}
+	lines := strings.Split(string(b), "\n")
+	changed := false
+	for i, l := range lines {
+		if strings.HasPrefix(l, "SB_TOKEN=") {
+			lines[i] = "SB_TOKEN=" + tok
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if err := os.WriteFile(envPath, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		log.Printf("the token file is updated; the env file beside it isn't (%v)", err)
+	}
+	return nil
 }
 
 func sleep(ctx context.Context, d time.Duration) {

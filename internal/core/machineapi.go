@@ -27,6 +27,10 @@ import (
 // stops): a wrong or restored server mustn't wipe a machine.
 const MachineRemovedHeader = "X-Switchboard-Machine-Removed"
 
+// MachineRotateHeader is set on the 403 an expired machine's token gets on a route but the
+// rotation itself: its agent then rotates the token and carries on.
+const MachineRotateHeader = "X-Switchboard-Token-Rotate"
+
 // MachineAPI serves /machine/v1/ to the machines in the pool. It takes only machine tokens
 // (which work nowhere else), and a machine reaches only the chats placed on it and their
 // projects.
@@ -63,6 +67,22 @@ func (e *Engine) MachineAPI() http.Handler {
 			case err != nil:
 				http.Error(w, "try again", http.StatusServiceUnavailable)
 				return
+			}
+			// The token's age: 90 days, then a 30-day rotate-only grace, then nothing. In the
+			// grace, hello and the rotation itself still work — that's how the machine learns
+			// of it and fixes itself; past it, only the Owner's rotate or re-enrol does.
+			if age := e.machineTokenAge(m.ID); age > MachineTokenLife {
+				rotate := r.Method == "POST" && r.URL.Path == "/machine/v1/token/rotate"
+				hello := r.Method == "POST" && r.URL.Path == "/machine/v1/hello"
+				switch {
+				case age > MachineTokenLife+MachineTokenGrace:
+					http.Error(w, "this machine's token has expired: its Owner must rotate it (Settings → Machines) or enrol this machine again", http.StatusUnauthorized)
+					return
+				case !rotate && !hello:
+					w.Header().Set(MachineRotateHeader, "1")
+					http.Error(w, "this machine's token has expired: rotate it", http.StatusForbidden)
+					return
+				}
 			}
 			h(w, r, m)
 		}
@@ -152,7 +172,24 @@ func (e *Engine) MachineAPI() http.Handler {
 			})
 		}
 		e.androidHello(m.ID)
-		writeJSON(w, 200, map[string]any{"machine_id": m.ID, "name": m.Name})
+		// A machine enrolled before token rotation starts the scheme at its first hello: its
+		// token's 90 days begin now. And one nearing expiry (or in the grace) is told to
+		// rotate, so it does before its token dies rather than after.
+		_ = e.st.StampMachineTokenIssued(m.ID)
+		rotateRequired := e.machineTokenAge(m.ID) > MachineTokenLife-machineRotateHeadsUp
+		writeJSON(w, 200, map[string]any{"machine_id": m.ID, "name": m.Name, "rotate_required": rotateRequired})
+	}))
+
+	// A machine rotates its own token (protocol 6): the control plane says to at its hello,
+	// or a route answers the rotation header. The new token is shown once; the one it
+	// replaces works for the rotation window, and a retry within it gets the same token.
+	mux.HandleFunc("POST /machine/v1/token/rotate", auth(func(w http.ResponseWriter, r *http.Request, m *store.Machine) {
+		tok, err := e.RotateMachineToken(m.ID, true) // its own rotation: the old token works for the window
+		if err != nil {
+			http.Error(w, "try again", http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "token": tok})
 	}))
 
 	// What the machine's chats hold beside their containers (resources.go): every resource,
