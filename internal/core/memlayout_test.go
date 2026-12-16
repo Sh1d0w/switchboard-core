@@ -247,8 +247,10 @@ func TestTidyArchivesFacts(t *testing.T) {
 	if err := e.AgentMemoryEdit(p.ID, "th_tidy", indexFile, release+"\n", "", "tidy: history", true); err == nil {
 		t.Error("a fact dropped without archiving it")
 	}
-	if err := e.AgentMemoryEdit(p.ID, "th_tidy", indexFile, "- The service's port is set in config.go (2026-11-06)\n", "", "tidy: archived", true); err == nil {
-		t.Error("a fact dropped as archived by someone else")
+	// a fact that stands word for word in the archive may go, whoever archived it: retiring
+	// it loses nothing (the 2026-12-16 incident: the guard blocked an archive-then-retire tidy)
+	if err := e.AgentMemoryEdit(p.ID, "th_tidy", indexFile, "- The service's port is set in config.go (2026-11-06)\n", "", "tidy: archived", true); err != nil {
+		t.Errorf("an archived fact's removal refused: %v", err)
 	}
 	if err := e.AgentMemoryEdit(p.ID, "th_tidy", "archive/2026.md", "", release, "tidy: retired", false); err != nil {
 		t.Fatal(err)

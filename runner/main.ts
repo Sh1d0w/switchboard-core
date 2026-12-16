@@ -14,12 +14,17 @@ import { checkConfigMounts } from "./mounts.ts";
 import { holdAfterTurn } from "./held.ts";
 import { recordOutput, shellResult } from "./toolcall.ts";
 import { mayTouchFiles, WorkTree } from "./tree.ts";
-import { FLUSH_SOCK, Outbox } from "./outbox.ts";
+import { flushSock, Outbox } from "./outbox.ts";
 import { forwardDockerPorts } from "./dockerports.ts";
 import { relayADB } from "./adbrelay.ts";
 import { relayCDP } from "./cdprelay.ts";
 import { relayWeb } from "./webrelay.ts";
-import { listenTCP, PORTS_SOCK, servePorts } from "./listeners.ts";
+import { listenTCP, portsSock, servePorts } from "./listeners.ts";
+import { ensureScratch } from "./scratch.ts";
+
+// (first: this runner's sockets, the work tree's temp dirs and the MCP env below resolve TMPDIR
+// as they're built, and the start hook and the agent write under it)
+ensureScratch();
 
 // ---------- local forwarders ----------
 
@@ -56,7 +61,7 @@ const outbox = new Outbox(async (batch) => {
 const emit = outbox.emit.bind(outbox);
 const emitWith = outbox.emitWith.bind(outbox);
 const flush = () => outbox.flush();
-outbox.serveFlush(FLUSH_SOCK);
+outbox.serveFlush();
 
 const workTree = new WorkTree(repoDirs);
 
@@ -310,7 +315,7 @@ async function runStartHook(): Promise<boolean> {
     // Nor do its programs read settings the agent could have left in its home (~/.npmrc,
     // ~/.gitconfig…): a fresh, empty home. SB_HOME is the chat's, to put files in.
     env.SB_HOME = env.HOME ?? "/home/sb";
-    env.HOME = fs.mkdtempSync("/tmp/hook-home-");
+    env.HOME = fs.mkdtempSync(path.join(process.env.TMPDIR || "/tmp", "hook-home-"));
     for (const f of files) env[f] = fs.readFileSync(path.join(secDir, f), "utf8");
     let out = "";
     const code: number = await new Promise((resolve) => {
@@ -348,8 +353,8 @@ const MCP = [
     command: "node",
     args: ["/sb/runner/mcp.ts"],
     env: [
-      { name: "SB_RUNNER_FLUSH", value: FLUSH_SOCK },
-      { name: "SB_RUNNER_PORTS", value: PORTS_SOCK }, // (its tools' ports are refused to the chat's browser: listeners.ts)
+      { name: "SB_RUNNER_FLUSH", value: flushSock() },
+      { name: "SB_RUNNER_PORTS", value: portsSock() }, // (its tools' ports are refused to the chat's browser: listeners.ts)
     ],
   },
 ];

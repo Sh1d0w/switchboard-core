@@ -170,8 +170,17 @@ type Engine struct {
 	memIndexed sync.Map      // project id -> true once its memory index was built in this process
 	recall     recallState   // memory recalled with messages (memrecall.go)
 	embedKick  chan struct{} // wakes the memory embedding worker (memsearch.go)
-	images     *ImageBuilder
-	instance   string // this control plane (labels its containers; DataDir/instance)
+	// memWriteProbe corrupts a memory file just after it's written (tests only: the write
+	// didn't take), proving the readback check rolls it back instead of committing it
+	memWriteProbe func(path string)
+	// memPreWriteProbe runs before the write itself (tests only: a failed os.WriteFile, which
+	// can leave the file truncated); a non-nil error fails the write
+	memPreWriteProbe func(path string) error
+	// memRestoreProbe corrupts a memory file just after a rollback (tests only: a restore that
+	// didn't take), proving the verified rollback reports the failure
+	memRestoreProbe func(path string)
+	images          *ImageBuilder
+	instance        string // this control plane (labels its containers; DataDir/instance)
 
 	machineConns sync.Map // machine id -> *machineConn
 	// midTurnDropped: chats a machine's death path took from mid-turn while its machine was

@@ -17,8 +17,11 @@ import { listenUnix } from "./listeners.ts";
 export type Ev = { type: string; payload: unknown; ephemeral?: boolean; ready?: Promise<void> };
 
 export const FLUSH_WAIT_MS = 4000;
-// (one per runner: a consult agent's runner has its own, main.ts)
-export const FLUSH_SOCK = process.env.SB_RUNNER_FLUSH || path.join(os.tmpdir(), "sb-runner-flush.sock");
+// (one per runner: a consult agent's runner has its own, main.ts. Resolved on call: the path
+// follows TMPDIR, which ensureScratch may have repointed)
+export function flushSock(): string {
+  return process.env.SB_RUNNER_FLUSH || path.join(os.tmpdir(), "sb-runner-flush.sock");
+}
 
 export class Outbox {
   private outbox: Ev[] = [];
@@ -86,7 +89,7 @@ export class Outbox {
   // serveFlush answers the MCP server's flushRunner on a local socket: a connection is a request,
   // closed once all that was held then is sent. The tool call that just finished may still be
   // in the agent's output, unread: a moment first lets it arrive.
-  serveFlush(sock = FLUSH_SOCK): net.Server {
+  serveFlush(sock = flushSock()): net.Server {
     try {
       fs.rmSync(sock, { force: true });
     } catch {}
@@ -106,7 +109,7 @@ export class Outbox {
 
 // flushRunner asks the runner to send its events now (Outbox.serveFlush), at most waitMs; it
 // never fails: without the runner's answer the tool goes on as before.
-export function flushRunner(sock = process.env.SB_RUNNER_FLUSH || FLUSH_SOCK, waitMs = FLUSH_WAIT_MS + 500): Promise<boolean> {
+export function flushRunner(sock = flushSock(), waitMs = FLUSH_WAIT_MS + 500): Promise<boolean> {
   return new Promise((resolve) => {
     let done = false;
     let got = "";

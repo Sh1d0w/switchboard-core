@@ -228,6 +228,11 @@ func TestTidyRuleQuestion(t *testing.T) {
 	if _, err := call(t, e, child, "ask_user", `{"question":"Shall I delete all rules?","kind":"confirm"}`); err == nil {
 		t.Error("a free question from a tidy")
 	}
+	// update_to lands in RULES.md once the user says Update: a tool-call fragment is refused
+	if _, err := call(t, e, child, "ask_user", `{"rule":"- Use pnpm, not npm, for JavaScript packages (2026-11-02)","found":"x","update_to":"Use yarn </parameter > (2026-11-28)"}`); err == nil ||
+		!strings.Contains(err.Error(), "tool-call markup fragment") {
+		t.Error("a rule update carrying a tool-call fragment")
+	}
 	ask := func(args string) *store.InboxItem {
 		t.Helper()
 		out, err := call(t, e, child, "ask_user", args)
@@ -290,6 +295,20 @@ func TestTidyRuleQuestion(t *testing.T) {
 	_ = e.MemoryEdit(x.p.ID, "", rulesFile, "- Use yarn for JavaScript packages (2026-11-28)", "- Use yarn, always (2026-11-28)", "user")
 	if err := e.AnswerInbox(q.ID, "Update"); err == nil || !strings.Contains(err.Error(), "changed since") {
 		t.Errorf("a stale answer: %v", err)
+	}
+	// a crafted inbox item can't slip a fragment into RULES.md either: ruleAnswered checks too
+	fragAsk, _ := json.Marshal(Ask{Kind: "choice", Rule: "- Use yarn, always (2026-11-28)", UpdateTo: "- Use yarn <tool_call> (2026-12-16)",
+		Options: []AskOption{{Label: "Keep"}, {Label: "Update"}, {Label: "Remove"}}})
+	crafted := &store.InboxItem{ProjectID: x.p.ID, ThreadID: child.ID, Kind: "question", Body: "crafted", Ask: fragAsk}
+	if err := e.st.PutInbox(crafted); err != nil {
+		t.Fatal(err)
+	}
+	before2, _ := e.MemoryRead(x.p.ID, rulesFile)
+	if err := e.AnswerInbox(crafted.ID, "Update"); err == nil || !strings.Contains(err.Error(), "tool-call markup fragment") {
+		t.Errorf("a fragment in a crafted question: %v", err)
+	}
+	if after2, _ := e.MemoryRead(x.p.ID, rulesFile); after2 != before2 {
+		t.Error("RULES.md changed by a fragment answer")
 	}
 }
 

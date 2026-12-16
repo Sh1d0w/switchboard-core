@@ -1,0 +1,146 @@
+package core
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// Memory writes are verified before they're committed (the 2026-12-16 incident: a write
+// reported "Saved" while the file held something else): agentMemoryChange checks the computed
+// edit, commitMemory reads the file back, and a write that didn't take is rolled back.
+
+// maxMemoryContent caps a whole-file write: memory is small and line-based, so a tidy's rework
+// of one file goes in a single verified call, not in many one-line edits.
+const maxMemoryContent = 64 << 10
+
+// verifyMemoryEdit checks that next is really old→new applied to cur: it re-derives the
+// expected result independently of applyMemoryEdit and compares. A mismatch means the change
+// didn't take as asked — a broken apply, or garbage computed in its place.
+func verifyMemoryEdit(rel, cur, old, new string, next string) error {
+	want, err := rederiveMemoryEdit(cur, old, new)
+	if err != nil {
+		return err // (applyMemoryEdit refuses the same edit: not reached when the change ran)
+	}
+	if next != want {
+		return fmt.Errorf("Not saved: the edit to %s didn't take: the file would hold something else than the edit asks for. Read the file, then try again", memRel(rel))
+	}
+	return nil
+}
+
+// rederiveMemoryEdit computes what cur becomes when old becomes new, without going through
+// applyMemoryEdit: an empty old appends new as a line; otherwise old (exactly once) is
+// replaced, and removing a whole line takes its line break with it.
+func rederiveMemoryEdit(cur, old, new string) (string, error) {
+	if old == "" {
+		if cur != "" && !strings.HasSuffix(cur, "\n") {
+			cur += "\n"
+		}
+		return cur + strings.TrimRight(new, "\n") + "\n", nil
+	}
+	if n := strings.Count(cur, old); n != 1 {
+		if n == 0 {
+			return "", fmt.Errorf("the text to replace isn't in the file (read it again: it may have changed)")
+		}
+		return "", fmt.Errorf("the text to replace occurs %d times in the file: include more of the surrounding text", n)
+	}
+	i := strings.Index(cur, old)
+	end := i + len(old)
+	if new == "" && end < len(cur) && cur[end] == '\n' && (i == 0 || cur[i-1] == '\n') {
+		end++ // a whole line removed: its line break goes too
+	}
+	return cur[:i] + new + cur[end:], nil
+}
+
+// toolCallFragment: harness tool-call markup leaked into an argument (the 2026-12-16 incident
+// wrote `</parameter >` and `<parameter=old>` into MEMORY.md): refused, not sanitised — the
+// caller re-sends the call in a form it means. Legitimate markup like `<parameters>` is not
+// refused (the \b keeps the stem from swallowing an s).
+var toolCallFragment = regexp.MustCompile(`(?i)<\s*/?\s*(antml[:_-][a-z_-]+|parameter([_-][a-z_-]+)?|invoke([_-][a-z_-]+)?|function_calls?([_-][a-z_-]+)?|tool_calls?([_-][a-z_-]+)?|argument)\b`)
+
+// memFragmentError tells the model how to reformat a call whose arguments hold a fragment.
+func memFragmentError(f string) error {
+	return fmt.Errorf("Not saved: this call's arguments hold a tool-call markup fragment (%q), so the call looks malformed. "+
+		"Reformat the payload and try again: break the fragment across lines or describe it in words "+
+		"(for example, \"a closing parameter tag\"), or make the change in smaller calls. Nothing was written", f)
+}
+
+// memDiffSummary is what a saved memory_edit/memory_write reports: size and lines before and
+// after, lines added and removed, and a short diff — a surprise is visible at once.
+func memDiffSummary(rel, before, after string, existed bool) string {
+	verb := "changed"
+	if !existed {
+		verb = "created"
+	}
+	added, removed := lineCounts(before, after)
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %s: %d → %d bytes, %d → %d lines (+%d added, −%d removed)\n",
+		memRel(rel), verb, len(before), len(after), countLines(before), countLines(after), added, removed)
+	if d := lineDiff(before, after, 2); d != "" {
+		if ls := strings.Split(d, "\n"); len(ls) > 40 {
+			d = strings.Join(ls[:40], "\n") + fmt.Sprintf("\n… %d more diff lines", len(ls)-40)
+		}
+		b.WriteString(d)
+	}
+	return b.String()
+}
+
+func countLines(s string) int {
+	if s == "" {
+		return 0
+	}
+	if strings.HasSuffix(s, "\n") {
+		return strings.Count(s, "\n")
+	}
+	return strings.Count(s, "\n") + 1
+}
+
+// lineCounts is how many lines after holds that before doesn't (added) and the other way
+// round (removed), counting a line as many times as it appears; a trailing newline is not a
+// line (as in countLines and lineDiff).
+func lineCounts(before, after string) (added, removed int) {
+	split := func(s string) []string {
+		s = strings.TrimRight(s, "\n")
+		if s == "" {
+			return nil
+		}
+		return strings.Split(s, "\n")
+	}
+	have := map[string]int{}
+	for _, l := range split(before) {
+		have[l]++
+	}
+	for _, l := range split(after) {
+		if have[l] > 0 {
+			have[l]--
+		} else {
+			added++
+		}
+	}
+	for _, c := range have {
+		removed += c
+	}
+	return added, removed
+}
+
+// archivedLines: the trimmed, non-blank lines of every archive/ file, as a set. A tidy retires
+// a fact by archiving it first, whenever that happened: the fact is kept, searchable, so
+// dropping it from MEMORY.md loses nothing.
+func (e *Engine) archivedLines(projectID string) map[string]bool {
+	set := map[string]bool{}
+	files, _ := filepath.Glob(filepath.Join(e.memoryDir(projectID), archiveDir+"*.md"))
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		for _, l := range strings.Split(string(b), "\n") {
+			if t := strings.TrimSpace(l); t != "" {
+				set[t] = true
+			}
+		}
+	}
+	return set
+}

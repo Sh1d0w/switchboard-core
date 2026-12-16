@@ -228,10 +228,13 @@ RUN printf '%s\n' 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/00switchboa
  && chown root:root /var/cache/apt/archives/partial
 
 # Agents run as the host user's uid with HOME=/home/sb (bind-mounted per chat).
+# (opencode --version leaves /tmp/opencode root-owned, which agents can't write in: it goes,
+# and the runner's scratch check covers images that still carry one)
 RUN mkdir -p /home/sb /sb && chmod 1777 /home/sb \
  && git config --system safe.directory '*' \
  && git config --system init.defaultBranch main \
- && opencode --version
+ && opencode --version \
+ && rm -rf /tmp/opencode
 
 ENV OPENCODE_DISABLE_AUTOUPDATE=1 \
     OPENCODE_DISABLE_MODELS_FETCH=1 \

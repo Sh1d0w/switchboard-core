@@ -83,7 +83,7 @@ export function commitIdentity(r: { git_name?: string; git_email?: string }): { 
   return { name: `Switchboard agent ${process.env.SB_THREAD}`, email: `${process.env.SB_THREAD}@switchboard.local` };
 }
 
-// The agent's git runs the hooks in HOOKS_DIR (core.hooksPath given in its environment:
+// The agent's git runs the hooks in hooksDir() (core.hooksPath given in its environment:
 // commitHookEnv), each a copy of COMMIT_HOOK. A setting given that way outranks the
 // repository's own and the global config, so a project's own hooks path (husky's) doesn't
 // replace it; each hook first runs the one git would have run without it (the repository's
@@ -98,7 +98,11 @@ export function commitIdentity(r: { git_name?: string; git_email?: string }): { 
 // commit. Only the agent's processes get it (not the runner's own git, the start hook, or a
 // consult agent, whose git refuses a hooks path: guests.ts), and a git started without the
 // agent's environment doesn't run it. No other trailer is added (no Co-Authored-By).
-export const HOOKS_DIR = process.env.SB_HOOKS_DIR || "/tmp/sb-githooks";
+// (resolved at call time: TMPDIR follows the scratch fallback by then, and /tmp itself may be
+// unwritable — the 2026-12-16 incident)
+export function hooksDir(): string {
+  return process.env.SB_HOOKS_DIR || path.join(process.env.TMPDIR || "/tmp", "sb-githooks");
+}
 // (the hooks git runs for the agent's own commands; those of the receiving side run in the
 // repository pushed to, with its own settings, as git gives a local push none of these)
 const HOOK_NAMES = [
@@ -129,8 +133,8 @@ export const COMMIT_HOOK = [
   "",
 ].join("\n");
 
-// installCommitHooks writes HOOKS_DIR (each start: the runner's version of the hook).
-export function installCommitHooks(dir = HOOKS_DIR): void {
+// installCommitHooks writes hooksDir() (each start: the runner's version of the hook).
+export function installCommitHooks(dir = hooksDir()): void {
   fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
   for (const n of HOOK_NAMES) {
     const f = path.join(dir, n);
@@ -144,7 +148,7 @@ export function installCommitHooks(dir = HOOKS_DIR): void {
 // commitHookEnv is env with core.hooksPath = dir given as a command-line setting
 // (GIT_CONFIG_COUNT/KEY/VALUE, after any already there), for the agent's processes. A consult
 // agent's is left as it is: its git refuses a hooks path (bin/git), and it never commits.
-export function commitHookEnv(env: NodeJS.ProcessEnv, dir = HOOKS_DIR): NodeJS.ProcessEnv {
+export function commitHookEnv(env: NodeJS.ProcessEnv, dir = hooksDir()): NodeJS.ProcessEnv {
   if (env.SB_GUEST || !fs.existsSync(path.join(dir, "prepare-commit-msg"))) return env;
   const out = { ...env };
   const n = /^\d{1,9}$/.test(out.GIT_CONFIG_COUNT ?? "") ? Number(out.GIT_CONFIG_COUNT) : 0;
