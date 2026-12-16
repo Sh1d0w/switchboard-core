@@ -561,33 +561,45 @@ Reads a memory file.
 
 ### `switchboard_memory_write`
 
-Creates or replaces a whole memory file.
+Creates or replaces a whole memory file — the validated bulk replace: a file being reworked
+throughout goes in one call, up to 64 KB.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `path` | string | yes | Path ending in `.md`, for example `notes/testing.md`. |
-| `content` | string | yes | Full new file content. |
+| `content` | string | yes | Full new file content (at most 64 KB). |
 | `reason` | string | yes | One-line reason, used as the commit message. |
 | `force` | boolean | no | Save even though it looks like an existing entry. |
 
-**Returns** `Saved to project memory: <path>`. Like `memory_edit`, it refuses near-duplicates,
-an empty `MEMORY.md`, a Rules heading in `MEMORY.md`, anything but rule lines in `RULES.md`,
-and any write to `work/`.
+**Returns** `Saved to project memory: <path>` followed by a summary of the change (bytes and
+lines before→after, lines added and removed, and a short unified diff, capped). The write is
+verified before it's committed: if the file doesn't hold the content afterwards, it's rolled
+back to its previous state, nothing is committed, and the error says so — a write is never
+reported saved unless it was. A payload holding a tool-call markup fragment (a leaked
+`</parameter`, `<parameter=` or `antml:` tag) is refused with advice to reformat. Like
+`memory_edit`, it refuses near-duplicates, an empty `MEMORY.md`, a Rules heading in
+`MEMORY.md`, anything but rule lines in `RULES.md`, and any write to `work/`.
 
 ### `switchboard_memory_edit`
 
-Changes memory in place, safely alongside other agents. It replaces `old` (exact text that occurs once) with `new`, or appends `new` as a line when `old` is empty. The file is created if missing. The prompts prefer it to `memory_write` for `RULES.md` and `MEMORY.md`.
+Changes memory in place, safely alongside other agents. It replaces `old` (exact text that occurs once) with `new`, appends `new` as a line when `old` is empty, or removes `old` when `new` is empty. The file is created if missing. The prompts prefer it to `memory_write` for `RULES.md` and `MEMORY.md`.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `path` | string | yes | Path ending in `.md`: `RULES.md`, `MEMORY.md` or `notes/<topic>.md`. |
 | `old` | string | no | Exact text to replace; empty to append. |
-| `new` | string | yes | Replacement text, or the line to append. |
+| `new` | string | yes | Replacement text, the line to append, or empty to remove `old`. |
 | `reason` | string | yes | One-line reason, used as the commit message. |
 | `force` | boolean | no | Save even though it looks like an existing entry (`true` or `"true"`). |
 
-**Returns** `Saved to project memory: <path>`. It fails if `old` isn't found, or occurs more
-than once. A line it adds to `RULES.md` or `MEMORY.md` that is very like an existing entry
+**Returns** `Saved to project memory: <path>` followed by a summary of the change (bytes and
+lines before→after, lines added and removed, and a short unified diff, capped). The change is
+verified after it's written: after a removal the old text must be gone, after a replacement
+the new text must be there and the old gone; if the file doesn't hold it, it's rolled back to
+its previous state, nothing is committed, and the error says so. A `new` payload holding a
+tool-call markup fragment is refused with advice to reformat (`old` isn't scanned, so a line
+corrupted by such a fragment can still be removed). It fails if `old` isn't found, or occurs
+more than once. A line it adds to `RULES.md` or `MEMORY.md` that is very like an existing entry
 (or, in `MEMORY.md`, like one of the user's rules) is refused, with that entry quoted and its
 line number: update it instead, or pass `force`. For one of the user's rules the refusal says
 to ask the user. A change to `RULES.md` that adds, rewords or removes a rule is refused, even
@@ -603,8 +615,9 @@ other tools, and messages from agents, are refused. Whatever it asks, the server
 write that drops, changes or adds a line of `RULES.md`, or grows `MEMORY.md` by more than a
 tenth (256 bytes for a small one); and one that drops a fact or folds different facts into
 one (a fact may go only when a line saying the same stays, a corrected version replaces it in
-the same edit, it moved in full to a note the tidy wrote, with a pointer left, or it moved in
-full to an `archive/` file the tidy wrote).
+the same edit, it moved in full to a note the tidy wrote with a pointer left, or its line
+stands word for word in an `archive/` file — whoever wrote it and whenever: archive first,
+retire second).
 
 - **`switchboard_memory_delete`** (`path`, `reason`): deletes a notes file (not `RULES.md` or `MEMORY.md`).
 - **`switchboard_ask_user`** (`rule`, `found`, optional `update_to`): asks the user about one

@@ -20,6 +20,7 @@ import { relayADB } from "./adbrelay.ts";
 import { relayCDP } from "./cdprelay.ts";
 import { relayWeb } from "./webrelay.ts";
 import { listenTCP, PORTS_SOCK, servePorts } from "./listeners.ts";
+import { ensureScratch } from "./scratch.ts";
 
 // ---------- local forwarders ----------
 
@@ -310,7 +311,7 @@ async function runStartHook(): Promise<boolean> {
     // Nor do its programs read settings the agent could have left in its home (~/.npmrc,
     // ~/.gitconfig…): a fresh, empty home. SB_HOME is the chat's, to put files in.
     env.SB_HOME = env.HOME ?? "/home/sb";
-    env.HOME = fs.mkdtempSync("/tmp/hook-home-");
+    env.HOME = fs.mkdtempSync(path.join(process.env.TMPDIR || "/tmp", "hook-home-"));
     for (const f of files) env[f] = fs.readFileSync(path.join(secDir, f), "utf8");
     let out = "";
     const code: number = await new Promise((resolve) => {
@@ -585,6 +586,7 @@ function goneIfEnded(status: number) {
 }
 
 async function main() {
+  ensureScratch(); // (before the start hook and the agent: both write under TMPDIR)
   let hello: any;
   for (;;) {
     try {

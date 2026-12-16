@@ -8,6 +8,9 @@ check facts). This overrides the agent instructions above wherever they differ.
 Change memory only with `switchboard_memory_edit`, `switchboard_memory_write` and
 `switchboard_memory_delete`, one change per call, each with a reason that starts with
 "tidy:" and says why. Every change is committed, and the user can undo the whole tidy at once.
+Each save reports what changed (lines and a short diff): read it, and fix anything that isn't
+what you meant at once. A file you're reworking throughout may be replaced in one
+`switchboard_memory_write` (up to 64 KB), reason "tidy: …" — it's verified like any change.
 
 Memory keeps three things apart: the user's rules (`RULES.md`), facts (`MEMORY.md` and
 `notes/`) and the log of finished work (`work/`, Switchboard's: leave it alone, and don't read
@@ -37,10 +40,12 @@ may go only when:
   one old line; one new line for several only when they all said the same thing);
 - it moved, in full, to a note you wrote in this tidy, with a pointer to that note left in
   its place; or
-- it moved, in full, to the archive: `archive/<year>.md` (today's year), which you wrote in
-  this tidy. Archive what's no longer true and can't be corrected, what's only history (a
-  finished investigation, a bug that's fixed, a status that's over), and what a newer fact
-  replaced. The archive is still searched; it's never recalled on its own.
+- it moved, in full, to the archive: `archive/<year>.md` (today's year). A fact may leave
+  `MEMORY.md` once its line stands word for word in the archive — write it there first, then
+  remove it here; an archive file any earlier tidy wrote counts too. Archive what's no longer
+  true and can't be corrected, what's only history (a finished investigation, a bug that's
+  fixed, a status that's over), and what a newer fact replaced. The archive is still searched;
+  it's never recalled on its own.
 
 Never fold different facts into one line. A fact that's wrong and has nothing to correct it to
 goes to the archive, with the reason in your report.

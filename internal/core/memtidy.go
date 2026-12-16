@@ -233,9 +233,10 @@ func (e *Engine) ruleAnswered(it *store.InboxItem) (bool, error) {
 	var err error
 	// the rule's whole line in RULES.md, never text inside another line
 	replaceRule := func(to, reason string) error {
-		return e.agentMemoryChange(it.ProjectID, "", rulesFile, reason, true, func(cur string) (string, error) {
+		_, err := e.agentMemoryChange(it.ProjectID, "", rulesFile, reason, true, nil, func(cur string) (string, error) {
 			return replaceRuleLine(cur, ask.Rule, to)
 		})
+		return err
 	}
 	switch it.Answer {
 	case "Update":

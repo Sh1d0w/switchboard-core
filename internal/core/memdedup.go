@@ -631,7 +631,8 @@ func checkTidyFacts(base, cur, next string, moved func(line, next string) bool) 
 			continue // (c) moved to a note
 		}
 		return fmt.Errorf("Not saved: facts can only be updated, not dropped: this edit removes %q. "+
-			"Leave it, or replace it with a corrected version of the same fact", cut(g, 200))
+			"Leave it, or replace it with a corrected version of the same fact, or retire it: add its line word for word "+
+			"to archive/<year>.md (memory_edit with old empty, or memory_write), then remove it here", cut(g, 200))
 	}
 	for a, olds := range replaces {
 		for i := range olds {
@@ -761,8 +762,9 @@ func normNote(s string) string {
 }
 
 // movedOut: line is in full in a note the tidy wrote this run (since base) that next points
-// to, or in an archive file it wrote this run (archived facts need no pointer: they're
-// retired, found by search).
+// to, or it stands word for word in an archive/ file (archived facts need no pointer: they're
+// retired, found by search — the tidy's pattern is archive first, retire second, in any order
+// of runs).
 // A fact may also go when it only repeats one of the user's rules: the rule says it.
 func (e *Engine) movedOut(projectID, threadID, base string) func(line, next string) bool {
 	notes := e.movedToNotes(projectID, threadID, base)
@@ -773,7 +775,7 @@ func (e *Engine) movedOut(projectID, threadID, base string) func(line, next stri
 				return true
 			}
 		}
-		return notes(line, next) || e.archivedThisRun(projectID, threadID, base, line)
+		return notes(line, next) || e.archivedVerbatim(projectID, line)
 	}
 }
 
@@ -796,24 +798,7 @@ func firstDropped(cur, next string) string {
 	return ""
 }
 
-// archivedThisRun: line is in full in an archive/ file the tidy wrote since base.
-func (e *Engine) archivedThisRun(projectID, threadID, base, line string) bool {
-	if !ValidSHA(base) || !validChatID(threadID) {
-		return false
-	}
-	out, err := git(e.memoryDir(projectID), "log", "--format=", "--name-only", "--fixed-strings",
-		"--author=<agent-"+threadID+"@switchboard.local>", base+"..HEAD", "--", "archive")
-	want := normNote(line)
-	if err != nil || want == "" {
-		return false
-	}
-	for _, f := range strings.Fields(out) {
-		if b, err := os.ReadFile(filepath.Join(e.memoryDir(projectID), f)); strings.HasPrefix(f, archiveDir) && err == nil && strings.Contains(normNote(string(b)), want) {
-			return true
-		}
-	}
-	return false
-}
+
 
 // movedToNotes: line is in full in a note the tidy wrote this run (since base), and next
 // points to that note.

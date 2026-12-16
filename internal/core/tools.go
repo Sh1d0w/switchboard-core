@@ -68,10 +68,10 @@ var allTools = []ToolDef{
 	{"mark_done", "Mark a chat done once its job is finished: it is archived and its container, workspace and home are freed for good (the transcript, artifacts and published branch stay). Call it ONLY after the user has confirmed the job is delivered and finished. Without chat it marks you (started agents only: after report, then end your turn). With chat it marks one of the agents you started. Everything must be committed first: it refuses while a workspace has uncommitted or unpublished work, or while an agent it started is still working.",
 		obj(map[string]any{"chat": str("Optional: the id of one of the agents you started. Leave out to mark yourself done")})},
 	{"memory_read", "Read a project memory file: RULES.md (the user's rules), MEMORY.md (facts), notes/<topic>.md, work/<month>.md (the work log), archive/…", obj(map[string]any{"path": str("Path ending in .md")}, "path")},
-	{"memory_write", "Create or replace a project memory file. Memory is shared by all chats and models of this project.",
+	{"memory_write", "Create or replace a project memory file: the whole file in one validated call (at most 64 KB), so a tidy's rework of a file goes in one call. Memory is shared by all chats and models of this project. Every write is verified after it's written: if the file didn't take the content, it's rolled back to its previous state and an error says so — a write is never reported saved unless it was. The result reports what changed (bytes and lines before→after, and a short diff). Each write is a git commit in the project's memory repo, so any change can be rolled back.",
 		obj(map[string]any{"path": str("Path ending in .md, e.g. notes/testing.md"), "content": str("Full new file content"), "reason": str("One-line reason, used as the commit message"), "force": forceArg}, "path", "content", "reason")},
-	{"memory_edit", "Change project memory in place, safely alongside other agents: replace `old` (exact text that occurs once) with `new`, or leave `old` empty to append `new` as a line (the file is created if missing). Prefer this to memory_write for RULES.md and MEMORY.md. A line very like an existing entry is refused: update that entry instead.",
-		obj(map[string]any{"path": str("Path ending in .md: RULES.md (the user's rules), MEMORY.md (facts) or notes/<topic>.md"), "old": str("Exact text to replace; empty to append"), "new": str("Replacement text, or the line to append"), "reason": str("One-line reason, used as the commit message"), "force": forceArg}, "path", "new", "reason")},
+	{"memory_edit", "Change project memory in place, safely alongside other agents: replace `old` (exact text that occurs once) with `new`, or leave `old` empty to append `new` as a line (the file is created if missing); `new` empty removes `old`. Prefer this to memory_write for RULES.md and MEMORY.md. A line very like an existing entry is refused: update that entry instead. The change is verified after it's written and the file rolled back if it didn't take; the result reports what changed (a short diff). A fact may leave MEMORY.md only when a line saying the same stays, it's updated in the same edit, or its line stands word for word in a note or in archive/ (add it there first, then remove it here).",
+		obj(map[string]any{"path": str("Path ending in .md: RULES.md (the user's rules), MEMORY.md (facts) or notes/<topic>.md"), "old": str("Exact text to replace; empty to append"), "new": str("Replacement text, the line to append, or empty to remove `old`"), "reason": str("One-line reason, used as the commit message"), "force": forceArg}, "path", "new", "reason")},
 	memoryDeleteTool, // the memory tidy only
 	{"feed_post", "Post one short item to the project's Dashboard feed: something the user should read when they next look (a digest, a list, an alert, a reminder, a note). " +
 		"An item is not a report: keep it to a title and a short markdown body, and link the full report as an artifact. Posting again with the same key replaces that item and marks it unread again, so a daily digest doesn't stack up. " +
@@ -662,15 +662,17 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		if !ok {
 			return "", fmt.Errorf("content is required")
 		}
-		if err := e.AgentMemoryWrite(t.ProjectID, t.ID, s("path"), content, s("reason"), forced(a)); err != nil {
+		summary, err := e.AgentMemoryWriteSummary(t.ProjectID, t.ID, s("path"), content, s("reason"), forced(a))
+		if err != nil {
 			return "", err
 		}
-		return "Saved to project memory: " + s("path"), nil
+		return "Saved to project memory: " + s("path") + "\n\n" + summary, nil
 	case "memory_edit":
-		if err := e.AgentMemoryEdit(t.ProjectID, t.ID, s("path"), s("old"), s("new"), s("reason"), forced(a)); err != nil {
+		summary, err := e.AgentMemoryEditSummary(t.ProjectID, t.ID, s("path"), s("old"), s("new"), s("reason"), forced(a))
+		if err != nil {
 			return "", err
 		}
-		return "Saved to project memory: " + s("path"), nil
+		return "Saved to project memory: " + s("path") + "\n\n" + summary, nil
 	case memoryDeleteTool.Name:
 		if err := e.memoryDelete(t.ProjectID, t.ID, s("path"), s("reason")); err != nil {
 			return "", err
