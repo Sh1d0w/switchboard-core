@@ -47,7 +47,7 @@ Report each as "checked, fine" or a finding with a path:line — do not leave af
 
 ## 3. What to check
 
-Go through every list across the whole codebase, not only the changed files. Skip nothing because the diff "looks simple".
+Go through every list for the change and everything it affects (§2), not only the changed files. Skip nothing because the diff "looks simple".
 
 **Correctness** — happens for every input; error paths; concurrency; state/migrations; compatibility with older clients.
 **Security** — secrets, injection, auth, sandbox, file modes.

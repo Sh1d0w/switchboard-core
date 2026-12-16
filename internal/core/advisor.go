@@ -789,17 +789,25 @@ func (e *Engine) advisorSection(t *store.Thread) string {
 		return ""
 	}
 	// A consult never commits: the chat that asked it reviews its changes and carries the gate.
+	// An advisor that can't run agents can't host a reviewer either (spawn refuses those models),
+	// so the gate only renders when a reviewer can actually be started.
 	gate := ""
-	if !isConsult(t) {
-		gate = "Before you hand over code you changed — before you consider the task done and report it (your parent, or the user) — " +
+	switch {
+	case isConsult(t):
+	case CanRunAgents(*m):
+		gate = "\n\n**Review of finished work.** Before you hand over code you changed — before you consider the task done and report it (your parent, or the user) — " +
 			"the advisor model must have code-reviewed it: a sub-agent on the advisor model runs the `code-review` skill over the full codebase, " +
 			"not just your diff (bugs, tech debt, security, performance, affected consumers, other repositories). `switchboard_advise` can't run it " +
 			"(the advisor can't read files): an agent asks its parent to start the reviewer on the advisor named above, giving its model id; " +
-			"a plain chat starts one itself. Commit your work first — a reviewer sees the branch as published, not your working tree " +
+			"a plain chat starts one itself (naming its branch), and starts one on that id when an agent it started asks, passing the findings back. " +
+			"Commit your work first — a reviewer sees the branch as published, not your working tree " +
 			"(Switchboard publishes your branch when your turn ends, or when you spawn the reviewer; a task that says not to commit excepts you: " +
 			"say so in your report). Fix everything the review finds (a finding you don't fix gets its reason in the report), re-run your checks, " +
 			"and report with what it found and what you fixed — one review pass: the fixes go in that report, not through a second review, " +
-			"unless they substantially changed the work.\n"
+			"unless they substantially changed the work."
+	default:
+		gate = "\n\n**Review of finished work.** The advisor model above can't run agents (it doesn't call tools), so no reviewer can run on it: " +
+			"this review isn't available. The `code-review` skill self-review is what counts — say in your report that the advisor review wasn't possible."
 	}
 	return "\n\n## The advisor\n\nYou can consult an advisor, " + e.modelName(m.ID) + " (model id `" + m.ID + "`), for a second opinion with `switchboard_advise`. " +
 		"Do it, on your own initiative, at these moments and only these:\n" +
