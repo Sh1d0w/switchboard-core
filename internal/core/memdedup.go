@@ -798,8 +798,6 @@ func firstDropped(cur, next string) string {
 	return ""
 }
 
-
-
 // movedToNotes: line is in full in a note the tidy wrote this run (since base), and next
 // points to that note.
 func (e *Engine) movedToNotes(projectID, threadID, base string) func(line, next string) bool {

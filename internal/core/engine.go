@@ -173,8 +173,8 @@ type Engine struct {
 	// memWriteProbe corrupts a memory file just after it's written (tests only: the write
 	// didn't take), proving the readback check rolls it back instead of committing it
 	memWriteProbe func(path string)
-	images     *ImageBuilder
-	instance   string // this control plane (labels its containers; DataDir/instance)
+	images        *ImageBuilder
+	instance      string // this control plane (labels its containers; DataDir/instance)
 
 	machineConns sync.Map // machine id -> *machineConn
 	// midTurnDropped: chats a machine's death path took from mid-turn while its machine was

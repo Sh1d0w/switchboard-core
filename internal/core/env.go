@@ -779,7 +779,7 @@ func (e *Engine) AgentMemoryWrite(projectID, threadID, rel, content, reason stri
 // The whole file is replaced in one validated call, up to maxMemoryContent: a tidy's rework
 // of a file goes in one call, not in many one-line edits.
 func (e *Engine) AgentMemoryWriteSummary(projectID, threadID, rel, content, reason string, force bool) (string, error) {
-	if f := toolCallFragment.FindString(content); f != "" {
+	if f := toolCallFragment.FindString(content + " " + rel); f != "" {
 		return "", memFragmentError(f)
 	}
 	if len(content) > maxMemoryContent {
@@ -799,7 +799,7 @@ func (e *Engine) AgentMemoryEdit(projectID, threadID, rel, old, new, reason stri
 // AgentMemoryEditSummary is an agent's memory_edit, reporting what changed
 // (memDiffSummary).
 func (e *Engine) AgentMemoryEditSummary(projectID, threadID, rel, old, new, reason string, force bool) (string, error) {
-	if f := toolCallFragment.FindString(new); f != "" {
+	if f := toolCallFragment.FindString(new + " " + rel); f != "" {
 		return "", memFragmentError(f)
 	}
 	return e.agentMemoryChange(projectID, threadID, rel, reason, force, func(cur, next string) error {

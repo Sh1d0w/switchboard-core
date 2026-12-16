@@ -674,6 +674,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		}
 		return "Saved to project memory: " + s("path") + "\n\n" + summary, nil
 	case memoryDeleteTool.Name:
+		if f := toolCallFragment.FindString(s("path")); f != "" {
+			return "", memFragmentError(f)
+		}
 		if err := e.memoryDelete(t.ProjectID, t.ID, s("path"), s("reason")); err != nil {
 			return "", err
 		}

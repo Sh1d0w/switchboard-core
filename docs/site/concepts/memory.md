@@ -131,8 +131,8 @@ too.
 
 | Tool | What it does |
 |---|---|
-| `switchboard_memory_edit` | Replace exact text that occurs once, or append a line. Safe while other agents save at the same time (preferred for `RULES.md` and `MEMORY.md`). |
-| `switchboard_memory_write` | Create or replace a whole file (for new notes files). |
+| `switchboard_memory_edit` | Replace exact text that occurs once, append a line, or remove one. Safe while other agents save at the same time (preferred for `RULES.md` and `MEMORY.md`). Every write is verified after it's written and rolled back if it didn't take; the result reports what changed (lines and a short diff). |
+| `switchboard_memory_write` | Create or replace a whole file in one verified call (at most 64 KB): for new notes files, and for a file a tidy reworks throughout. |
 | `switchboard_memory_read` | Read one file. |
 | `switchboard_memory_search` | Search by words and meaning. |
 | `switchboard_memory_list` | List the files. |

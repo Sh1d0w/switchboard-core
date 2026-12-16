@@ -129,6 +129,10 @@ func TestMemoryTagFragmentsRefused(t *testing.T) {
 	if _, err := e.AgentMemoryEditSummary(p.ID, "th_a", indexFile, "</parameter >", "x", "y", true); err == nil {
 		t.Error("an edit of text that isn't there was accepted")
 	}
+	// a fragment in the path: refused, no oddly-named file
+	if _, err := e.AgentMemoryWriteSummary(p.ID, "th_a", "notes</parameter >.md", "# x\n", "y", true); err == nil || !strings.Contains(err.Error(), "tool-call markup fragment") {
+		t.Errorf("a write to a fragmented path: %v", err)
+	}
 	// a fact line holding a fragment can be removed: old isn't scanned for fragments
 	frag := "- a line with </parameter > in it\n"
 	if err := e.MemoryWrite(p.ID, "", indexFile, before+frag, "corrupted by the incident"); err != nil {
