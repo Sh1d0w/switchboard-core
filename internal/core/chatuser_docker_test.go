@@ -59,6 +59,12 @@ func TestGitReadsTheUpstreamCopyOfAnotherUser(t *testing.T) {
 	if err != nil || strings.TrimSpace(out) != "IN" {
 		t.Errorf("a commit on the upstream copy's branch: %q %v, want IN", out, err)
 	}
+	// retention: a tip git can't read holds the chat — a check that can't run must not free it
+	bogus := strings.Repeat("0", 39) + "1"
+	out, err = GitContainer(ctx, image, repos, false, e.upstreamDir(p.ID), "/up:ro", acceptedScript, "app", bogus)
+	if err != nil || strings.TrimSpace(out) != "OUT" {
+		t.Errorf("a tip git can't read: %q %v, want OUT", out, err)
+	}
 	// a machine's seed: the upstream copy's tips, taken into the copy
 	out, err = GitContainerMounts(ctx, image, repos, true, []string{up + ":/up:ro"}, MachineSeedScript, "app")
 	if err != nil || !strings.Contains(out, later) {

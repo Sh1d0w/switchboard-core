@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -210,6 +211,12 @@ func (e *Engine) applyRetention() {
 		}
 		return ""
 	}
+	// One budget for the whole retention pass: the patch comparison scans each branch's and
+	// base's whole history in a container (seconds per chat on a real repository; the first
+	// chat also builds the base image). A pass that runs out of time keeps everything it
+	// hasn't checked and tries again next sweep — the checks it ran stay cached.
+	ctx, cancel := context.WithTimeout(context.Background(), retentionBudget)
+	defer cancel()
 	for _, t := range due {
 		if gone[t.ID] {
 			continue
@@ -222,7 +229,7 @@ func (e *Engine) applyRetention() {
 		if err != nil || guard(all) != "" {
 			continue // (looked at without locks first: a chat starting holds its lock a while)
 		}
-		if e.holdsUnaccepted(all, days) {
+		if e.holdsUnaccepted(ctx, all, days) {
 			continue
 		}
 		deleted, skipped, err := e.deleteTree(t.ID, guard)
@@ -240,14 +247,8 @@ func (e *Engine) applyRetention() {
 // base, its parent's branch or upstream yet; deleting it would lose that work, so retention
 // keeps it (saying so once). A user's own delete doesn't ask. Work counts as in one of them
 // by patch, not by commit id: a squash or rebase merge, or a rebuilt history, gives the same
-// changes new ids (acceptedScript).
-func (e *Engine) holdsUnaccepted(all []*store.Thread, days int) bool {
-	// (the patch comparison scans each branch's and base's whole history in a container:
-	// seconds per chat on a real repository, and the first chat also builds the base image.
-	// A sweep that runs out of time keeps everything and tries again next sweep, but a
-	// project with many due chats needs the room to finish one.)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
+// changes new ids (acceptedScript). ctx bounds the whole pass (applyRetention's budget).
+func (e *Engine) holdsUnaccepted(ctx context.Context, all []*store.Thread, days int) bool {
 	for _, c := range all {
 		repos, err := e.unaccepted(ctx, c)
 		if err != nil {
@@ -265,7 +266,8 @@ func (e *Engine) holdsUnaccepted(all []*store.Thread, days int) bool {
 // unaccepted lists the repositories where a chat's committed branch has work that neither
 // the project's base (sb/main), its parent's branch nor any upstream branch or tag holds —
 // by commit id or by patch (a squash or rebase merge, or a rebuilt history, gives the same
-// changes new ids). Results are remembered while none of those tips moves.
+// changes new ids). Results are remembered while none of those refs, the branch tip or the
+// upstream copy's default branch moves.
 func (e *Engine) unaccepted(ctx context.Context, t *store.Thread) ([]string, error) {
 	if t.Branch == "" || isConsult(t) || !ValidRef("refs/heads/"+t.Branch) {
 		return nil, nil // it never had a branch (a consult agent works on its asker's: consult.go)
@@ -284,19 +286,25 @@ func (e *Engine) unaccepted(ctx context.Context, t *store.Thread) ([]string, err
 		}
 		var ancestors []string
 		for _, b := range []string{mainBranch, parent} {
-			if sha := refs["refs/heads/"+b]; b != "" && sha != "" {
+			// (a lean or tidy parent's branch is the base's: one scan, not two)
+			if sha := refs["refs/heads/"+b]; b != "" && sha != "" && !slices.Contains(ancestors, sha) {
 				ancestors = append(ancestors, sha)
 			}
 		}
+		upPath := e.upstreamPath(p.ID, r.Name)
 		var up []string
-		for _, sha := range ReadRefs(e.upstreamPath(p.ID, r.Name)) {
+		for _, sha := range ReadRefs(upPath) {
 			up = append(up, sha)
 		}
+		up = append(up, ReadTagTips(upPath)...) // (the script's fast path counts tags, too)
 		if slices.Contains(ancestors, tip) || slices.Contains(up, tip) {
 			continue
 		}
 		slices.Sort(up)
-		sum := sha256.Sum256([]byte(tip + " " + strings.Join(ancestors, ",") + " " + strings.Join(up, ",")))
+		// (the upstream copy's default branch the patch comparison falls back to: a fetch can
+		// move HEAD without any ref's id moving, so its target is part of the fingerprint)
+		head, _ := readSmall(filepath.Join(upPath, "HEAD"), 200)
+		sum := sha256.Sum256([]byte(tip + " " + strings.Join(ancestors, ",") + " " + strings.Join(up, ",") + " " + string(head)))
 		key, fp := t.ID+"/"+r.Name, hex.EncodeToString(sum[:])
 		if v, ok := e.acceptedChecks.Load(key); ok && v.(acceptedCheck).fp == fp {
 			if !v.(acceptedCheck).in {
@@ -344,25 +352,61 @@ const acceptedScript = `repo="$1"; tip="$2"; shift 2
 G="` + gitSafe + `"
 hex() { case "$1" in ""|*[!0-9a-f]*) return 1 ;; esac; [ ${#1} -eq 40 ] || [ ${#1} -eq 64 ]; }
 T=/tmp/accepted.$$
-trap 'rm -f $T.raw $T.b $T.a' EXIT
+trap 'rm -f $T.raw $T.b $T.a $T.ids $T.pj $T.nd $T.c $T.res $T.del $T.r' EXIT
 # pids <file> <rev>…: the patch ids of a rev's or range's non-merge commits (what git cherry
-# counts as a commit's work), sorted, one per line. Fails when git can't read the revs: a
-# check that can't run must hold the chat, not free it.
+# counts as a commit's work), sorted, one per line. Every stage is checked: a check that can't
+# run holds the chat, it doesn't free it. (patch-id ignores whitespace inside changed lines —
+# git cherry's own semantics — so a commit that only re-spaces a line can match another's.)
 pids() { o=$1; shift
   $G log -p --no-ext-diff --no-textconv --no-renames --no-merges "$@" > $T.raw 2>/dev/null || return 1
-  $G patch-id --stable < $T.raw 2>/dev/null | awk '{print $1}' | sort -u > $o
+  $G patch-id --stable < $T.raw > $T.ids 2>/dev/null || return 1
+  awk '{print $1}' $T.ids > $T.pj || return 1
+  sort -u $T.pj > $o || return 1
+}
+# resOK <base> <range…>: what a merge added that no parent had — a conflict resolution — is
+# checked by content, not by patch (git cherry skips merges; a rebuilt history doesn't keep
+# merge structure): every merge in the ranges whose resolution differs from both its parents
+# must have each resolved file's blob reachable from <base>, the resolution's content in
+# <base>'s history; a file the resolution deleted must be absent from <base> too, or the
+# deletion went nowhere. A merge whose resolution isn't there fails the check, as does git
+# that can't run, or a path git had to escape (a quote or control characters in the name).
+# (--cc hides files whose result equals a parent's — taking a parent's side wholesale is that
+# parent's content, already covered.)
+resOK() {
+  b=$1; shift
+  : > $T.res; : > $T.del
+  $G -c core.quotePath=false log --cc --merges --raw --no-renames --no-abbrev --format="COMMIT %H" "$@" 2>/dev/null > $T.raw || return 1
+  awk -F'\t' -v resout=$T.res -v delout=$T.del '/^::/{n=split($1,a," "); o=a[n-1]
+    if (o ~ /^0+$/) { if (length($2) == 0 || substr($2,1,1) == "\"") exit 1; print $2 > delout; next }
+    if ((length(o) != 40 && length(o) != 64) || o !~ /^[0-9a-f]+$/) exit 1
+    print o > resout}' $T.raw || return 1
+  sort -u $T.res -o $T.res || return 1
+  if [ -s $T.res ]; then
+    $G rev-list --objects "$b" 2>/dev/null | awk '{print $1}' | sort -u > $T.r || return 1
+    comm -23 $T.res $T.r > $T.c || return 1
+    [ ! -s $T.c ] || return 1
+  fi
+  if [ -s $T.del ]; then
+    $G rev-parse -q --verify "$b^{commit}" >/dev/null 2>&1 || return 1
+    while IFS= read -r p; do
+      $G cat-file -e "$b:$p" 2>/dev/null && return 1 # (the base still has the file: the resolution's deletion went nowhere)
+    done < $T.del
+  fi
+  return 0
 }
 # accepted <base>: the branch's work is in <base> by patch. The branch's whole net change is
 # one commit <base> gained (a squash merge), or every commit since their fork has an
 # equivalent patch in <base>'s history (a rebase merge, cherry-picks, a rebuilt history with
-# no shared commit at all). Merge commits' own resolutions aren't compared: git cherry skips
-# merges too, and a rebuilt history doesn't keep merge structure. Runs in whichever
-# repository the caller set up (the mirror, or the upstream copy with the mirror's objects).
+# no shared commit at all), and every merge's resolution is content <base> has (resOK). Runs
+# in whichever repository the caller set up (the mirror, or the upstream copy with the
+# mirror's objects).
 accepted() {
   hex "$1" || return 1
   mb=$($G merge-base "$tip" "$1" 2>/dev/null)
   if [ -n "$mb" ]; then
-    p=$($G diff --no-ext-diff --no-textconv --no-renames "$mb" "$tip" 2>/dev/null | $G patch-id --stable 2>/dev/null | awk '{print $1}')
+    $G diff --no-ext-diff --no-textconv --no-renames "$mb" "$tip" > $T.nd 2>/dev/null || return 1
+    $G patch-id --stable < $T.nd > $T.ids 2>/dev/null || return 1
+    p=$(awk '{print $1}' $T.ids)
     if [ -n "$p" ] && pids $T.a -n 20000 "$mb..$1" && awk -v p="$p" '$1 == p { found = 1 } END { exit !found }' $T.a; then return 0; fi
     br="$mb..$tip"
   else
@@ -370,11 +414,14 @@ accepted() {
   fi
   n=$($G rev-list --count --no-merges $br 2>/dev/null)
   case "$n" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$n" -gt 0 ] || return 0 # (no commits of its own: nothing to lose)
-  pids $T.b $br || return 1
-  [ -s $T.b ] || return 1 # (commits with no patch to compare — all empty: held, as the id check held them)
-  pids $T.a -n 20000 "$1" || return 1
-  [ -z "$(comm -23 $T.b $T.a)" ]
+  if [ "$n" -gt 0 ]; then
+    pids $T.b $br || return 1
+    [ -s $T.b ] || return 1 # (commits with no patch to compare — all empty: held, as the id check held them)
+    pids $T.a -n 20000 "$1" || return 1
+    comm -23 $T.b $T.a > $T.c || return 1
+    [ ! -s $T.c ] || return 1
+  fi
+  resOK "$1" $br
 }
 if cd "/sb/repos/$repo.git" 2>/dev/null; then
   for anc in "$@"; do

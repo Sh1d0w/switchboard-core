@@ -137,6 +137,11 @@ func RemoveTree(dir, image string) error {
 // for the next one, which starts there.
 var sweepBudget = 3 * time.Minute
 
+// retentionBudget bounds one retention pass of a sweep (the patch comparison scans each
+// branch's and base's whole history in containers); what's left waits for the next sweep,
+// which starts there, with the checks it ran cached.
+var retentionBudget = 15 * time.Minute
+
 // sweepFinished frees finished chats' disk here and on machines, each checked first, in the
 // background (one sweep at a time).
 func (e *Engine) sweepFinished() {

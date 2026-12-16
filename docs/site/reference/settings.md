@@ -93,7 +93,7 @@ Retention never deletes:
 - a chat that isn't archived, or one that is working,
 - a chat whose workspace hasn't been checked and freed yet,
 - a chat holding unsaved work in its workspace,
-- a chat (or one of its agents) whose committed work isn't yet in the project's base branch `sb/main`, its parent's branch, or a branch or tag of the upstream repository. Accept or merge that work first, or delete the chat yourself.
+- a chat (or one of its agents) whose committed work isn't yet in the project's base branch `sb/main`, its parent's branch, or the upstream repository — judged by patch, not commit id, so a squash- or rebase-merged or rebuilt history counts, and a merge's conflict resolution counts by what it leaves in the tree. Accept or merge that work first, or delete the chat yourself.
 
 When retention keeps a chat for one of the last two reasons, it says why once in the chat ("Not deleted after N days in the archive…").
 
