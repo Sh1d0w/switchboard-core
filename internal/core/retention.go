@@ -238,9 +238,15 @@ func (e *Engine) applyRetention() {
 
 // holdsUnaccepted: a chat (or one of its helpers) committed work that isn't in the project's
 // base, its parent's branch or upstream yet; deleting it would lose that work, so retention
-// keeps it (saying so once). A user's own delete doesn't ask.
+// keeps it (saying so once). A user's own delete doesn't ask. Work counts as in one of them
+// by patch, not by commit id: a squash or rebase merge, or a rebuilt history, gives the same
+// changes new ids (acceptedScript).
 func (e *Engine) holdsUnaccepted(all []*store.Thread, days int) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	// (the patch comparison scans each branch's and base's whole history in a container:
+	// seconds per chat on a real repository, and the first chat also builds the base image.
+	// A sweep that runs out of time keeps everything and tries again next sweep, but a
+	// project with many due chats needs the room to finish one.)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 	for _, c := range all {
 		repos, err := e.unaccepted(ctx, c)
@@ -256,9 +262,10 @@ func (e *Engine) holdsUnaccepted(all []*store.Thread, days int) bool {
 	return false
 }
 
-// unaccepted lists the repositories where a chat's committed branch has commits that neither
-// the project's base (sb/main), its parent's branch nor any upstream branch or tag contains.
-// Results are remembered while none of those tips moves.
+// unaccepted lists the repositories where a chat's committed branch has work that neither
+// the project's base (sb/main), its parent's branch nor any upstream branch or tag holds —
+// by commit id or by patch (a squash or rebase merge, or a rebuilt history, gives the same
+// changes new ids). Results are remembered while none of those tips moves.
 func (e *Engine) unaccepted(ctx context.Context, t *store.Thread) ([]string, error) {
 	if t.Branch == "" || isConsult(t) || !ValidRef("refs/heads/"+t.Branch) {
 		return nil, nil // it never had a branch (a consult agent works on its asker's: consult.go)
@@ -324,20 +331,69 @@ type acceptedCheck struct {
 }
 
 // acceptedScript: IN when tip is in one of the given commits (in the mirror) or in a branch
-// or tag of the upstream copy; OUT otherwise (also when anything is odd). The upstream copy
-// is named by GIT_DIR, not entered: it is this process's, and git, which runs as the chats'
-// user, refuses to find a repository of another user's by itself (a root install:
-// chatuser.go), which answered OUT for everything merged upstream.
+// or tag of the upstream copy, or when the branch's work is there by patch: a squash or
+// rebase merge, or a rebuilt history, gives the same changes new commit ids, so the check
+// compares patches (git patch-id, the equivalence git cherry uses), not ids — a branch whose
+// commits were merged that way is accepted, one with commits nowhere is not. The upstream
+// copy is named by GIT_DIR, not entered: it is this process's, and git, which runs as the
+// chats' user, refuses to find a repository of another user's by itself (a root install:
+// chatuser.go), which answered OUT for everything merged upstream. A branch the mirror has
+// but the upstream copy doesn't is compared against the upstream copy's default branch with
+// the mirror's objects as an alternate (the chat's branch need never have been pushed).
 const acceptedScript = `repo="$1"; tip="$2"; shift 2
 G="` + gitSafe + `"
+hex() { case "$1" in ""|*[!0-9a-f]*) return 1 ;; esac; [ ${#1} -eq 40 ] || [ ${#1} -eq 64 ]; }
+T=/tmp/accepted.$$
+trap 'rm -f $T.raw $T.b $T.a' EXIT
+# pids <file> <rev>…: the patch ids of a rev's or range's non-merge commits (what git cherry
+# counts as a commit's work), sorted, one per line. Fails when git can't read the revs: a
+# check that can't run must hold the chat, not free it.
+pids() { o=$1; shift
+  $G log -p --no-ext-diff --no-textconv --no-renames --no-merges "$@" > $T.raw 2>/dev/null || return 1
+  $G patch-id --stable < $T.raw 2>/dev/null | awk '{print $1}' | sort -u > $o
+}
+# accepted <base>: the branch's work is in <base> by patch. The branch's whole net change is
+# one commit <base> gained (a squash merge), or every commit since their fork has an
+# equivalent patch in <base>'s history (a rebase merge, cherry-picks, a rebuilt history with
+# no shared commit at all). Merge commits' own resolutions aren't compared: git cherry skips
+# merges too, and a rebuilt history doesn't keep merge structure. Runs in whichever
+# repository the caller set up (the mirror, or the upstream copy with the mirror's objects).
+accepted() {
+  hex "$1" || return 1
+  mb=$($G merge-base "$tip" "$1" 2>/dev/null)
+  if [ -n "$mb" ]; then
+    p=$($G diff --no-ext-diff --no-textconv --no-renames "$mb" "$tip" 2>/dev/null | $G patch-id --stable 2>/dev/null | awk '{print $1}')
+    if [ -n "$p" ] && pids $T.a -n 20000 "$mb..$1" && awk -v p="$p" '$1 == p { found = 1 } END { exit !found }' $T.a; then return 0; fi
+    br="$mb..$tip"
+  else
+    br="$tip"
+  fi
+  n=$($G rev-list --count --no-merges $br 2>/dev/null)
+  case "$n" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$n" -gt 0 ] || return 0 # (no commits of its own: nothing to lose)
+  pids $T.b $br || return 1
+  [ -s $T.b ] || return 1 # (commits with no patch to compare — all empty: held, as the id check held them)
+  pids $T.a -n 20000 "$1" || return 1
+  [ -z "$(comm -23 $T.b $T.a)" ]
+}
 if cd "/sb/repos/$repo.git" 2>/dev/null; then
   for anc in "$@"; do
-    if $G merge-base --is-ancestor "$tip" "$anc" 2>/dev/null; then echo IN; exit 0; fi
+    if $G merge-base --is-ancestor "$tip" "$anc" 2>/dev/null || accepted "$anc"; then echo IN; exit 0; fi
   done
 fi
 up="/up/$repo.git"
-if [ -d "$up" ] && GIT_DIR="$up" $G cat-file -e "$tip^{commit}" 2>/dev/null; then
-  if [ -n "$(GIT_DIR="$up" $G for-each-ref --contains "$tip" --count=1 --format=x refs/heads refs/tags 2>/dev/null)" ]; then echo IN; exit 0; fi
+if [ -d "$up" ]; then
+  if GIT_DIR="$up" $G cat-file -e "$tip^{commit}" 2>/dev/null; then
+    if [ -n "$(GIT_DIR="$up" $G for-each-ref --contains "$tip" --count=1 --format=x refs/heads refs/tags 2>/dev/null)" ]; then echo IN; exit 0; fi
+  fi
+  for r in $(GIT_DIR="$up" $G symbolic-ref -q HEAD 2>/dev/null) refs/heads/main refs/heads/master; do
+    dsha=$(GIT_DIR="$up" $G rev-parse -q --verify "$r^{commit}" 2>/dev/null)
+    hex "$dsha" && break
+    dsha=""
+  done
+  if hex "$dsha" && (export GIT_DIR="$up" GIT_ALTERNATE_OBJECT_DIRECTORIES="/sb/repos/$repo.git/objects"; accepted "$dsha"); then
+    echo IN; exit 0
+  fi
 fi
 echo OUT`
 

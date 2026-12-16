@@ -182,7 +182,9 @@ only when:
 - it isn't the main chat, isn't active, and isn't working;
 - all its agents may go too;
 - none of them holds committed work that isn't yet in the project base `sb/main`, its
-  parent's branch or upstream.
+  parent's branch or upstream. Accepted work is judged by **patch**, not commit id: the same
+  change under a different id (squash- or rebase-merged, or merged into a rebuilt history)
+  counts as accepted.
 
 Retention **never** deletes a chat holding unsaved work or unaccepted commits; it says so
 once in the chat (and its parent's). Your own delete doesn't ask: you decide.
