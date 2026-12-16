@@ -123,9 +123,10 @@ func (a *API) confirmGuard(confirm bool, fn func(http.ResponseWriter, *http.Requ
 	}
 }
 
-// consumeConfirm checks and consumes the request's confirm token (the routes that need one
-// only in some cases — revoking or demoting the last Owner device — check it themselves).
-// It writes the answer when the token is missing or wrong.
+// consumeConfirm checks and consumes the request's confirm credential — a token from another
+// Owner device or the bootstrap secret, or a card this device raised and another approved
+// (routes that need one only in some cases — revoking or demoting the last Owner device —
+// check it themselves). It writes the answer when it is missing or wrong.
 func (a *API) consumeConfirm(w http.ResponseWriter, r *http.Request) bool {
 	body, err := readBodyForHash(r)
 	if err != nil {
@@ -180,14 +181,16 @@ func (a *API) consumeConfirmation(w http.ResponseWriter, r *http.Request, id, bo
 		return false
 	}
 	switch {
+	case c.Status == "used":
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation was already used"})
+	case c.Status == "denied":
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "another Owner device denied this change"})
 	case c.Status == "pending" && c.ExpiresAt < time.Now().UnixMilli():
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation has expired"})
 	case c.Status == "pending":
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "confirm_pending", "detail": "waiting for another Owner device to approve", "confirmation_id": c.ID})
-	case c.Status == "denied":
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "another Owner device denied this change"})
 	case c.Status != "approved":
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation was already used"})
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation has expired"})
 	default:
 		used, err := a.st.UseAuthConfirmation(c.ID)
 		if err != nil {
