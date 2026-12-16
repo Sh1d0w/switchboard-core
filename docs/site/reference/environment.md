@@ -133,7 +133,7 @@ Every chat container gets, in this order:
 | `SB_BROWSER_NONE` | In a chat without a browser (its project's is off, or a chat without a shell): why, in words. The runner's web tools (`/sb/runner/browser.ts`, `switchboard_record`'s web flows) say it, and the proof gates don't ask such a chat for web screenshots or recordings. |
 | `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS`, `OPENCODE_DISABLE_EXTERNAL_SKILLS` | `1`. Passed with `-e` on `docker run`: OpenCode doesn't load skills from places the agent can write. The project's skills come from Switchboard's skill tool instead. |
 
-The base image adds `OPENCODE_DISABLE_AUTOUPDATE=1` and `NPM_CONFIG_UPDATE_NOTIFIER=false`. Switchboard doesn't set `PATH`: it comes from the image.
+The base image adds `OPENCODE_DISABLE_AUTOUPDATE=1` and `OPENCODE_DISABLE_MODELS_FETCH=1` (the daemon doesn't fetch the models.dev catalog at session start), plus `NPM_CONFIG_UPDATE_NOTIFIER=false`. Switchboard doesn't set `PATH`: it comes from the image.
 
 No value may contain a line break: a chat with such a variable or secret doesn't start. Provider API keys are never in a container. The agent's model calls go to `127.0.0.1:4000`, which the runner forwards to the gateway socket, and the gateway adds the key on the host.
 

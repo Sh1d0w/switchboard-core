@@ -234,6 +234,7 @@ RUN mkdir -p /home/sb /sb && chmod 1777 /home/sb \
  && opencode --version
 
 ENV OPENCODE_DISABLE_AUTOUPDATE=1 \
+    OPENCODE_DISABLE_MODELS_FETCH=1 \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 
 WORKDIR /work
