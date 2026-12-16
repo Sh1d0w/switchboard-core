@@ -291,7 +291,8 @@ func TestMachinesCarryCapability(t *testing.T) {
 func TestDockerPreamble(t *testing.T) {
 	e := newTestEngine(t)
 	on, off := &store.Project{}, &store.Project{Docker: "off"}
-	th := &store.Thread{ID: "tpreamble01", Kind: "chat"}
+	th := &store.Thread{ID: "tpreamble01", Kind: "chat", MachineID: "mc_vm01"} // (this computer's own tier is whatever it has)
+	e.capabilityChanged("mc_vm01", Capability{Docker: &DockerCapability{Tier: chatvm.TierVM}})
 	if !strings.Contains(e.dockerPreamble(on, th), "docker compose") || e.dockerPreamble(off, th) != "" {
 		t.Fatal("preamble")
 	}
@@ -466,6 +467,43 @@ func TestDockerPreambleCompose(t *testing.T) {
 		if !strings.Contains(p, want) {
 			t.Fatalf("compose: no %q in %q", want, p)
 		}
+	}
+}
+
+// An agent whose chat runs on a machine that can't run Docker for agents is told so, with the
+// machine's reason (the one its docker command gives), never that Docker works; a pool machine
+// that hasn't said yet isn't counted out.
+func TestDockerPreambleNone(t *testing.T) {
+	e := newTestEngine(t)
+	th := &store.Thread{ID: "tpreamble03", Kind: "chat", MachineID: "mc_nokvm01"}
+	if p := e.dockerPreamble(&store.Project{}, th); !strings.Contains(p, "small VM of your own") {
+		t.Fatalf("a machine that hasn't said: %q", p)
+	}
+	e.capabilityChanged("mc_nokvm01", Capability{Docker: &DockerCapability{Tier: chatvm.TierNone, Offer: chatvm.TierCompose,
+		Reason: "no KVM: no /dev/kvm (this machine has no hardware virtualisation, or it is off)"}})
+	p := e.dockerPreamble(&store.Project{}, th)
+	for _, want := range []string{"none on this machine", "no KVM: no /dev/kvm", "tell the user", "Docker without a VM", "Don't install Docker"} {
+		if !strings.Contains(p, want) {
+			t.Fatalf("none: no %q in %q", want, p)
+		}
+	}
+	for _, not := range []string{"`docker`, `docker compose`", "small VM", "reachable from your shell"} {
+		if strings.Contains(p, not) {
+			t.Fatalf("none: %q in %q", not, p)
+		}
+	}
+	e.capabilityChanged("mc_nokvm01", Capability{Docker: &DockerCapability{Tier: chatvm.TierNone, Fix: "packages", Reason: "qemu isn't installed"}})
+	if p := e.dockerPreamble(&store.Project{}, th); !strings.Contains(p, "qemu isn't installed") || !strings.Contains(p, "command that fixes it") || strings.Contains(p, "without a VM") {
+		t.Fatalf("packages: %q", p)
+	}
+	// the machine its container runs on, not the one it ran on before
+	e.capabilityChanged("mc_vm02", Capability{Docker: &DockerCapability{Tier: chatvm.TierVM}})
+	e.mu.Lock()
+	e.rts[th.ID] = &threadRT{machine: "mc_vm02"}
+	e.mu.Unlock()
+	defer func() { e.mu.Lock(); delete(e.rts, th.ID); e.mu.Unlock() }()
+	if p := e.dockerPreamble(&store.Project{}, th); !strings.Contains(p, "small VM of your own") {
+		t.Fatalf("running elsewhere: %q", p)
 	}
 }
 

@@ -183,6 +183,25 @@ func TestDeviceOutOfMemory(t *testing.T) {
 	}
 }
 
+// An agent whose chat runs on a machine that can't run Android devices is told so, with the
+// machine's reason (device_start's), never that an emulator is there; a pool machine that hasn't
+// said yet isn't counted out.
+func TestAndroidPreambleNone(t *testing.T) {
+	e := newTestEngine(t)
+	th := &store.Thread{ID: "tandpre01", Kind: "chat", MachineID: "mc_noandroid1"}
+	p := &store.Project{Android: "on"}
+	if l := e.androidPreamble(p, th); !strings.Contains(l, "switchboard_device_start") {
+		t.Fatalf("a machine that hasn't said: %q", l)
+	}
+	e.res.mu.Lock()
+	e.res.get("mc_noandroid1").cap.Android = &AndroidCapability{Tier: chatdev.TierNone, Reason: "no /dev/kvm (this machine has no hardware virtualisation, or it is off)"}
+	e.res.mu.Unlock()
+	l := e.androidPreamble(p, th)
+	if !strings.Contains(l, "no emulator on this machine (no /dev/kvm") || !strings.Contains(l, "tell the user") || strings.Contains(l, "switchboard_device_start") {
+		t.Fatalf("none: %q", l)
+	}
+}
+
 // Off for the project: no tools, a start refused; turning it off stops a running device.
 func TestDeviceProjectSwitch(t *testing.T) {
 	e := newTestEngine(t)

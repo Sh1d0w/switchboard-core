@@ -1645,16 +1645,56 @@ func (e *Engine) dockerPreamble(p *store.Project, t *store.Thread) string {
 	if v, ok := e.dockerChats.Load(t.ID); ok && !v.(bool) {
 		return ""
 	}
-	if rt := e.liveRuntime(t.ID); rt != nil {
-		if c := e.capabilityOf(rt.machine); c.Docker != nil && c.Docker.Tier == chatvm.TierCompose {
+	if c := e.dockerKnown(e.chatMachine(t)); c != nil {
+		switch {
+		case c.Tier == chatvm.TierCompose:
 			return composePreamble
+		case !chatvm.Runs(c.Tier): // (the docker command says the same, with the same reason: chatvm's ensure)
+			return "- Docker: none on this machine (" + clip(c.Reason, 200) + "): the `docker` command only says so. " +
+				"Don't install Docker or start a daemon of your own; if a task needs Docker, tell the user" + dockerOffer(c) + ".\n"
 		}
 	}
-	return "- Docker: `docker`, `docker compose` and `docker buildx` work, in a small VM of your own (started by your first " +
+	return "- Docker:`docker`, `docker compose` and `docker buildx` work, in a small VM of your own (started by your first " +
 		"docker command: seconds, or a few minutes the first time on a machine; stopped after 10 minutes unused, its images and volumes kept). " +
 		"`/work` is shared with it at the same path, so `-v /work/...` binds work. Its containers reach the network only as you do " +
 		"(the proxy is set in them). Ports they publish (`-p 8080:80`) are reachable from your shell at `localhost:<port>` while they run. " +
 		cachePreamble + "\n"
+}
+
+// chatMachine is the machine a chat runs on: its container's while it has one, else where it
+// last ran (this server's computer for a chat that never ran).
+func (e *Engine) chatMachine(t *store.Thread) string {
+	if rt := e.liveRuntime(t.ID); rt != nil && rt.machine != "" {
+		return rt.machine
+	}
+	return cmp.Or(t.MachineID, store.LocalMachine)
+}
+
+// dockerKnown is what a machine said of Docker for agents (nil: a pool machine that hasn't
+// said yet, which isn't counted out: the agent's line changes at its next turn once it has).
+func (e *Engine) dockerKnown(machineID string) *DockerCapability {
+	if machineID != store.LocalMachine {
+		e.res.mu.Lock()
+		mr := e.res.m[machineID]
+		known := mr != nil && mr.cap.Docker != nil
+		e.res.mu.Unlock()
+		if !known {
+			return nil
+		}
+	}
+	return e.dockerCapabilityOf(machineID).Docker
+}
+
+// dockerOffer is what the user can do about a machine without Docker for agents, in the
+// agent's line ("" when nothing on the machine fixes it).
+func dockerOffer(c *DockerCapability) string {
+	switch {
+	case c.Offer == chatvm.TierCompose:
+		return " (they can turn on Docker without a VM for this machine in Settings → Machines)"
+	case c.Fix == "kvm" || c.Fix == "packages":
+		return " (Settings → Machines shows the command that fixes it)"
+	}
+	return ""
 }
 
 // cachePreamble is the Docker line's part on the registry cache, for runtimes inside the

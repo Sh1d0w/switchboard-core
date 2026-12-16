@@ -342,6 +342,21 @@ func (e *Engine) keepChatResources(t string) bool {
 	return e.liveRuntime(t) != nil || (th.Disk != diskFreed && !th.Archived) || (th.Archived && !finished(th))
 }
 
+// androidKnown is what a machine said of Android devices (nil: a pool machine that hasn't
+// said yet, which isn't counted out).
+func (e *Engine) androidKnown(machineID string) *AndroidCapability {
+	if machineID == store.LocalMachine {
+		return e.localAndroidCapability(false)
+	}
+	e.res.mu.Lock()
+	defer e.res.mu.Unlock()
+	if mr := e.res.m[machineID]; mr != nil && mr.cap.Android != nil {
+		a := *mr.cap.Android
+		return &a
+	}
+	return nil
+}
+
 func (e *Engine) localAndroidCapability(recheck bool) *AndroidCapability {
 	if e.devs == nil {
 		return androidDocs(&AndroidCapability{Tier: chatdev.TierNone, Reason: "Android devices couldn't start on this server"})
@@ -682,6 +697,10 @@ func (e *Engine) androidPreamble(p *store.Project, t *store.Thread) string {
 	}
 	if v, ok := e.androidChats.Load(t.ID); ok && !v.(bool) {
 		return ""
+	}
+	if c := e.androidKnown(e.chatMachine(t)); c != nil && c.Tier != chatdev.TierDevice { // (device_start refuses with the same reason)
+		return "- Android: no emulator on this machine (" + clip(cmp.Or(c.Reason, "this machine can't run them"), 200) + "). " +
+			"Don't install or download one; if a task needs an Android device, tell the user.\n"
 	}
 	return "- Android: an Android emulator is available to you: switchboard_device_start, then `adb` from your shell (see the android-device skill). " +
 		"It reaches the network only as you do. Stop it (switchboard_device_stop) as soon as you're done testing on it: it holds up to 8 GB of the machine's memory.\n"
