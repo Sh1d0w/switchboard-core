@@ -164,6 +164,12 @@ func authClaim(args []string) error {
 		return err
 	}
 	given := *secret
+	if given != "" {
+		if *secretStdin {
+			return usagef("give --secret or --secret-stdin, not both")
+		}
+		argvWarning("--secret") // the warning is for the flag's value, not one read from a file
+	}
 	if *secretFile != "" {
 		if given != "" {
 			return usagef("give --secret or --secret-file, not both")
@@ -174,9 +180,15 @@ func authClaim(args []string) error {
 		}
 		given = strings.TrimSpace(string(b))
 	}
-	sec, asked, err := secretArg("--secret", given, *secretStdin, "Bootstrap secret: ")
-	if err != nil {
-		return err
+	var sec string
+	var asked bool
+	if given != "" {
+		sec, asked = given, true
+	} else {
+		sec, asked, err = secretArg("--secret", "", *secretStdin, "Bootstrap secret: ")
+		if err != nil {
+			return err
+		}
 	}
 	if !asked || sec == "" {
 		return usagef("no secret: pass --secret, --secret-file or --secret-stdin (the server prints it at its first start)")

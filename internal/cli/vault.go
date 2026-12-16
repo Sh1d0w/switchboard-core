@@ -31,6 +31,13 @@ func vaultEntry(_ context.Context, _ *Env, args []string) error {
 	}
 	switch args[0] {
 	case "status":
+		pos, herr := parse(flag.NewFlagSet("vault status", flag.ContinueOnError), args[1:])
+		if herr != nil {
+			return herr // -h: the usage; an unknown flag: the usage error
+		}
+		if len(pos) > 0 {
+			return usagef("usage: swbctl vault status")
+		}
 		var st struct {
 			KeyID      string `json:"key_id"`
 			Rotating   bool   `json:"rotating"`
