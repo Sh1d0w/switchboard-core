@@ -159,10 +159,7 @@ func ParseVaultKey(s string) ([]byte, error) {
 }
 
 // VaultKeyID is a vault key's public fingerprint (16 hex; it reveals nothing of the key).
-func VaultKeyID(key []byte) string {
-	h := sha256.Sum256(key)
-	return hex.EncodeToString(h[:8])
-}
+func VaultKeyID(key []byte) string { return store.VaultKeyFingerprint(key) }
 
 // ---------- the auth manager ----------
 

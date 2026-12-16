@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -134,5 +135,137 @@ func TestSealedSetting(t *testing.T) {
 	}
 	if err := st.SetSealedSetting("websearch_token", ""); err != nil || st.Setting("websearch_token") != "" {
 		t.Errorf("not removed: %v", err)
+	}
+}
+
+// Rotation re-seals everything under a new key in one go: the values still read, the old key
+// is kept sealed under the new one, and a fresh store opens the database with the new key
+// only. Discard blanks every sealed value for a restore without its key.
+func TestVaultRotate(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_, _ = st.CreateProvider("a", "anthropic", "https://api.anthropic.com/v1", "sk-old")
+	_ = st.PutSecret("pj", "TOKEN", "s3cret", "chat")
+	_ = st.SetSealedSetting("websearch_token", "hunter2")
+	_ = st.PutBackupConfig(&BackupConfig{Endpoint: "https://s3.example.com", Bucket: "b", Key: "sbk1-x"})
+	key, err := LoadVaultKey(filepath.Join(dir, "vault.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UseVaultKey(key); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Setting(VaultKeyIDKey); got != VaultKeyFingerprint(key) {
+		t.Fatalf("vault_key_id is %s, want the key's fingerprint", got)
+	}
+	if err := st.CheckSealedSetting(); err != nil {
+		t.Fatal(err)
+	}
+
+	newKey := bytes.Repeat([]byte{7}, 32)
+	if err := st.RotateVaultKey(key, newKey); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Setting(VaultKeyIDKey); got != VaultKeyFingerprint(newKey) {
+		t.Fatalf("vault_key_id didn't follow the rotation: %s", got)
+	}
+	if v, err := st.SealedSetting("websearch_token"); v != "hunter2" || err != nil {
+		t.Fatalf("sealed setting after rotation: %q %v", v, err)
+	}
+	c, err := st.BackupConfig()
+	if err != nil || c == nil || c.Bucket != "b" {
+		t.Fatalf("backup settings after rotation: %v %v", c, err)
+	}
+	old, err := st.OldVaultKeys()
+	if err != nil || len(old) != 1 || !bytes.Equal(old[0].Key, key) {
+		t.Fatalf("old keys: %v %v", old, err)
+	}
+	// the old ciphertext is gone from the database file (secure_delete overwrites it)
+	for _, f := range []string{filepath.Join(dir, "db"), filepath.Join(dir, "db-wal")} {
+		b, err := os.ReadFile(f)
+		if err == nil && strings.Contains(string(b), "s3cret") {
+			t.Errorf("%s still holds a clear value", filepath.Base(f))
+		}
+	}
+
+	// a fresh store: the old key no longer opens the database, the new one does
+	old2, err := Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = old2.UseVaultKey(key)
+	old2.Close()
+	if err == nil {
+		t.Fatal("the old key still opens the database after a rotation")
+	}
+	fresh, err := Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+	if err := fresh.UseVaultKey(newKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.CheckSealedSetting(); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := fresh.SealedSetting("websearch_token"); v != "hunter2" || err != nil {
+		t.Fatalf("read back after rotation: %q %v", v, err)
+	}
+}
+
+func TestVaultDiscard(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_, _ = st.CreateProvider("a", "anthropic", "https://api.anthropic.com/v1", "sk-old")
+	_ = st.PutSecret("pj", "TOKEN", "s3cret", "chat")
+	_ = st.SetSealedSetting("websearch_token", "hunter2")
+	key, err := LoadVaultKey(filepath.Join(dir, "vault.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UseVaultKey(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DiscardSealedCredentials(); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`SELECT COUNT(*) FROM providers WHERE api_key != ''`,
+		`SELECT COUNT(*) FROM secrets WHERE value != ''`,
+		`SELECT COUNT(*) FROM settings WHERE value LIKE 'enc1:%'`,
+		`SELECT COUNT(*) FROM vault_old_keys`,
+	} {
+		var n int
+		if err := st.db.QueryRow(q).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s: %d (%v)", q, n, err)
+		}
+	}
+	if st.Setting(VaultKeyIDKey) != "" {
+		t.Error("vault_key_id survived the discard")
+	}
+	// the server starts again with a fresh key and nothing sealed
+	fresh, err := Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+	k2, err := LoadVaultKey(filepath.Join(dir, "vault.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.UseVaultKey(k2); err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.CheckSealedSetting(); err != nil {
+		t.Fatal(err)
 	}
 }

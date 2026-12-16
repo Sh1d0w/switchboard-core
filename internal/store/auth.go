@@ -54,6 +54,7 @@ const (
 	AuthBootstrapHashK = "auth_bootstrap_hash"
 	VaultKeyIDKey      = "vault_key_id"      // fingerprint of the vault key in use
 	VaultExportedKey   = "vault_exported_at" // ms; the last .sbvk export
+	VaultRotatingKey   = "vault_rotating"    // fingerprint of a rotation's new key, while it's under way
 )
 
 // AuthDevice is a paired device.

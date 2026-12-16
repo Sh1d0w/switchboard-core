@@ -113,6 +113,15 @@ func (s *Store) PrepareRestored() error {
 	if err := s.stopRestored(); err != nil {
 		return fmt.Errorf("preparing the restored database: %w", err)
 	}
+	// the restored server's devices pair again (revoked ones can't resurrect) and its
+	// bootstrap secret is minted anew at the next start; a rotation marker from before the
+	// backup is stale (the half-finished key file isn't in a backup)
+	if err := s.ResetAuthState(); err != nil {
+		return fmt.Errorf("preparing the restored database: %w", err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM settings WHERE key=?`, VaultRotatingKey); err != nil {
+		return err
+	}
 	c, err := s.BackupConfig()
 	if err != nil || c == nil {
 		return err

@@ -338,6 +338,9 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(authSchema); err != nil { // device auth: devices, pairing codes, confirmations, audit (auth.go)
 		return nil, fmt.Errorf("auth schema: %w", err)
 	}
+	if _, err := db.Exec(vaultKeysSchema); err != nil { // vault keys kept from rotations (vault.go)
+		return nil, fmt.Errorf("vault keys schema: %w", err)
+	}
 	for _, f := range []string{path, path + "-wal", path + "-shm"} { // transcripts: this user's only
 		if err := os.Chmod(f, 0o600); err != nil && !os.IsNotExist(err) {
 			return nil, err
