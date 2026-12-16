@@ -49,8 +49,11 @@ chat's network rules say, and a project that needs Firefox or WebKit installs th
 bootstrap script.
 
 - **Its own servers**: `localhost`, `127.0.0.1` and any `*.localhost` name in the chat, on any
-  port; a Docker stack's published ports too. Name a project's hosts `app.localhost`: a name
-  from the container's `/etc/hosts` isn't known to the browser.
+  port; a Docker stack's published ports too (`docker run -p 8080:80`, a compose file's
+  `ports:`: `http://localhost:8080`, in a VM and in Docker without a VM alike, a second or three
+  after the container starts). A compose service's name (`http://web:3000`) and a port the
+  stack doesn't publish aren't reachable: publish it. Name a project's hosts `app.localhost`: a
+  name from the container's `/etc/hosts` isn't known to the browser.
 - **The internet**: only as the chat's network rules allow. A host the browser was refused shows
   in the chat once in 10 minutes, marked as the browser's (at most 10 hosts a minute; the rest
   are counted in one line); if the agent navigated there itself, it
