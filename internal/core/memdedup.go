@@ -769,13 +769,14 @@ func normNote(s string) string {
 func (e *Engine) movedOut(projectID, threadID, base string) func(line, next string) bool {
 	notes := e.movedToNotes(projectID, threadID, base)
 	rules := fileRules(e.readRules(projectID))
+	archived := e.archivedLines(projectID) // (one scan per write, not one per line: archives only grow)
 	return func(line, next string) bool {
 		for _, r := range rules {
 			if similarEntries(line, r) {
 				return true
 			}
 		}
-		return notes(line, next) || e.archivedVerbatim(projectID, line)
+		return notes(line, next) || archived[strings.TrimSpace(line)]
 	}
 }
 

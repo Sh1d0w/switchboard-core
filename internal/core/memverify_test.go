@@ -21,7 +21,7 @@ func TestMemoryEditSummaryAndGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"MEMORY.md changed", "6 → 6 lines", "+1 added", "−1 removed", "- The API listens on port 9090", port} {
+	for _, want := range []string{"MEMORY.md changed", "5 → 5 lines", "+1 added", "−1 removed", "- The API listens on port 9090", port} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("summary lacks %q:\n%s", want, summary)
 		}
@@ -83,24 +83,77 @@ func TestMemoryWriteRollbackOnMismatch(t *testing.T) {
 	}
 }
 
-// The semantic check catches a change that appended garbage instead of removing the line,
-// before anything is written.
+// A rollback that itself fails is reported as such — never as "Rolled back" — and nothing is
+// committed either way, so the git history keeps the last good state.
+func TestRestoreMemoryFileAndLoudRollbackFailure(t *testing.T) {
+	e := newTestEngine(t)
+	p := newMemProject(t, e)
+	pth := filepath.Join(e.memoryDir(p.ID), "notes", "probe.md")
+	if err := os.WriteFile(pth, []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreMemoryFile(pth, []byte("old\n"), true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(pth); string(got) != "old\n" {
+		t.Errorf("restore: %q", got)
+	}
+	if err := restoreMemoryFile(pth, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(pth); !os.IsNotExist(err) {
+		t.Error("the created file is left behind")
+	}
+	if err := restoreMemoryFile(pth, nil, false); err != nil {
+		t.Errorf("restoring an absent file: %v", err)
+	}
+	// the write took, but the file is now a folder: it can neither be read back nor restored
+	e.memWriteProbe = func(path string) {
+		_ = os.Remove(path)
+		_ = os.Mkdir(path, 0o755)
+	}
+	_, err := e.AgentMemoryEditSummary(p.ID, "th_a", indexFile, "- The API listens on port 8080 (2026-11-05)\n", "", "tidy: retire", true)
+	e.memWriteProbe = nil
+	if err == nil || !strings.Contains(err.Error(), "rolling it back failed too") || !strings.Contains(err.Error(), "Nothing was committed") {
+		t.Fatalf("a failed rollback was reported as fine: %v", err)
+	}
+}
+
+// The check catches a change that computed something other than the edit — garbage appended
+// instead of the line removed, a truncated file — before anything is written, and never
+// refuses an edit that really took (partial-line ones included: an overlap would fool a
+// presence check into refusing them).
 func TestVerifyMemoryEditIncidentShapes(t *testing.T) {
 	cur := "# Project memory\n\n- old fact\n- keep\n"
-	if err := verifyMemoryEdit(indexFile, cur, "- old fact\n", "", cur+"- old fact\n- keep\n</parameter >\n"); err == nil || !strings.Contains(err.Error(), "removal") {
-		t.Errorf("appended garbage instead of removing: %v", err)
+	if err := verifyMemoryEdit(indexFile, cur, "- old fact\n", "", cur+"- old fact\n- keep\n</parameter >\n"); err == nil {
+		t.Error("appended garbage instead of removing was accepted")
 	}
-	if err := verifyMemoryEdit(indexFile, cur, "- old fact\n", "- new fact\n", cur+"</parameter=old>\n"); err == nil || !strings.Contains(err.Error(), "isn't in the file") {
-		t.Errorf("garbage instead of the replacement: %v", err)
+	if err := verifyMemoryEdit(indexFile, cur, "- old fact\n", "- new fact\n", cur+"</parameter=old>\n"); err == nil {
+		t.Error("garbage instead of the replacement was accepted")
 	}
-	if err := verifyMemoryEdit(indexFile, cur, "- old fact\n", "- new fact\n", strings.Replace(cur, "- old fact\n", "- new fact\n", 1)); err != nil {
-		t.Errorf("a real replacement refused: %v", err)
-	}
-	if err := verifyMemoryEdit(indexFile, cur, "", "- added\n", cur+"- added\n"); err != nil {
-		t.Errorf("a real append refused: %v", err)
+	// a truncated file holds the new text and none of the old, but isn't the edit
+	if err := verifyMemoryEdit(indexFile, cur, "- old fact\n", "- new fact\n", "# Project memory\n\n- new fact\n"); err == nil {
+		t.Error("a truncated result was accepted")
 	}
 	if err := verifyMemoryEdit(indexFile, cur, "", "- added\n", cur); err == nil {
 		t.Error("an append that didn't take was accepted")
+	}
+	// edits that really took, including the overlaps a presence check refuses
+	for _, c := range []struct{ cur, old, new string }{
+		{cur, "- old fact\n", "- new fact\n"},
+		{cur, "", "- added\n"},
+		{"aabb", "ab", "a"}, // ("aab" still holds "ab")
+		{"aabbb", "ab", ""}, // ("abb" still holds "ab")
+		{"keep\nold line\nmore\n", "old line", "OLD LINE"},
+		{"# Project memory\n\n- a fact\n", "- a fact\n", ""}, // a whole line to the end of the file
+	} {
+		next, err := applyMemoryEdit(indexFile, c.cur, c.old, c.new)
+		if err != nil {
+			t.Fatalf("applyMemoryEdit(%q, %q, %q): %v", c.cur, c.old, c.new, err)
+		}
+		if err := verifyMemoryEdit(indexFile, c.cur, c.old, c.new, next); err != nil {
+			t.Errorf("a real edit refused (cur=%q old=%q new=%q): %v", c.cur, c.old, c.new, err)
+		}
 	}
 }
 
@@ -110,7 +163,7 @@ func TestMemoryTagFragmentsRefused(t *testing.T) {
 	e := newTestEngine(t)
 	p := newMemProject(t, e)
 	before, _ := e.MemoryRead(p.ID, indexFile)
-	for _, bad := range []string{"</parameter >", "<parameter=old>", "<antml:invoke>", "</function_calls>"} {
+	for _, bad := range []string{"</parameter >", "<parameter=old>", "<antml:invoke>", "</function_calls>", "<function_call>", "<antml_parameter>"} {
 		if _, err := e.AgentMemoryEditSummary(p.ID, "th_a", indexFile, "", "- note "+bad, "x", true); err == nil ||
 			!strings.Contains(err.Error(), "tool-call markup fragment") || !strings.Contains(err.Error(), "Reformat") {
 			t.Errorf("edit with %q: %v", bad, err)
@@ -124,6 +177,10 @@ func TestMemoryTagFragmentsRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(e.memoryDir(p.ID), "notes", "x.md")); !os.IsNotExist(err) {
 		t.Error("a refused write created its file")
+	}
+	// markup that isn't a tool call is fine: a fact may record an API's own payload
+	if _, err := e.AgentMemoryWriteSummary(p.ID, "th_a", "notes/api.md", "# x\n\n- the body takes <parameters> as-is\n", "x", true); err != nil {
+		t.Errorf("a fact recording <parameters> was refused: %v", err)
 	}
 	// the fragment in old: refused at the edit (it isn't in the file), not written
 	if _, err := e.AgentMemoryEditSummary(p.ID, "th_a", indexFile, "</parameter >", "x", "y", true); err == nil {
@@ -215,7 +272,8 @@ func TestMemoryStoreIsGitEvenWhenFolderExisted(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(d, "notes"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(d, "MEMORY.md"), []byte("# Project memory\n\n- a fact\n"), 0o644); err != nil {
+	seeded := "# Project memory\n\n- a fact\n"
+	if err := os.WriteFile(filepath.Join(d, "MEMORY.md"), []byte(seeded), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.AgentMemoryWriteSummary(p.ID, "th_a", "notes/new.md", "# New\n", "first write in an old folder", true); err != nil {
@@ -230,9 +288,13 @@ func TestMemoryStoreIsGitEvenWhenFolderExisted(t *testing.T) {
 	if files, _ := git(d, "show", "--name-only", "--format=", "HEAD"); !strings.Contains(files, "notes/new.md") {
 		t.Errorf("HEAD holds %q", files)
 	}
-	// the pre-existing file is in the history too: it can be rolled back to
-	if files, _ := git(d, "log", "--all", "--format=", "--name-only"); !strings.Contains(files, "MEMORY.md") {
-		t.Errorf("MEMORY.md has no history:\n%s", files)
+	// the pre-existing file survives initialise, templates aside, and is in the history: there
+	// is something to roll back to
+	if got, _ := os.ReadFile(filepath.Join(d, "MEMORY.md")); string(got) != seeded {
+		t.Errorf("ensureMemory overwrote the pre-existing MEMORY.md:\n%s", got)
+	}
+	if hist, _ := git(d, "show", "HEAD:MEMORY.md"); !strings.Contains(hist, "- a fact") {
+		t.Errorf("the pre-existing content isn't in the history:\n%s", hist)
 	}
 }
 

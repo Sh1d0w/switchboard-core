@@ -14,13 +14,17 @@ import { checkConfigMounts } from "./mounts.ts";
 import { holdAfterTurn } from "./held.ts";
 import { recordOutput, shellResult } from "./toolcall.ts";
 import { mayTouchFiles, WorkTree } from "./tree.ts";
-import { FLUSH_SOCK, Outbox } from "./outbox.ts";
+import { flushSock, Outbox } from "./outbox.ts";
 import { forwardDockerPorts } from "./dockerports.ts";
 import { relayADB } from "./adbrelay.ts";
 import { relayCDP } from "./cdprelay.ts";
 import { relayWeb } from "./webrelay.ts";
-import { listenTCP, PORTS_SOCK, servePorts } from "./listeners.ts";
+import { listenTCP, portsSock, servePorts } from "./listeners.ts";
 import { ensureScratch } from "./scratch.ts";
+
+// (first: this runner's sockets, the work tree's temp dirs and the MCP env below resolve TMPDIR
+// as they're built, and the start hook and the agent write under it)
+ensureScratch();
 
 // ---------- local forwarders ----------
 
@@ -57,7 +61,7 @@ const outbox = new Outbox(async (batch) => {
 const emit = outbox.emit.bind(outbox);
 const emitWith = outbox.emitWith.bind(outbox);
 const flush = () => outbox.flush();
-outbox.serveFlush(FLUSH_SOCK);
+outbox.serveFlush();
 
 const workTree = new WorkTree(repoDirs);
 
@@ -349,8 +353,8 @@ const MCP = [
     command: "node",
     args: ["/sb/runner/mcp.ts"],
     env: [
-      { name: "SB_RUNNER_FLUSH", value: FLUSH_SOCK },
-      { name: "SB_RUNNER_PORTS", value: PORTS_SOCK }, // (its tools' ports are refused to the chat's browser: listeners.ts)
+      { name: "SB_RUNNER_FLUSH", value: flushSock() },
+      { name: "SB_RUNNER_PORTS", value: portsSock() }, // (its tools' ports are refused to the chat's browser: listeners.ts)
     ],
   },
 ];
@@ -586,7 +590,6 @@ function goneIfEnded(status: number) {
 }
 
 async function main() {
-  ensureScratch(); // (before the start hook and the agent: both write under TMPDIR)
   let hello: any;
   for (;;) {
     try {

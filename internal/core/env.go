@@ -710,8 +710,23 @@ func (e *Engine) ensureMemory(projectID string) error {
 	if err := mkdirChatReads(filepath.Join(d, "notes")); err != nil { // (chats read it: chatuser.go)
 		return err
 	}
-	_ = os.WriteFile(filepath.Join(d, rulesFile), []byte(rulesTemplate), 0o644)
-	_ = os.WriteFile(filepath.Join(d, indexFile), []byte(memoryTemplate), 0o644)
+	// (a folder that existed before git: its files are kept as they are and go into the
+	// initial commit, so there's something to roll back to)
+	seed := func(name, tpl string) error {
+		p := filepath.Join(d, name)
+		if _, err := os.Stat(p); err == nil {
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return os.WriteFile(p, []byte(tpl), 0o644)
+	}
+	if err := seed(rulesFile, rulesTemplate); err != nil {
+		return err
+	}
+	if err := seed(indexFile, memoryTemplate); err != nil {
+		return err
+	}
 	if _, err := git(d, "init", "-q", "-b", "main"); err != nil {
 		return err
 	}
@@ -908,21 +923,26 @@ func (e *Engine) commitMemory(projectID, threadID, rel, content, reason, author,
 	}
 	hadPrev := prevErr == nil
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-		return err
+		// (a failed write can leave the file truncated or half-written: the old state goes back)
+		if rerr := restoreMemoryFile(p, prev, hadPrev); rerr != nil {
+			return fmt.Errorf("Not saved: %s could not be written (%v), and restoring its previous state failed too (%v): the file may hold partial content. Nothing was committed; the memory git history is unchanged", rel, err, rerr)
+		}
+		return fmt.Errorf("Not saved: %s could not be written (%v). Nothing was committed; the file is as it was before", rel, err)
 	}
 	if e.memWriteProbe != nil {
 		e.memWriteProbe(p)
 	}
 	if got, err := os.ReadFile(p); err != nil || string(got) != content {
-		if hadPrev {
-			_ = os.WriteFile(p, prev, 0o644)
-		} else {
-			_ = os.Remove(p)
-		}
+		var why string
 		if err != nil {
-			return fmt.Errorf("Not saved: %s could not be read back after it was written (%v). Rolled back to its previous state; nothing was committed", rel, err)
+			why = fmt.Sprintf("could not be read back after it was written (%v)", err)
+		} else {
+			why = fmt.Sprintf("holds different content after it was written (%d of %d bytes)", len(got), len(content))
 		}
-		return fmt.Errorf("Not saved: %s holds different content after it was written (%d of %d bytes). Rolled back to its previous state; nothing was committed. Read the file, then try again", rel, len(got), len(content))
+		if rerr := restoreMemoryFile(p, prev, hadPrev); rerr != nil {
+			return fmt.Errorf("Not saved: %s %s, and rolling it back failed too (%v): the file may hold the bad content. Nothing was committed; the memory git history is unchanged", rel, why, rerr)
+		}
+		return fmt.Errorf("Not saved: %s %s. Rolled back to its previous state; nothing was committed. Read the file, then try again", rel, why)
 	}
 	e.indexMemoryFile(projectID, memRel(rel)) // searchable even if the git commit below fails
 	e.memoryChanged(projectID)
@@ -937,6 +957,18 @@ func (e *Engine) commitMemory(projectID, threadID, rel, content, reason, author,
 		return err
 	}
 	e.Emit(projectID, threadID, "memory_write", map[string]string{"path": rel, "reason": reason, "by": by}, false)
+	return nil
+}
+
+// restoreMemoryFile puts a memory file back to its pre-write state after a write that didn't
+// take: raw, past every guard — a rollback must not be refused by what it's repairing.
+func restoreMemoryFile(p string, prev []byte, hadPrev bool) error {
+	if hadPrev {
+		return os.WriteFile(p, prev, 0o644)
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return nil
 }
 

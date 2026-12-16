@@ -48,6 +48,18 @@ func TestEnsureScratchWritableTmp(t *testing.T) {
 	}
 }
 
+// An empty TMPDIR is as good as unset: the children get a tmp that works, never "".
+func TestEnsureScratchEmptyTmpdir(t *testing.T) {
+	work := t.TempDir()
+	got := runEnsureScratch(t, work, "")
+	if got == "" {
+		t.Fatal("an empty TMPDIR was left for the children")
+	}
+	if err := os.WriteFile(filepath.Join(got, "probe"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("the chosen tmp (%q) isn't writable: %v", got, err)
+	}
+}
+
 func TestEnsureScratchUnwritableTmp(t *testing.T) {
 	work := t.TempDir()
 	// a path under a regular file: not a directory to write in, for any user

@@ -74,10 +74,12 @@ Like the rules, the facts are guarded by the server: whatever the tidy asks, eve
   said the same thing; or
 - it moved in full to a note the tidy wrote in this run, and `MEMORY.md` now points to that
   note; or
-- it moved in full to `archive/`, in a file the tidy wrote in this run.
+- its line stands word for word in an `archive/` file — whoever archived it, and whenever:
+  the fact is kept there, searchable, so retiring it from `MEMORY.md` loses nothing.
 
 Anything else is refused with "Facts can only be updated, not dropped: this edit removes
-'…'. Leave it, or replace it with a corrected version of the same fact". A tidy can turn
+'…'. Leave it, or replace it with a corrected version of the same fact, or retire it: add
+its line word for word to archive/<year>.md, then remove it here". A tidy can turn
 `make build` into `make app`, but it can't delete the two "make test" lines or fold two
 different facts into one. A wrong fact with nothing to correct it to goes to the archive, and
 the tidy says why in its report.

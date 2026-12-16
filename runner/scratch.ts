@@ -25,12 +25,18 @@ export function ensureScratch(workDir = "/work", env: NodeJS.ProcessEnv = proces
       return false;
     }
   };
-  if (writable(env.TMPDIR || "/tmp")) return;
+  const cur = env.TMPDIR && env.TMPDIR.trim() !== "" ? env.TMPDIR : ""; // (an empty TMPDIR is as good as unset)
+  if (writable(cur || "/tmp")) {
+    if (cur === "") env.TMPDIR = "/tmp"; // (children never inherit an empty TMPDIR)
+    return;
+  }
   const alt = path.join(scratch, "tmp");
   try {
     fs.mkdirSync(alt, { recursive: true });
-  } catch {
+  } catch {}
+  if (writable(alt)) {
+    env.TMPDIR = alt;
     return;
   }
-  if (writable(alt)) env.TMPDIR = alt;
+  process.stderr.write(`runner: neither TMPDIR (${cur || "/tmp"}) nor ${alt} is writable: no scratch fallback\n`);
 }
