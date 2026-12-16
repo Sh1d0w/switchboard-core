@@ -2,6 +2,8 @@ package core
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -170,5 +172,88 @@ func TestSettleBuildAttemptsStartup(t *testing.T) {
 	}
 	if got.Status != "interrupted" || !strings.Contains(got.Error, "server stopped") {
 		t.Errorf("attempt after a stop: %+v", got)
+	}
+}
+
+// The incident end to end: a proposed script's build fails and its log is kept under the chat;
+// the server stops; at the next start Operator reads the chat's build log — failed, the step it
+// died at, its exit status and the log — from the store alone.
+func TestFailedBuildReadableAfterRestart(t *testing.T) {
+	installFakeDocker(t)
+	dir := t.TempDir()
+	images, _ := filepath.Abs("../../images")
+	cfg := Config{DataDir: dir, RunDir: filepath.Join(dir, "run"), ImagesDir: images, UID: os.Getuid(), GID: os.Getgid()}
+
+	st, err := store.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(cfg, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &store.Project{Name: "website", Bootstrap: "true\n"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", Title: "Redesign the landing page", Status: "idle"}
+	if err := e.st.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	// a working approval first (the base image builds and caches), then the proposed script
+	// that doesn't build: the failure is the proposal's own build, as in the incident
+	if _, err := tool(t, e, th, "project_bootstrap_save", map[string]any{"script": "echo hi\n", "reason": "r"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AnswerInbox(bootstrapInbox(t, e)[0].ID, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	waitMail(t, e, th.ID, "[Approved by the user] Saved the bootstrap script")
+	t.Setenv("FAKE_DOCKER_BUILD_FAIL", "#7 0.1 E: Unable to locate package nope\n#7 0.2 the command returned exit code: 100")
+	if _, err := tool(t, e, th, "project_bootstrap_save", map[string]any{"script": "apt-get install -y nope\n", "reason": "r"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AnswerInbox(bootstrapInbox(t, e)[0].ID, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	waitMail(t, e, th.ID, "didn't build")
+
+	// the server stops
+	e.Close()
+	st.Close()
+
+	// the next start: a new engine on the same store; the answered approval is settled (its
+	// outcome was recorded), and the failed build's log is still the chat's
+	st2, err := store.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2, err := New(cfg, st2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st2.Close() })
+	t.Cleanup(func() { e2.Close() }) // (cleanups run last-registered first: the engine ends before its store closes)
+
+	c, err := e2.CreateOperatorConversation("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := opCallTool(t, &opSetup{e: e2}, c, "chat_build_log", map[string]any{"chat": th.ID})
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	v, ok := res.view.(opBuildLogView)
+	if !ok {
+		t.Fatalf("view: %#v", res.view)
+	}
+	if v.Status != "failed" || v.ExitCode == 0 {
+		t.Errorf("after the restart: %+v", v)
+	}
+	if !strings.Contains(v.Log, "Unable to locate package nope") {
+		t.Errorf("the log after the restart: %q", v.Log)
+	}
+	if len(v.Steps) == 0 || !v.Steps[len(v.Steps)-1].Failed {
+		t.Errorf("the failed step after the restart: %+v", v.Steps)
 	}
 }
