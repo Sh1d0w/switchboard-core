@@ -136,7 +136,7 @@ func TestBuildCommand(t *testing.T) {
 	// a chat's start: the base is there, its image (a new mark) built on it, the log the start's
 	spec := &core.ChatSpec{ThreadID: "t0123456789", ProjectID: "pj_0123456789", Base: base, Image: req.Image}
 	spec.Image.Mark = "fedcba9876543210"
-	img, err := a.chatImage(t.Context(), spec, a.buildLog(spec.ProjectID))
+	img, err := a.chatImage(t.Context(), spec, a.buildLog(spec.ProjectID, spec.ThreadID))
 	if err != nil || !img.Built || img.Tag == res.Tag {
 		t.Fatalf("the start's image: %+v, %v", img, err)
 	}
@@ -144,7 +144,7 @@ func TestBuildCommand(t *testing.T) {
 		t.Fatalf("the start pulled again, or didn't build:\n%s", b)
 	}
 	ps := posts()
-	if last := ps[len(ps)-1]; last["path"] != "/machine/v1/p/pj_0123456789/log" || last["build_id"] != nil {
+	if last := ps[len(ps)-1]; last["path"] != "/machine/v1/p/pj_0123456789/log" || last["build_id"] != nil || last["thread_id"] != "t0123456789" {
 		t.Errorf("the start's log: %v", last)
 	}
 

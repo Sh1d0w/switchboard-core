@@ -160,6 +160,7 @@ func (e *Engine) placedStart(t *store.Thread) {
 
 // endStartPhase: the chat left "starting" (started, failed, stopped).
 func (e *Engine) endStartPhase(t *store.Thread) {
+	e.startAttempts.Delete(t.ID) // (its start's build attempt, settled by endStartAttempt: late log batches are dropped now the start is over)
 	e.phases.mu.Lock()
 	defer e.phases.mu.Unlock()
 	if _, had := e.phases.m[t.ID]; had {
@@ -173,11 +174,13 @@ func (e *Engine) endStartPhase(t *store.Thread) {
 // returned early, leaves none behind.
 func (e *Engine) dropStaleStart(threadID string) {
 	e.phases.mu.Lock()
-	defer e.phases.mu.Unlock()
 	if t, err := e.st.Thread(threadID); err == nil && t.Status == "starting" {
+		e.phases.mu.Unlock()
 		return
 	}
 	delete(e.phases.m, threadID)
+	e.phases.mu.Unlock()
+	e.startAttempts.Delete(threadID)
 }
 
 // phaseKey carries a start's step reporter into the image code (a build or a push it does

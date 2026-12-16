@@ -489,8 +489,9 @@ func (e *Engine) MachineAPI() http.Handler {
 	// there). Masked before anyone sees them.
 	mux.HandleFunc("POST /machine/v1/p/{pid}/log", auth(func(w http.ResponseWriter, r *http.Request, m *store.Machine) {
 		var req struct {
-			Lines   []string `json:"lines"`
-			BuildID string   `json:"build_id"`
+			Lines    []string `json:"lines"`
+			BuildID  string   `json:"build_id"`
+			ThreadID string   `json:"thread_id"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			http.Error(w, "bad log", http.StatusBadRequest)
@@ -504,12 +505,21 @@ func (e *Engine) MachineAPI() http.Handler {
 				return
 			}
 		}
+		var startLines []string
 		for _, l := range req.Lines {
 			if rb != nil {
-				rb.line(clip(l, 4000)) // (masked there, with the rest of the build)
+				rb.line(clip(e.maskText(pid, l), 4000)) // (masked before clipped; logf masks again — a no-op)
 			} else {
-				e.Emit(pid, "", "build_log", map[string]string{"text": e.maskText(pid, clip(l, 4000))}, true)
+				l = clip(e.maskText(pid, l), 4000) // (masked before clipped: a secret straddling the cut must not show as its prefix)
+				e.Emit(pid, "", "build_log", map[string]string{"text": l}, true)
+				startLines = append(startLines, l)
 			}
+		}
+		// A chat's start's build on this machine: the lines are kept as the chat's build
+		// attempt (core buildattempts.go), so its start's build log — a failed one's, which
+		// the project doesn't keep — stays readable after the fact.
+		if rb == nil && req.ThreadID != "" {
+			e.recordStartBuildLines(m, pid, req.ThreadID, startLines)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))

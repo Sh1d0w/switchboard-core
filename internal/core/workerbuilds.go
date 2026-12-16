@@ -392,7 +392,7 @@ func (e *Engine) validateImage(projectID, machine string, again bool) (retry boo
 	}
 	ctx, cancel := context.WithTimeout(e.bgCtx, time.Hour)
 	defer cancel()
-	b, err := e.buildImage(ctx, machine, p, p.Bootstrap, false)
+	b, err := e.buildImage(ctx, machine, p, p.Bootstrap, false, "") // (the project's saved script, not a chat's: no attempt)
 	if err != nil {
 		if e.bgCtx.Err() != nil {
 			return false
@@ -425,7 +425,7 @@ func (e *Engine) recordBase(projectID string) {
 	}
 	ctx, cancel := context.WithTimeout(e.bgCtx, time.Hour)
 	defer cancel()
-	if b, err := e.buildImage(ctx, store.LocalMachine, p, p.Bootstrap, false); err == nil {
+	if b, err := e.buildImage(ctx, store.LocalMachine, p, p.Bootstrap, false, ""); err == nil { // (the base image: no chat's)
 		e.recordBuild(p, b.key, b)
 	}
 }

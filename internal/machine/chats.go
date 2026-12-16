@@ -118,7 +118,7 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 	if a.mustPull(ctx, spec) { // its first step here, as the control plane shows it (a build reports itself: chatImage)
 		prog.report(core.PhasePulling, 0, 0)
 	}
-	img, err := a.chatImage(withProgress(ctx, prog), spec, a.buildLog(spec.ProjectID))
+	img, err := a.chatImage(withProgress(ctx, prog), spec, a.buildLog(spec.ProjectID, spec.ThreadID))
 	if err != nil {
 		return nil, err
 	}
@@ -563,14 +563,17 @@ func (a *Agent) call(ctx context.Context, threadID string, r *http.Request, body
 
 // buildLog batches image build output to the control plane (the project's build log).
 type buildLog struct {
-	a     *Agent
-	pid   string
-	build string // the build command's id ("": a chat's start's build)
-	lines []string
-	last  time.Time
+	a      *Agent
+	pid    string
+	build  string // the build command's id ("": a chat's start's build)
+	thread string // the chat whose start is building ("" otherwise): the control plane keeps the start's build log (core buildattempts)
+	lines  []string
+	last   time.Time
 }
 
-func (a *Agent) buildLog(pid string) *buildLog { return &buildLog{a: a, pid: pid} }
+func (a *Agent) buildLog(pid, thread string) *buildLog {
+	return &buildLog{a: a, pid: pid, thread: thread}
+}
 
 func (l *buildLog) add(line string) {
 	l.lines = append(l.lines, line)
@@ -588,6 +591,9 @@ func (l *buildLog) flush() {
 	body := map[string]any{"lines": l.lines}
 	if l.build != "" {
 		body["build_id"] = l.build
+	}
+	if l.thread != "" {
+		body["thread_id"] = l.thread
 	}
 	_, _, _ = l.a.post(ctx, "/machine/v1/p/"+l.pid+"/log", body, nil)
 	l.lines, l.last = nil, time.Now()
