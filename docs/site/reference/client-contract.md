@@ -112,7 +112,8 @@ Until the client is connected and has at least one provider and one project, the
 | Call | Answer |
 |---|---|
 | `GET /api/v1/health` | `{"ok": true, "mode": "local", "version": "<build>", "api": <n>, "api_min": <n>, "time": "<RFC 3339>"}` |
-| `GET /api/v1/whoami` | `{"version", "api", "api_min", "arch", "updatable", "restartable", "url", "network"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, and how it's reached (below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it). `api_min` is the oldest client level the server still serves (`core.APIMin`; missing from servers older than it: treat it as equal to `api`). Additive features say they're there with a key of their own, no level: `"feed": true` (the Dashboard's feed), `"log": true` (`GET /log`, the server's own log), `"operator": true` (Operator: [its contract](operator.md)); a server without the key hasn't the feature |
+| `GET /api/v1/whoami` | `{"version", "api", "api_min", "arch", "updatable", "restartable", "url", "network", "security"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, how it's reached (below), and its device auth state (`security`, below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it). `api_min` is the oldest client level the server still serves (`core.APIMin`; missing from servers older than it: treat it as equal to `api`). Additive features say they're there with a key of their own, no level: `"feed": true` (the Dashboard's feed), `"log": true` (`GET /log`, the server's own log), `"operator": true` (Operator: [its contract](operator.md)); a server without the key hasn't the feature |
+| `GET /api/v1/whoami` → `security` | `{"mode", "claimed", "grace_until", "grace_expired", "claim_available"}`: the server's device auth mode (`none` — a server that doesn't check devices — `locked`, `optional`, `grace`, `enforced`), whether an Owner device exists, when the grace was planned to end (ms; 0: none) and whether it has, and whether a claim is possible (a server with no Owner yet: it can be claimed with the bootstrap secret). **`network` is trimmed for unpaired callers** (a server in `grace` or `optional` mode answers unpaired requests, but not with its network map): a client reads `security` to know what it is, and on a `401 {"error": "pair_required…"}` to open its pairing screen |
 
 Every API response also carries `Switchboard-Api: <api_min>-<api>` (today `1-2`), the host
 guard's `421 unknown host` included. A client may send `Switchboard-Client-Api: <its level>` on
@@ -222,13 +223,62 @@ The API levels so far:
 
 <!-- source: Sh1d0w/switchboard:src/backend.cpp (compareApi, serverUpdate, updateServer, updateRefusal, tooOld); Sh1d0w/switchboard:src/backend.h (clientApi, clientApiMin); Sh1d0w/switchboard:src/semver.cpp; Sh1d0w/switchboard:src/ServerPane.qml; Sh1d0w/switchboard:src/VersionBlock.qml; Sh1d0w/switchboard:src/Sidebar.qml; scripts/version.sh; internal/api/update.go; internal/api/compat.go; docs/site/reference/versions.md -->
 
-### No tokens, on purpose
+### Device tokens and pairing
 
-The API has no accounts, passwords or tokens. The server listens on `127.0.0.1:7777` by default; other devices reach it only over the user's private mesh: through `tailscale serve` (HTTPS, tailnet only), or a listener bound to a mesh interface (Headscale without certificates, WireGuard, NetBird, ZeroTier, Nebula: plain `http` to the server's mesh address, which the mesh encrypts), or an SSH tunnel to its loopback port. Everything that can reach it is one of your own devices, so everything that reaches it may use and manage it. Agents can't reach it: their containers have no network, and their egress proxy refuses local, tailnet and mesh addresses. A mobile client doesn't open SSH tunnels.
+Since device auth (2026-12-16) the server checks every `/api/v1` caller against its list of
+paired devices. **A client carries its device token** — `Authorization: Bearer sbd_…` — on
+every request, streams included. The server listens on `127.0.0.1:7777` by default; other
+devices reach it only over the user's private mesh: through `tailscale serve` (HTTPS, tailnet
+only), or a listener bound to a mesh interface (Headscale without certificates, WireGuard,
+NetBird, ZeroTier, Nebula: plain `http` to the server's mesh address, which the mesh encrypts),
+or an SSH tunnel to its loopback port. Agents can't reach it: their containers have no network,
+and their egress proxy refuses local, tailnet and mesh addresses. A mobile client doesn't open
+SSH tunnels.
 
-So a client sends no `Authorization` header. The one exception is not a client concern: pool machines use an `sbm_` token on `/machine/v1/`. There, `GET /machine/v1/binary` serves the program the server **runs** (`/proc/self/exe`), even after the file at its path was replaced without a restart, and `GET /machine/v1/binary.sig` the release's `{"manifest": "<base64>", "signature": "<line>"}` for it (`404` when it has none). A machine that isn't a development build takes that binary only when it verifies against the signature (no version floor for machines); the machine installer checks its first download the same way (hash and size, then `swbctl release verify --update-sig`), keeps `swbctl.sig`, and warns when a non-development build comes unsigned. A machine's build matches the control plane's exactly (`core.SameBuild`), unless the control plane is a development build.
+Getting a token, and what a client does with the answers:
 
-<!-- source: internal/api/api.go (API.guard); internal/daemon/network.go (netFlags.network); internal/api/machines.go (GET /machine/v1/binary); internal/core/machineapi.go -->
+- **`security.claim_available`** (`/whoami`): a server with no Owner device yet is claimed once
+  with its **bootstrap secret** — `POST /api/v1/auth/claim {"secret", "name", "kind"}` answers
+  `{"device", "token"}`, shown once. The secret is printed at the server's first start and shown
+  again on its shell (`swbctl auth bootstrap`); a client never stores it after claiming.
+- **Pairing**: an Owner makes a code (`POST /api/v1/auth/pair/code`, 8 Crockford characters,
+  1–60 minutes, single use) and shows it; the new device spends it with
+  `POST /api/v1/auth/pair {"code", "name", "kind"}` → `{"device", "token"}`. The code says the
+  device's scope (Device, or Owner) and its capabilities (a Device-scope phone may carry
+  `approve`: answering the server's approvals); a device can't raise its own.
+- **`401 {"error": "pair_required…"}`** on any call: this device isn't paired (or was revoked —
+  a revoked device's streams close at once). The client drops its token and opens its pairing
+  or claim screen (`/whoami.security` says which fits). During an unexpired grace the server
+  serves unpaired callers with a warning instead, so a client may also meet `200`s without a
+  token until the Owner enforces.
+- **Owner and confirm routes**: the routes that hand over the server (backup, restore, server
+  update, provider and machine admin, vault, device admin) need an **Owner**-scope token, and
+  the most sensitive a **confirm token** on top — `X-Switchboard-Confirm: …`, single-use, 2
+  minutes, bound to one method, path and body hash: `POST /api/v1/auth/confirm` (an Owner
+  device, or the bootstrap secret while none is around) issues it, and another Owner device (or
+  the same one, for the bootstrap-secret path) answers the card at `POST
+  /api/v1/auth/confirmations/{id}/answer`. A `409 {"error": "confirm_required", "detail": …}`
+  tells the client to raise one.
+- **The token is this device's identity**: store it per server (the desktop keys it by the
+  server's URL, 0600; Android wraps it in a Keystore key), never in a log, and drop it on
+  `401`. There are still no accounts: a device is the whole identity, and one person's setup
+  has few of them.
+
+Pool machines keep their own token, outside device auth: an `sbm_` token on `/machine/v1/`
+(now rotating: its hello says `rotate_required` near the end of its life, and
+`POST /machine/v1/token/rotate` gives it a new one — the agent keeps it in `SB_TOKEN_FILE` and
+the env file beside it; past its grace only the Owner's rotate, `POST /api/v1/machines/{id}/
+rotate`, or re-enrol works). There, `GET /machine/v1/binary` serves the program the server
+**runs** (`/proc/self/exe`), even after the file at its path was replaced without a restart,
+and `GET /machine/v1/binary.sig` the release's `{"manifest": "<base64>", "signature": "<line>"}`
+for it (`404` when it has none). A machine that isn't a development build takes that binary only
+when it verifies against the signature (no version floor for machines); the machine installer
+checks its first download the same way (hash and size, then `swbctl release verify --update-sig`),
+keeps `swbctl.sig`, and warns when a non-development build comes unsigned. A machine's build
+matches the control plane's exactly (`core.SameBuild`), unless the control plane is a development
+build.
+
+<!-- source: internal/api/api.go (API.guard); internal/api/auth.go (deviceAuth, claim, pair, confirm); internal/core/auth.go (AuthManager); internal/daemon/network.go (netFlags.network); internal/api/machines.go (GET /machine/v1/binary); internal/core/machineapi.go (token rotate) -->
 
 ### The cross-site guard
 
@@ -511,6 +561,10 @@ curl -s -X POST $S/api/v1/inbox/ib_1a2b3c4d5e/answer -H 'Content-Type: applicati
 | Feature | Calls | Notes |
 |---|---|---|
 | Health and version | `GET /health`, `GET /whoami` | Section 1 |
+| Device auth: claim, pair, devices | `POST /auth/claim` `{secret, name, kind}` → `{device, token}` (409 claimed, 403 wrong secret), `POST /auth/pair` `{code, name, kind}` → `{device, token}` (403 unknown or used code), `POST /auth/pair/code` `{scope, caps, minutes}` → `{code, expires_at}` (Owner), `GET /auth/devices` (Owner), `PATCH /auth/devices/{id}` (Owner; demoting the last Owner needs a confirm), `POST /auth/devices/{id}/revoke` (Owner; the last Owner needs a confirm; its streams close) | Section 1, "Device tokens and pairing". The token is shown once: store it per server. |
+| Device auth: confirmations | `GET /auth/confirmations` (waiting cards), `POST /auth/confirmations/{id}/answer` `{approve}` (another Owner device, or the bootstrap secret), `POST /auth/confirm` `{purpose, method, path, body_sha256}` → `{confirmation_id, token, expires_at}` (Owner, or the bootstrap secret; the token rides as `X-Switchboard-Confirm`), `GET /auth/audit` (Owner) | The confirm routes' `409 {"error": "confirm_required"}` raises a card; the token is single-use and bound to one method, path and body hash. |
+| Vault key | `GET /vault` (Owner; metadata: key id, fingerprint, exported at), `POST /vault/export` (Owner + confirm; the `.sbvk` file as an attachment, `Cache-Control: no-store`), `POST /vault/rotate` (Owner + confirm; runs in the backup job's slot) | Settings → Security. The export downloads the keys to keep offline; a rotation re-seals everything and keeps the old keys until old archives leave retention. |
+| Machine token (Owner) | `POST /machines/{id}/rotate` → `{token}` (shown once; the machine's old token ends at once) | An expired machine's way back: put the token on it, or re-enrol it. |
 | Update the server | `PUT /server/update/swbctl`, and `PUT /server/update/swbctl.sig` for a release-build server (raw bytes, 512 MB max, 1 MB for the signature; `switchboardd` and `sbctl`, an older app's uploads, are refused with "this app is older than the server: update the app"; any other name with 400 "an update carries swbctl (and its release's swbctl.sig) only"), `POST /server/update` `{version}` (202; 400 when the signature doesn't fit, or for a release older than a release-build server), `POST /server/restart` (202). Every refusal carries a stable `code` beside `error` (`trial_open`, `older_than_server`, `unordered_version`, `unsigned`, `manifest_mismatch`, `untrusted_key`, …; the list is in the REST reference, "Refusal codes"): map by `code`, fall back to the text for a server from before the codes, and show a general sentence for a code you don't know | The desktop (**Update server**: `swbctl` and `swbctl.sig` from `swbctl release fetch`) and `swbctl server update` |
 | Live events | `GET /stream`, `GET /last_event` | Section 2 |
 | Chat resources (Docker for agents) | `GET /threads/{id}/resources`, `POST /threads/{id}/resources/{kind}/stop`, `DELETE /threads/{id}/resources/{kind}/disk`, `GET`/`POST /projects/{id}/resources…`, `GET`/`POST /machines/{id}/resources…`, `GET /resources`, `/resources/setup`, `/settings/resources`; chats' `resources`, projects' `docker`, machines' `capability` and `resources` | Additive (no level): gate on machines' `capability`. Section 4, "Chat resources" |

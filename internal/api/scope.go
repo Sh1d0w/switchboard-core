@@ -140,6 +140,7 @@ func ownerRoute(pattern string) bool {
 	}
 	return false
 }
+
 // registered records the routes the server serves (every registration path records itself:
 // the h closure, the connect pages and the machine routes). The contract test reads it: a
 // route without a scope entry fails the build, and a scope entry that serves nothing is

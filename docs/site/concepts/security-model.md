@@ -66,9 +66,20 @@ flowchart LR
   mesh interface without a default route, bound to it (checked before every connection by the
   app and the agent), and the app dials the address it checked instead of resolving the name
   again. While the mesh is down, or when a LAN uses the same range, nothing is sent.
-- **No accounts or tokens.** Everything that reaches the server may use and manage it. Your
-  mesh membership is the lock, so keep the tailnet or mesh to your own devices (or use its
-  ACLs). The network is changed only from the server's shell, never through the API.
+- **Every API caller is a paired device** (since 2026-12-16). The server keeps a list of devices
+  with tokens (`sbd_…`, shown once, stored hashed); a caller presents one on every request, and
+  the routes that hand over the server or its secrets need the **Owner** scope, the most of
+  them a **confirm token** on top (single-use, bound to one request, answered by another Owner
+  device or the bootstrap secret). A server's first device is claimed with the **bootstrap
+  secret** it prints at its first start (kept 0600 in `<data>/bootstrap-secret`, never in the
+  log); other devices pair with a single-use 8-character code from an Owner's screen. Unpaired
+  callers are served with a warning while an upgraded server's grace runs (planned end; never
+  ended by itself before the Android clients ship) and refused (`401 pair_required`) after it or
+  on a claimed server. Revoking a device closes its streams at once. See
+  [Open-by-design decisions](access-decisions.md#device-auth) for what stays open and why.
+- **The mesh is still the network's lock.** Device auth sorts callers; it doesn't replace your
+  mesh membership — keep the tailnet or mesh to your own devices (or use its ACLs). The network
+  is changed only from the server's shell, never through the API.
 - **Web pages in your browser can't use it.** No cookies, no CORS. The server answers only
   requests addressed to its own names (loopback, its public URLs, its mesh listeners'
   addresses; with today's flags also `*.ts.net` and IP literals), so DNS rebinding gets
@@ -78,7 +89,7 @@ flowchart LR
 - **Machines and containers listen on nothing** but private unix sockets. Containers
   publish no ports. Machines dial the control plane; nothing dials them.
 
-<!-- source: internal/daemon/network.go (netFlags.network); internal/listen/check.go (Check, ParseAllow, CheckAllow); internal/listen/mesh.go (Mesh, filtered); internal/listen/sys_linux.go (ReadSystem, bindToDevice); internal/api/network.go (Network.HostGuard, ownOrigin); internal/api/api.go (API.guard); internal/setup/setup-host.sh (Funnel check) -->
+<!-- source: internal/daemon/network.go (netFlags.network); internal/listen/check.go (Check, ParseAllow, CheckAllow); internal/listen/mesh.go (Mesh, filtered); internal/listen/sys_linux.go (ReadSystem, bindToDevice); internal/api/network.go (Network.HostGuard, ownOrigin); internal/api/api.go (API.guard); internal/api/auth.go (deviceAuth, claim, pair, confirm); internal/core/auth.go (AuthManager); internal/setup/setup-host.sh (Funnel check) -->
 
 ## Containing an agent
 
@@ -213,9 +224,16 @@ talk to them.
 
 - **Provider API keys, project secrets, Git connection secrets, web search credentials**
   (SearXNG's secret key, your own instance's password or token) **and connected tool
-  sign-ins** (tokens, keys, client secrets) are encrypted in SQLite
-  with a key kept beside it in `vault.key`. A copy of the database alone reveals none of
-  them. **Back up `vault.key` together with the database**, or the secrets can't be read.
+  sign-ins** (tokens, keys, client secrets) are encrypted in SQLite with a key the server keeps
+  beside it in `vault.key`. A copy of the database alone reveals none of them. **The key is not
+  in the backups**: export it (Settings → Security → **Export vault key**, Owner + confirm; a
+  `.sbvk` file or its `sbvk1-…` text) and keep it offline (a password manager), never on the
+  backup destination. A **restore** refuses an archive it wasn't given the matching key for
+  (the archive names its key id; the restore picks the key from the `.sbvk`), or you say
+  explicitly that the archive's **credentials are discarded** (the sealed columns blank; the
+  rows stay). The key can be **rotated** (Settings → Security, Owner + confirm): everything
+  sealed is re-sealed in one transaction, and the old keys stay in the `.sbvk` history until
+  old archives leave retention.
 - **Provider keys and Git tokens never enter containers.** The gateway adds API keys on the
   host; Git tokens are used only by host git, passed through the environment of one command
   (`GIT_CONFIG_*`), never in arguments, and pinned to their own host. Connected tool
@@ -239,7 +257,7 @@ talk to them.
   of projects with a login for that registry, never in Docker without a VM (whose chats share
   one cache socket; such a machine is sent no logins). See [Docker for agents](../how-to/docker-for-agents.md#registry-logins).
 
-<!-- source: internal/store/vault.go; internal/store/registry.go; internal/core/registrylogins.go; internal/chatvm/logins.go; internal/daemon/serve.go; internal/core/env.go:36-45; internal/core/images.go:126-140; internal/core/imageshare.go (shareBase); internal/core/workerbuilds.go (buildRemote); runner/main.ts:231-266 -->
+<!-- source: internal/store/vault.go (RotateVaultKey, VaultKeyFingerprint); internal/core/vault.go (VaultExport, ParseVaultKeys); internal/api/vault.go; internal/core/restore.go (RestoreVault, gateVault); internal/store/registry.go; internal/core/registrylogins.go; internal/chatvm/logins.go; internal/daemon/serve.go; internal/core/env.go:36-45; internal/core/images.go:126-140; internal/core/imageshare.go (shareBase); internal/core/workerbuilds.go (buildRemote); runner/main.ts:231-266 -->
 
 **Containers on Docker's bridge can reach the mesh.** SearXNG and image builds run on the
 server's Docker bridge; Docker masquerades them, so they can connect to other devices on the
@@ -261,7 +279,13 @@ on click. Links that carry credentials are refused, and redirects aren't followe
 ## Pool machines
 
 A machine token (`sbm_…`) works only on `/machine/v1/`, and only for the chats placed on that
-machine. Only its hash is stored. Machines need HTTPS (or loopback/tailnet) to the control
+machine. Only its hash is stored. **Tokens rotate on their own**: a token lives 90 days (a
+machine enrolled before rotation counts from its first hello after the upgrade), its hello says
+`rotate_required` in the last week, and it gets a new one at `/machine/v1/token/rotate`
+(idempotent for 10 minutes; the old one works through the window). Past 90 days a 30-day grace
+keeps hello and the rotation working while every other route is refused with the rotate header
+(the agent rewrites its token and reconnects); past that only its Owner's rotate (Settings →
+Machines) or re-enrol brings it back. Machines need HTTPS (or loopback/tailnet) to the control
 plane, or plain http to a mesh listener's IP address when the server's install command says
 so (`SB_PLAIN_OK=1`, never to a name), and everything exchanged is validated on both sides.
 
@@ -293,7 +317,7 @@ the image another machine runs: each builds and runs its own, and none pushes an
 - **Exception:** a machine with another kind of CPU than the server can't run its base
   image. It builds that too, at a chat's start.
 
-<!-- source: internal/core/machineapi.go; internal/core/workerbuilds.go; internal/store/machines.go; internal/core/registry.go (Handler); internal/core/imageshare.go (pusher, machineSharesImages); internal/machine/images.go (startRegistryProxy) -->
+<!-- source: internal/core/machineapi.go (token rotate, expiry grace); internal/core/machines.go (RotateMachineToken); internal/machine/agent.go (rotateToken); internal/core/workerbuilds.go; internal/store/machines.go; internal/core/registry.go (Handler); internal/core/imageshare.go (pusher, machineSharesImages); internal/machine/images.go (startRegistryProxy) -->
 
 ## Worth knowing
 

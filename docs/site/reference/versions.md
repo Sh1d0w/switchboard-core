@@ -16,7 +16,7 @@ Each kind has one job.
 | Kind | Example | Says | Compared by |
 |---|---|---|---|
 | **Build version** (`core.Build`) | `1.0.0`, `1.0.1-dev.5+g1a2b3c4`; before 1.0.0, `0.1.0.r976.g97a78e4` | which build this is, and orders builds of **one** repository | the server and its machines (equality), the desktop's update offer, `setup-host.sh` ("a newer install is kept") |
-| **Levels** | `api` 2, `api_min` 1, `protocol` 5, `setup_schema` 1 | what two programs can say to each other | every client and server, machines |
+| **Levels** | `api` 2, `api_min` 1, `protocol` 6, `setup_schema` 1 | what two programs can say to each other | every client and server, machines |
 | **Hashes** | `core.Version`, `RunnerVersion` | exactly these embedded files (runner, base image, protocol) | the server and its machines, chat containers |
 
 No program decides compatibility from another repository's build version. The Android app never reads it.
@@ -34,7 +34,7 @@ Only those two shapes count as development builds: a development machine takes i
 | `protocol` | `core.ProtocolVersion` | inside `core.Version`, which a machine sends on hello | the control plane and its machines stop understanding each other |
 | `setup_schema` | `core.SetupSchema` | the `hello` line of `swbctl setup … --json` | an existing event of that stream changes meaning |
 
-Today: `api` 2, `api_min` 1, `protocol` 5, `setup_schema` 1.
+Today: `api` 2, `api_min` 1, `protocol` 6, `setup_schema` 1.
 
 `swbctl version --json` prints them for a binary:
 
@@ -133,7 +133,7 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
 - **`api` +1** whenever a client could need to know: a breaking change, and a feature a client must know about before it can ask (an endpoint it can't discover). A feature the server advertises in an answer every client already reads (a field such as `/whoami`'s `feed`, machines' `capability`) is additive: the client gates on that field and the level stays. Additive raises are free once every client compares ranges, because old clients stay inside the range.
 - **Not yet, for an additive change:** the released Android app compares by equality (a server `api` above its own says "This app is older than the server"). So `api` may not exceed a client's `released_api` in `compat.json` until that client has a `range_since`. The contract test enforces it.
 - **`api_min`** rises to the level that removed, renamed or changed the meaning of something, and only once released versions of both apps speak that level (the Play rollout included). The contract test refuses an `api_min` above any client's `released_api`.
-- **`protocol`**: when the control plane and its machines stop understanding each other. An additive field raises nothing: the machine poll's `busy` (the chats whose turn is in progress, which a machine reports so the server can restore a chat's state when it re-reports after a drop-out) is one — a machine that doesn't send it is read as "unknown" and the server falls back, so old and new machines and the control plane still understand each other and `protocol` stays.
+- **`protocol`**: when the control plane and its machines stop understanding each other. An additive field raises nothing: the machine poll's `busy` (the chats whose turn is in progress, which a machine reports so the server can restore a chat's state when it re-reports after a drop-out) is one — a machine that doesn't send it is read as "unknown" and the server falls back, so old and new machines and the control plane still understand each other and `protocol` stays. **Protocol 6** (machine token rotation) is the exception that does raise: a machine token now has a life (90 days) and a rotate-only grace, `hello` carries `rotate_required`, and `POST /machine/v1/token/rotate` exists. A machine on 5 doesn't send `rotate_required` and can't rotate, so the control plane stops understanding it once its token's life runs out — the two understand each other only while the token is fresh, which the bump's self-update (every machine follows its control plane's build) closes at once.
 - **`setup_schema`**: when an existing event of `swbctl setup --json` changes meaning. New events and fields are additive: a reader ignores what it doesn't know.
 - The update endpoints (`/server/update*`) are operator endpoints, used by the desktop and swbctl only. Renaming them changes neither `api` nor `api_min`.
 - **A level changes only with its `compat.json` row, in the same change**, together with the clients' own constants where they move with it (Android's `SERVER_API`, in a matching Android change).
@@ -142,12 +142,12 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
 ## compat.json
 
 ```json
-{"api": 2, "api_min": 1, "protocol": 5, "setup_schema": 1,
+{"api": 2, "api_min": 1, "protocol": 6, "setup_schema": 1,
  "levels": [{"api": 1, "since": "0.1.0", "what": "…"}, {"api": 2, "since": "0.1.0.r976", "what": "…"}],
  "clients": {"desktop": {"released_api": 2, "range_since": "1.0.0"},
              "android": {"released_api": 2, "range_since": null}},
  "keys": {"health": ["api", "api_min", "mode", "ok", "time", "version"],
-          "whoami": ["api", "api_min", "arch", "feed", "log", "network", "operator", "restartable", "updatable", "url", "version"]}}
+          "whoami": ["api", "api_min", "arch", "feed", "log", "network", "operator", "restartable", "security", "updatable", "url", "version"]}}
 ```
 
 | Field | Means |

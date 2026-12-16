@@ -7,10 +7,17 @@ tags: [concepts, security, decisions, permissions]
 
 # Open-by-design decisions and future permissions
 
-Switchboard has **no user accounts or tokens** today. That's a deliberate owner decision for a
-single person's private setup. This page records every place where that choice means "anyone
-who can reach the server can do this", the reason it was accepted, what limits it today, and
-the permission it should need once accounts are added. Use it as the checklist for that work.
+Switchboard has **device auth, not user accounts**: since 2026-12-16 a server checks every
+`/api/v1` caller against its list of **paired devices** (a per-device token, an Owner scope or a
+Device scope), and the sensitive routes ask a second time (a confirm token from another Owner
+device or the bootstrap secret). There are still **no user accounts**: a paired device is the
+whole identity, one person's setup has one, and everything below about "anyone who can reach
+the server" now means **any unpaired caller while the server allows it** (an upgraded server
+serves unpaired clients in `optional` or `grace` mode; a claimed one refuses them) **or any
+paired Device-scope device** (the Owner-scope routes and the confirms stay closed to it). This
+page records every place where that means "anyone in reach can do this", the reason it was
+accepted, what limits it today, and the permission it should need once accounts are added. Use
+it as the checklist for that work.
 
 > **Keep this page current.** Whenever a new feature or decision leaves something open to any
 > caller, add a row here (and a dated entry to the decision log). Never remove a row because
@@ -38,6 +45,13 @@ the permission it should need once accounts are added. Use it as the checklist f
   about prompt-injected agents.
 - **Machines** (remote runners) are the one exception: they authenticate with a per-machine
   token.
+- **Since 2026-12-16 the API checks its callers** (device auth): a paired device carries a
+  token with an **Owner** or **Device** scope, and the routes that hand over the server or its
+  secrets ask for a second confirmation (a single-use token from another Owner device, or the
+  bootstrap secret). An upgraded server keeps serving unpaired clients while it's in `optional`
+  or `grace` mode (warned, logged); a claimed server refuses them (`401 pair_required`). What
+  is *still* open to any unpaired caller, or to any paired Device-scope device, is what the
+  rows below record. See [Security model](security-model.md#device-auth).
 
 So the open surface is "devices on your tailnet or mesh". That's acceptable for one person's
 mesh and is exactly what accounts must close before Switchboard is shared.
@@ -48,7 +62,7 @@ Each entry is an explicit owner decision. Accounts work should revisit every one
 
 | Date | Decision | Owner's reasoning |
 |---|---|---|
-| 2026-11-28 | **No accounts or tokens.** Whatever reaches the server may use and manage it, from desktop or Android; connecting means entering the server's address. | "Completely local… we don't need that much of tokens"; accounts maybe later. |
+| 2026-11-28 | **No accounts or tokens.** Whatever reaches the server may use and manage it, from desktop or Android; connecting means entering the server's address. *(Partly superseded 2026-12-16 by device auth: the API now checks paired devices; see [2026-12-16](#device-auth). Accounts are still absent.)* | "Completely local… we don't need that much of tokens"; accounts maybe later. |
 | 2026-11-28 | **Backups: first-time setup is not gated.** Anyone who reaches an unconfigured server can point its backups at their own bucket; every connected app shows a notice. After setup, changing the destination or forgetting the setup needs the recovery key. | Consistent with the no-tokens model. |
 | 2026-11-28 | **Backups: lowering "keep N backups" needs no key**, even though a following backup prunes older ones. | Keep it simple. |
 | 2026-11-28 | **Repository rules are editable by anyone.** The "Local repository folders" and "Private git hosts" lists (which decide what a project may clone) can be changed by any caller. | Consistent with the no-tokens model; the rules still stop accidents and prompt-injected agents, which can't reach the API. |
@@ -145,8 +159,17 @@ Each entry is an explicit owner decision. Accounts work should revisit every one
 | 2026-12-15 | <a id="browser-control"></a>**Anyone who reaches the server can take control of any chat's browser** (`POST /threads/{id}/resources/browser/control` and `…/input`; [how-to](../how-to/browser-for-agents.md#taking-control)): one viewer at a time, from the view they watch with, until they hand it back, 5 minutes without input, their view gone 10 s, or the browser's stop. Their pointer, wheel, keys (a fixed table) and text go to the page shown, nothing else: each message is checked at the server and again beside the browser (at most 64 events and 128 KB a message, 16 KB of text an event, 60 a second, 256 KB of text a minute; an `http(s)` address only), and the input is never logged, kept or shown to a model (the action log says "typed into Email", no characters, no count). The agent's input and navigation on that page and its pop-ups are refused with a fixed error, and it gets fixed notes when control is taken and handed back. **Open by design:** what the user signs in to while in control belongs to that chat's agent (the cookies stay in its profile; the agent can read the page, fields included, and use the session until the chat is done or its profile wiped); the refusal keeps a cooperating agent's tools (Playwright, Puppeteer, raw DevTools) off the page, not a determined one: a JavaScript `click()` the agent runs in the page isn't refused. Nothing passes because it couldn't be read: a DevTools message in WebSocket fragments is read whole and refused like any other, and one the launcher can't read (past 1 MB, binary, compressed, or JSON that Go's reader and Chrome's may read differently) ends that DevTools connection while the user is in control. | The owner's decision D6 of 15 December 2026: the mesh is the trust boundary, as for watching; signing in for an agent is the point. Android devices' take control stays rejected (a device's adb gives the agent more than a page). Proposed: **Member** of the project, one viewer at a time. |
 | 2026-12-15 | **An agent can run the image's render-only Chrome itself.** The chat image keeps a headless Chrome for graphics, motion videos and documents (offline flags, no network); nothing stops an agent from starting it by hand with other flags. | The chat's container is its boundary (no network device, capabilities dropped); the prompt and the skill tell agents not to, and the sidecar is the browser they use. |
 | 2026-12-15 | **A chat's browser profile (cookies, sign-ins, site data) is kept unencrypted on its machine** (`browser/chats/<chat>/profile`, the host's folder, 0700), until the chat is done or its disk is freed; **Free disk** and `fresh` remove it. | Chrome's own encryption needs a keyring the unit doesn't have; the machine's disk and its users are trusted as for the chats' workspaces. |
+| 2026-12-16 | <a id="device-auth"></a>**Device auth: every `/api/v1` caller is checked against the server's paired devices** (supersedes the 2026-11-28 "No accounts or tokens" for the API's front door). A server claims its first **Owner** device with the **bootstrap secret** (printed at its first start, kept 0600 in `<data>/bootstrap-secret`, never in the log; `swbctl auth bootstrap` shows it again); other devices pair with a single-use 8-character **code** from an Owner's screen (`XXXX-XXXX`, 10 minutes, hashed, rate-limited) and get a **Device**-scope token. Tokens are shown once, stored hashed, and carried as `Authorization: Bearer sbd_…`; a device is revoked by an Owner (its streams close at once). The sensitive routes (the server's secrets and hand-over: backup, restore, server update, provider and machine admin, vault, device admin) need the **Owner** scope, and the most sensitive ask a **confirm token** on top — bound to one method, path and body hash, single-use, 2 minutes, answered by another Owner device or the bootstrap secret. Unpaired callers: an upgraded server serves them in `optional`, then `grace` (planned end, hourly warning, logged and audited; **never ended by itself before the Android rollout**), then refuses them (`401 pair_required`); a fresh server is `locked` (claim only) until claimed. `GET /whoami` stays open but trims `network` for unpaired callers and carries `security` (mode, claimed, grace) so clients know what to do. The bootstrap secret stays a way in: it claims a device and confirms requests while no Owner device is around (`swbctl auth recover` mints a new one when all devices are lost). | The owner's decision (2026-12-16) after the security review: per-device tokens with a middleware on the whole API, the bootstrap-secret gating, the explicit grace that never ends before the Android clients ship, phones' Device scope carrying the approvals capability, and a restore that resets the auth state. Proposed: unchanged — this is the permission layer accounts would replace. |
+| 2026-12-16 | <a id="vault-key"></a>**The vault key leaves the backups, and a restore asks for it.** `vault.key` (the key that seals every credential) is no longer written into backup archives; the server's **Settings → Security → Export vault key** (Owner, confirm) downloads a `.sbvk` file (or its `sbvk1-…` text) to keep offline, and **Restore** refuses an archive whose key it wasn't given a matching one for (the archive names its key id; the restore picks the key from the `.sbvk`), before anything is swapped. A restore can say it **discards the credentials** instead (`discard_credentials`: the sealed columns blank, the rows stay) for an archive from before the external key. Rotating the key (Owner, confirm; in the backup job's slot) re-seals everything in one transaction, keeps the old keys in the `.sbvk` history until old archives leave retention, and never writes the key to the log. **Open by design:** a backup archive alone still holds everything but the key; the `.sbvk` file is as good as the key, so it's kept offline (a password manager), never on the backup destination. | The security review (2026-12-16): a backup destination (often off-machine) holding `vault.key` would hand over every sealed credential with it. Proposed: unchanged with accounts (the Owner's, needs re-auth). |
+| 2026-12-16 | **Machine tokens rotate on their own; an expired machine waits for its Owner.** A machine token lives 90 days (counted from a pre-rotation machine's first hello after the upgrade); in its last week its hello says `rotate_required`, and `POST /machine/v1/token/rotate` gives it a new one (idempotent for 10 minutes, the old one working through the window so a rotation in flight isn't cut off). Past 90 days a 30-day grace keeps hello and the rotation working and answers every other route `403` with the rotate header (the agent rewrites its `SB_TOKEN`/`SB_TOKEN_FILE` and reconnects); past 120 days nothing works and the Owner's `POST /api/v1/machines/{id}/rotate` (or re-enrol) is the way back. Protocol 6; the self-update path carries it, so no machine re-enrols. | The security review (2026-12-16): a machine token is as good as the chats' secrets a machine holds; rotation bounds a stolen one. Proposed: unchanged (machines, not callers). |
 
 ## What any caller can do today, and the permission it should need
+
+Since device auth (2026-12-16), "any caller" below means **any unpaired caller while the server
+is in `optional` or unexpired `grace` mode, and any paired Device-scope device once it's
+enforced**; the Owner-scope routes and the confirms are closed to the second. The rows' "Today"
+columns and proposed permissions stand as written: device auth narrows who is in reach, it does
+not sort callers by permission.
 
 Proposed roles for when accounts arrive (adjust as needed):
 

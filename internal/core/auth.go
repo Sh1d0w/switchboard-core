@@ -188,10 +188,10 @@ var ErrNotClaimed = errors.New("that isn't this server's bootstrap secret")
 // secret and the devices. The API's middleware asks it per request; the daemon initialises it
 // (InitAuth) before the server serves. A server built without it (tests) enforces nothing.
 type AuthManager struct {
-	e   *Engine
-	mu  sync.Mutex
+	e           *Engine
+	mu          sync.Mutex
 	mode, grace string // cached; re-read at most every modeCacheTTL
-	at         time.Time
+	at          time.Time
 	// secretPath is <data>/bootstrap-secret; stderr gets a minted secret (never the log ring).
 	secretPath string
 	stderr     io.Writer

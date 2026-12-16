@@ -183,7 +183,7 @@ type buildStep struct {
 // step lines (a build that never got going, output of another shape) gives none.
 func parseBuildSteps(output string, failed bool) []buildStep {
 	var steps []buildStep
-	byNum := map[int]int{} // step number → its index in steps (indices, not pointers: append may move the slice)
+	byNum := map[int]int{}    // step number → its index in steps (indices, not pointers: append may move the slice)
 	last := map[int]float64{} // each step's last elapsed
 	prevEnd := 0.0            // the step before the current one ended (its last elapsed)
 	cur := -1                 // the step the current line belongs to

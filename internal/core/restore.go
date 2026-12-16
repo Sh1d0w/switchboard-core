@@ -295,7 +295,7 @@ type RestoreRequest struct {
 	backup.S3Config
 	Key                string `json:"key"`
 	Name               string `json:"name"`
-	VaultKey           string `json:"vault_key"`             // the .sbvk file or a bare key text
+	VaultKey           string `json:"vault_key"`           // the .sbvk file or a bare key text
 	DiscardCredentials bool   `json:"discard_credentials"` // blank the sealed credentials instead
 }
 

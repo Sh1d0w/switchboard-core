@@ -137,7 +137,7 @@ func (s *Store) AuthDevice(id string) (*AuthDevice, error) {
 
 // AuthDevices lists the devices that have not been revoked, newest first.
 func (s *Store) AuthDevices() ([]AuthDevice, error) {
-	rows, err := s.db.Query(`SELECT `+authDeviceCols+` FROM client_devices WHERE revoked_at=0 ORDER BY created DESC`)
+	rows, err := s.db.Query(`SELECT ` + authDeviceCols + ` FROM client_devices WHERE revoked_at=0 ORDER BY created DESC`)
 	if err != nil {
 		return nil, err
 	}

@@ -27,9 +27,17 @@ Every response carries `Switchboard-Api: <api_min>-<api>` (today `1-2`): the cli
 
 <!-- source: internal/daemon/network.go; internal/api/network.go -->
 
-### No tokens, and the two guards
+### Device tokens, and the two guards
 
-There are no accounts, sessions or tokens on `/api/v1/`. Anything that can reach the server may use and manage it. That's safe only because the server is reachable from this computer or your tailnet or mesh alone, and agents can't reach it (their containers have no network, and their proxy refuses local, tailnet and mesh addresses).
+Since 2026-12-16 every `/api/v1/` caller is checked against the server's paired devices
+(device auth): a caller presents its device token — `Authorization: Bearer sbd_…` — and the
+routes that hand over the server or its secrets need an **Owner**-scope token, the most
+sensitive a **confirm token** on top (`X-Switchboard-Confirm`; see
+[Device auth](#device-auth)). Unpaired callers are served with a warning while an upgraded
+server's grace runs, and refused with `401 {"error": "pair_required…"}` after it or on a claimed
+server. There are still no accounts: a device is the whole identity. The server is reachable
+from this computer or your tailnet or mesh alone, and agents can't reach it (their containers
+have no network, and their proxy refuses local, tailnet and mesh addresses).
 
 A web page open in your browser could still try to send the server requests. Two checks stop that:
 
@@ -87,9 +95,18 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 
 ```json
 {"version": "<build>", "api": 2, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "log": true, "operator": true, "url": "http://127.0.0.1:7777",
+ "security": {"mode": "enforced", "claimed": true, "grace_until": 0, "grace_expired": false, "claim_available": false},
  "network": {"kind": "local", "primary": "http://127.0.0.1:7777", "urls": ["http://127.0.0.1:7777"], "machines": false,
              "listeners": [{"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true}]}}
 ```
+
+`security` says the server's device auth state: `mode` (`none` — a server that doesn't check
+devices — `locked`, `optional`, `grace` or `enforced`), `claimed` (an Owner device exists),
+`grace_until` (ms; when the grace was planned to end, 0: none), `grace_expired` and
+`claim_available` (a server with no Owner yet can be claimed with its bootstrap secret).
+**`network` is trimmed for unpaired callers**: a server serving unpaired requests (an unexpired
+grace, `optional`) answers them without its network map, so a client that isn't paired yet sees
+`security` and little else until it pairs.
 
 `network` says how the server is reached: its kind (the `-network` label, or inferred), its public URLs (the main one first), whether other computers can join as machines, and each listener (a mesh one with `interface`, `port`, `addresses`, the `sources` it accepts, `up` and an `error` when it's down). It's read-only: the network changes only from the server's shell. See the [client contract](client-contract.md#health-whoami-and-versions).
 
