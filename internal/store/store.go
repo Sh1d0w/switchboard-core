@@ -3005,7 +3005,7 @@ func (s *Store) BootstrapApprovalsUnsettled() ([]InboxItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows, err := s.db.Query(`SELECT id,project_id,thread_id,kind,body,answer,created,answered,ask FROM inbox
-		WHERE kind='approval' AND answered!=0 AND outcome='' AND body LIKE '%"action":"bootstrap_save"%' ORDER BY created`)
+		WHERE kind='approval' AND answered!=0 AND outcome='' AND json_valid(body) AND json_extract(body,'$.action')='bootstrap_save' ORDER BY created`)
 	if err != nil {
 		return nil, err
 	}

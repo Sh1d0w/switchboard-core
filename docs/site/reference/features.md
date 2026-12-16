@@ -1229,7 +1229,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Behaviour:** Every image build a chat's start needed — including the build of a proposed bootstrap script, wherever it was proposed from, and builds on pool machines, whose log lines the control plane only streamed — is recorded as an attempt of that chat: where it ran, how it ended (built, failed, interrupted), how long it took, its exit status and error, and the end of its log (masked line by line as it is written, at most 256 KB, the earliest lines dropped first). The project's own build log still keeps only the saved script's build. A build that failed keeps its log: the chat can be asked after the fact why its start failed, which is what Operator's `chat_build_log` answers.
 - **Acceptance:**
   - the attempt is written before the build runs (a start whose build never gets going — no Docker, say — still leaves its attempt) and settled when the build ends; a server restart settles attempts left running as interrupted;
-  - a chat keeps its newest 10 attempts; a start that reused the project's image records none, and reads as "no build ran";
+  - a chat keeps its newest 10 attempts; a start that reused the project's image leaves an attempt with no log, and reads as "no build ran";
   - steps and their times are read from the log when it is read (docker's `--progress=plain` lines): a failed build's last step is the one it died at, and its exit status comes from its error;
   - deleting a chat or its project deletes its attempts; a restored backup settles running attempts as interrupted.
 - **API / events / tools:** server-side store; tools: `chat_build_log` (OPS-004), and `project_bootstrap`'s log tail (the project's newest attempt's).
