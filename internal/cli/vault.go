@@ -81,7 +81,7 @@ func vaultExport(args []string) error {
 	if err != nil {
 		return err
 	}
-	b, err := vaultCall("POST", "/api/v1/vault/export", body, tok)
+	b, err := vaultCall("POST", "/vault/export", body, tok)
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func vaultRotate(args []string) error {
 		OK    bool   `json:"ok"`
 		KeyID string `json:"key_id"`
 	}
-	if _, err := vaultCallRaw("POST", "/api/v1/vault/rotate", body, tok, &r); err != nil {
+	if _, err := vaultCallRaw("POST", "/vault/rotate", body, tok, &r); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmdOut, "Rotated: everything sealed is now under key %s. The old keys stay for the archives they open.\n", r.KeyID)
