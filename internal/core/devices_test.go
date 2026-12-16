@@ -255,6 +255,22 @@ func TestDeviceProjectSwitch(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.sockDir(th.ID), "adb.sock")); !os.IsNotExist(err) {
 		t.Fatalf("socket left: %v", err)
 	}
+	// on again: the container's next start serves the socket, its runtime kept from the last
+	// one (a container that died, or was renewed) too
+	p.Android = "on"
+	if err := e.st.UpdateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	e.rts[th.ID] = &threadRT{id: th.ID, ch: make(chan struct{}), machine: store.LocalMachine}
+	e.mu.Unlock()
+	if _, err := e.startRuntime(th.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(e.sockDir(th.ID), "adb.sock")); err != nil {
+		t.Fatalf("no socket at a start after the switch went on again: %v", err)
+	}
+	e.devs.Release(th.ID)
 }
 
 func mustProject(t *testing.T, e *Engine, id string) *store.Project {
