@@ -255,6 +255,12 @@ var migrations = []struct{ add, then string }{
 	{opRefsTable, opRefsIndex},
 	{opProposalsTable, opProposalsIndex},
 	{opAuditTable, opAuditIndex},
+	// the image build a chat's start needed and the end of its log (buildattempts.go), so a
+	// start's build — failed, or on a pool machine — stays readable after the fact
+	{buildAttemptsTable, buildAttemptsSchema},
+	// how an approval's answer ended: an approval whose answer is recorded but whose outcome
+	// never is was cut short by the server stopping (bootstrap_tools.go settles them at a start)
+	{`ALTER TABLE inbox ADD COLUMN outcome TEXT NOT NULL DEFAULT ''`, ""},
 }
 
 type Store struct {
@@ -2888,6 +2894,11 @@ type InboxItem struct {
 	Answer   string          `json:"answer"`
 	Created  int64           `json:"created"`
 	Answered int64           `json:"answered"`
+	// Outcome: how an approval's answer ended (an approval's server-side record of its
+	// resolution, so a restart can tell the answers never carried out:
+	// BootstrapApprovalsUnsettled). Not sent to clients: they follow the approval_resolved
+	// events.
+	Outcome string `json:"-"`
 }
 
 func (s *Store) PutInbox(it *InboxItem) error {
@@ -2977,6 +2988,69 @@ func (s *Store) CloseQuestion(id string) (*InboxItem, error) {
 	return it, nil
 }
 
+// SetInboxOutcome records how an approval's answer ended (bootstrap_save: saved, build_failed,
+// …): an approval whose answer is recorded but whose outcome never is was cut short by the
+// server stopping (a build under way when it did), and is settled at the next start
+// (BootstrapApprovalsUnsettled).
+func (s *Store) SetInboxOutcome(id, outcome string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE inbox SET outcome=? WHERE id=?`, outcome, id)
+	return err
+}
+
+// BootstrapApprovalsUnsettled are the bootstrap proposals the user answered that were never
+// carried out (no outcome recorded): the server stopped between the answer and its end.
+func (s *Store) BootstrapApprovalsUnsettled() ([]InboxItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`SELECT id,project_id,thread_id,kind,body,answer,created,answered,ask FROM inbox
+		WHERE kind='approval' AND answered!=0 AND outcome='' AND body LIKE '%"action":"bootstrap_save"%' ORDER BY created`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InboxItem
+	for rows.Next() {
+		var it InboxItem
+		var ask string
+		if err := rows.Scan(&it.ID, &it.ProjectID, &it.ThreadID, &it.Kind, &it.Body, &it.Answer, &it.Created, &it.Answered, &ask); err != nil {
+			return nil, err
+		}
+		if ask != "" {
+			it.Ask = json.RawMessage(ask)
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// PendingBootstrapProposals are the project's bootstrap proposals still waiting for the
+// user's answer (an agent's or Operator's), oldest first.
+func (s *Store) PendingBootstrapProposals(projectID string) ([]InboxItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`SELECT id,project_id,thread_id,kind,body,answer,created,answered,ask FROM inbox
+		WHERE project_id=? AND kind='approval' AND answered=0 AND json_valid(body) AND json_extract(body,'$.action')='bootstrap_save' ORDER BY created`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InboxItem
+	for rows.Next() {
+		var it InboxItem
+		var ask string
+		if err := rows.Scan(&it.ID, &it.ProjectID, &it.ThreadID, &it.Kind, &it.Body, &it.Answer, &it.Created, &it.Answered, &ask); err != nil {
+			return nil, err
+		}
+		if ask != "" {
+			it.Ask = json.RawMessage(ask)
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
 // WaitingForUser: the chat has a question or an approval the user hasn't answered yet.
 func (s *Store) WaitingForUser(threadID string) (bool, error) {
 	var n int
@@ -3019,8 +3093,8 @@ func (s *Store) OpenQuestions(threadIDs ...string) ([]InboxItem, error) {
 func (s *Store) InboxItem(id string) (*InboxItem, error) {
 	var it InboxItem
 	var ask string
-	err := s.db.QueryRow(`SELECT id,project_id,thread_id,kind,body,answer,created,answered,ask FROM inbox WHERE id=?`, id).
-		Scan(&it.ID, &it.ProjectID, &it.ThreadID, &it.Kind, &it.Body, &it.Answer, &it.Created, &it.Answered, &ask)
+	err := s.db.QueryRow(`SELECT id,project_id,thread_id,kind,body,answer,created,answered,ask,outcome FROM inbox WHERE id=?`, id).
+		Scan(&it.ID, &it.ProjectID, &it.ThreadID, &it.Kind, &it.Body, &it.Answer, &it.Created, &it.Answered, &ask, &it.Outcome)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	} else if err != nil {

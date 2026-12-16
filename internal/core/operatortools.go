@@ -132,6 +132,9 @@ func opTools() []opTool {
 			run: opReadTranscript},
 		{name: "chat_stats", title: "Chat stats", desc: "A chat's context use and speed: tokens in its context, its model's limit, tokens per second, time to first token, compactions.",
 			params: map[string]any{"chat": str("The chat's id (t…)")}, required: []string{"chat"}, run: opChatStats},
+		{name: "chat_build_log", title: "Build log", desc: "The image build of a chat's most recent start, or of a bootstrap script it proposed: how it ended, which step a failed build died at, the steps' times, its exit status, and the build's log (secrets masked), about 12,000 characters a page, oldest kept line first (page 1; a long log keeps only its end). A start that reused the project's image recorded no build.",
+			params:   map[string]any{"chat": str("The chat's id (t…)"), "page": opInt("The page of the log, from 1 (oldest kept line first)")},
+			required: []string{"chat"}, run: opChatBuildLog},
 		{name: "agent_tree", title: "Agents", desc: "The agents a chat started, and theirs, with their state, role and model.",
 			params: map[string]any{"chat": str("The chat's id (t…)")}, required: []string{"chat"}, run: opAgentTree},
 		{name: "list_providers", title: "Providers", desc: "The providers models come from: kind, host, whether requests stay on this computer or network, and how many models each has. Keys are never shown.",
@@ -146,6 +149,16 @@ func opTools() []opTool {
 			params: map[string]any{"project": opProjectArg}, run: opProjectSettings},
 		{name: "project_memory", title: "Project memory", scope: opProjectScope, desc: "The project's memory: its files (no file given), or one file, a page at a time.",
 			params: map[string]any{"file": str("A file from the list"), "page": opInt("The page, from 1")}, run: opProjectMemory},
+		{name: "project_bootstrap", title: "Bootstrap script", desc: "Read the project's bootstrap script (the image every chat starts from is built from it), the image's build state, the names of its build secrets and environment variables, and the end of its last build's log. The script is a page (about 12,000 characters) at a time. Changing it is a proposal only: project_bootstrap_save.",
+			params: map[string]any{"project": opProjectArg, "part": opInt("The part of the script, from 1")}, run: opProjectBootstrap},
+		{name: "project_bootstrap_save", title: "Propose bootstrap script", desc: "Propose a new bootstrap script for the project: the WHOLE script, which replaces the current one (read it first with project_bootstrap). Only when the user asks you to set, change or fix it. The user sees it as a diff, in a chat of the project (the one you name, else its most recently used), and approves or declines it there: the proposal lands only once the user approves it — then the image is built from it and, if that build succeeds, the script is saved (a failing script never replaces a working one), and the chat is told how it went. An empty script with clear=true removes it (chats then use the base image).",
+			params: map[string]any{"project": opProjectArg,
+				"script": str("The complete new script, as it goes in the settings: no shebang (Switchboard adds `#!/usr/bin/env bash` and `set -euo pipefail`), one command per line, no secrets"),
+				"reason": str("One line: what the user asked for, or what this changes"),
+				"notes":  str("Optional: what the user should add in Project settings themselves (build secrets, environment variables, a start hook)"),
+				"clear":  map[string]any{"type": "boolean", "description": "true with an empty script: remove the bootstrap script"},
+				"chat":   str("The chat the approval card shows in and hears the build's outcome from (t…); left out: the project's most recently used chat")},
+			required: []string{"script"}, run: opProjectBootstrapSave},
 		{name: "list_machines", title: "Machines", desc: "The machines chats run on: online or not, draining, capacity, chats running, labels, CPUs, memory, free disk, whether one is out of date. A project with machine labels starts its chats only on a machine that carries ALL of its labels: to let it use either of two machines, both need one label in common, and the project that label alone.",
 			run: opListMachines},
 		{name: "machine_usage", title: "Machine usage", desc: "A machine's CPU, memory, disks and Docker right now.",
@@ -667,6 +680,87 @@ func opChatName(t *store.Thread) string {
 		return clip(oneLine(t.Title, 200), 50)
 	}
 	return t.ID
+}
+
+// opBuildStep is one step of a build, as chat_build_log reads it from the build's own lines.
+type opBuildStep struct {
+	Step   int     `json:"step"`             // docker's step number ("#N …" in the log)
+	TookS  float64 `json:"took_s"`           // seconds it took, read from the log's elapsed times
+	Lines  int     `json:"lines"`            // log lines it wrote
+	Failed bool    `json:"failed,omitempty"` // the step a failed build died at (the last its log reached)
+	Error  string  `json:"error,omitempty"`  // the ERROR line it wrote, when one
+}
+
+// opBuildLogView is chat_build_log's result: the attempt's record, the steps, and one page of
+// the log.
+type opBuildLogView struct {
+	Attempt   string        `json:"attempt"`
+	Status    string        `json:"status"` // running | built | failed | interrupted
+	Machine   string        `json:"machine,omitempty"`
+	Started   string        `json:"started"`
+	Ended     string        `json:"ended,omitempty"`
+	Seconds   int           `json:"seconds,omitempty"`
+	Error     string        `json:"error,omitempty"`
+	ExitCode  int           `json:"exit_code,omitempty"`
+	Steps     []opBuildStep `json:"steps,omitempty"`
+	StepsNote string        `json:"steps_note,omitempty"`
+	Note      string        `json:"note,omitempty"`
+	Page      int           `json:"page"`
+	Pages     int           `json:"pages"`
+	Log       string        `json:"log"`
+}
+
+// opBuildLogStepsMax: steps a view lists (the last ones, a failed build's among them).
+const opBuildLogStepsMax = 40
+
+func opChatBuildLog(c *opCallCtx, a opArgs) opResult {
+	t, err := c.chat(a.str("chat"))
+	if err != nil {
+		return opResult{err: err}
+	}
+	title := "Build log · " + opChatName(t)
+	at, err := c.e.st.LastBuildAttempt(t.ID)
+	if err != nil {
+		return opResult{view: "This chat has no recorded image build: its most recent start reused the project's image, or built none.", title: title, refs: opChatRef(t)}
+	}
+	// (the log masked whole, before paging: a secret split across lines can't survive a cut)
+	out := c.e.maskText(at.ProjectID, at.Output)
+	steps := parseBuildSteps(out, at.Status == "failed")
+	v := opBuildLogView{Attempt: at.ID, Status: at.Status, Machine: at.MachineName, Started: opTime(at.Started),
+		Ended: opTime(at.Ended), Seconds: at.Seconds, Error: clip(at.Error, 1200), ExitCode: buildExitStatus(at.Error),
+		Page: a.num("page", 1, 1, 100000), Pages: max(1, (len(out)+opPage-1)/opPage)}
+	if at.Machine == store.LocalMachine || (at.Machine == "" && at.MachineName == "") {
+		v.Machine = "this computer"
+	}
+	if len(steps) > opBuildLogStepsMax { // (the last ones: a failed build's is the last, and the early ones' times are in the log)
+		v.StepsNote = fmt.Sprintf("the last %d of %d steps (earlier ones are in the log)", opBuildLogStepsMax, len(steps))
+		steps = steps[len(steps)-opBuildLogStepsMax:]
+	}
+	for _, s := range steps {
+		v.Steps = append(v.Steps, opBuildStep{Step: s.Step, TookS: s.Took, Lines: s.Lines, Failed: s.Failed, Error: clip(s.ErrText, 300)})
+	}
+	switch {
+	case at.Status == "running":
+		v.Note = "The build is still running: the log is what it has written so far."
+	case at.Status == "built" && at.OutputTotal == 0:
+		v.Note = "No build ran: the image was already there (this start or proposal needed no build)."
+	case at.OutputTotal > len(at.Output):
+		v.Note = fmt.Sprintf("Only the end of the log is kept: the build wrote %d KB in all.", (at.OutputTotal+1023)/1024)
+	}
+	if v.Page <= v.Pages {
+		from := (v.Page - 1) * opPage
+		to := min(len(out), from+opPage)
+		for from > 0 && from < len(out) && !utf8.RuneStart(out[from]) {
+			from--
+		}
+		for to < len(out) && !utf8.RuneStart(out[to]) {
+			to--
+		}
+		v.Log = out[from:to]
+	} else {
+		v.Log = fmt.Sprintf("(the log has %d pages)", v.Pages)
+	}
+	return opResult{view: v, title: title, refs: opChatRef(t)}
 }
 
 func opChatStats(c *opCallCtx, a opArgs) opResult {

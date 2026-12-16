@@ -1421,10 +1421,6 @@ func (e *Engine) resolveApproval(it *store.InboxItem, answer string, always bool
 	if err := json.Unmarshal([]byte(it.Body), &a); err != nil {
 		return err
 	}
-	t, err := e.st.Thread(it.ThreadID)
-	if err != nil {
-		return err
-	}
 	approved := answer == "approve"
 	if a["action"] == "tool" { // ask mode: a command or edit waiting in the chat
 		e.resolvePermission(it, approved)
@@ -1444,6 +1440,14 @@ func (e *Engine) resolveApproval(it *store.InboxItem, answer string, always bool
 	}
 	if a["action"] == "mcp_call" { // a connected tool's call, run exactly as asked (mcp.go)
 		e.resolveMcpApproval(it, approved, always && approved, a)
+		return nil
+	}
+	// The generic git actions run in the chat's context, so its record is needed. A chat gone
+	// (a delete racing the answer) doesn't drop the answer: it's recorded, there is nothing to
+	// run it for, and the item is the delete's to remove.
+	t, err := e.st.Thread(it.ThreadID)
+	if err != nil {
+		e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": approved, "action": a["action"]}, false)
 		return nil
 	}
 	e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": approved, "action": a["action"]}, false)
