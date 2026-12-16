@@ -70,6 +70,22 @@ func (l *unixListener) Close() error {
 	return l.err
 }
 
+// CloseKeep closes the listener and leaves its socket where it is: for a process that ends
+// and is started again (a restart of Switchboard), whose clients then find the socket refusing
+// for a moment, not gone (gone says the chat no longer has it: runner/sockrelay.ts).
+func (l *unixListener) CloseKeep() error {
+	l.close.Do(func() { l.err = l.Listener.Close() })
+	return l.err
+}
+
+// CloseKeep closes ln, leaving its socket in place where it is one of ListenUnix's.
+func CloseKeep(ln net.Listener) error {
+	if k, ok := ln.(interface{ CloseKeep() error }); ok {
+		return k.CloseKeep()
+	}
+	return ln.Close()
+}
+
 // DialUnix connects to the socket at path, whatever its length.
 func DialUnix(ctx context.Context, path string) (net.Conn, error) {
 	p, done, err := ShortSock(path)

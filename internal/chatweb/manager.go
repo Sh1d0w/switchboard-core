@@ -270,8 +270,8 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-ctx.Done():
 			m.mu.Lock()
 			for _, d := range m.webs {
-				if d.ln != nil {
-					d.ln.Close()
+				if d.ln != nil { // (this process ends: the next one takes the socket again, and the chat waits for it)
+					_ = sidecar.CloseKeep(d.ln)
 				}
 				d.closeWebLocked()
 			}

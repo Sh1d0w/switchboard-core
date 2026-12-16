@@ -288,8 +288,9 @@ listenTCP(srv, "switchboard", 0, "127.0.0.1").then(() => console.log("open"), ()
 
 // The chat's debugging port is relayed to cdp.sock while it is there (cdprelay.ts). Switchboard
 // serves cdp.sock from its own process: when that restarts, a relayed connection ends at once
-// (never left open), and a new one made while the socket is gone (a clean stop) or answers
-// nothing (a crash's leftover file) waits for it to come back.
+// (never left open), and a new one made while the socket refuses (a stopping Switchboard and a
+// crashed one both leave it) waits for it to come back; one made after the socket went (the
+// browser switched off) fails at once, and the port closes.
 func TestCDPRelay(t *testing.T) {
 	node := nodeOrSkip(t)
 	dir := t.TempDir()
@@ -361,7 +362,9 @@ await relayCDP(%q, %d, ["127.0.0.1"]);`, sock, port), "SB_RUNNER_PORTS="+filepat
 		}
 	}
 	defer live.Close()
-	// a clean stop: the relayed connection ends, the socket goes; a new connection then waits
+	// a stop: the relayed connection ends, the socket stays (sidecar.CloseKeep); a new
+	// connection then waits
+	ln.SetUnlinkOnClose(false)
 	ln.Close()
 	for len(held) > 0 {
 		(<-held).Close()
@@ -378,17 +381,26 @@ await relayCDP(%q, %d, ["127.0.0.1"]);`, sock, port), "SB_RUNNER_PORTS="+filepat
 	if err := ask(early); err != nil {
 		t.Fatalf("a connection made while it restarted: %v", err)
 	}
-	// a crash: the file stays and answers nothing until a new server takes it
-	ln.SetUnlinkOnClose(false)
+	// switched off: the socket goes; a connection isn't kept waiting, and the port closes
 	ln.Close()
 	for len(held) > 0 {
 		(<-held).Close()
 	}
-	early2 := dial()
-	defer early2.Close()
-	time.Sleep(1500 * time.Millisecond)
-	ln = serve()
-	if err := ask(early2); err != nil {
-		t.Fatalf("a connection made after a crash: %v", err)
+	gone := dial()
+	defer gone.Close()
+	start := time.Now()
+	_ = gone.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := gone.Read(make([]byte, 1)); err == nil || time.Since(start) > 3*time.Second {
+		t.Fatalf("a connection after the socket went: %v after %s", err, time.Since(start))
+	}
+	for end := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+		if err != nil {
+			break
+		}
+		c.Close()
+		if time.Now().After(end) {
+			t.Fatal("the port stays open without the socket")
+		}
 	}
 }
