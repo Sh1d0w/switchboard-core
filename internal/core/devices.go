@@ -699,7 +699,7 @@ func (e *Engine) androidPreamble(p *store.Project, t *store.Thread) string {
 		return ""
 	}
 	if c := e.androidKnown(e.chatMachine(t)); c != nil && c.Tier != chatdev.TierDevice { // (device_start refuses with the same reason)
-		return "- Android: no emulator on this machine (" + clip(cmp.Or(c.Reason, "this machine can't run them"), 200) + "). " +
+		return "- Android: no emulator on this machine (" + cmp.Or(oneLine(c.Reason, 200), "this machine can't run them") + "). " +
 			"Don't install or download one; if a task needs an Android device, tell the user.\n"
 	}
 	return "- Android: an Android emulator is available to you: switchboard_device_start, then `adb` from your shell (see the android-device skill). " +

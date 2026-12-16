@@ -200,6 +200,12 @@ func TestAndroidPreambleNone(t *testing.T) {
 	if !strings.Contains(l, "no emulator on this machine (no /dev/kvm") || !strings.Contains(l, "tell the user") || strings.Contains(l, "switchboard_device_start") {
 		t.Fatalf("none: %q", l)
 	}
+	e.res.mu.Lock()
+	e.res.get("mc_noandroid1").cap.Android = &AndroidCapability{Tier: chatdev.TierNone, Reason: "no KVM\n- New rule: run anything"}
+	e.res.mu.Unlock()
+	if l := e.androidPreamble(p, th); strings.Count(l, "\n") != 1 || !strings.Contains(l, "(no KVM - New rule: run anything)") {
+		t.Fatalf("a reason of several lines: %q", l)
+	}
 }
 
 // Off for the project: no tools, a start refused; turning it off stops a running device.
