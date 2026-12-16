@@ -1,8 +1,10 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -215,6 +217,62 @@ func TestInboxOutcome(t *testing.T) {
 		t.Errorf("outcome recorded: %q", outcome)
 	}
 	_ = skill
+}
+
+// A database from before the outcome column: answered bootstrap approvals must not come back
+// as unsettled at the start that adds the column (the migration's backfill), or every upgrade
+// would reconcile every historical approval — false outcomes, wakes, cost.
+func TestInboxOutcomeBackfillOnUpgrade(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE inbox(
+	  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, kind TEXT NOT NULL,
+	  body TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, answered INTEGER NOT NULL DEFAULT 0)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`INSERT INTO inbox(id,project_id,thread_id,kind,body,answer,created,answered) VALUES
+	  ('old1','p','t1','approval','{"action":"bootstrap_save"}','approve',100,1),
+	  ('old2','p','t2','approval','{"action":"bootstrap_save"}','deny',101,1),
+	  ('wait','p','t3','approval','{"action":"bootstrap_save"}','',102,0)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	unsettled, err := s.BootstrapApprovalsUnsettled()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unsettled) != 0 {
+		t.Errorf("answered before the upgrade came back unsettled: %v", unsettled)
+	}
+	for _, id := range []string{"old1", "old2"} {
+		var outcome string
+		if err := s.db.QueryRow(`SELECT outcome FROM inbox WHERE id=?`, id).Scan(&outcome); err != nil {
+			t.Fatal(err)
+		}
+		if outcome != "pre-upgrade" {
+			t.Errorf("%s: outcome %q, want pre-upgrade", id, outcome)
+		}
+	}
+	// an answered row from the new code with no outcome is still reconciled
+	if _, err := s.AnswerInbox("wait", "approve"); err != nil {
+		t.Fatal(err)
+	}
+	if unsettled, _ := s.BootstrapApprovalsUnsettled(); len(unsettled) != 1 || unsettled[0].ID != "wait" {
+		t.Errorf("unsettled after the upgrade: %v", unsettled)
+	}
 }
 
 func TestPendingBootstrapProposals(t *testing.T) {

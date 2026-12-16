@@ -259,8 +259,12 @@ var migrations = []struct{ add, then string }{
 	// start's build — failed, or on a pool machine — stays readable after the fact
 	{buildAttemptsTable, buildAttemptsSchema},
 	// how an approval's answer ended: an approval whose answer is recorded but whose outcome
-	// never is was cut short by the server stopping (bootstrap_tools.go settles them at a start)
-	{`ALTER TABLE inbox ADD COLUMN outcome TEXT NOT NULL DEFAULT ''`, ""},
+	// never is was cut short by the server stopping (bootstrap_tools.go settles them at a start).
+	// The backfill runs once, as the column is added: answered rows from before it existed
+	// ended (or were cut short) under the code then running — reconcile settling them would
+	// wake long-finished chats with messages that aren't true.
+	{`ALTER TABLE inbox ADD COLUMN outcome TEXT NOT NULL DEFAULT ''`,
+		`UPDATE inbox SET outcome='pre-upgrade' WHERE kind='approval' AND answered!=0 AND json_valid(body) AND json_extract(body,'$.action')='bootstrap_save'`},
 }
 
 type Store struct {
