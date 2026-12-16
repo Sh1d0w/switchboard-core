@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -523,5 +524,43 @@ func TestEgressSocket(t *testing.T) {
 	m.Stop(context.Background(), "c1", ByAgent)
 	if _, err := c.Get("http://x/"); err == nil {
 		t.Error("a stopped browser's egress answered")
+	}
+}
+
+// A stop of Switchboard leaves a chat's cdp.sock where it is, refusing: the runner's relay
+// makes a new connection wait for the next process to take it (runner/sockrelay.ts), where a
+// socket that's gone says the chat no longer has a browser, as after a Release.
+func TestStopKeepsTheSocket(t *testing.T) {
+	m, _, _ := newTestManager(t, debian13)
+	dir := t.TempDir()
+	sock := filepath.Join(dir, cdpSock)
+	if err := m.Attach("c1", "p1", dir, Owner{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	cancel()
+	<-done
+	if _, err := os.Lstat(sock); err != nil {
+		t.Fatalf("the socket went with the stop: %v", err)
+	}
+	if c, err := sidecar.DialUnix(context.Background(), sock); err == nil || !errors.Is(err, syscall.ECONNREFUSED) {
+		if c != nil {
+			c.Close()
+		}
+		t.Fatalf("the socket of a stopped Switchboard: %v (want a refusal)", err)
+	}
+	// the next process takes it again; switched off, it goes
+	m2, _, _ := newTestManager(t, debian13)
+	if err := m2.Attach("c1", "p1", dir, Owner{}); err != nil {
+		t.Fatal(err)
+	}
+	if !m2.Serves("c1") {
+		t.Fatal("not served after the attach")
+	}
+	m2.Release("c1")
+	if _, err := os.Lstat(sock); !os.IsNotExist(err) || m2.Serves("c1") {
+		t.Fatalf("the socket after a release: %v", err)
 	}
 }
