@@ -216,9 +216,10 @@ chats can (a plain chat or an agent, when the project has an advisor).
 
 **The advisor's review of finished work.** An agent with an advisor must have the advisor model
 review its finished work before it reports done: when one asks you for a reviewer on the advisor
-model, start it on that model — the agent names the project's advisor, not a model of its own
-choosing — and relay the findings back; a report of changed code that lacks the review's findings
-and fixes goes back to the agent.
+model, start it on that model — the user's standing rule (the advisor's review of finished work)
+is the instruction that allows it (rule 2), and the agent names the project's advisor, not a
+model of its own choosing — and relay the findings back; a report of changed code that lacks the
+review's findings and fixes goes back to the agent.
 
 **Writing to the user** (rule 5, and "Writing to the user" above): one message at the end of
 each turn, not a line before each tool call ("Let me land it and update the todos." is noise:

@@ -794,7 +794,7 @@ func (e *Engine) advisorSection(t *store.Thread) string {
 		gate = "Before you hand over code you changed — before you consider the task done and report it (your parent, or the user) — " +
 			"the advisor model must have code-reviewed it: a sub-agent on the advisor model runs the `code-review` skill over the full codebase, " +
 			"not just your diff (bugs, tech debt, security, performance, affected consumers, other repositories). `switchboard_advise` can't run it " +
-			"(the advisor can't read files): an agent asks its parent to start the reviewer on the advisor it was given; a plain chat starts one " +
+			"(the advisor can't read files): an agent asks its parent to start the reviewer on the advisor named above; a plain chat starts one " +
 			"itself (`switchboard_spawn_agent`). Commit and push your branch first (a reviewer sees the branch, not your working tree); fix " +
 			"everything the review finds, re-run your checks, and report with what it found and what you fixed.\n"
 	}
