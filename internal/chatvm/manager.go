@@ -468,6 +468,14 @@ func (m *Manager) Release(thread string) {
 	}
 }
 
+// Serves says whether the chat's docker.sock is served (Attach, until a Release or Detach).
+func (m *Manager) Serves(thread string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v := m.vms[thread]
+	return v != nil && v.ln != nil
+}
+
 // Detach stops serving a chat's socket and stops its VM (the chat stopped; its disk is
 // kept).
 func (m *Manager) Detach(ctx context.Context, thread, by string) {
@@ -661,6 +669,9 @@ func (m *Manager) servePort(v *vm, c net.Conn, br *bufio.Reader, head *headLimit
 	m.mu.Lock()
 	ok := err == nil && v.state == Running && slices.Contains(v.stats.Ports, uint16(n))
 	m.mu.Unlock()
+	if !ok && err == nil { // (a VM adopted after a restart has no stats yet, an old list lacks a new port: asked again)
+		ok = slices.Contains(m.livePorts(v), uint16(n))
+	}
 	if !ok {
 		fmt.Fprintf(c, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 		return

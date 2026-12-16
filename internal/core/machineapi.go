@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"io"
 	"log"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -161,7 +163,7 @@ func (e *Engine) MachineAPI() http.Handler {
 			http.Error(w, "bad report", http.StatusBadRequest)
 			return
 		}
-		if len(rep.Resources) > 5000 || len(rep.Shared) > 100 || len(rep.Notes) > 100 || len(rep.Gone) > 5000 || len(rep.Failed) > 10 || len(rep.FailedAndroid) > 10 {
+		if len(rep.Resources) > 5000 || len(rep.Shared) > 100 || len(rep.Notes) > 100 || len(rep.Gone) > 5000 || len(rep.Failed) > 10 || len(rep.FailedAndroid) > 10 || len(rep.FailedBrowser) > 10 {
 			http.Error(w, "report too large", http.StatusBadRequest)
 			return
 		}
@@ -196,6 +198,27 @@ func (e *Engine) MachineAPI() http.Handler {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	// A machine's dial for the input stream of a viewer in control of a chat's browser
+	// (browsercontrol.go): it lasts as long as control does. Never logged.
+	mux.HandleFunc("GET /machine/v1/t/{tid}/input/{cid}", auth(func(w http.ResponseWriter, r *http.Request, m *store.Machine) {
+		rc := http.NewResponseController(w)
+		flush := func() error {
+			_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
+			return rc.Flush()
+		}
+		begun := false
+		err := e.BrowserInputStream(r.Context(), m, r.PathValue("tid"), r.PathValue("cid"), w, flush, func() {
+			begun = true
+			w.Header().Set("Content-Type", sidecar.ScreenType)
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusOK)
+			_ = flush()
+		})
+		if err != nil && !begun {
+			http.Error(w, "no control waits for this stream", http.StatusNotFound)
+		}
 	}))
 
 	// The machine's long poll: it reports what runs there and gets its commands.
@@ -399,9 +422,17 @@ func (e *Engine) MachineAPI() http.Handler {
 	}))
 
 	mux.HandleFunc("POST /machine/v1/t/{tid}/egress", chat(func(w http.ResponseWriter, r *http.Request, m *store.Machine, t *store.Thread, rt *threadRT) {
-		var req struct{ Host, Reason, Via string }
+		var req struct {
+			Host, Reason, Via string
+			Askable           bool // (a browser's: the agent's own navigation, chatweb.Navigated)
+			More              int  // (a browser's: more hosts past the minute's cap)
+		}
 		if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req) == nil {
-			if req.Via == "device" { // (its Android device's: devices.go)
+			if req.Via == "download" { // (a browser's download asked for: NoteBrowserDownloads)
+				e.browserDownloadNote(t.ID)
+			} else if req.Via == "browser" { // (its browser's, coalesced there: browser.go)
+				e.browserRefused(t.ID, chatweb.Refusal{Host: req.Host, Reason: req.Reason, Askable: req.Askable, More: min(max(req.More, 0), 1<<20)})
+			} else if req.Via == "device" { // (its Android device's: devices.go)
 				e.egressBlockedVia(t.ID, clip(req.Host, 255), clip(req.Reason, 500), "device")
 			} else {
 				e.egressBlocked(t.ID, clip(req.Host, 255), clip(req.Reason, 500))

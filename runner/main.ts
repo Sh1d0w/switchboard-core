@@ -17,23 +17,27 @@ import { mayTouchFiles, WorkTree } from "./tree.ts";
 import { FLUSH_SOCK, Outbox } from "./outbox.ts";
 import { forwardDockerPorts } from "./dockerports.ts";
 import { relayADB } from "./adbrelay.ts";
+import { relayCDP } from "./cdprelay.ts";
+import { relayWeb } from "./webrelay.ts";
+import { listenTCP, PORTS_SOCK, servePorts } from "./listeners.ts";
 
 // ---------- local forwarders ----------
 
 function forward(port: number, sock: string) {
-  net
-    .createServer((c) => {
-      const u = net.connect(sock);
-      c.pipe(u);
-      u.pipe(c);
-      u.on("error", () => c.destroy());
-      c.on("error", () => u.destroy());
-    })
-    .listen(port, "127.0.0.1");
+  const srv = net.createServer((c) => {
+    const u = net.connect(sock);
+    c.pipe(u);
+    u.pipe(c);
+    u.on("error", () => c.destroy());
+    c.on("error", () => u.destroy());
+  });
+  listenTCP(srv, "switchboard", port, "127.0.0.1").catch((e) => process.stderr.write(`127.0.0.1:${port}: ${e?.code ?? e}\n`));
 }
 // A consult agent's runner (GUEST: guests.ts) uses its host's: its gateway is the host's, under
-// /consult/<id> (its config's baseURL), and its network is the chat's.
+// /consult/<id> (its config's baseURL), and its network is the chat's. The host runner keeps the
+// container's register of Switchboard's ports, which the chat's browser is refused (listeners.ts).
 if (!GUEST) {
+  servePorts();
   forward(4000, `${SOCK_DIR}/gw.sock`); // LLM gateway
   forward(3128, `${SOCK_DIR}/egress.sock`); // HTTP(S) proxy enforcing the network policy
   cleanStale(); // (consult agents' files left by a container that died under them)
@@ -338,7 +342,17 @@ async function runStartHook(): Promise<boolean> {
 
 // ---------- session lifecycle ----------
 
-const MCP = [{ name: "switchboard", command: "node", args: ["/sb/runner/mcp.ts"], env: [{ name: "SB_RUNNER_FLUSH", value: FLUSH_SOCK }] }];
+const MCP = [
+  {
+    name: "switchboard",
+    command: "node",
+    args: ["/sb/runner/mcp.ts"],
+    env: [
+      { name: "SB_RUNNER_FLUSH", value: FLUSH_SOCK },
+      { name: "SB_RUNNER_PORTS", value: PORTS_SOCK }, // (its tools' ports are refused to the chat's browser: listeners.ts)
+    ],
+  },
+];
 let acp: Acp;
 let sessionId = "";
 let preface = "";
@@ -585,6 +599,8 @@ async function main() {
   }
   if (!GUEST) void forwardDockerPorts().catch(() => {}); // (Docker for agents' published ports, on localhost)
   if (!GUEST) void relayADB().catch(() => {}); // (the chat's Android device, at 127.0.0.1:5555)
+  if (!GUEST) void relayCDP().catch(() => {}); // (the chat's browser, at 127.0.0.1:9222)
+  if (!GUEST) void relayWeb().catch(() => {}); // (the chat's browser's way to this localhost)
   // how long each step of the start took: one "ready" line in the chat (Switchboard adds its
   // own part, before this container ran)
   const took: Record<string, number> = { repos: JSON.parse(process.env.SB_REPOS || "[]").length };

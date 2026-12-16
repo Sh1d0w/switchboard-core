@@ -12,6 +12,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { listenUnix } from "./listeners.ts";
 
 export type Ev = { type: string; payload: unknown; ephemeral?: boolean; ready?: Promise<void> };
 
@@ -98,7 +99,7 @@ export class Outbox {
       })();
     });
     srv.on("error", () => {}); // (no socket: the MCP server goes on without it)
-    srv.listen(sock);
+    listenUnix(srv, sock);
     return srv;
   }
 }

@@ -1722,7 +1722,7 @@ API level 2. `@model` in an agent's chat or a plain chat asks that model as a co
 
 Additive within API level 2 (the level isn't raised: Android still compares it by equality, and `compat.json` refuses a raise until it states a range). **Detect it** by the `capability` object on each machine of `GET /machines`; a server without chat resources has none, and the client shows nothing of this section.
 
-A **chat resource** is something heavy a chat holds on its machine beside its container. Today one kind, `docker`: a small virtual machine of the chat's own that runs its Docker ([Docker for agents](../how-to/docker-for-agents.md)). Later kinds (an Android device) use the same object, calls and events: a client written against this section shows them without changes, using `kind` only for its icon and title (an unknown kind: a generic icon and the kind as text). A chat has at most one resource of each kind; a resource exists from its first use until its disk is freed.
+A **chat resource** is something heavy a chat holds on its machine beside its container. Today one kind, `docker`: a small virtual machine of the chat's own that runs its Docker ([Docker for agents](../how-to/docker-for-agents.md)). Later kinds (an Android device, a browser) use the same object, calls and events: a client written against this section shows them without changes, using `kind` only for its icon and title (an unknown kind: a generic icon and the kind as text). A chat has at most one resource of each kind; a resource exists from its first use until its disk is freed.
 
 **The resource object** (sizes in bytes, times in milliseconds since the epoch):
 
@@ -1751,7 +1751,7 @@ A **chat resource** is something heavy a chat holds on its machine beside its co
 
 **Totals** (`totals`): `{running, resources, memory_used, memory_limit, disk_own, disk_shared}`: resources running and in all, memory of the running ones now and at most, the chats' own disks, and the shared items (each once).
 
-**Capability** (`capability` on machines, and the same shape everywhere it appears: `GET /machines`, `GET /machines/{id}/resources`, `GET /projects/{id}/resources`' machines, `GET /resources/setup`' lines, `POST /machines/{id}/resources/setup`): `{docker: {tier, reason?, fix?, docs?, command?, offer?, registry_logins}}`; `tier` `vm`, `compose` ([Docker without a VM](#docker-without-a-vm-the-compose-tier), on), or `none` with `reason` to show as is ("no KVM: no /dev/kvm …", "Update this machine …"), `docs` (the how-to page's part about it: **How to fix**), and `fix` when the user can act (`kvm`, `packages`) with `command`, the root command that fixes it on that computer (`sudo …/swbctl machine setup --kvm --user …`: show it with a copy button, then **Check again**). `offer` `compose` (only with `none`): the machine has no KVM but can run Docker without a VM once its owner turns it on: show the offer (below). `registry_logins` `true`: the machine's image cache takes the projects' [registry logins](#registry-logins) (`false` on a machine running an older Switchboard). An unknown `tier` reads as `none`; a later kind is a sibling key of `docker` (`android`).
+**Capability** (`capability` on machines, and the same shape everywhere it appears: `GET /machines`, `GET /machines/{id}/resources`, `GET /projects/{id}/resources`' machines, `GET /resources/setup`' lines, `POST /machines/{id}/resources/setup`): `{docker: {tier, reason?, fix?, docs?, command?, offer?, registry_logins}}`; `tier` `vm`, `compose` ([Docker without a VM](#docker-without-a-vm-the-compose-tier), on), or `none` with `reason` to show as is ("no KVM: no /dev/kvm …", "Update this machine …"), `docs` (the how-to page's part about it: **How to fix**), and `fix` when the user can act (`kvm`, `packages`) with `command`, the root command that fixes it on that computer (`sudo …/swbctl machine setup --kvm --user …`: show it with a copy button, then **Check again**). `offer` `compose` (only with `none`): the machine has no KVM but can run Docker without a VM once its owner turns it on: show the offer (below). `registry_logins` `true`: the machine's image cache takes the projects' [registry logins](#registry-logins) (`false` on a machine running an older Switchboard). An unknown `tier` reads as `none`; a later kind is a sibling key of `docker` (`android`, `browser`).
 
 **Calls** (under `/api/v1`):
 
@@ -1857,9 +1857,72 @@ A chat's **Android device** is a resource of kind `android`: an Android emulator
 
 <!-- source: internal/core/devices.go; internal/chatdev; internal/api/resources.go -->
 
+### Agents' browser
+
+Additive within API level 2, like the two sections above. **Detect it** by `capability.browser` on a machine of `GET /machines`; a server without it has none, and the client shows nothing of this section.
+
+A chat's **browser** is a resource of kind `browser`: a Chrome of the chat's own, sandboxed, running headless beside its container on its machine. Its agent drives it over the DevTools protocol at `127.0.0.1:9222` in its container (Playwright's `connectOverCDP`, Puppeteer's `connect`, or its own CDP client); the first such request starts it (a bare connection doesn't), and `switchboard_browser_start` starts it with options. It is agents' only browser (the image has none). Its name is **Browser**, its icon Lucide's `app-window`, its detail line "Chrome 159". Everything in "Chat resources" holds for it (the object, Stop, Free disk, the events); what differs:
+
+- `detail` (kind `browser`): `{chrome, shape, width, height, viewers, held, webgl, start_ms?, control?}`:
+
+  | Field | Type | Meaning |
+  |---|---|---|
+  | `chrome` | string | Chrome's version: the running one's, else the one its next start gets (`159.0.8154.59`) |
+  | `shape` | string | `desktop` (1280×800, the default), `laptop` (1440×900), `tablet` (820×1180); `""` or an unknown one: show `width`×`height`. (No phone shape: headless Chrome widens a window that narrow, so a phone's viewport is a per-page setting the agent's client makes) |
+  | `width`, `height` | int | Its pages' viewport in CSS pixels |
+  | `viewers` | int | How many watch it now |
+  | `held` | bool | The user stopped it (**Stop**): the agent's next debugging request doesn't start it, only the agent's `switchboard_browser_start` does. Show "Stopped by you" on a stopped row with it |
+  | `webgl` | bool | Software WebGL is on for it (the project's switch, at its start) |
+  | `start_ms` | int, optional | Its last start's time |
+  | `control` | string, optional | `user` while a viewer is in control of it ([Take control](#take-control)); absent otherwise. Show "in control" on the row |
+
+- `progress.step` while `preparing`: `root` (its machine builds the browser's root folder from Switchboard's image, once per machine and Chrome version: `unit` `steps`, `total` 0) and `chrome` (Chrome's download: `unit` `bytes`). A start after that is about a second.
+- `memory` `{used, limit}`: `limit` the server's **Memory per browser** (2 GiB by default). `disk.own` its profile, downloads and uploads (capped by **Disk per browser**, 2 GiB by default; past it the browser is `failed` with that reason and doesn't start until it's freed or the agent starts it `fresh`); `disk.shared_id` `browser-root`.
+- `stops.rule` `idle`: it stops after `after_s` seconds without the agent's use (5 minutes while its chat isn't working, `browser_idle_quiet_min`; 20 minutes during a turn; a watched browser waits up to 30 minutes), or with its chat. `text` says which.
+- `by`: `idle`; `agent` (the agent stopped it, or its client closed Chrome: the next debugging request starts it again); `user` with `reason` "you stopped it" (**Stop**: `held` follows) or "the browser was turned off for this project"; `error` with `reason` (its memory cap, its disk cap, Chrome's crash: the agent starts it again); `chat`, `machine` as for every resource. Show `reason` as it comes.
+- **Watch** on a `running` row opens the viewer ([The live screen](#the-live-screen), `kind` `browser`).
+
+**Shared items** of a machine: `browser-root` (kind `browser-root`): the root folder every browser of the machine runs from, Chrome included, with `chrome` (its Chrome's version), `state` (`preparing` with `progress`, `ready`, `failed` with `reason`), `disk` (about 1 GB) and `used_by` (browsers running from it). `DELETE /machines/{id}/resources/shared/browser-root` removes it (`409` while a browser runs; the next start builds it again). A root of an older Chrome goes by itself once no browser runs from it.
+
+**Capability** `capability.browser`: `{tier, reason?, fix?, docs?, limit, chrome, control}`; `tier` `browser` (browsers run here) or `none` with `reason` (show as is: "Chrome's sandbox needs user namespaces, and …", "Docker isn't there to build the browser") and `docs` (the how-to's "What a machine needs"); `fix` `apparmor` when the machine's AppArmor needs Switchboard's profile (Ubuntu 24.04 and later) and its agent runs as root, so **Set up** (`POST /machines/{id}/resources/setup` `{kind: "browser"}`) can write and load it: show first "Set up adds an AppArmor profile, switchboard-browser, which lets Switchboard's browser units (and any local program that asks for it by name) use user namespaces, as Ubuntu's own profiles for browsers do." On a machine whose agent isn't root there is no `fix`: the `reason` says what its administrator does (the how-to's commands), and **Check again** probes it afterwards. `limit`: the machine's **Browsers at once** (0: no limit, the default). `chrome`: the version its browsers get. `control`: `true` when the server and that machine offer [take control](#take-control) (every machine this server pairs with, once its browsers run there); `false`: no **Take control** button. A machine that hasn't reported yet (offline since the server started, or on an older Switchboard, which this server doesn't pair with) reads `tier` `none` with a `reason` that says so.
+
+**Not on such a machine:** a chat there has no browser: its tools are listed and answer the machine's reason at once, its prompt says there is none, and a request to `:9222` is answered `503` with the same reason. Web screenshots, web recordings and browser tests answer the reason; graphics, motion videos and HTML to PDF still work (they render on their own, inside the chat).
+
+**The project's switch.** `GET`/`PATCH /projects/{id}` `{browser, browser_shape, browser_webgl}`:
+
+| Field | Reads | `PATCH` takes |
+|---|---|---|
+| `browser` | `on` or `off`, with `browser_default` (`true`: the project never set it and follows the server's **Browser for agents**) | `on`, `off`, or `""` (the default again). Off: its chats have no browser (no tools, nothing at `:9222`); running ones stop at once (`by` `user`, `reason` "the browser was turned off for this project"), their profiles kept until the chats are done; each agent whose browser ran is told once. On: a running chat gets it at its container's next start |
+| `browser_shape` | `desktop`, `laptop` or `tablet` (`""` reads `desktop`) | one of them, or `""` |
+| `browser_webgl` | bool, `false` by default | `true` or `false`: software WebGL in the project's browsers (slower, more CPU; for pages that need a WebGL context) |
+
+The shape and WebGL hold from each browser's next start on this server; on another machine a debugging request starts the browser with the options its chat's container start brought (the agent's `switchboard_browser_start` and the user's **Start** always use the project's as they are now).
+
+New chats of a project with the browser on prefer a machine whose `capability.browser.tier` is `browser` (a preference in placement's score, about as strong as a machine that has the project's image already: a busy machine that can run it can still lose to an idle one that can't, and a chat is placed where none can; a machine that hasn't reported its capability yet isn't counted out).
+
+**Calls** besides those of "Chat resources":
+
+| Call | Answer |
+|---|---|
+| `POST /projects/{id}/resources/browser/prepare` (`{machines?}`) | Prepare now: builds the browser's root on the project's machines that can run it |
+| `GET /resources/setup` | `browser`: `{on, chrome, memory_gb, disk_gb, idle_quiet_min, shapes, machines}`; `shapes` `[{id, width, height}]` the shapes offered, the default first; `machines` `[{machine_id, machine, online, capability, state, bytes, items, running}]` (`capability` nested: `{browser: {tier, …}}`), `state` `ready`, `preparing`, `failed`, `missing` or `cant`, `running` its browsers running now |
+| `POST /resources/setup` (`{kind: "browser", machines?}`) | **Set up**: builds the root on every machine that can run browsers (or those named) |
+| `POST /machines/{id}/resources/setup` (`{kind: "browser"}`) | **Check again** / **Set up again**; with `fix` `apparmor` on a machine whose agent is root, writes and loads the AppArmor profile first |
+| `GET`/`PUT /settings/resources` | `browser_on` (bool, default `true`): **Browser for agents**, the default of every project that hasn't set its own switch (turning it off is the switch-off of every such project); `browser_memory_gb` (1 to 8, default 2): **Memory per browser**; `browser_disk_gb` (1 to 20, default 2): **Disk per browser**; `browser_idle_quiet_min` (0 to 20, default 5; 0: only the 20-minute rule): a browser stops after this long without use while its chat isn't working. The caps apply from each browser's next start on this server; on another machine, from its chat's next container start (a chat's options travel with it) |
+| `PUT /machines/{id}/resources/browser-limit` `{limit}` | The machine's **Browsers at once** (0 to 64; 0: no limit). A start past it is refused to the agent with the chats holding them; three in an hour make a notice (cause `limit`). A change holds for the machine's next starts |
+| `POST /threads/{id}/resources/browser/start` | **Start** on a stopped row of a live chat: starts it with the project's options and ends the hold of the user's own **Stop** (a browser that runs is answered as it is). `409` the project's browser is off, or the chat isn't running; `400` with the reason when the machine can't run one or is at its **Browsers at once** |
+| `GET /threads/{id}/resources/browser/screen` | The live view ([The live screen](#the-live-screen)) |
+| `POST /threads/{id}/resources/browser/control`, `POST /threads/{id}/resources/browser/input` | [Take control](#take-control): take and hand back, and the input while in control. Same required header as the stream |
+
+**Refusals** the browser's network makes reach the chat as `egress_blocked` with `via: "browser"`, coalesced: one per host in 10 minutes and at most 10 hosts a minute (what is past that is counted in one `resource_note` line, "The browser's pages asked for 12 more hosts …"), Chrome's own background hosts not at all. Only a host the agent navigated to is askable (the network question's card); a page's own requests to other hosts are reported, not asked. The transcript's `resource_note` (`kind` `browser`) says when it stopped by itself or failed.
+
+**Storage** (`GET /machines/{id}/storage`): a `browser` line per chat (`clean` `resource_disk`, refused while it runs) and the machine's `browser-root` (`resource_shared`, refused while a browser runs).
+
+<!-- source: internal/core/browser.go; internal/chatweb; internal/api/resources.go -->
+
 ### The live screen
 
-A view of a chat's running Android device's screen, **view only** (no input, no sound, no clipboard). Offered on a device row that is `running` (**Watch**).
+A view of a chat's running Android device's screen, or of its browser's page (kind `browser`: [below](#the-browsers-live-view)), **view only** (no input, no sound, no clipboard). Offered on a device or browser row that is `running` (**Watch**).
 
 `GET /api/v1/threads/{id}/resources/android/screen` with the `Switchboard-Client-Api` header (required: `400` without it, so a web page can't read the stream). Before the stream: `404` no such chat or device, `409` the device isn't running, `429` four watch it already, `503` its machine isn't answering. Then `200`, `Content-Type: application/vnd.switchboard.screen`, a stream of records until the device stops or the client closes it:
 
@@ -1872,7 +1935,79 @@ A view of a chat's running Android device's screen, **view only** (no input, no 
 
 **Frames are upright**: when an app or setting turns the device's screen, the server turns the frames with it (it asks the chat's own adb for the rotation every 2 s while someone watches), so the frames' `width` and `height` swap and a client just shows them. Until the server has seen the turn, frames still come as the device drew them before it: sideways for a moment. That is usually under 2 s (the question's interval; it answers in about 0.1 s); a question that meets the agent's own adb at work waits for it, up to 4 s before it gives up and the next one starts, so a turn can show sideways for up to about 6 s then. A frame comes at most 5 a second while the picture changes, about once a second after 3 seconds still, and not at all while nothing changes (a still screen shows its last frame: a newcomer gets it at once). A client shows the latest frame scaled to fit (never upscaled past 2×), the count of viewers, and closes the stream when its window or view is hidden or closed. Nothing a client sends reaches the device. The `viewers` count is also on the resource's `detail`.
 
-<!-- source: internal/core/screen.go; internal/chatdev/screen.go; internal/api/resources.go -->
+#### The browser's live view
+
+`GET /api/v1/threads/{id}/resources/browser/screen`: the same stream, header and refusals (`409` the browser isn't running), a cap of four viewers of its own (a chat's device and browser each have four), and Chrome's page instead of the device's screen. A browser's viewer can also [take control](#take-control) of the page (the `C` record says who is in control). What differs:
+
+| Record | Payload (kind `browser`) |
+|---|---|
+| `M` | `{width, height, css_width, css_height, url, title, tabs, chrome, max_fps, viewers, n, viewer?, dialog?}`: the frames' size in pixels; the page's size in CSS pixels (frames are scaled down to a long edge of 1280 at most); the page shown (`url` by the address rules below; `title`, "" for an untitled page or one whose title is its address); `tabs` the browser's pages; Chrome's version (digits and dots, or ""); `n` the picture's number: it goes up only when the page shown or the frames' size changes (take control will name it: an input for another `n` is dropped), not for a new title, address or count; `viewer` this stream's id, in its first `M` only (take control names it); `dialog` `{type, text}` while a JavaScript dialog is open on the page shown (`type` `alert`, `confirm`, `prompt` or `beforeunload`; `text` the page's words, plain text, at most 200 characters; absent when none is open: the page is blocked meanwhile and sends no frames). No `rotation` or `device_*`. Again whenever the page shown, its size, its address or title, or a count changes: before the first frame of a new page |
+| `F` | As for the device: the page's frames, at most about 10 a second while it changes, none while it's still |
+| `A` | One line of the **action log**, what the agent did in its browser: `{t, kind, by?, text?, x?, y?, url?}`. `t` ms since the epoch. `text` is **the whole line, ready to show**: "clicked 'Sign in'", "typed 12 characters into 'Email'", "typed into a password field", "pressed Enter ×2", "scrolled down", "3 scripts run", "went to https://x.test/reset?token=…", "blocked tracker.example · not in the project's allowlist"; it never holds what was typed (a count at most: none for a password field, for a field the keys may have gone to a password one from, or for one the server couldn't name), a script's source or an address's query values. `kind` says what the line is, for its icon: `navigate` (`url` the address), `click` (`x`, `y` in the frame's pixels, when known: draw a ring there), `type`, `key`, `scroll`, `script`, `shot`, `tab`, `dialog`, `download`, `blocked`, `more` (lines held back, "…and 12 more", or "3 commands the log couldn't read"). Another `kind` (a newer server's or machine's): show its `text` with a generic icon. `by`: absent for the agent's lines; `you` for what this app did while it was in control; `user` for what another viewer did in control. A user's line never holds what was typed, not even a count ("typed into 'Email'", "pasted into 'Email'"). The server sends the log's last 200 lines to a viewer that joins, then each as it happens, at most about 20 a second (the rest counted in one `more` line). Strings are the page's words, re-encoded and clipped by the server (`url` 300, `text` 200 characters): **show them as plain text only**, never as rich text or links |
+| `C` | Who is in control: `{held, you, idle_s, reason?}`. First in every stream, again whenever control changes, and every 5 s ([Take control](#take-control)) |
+| `K`, `E` | As for the device; `E`'s `reason` names the browser ("the browser stopped") |
+
+**Addresses** (`M.url`, `A.url`, and an address in `A.text`): no user or password and no fragment; a query keeps its names, each value shown as `…` (`https://x.test/reset?token=…`; a value without a name is `…`: `/unsubscribe?…`); an address that isn't `scheme://host/path` shows its scheme only (`data:…`, `blob:…`, `javascript:…`, `view-source:…`, `mailto:…`), an `about:` page its name (`about:blank`); one longer than 4 KiB, or one that can't be parsed, shows as `scheme://host/…`; at most 300 characters (a longer one ends with `…`). The server holds a machine's addresses to the same rules.
+
+Clients skip record types they don't know, so a viewer written for the device shows a browser's picture as it is. When the browser stops, the stream ends with `E` (`by` as the browser's stop: `user`, `idle`, `agent`, `chat`, `machine`, `error`; `limit` when four watch already): show the reason in place of the picture. Nothing a viewer sends reaches the browser except the input of the viewer in control ([Take control](#take-control)).
+
+<!-- source: internal/core/screen.go; internal/core/browserscreen.go; internal/sidecar/screen.go; internal/sidecar/browserrec.go (BrowserFilter, ViewerURL); internal/chatweb/view.go, actions.go (the lines and shownURL); internal/api/resources.go -->
+
+#### Take control
+
+A viewer of a chat's browser can **take control**: its pointer, wheel, keys and text go to the page shown, in that chat's browser, until it **hands back**. One viewer at a time; every viewer sees who is in control. Offered when the browser's machine has `capability.browser.control` `true`; additive within API level 2 (no level is raised). Android devices have no such routes (`404`).
+
+The live view stays a one-way stream. Input goes up beside it, one message at a time, on two routes, each with the required `Switchboard-Client-Api` header (`400` without it: a web page can't send it, so no page on the user's computer can forge input):
+
+**`POST /api/v1/threads/{id}/resources/browser/control`**
+
+| Body | Answer |
+|---|---|
+| `{action: "take", viewer}` | `200` `{control, idle_s}`: `control` the token every input message carries (keep it in memory only), `idle_s` 300. `viewer` is the id from this app's live stream's first `M`: control belongs to that stream. Answered once the launcher beside the browser has control (on another machine that can take a second or two: show the button as busy), never before |
+| `{action: "take", viewer, control}` | Taking it back after a reconnect: `control` the token this app holds, `viewer` its new stream's id. Answered as a take, with the same token, while control is still this app's (a stream that went comes back within 10 s) |
+| `{action: "release", control}` | **Hand back**: `200` `{control: "", idle_s: 0}`. A token that isn't in control any more is answered the same (nothing to hand back) |
+
+Refusals (the `error` text is for the user, shown as it comes): `409` "another viewer is in control"; `409` "the browser isn't running"; `400` "watch the browser first" (`viewer` isn't a live stream of this chat's browser); `400` "this machine can't hand over its browser" (`capability.browser.control` false); `503` "the browser's machine isn't answering"; `404` no such chat, or a chat without a browser.
+
+**`POST /api/v1/threads/{id}/resources/browser/input`** `{control, seq, m, events}` → `204`.
+
+- `seq`: a number this app counts up per message, from 1 after each take. A message whose `seq` isn't above the last one taken is answered `204` and dropped: a retry never clicks twice. Send the next message only once the last is answered; at most one every 33 ms, pointer moves merged to the last.
+- `m`: the `n` of the `M` record of the frame the app shows. Coordinates are in **that frame's pixels** (`width` × `height`, not the page's CSS pixels: the server maps them). A message for another `n` (the page shown was replaced, resized, or a pop-up took its place) is dropped as a whole, after its `204`: nothing lands on a page the user wasn't looking at.
+- `events`: 1 to 64, done in order. `mods` is a bit mask: Alt 1, Ctrl 2, Meta 4, Shift 8 (0 when absent). `x`, `y` are numbers, clamped to the frame.
+
+| `type` | Fields | Does |
+|---|---|---|
+| `move` | `x`, `y`, `mods?` | The pointer moves (with the buttons held down: a drag) |
+| `down`, `up` | `x`, `y`, `button` (`left`, `middle`, `right`), `count?` (1 to 3: a double click is `down`/`up` with `count` 2), `mods?` | A button is pressed, released |
+| `wheel` | `x`, `y`, `dx`, `dy` (CSS pixels, −10000 to 10000; positive: right, down), `mods?` | A wheel or two-finger scroll |
+| `key` | `down` (bool), `code`, `key?`, `mods?`, `repeat?` | A key from the table below, pressed or released. `code` is the physical key (the DOM's `code`) and picks the table's row. For a character key `key` is the character it gives with this keyboard's layout and `mods` (one printable character: `a`, `A`, `ä`, `@`); without Ctrl, Alt or Meta that character is typed. A named key's `key` is ignored |
+| `text` | `text`, `paste?` (bool) | Committed text, typed into the focused field as is: an input method's result, a dead key's letter, a phone keyboard's word, a character from a key outside the table. **Paste** is `text` with `paste` true: the app reads the user's clipboard only on an explicit paste (Ctrl+V, Shift+Insert, the Paste button) and sends it. At most 16 KB of UTF-8 an event |
+| `touch` | `phase` (`start`, `move`, `end`, `cancel`), `points` `[{id, x, y}]` (1 to 5; `id` 0 to 31; none for `end` and `cancel`) | Touch, for a shape with touch (`tablet`): Android sends taps 1:1 there, and mouse events on the others |
+| `nav` | `to` (`back`, `forward`, `reload`) | The navigation row |
+| `go` | `url` | The address line: an `http` or `https` address, at most 4 KB (the app adds `https://` to one without a scheme; another scheme is refused, and so is an address with a user or password in it, `https://user:pass@host/`). It goes through the chat's network rules, as the agent's own navigations do: a refused host shows as it does for the agent |
+| `dialog` | `accept` (bool), `text?` (a `prompt`'s answer, at most 4 KB) | Answers the JavaScript dialog `M.dialog` shows: OK (`accept` true) or Cancel |
+
+**The keys** (`code`): `KeyA` to `KeyZ`, `Digit0` to `Digit9`, `Minus`, `Equal`, `BracketLeft`, `BracketRight`, `Backslash`, `Semicolon`, `Quote`, `Backquote`, `Comma`, `Period`, `Slash`, `IntlBackslash`, `Space` (character keys); `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `Insert`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, `F1` to `F12`, `ShiftLeft`, `ShiftRight`, `ControlLeft`, `ControlRight`, `AltLeft`, `AltRight`, `MetaLeft`, `MetaRight` (named keys). Any other key's character goes as `text`; a key without one (media keys, Print Screen) isn't sent. Shortcuts the app keeps for itself are never sent (the desktop app's hand back, Ctrl+Alt+Escape; paste is sent as `text`). When control ends the server releases every key, button and touch still held down for the user (the app needn't send their `up`), and it does the same whenever the picture changes (a new `n`: another page shown, or a new size), since the app's `up` for the old picture is dropped; when the app's window or view loses focus while in control, it sends the `up` of what it holds itself.
+
+**Bounds**, checked by the server and again beside the browser: a message is at most 128 KB as sent and 64 events (so a text event's 16 KB of UTF-8 always fits, whatever its JSON escapes make of it: quotes, newlines, control characters); 60 messages a second per holder (past it `429` "too fast", the message dropped, never queued); text 16 KB an event and 256 KB a minute (past it `429` "too much text at once"); an unknown `type`, a `code` outside the table, a missing or wrong field, a `go` that isn't http(s) or that carries a user or password: `400` "not an input message Switchboard can send", **nothing of the message done**. Unknown members are ignored. Input is never logged, by the server, the machine or beside the browser: it can hold passwords.
+
+Other answers: `409` "you're not in control" (the token isn't in control: it lapsed, was handed back or the browser stopped; the `C` record says why), then stop sending and show the state.
+
+**The `C` record** `{held, you, idle_s, reason?}`, in every viewer's stream: first in the stream, again whenever control is taken, handed back or lapses, and every 5 s. `held`: a viewer is in control; `you`: it is this stream's (this app); `idle_s`: seconds left, at the record's writing, before control lapses without input (it counts down from 300 and starts again with each message; show a countdown in the last 30 s); `reason`, in the record that says control ended, to the stream that held it, as plain text: "you handed it back", "5 minutes without input", "your view of the browser closed", "the browser stopped", "the browser's machine isn't answering".
+
+**Control ends** when the app hands back; when its stream has been gone for 10 s (a reconnect within that keeps it: take it again with the token, above); after 5 minutes without input; when the browser stops (**Stop**, its chat stopped, done, archived or deleted, a crash); when the machine's agent restarts or the machine goes offline. There is no stealing: another viewer waits, or presses **Stop browser**.
+
+**The page under control.** The cast stays on the page control was taken on (the agent acting in another tab doesn't move it). A page the user's click opens (a sign-in window, a `target=_blank` link) becomes the picture, with a new `M` first; when it closes, the picture goes back to the page that opened it. While a JavaScript dialog is open the page is blocked: `M.dialog` has its text; show it as plain text with OK and Cancel (`prompt`: a field) and send a `dialog` event. A file chooser opens nothing in this browser (uploading from the user's computer comes later).
+
+**The address line while in control** is the user's to edit: it starts empty, with `M.url` beside or under it as it reads (query values are `…` there: never prefill it, the real address has values there). Show the `M.url` **host in full** while in control (elide the path, never the host): a page can't paint the address line, and the host is what says where a sign-in goes. The control bar says the whole time: "What you type goes to this page and to this chat's agent."
+
+**The agent while the user is in control.** It is told, in fixed text, at its next step (or with its next turn): on take, "The user took control of this chat's browser. Don't click, type or navigate in it until they hand it back; reading the page and screenshots still work."; on hand back (or a lapse), "The user handed the browser back." Nothing of the page is in either. Its clicks, keys, text, touches and navigation (`Input.*`, `Page.navigate`, `Page.reload`, `Page.navigateToHistoryEntry`, `Page.setDocumentContent`, `Page.close`, `Page.crash`, `Target.closeTarget`, `Target.activateTarget`) and its answer to a dialog (`Page.handleJavaScriptDialog`: the dialog is the user's to answer) on the page under control, its pop-ups and their frames are answered with the CDP error "the user is in control of this browser" instead of being done, however they are sent (in one WebSocket frame or several, directly or inside `Target.sendMessageToTarget`); Chrome's HTTP `/json/close` and `/json/activate` for that page aren't passed on. A DevTools message that can't be read while the user is in control (past 1 MB, binary, compressed, or not the JSON Chrome's own tools write) ends that DevTools connection (close code 1008, the same words) instead of passing unread; the agent's tool connects again. Reading, scripts and screenshots work, and other tabs are its own. `switchboard_browser_status` answers `control: "user"`. No agent, coordinator or Operator tool can take control.
+
+**The action log** marks the user's actions with `by` (`you` in the holder's own stream, `user` in the others'): "clicked 'Sign in'", "typed into 'Email'", "pasted into 'Email'", "typed into a password field", "pressed Enter", "scrolled down", "reloaded the page", "went to https://x.test/…" (the address line, back and forward): the app writes "You" or "A viewer" before it and draws its rings in a second colour. Never the text typed or pasted, nor a count of it.
+
+**What the user signs in to while in control belongs to that chat's agent**: it can read the page and its cookies, and the sign-in stays in the chat's browser profile until the chat is done, archived or deleted, or its disk is freed. Anyone who reaches the server can take control of any chat's browser (the access-decisions register, 2026-12-15).
+
+<!-- source: internal/core/browsercontrol.go; internal/sidecar/browserinput.go (the events, the key table, the bounds); internal/chatweb/control.go (dispatch, mapping, the agent's refusals); internal/machine/browser.go (the input stream); internal/api/resources.go -->
 
 ### Preferences kept on the device
 

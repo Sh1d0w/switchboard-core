@@ -20,6 +20,7 @@ import (
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -296,6 +297,9 @@ func tidyShared(in []SharedItem, m *store.Machine) []SharedItem {
 		s.MachineID, s.Machine, s.Stale = m.ID, m.Name, false
 		s.ProjectID, s.Reason = clip(s.ProjectID, 80), clip(s.Reason, 500)
 		s.Disk, s.UsedBy, s.PreparedAt = atLeast0(s.Disk), max(s.UsedBy, 0), atLeast0(s.PreparedAt)
+		if !chromeVersionOK(s.Chrome) {
+			s.Chrome = ""
+		}
 		tidyProgress(s.Progress)
 		out = append(out, s)
 	}
@@ -368,6 +372,9 @@ func (e *Engine) resourceChanged(machineID string, r Resource) {
 		if r.Kind == KindAndroid && had && prev.State == ResRunning {
 			e.deviceStoppedNoteDrop(r.ThreadID) // (a reminder that it runs, not read yet: no longer true)
 		}
+		if r.Kind == KindBrowser && had && prev.State == ResRunning {
+			_ = e.st.DropSystemMail(r.ThreadID, browserRunningNote)
+		}
 	}
 }
 
@@ -438,6 +445,14 @@ func (e *Engine) resourcesOf(match func(Resource) bool) []Resource {
 			}
 		}
 	}
+	if e.webs != nil {
+		name := e.localMachineName()
+		for _, s := range e.webs.List() {
+			if r := e.browserResource(store.LocalMachine, name, s); match(r) {
+				out = append(out, r)
+			}
+		}
+	}
 	e.res.mu.Lock()
 	for mid, mr := range e.res.m {
 		if mid == store.LocalMachine {
@@ -473,6 +488,9 @@ func (e *Engine) sharedOf(machineID string) []SharedItem {
 	}
 	if (machineID == "" || machineID == store.LocalMachine) && e.devs != nil {
 		out = append(out, DeviceShared(e.devs, store.LocalMachine, e.localMachineName())...)
+	}
+	if (machineID == "" || machineID == store.LocalMachine) && e.webs != nil {
+		out = append(out, BrowserShared(e.webs, store.LocalMachine, e.localMachineName())...)
 	}
 	e.res.mu.Lock()
 	for mid, mr := range e.res.m {
@@ -534,6 +552,7 @@ func VMShared(m *chatvm.Manager, machineID, machineName string) []SharedItem {
 
 func (e *Engine) capabilityOf(machineID string) Capability {
 	c := e.dockerCapabilityOf(machineID)
+	c.Browser = e.browserCapabilityFor(machineID)
 	if machineID == store.LocalMachine {
 		c.Android = e.localAndroidCapability(false)
 		return c
@@ -567,7 +586,7 @@ func (e *Engine) dockerCapabilityOf(machineID string) Capability {
 }
 
 // resourceKinds: the kinds a chat can hold, in the order its row lists them.
-var resourceKinds = []string{KindDocker, KindAndroid}
+var resourceKinds = []string{KindDocker, KindAndroid, KindBrowser}
 
 // ResourceSummary is a chat's resources that aren't stopped, for its row. It is asked for
 // every row of GET /threads and with every thread event, so it reads states only: this
@@ -585,6 +604,12 @@ func (e *Engine) ResourceSummary(thread string) []store.ResourceSummary {
 		if kind == KindAndroid && e.devs != nil {
 			if st, ok := e.devs.State(thread); ok && st != ResStopped {
 				out = append(out, store.ResourceSummary{Kind: kind, State: st})
+				continue
+			}
+		}
+		if kind == KindBrowser && e.webs != nil {
+			if s, ok := e.webs.Get(thread); ok && s.State != ResStopped {
+				out = append(out, store.ResourceSummary{Kind: kind, State: s.State})
 				continue
 			}
 		}
@@ -689,6 +714,14 @@ func (e *Engine) projectMachines(projectID string) []MachineReadiness {
 				}
 			}
 		}
+		if p != nil && browserOn(p) && c.Browser != nil && c.Browser.Tier == TierBrowser {
+			mr.Prepared[KindBrowser] = "missing"
+			for _, s := range e.sharedOf(m.ID) {
+				if s.Kind == "browser-root" {
+					mr.Prepared[KindBrowser] = imageState(s.State)
+				}
+			}
+		}
 		if p != nil && androidOn(p) && c.Android != nil && c.Android.Tier == chatdev.TierDevice {
 			api, profile := projectAndroid(p)
 			mr.Prepared[KindAndroid] = "missing"
@@ -771,7 +804,7 @@ var ErrNoResource error = resErr{"this chat has no such resource", store.ErrNotF
 
 // resourceOf finds a chat's resource of a kind.
 func (e *Engine) resourceOf(thread, kind string) (Resource, error) {
-	if kind != KindDocker && kind != KindAndroid {
+	if !slices.Contains(resourceKinds, kind) {
 		return Resource{}, fmt.Errorf("unknown kind %q", kind)
 	}
 	rs := e.resourcesOf(func(r Resource) bool { return r.ThreadID == thread && r.Kind == kind })
@@ -824,6 +857,9 @@ func stoppedNoteOf(kind string) string {
 	if kind == KindAndroid {
 		return androidStopped
 	}
+	if kind == KindBrowser {
+		return browserStoppedNote
+	}
 	return stoppedNote
 }
 
@@ -852,7 +888,7 @@ func (e *Engine) FreeResource(ctx context.Context, thread, kind string) error {
 		return ErrResourceRunning
 	}
 	if r.MachineID == store.LocalMachine {
-		if err := e.localFree(thread, kind); errors.Is(err, chatvm.ErrRunning) || errors.Is(err, chatdev.ErrRunning) {
+		if err := e.localFree(thread, kind); errors.Is(err, chatvm.ErrRunning) || errors.Is(err, chatdev.ErrRunning) || errors.Is(err, chatweb.ErrRunning) {
 			return ErrResourceRunning
 		} else if err != nil {
 			return err
@@ -933,6 +969,9 @@ func (e *Engine) PrepareProject(projectID, kind string, machines []string) ([]st
 	if kind == KindAndroid {
 		return e.prepareProjectAndroid(projectID, machines)
 	}
+	if kind == KindBrowser {
+		return e.prepareProjectBrowser(projectID, machines)
+	}
 	if kind != KindDocker {
 		return nil, fmt.Errorf("unknown kind %q", kind)
 	}
@@ -1007,6 +1046,9 @@ func (e *Engine) SetupMachine(machineID, kind string) (Capability, error) {
 	if kind == KindAndroid {
 		return e.setupMachineAndroid(machineID)
 	}
+	if kind == KindBrowser {
+		return e.setupMachineBrowser(machineID)
+	}
 	if kind != KindDocker {
 		return Capability{}, fmt.Errorf("unknown kind %q", kind)
 	}
@@ -1039,6 +1081,9 @@ func (e *Engine) SetupMachine(machineID, kind string) (Capability, error) {
 func (e *Engine) RemoveShared(machineID, item string) error {
 	if strings.HasPrefix(item, "android-") {
 		return e.removeAndroidShared(machineID, item)
+	}
+	if item == "browser-root" {
+		return e.removeBrowserShared(machineID)
 	}
 	if item != "docker-image" && item != "docker-cache" {
 		return fmt.Errorf("unknown item %q", item)
@@ -1085,10 +1130,17 @@ type ResourceSettings struct {
 	// AndroidIdleQuietMin: a device stops after this long without adb use while its chat
 	// isn't working (0: only the 20-minute rule)
 	AndroidIdleQuietMin int `json:"android_idle_quiet_min"`
+	// the browser's (browser.go): Browser for agents (every project's default), memory and
+	// disk per browser in GB, its quiet rule's minutes (0: only the 20-minute rule)
+	BrowserOn           bool `json:"browser_on"`
+	BrowserMemoryGB     int  `json:"browser_memory_gb"`
+	BrowserDiskGB       int  `json:"browser_disk_gb"`
+	BrowserIdleQuietMin int  `json:"browser_idle_quiet_min"`
 }
 
 func (e *Engine) ResourceSettings() ResourceSettings {
-	return ResourceSettings{DockerKeep: e.st.Setting(dockerKeepKey) == "1", AndroidKeep: nonNilInts(e.androidKeep()), AndroidIdleQuietMin: e.androidQuietMin()}
+	return ResourceSettings{DockerKeep: e.st.Setting(dockerKeepKey) == "1", AndroidKeep: nonNilInts(e.androidKeep()), AndroidIdleQuietMin: e.androidQuietMin(),
+		BrowserOn: e.browserDefaultOn(), BrowserMemoryGB: e.browserMemGB(), BrowserDiskGB: e.browserDiskGB(), BrowserIdleQuietMin: e.browserQuietMin()}
 }
 
 func (e *Engine) SetResourceSettings(s ResourceSettings) error {
@@ -1096,10 +1148,16 @@ func (e *Engine) SetResourceSettings(s ResourceSettings) error {
 	if s.DockerKeep {
 		v = "1"
 	}
+	if err := checkBrowserSettings(s.BrowserMemoryGB, s.BrowserDiskGB, s.BrowserIdleQuietMin); err != nil { // (before anything is saved)
+		return err
+	}
 	if err := e.setAndroidQuietMin(s.AndroidIdleQuietMin); err != nil {
 		return err
 	}
 	if err := e.setAndroidKeep(s.AndroidKeep); err != nil {
+		return err
+	}
+	if err := e.setBrowserSettings(s.BrowserOn, s.BrowserMemoryGB, s.BrowserDiskGB, s.BrowserIdleQuietMin); err != nil {
 		return err
 	}
 	return e.st.SetSetting(dockerKeepKey, v)
@@ -1142,13 +1200,17 @@ func (e *Engine) ResourceSetup() map[string]any {
 	if lines == nil {
 		lines = []SetupMachineLine{}
 	}
-	return map[string]any{"docker": map[string]any{"keep": e.ResourceSettings().DockerKeep, "machines": lines}, "android": e.androidSetup()}
+	return map[string]any{"docker": map[string]any{"keep": e.ResourceSettings().DockerKeep, "machines": lines}, "android": e.androidSetup(),
+		"browser": e.browserSetup()}
 }
 
 // SetupAhead sets the kind up on every machine that can run it (or those named).
 func (e *Engine) SetupAhead(kind string, machines []string) ([]string, error) {
 	if kind == KindAndroid {
 		return e.setupAheadAndroid(machines, nil)
+	}
+	if kind == KindBrowser {
+		return e.setupAheadBrowser(machines)
 	}
 	if kind != KindDocker {
 		return nil, fmt.Errorf("unknown kind %q", kind)
@@ -1185,6 +1247,9 @@ func (e *Engine) capabilityChanged(machineID string, c Capability) {
 	e.res.mu.Unlock()
 	if c.Docker == nil {
 		return
+	}
+	if prev.Docker != nil && prev.Docker.Tier != c.Docker.Tier { // (the agents' Docker line names it; a first word after a restart is no change)
+		e.reloadMachineAgents(machineID, dockerOn)
 	}
 	if machineID == store.LocalMachine && (prev.Docker == nil || prev.Docker.Tier != c.Docker.Tier) {
 		// (this server's image cache holds registry logins only while its chats' Docker runs in VMs: registrylogins.go)
@@ -1266,6 +1331,8 @@ type MachineResourceReport struct {
 	Failed     []string       `json:"failed,omitempty"` // preparations that failed (their reasons)
 	// FailedAndroid: the Android preparations that failed
 	FailedAndroid []string `json:"failed_android,omitempty"`
+	// FailedBrowser: the browser root's preparations that failed
+	FailedBrowser []string `json:"failed_browser,omitempty"`
 	Full          bool     `json:"full"` // the whole list (not only changes)
 }
 
@@ -1281,13 +1348,20 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 	known := map[string]bool{}
 	for _, r := range rep.Resources {
 		t, err := e.st.Thread(r.ThreadID)
-		if err != nil || (r.Kind != KindDocker && r.Kind != KindAndroid) || r.ID != ResourceID(r.ThreadID, r.Kind) || e.homeMachine(t) != m.ID {
+		if err != nil || !slices.Contains(resourceKinds, r.Kind) || r.ID != ResourceID(r.ThreadID, r.Kind) || e.homeMachine(t) != m.ID {
 			continue // (only its own chats': a chat that moved away is forgotten there)
 		}
 		if !tidyResource(&r) {
 			continue
 		}
-		if r.Kind == KindAndroid {
+		if r.Kind != KindBrowser {
+			r.Browser = nil
+		}
+		if r.Kind == KindBrowser {
+			r.Detail, r.Device = nil, nil
+			tidyBrowserDetail(&r, e.viewersOf(r.ThreadID, KindBrowser), e.browserControlOf(r.ThreadID))
+			e.browserStops(&r)
+		} else if r.Kind == KindAndroid {
 			r.Detail = nil
 			if r.Device != nil { // (who watches is known here, not there)
 				d := *r.Device
@@ -1302,6 +1376,7 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 		r.MachineID, r.Machine, r.ProjectID = m.ID, m.Name, t.ProjectID
 		known[r.ID] = true
 		e.androidStillOff(m.ID, r)
+		e.browserStillOff(m.ID, r)
 		e.res.mu.Lock()
 		prev, had := e.res.get(m.ID).res[r.ID]
 		e.res.mu.Unlock()
@@ -1372,10 +1447,15 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 	if a := rep.Capability.Android; a != nil {
 		e.androidCapabilityChanged(m.ID, tidyAndroidCapability(*a))
 	}
+	if b := rep.Capability.Browser; b != nil {
+		e.browserCapabilityChanged(m.ID, tidyBrowserCapability(*b))
+	}
 	for _, n := range rep.Notes {
 		if t, err := e.st.Thread(n.ThreadID); err == nil && e.homeMachine(t) == m.ID {
 			if n.Kind == KindAndroid {
 				e.deviceNote(n.ThreadID, clip(n.Text, 500))
+			} else if n.Kind == KindBrowser {
+				e.browserNote(n.ThreadID, clip(n.Text, 500))
 			} else {
 				e.resourceNote(n.ThreadID, n.Text)
 			}
@@ -1386,6 +1466,9 @@ func (e *Engine) machineResourceReport(m *store.Machine, rep MachineResourceRepo
 	}
 	for _, f := range rep.FailedAndroid {
 		e.preparationFailedKind(m.ID, KindAndroid, errors.New(clip(f, 300)))
+	}
+	for _, f := range rep.FailedBrowser {
+		e.browserPrepareFailed(m.ID, errors.New(clip(f, 300)))
 	}
 }
 
@@ -1478,10 +1561,14 @@ func (e *Engine) storageResources(mid string) []StorageResource {
 			}
 		}
 		switch {
+		case r.State != ResStopped && r.State != ResFailed && r.Kind == KindBrowser:
+			it.State, it.Option = "running", cleanNo("its browser runs: stop it first")
 		case r.State != ResStopped && r.State != ResFailed && r.Kind == KindAndroid:
 			it.State, it.Option = "running", cleanNo("its Android device runs: stop it first")
 		case r.State != ResStopped && r.State != ResFailed:
 			it.State, it.Option = "running", cleanNo("its Docker runs: stop it first")
+		case r.Kind == KindBrowser:
+			it.Option = cleanOK("Free? Its browser's profile (sign-ins, site data), downloads and uploads go")
 		case r.Kind == KindAndroid:
 			it.Option = cleanOK("Free? The apps and data on its Android device go")
 		default:
@@ -1492,6 +1579,13 @@ func (e *Engine) storageResources(mid string) []StorageResource {
 	for _, s := range e.sharedOf(mid) {
 		it := StorageResource{ID: s.ID, Clean: "resource_shared", Kind: s.Kind, Title: "Docker for agents' VM image", State: s.State, Size: s.Disk}
 		switch {
+		case s.Kind == "browser-root":
+			it.Title = "Agents' browser (Chrome " + s.Chrome + ")"
+			if s.UsedBy > 0 || s.State == "preparing" {
+				it.Option = cleanNo("a browser runs from it")
+			} else {
+				it.Option = cleanOK("Remove? Built again on next use (minutes)")
+			}
 		case s.Kind == "android-emulator":
 			it.Title = "The Android emulator"
 			if s.UsedBy > 0 || s.State == "preparing" {
@@ -1554,9 +1648,13 @@ func (e *Engine) dockerPreamble(p *store.Project, t *store.Thread) string {
 	if v, ok := e.dockerChats.Load(t.ID); ok && !v.(bool) {
 		return ""
 	}
-	if rt := e.liveRuntime(t.ID); rt != nil {
-		if c := e.capabilityOf(rt.machine); c.Docker != nil && c.Docker.Tier == chatvm.TierCompose {
+	if c := e.dockerKnown(e.chatMachine(t)); c != nil {
+		switch {
+		case c.Tier == chatvm.TierCompose:
 			return composePreamble
+		case !chatvm.Runs(c.Tier): // (the docker command says the same, with the same reason: chatvm's ensure)
+			return "- Docker: none on this machine (" + oneLine(c.Reason, 200) + "): the `docker` command only says so. " +
+				"Don't install Docker or start a daemon of your own; if a task needs Docker, tell the user" + dockerOffer(c) + ".\n"
 		}
 	}
 	return "- Docker: `docker`, `docker compose` and `docker buildx` work, in a small VM of your own (started by your first " +
@@ -1564,6 +1662,58 @@ func (e *Engine) dockerPreamble(p *store.Project, t *store.Thread) string {
 		"`/work` is shared with it at the same path, so `-v /work/...` binds work. Its containers reach the network only as you do " +
 		"(the proxy is set in them). Ports they publish (`-p 8080:80`) are reachable from your shell at `localhost:<port>` while they run. " +
 		cachePreamble + "\n"
+}
+
+// chatMachine is the machine a chat runs on: its container's while it has one, else where it
+// last ran (this server's computer for a chat that never ran).
+func (e *Engine) chatMachine(t *store.Thread) string {
+	if rt := e.liveRuntime(t.ID); rt != nil && rt.machine != "" {
+		return rt.machine
+	}
+	return cmp.Or(t.MachineID, store.LocalMachine)
+}
+
+// reloadMachineAgents rewrites the instructions of the agents running on a machine whose
+// tier for Docker or Android devices changed (their lines say what it runs, or why not), in
+// the projects that have that switch on (on: dockerOn or androidOn).
+func (e *Engine) reloadMachineAgents(machineID string, on func(*store.Project) bool) {
+	e.goBG(func() {
+		e.ReloadAgents(func(t *store.Thread) bool {
+			rt := e.liveRuntime(t.ID)
+			if rt == nil || cmp.Or(rt.machine, store.LocalMachine) != machineID {
+				return false
+			}
+			p, err := e.st.Project(t.ProjectID)
+			return err == nil && on(p)
+		})
+	})
+}
+
+// dockerKnown is what a machine said of Docker for agents (nil: a pool machine that hasn't
+// said yet, which isn't counted out: the agent's line changes at its next turn once it has).
+func (e *Engine) dockerKnown(machineID string) *DockerCapability {
+	if machineID != store.LocalMachine {
+		e.res.mu.Lock()
+		mr := e.res.m[machineID]
+		known := mr != nil && mr.cap.Docker != nil
+		e.res.mu.Unlock()
+		if !known {
+			return nil
+		}
+	}
+	return e.dockerCapabilityOf(machineID).Docker
+}
+
+// dockerOffer is what the user can do about a machine without Docker for agents, in the
+// agent's line ("" when nothing on the machine fixes it).
+func dockerOffer(c *DockerCapability) string {
+	switch {
+	case c.Offer == chatvm.TierCompose:
+		return " (they can turn on Docker without a VM for this machine in Settings → Machines)"
+	case c.Fix == "kvm" || c.Fix == "packages":
+		return " (Settings → Machines shows the command that fixes it)"
+	}
+	return ""
 }
 
 // cachePreamble is the Docker line's part on the registry cache, for runtimes inside the

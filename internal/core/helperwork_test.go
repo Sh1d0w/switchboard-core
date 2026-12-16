@@ -895,6 +895,7 @@ func TestReportReviewGate(t *testing.T) {
 // shown only in stills is asked once for a video; a video, or a second report, goes.
 func TestReportProofFreshAndVideo(t *testing.T) {
 	e := newTestEngine(t)
+	fakeWebs(t, e, false) // (web pages are asked for only where the chat's browser runs: here, whatever this machine is)
 	p := &store.Project{Name: "demo"}
 	_ = e.st.CreateProject(p)
 	lead := &store.Thread{ProjectID: p.ID, Kind: "orchestrator"}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/hostsvc"
 	"github.com/Sh1d0w/switchboard-core/internal/osutil"
@@ -118,6 +119,9 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 	if ownData {
 		if n := chatdev.StopUnitsOf(dctx, filepath.Join(dataDir, "android")); n > 0 {
 			note("stopped %d Android device unit(s)", n)
+		}
+		if n := chatweb.StopUnitsOf(dctx, filepath.Join(dataDir, "browser")); n > 0 {
+			note("stopped %d browser unit(s)", n)
 		}
 	}
 

@@ -14,10 +14,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -340,6 +342,21 @@ func (e *Engine) keepChatResources(t string) bool {
 	return e.liveRuntime(t) != nil || (th.Disk != diskFreed && !th.Archived) || (th.Archived && !finished(th))
 }
 
+// androidKnown is what a machine said of Android devices (nil: a pool machine that hasn't
+// said yet, which isn't counted out).
+func (e *Engine) androidKnown(machineID string) *AndroidCapability {
+	if machineID == store.LocalMachine {
+		return e.localAndroidCapability(false)
+	}
+	e.res.mu.Lock()
+	defer e.res.mu.Unlock()
+	if mr := e.res.m[machineID]; mr != nil && mr.cap.Android != nil {
+		a := *mr.cap.Android
+		return &a
+	}
+	return nil
+}
+
 func (e *Engine) localAndroidCapability(recheck bool) *AndroidCapability {
 	if e.devs == nil {
 		return androidDocs(&AndroidCapability{Tier: chatdev.TierNone, Reason: "Android devices couldn't start on this server"})
@@ -607,8 +624,11 @@ func (e *Engine) deviceTool(ctx context.Context, rt *threadRT, t *store.Thread, 
 		for _, r := range e.resourcesOf(func(r Resource) bool {
 			return r.MachineID == machine && r.Kind == KindAndroid && r.State != ResStopped && r.State != ResFailed
 		}) {
-			if th, err := e.st.Thread(r.ThreadID); err == nil {
+			// (a title is its chat's words: the agent hears those of its own project's chats only)
+			if th, err := e.st.Thread(r.ThreadID); err == nil && th.ProjectID == t.ProjectID {
 				req.Holders[r.ThreadID] = cmp.Or(th.Title, th.ID)
+			} else {
+				req.Holders[r.ThreadID] = "a chat of another project"
 			}
 		}
 	}
@@ -652,6 +672,8 @@ func (e *Engine) deviceRefused(machineID, why string) {
 	}
 	key := "devlimit:" + machineID
 	now := time.Now()
+	limitRefusedMu.Lock() // (two chats' tools at once)
+	defer limitRefusedMu.Unlock()
 	v, _ := e.prepFails.LoadOrStore(key, &[]time.Time{})
 	ts := v.(*[]time.Time)
 	kept := (*ts)[:0]
@@ -675,6 +697,10 @@ func (e *Engine) androidPreamble(p *store.Project, t *store.Thread) string {
 	}
 	if v, ok := e.androidChats.Load(t.ID); ok && !v.(bool) {
 		return ""
+	}
+	if c := e.androidKnown(e.chatMachine(t)); c != nil && c.Tier != chatdev.TierDevice { // (device_start refuses with the same reason)
+		return "- Android: no emulator on this machine (" + cmp.Or(oneLine(c.Reason, 200), "this machine can't run them") + "). " +
+			"Don't install or download one; if a task needs an Android device, tell the user.\n"
 	}
 	return "- Android: an Android emulator is available to you: switchboard_device_start, then `adb` from your shell (see the android-device skill). " +
 		"It reaches the network only as you do. Stop it (switchboard_device_stop) as soon as you're done testing on it: it holds up to 8 GB of the machine's memory.\n"
@@ -789,6 +815,9 @@ func (e *Engine) androidCapabilityChanged(machineID string, c *AndroidCapability
 	prev := mr.cap.Android
 	mr.cap.Android = c
 	e.res.mu.Unlock()
+	if prev != nil && prev.Tier != c.Tier { // (the agents' Android line says it; a first word after a restart is no change)
+		e.reloadMachineAgents(machineID, androidOn)
+	}
 	if c.Tier == chatdev.TierDevice {
 		e.clearResourceNotices(machineID, KindAndroid, "capability")
 		return
@@ -898,11 +927,8 @@ func (e *Engine) preparationFailedKind(machineID, kind string, err error) {
 		return
 	}
 	key := "resfail:" + kind + ":" + machineID
-	n, _ := e.prepFails.LoadOrStore(key, new(int))
-	p := n.(*int)
-	*p++
-	if *p >= 3 {
-		*p = 0
+	n, _ := e.prepFails.LoadOrStore(key, new(atomic.Int32)) // (machines report at once: atomic)
+	if n.(*atomic.Int32).Add(1)%3 == 0 {
 		e.resourceNotice(machineID, kind, "prepare", "Android devices couldn't be prepared on "+cmp.Or(e.machineName(machineID), machineID), clip(err.Error(), 300))
 	}
 }
@@ -910,11 +936,23 @@ func (e *Engine) preparationFailedKind(machineID, kind string, err error) {
 // ---------- the live screen ----------
 
 // viewers is how many watch a chat's device now.
-func (e *Engine) viewers(thread string) int {
-	if v, ok := e.screenViewers.Load(thread); ok {
+func (e *Engine) viewers(thread string) int { return e.viewersOf(thread, KindAndroid) }
+
+// viewersOf is how many watch a chat's resource of a kind now (a device's and a browser's
+// viewers are counted apart: each has its own four).
+func (e *Engine) viewersOf(thread, kind string) int {
+	if v, ok := e.screenViewers.Load(viewerKey(thread, kind)); ok {
 		return int(v.(*viewerCount).n.Load())
 	}
 	return 0
+}
+
+// viewerKey is a resource's key among the counts (a device's is its chat's, as before).
+func viewerKey(thread, kind string) string {
+	if kind == KindAndroid {
+		return thread
+	}
+	return ResourceID(thread, kind)
 }
 
 // resourceJSON is Resource's wire shape: its detail by kind.
@@ -931,6 +969,8 @@ func (r Resource) MarshalJSON() ([]byte, error) {
 	switch {
 	case r.Kind == KindAndroid && r.Device != nil:
 		out.Detail, err = json.Marshal(r.Device)
+	case r.Kind == KindBrowser && r.Browser != nil:
+		out.Detail, err = json.Marshal(r.Browser)
 	case r.Detail != nil:
 		out.Detail, err = json.Marshal(r.Detail)
 	}
@@ -953,6 +993,10 @@ func (r *Resource) UnmarshalJSON(b []byte) error {
 		r.Device = &DeviceDetail{}
 		return json.Unmarshal(in.Detail, r.Device)
 	}
+	if r.Kind == KindBrowser {
+		r.Browser = &BrowserDetail{}
+		return json.Unmarshal(in.Detail, r.Browser)
+	}
 	r.Detail = &DockerDetail{}
 	return json.Unmarshal(in.Detail, r.Detail)
 }
@@ -961,6 +1005,12 @@ func (r *Resource) UnmarshalJSON(b []byte) error {
 
 // localStop stops a chat's resource on this server (why: stopResource; a device's only).
 func (e *Engine) localStop(ctx context.Context, thread, kind, by, why string) error {
+	if kind == KindBrowser {
+		if e.webs == nil {
+			return nil
+		}
+		return e.webs.StopWhy(ctx, thread, by, chatweb.StopReasonOf(why))
+	}
 	if kind == KindAndroid {
 		if e.devs == nil {
 			return nil
@@ -974,6 +1024,12 @@ func (e *Engine) localStop(ctx context.Context, thread, kind, by, why string) er
 }
 
 func (e *Engine) localFree(thread, kind string) error {
+	if kind == KindBrowser {
+		if e.webs == nil {
+			return nil
+		}
+		return e.webs.Free(thread)
+	}
 	if kind == KindAndroid {
 		if e.devs == nil {
 			return nil
@@ -987,6 +1043,12 @@ func (e *Engine) localFree(thread, kind string) error {
 }
 
 func (e *Engine) localForget(ctx context.Context, thread, kind string) error {
+	if kind == KindBrowser {
+		if e.webs == nil {
+			return nil
+		}
+		return e.webs.Forget(ctx, thread)
+	}
 	if kind == KindAndroid {
 		if e.devs == nil {
 			return nil

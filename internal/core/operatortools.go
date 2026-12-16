@@ -142,7 +142,7 @@ func opTools() []opTool {
 			params: map[string]any{"model": str("The model's id")}, required: []string{"model"}, run: opTestModel},
 		{name: "list_projects", title: "Projects", desc: "The projects, with their default models and how many chats run. In a project conversation, this one only.",
 			run: opListProjects},
-		{name: "project_settings", title: "Project settings", desc: "A project's settings: models, advisor, effort, network and allow list, permission mode, machine labels (its chats start only on a machine that carries ALL of them; none: any machine), Docker and Android for agents, repositories, and its variables' names (never their values).",
+		{name: "project_settings", title: "Project settings", desc: "A project's settings: models, advisor, effort, network and allow list, permission mode, machine labels (its chats start only on a machine that carries ALL of them; none: any machine), Docker, Android and the browser for agents, repositories, and its variables' names (never their values).",
 			params: map[string]any{"project": opProjectArg}, run: opProjectSettings},
 		{name: "project_memory", title: "Project memory", scope: opProjectScope, desc: "The project's memory: its files (no file given), or one file, a page at a time.",
 			params: map[string]any{"file": str("A file from the list"), "page": opInt("The page, from 1")}, run: opProjectMemory},
@@ -972,6 +972,7 @@ type opProjectView struct {
 	MachineLabels  []string `json:"machine_labels"`
 	Docker         string   `json:"docker"`
 	Android        string   `json:"android"`
+	Browser        string   `json:"browser"`
 	Repos          []string `json:"repos"`
 	Variables      []string `json:"variables"` // names only
 	BuildStatus    string   `json:"build_status,omitempty"`
@@ -985,7 +986,7 @@ func opProjectSettings(c *opCallCtx, a opArgs) opResult {
 	}
 	v := opProjectView{ID: p.ID, Name: p.Name, DefaultModel: p.DefaultModel, AgentModel: p.DefaultAgentModel, FallbackModel: p.FallbackModel,
 		Advisor: p.Advisor, DefaultEffort: p.DefaultEffort, Network: p.Network, Allow: p.Allow, Permission: p.Permission,
-		MachineLabels: nonNilStrings(p.MachineLabels), Docker: cmp.Or(p.Docker, "on"), Android: cmp.Or(p.Android, "off"),
+		MachineLabels: nonNilStrings(p.MachineLabels), Docker: cmp.Or(p.Docker, "on"), Android: cmp.Or(p.Android, "off"), Browser: onOff(browserOn(p)),
 		Repos: []string{}, Variables: slices.Sorted(maps.Keys(p.Env)), BuildStatus: p.BuildStatus, AdvisorDefault: c.e.AdvisorModel()}
 	if v.Variables == nil {
 		v.Variables = []string{}

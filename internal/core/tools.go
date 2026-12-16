@@ -103,7 +103,7 @@ var allTools = []ToolDef{
 		obj(map[string]any{"id": str("Artifact id"), "base_version": map[string]any{"type": "integer"}, "content": str("Full new content"),
 			"file": str("Instead of content: the path of a file in your workspace holding it"), "title": str("Optional new title")}, "id", "base_version")},
 	{"record", "Record a video of a flow in your app (a drawer opening, a form, a bug's steps): how it behaves, where a screenshot shows how it looks. " +
-		"command starts the app on a virtual screen of its own (DISPLAY is set: a web page through /sb/runner/browser.ts, any app that opens a window through xdotool), drives it and ends: the recording stops with it. " +
+		"command starts the app, drives it and ends: the recording stops with it (a web page: /sb/runner/browser.ts, filmed by the chat's browser; a window: on a virtual screen, DISPLAY set, via xdotool). " +
 		"Load the skill \"record-flows\" first (switchboard_skill record-flows): it has the recipes. " +
 		"Returns the MP4, its last frame at full size and a sheet of its frames with checks: look at them, fix and record again until the whole flow shows cleanly, then attach it.",
 		obj(map[string]any{"command": str("Shell command that starts and drives the app, e.g. node /work/.scratch/flow.mjs"),
@@ -315,6 +315,10 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			continue
 		case "device_start", "device_status", "device_stop": // a working chat in a project with Android devices on (devices.go)
 			if !e.androidFor(t) {
+				continue
+			}
+		case "browser_start", "browser_status", "browser_stop": // a working chat in a project with the browser on (browser.go)
+			if !e.browserFor(t) {
 				continue
 			}
 		case adviseTool.Name: // a working chat whose project has an advisor (advisor.go)
@@ -838,6 +842,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 
 	case "device_start", "device_status", "device_stop": // (devices.go)
 		return e.deviceTool(ctx, rt, t, name, raw)
+	case "browser_start", "browser_status", "browser_stop": // (browser.go)
+		return e.browserTool(ctx, rt, t, name, raw)
 	case "wait_for": // (the runner answers it in the container: runner/waitfor.ts)
 		return "", fmt.Errorf("wait_for runs in your container, and this chat's runner is older: wait with a short sleep and check, this time")
 	case "design_kit": // (runner/designkit.ts)

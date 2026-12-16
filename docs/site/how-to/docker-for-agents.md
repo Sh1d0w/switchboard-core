@@ -136,7 +136,11 @@ instructions drop it at their next turn. On again: each chat gets it when its co
   directly, as on any Docker network.
 - Ports the containers publish (`docker run -p 8080:80`, a compose file's `ports:`) reachable
   from the chat's shell at `localhost:8080`, as with Docker on one's own computer, while they
-  run. A port something in the chat's container already listens on is left to it.
+  run, and from the chat's [browser](browser-for-agents.md) at the same address, in both tiers
+  (a second or three after the container starts). A port something in the chat's container
+  already listens on is left to it. A compose service's name (`http://web:3000`), a
+  container's own address and a port it doesn't publish aren't reachable from the chat's shell
+  or its browser: publish the port.
 - `docker login` for private registries: the login is saved in the chat's own Docker
   configuration (`~/.docker/config.json` in its home, `DOCKER_CONFIG`), never seen by other
   chats or projects, and deleted with the chat. Like everything in the chat's home it is
@@ -148,7 +152,9 @@ instructions drop it at their next turn. On again: each chat gets it when its co
 - Its images, containers, volumes and build cache on a disk of its own, kept while the chat
   lives: a stopped VM starts again with everything there.
 
-Not yet: no Docker for agents on machines without KVM.
+On a machine that can't run it (no KVM and Docker without a VM off, or the packages
+missing), the agent's instructions say so, with the reason its `docker` command gives, and
+tell it to ask you rather than install a Docker of its own.
 
 ## The image cache
 
@@ -376,7 +382,7 @@ machine's **Storage → Build cache → Clear** and the hourly tidy-up remove it
 
 | The agent sees | Why, and what to do |
 |---|---|
-| `Docker for agents can't run on this machine: no KVM: no /dev/kvm …` | The machine has no hardware virtualisation. Turn on [Docker without a VM](#docker-without-a-vm) for it, or run the project's chats elsewhere ([labels](add-machines.md)). |
+| `Docker can't run on <machine>: no KVM: no /dev/kvm …` (and the agent's instructions say Docker is none there) | The machine has no hardware virtualisation. Turn on [Docker without a VM](#docker-without-a-vm) for it, or run the project's chats elsewhere ([labels](add-machines.md)). |
 | `… Docker without a VM can't run either: <why>` | The machine has no KVM, and the compose tier's needs aren't met either (see [Docker without a VM](#docker-without-a-vm)). |
 | `Docker's engine exited while starting (…)` | Docker without a VM: the engine's own words follow. The engine's log is `<data>/vm/chats/<chat>/run/dockerd.log` on that machine. A start that failed isn't tried again for 10 seconds. |
 | `… qemu isn't installed` / `virtiofsd isn't installed` | Run the [setup command](#machines-that-cant-run-it), then **Check again**. |

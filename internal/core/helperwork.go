@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -183,12 +184,15 @@ var (
 // (proofNote). The runner lists the branch's changed files. A task about behaviour (opening,
 // clicking through, a bug's steps: flowTask) shown only in stills is asked once for a video.
 func (e *Engine) proofGate(t *store.Thread, led runLedger, a map[string]any) error {
-	ui := uiChanges(a)
+	ui, web, noWeb := e.showable(t, uiChanges(a))
+	since := max(led.Since, led.UIChangeID)
 	if len(ui) == 0 || proofNote(a) != "" {
 		e.proofAsks.Delete(t.ID)
+		if len(noWeb) > 0 && proofNote(a) == "" && !e.shownSince(t, since).any() { // (its coordinator knows why)
+			a["not_shown"] = proofGaveUp + "this chat has no browser (" + e.noWebWhy(t) + "), so its change to web pages (" + fileList(noWeb) + ") couldn't be shown."
+		}
 		return nil
 	}
-	since := max(led.Since, led.UIChangeID)
 	sh := e.shownSince(t, since)
 	if sh.any() {
 		e.proofAsks.Delete(t.ID)
@@ -196,9 +200,8 @@ func (e *Engine) proofGate(t *store.Thread, led runLedger, a map[string]any) err
 			if v, _ := e.videoAsked.Load(t.ID); v != led.Since { // (once a task)
 				e.videoAsked.Store(t.ID, led.Since)
 				return fmt.Errorf("Your task is about behaviour (what happens when the user does something), and you showed it only in still pictures. "+
-					"Record the flow with switchboard_record (for a web app, a script with /sb/runner/browser.ts that does the steps the task names, "+
-					"pausing on each state), look at its frames, then attach the video too. If a still picture really shows all of it, report again: "+
-					"you won't be asked twice. Changed: %s", fileList(ui))
+					"Record the flow with switchboard_record (%s), look at its frames, then attach the video too. If a still picture really shows all of it, report again: "+
+					"you won't be asked twice. Changed: %s", recordHow(web), fileList(ui))
 			}
 		}
 		return nil
@@ -220,13 +223,65 @@ func (e *Engine) proofGate(t *store.Thread, led runLedger, a map[string]any) err
 	return fmt.Errorf("%sYour change touches the user interface (%s), and you haven't shown it. %s "+
 		"Put it in your pull request too when upload_image works for the repository (then update_pull_request). Then report again. "+
 		"If you really can't, call report again with not_shown saying exactly why (the error output, the missing tool): your "+
-		"coordinator gets that with your report", stale, fileList(ui), showHow)
+		"coordinator gets that with your report", stale, fileList(ui), showHow(web))
 }
 
-// showHow: how to show a change, for the gates that ask for it.
-const showHow = "Run the app (with no display: xvfb-run, QT_QPA_PLATFORM=offscreen; a web page: /sb/runner/browser.ts, headless) and show it: " +
-	"a screenshot for how it looks (a style, layout, text), a video (switchboard_record) for how it behaves (opening and closing, clicking through steps, " +
-	"typing, an animation, a bug's steps). Look at each one before you send it (switchboard_attach shows it to you first) and fix what's wrong."
+// showHow: how to show a change, for the gates that ask for it (web: the chat has a browser
+// for web pages; without one the gates don't ask for them, browser-sidecar plan §12.5).
+func showHow(web bool) string {
+	run := "Run the app (with no display: xvfb-run, QT_QPA_PLATFORM=offscreen; a web page: /sb/runner/browser.ts, in the chat's browser) and show it: "
+	if !web {
+		run = "Run the app (with no display: xvfb-run, QT_QPA_PLATFORM=offscreen) and show it: "
+	}
+	return run + "a screenshot for how it looks (a style, layout, text), a video (switchboard_record) for how it behaves (opening and closing, clicking through steps, " +
+		"typing, an animation, a bug's steps). Look at each one before you send it (switchboard_attach shows it to you first) and fix what's wrong."
+}
+
+// recordHow: what a flow's recording runs.
+func recordHow(web bool) string {
+	if !web {
+		return "a script that starts the app on its virtual screen and does the steps the task names, pausing on each state"
+	}
+	return "for a web app, a script with /sb/runner/browser.ts in the chat's browser that does the steps the task names, pausing on each state"
+}
+
+// webFile: a user-interface file only a browser shows (a web front end's).
+var webFile = lazyRegexp(`(?i)\.(tsx|jsx|vue|svelte|css|scss|sass|less|html?)$`)
+
+// webProof: the chat can show a web page (it has a browser, on a machine that runs one).
+func (e *Engine) webProof(t *store.Thread) bool {
+	// (a machine that hasn't said yet, just connected or this server just started, isn't
+	// counted out, as placement doesn't count it out: browserKnownNone)
+	return e.browserFor(t) && !e.browserKnownNone(cmp.Or(t.MachineID, store.LocalMachine))
+}
+
+// noWebWhy: why a chat without webProof has no browser for web pages.
+func (e *Engine) noWebWhy(t *store.Thread) string {
+	if !e.browserFor(t) {
+		return e.noBrowserWhy(t)
+	}
+	return clip(e.browserCapabilityFor(cmp.Or(t.MachineID, store.LocalMachine)).Reason, 200)
+}
+
+// showable splits a change's user-interface files: the ones the chat can show (a chat
+// without a browser can't show a web page: its web files are left out, noWeb), and web
+// whether it can show web pages at all.
+func (e *Engine) showable(t *store.Thread, ui []string) (show []string, web bool, noWeb []string) {
+	if len(ui) == 0 {
+		return nil, true, nil
+	}
+	if web = e.webProof(t); web {
+		return ui, true, nil
+	}
+	for _, f := range ui {
+		if webFile.MatchString(f) {
+			noWeb = append(noWeb, f)
+		} else {
+			show = append(show, f)
+		}
+	}
+	return show, false, noWeb
+}
 
 // flowTask: the user's request names something that happens over time, which a video shows and
 // a still doesn't: a drawer, a dialog or menu opening and closing, an animation, dragging or

@@ -114,8 +114,8 @@ def _limits():
 
 
 def run(args, timeout=TIMEOUT, what=None, limit=True):
-    """Runs a command in its own process group (LibreOffice and Chromium start helpers), killed whole on timeout
-    or when sbdoc itself is stopped; no input, and (limit) a cap on its memory. Chromium takes no such cap: it
+    """Runs a command in its own process group (LibreOffice and the renderer start helpers), killed whole on timeout
+    or when sbdoc itself is stopped; no input, and (limit) a cap on its memory. The renderer takes no such cap: it
     reserves far more address space than it uses."""
     if DEADLINE is not None:
         left = DEADLINE - time.monotonic()
@@ -141,7 +141,7 @@ def run(args, timeout=TIMEOUT, what=None, limit=True):
             raise Fail(f"{what or 'the conversion'} took over {int(timeout)} s (a very large or damaged file?)")
         raise
     finally:
-        try:  # (helpers that outlived the command: LibreOffice's and Chromium's children)
+        try:  # (helpers that outlived the command: LibreOffice's and the renderer's children)
             os.killpg(p.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
@@ -330,25 +330,15 @@ def soffice(src, fmt, outdir, infilter=None):
     return res
 
 
-def chromium():
-    for p in ("/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"):
-        if os.path.exists(p):
-            return p
-    need("chromium", "Chromium")
-    return "chromium"
+RENDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "render.ts")
 
 
 def html_pdf(src, out):
-    prof = tempfile.mkdtemp(prefix="sbdoc-chromium-")
-    try:
-        args = [chromium(), "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run",
-                "--disable-extensions", "--user-data-dir=" + prof, "--no-pdf-header-footer", "--run-all-compositor-stages-before-draw",
-                "--virtual-time-budget=10000", "--print-to-pdf=" + out, pathlib.Path(os.path.abspath(src)).as_uri()]
-        code, _, err = run(args, timeout=120, what="Chromium", limit=False)
-    finally:
-        shutil.rmtree(prof, ignore_errors=True)
+    """HTML to PDF with Switchboard's renderer (the image's chrome-headless-shell, offline: runner/render.ts has the
+    command line and its flags), never a browser of the chat's or one on PATH."""
+    code, _, err = run(["node", RENDER, "pdf", os.path.abspath(src), os.path.abspath(out)], timeout=120, what="the renderer", limit=False)
     if not os.path.exists(out) or os.path.getsize(out) == 0:
-        raise Unsure(f"Chromium couldn't print {name(src)} to PDF ({err.strip().splitlines()[-1] if err.strip() else code})")
+        raise Unsure(f"couldn't print {name(src)} to PDF ({err.strip().splitlines()[-1] if err.strip() else code})")
     return out
 
 

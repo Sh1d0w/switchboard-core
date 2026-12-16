@@ -1009,11 +1009,16 @@ What runs beside the chats (today: each chat's Docker VM), per chat, project and
 | `GET` | `/api/v1/resources` | Everything, every machine |
 | `GET` | `/api/v1/resources/setup` | Each machine's set-up state, per kind |
 | `POST` | `/api/v1/resources/setup` | Set up on every machine that can (`{kind, machines?}`) |
-| `GET`, `PUT` | `/api/v1/settings/resources` | `{docker_keep, android_keep}`: new machines set them up |
+| `GET`, `PUT` | `/api/v1/settings/resources` | `{docker_keep, android_keep, android_idle_quiet_min, browser_on, browser_memory_gb, browser_disk_gb, browser_idle_quiet_min}`: new machines set them up; the browser's server-wide settings |
 | `GET` | `/api/v1/threads/{id}/resources/android/screen` | The live screen of a chat's Android device (records; the `Switchboard-Client-Api` header required) |
 | `PUT` | `/api/v1/machines/{id}/resources/android-limit` | `{limit}`: the machine's Android devices at once (0: no limit) |
+| `POST` | `/api/v1/threads/{id}/resources/browser/start` | Start a live chat's browser with the project's options; ends the hold of the user's own Stop (`409`: the project's browser is off, or the chat isn't running) |
+| `GET` | `/api/v1/threads/{id}/resources/browser/screen` | The live view of a chat's browser (records, with the action log; the `Switchboard-Client-Api` header required) |
+| `POST` | `/api/v1/threads/{id}/resources/browser/control` | Take control of the chat's browser or hand it back (`{action:"take", viewer[, control]}` / `{action:"release", control}`), one viewer at a time: `409` held by another viewer or not running, `400` no client header or not watched ([contract](client-contract.md#take-control)) |
+| `POST` | `/api/v1/threads/{id}/resources/browser/input` | The controlling viewer's input (`{control, seq, m, events}`): `204`; `409` not in control, `429` too fast or too much text, `400` not an input message ([contract](client-contract.md#take-control)) |
+| `PUT` | `/api/v1/machines/{id}/resources/browser-limit` | `{limit}`: the machine's browsers at once (0: no limit) |
 
-A project's `docker` (`on` or `off`), `android` (`on` or `""`), `android_api` and `android_profile` are set with `PATCH /api/v1/projects/{id}`. Android's set-up (`{kind: "android", accept_license, apis}`) and the screen's records are in the [client contract](client-contract.md), "Android devices". The machine storage report has the resources' disks (`resources`), with the clean-up kinds `resource_disk` (`id` `<chat>/<kind>`, refused while it runs) and `resource_shared` (the VM image, refused while a VM uses it).
+A project's `docker` (`on` or `off`), `android` (`on` or `""`), `android_api`, `android_profile`, `browser` (`on`, `off` or `""`: the server's default), `browser_shape` and `browser_webgl` are set with `PATCH /api/v1/projects/{id}`. Android's set-up (`{kind: "android", accept_license, apis}`) and the screen's records are in the [client contract](client-contract.md), "Android devices"; the browser's in "Agents' browser" and "The live screen". The machine storage report has the resources' disks (`resources`), with the clean-up kinds `resource_disk` (`id` `<chat>/<kind>`, refused while it runs) and `resource_shared` (the VM image, refused while a VM uses it).
 
 <!-- source: internal/api/resources.go, internal/core/resources.go -->
 

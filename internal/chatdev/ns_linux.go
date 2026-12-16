@@ -4,10 +4,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/signal"
 	"syscall"
 
-	"golang.org/x/sys/unix"
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // Where the machine agent doesn't run as root, its user manager can't give a unit an empty
@@ -51,28 +50,7 @@ func setUpOwnNS() error {
 	return loUp()
 }
 
-func loUp() error {
-	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	defer unix.Close(fd)
-	ifr, err := unix.NewIfreq("lo")
-	if err != nil {
-		return err
-	}
-	if err := unix.IoctlIfreq(fd, unix.SIOCGIFFLAGS, ifr); err != nil {
-		return err
-	}
-	ifr.SetUint16(ifr.Uint16() | unix.IFF_UP)
-	return unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, ifr)
-}
+func loUp() error { return sidecar.LoUp() }
 
 // forwardSignals passes a stop on to the launcher inside.
-func forwardSignals(p *os.Process) {
-	ch := make(chan os.Signal, 2)
-	signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
-	for s := range ch {
-		_ = p.Signal(s)
-	}
-}
+func forwardSignals(p *os.Process) { sidecar.ForwardSignals(p) }

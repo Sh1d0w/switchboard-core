@@ -1,20 +1,16 @@
 package chatdev
 
 import (
-	"bufio"
 	"container/list"
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
-	"io"
-	"log"
 	"net"
-	"net/http"
 	"net/netip"
 	"strings"
 	"sync"
-	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // The relay runs in the device's empty network namespace and is the guest's only way out
@@ -182,16 +178,18 @@ func (f *fakeDNS) answer(q []byte) []byte {
 	return resp
 }
 
-// relay is the device namespace's proxy and DNS.
+// relay is the device namespace's proxy and DNS: the proxy half is the shared one
+// (internal/sidecar), with the device's rule for where a request goes (target).
 type relay struct {
-	dns    *fakeDNS
-	egress func(ctx context.Context) (net.Conn, error) // the chat's egress (nil or failing: refused)
-	logf   func(format string, a ...any)
-	sem    chan struct{}
+	dns *fakeDNS
+	px  *sidecar.Proxy
 }
 
+// newRelay: egress is the chat's egress (nil or failing: refused).
 func newRelay(egress func(ctx context.Context) (net.Conn, error)) *relay {
-	return &relay{dns: newFakeDNS(), egress: egress, logf: log.Printf, sem: make(chan struct{}, 512)}
+	r := &relay{dns: newFakeDNS()}
+	r.px = sidecar.NewProxy(r.target, egress)
+	return r
 }
 
 // serveDNS answers queries on pc until it's closed.
@@ -209,24 +207,7 @@ func (r *relay) serveDNS(pc net.PacketConn) {
 }
 
 // serveProxy accepts the emulator's proxy connections on ln until it's closed.
-func (r *relay) serveProxy(ln net.Listener) {
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		select {
-		case r.sem <- struct{}{}:
-		default: // (too many at once: refused)
-			c.Close()
-			continue
-		}
-		go func() {
-			defer func() { <-r.sem }()
-			r.proxyConn(c)
-		}()
-	}
-}
+func (r *relay) serveProxy(ln net.Listener) { r.px.Serve(ln) }
 
 // target is where a request goes once its fake address is a name again.
 func (r *relay) target(hostport string) (host, port string, err error) {
@@ -249,147 +230,5 @@ func (r *relay) target(hostport string) (host, port string, err error) {
 	return n, p, nil
 }
 
-func refuse(c net.Conn, status string) {
-	_, _ = io.WriteString(c, "HTTP/1.1 "+status+"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-}
-
-func (r *relay) proxyConn(c net.Conn) {
-	defer c.Close()
-	br := bufio.NewReader(c)
-	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
-	req, err := http.ReadRequest(br)
-	if err != nil {
-		return // (the emulator's own probe at start: a connection closed at once)
-	}
-	_ = c.SetReadDeadline(time.Time{})
-	if req.Method == http.MethodConnect {
-		r.connect(c, br, req)
-		return
-	}
-	for {
-		if !r.forward(c, req) {
-			return
-		}
-		_ = c.SetReadDeadline(time.Now().Add(2 * time.Minute))
-		if req, err = http.ReadRequest(br); err != nil {
-			return
-		}
-		_ = c.SetReadDeadline(time.Time{})
-	}
-}
-
-func (r *relay) dialEgress() (net.Conn, error) {
-	if r.egress == nil {
-		return nil, errors.New("no network")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return r.egress(ctx)
-}
-
-func (r *relay) connect(c net.Conn, br *bufio.Reader, req *http.Request) {
-	host, port, err := r.target(req.Host)
-	if err != nil {
-		refuse(c, "403 Forbidden")
-		return
-	}
-	up, err := r.dialEgress()
-	if err != nil {
-		refuse(c, "502 Bad Gateway")
-		return
-	}
-	defer up.Close()
-	target := net.JoinHostPort(host, port)
-	fmt.Fprintf(up, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
-	ubr := bufio.NewReader(up)
-	resp, err := http.ReadResponse(ubr, &http.Request{Method: http.MethodConnect})
-	if err != nil {
-		refuse(c, "502 Bad Gateway")
-		return
-	}
-	if resp.StatusCode != http.StatusOK {
-		refuse(c, fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode)))
-		return
-	}
-	_, _ = io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
-	if n := br.Buffered(); n > 0 {
-		b, _ := br.Peek(n)
-		if _, err := up.Write(b); err != nil {
-			return
-		}
-	}
-	if n := ubr.Buffered(); n > 0 {
-		b, _ := ubr.Peek(n)
-		if _, err := c.Write(b); err != nil {
-			return
-		}
-	}
-	splice(c, up)
-}
-
-// forward sends one absolute-URI request (the guest's port 80) on to the egress proxy and its
-// answer back; false: the connection is done.
-func (r *relay) forward(c net.Conn, req *http.Request) bool {
-	hp := req.URL.Host
-	if hp == "" {
-		hp = req.Host
-	}
-	if _, _, err := net.SplitHostPort(hp); err != nil {
-		hp = net.JoinHostPort(hp, "80")
-	}
-	host, port, err := r.target(hp)
-	if err != nil || req.URL.Scheme != "http" {
-		refuse(c, "403 Forbidden")
-		return false
-	}
-	up, err := r.dialEgress()
-	if err != nil {
-		refuse(c, "502 Bad Gateway")
-		return false
-	}
-	defer up.Close()
-	req.URL.Host = net.JoinHostPort(host, port)
-	if port == "80" {
-		req.URL.Host = host
-	}
-	req.Host = req.URL.Host
-	req.Header.Del("Proxy-Connection")
-	if err := req.WriteProxy(up); err != nil {
-		return false
-	}
-	resp, err := http.ReadResponse(bufio.NewReader(up), req)
-	if err != nil {
-		refuse(c, "502 Bad Gateway")
-		return false
-	}
-	defer resp.Body.Close()
-	keep := !resp.Close && !req.Close
-	if !keep {
-		resp.Close = true
-	}
-	if err := resp.Write(c); err != nil {
-		return false
-	}
-	return keep
-}
-
-// splice copies both ways until both ends are done.
-func splice(a, b net.Conn) {
-	done := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(b, a)
-		closeWrite(b)
-		close(done)
-	}()
-	_, _ = io.Copy(a, b)
-	closeWrite(a)
-	<-done
-}
-
-func closeWrite(c net.Conn) {
-	if cw, ok := c.(interface{ CloseWrite() error }); ok {
-		_ = cw.CloseWrite()
-		return
-	}
-	_ = c.Close()
-}
+// closeWrite ends c's sending half.
+func closeWrite(c net.Conn) { sidecar.CloseWrite(c) }

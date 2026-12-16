@@ -214,11 +214,15 @@ A pool machine (`swbctl machine serve`) keeps the same kind of layout for the ch
 │   ├── work/                          /work (agent-writable)
 │   ├── home/                          /home/sb (agent-writable)
 │   └── cfg/                           agent config (read-only mount)
-└── android/                           Android devices (when used)
-    ├── shared/                        the emulator, adb, system images, fresh devices; dl/ downloads
-    ├── pub/bin/                       adb for the chats (/sb/android, read-only)
-    ├── chats/<chat id>/               a chat's device: its disks (apps and data) and sockets
-    └── state/<chat id>.json           what a running device needs to be adopted after a restart
+├── android/                           Android devices (when used)
+│   ├── shared/                        the emulator, adb, system images, fresh devices; dl/ downloads
+│   ├── pub/bin/                       adb for the chats (/sb/android, read-only)
+│   ├── chats/<chat id>/               a chat's device: its disks (apps and data) and sockets
+│   └── state/<chat id>.json           what a running device needs to be adopted after a restart
+└── browser/                           agents' browser (when used)
+    ├── shared/                        images/<id>/root (the browsers' read-only root, Chrome in it), downloads/, specs/
+    ├── chats/<chat id>/               a chat's browser: profile/ (cookies, unencrypted), cache/, share/ (/sb/browser), run/, net/
+    └── state/<chat id>.json           what a running browser needs to be adopted after a restart
 
 $XDG_RUNTIME_DIR/sbm/                  machine -run
 ├── t/<chat id>/                       gw.sock, ctl.sock, egress.sock
@@ -233,6 +237,8 @@ $XDG_RUNTIME_DIR/sbm/                  machine -run
 A machine pulls the base image from the control plane's registry and builds the projects' images on it (see [Containers → Built on the machine that runs it](../concepts/containers.md#built-on-the-machine-that-runs-it)); the build secrets are written to the runtime directory's `b/` for a build only. The machine agent runs a read-only proxy for the pull on `127.0.0.1`. `registry-port` keeps its port, so the images Docker already has keep their names (`127.0.0.1:<port>/sb/…`) across restarts. Each pulled image also gets a tag, the first 12 characters of its digest (`127.0.0.1:<port>/sb/base:<digest>`): Docker counts an image known only by its digest as dangling, and any image prune would remove it, so the next chat would fetch it again. If that port is taken at a start, it gets another, and the old one goes to `registry-port.old` so the images pulled under it are still tidied away. Its password is made anew at each start and written only to `docker/config.json` in the runtime directory, which only the machine agent's own `docker pull` uses. `pulled.json` records the digest pulled last for each repository: the images the clean-up keeps (a machine that ran an older server also has a project's pulled image there until it builds its own). A machine with another kind of CPU than the server builds its base image too.
 
 `android/` (the server keeps the same folder in its data directory for its own chats) holds [Android devices](../how-to/android-devices.md): `shared/` what each machine downloads once (the emulator and adb in `emulator/` and `platform-tools/`, the system images in `images/`, a fresh device per version and shape in `bases/`, the SDK layout the emulator reads in `sdk/`, the units' launch files in `specs/`; partial downloads in `dl/`), readable by the chats' user; `chats/<chat id>/` a device's own copy-on-write disks and its sockets (`adb.sock`, `ctl.sock`, `egress.sock`), mode `0700` and owned by the chats' user on a root install; `state/` one file per running device. A chat's folder goes when its disk is freed, its chat is done or deleted, or the sweep finds its chat gone; Settings → Docker & devices → **Remove** frees a version from `shared/`.
+
+`browser/` (the server keeps the same folder for its own chats) holds [agents' browsers](../how-to/browser-for-agents.md): `shared/` the root every browser runs from, built once per machine and Chrome version from Switchboard's image (about 1 GB; Settings → Docker & devices → **Remove**), Chrome's download and the units' launch files; `chats/<chat id>/` a browser's profile, cache, its shared folder (mounted at `/sb/browser` in the chat: `downloads/`, `uploads/`) and the unit's sockets (`net/`: `egress.sock`, `loop.sock`; the chat's own `cdp.sock` and `web.sock` are in its socket folder), the profile kept while the chat lives and stored unencrypted; `state/` one file per running browser. **Free disk** empties a chat's folder but its shared folder itself (a running container has it mounted); the folder goes when the chat is done or deleted, or the sweep finds its chat gone.
 
 The machine's installer also writes:
 
