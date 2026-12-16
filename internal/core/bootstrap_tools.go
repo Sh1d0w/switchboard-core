@@ -344,6 +344,9 @@ func opProjectBootstrapSave(c *opCallCtx, a opArgs) opResult {
 		if t, err = c.chat(id); err != nil {
 			return opResult{err: err}
 		}
+		if t.ProjectID != p.ID { // (a server conversation may name any chat: the proposal is for this project's)
+			return opFail("that chat is not in this project: name one of its chats (chat, from list_chats)")
+		}
 	} else if ts, terr := e.st.Threads(p.ID); terr == nil {
 		sort.SliceStable(ts, func(i, j int) bool { return ts[i].Updated > ts[j].Updated })
 		for i := range ts {
@@ -556,13 +559,22 @@ func (e *Engine) reconcileBootstrapApprovals() {
 		// proposed script, and the save only lands after a build that worked)
 		if p, err := e.st.Project(it.ProjectID); err == nil &&
 			strings.TrimRight(strings.ReplaceAll(p.Bootstrap, "\r\n", "\n"), "\n") == strings.TrimRight(a["script"], "\n") {
-			if p.BuildStatus == "none" && p.BuildReason == "no_machine" {
+			switch {
+			case p.BuildStatus == "none" && p.BuildReason == "no_machine":
 				_ = e.st.SetInboxOutcome(it.ID, "saved_unbuilt")
 				e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": true, "action": "bootstrap_save",
 					"outcome": "saved_unbuilt", "message": "Saved. No machine is online to build it: it's built when one comes online, or when a chat next starts."}, false)
 				e.tellOutcome(it.ThreadID, "[Approved by the user] Saved the bootstrap script, but no machine is online to build its image yet: it's built when one comes online, or when a chat of the project next starts. If it doesn't build, the project's build status says why (project_bootstrap shows it).",
 					"its bootstrap script was approved and saved (not built yet: no machine online)", false)
-			} else {
+			case p.BuildStatus == "failed" || p.BuildStatus == "none":
+				// (the script is the project's, but its image is not built — a build of it
+				// failed or never ran: the chat hears what is known, not that the image is ready)
+				_ = e.st.SetInboxOutcome(it.ID, "saved_unbuilt")
+				e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": true, "action": "bootstrap_save",
+					"outcome": "saved_unbuilt", "message": "Saved. The image is not built: the project's build status says where it is (project_bootstrap shows it)."}, false)
+				e.tellOutcome(it.ThreadID, "[Approved by the user] Saved the bootstrap script. Its image is not built: the project's build status says where it is (project_bootstrap shows it); it's built when a machine comes online, or when a chat of the project next starts.",
+					"its bootstrap script was approved and saved (its image is not built)", true)
+			default:
 				_ = e.st.SetInboxOutcome(it.ID, "saved")
 				e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": true, "action": "bootstrap_save",
 					"outcome": "saved", "message": ""}, false)

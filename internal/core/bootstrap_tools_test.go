@@ -353,11 +353,16 @@ func TestBootstrapApprovalOutcomeRecorded(t *testing.T) {
 // A bootstrap approval the user answered but the server stopped before carrying out (no outcome
 // recorded) is settled at the next start: approved-but-not-built as interrupted, declined as
 // declined, and one whose save did land as saved — the agent hears the outcome, the card doesn't
-// hang on "Approved · building".
+// hang on "Approved · building". A save that landed but whose image is not built (its newest
+// build failed) is not told the image is ready.
 func TestReconcileBootstrapApprovals(t *testing.T) {
 	e := newTestEngine(t)
 	p := &store.Project{Name: "bs", Bootstrap: "true\n"}
 	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	p.BuildStatus = "ready" // what a landed save leaves the project as
+	if err := e.st.SetProjectBuild(p); err != nil {
 		t.Fatal(err)
 	}
 	th := &store.Thread{ProjectID: p.ID, Kind: "chat"}
@@ -379,6 +384,29 @@ func TestReconcileBootstrapApprovals(t *testing.T) {
 	declinedID := seed("deny", "echo declined\n")
 	savedID := seed("approve", "true\n") // the project already has it: the save landed before the stop
 
+	// a second project: the proposed script is saved, but the project's newest build of it
+	// failed — the chat must not be told the image is ready
+	p2 := &store.Project{Name: "bs2", Bootstrap: "echo b\n"}
+	if err := e.st.CreateProject(p2); err != nil {
+		t.Fatal(err)
+	}
+	p2.BuildStatus = "failed"
+	if err := e.st.SetProjectBuild(p2); err != nil {
+		t.Fatal(err)
+	}
+	th2 := &store.Thread{ProjectID: p2.ID, Kind: "chat"}
+	if err := e.st.CreateThread(th2); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]string{"action": "bootstrap_save", "script": "echo b\n", "base": "true\n", "reason": "r"})
+	it2 := &store.InboxItem{ProjectID: p2.ID, ThreadID: th2.ID, Kind: "approval", Body: string(body)}
+	if err := e.st.PutInbox(it2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.AnswerInbox(it2.ID, "approve"); err != nil {
+		t.Fatal(err)
+	}
+
 	e.reconcileBootstrapApprovals()
 
 	if got, _ := e.st.InboxItem(interruptedID); got.Outcome != "interrupted" {
@@ -390,7 +418,10 @@ func TestReconcileBootstrapApprovals(t *testing.T) {
 	if got, _ := e.st.InboxItem(savedID); got.Outcome != "saved" {
 		t.Errorf("save landed: %q", got.Outcome)
 	}
-	// reconcile is synchronous: it told the chat all three at once
+	if got, _ := e.st.InboxItem(it2.ID); got.Outcome != "saved_unbuilt" {
+		t.Errorf("saved, image not built: %q", got.Outcome)
+	}
+	// reconcile is synchronous: it told the chats all of it at once
 	ms, _ := e.st.TakeMail(th.ID, 20, false)
 	var bodies []string
 	for _, m := range ms {
@@ -401,6 +432,17 @@ func TestReconcileBootstrapApprovals(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("the agent was not told %q; got %q", want, bodies)
 		}
+	}
+	ms2, _ := e.st.TakeMail(th2.ID, 20, false)
+	joined2 := ""
+	for _, m := range ms2 {
+		joined2 += m.Body
+	}
+	if strings.Contains(joined2, "the image is ready") {
+		t.Errorf("a failed build was told the image is ready: %q", joined2)
+	}
+	if !strings.Contains(joined2, "not built") {
+		t.Errorf("the agent was not told the image is not built: %q", joined2)
 	}
 }
 

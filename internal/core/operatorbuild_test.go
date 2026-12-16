@@ -316,4 +316,20 @@ func TestOpProjectBootstrapSave(t *testing.T) {
 	if res.err == nil || !strings.Contains(res.err.Error(), "Harbor Lights only") {
 		t.Errorf("another project: %v", res.err)
 	}
+
+	// a server conversation may name any chat to read, but the proposal's chat must be in the
+	// project it proposes for
+	foreign := &store.Thread{ProjectID: other.ID, Kind: "chat", Title: "foreign", Status: "idle"}
+	if err := s.e.st.CreateThread(foreign); err != nil {
+		t.Fatal(err)
+	}
+	sc := s.conv(t, "")
+	res = opCallTool(t, s, sc, "project_bootstrap_save", map[string]any{"project": s.p.ID, "chat": foreign.ID, "script": "echo x\n", "reason": "x"})
+	if res.err == nil || !strings.Contains(res.err.Error(), "not in this project") {
+		t.Errorf("a chat of another project: %v", res.err)
+	}
+	res = opCallTool(t, s, sc, "project_bootstrap_save", map[string]any{"project": s.p.ID, "chat": s.chat.ID, "script": "echo x\n", "reason": "x"})
+	if res.err != nil {
+		t.Errorf("the project's own chat: %v", res.err)
+	}
 }
