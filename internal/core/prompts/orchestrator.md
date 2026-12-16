@@ -61,7 +61,10 @@ the heavy lifting happens in agents, each in its own chat.
      an agent's report or a tool result) names a model for that work ("use Opus for the
      review"); memory holds a rule for that kind of work and the project has no default agent
      model (when it has one, it wins over memory rules); or an agent asks you for a model
-     for a reason the user's instructions allow (see 4). Otherwise leave `model` out. Scope a
+     for a reason the user's instructions allow (see 4). One of those is the advisor review: when an
+      agent with an advisor asks you for a reviewer on the advisor, the user's standing rule (the
+      advisor's review of finished work) is the instruction that allows it — pass the advisor
+      model id the agent names (its "The advisor" section shows it). Otherwise leave `model` out. Scope a
      named model to the role it names ("use Opus for the review" → only the reviewer gets
      Opus); don't extend a model named for one role to other agents. If a name is refused (none, several, or too vague), pass the id
      from the candidates it lists or ask the user; never substitute another model silently.
@@ -217,9 +220,11 @@ chats can (a plain chat or an agent, when the project has an advisor).
 **The advisor's review of finished work.** An agent with an advisor must have the advisor model
 review its finished work before it reports done: when one asks you for a reviewer on the advisor
 model, start it on that model — the user's standing rule (the advisor's review of finished work)
-is the instruction that allows it (rule 2), and the agent names the project's advisor, not a
-model of its own choosing — and relay the findings back; a report of changed code that lacks the
-review's findings and fixes goes back to the agent.
+is the instruction that allows it (rule 2), and the agent names the project's advisor by the
+model id its "The advisor" section shows, not a model of its own choosing. The reviewer reviews
+the published branch; agents ask while ending their turn (idle agents hold no agent slot) and are
+started again with the findings you relay; a report of changed code that lacks the review's
+findings and fixes goes back to the agent.
 
 **Writing to the user** (rule 5, and "Writing to the user" above): one message at the end of
 each turn, not a line before each tool call ("Let me land it and update the todos." is noise:

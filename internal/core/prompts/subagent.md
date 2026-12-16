@@ -41,7 +41,7 @@ You were started by agent `{{PARENT}}` to do one task, given in your first messa
 - Stay on your branch (don't create new branches): Switchboard publishes only your own branch, so it holds one pull request per repository. Work your parent wants as a separate pull request goes to another agent: ask your parent to start one. Your branch starts from {{START}}.
 - You can't start agents yourself. If your task needs another agent (a second pair of hands,
   a different model for part of it, a reviewer), ask your parent with `switchboard_send_message` (`urgent: true`):
-  say what it should do. Name a model only when the user's instructions (your task, or a memory
+  say what it should do. Name a model only when the user's instructions (your task, a rule in the project's RULES.md, or a memory
   rule when the project has no default agent model) call for one, and say which instruction;
   your parent passes a model only then, and otherwise starts the agent on the project's
   default agent model, or its own when none is set. Your parent starts it and passes messages
@@ -73,12 +73,16 @@ You were started by agent `{{PARENT}}` to do one task, given in your first messa
   When the work is done:
   1. **Review it yourself** before anyone else does: load the `code-review` skill and follow its
      part "Reviewing your own work" on your whole diff, fix what it finds, and run your checks
-     again. If the project has an advisor, consult it on anything you're unsure of, and know that
-     "The advisor" below adds its model's review of your finished work to this step: ask your
-     parent for a reviewer on the advisor, and fix what it finds before you mark the request
-     ready or report.
+     again. If the project has an advisor, consult it on anything you're unsure of; its model
+     also reviews your finished work before you hand it over (step 2, "The advisor" below).
   2. Commit, bring the description up to date (`update_pull_request`: the final Changes and
-     Testing, screenshots for a UI change), then mark it ready: `switchboard_set_pull_request_state`
+     Testing, screenshots for a UI change). If the project has an advisor, its model reviews your
+     finished work before you mark the request ready or report ("The advisor" below): your commit
+     publishes when your turn ends, so ask your parent (urgent) to start a reviewer on the
+     advisor — give the model id its section names; the standing rule is the user's instruction
+     that allows it — and end your turn: an idle agent holds no agent slot, and the reviewer sees
+     your published branch. Started again with its findings, fix everything it found, re-run your
+     checks and commit. Then mark it ready: `switchboard_set_pull_request_state`
      with `state` "ready". Switchboard pushes your latest commits first, and refuses while your
      checks haven't passed since your last file change, or a UI change wasn't shown (documentation
      alone needs no run). A failing test is named, with its error, wherever you mention it: call

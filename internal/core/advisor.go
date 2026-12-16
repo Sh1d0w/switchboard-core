@@ -794,11 +794,14 @@ func (e *Engine) advisorSection(t *store.Thread) string {
 		gate = "Before you hand over code you changed — before you consider the task done and report it (your parent, or the user) — " +
 			"the advisor model must have code-reviewed it: a sub-agent on the advisor model runs the `code-review` skill over the full codebase, " +
 			"not just your diff (bugs, tech debt, security, performance, affected consumers, other repositories). `switchboard_advise` can't run it " +
-			"(the advisor can't read files): an agent asks its parent to start the reviewer on the advisor named above; a plain chat starts one " +
-			"itself (`switchboard_spawn_agent`). Commit and push your branch first (a reviewer sees the branch, not your working tree); fix " +
-			"everything the review finds, re-run your checks, and report with what it found and what you fixed.\n"
+			"(the advisor can't read files): an agent asks its parent to start the reviewer on the advisor named above, giving its model id; " +
+			"a plain chat starts one itself. Commit your work first — a reviewer sees the branch as published, not your working tree " +
+			"(Switchboard publishes your branch when your turn ends, or when you spawn the reviewer; a task that says not to commit excepts you: " +
+			"say so in your report). Fix everything the review finds (a finding you don't fix gets its reason in the report), re-run your checks, " +
+			"and report with what it found and what you fixed — one review pass: the fixes go in that report, not through a second review, " +
+			"unless they substantially changed the work.\n"
 	}
-	return "\n\n## The advisor\n\nYou can consult an advisor, " + e.modelName(m.ID) + ", for a second opinion with `switchboard_advise`. " +
+	return "\n\n## The advisor\n\nYou can consult an advisor, " + e.modelName(m.ID) + " (model id `" + m.ID + "`), for a second opinion with `switchboard_advise`. " +
 		"Do it, on your own initiative, at these moments and only these:\n" +
 		"- **Plan**: right after you write your plan (your todo list) for a task, before you carry it out (situation `plan`, with the plan).\n" +
 		"- **Stuck**: the same error or a failed approach twice, or you don't know how to go on (situation `stuck`). Consult before trying a third time.\n" +

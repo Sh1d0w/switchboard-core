@@ -152,16 +152,17 @@ func TestAdvisorWhoCanConsult(t *testing.T) {
 }
 
 // The advisor review gate: a chat that can consult the advisor must have the advisor model
-// review code it changed before it hands it over (its instructions say so); a consult's changes
-// are the asking chat's to review and commit, so the consult isn't gated, and the coordinator
-// has no advisor at all.
+// review code it changed before it hands it over (its instructions say so, naming the advisor's
+// model id); a consult's changes are the asking chat's to review and commit, so the consult isn't
+// gated; the coordinator has no advisor section, only its duty to start the reviewer and send
+// incomplete reports back.
 func TestAdvisorReviewGate(t *testing.T) {
 	a := newAdvisorSetup(t)
 	_ = a.e.SetAdvisorModel(a.advisor)
 	helper, _ := a.e.st.Thread(a.helper.ID)
 	for _, th := range []*store.Thread{helper, a.own} {
 		pre := a.e.renderPreamble(a.p, th, &store.Model{})
-		for _, want := range []string{"the advisor model must have code-reviewed it", "not just your diff", "Commit and push your branch first"} {
+		for _, want := range []string{"the advisor model must have code-reviewed it", "not just your diff", "Commit your work first", "(model id `" + a.advisor + "`)"} {
 			if !strings.Contains(pre, want) {
 				t.Errorf("%s isn't told of the advisor review gate (%q missing)", th.ID, want)
 			}
@@ -173,8 +174,12 @@ func TestAdvisorReviewGate(t *testing.T) {
 		t.Errorf("a consult's advisor section: %q", s)
 	}
 	lead, _ := a.e.st.Thread(a.lead.ID)
-	if pre := a.e.renderPreamble(a.p, lead, &store.Model{}); strings.Contains(pre, "code-reviewed") {
-		t.Error("the coordinator is told of the advisor review gate")
+	pre := a.e.renderPreamble(a.p, lead, &store.Model{})
+	if strings.Contains(pre, "## The advisor") || strings.Contains(pre, "the advisor model must have code-reviewed it") {
+		t.Error("the coordinator gets an advisor section or the review gate")
+	}
+	if !strings.Contains(pre, "The advisor's review of finished work") {
+		t.Error("the coordinator isn't told its duty over the advisor's review of finished work")
 	}
 }
 
