@@ -252,3 +252,102 @@ func TestGatedTapDropsTheOfferOfCompression(t *testing.T) {
 		t.Fatalf("a head without an offer: %q", g)
 	}
 }
+
+// gated runs b through the launcher's side of the relay in pieces of n bytes (n ≤ 0: whole)
+// and gives what was written on; held: a user is in control.
+func gated(tap *wsTap, held bool, b []byte, n int) (out []byte, ended bool) {
+	tap.holdIf = func() bool { return held }
+	tap.onEnd = func() { ended = true }
+	if n <= 0 {
+		n = len(b)
+	}
+	r, w := io.Pipe()
+	go func() {
+		for len(b) > 0 {
+			k := min(n, len(b))
+			_, _ = w.Write(b[:k])
+			b = b[k:]
+		}
+		w.Close()
+	}()
+	var buf bytes.Buffer
+	gatedCopy(&buf, r, tap)
+	_, _ = io.Copy(io.Discard, r) // (the writer isn't left blocked when the copy ended early)
+	return buf.Bytes(), ended
+}
+
+// A request head the tap doesn't read (too long for it, one Go's reader refuses, a body in
+// chunks) never reaches Chrome while a user is in control, however it is padded or cut into
+// writes: none of it is written on and the connection ends. With no one in control it passes
+// as it came, with what follows it in the same write.
+func TestGatedTapUnreadHead(t *testing.T) {
+	long := "GET /json/close/PAGE1 HTTP/1.1\r\nHost: 127.0.0.1:9222\r\nX-Pad: " + strings.Repeat("a", tapHeadMax) + "\r\n\r\n"
+	heads := map[string]string{
+		"too long":       long,
+		"never ending":   long[:len(long)-4],
+		"not a request":  "GET /json/close/PAGE1\r\nHost: 127.0.0.1:9222\r\n\r\n",
+		"body in chunks": "PUT /json/new?about:blank HTTP/1.1\r\nHost: 127.0.0.1:9222\r\nTransfer-Encoding: chunked\r\n\r\n",
+	}
+	const tail = "5\r\nhello\r\n0\r\n\r\n"
+	for name, head := range heads {
+		for _, n := range []int{0, 1, 4096, 20000} {
+			refused := 0
+			tap, _, _, _ := newTaps(1 << 20)
+			tap.refuseHead = func([]byte) bool { refused++; return false }
+			out, ended := gated(tap, true, []byte(head+tail), n)
+			if len(out) != 0 || !ended || tap.werr != errTapHeld {
+				t.Errorf("%s, in control, pieces of %d: %d bytes written on (ended %v, %v)", name, n, len(out), ended, tap.werr)
+			}
+			tap, _, _, _ = newTaps(1 << 20)
+			out, ended = gated(tap, false, []byte(head+tail), n)
+			if string(out) != head+tail || ended {
+				t.Errorf("%s, no one in control, pieces of %d: %d of %d bytes written on (ended %v)", name, n, len(out), len(head+tail), ended)
+			}
+		}
+	}
+}
+
+// The offer's removal is a convenience, not what keeps a user's control: an offer behind a
+// bare line feed (a line of its own to Chrome's server) is removed too, and a compressed frame
+// (reserved bits: Chrome agreed to an offer that got through, or compresses unasked) is never
+// written on while a user is in control.
+func TestGatedTapCompressionFailsClosed(t *testing.T) {
+	sneaky := "GET /devtools/page/P HTTP/1.1\r\nHost: x\nSec-WebSocket-Extensions: permessage-deflate\r\nX-A: b\r\n Sec-WebSocket-Extensions : permessage-deflate\r\nUpgrade: websocket\r\n\r\n"
+	if g, want := string(withoutOffers([]byte(sneaky))), "GET /devtools/page/P HTTP/1.1\r\nHost: x\nX-A: b\r\nUpgrade: websocket\r\n\r\n"; g != want {
+		t.Errorf("an offer behind another header:\n%q\nwant\n%q", g, want)
+	}
+	plain := frame(opText, true, true, []byte(`{"id":1,"method":"Page.reload"}`), 0)
+	compressed := frame(opText, true, true, []byte{0xAA, 0x56, 0xCA, 0x4C, 0x51, 0xB2, 0x32, 0xAA, 0x05, 0x00}, 0x40)
+	for _, n := range []int{0, 1, 5} {
+		tap, _, got, _ := newTaps(1 << 20)
+		tap.up.Store(upYes)
+		tap.gate = func([]byte) int { return gatePass }
+		out, ended := gated(tap, true, append(append([]byte(upgradeReq), plain...), compressed...), n)
+		if string(out) != upgradeReq+string(plain) || !ended || tap.werr != errTapHeld {
+			t.Errorf("pieces of %d, in control: written on %q (ended %v, %v)", n, out, ended, tap.werr)
+		}
+		if len(got.msgs) != 1 {
+			t.Errorf("pieces of %d: read %q", n, got.msgs)
+		}
+		// with no one in control it passes unread, and a user who takes control then ends it
+		// at its next bytes
+		tap, _, _, _ = newTaps(1 << 20)
+		tap.up.Store(upYes)
+		held := false
+		tap.holdIf = func() bool { return held }
+		ended = false
+		tap.onEnd = func() { ended = true }
+		var buf bytes.Buffer
+		tap.emit = func(p []byte) error { buf.Write(p); return nil }
+		tap.feed(append([]byte(upgradeReq), compressed...))
+		if buf.String() != upgradeReq+string(compressed) || ended {
+			t.Fatalf("no one in control: %q (ended %v)", buf.String(), ended)
+		}
+		held = true
+		buf.Reset()
+		tap.feed(plain)
+		if buf.Len() != 0 || !ended {
+			t.Errorf("control taken on a connection that isn't read: %d bytes written on (ended %v)", buf.Len(), ended)
+		}
+	}
+}

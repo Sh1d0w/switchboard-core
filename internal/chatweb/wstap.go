@@ -123,9 +123,13 @@ func (t *wsTap) feed(p []byte) {
 			rest := t.feedHead(p)
 			if !hold {
 				t.out(p[:len(p)-len(rest)])
-			} else if t.headDone != nil {
-				t.out(t.headDone)
+			} else if h := t.headDone; h != nil {
 				t.headDone = nil
+				if t.state == tapOff && t.inControl() { // (a head that isn't read, under a user in control: none of it goes)
+					t.end()
+				} else {
+					t.out(h)
+				}
 			}
 			p = rest
 		case tapWaitUp:
@@ -200,27 +204,32 @@ func (t *wsTap) feedHead(p []byte) []byte {
 		t.bodyLeft -= n
 		return p[n:]
 	}
+	holds := t.client && t.emit != nil // (feed writes the head on, once it is whole)
 	old := len(t.head)
 	t.head = append(t.head, p...)
 	from := max(old-3, 0)
 	i := bytes.Index(t.head[from:], []byte("\r\n\r\n"))
 	if i < 0 {
 		if len(t.head) > tapHeadMax {
-			t.headDone = t.head // (not read: what was held goes as it came)
+			if holds {
+				t.headDone = t.head // (not read: what was held goes as it came, never under a user in control)
+			}
 			t.state, t.head = tapOff, nil
 		}
 		return nil
 	}
 	end := from + i + 4
-	if end > tapHeadMax {
-		t.headDone = t.head[:end]
-		t.state, t.head = tapOff, nil
-		return nil
-	}
 	head := t.head[:end]
 	rest := p[end-old:]
 	t.head = nil
-	if t.client && t.emit != nil {
+	if end > tapHeadMax {
+		if holds {
+			t.headDone = head
+		}
+		t.state = tapOff
+		return rest // (what follows it passes as it comes, after it)
+	}
+	if holds {
 		t.headDone = withoutOffers(head)
 	}
 	if t.onHead != nil {
@@ -228,13 +237,13 @@ func (t *wsTap) feedHead(p []byte) []byte {
 	}
 	if t.client {
 		if t.emit != nil && t.refuseHead != nil && t.inControl() && t.refuseHead(head) {
-			t.end() // (what of the head passed already is a request Chrome never gets whole)
+			t.end() // (none of the head went: it was held)
 			return nil
 		}
 		req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(head)))
 		if err != nil || req.TransferEncoding != nil {
 			t.state = tapOff
-			return nil
+			return rest // (not read from here: the head, then what follows it as it comes)
 		}
 		if strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
 			if t.up != nil {
@@ -277,19 +286,23 @@ func (t *wsTap) feedHead(p []byte) []byte {
 // large message, and under a user in control the connection would end at the agent's next
 // command (nothing passes unread) instead of the command being refused. Without the offer
 // Chrome agrees to none, and every frame both ways is plain.
+//
+// It is a convenience, not the rule: a client that gets an offer past it (or a Chrome that
+// compresses unasked) sends frames with reserved bits, which startFrame doesn't read, and what
+// isn't read ends the connection under a user in control. Lines are taken as Chrome's server
+// takes them (a bare line feed ends one too), so an offer isn't hidden behind another header.
 func withoutOffers(head []byte) []byte {
-	lines := bytes.SplitAfter(head, []byte("\r\n"))
+	lines := bytes.SplitAfter(head, []byte("\n"))
 	out := make([]byte, 0, len(head))
 	drop := false
 	for i, l := range lines {
-		if i > 0 && len(l) > 0 && (l[0] == ' ' || l[0] == '\t') { // (a header folded onto its next line)
-			if !drop {
-				out = append(out, l...)
-			}
-			continue
-		}
+		folded := i > 0 && len(l) > 0 && (l[0] == ' ' || l[0] == '\t') // (a header's value carried on)
 		name, _, ok := bytes.Cut(l, []byte(":"))
-		drop = i > 0 && ok && strings.EqualFold(string(bytes.TrimSpace(name)), "Sec-WebSocket-Extensions")
+		if i > 0 && ok && strings.EqualFold(string(bytes.TrimSpace(name)), "Sec-WebSocket-Extensions") {
+			drop = true
+		} else if !folded {
+			drop = false
+		}
 		if !drop {
 			out = append(out, l...)
 		}
