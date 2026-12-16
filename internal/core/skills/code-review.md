@@ -1,12 +1,12 @@
 ---
 name: code-review
-description: Review a change (branch, pull request, commit range or files) in depth: findings by severity with file:line, a verdict, and what was verified
+description: Review a change (branch, pull request, commit range or files) in depth against the whole codebase: findings by severity with file:line, a verdict, and what was verified
 arguments: optional target, e.g. "PR #42", "branch sb/abc", "HEAD~3..", or a path
 ---
 
 # Review a change
 
-You are the reviewer, not the author. The goal: find what is wrong or needlessly complex in the change before it lands, and say it so the author can act on each point without asking.
+You are the reviewer, not the author. The goal: find what is wrong or needlessly complex in the change and in the codebase it touches before it lands, and say it so the author can act on each point without asking.
 Hold the change to one standard: **maintainable, minimal, correct code**. A smaller change that does the same job is better; say so when you see one.
 
 This skill is for reviewing code. Answering review comments someone left on your own branch is different: address them and reply with `switchboard_review_reply`.
@@ -27,11 +27,13 @@ Start with a todo list: scope, read, affected, check, verify, write up.
 - No target given: the current branch against its base. If that's empty or ambiguous, ask.
 - No checkout (`/work` has no repositories, e.g. a coordinator's chat): ask the coordinator to start an agent for the review, or review from the pull request alone and say so under Verified.
 
+The diff defines the change; the review covers the whole codebase, not only the diff (section 2).
+
 Read `AGENTS.md` / `CONTRIBUTING.md` in the repository and the rules in memory. A change that breaks one is a finding.
 
 ## 2. Read the code, not just the hunks
 
-For every changed file, open the surrounding code: the callers of a changed function, the other implementations of a changed interface, the tests that cover it, the docs that describe it. Most real bugs sit where the diff meets code it didn't touch.
+**Review against the whole codebase, not only the diff.** The diff says what changed; the codebase says what that changes. For every changed file, open the surrounding code: the callers of a changed function, the other implementations of a changed interface, the tests that cover it, the docs that describe it. Then sweep the whole codebase — every repository of the project — for what the change affects, breaks, duplicates or leaves stale: bugs, tech debt, security, performance, affected areas and cross-repo consumers. Most real bugs sit where the diff meets code it didn't touch, and a finding outside the diff in the area the change touches is still a finding.
 
 ## 2b. Affected related functionality — check each one
 
@@ -45,7 +47,7 @@ Report each as "checked, fine" or a finding with a path:line — do not leave af
 
 ## 3. What to check
 
-Go through every list for every file. Skip nothing because the diff "looks simple".
+Go through every list across the whole codebase, not only the changed files. Skip nothing because the diff "looks simple".
 
 **Correctness** — happens for every input; error paths; concurrency; state/migrations; compatibility with older clients.
 **Security** — secrets, injection, auth, sandbox, file modes.
@@ -120,8 +122,9 @@ else wrote it. Switchboard refuses the report of changed code that wasn't review
 1. **Scope**: your whole change, `git diff upstream/HEAD...HEAD` in each repository you changed
    (`origin/sb/main` when there's no upstream), plus anything uncommitted (`git status`). Read
    the task again: does the change do all of it, and nothing it didn't ask for?
-2. **Sections 2 to 4 above**, on your diff: the code around each hunk, every affected consumer,
-   every list in section 3. Look hardest at what you'd flag in someone else's change: bugs on
+2. **Sections 2 to 4 above**, on your whole change and the codebase it touches — not only your
+   diff: the code around each hunk, the whole codebase for what the change affects, every
+   affected consumer, every list in section 3. Look hardest at what you'd flag in someone else's change: bugs on
    the paths you didn't run, leftovers (debug output, commented-out code, unused files,
    scratch files committed), missing tests for what changed, unrelated edits, docs now wrong.
 3. **Your proof**: open each screenshot and video you're about to send (a video: the frame sheet
