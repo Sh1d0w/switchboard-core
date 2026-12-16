@@ -95,6 +95,49 @@ func TestBuildAttemptLogCap(t *testing.T) {
 	}
 }
 
+// An append to a settled attempt is dropped: its log is final (a late batch of a build a newer
+// start of the chat's project cut).
+func TestAppendBuildOutputSettledDropped(t *testing.T) {
+	s := testStore(t)
+	a := &BuildAttempt{ProjectID: "p", ThreadID: "t", Status: "running", Started: 1}
+	if err := s.PutBuildAttempt(a); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendBuildOutput(a.ID, "before\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SettleBuildAttempt(a.ID, "interrupted", "a newer build began"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendBuildOutput(a.ID, "after\n"); err != nil { // benign: settled already
+		t.Fatal(err)
+	}
+	got, _ := s.BuildAttempt(a.ID)
+	if strings.Contains(got.Output, "after") || got.OutputTotal != len("before\n") {
+		t.Errorf("a settled attempt kept growing: %+v", got)
+	}
+}
+
+// InsertBuildAttempt writes with the id the caller made; an id already in the table is ignored.
+func TestInsertBuildAttempt(t *testing.T) {
+	s := testStore(t)
+	a := &BuildAttempt{ID: NewID("ba_"), ProjectID: "p", ThreadID: "t", Status: "running", Started: 1000}
+	if err := s.InsertBuildAttempt(a); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.BuildAttempt(a.ID); err != nil || got.Status != "running" {
+		t.Fatalf("inserted: %+v %v", got, err)
+	}
+	b := *a
+	b.Status = "failed"
+	if err := s.InsertBuildAttempt(&b); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.BuildAttempt(a.ID); got.Status != "running" {
+		t.Errorf("an existing id was overwritten: %+v", got)
+	}
+}
+
 func TestBuildAttemptsKeep(t *testing.T) {
 	s := testStore(t)
 	for i := 0; i < 13; i++ {

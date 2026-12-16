@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"time"
 	"unicode/utf8"
 )
@@ -63,14 +64,7 @@ func (s *Store) PutBuildAttempt(a *BuildAttempt) error {
 	defer s.mu.Unlock()
 	if a.ID == "" {
 		a.ID = NewID("ba_")
-		if _, err := s.db.Exec(`INSERT INTO build_attempts(id,project_id,thread_id,machine,machine_name,status,started,ended,seconds,error,output,output_total)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-			a.ID, a.ProjectID, a.ThreadID, a.Machine, a.MachineName, a.Status, a.Started, a.Ended, a.Seconds, a.Error, a.Output, a.OutputTotal); err != nil {
-			return err
-		}
-		if _, err := s.db.Exec(`DELETE FROM build_attempts WHERE thread_id=? AND id NOT IN
-			(SELECT id FROM build_attempts WHERE thread_id=? ORDER BY started DESC, rowid DESC LIMIT ?)`,
-			a.ThreadID, a.ThreadID, buildAttemptsKeep); err != nil {
+		if err := s.insertBuildAttempt(a); err != nil {
 			return err
 		}
 		return nil
@@ -78,6 +72,30 @@ func (s *Store) PutBuildAttempt(a *BuildAttempt) error {
 	_, err := s.db.Exec(`UPDATE build_attempts SET project_id=?,thread_id=?,machine=?,machine_name=?,status=?,started=?,ended=?,seconds=?,error=?,output=?,output_total=? WHERE id=?`,
 		a.ProjectID, a.ThreadID, a.Machine, a.MachineName, a.Status, a.Started, a.Ended, a.Seconds, a.Error, a.Output, a.OutputTotal, a.ID)
 	return err
+}
+
+// InsertBuildAttempt writes a new attempt with the id the caller already made (a caller that
+// must not make two for one build reserves its id elsewhere first). An id already in the table
+// is ignored. A chat keeps its newest attempts only.
+func (s *Store) InsertBuildAttempt(a *BuildAttempt) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.insertBuildAttempt(a)
+}
+
+// insertBuildAttempt writes a's row and prunes the chat's attempts to its newest.
+func (s *Store) insertBuildAttempt(a *BuildAttempt) error {
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO build_attempts(id,project_id,thread_id,machine,machine_name,status,started,ended,seconds,error,output,output_total)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		a.ID, a.ProjectID, a.ThreadID, a.Machine, a.MachineName, a.Status, a.Started, a.Ended, a.Seconds, a.Error, a.Output, a.OutputTotal); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM build_attempts WHERE thread_id=? AND id NOT IN
+		(SELECT id FROM build_attempts WHERE thread_id=? ORDER BY started DESC, rowid DESC LIMIT ?)`,
+		a.ThreadID, a.ThreadID, buildAttemptsKeep); err != nil {
+		return err
+	}
+	return nil
 }
 
 const buildAttemptCols = `id,project_id,thread_id,machine,machine_name,status,started,ended,seconds,error,output,output_total`
@@ -139,13 +157,18 @@ func (s *Store) RunningBuildAttempt(threadID string) (*BuildAttempt, error) {
 }
 
 // AppendBuildOutput adds a build's masked log lines to its attempt, keeping the end of the log
-// (MaxBuildAttemptLog) and counting every byte the build wrote.
+// (MaxBuildAttemptLog) and counting every byte the build wrote. An attempt already settled
+// (a newer build of the chat's project cut it) keeps the log it ended with: its lines are
+// dropped, not appended.
 func (s *Store) AppendBuildOutput(id, masked string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var cur string
 	var total int
-	if err := s.db.QueryRow(`SELECT output, output_total FROM build_attempts WHERE id=?`, id).Scan(&cur, &total); err != nil {
+	if err := s.db.QueryRow(`SELECT output, output_total FROM build_attempts WHERE id=? AND status='running'`, id).Scan(&cur, &total); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // (settled already: its log is final)
+		}
 		return err
 	}
 	cur += masked
