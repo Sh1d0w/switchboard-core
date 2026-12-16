@@ -134,7 +134,7 @@ Every chat container gets, in this order:
 | `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS`, `OPENCODE_DISABLE_EXTERNAL_SKILLS` | `1`. Passed with `-e` on `docker run`: OpenCode doesn't load skills from places the agent can write. The project's skills come from Switchboard's skill tool instead. |
 | `TMPDIR` | A writable scratch the chat: the image's `$TMPDIR`, or `/tmp`, when writable — and OpenCode's `<tmp>/opencode` folder with it — else `/work/.scratch/tmp`. The runner guarantees this before anything else runs: it creates `/work/.scratch`, checks the tmp (including that folder, which a base image can ship unwritable), and points `TMPDIR` at the fallback when the image's doesn't work. |
 
-The base image adds `OPENCODE_DISABLE_AUTOUPDATE=1` and `OPENCODE_DISABLE_MODELS_FETCH=1` (the daemon doesn't fetch the models.dev catalog at session start), plus `NPM_CONFIG_UPDATE_NOTIFIER=false`. Switchboard doesn't set `PATH`: it comes from the image.
+The base image adds `NODE_USE_ENV_PROXY=1` (Node's fetch honours `HTTP_PROXY`/`HTTPS_PROXY` with it; without it, a download behind the egress proxy fails `EAI_AGAIN`), `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_MODELS_FETCH=1` (the daemon doesn't fetch the models.dev catalog at session start) and `NPM_CONFIG_UPDATE_NOTIFIER=false`. Switchboard doesn't set `PATH`: it comes from the image.
 
 No value may contain a line break: a chat with such a variable or secret doesn't start. Provider API keys are never in a container. The agent's model calls go to `127.0.0.1:4000`, which the runner forwards to the gateway socket, and the gateway adds the key on the host.
 

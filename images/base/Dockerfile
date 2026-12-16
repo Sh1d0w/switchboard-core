@@ -19,7 +19,7 @@ RUN case "$(uname -m)" in \
       x86_64) v=x64-baseline sum=1bf509e8055b00693bf14d1623fd74712a7c6c107565e2acf38044944e7535d7 ;; \
       aarch64) v=arm64 sum=6c7390a391917b0c241a1530b2efb40ac7255d9a2c49dd363f5c7dc8178adaeb ;; \
       *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac \
- && node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/opencode.tgz", Buffer.from(b)))' \
+ && NODE_USE_ENV_PROXY=1 node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/opencode.tgz", Buffer.from(b)))' \
       "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE}/opencode-linux-$v.tar.gz" \
  && echo "$sum  /tmp/opencode.tgz" | sha256sum -c - \
  && mkdir -p /out && tar -xzf /tmp/opencode.tgz -C /out opencode && chmod 0755 /out/opencode && rm /tmp/opencode.tgz \
@@ -79,7 +79,7 @@ RUN case "$(uname -m)" in \
       x86_64) a=amd64 sum="$GH_SHA256_AMD64" ;; \
       aarch64) a=arm64 sum="$GH_SHA256_ARM64" ;; \
       *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac \
- && node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/gh.tgz", Buffer.from(b)))' \
+ && NODE_USE_ENV_PROXY=1 node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/gh.tgz", Buffer.from(b)))' \
       "https://github.com/cli/cli/releases/download/v${GH}/gh_${GH}_linux_${a}.tar.gz" \
  && echo "$sum  /tmp/gh.tgz" | sha256sum -c - \
  && mkdir -p /out /tmp/gh \
@@ -104,7 +104,7 @@ RUN case "$(uname -m)" in \
       aarch64) p=linux-arm64 sum="$RENDER_SHA256_ARM64" ;; \
       *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac \
  && apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/* \
- && node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/render.zip", Buffer.from(b)))' \
+ && NODE_USE_ENV_PROXY=1 node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/render.zip", Buffer.from(b)))' \
       "https://storage.googleapis.com/chrome-for-testing-public/${RENDER_CHROME}/$p/chrome-headless-shell-$p.zip" \
  && echo "$sum  /tmp/render.zip" | sha256sum -c - \
  && unzip -q /tmp/render.zip -d /tmp/render && mkdir -p /out && mv "/tmp/render/chrome-headless-shell-$p" /out/render \
@@ -196,7 +196,7 @@ RUN apt-get update \
 # the build if one of them is missing. To move on, change PPTX and its sum together.
 ARG PPTX=1.0.2
 ARG PPTX_SHA256=160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba
-RUN node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/pptx.whl", Buffer.from(b)))' \
+RUN NODE_USE_ENV_PROXY=1 node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/pptx.whl", Buffer.from(b)))' \
       "https://files.pythonhosted.org/packages/py3/p/python-pptx/python_pptx-${PPTX}-py3-none-any.whl" \
  && echo "${PPTX_SHA256}  /tmp/pptx.whl" | sha256sum -c - \
  && site="$(python3 -c 'import site; print(site.getsitepackages()[0])')" \
@@ -236,7 +236,10 @@ RUN mkdir -p /home/sb /sb && chmod 1777 /home/sb \
  && opencode --version \
  && rm -rf /tmp/opencode
 
-ENV OPENCODE_DISABLE_AUTOUPDATE=1 \
+# NODE_USE_ENV_PROXY: node's fetch ignores HTTP(S)_PROXY without it, so a download in a chat
+# behind the egress proxy dies with EAI_AGAIN (the build stages' fetches carry the knob inline).
+ENV NODE_USE_ENV_PROXY=1 \
+    OPENCODE_DISABLE_AUTOUPDATE=1 \
     OPENCODE_DISABLE_MODELS_FETCH=1 \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 
