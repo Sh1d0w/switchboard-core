@@ -1248,6 +1248,10 @@ func (e *Engine) capabilityChanged(machineID string, c Capability) {
 	if c.Docker == nil {
 		return
 	}
+	// (the agents' Docker line names the tier: a first word that isn't the VM's, a change)
+	if was := chatvm.TierVM; prev.Docker == nil && c.Docker.Tier != was || prev.Docker != nil && prev.Docker.Tier != c.Docker.Tier {
+		e.reloadMachineAgents(machineID)
+	}
 	if machineID == store.LocalMachine && (prev.Docker == nil || prev.Docker.Tier != c.Docker.Tier) {
 		// (this server's image cache holds registry logins only while its chats' Docker runs in VMs: registrylogins.go)
 		e.goBG(func() { e.syncRegistryLogins(store.LocalMachine) })
@@ -1668,6 +1672,17 @@ func (e *Engine) chatMachine(t *store.Thread) string {
 		return rt.machine
 	}
 	return cmp.Or(t.MachineID, store.LocalMachine)
+}
+
+// reloadMachineAgents rewrites the instructions of the agents running on a machine whose
+// tier for Docker or Android devices changed (their lines say what it runs, or why not).
+func (e *Engine) reloadMachineAgents(machineID string) {
+	e.goBG(func() {
+		e.ReloadAgents(func(t *store.Thread) bool {
+			rt := e.liveRuntime(t.ID)
+			return rt != nil && cmp.Or(rt.machine, store.LocalMachine) == machineID
+		})
+	})
 }
 
 // dockerKnown is what a machine said of Docker for agents (nil: a pool machine that hasn't

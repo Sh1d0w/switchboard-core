@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -721,4 +722,46 @@ func TestDockerStillOffNamesTheSwitch(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("no detach was sent")
 	}
+}
+
+// A machine's Docker tier changing (Docker without a VM turned on or off, KVM gained) rewrites
+// the instructions of the agents running there, whose Docker line names the tier; the same
+// tier said again doesn't.
+func TestDockerTierChangeReloads(t *testing.T) {
+	e := newTestEngine(t)
+	sh := newSelfHosted(t)
+	th := chatOn(t, e, KindCompatible, sh.srv.URL+"/v1", "")
+	rt := &threadRT{id: th.ID, ch: make(chan struct{}), machine: store.LocalMachine}
+	e.mu.Lock()
+	e.rts[th.ID] = rt
+	e.mu.Unlock()
+	defer func() { e.mu.Lock(); delete(e.rts, th.ID); e.mu.Unlock() }()
+	reloads := func() int {
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+		n := 0
+		for _, c := range rt.control {
+			if c.Type == "reload" {
+				n++
+			}
+		}
+		rt.control = nil
+		return n
+	}
+	e.capabilityChanged(store.LocalMachine, Capability{Docker: &DockerCapability{Tier: chatvm.TierVM}})
+	time.Sleep(300 * time.Millisecond)
+	reloads() // (this computer's own probe may have said another tier first)
+	e.capabilityChanged(store.LocalMachine, Capability{Docker: &DockerCapability{Tier: chatvm.TierVM}})
+	time.Sleep(300 * time.Millisecond)
+	if n := reloads(); n != 0 {
+		t.Fatalf("the same tier reloaded %d times", n)
+	}
+	e.capabilityChanged(store.LocalMachine, Capability{Docker: &DockerCapability{Tier: chatvm.TierNone, Reason: "no KVM: no /dev/kvm"}})
+	waitUntil(t, "the agents' reload", func() bool {
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+		return slices.ContainsFunc(rt.control, func(c Command) bool { return c.Type == "reload" })
+	})
+	// (what the line says for each tier: TestDockerPreambleNone; this computer's own tier is its
+	// probe's, whatever a test says of it)
 }
