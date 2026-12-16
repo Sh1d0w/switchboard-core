@@ -151,6 +151,73 @@ func TestAdvisorWhoCanConsult(t *testing.T) {
 	}
 }
 
+// The advisor review gate: a chat that can consult the advisor must have the advisor model
+// review code it changed before it hands it over (its instructions say so, naming the advisor's
+// model id — which must resolve, or the hand-off to the coordinator is dead text); a consult's
+// changes are the asking chat's to review and commit, so the consult isn't gated; the coordinator
+// has no advisor section, only its duty to start the reviewer and send incomplete reports back.
+// An advisor that can't run agents can't host a reviewer: the gate becomes a line saying the
+// review isn't available, so no chat waits for a reviewer nobody can start.
+func TestAdvisorReviewGate(t *testing.T) {
+	a := newAdvisorSetup(t)
+	_ = a.e.SetAdvisorModel(a.advisor)
+	helper, _ := a.e.st.Thread(a.helper.ID)
+	for _, th := range []*store.Thread{helper, a.own} {
+		pre := a.e.renderPreamble(a.p, th, &store.Model{})
+		for _, want := range []string{"the advisor model must have code-reviewed it", "not just your diff", "Commit your work first", "(model id `" + a.advisor + "`)"} {
+			if !strings.Contains(pre, want) {
+				t.Errorf("%s isn't told of the advisor review gate (%q missing)", th.ID, want)
+			}
+		}
+	}
+	if pre := a.e.renderPreamble(a.p, helper, &store.Model{}); !strings.Contains(pre, "Advisor review: what it found and what you fixed") {
+		t.Error("the agent's report shape doesn't ask for the advisor review")
+	}
+	lead, _ := a.e.st.Thread(a.lead.ID)
+	// The id the gate hands over must actually start a reviewer.
+	if id, err := a.e.spawnModel(lead, a.advisor); err != nil || id != a.advisor {
+		t.Errorf("a spawn on the advisor's id fails: id=%q err=%v", id, err)
+	}
+	consult := *helper
+	consult.Consult = "c1"
+	if s := a.e.advisorSection(&consult); strings.Contains(s, "code-reviewed") || !strings.Contains(s, "situation `plan`") {
+		t.Errorf("a consult's advisor section: %q", s)
+	}
+	pre := a.e.renderPreamble(a.p, lead, &store.Model{})
+	if strings.Contains(pre, "## The advisor") || strings.Contains(pre, "the advisor model must have code-reviewed it") {
+		t.Error("the coordinator gets an advisor section or the review gate")
+	}
+	for _, want := range []string{"The advisor's review of finished work", "One of those is the advisor review"} {
+		if !strings.Contains(pre, want) {
+			t.Errorf("the coordinator isn't told %q", want)
+		}
+	}
+	// An advisor without tool support: no reviewer can run on it, and the gate says so instead.
+	pvID := strings.TrimSuffix(a.advisor, "/wise")
+	if err := a.e.st.SyncModels(pvID, []string{"wise", "worker", "quiet"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	no := false
+	if err := a.e.st.UpdateModelTest(pvID+"/quiet", func(c *store.Caps) { c.Tools = &no }); err != nil {
+		t.Fatal(err)
+	}
+	_ = a.e.SetAdvisorModel(pvID + "/quiet")
+	if _, err := a.e.spawnModel(lead, pvID+"/quiet"); err == nil {
+		t.Error("a spawn on a model without tool support is allowed")
+	}
+	for _, th := range []*store.Thread{helper, a.own} {
+		pre := a.e.renderPreamble(a.p, th, &store.Model{})
+		if strings.Contains(pre, "the advisor model must have code-reviewed it") {
+			t.Errorf("%s is gated on an advisor that can't run agents", th.ID)
+		}
+		for _, want := range []string{"can't run agents", "self-review is what counts"} {
+			if !strings.Contains(pre, want) {
+				t.Errorf("%s isn't told the advisor review isn't available (%q missing)", th.ID, want)
+			}
+		}
+	}
+}
+
 // A consultation: the advisor gets the record (task, the user's words, todos, failures with
 // their error, its latest reasoning as its hypothesis, the workspace, its tools and rules)
 // and the question last, with secrets masked; the agent gets the
