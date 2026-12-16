@@ -19,6 +19,8 @@ your mesh.
 
 [How it fits together](#how-it-fits-together) · [Install](#install) · [Quick start](#quick-start) · [Networks](#networks) · [Machines](#machines) · [Updates](#updates-and-signing) · [API](#the-api-and-the-client-contract) · [Build](#build-and-test) · [Docs](docs/site/index.md)
 
+**If Switchboard saves you a few hours, a star helps others find it, and [sponsoring](https://github.com/sponsors/Sh1d0w) keeps it going. 🫶**
+
 </div>
 
 <br>
@@ -351,11 +353,3 @@ Releases are cut only by the Release workflow (**Actions → Release**), never b
 ## License
 
 Switchboard is released under the [MIT License](LICENSE).
-
-<div align="center">
-
-<br>
-
-**If Switchboard saves you a few hours, a star helps others find it,<br>and [sponsoring](https://github.com/sponsors/Sh1d0w) keeps it going.**
-
-</div>
