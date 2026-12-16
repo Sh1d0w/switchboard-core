@@ -1248,9 +1248,8 @@ func (e *Engine) capabilityChanged(machineID string, c Capability) {
 	if c.Docker == nil {
 		return
 	}
-	// (the agents' Docker line names the tier: a first word that isn't the VM's, a change)
-	if was := chatvm.TierVM; prev.Docker == nil && c.Docker.Tier != was || prev.Docker != nil && prev.Docker.Tier != c.Docker.Tier {
-		e.reloadMachineAgents(machineID)
+	if prev.Docker != nil && prev.Docker.Tier != c.Docker.Tier { // (the agents' Docker line names it; a first word after a restart is no change)
+		e.reloadMachineAgents(machineID, dockerOn)
 	}
 	if machineID == store.LocalMachine && (prev.Docker == nil || prev.Docker.Tier != c.Docker.Tier) {
 		// (this server's image cache holds registry logins only while its chats' Docker runs in VMs: registrylogins.go)
@@ -1675,12 +1674,17 @@ func (e *Engine) chatMachine(t *store.Thread) string {
 }
 
 // reloadMachineAgents rewrites the instructions of the agents running on a machine whose
-// tier for Docker or Android devices changed (their lines say what it runs, or why not).
-func (e *Engine) reloadMachineAgents(machineID string) {
+// tier for Docker or Android devices changed (their lines say what it runs, or why not), in
+// the projects that have that switch on (on: dockerOn or androidOn).
+func (e *Engine) reloadMachineAgents(machineID string, on func(*store.Project) bool) {
 	e.goBG(func() {
 		e.ReloadAgents(func(t *store.Thread) bool {
 			rt := e.liveRuntime(t.ID)
-			return rt != nil && cmp.Or(rt.machine, store.LocalMachine) == machineID
+			if rt == nil || cmp.Or(rt.machine, store.LocalMachine) != machineID {
+				return false
+			}
+			p, err := e.st.Project(t.ProjectID)
+			return err == nil && on(p)
 		})
 	})
 }

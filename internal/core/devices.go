@@ -815,8 +815,8 @@ func (e *Engine) androidCapabilityChanged(machineID string, c *AndroidCapability
 	prev := mr.cap.Android
 	mr.cap.Android = c
 	e.res.mu.Unlock()
-	if prev == nil && c.Tier != chatdev.TierDevice || prev != nil && prev.Tier != c.Tier { // (the agents' Android line says it)
-		e.reloadMachineAgents(machineID)
+	if prev != nil && prev.Tier != c.Tier { // (the agents' Android line says it; a first word after a restart is no change)
+		e.reloadMachineAgents(machineID, androidOn)
 	}
 	if c.Tier == chatdev.TierDevice {
 		e.clearResourceNotices(machineID, KindAndroid, "capability")

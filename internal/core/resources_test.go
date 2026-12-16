@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm/chatvmtest"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -726,7 +727,8 @@ func TestDockerStillOffNamesTheSwitch(t *testing.T) {
 
 // A machine's Docker tier changing (Docker without a VM turned on or off, KVM gained) rewrites
 // the instructions of the agents running there, whose Docker line names the tier; the same
-// tier said again doesn't.
+// tier said again doesn't, nor a machine's first word (after a restart: no change), nor a
+// change for a project with Docker off or a machine's Android tier with its devices off.
 func TestDockerTierChangeReloads(t *testing.T) {
 	e := newTestEngine(t)
 	sh := newSelfHosted(t)
@@ -755,6 +757,26 @@ func TestDockerTierChangeReloads(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if n := reloads(); n != 0 {
 		t.Fatalf("the same tier reloaded %d times", n)
+	}
+	// a pool machine's first word, and its Android tier while the project has devices off
+	th2 := &store.Thread{ProjectID: th.ProjectID, Kind: th.Kind, ModelID: th.ModelID}
+	if err := e.st.CreateThread(th2); err != nil {
+		t.Fatal(err)
+	}
+	rt2 := &threadRT{id: th2.ID, ch: make(chan struct{}), machine: "mc_tier01"}
+	e.mu.Lock()
+	e.rts[th2.ID] = rt2
+	e.mu.Unlock()
+	defer func() { e.mu.Lock(); delete(e.rts, th2.ID); e.mu.Unlock() }()
+	e.capabilityChanged("mc_tier01", Capability{Docker: &DockerCapability{Tier: chatvm.TierCompose}})
+	e.androidCapabilityChanged("mc_tier01", &AndroidCapability{Tier: chatdev.TierNone, Reason: "no /dev/kvm"})
+	e.androidCapabilityChanged("mc_tier01", &AndroidCapability{Tier: chatdev.TierDevice})
+	time.Sleep(300 * time.Millisecond)
+	rt2.mu.Lock()
+	n := len(rt2.control)
+	rt2.mu.Unlock()
+	if n != 0 || reloads() != 0 {
+		t.Fatalf("a first word or Android with devices off reloaded: %d", n)
 	}
 	e.capabilityChanged(store.LocalMachine, Capability{Docker: &DockerCapability{Tier: chatvm.TierNone, Reason: "no KVM: no /dev/kvm"}})
 	waitUntil(t, "the agents' reload", func() bool {
