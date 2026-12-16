@@ -4,8 +4,11 @@
 
 # Switchboard: the server and `swbctl`
 
-A team of coding agents that runs on hardware you own.<br>
-This repository is the server that runs them, and `swbctl`, the one binary that sets it up, runs it and talks to it.
+**Frontier work, at a local price.**
+
+A team of coding agents that runs on hardware you own and models you chose — the local ones you
+run yourself, or the hosted ones you already pay for. You approve what merges. Nothing leaves
+your mesh.
 
 [![Self-hosted](https://img.shields.io/badge/self--hosted-your_machines-7aa2f7?style=flat-square)](docs/site/getting-started/what-is-switchboard.md)
 [![Models](https://img.shields.io/badge/models-local_+_cloud-bb9af7?style=flat-square)](docs/site/how-to/providers-and-models.md)
@@ -20,7 +23,10 @@ This repository is the server that runs them, and `swbctl`, the one binary that 
 
 <br>
 
-Switchboard runs AI coding agents on your own computers. You tell a project's **coordinator** what you want; it plans the work and starts **agents**, each in its own container, on its own git branch and on the model you picked, from Claude, GPT and Gemini to an open model on your own GPU. They report back, ask you when a decision is yours, and open draft pull requests for you to review.
+You tell a project's **coordinator** what you want; it plans the work and starts **agents**, each
+in its own container, on its own git branch and on the model you picked, from Claude, GPT and
+Gemini to an open model on your own GPU. They report back, ask you when a decision is yours, and
+open draft pull requests for you to review.
 
 **This repository is switchboard-core**, and all of it is one Go binary, `swbctl`:
 
@@ -29,7 +35,10 @@ Switchboard runs AI coding agents on your own computers. You tell a project's **
 - `swbctl setup` sets both up, on this computer or on another one over SSH;
 - every other command is a client of the server's API.
 
-The documentation for every part of Switchboard lives here too, in [docs/site](docs/site/index.md). The desktop app has [its own repository](#clients).
+The documentation for every part of Switchboard lives here too, in [docs/site](docs/site/index.md).
+The desktop app has [its own repository](#clients).
+
+<img src="docs/images/chat.webp" width="100%" alt="The current app: a coordinator delegating three agents in parallel, two draft pull requests opened, a reviewer checking one, with the needs-you inbox and artifacts beside the chat.">
 
 ## How it fits together
 
@@ -41,7 +50,7 @@ The documentation for every part of Switchboard lives here too, in [docs/site](d
 - **The control plane, `swbctl serve`**, holds your projects, chats, memory, skills, artifacts and API keys, in SQLite with an encrypted vault. It decides where each chat runs, builds the images and serves them from its own registry, and it's the only thing your devices talk to. It listens on `127.0.0.1`, and on a mesh interface if you choose one.
 - **Your private mesh is the lock.** There are no accounts or passwords: whoever reaches the server may use it, so only your tailnet or mesh can reach it, or this computer alone over an SSH tunnel. Never the LAN or the internet.
 - **Machines** are Linux computers with Docker: the server's own (*This machine*), and any others you add with `swbctl machine serve`. They dial the server; nothing dials them. They pull images from its registry and follow its build.
-- **Every chat is a container** started with `--network none`, on its own branch `sb/<agent id>`, running [OpenCode](https://opencode.ai) under Switchboard's runner ([`runner/`](runner)). Its only ways out are three sockets: the model gateway, which adds the API key on the server so no key ever enters a container; the control channel; and an egress proxy that applies the project's network policy and refuses private, LAN and mesh addresses.
+- **Every chat is a container** started with `--network none`, on its own branch `sb/<agent id>`, running [OpenCode](https://opencode.ai) under Switchboard's runner ([`runner/`](runner)). Its only ways out are three sockets: the model gateway, which adds the API key on the server so no key ever enters a container; the control channel; and an egress proxy that applies the project's network policy. A project's policy is **Full internet**, an **allowlist** of the hosts its chats may reach (presets like `@npm`, `@github`, `@go` included), or **no network**; in every mode the proxy refuses loopback, private, LAN, tailnet and reserved addresses, and an agent that needs a host the allowlist refused asks you with a card naming the host.
 - **Models** come from Anthropic, OpenAI, Google, OpenRouter, or your own OpenAI-compatible server (vLLM, llama.cpp, Ollama, LM Studio), each chat on the model you picked.
 
 The [security model](docs/site/concepts/security-model.md) has the details: who can reach what, how an agent is contained, and where keys and secrets go.
@@ -55,9 +64,38 @@ The [security model](docs/site/concepts/security-model.md) has the details: who 
 
 Each project has one **coordinator**, its main chat. It never reads code or runs commands itself: it checks the project's memory, plans, and starts agents to do the work, each on the model that suits the job (name one with `@` in your message). Agents work in their own checkouts, verify what they did, and report back. The coordinator has an agent integrate the work, **accepts** it into the project's base branch `sb/main`, and tells you what changed. An agent that needs a decision asks you directly: the question lands in **Needs you**, on the desktop and as a phone notification. Pushes and pull requests happen only with your permission, given on your message or by approving the exact commit.
 
-In an agent's own chat, `@` and a model asks a **consult agent** instead: a second opinion that works in the same container and workspace, reports back to the agent that asked, and ends. And when an agent gets stuck, it can ask the [advisor](docs/site/concepts/advisor.md), a stronger model of your choice, for a few lines of advice.
+In an agent's own chat, `@` and a model asks a **consult agent** instead: a second opinion that works in the same container and workspace, reports back to the agent that asked, and ends. And when an agent gets stuck, it can ask the [advisor](docs/site/concepts/advisor.md), a stronger model of your choice, for a few lines of advice; the advice arrives in the chat as a card whose open state every client keeps for itself.
 
 More: [Projects, the coordinator and agents](docs/site/concepts/projects-and-agents.md) · [Consult agents](docs/site/concepts/consult-agents.md) · [Grants and approvals](docs/site/concepts/grants-and-approvals.md) · [Containers](docs/site/concepts/containers.md) · [Placement](docs/site/concepts/placement.md)
+
+## Operator, the server's own assistant
+
+[Operator](docs/site/concepts/operator.md) isn't an agent: it doesn't work on your code, it helps
+you run Switchboard itself. Ask it why an agent is stuck, what the week cost, which models are
+slow; it reads the server's records and log, your models, machines, automations, usage and
+backups, and Switchboard's own user guide, and proposes changes as cards you approve.
+
+It can also fix the project's build: [bootstrap tools](docs/site/reference/agent-tools.md) let a
+chat or Operator read the project's bootstrap script and its build log
+(`project_bootstrap`, `chat_build_log`) and propose a new one (`project_bootstrap_save`); the
+image rebuilds only after you approve the script, and a failed build answers with the end of the
+log. The server's own setup can be maintained the same way: the
+[bootstrap script](docs/site/how-to/bootstrap-script.md) is the project's image layer, reviewed
+as a diff before anything is built.
+
+## What agents learn stays
+
+Each project keeps its [memory](docs/site/concepts/memory.md) in plain markdown: rules every
+agent follows, and notes that surface when a message is about them. The memory tools are
+hardened: every write is verified after it's written and rolled back if it didn't take, and a
+memory tidy can't touch the user's rules. [Skills](docs/site/concepts/skills.md) are written-down ways of
+working, built-in or your project's own, loaded when a task matches or started with a slash
+command.
+
+[Automations](docs/site/concepts/automations.md) run on their own model and schedule: "every night
+at 2, update the dependencies and open a draft PR if the tests pass". What your agents and
+automations post — an alert, a pinned checklist, a digest — lands in the
+[Dashboard feed](docs/site/concepts/dashboard.md), pinned items first, alerts marked.
 
 ## What's in this repository
 
@@ -93,22 +131,14 @@ More: [Projects, the coordinator and agents](docs/site/concepts/projects-and-age
 
 ### 1. Download swbctl
 
-Releases are published on the repository's [Releases page](https://github.com/Sh1d0w/switchboard-core/releases). The first is **v1.0.0**, after its release candidate **v1.0.0-rc.1**. Each release has `swbctl-linux-amd64` and `swbctl-linux-arm64` (static binaries), and a `manifest.json` signed with the project's release key (`manifest.json.sig`).
+Releases are published on the repository's [Releases page](https://github.com/Sh1d0w/switchboard-core/releases), signed with the project's release key. Each release has `swbctl-linux-amd64` and `swbctl-linux-arm64` (static binaries), and a `manifest.json` signed with the project's release key (`manifest.json.sig`).
 
-Download them from the release's public URLs, no account needed. "Latest" skips pre-releases, so until v1.0.0 is out, name the release candidate's tag:
+Download them from the release's public URLs, no account needed — the latest release:
 
 ```sh
 for f in swbctl-linux-amd64 manifest.json manifest.json.sig; do
-  curl -fLO "https://github.com/Sh1d0w/switchboard-core/releases/download/v1.0.0-rc.2/$f"
+  curl -fLO "https://github.com/Sh1d0w/switchboard-core/releases/latest/download/$f"
 done
-```
-
-Once v1.0.0 is out, the latest release:
-
-```sh
-curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/swbctl-linux-amd64
-curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/manifest.json
-curl -fLO https://github.com/Sh1d0w/switchboard-core/releases/latest/download/manifest.json.sig
 ```
 
 ### 2. Check its signature
@@ -196,19 +226,19 @@ A key is asked for without echo on a terminal, or read from stdin with `--key-st
 
 ### In the terminal
 
-<img src="docs/images/readme/home-menu.png" width="100%" alt="swbctl on its own: Switchboard at http://127.0.0.1:7777, running 1.0.0-rc.1, 2 of 3 machines online, and a menu: Chats, Set up a server, Add a machine, Update the server, Help">
+<img src="docs/images/readme/home-menu.png" width="100%" alt="swbctl on its own: Switchboard at http://127.0.0.1:7777, its machines online and offline, and a menu: Chats, Set up a server, Add a machine, Update the server, Help">
 
 Run `swbctl` on its own and it opens the setup wizard on a new computer, or this menu once a server answers. Every other command prints plain text, so it pipes and greps:
 
-<img src="docs/images/readme/cli.png" width="100%" alt="A terminal: swbctl machine list shows this machine and atlas online and orion offline, with their chat slots, atlas's gpu label and its build; swbctl chats lists the Harbor Lights project's chats; swbctl automation preview shows the next three weekday 09:00 runs in Europe/Lisbon">
+<img src="docs/images/readme/cli.png" width="100%" alt="A terminal: swbctl machine list shows this machine online and orion, registered but not yet dialling in, with its chat slots and its gpu label; swbctl automation preview shows the next three weekday 09:00 runs in Europe/Lisbon">
 
 For scripts and the apps, `--json` on `setup`, `server update` and `release fetch` prints one event per line ([setup protocol](docs/site/reference/setup-protocol.md)), and `version --json` prints the build, its API levels and the release keys it trusts:
 
 ```console
 $ swbctl version --json
-{"version":"1.0.0-rc.1","api":2,"api_min":1,"protocol":3,"setup_schema":1,"go":"go1.27.4","os":"linux","arch":"amd64","keys":[{"id":"c738f503108f64c7","status":"current"},{"id":"3ecb92167769dfe8","status":"next"}]}
+{"version":"1.9.0","api":2,"api_min":1,"protocol":5,"setup_schema":1,"go":"go1.27.4","os":"linux","arch":"amd64","keys":[{"id":"c738f503108f64c7","status":"current"},{"id":"3ecb92167769dfe8","status":"next"}]}
 $ swbctl setup server atlas --network tailscale --json --yes
-{"type":"hello","schema":1,"swbctl":"1.0.0-rc.1","command":"setup server"}
+{"type":"hello","schema":1,"swbctl":"1.9.0","command":"setup server"}
 {"type":"plan","steps":[{"id":"connect","title":"Connecting over SSH"},{"id":"copy","title":"Copying the setup"},…]}
 {"type":"step","id":"docker","state":"ok","text":"Installed Docker"}
 {"type":"auth","url":"https://login.tailscale.com/a/…"}
@@ -239,7 +269,7 @@ swbctl setup machine orion --name orion     # adds it on the server at SB_ADDR, 
 swbctl machine list                         # every machine, online or not, with its chats and build
 ```
 
-New chats go to the machine with the most room, and a chat then stays on its home machine. Labels send the work that needs a GPU to the GPU box, and a machine you drain finishes its chats first. Images are built once, on the server; machines pull them from its registry by digest, so only the layers they lack travel. Details: [Add machines](docs/site/how-to/add-machines.md) · [Placement](docs/site/concepts/placement.md).
+New chats go to the machine with the most room, and a chat then stays on its home machine. Labels send the work that needs a GPU to the GPU box, and a machine you drain finishes its chats first. A machine that loses its connection reads offline after 45 seconds, but for **five minutes** nothing is taken of its chats: a flaky link doesn't lose running work, and a message to a chat whose home it is waits the rest of the grace instead of failing. Images are built once, on the server; machines pull them from its registry by digest, so only the layers they lack travel. Details: [Add machines](docs/site/how-to/add-machines.md) · [Placement](docs/site/concepts/placement.md).
 
 ## Updates and signing
 
@@ -263,15 +293,11 @@ Every client uses the same API: REST under `/api/v1`, plus one live event stream
 
 ## Clients
 
-<img src="docs/images/hero.webp" width="400" align="right" alt="The Switchboard desktop app with a coordinator chat and three agents reporting back with draft pull requests; in front, the Android app's Dashboard">
-
 - **[The desktop app](https://github.com/Sh1d0w/switchboard)**, Qt 6, for Arch Linux and [Omarchy](https://omarchy.org): chats, the Dashboard, reviews, canvases, memory, skills and settings. On first launch it sets the server up for you, with the `swbctl` release it pins.
 - **The Android app**, [on Google Play](https://play.google.com/store/apps/details?id=com.beyondrealitystudio.switchboard), with the same chats, Dashboard, inbox and settings, and a notification when an agent needs you. On a phone on your tailnet or mesh, enter the server's address.
 - **`swbctl`**, from this repository.
 
 The apps pair with a server by its client API level, not by its version.
-
-<br clear="right">
 
 ## Commands
 
@@ -310,7 +336,7 @@ swbctl setup server box --binary dist/swbctl-linux-arm64   # a development build
 
 ## Releases
 
-Releases are cut only by the Release workflow (**Actions → Release**), never by tagging by hand. It picks the next SemVer version from the conventional-commit subjects (`feat:`, `fix:`, `feat!:`…), builds both CPUs, writes and signs the manifest, and publishes the release with its notes. A build between releases has a development version, such as `1.0.1-dev.5+g1a2b3c4`. How releases are cut and signed, and how the key is rotated: [docs/RELEASING.md](docs/RELEASING.md).
+Releases are cut only by the Release workflow (**Actions → Release**), never by tagging by hand. It picks the next SemVer version from the conventional-commit subjects (`feat:`, `fix:`, `feat!:`…), builds both CPUs, writes and signs the manifest, and publishes the release with its notes. A build between releases has a development version, such as `1.9.1-dev.5+g1a2b3c4`. How releases are cut and signed, and how the key is rotated: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Documentation
 
