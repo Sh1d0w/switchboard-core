@@ -47,11 +47,13 @@ projects.
 Each conversation is about **one project**, or about **the server** (settings, machines,
 models, providers, health and usage).
 
-- A **project** conversation reads that project's chats and transcripts, its settings (the
-  names of its variables, never their values), its memory, automations and feed, and the
-  server-wide views. It refuses other projects: for those, open a conversation there.
-- A **server** conversation sees every project's chats by title and state, and the server's log,
-  but reads no transcript, memory or feed item.
+- A **project** conversation reads that project's chats and transcripts, the image builds their
+  starts needed (a failed build's log, its steps and times, kept after the fact), the project's
+  bootstrap script and its build state, its settings (the names of its variables, never their
+  values), its memory, automations and feed, and the server-wide views. It refuses other
+  projects: for those, open a conversation there.
+- A **server** conversation sees every project's chats by title and state, their build logs, and
+  the server's log, but reads no transcript, memory or feed item.
 
 New conversations offer a few starters: **Run a health check**, **What did agents cost this
 week?**, **Anything waiting on me?**, **Which models are slow?**
@@ -114,10 +116,16 @@ Operator can propose:
 | The server's default advisor | Settings → Models → Advisor |
 | Stopping a chat (and its agents), restarting it, or retrying a start that failed | The chat's own Stop, and a fresh start |
 | Sending a message to an agent (a project's orchestrator, or any chat) | Your own message in that chat |
+| The project's bootstrap script (`project_bootstrap_save`) | The chat's approval card: the image is built from the script first, and it is saved only if that build succeeds |
 
 A project conversation proposes changes to its own project: its settings, automations and
 chats. Models, machines and the server's default advisor are shared by every project, so
 Operator proposes those from a **server** conversation only.
+
+The bootstrap script is the one change that isn't an Operator proposal card: it goes through
+the same approval the agent's `project_bootstrap_save` uses (a chat's card, its outcome told
+to that chat), so what a proposal can hold and how it lands never depends on who proposed it.
+Operator reads the script and the image's build state first with `project_bootstrap`.
 
 **Approve** applies it exactly as the same setting would in the app; **Deny** drops it. There is
 no "approve all" and no "always". At most two of a conversation's proposals wait at a time, and
