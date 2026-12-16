@@ -12,10 +12,15 @@ import { listenTCP } from "./listeners.ts";
 // a crash) the socket is there but refuses for a moment (a stopping Switchboard leaves it in
 // place). A client connecting then waits instead of failing (cdprelay.ts; adb, whose server
 // tries again by itself, doesn't wait). A socket that's gone (the chat's browser was switched
-// off) is waited for only as long as a new one takes to replace it (GONE_WAIT).
+// off) is waited for only as long as a new one takes to replace it (GONE_WAIT, from when it was
+// first found gone: the server that comes back removes the old socket just before it makes its
+// own, which a connection that has waited a while may happen to see). At most MAX_WAITING
+// connections wait at once; one more fails as it would have without the wait.
 export const RESTART_WAIT = 20_000;
 const GONE_WAIT = 1_000;
 const RETRY_EVERY = 250;
+const MAX_WAITING = 64;
+let waiting = 0;
 
 // join connects c to the socket, trying again while it refuses (for wait ms) or is gone (at
 // most GONE_WAIT), and then relays both ways. Either side's end ends the other's: one that
@@ -25,6 +30,12 @@ function join(c: net.Socket, sock: string, wait: number) {
   const start = Date.now();
   const until = start + wait;
   let gone = false;
+  let goneAt = 0; // when the socket was first found gone (0: it is there)
+  let waits = false;
+  const waited = () => {
+    if (waits) waiting--;
+    waits = false;
+  };
   let up: net.Socket | undefined;
   c.on("error", () => {
     gone = true;
@@ -33,6 +44,7 @@ function join(c: net.Socket, sock: string, wait: number) {
   });
   c.on("close", () => {
     gone = true;
+    waited();
     up?.destroy();
   });
   const attempt = () => {
@@ -41,12 +53,25 @@ function join(c: net.Socket, sock: string, wait: number) {
     u.on("error", (e: any) => {
       u.destroy();
       if (up === u) return c.destroy(); // (after it was joined)
-      const end = e?.code === "ECONNREFUSED" ? until : e?.code === "ENOENT" ? Math.min(until, start + GONE_WAIT) : 0;
-      if (Date.now() + RETRY_EVERY < end) setTimeout(attempt, RETRY_EVERY);
-      else c.destroy();
+      const now = Date.now();
+      let end = 0;
+      if (e?.code === "ECONNREFUSED") {
+        goneAt = 0;
+        end = until;
+      } else if (e?.code === "ENOENT") {
+        goneAt ||= now;
+        end = Math.min(until, goneAt + GONE_WAIT);
+      }
+      if (now + RETRY_EVERY >= end || (!waits && waiting >= MAX_WAITING)) return c.destroy();
+      if (!waits) {
+        waits = true;
+        waiting++;
+      }
+      setTimeout(attempt, RETRY_EVERY);
     });
     u.once("connect", () => {
       if (gone) return u.destroy();
+      waited();
       up = u;
       u.on("close", () => c.end(() => c.destroy())); // (what it sent goes out first)
       c.pipe(u);

@@ -377,6 +377,10 @@ await relayCDP(%q, %d, ["127.0.0.1"]);`, sock, port), "SB_RUNNER_PORTS="+filepat
 	early := dial()
 	defer early.Close()
 	time.Sleep(1500 * time.Millisecond)
+	// (the server that comes back removes the old socket before it makes its own: a connection
+	// that has waited longer than a gone socket is waited for may see it gone for a moment)
+	_ = os.Remove(sock)
+	time.Sleep(500 * time.Millisecond)
 	ln = serve()
 	if err := ask(early); err != nil {
 		t.Fatalf("a connection made while it restarted: %v", err)
