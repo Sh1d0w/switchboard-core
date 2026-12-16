@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -187,5 +189,34 @@ func TestOwnRequestBounded(t *testing.T) {
 	_, resp, _ := raw(t, sock, "GET /_switchboard/ports?known=1,2,3 HTTP/1.1\r\nHost: sb\r\n\r\n")
 	if resp.StatusCode != 200 {
 		t.Fatal(resp.Status)
+	}
+}
+
+// A VM adopted after a restart of Switchboard is connected to at once: its published ports are
+// asked of the guest then, not only at the runner's next list (the chat's curl, and its
+// browser, failed for seconds after every restart).
+func TestPortAfterAdopt(t *testing.T) {
+	r := newRig(t, time.Hour)
+	ping(t, r.attach(t, "t1"), "/_ping")
+	r.f.SetPorts(r.m.UnitName("t1"), 8080)
+	exe, _ := os.Executable()
+	m2, err := chatvm.New(chatvm.Config{Dir: filepath.Join(r.dir, "vm"), Program: exe, Units: r.f, Dial: r.f.Dial, MemMB: 4096, CPUs: 2, IdleAfter: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatvm.AdoptForTests(m2, r.ctx)
+	r.m = m2
+	sock := r.attach(t, "t1")
+	c, resp, br := raw(t, sock, "CONNECT /_switchboard/port/8080 HTTP/1.1\r\nHost: docker\r\n\r\n")
+	if resp.StatusCode != 200 {
+		t.Fatalf("connect after the restart: %d", resp.StatusCode)
+	}
+	_, _ = io.WriteString(c, "hello")
+	_ = c.(*net.UnixConn).CloseWrite()
+	if b, _ := io.ReadAll(br); string(b) != "PORT 8080: hello" {
+		t.Fatalf("through the port: %q", b)
+	}
+	if _, resp, _ := raw(t, sock, "CONNECT /_switchboard/port/7000 HTTP/1.1\r\nHost: docker\r\n\r\n"); resp.StatusCode != 404 {
+		t.Fatalf("a port not published: %d", resp.StatusCode)
 	}
 }
