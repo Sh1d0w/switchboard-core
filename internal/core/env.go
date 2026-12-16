@@ -398,7 +398,9 @@ func (e *Engine) buildImage(ctx context.Context, machine string, p *store.Projec
 		log.Printf("recording the image build of %s: %v", threadID, err)
 		return e.buildForImage(ctx, machine, p, script, force, nil)
 	}
-	b, err := e.buildForImage(ctx, machine, p, script, force, a)
+	al := &attemptLog{e: e, id: a.ID, who: threadID}
+	b, err := e.buildForImage(ctx, machine, p, script, force, al)
+	al.flush() // (the attempt's log is whole before it is settled)
 	e.settleBuildAttempt(a, err)
 	return b, err
 }
@@ -413,14 +415,15 @@ func (e *Engine) settleBuildAttempt(a *store.BuildAttempt, err error) {
 	case e.bgCtx.Err() != nil:
 		status, msg = "interrupted", "the server stopped while the build was running"
 	case err != nil:
-		status, msg = "failed", e.maskText(a.ProjectID, clip(err.Error(), maxAttemptErr))
+		// (masked before clipped: a secret straddling the cut must not persist as its prefix)
+		status, msg = "failed", clip(e.maskText(a.ProjectID, err.Error()), maxAttemptErr)
 	}
 	if serr := e.st.SettleBuildAttempt(a.ID, status, msg); serr != nil {
 		log.Printf("ending the build attempt of %s: %v", a.ThreadID, serr)
 	}
 }
 
-func (e *Engine) buildForImage(ctx context.Context, machine string, p *store.Project, script string, force bool, attempt *store.BuildAttempt) (imageBuild, error) {
+func (e *Engine) buildForImage(ctx context.Context, machine string, p *store.Project, script string, force bool, al *attemptLog) (imageBuild, error) {
 	req := e.imageRequest(p, script)
 	req.Force = force
 	var logBuf bytes.Buffer
@@ -447,10 +450,8 @@ func (e *Engine) buildForImage(ctx context.Context, machine string, p *store.Pro
 		}
 		logBuf.WriteString(line + "\n")
 		e.Emit(p.ID, "", "build_log", map[string]string{"text": line}, true)
-		if attempt != nil { // (the chat's own build: its attempt keeps the log as it goes)
-			if err := e.st.AppendBuildOutput(attempt.ID, line+"\n"); err != nil {
-				log.Printf("the build log of %s: %v", attempt.ThreadID, err)
-			}
+		if al != nil { // (the chat's own build: its attempt keeps the log, batched)
+			al.add(line)
 		}
 	}
 	var res ImageResult

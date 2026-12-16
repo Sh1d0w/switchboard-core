@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -42,6 +43,32 @@ func TestParseBuildSteps(t *testing.T) {
 	// a log without step lines: no steps
 	if steps := parseBuildSteps("E: something went wrong\n", true); len(steps) != 0 {
 		t.Errorf("a log without steps: %+v", steps)
+	}
+}
+
+// BuildKit interleaves steps' lines: a step's DONE or ERROR can come long after later steps
+// started (and a build with more than 8 steps reallocates the slice mid-log). The updates must
+// land on the right step, not a stale copy.
+func TestParseBuildStepsInterleaved(t *testing.T) {
+	var lines []string
+	lines = append(lines, "#1 0.5 installing", "#1 0.7 configuring")
+	for i := 2; i <= 10; i++ {
+		lines = append(lines, fmt.Sprintf("#%d %d.5 working", i, i))
+	}
+	lines = append(lines, "#1 3.5 ERROR: process \"/bin/sh\" did not complete successfully: exit code: 1", "#1 DONE 4.0s")
+	steps := parseBuildSteps(strings.Join(lines, "\n"), false)
+	if len(steps) != 10 {
+		t.Fatalf("steps: %d", len(steps))
+	}
+	first := steps[0]
+	if first.Step != 1 || first.Lines != 4 { // its two late lines counted on the step itself
+		t.Errorf("step 1: %+v", first)
+	}
+	if !strings.Contains(first.ErrText, "exit code: 1") {
+		t.Errorf("step 1 lost its ERROR line: %+v", first)
+	}
+	if last := steps[9]; last.Step != 10 || last.Lines != 1 {
+		t.Errorf("step 10: %+v", last)
 	}
 }
 
@@ -100,6 +127,33 @@ func TestRecordStartBuildLines(t *testing.T) {
 	e.recordStartBuildLines(m, p.ID, th.ID, []string{"#3 2.0 late"})
 	if at3, _ := e.st.LastBuildAttempt(th.ID); at3.ID != at.ID || strings.Contains(at3.Output, "late") {
 		t.Errorf("a batch after the start ended made an attempt: %+v", at3)
+	}
+}
+
+// A start that failed after its build: the machine reports the workspace only once its image
+// came out (internal/machine/chats.go), so the attempt ends "built" — the failure is the chat's
+// start's, not the build's.
+func TestEndStartAttemptAfterBuildSucceeded(t *testing.T) {
+	e := newTestEngine(t)
+	p := &store.Project{Name: "bs"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", Status: "starting"}
+	if err := e.st.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	e.setStartPhase(th.ID, PhaseBuilding, nil)
+	m := &store.Machine{ID: "mac_1", Name: "GMKtec M3"}
+	e.recordStartBuildLines(m, p.ID, th.ID, []string{"#1 0.5 building", "#1 DONE 1.0s"})
+	if _, err := e.st.LastBuildAttempt(th.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.setStartPhase(th.ID, PhaseWorkspace, nil) // the machine's own report: its image is built
+	e.endStartAttempt(th.ID, errors.New("workspace sync failed"))
+	at, _ := e.st.LastBuildAttempt(th.ID)
+	if at.Status != "built" || at.Error != "" {
+		t.Errorf("a failed start after a built image: %+v", at)
 	}
 }
 

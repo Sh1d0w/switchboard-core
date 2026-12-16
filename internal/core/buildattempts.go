@@ -4,6 +4,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -21,6 +22,45 @@ import (
 
 // maxAttemptErr: how much of a build's error an attempt keeps.
 const maxAttemptErr = 4000
+
+// attemptLog batches a build's log lines into its attempt row: a chatty local build writes
+// thousands of lines, and each store append holds the store-wide mutex (the machine's own path
+// batches the same way, internal/machine's buildLog). Flushed before the attempt is settled;
+// an append to a settled attempt is dropped by the store (its log is final).
+type attemptLog struct {
+	e   *Engine
+	id  string
+	who string // the chat's id, for log messages
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (l *attemptLog) add(line string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf.WriteString(line)
+	l.buf.WriteByte('\n')
+	if l.buf.Len() >= 64*1024 {
+		l.flushLocked()
+	}
+}
+
+// flush writes what is buffered to the attempt (safe to call more than once, and after a settle).
+func (l *attemptLog) flush() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.flushLocked()
+}
+
+func (l *attemptLog) flushLocked() {
+	if l.buf.Len() == 0 {
+		return
+	}
+	if err := l.e.st.AppendBuildOutput(l.id, l.buf.String()); err != nil {
+		log.Printf("the build log of %s: %v", l.who, err)
+	}
+	l.buf.Reset()
+}
 
 // recordStartBuildLines keeps the log of the image build a chat's start is doing on a machine
 // (its buildLog streams the build's lines here as they come). A line of no start under way on
@@ -50,13 +90,25 @@ func (e *Engine) recordStartBuildLines(m *store.Machine, pid, threadID string, l
 		}
 		return
 	}
-	a := &store.BuildAttempt{ProjectID: pid, ThreadID: threadID, Machine: m.ID, MachineName: m.Name,
+	// A first batch: the id is reserved in the map before the row is made, so two batches racing
+	// here make one attempt, not two (the loser's lines join the winner's; an orphaned row would
+	// keep showing as the chat's newest).
+	id := store.NewID("ba_")
+	if v, loaded := e.startAttempts.LoadOrStore(threadID, id); loaded {
+		if a, err := e.st.BuildAttempt(v.(string)); err == nil && a.Status == "running" {
+			if err := e.st.AppendBuildOutput(a.ID, text); err != nil {
+				log.Printf("the build log of %s's start: %v", threadID, err)
+			}
+		}
+		return
+	}
+	a := &store.BuildAttempt{ID: id, ProjectID: pid, ThreadID: threadID, Machine: m.ID, MachineName: m.Name,
 		Status: "running", Started: time.Now().UnixMilli()}
-	if err := e.st.PutBuildAttempt(a); err != nil {
+	if err := e.st.InsertBuildAttempt(a); err != nil {
+		e.startAttempts.Delete(threadID) // (no row was made: the next batch tries again)
 		log.Printf("the build attempt of %s's start: %v", threadID, err)
 		return
 	}
-	e.startAttempts.Store(threadID, a.ID)
 	if err := e.st.AppendBuildOutput(a.ID, text); err != nil {
 		log.Printf("the build log of %s's start: %v", threadID, err)
 	}
@@ -81,7 +133,11 @@ func (e *Engine) endStartAttempt(threadID string, err error) {
 	case e.bgCtx.Err() != nil:
 		status, msg = "interrupted", "the server stopped while the build was running"
 	case err != nil:
-		status, msg = "failed", e.maskText(a.ProjectID, clip(err.Error(), maxAttemptErr))
+		if s := e.StartPhaseOf(threadID); s != nil && (s.Phase == PhaseWorkspace || s.Phase == PhaseAgent) {
+			status = "built" // (the machine's own steps: it reports the workspace only once its image is built — the start failed after the build, not in it)
+		} else {
+			status, msg = "failed", clip(e.maskText(a.ProjectID, err.Error()), maxAttemptErr) // (masked before clipped)
+		}
 	}
 	if serr := e.st.SettleBuildAttempt(a.ID, status, msg); serr != nil {
 		log.Printf("ending the build attempt of %s's start: %v", threadID, serr)
@@ -127,10 +183,11 @@ type buildStep struct {
 // step lines (a build that never got going, output of another shape) gives none.
 func parseBuildSteps(output string, failed bool) []buildStep {
 	var steps []buildStep
-	byNum := map[int]*buildStep{}
+	byNum := map[int]int{} // step number → its index in steps (indices, not pointers: append may move the slice)
 	last := map[int]float64{} // each step's last elapsed
 	prevEnd := 0.0            // the step before the current one ended (its last elapsed)
 	cur := -1                 // the step the current line belongs to
+	curIdx := -1
 	for _, line := range strings.Split(output, "\n") {
 		num, secs, text := 0, 0.0, ""
 		if m := buildStepLine.FindStringSubmatch(line); m != nil {
@@ -145,15 +202,19 @@ func parseBuildSteps(output string, failed bool) []buildStep {
 			continue
 		}
 		if num != cur { // (a new step: the one before ended at its last elapsed; the seconds between are this step's preparing)
-			prevEnd = max(prevEnd, last[cur])
+			if curIdx >= 0 {
+				prevEnd = max(prevEnd, last[cur])
+			}
 			cur = num
+			if i, ok := byNum[num]; ok { // (a step's lines interleave with later steps': BuildKit runs them in parallel)
+				curIdx = i
+			} else {
+				curIdx = len(steps)
+				steps = append(steps, buildStep{Step: num})
+				byNum[num] = curIdx
+			}
 		}
-		s := byNum[num]
-		if s == nil {
-			steps = append(steps, buildStep{Step: num})
-			s = &steps[len(steps)-1]
-			byNum[num] = s
-		}
+		s := &steps[curIdx]
 		if d := secs - prevEnd; d > s.Took { // (its last line's elapsed, DONE's completion included: the step ended then)
 			s.Took = d
 		}

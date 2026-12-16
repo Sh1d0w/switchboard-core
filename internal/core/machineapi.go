@@ -508,9 +508,9 @@ func (e *Engine) MachineAPI() http.Handler {
 		var startLines []string
 		for _, l := range req.Lines {
 			if rb != nil {
-				rb.line(clip(l, 4000)) // (masked there, with the rest of the build)
+				rb.line(clip(e.maskText(pid, l), 4000)) // (masked before clipped; logf masks again — a no-op)
 			} else {
-				l = e.maskText(pid, clip(l, 4000))
+				l = clip(e.maskText(pid, l), 4000) // (masked before clipped: a secret straddling the cut must not show as its prefix)
 				e.Emit(pid, "", "build_log", map[string]string{"text": l}, true)
 				startLines = append(startLines, l)
 			}
