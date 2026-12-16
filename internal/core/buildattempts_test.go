@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,6 +173,64 @@ func TestSettleBuildAttemptsStartup(t *testing.T) {
 	}
 	if got.Status != "interrupted" || !strings.Contains(got.Error, "server stopped") {
 		t.Errorf("attempt after a stop: %+v", got)
+	}
+}
+
+// A chat's start's build on a machine: the machine's log batches carry the chat's id, and the
+// attempt records them as the start builds; the start's end settles it with the error.
+func TestMachineStartBuildLogEndpoint(t *testing.T) {
+	e := newTestEngine(t)
+	p := &store.Project{Name: "bs"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", Status: "idle"}
+	if err := e.st.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	m, tok, err := e.st.CreateMachine("box", nil, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SetThreadMachine(th.ID, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.runtimeOn(th.ID, m.ID); err != nil { // the chat runs there: the machine may log for it
+		t.Fatal(err)
+	}
+	t2, _ := e.st.Thread(th.ID)
+	e.setStatus(t2, "starting")
+	e.setStartPhase(th.ID, PhaseImage, nil)
+
+	api := e.MachineAPI()
+	post := func(body string) int {
+		req := httptest.NewRequest("POST", "/machine/v1/p/"+p.ID+"/log", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if c := post(`{"thread_id":"` + th.ID + `","lines":["#5 0.1 installing","#5 DONE 1.0s"]}`); c != 204 {
+		t.Fatalf("log: %d", c)
+	}
+	at, err := e.st.LastBuildAttempt(th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at.Status != "running" || at.Machine != m.ID || at.MachineName != "box" || !strings.Contains(at.Output, "installing") {
+		t.Fatalf("the start's attempt: %+v", at)
+	}
+	// the start ends with a failure: the attempt settles with it, and late batches are dropped
+	e.endStartAttempt(th.ID, errors.New("bootstrap build failed (see build log): exit status 1"))
+	at, _ = e.st.LastBuildAttempt(th.ID)
+	if at.Status != "failed" || buildExitStatus(at.Error) != 1 {
+		t.Fatalf("settled: %+v", at)
+	}
+	if c := post(`{"thread_id":"` + th.ID + `","lines":["late"]}`); c != 204 {
+		t.Fatalf("late log: %d", c)
+	}
+	if at2, _ := e.st.LastBuildAttempt(th.ID); strings.Contains(at2.Output, "late") {
+		t.Errorf("a late batch made the settled attempt again: %q", at2.Output)
 	}
 }
 
