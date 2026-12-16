@@ -710,8 +710,40 @@ func (e *Engine) ensureMemory(projectID string) error {
 	if err := mkdirChatReads(filepath.Join(d, "notes")); err != nil { // (chats read it: chatuser.go)
 		return err
 	}
-	_ = os.WriteFile(filepath.Join(d, rulesFile), []byte(rulesTemplate), 0o644)
-	_ = os.WriteFile(filepath.Join(d, indexFile), []byte(memoryTemplate), 0o644)
+	// (a pre-git folder from the old layout: MEMORY.md may still hold the rules section.
+	// migrateMemoryLayout skips folders without .git, and seeding a blank RULES.md first would
+	// make it skip this one for good — so the split happens here, before anything is committed)
+	if mem, err := os.ReadFile(filepath.Join(d, indexFile)); err == nil {
+		if _, err := os.Stat(filepath.Join(d, rulesFile)); err != nil {
+			rules, facts := splitRulesSection(string(mem))
+			if err := os.WriteFile(filepath.Join(d, rulesFile), []byte(rules), 0o644); err != nil {
+				return err
+			}
+			if facts != string(mem) {
+				if err := os.WriteFile(filepath.Join(d, indexFile), []byte(facts), 0o644); err != nil {
+					return err
+				}
+			}
+			e.memIndexed.Delete(projectID) // (indexed again as it's first searched)
+		}
+	}
+	// (a folder that existed before git: its files are kept as they are and go into the
+	// initial commit, so there's something to roll back to)
+	seed := func(name, tpl string) error {
+		p := filepath.Join(d, name)
+		if _, err := os.Stat(p); err == nil {
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return os.WriteFile(p, []byte(tpl), 0o644)
+	}
+	if err := seed(rulesFile, rulesTemplate); err != nil {
+		return err
+	}
+	if err := seed(indexFile, memoryTemplate); err != nil {
+		return err
+	}
 	if _, err := git(d, "init", "-q", "-b", "main"); err != nil {
 		return err
 	}
@@ -771,18 +803,52 @@ func (e *Engine) MemoryEdit(projectID, threadID, rel, old, new, reason string) e
 // AgentMemoryWrite is an agent's memory_write: unless force, it's refused when it adds a
 // near-duplicate of an entry (memdedup.go).
 func (e *Engine) AgentMemoryWrite(projectID, threadID, rel, content, reason string, force bool) error {
-	return e.agentMemoryChange(projectID, threadID, rel, reason, force, func(string) (string, error) { return content, nil })
+	_, err := e.AgentMemoryWriteSummary(projectID, threadID, rel, content, reason, force)
+	return err
+}
+
+// AgentMemoryWriteSummary is an agent's memory_write, reporting what changed (memDiffSummary).
+// The whole file is replaced in one validated call, up to maxMemoryContent: a tidy's rework
+// of a file goes in one call, not in many one-line edits.
+func (e *Engine) AgentMemoryWriteSummary(projectID, threadID, rel, content, reason string, force bool) (string, error) {
+	for _, s := range []string{content, rel} { // (scanned apart: a join could match across the boundary)
+		if f := toolCallFragment.FindString(s); f != "" {
+			return "", memFragmentError(f)
+		}
+	}
+	if len(content) > maxMemoryContent {
+		return "", fmt.Errorf("Not saved: the file would be %d bytes, over the %d-byte limit for a whole-file write "+
+			"(memory is small and line-based). Keep the file under the limit, or move detail into notes/", len(content), maxMemoryContent)
+	}
+	return e.agentMemoryChange(projectID, threadID, rel, reason, force, nil, func(string) (string, error) { return content, nil })
 }
 
 // AgentMemoryEdit is an agent's memory_edit (see MemoryEdit), checked for duplicates
 // unless force.
 func (e *Engine) AgentMemoryEdit(projectID, threadID, rel, old, new, reason string, force bool) error {
-	return e.agentMemoryChange(projectID, threadID, rel, reason, force, func(cur string) (string, error) {
+	_, err := e.AgentMemoryEditSummary(projectID, threadID, rel, old, new, reason, force)
+	return err
+}
+
+// AgentMemoryEditSummary is an agent's memory_edit, reporting what changed
+// (memDiffSummary).
+func (e *Engine) AgentMemoryEditSummary(projectID, threadID, rel, old, new, reason string, force bool) (string, error) {
+	for _, s := range []string{new, rel} { // (scanned apart: a join could match across the boundary)
+		if f := toolCallFragment.FindString(s); f != "" {
+			return "", memFragmentError(f)
+		}
+	}
+	return e.agentMemoryChange(projectID, threadID, rel, reason, force, func(cur, next string) error {
+		return verifyMemoryEdit(rel, cur, old, new, next)
+	}, func(cur string) (string, error) {
 		return applyMemoryEdit(rel, cur, old, new)
 	})
 }
 
-func (e *Engine) agentMemoryChange(projectID, threadID, rel, reason string, force bool, change func(cur string) (string, error)) error {
+// agentMemoryChange applies an agent's change to a memory file under the memory lock and
+// returns a summary of what changed. check (when set) verifies the change took before
+// anything is written; the write itself is verified in commitMemory before it's committed.
+func (e *Engine) agentMemoryChange(projectID, threadID, rel, reason string, force bool, check func(cur, next string) error, change func(cur string) (string, error)) (string, error) {
 	read := func() (string, bool, error) {
 		cur, err := e.MemoryRead(projectID, rel)
 		if errors.Is(err, store.ErrNotFound) {
@@ -799,18 +865,26 @@ func (e *Engine) agentMemoryChange(projectID, threadID, rel, reason string, forc
 	defer l.Unlock()
 	cur, existed, err := read()
 	if err != nil {
-		return err
+		return "", err
 	}
 	next, err := change(cur)
 	if err != nil {
-		return err
+		return "", err
+	}
+	if check != nil {
+		if err := check(cur, next); err != nil {
+			return "", err
+		}
 	}
 	if threadID != "" {
 		if err := e.checkMemoryWrite(tidy, projectID, threadID, rel, cur, next, existed, force); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return e.memoryWriteLocked(projectID, threadID, rel, next, reason)
+	if err := e.memoryWriteLocked(projectID, threadID, rel, next, reason); err != nil {
+		return "", err
+	}
+	return memDiffSummary(rel, cur, next, existed), nil
 }
 
 // applyMemoryEdit is MemoryEdit's change to a file's text: old (exactly once) becomes new,
@@ -862,8 +936,34 @@ func (e *Engine) commitMemory(projectID, threadID, rel, content, reason, author,
 	if err := mkdirChatReads(filepath.Dir(p)); err != nil {
 		return err
 	}
-	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-		return err
+	// (a write that didn't take must never become a commit: the previous state is kept so a
+	// mismatch can be rolled back to, raw — a rollback goes no guard's way)
+	prev, prevErr := os.ReadFile(p)
+	if prevErr != nil && !errors.Is(prevErr, os.ErrNotExist) {
+		return prevErr
+	}
+	hadPrev := prevErr == nil
+	if err := e.writeMemoryFile(p, content); err != nil {
+		// (a failed write can leave the file truncated or half-written: the old state goes back)
+		if rerr := e.restoreMemoryFile(p, prev, hadPrev); rerr != nil {
+			return fmt.Errorf("Not saved: %s could not be written (%v), and restoring its previous state failed too (%v): the file may hold partial content. Nothing was committed; the memory git history is unchanged", rel, err, rerr)
+		}
+		return fmt.Errorf("Not saved: %s could not be written (%v). Nothing was committed; the file is as it was before", rel, err)
+	}
+	if e.memWriteProbe != nil {
+		e.memWriteProbe(p)
+	}
+	if got, err := os.ReadFile(p); err != nil || string(got) != content {
+		var why string
+		if err != nil {
+			why = fmt.Sprintf("could not be read back after it was written (%v)", err)
+		} else {
+			why = fmt.Sprintf("holds different content after it was written (%d of %d bytes)", len(got), len(content))
+		}
+		if rerr := e.restoreMemoryFile(p, prev, hadPrev); rerr != nil {
+			return fmt.Errorf("Not saved: %s %s, and rolling it back failed too (%v): the file may hold the bad content. Nothing was committed; the memory git history is unchanged", rel, why, rerr)
+		}
+		return fmt.Errorf("Not saved: %s %s. Rolled back to its previous state; nothing was committed. Read the file, then try again", rel, why)
 	}
 	e.indexMemoryFile(projectID, memRel(rel)) // searchable even if the git commit below fails
 	e.memoryChanged(projectID)
@@ -878,6 +978,49 @@ func (e *Engine) commitMemory(projectID, threadID, rel, content, reason, author,
 		return err
 	}
 	e.Emit(projectID, threadID, "memory_write", map[string]string{"path": rel, "reason": reason, "by": by}, false)
+	return nil
+}
+
+// writeMemoryFile writes a memory file (the pre-write probe is tests': a failed os.WriteFile
+// can leave the file truncated or half-written).
+func (e *Engine) writeMemoryFile(p, content string) error {
+	if e.memPreWriteProbe != nil {
+		if err := e.memPreWriteProbe(p); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(p, []byte(content), 0o644)
+}
+
+// restoreMemoryFile puts a memory file back to its pre-write state after a write that didn't
+// take: raw, past every guard — a rollback must not be refused by what it's repairing — and
+// verified like any write: a restore that didn't take is an error, never a "Rolled back".
+func (e *Engine) restoreMemoryFile(p string, prev []byte, hadPrev bool) error {
+	if hadPrev {
+		if err := os.WriteFile(p, prev, 0o644); err != nil {
+			return err
+		}
+	} else if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if e.memRestoreProbe != nil {
+		e.memRestoreProbe(p)
+	}
+	if hadPrev {
+		got, err := os.ReadFile(p)
+		if err != nil {
+			return fmt.Errorf("the restored file could not be read back (%v)", err)
+		}
+		if !bytes.Equal(got, prev) {
+			return errors.New("the file still doesn't hold its previous content after the restore")
+		}
+		return nil
+	}
+	if _, err := os.Stat(p); err == nil {
+		return errors.New("the file is still there after the remove")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return nil
 }
 

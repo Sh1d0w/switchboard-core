@@ -14,7 +14,7 @@
 // Everything this runner didn't open (the agent's own servers) is the browser's to reach.
 //
 // A tool in another process (the MCP server's motion) registers its ports with the runner over
-// a local socket (PORTS_SOCK), and holds that connection while the port is open: its end, a
+// a local socket (portsSock), and holds that connection while the port is open: its end, a
 // crash included, ends the registration. The image's renderer (render.ts) listens on nothing: its
 // DevTools are a pipe.
 import fs from "node:fs";
@@ -30,8 +30,10 @@ export type ListenerClass = "switchboard" | "browser" | "stack";
 export const SWITCHBOARD_PORTS: readonly number[] = [3128, 4000, 5555, 9222];
 
 // (the host runner's, one per container: a consult agent's runner and the MCP servers register
-// with it)
-export const PORTS_SOCK = process.env.SB_RUNNER_PORTS || path.join(os.tmpdir(), "sb-runner-ports.sock");
+// with it. Resolved on call: the path follows TMPDIR, which ensureScratch may have repointed)
+export function portsSock(): string {
+  return process.env.SB_RUNNER_PORTS || path.join(os.tmpdir(), "sb-runner-ports.sock");
+}
 
 const own = new Map<number, number>(); // port → registrations (this process's and others')
 let serving = false;
@@ -55,7 +57,7 @@ function hold(port: number): () => void {
 
 // servePorts serves the registry (the host runner, before anything listens): a connection says
 // "REFUSE <port>\n", is answered "OK\n", and holds the registration until it ends.
-export function servePorts(sock = PORTS_SOCK): net.Server {
+export function servePorts(sock = portsSock()): net.Server {
   serving = true;
   // (every process started from here finds it whatever its TMPDIR: the agent's, its scripts',
   // the MCP server's, a consult agent's runner)
@@ -100,7 +102,7 @@ export function servePorts(sock = PORTS_SOCK): net.Server {
 // to refuse the port to.
 export function register(port: number): Promise<() => void> {
   if (serving) return Promise.resolve(hold(port));
-  const sock = process.env.SB_RUNNER_PORTS || PORTS_SOCK;
+  const sock = portsSock();
   const strict = !!process.env.SB_RUNNER_PORTS;
   return new Promise((resolve, reject) => {
     const c = net.connect(sock);
