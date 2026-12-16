@@ -547,7 +547,7 @@ Makes one of the main chat's agents' verified work the project's base, `sb/main`
 
 Memory is a folder of Markdown files per project, kept in git and shared by every chat and model in the project: `RULES.md` (the user's rules, in every agent's instructions), `MEMORY.md` and `notes/` (facts), `work/` (the work log, written by Switchboard from reports: agents can't write it) and `archive/` (retired facts). Passages of facts, notes and the work log that a message is about come with it, under "From project memory". Paths must end in `.md`, can't escape the memory folder, and can't start with `.git`. Every write is a git commit and emits a `memory_write` event.
 
-<!-- source: internal/core/env.go:482-580, internal/core/prompts/common.md:18-39 -->
+<!-- source: internal/core/env.go:703-780, internal/core/env.go:928-982, internal/core/prompts/common.md:18-39 -->
 
 ### `switchboard_memory_read`
 
@@ -594,9 +594,11 @@ Changes memory in place, safely alongside other agents. It replaces `old` (exact
 
 **Returns** `Saved to project memory: <path>` followed by a summary of the change (bytes and
 lines before→after, lines added and removed, and a short unified diff, capped). The change is
-verified after it's written: after a removal the old text must be gone, after a replacement
-the new text must be there and the old gone; if the file doesn't hold it, it's rolled back to
-its previous state, nothing is committed, and the error says so. A `new` payload holding a
+verified before it's committed, two ways: the result is re-derived from `old`/`new`
+independently and compared for equality — a computed result that differs in any way (truncated,
+garbage appended) is refused before anything is written — and after the write the file is read
+back; a write that didn't take is rolled back to its previous state (the restore is verified
+too, and a restore that fails is reported as such), nothing is committed, and the error says so. A `new` payload holding a
 tool-call markup fragment is refused with advice to reformat (`old` isn't scanned, so a line
 corrupted by such a fragment can still be removed). It fails if `old` isn't found, or occurs
 more than once. A line it adds to `RULES.md` or `MEMORY.md` that is very like an existing entry
@@ -606,7 +608,7 @@ to ask the user. A change to `RULES.md` that adds, rewords or removes a rule is 
 with `force`, unless the user's own message started the turn. Removing a whole line (`new` empty) takes its
 line break with it. See [Memory hygiene](../concepts/memory-hygiene.md).
 
-<!-- source: internal/core/memdedup.go:23-60, internal/core/memdedup.go:356-385, internal/core/env.go:547-576, internal/core/env.go:578-598 -->
+<!-- source: internal/core/memverify.go:19-67, internal/core/env.go:796-982, internal/core/memdedup.go:279-338 -->
 
 ### The memory tidy's tools
 

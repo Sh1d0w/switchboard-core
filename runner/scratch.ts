@@ -25,8 +25,16 @@ export function ensureScratch(workDir = "/work", env: NodeJS.ProcessEnv = proces
       return false;
     }
   };
+  // (OpenCode writes under <tmp>/opencode — and the image ships one root-owned even when the
+  // tmp itself is writable — so that folder, not the tmp, is what must be writable)
+  const usable = (d: string) => {
+    try {
+      fs.mkdirSync(path.join(d, "opencode"), { recursive: true });
+    } catch {}
+    return writable(path.join(d, "opencode"));
+  };
   const cur = env.TMPDIR && env.TMPDIR.trim() !== "" ? env.TMPDIR : ""; // (an empty TMPDIR is as good as unset)
-  if (writable(cur || "/tmp")) {
+  if (usable(cur || "/tmp")) {
     if (cur === "") env.TMPDIR = "/tmp"; // (children never inherit an empty TMPDIR)
     return;
   }
@@ -34,9 +42,9 @@ export function ensureScratch(workDir = "/work", env: NodeJS.ProcessEnv = proces
   try {
     fs.mkdirSync(alt, { recursive: true });
   } catch {}
-  if (writable(alt)) {
+  if (usable(alt)) {
     env.TMPDIR = alt;
     return;
   }
-  process.stderr.write(`runner: neither TMPDIR (${cur || "/tmp"}) nor ${alt} is writable: no scratch fallback\n`);
+  process.stderr.write(`runner: neither TMPDIR (${cur || "/tmp"}) nor ${alt} offers a writable opencode folder: no scratch fallback\n`);
 }

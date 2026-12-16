@@ -56,8 +56,9 @@ func rederiveMemoryEdit(cur, old, new string) (string, error) {
 
 // toolCallFragment: harness tool-call markup leaked into an argument (the 2026-12-16 incident
 // wrote `</parameter >` and `<parameter=old>` into MEMORY.md): refused, not sanitised — the
-// caller re-sends the call in a form it means.
-var toolCallFragment = regexp.MustCompile(`(?i)<\s*/?\s*(antml[:_-][a-z_-]+|parameter|invoke|function_calls?)\b`)
+// caller re-sends the call in a form it means. Legitimate markup like `<parameters>` is not
+// refused (the \b keeps the stem from swallowing an s).
+var toolCallFragment = regexp.MustCompile(`(?i)<\s*/?\s*(antml[:_-][a-z_-]+|parameter([_-][a-z_-]+)?|invoke([_-][a-z_-]+)?|function_calls?([_-][a-z_-]+)?|tool_calls?([_-][a-z_-]+)?|argument)\b`)
 
 // memFragmentError tells the model how to reformat a call whose arguments hold a fragment.
 func memFragmentError(f string) error {
@@ -97,13 +98,21 @@ func countLines(s string) int {
 }
 
 // lineCounts is how many lines after holds that before doesn't (added) and the other way
-// round (removed), counting a line as many times as it appears.
+// round (removed), counting a line as many times as it appears; a trailing newline is not a
+// line (as in countLines and lineDiff).
 func lineCounts(before, after string) (added, removed int) {
+	split := func(s string) []string {
+		s = strings.TrimRight(s, "\n")
+		if s == "" {
+			return nil
+		}
+		return strings.Split(s, "\n")
+	}
 	have := map[string]int{}
-	for _, l := range strings.Split(before, "\n") {
+	for _, l := range split(before) {
 		have[l]++
 	}
-	for _, l := range strings.Split(after, "\n") {
+	for _, l := range split(after) {
 		if have[l] > 0 {
 			have[l]--
 		} else {

@@ -17,7 +17,7 @@ rules are protected by the server, not only by the agent's instructions.
 
 ## A near-duplicate check on every write
 
-<!-- source: internal/core/memdedup.go:23-36, internal/core/memdedup.go:131-186, internal/core/memdedup.go:247-289, internal/core/memdedup.go:309-330, internal/core/memdedup.go:356-385, internal/core/env.go:547-576 -->
+<!-- source: internal/core/memdedup.go:23-27, internal/core/memdedup.go:148-200, internal/core/memdedup.go:218-338, internal/core/memdedup.go:357-384, internal/core/memdedup.go:409-495 -->
 
 When an agent adds a line to `RULES.md` or `MEMORY.md` (with `memory_edit` or
 `memory_write`), Switchboard compares it with the entries already there, and a fact also

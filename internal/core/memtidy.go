@@ -198,6 +198,9 @@ func (e *Engine) askAboutRule(t *store.Thread, raw json.RawMessage) (string, err
 	}
 	ask := Ask{Kind: "choice", Rule: rule, Options: []AskOption{{Label: "Keep", Description: "Leave the rule as it is"}}}
 	if update != "" {
+		if f := toolCallFragment.FindString(update); f != "" { // (update_to lands in RULES.md once the user says Update)
+			return "", memFragmentError(f)
+		}
 		if strings.ContainsAny(update, "\n\r") || len(update) > 400 {
 			return "", fmt.Errorf("update_to is one line (at most 400 characters)")
 		}
@@ -242,6 +245,9 @@ func (e *Engine) ruleAnswered(it *store.InboxItem) (bool, error) {
 	case "Update":
 		if ask.UpdateTo == "" {
 			return true, fmt.Errorf("that question had no new wording to update to")
+		}
+		if f := toolCallFragment.FindString(ask.UpdateTo); f != "" { // (askAboutRule refuses these; a crafted inbox item can't slip one into RULES.md)
+			return true, memFragmentError(f)
 		}
 		err = replaceRule(ask.UpdateTo, "rule updated: your answer to the memory tidy")
 	case "Remove":

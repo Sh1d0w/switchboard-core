@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,21 +93,22 @@ func TestRestoreMemoryFileAndLoudRollbackFailure(t *testing.T) {
 	if err := os.WriteFile(pth, []byte("new\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := restoreMemoryFile(pth, []byte("old\n"), true); err != nil {
+	if err := e.restoreMemoryFile(pth, []byte("old\n"), true); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(pth); string(got) != "old\n" {
 		t.Errorf("restore: %q", got)
 	}
-	if err := restoreMemoryFile(pth, nil, false); err != nil {
+	if err := e.restoreMemoryFile(pth, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(pth); !os.IsNotExist(err) {
 		t.Error("the created file is left behind")
 	}
-	if err := restoreMemoryFile(pth, nil, false); err != nil {
+	if err := e.restoreMemoryFile(pth, nil, false); err != nil {
 		t.Errorf("restoring an absent file: %v", err)
 	}
+	head, _ := git(e.memoryDir(p.ID), "rev-parse", "HEAD")
 	// the write took, but the file is now a folder: it can neither be read back nor restored
 	e.memWriteProbe = func(path string) {
 		_ = os.Remove(path)
@@ -116,6 +118,57 @@ func TestRestoreMemoryFileAndLoudRollbackFailure(t *testing.T) {
 	e.memWriteProbe = nil
 	if err == nil || !strings.Contains(err.Error(), "rolling it back failed too") || !strings.Contains(err.Error(), "Nothing was committed") {
 		t.Fatalf("a failed rollback was reported as fine: %v", err)
+	}
+	if now, _ := git(e.memoryDir(p.ID), "rev-parse", "HEAD"); now != head {
+		t.Error("a commit was made for a write that didn't take")
+	}
+	// the restore itself didn't take: the restored content is garbage, and the error says so
+	if err := e.MemoryWrite(p.ID, "", "notes/restore.md", "# Keep\n", "seed"); err != nil {
+		t.Fatal(err)
+	}
+	e.memWriteProbe = func(path string) { _ = os.WriteFile(path, []byte("garbage\n"), 0o644) }
+	e.memRestoreProbe = func(path string) { _ = os.WriteFile(path, []byte("still garbage\n"), 0o644) }
+	_, err = e.AgentMemoryWriteSummary(p.ID, "th_a", "notes/restore.md", "# reworked\n", "x", true)
+	e.memWriteProbe = nil
+	e.memRestoreProbe = nil
+	if err == nil || !strings.Contains(err.Error(), "rolling it back failed too") || !strings.Contains(err.Error(), "previous content") {
+		t.Fatalf("a restore that didn't take was reported as fine: %v", err)
+	}
+	// a file the rollback should have removed is back: likewise loud
+	e.memWriteProbe = func(path string) { _ = os.WriteFile(path, []byte("garbage\n"), 0o644) }
+	e.memRestoreProbe = func(path string) { _ = os.WriteFile(path, []byte("back\n"), 0o644) }
+	_, err = e.AgentMemoryWriteSummary(p.ID, "th_a", "notes/gone.md", "# Gone\n", "x", true)
+	e.memWriteProbe = nil
+	e.memRestoreProbe = nil
+	if err == nil || !strings.Contains(err.Error(), "rolling it back failed too") || !strings.Contains(err.Error(), "still there") {
+		t.Fatalf("a resurrected file was reported as fine: %v", err)
+	}
+}
+
+// A failed os.WriteFile — which can leave the file truncated — restores the previous state
+// (verified) and commits nothing.
+func TestWriteFailureRestores(t *testing.T) {
+	e := newTestEngine(t)
+	p := newMemProject(t, e)
+	before, _ := e.MemoryRead(p.ID, indexFile)
+	head, _ := git(e.memoryDir(p.ID), "rev-parse", "HEAD")
+	e.memPreWriteProbe = func(path string) error { // (the write fails half-way, leaving partial content)
+		_ = os.WriteFile(path, []byte("partial\n"), 0o644)
+		return errors.New("disk full")
+	}
+	_, err := e.AgentMemoryWriteSummary(p.ID, "th_a", indexFile, "# reworked\n", "x", true)
+	e.memPreWriteProbe = nil
+	if err == nil || !strings.Contains(err.Error(), "could not be written") || !strings.Contains(err.Error(), "as it was before") {
+		t.Fatalf("a failed write was reported as fine: %v", err)
+	}
+	if got, _ := e.MemoryRead(p.ID, indexFile); got != before {
+		t.Errorf("the truncated file wasn't restored:\n%s", got)
+	}
+	if now, _ := git(e.memoryDir(p.ID), "rev-parse", "HEAD"); now != head {
+		t.Error("a commit was made for a write that failed")
+	}
+	if st, _ := git(e.memoryDir(p.ID), "status", "--porcelain"); st != "" {
+		t.Errorf("the store is left dirty: %s", st)
 	}
 }
 
@@ -163,7 +216,7 @@ func TestMemoryTagFragmentsRefused(t *testing.T) {
 	e := newTestEngine(t)
 	p := newMemProject(t, e)
 	before, _ := e.MemoryRead(p.ID, indexFile)
-	for _, bad := range []string{"</parameter >", "<parameter=old>", "<antml:invoke>", "</function_calls>", "<function_call>", "<antml_parameter>"} {
+	for _, bad := range []string{"</parameter >", "<parameter=old>", "<antml:invoke>", "</function_calls>", "<function_call>", "<antml_parameter>", "<tool_call>", "<argument>", "<parameter_name>", "<function_call_output>", "<invoke_tool>"} {
 		if _, err := e.AgentMemoryEditSummary(p.ID, "th_a", indexFile, "", "- note "+bad, "x", true); err == nil ||
 			!strings.Contains(err.Error(), "tool-call markup fragment") || !strings.Contains(err.Error(), "Reformat") {
 			t.Errorf("edit with %q: %v", bad, err)
@@ -181,6 +234,11 @@ func TestMemoryTagFragmentsRefused(t *testing.T) {
 	// markup that isn't a tool call is fine: a fact may record an API's own payload
 	if _, err := e.AgentMemoryWriteSummary(p.ID, "th_a", "notes/api.md", "# x\n\n- the body takes <parameters> as-is\n", "x", true); err != nil {
 		t.Errorf("a fact recording <parameters> was refused: %v", err)
+	}
+	// payload and path are scanned apart: "<" in the payload plus a path starting "parameter"
+	// is not a fragment that spans the two
+	if _, err := e.AgentMemoryWriteSummary(p.ID, "th_a", "parameter.md", "# x\n\n- a lone < is fine\n", "x", true); err != nil {
+		t.Errorf("a lone < with a parameter-ish path was refused: %v", err)
 	}
 	// the fragment in old: refused at the edit (it isn't in the file), not written
 	if _, err := e.AgentMemoryEditSummary(p.ID, "th_a", indexFile, "</parameter >", "x", "y", true); err == nil {
@@ -298,6 +356,40 @@ func TestMemoryStoreIsGitEvenWhenFolderExisted(t *testing.T) {
 	}
 }
 
+// A pre-git folder from the old layout (MEMORY.md with a rules section, no RULES.md): the
+// rules are split out before the files are committed, not left in MEMORY.md behind a blank
+// RULES.md template (migrateMemoryLayout skips folders without .git, and would skip this one
+// for good once a blank RULES.md existed).
+func TestPreGitOldLayoutRulesSplit(t *testing.T) {
+	e := newTestEngine(t)
+	p := &store.Project{Name: "m"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	d := e.memoryDir(p.ID)
+	if err := os.MkdirAll(filepath.Join(d, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := "# Project memory\n\n## Rules\n\n- Never force-push a shared branch (2026-11-01)\n\n## Facts\n\n- a fact\n"
+	if err := os.WriteFile(filepath.Join(d, "MEMORY.md"), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.AgentMemoryWriteSummary(p.ID, "th_a", "notes/new.md", "# New\n", "first write in an old-layout folder", true); err != nil {
+		t.Fatal(err)
+	}
+	rules, _ := os.ReadFile(filepath.Join(d, "RULES.md"))
+	if !strings.Contains(string(rules), "Never force-push a shared branch") {
+		t.Errorf("the rule isn't in RULES.md:\n%s", rules)
+	}
+	mem, _ := os.ReadFile(filepath.Join(d, "MEMORY.md"))
+	if strings.Contains(string(mem), "Never force-push") || !strings.Contains(string(mem), "- a fact") {
+		t.Errorf("MEMORY.md:\n%s", mem)
+	}
+	if hist, _ := git(d, "show", "HEAD:RULES.md"); !strings.Contains(hist, "Never force-push") {
+		t.Errorf("the rule isn't in the history:\n%s", hist)
+	}
+}
+
 func TestMemDiffSummaryCaps(t *testing.T) {
 	var b strings.Builder
 	for i := range 100 {
@@ -315,5 +407,15 @@ func TestMemDiffSummaryCaps(t *testing.T) {
 	added, removed := lineCounts("a\nb\nc\n", "a\nc\nd\n")
 	if added != 1 || removed != 1 {
 		t.Errorf("lineCounts: +%d −%d", added, removed)
+	}
+	// a trailing newline is not an extra line (as in countLines and lineDiff)
+	if a, r := lineCounts("a", "a\n"); a != 0 || r != 0 {
+		t.Errorf("trailing newline: +%d −%d", a, r)
+	}
+	if a, r := lineCounts("", "a\n"); a != 1 || r != 0 {
+		t.Errorf("empty → one line: +%d −%d", a, r)
+	}
+	if a, r := lineCounts("a\n", ""); a != 0 || r != 1 {
+		t.Errorf("one line → empty: +%d −%d", a, r)
 	}
 }

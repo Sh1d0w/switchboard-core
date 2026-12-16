@@ -143,7 +143,9 @@ function shQuote(s: string): string {
 // left behind (a syntax error, a Stop), no command line holds the command or a random name, and
 // bash's own error lines are the same from call to call ("/dev/fd/9: line 1: …", which the loop
 // guard compares). Without a file (none can be written): as before.
-export function wrapCommand(command: string, shell: string, timeoutSecs: number, dir = "/tmp", made?: (file: string) => void): string {
+// (dir resolved at call time: TMPDIR follows the scratch fallback by then — an unwritable
+// /tmp would lose the /dev/fd/9 protection to the bash -c fallback)
+export function wrapCommand(command: string, shell: string, timeoutSecs: number, dir = process.env.TMPDIR || "/tmp", made?: (file: string) => void): string {
   const run = `exec timeout --kill-after=10 ${timeoutSecs} ${shQuote(shell)}`;
   const file = path.join(dir, `.sb-shell-${crypto.randomBytes(6).toString("hex")}`);
   try {
@@ -204,7 +206,7 @@ export default {
       if (queue!.length === 0) waiting.delete(event.command);
       run.started = Date.now();
       // exec: timeout takes the shell's place, so a Stop that ends the shell's process group ends it
-      event.command = wrapCommand(event.command, event.shell || "bash", Math.ceil(run.timeout / 1000), "/tmp", (f) => (run.file = f));
+      event.command = wrapCommand(event.command, event.shell || "bash", Math.ceil(run.timeout / 1000), undefined, (f) => (run.file = f));
     });
     await ctx.tool.hook("execute.after", async (event: any) => {
       const run = typeof event.id === "string" ? runs.get(event.id) : undefined;

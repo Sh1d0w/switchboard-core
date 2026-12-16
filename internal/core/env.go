@@ -710,6 +710,23 @@ func (e *Engine) ensureMemory(projectID string) error {
 	if err := mkdirChatReads(filepath.Join(d, "notes")); err != nil { // (chats read it: chatuser.go)
 		return err
 	}
+	// (a pre-git folder from the old layout: MEMORY.md may still hold the rules section.
+	// migrateMemoryLayout skips folders without .git, and seeding a blank RULES.md first would
+	// make it skip this one for good — so the split happens here, before anything is committed)
+	if mem, err := os.ReadFile(filepath.Join(d, indexFile)); err == nil {
+		if _, err := os.Stat(filepath.Join(d, rulesFile)); err != nil {
+			rules, facts := splitRulesSection(string(mem))
+			if err := os.WriteFile(filepath.Join(d, rulesFile), []byte(rules), 0o644); err != nil {
+				return err
+			}
+			if facts != string(mem) {
+				if err := os.WriteFile(filepath.Join(d, indexFile), []byte(facts), 0o644); err != nil {
+					return err
+				}
+			}
+			e.memIndexed.Delete(projectID) // (indexed again as it's first searched)
+		}
+	}
 	// (a folder that existed before git: its files are kept as they are and go into the
 	// initial commit, so there's something to roll back to)
 	seed := func(name, tpl string) error {
@@ -794,8 +811,10 @@ func (e *Engine) AgentMemoryWrite(projectID, threadID, rel, content, reason stri
 // The whole file is replaced in one validated call, up to maxMemoryContent: a tidy's rework
 // of a file goes in one call, not in many one-line edits.
 func (e *Engine) AgentMemoryWriteSummary(projectID, threadID, rel, content, reason string, force bool) (string, error) {
-	if f := toolCallFragment.FindString(content + " " + rel); f != "" {
-		return "", memFragmentError(f)
+	for _, s := range []string{content, rel} { // (scanned apart: a join could match across the boundary)
+		if f := toolCallFragment.FindString(s); f != "" {
+			return "", memFragmentError(f)
+		}
 	}
 	if len(content) > maxMemoryContent {
 		return "", fmt.Errorf("Not saved: the file would be %d bytes, over the %d-byte limit for a whole-file write "+
@@ -814,8 +833,10 @@ func (e *Engine) AgentMemoryEdit(projectID, threadID, rel, old, new, reason stri
 // AgentMemoryEditSummary is an agent's memory_edit, reporting what changed
 // (memDiffSummary).
 func (e *Engine) AgentMemoryEditSummary(projectID, threadID, rel, old, new, reason string, force bool) (string, error) {
-	if f := toolCallFragment.FindString(new + " " + rel); f != "" {
-		return "", memFragmentError(f)
+	for _, s := range []string{new, rel} { // (scanned apart: a join could match across the boundary)
+		if f := toolCallFragment.FindString(s); f != "" {
+			return "", memFragmentError(f)
+		}
 	}
 	return e.agentMemoryChange(projectID, threadID, rel, reason, force, func(cur, next string) error {
 		return verifyMemoryEdit(rel, cur, old, new, next)
@@ -922,9 +943,9 @@ func (e *Engine) commitMemory(projectID, threadID, rel, content, reason, author,
 		return prevErr
 	}
 	hadPrev := prevErr == nil
-	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+	if err := e.writeMemoryFile(p, content); err != nil {
 		// (a failed write can leave the file truncated or half-written: the old state goes back)
-		if rerr := restoreMemoryFile(p, prev, hadPrev); rerr != nil {
+		if rerr := e.restoreMemoryFile(p, prev, hadPrev); rerr != nil {
 			return fmt.Errorf("Not saved: %s could not be written (%v), and restoring its previous state failed too (%v): the file may hold partial content. Nothing was committed; the memory git history is unchanged", rel, err, rerr)
 		}
 		return fmt.Errorf("Not saved: %s could not be written (%v). Nothing was committed; the file is as it was before", rel, err)
@@ -939,7 +960,7 @@ func (e *Engine) commitMemory(projectID, threadID, rel, content, reason, author,
 		} else {
 			why = fmt.Sprintf("holds different content after it was written (%d of %d bytes)", len(got), len(content))
 		}
-		if rerr := restoreMemoryFile(p, prev, hadPrev); rerr != nil {
+		if rerr := e.restoreMemoryFile(p, prev, hadPrev); rerr != nil {
 			return fmt.Errorf("Not saved: %s %s, and rolling it back failed too (%v): the file may hold the bad content. Nothing was committed; the memory git history is unchanged", rel, why, rerr)
 		}
 		return fmt.Errorf("Not saved: %s %s. Rolled back to its previous state; nothing was committed. Read the file, then try again", rel, why)
@@ -960,13 +981,44 @@ func (e *Engine) commitMemory(projectID, threadID, rel, content, reason, author,
 	return nil
 }
 
-// restoreMemoryFile puts a memory file back to its pre-write state after a write that didn't
-// take: raw, past every guard — a rollback must not be refused by what it's repairing.
-func restoreMemoryFile(p string, prev []byte, hadPrev bool) error {
-	if hadPrev {
-		return os.WriteFile(p, prev, 0o644)
+// writeMemoryFile writes a memory file (the pre-write probe is tests': a failed os.WriteFile
+// can leave the file truncated or half-written).
+func (e *Engine) writeMemoryFile(p, content string) error {
+	if e.memPreWriteProbe != nil {
+		if err := e.memPreWriteProbe(p); err != nil {
+			return err
+		}
 	}
-	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+	return os.WriteFile(p, []byte(content), 0o644)
+}
+
+// restoreMemoryFile puts a memory file back to its pre-write state after a write that didn't
+// take: raw, past every guard — a rollback must not be refused by what it's repairing — and
+// verified like any write: a restore that didn't take is an error, never a "Rolled back".
+func (e *Engine) restoreMemoryFile(p string, prev []byte, hadPrev bool) error {
+	if hadPrev {
+		if err := os.WriteFile(p, prev, 0o644); err != nil {
+			return err
+		}
+	} else if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if e.memRestoreProbe != nil {
+		e.memRestoreProbe(p)
+	}
+	if hadPrev {
+		got, err := os.ReadFile(p)
+		if err != nil {
+			return fmt.Errorf("the restored file could not be read back (%v)", err)
+		}
+		if !bytes.Equal(got, prev) {
+			return errors.New("the file still doesn't hold its previous content after the restore")
+		}
+		return nil
+	}
+	if _, err := os.Stat(p); err == nil {
+		return errors.New("the file is still there after the remove")
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil

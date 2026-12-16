@@ -60,6 +60,28 @@ func TestEnsureScratchEmptyTmpdir(t *testing.T) {
 	}
 }
 
+// The image ships /tmp/opencode root-owned: a tmp that is writable itself is still no good
+// when OpenCode's folder inside it isn't (the 2026-12-16 incident), so the probe looks there.
+func TestEnsureScratchReadOnlyOpencode(t *testing.T) {
+	work := t.TempDir()
+	tmp := t.TempDir()
+	// (a regular file where opencode/ would be: not writable for any user, root included —
+	// the way the existing unwritable-tmp test blocks a directory)
+	if err := os.WriteFile(filepath.Join(tmp, "opencode"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := runEnsureScratch(t, work, tmp)
+	want := filepath.Join(work, ".scratch", "tmp")
+	if got != want {
+		t.Fatalf("TMPDIR = %q, want %q", got, want)
+	}
+	// and the fallback's opencode folder is there and writable for the agent
+	oc := filepath.Join(got, "opencode")
+	if err := os.WriteFile(filepath.Join(oc, "probe"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestEnsureScratchUnwritableTmp(t *testing.T) {
 	work := t.TempDir()
 	// a path under a regular file: not a directory to write in, for any user
