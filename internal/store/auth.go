@@ -341,9 +341,10 @@ func (s *Store) AuthConfirmations() ([]AuthConfirmation, error) {
 	return out, rows.Err()
 }
 
-// AnswerAuthConfirmation approves or denies a pending confirmation. On approval it issues a
-// confirm token (returned once by the caller; only its hash is stored) bound to the requesting
-// device, the confirmation's method, path and body hash.
+// AnswerAuthConfirmation approves or denies a pending confirmation: the approving device's
+// id is recorded (the API refuses the raising device answering its own). An approved
+// confirmation lets the raising device's own request go on when it carries the id
+// (UseAuthConfirmation consumes it); it issues no token of its own.
 func (s *Store) AnswerAuthConfirmation(id, answeredBy string, approve bool) (*AuthConfirmation, error) {
 	c, err := s.AuthConfirmation(id)
 	if err != nil {
@@ -366,6 +367,18 @@ func (s *Store) AnswerAuthConfirmation(id, answeredBy string, approve bool) (*Au
 		return nil, err
 	}
 	return s.AuthConfirmation(id)
+}
+
+// UseAuthConfirmation marks an approved confirmation used — the guarded request ran once.
+// The status check is in the UPDATE, so two requests carrying the same card can't both get
+// it: the second finds nothing to use. It reports whether it consumed the card.
+func (s *Store) UseAuthConfirmation(id string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE auth_confirmations SET status='used' WHERE id=? AND status='approved'`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // ConfirmToken is a confirm token's record: single use, bound to its device, method, path and
@@ -425,7 +438,7 @@ func (s *Store) ConsumeConfirmToken(tokenHash, method, path, bodySHA256 string) 
 // PruneAuthConfirmations removes confirmations and tokens that expired or were answered long
 // ago.
 func (s *Store) PruneAuthConfirmations() {
-	_, _ = s.db.Exec(`DELETE FROM auth_confirmations WHERE (status IN ('pending','approved') AND expires_at < ?) OR (status IN ('approved','denied') AND answered_at < ?)`,
+	_, _ = s.db.Exec(`DELETE FROM auth_confirmations WHERE (status IN ('pending','approved') AND expires_at < ?) OR (status IN ('approved','denied','used') AND answered_at < ?)`,
 		now(), now()-86400000)
 	_, _ = s.db.Exec(`DELETE FROM auth_confirm_tokens WHERE expires_at < ?`, now()-86400000)
 }

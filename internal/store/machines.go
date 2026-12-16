@@ -296,10 +296,10 @@ func (s *Store) PendingMachineToken(id string) (string, bool, error) {
 }
 
 // StampMachineTokenIssued starts a machine enrolled before token rotation on the scheme: its
-// token's 90 days begin at its first hello under it. Machines without a token (this machine)
-// are left alone.
+// token's 90 days begin at its first hello under it. Machines without a usable token (this
+// machine) are left alone.
 func (s *Store) StampMachineTokenIssued(id string) error {
-	_, err := s.db.Exec(`UPDATE machines SET token_issued=? WHERE id=? AND token_issued=0 AND token_hash!=''`, now(), id)
+	_, err := s.db.Exec(`UPDATE machines SET token_issued=? WHERE id=? AND token_issued=0 AND token_hash!='' AND token_hash NOT LIKE 'unusable:%'`, now(), id)
 	return err
 }
 

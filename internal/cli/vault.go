@@ -18,12 +18,21 @@ import (
 
 // `swbctl vault`: the server's vault key from the command line. Export downloads the .sbvk
 // file (the keys in use and the ones rotations left behind) to keep offline; rotate re-seals
-// everything under a new key. Both are Owner routes with a confirm: this computer's device
-// token confirms for itself, or the bootstrap secret (--secret) when no Owner device is around.
+// everything under a new key. Both are Owner routes with a confirm (the approved design): by
+// default the command raises a confirmation card and waits for another Owner device to approve
+// it; --confirm carries a token or card id from elsewhere; --secret confirms with the
+// bootstrap secret. A device never confirms its own change.
 
-const vaultUsage = `usage: swbctl vault status                                  the vault key's metadata (no key texts)
-       swbctl vault export --out FILE [--secret SBO-…]     the server's vault keys, to a file (0600) to keep offline
-       swbctl vault rotate [--secret SBO-…]                a new key: everything re-sealed; export again after`
+const vaultUsage = `usage: swbctl vault status                                   the vault key's metadata (no key texts)
+       swbctl vault export --out FILE [--confirm C | --secret SBO-…]   the server's vault keys, to a file (0600) to keep offline
+       swbctl vault rotate [--confirm C | --secret SBO-…]               a new key: everything re-sealed; export again after
+
+  The confirm credential: by default the command raises a card and waits for another Owner
+  device to approve it (Settings → Security); --confirm carries a confirm token or card id
+  from elsewhere; --secret confirms with the bootstrap secret.`
+
+// cardWaitLimit is how long a raised card is waited for (cards live 10 minutes).
+const cardWaitLimit = 11 * time.Minute
 
 func vaultEntry(_ context.Context, _ *Env, args []string) error {
 	if len(args) == 0 {
@@ -69,19 +78,20 @@ func vaultEntry(_ context.Context, _ *Env, args []string) error {
 func vaultExport(args []string) error {
 	fs := flag.NewFlagSet("vault export", flag.ContinueOnError)
 	out := fs.String("out", "", "file to write the .sbvk export to (0600; it holds the server's keys)")
-	secret := fs.String("secret", "", "the bootstrap secret, when no Owner device is paired here")
+	secret := fs.String("secret", "", "confirm with the bootstrap secret")
+	confirm := fs.String("confirm", "", "a confirm token or card id from another Owner device (or this one's card)")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 || *out == "" {
-		return usagef("usage: swbctl vault export --out FILE [--secret SBO-…]")
+		return usagef("usage: swbctl vault export --out FILE [--confirm C | --secret SBO-…]")
 	}
 	body := []byte("{}")
-	tok, err := vaultConfirm("POST", "/api/v1/vault/export", body, "Export the server's vault key", *secret)
+	tok, err := vaultCredential(*confirm, *secret, "POST", "/api/v1/vault/export", body, "Export the server's vault key")
 	if err != nil {
 		return err
 	}
-	b, err := vaultCall("POST", "/vault/export", body, tok)
+	b, err := vaultCallConfirmed("POST", "/vault/export", body, tok, nil)
 	if err != nil {
 		return err
 	}
@@ -100,15 +110,16 @@ func vaultExport(args []string) error {
 
 func vaultRotate(args []string) error {
 	fs := flag.NewFlagSet("vault rotate", flag.ContinueOnError)
-	secret := fs.String("secret", "", "the bootstrap secret, when no Owner device is paired here")
+	secret := fs.String("secret", "", "confirm with the bootstrap secret")
+	confirm := fs.String("confirm", "", "a confirm token or card id from another Owner device (or this one's card)")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
-		return usagef("usage: swbctl vault rotate [--secret SBO-…]")
+		return usagef("usage: swbctl vault rotate [--confirm C | --secret SBO-…]")
 	}
 	body := []byte("{}")
-	tok, err := vaultConfirm("POST", "/api/v1/vault/rotate", body, "Rotate the server's vault key", *secret)
+	tok, err := vaultCredential(*confirm, *secret, "POST", "/api/v1/vault/rotate", body, "Rotate the server's vault key")
 	if err != nil {
 		return err
 	}
@@ -116,7 +127,7 @@ func vaultRotate(args []string) error {
 		OK    bool   `json:"ok"`
 		KeyID string `json:"key_id"`
 	}
-	if _, err := vaultCallRaw("POST", "/vault/rotate", body, tok, &r); err != nil {
+	if _, err := vaultCallConfirmed("POST", "/vault/rotate", body, tok, &r); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmdOut, "Rotated: everything sealed is now under key %s. The old keys stay for the archives they open.\n", r.KeyID)
@@ -124,54 +135,79 @@ func vaultRotate(args []string) error {
 	return nil
 }
 
-// vaultConfirm gets a confirm token for one request (bound to its method, path and body):
-// this computer's Owner device confirms for itself, or the bootstrap secret when none is paired.
-func vaultConfirm(method, path string, body []byte, purpose, secret string) (string, error) {
+// vaultCredential is the confirm credential for one confirmed request: --confirm as given,
+// else one the bootstrap secret issues, else a card this computer raises and waits for
+// another Owner device (or the bootstrap secret) to approve.
+func vaultCredential(confirm, secret, method, path string, body []byte, purpose string) (string, error) {
+	if confirm != "" {
+		return confirm, nil
+	}
 	sum := sha256.Sum256(body)
 	req := map[string]any{"purpose": purpose, "method": method, "path": path, "body_sha256": hex.EncodeToString(sum[:])}
 	if secret != "" {
 		req["secret"] = secret
+		var r struct {
+			Token string `json:"token"`
+		}
+		if err := call("POST", "/auth/confirm", req, &r); err != nil {
+			return "", err
+		}
+		if r.Token == "" {
+			return "", errors.New("the server issued no confirm token")
+		}
+		return r.Token, nil
 	}
 	var r struct {
-		Token string `json:"token"`
+		ConfirmationID string `json:"confirmation_id"`
 	}
-	if err := call("POST", "/auth/confirm", req, &r); err != nil {
+	if err := call("POST", "/auth/confirmations", req, &r); err != nil {
 		return "", err
 	}
-	if r.Token == "" {
-		return "", errors.New("the server issued no confirm token")
+	if r.ConfirmationID == "" {
+		return "", errors.New("the server raised no confirmation")
 	}
-	return r.Token, nil
+	fmt.Fprintf(cmdOut, "Raised confirmation %s: approve it on another Owner device (Settings → Security), or run this again with --secret SBO-… to confirm with the bootstrap secret.\n", r.ConfirmationID)
+	return r.ConfirmationID, nil
 }
 
-// vaultCall posts a confirmed request and answers its bytes (the export's .sbvk file).
-func vaultCall(method, path string, body []byte, tok string) ([]byte, error) {
-	b, err := vaultCallRaw(method, path, body, tok, nil)
-	return b, err
-}
-
-func vaultCallRaw(method, path string, body []byte, tok string, out any) ([]byte, error) {
-	req, err := request(context.Background(), method, path, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Switchboard-Confirm", tok)
-	resp, err := send(httpClient, req) // >= 300: an error with the server's words
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if out != nil && len(b) > 0 {
-		if err := json.Unmarshal(b, out); err != nil {
+// vaultCallConfirmed posts a confirmed request and answers its bytes, retrying while the
+// confirmation card waits for its answer (the card runs the request once, so the retry that
+// finds it approved is the request itself).
+func vaultCallConfirmed(method, path string, body []byte, tok string, out any) ([]byte, error) {
+	deadline := time.Now().Add(cardWaitLimit)
+	waited := false
+	for {
+		req, err := request(context.Background(), method, path, bytes.NewReader(body))
+		if err != nil {
 			return nil, err
 		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Switchboard-Confirm", tok)
+		resp, err := send(httpClient, req) // >= 300: an error with the server's words
+		if err != nil {
+			// send's words are the server's error field: a card still waiting for its answer
+			if err.Error() == "confirm_pending" && time.Now().Before(deadline) {
+				if !waited {
+					fmt.Fprintln(cmdOut, "Waiting for another Owner device to approve…")
+					waited = true
+				}
+				time.Sleep(2 * time.Second)
+				continue
+			}
+			return nil, err
+		}
+		b, rerr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if rerr != nil {
+			return nil, rerr
+		}
+		if out != nil && len(b) > 0 {
+			if err := json.Unmarshal(b, out); err != nil {
+				return nil, err
+			}
+		}
+		return b, nil
 	}
-	return b, nil
 }
 
 func plural(n int) string {

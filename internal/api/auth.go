@@ -136,8 +136,9 @@ func (a *API) consumeConfirm(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // consumeConfirmBytes is consumeConfirm with the request's body already read (the handler
-// decoded it): the token must match the body's hash, so the body it was read from is what
-// gets hashed.
+// decoded it): the credential must match the body's hash, so the body it was read from is
+// what gets hashed. The header carries either a confirm token (sbd_…) or a confirmation
+// card's id (cf…): the card goes on once another device approved it.
 func (a *API) consumeConfirmBytes(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	tok := strings.TrimSpace(r.Header.Get("X-Switchboard-Confirm"))
 	if tok == "" {
@@ -145,11 +146,61 @@ func (a *API) consumeConfirmBytes(w http.ResponseWriter, r *http.Request, body [
 		return false
 	}
 	sum := sha256.Sum256(body)
-	if _, err := a.st.ConsumeConfirmToken(store.AuthTokenHash(tok), r.Method, r.URL.Path, hex.EncodeToString(sum[:])); err != nil {
+	hash := hex.EncodeToString(sum[:])
+	if !strings.HasPrefix(tok, "sbd_") {
+		return a.consumeConfirmation(w, r, tok, hash)
+	}
+	t, err := a.st.ConsumeConfirmToken(store.AuthTokenHash(tok), r.Method, r.URL.Path, hash)
+	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return false
 	}
+	// A device can't confirm its own change (the approved design): a token issued by a device
+	// rides only on another device's request. The bootstrap secret issues no device's token,
+	// so its tokens confirm for any Owner device.
+	if t.DeviceID != "" && t.DeviceID == deviceID(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "a device cannot confirm its own change: another Owner device (or the bootstrap secret) must confirm"})
+		return false
+	}
 	return true
+}
+
+// consumeConfirmation runs a guarded request against a confirmation card: raised by this
+// device, bound to this method, path and body, and approved on another device. While it
+// waits for the answer the request is refused confirm_pending (409), so the client retries;
+// the card runs the request once.
+func (a *API) consumeConfirmation(w http.ResponseWriter, r *http.Request, id, bodyHash string) bool {
+	c, err := a.st.AuthConfirmation(id)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation is not valid"})
+		return false
+	}
+	if c.DeviceID != deviceID(r) || c.Method != r.Method || c.Path != r.URL.Path || c.BodySHA256 != bodyHash {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation is bound to another request"})
+		return false
+	}
+	switch {
+	case c.Status == "pending" && c.ExpiresAt < time.Now().UnixMilli():
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation has expired"})
+	case c.Status == "pending":
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "confirm_pending", "detail": "waiting for another Owner device to approve", "confirmation_id": c.ID})
+	case c.Status == "denied":
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "another Owner device denied this change"})
+	case c.Status != "approved":
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation was already used"})
+	default:
+		used, err := a.st.UseAuthConfirmation(c.ID)
+		if err != nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return false
+		}
+		if !used {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation was already used"})
+			return false
+		}
+		return true
+	}
+	return false
 }
 
 // readBodyForHash reads the request body (up to 64 MB) and returns a request whose body the
@@ -551,24 +602,30 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "confirming needs an Owner device or the bootstrap secret"})
 			return nil
 		}
-		if d == nil || !d.IsOwner() {
+		// The bootstrap secret, given explicitly, confirms whatever device is present: the
+		// token it issues binds to no device, so any Owner device's request may carry it.
+		secret := strings.TrimSpace(req.Secret)
+		if secret != "" {
 			ip := clientIP(r)
 			if !publicTries.allow("confirm-ip:"+ip, publicLimitPerIP, publicLimitWindow) ||
-				!publicTries.allow("confirm-secret:"+core.HashToken(strings.TrimSpace(req.Secret)), claimLimitPerSecret, publicLimitWindow) {
+				!publicTries.allow("confirm-secret:"+core.HashToken(secret), claimLimitPerSecret, publicLimitWindow) {
 				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many attempts: wait a few minutes and try again"})
 				return nil
 			}
-			if !a.e.Auth().CheckBootstrap(strings.TrimSpace(req.Secret)) {
-				writeJSON(w, http.StatusForbidden, map[string]string{"error": "confirming needs an Owner device or the bootstrap secret"})
+			if !a.e.Auth().CheckBootstrap(secret) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "the bootstrap secret is not this server's"})
 				return nil
 			}
+		} else if d == nil || !d.IsOwner() {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "confirming needs an Owner device or the bootstrap secret"})
+			return nil
 		}
 		if req.Method == "" || req.Path == "" {
 			return errors.New("send the method and path of the request to confirm")
 		}
 		id := store.NewID("cf")
 		device := ""
-		if d != nil {
+		if secret == "" && d != nil {
 			device = d.ID
 		}
 		method, path := strings.ToUpper(req.Method), req.Path

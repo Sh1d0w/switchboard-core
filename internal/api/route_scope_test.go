@@ -271,11 +271,13 @@ func TestDeviceAuthEnforcement(t *testing.T) {
 	if errOut["error"] != "confirm_required" {
 		t.Errorf("confirm route without a token: %v, want confirm_required", errOut["error"])
 	}
-	// a confirm token from another Owner (or the bootstrap secret) lets it through, once
+	// the approved design: a device can't confirm its own change. A confirm token from
+	// another Owner device lets the request through, once
+	owner2 := pairDevice(t, e, h, owner, "owner")
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest("POST", "/api/v1/auth/confirm", strings.NewReader(
 		fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/restore","body_sha256":%q}`, hash)))
-	req.Header.Set("Authorization", "Bearer "+owner)
+	req.Header.Set("Authorization", "Bearer "+owner2)
 	h.ServeHTTP(rec, req)
 	if rec.Code != 201 {
 		t.Fatalf("confirm issue: %d %s", rec.Code, rec.Body.String())
@@ -293,7 +295,7 @@ func TestDeviceAuthEnforcement(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden ||
 		(rec.Code == http.StatusConflict && errOut["error"] == "confirm_required") {
-		t.Errorf("confirm route with a token: %d %s, want the handler to run", rec.Code, rec.Body.String())
+		t.Errorf("confirm route with another Owner's token: %d %s, want the handler to run", rec.Code, rec.Body.String())
 	}
 	// the token is single use: the same request again is refused
 	rec = httptest.NewRecorder()
@@ -304,12 +306,98 @@ func TestDeviceAuthEnforcement(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Errorf("confirm token reused: %d, want 409", rec.Code)
 	}
+	// a device's own confirm token doesn't ride its own request: 403
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/auth/confirm", strings.NewReader(
+		fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/restore","body_sha256":%q}`, hash)))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 201 {
+		t.Fatalf("self confirm issue: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cf); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	req.Header.Set("X-Switchboard-Confirm", cf.Token)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("a device confirming its own change: %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	// the card flow: the requesting device raises a card, another Owner answers it, and the
+	// request goes on once (the card runs it once)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/auth/confirmations", strings.NewReader(
+		fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/restore","body_sha256":%q}`, hash)))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 201 {
+		t.Fatalf("raise card: %d %s", rec.Code, rec.Body.String())
+	}
+	var card struct {
+		ConfirmationID string `json:"confirmation_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &card); err != nil {
+		t.Fatal(err)
+	}
+	// while it waits for the answer: 409 confirm_pending
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	req.Header.Set("X-Switchboard-Confirm", card.ConfirmationID)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("card pending: %d, want 409", rec.Code)
+	}
+	var pend map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &pend)
+	if pend["error"] != "confirm_pending" {
+		t.Errorf("card pending: %v, want confirm_pending", pend["error"])
+	}
+	// the raising device can't answer its own card
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/auth/confirmations/"+card.ConfirmationID+"/answer",
+		strings.NewReader(`{"approve":true}`))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code == 200 {
+		t.Errorf("a device answered its own card: want a refusal")
+	}
+	// another Owner answers it: the request goes on
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/auth/confirmations/"+card.ConfirmationID+"/answer",
+		strings.NewReader(`{"approve":true}`))
+	req.Header.Set("Authorization", "Bearer "+owner2)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("answer card: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	req.Header.Set("X-Switchboard-Confirm", card.ConfirmationID)
+	h.ServeHTTP(rec, req)
+	if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden ||
+		(rec.Code == http.StatusConflict && errOut["error"] == "confirm_required") {
+		t.Errorf("card approved: %d %s, want the handler to run", rec.Code, rec.Body.String())
+	}
+	// the card ran the request once: presenting it again is refused
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	req.Header.Set("X-Switchboard-Confirm", card.ConfirmationID)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("approved card reused: %d, want 409", rec.Code)
+	}
 	// a token bound to another body is refused
 	other := sha256.Sum256([]byte(`{"other":true}`))
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest("POST", "/api/v1/auth/confirm", strings.NewReader(
 		fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/restore","body_sha256":%q}`, hex.EncodeToString(other[:]))))
-	req.Header.Set("Authorization", "Bearer "+owner)
+	req.Header.Set("Authorization", "Bearer "+owner2)
 	h.ServeHTTP(rec, req)
 	if rec.Code != 201 {
 		t.Fatalf("confirm issue (other body): %d", rec.Code)
@@ -325,6 +413,28 @@ func TestDeviceAuthEnforcement(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Errorf("confirm token for another body: %d, want 409", rec.Code)
 	}
+	// the bootstrap secret, given explicitly, confirms even with an Owner device present:
+	// its token binds to no device, so the same device's request may carry it
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/auth/confirm", strings.NewReader(
+		fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/restore","body_sha256":%q,"secret":%q}`, hash, secret)))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 201 {
+		t.Fatalf("confirm issue (secret): %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cf); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	req.Header.Set("X-Switchboard-Confirm", cf.Token)
+	h.ServeHTTP(rec, req)
+	if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden ||
+		(rec.Code == http.StatusConflict && errOut["error"] == "confirm_required") {
+		t.Errorf("secret-confirmed route: %d %s, want the handler to run", rec.Code, rec.Body.String())
+	}
 	// revoking a device ends it: its next request is 401
 	ds, err := e.Store().AuthDevices()
 	if err != nil {
@@ -332,7 +442,7 @@ func TestDeviceAuthEnforcement(t *testing.T) {
 	}
 	var devID string
 	for _, d := range ds {
-		if d.Kind == "android" {
+		if d.Kind == "android" && d.Scope == "device" {
 			devID = d.ID
 		}
 	}
