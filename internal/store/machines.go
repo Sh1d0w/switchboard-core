@@ -32,6 +32,9 @@ type Machine struct {
 	Info           MachineInfo `json:"info"` // what it reported when it connected
 	Created        int64       `json:"created"`
 	LastSeen       int64       `json:"last_seen"`
+	// TokenIssued: when this token's 90 days began (0: never connected since token rotation
+	// began, or enrolled before it and not yet re-helloed). The clients show the rotation date.
+	TokenIssued int64 `json:"token_issued,omitempty"`
 }
 
 type MachineInfo struct {
@@ -79,12 +82,12 @@ type DockerNotice struct {
 	Docs    string `json:"docs,omitempty"`
 }
 
-const machineCols = `id,name,labels,capacity,state,info,created,last_seen,price,docker_no_vm,docker_cache_max`
+const machineCols = `id,name,labels,capacity,state,info,created,last_seen,price,docker_no_vm,docker_cache_max,token_issued`
 
 func scanMachine(sc interface{ Scan(...any) error }) (*Machine, error) {
 	var m Machine
 	var labels, info string
-	if err := sc.Scan(&m.ID, &m.Name, &labels, &m.Capacity, &m.State, &info, &m.Created, &m.LastSeen, &m.Price, &m.DockerNoVM, &m.DockerCacheMax); err != nil {
+	if err := sc.Scan(&m.ID, &m.Name, &labels, &m.Capacity, &m.State, &info, &m.Created, &m.LastSeen, &m.Price, &m.DockerNoVM, &m.DockerCacheMax, &m.TokenIssued); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(labels), &m.Labels)
