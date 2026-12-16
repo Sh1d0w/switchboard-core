@@ -60,8 +60,9 @@ Python Playwright: `p.chromium.connect_over_cdp("http://127.0.0.1:9222")`.
 - **Your own servers**: `localhost`, `127.0.0.1`, `[::1]` and any `*.localhost` name, on any port
   (both `127.0.0.1` and `::1` listeners). Name a project's hosts `app.localhost`, `api.localhost`:
   a name from `/etc/hosts` (`myapp.test`) is not known to the browser.
-- **Docker**: a container's port only when it is published (`ports:` in the compose file), as at
-  `localhost:<port>`. A compose service's name (`http://web:3000`) doesn't resolve.
+- **Docker**: a container's port only when it is published (`docker run -p 8080:80`, `ports:` in
+  the compose file), as at `localhost:<port>`, a second or three after the container starts. A
+  compose service's name (`http://web:3000`) doesn't resolve.
 - **The internet**: only as you reach it, under the chat's network rules. A refused host shows in
   the chat once ("via browser"). If it was your own navigation, you may ask the user for it as
   for any host.
@@ -93,6 +94,11 @@ Python Playwright: `p.chromium.connect_over_cdp("http://127.0.0.1:9222")`.
 It stops by itself after some minutes without your use (sooner while you aren't working), and
 with your chat. Its profile is kept: the next request starts it again. **When the user stops it,
 requests no longer start it**: call `switchboard_browser_start` only if you still need it.
+
+**When Switchboard restarts** (an update), the browser keeps running with its tabs, but your
+connections to `127.0.0.1:9222` are closed (a script sees "Target closed" or "browser has been
+disconnected"), and you get a note saying so. Connect again (a new connection made during the
+restart waits for it) and take your page back from `browser.contexts()[0].pages()`.
 
 ## 5. If it doesn't work
 

@@ -373,11 +373,21 @@ func (e *Engine) browserNote(thread, text string) {
 		return
 	}
 	e.Emit(t.ProjectID, t.ID, "resource_note", map[string]string{"kind": KindBrowser, "text": clip(text, 500)}, false)
+	if text == chatweb.RestartedNote { // (its agent's DevTools connections ran through the restarted process)
+		_ = e.st.PutMail(&store.Mail{ThreadID: t.ID, FromThread: "system", Kind: store.NoteMail, Body: browserRestartedNoteText})
+		return
+	}
 	if why, ok := strings.CutPrefix(text, chatweb.FailedNote); ok {
 		_ = e.st.PutMail(&store.Mail{ThreadID: t.ID, FromThread: "system", Kind: store.NoteMail,
 			Body: "[Switchboard] Your browser failed: " + clip(why, 300) + ". Its profile is kept: it starts again with your next request to 127.0.0.1:9222 (or switchboard_browser_start)."})
 	}
 }
+
+// browserRestartedNoteText is what an agent whose browser kept running through a restart of
+// Switchboard is told, once: its DevTools connections were closed, its tabs weren't.
+const browserRestartedNoteText = "[Switchboard] Switchboard restarted: your browser kept running with its tabs, but your connections to " +
+	"127.0.0.1:9222 (Playwright, Puppeteer, CDP) were closed. Connect again (Playwright: chromium.connectOverCDP(\"http://127.0.0.1:9222\"), " +
+	"then browser.contexts()[0].pages() has the tabs) and carry on."
 
 // browserDownloadNoteText is what an agent is told the first time its chat asks for a
 // browser's download (plan §12.6: not a block; the image has no browser for agents).

@@ -1127,3 +1127,21 @@ func TestMachineBrowserDownloadNote(t *testing.T) {
 		t.Fatalf("%+v", mail)
 	}
 }
+
+// A browser that ran on through a restart of Switchboard (the process its DevTools connections
+// ran through): its agent is told once that its connections were closed and its tabs kept,
+// and the transcript gets the line.
+func TestBrowserRestartedNote(t *testing.T) {
+	e := newTestEngine(t)
+	fakeWebs(t, e, false)
+	th := webChat(t, e)
+	e.browserNote(th.ID, chatweb.RestartedNote)
+	mail, _ := e.st.TakeMail(th.ID, 10, false)
+	if len(mail) != 1 || mail[0].Body != browserRestartedNoteText || !strings.Contains(mail[0].Body, "connectOverCDP") || !strings.Contains(mail[0].Body, "were closed") {
+		t.Fatalf("%+v", mail)
+	}
+	e.browserNote(th.ID, "The browser was stopped: you stopped it")
+	if m, _ := e.st.TakeMail(th.ID, 10, false); len(m) != 0 {
+		t.Errorf("another line told the agent: %+v", m)
+	}
+}

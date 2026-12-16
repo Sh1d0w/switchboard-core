@@ -302,7 +302,8 @@ func TestAdoptAndSweep(t *testing.T) {
 	if err := f.Start(ctx, ghost, UnitSpec{Binds: [][2]string{{filepath.Join(m.chatDir("ghost"), "run"), viewRun}}}); err != nil {
 		t.Fatal(err)
 	}
-	m2, err := New(Config{Dir: m.cfg.Dir, Program: "/usr/bin/swbctl", Units: f, Facts: func() hostFacts { return debian13 }})
+	n2 := &notes{}
+	m2, err := New(Config{Dir: m.cfg.Dir, Program: "/usr/bin/swbctl", Units: f, Note: n2.note, Facts: func() hostFacts { return debian13 }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,6 +312,10 @@ func TestAdoptAndSweep(t *testing.T) {
 		if s, _ := m2.Get(c); s.State != Running || s.Project != "p" {
 			t.Errorf("%s: %+v", c, s)
 		}
+	}
+	// each browser that ran on is said, once (its agent's connections went with the old process)
+	if got := n2.all(); strings.Count(got, RestartedNote) != 2 || !strings.Contains(got, "c1: "+RestartedNote) || strings.Contains(got, "ghost") {
+		t.Errorf("notes: %q", got)
 	}
 	if ok, _ := f.Active(ctx, ghost); ok {
 		t.Error("the ghost unit runs on")

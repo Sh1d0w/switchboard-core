@@ -7,11 +7,11 @@
 // through here (spike S3, through two relays).
 import path from "node:path";
 import { SOCK_DIR } from "./ctl.ts";
-import { relaySock } from "./sockrelay.ts";
+import { RESTART_WAIT, relaySock } from "./sockrelay.ts";
 
 export const CDP_PORT = 9222;
 
 // relayCDP runs for the container's life, while the chat has its cdp.sock.
 export function relayCDP(sock = path.join(SOCK_DIR, "cdp.sock"), port = CDP_PORT, hosts = ["127.0.0.1", "::1"]): Promise<never> {
-  return relaySock(sock, port, hosts, "the chat's browser isn't reachable at 127.0.0.1:9222 (something else listens there)");
+  return relaySock(sock, port, hosts, "the chat's browser isn't reachable at 127.0.0.1:9222 (something else listens there)", RESTART_WAIT);
 }

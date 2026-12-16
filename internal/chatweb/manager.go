@@ -364,6 +364,9 @@ func (m *Manager) adopt(ctx context.Context) {
 			log.Printf("browsers: %s: its network: %v", t, err)
 		}
 		m.changed(d)
+		if m.cfg.Note != nil {
+			m.cfg.Note(t, RestartedNote)
+		}
 	}
 	ents, _ := os.ReadDir(filepath.Join(m.cfg.Dir, "state"))
 	for _, e := range ents {
@@ -585,6 +588,11 @@ func knownBy(by string) bool {
 
 // FailedNote starts the transcript's line for a browser that failed by itself.
 const FailedNote = "The browser failed: "
+
+// RestartedNote is the transcript's line for a browser that kept running while Switchboard
+// (this process: it relays cdp.sock) restarted. The agent's connections to it ran through the
+// old process and were closed; new ones work at once (the runner's relay waits for the socket).
+const RestartedNote = "Switchboard restarted: the browser kept running with its pages; the agent's connections to it were closed"
 
 func stopReason(by string, idle time.Duration) string {
 	switch by {

@@ -286,7 +286,10 @@ listenTCP(srv, "switchboard", 0, "127.0.0.1").then(() => console.log("open"), ()
 	}
 }
 
-// The chat's debugging port is relayed to cdp.sock while it is there (cdprelay.ts).
+// The chat's debugging port is relayed to cdp.sock while it is there (cdprelay.ts). Switchboard
+// serves cdp.sock from its own process: when that restarts, a relayed connection ends at once
+// (never left open), and a new one made while the socket is gone (a clean stop) or answers
+// nothing (a crash's leftover file) waits for it to come back.
 func TestCDPRelay(t *testing.T) {
 	node := nodeOrSkip(t)
 	dir := t.TempDir()
@@ -294,40 +297,98 @@ func TestCDPRelay(t *testing.T) {
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func() { defer c.Close(); io.Copy(c, c) }()
+	held := make(chan net.Conn, 16)
+	serve := func() *net.UnixListener {
+		t.Helper()
+		_ = os.Remove(sock) // (as the manager does: a crash leaves the file)
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				held <- c
+				go func() { defer c.Close(); io.Copy(c, c) }()
+			}
+		}()
+		return ln.(*net.UnixListener)
+	}
+	ln := serve()
+	defer func() { ln.Close() }()
 	startNode(t, node, fmt.Sprintf(`
 const { servePorts } = await import("./listeners.ts");
 const { relayCDP } = await import("./cdprelay.ts");
 servePorts(process.env.SB_RUNNER_PORTS);
 console.log("on");
 await relayCDP(%q, %d, ["127.0.0.1"]);`, sock, port), "SB_RUNNER_PORTS="+filepath.Join(dir, "ports.sock"))
+	ask := func(c net.Conn) error {
+		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		if _, err := io.WriteString(c, "GET /json/version"); err != nil {
+			return err
+		}
+		b := make([]byte, 17)
+		if _, err := io.ReadFull(c, b); err != nil {
+			return err
+		}
+		if string(b) != "GET /json/version" {
+			return fmt.Errorf("%q", b)
+		}
+		return nil
+	}
+	dial := func() net.Conn {
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	var live net.Conn
 	for end := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
 		if err == nil {
-			c.SetDeadline(time.Now().Add(5 * time.Second))
-			io.WriteString(c, "GET /json/version")
-			b := make([]byte, 17)
-			_, err = io.ReadFull(c, b)
-			c.Close()
-			if err == nil && string(b) == "GET /json/version" {
-				return
+			if err = ask(c); err == nil {
+				live = c
+				break
 			}
+			c.Close()
 		}
 		if time.Now().After(end) {
 			t.Fatal("the debugging port isn't relayed")
 		}
+	}
+	defer live.Close()
+	// a clean stop: the relayed connection ends, the socket goes; a new connection then waits
+	ln.Close()
+	for len(held) > 0 {
+		(<-held).Close()
+	}
+	// (the manager's side of the live one: a restart cuts it)
+	_ = live.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if n, err := live.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("a relayed connection after the restart: %d, %v (want its end)", n, err)
+	}
+	early := dial()
+	defer early.Close()
+	time.Sleep(1500 * time.Millisecond)
+	ln = serve()
+	if err := ask(early); err != nil {
+		t.Fatalf("a connection made while it restarted: %v", err)
+	}
+	// a crash: the file stays and answers nothing until a new server takes it
+	ln.SetUnlinkOnClose(false)
+	ln.Close()
+	for len(held) > 0 {
+		(<-held).Close()
+	}
+	early2 := dial()
+	defer early2.Close()
+	time.Sleep(1500 * time.Millisecond)
+	ln = serve()
+	if err := ask(early2); err != nil {
+		t.Fatalf("a connection made after a crash: %v", err)
 	}
 }

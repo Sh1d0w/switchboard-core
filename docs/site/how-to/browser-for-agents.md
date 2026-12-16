@@ -100,6 +100,12 @@ Sign in with an account you're happy for the agent to use.
 - when you **Stop** it on its row. Your Stop holds: the agent's requests don't start it again,
   only its `switchboard_browser_start` or your **Start**.
 
+A restart of Switchboard (an update, or the server or a machine's service restarting) doesn't
+stop it: the browser keeps its tabs. The agent's connections to it (Playwright, Puppeteer, CDP)
+run through Switchboard's process, though, and are closed; the chat gets a line, the agent a
+note, and it connects again. A connection it makes while Switchboard restarts waits for it (up
+to 20 s) instead of failing.
+
 Its profile (sign-ins, site data) is kept while the chat lives; **Free disk** removes it.
 
 ## Limits

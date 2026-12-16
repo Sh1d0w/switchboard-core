@@ -7,27 +7,66 @@ import net from "node:net";
 import { sleep } from "./ctl.ts";
 import { listenTCP } from "./listeners.ts";
 
+// RESTART_WAIT is how long a new connection to the browser's port waits for its socket to
+// answer again: Switchboard serves it from its own process, so while that restarts (an update,
+// a crash) the socket is gone or answers nothing for a moment. A client connecting then waits
+// instead of failing (cdprelay.ts; adb, whose server tries again by itself, doesn't wait).
+export const RESTART_WAIT = 20_000;
+const RETRY_EVERY = 250;
+
+// join connects c to the socket, trying again while it doesn't answer (for wait ms), and then
+// relays both ways. Either side's end ends the other's: one that closes (a server's restart cuts
+// its side) never leaves the other open and waiting.
+function join(c: net.Socket, sock: string, wait: number) {
+  c.pause();
+  const until = Date.now() + wait;
+  let gone = false;
+  let up: net.Socket | undefined;
+  c.on("error", () => {
+    gone = true;
+    c.destroy();
+    up?.destroy();
+  });
+  c.on("close", () => {
+    gone = true;
+    up?.destroy();
+  });
+  const attempt = () => {
+    if (gone) return;
+    const u = net.connect({ path: sock, allowHalfOpen: true });
+    u.on("error", (e: any) => {
+      u.destroy();
+      if (up === u) return c.destroy(); // (after it was joined)
+      const again = e?.code === "ENOENT" || e?.code === "ECONNREFUSED";
+      if (again && Date.now() + RETRY_EVERY < until) setTimeout(attempt, RETRY_EVERY);
+      else c.destroy();
+    });
+    u.once("connect", () => {
+      if (gone) return u.destroy();
+      up = u;
+      u.on("close", () => c.end(() => c.destroy())); // (what it sent goes out first)
+      c.pipe(u);
+      u.pipe(c);
+      c.resume();
+    });
+  };
+  attempt();
+}
+
 // relaySock runs for the container's life: while sock is there, each connection to
 // <host>:<port> (each of hosts) is joined to a connection to it. warn is said once when the
-// port is taken.
-export async function relaySock(sock: string, port: number, hosts: string[], warn: string): Promise<never> {
+// port is taken. wait: how long a connection waits for the socket to answer (and the port stays
+// open after it went), for a restart of Switchboard.
+export async function relaySock(sock: string, port: number, hosts: string[], warn: string, wait = 0): Promise<never> {
   let servers: net.Server[] = [];
   let warned = false;
+  let missing = 0; // (since when the socket isn't there: a restart's moment keeps the port)
   for (;;) {
     const there = fs.existsSync(sock);
+    missing = there ? 0 : missing || Date.now();
     if (there && !servers.length) {
       for (const host of hosts) {
-        const s = net.createServer({ allowHalfOpen: true }, (c) => {
-          const up = net.connect({ path: sock, allowHalfOpen: true });
-          const fail = () => {
-            up.destroy();
-            c.destroy();
-          };
-          up.on("error", fail);
-          c.on("error", fail);
-          c.pipe(up);
-          up.pipe(c);
-        });
+        const s = net.createServer({ allowHalfOpen: true }, (c) => join(c, sock, wait));
         try {
           await listenTCP(s, "switchboard", port, host);
           servers.push(s);
@@ -42,7 +81,7 @@ export async function relaySock(sock: string, port: number, hosts: string[], war
           break;
         }
       }
-    } else if (!there && servers.length) {
+    } else if (!there && servers.length && Date.now() - missing >= wait) {
       for (const s of servers) s.close();
       servers = [];
     }
