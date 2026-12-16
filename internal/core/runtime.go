@@ -1616,6 +1616,13 @@ func (e *Engine) PostUserMessage(threadID, text string, grant store.Grant, attac
 // everything is checked first; in a chat other than the coordinator the message then asks a
 // consult agent on the mentioned model (consult.go).
 func (e *Engine) PostUserMessageWith(threadID, text string, grant store.Grant, attachments []store.Attachment, mentions []Mention) error {
+	return e.postUserMessage(threadID, text, grant, attachments, mentions, "")
+}
+
+// postUserMessage is the user's message, by whichever way it came: via "" from an app or
+// swbctl, "operator" for one Operator proposed and the user approved (operatorproposals.go:
+// the same message in every other way, its user_message event says `via`).
+func (e *Engine) postUserMessage(threadID, text string, grant store.Grant, attachments []store.Attachment, mentions []Mention, via string) error {
 	t, err := e.st.Thread(threadID)
 	if err != nil {
 		return err
@@ -1659,6 +1666,9 @@ func (e *Engine) PostUserMessageWith(threadID, text string, grant store.Grant, a
 	}
 	if len(plan.snaps) > 0 {
 		payload["mentions"] = plan.snaps
+	}
+	if via != "" {
+		payload["via"] = via
 	}
 	m := &store.Mail{ThreadID: t.ID, FromThread: "user", Kind: "user", Body: body, Grant: grant, Attachments: atts}
 	if leanChat(t) { // (the turn it starts gives them to a spawn_agent without `model`: spawnguard.go)

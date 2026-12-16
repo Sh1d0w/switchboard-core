@@ -743,6 +743,9 @@ func opTranscriptLine(ev store.Event) string {
 	head := fmt.Sprintf("#%d %s ", ev.ID, at)
 	switch ev.Type {
 	case "user_message":
+		if s("via") == "operator" { // (one Operator proposed and the user approved)
+			return head + "user (sent through Operator, approved by the user): " + s("text")
+		}
 		return head + "user: " + s("text")
 	case "assistant_text":
 		return head + "agent: " + s("text")

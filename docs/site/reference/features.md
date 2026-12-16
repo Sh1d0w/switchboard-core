@@ -2576,7 +2576,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
   - at boot only the proposal the user had approved when the server stopped is settled: `applied` when its change is in place, waiting again when it isn't, `failed` for a chat's stop or restart (which can't be read back); a change the user made by hand never turns a card `applied`;
   - the warning names every provider the change adds;
   - Operator is told how each ended at the start of its next turn, in the server's words only (the id, kind and state; a failure's reason framed as data, never a title); no tool answers one;
-  - a stop, restart or retry shows in that chat as done by Operator, approved by the user;
+  - a stop, restart or retry shows in that chat as done by Operator, approved by the user; a message is OPS-008;
   - `tighten_project_permissions` only ever tightens.
 - **API / events / tools:** API: `GET /operator/proposals`, `POST /operator/proposals/{id}/answer`; events: `op_proposal`.
 - **Desktop:** proposal cards on the Operator page; the badge on its entry (waiting proposals).
@@ -2593,12 +2593,27 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 ### OPS-007 · Separate from the chats
 
 - **Behaviour:** Operator has its own tables, ids (`op_…`, `opp_…`) and stream; it is never a chat, an inbox item or a project event, and no agent can reach it.
-- **Acceptance:** nothing of it is in `GET /threads`, `GET /inbox`, `GET /stream` or a project's events; `/whoami` says `"operator": true`; its stream (`GET /operator/stream`) replays and goes live as `/stream` does, with its own ids.
+- **Acceptance:** nothing of it is in `GET /threads`, `GET /inbox`, `GET /stream` or a project's events (what an approved proposal does to a chat is that chat's own event: a stop's or restart's `warning`, a message's `user_message` with `via`, OPS-008); `/whoami` says `"operator": true`; its stream (`GET /operator/stream`) replays and goes live as `/stream` does, with its own ids.
 - **API / events / tools:** API: `GET /operator/stream`, `GET /whoami`.
 - **Desktop:** n/a (the server's).
 - **Parity:** server-side.
 
+### OPS-008 · Messages to agents
+
+- **Behaviour:** Operator may propose sending a chat a message (`send_message`: a project's orchestrator, an agent, a plain chat); only the user's Approve sends it, as the user's own message. Drafts (`switchboard:draft/…`) stay for a message the user wants to edit first.
+- **Acceptance:**
+  - the card is the server's but for the text: "Send a message · <chat> (<project>)", the whole message as the change (multi-line, never shortened, plain text), that the agent reads it as the user's message and acts on it with the project's permissions, and how it reaches the chat as it was when proposed (starts the next turn, waits for the current step, waits for the chat's machine);
+  - a project conversation's target is a chat of its project, a server conversation's any chat; an unknown chat, an Operator conversation, an archived chat and a consult agent's ended chat are refused;
+  - the text is at most 4000 characters, not empty, doesn't start with `/`, and is refused (never rewritten) when it holds a project's secret, a server credential, what looks like one, or an invisible or control character other than a newline or a tab; checked again at Approve, so a secret registered after the card was written makes it `failed` and nothing is sent (the card reads back masked);
+  - approving sends it once through the path of `POST /threads/{id}/messages` (queued while the agent works, mail, the wake), with no grant, files or mentions, and its `user_message` says `via: "operator"`; a second answer is 409; the audit keeps a row;
+  - nothing is compared but the target: a chat archived since makes the card `stale` and nothing is sent, and one deleted since (or whose project was) cancels it; a server stop mid-send ends it `failed`, never sent again;
+  - it counts toward the 2 waiting; no tool sends a message or answers a card, so text Operator read can at most produce a card;
+  - the apps show "via Operator" with the headset icon under that message's bubble, and list "Sending a message to an agent" under what it may propose (Settings → Operator), with "Starting agents" staying the user's only.
+- **API / events / tools:** kind `send_message` (`proposable`); events: `op_proposal`, `user_message` (`via`).
+- **Desktop:** the message card on the Operator page (the text whole, wrapped); the "via Operator" note in the chat; Settings → Operator's lists.
+- **Android:** the same card, note and lists.
+- **Parity:** Desktop ◐ · Android ◐ (both built on their `feat/operator-send` branches, not released yet) · swbctl ☐
+
 <!-- source: internal/core/operator.go, internal/core/operatorloop.go, internal/core/operatortools.go, internal/core/operatorproposals.go, internal/store/operator.go, internal/api/operator.go -->
 
 <!-- source: Sh1d0w/switchboard:src (Main.qml, Sidebar.qml, ChatPane.qml, MessageDelegate.qml, TodoPanel.qml, Settings.qml, ProjectDialog.qml, ArtifactsBrowser.qml, SkillPicker.qml, SkillsEditor.qml, MemoryView.qml, MachinesPane.qml, Welcome.qml), internal/cli, internal/api/*.go, internal/core/tools.go; see each linked page for line-level sources -->
-

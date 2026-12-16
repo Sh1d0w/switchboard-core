@@ -88,17 +88,17 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 }
 ```
 
-- `title`, `target`, `changes`, `effects` and `warning` are written by the server from its own templates and the stored change. `note` is the only model-written text: plain text, one line, at most 200 characters. Show it last, dimmed, prefixed "Operator:".
+- `title`, `target`, `changes`, `effects` and `warning` are written by the server from its own templates and the stored change. `note` is the only model-written text: plain text, one line, at most 200 characters. Show it last, dimmed, prefixed "Operator:". One kind's change is the model's text too: a [`send_message`](#send_message) card's `after` is the message itself, shown whole.
 - `target.name` is clipped to 60 characters; always show `target.id` beside it (small, monospace).
 - `warning`: non-empty when the change sends data somewhere new (a model on another provider or host). Show it as a red line with the alert icon.
 - `state`: `waiting` | `applied` | `denied` | `stale` (a value changed since it was proposed; nothing applied) | `expired` (24 h) | `cancelled` (what it changes was deleted; a proposal whose conversation is deleted goes with it, and only the audit keeps it, as cancelled) | `failed` (`error` says why).
 - There is no approve-all and no "always". A conversation has at most 2 waiting proposals.
 - A project conversation proposes changes to its project only (its settings, automations and chats). The kinds whose target every project shares (a model, a machine, the server) come from a server conversation.
-- A value is stored and shown as it is applied: a fraction where the setting takes whole numbers, a credential (or what looks like one) and invisible characters are refused when proposed.
+- A value is stored and shown as it is applied: a fraction where the setting takes whole numbers, a credential (or what looks like one) and invisible characters are refused when proposed. The same check runs again when the user approves: a value that holds a secret registered since is not applied (`failed`, `error` names the field, never the value), and a card is read (`GET /operator/proposals`, the answer's reply) masked like its events, so such a secret shows as `•••`.
 - A model shows as its display name (else its name at its provider) and its id, `Claude Opus 5.5 (pv_…/claude-opus-5-5)`, the same in `before` and `after`.
 - A `set_project_machines` card's first effect names where chats can start after the change: the machines that carry **all** of the labels (`Chats can start only on a machine with all of these labels: atlas, pier (offline)`), or that none does. Labels are all-of: a project that should run on either of two machines needs one label both carry.
 - An approval is applied whole once it is given: it doesn't stop when the app that sent it goes away, and a conversation deleted meanwhile is deleted after the change is made (the card's answer is `applied`, as the audit says, never a `404`).
-- If the server stops while an approved change is being made, the next start settles that proposal alone: `applied` when the change is in place, `waiting` again when it isn't, `failed` for a chat's stop, restart or retry (look at the chat). No other waiting proposal is ever applied without its answer.
+- If the server stops while an approved change is being made, the next start settles that proposal alone: `applied` when the change is in place, `waiting` again when it isn't, `failed` for a chat's stop, restart or retry and for a message (look at the chat). No other waiting proposal is ever applied without its answer.
 
 ### Proposal kinds
 
@@ -118,10 +118,24 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 | `set_machine_limits` | machine | Capacity, image cache |
 | `disable_automation` | automation | On |
 | `set_advisor_model` | server | Server's advisor |
+| `send_message` | chat | Message: the text, sent to the chat as the user's own message when approved ([below](#send_message)) |
 | `stop_chat`, `restart_chat`, `retry_start` | chat | State (a chat in another state than when proposed, or archived or taken out of the archive since, is `stale`). A restart or a retry isn't proposed for an archived chat, and an archived chat makes its card `stale` when approved: either would take it out of the archive. |
 
 There is no server-wide default effort (efforts are per chat and per project), so no kind sets one.
 A stop, restart or retry shows in that chat as a `warning` row: "Stopped by Operator, approved by you." (or Restarted, Started again).
+
+### `send_message`
+
+A message for a chat (a project's orchestrator, an agent, a plain chat), which only the user's Approve sends. Operator never messages an agent itself, and no tool sends or answers one.
+
+- **Target:** a chat of the conversation's project (a server conversation: any project's chat). Refused when proposed: an unknown chat, an Operator conversation's id, an archived chat (a message would take it out of the archive), a consult agent's ended chat.
+- **Value:** the text, one message of at most 4000 characters, plain text with newlines and tabs. Refused, never rewritten: an empty text; one that starts with `/` (the server would run a skill with it, which the card doesn't say: a draft link is for that); one that holds a project's secret, a credential the server holds or what looks like one; any invisible or control character (a carriage return too). Checked again at Approve: a secret registered after the card was written makes it `failed`, and nothing is sent.
+- **The card:** `title` is `Send a message · <chat title> (<project>)`. `changes` has one entry, `{"field": "text", "label": "Message", "before": "", "after": "<the text>"}`: `after` is the whole message as it will be sent, and may hold several lines. It is the model's text, like `note`: render it as plain text, never as markdown, and never shorten it (no single line, no ellipsis). Show no `before` for it. `effects` are the server's: `The agent reads it as your message and acts on it with <project>'s permissions`, then how it reaches the chat as it was when proposed: `It starts the chat's next turn`, `It waits for the agent's current step, then the agent reads it`, or `It waits until the chat's machine is back`. `warning` is empty.
+- **Approved:** the text goes through the same path as `POST /threads/{id}/messages` with `{"text": …}` alone: no grant (`push` and `pr` false), no files, no `@model` mentions (an `@` in it is text), queued while the agent works and waking the chat as any message does. Its `user_message` event carries `"via": "operator"` ([client contract](client-contract.md), `user_message`).
+- **Stale** (nothing sent): the chat was archived since. A chat deleted since, or whose project was, takes its cards with it (`cancelled`, as every kind). The chat's state is not compared (it moves on its own), and there is no value to compare.
+- **Once:** a proposal is answered once (`409` after), so the message is sent at most once. If the server stops while an approved one is being sent, the next start marks it `failed` ("look at the chat to see whether it was") and never sends it again.
+
+A deep link `switchboard:draft/<chat>?text=…` remains for a message the user wants to edit before sending.
 
 ### Usage
 
