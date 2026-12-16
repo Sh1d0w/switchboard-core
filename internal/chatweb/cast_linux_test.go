@@ -48,7 +48,7 @@ func TestLastPictureIsSent(t *testing.T) {
 		t.Fatalf("%d of 10 pictures at once sent, held %v", sent, r.held != nil)
 	}
 	last := testJPEG(t, 180)
-	*now = now.Add(castTick)
+	advance(now, castTick)
 	r.poll()
 	if r.held != nil {
 		t.Fatal("the last picture is still held a tick later")

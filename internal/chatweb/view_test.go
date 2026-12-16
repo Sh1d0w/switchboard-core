@@ -121,7 +121,7 @@ func testView() (*browserView, *time.Time) {
 		v.hub.Log(b)
 	}
 	now := time.Unix(1_000_000, 0)
-	v.now = func() time.Time { return now }
+	v.now = func() time.Time { testClockMu.RLock(); defer testClockMu.RUnlock(); return now }
 	v.log.now = v.now
 	v.mu.Lock()
 	v.synced = true
@@ -129,10 +129,21 @@ func testView() (*browserView, *time.Time) {
 	return v, &now
 }
 
+// testClockMu guards the tests' clocks: a view reads its clock from goroutines of its own (a
+// click's label, looked up beside the relay) while the test moves it on.
+var testClockMu sync.RWMutex
+
+// advance moves a testView's clock on.
+func advance(now *time.Time, d time.Duration) {
+	testClockMu.Lock()
+	*now = now.Add(d)
+	testClockMu.Unlock()
+}
+
 // logged is the view's log so far, after its runs have ended.
 func logged(t *testing.T, v *browserView, now *time.Time) []sidecar.BrowserAction {
 	t.Helper()
-	*now = now.Add(runMax)
+	advance(now, runMax)
 	v.log.tick()
 	testLinesMu.Lock()
 	defer testLinesMu.Unlock()
@@ -385,7 +396,7 @@ func TestPageLinesAreHeld(t *testing.T) {
 	c.fromAgent([]byte(`{"id":1,"method":"Page.navigate","params":{"url":"https://x.test/agent"}}`))
 	v.event(cdpEvent{Method: "Target.targetInfoChanged", Params: json.RawMessage(`{"targetInfo":{"targetId":"T1","type":"page","url":"https://x.test/agent"}}`)})
 	v.event(cdpEvent{Method: "Target.targetInfoChanged", Params: json.RawMessage(`{"targetInfo":{"targetId":"T1","type":"page","url":"https://x.test/page"}}`)})
-	*now = now.Add(time.Second)
+	advance(now, time.Second)
 	v.log.onTick()
 	got = texts(logged(t, v, now))
 	if !strings.HasSuffix(got, "navigate: went to https://x.test/agent\nmore: …and 81 more\n") || strings.Contains(got, "x.test/page") {
