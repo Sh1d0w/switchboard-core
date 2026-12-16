@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -49,7 +50,7 @@ func TestGitWrapper(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, wrapper, args...)
 		cmd.Dir = at
-		cmd.Env = append(append(cleanEnv, gitEnv...), env...)
+		cmd.Env = slices.Concat(cleanEnv, gitEnv, env) // (a fresh slice: two writers run at once, and appending to cleanEnv shared its spare room)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
