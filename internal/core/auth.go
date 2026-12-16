@@ -357,6 +357,10 @@ func (a *AuthManager) RotateBootstrap() (string, error) {
 	if err := st.SetSetting(store.AuthBootstrapHashK, HashToken(secret)); err != nil {
 		return "", err
 	}
+	// the confirm tokens the old secret issued end with it (they bind to no device)
+	if err := st.DeleteAuthConfirmTokens(""); err != nil {
+		return "", err
+	}
 	st.LogAuthAudit("", "auth", "bootstrap", "rotated", "")
 	return secret, nil
 }
@@ -487,6 +491,10 @@ func (a *AuthManager) RevokeDevice(id, byIP string, confirmed bool) error {
 		}
 	}
 	if err := a.e.st.RevokeAuthDevice(id); err != nil {
+		return err
+	}
+	// the confirmations this device issued end with it (a revoked device's approvals die too)
+	if err := a.e.st.DeleteAuthConfirmTokens(id); err != nil {
 		return err
 	}
 	a.e.Hub().CloseDevice(id)

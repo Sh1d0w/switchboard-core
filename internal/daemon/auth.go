@@ -77,6 +77,12 @@ func authBootstrap(args []string) error {
 	if err := st.SetSetting(store.AuthBootstrapHashK, core.HashToken(secret)); err != nil {
 		return err
 	}
+	// the confirm tokens the old secret issued end with it (a fresh mint has none)
+	if *rotate {
+		if err := st.DeleteAuthConfirmTokens(""); err != nil {
+			return err
+		}
+	}
 	if err := st.SetSetting(store.AuthBootstrapKey, fmt.Sprintf("%d", time.Now().UnixMilli())); err != nil {
 		return err
 	}

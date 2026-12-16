@@ -10,12 +10,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/logring"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // The route scope contract (appendix: route scopes, guards and client changes): every route
@@ -473,6 +476,180 @@ func TestDeviceAuthEnforcement(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "revoke") {
 		t.Errorf("audit has no revoke: %s", rec.Body.String())
+	}
+}
+
+// TestConfirmEnforcement: the rules around the confirm credential beyond the happy path —
+// a card expires with its card, runs its request once even under concurrent requests, a
+// card bound to another body is refused, and revoking a device or rotating the bootstrap
+// secret ends the confirm tokens it issued.
+func TestConfirmEnforcement(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, "")
+	owner := claimOwner(t, e, h, secret)
+	owner2 := pairDevice(t, e, h, owner, "owner")
+	body := "{}"
+	sum := sha256.Sum256([]byte(body))
+	hash := hex.EncodeToString(sum[:])
+	issue := func(tok string, withSecret bool) string {
+		t.Helper()
+		req := fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/restore","body_sha256":%q`, hash)
+		if withSecret {
+			req += `,"secret":` + strconv.Quote(secret)
+		}
+		req += "}"
+		r := httptest.NewRecorder()
+		q := httptest.NewRequest("POST", "/api/v1/auth/confirm", strings.NewReader(req))
+		if tok != "" {
+			q.Header.Set("Authorization", "Bearer "+tok)
+		}
+		h.ServeHTTP(r, q)
+		if r.Code != 201 {
+			t.Fatalf("confirm issue: %d %s", r.Code, r.Body.String())
+		}
+		var out struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Token
+	}
+	present := func(tok string) int {
+		r := httptest.NewRecorder()
+		q := httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader(body))
+		q.Header.Set("Authorization", "Bearer "+owner)
+		q.Header.Set("X-Switchboard-Confirm", tok)
+		h.ServeHTTP(r, q)
+		return r.Code
+	}
+	// the same confirm token consumed by five requests at once: exactly one gets through
+	tok := issue(owner2, false)
+	codes := make([]int, 5)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); codes[i] = present(tok) }(i)
+	}
+	wg.Wait()
+	wins := 0
+	for _, c := range codes {
+		if c == http.StatusConflict {
+			continue
+		}
+		if c == http.StatusUnauthorized || c == http.StatusForbidden {
+			t.Fatalf("token consume: %d", c)
+		}
+		wins++
+	}
+	if wins != 1 {
+		t.Errorf("one token, five requests: %d got through, want 1 (%v)", wins, codes)
+	}
+	// the same card consumed by five requests at once, once it is approved: exactly one
+	rec := httptest.NewRecorder()
+	q := httptest.NewRequest("POST", "/api/v1/auth/confirmations", strings.NewReader(
+		fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/restore","body_sha256":%q}`, hash)))
+	q.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, q)
+	if rec.Code != 201 {
+		t.Fatalf("raise card: %d", rec.Code)
+	}
+	var card struct {
+		ConfirmationID string `json:"confirmation_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &card); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	q = httptest.NewRequest("POST", "/api/v1/auth/confirmations/"+card.ConfirmationID+"/answer", strings.NewReader(`{"approve":true}`))
+	q.Header.Set("Authorization", "Bearer "+owner2)
+	h.ServeHTTP(rec, q)
+	if rec.Code != 200 {
+		t.Fatalf("answer card: %d %s", rec.Code, rec.Body.String())
+	}
+	codes = make([]int, 5)
+	for i := range codes {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); codes[i] = present(card.ConfirmationID) }(i)
+	}
+	wg.Wait()
+	wins = 0
+	for _, c := range codes {
+		if c == http.StatusConflict {
+			continue
+		}
+		wins++
+	}
+	if wins != 1 {
+		t.Errorf("one approved card, five requests: %d got through, want 1 (%v)", wins, codes)
+	}
+	// a card raised for one body is refused on another
+	other := sha256.Sum256([]byte(`{"other":true}`))
+	q = httptest.NewRequest("POST", "/api/v1/auth/confirmations", strings.NewReader(
+		fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/restore","body_sha256":%q}`, hex.EncodeToString(other[:]))))
+	q.Header.Set("Authorization", "Bearer "+owner)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, q)
+	if rec.Code != 201 {
+		t.Fatalf("raise card (other body): %d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &card); err != nil {
+		t.Fatal(err)
+	}
+	if c := present(card.ConfirmationID); c != http.StatusConflict {
+		t.Errorf("card for another body: %d, want 409", c)
+	}
+	// a card whose answer window passed refuses, even pending
+	ds, err := e.Store().AuthDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ownerDevID string
+	for _, d := range ds {
+		if d.Name == "owner" {
+			ownerDevID = d.ID
+		}
+	}
+	if ownerDevID == "" {
+		t.Fatal("the claiming device is not in the store")
+	}
+	stale, err := e.Store().CreateAuthConfirmation(store.NewID("cf"), ownerDevID, "test", "POST", "/api/v1/restore", hash, -time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := present(stale.ID); c != http.StatusConflict {
+		t.Errorf("expired card: %d, want 409", c)
+	}
+	// revoking a device ends the confirm tokens it issued
+	var owner2DevID string
+	for _, d := range ds {
+		if d.Scope == "owner" && d.Kind == "android" {
+			owner2DevID = d.ID
+		}
+	}
+	if owner2DevID == "" {
+		t.Fatal("the second Owner is not in the store")
+	}
+	tok2 := issue(owner2, false)
+	rec = httptest.NewRecorder()
+	q = httptest.NewRequest("POST", "/api/v1/auth/devices/"+owner2DevID+"/revoke", nil)
+	q.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, q)
+	if rec.Code != 200 {
+		t.Fatalf("revoke: %d %s", rec.Code, rec.Body.String())
+	}
+	if c := present(tok2); c != http.StatusConflict {
+		t.Errorf("a revoked device's confirm token: %d, want 409", c)
+	}
+	// rotating the bootstrap secret ends the confirm tokens it issued
+	tok3 := issue("", true)
+	if _, err := e.Auth().RotateBootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	if e.Auth().CheckBootstrap(secret) {
+		t.Error("the old secret still works after the rotation")
+	}
+	if c := present(tok3); c != http.StatusConflict {
+		t.Errorf("the old secret's confirm token: %d, want 409", c)
 	}
 }
 

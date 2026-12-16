@@ -146,6 +146,11 @@ func (a *API) consumeConfirmBytes(w http.ResponseWriter, r *http.Request, body [
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "confirm_required", "detail": "this change needs a confirmation from another Owner device (or the bootstrap secret)"})
 		return false
 	}
+	if deviceID(r) == "" {
+		// a confirm-guarded route is Owner-scope: the middleware always paired a device here
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "confirming needs a paired device"})
+		return false
+	}
 	sum := sha256.Sum256(body)
 	hash := hex.EncodeToString(sum[:])
 	if !strings.HasPrefix(tok, "sbd_") {
@@ -189,6 +194,9 @@ func (a *API) consumeConfirmation(w http.ResponseWriter, r *http.Request, id, bo
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation has expired"})
 	case c.Status == "pending":
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "confirm_pending", "detail": "waiting for another Owner device to approve", "confirmation_id": c.ID})
+	case c.Status == "approved" && c.ExpiresAt < time.Now().UnixMilli():
+		// the approval is as old as the card: a stale approval runs nothing
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation has expired"})
 	case c.Status != "approved":
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation has expired"})
 	default:

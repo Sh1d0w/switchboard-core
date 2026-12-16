@@ -361,24 +361,41 @@ func (s *Store) AnswerAuthConfirmation(id, answeredBy string, approve bool) (*Au
 	if approve {
 		status = "approved"
 	}
-	_, err = s.db.Exec(`UPDATE auth_confirmations SET status=?, answered_by=?, answered_at=? WHERE id=? AND status='pending'`,
+	res, err := s.db.Exec(`UPDATE auth_confirmations SET status=?, answered_by=?, answered_at=? WHERE id=? AND status='pending'`,
 		status, answeredBy, now(), id)
 	if err != nil {
 		return nil, err
+	}
+	// the status is in the WHERE: a card answered twice (two Owners at once) is answered once
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, errors.New("this confirmation was already answered")
 	}
 	return s.AuthConfirmation(id)
 }
 
 // UseAuthConfirmation marks an approved confirmation used — the guarded request ran once.
-// The status check is in the UPDATE, so two requests carrying the same card can't both get
-// it: the second finds nothing to use. It reports whether it consumed the card.
+// The status and the expiry are in the UPDATE, so two requests carrying the same card can't
+// both get it, and a stale approval can't run the action. It reports whether it consumed the
+// card.
 func (s *Store) UseAuthConfirmation(id string) (bool, error) {
-	res, err := s.db.Exec(`UPDATE auth_confirmations SET status='used' WHERE id=? AND status='approved'`, id)
+	res, err := s.db.Exec(`UPDATE auth_confirmations SET status='used' WHERE id=? AND status='approved' AND expires_at>?`, id, now())
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// DeleteAuthConfirmTokens removes the confirm tokens a device issued (deviceID ""), which is
+// also how the bootstrap secret's tokens are called: revoking a device or rotating the secret
+// ends the confirmations it gave out.
+func (s *Store) DeleteAuthConfirmTokens(deviceID string) error {
+	_, err := s.db.Exec(`DELETE FROM auth_confirm_tokens WHERE device_id=?`, deviceID)
+	return err
 }
 
 // ConfirmToken is a confirm token's record: single use, bound to its device, method, path and
