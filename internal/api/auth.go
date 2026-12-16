@@ -299,9 +299,9 @@ func patternMatch(pattern, path string) bool {
 // ---------- claim and pair: the public routes ----------
 
 const (
-	claimLimitPerSecret = 5      // tries per bootstrap secret per 10 minutes
-	pairLimitPerCode    = 5      // tries per pairing code per 10 minutes
-	publicLimitPerIP    = 30     // claim + pair tries per IP per 10 minutes
+	claimLimitPerSecret = 5  // tries per bootstrap secret per 10 minutes
+	pairLimitPerCode    = 5  // tries per pairing code per 10 minutes
+	publicLimitPerIP    = 30 // claim + pair tries per IP per 10 minutes
 	publicLimitWindow   = 10 * time.Minute
 )
 
@@ -406,8 +406,9 @@ func (a *API) authRoutes(h func(string, func(http.ResponseWriter, *http.Request)
 func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.Request) error)) {
 	a.scoped(h, "POST /api/v1/auth/pair/code", "owner", false, func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
-			Scope string   `json:"scope"`
-			Caps  []string `json:"caps"`
+			Scope   string   `json:"scope"`
+			Caps    []string `json:"caps"`
+			Minutes int      `json:"minutes"`
 		}
 		if err := decode(r, &req); err != nil {
 			return err
@@ -419,12 +420,20 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this server has no device auth"})
 			return nil
 		}
-		code, err := a.e.Auth().NewPairingCode(req.Scope, req.Caps, 10*time.Minute)
+		if req.Minutes == 0 {
+			req.Minutes = 10
+		}
+		if req.Minutes < 1 || req.Minutes > 60 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a pairing code lives 1 to 60 minutes"})
+			return nil
+		}
+		ttl := time.Duration(req.Minutes) * time.Minute
+		code, err := a.e.Auth().NewPairingCode(req.Scope, req.Caps, ttl)
 		if err != nil {
 			return err
 		}
 		a.st.LogAuthAudit(deviceID(r), "pair_code", req.Scope, "ok", clientIP(r))
-		writeJSON(w, 201, map[string]any{"code": code, "scope": req.Scope, "caps": nonNil(req.Caps), "expires_at": time.Now().Add(10 * time.Minute).UnixMilli()})
+		writeJSON(w, 201, map[string]any{"code": code, "scope": req.Scope, "caps": nonNil(req.Caps), "expires_at": time.Now().Add(ttl).UnixMilli()})
 		return nil
 	})
 	a.scoped(h, "GET /api/v1/auth/devices", "owner", false, func(w http.ResponseWriter, r *http.Request) error {

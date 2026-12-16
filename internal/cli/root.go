@@ -205,6 +205,9 @@ swbctl setup machine <ssh-target> [--network tailscale|none] [--server URL] [--n
 		{"machine", "Machines", `the pool, through the server's API:
 swbctl machine add <name> [--label L]... [--capacity N]   another computer to run chats on
 swbctl machine list | drain <id> | resume <id> | rm <id> [--now]  (drain pauses it; rm drains, then uninstalls it from the machine; --now doesn't wait)
+swbctl machine rotate <id>                    a machine's new token, shown once (an expired machine's way back:
+                                                       put it on the machine, or re-enrol it; a healthy machine
+                                                       rotates itself at its hello)
 swbctl machine docker-no-vm <id> on|off            Docker for agents without a VM where it has no KVM
                                                        (weaker isolation; off by default)
 swbctl machine image-cache <id> SIZE|default       how much its image cache keeps (20GB by default)
@@ -216,6 +219,23 @@ swbctl machine uninstall [-data DIR] [-run DIR]     remove what Switchboard put 
                                                        (for a machine whose server is gone)
 sudo swbctl machine setup --kvm [--user U]          what Docker for agents needs here: QEMU, virtiofsd,
                                                        the vsock module, U in the kvm group`, machineEntry},
+
+		{"auth", "The server (on its own computer)", `swbctl auth claim [--secret-file F | --secret-stdin] [--name N]   claim a new server (the bootstrap secret)
+swbctl auth pair --code XXXX-XXXX [--name N]                       pair with a code from the server's screen
+swbctl auth code [--scope device|owner] [--caps approve] [--minutes N]
+                                                                                       a pairing code for a new device (Owner)
+swbctl auth devices | revoke <device-id>                           the server's devices; revoke one
+swbctl auth confirmations | answer <id> --approve|--deny           the confirmations waiting; answer one (another Owner device)
+swbctl auth confirm --purpose P --method M --path /api/v1/… [--body-file F | --body B]
+                                                                                       a confirm token for a request (scripts)
+swbctl auth token                                                  this computer's device token (for scripts)
+on the server's computer:
+swbctl auth bootstrap [--rotate] | recover                         the bootstrap secret; a new one (all devices lost)
+swbctl auth enforce | grace [WHEN]                                 end the grace now; plan its end (a date or ms)`, authEntry},
+
+		{"vault", "The server (on its own computer)", `swbctl vault status                                the vault key's metadata (no key texts)
+swbctl vault export --out FILE [--secret SBO-…]          the server's vault keys, to a file (0600) to keep offline
+swbctl vault rotate [--secret SBO-…]                     a new key: everything re-sealed; export again after`, vaultEntry},
 
 		{"serve", "The server (on its own computer)", `swbctl serve [-addr 127.0.0.1:7777] [-public-url URL]... [-listen-iface IF]... [-allow-cidr CIDR]...
                [-allow-tap] [-network KIND] [-data DIR] [-run DIR] [-repo DIR] [-idle-stop 30m]

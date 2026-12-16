@@ -161,3 +161,27 @@ func TestScrubSecretsIdempotent(t *testing.T) {
 		t.Errorf("not idempotent:\n %q\n %q", once, twice)
 	}
 }
+
+// Switchboard's own secret shapes: the bootstrap secret, a device token, a machine token, a
+// vault key and a pairing code are scrubbed; the dates and numbers that resemble a pairing
+// code are not.
+func TestScrubSecretsSwitchboardShapes(t *testing.T) {
+	vk := VaultKeyText(make([]byte, 32))
+	mt := "sbm_" + strings.Repeat("ab", 32)
+	for _, c := range []struct{ name, in, want string }{
+		{"bootstrap", "secret: " + NewBootstrapSecret() + "!", "secret: SBO-•••!"},
+		{"device token", "Bearer " + NewDeviceToken(), "Bearer sbd_•••"},
+		{"machine token", "token=" + mt, "token=sbm_•••"},
+		{"vault key", "key " + vk + " here", "key sbvk1-••• here"},
+		{"pairing code", "code: 3F7K-9M2Q", "code: •••"},
+	} {
+		if got := ScrubSecrets(c.in); got != c.want {
+			t.Errorf("%s: %q → %q, want %q", c.name, c.in, got, c.want)
+		}
+	}
+	for _, keep := range []string{"release 2026-1216", "size 1234-5678", "a 550e8400-e29b-41d4-a716-446655440000 uuid"} {
+		if got := ScrubSecrets(keep); got != keep {
+			t.Errorf("left alone: %q → %q", keep, got)
+		}
+	}
+}

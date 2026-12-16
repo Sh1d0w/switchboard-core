@@ -41,6 +41,16 @@ var scrubRules = []scrubRule{
 	{lazyRegexp(`\b(xox[baprs]-)([A-Za-z0-9\-]{10,})`), []string{"xox"}, nil},
 	{lazyRegexp(`\b(AKIA|ASIA)([A-Z0-9]{16})\b`), []string{"AKIA", "ASIA"}, nil},
 	{lazyRegexp(`\b(AIza)([0-9A-Za-z_\-]{35})`), []string{"AIza"}, nil},
+	// Switchboard's own: the bootstrap secret, a device token, a machine token, a vault key
+	// (prefixes are unambiguous, so the shapes can be strict)
+	{lazyRegexp(`\b(SBO-)([0-9A-HJ-KM-NP-TV-Z]{4}(?:-[0-9A-HJ-KM-NP-TV-Z]{4}){3})`), []string{"SBO-"}, nil},
+	{lazyRegexp(`\b(sbd_)([0-9a-f]{64})`), []string{"sbd_"}, nil},
+	{lazyRegexp(`\b(sbm_)([0-9a-f]{64})`), []string{"sbm_"}, nil},
+	{lazyRegexp(`\b(sbvk1-)([A-Z2-7]{5}(?:-[A-Z2-7]{5}){10})`), []string{"sbvk1", "SBVK1"}, nil},
+	// a pairing code (8 Crockford chars, XXXX-XXXX), standing on its own — not part of a
+	// hyphenated name (a model's "480B-A35B" is not one) — and each half holding a letter,
+	// so dates and numbers ("2026-1216") are left alone
+	{lazyRegexp(`(^|[^A-Za-z0-9_\-])([0-9A-HJ-KM-NP-TV-Z]{4}-[0-9A-HJ-KM-NP-TV-Z]{4})([^A-Za-z0-9_\-]|$)`), nil, pairingCodeLike},
 	// a password in a URL (https://user:password@host)
 	{lazyRegexp(`(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:)([^\s/@]+)@`), []string{"://"}, notMark},
 	// an Authorization header's value after its scheme
@@ -121,6 +131,20 @@ func hasDigit(s string) bool { return strings.ContainsAny(s, "0123456789") }
 func tokenLike(s string) bool { return notMark(s) && (hasDigit(s) || len(s) >= 20) }
 
 func notMark(s string) bool { return !strings.Contains(s, secretMark) }
+
+// pairingCodeLike: a pairing code's two halves each hold a letter, so a date or a number
+// ("2026-1216") that happens to fit the shape is left alone.
+func pairingCodeLike(s string) bool {
+	if !notMark(s) {
+		return false
+	}
+	a, b, ok := strings.Cut(s, "-")
+	return ok && hasLetter(a) && hasLetter(b)
+}
+
+func hasLetter(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r >= 'A' && r <= 'Z' })
+}
 
 // randomMin is the shortest run of token characters scrubRandom looks at, and randomPart the
 // shortest stretch of it between '-' and '_' that must look random: names made of short words

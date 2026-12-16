@@ -12,7 +12,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/daemon"
 )
 
-const machineUsage = "usage: swbctl machine add <name> [--label L]... [--capacity N] | list | drain <id> | resume <id> | rm <id> [--now]\n" +
+const machineUsage = "usage: swbctl machine add <name> [--label L]... [--capacity N] | list | drain <id> | resume <id> | rotate <id> | rm <id> [--now]\n" +
 	"       swbctl machine docker-no-vm <id> on|off   (Docker for agents without a VM where it has no KVM: weaker isolation)\n" +
 	"       swbctl machine image-cache <id> SIZE|default   (how much its image cache keeps: 20GB by default)\n" +
 	"       swbctl machine serve [-data DIR] [-run DIR] | check | uninstall [-data DIR] [-run DIR]   (this computer as one of a server's machines)\n" +
@@ -38,7 +38,7 @@ func machineEntry(_ context.Context, _ *Env, args []string) error {
 }
 
 func machineCmd(args []string) error {
-	if err := flaglessSub("machine", &args, "list", "drain", "resume", "docker-no-vm", "image-cache"); err != nil {
+	if err := flaglessSub("machine", &args, "list", "drain", "resume", "rotate", "docker-no-vm", "image-cache"); err != nil {
 		return err
 	}
 	if len(args) == 0 {
@@ -153,6 +153,22 @@ func machineCmd(args []string) error {
 		} else {
 			fmt.Fprintf(cmdOut, "That machine's image cache keeps up to %s.\n", byteSize(*m.DockerCacheMax))
 		}
+		return nil
+	case "rotate":
+		pos, err := parse(flag.NewFlagSet("machine rotate", flag.ContinueOnError), args[1:])
+		if err != nil {
+			return err
+		}
+		if err := need(pos, 1, "machine rotate <id>"); err != nil {
+			return err
+		}
+		var r struct {
+			Token string `json:"token"`
+		}
+		if err := call("POST", "/machines/"+url.PathEscape(pos[0])+"/rotate", map[string]any{}, &r); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmdOut, "new machine token (shown only now):\n\n  %s\n\nThe old token stops working. Put this one on the machine (SB_TOKEN in\n%s/env, or SB_TOKEN_FILE's file) and restart switchboard-machine there — or re-enrol it\n(swbctl machine add). A healthy machine doesn't need this: it rotates itself at its hello.\n", r.Token, "~/.config/switchboard-machine")
 		return nil
 	case "rm":
 		fs := flag.NewFlagSet("machine rm", flag.ContinueOnError)

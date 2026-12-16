@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -158,14 +159,63 @@ func levelHint() {
 	fmt.Fprintf(hintOut, "(the server is %s than this swbctl: it speaks level %d, this swbctl %d; %s brings them together)\n", which, s.max, clientAPI, fix)
 }
 
-// request is an API request with the client level on it.
+// request is an API request with the client level and, when this computer has one, its
+// device token on it (the server's device auth: SWB_DEVICE_TOKEN, else the token file).
 func request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, base+"/api/v1"+path, body)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set(api.ClientAPIHeader, strconv.Itoa(clientAPI))
+	if tok := deviceToken(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
 	return req, nil
+}
+
+// The device token: this computer's identity with the server (swbctl auth claim/pair keeps
+// it). SWB_DEVICE_TOKEN wins over the token file (scripts and tests), which wins over
+// nothing: without one, requests go unpaired (which the server's mode decides for).
+func deviceToken() string {
+	if v := strings.TrimSpace(os.Getenv("SWB_DEVICE_TOKEN")); v != "" {
+		return v
+	}
+	path := os.Getenv("SWB_DEVICE_TOKEN_FILE")
+	if path == "" {
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return ""
+		}
+		path = filepath.Join(dir, "switchboard", "device-token")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// saveDeviceToken keeps a token claim or pair gave, owner-only (the file others can't read).
+func saveDeviceToken(tok string) (string, error) {
+	path := os.Getenv("SWB_DEVICE_TOKEN_FILE")
+	if path == "" {
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return "", err
+		}
+		path = filepath.Join(dir, "switchboard", "device-token")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, []byte(tok+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 // send does req and checks the levels on the first answer. An answer of 300 or more is an
