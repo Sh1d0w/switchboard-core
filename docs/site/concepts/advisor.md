@@ -1,6 +1,6 @@
 ---
 title: The advisor
-description: A stronger model that agents and plain chats consult for a second opinion, on their plan, when stuck, or when you ask; what it sees, what it costs, and how to set it per server and per project.
+description: A stronger model that agents and plain chats consult for a second opinion, on their plan, when stuck, or when you ask — and that reviews their finished work before they hand it over; what it sees, what it costs, and how to set it per server and per project.
 sidebar_position: 7.5
 tags: [concepts, agents, models]
 ---
@@ -51,6 +51,24 @@ most **6 times per turn**; a consultation Switchboard makes for a chat caught in
 toward them.
 
 <!-- source: internal/core/advisor.go (advisorWatch, maxConsultsPerTurn), internal/core/loopguard.go (warnLoop), internal/core/ctl.go (/events, /interject) -->
+
+## The review gate
+
+When a project has an advisor, a chat that changes code must have the advisor model review the
+finished work before it considers the task done and hands it over (an agent reports to its
+coordinator; a plain chat to you). The advisor of `switchboard_advise` can't run the review — it
+can't read files — so it runs on a sub-agent started on the advisor model, with the `code-review`
+skill: a full sweep of the codebase, not just the diff — bugs, tech debt, security, performance,
+affected consumers, other repositories. The chat commits and pushes first (a reviewer sees the
+branch, not its working tree); an agent asks its coordinator to start the reviewer, naming the
+advisor, and a plain chat starts one itself; it fixes everything the review finds, re-runs its
+checks, and reports with what the review found and what it fixed — a coordinator given such a
+report without those findings sends the work back. A consult agent's changes are covered by the
+chat that asked it (a consult never commits). The gate is instructions, not a refusal: the
+self-review gate (HELP-024) still refuses a report on changed code without the `code-review`
+skill.
+
+<!-- source: internal/core/advisor.go (advisorSection), internal/core/prompts/subagent.md, internal/core/prompts/orchestrator.md -->
 
 ## What the advisor sees
 

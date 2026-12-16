@@ -151,6 +151,33 @@ func TestAdvisorWhoCanConsult(t *testing.T) {
 	}
 }
 
+// The advisor review gate: a chat that can consult the advisor must have the advisor model
+// review code it changed before it hands it over (its instructions say so); a consult's changes
+// are the asking chat's to review and commit, so the consult isn't gated, and the coordinator
+// has no advisor at all.
+func TestAdvisorReviewGate(t *testing.T) {
+	a := newAdvisorSetup(t)
+	_ = a.e.SetAdvisorModel(a.advisor)
+	helper, _ := a.e.st.Thread(a.helper.ID)
+	for _, th := range []*store.Thread{helper, a.own} {
+		pre := a.e.renderPreamble(a.p, th, &store.Model{})
+		for _, want := range []string{"the advisor model must have code-reviewed it", "not just your diff", "Commit and push your branch first"} {
+			if !strings.Contains(pre, want) {
+				t.Errorf("%s isn't told of the advisor review gate (%q missing)", th.ID, want)
+			}
+		}
+	}
+	consult := *helper
+	consult.Consult = "c1"
+	if s := a.e.advisorSection(&consult); strings.Contains(s, "code-reviewed") || !strings.Contains(s, "situation `plan`") {
+		t.Errorf("a consult's advisor section: %q", s)
+	}
+	lead, _ := a.e.st.Thread(a.lead.ID)
+	if pre := a.e.renderPreamble(a.p, lead, &store.Model{}); strings.Contains(pre, "code-reviewed") {
+		t.Error("the coordinator is told of the advisor review gate")
+	}
+}
+
 // A consultation: the advisor gets the record (task, the user's words, todos, failures with
 // their error, its latest reasoning as its hypothesis, the workspace, its tools and rules)
 // and the question last, with secrets masked; the agent gets the

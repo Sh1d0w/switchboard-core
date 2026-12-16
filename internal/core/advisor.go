@@ -781,11 +781,22 @@ func (e *Engine) agentKit(t *store.Thread, max int) string {
 	return out
 }
 
-// advisorSection tells a chat that can consult the advisor when to (agentcfg.go).
+// advisorSection tells a chat that can consult the advisor when to, and what the advisor model
+// must review before the chat hands code it changed over (agentcfg.go).
 func (e *Engine) advisorSection(t *store.Thread) string {
 	m, _, ok := e.advisorFor(t)
 	if !ok {
 		return ""
+	}
+	// A consult never commits: the chat that asked it reviews its changes and carries the gate.
+	gate := ""
+	if !isConsult(t) {
+		gate = "Before you hand over code you changed — before you consider the task done and report it (your parent, or the user) — " +
+			"the advisor model must have code-reviewed it: a sub-agent on the advisor model runs the `code-review` skill over the full codebase, " +
+			"not just your diff (bugs, tech debt, security, performance, affected consumers, other repositories). `switchboard_advise` can't run it " +
+			"(the advisor can't read files): an agent asks its parent to start the reviewer on the advisor it was given; a plain chat starts one " +
+			"itself (`switchboard_spawn_agent`). Commit and push your branch first (a reviewer sees the branch, not your working tree); fix " +
+			"everything the review finds, re-run your checks, and report with what it found and what you fixed.\n"
 	}
 	return "\n\n## The advisor\n\nYou can consult an advisor, " + e.modelName(m.ID) + ", for a second opinion with `switchboard_advise`. " +
 		"Do it, on your own initiative, at these moments and only these:\n" +
@@ -793,5 +804,6 @@ func (e *Engine) advisorSection(t *store.Thread) string {
 		"- **Stuck**: the same error or a failed approach twice, or you don't know how to go on (situation `stuck`). Consult before trying a third time.\n" +
 		"- **Asked**: whenever the user (or your parent, passing the user on) asks you to consult or ask the advisor (situation `asked`).\n" +
 		"It sees your task, the user's messages, your todos, your recent steps and your uncommitted changes, but not your files: quote " +
-		"the code or output it needs in `context`. Weigh its advice; you decide, and say briefly what you take from it.\n"
+		"the code or output it needs in `context`. Weigh its advice; you decide, and say briefly what you take from it.\n" +
+		gate
 }
