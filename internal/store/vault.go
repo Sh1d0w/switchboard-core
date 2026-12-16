@@ -310,8 +310,14 @@ func (s *Store) RotateVaultKey(oldKey, newKey []byte) error {
 			return err
 		}
 	}
+	// every sealed settings row (the backup settings included), then the keys kept from
+	// earlier rotations (sealed under the key they were kept with, now the new one)
 	if err := resealRows(tx, s.aead, fresh, `SELECT key, value FROM settings WHERE value LIKE ?`,
 		func(id string) string { return "settings." + id }, `UPDATE settings SET value=? WHERE key=?`); err != nil {
+		return err
+	}
+	if err := resealRows(tx, s.aead, fresh, `SELECT key_id, sealed FROM vault_old_keys WHERE sealed LIKE ?`,
+		func(id string) string { return "vault_old_keys." + id }, `UPDATE vault_old_keys SET sealed=? WHERE key_id=?`); err != nil {
 		return err
 	}
 	// keep the old key, sealed under the new one, for the archives it still opens

@@ -50,6 +50,8 @@ func Serve(args []string) error {
 	repo := fs.String("repo", "", "use runner/ and images/ from this Switchboard checkout instead of the built-in ones (development)")
 	idle := fs.Duration("idle-stop", 30*time.Minute, "stop chat containers idle this long")
 	allowUnsigned := fs.Bool("allow-unsigned-updates", false, "a development build installs any uploaded update, unsigned too, from any caller (development; a release build ignores it)")
+	authMode := fs.String("auth", "", "device auth mode: locked, optional, grace or enforced (empty: keep the stored mode; the first start infers one — an empty server is locked, one with content is optional)")
+	graceUntil := fs.String("grace", "", "when the grace period ends: a date (2006-01-02) or ms (only with -auth grace)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -119,11 +121,7 @@ func Serve(args []string) error {
 	}
 	defer st.Close()
 	// Keys and secrets are encrypted with a key kept outside the database file.
-	vaultKey, err := store.LoadVaultKey(filepath.Join(*data, "vault.key"))
-	if err != nil {
-		return err
-	}
-	if err := st.UseVaultKey(vaultKey); err != nil {
+	if err := openVault(st, *data); err != nil {
 		return err
 	}
 	chatUID, chatGID := core.ResolveChatUser() // (root: the sb-chat user, never uid 0)
@@ -139,6 +137,11 @@ func Serve(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Device auth: the mode, the grace period and the bootstrap secret (minted and printed
+	// to the terminal the first time). Before anything serves.
+	if _, err := eng.InitAuth(*authMode, *graceUntil, os.Stderr); err != nil {
+		return err
+	}
 	eng.AfterRestore()
 	eng.Restore()
 	go eng.StartWebSearch() // the built-in SearXNG, when it's in use
@@ -222,6 +225,51 @@ func tailLines(s string, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// openVault loads the vault key and turns on encryption, finishing a rotation the server
+// didn't survive: when the key in use can't open what's sealed (a column value or a settings
+// row) and a rotation's next key is there, that one opened the database (the re-seal
+// committed before the rename), so it becomes the key. A .next whose re-seal never committed
+// (it's one transaction) is dropped.
+func openVault(st *store.Store, dataDir string) error {
+	keyPath := filepath.Join(dataDir, "vault.key")
+	nextPath := keyPath + ".next"
+	k, err := store.LoadVaultKey(keyPath)
+	if err != nil {
+		return err
+	}
+	first := st.UseVaultKey(k)
+	if first == nil {
+		first = st.CheckSealedSetting()
+	}
+	if first == nil {
+		if _, serr := os.Stat(nextPath); serr == nil {
+			_ = os.Remove(nextPath)
+			_ = st.DeleteSettings(store.VaultRotatingKey)
+			st.LogAuthAudit("", "vault", "rotate", "abandoned (its re-seal never committed)", "")
+		}
+		return nil
+	}
+	if _, serr := os.Stat(nextPath); serr != nil {
+		return first
+	}
+	nb, nerr := os.ReadFile(nextPath)
+	if nerr != nil || len(nb) != 32 {
+		return fmt.Errorf("%v (and the half-finished rotation's key, %s, can't be read)", first, nextPath)
+	}
+	if uerr := st.UseVaultKey(nb); uerr != nil {
+		return fmt.Errorf("%v (and neither does the half-finished rotation's %s)", first, nextPath)
+	}
+	if cerr := st.CheckSealedSetting(); cerr != nil {
+		return fmt.Errorf("%v (and the half-finished rotation's %s doesn't open the settings either)", cerr, nextPath)
+	}
+	if rerr := os.Rename(nextPath, keyPath); rerr != nil {
+		return rerr
+	}
+	_ = st.DeleteSettings(store.VaultRotatingKey)
+	st.LogAuthAudit("", "vault", "rotate", "finished (adopted after an interrupted run)", "")
+	return nil
 }
 
 // passTrial: once this server answers its own /health, an update to this build that was on

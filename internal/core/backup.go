@@ -90,7 +90,7 @@ func (b *backupState) start(kind, name string) (*BackupJob, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.job != nil && b.job.Finished == 0 {
-		return nil, fmt.Errorf("a %s is already under way", map[string]string{"backup": "backup", "verify": "check", "restore": "restore"}[b.job.Kind])
+		return nil, fmt.Errorf("a %s is already under way", map[string]string{"backup": "backup", "verify": "check", "restore": "restore", "rotate": "vault key rotation"}[b.job.Kind])
 	}
 	b.job = &BackupJob{Kind: kind, Name: name, Phase: "preparing", Started: time.Now().UnixMilli()}
 	return b.job, nil
@@ -566,7 +566,9 @@ func (e *Engine) WriteBackup(ctx context.Context, w io.Writer, key []byte, creat
 		}
 	}
 	add("switchboard.db", filepath.Join(stage, "switchboard.db"))
-	for _, f := range []string{"vault.key", "machine-id", "instance"} {
+	// (vault.key stays out: the credentials it opens are only as safe as the archive that
+	// carries it. backup.json says so, with the key's fingerprint for the restore to match.)
+	for _, f := range []string{"machine-id", "instance"} {
 		add(f, filepath.Join(e.cfg.DataDir, f))
 	}
 	_ = filepath.WalkDir(filepath.Join(stage, "projects"), func(p string, d fs.DirEntry, err error) error {
@@ -586,7 +588,8 @@ func (e *Engine) WriteBackup(ctx context.Context, w io.Writer, key []byte, creat
 	}
 	hostname, _ := os.Hostname()
 	aw, err := backup.NewWriter(w, key, backup.Meta{Created: created.UTC(), Build: Build, Schema: store.SchemaVersion(), Hostname: hostname,
-		Projects: counts.Projects, Chats: counts.Chats})
+		Projects: counts.Projects, Chats: counts.Chats,
+		VaultKey: "external", VaultKeyID: e.VaultKeyID()})
 	if err != nil {
 		return res, err
 	}

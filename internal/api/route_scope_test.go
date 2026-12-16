@@ -78,8 +78,8 @@ func TestRouteScopeMap(t *testing.T) {
 			t.Errorf("route %s: scope %v, want device (the handler checks the finer rule)", p, sc)
 		}
 	}
-	// the new routes of the hardening release (the appendix's table). The vault's export and
-	// rotate and the machines' rotate land with their own commits; they join this list then.
+	// the new routes of the hardening release (the appendix's table). The machines' rotate
+	// lands with its own commit; it joins this list then.
 	for p, want := range map[string]string{
 		"POST /api/v1/auth/claim":                     "public",
 		"POST /api/v1/auth/pair":                      "public",
@@ -92,6 +92,9 @@ func TestRouteScopeMap(t *testing.T) {
 		"POST /api/v1/auth/confirmations":             "owner",
 		"POST /api/v1/auth/confirmations/{id}/answer": "owner",
 		"GET /api/v1/auth/audit":                      "owner",
+		"GET /api/v1/vault":                           "owner",
+		"POST /api/v1/vault/export":                   "owner+confirm",
+		"POST /api/v1/vault/rotate":                   "owner+confirm",
 	} {
 		if !registered[p] {
 			t.Errorf("route %s is not registered", p)

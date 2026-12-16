@@ -1,0 +1,227 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/backup"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
+)
+
+func randomKey(t *testing.T) []byte {
+	t.Helper()
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+// The export carries the key in use (and the keys rotations left behind); the rotation
+// re-seals everything, keeps the old key and leaves the server working.
+func TestVaultExportAndRotate(t *testing.T) {
+	dir := t.TempDir()
+	e, st := plane(t, dir)
+	_, _ = st.CreateProvider("a", "anthropic", "https://api.anthropic.com/v1", "sk-one")
+	_ = st.PutSecret("pj", "TOKEN", "s3cret", "chat")
+	_ = st.SetSealedSetting("websearch_token", "hunter2")
+
+	before := e.VaultStatus()
+	if before.KeyID == "" || before.Rotating || before.OldKeys != 0 || before.Format != "sbvk1" {
+		t.Fatalf("status before: %+v", before)
+	}
+	f, err := e.VaultExport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Format != "sbvk1" || f.KeyID != before.KeyID || len(f.Keys) != 1 || f.Instance != e.Instance() {
+		t.Fatalf("export: %+v (instance %s)", f, e.Instance())
+	}
+	k, err := ParseVaultKey(f.Keys[0].Key)
+	if err != nil || VaultKeyID(k) != before.KeyID {
+		t.Fatalf("the key text doesn't parse back: %v", err)
+	}
+	if e.VaultStatus().ExportedAt == 0 {
+		t.Fatal("the export wasn't recorded")
+	}
+
+	keyID, err := e.RotateVaultKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keyID == before.KeyID {
+		t.Fatal("the rotation kept the key")
+	}
+	after := e.VaultStatus()
+	if after.KeyID != keyID || after.Rotating || after.OldKeys != 1 {
+		t.Fatalf("status after: %+v", after)
+	}
+	if v, err := st.SealedSetting("websearch_token"); v != "hunter2" || err != nil {
+		t.Fatalf("the sealed setting didn't survive the rotation: %q %v", v, err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "vault.key"))
+	if err != nil || VaultKeyID(b) != keyID {
+		t.Fatalf("the key file didn't follow the rotation: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "vault.key.next")); err == nil {
+		t.Fatal("the rotation left its .next behind")
+	}
+	// the export now carries both keys: the one in use first
+	f2, err := e.VaultExport()
+	if err != nil || len(f2.Keys) != 2 || f2.KeyID != keyID || f2.Keys[0].KeyID != keyID {
+		t.Fatalf("export after rotation: %+v %v", f2, err)
+	}
+	// and a second rotation keeps both old keys
+	if _, err := e.RotateVaultKey(); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.VaultStatus().OldKeys; n != 2 {
+		t.Fatalf("old keys after two rotations: %d", n)
+	}
+}
+
+// A backup says its vault key is external and names it; the restore is given that key (or
+// none, and is refused; or the wrong one, and is refused; or a discard, and blanks).
+func TestRestoreVaultGate(t *testing.T) {
+	dir := t.TempDir()
+	e, st := plane(t, dir)
+	_ = st.SetSealedSetting("websearch_token", "hunter2")
+	_, _ = st.CreateProvider("a", "anthropic", "https://api.anthropic.com/v1", "sk-one")
+	vf, err := e.VaultExport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bk := backup.NewKey()
+	var buf bytes.Buffer
+	if _, err := e.WriteBackup(context.Background(), &buf, bk, time.Now(), nil); err != nil {
+		t.Fatal(err)
+	}
+	// the archive holds no vault.key
+	if backupHasFile(buf.Bytes(), bk, "vault.key") {
+		t.Fatal("the backup still carries the vault key")
+	}
+
+	// no key given: refused, and nothing is left of the refused restore
+	dst := filepath.Join(t.TempDir(), "d")
+	if _, err := RestoreArchive(bytes.NewReader(buf.Bytes()), bk, dst, RestoreVault{}); err == nil || !strings.Contains(err.Error(), "isn't in the archive") {
+		t.Fatalf("no key: %v", err)
+	}
+	if _, err := os.Stat(StagingDir(dst)); err == nil {
+		t.Fatal("a refused restore left files")
+	}
+
+	// the wrong key: refused, naming both
+	other := VaultKeyText(randomKey(t))
+	if _, err := RestoreArchive(bytes.NewReader(buf.Bytes()), bk, dst, RestoreVault{Raw: []byte(other)}); err == nil ||
+		!strings.Contains(err.Error(), "not the vault key") || !strings.Contains(err.Error(), vf.KeyID) {
+		t.Fatalf("wrong key: %v", err)
+	}
+
+	// the right key: the database opens with it, and the stage carries it
+	meta, err := RestoreArchive(bytes.NewReader(buf.Bytes()), bk, dst, RestoreVault{Raw: []byte(vf.Keys[0].Key)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.VaultKey != "external" || meta.VaultKeyID != vf.KeyID {
+		t.Fatalf("meta: %+v", meta)
+	}
+	got, err := os.ReadFile(filepath.Join(StagingDir(dst), "vault.key"))
+	if err != nil || VaultKeyID(got) != vf.KeyID {
+		t.Fatalf("the stage's key: %v", err)
+	}
+	sr, err := store.Open(filepath.Join(StagingDir(dst), "switchboard.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sr.UseVaultKey(got); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := sr.SealedSetting("websearch_token"); v != "hunter2" || err != nil {
+		t.Fatalf("the restored setting: %q %v", v, err)
+	}
+	sr.Close()
+	if err := os.RemoveAll(StagingDir(dst)); err != nil {
+		t.Fatal(err)
+	}
+
+	// a discard: the restore goes through, the sealed credentials are blanked, no key
+	dst2 := filepath.Join(t.TempDir(), "d")
+	if _, err := RestoreArchive(bytes.NewReader(buf.Bytes()), bk, dst2, RestoreVault{Discard: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(StagingDir(dst2), "vault.key")); err == nil {
+		t.Fatal("a discard left a key behind")
+	}
+	sd, err := store.Open(filepath.Join(StagingDir(dst2), "switchboard.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sd.Close()
+	if v := sd.Setting("websearch_token"); v != "" {
+		t.Fatalf("the discard left the setting: %q", v)
+	}
+	rawDB, err := sql.Open("sqlite", filepath.Join(StagingDir(dst2), "switchboard.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawDB.Close()
+	var n int
+	if err := rawDB.QueryRow(`SELECT COUNT(*) FROM providers WHERE api_key != ''`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the discard left provider keys: %d %v", n, err)
+	}
+}
+
+// An archive from before vault keys left backups carries its own key: it restores without
+// one, and a key given for it must still be its key.
+func TestGateVaultOldArchive(t *testing.T) {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	other := VaultKeyText(randomKey(t))
+
+	stage := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stage, "vault.key"), key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := gateVault(stage, backup.Meta{}, RestoreVault{}); err != nil {
+		t.Fatalf("an older archive without a key: %v", err)
+	}
+	if err := gateVault(stage, backup.Meta{}, RestoreVault{Raw: []byte(other)}); err == nil {
+		t.Fatal("a wrong key was accepted for an older archive")
+	}
+	if err := gateVault(stage, backup.Meta{}, RestoreVault{Raw: []byte(VaultKeyText(key))}); err != nil {
+		t.Fatalf("the older archive's own key: %v", err)
+	}
+
+	// a newer archive without its key is refused; an older one without one goes through
+	// (the oldest backups predate the vault key and hold nothing sealed)
+	empty := t.TempDir()
+	if err := gateVault(empty, backup.Meta{VaultKeyID: VaultKeyID(key)}, RestoreVault{}); err == nil {
+		t.Fatal("a newer archive was accepted without its key")
+	}
+	if err := gateVault(empty, backup.Meta{}, RestoreVault{}); err != nil {
+		t.Fatalf("an older archive without a key: %v", err)
+	}
+}
+
+// backupHasFile says whether an archive holds a file (its manifest lists every one).
+func backupHasFile(archive []byte, key []byte, name string) bool {
+	found := false
+	if _, _, err := backup.Read(bytes.NewReader(archive), key, func(backup.Meta) error { return nil }, func(f backup.File) error {
+		if f.Rel == name {
+			found = true
+		}
+		return nil
+	}); err != nil {
+		return false
+	}
+	return found
+}

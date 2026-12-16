@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -35,10 +36,19 @@ const (
 // StagingDir is where a restore of dataDir is prepared.
 func StagingDir(dataDir string) string { return filepath.Clean(dataDir) + restoringSuffix }
 
+// RestoreVault is the vault key a restore is given: a .sbvk file or a bare key text (its
+// keys are picked by the archive's key id), or the way to do without the key at all —
+// blanking the sealed credentials, which the Owner confirms on the API.
+type RestoreVault struct {
+	Raw     []byte
+	Discard bool
+}
+
 // RestoreArchive restores the backup read from r into the staging directory beside
 // dataDir and prepares it. A backup from a newer Switchboard is refused before anything is
-// written.
-func RestoreArchive(r io.Reader, key []byte, dataDir string) (backup.Meta, error) {
+// written. The vault key: an archive made before vault keys left backups carries its own;
+// a newer one needs the key given (vault), matched against the archive's, or a discard.
+func RestoreArchive(r io.Reader, key []byte, dataDir string, vault RestoreVault) (backup.Meta, error) {
 	stage := StagingDir(dataDir)
 	if err := os.RemoveAll(stage); err != nil {
 		return backup.Meta{}, err
@@ -65,7 +75,10 @@ func RestoreArchive(r io.Reader, key []byte, dataDir string) (backup.Meta, error
 	if err != nil {
 		return meta, err
 	}
-	if err := prepareRestored(stage); err != nil {
+	if err := gateVault(stage, meta, vault); err != nil {
+		return meta, err
+	}
+	if err := prepareRestored(stage, vault); err != nil {
 		return meta, err
 	}
 	// A restored server is a new instance: the original may still run on this Docker (a
@@ -83,9 +96,56 @@ func RestoreArchive(r io.Reader, key []byte, dataDir string) (backup.Meta, error
 	return meta, nil
 }
 
+// gateVault checks the archive's vault key against the key the restore was given, and puts
+// the key in place for prepareRestored (or leaves the database without one, for a discard,
+// whose sealed credentials are blanked). Archives made before vault keys left backups carry
+// their own key (or, the oldest of all, none and no sealed values): they restore without
+// one. A key given for one of those must still be its key.
+func gateVault(stage string, meta backup.Meta, vault RestoreVault) error {
+	keyPath := filepath.Join(stage, "vault.key")
+	embedded, _ := os.ReadFile(keyPath)
+	if vault.Discard {
+		if len(embedded) > 0 {
+			_ = os.Remove(keyPath)
+		}
+		return nil
+	}
+	given := len(bytes.TrimSpace(vault.Raw)) > 0
+	if meta.VaultKeyID == "" && !given {
+		return nil // an older archive: its embedded key opens the database, or there's nothing sealed
+	}
+	if !given {
+		return errors.New("this backup's vault key isn't in the archive: give the .sbvk file exported from the server (Settings → Security → Export vault key, or `swbctl vault export`), or discard the stored credentials")
+	}
+	keys, err := ParseVaultKeys(vault.Raw)
+	if err != nil {
+		return err
+	}
+	want := meta.VaultKeyID
+	if want == "" && len(embedded) == 32 {
+		want = VaultKeyID(embedded) // an older archive: its embedded key is the one
+	}
+	for _, k := range keys {
+		if k.KeyID != want {
+			continue
+		}
+		b, err := ParseVaultKey(k.Key)
+		if err != nil {
+			return err
+		}
+		return writeVaultKeyFile(keyPath, b)
+	}
+	ids := make([]string, 0, len(keys))
+	for _, k := range keys {
+		ids = append(ids, k.KeyID)
+	}
+	return fmt.Errorf("that's not the vault key this backup was made with: the backup's key is %s, the file holds %s", want, strings.Join(ids, ", "))
+}
+
 // prepareRestored opens the restored database (migrating one from an older version) and
-// makes it fit to start.
-func prepareRestored(dir string) error {
+// makes it fit to start: the vault key opens what it seals (a discard blanks it instead),
+// and its devices pair again (PrepareRestored).
+func prepareRestored(dir string, vault RestoreVault) error {
 	if _, err := os.Stat(filepath.Join(dir, "switchboard.db")); err != nil {
 		return fmt.Errorf("the backup has no database")
 	}
@@ -94,12 +154,22 @@ func prepareRestored(dir string) error {
 		return err
 	}
 	defer st.Close()
-	if _, err := os.Stat(filepath.Join(dir, "vault.key")); err == nil {
+	if vault.Discard {
+		if err := st.DiscardSealedCredentials(); err != nil {
+			return err
+		}
+	} else if _, err := os.Stat(filepath.Join(dir, "vault.key")); err == nil {
 		k, err := store.LoadVaultKey(filepath.Join(dir, "vault.key"))
 		if err != nil {
 			return err
 		}
 		if err := st.UseVaultKey(k); err != nil {
+			return err
+		}
+		// the key must open what the database seals: a column value (UseVaultKey checked
+		// those) and a settings row — a server whose only sealed values are settings needs
+		// this check to be checked at all
+		if err := st.CheckSealedSetting(); err != nil {
 			return err
 		}
 	}
@@ -223,8 +293,10 @@ func (e *Engine) AfterRestore() {
 // RestoreRequest is a backup to restore into this server.
 type RestoreRequest struct {
 	backup.S3Config
-	Key  string `json:"key"`
-	Name string `json:"name"`
+	Key                string `json:"key"`
+	Name               string `json:"name"`
+	VaultKey           string `json:"vault_key"`             // the .sbvk file or a bare key text
+	DiscardCredentials bool   `json:"discard_credentials"` // blank the sealed credentials instead
 }
 
 // StartRestore restores a backup into this server, which must be empty (nothing set up):
@@ -265,7 +337,7 @@ func (e *Engine) StartRestore(req RestoreRequest, finish func()) error {
 			defer body.Close()
 			e.bk.update(func(j *BackupJob) { j.Phase, j.Total = "downloading", size })
 			cr := &countingReader{r: body, fn: func(n int64) { e.bk.update(func(j *BackupJob) { j.Done = n }) }}
-			meta, err := RestoreArchive(cr, key, e.cfg.DataDir)
+			meta, err := RestoreArchive(cr, key, e.cfg.DataDir, RestoreVault{Raw: []byte(req.VaultKey), Discard: req.DiscardCredentials})
 			if err != nil {
 				return err
 			}

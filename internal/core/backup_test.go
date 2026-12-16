@@ -189,9 +189,17 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 	}
 
 	dst := filepath.Join(t.TempDir(), "restored")
-	meta, err := RestoreArchive(bytes.NewReader(buf.Bytes()), key, dst)
+	// the backup carries no vault key: the restore is given the server's export
+	vf, err := e.VaultExport()
 	if err != nil {
 		t.Fatal(err)
+	}
+	meta, err := RestoreArchive(bytes.NewReader(buf.Bytes()), key, dst, RestoreVault{Raw: []byte(vf.Keys[0].Key)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.VaultKey != "external" || meta.VaultKeyID == "" {
+		t.Fatalf("the backup doesn't say the vault key is external: %+v", meta)
 	}
 	if meta.Projects != 1 || meta.Chats != 2 || meta.Schema != store.SchemaVersion() {
 		t.Fatalf("meta %+v", meta)
@@ -359,7 +367,7 @@ func TestRestoreSchemaVersions(t *testing.T) {
 		return buf.Bytes()
 	}
 	dst := filepath.Join(t.TempDir(), "d")
-	if _, err := RestoreArchive(bytes.NewReader(mk(3)), key, dst); err != nil {
+	if _, err := RestoreArchive(bytes.NewReader(mk(3)), key, dst, RestoreVault{Discard: true}); err != nil {
 		t.Fatal(err)
 	}
 	st2, err := store.Open(filepath.Join(StagingDir(dst), "switchboard.db"))
@@ -380,7 +388,7 @@ func TestRestoreSchemaVersions(t *testing.T) {
 	}
 
 	dst2 := filepath.Join(t.TempDir(), "d")
-	_, err = RestoreArchive(bytes.NewReader(mk(store.SchemaVersion()+1)), key, dst2)
+	_, err = RestoreArchive(bytes.NewReader(mk(store.SchemaVersion()+1)), key, dst2, RestoreVault{Discard: true})
 	if err == nil || !strings.Contains(err.Error(), "newer Switchboard") {
 		t.Fatalf("newer schema: %v", err)
 	}
@@ -392,7 +400,7 @@ func TestRestoreSchemaVersions(t *testing.T) {
 	_, _ = db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, store.SchemaVersion()+5))
 	db.Close()
 	raw, _ = os.ReadFile(filepath.Join(old, "switchboard.db"))
-	if _, err := RestoreArchive(bytes.NewReader(mk(1)), key, filepath.Join(t.TempDir(), "d")); err == nil || !strings.Contains(err.Error(), "newer") {
+	if _, err := RestoreArchive(bytes.NewReader(mk(1)), key, filepath.Join(t.TempDir(), "d"), RestoreVault{Discard: true}); err == nil || !strings.Contains(err.Error(), "newer") {
 		t.Fatalf("newer database: %v", err)
 	}
 }
@@ -589,8 +597,12 @@ func TestBackupThroughStorage(t *testing.T) {
 	if j := e.BackupJob(); j.Error != "" || j.Result["files"].(int) < 10 {
 		t.Fatalf("verify: %+v", j)
 	}
-	// a new, empty server restores it (and nothing else may)
-	if err := e.StartRestore(RestoreRequest{S3Config: dest, Key: keyText, Name: ls[0].Name}, func() {}); err == nil {
+	// a new, empty server restores it (and nothing else may): with the server's vault key
+	vf, err := e.VaultExport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.StartRestore(RestoreRequest{S3Config: dest, Key: keyText, Name: ls[0].Name, VaultKey: vf.Keys[0].Key}, func() {}); err == nil {
 		t.Fatal("restored over a server in use")
 	}
 	fresh, _ := plane(t, t.TempDir())
@@ -598,7 +610,7 @@ func TestBackupThroughStorage(t *testing.T) {
 		t.Fatalf("list to restore: %v", err)
 	}
 	restarted := make(chan struct{})
-	if err := fresh.StartRestore(RestoreRequest{S3Config: dest, Key: keyText, Name: ls[0].Name}, func() { close(restarted) }); err != nil {
+	if err := fresh.StartRestore(RestoreRequest{S3Config: dest, Key: keyText, Name: ls[0].Name, VaultKey: vf.Keys[0].Key}, func() { close(restarted) }); err != nil {
 		t.Fatal(err)
 	}
 	select {

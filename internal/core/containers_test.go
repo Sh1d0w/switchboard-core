@@ -53,7 +53,11 @@ func TestRestoredServerLeavesTheOriginalsContainers(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(t.TempDir(), "restored")
-	if _, err := RestoreArchive(bytes.NewReader(buf.Bytes()), key, dst); err != nil {
+	vf, err := a.VaultExport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreArchive(bytes.NewReader(buf.Bytes()), key, dst, RestoreVault{Raw: []byte(vf.Keys[0].Key)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := SwapRestored(dst); err != nil {

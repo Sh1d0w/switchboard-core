@@ -1139,6 +1139,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	a.authRoutes(h)
 	a.deviceAdminRoutes(h)
 	a.confirmRoutes(h)
+	a.vaultRoutes(h)
 	// the chain every /api/v1 request goes through: the Host guard and the client's API
 	// level stay outside, then the device auth pairs the request with its device before the
 	// mux. The connect and machine protocol routes sit on root and keep their own auth.
