@@ -144,6 +144,7 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 	})
 
 	// what a new machine fetches: the script (public; it asks for the token) and this binary
+	recordRegistered("GET /machine/install.sh")
 	root.HandleFunc("GET /machine/install.sh", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 		_, _ = w.Write(installScript)
@@ -163,6 +164,7 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 	// the release's manifest and signature for the binary below (the swbctl.sig upload's form):
 	// a machine that isn't a development build runs the binary only when it checks out. 404 when
 	// the running build has none (a development build, or its swbctl.sig wasn't kept).
+	recordRegistered("GET /machine/v1/binary.sig")
 	root.HandleFunc("GET /machine/v1/binary.sig", func(w http.ResponseWriter, r *http.Request) {
 		if !machineOnly(w, r) {
 			return
@@ -175,6 +177,7 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(sig)
 	})
+	recordRegistered("GET /machine/v1/binary")
 	root.HandleFunc("GET /machine/v1/binary", func(w http.ResponseWriter, r *http.Request) {
 		if !machineOnly(w, r) {
 			return
@@ -193,6 +196,7 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		w.Header().Set("Content-Type", "application/octet-stream")
 		http.ServeContent(w, r, "swbctl", fi.ModTime(), f)
 	})
+	recordRegistered("/machine/v1/")
 	root.Handle("/machine/v1/", a.e.MachineAPI())
 }
 

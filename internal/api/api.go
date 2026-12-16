@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	logo "github.com/Sh1d0w/switchboard-core/docs/images"
@@ -33,6 +34,15 @@ type API struct {
 	base string // e.g. http://127.0.0.1:7777, for browser redirects
 	up   *updater
 	net  *Network // how it's reached (network.go)
+	mux  *http.ServeMux
+	// pending are the scopes a.scoped set in this build, before the h closure registers the
+	// route (the global map outlives a build, so it can't tell the two apart)
+	pending map[string]routeScope
+	// unpaired warns about unpaired activity during optional/grace at most hourly
+	unpaired struct {
+		mu sync.Mutex
+		at time.Time
+	}
 	once sentOnce // messages sent with a client_id (sentonce.go)
 }
 
@@ -47,27 +57,45 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	a := &API{e: e, st: e.Store(), base: n.Primary(), net: n, up: newUpdater(filepath.Join(e.DataDir(), "update"), up)}
 	e.SetOperatorNetwork(n.Summary) // (Operator's network_mode tool reads what whoami shows)
 	mux := http.NewServeMux()
+	a.mux = mux
+	a.pending = map[string]routeScope{}
 	h := func(pattern string, fn func(w http.ResponseWriter, r *http.Request) error) {
-		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			if err := fn(w, r); err != nil {
-				code := http.StatusBadRequest
-				switch {
-				case errors.Is(err, store.ErrNotFound):
-					code = http.StatusNotFound
-				case errors.Is(err, store.ErrConflict):
-					code = http.StatusConflict
-				case errors.Is(err, core.ErrOperatorCap):
-					code = http.StatusTooManyRequests
+		recordRegistered(pattern)
+		reg := func(fn func(w http.ResponseWriter, r *http.Request) error) {
+			mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+				if err := fn(w, r); err != nil {
+					writeJSON(w, errorStatus(err), map[string]string{"error": err.Error()})
 				}
-				writeJSON(w, code, map[string]string{"error": err.Error()})
-			}
-		})
+			})
+		}
+		if sc, ok := a.pending[pattern]; ok {
+			// a.scoped set this route's scope in this build (its handler is already wrapped)
+			setScope(pattern, sc)
+			reg(fn)
+			return
+		}
+		sc := classifyRoute(pattern)
+		switch sc {
+		case "public":
+			reg(fn) // (already in the scope map: publicRoutes)
+		case "owner+confirm":
+			setScope(pattern, routeScope{scope: "owner", confirm: true})
+			reg(a.confirmGuard(true, fn))
+		default:
+			setScope(pattern, routeScope{scope: sc})
+			reg(fn)
+		}
 	}
 	h("GET /api/v1/whoami", func(w http.ResponseWriter, r *http.Request) error {
 		out := a.up.info() // the server's version, and whether it can update itself
 		out["url"] = a.base
-		out["network"] = a.net.Summary() // read-only: it changes only from the server's shell
-		out["operator"] = true           // Operator's routes and stream are served (operator.go)
+		if deviceFrom(r) != nil {
+			// the network summary is for a paired device: an unpaired caller doesn't get the
+			// server's addresses (the appendix: /whoami trims network for unpaired callers)
+			out["network"] = a.net.Summary() // read-only: it changes only from the server's shell
+		}
+		out["operator"] = true // Operator's routes and stream are served (operator.go)
+		out["security"] = a.securityInfo()
 		writeJSON(w, 200, out)
 		return nil
 	})
@@ -665,6 +693,13 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if err := decode(r, &req); err != nil {
 			return err
 		}
+		// a message's grant (push, a pull request) hands the agent access to the repository:
+		// only an Owner device may send one (the appendix: device+owner; grant needs owner).
+		// A request with no device (an upgraded server before its claim) keeps working.
+		if d := deviceFrom(r); d != nil && !d.IsOwner() && (req.Grant.Push || req.Grant.PR) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "a message's push or pull-request grant needs an Owner device"})
+			return nil
+		}
 		if len(req.ClientID) > clientIDMax {
 			writeJSON(w, 400, map[string]string{"error": fmt.Sprintf("client_id is over %d characters", clientIDMax)})
 			return nil
@@ -959,6 +994,15 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if err := decode(r, &req); err != nil {
 			return err
 		}
+		// answering an approval hands out access: an Owner device, or one paired with the
+		// approve capability (the appendix: device/owner by item kind). A request with no
+		// device (an upgraded server before its claim) keeps working as it did.
+		if d := deviceFrom(r); d != nil && !d.IsOwner() && !d.CanApprove() {
+			if it, err := a.st.InboxItem(r.PathValue("id")); err == nil && it.Kind == "approval" {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "answering an approval needs an Owner device, or one paired with the approve capability"})
+				return nil
+			}
+		}
 		return ok(w, a.e.AnswerInboxAlways(r.PathValue("id"), req.Text, req.Always))
 	})
 	// blobs
@@ -975,7 +1019,9 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		w.Header().Set("Content-Type", b.Mime)
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		// a blob can be a private attachment: never cached by a shared cache (the appendix:
+		// blob GET cache becomes private, no-store)
+		w.Header().Set("Cache-Control", "private, no-store")
 		http.ServeContent(w, r, b.Name, time.Time{}, f) // supports Range for video seeking
 		return nil
 	})
@@ -1090,7 +1136,13 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	a.resourceRoutes(h)
 	a.skillRoutes(h)
 	a.mcpRoutes(h) // connected tools (mcp.go)
-	root.Handle("/", a.guard(gzipJSON(mux)))
+	a.authRoutes(h)
+	a.deviceAdminRoutes(h)
+	a.confirmRoutes(h)
+	// the chain every /api/v1 request goes through: the Host guard and the client's API
+	// level stay outside, then the device auth pairs the request with its device before the
+	// mux. The connect and machine protocol routes sit on root and keep their own auth.
+	root.Handle("/", a.guard(gzipJSON(a.deviceAuth(mux))))
 	return apiLevels(root) // (compat.go: the Switchboard-Api header, and 426 for a too-old client)
 }
 
@@ -1104,6 +1156,7 @@ func (a *API) connectRoutes(mux *http.ServeMux) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action https://github.com; script-src 'unsafe-inline'")
 		fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>%s</title><body style="font:16px system-ui;background:#1a1b26;color:#c0caf5;display:grid;place-items:center;min-height:90vh"><div style="max-width:520px;text-align:center"><h2>%s</h2>%s</div>`, html.EscapeString(title), html.EscapeString(title), body)
 	}
+	recordRegistered("GET /connect/github/start")
 	mux.HandleFunc("GET /connect/github/start", func(w http.ResponseWriter, r *http.Request) {
 		name, valid := a.e.TakeGitHubState(r.URL.Query().Get("state"))
 		if !valid {
@@ -1116,6 +1169,7 @@ func (a *API) connectRoutes(mux *http.ServeMux) {
 <form id="f" method="post" action="https://github.com/settings/apps/new?state=%s"><input type="hidden" name="manifest" value="%s"><button>Continue to GitHub</button></form>
 <script>document.getElementById("f").submit()</script>`, url.QueryEscape(next), html.EscapeString(string(manifest))))
 	})
+	recordRegistered("GET /connect/github/callback")
 	mux.HandleFunc("GET /connect/github/callback", func(w http.ResponseWriter, r *http.Request) {
 		name, valid := a.e.TakeGitHubState(r.URL.Query().Get("state"))
 		if !valid {
@@ -1130,6 +1184,7 @@ func (a *API) connectRoutes(mux *http.ServeMux) {
 		a.e.Emit("", "", "connection", map[string]string{"id": c.ID, "kind": "github"}, true)
 		http.Redirect(w, r, "https://github.com/apps/"+url.PathEscape(slug)+"/installations/new", http.StatusFound)
 	})
+	recordRegistered("GET /connect/github/installed")
 	mux.HandleFunc("GET /connect/github/installed", func(w http.ResponseWriter, r *http.Request) {
 		// Installing (or changing repositories) on github.com lands here. Nothing is recorded:
 		// installations are read live from GitHub with the app's key, so this only refreshes.
@@ -1140,9 +1195,11 @@ func (a *API) connectRoutes(mux *http.ServeMux) {
 			a.iconStep("")+"</section>")
 	})
 	// The same step for an app connected before (Settings → Git hosts); connection keeps it to one.
+	recordRegistered("GET /connect/github/icon")
 	mux.HandleFunc("GET /connect/github/icon", func(w http.ResponseWriter, r *http.Request) {
 		page(w, "Give the app Switchboard's icon", `<div style="text-align:left">`+a.iconStep(r.URL.Query().Get("connection"))+"</div>")
 	})
+	recordRegistered("GET /connect/github/logo.png")
 	mux.HandleFunc("GET /connect/github/logo.png", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("X-Content-Type-Options", "nosniff")

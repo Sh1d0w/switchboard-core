@@ -57,15 +57,22 @@ func randomBytes(n int) []byte {
 	return b
 }
 
-// crockfordString encodes n random bytes as n*8/5 Crockford base32 chars (rounded up).
+// crockfordString encodes n random bytes as n*8/5 Crockford base32 chars (n a multiple of
+// 5, so the bits fill whole chars: 5 bytes give a pairing code's 8, 10 a secret's 16).
 func crockfordString(n int) string {
 	b := randomBytes(n)
-	enc := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b)
-	var sb strings.Builder
-	for i := 0; i < len(enc) && sb.Len() < n*8/5+1; i++ {
-		sb.WriteByte(crockford[enc[i]])
+	out := make([]byte, 0, n*8/5)
+	var acc uint32
+	bits := 0
+	for _, by := range b {
+		acc = acc<<8 | uint32(by)
+		bits += 8
+		for bits >= 5 {
+			bits -= 5
+			out = append(out, crockford[(acc>>uint(bits))&31])
+		}
 	}
-	return sb.String()
+	return string(out)
 }
 
 // NewDeviceToken makes a device token: sbd_ + 64 hex.
@@ -466,8 +473,9 @@ func (a *AuthManager) NewPairingCode(scope string, caps []string, ttl time.Durat
 }
 
 // RevokeDevice ends a device: its token stops working and its streams (the event stream and
-// Operator's) are closed. The last Owner device can only be revoked with a confirmation.
-func (a *AuthManager) RevokeDevice(id, byIP string) error {
+// Operator's) are closed. The last Owner device can only be revoked with a confirmation
+// (confirmed: the handler checked and consumed one).
+func (a *AuthManager) RevokeDevice(id, byIP string, confirmed bool) error {
 	d, err := a.e.st.AuthDevice(id)
 	if err != nil {
 		return err
@@ -477,7 +485,7 @@ func (a *AuthManager) RevokeDevice(id, byIP string) error {
 		if err != nil {
 			return err
 		}
-		if n <= 1 {
+		if n <= 1 && !confirmed {
 			return errors.New("revoking the last Owner device needs a confirmation (another Owner device or the bootstrap secret)")
 		}
 	}

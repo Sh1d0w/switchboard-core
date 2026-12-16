@@ -19,6 +19,15 @@ import (
 
 func newTestAPI(t *testing.T) http.Handler {
 	t.Helper()
+	e, h := newTestAPIEngine(t)
+	_ = e
+	return h
+}
+
+// newTestAPIEngine is newTestAPI with the engine, for the tests that need to reach the
+// server's own objects (auth, the hub).
+func newTestAPIEngine(t *testing.T) (*core.Engine, http.Handler) {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "db"))
 	if err != nil {
@@ -30,7 +39,7 @@ func newTestAPI(t *testing.T) http.Handler {
 		t.Fatal(err)
 	}
 	t.Cleanup(e.Close) // (before the store closes and the directory goes)
-	return New(e, "https://box.example.ts.net", nil)
+	return e, New(e, "https://box.example.ts.net", nil)
 }
 
 func do(t *testing.T, h http.Handler, method, path, token, body string) (int, map[string]any) {

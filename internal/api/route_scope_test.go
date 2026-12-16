@@ -1,0 +1,488 @@
+package api
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/logring"
+)
+
+// The route scope contract (appendix: route scopes, guards and client changes): every route
+// the server registers has a scope, every scope entry is a route that exists, and the
+// middleware enforces what the map says. A new route that forgets its scope fails here.
+
+func TestRouteScopeMap(t *testing.T) {
+	// build the API so every route registers (and records itself)
+	newTestAPI(t)
+	registered := map[string]bool{}
+	for _, p := range registeredRoutes() {
+		registered[p] = true
+	}
+	// the machine protocol routes keep their own sbm_ tokens and never reach the device
+	// auth: they are out of the scope map by design
+	isMachine := func(p string) bool { return strings.Contains(p, "/machine/") }
+	// every registered route has a scope, and the scope is what the table says
+	for _, p := range registeredRoutes() {
+		if isMachine(p) {
+			continue
+		}
+		sc := scopeOf(p)
+		if sc.scope == "" {
+			t.Errorf("route %s has no scope: add it to the map (scope.go)", p)
+			continue
+		}
+		want := classifyRoute(p)
+		if want == "owner+confirm" {
+			if sc.scope != "owner" || !sc.confirm {
+				t.Errorf("route %s: scope %v, want owner+confirm", p, sc)
+			}
+			continue
+		}
+		if want == "public" {
+			if sc.scope != "public" {
+				t.Errorf("route %s: scope %v, want public", p, sc)
+			}
+			continue
+		}
+		if sc.scope != want {
+			t.Errorf("route %s: scope %v, want %s", p, sc, want)
+		}
+		if sc.confirm {
+			t.Errorf("route %s: marked confirm, want plain %s", p, want)
+		}
+	}
+	// every scope entry is a route that exists (no stale entries; the connect pages are
+	// recorded too)
+	for _, p := range scopeEntries() {
+		if isMachine(p) {
+			continue
+		}
+		if !registered[p] {
+			t.Errorf("scope entry %s serves no route", p)
+		}
+	}
+	// the special cases of the table: the finer rules live in the handlers
+	for _, p := range []string{"POST /api/v1/inbox/{id}/answer", "POST /api/v1/threads/{id}/messages"} {
+		if sc := scopeOf(p); sc.scope != "device" {
+			t.Errorf("route %s: scope %v, want device (the handler checks the finer rule)", p, sc)
+		}
+	}
+	// the new routes of the hardening release (the appendix's table). The vault's export and
+	// rotate and the machines' rotate land with their own commits; they join this list then.
+	for p, want := range map[string]string{
+		"POST /api/v1/auth/claim":                     "public",
+		"POST /api/v1/auth/pair":                      "public",
+		"POST /api/v1/auth/confirm":                   "public",
+		"POST /api/v1/auth/pair/code":                 "owner",
+		"GET /api/v1/auth/devices":                    "owner",
+		"PATCH /api/v1/auth/devices/{id}":             "owner",
+		"POST /api/v1/auth/devices/{id}/revoke":       "owner",
+		"GET /api/v1/auth/confirmations":              "owner",
+		"POST /api/v1/auth/confirmations":             "owner",
+		"POST /api/v1/auth/confirmations/{id}/answer": "owner",
+		"GET /api/v1/auth/audit":                      "owner",
+	} {
+		if !registered[p] {
+			t.Errorf("route %s is not registered", p)
+			continue
+		}
+		sc := scopeOf(p)
+		wantConfirm := want == "owner+confirm"
+		wantScope := strings.TrimSuffix(want, "+confirm")
+		if sc.scope != wantScope || sc.confirm != wantConfirm {
+			t.Errorf("route %s: scope %v, want %s", p, sc, want)
+		}
+	}
+}
+
+// newAuthTestAPI is a server with device auth initialised: mode "", or the mode given, and
+// the bootstrap secret it minted.
+func newAuthTestAPI(t *testing.T, mode string) (*core.Engine, http.Handler, string) {
+	t.Helper()
+	e, h := newTestAPIEngine(t)
+	if _, err := e.InitAuth(mode, "", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := os.ReadFile(filepath.Join(e.DataDir(), "bootstrap-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e, h, strings.TrimSpace(string(secret))
+}
+
+func claimOwner(t *testing.T, e *core.Engine, h http.Handler, secret string) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/auth/claim",
+		strings.NewReader(`{"secret":"`+secret+`","name":"owner","kind":"test"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("claim: %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.Token
+}
+
+func pairDevice(t *testing.T, e *core.Engine, h http.Handler, ownerToken, scope string) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, func() *http.Request {
+		req := httptest.NewRequest("POST", "/api/v1/auth/pair/code",
+			strings.NewReader(`{"scope":"`+scope+`","caps":["approve"]}`))
+		req.Header.Set("Authorization", "Bearer "+ownerToken)
+		return req
+	}())
+	if rec.Code != 201 {
+		t.Fatalf("pair code: %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Code  string `json:"code"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/auth/pair",
+		strings.NewReader(`{"code":"`+out.Code+`","name":"phone","kind":"android"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("pair: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.Token
+}
+
+// TestDeviceAuthEnforcement: the middleware answers what the scope map says.
+func TestDeviceAuthEnforcement(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, "")
+	// a new install (empty store) infers locked: nothing but the allowlist answers
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/projects", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("locked server, unpaired: %d, want 401", rec.Code)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["error"] != "pair_required" {
+		t.Errorf("locked server, unpaired: %v, want pair_required", out["error"])
+	}
+	// the allowlist answers: health and whoami
+	for _, p := range []string{"/api/v1/health", "/api/v1/whoami"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", p, nil))
+		if rec.Code != 200 {
+			t.Errorf("GET %s: %d, want 200", p, rec.Code)
+		}
+	}
+	// claim with the bootstrap secret: the first Owner device
+	owner := claimOwner(t, e, h, secret)
+	// a claimed server is enforced now: unpaired is refused, the Owner goes in
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/projects", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("enforced server, unpaired: %d, want 401", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/v1/projects", nil)
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Errorf("enforced server, Owner: %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	// a wrong token is no token
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/v1/projects", nil)
+	req.Header.Set("Authorization", "Bearer sbd_deadbeef")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("wrong token: %d, want 401", rec.Code)
+	}
+	// claim again: refused (an Owner exists)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/auth/claim",
+		strings.NewReader(`{"secret":"`+secret+`","name":"again","kind":"test"}`)))
+	if rec.Code != http.StatusConflict {
+		t.Errorf("second claim: %d, want 409", rec.Code)
+	}
+	// a bad secret is refused
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/auth/claim",
+		strings.NewReader(`{"secret":"SBO-AAAA-AAAA-AAAA-AAAA","name":"x","kind":"test"}`)))
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("bad secret: %d, want 403", rec.Code)
+	}
+	// pair a Device-scope device: it reads, but the Owner's routes are its own
+	dev := pairDevice(t, e, h, owner, "device")
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/v1/projects", nil)
+	req.Header.Set("Authorization", "Bearer "+dev)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Errorf("device route with Device token: %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/v1/providers", nil)
+	req.Header.Set("Authorization", "Bearer "+dev)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("owner route with Device token: %d, want 403", rec.Code)
+	}
+	// the Owner's own surface answers for the Owner
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/v1/providers", nil)
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Errorf("owner route with Owner token: %d, want 200", rec.Code)
+	}
+	// an owner+confirm route: no token, 409 confirm_required
+	body := "{}"
+	sum := sha256.Sum256([]byte(body))
+	hash := hex.EncodeToString(sum[:])
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("confirm route without a token: %d, want 409", rec.Code)
+	}
+	var errOut map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &errOut)
+	if errOut["error"] != "confirm_required" {
+		t.Errorf("confirm route without a token: %v, want confirm_required", errOut["error"])
+	}
+	// a confirm token from another Owner (or the bootstrap secret) lets it through, once
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/auth/confirm", strings.NewReader(
+		fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/restore","body_sha256":%q}`, hash)))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 201 {
+		t.Fatalf("confirm issue: %d %s", rec.Code, rec.Body.String())
+	}
+	var cf struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cf); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	req.Header.Set("X-Switchboard-Confirm", cf.Token)
+	h.ServeHTTP(rec, req)
+	if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden ||
+		(rec.Code == http.StatusConflict && errOut["error"] == "confirm_required") {
+		t.Errorf("confirm route with a token: %d %s, want the handler to run", rec.Code, rec.Body.String())
+	}
+	// the token is single use: the same request again is refused
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	req.Header.Set("X-Switchboard-Confirm", cf.Token)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("confirm token reused: %d, want 409", rec.Code)
+	}
+	// a token bound to another body is refused
+	other := sha256.Sum256([]byte(`{"other":true}`))
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/auth/confirm", strings.NewReader(
+		fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/restore","body_sha256":%q}`, hex.EncodeToString(other[:]))))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 201 {
+		t.Fatalf("confirm issue (other body): %d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cf); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	req.Header.Set("X-Switchboard-Confirm", cf.Token)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("confirm token for another body: %d, want 409", rec.Code)
+	}
+	// revoking a device ends it: its next request is 401
+	ds, err := e.Store().AuthDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var devID string
+	for _, d := range ds {
+		if d.Kind == "android" {
+			devID = d.ID
+		}
+	}
+	if devID == "" {
+		t.Fatal("the paired device is not in the store")
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/auth/devices/"+devID+"/revoke", nil)
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("revoke: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/v1/projects", nil)
+	req.Header.Set("Authorization", "Bearer "+dev)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("revoked device: %d, want 401", rec.Code)
+	}
+	// the audit recorded it
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/v1/auth/audit", nil)
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("audit: %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "revoke") {
+		t.Errorf("audit has no revoke: %s", rec.Body.String())
+	}
+}
+
+// TestGraceMode: an upgraded server keeps its old clients working until the operator ends
+// the grace period; then unpaired callers are refused and Device-scope devices must re-pair.
+func TestGraceMode(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, core.AuthModeOptional)
+	// optional (pre-claim): old clients keep working, unpaired
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/projects", nil))
+	if rec.Code != 200 {
+		t.Errorf("optional server, unpaired: %d, want 200", rec.Code)
+	}
+	// claim: the server becomes grace, 14 days
+	owner := claimOwner(t, e, h, secret)
+	if got := e.Auth().Mode(); got != core.AuthModeGrace {
+		t.Fatalf("after claim: mode %s, want grace", got)
+	}
+	if u := e.Auth().GraceUntil(); u <= time.Now().UnixMilli() {
+		t.Errorf("grace until %d, want the future", u)
+	}
+	// grace: old clients still work, and the activity is recorded
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/projects", nil))
+	if rec.Code != 200 {
+		t.Errorf("grace server, unpaired: %d, want 200", rec.Code)
+	}
+	// the grace date passes (the operator set it, or swbctl auth enforce): unpaired refused
+	if err := e.Auth().SetGrace("1"); err != nil {
+		t.Fatal(err)
+	}
+	if !e.Auth().GraceExpired() {
+		t.Fatal("grace not expired")
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/projects", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("expired grace, unpaired: %d, want 401", rec.Code)
+	}
+	// the Owner goes on; a Device-scope device must pair again
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/v1/projects", nil)
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Errorf("expired grace, Owner: %d, want 200", rec.Code)
+	}
+	dev := pairDevice(t, e, h, owner, "device")
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/v1/projects", nil)
+	req.Header.Set("Authorization", "Bearer "+dev)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("expired grace, Device token: %d, want 403", rec.Code)
+	}
+	// an Owner token still reaches the Owner's routes
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/v1/providers", nil)
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Errorf("expired grace, Owner on owner route: %d, want 200", rec.Code)
+	}
+}
+
+// TestLockedModeClaim: a new install is locked until its first claim; the bootstrap secret
+// is on stderr and in the 0600 file, never in the log ring.
+func TestLockedModeClaim(t *testing.T) {
+	e, h := newTestAPIEngine(t)
+	var stderr strings.Builder
+	if _, err := e.InitAuth("", "", &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if e.Auth().Mode() != core.AuthModeLocked {
+		t.Fatalf("new install: mode %s, want locked", e.Auth().Mode())
+	}
+	if !strings.Contains(stderr.String(), "SBO-") {
+		t.Fatalf("bootstrap secret not printed: %q", stderr.String())
+	}
+	secret, err := os.ReadFile(filepath.Join(e.DataDir(), "bootstrap-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(e.DataDir(), "bootstrap-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("bootstrap secret file mode %v, want 0600", info.Mode().Perm())
+	}
+	// the log ring never holds it
+	lines, _ := e.Log().Lines(logring.Query{N: logring.MaxLines})
+	for _, l := range lines {
+		if strings.Contains(l.Text, "SBO-") {
+			t.Errorf("the log ring holds the bootstrap secret: %q", l.Text)
+		}
+	}
+	// locked: only the allowlist answers
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/whoami", nil))
+	if rec.Code != 200 {
+		t.Errorf("locked whoami: %d, want 200", rec.Code)
+	}
+	var m map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &m)
+	sec, _ := m["security"].(map[string]any)
+	if sec == nil || sec["mode"] != core.AuthModeLocked || sec["claimed"] != false || sec["claim_available"] != true {
+		t.Errorf("locked whoami security: %v", m["security"])
+	}
+	// claim: the first Owner, and the server is enforced from then on
+	owner := claimOwner(t, e, h, strings.TrimSpace(string(secret)))
+	if owner == "" {
+		t.Fatal("claim returned no token")
+	}
+	if e.Auth().Mode() != core.AuthModeEnforced {
+		t.Fatalf("after claim: mode %s, want enforced", e.Auth().Mode())
+	}
+	// and the Owner is in
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/v1/projects", nil)
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Errorf("enforced server, Owner: %d, want 200", rec.Code)
+	}
+}
