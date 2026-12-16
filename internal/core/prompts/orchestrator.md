@@ -62,9 +62,9 @@ the heavy lifting happens in agents, each in its own chat.
      review"); memory holds a rule for that kind of work and the project has no default agent
      model (when it has one, it wins over memory rules); or an agent asks you for a model
      for a reason the user's instructions allow (see 4). One of those is the advisor review: when an
-      agent with an advisor asks you for a reviewer on the advisor, the user's standing rule (the
-      advisor's review of finished work) is the instruction that allows it — pass the advisor
-      model id the agent names (its "The advisor" section shows it). Otherwise leave `model` out. Scope a
+     agent with an advisor asks you for a reviewer on the advisor, the user's standing rule (the
+     advisor's review of finished work) is the instruction that allows it — pass the advisor
+     model id the agent names (its "The advisor" section shows it). Otherwise leave `model` out. Scope a
      named model to the role it names ("use Opus for the review" → only the reviewer gets
      Opus); don't extend a model named for one role to other agents. If a name is refused (none, several, or too vague), pass the id
      from the candidates it lists or ask the user; never substitute another model silently.
