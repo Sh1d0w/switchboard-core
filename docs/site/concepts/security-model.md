@@ -70,12 +70,13 @@ flowchart LR
   with tokens (`sbd_…`, shown once, stored hashed); a caller presents one on every request, and
   the routes that hand over the server or its secrets need the **Owner** scope, the most of
   them a **confirm token** on top (single-use, bound to one request, answered by another Owner
-  device or the bootstrap secret). A server's first device is claimed with the **bootstrap
+  device or the bootstrap secret — a device never confirms its own change). A server's first device is claimed with the **bootstrap
   secret** it prints at its first start (kept 0600 in `<data>/bootstrap-secret`, never in the
   log); other devices pair with a single-use 8-character code from an Owner's screen. Unpaired
   callers are served with a warning while an upgraded server's grace runs (planned end; never
   ended by itself before the Android clients ship) and refused (`401 pair_required`) after it or
-  on a claimed server. Revoking a device closes its streams at once. See
+  on a claimed server. Revoking a device closes its streams at once and ends the confirmations
+  it issued. See
   [Open-by-design decisions](access-decisions.md#device-auth) for what stays open and why.
 - **The mesh is still the network's lock.** Device auth sorts callers; it doesn't replace your
   mesh membership — keep the tailnet or mesh to your own devices (or use its ACLs). The network

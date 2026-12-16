@@ -266,7 +266,8 @@ Getting a token, and what a client does with the answers:
     answers it at `POST /api/v1/auth/confirmations/{id}/answer` `{approve}` (the raising
     device's own answer is refused). The requesting device carries the id on its request:
     `409 {"error": "confirm_pending"}` while it waits — retry; the request goes on once the
-    card is approved; `403` when denied; the card runs the request once.
+    card is approved; `403` when denied; the card runs the request once, and an approval that
+    outlives the card's 10 minutes runs nothing.
   A `409 {"error": "confirm_required", "detail": …}` tells the client to raise one.
 - **The token is this device's identity**: store it per server (the desktop keys it by the
   server's URL, 0600; Android wraps it in a Keystore key), never in a log, and drop it on
