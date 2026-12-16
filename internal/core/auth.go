@@ -1,0 +1,503 @@
+package core
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base32"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/store"
+)
+
+// Device auth (docs/site/concepts/security-model.md): every client device pairs and gets its
+// own token; a bootstrap secret (printed once on the server's terminal, kept in a 0600 file)
+// claims ownership and stands in for a confirmation when no second Owner device is around.
+//
+// Token and code shapes:
+//
+//	device token      sbd_ + 64 hex (32 random bytes), shown once, stored as a SHA-256 hash
+//	pairing code      8 Crockford base32 chars (no I, L, O, U), shown XXXX-XXXX, single use,
+//	                  10 minutes, stored as a hash; carries the access the device gets
+//	bootstrap secret  SBO- + 4 groups of 4 Crockford chars (80 bits); printed to the terminal
+//	                  (never the log ring), kept in <data>/bootstrap-secret (0600), stored hashed
+//	vault key (.sbvk) sbvk1- + base32 of the 32 key bytes with a 2-byte checksum, 11 groups of 5
+
+// crockford is Crockford's base32 alphabet: no I, L, O or U, so codes can't be misread.
+const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+var crockfordDecode = func() [256]int8 {
+	var t [256]int8
+	for i := range t {
+		t[i] = -1
+	}
+	for i, c := range crockford {
+		t[byte(c)] = int8(i)
+	}
+	// forgiving of the letters Crockford drops: I and L read as 1, O as 0
+	t['I'], t['i'], t['L'], t['l'] = 1, 1, 0, 0
+	t['O'], t['o'] = 0, 0
+	return t
+}()
+
+// randomBytes is crypto/rand, panicking only if it fails (it doesn't on the supported systems).
+func randomBytes(n int) []byte {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// crockfordString encodes n random bytes as n*8/5 Crockford base32 chars (rounded up).
+func crockfordString(n int) string {
+	b := randomBytes(n)
+	enc := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b)
+	var sb strings.Builder
+	for i := 0; i < len(enc) && sb.Len() < n*8/5+1; i++ {
+		sb.WriteByte(crockford[enc[i]])
+	}
+	return sb.String()
+}
+
+// NewDeviceToken makes a device token: sbd_ + 64 hex.
+func NewDeviceToken() string { return "sbd_" + hex.EncodeToString(randomBytes(32)) }
+
+// NewPairingCode makes a pairing code's text: 8 Crockford chars as XXXX-XXXX.
+func NewPairingCode() string {
+	s := crockfordString(5) // 5 bytes -> 8 chars
+	return s[:4] + "-" + s[4:]
+}
+
+// NormalizePairingCode strips the display formatting (case, dashes, spaces) so a typed or
+// pasted code matches the one stored.
+func NormalizePairingCode(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(strings.TrimSpace(s)) {
+		if r == '-' || r == ' ' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// PairingCodeHash is the hash a pairing code is stored and looked up by.
+func PairingCodeHash(text string) string {
+	h := sha256.Sum256([]byte(NormalizePairingCode(text)))
+	return hex.EncodeToString(h[:])
+}
+
+// NewBootstrapSecret makes the server-console bootstrap secret: SBO- + 4 groups of 4 chars.
+func NewBootstrapSecret() string {
+	s := crockfordString(10) // 10 bytes -> 16 chars
+	var groups []string
+	for i := 0; i < 16; i += 4 {
+		groups = append(groups, s[i:i+4])
+	}
+	return "SBO-" + strings.Join(groups, "-")
+}
+
+// HashToken is the SHA-256 (hex) tokens and secrets are stored as.
+func HashToken(secret string) string {
+	h := sha256.Sum256([]byte(secret))
+	return hex.EncodeToString(h[:])
+}
+
+// EqualToken compares two tokens in constant time.
+func EqualToken(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
+
+// VaultKeyText formats the vault key for its .sbvk export: sbvk1- + base32 of the key with a
+// 2-byte checksum, in 11 groups of 5.
+func VaultKeyText(key []byte) string {
+	if len(key) != 32 {
+		return ""
+	}
+	sum := sha256.Sum256(key)
+	s := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(append(append([]byte{}, key...), sum[:2]...))
+	var b strings.Builder
+	b.WriteString("sbvk1")
+	for i := 0; i < len(s); i += 5 {
+		b.WriteByte('-')
+		b.WriteString(s[i:min(i+5, len(s))])
+	}
+	return b.String()
+}
+
+// ParseVaultKey reads a key written by VaultKeyText, forgiving case, spaces and dashes.
+func ParseVaultKey(s string) ([]byte, error) {
+	s = strings.ToUpper(strings.NewReplacer("-", "", " ", "", "\n", "", "\t", "").Replace(strings.TrimSpace(s)))
+	s, ok := strings.CutPrefix(s, "SBVK1")
+	if !ok {
+		return nil, errors.New("a vault key starts with sbvk1-")
+	}
+	b, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(s)
+	if err != nil || len(b) != 34 {
+		return nil, errors.New("that isn't a whole vault key (check for a missing or extra character)")
+	}
+	k := b[:32]
+	sum := sha256.Sum256(k)
+	if subtle.ConstantTimeCompare(sum[:2], b[32:]) != 1 {
+		return nil, errors.New("that vault key has a typo (its checksum doesn't match)")
+	}
+	return k, nil
+}
+
+// VaultKeyID is a vault key's public fingerprint (16 hex; it reveals nothing of the key).
+func VaultKeyID(key []byte) string {
+	h := sha256.Sum256(key)
+	return hex.EncodeToString(h[:8])
+}
+
+// ---------- the auth manager ----------
+
+// Auth modes: locked is a new install's (only the public routes and claim work); optional an
+// upgraded server's before its first claim (old clients keep working on the device routes);
+// grace is after a claim on an upgraded server (a bounded period, ended by the operator, never
+// automatically before the Android rollout); enforced is the end state.
+const (
+	AuthModeLocked   = "locked"
+	AuthModeOptional = "optional"
+	AuthModeGrace    = "grace"
+	AuthModeEnforced = "enforced"
+)
+
+// AuthGraceDays is the grace period a claim starts on an upgraded server: 14 days, ended by
+// the operator (a date or `swbctl auth enforce`), never automatically before the rollout.
+const AuthGraceDays = 14
+
+// ErrClaimed: the server already has its owner device.
+var ErrClaimed = errors.New("this server is already claimed: pair with a code instead (Settings → Security on an Owner device)")
+
+// ErrNotClaimed: claim was refused because the secret is not the server's.
+var ErrNotClaimed = errors.New("that isn't this server's bootstrap secret")
+
+// AuthManager is the server's device-auth state: the mode, the grace period, the bootstrap
+// secret and the devices. The API's middleware asks it per request; the daemon initialises it
+// (InitAuth) before the server serves. A server built without it (tests) enforces nothing.
+type AuthManager struct {
+	e   *Engine
+	mu  sync.Mutex
+	mode, grace string // cached; re-read at most every modeCacheTTL
+	at         time.Time
+	// secretPath is <data>/bootstrap-secret; stderr gets a minted secret (never the log ring).
+	secretPath string
+	stderr     io.Writer
+}
+
+const modeCacheTTL = 2 * time.Second
+
+// Auth returns the server's auth manager (nil when auth wasn't initialised: tests).
+func (e *Engine) Auth() *AuthManager { return e.auth }
+
+// InitAuth sets up device auth for a server that is about to serve: it works out the mode
+// when none is stored yet (a server with content was upgraded; an empty one is new and
+// locked), applies the -auth and -grace flags, and makes sure the bootstrap secret exists —
+// minted, printed to stderr (the terminal) and written to <data>/bootstrap-secret (0600) the
+// first time. mode and graceUntil are the flags' values ("" : no override).
+func (e *Engine) InitAuth(mode, graceUntil string, stderr io.Writer) (*AuthManager, error) {
+	a := &AuthManager{e: e, secretPath: filepath.Join(e.cfg.DataDir, "bootstrap-secret"), stderr: stderr}
+	st := e.st
+	stored := st.Setting(store.AuthModeKey)
+	if stored == "" {
+		// infer, once: content means an upgraded server (its old clients keep working until
+		// claimed); nothing means a new install, locked until its first claim.
+		counts, err := st.Counts()
+		if err != nil {
+			return nil, err
+		}
+		stored = AuthModeOptional
+		if counts.Empty() {
+			stored = AuthModeLocked
+		}
+		if err := st.SetSetting(store.AuthModeKey, stored); err != nil {
+			return nil, err
+		}
+		st.LogAuthAudit("", "auth", "mode", stored+" (inferred)", "")
+	}
+	if mode != "" {
+		switch mode {
+		case AuthModeLocked, AuthModeOptional, AuthModeGrace, AuthModeEnforced:
+			if err := st.SetSetting(store.AuthModeKey, mode); err != nil {
+				return nil, err
+			}
+			stored = mode
+			st.LogAuthAudit("", "auth", "mode", mode+" (flag)", "")
+		default:
+			return nil, fmt.Errorf("-auth %q is not one of locked, optional, grace, enforced", mode)
+		}
+	}
+	if graceUntil != "" && stored == AuthModeGrace {
+		if err := a.SetGrace(graceUntil); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := a.EnsureBootstrap(); err != nil {
+		return nil, err
+	}
+	e.auth = a
+	return a, nil
+}
+
+// Mode is the server's auth mode (re-read from the store at most every modeCacheTTL, so a
+// `swbctl auth enforce` on the server's shell takes effect without a restart).
+func (a *AuthManager) Mode() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.mode != "" && time.Since(a.at) < modeCacheTTL {
+		return a.mode
+	}
+	m := a.e.st.Setting(store.AuthModeKey)
+	if m == "" {
+		m = AuthModeLocked // a server that never ran InitAuth: nothing is enforced (tests)
+	}
+	a.mode, a.at = m, time.Now()
+	return m
+}
+
+// SetMode changes the mode (the cache follows).
+func (a *AuthManager) SetMode(mode string) error {
+	if err := a.e.st.SetSetting(store.AuthModeKey, mode); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.mode, a.at = mode, time.Now()
+	a.mu.Unlock()
+	return nil
+}
+
+// GraceUntil is when the grace period was planned to end (ms; 0: none).
+func (a *AuthManager) GraceUntil() int64 {
+	var v int64
+	fmt.Sscanf(a.e.st.Setting(store.AuthGraceUntilKey), "%d", &v)
+	return v
+}
+
+// SetGrace ends or extends the grace period to when (a date "2006-01-02" or ms), recording it.
+func (a *AuthManager) SetGrace(when string) error {
+	ms, err := parseWhen(when)
+	if err != nil {
+		return err
+	}
+	if err := a.e.st.SetSetting(store.AuthGraceUntilKey, fmt.Sprintf("%d", ms)); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.grace, a.at = fmt.Sprintf("%d", ms), time.Now()
+	a.mu.Unlock()
+	return nil
+}
+
+func parseWhen(when string) (int64, error) {
+	if t, err := time.Parse("2006-01-02", when); err == nil {
+		return t.UnixMilli(), nil
+	}
+	var ms int64
+	if _, err := fmt.Sscanf(when, "%d", &ms); err != nil || ms <= 0 {
+		return 0, fmt.Errorf("%q is not a date (2006-01-02) or a time in ms", when)
+	}
+	return ms, nil
+}
+
+// GraceExpired says whether the grace period's planned end has passed (the server keeps
+// serving until the operator enforces: it never ends grace by itself before the rollout).
+func (a *AuthManager) GraceExpired() bool {
+	u := a.GraceUntil()
+	return u > 0 && u < time.Now().UnixMilli()
+}
+
+// EnsureBootstrap makes sure the bootstrap secret exists: the first time it mints one, writes
+// it to <data>/bootstrap-secret (0600, atomically) and prints it to stderr — never to the log
+// ring. It returns the secret only when it minted it ("" otherwise). A secret whose file is
+// gone is reported on stderr (recover it with `swbctl auth recover` on the server).
+func (a *AuthManager) EnsureBootstrap() (string, error) {
+	st := a.e.st
+	if st.Setting(store.AuthBootstrapHashK) != "" {
+		if _, err := os.Stat(a.secretPath); err != nil {
+			fmt.Fprintf(a.stderr, "switchboard: the bootstrap secret's file (%s) is gone; the secret still works to claim and confirm, but keep it safe — `swbctl auth bootstrap` on the server prints it again, `swbctl auth recover` mints a new one\n", a.secretPath)
+		}
+		return "", nil
+	}
+	secret := NewBootstrapSecret()
+	if err := writeSecretFile(a.secretPath, secret); err != nil {
+		return "", err
+	}
+	if err := st.SetSetting(store.AuthBootstrapHashK, HashToken(secret)); err != nil {
+		return "", err
+	}
+	if err := st.SetSetting(store.AuthBootstrapKey, fmt.Sprintf("%d", time.Now().UnixMilli())); err != nil {
+		return "", err
+	}
+	st.LogAuthAudit("", "auth", "bootstrap", "minted", "")
+	// Straight to the terminal: the log ring (GET /api/v1/log) must never hold it.
+	fmt.Fprintf(a.stderr, "Switchboard owner bootstrap secret:\n\n  %s\n\nPrinted once here, never written to the server log, and kept in %s (0600).\n", secret, a.secretPath)
+	return secret, nil
+}
+
+// RotateBootstrap mints a new bootstrap secret (swbctl auth bootstrap --rotate, auth recover):
+// the old one stops working, the new one is printed to stderr and written to the file.
+func (a *AuthManager) RotateBootstrap() (string, error) {
+	secret := NewBootstrapSecret()
+	if err := writeSecretFile(a.secretPath, secret); err != nil {
+		return "", err
+	}
+	st := a.e.st
+	if err := st.SetSetting(store.AuthBootstrapHashK, HashToken(secret)); err != nil {
+		return "", err
+	}
+	st.LogAuthAudit("", "auth", "bootstrap", "rotated", "")
+	return secret, nil
+}
+
+// CheckBootstrap says whether secret is the server's bootstrap secret.
+func (a *AuthManager) CheckBootstrap(secret string) bool {
+	want := a.e.st.Setting(store.AuthBootstrapHashK)
+	if want == "" {
+		return false
+	}
+	return EqualToken(HashToken(strings.TrimSpace(secret)), want)
+}
+
+// writeSecretFile writes a secret file owner-only, atomically (a temp file, fsync, rename).
+func writeSecretFile(path, secret string) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".bootstrap-secret-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(secret + "\n"); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// Claim makes the first Owner device with the bootstrap secret. The server must have no Owner
+// device yet (a claimed server pairs with codes instead). locked servers become enforced (no
+// old clients exist); upgraded (optional) ones become grace, 14 days until the operator ends
+// them. The token is returned once.
+func (a *AuthManager) Claim(secret, name, kind, ip string) (*store.AuthDevice, string, error) {
+	if !a.CheckBootstrap(secret) {
+		a.e.st.LogAuthAudit("", "claim", "", "refused (bad secret)", ip)
+		return nil, "", ErrNotClaimed
+	}
+	n, err := a.e.st.CountAuthOwners()
+	if err != nil {
+		return nil, "", err
+	}
+	if n > 0 {
+		return nil, "", ErrClaimed
+	}
+	token := NewDeviceToken()
+	id := store.NewID("dev")
+	d, err := a.e.st.CreateAuthDevice(id, name, kind, "owner", []string{"approve"}, store.AuthTokenHash(token))
+	if err != nil {
+		return nil, "", err
+	}
+	before := a.Mode()
+	switch before {
+	case AuthModeLocked:
+		if err := a.SetMode(AuthModeEnforced); err != nil {
+			return nil, "", err
+		}
+	case AuthModeOptional:
+		if err := a.SetMode(AuthModeGrace); err != nil {
+			return nil, "", err
+		}
+		if err := a.SetGrace(fmt.Sprintf("%d", time.Now().Add(AuthGraceDays*24*time.Hour).UnixMilli())); err != nil {
+			return nil, "", err
+		}
+	}
+	a.e.st.LogAuthAudit(id, "claim", name, "ok", ip)
+	return d, token, nil
+}
+
+// Pair makes a device with the access its pairing code carries (scope and capabilities come
+// from the code alone: a new device can't ask for more). The token is returned once.
+func (a *AuthManager) Pair(code, name, kind, ip string) (*store.AuthDevice, string, error) {
+	p, err := a.e.st.PairingCodeByHash(PairingCodeHash(code))
+	if err != nil {
+		a.e.st.LogAuthAudit("", "pair", NormalizePairingCode(code), "refused ("+err.Error()+")", ip)
+		return nil, "", err
+	}
+	token := NewDeviceToken()
+	id := store.NewID("dev")
+	d, err := a.e.st.CreateAuthDevice(id, name, kind, p.Scope, p.Caps, store.AuthTokenHash(token))
+	if err != nil {
+		return nil, "", err
+	}
+	if err := a.e.st.UsePairingCode(PairingCodeHash(code), id); err != nil {
+		return nil, "", err
+	}
+	a.e.st.LogAuthAudit(id, "pair", name+" ("+p.Scope+")", "ok", ip)
+	return d, token, nil
+}
+
+// NewPairingCode mints a pairing code (the text is shown once; only its hash is stored).
+func (a *AuthManager) NewPairingCode(scope string, caps []string, ttl time.Duration) (string, error) {
+	if scope != "owner" && scope != "device" {
+		return "", errors.New("a pairing code grants owner or device access")
+	}
+	a.e.st.PrunePairingCodes()
+	code := NewPairingCode()
+	if err := a.e.st.CreatePairingCode(PairingCodeHash(code), scope, caps, ttl); err != nil {
+		return "", err
+	}
+	return code, nil
+}
+
+// RevokeDevice ends a device: its token stops working and its streams (the event stream and
+// Operator's) are closed. The last Owner device can only be revoked with a confirmation.
+func (a *AuthManager) RevokeDevice(id, byIP string) error {
+	d, err := a.e.st.AuthDevice(id)
+	if err != nil {
+		return err
+	}
+	if d.IsOwner() {
+		n, err := a.e.st.CountAuthOwners()
+		if err != nil {
+			return err
+		}
+		if n <= 1 {
+			return errors.New("revoking the last Owner device needs a confirmation (another Owner device or the bootstrap secret)")
+		}
+	}
+	if err := a.e.st.RevokeAuthDevice(id); err != nil {
+		return err
+	}
+	a.e.Hub().CloseDevice(id)
+	a.e.OperatorHub().CloseDevice(id)
+	a.e.st.LogAuthAudit(id, "revoke", d.Name, "ok", byIP)
+	return nil
+}
+
+// VerifyDevice finds the device a Bearer token belongs to (revoked devices and unknown tokens
+// are refused). It records that the device was seen.
+func (a *AuthManager) VerifyDevice(token string) (*store.AuthDevice, error) {
+	token = strings.TrimSpace(token)
+	d, err := a.e.st.AuthDeviceByToken(store.AuthTokenHash(token))
+	if err != nil {
+		return nil, err
+	}
+	a.e.st.AuthTouchDevice(d.ID)
+	return d, nil
+}

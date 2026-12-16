@@ -149,6 +149,7 @@ type Engine struct {
 	masks            maskCache            // what the masks mask (servermask.go)
 	log              *logring.Ring        // the server's own log (Config.Log)
 	ownLog           bool                 // the engine made log (Close stops it)
+	auth             *AuthManager         // device auth (auth.go; nil when the server didn't InitAuth)
 	noteSecret       string               // what chats' note keys come from (notekey.go; under noteKeyMu)
 	locks            sync.Map             // "build:<project>" / "memory:<project>" -> *sync.Mutex
 	reg              *Registry            // the images machines pull (registry.go, imageshare.go)
@@ -383,6 +384,9 @@ func instanceID(dataDir string) (string, error) {
 }
 
 func (e *Engine) Store() *store.Store { return e.st }
+
+// Instance is this control plane's id (DataDir/instance; labels its containers).
+func (e *Engine) Instance() string { return e.instance }
 
 func (e *Engine) DataDir() string { return e.cfg.DataDir }
 func (e *Engine) Hub() *Hub       { return e.hub }
@@ -695,6 +699,7 @@ func (e *Engine) BlobPath(sha string) string { return filepath.Join(e.cfg.DataDi
 type Sub struct {
 	C       chan *store.Event
 	project string
+	device  string // the device whose connection this is ("" : the machine's, or none); revoked with it
 	lagged  atomic.Bool
 	wire    bool // (SubscribeWire: it sends the events' JSON on)
 }
@@ -728,6 +733,36 @@ func (h *Hub) Unsubscribe(s *Sub) {
 	h.mu.Lock()
 	delete(h.subs, s)
 	h.mu.Unlock()
+}
+
+// SubscribeDevice subscribes a connection that belongs to a device (so revoking the device
+// closes it): a device whose token is revoked must not keep reading events or Operator's
+// stream.
+func (h *Hub) SubscribeDevice(device, projectID string) *Sub {
+	s := h.Subscribe(projectID)
+	s.device = device
+	return s
+}
+
+// CloseDevice closes the connections of one device (revoking it) and tells each of them its
+// token is gone, so a client sees the stream end and re-pairs rather than hang.
+func (h *Hub) CloseDevice(device string) {
+	if device == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for s := range h.subs {
+		if s.device != device {
+			continue
+		}
+		delete(h.subs, s)
+		select {
+		case s.C <- &store.Event{Type: "auth.revoked"}:
+		default:
+		}
+		close(s.C)
+	}
 }
 
 func (h *Hub) Publish(ev *store.Event) {

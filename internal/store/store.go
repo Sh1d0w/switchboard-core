@@ -335,6 +335,9 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(netGrantSchema); err != nil { // network requests' chat grants and their audit (netgrant.go)
 		return nil, fmt.Errorf("net grants schema: %w", err)
 	}
+	if _, err := db.Exec(authSchema); err != nil { // device auth: devices, pairing codes, confirmations, audit (auth.go)
+		return nil, fmt.Errorf("auth schema: %w", err)
+	}
 	for _, f := range []string{path, path + "-wal", path + "-shm"} { // transcripts: this user's only
 		if err := os.Chmod(f, 0o600); err != nil && !os.IsNotExist(err) {
 			return nil, err

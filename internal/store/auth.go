@@ -1,0 +1,496 @@
+package store
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// ---------- device auth: paired devices, pairing codes, confirmations and the audit ----------
+//
+// The control plane's clients pair: each device gets its own token (shown once, stored only as
+// a SHA-256 hash), and a pairing code (hashed, single use, short-lived) carries the access a
+// new device gets. High-risk changes need a confirmation bound to their method, path and body.
+// Everything that happens is recorded in auth_audit. (docs/site/concepts/security-model.md)
+
+const authSchema = `
+CREATE TABLE IF NOT EXISTS client_devices(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT 'device', caps TEXT NOT NULL DEFAULT '[]',
+  token_hash TEXT NOT NULL UNIQUE, created INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS client_devices_scope ON client_devices(scope, revoked_at);
+CREATE TABLE IF NOT EXISTS pairing_codes(
+  code_hash TEXT PRIMARY KEY, scope TEXT NOT NULL, caps TEXT NOT NULL DEFAULT '[]',
+  created INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+  used_at INTEGER NOT NULL DEFAULT 0, used_by TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS auth_confirmations(
+  id TEXT PRIMARY KEY, device_id TEXT NOT NULL DEFAULT '', purpose TEXT NOT NULL,
+  method TEXT NOT NULL, path TEXT NOT NULL, body_sha256 TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', expires_at INTEGER NOT NULL,
+  answered_by TEXT NOT NULL DEFAULT '', answered_at INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS auth_confirmations_status ON auth_confirmations(status, expires_at);
+CREATE TABLE IF NOT EXISTS auth_confirm_tokens(
+  token_hash TEXT PRIMARY KEY, confirmation_id TEXT NOT NULL, device_id TEXT NOT NULL,
+  method TEXT NOT NULL, path TEXT NOT NULL, body_sha256 TEXT NOT NULL,
+  created INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS auth_audit(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, device_id TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS auth_audit_ts ON auth_audit(ts DESC);
+`
+
+// Auth settings (the settings table).
+const (
+	AuthModeKey        = "auth_mode"         // locked | optional | grace | enforced
+	AuthGraceUntilKey  = "auth_grace_until"  // ms; when the grace period was planned to end
+	AuthBootstrapKey   = "auth_bootstrap_at" // ms; when the bootstrap secret was minted
+	AuthBootstrapHashK = "auth_bootstrap_hash"
+	VaultKeyIDKey      = "vault_key_id"      // fingerprint of the vault key in use
+	VaultExportedKey   = "vault_exported_at" // ms; the last .sbvk export
+)
+
+// AuthDevice is a paired device.
+type AuthDevice struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Kind      string   `json:"kind"`
+	Scope     string   `json:"scope"` // owner | device
+	Caps      []string `json:"caps"`
+	Created   int64    `json:"created"`
+	LastSeen  int64    `json:"last_seen"`
+	RevokedAt int64    `json:"revoked_at"`
+}
+
+// CanApprove says whether a device may answer confirmations (the approve capability).
+func (d *AuthDevice) CanApprove() bool {
+	if d == nil {
+		return false
+	}
+	for _, c := range d.Caps {
+		if c == "approve" {
+			return true
+		}
+	}
+	return false
+}
+
+// IsOwner says whether a device has the owner scope.
+func (d *AuthDevice) IsOwner() bool { return d != nil && d.Scope == "owner" }
+
+// AuthTokenHash is the hash a token is stored and looked up by.
+func AuthTokenHash(token string) string {
+	h := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(h[:])
+}
+
+func scanAuthDevice(row *sql.Row) (*AuthDevice, error) {
+	var d AuthDevice
+	var caps string
+	err := row.Scan(&d.ID, &d.Name, &d.Kind, &d.Scope, &caps, &d.Created, &d.LastSeen, &d.RevokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(caps), &d.Caps)
+	if d.Caps == nil {
+		d.Caps = []string{}
+	}
+	return &d, nil
+}
+
+const authDeviceCols = `id, name, kind, scope, caps, created, last_seen, revoked_at`
+
+// CreateAuthDevice adds a device (tokenHash is of its token, shown once to the caller).
+func (s *Store) CreateAuthDevice(id, name, kind, scope string, caps []string, tokenHash string) (*AuthDevice, error) {
+	if caps == nil {
+		caps = []string{}
+	}
+	c, err := json.Marshal(caps)
+	if err != nil {
+		return nil, err
+	}
+	if scope == "" {
+		scope = "device"
+	}
+	_, err = s.db.Exec(`INSERT INTO client_devices(id,name,kind,scope,caps,token_hash,created) VALUES(?,?,?,?,?,?,?)`,
+		id, name, kind, scope, string(c), tokenHash, now())
+	if err != nil {
+		return nil, err
+	}
+	return s.AuthDevice(id)
+}
+
+// AuthDevice is one device by id.
+func (s *Store) AuthDevice(id string) (*AuthDevice, error) {
+	return scanAuthDevice(s.db.QueryRow(`SELECT `+authDeviceCols+` FROM client_devices WHERE id=?`, id))
+}
+
+// AuthDevices lists the devices that have not been revoked, newest first.
+func (s *Store) AuthDevices() ([]AuthDevice, error) {
+	rows, err := s.db.Query(`SELECT `+authDeviceCols+` FROM client_devices WHERE revoked_at=0 ORDER BY created DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuthDevice
+	for rows.Next() {
+		var d AuthDevice
+		var caps string
+		if err := rows.Scan(&d.ID, &d.Name, &d.Kind, &d.Scope, &caps, &d.Created, &d.LastSeen, &d.RevokedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(caps), &d.Caps)
+		if d.Caps == nil {
+			d.Caps = []string{}
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// AuthDeviceByToken finds a device that has not been revoked by its token's hash.
+func (s *Store) AuthDeviceByToken(tokenHash string) (*AuthDevice, error) {
+	return scanAuthDevice(s.db.QueryRow(`SELECT `+authDeviceCols+` FROM client_devices WHERE token_hash=? AND revoked_at=0`, tokenHash))
+}
+
+// AuthTouchDevice records that a device was seen (at most once a minute per device).
+func (s *Store) AuthTouchDevice(id string) {
+	_, _ = s.db.Exec(`UPDATE client_devices SET last_seen=? WHERE id=? AND (last_seen=0 OR last_seen<?)`, now(), id, now()-60000)
+}
+
+// RevokeAuthDevice marks a device revoked (its token stops working at once).
+func (s *Store) RevokeAuthDevice(id string) error {
+	res, err := s.db.Exec(`UPDATE client_devices SET revoked_at=? WHERE id=? AND revoked_at=0`, now(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateAuthDevice changes a device's name, scope or capabilities.
+func (s *Store) UpdateAuthDevice(id string, name *string, scope *string, caps *[]string) (*AuthDevice, error) {
+	d, err := s.AuthDevice(id)
+	if err != nil {
+		return nil, err
+	}
+	if name != nil {
+		if _, err := s.db.Exec(`UPDATE client_devices SET name=? WHERE id=?`, *name, id); err != nil {
+			return nil, err
+		}
+		d.Name = *name
+	}
+	if scope != nil {
+		if _, err := s.db.Exec(`UPDATE client_devices SET scope=? WHERE id=?`, *scope, id); err != nil {
+			return nil, err
+		}
+		d.Scope = *scope
+	}
+	if caps != nil {
+		c, err := json.Marshal(*caps)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := s.db.Exec(`UPDATE client_devices SET caps=? WHERE id=?`, string(c), id); err != nil {
+			return nil, err
+		}
+		d.Caps = *caps
+	}
+	return s.AuthDevice(id)
+}
+
+// CountAuthOwners says how many devices have not been revoked with the owner scope.
+func (s *Store) CountAuthOwners() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM client_devices WHERE scope='owner' AND revoked_at=0`).Scan(&n)
+	return n, err
+}
+
+// ---------- pairing codes ----------
+
+// PairingCode is an unused pairing code's record (the code text itself is never stored).
+type PairingCode struct {
+	Scope     string   `json:"scope"`
+	Caps      []string `json:"caps"`
+	Created   int64    `json:"created"`
+	ExpiresAt int64    `json:"expires_at"`
+}
+
+// PairingCodeByHash finds a code's record (constant time in practice: looked up by its hash).
+func (s *Store) PairingCodeByHash(codeHash string) (*PairingCode, error) {
+	var p PairingCode
+	var caps string
+	var used int64
+	err := s.db.QueryRow(`SELECT scope, caps, created, expires_at, used_at FROM pairing_codes WHERE code_hash=?`, codeHash).
+		Scan(&p.Scope, &caps, &p.Created, &p.ExpiresAt, &used)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(caps), &p.Caps)
+	if used != 0 {
+		return nil, errors.New("this pairing code was already used")
+	}
+	if p.ExpiresAt < now() {
+		return nil, errors.New("this pairing code has expired")
+	}
+	return &p, nil
+}
+
+// CreatePairingCode stores a code's hash (the text is shown to the caller once).
+func (s *Store) CreatePairingCode(codeHash, scope string, caps []string, ttl time.Duration) error {
+	if caps == nil {
+		caps = []string{}
+	}
+	c, err := json.Marshal(caps)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO pairing_codes(code_hash,scope,caps,created,expires_at) VALUES(?,?,?,?,?)`,
+		codeHash, scope, string(c), now(), now()+ttl.Milliseconds())
+	return err
+}
+
+// UsePairingCode marks a code used by a device (single use).
+func (s *Store) UsePairingCode(codeHash, deviceID string) error {
+	res, err := s.db.Exec(`UPDATE pairing_codes SET used_at=?, used_by=? WHERE code_hash=? AND used_at=0`, now(), deviceID, codeHash)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("this pairing code was already used")
+	}
+	return nil
+}
+
+// PrunePairingCodes removes codes that expired or were used more than a day ago.
+func (s *Store) PrunePairingCodes() {
+	_, _ = s.db.Exec(`DELETE FROM pairing_codes WHERE expires_at < ? OR (used_at != 0 AND used_at < ?)`, now(), now()-86400000)
+}
+
+// ---------- confirmations ----------
+
+// AuthConfirmation is a high-risk change's confirmation: a request one device made, bound to
+// its method, path and body's hash, that another Owner (or an approve-capable device) answers.
+type AuthConfirmation struct {
+	ID         string `json:"id"`
+	DeviceID   string `json:"device_id"`
+	Purpose    string `json:"purpose"`
+	Method     string `json:"method"`
+	Path       string `json:"path"`
+	BodySHA256 string `json:"body_sha256"`
+	Status     string `json:"status"` // pending | approved | denied | expired
+	ExpiresAt  int64  `json:"expires_at"`
+	AnsweredBy string `json:"answered_by"`
+	AnsweredAt int64  `json:"answered_at"`
+	Created    int64  `json:"created"`
+}
+
+// CreateAuthConfirmation stores a confirmation request (tokenHash stays "" until approved).
+func (s *Store) CreateAuthConfirmation(id, deviceID, purpose, method, path, bodySHA256 string, ttl time.Duration) (*AuthConfirmation, error) {
+	_, err := s.db.Exec(`INSERT INTO auth_confirmations(id,device_id,purpose,method,path,body_sha256,status,expires_at,created)
+		VALUES(?,?,?,?,?,?,'pending',?,?)`, id, deviceID, purpose, method, path, bodySHA256, now()+ttl.Milliseconds(), now())
+	if err != nil {
+		return nil, err
+	}
+	return s.AuthConfirmation(id)
+}
+
+// AuthConfirmation is one confirmation by id.
+func (s *Store) AuthConfirmation(id string) (*AuthConfirmation, error) {
+	var c AuthConfirmation
+	err := s.db.QueryRow(`SELECT id,device_id,purpose,method,path,body_sha256,status,expires_at,answered_by,answered_at,created
+		FROM auth_confirmations WHERE id=?`, id).
+		Scan(&c.ID, &c.DeviceID, &c.Purpose, &c.Method, &c.Path, &c.BodySHA256, &c.Status, &c.ExpiresAt, &c.AnsweredBy, &c.AnsweredAt, &c.Created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &c, err
+}
+
+// AuthConfirmations lists confirmations, newest first (the requester's own and the open ones).
+func (s *Store) AuthConfirmations() ([]AuthConfirmation, error) {
+	rows, err := s.db.Query(`SELECT id,device_id,purpose,method,path,body_sha256,status,expires_at,answered_by,answered_at,created
+		FROM auth_confirmations ORDER BY created DESC LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuthConfirmation
+	for rows.Next() {
+		var c AuthConfirmation
+		if err := rows.Scan(&c.ID, &c.DeviceID, &c.Purpose, &c.Method, &c.Path, &c.BodySHA256, &c.Status, &c.ExpiresAt, &c.AnsweredBy, &c.AnsweredAt, &c.Created); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// AnswerAuthConfirmation approves or denies a pending confirmation. On approval it issues a
+// confirm token (returned once by the caller; only its hash is stored) bound to the requesting
+// device, the confirmation's method, path and body hash.
+func (s *Store) AnswerAuthConfirmation(id, answeredBy string, approve bool) (*AuthConfirmation, error) {
+	c, err := s.AuthConfirmation(id)
+	if err != nil {
+		return nil, err
+	}
+	if c.Status != "pending" {
+		return nil, fmt.Errorf("this confirmation was already %s", c.Status)
+	}
+	if c.ExpiresAt < now() {
+		_, _ = s.db.Exec(`UPDATE auth_confirmations SET status='expired' WHERE id=?`, id)
+		return nil, errors.New("this confirmation has expired")
+	}
+	status := "denied"
+	if approve {
+		status = "approved"
+	}
+	_, err = s.db.Exec(`UPDATE auth_confirmations SET status=?, answered_by=?, answered_at=? WHERE id=? AND status='pending'`,
+		status, answeredBy, now(), id)
+	if err != nil {
+		return nil, err
+	}
+	return s.AuthConfirmation(id)
+}
+
+// ConfirmToken is a confirm token's record: single use, bound to its device, method, path and
+// body's hash.
+type ConfirmToken struct {
+	ConfirmationID string
+	DeviceID       string
+	Method         string
+	Path           string
+	BodySHA256     string
+	ExpiresAt      int64
+}
+
+// IssueConfirmToken stores a confirm token's hash (the text is shown to the caller once):
+// single use, valid 2 minutes, bound to the requesting device and the confirmation's method,
+// path and body hash.
+func (s *Store) IssueConfirmToken(tokenHash, confirmationID, deviceID, method, path, bodySHA256 string) error {
+	_, err := s.db.Exec(`INSERT INTO auth_confirm_tokens(token_hash,confirmation_id,device_id,method,path,body_sha256,created,expires_at)
+		VALUES(?,?,?,?,?,?,?,?)`, tokenHash, confirmationID, deviceID, method, path, bodySHA256, now(), now()+confirmTTLMs)
+	return err
+}
+
+// confirmTTLMs is how long a confirm token is valid (2 minutes).
+const confirmTTLMs = 2 * 60 * 1000
+
+// ConsumeConfirmToken checks a confirm token (by its hash) against the request it guards and
+// marks it used: single use, and only for the method, path and body hash it was bound to.
+func (s *Store) ConsumeConfirmToken(tokenHash, method, path, bodySHA256 string) (*ConfirmToken, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var t ConfirmToken
+	err := s.db.QueryRow(`SELECT confirmation_id, device_id, method, path, body_sha256, expires_at
+		FROM auth_confirm_tokens WHERE token_hash=?`, tokenHash).Scan(
+		&t.ConfirmationID, &t.DeviceID, &t.Method, &t.Path, &t.BodySHA256, &t.ExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errors.New("this confirmation is not valid")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if t.ExpiresAt < now() {
+		_, _ = s.db.Exec(`DELETE FROM auth_confirm_tokens WHERE token_hash=?`, tokenHash)
+		return nil, errors.New("this confirmation has expired")
+	}
+	if t.Method != method || t.Path != path {
+		return nil, errors.New("this confirmation is bound to another request")
+	}
+	if t.BodySHA256 != bodySHA256 {
+		return nil, errors.New("this confirmation's request changed: confirm it again")
+	}
+	if _, err := s.db.Exec(`DELETE FROM auth_confirm_tokens WHERE token_hash=?`, tokenHash); err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// PruneAuthConfirmations removes confirmations and tokens that expired or were answered long
+// ago.
+func (s *Store) PruneAuthConfirmations() {
+	_, _ = s.db.Exec(`DELETE FROM auth_confirmations WHERE (status IN ('pending','approved') AND expires_at < ?) OR (status IN ('approved','denied') AND answered_at < ?)`,
+		now(), now()-86400000)
+	_, _ = s.db.Exec(`DELETE FROM auth_confirm_tokens WHERE expires_at < ?`, now()-86400000)
+}
+
+// ---------- the audit ----------
+
+// AuthAuditEntry is one recorded auth event.
+type AuthAuditEntry struct {
+	TS       int64  `json:"ts"`
+	DeviceID string `json:"device_id"`
+	Action   string `json:"action"`
+	Target   string `json:"target"`
+	Outcome  string `json:"outcome"`
+	IP       string `json:"ip"`
+}
+
+// LogAuthAudit records what happened (action, target, outcome, the device and the IP).
+func (s *Store) LogAuthAudit(deviceID, action, target, outcome, ip string) {
+	_, _ = s.db.Exec(`INSERT INTO auth_audit(ts,device_id,action,target,outcome,ip) VALUES(?,?,?,?,?,?)`,
+		now(), deviceID, action, target, outcome, ip)
+}
+
+// AuthAudit lists the audit, newest first.
+func (s *Store) AuthAudit(limit int) ([]AuthAuditEntry, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`SELECT ts, device_id, action, target, outcome, ip FROM auth_audit ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuthAuditEntry
+	for rows.Next() {
+		var a AuthAuditEntry
+		if err := rows.Scan(&a.TS, &a.DeviceID, &a.Action, &a.Target, &a.Outcome, &a.IP); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ---------- auth state reset (a restore) ----------
+
+// ResetAuthState clears the paired devices, pairing codes and confirmations and the auth
+// settings, so a restored server starts locked and its devices pair again (the bootstrap
+// secret is minted anew at the next start). The audit stays: it is the record of what happened.
+func (s *Store) ResetAuthState() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`DELETE FROM client_devices`,
+		`DELETE FROM pairing_codes`,
+		`DELETE FROM auth_confirmations`,
+		`DELETE FROM auth_confirm_tokens`,
+		`DELETE FROM settings WHERE key IN ('` + AuthModeKey + `','` + AuthGraceUntilKey + `','` + AuthBootstrapKey + `','` + AuthBootstrapHashK + `')`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
