@@ -237,4 +237,7 @@ ENV OPENCODE_DISABLE_AUTOUPDATE=1 \
     OPENCODE_DISABLE_MODELS_FETCH=1 \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 
+# (The regression check: the build fails if the models-fetch switch above is ever dropped.)
+RUN test "$OPENCODE_DISABLE_MODELS_FETCH" = "1"
+
 WORKDIR /work
