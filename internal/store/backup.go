@@ -141,7 +141,9 @@ func (s *Store) stopRestored() error {
 		{`DELETE FROM grants`, nil},
 		// a restored copy wakes no chat by itself (the server it came from may still run them)
 		{`DELETE FROM timers`, nil},
-		{`UPDATE inbox SET answer='deny', answered=? WHERE answered=0 AND kind='approval'`, []any{now()}},
+		// (the outcome: settled, so a start's reconcile of answered proposals —
+		// reconcileBootstrapApprovals — leaves these alone: the restore declined them)
+		{`UPDATE inbox SET answer='deny', answered=?, outcome='declined' WHERE answered=0 AND kind='approval'`, []any{now()}},
 		// automations wait until the user switches them back on (the server the backup came
 		// from may still run them), and the user is told; runs that were going are over (the
 		// note's body is Switchboard's own words: no blob ids to record, uploads.go)
@@ -151,6 +153,8 @@ func (s *Store) stopRestored() error {
 			FROM schedules WHERE enabled=1 GROUP BY project_id`, []any{now()}},
 		{`UPDATE schedules SET enabled=0 WHERE enabled=1`, nil},
 		{`UPDATE automation_runs SET status='stopped', ended=?, error='the server was restored from a backup' WHERE status IN ('starting','running','needs_you')`, []any{now()}},
+		// a restore's builds aren't the ones that ran (buildattempts.go)
+		{`UPDATE build_attempts SET status='interrupted', ended=?, error='the server was restored from a backup' WHERE status='running'`, []any{now()}},
 		// a backup holds refresh tokens that may have been rotated since: sign in again
 		{`UPDATE mcp_servers SET status='needs_auth', status_detail='Restored from a backup: sign in again' WHERE auth='oauth' AND status!='new'`, nil},
 	} {

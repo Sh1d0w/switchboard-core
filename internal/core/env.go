@@ -336,13 +336,14 @@ func (e *Engine) ImageUpToDate(projectID string) bool {
 
 // EnsureProjectImage returns the image for a project on this computer (a chat starting here),
 // building it if the bootstrap text (or base image, build secrets, Rebuild count) changed, and
-// records it on the project.
-func (e *Engine) EnsureProjectImage(ctx context.Context, projectID string, force bool) (string, error) {
+// records it on the project. threadID ("": no chat) is the chat's start's: the build is
+// recorded as an attempt of it (buildattempts.go), so its log stays readable after the fact.
+func (e *Engine) EnsureProjectImage(ctx context.Context, projectID string, force bool, threadID string) (string, error) {
 	p, err := e.st.Project(projectID)
 	if err != nil {
 		return "", err
 	}
-	b, err := e.buildImage(ctx, store.LocalMachine, p, p.Bootstrap, force)
+	b, err := e.buildImage(ctx, store.LocalMachine, p, p.Bootstrap, force, threadID)
 	if err != nil {
 		return "", err
 	}
@@ -380,7 +381,49 @@ const maxBuildLog = 1 << 20
 // script's, which the project then doesn't get; a start that was stopped) puts the state back
 // (settleBuild) rather than failing it, and one the server's stop cut is left for the next
 // start (settleInterruptedBuilds).
-func (e *Engine) buildImage(ctx context.Context, machine string, p *store.Project, script string, force bool) (imageBuild, error) {
+//
+// threadID ("": no chat) is the chat this build belongs to — a start's build, or a bootstrap
+// proposal it made: the build is then recorded as an attempt of that chat (buildattempts.go),
+// so its log — a failed one's, which the project doesn't keep — stays readable after the fact.
+func (e *Engine) buildImage(ctx context.Context, machine string, p *store.Project, script string, force bool, threadID string) (imageBuild, error) {
+	if threadID == "" {
+		return e.buildForImage(ctx, machine, p, script, force, nil)
+	}
+	// (an attempt still running from an earlier start or proposal of this chat is cut: this
+	// build's log begins now)
+	_, _ = e.st.SettleThreadBuildAttempts(threadID, "a newer build of this chat's project began")
+	a := &store.BuildAttempt{ProjectID: p.ID, ThreadID: threadID, Machine: machine,
+		MachineName: e.machineName(machine), Status: "running", Started: time.Now().UnixMilli()}
+	if err := e.st.PutBuildAttempt(a); err != nil {
+		log.Printf("recording the image build of %s: %v", threadID, err)
+		return e.buildForImage(ctx, machine, p, script, force, nil)
+	}
+	al := &attemptLog{e: e, id: a.ID, who: threadID}
+	b, err := e.buildForImage(ctx, machine, p, script, force, al)
+	al.flush() // (the attempt's log is whole before it is settled)
+	e.settleBuildAttempt(a, err)
+	return b, err
+}
+
+// settleBuildAttempt ends a chat's build attempt: built when the image came out (even when it
+// was reused — the attempt then holds no log, and reads as "no build ran"), failed with its
+// masked error when it didn't, interrupted when the server stopped under it. The log the build
+// appended is kept (SettleBuildAttempt settles the row, it doesn't rewrite the log).
+func (e *Engine) settleBuildAttempt(a *store.BuildAttempt, err error) {
+	status, msg := "built", ""
+	switch {
+	case e.bgCtx.Err() != nil:
+		status, msg = "interrupted", "the server stopped while the build was running"
+	case err != nil:
+		// (masked before clipped: a secret straddling the cut must not persist as its prefix)
+		status, msg = "failed", clip(e.maskText(a.ProjectID, err.Error()), maxAttemptErr)
+	}
+	if serr := e.st.SettleBuildAttempt(a.ID, status, msg); serr != nil {
+		log.Printf("ending the build attempt of %s: %v", a.ThreadID, serr)
+	}
+}
+
+func (e *Engine) buildForImage(ctx context.Context, machine string, p *store.Project, script string, force bool, al *attemptLog) (imageBuild, error) {
 	req := e.imageRequest(p, script)
 	req.Force = force
 	var logBuf bytes.Buffer
@@ -407,6 +450,9 @@ func (e *Engine) buildImage(ctx context.Context, machine string, p *store.Projec
 		}
 		logBuf.WriteString(line + "\n")
 		e.Emit(p.ID, "", "build_log", map[string]string{"text": line}, true)
+		if al != nil { // (the chat's own build: its attempt keeps the log, batched)
+			al.add(line)
+		}
 	}
 	var res ImageResult
 	var err error

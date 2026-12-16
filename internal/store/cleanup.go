@@ -43,6 +43,7 @@ func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 		`DELETE FROM pending_spawns WHERE thread_id IN ` + in,         // (pending.go)
 		`DELETE FROM open_mentions WHERE thread_id IN ` + in,          // (mentions.go)
 		`DELETE FROM timers WHERE thread_id IN ` + in,                 // (timers.go)
+		`DELETE FROM build_attempts WHERE thread_id IN ` + in,         // (buildattempts.go: its starts' build logs go with it)
 		`UPDATE feed_items SET thread_id='' WHERE thread_id IN ` + in, // (feed.go: a posted item outlives its chat)
 		`DELETE FROM artifact_versions WHERE artifact_id IN (SELECT id FROM artifacts WHERE thread_id IN ` + in + `)`,
 		`DELETE FROM artifacts WHERE thread_id IN ` + in,
@@ -117,6 +118,7 @@ func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 		`DELETE FROM schedules WHERE project_id=?`,
 		`DELETE FROM automation_runs WHERE project_id=?`,
 		`DELETE FROM memory_fts WHERE project_id=?`,
+		`DELETE FROM build_attempts WHERE project_id=?`, // (buildattempts.go)
 		// its memory tidy's settings and state (core/memtidy.go)
 		`DELETE FROM settings WHERE key IN ('memory_tidy:' || ?1, 'memory_tidy_schedule:' || ?1, 'memory_tidy_model:' || ?1)`,
 		`DELETE FROM settings WHERE key = 'registry_gen:' || ?`,                                         // (its registry logins' generation: registry.go)

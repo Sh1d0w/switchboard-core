@@ -126,6 +126,7 @@ type Engine struct {
 	mwait            modelWaits      // chats waiting for a model that couldn't be reached (modelwait.go)
 	starts           workspaceChecks // starts under way, given up by a delete, Stop or Done (startChat)
 	phases           startPhases     // where each start under way is, for the apps (startphase.go)
+	startAttempts    sync.Map        // chat id → the build attempt its start's build on a machine is (buildattempts.go)
 	proofAsks        sync.Map        // chat id → times proofGate refused its report (helperwork.go)
 	videoAsked       sync.Map        // chat id → the task (its arrival) proofGate asked for a video in
 	reviewAsks       sync.Map        // chat id → verifyAsk: times reviewGate refused its report in a task
@@ -286,8 +287,12 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	if err := e.NumberDuplicateConnNames(); err != nil {
 		log.Printf("connections: numbering duplicate names: %v", err)
 	}
-	// (a build the last stop cut isn't left "building": workerbuilds.go)
+	// (a build the last stop cut isn't left "building": workerbuilds.go; nor its attempt
+	// "running": buildattempts.go; nor an answered bootstrap approval without its end:
+	// bootstrap_tools.go)
 	e.settleInterruptedBuilds()
+	e.settleBuildAttempts()
+	e.reconcileBootstrapApprovals()
 	e.migrateWorkerBuilds()  // (once: this computer keeps only the images its own chats run: workerbuilds.go)
 	e.migrateMemoryLayouts() // (rules out of MEMORY.md, into RULES.md: memlayout.go)
 	e.recheckCanvases()      // (once: canvases taken by their marks, checked as a save is now)

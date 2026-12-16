@@ -1213,6 +1213,7 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 			spec.ImageID = e.specMark(spec)
 		}
 		res, err := e.startRemote(ctx, t, p, spec)
+		e.endStartAttempt(t.ID, err) // (the machine flushed its build log before answering: the start's attempt ends here either way)
 		if err != nil {
 			return err
 		}
@@ -1305,7 +1306,7 @@ func (e *Engine) chatImage(ctx context.Context, t *store.Thread, p *store.Projec
 		tag, _, err := e.EnsureBaseImage(ctx, func(string) {})
 		return tag, err
 	}
-	return e.EnsureProjectImage(ctx, p.ID, false)
+	return e.EnsureProjectImage(ctx, p.ID, false, t.ID)
 }
 
 // prepareProject readies what a chat's container mounts from its project: the repositories
