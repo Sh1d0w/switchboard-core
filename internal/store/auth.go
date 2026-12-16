@@ -377,6 +377,30 @@ func (s *Store) AnswerAuthConfirmation(id, answeredBy string, approve bool) (*Au
 	return s.AuthConfirmation(id)
 }
 
+// CancelAuthConfirmation cancels a pending confirmation: the device that raised it, or any
+// Owner for one raised with the bootstrap secret (its card belongs to no device). A card
+// another device raised is answered (denied) on that device's route instead, not cancelled.
+func (s *Store) CancelAuthConfirmation(id, deviceID string) error {
+	c, err := s.AuthConfirmation(id)
+	if err != nil {
+		return err
+	}
+	if c.Status != "pending" {
+		return fmt.Errorf("this confirmation was already %s", c.Status)
+	}
+	if c.DeviceID != "" && c.DeviceID != deviceID {
+		return errors.New("only the device that raised it can cancel it")
+	}
+	res, err := s.db.Exec(`UPDATE auth_confirmations SET status='cancelled' WHERE id=? AND status='pending'`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("this confirmation was already answered")
+	}
+	return nil
+}
+
 // UseAuthConfirmation marks an approved confirmation used — the guarded request ran once.
 // The status and the expiry are in the UPDATE, so two requests carrying the same card can't
 // both get it, and a stale approval can't run the action. It reports whether it consumed the
@@ -455,7 +479,7 @@ func (s *Store) ConsumeConfirmToken(tokenHash, method, path, bodySHA256 string) 
 // PruneAuthConfirmations removes confirmations and tokens that expired or were answered long
 // ago.
 func (s *Store) PruneAuthConfirmations() {
-	_, _ = s.db.Exec(`DELETE FROM auth_confirmations WHERE (status IN ('pending','approved') AND expires_at < ?) OR (status IN ('approved','denied','used') AND answered_at < ?)`,
+	_, _ = s.db.Exec(`DELETE FROM auth_confirmations WHERE (status IN ('pending','approved','cancelled') AND expires_at < ?) OR (status IN ('approved','denied','used') AND answered_at < ?)`,
 		now(), now()-86400000)
 	_, _ = s.db.Exec(`DELETE FROM auth_confirm_tokens WHERE expires_at < ?`, now()-86400000)
 }

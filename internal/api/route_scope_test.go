@@ -93,6 +93,8 @@ func TestRouteScopeMap(t *testing.T) {
 		"GET /api/v1/auth/confirmations":              "owner",
 		"POST /api/v1/auth/confirmations":             "owner",
 		"POST /api/v1/auth/confirmations/{id}/answer": "owner",
+		"DELETE /api/v1/auth/confirmations/{id}":      "owner",
+		"POST /api/v1/auth/enforce":                   "owner",
 		"GET /api/v1/auth/audit":                      "owner",
 		"GET /api/v1/vault":                           "owner",
 		"POST /api/v1/vault/export":                   "owner+confirm",
@@ -774,5 +776,104 @@ func TestLockedModeClaim(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Errorf("enforced server, Owner: %d, want 200", rec.Code)
+	}
+}
+
+func TestCancelConfirmationAndEnforce(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, core.AuthModeOptional)
+	owner := claimOwner(t, e, h, secret) // an upgraded server: the claim starts the grace
+	if e.Auth().Mode() != core.AuthModeGrace {
+		t.Fatalf("after claim: mode %s, want grace", e.Auth().Mode())
+	}
+	owner2 := pairDevice(t, e, h, owner, "owner")
+	body := "{}"
+	sum := sha256.Sum256([]byte(body))
+	hash := hex.EncodeToString(sum[:])
+	// owner raises a card for a guarded request
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, func() *http.Request {
+		req := httptest.NewRequest("POST", "/api/v1/auth/confirmations", strings.NewReader(
+			fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/restore","body_sha256":%q}`, hash)))
+		req.Header.Set("Authorization", "Bearer "+owner)
+		return req
+	}())
+	if rec.Code != 201 {
+		t.Fatalf("raise card: %d %s", rec.Code, rec.Body.String())
+	}
+	var card struct {
+		ConfirmationID string `json:"confirmation_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &card); err != nil {
+		t.Fatal(err)
+	}
+	cancel := func(tok string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("DELETE", "/api/v1/auth/confirmations/"+card.ConfirmationID, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	// another Owner doesn't cancel a card it didn't raise: it answers (denies) instead
+	if rec := cancel(owner2); rec.Code == 200 {
+		t.Errorf("another Owner cancelled a card it didn't raise: want a refusal, got %d %s", rec.Code, rec.Body.String())
+	}
+	// the raising device cancels its own card
+	if rec := cancel(owner); rec.Code != 200 {
+		t.Fatalf("cancel own card: %d %s", rec.Code, rec.Body.String())
+	}
+	// a second cancel says it's already cancelled
+	if rec := cancel(owner); rec.Code == 200 {
+		t.Error("cancelling twice: want a refusal")
+	}
+	// the cancelled card no longer runs the request
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	req.Header.Set("X-Switchboard-Confirm", card.ConfirmationID)
+	h.ServeHTTP(rec, req)
+	var errOut map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &errOut)
+	if rec.Code != http.StatusConflict || errOut["error"] != "this confirmation was cancelled" {
+		t.Errorf("cancelled card: %d %s, want 409 this confirmation was cancelled", rec.Code, rec.Body.String())
+	}
+	// enforce: the grace ends now — unpaired is refused, paired devices go on
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/auth/enforce", strings.NewReader("{}"))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("enforce: %d %s", rec.Code, rec.Body.String())
+	}
+	if e.Auth().Mode() != core.AuthModeEnforced {
+		t.Fatalf("after enforce: mode %s, want enforced", e.Auth().Mode())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/projects", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("enforced server, unpaired: %d, want 401", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/v1/projects", nil)
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Errorf("enforced server, Owner: %d, want 200", rec.Code)
+	}
+	// a Device-scope device can't enforce: that's the Owner's own surface
+	dev := pairDevice(t, e, h, owner, "device")
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/auth/enforce", strings.NewReader("{}"))
+	req.Header.Set("Authorization", "Bearer "+dev)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("device enforcing: %d, want 403", rec.Code)
+	}
+	// the audit holds the enforce
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/v1/auth/audit", nil)
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "enforce") {
+		t.Errorf("audit after enforce: %d %s", rec.Code, rec.Body.String())
 	}
 }

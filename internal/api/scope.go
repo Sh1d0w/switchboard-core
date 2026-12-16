@@ -103,7 +103,7 @@ func ownerRoute(pattern string) bool {
 			"/api/v1/server/restart", "/api/v1/server/update", "/api/v1/websearch/restart", "/api/v1/websearch/test",
 			// the Owner's device management (the appendix's new routes)
 			"/api/v1/auth/pair/code", "/api/v1/auth/confirmations", "/api/v1/auth/confirmations/{id}/answer",
-			"/api/v1/auth/devices/{id}/revoke":
+			"/api/v1/auth/devices/{id}/revoke", "/api/v1/auth/enforce":
 			return true
 		}
 	case "PUT":
@@ -134,7 +134,9 @@ func ownerRoute(pattern string) bool {
 			"/api/v1/projects/{id}/cache", "/api/v1/projects/{id}/mcp/{server}",
 			"/api/v1/projects/{id}/memory/{path...}", "/api/v1/projects/{id}/skill-imports/{iid}",
 			"/api/v1/projects/{id}/skills/{name}", "/api/v1/projects/{id}/skills/{name}/files/{path...}",
-			"/api/v1/providers/{id}", "/api/v1/schedules/{id}", "/api/v1/threads/{id}":
+			"/api/v1/providers/{id}", "/api/v1/schedules/{id}", "/api/v1/threads/{id}",
+			// the Owner's device management: cancelling a confirmation this device raised
+			"/api/v1/auth/confirmations/{id}":
 			return true
 		}
 	}

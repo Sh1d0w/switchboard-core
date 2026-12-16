@@ -75,8 +75,10 @@ flowchart LR
   log); other devices pair with a single-use 8-character code from an Owner's screen. Unpaired
   callers are served with a warning while an upgraded server's grace runs (planned end; never
   ended by itself before the Android clients ship) and refused (`401 pair_required`) after it or
-  on a claimed server. Revoking a device closes its streams at once and ends the confirmations
-  it issued. See
+  on a claimed server. An Owner ends the grace early (`POST /auth/enforce`, the API route of
+  `swbctl auth enforce`). A pending confirmation the device raised can be cancelled
+  (`DELETE /auth/confirmations/{id}`); another Owner denies it instead of cancelling. Revoking a
+  device closes its streams at once and ends the confirmations it issued. See
   [Open-by-design decisions](access-decisions.md#device-auth) for what stays open and why.
 - **The mesh is still the network's lock.** Device auth sorts callers; it doesn't replace your
   mesh membership — keep the tailnet or mesh to your own devices (or use its ACLs). The network

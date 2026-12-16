@@ -190,6 +190,8 @@ func (a *API) consumeConfirmation(w http.ResponseWriter, r *http.Request, id, bo
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation was already used"})
 	case c.Status == "denied":
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "another Owner device denied this change"})
+	case c.Status == "cancelled":
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation was cancelled"})
 	case c.Status == "pending" && c.ExpiresAt < time.Now().UnixMilli():
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation has expired"})
 	case c.Status == "pending":
@@ -697,6 +699,32 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 		}
 		a.st.LogAuthAudit(deviceID(r), "confirm_answer", id, map[bool]string{true: "approved", false: "denied"}[req.Approve], clientIP(r))
 		writeJSON(w, 200, map[string]any{"ok": true})
+		return nil
+	})
+	// A pending confirmation, cancelled by the device that raised it (a secret-issued card
+	// belongs to no device, so any Owner may cancel it). Another Owner denies instead: the
+	// answer route above.
+	a.scoped(h, "DELETE /api/v1/auth/confirmations/{id}", "owner", false, func(w http.ResponseWriter, r *http.Request) error {
+		id := r.PathValue("id")
+		if err := a.st.CancelAuthConfirmation(id, deviceID(r)); err != nil {
+			return err
+		}
+		a.st.LogAuthAudit(deviceID(r), "confirm_cancel", id, "ok", clientIP(r))
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return nil
+	})
+	// End the optional or grace period now (the swbctl auth enforce verb's API route: an
+	// Owner doesn't wait for the last unpaired device to pair). Unpaired requests are
+	// refused from the next one on; paired devices are untouched.
+	a.scoped(h, "POST /api/v1/auth/enforce", "owner", false, func(w http.ResponseWriter, r *http.Request) error {
+		if a.e.Auth() == nil {
+			return errors.New("this server has no device auth")
+		}
+		if err := a.e.Auth().SetMode(core.AuthModeEnforced); err != nil {
+			return err
+		}
+		a.st.LogAuthAudit(deviceID(r), "auth", "enforce", core.AuthModeEnforced, clientIP(r))
+		writeJSON(w, 200, map[string]any{"ok": true, "mode": core.AuthModeEnforced})
 		return nil
 	})
 }
