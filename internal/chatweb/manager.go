@@ -677,6 +677,7 @@ func (m *Manager) changed(d *browser) {
 	m.mu.Lock()
 	s := m.statusOf(d)
 	m.mu.Unlock()
+	s.DiskOwn = m.diskOwn(d.thread) // (as List and Get: a change without it would read as an empty disk)
 	m.cfg.Changed(s)
 }
 

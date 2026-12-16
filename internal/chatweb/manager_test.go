@@ -240,6 +240,9 @@ func TestRemoveRoot(t *testing.T) {
 func TestDiskCap(t *testing.T) {
 	m, _, n := newTestManager(t, debian13)
 	m.cfg.DiskCap = 64 << 10
+	var mu sync.Mutex
+	var last Status
+	m.cfg.Changed = func(s Status) { mu.Lock(); last = s; mu.Unlock() }
 	ctx := context.Background()
 	if _, err := m.Start(ctx, "c1", "", StartOpts{}); err != nil {
 		t.Fatal(err)
@@ -256,6 +259,12 @@ func TestDiskCap(t *testing.T) {
 	if !strings.Contains(n.all(), FailedNote) {
 		t.Errorf("notes: %s", n.all())
 	}
+	// (a change says its disk, as Get does: the apps' row doesn't read an empty disk between readings)
+	mu.Lock()
+	if last.State != Failed || last.DiskOwn < 256<<10 {
+		t.Errorf("the change: %+v", last)
+	}
+	mu.Unlock()
 	if _, err := m.Start(ctx, "c1", "", StartOpts{}); err == nil || !strings.Contains(err.Error(), "start it fresh") {
 		t.Errorf("a start over the cap: %v", err)
 	}
