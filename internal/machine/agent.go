@@ -1181,14 +1181,18 @@ func sbTokenIn(path string) (string, bool) {
 }
 
 // rotateToken asks the control plane for a new machine token (it said to: hello flagged it, or
-// a route answered the rotate header) and carries on with it: the new token is this process's
-// at once — before it is written anywhere, since the one it replaces serves only hello and the
-// rotation from now on, and the workers' requests need the new one — then kept where the
-// service reads it from (a write that fails is logged, and tried again at the next hello: the
-// token stays in use either way). The rotation carries a rotation id the server binds the new
-// token to: a retry — the answer was lost, or the agent restarted before it saved the token —
-// gets the same token, until the new token's first use. The id is kept beside the token file
-// until the rotation's answer arrives.
+// a route answered the rotate header) and carries on with it. The order is what a crash is
+// survived by: the token is kept where the service reads it from first (a few milliseconds:
+// nothing has used it yet, so the control plane still answers this rotation's retry with it),
+// then it becomes this process's — the one it replaces serves only hello and the rotation from
+// now on, and the workers' requests need the new one — and the rotation id is forgotten last.
+// A crash before the write restarts on the replaced token and the kept id, and the retry gets
+// the same token; a crash after it restarts on the new token. (Used first and written second,
+// the token's first use would end the retry, and a crash between the two would leave the
+// machine with no token that works.) A write that fails is logged and tried again at the next
+// hello: the token is in use either way. The rotation carries a rotation id the server binds
+// the new token to: a retry — the answer was lost, or the agent restarted before it saved the
+// token — gets the same token, until the new token's first use.
 func (a *Agent) rotateToken(ctx context.Context) error {
 	rid, err := a.rotationID()
 	if err != nil {
@@ -1219,26 +1223,34 @@ func (a *Agent) rotateToken(ctx context.Context) error {
 	if err := json.Unmarshal(b, &out); err != nil || !core.ValidMachineToken(out.Token) {
 		return errors.New("the control plane sent no machine token")
 	}
+	var werr error
+	if a.TokenFile != "" {
+		werr = a.writeTokenFile(out.Token)
+	}
+	if rotateStep != nil {
+		rotateStep("kept")
+	}
 	a.mu.Lock()
-	a.Token, a.lastGood, a.tried, a.unsaved = out.Token, out.Token, nil, out.Token
+	a.Token, a.lastGood, a.tried, a.unsaved = out.Token, out.Token, nil, ""
+	if werr != nil {
+		a.unsaved = out.Token // (kept at the next hello that takes it: helloAccepted)
+	}
 	a.mu.Unlock()
 	a.forgetRotationID()
-	if a.TokenFile == "" {
+	switch {
+	case a.TokenFile == "":
 		log.Print("machine token rotated, but there's no token file to keep it in (SB_TOKEN_FILE): it won't survive a restart")
-		return nil
+	case werr != nil:
+		log.Printf("machine token rotated, but it isn't kept in %s (%v): this process carries on with it, and tries again at its next hello", a.TokenFile, werr)
+	default:
+		log.Printf("machine token rotated (kept in %s)", a.TokenFile)
 	}
-	if err := a.writeTokenFile(out.Token); err != nil {
-		log.Printf("machine token rotated, but it isn't kept in %s (%v): this process carries on with it, and tries again at its next hello", a.TokenFile, err)
-		return nil
-	}
-	a.mu.Lock()
-	if a.unsaved == out.Token {
-		a.unsaved = ""
-	}
-	a.mu.Unlock()
-	log.Printf("machine token rotated (kept in %s)", a.TokenFile)
 	return nil
 }
+
+// rotateStep is called at a rotation's steps (tests: "kept" — the token file is written, the
+// token not yet in use, the rotation id still kept).
+var rotateStep func(step string)
 
 // rotationID is the id this machine's rotation carries (a random string, at most 64 letters,
 // digits, - or _: core.ValidRotationID): the server binds the pending token to it, so a retry

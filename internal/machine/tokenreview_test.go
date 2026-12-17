@@ -18,8 +18,8 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
-// Review finding 21: the rotated token is the agent's at once, before it is written anywhere,
-// and stays its own when the write fails (the replaced token serves nothing but hello and the
+// Review finding 21: the rotated token is the agent's as soon as the rotation answers, and
+// stays its own when the write fails (the replaced token serves nothing but hello and the
 // rotation now); the next hello that takes it writes it.
 func TestAgentRotationKeepsTokenWhenWriteFails(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -337,5 +337,47 @@ func TestAgentOutdatedAndDueRotatesThenUpdates(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(tokenFile); strings.TrimSpace(string(b)) != testTokNew {
 		t.Fatalf("the rotated token isn't kept: %q", b)
+	}
+}
+
+// A rotation survives a crash at any point: the new token is kept in the token file before
+// this process uses it (its first use ends the control plane's answer to a retry), and the
+// rotation id is forgotten only after — so a restart finds either the replaced token with the
+// id its retry needs, or the new token.
+func TestAgentRotationKeepsTokenBeforeUsingIt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"ok":true,"token":"` + testTokNew + `"}`))
+	}))
+	defer srv.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	a := &Agent{Server: srv.URL, Token: testTokOld, TokenFile: tokenFile, client: srv.Client()}
+	steps := 0
+	rotateStep = func(step string) {
+		if step != "kept" {
+			return
+		}
+		steps++
+		if b, err := os.ReadFile(tokenFile); err != nil || strings.TrimSpace(string(b)) != testTokNew {
+			t.Errorf("the token file when the token comes into use: %q %v, want the new token", b, err)
+		}
+		if got := a.token(); got != testTokOld {
+			t.Errorf("the token in use before it was kept: %q, want the replaced one", got)
+		}
+		if _, err := os.Stat(tokenFile + ".rotating"); err != nil {
+			t.Errorf("the rotation id was forgotten before the token was kept: %v", err)
+		}
+	}
+	t.Cleanup(func() { rotateStep = nil })
+	if err := a.rotateToken(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if steps != 1 {
+		t.Fatalf("the kept step ran %d times, want 1", steps)
+	}
+	if a.token() != testTokNew {
+		t.Fatalf("the agent carried on with %q", a.token())
+	}
+	if _, err := os.Stat(tokenFile + ".rotating"); !os.IsNotExist(err) {
+		t.Fatalf("the rotation id is kept after the rotation landed: %v", err)
 	}
 }
