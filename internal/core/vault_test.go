@@ -313,3 +313,75 @@ func backupHasFile(archive []byte, key []byte, name string) bool {
 	}
 	return found
 }
+
+// The re-seal's commit is made durable before the rename puts the new key in place: with
+// synchronous NORMAL a power cut after the rename could otherwise lose the commit, leaving the
+// database sealed under the old key and only the new one on disk.
+func TestVaultRotationDurableBeforeRename(t *testing.T) {
+	dir := t.TempDir()
+	e, st := plane(t, dir)
+	_ = st.SetSealedSetting("websearch_token", "hunter2")
+	keyPath := filepath.Join(dir, "vault.key")
+	before, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := vaultDurable
+	t.Cleanup(func() { vaultDurable = old })
+	calls := 0
+	vaultDurable = func(s *store.Store) error {
+		calls++
+		// called after the commit, before the rename: the file still holds the old key and
+		// the new one waits in .next
+		if b, err := os.ReadFile(keyPath); err != nil || !bytes.Equal(b, before) {
+			t.Errorf("vault.key changed before the commit was made durable: %v", err)
+		}
+		if _, err := os.Stat(keyPath + ".next"); err != nil {
+			t.Errorf("no .next while the commit is made durable: %v", err)
+		}
+		return s.Durable()
+	}
+	keyID, err := e.RotateVaultKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("the rotation made its commit durable %d times, want once", calls)
+	}
+	if b, err := os.ReadFile(keyPath); err != nil || VaultKeyID(b) != keyID {
+		t.Fatalf("the key file didn't follow the rotation: %v", err)
+	}
+}
+
+// A commit that can't be made durable stops the rotation before the rename: the old key stays
+// in vault.key, the new one in .next, and the marker stays for the next start to resolve.
+func TestVaultRotationDurableFailureKeepsNext(t *testing.T) {
+	dir := t.TempDir()
+	e, st := plane(t, dir)
+	_ = st.SetSealedSetting("websearch_token", "hunter2")
+	keyPath := filepath.Join(dir, "vault.key")
+	before, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := vaultDurable
+	t.Cleanup(func() { vaultDurable = old })
+	vaultDurable = func(*store.Store) error { return os.ErrPermission }
+	if _, err := e.RotateVaultKey(); err == nil || !strings.Contains(err.Error(), "durable") {
+		t.Fatalf("the rotation went on without a durable commit: %v", err)
+	}
+	if b, err := os.ReadFile(keyPath); err != nil || !bytes.Equal(b, before) {
+		t.Fatalf("vault.key was replaced although the commit wasn't durable: %v", err)
+	}
+	next, err := os.ReadFile(keyPath + ".next")
+	if err != nil || len(next) != 32 {
+		t.Fatalf("the new key's .next is gone: %v", err)
+	}
+	if st.Setting(store.VaultRotatingKey) != VaultKeyID(next) {
+		t.Fatal("the rotation marker was cleared: the next start must resolve the rotation")
+	}
+	// the server keeps working on the key the database is sealed under
+	if v, err := st.SealedSetting("websearch_token"); v != "hunter2" || err != nil {
+		t.Fatalf("the sealed setting after the stopped rotation: %q %v", v, err)
+	}
+}

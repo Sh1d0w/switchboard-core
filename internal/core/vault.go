@@ -201,6 +201,14 @@ func (e *Engine) runVaultRotation() (string, error) {
 		_ = e.st.DeleteSettings(store.VaultRotatingKey)
 		return "", err
 	}
+	// the re-seal's commit must be on disk before the rename makes the new key the only one
+	// on disk: the store syncs commits lazily (synchronous NORMAL), and a power cut that lost
+	// the commit after the rename landed would leave the database sealed under a key nobody
+	// has any more. On a failure .next and the marker stay: the next start opens the database
+	// with whichever key it is sealed under (openVault keeps the old key or adopts .next).
+	if err := vaultDurable(e.st); err != nil {
+		return "", fmt.Errorf("the credentials are re-sealed, but the change couldn't be made durable (%v): the new key stays in %s and the server finishes or abandons the rotation at its next start", err, next)
+	}
 	// (a crash from here to the rename leaves the re-seal committed: the next start adopts
 	// the .next, once the current key can't open the database)
 	if err := os.Rename(next, e.vaultKeyPath()); err != nil {
@@ -215,6 +223,10 @@ func (e *Engine) runVaultRotation() (string, error) {
 	// the audit row is the API handler's: it knows who asked
 	return VaultKeyID(newKey), nil
 }
+
+// vaultDurable makes the store's commits so far survive a power cut (tests swap it to see the
+// rotation call it before the rename, and to fail it).
+var vaultDurable = func(st *store.Store) error { return st.Durable() }
 
 // writeVaultKeyFile writes a vault key owner-only, atomically (a temp file, fsync, rename),
 // and makes the rename's directory entry durable: a power loss must not leave the database

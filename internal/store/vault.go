@@ -403,10 +403,12 @@ func (s *Store) RotateVaultKey(oldKey, newKey []byte) error {
 	s.vaultKey = append([]byte(nil), newKey...)
 	s.creds.Add(1) // the masks re-read with the new key
 	// the WAL's frames hold the old key's ciphertext until this discards them. A failure
-	// here is not a rotation failure: the re-seal is committed and durable in the WAL, and
-	// the frames leave with the next checkpoint or when the database closes. (Returning it
-	// as an error would have the caller discard the new key file — the only copy of the key
-	// the database is now sealed under.)
+	// here is not a rotation failure: the re-seal is committed (in the WAL, though with
+	// synchronous NORMAL not yet synced: the caller makes it durable with Durable before it
+	// acts on it outside the database, as the key file's rename does), and the frames leave
+	// with the next checkpoint or when the database closes. (Returning it as an error would
+	// have the caller discard the new key file — the only copy of the key the database is
+	// now sealed under.)
 	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return nil
 }
