@@ -793,8 +793,9 @@ func (e *Engine) advisorSection(t *store.Thread) string {
 	// An advisor that can't run agents can't host a reviewer either (the consult's model chain
 	// falls through such models), so the gate only renders when a reviewer can actually be started.
 	gate := ""
-	// (a plain chat has no report tool to refuse; an agent's report is refused while the reviewer works)
-	hold := "Until the reviewer reports, hold further edits to what it changes and don't conclude with your own report: wait for its report with switchboard_wait_for_messages, or end your turn — it wakes you."
+	// (what is true of each asker: an agent's report is refused while the reviewer works; a plain
+	// chat has no report tool, so it is told to act on the report before it finishes)
+	hold := "Until the reviewer reports, hold further edits to what it changes and don't finish without acting on its report: wait for it with switchboard_wait_for_messages, or end your turn — it wakes you."
 	if t.Kind == "sub" {
 		hold = "Until the reviewer reports, hold further edits to what it changes: your own report is refused while it works (wait for its report with switchboard_wait_for_messages, or end your turn — it wakes you)."
 	}

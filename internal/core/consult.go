@@ -387,18 +387,22 @@ func (e *Engine) requestConsult(rt *threadRT, t *store.Thread, task, model strin
 	if err := e.st.CreateThread(c); err != nil {
 		return "", err
 	}
-	e.autoTitle(c, task)
+	// (the record before anything else that could stop the world: a restart then finds what this
+	// consult is and starts it again, not a handover for one that was never asked for)
 	e.updateConsult(c.ID, func(r *consultRecord) {
 		r.Asker, r.Task, r.Asked, r.Initiator = t.ID, task, time.Now().UnixMilli(), "agent"
 	})
+	e.autoTitle(c, task)
 	e.Emit(c.ProjectID, c.ID, "thread", c, false)
 	if !e.launchConsult(c.ID, "", "") {
 		e.endConsult(c.ID, outcomeFailed, "its start didn't go through")
 		return "", fmt.Errorf("consult agent %s couldn't start (the store failed): try again", c.ID)
 	}
-	until := "Until it reports, hold edits to the files it changes and don't conclude with your own report or hand-over " +
+	// (what is true of each asker: an agent's report is refused while its consult works; a plain
+	// chat has no report tool, so it is told to act on the report before it finishes)
+	until := "Until it reports, hold edits to the files it changes and don't finish without acting on its report " +
 		"(wait for the report with switchboard_wait_for_messages, or end your turn: it wakes you)."
-	if t.Kind == "sub" { // (a plain chat has no report tool to refuse: say what is true of it)
+	if t.Kind == "sub" {
 		until = "Until it reports, hold edits to the files it changes and don't report yet — switchboard_report is refused while it works " +
 			"(wait for the report with switchboard_wait_for_messages, or end your turn: it wakes you)."
 	}
@@ -1722,8 +1726,10 @@ func (e *Engine) restoreConsults(threads []store.Thread) {
 				}
 			}
 		case consultHandover:
-			rec := e.consultRec(t.ID)
-			if rec.Initiator == "agent" { // (one the agent asked itself: no handover to wait for — start it again, don't hold it for minutes)
+			rec, rerr := e.consultRecErr(t.ID)
+			switch {
+			case rerr != nil: // (can't tell what it is: leave it — the next restore decides)
+			case rec.Initiator == "agent": // (one the agent asked itself: no handover to wait for — start it again, don't hold it for minutes)
 				e.goBG(func() {
 					if !e.launchConsult(t.ID, "", "") {
 						if c, err := e.st.Thread(t.ID); err == nil && c.Consult == consultHandover {
@@ -1731,7 +1737,13 @@ func (e *Engine) restoreConsults(threads []store.Thread) {
 						}
 					}
 				})
-			} else {
+			case rec.Task == "" && rec.Asked == 0: // (no record at all: the restart cut the start before it was written — no task to start it with and no handover can come: end it, so nothing waits on it)
+				e.goBG(func() {
+					if c, err := e.st.Thread(t.ID); err == nil && c.Consult == consultHandover {
+						e.endConsult(t.ID, outcomeFailed, "the server restarted before its start went through")
+					}
+				})
+			default:
 				e.goBG(func() { e.awaitHandover(t.ID) })
 			}
 		case consultWorking:

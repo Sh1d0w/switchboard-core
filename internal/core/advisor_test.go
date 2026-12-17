@@ -171,6 +171,14 @@ func TestAdvisorReviewGate(t *testing.T) {
 			}
 		}
 	}
+	// The gate's copy is true of each asker: a plain chat isn't told a report is refused (it has
+	// none); an agent's is.
+	if s := a.e.advisorSection(a.own); strings.Contains(s, "refused") {
+		t.Errorf("a plain chat is told its report is refused: %q", s)
+	}
+	if s := a.e.advisorSection(helper); !strings.Contains(s, "your own report is refused") {
+		t.Errorf("an agent isn't told its report is refused: %q", s)
+	}
 	if pre := a.e.renderPreamble(a.p, helper, &store.Model{}); !strings.Contains(pre, "Advisor review: what it found and what you fixed") {
 		t.Error("the agent's report shape doesn't ask for the advisor review")
 	}
@@ -195,6 +203,9 @@ func TestAdvisorReviewGate(t *testing.T) {
 		if !strings.Contains(pre, want) {
 			t.Errorf("the coordinator isn't told %q", want)
 		}
+	}
+	if strings.Contains(pre, "Sub-agents with instructions") {
+		t.Error("the coordinator's prompt offers request_consult as its own tool")
 	}
 	// An advisor without tool support: no reviewer can run on it, and the gate says so instead.
 	pvID := strings.TrimSuffix(a.advisor, "/wise")
@@ -512,5 +523,22 @@ func TestAdvisorExcerptsAreNotTheAgentsView(t *testing.T) {
 	}
 	if !strings.Contains(b, "ran: write") {
 		t.Errorf("the step after the advice is missing: %s", b)
+	}
+}
+
+// An agent two levels down (a raised MaxDepth): toolsFor leaves request_consult out there, and
+// the gate doesn't name a tool this chat doesn't have — the self-review is what counts.
+func TestAdvisorGateAtTheLastLevel(t *testing.T) {
+	a := newAdvisorSetup(t)
+	_ = a.e.SetAdvisorModel(a.advisor)
+	deep := &store.Thread{ProjectID: a.p.ID, ParentID: a.helper.ID, Kind: "sub", ModelID: a.helper.ModelID, Role: "backend"}
+	if err := a.e.st.CreateThread(deep); err != nil {
+		t.Fatal(err)
+	}
+	if consultToolNames(a.e, deep)["request_consult"] {
+		t.Error("a chat at the last level has request_consult")
+	}
+	if s := a.e.advisorSection(deep); !strings.Contains(s, "no reviewer can run from here") || strings.Contains(s, "switchboard_request_consult") {
+		t.Errorf("the gate for a chat at the last level: %q", s)
 	}
 }
