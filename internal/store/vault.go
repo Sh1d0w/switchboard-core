@@ -413,6 +413,61 @@ func (s *Store) RotateVaultKey(oldKey, newKey []byte) error {
 	return nil
 }
 
+// VaultExportPendingKey is the last .sbvk export the server prepared, "<key_id> <created ms>"
+// (the file's own key_id and created). An export counts — VaultExportedKey and
+// VaultExportedKeyIDKey — only once the client acknowledges that file as kept.
+const VaultExportPendingKey = "vault_export_pending"
+
+func vaultExportPending(keyID string, created int64) string {
+	return fmt.Sprintf("%s %d", keyID, created)
+}
+
+// SetVaultExportPending records the export the server just prepared: its key id and its
+// created time, which an acknowledgement must name.
+func (s *Store) SetVaultExportPending(keyID string, created int64) error {
+	return s.SetSetting(VaultExportPendingKey, vaultExportPending(keyID, created))
+}
+
+// AckVaultExport records an export as kept, at ms: only when keyID is the key in use and
+// (keyID, created) is the last export prepared (false otherwise: a rotation since, or no such
+// export). The check and the write are one transaction under s.mu, which a rotation holds
+// throughout, so no rotation slips between them.
+func (s *Store) AckVaultExport(keyID string, created, at int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.aead.Load() == nil || len(s.vaultKey) == 0 {
+		return false, errors.New("no vault key is in use: this server doesn't seal its credentials")
+	}
+	if keyID != VaultKeyFingerprint(s.vaultKey) {
+		return false, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var pending string
+	err = tx.QueryRow(`SELECT value FROM settings WHERE key=?`, VaultExportPendingKey).Scan(&pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if pending != vaultExportPending(keyID, created) {
+		return false, nil
+	}
+	for _, kv := range [][2]string{{VaultExportedKey, fmt.Sprintf("%d", at)}, {VaultExportedKeyIDKey, keyID}} {
+		if _, err := tx.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, kv[0], kv[1]); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // resealRows opens every row's value with old and seals it with fresh, writing it back.
 // where names each row's value is bound to (the seal binds values to their place); update
 // writes one back (its first argument is the value, the second the row's id).

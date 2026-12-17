@@ -109,6 +109,7 @@ func TestRouteScopeMap(t *testing.T) {
 		"GET /api/v1/auth/audit":                      "owner",
 		"GET /api/v1/vault":                           "owner",
 		"POST /api/v1/vault/export":                   "owner+confirm",
+		"POST /api/v1/vault/export/ack":               "owner",
 		"POST /api/v1/vault/rotate":                   "owner+confirm",
 		"POST /api/v1/machines/{id}/rotate":           "owner",
 	} {
@@ -845,6 +846,7 @@ func TestGraceMode(t *testing.T) {
 			{"GET", "/api/v1/auth/audit"},
 			{"POST", "/api/v1/auth/enforce"},
 			{"GET", "/api/v1/vault"},
+			{"POST", "/api/v1/vault/export/ack"},
 			{"POST", "/api/v1/machines/mc_1/rotate"},
 		} {
 			rec := httptest.NewRecorder()

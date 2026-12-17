@@ -39,11 +39,14 @@ type VaultFile struct {
 
 // VaultStatus is what the API shows: metadata about the keys, never a key.
 type VaultStatus struct {
-	KeyID      string `json:"key_id"`
-	Rotating   bool   `json:"rotating"`    // a rotation is under way or was interrupted
-	ExportedAt int64  `json:"exported_at"` // ms; the last export prepared
-	// ExportedStale: an export was prepared, but under a key the server has since rotated
-	// away from — the file can't restore backups taken after the rotation.
+	KeyID    string `json:"key_id"`
+	Rotating bool   `json:"rotating"` // a rotation is under way or was interrupted
+	// ExportedAt (ms): when the client last acknowledged an export as kept — the file written
+	// and synced to its disk (POST /vault/export/ack); 0: never. Preparing an export alone
+	// doesn't count: a download that never landed must not read as a kept key.
+	ExportedAt int64 `json:"exported_at"`
+	// ExportedStale: an export was kept, but under a key the server has since rotated away
+	// from — the file can't restore backups taken after the rotation.
 	ExportedStale bool   `json:"exported_stale"`
 	OldKeys       int    `json:"old_keys"` // keys kept from rotations before the current one
 	Format        string `json:"format"`
@@ -141,13 +144,35 @@ func (e *Engine) VaultExport() (*VaultFile, error) {
 	for _, r := range old {
 		f.Keys = append(f.Keys, VaultKeyEntry{KeyID: r.KeyID, Key: VaultKeyText(r.Key), Created: r.Created})
 	}
-	// when the server prepared an export and which key it covers: the status can then say
-	// an export is stale after a rotation. (The client writes the file afterwards; the
-	// timestamp is when the server built the response, not when the client confirmed it.)
-	_ = e.st.SetSetting(store.VaultExportedKey, fmt.Sprintf("%d", now.UnixMilli()))
-	_ = e.st.SetSetting(store.VaultExportedKeyIDKey, VaultKeyID(k))
+	// the export the server prepared: it counts as kept only once the client acknowledges
+	// this very file (VaultExportAck) after writing it. One that can't be recorded could
+	// never be acknowledged, so it fails here instead.
+	if err := e.st.SetVaultExportPending(f.KeyID, f.Created); err != nil {
+		return nil, err
+	}
 	// the audit row is the API handler's: it knows who asked
 	return f, nil
+}
+
+// ErrVaultExportStale: an acknowledgement names an export that isn't the last one prepared
+// under the key in use (a rotation since, another export since, or none at all).
+var ErrVaultExportStale error = resErr{"this file isn't the last export prepared under the vault key in use (the key was rotated since, or another export was made): export again", store.ErrConflict}
+
+// VaultExportAck records that the client kept an export: keyID and created are the file's
+// own. It counts only for the last export the server prepared, under the key still in use;
+// otherwise ErrVaultExportStale. The answer is the vault status after it.
+func (e *Engine) VaultExportAck(keyID string, created int64) (VaultStatus, error) {
+	if strings.TrimSpace(keyID) == "" || created <= 0 {
+		return VaultStatus{}, errors.New("send the exported file's key_id and created")
+	}
+	ok, err := e.st.AckVaultExport(keyID, created, time.Now().UnixMilli())
+	if err != nil {
+		return VaultStatus{}, err
+	}
+	if !ok {
+		return VaultStatus{}, ErrVaultExportStale
+	}
+	return e.VaultStatus(), nil
 }
 
 // RotateVaultKey makes a new vault key and re-seals everything under it. It runs in the

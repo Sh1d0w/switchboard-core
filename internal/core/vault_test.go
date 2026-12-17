@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,8 +49,11 @@ func TestVaultExportAndRotate(t *testing.T) {
 	if err != nil || VaultKeyID(k) != before.KeyID {
 		t.Fatalf("the key text doesn't parse back: %v", err)
 	}
-	if e.VaultStatus().ExportedAt == 0 {
-		t.Fatal("the export wasn't recorded")
+	if e.VaultStatus().ExportedAt != 0 {
+		t.Fatal("a prepared export counted as kept before the client acknowledged it")
+	}
+	if s, err := e.VaultExportAck(f.KeyID, f.Created); err != nil || s.ExportedAt == 0 {
+		t.Fatalf("the acknowledged export wasn't recorded: %+v %v", s, err)
 	}
 
 	keyID, err := e.RotateVaultKey()
@@ -254,11 +258,15 @@ func TestVaultUsesKeyInUseNotFile(t *testing.T) {
 }
 
 // The status says an export is stale once the key is rotated: the file can't restore
-// backups taken after the rotation.
+// backups taken after the rotation. An export counts once acknowledged.
 func TestVaultStatusExportStale(t *testing.T) {
 	dir := t.TempDir()
 	e, _ := plane(t, dir)
-	if _, err := e.VaultExport(); err != nil {
+	f, err := e.VaultExport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.VaultExportAck(f.KeyID, f.Created); err != nil {
 		t.Fatal(err)
 	}
 	if s := e.VaultStatus(); s.ExportedAt == 0 || s.ExportedStale {
@@ -270,11 +278,83 @@ func TestVaultStatusExportStale(t *testing.T) {
 	if s := e.VaultStatus(); !s.ExportedStale {
 		t.Fatalf("the export is stale after a rotation: %+v", s)
 	}
-	if _, err := e.VaultExport(); err != nil {
+	f2, err := e.VaultExport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := e.VaultStatus(); !s.ExportedStale {
+		t.Fatalf("a prepared but unacknowledged export cleared the staleness: %+v", s)
+	}
+	if _, err := e.VaultExportAck(f2.KeyID, f2.Created); err != nil {
 		t.Fatal(err)
 	}
 	if s := e.VaultStatus(); s.ExportedStale {
 		t.Fatalf("a fresh export is still stale: %+v", s)
+	}
+}
+
+// An export counts only once the client acknowledges the very file the server prepared last,
+// under the key still in use: a file from before a rotation, an older export, a made-up one
+// or a missing field is refused, and nothing is recorded.
+func TestVaultExportAck(t *testing.T) {
+	dir := t.TempDir()
+	e, st := plane(t, dir)
+	if _, err := e.VaultExportAck("", 1); err == nil || errors.Is(err, ErrVaultExportStale) {
+		t.Fatalf("an ack without a key id: %v, want a bad request", err)
+	}
+	if _, err := e.VaultExportAck(e.VaultKeyID(), 0); err == nil || errors.Is(err, ErrVaultExportStale) {
+		t.Fatalf("an ack without created: %v, want a bad request", err)
+	}
+	// no export prepared yet
+	if _, err := e.VaultExportAck(e.VaultKeyID(), time.Now().UnixMilli()); !errors.Is(err, ErrVaultExportStale) {
+		t.Fatalf("an ack with no export prepared: %v", err)
+	}
+	f1, err := e.VaultExport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := st.Setting(store.VaultExportedKey); v != "" {
+		t.Fatalf("preparing an export recorded it as kept: %q", v)
+	}
+	time.Sleep(2 * time.Millisecond) // (a later export, a later created)
+	f2, err := e.VaultExport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f2.Created == f1.Created {
+		t.Fatal("two exports with one created time")
+	}
+	// the older file isn't the last export prepared
+	if _, err := e.VaultExportAck(f1.KeyID, f1.Created); !errors.Is(err, ErrVaultExportStale) {
+		t.Fatalf("an ack of an older export: %v", err)
+	}
+	if e.VaultStatus().ExportedAt != 0 {
+		t.Fatal("a refused ack recorded the export")
+	}
+	s, err := e.VaultExportAck(f2.KeyID, f2.Created)
+	if err != nil || s.ExportedAt == 0 || s.ExportedStale || s.KeyID != f2.KeyID {
+		t.Fatalf("the ack of the last export: %+v %v", s, err)
+	}
+	if st.Setting(store.VaultExportedKeyIDKey) != f2.KeyID {
+		t.Fatal("the ack didn't record the key it covers")
+	}
+	// (acknowledging the same file again is harmless: a client's retry)
+	if _, err := e.VaultExportAck(f2.KeyID, f2.Created); err != nil {
+		t.Fatalf("a repeated ack: %v", err)
+	}
+	// a file prepared before a rotation can't be acknowledged after it
+	f3, err := e.VaultExport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RotateVaultKey(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.VaultExportAck(f3.KeyID, f3.Created); !errors.Is(err, ErrVaultExportStale) {
+		t.Fatalf("an ack of an export from before the rotation: %v", err)
+	}
+	if !e.VaultStatus().ExportedStale {
+		t.Fatal("the status doesn't say the kept export is stale after the rotation")
 	}
 }
 

@@ -272,6 +272,7 @@ var goldenRouteScopes = map[string]string{
 	"POST /api/v1/threads/{id}/uploads":                             "device",
 	"POST /api/v1/uploads/{id}/complete":                            "device",
 	"POST /api/v1/vault/export":                                     "owner+confirm",
+	"POST /api/v1/vault/export/ack":                                 "owner",
 	"POST /api/v1/vault/rotate":                                     "owner+confirm",
 	"POST /api/v1/websearch/restart":                                "owner",
 	"POST /api/v1/websearch/test":                                   "owner",

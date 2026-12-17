@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -51,11 +52,12 @@ func vaultEntry(_ context.Context, _ *Env, args []string) error {
 			return usagef("usage: swbctl vault status")
 		}
 		var st struct {
-			KeyID      string `json:"key_id"`
-			Rotating   bool   `json:"rotating"`
-			ExportedAt int64  `json:"exported_at"`
-			OldKeys    int    `json:"old_keys"`
-			Format     string `json:"format"`
+			KeyID         string `json:"key_id"`
+			Rotating      bool   `json:"rotating"`
+			ExportedAt    int64  `json:"exported_at"`
+			ExportedStale bool   `json:"exported_stale"`
+			OldKeys       int    `json:"old_keys"`
+			Format        string `json:"format"`
 		}
 		if err := call("GET", "/vault", nil, &st); err != nil {
 			return err
@@ -64,10 +66,15 @@ func vaultEntry(_ context.Context, _ *Env, args []string) error {
 		if st.Rotating {
 			fmt.Fprintln(cmdOut, "A rotation is under way; wait for it to finish.")
 		}
-		if st.ExportedAt > 0 {
-			fmt.Fprintf(cmdOut, "Last exported %s.\n", time.UnixMilli(st.ExportedAt).Format("2006-01-02 15:04"))
-		} else {
-			fmt.Fprintln(cmdOut, "Never exported: a restore needs the key. Export it (swbctl vault export --out FILE) and keep the file offline.")
+		// exported_at counts an export the client wrote to disk and acknowledged, not one
+		// merely downloaded
+		switch {
+		case st.ExportedAt > 0 && st.ExportedStale:
+			fmt.Fprintf(cmdOut, "Last export kept %s, under a key rotated away since: it can't restore backups taken after the rotation. Export again (swbctl vault export --out FILE).\n", time.UnixMilli(st.ExportedAt).Format("2006-01-02 15:04"))
+		case st.ExportedAt > 0:
+			fmt.Fprintf(cmdOut, "Last export kept %s (written to disk and acknowledged).\n", time.UnixMilli(st.ExportedAt).Format("2006-01-02 15:04"))
+		default:
+			fmt.Fprintln(cmdOut, "No export kept yet: a restore needs the key. Export it (swbctl vault export --out FILE) and keep the file offline.")
 		}
 		return nil
 	case "export":
@@ -106,12 +113,36 @@ func vaultExport(args []string) error {
 	if perr != nil {
 		return fmt.Errorf("the server's export didn't read back as a vault key file: %w", perr)
 	}
+	var vf core.VaultFile
+	if err := json.Unmarshal(b, &vf); err != nil || vf.KeyID == "" || vf.Created <= 0 {
+		return fmt.Errorf("the server's export names no key id or time: %v", err)
+	}
 	if err := writeFile0600(*out, b); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmdOut, "Wrote %s (0600): the server's vault keys, %d of them.\n", *out, len(keys))
+	// the file is on disk, synced: only now does the export count on the server
+	if err := vaultExportAck(vf); err != nil {
+		return fmt.Errorf("%s is written, but %w", *out, err)
+	}
 	fmt.Fprintln(cmdOut, "Keep it offline (a password manager), never on the backup destination: a restore asks for it, and it is as good as the server's keys.")
 	return nil
+}
+
+// vaultExportAck tells the server the export's file is kept (written and synced): the export
+// then counts (exported_at). An older server, which doesn't know the acknowledgement, counted
+// the export when it prepared it.
+func vaultExportAck(vf core.VaultFile) error {
+	err := call("POST", "/vault/export/ack", map[string]any{"key_id": vf.KeyID, "created": vf.Created}, nil)
+	switch {
+	case err == nil:
+		return nil
+	case err.Error() == "export_stale":
+		return errors.New("the server's vault key changed since this export was prepared (a rotation), so it can't restore backups taken from now on: export again")
+	case err.Error() == "not found":
+		return nil // (an older server: no acknowledgement to send)
+	}
+	return fmt.Errorf("the server didn't record the export (%v): export again, so the server knows the key is kept", err)
 }
 
 func vaultRotate(args []string) error {
@@ -180,8 +211,9 @@ func plural(n int) string {
 }
 
 // writeFile0600 writes owner-only even when the path already exists with a looser mode: a
-// temp file in the same directory, chmod 0600, then rename over it (os.WriteFile's mode
-// applies only on creation, and the export holds the server's keys).
+// temp file in the same directory, chmod 0600, synced, then renamed over it and the directory
+// synced (os.WriteFile's mode applies only on creation, and the export holds the server's
+// keys: it must be on disk before the server is told it is kept).
 func writeFile0600(path string, b []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
@@ -197,8 +229,21 @@ func writeFile0600(path string, b []byte) error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil { // the bytes on disk before the name points at them
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(name, path)
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	// the rename itself, durable: what the caller reports as kept must survive a power cut
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }

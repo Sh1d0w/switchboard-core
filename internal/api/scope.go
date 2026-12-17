@@ -107,6 +107,9 @@ func ownerRoute(pattern string) bool {
 			"/api/v1/projects/{id}/skill-imports/{iid}/install",
 			"/api/v1/providers/{id}/refresh", "/api/v1/resources/setup", "/api/v1/schedules/{id}/run",
 			"/api/v1/websearch/restart", "/api/v1/websearch/test",
+			// the client's acknowledgement that it kept a vault export (no confirm: it hands
+			// out nothing, and the export it names was confirmed)
+			"/api/v1/vault/export/ack",
 			// the Owner's device management (the appendix's new routes)
 			// (POST /api/v1/auth/devices/{id}/revoke is NOT here: any paired device signs
 			// itself out with it; the handler keeps revoking another device the Owner's)
@@ -175,6 +178,7 @@ var adminRoutes = []string{
 	"POST /api/v1/auth/enforce",
 	"GET /api/v1/vault",
 	"POST /api/v1/vault/export",
+	"POST /api/v1/vault/export/ack",
 	"POST /api/v1/vault/rotate",
 	"POST /api/v1/machines/{id}/rotate",
 }
