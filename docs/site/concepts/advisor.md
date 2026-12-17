@@ -57,25 +57,24 @@ toward them.
 When a project has an advisor, a chat that changes code must have the advisor model review the
 finished work before it considers the task done and hands it over (an agent reports to its
 coordinator; a plain chat to you). The advisor of `switchboard_advise` can't run the review — it
-can't read files — so it runs on a sub-agent started on the advisor model, with the `code-review`
-skill: a full sweep of the codebase, not just the diff — bugs, tech debt, security, performance,
-affected consumers, other repositories. The chat commits first and gets its branch published (a
-reviewer sees the published branch, not the working tree: Switchboard publishes it when a turn
-ends or when the reviewer is started); an agent asks its coordinator to start the reviewer on the
-advisor, naming it by the model id its instructions show, and ends its turn while the review runs
-(idle agents hold no agent slot); a plain chat starts one itself (naming its branch), and starts
-one on that id when an agent it started asks, passing the findings back. It fixes everything the
-review finds, re-runs its checks, and reports with what the review found and what it fixed — one
-review pass: the fixes go in that report, and a second review only if they substantially changed
-the work. A coordinator given a report of changed code without those findings sends the work
-back, and relays the reviewer's findings only when the work has no open PR (the reviewer posts
-them on the PR and Switchboard wakes the agent with them — the agent hears them once). An advisor
-that can't run agents (no tool support) can't host a reviewer: the chat's instructions say the
-review isn't available and the self-review is what counts. A consult agent's changes are covered
-by the chat that asked it (a consult never commits). The reviewer is an ordinary agent chat: its
-container and tokens count in **Usage** like any agent's. The gate is instructions, not a
-refusal: the self-review gate (HELP-024) still refuses a report on changed code without the
-`code-review` skill.
+can't read files — so the chat starts a **consult agent** on the advisor model itself
+(`switchboard_request_consult`, the model id its instructions show, or none: the chain picks the
+advisor), with the `code-review` skill: a full sweep of the codebase, not just the diff — bugs,
+tech debt, security, performance, affected consumers, other repositories. The consult works in
+the chat's own container and workspace, reading the working tree as it stands — uncommitted
+changes included — and reports back; the chat waits for the report (or ends its turn: it wakes
+the chat) while the review runs. It fixes everything the review finds, re-runs its checks, and
+reports with what the review found and what it fixed — one review pass: the fixes go in that
+report, and a second review only if they substantially changed the work. A coordinator given a
+report of changed code without those findings sends the work back; agents start their own
+reviewers, so the coordinator no longer spawns them. An advisor that can't run agents (no tool
+support) can't host a reviewer: the chat's instructions say the review isn't available and the
+self-review is what counts. A consult agent's changes are covered by the chat that asked it (a
+consult never commits). The reviewer is an ordinary consult: its tokens count in **Usage** like
+any agent's. The gate is instructions, not a refusal: the self-review gate (HELP-024) still
+refuses a report on changed code without the `code-review` skill — and a chat whose own
+`request_consult` consult still works is refused its report until it acts on the review
+(`consultLiveGate`).
 
 <!-- source: internal/core/advisor.go (advisorSection), internal/core/prompts/subagent.md, internal/core/prompts/orchestrator.md -->
 

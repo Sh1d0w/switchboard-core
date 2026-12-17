@@ -153,18 +153,19 @@ func TestAdvisorWhoCanConsult(t *testing.T) {
 
 // The advisor review gate: a chat that can consult the advisor must have the advisor model
 // review code it changed before it hands it over (its instructions say so, naming the advisor's
-// model id — which must resolve, or the hand-off to the coordinator is dead text); a consult's
-// changes are the asking chat's to review and commit, so the consult isn't gated; the coordinator
-// has no advisor section, only its duty to start the reviewer and send incomplete reports back.
-// An advisor that can't run agents can't host a reviewer: the gate becomes a line saying the
-// review isn't available, so no chat waits for a reviewer nobody can start.
+// model id — which the consult's model chain must resolve to, or the review is dead text); a
+// consult's changes are the asking chat's to review and commit, so the consult isn't gated; the
+// coordinator has no advisor section, only its note that agents start their own reviewers and
+// that incomplete reports go back. An advisor that can't run agents can't host a reviewer: the
+// gate becomes a line saying the review isn't available, so no chat waits for a reviewer nobody
+// can start.
 func TestAdvisorReviewGate(t *testing.T) {
 	a := newAdvisorSetup(t)
 	_ = a.e.SetAdvisorModel(a.advisor)
 	helper, _ := a.e.st.Thread(a.helper.ID)
 	for _, th := range []*store.Thread{helper, a.own} {
 		pre := a.e.renderPreamble(a.p, th, &store.Model{})
-		for _, want := range []string{"the advisor model must have code-reviewed it", "not just your diff", "Commit your work first", "(model id `" + a.advisor + "`)"} {
+		for _, want := range []string{"the advisor model must have code-reviewed it", "not just your diff", "switchboard_request_consult", "(model id `" + a.advisor + "`"} {
 			if !strings.Contains(pre, want) {
 				t.Errorf("%s isn't told of the advisor review gate (%q missing)", th.ID, want)
 			}
@@ -173,21 +174,24 @@ func TestAdvisorReviewGate(t *testing.T) {
 	if pre := a.e.renderPreamble(a.p, helper, &store.Model{}); !strings.Contains(pre, "Advisor review: what it found and what you fixed") {
 		t.Error("the agent's report shape doesn't ask for the advisor review")
 	}
-	lead, _ := a.e.st.Thread(a.lead.ID)
-	// The id the gate hands over must actually start a reviewer.
-	if id, err := a.e.spawnModel(lead, a.advisor); err != nil || id != a.advisor {
-		t.Errorf("a spawn on the advisor's id fails: id=%q err=%v", id, err)
+	// The id the gate names must be what the consult's chain picks (named or not).
+	if id, err := a.e.consultModel(helper, ""); err != nil || id != a.advisor {
+		t.Errorf("the consult chain doesn't pick the advisor: id=%q err=%v", id, err)
+	}
+	if id, err := a.e.consultModel(helper, a.advisor); err != nil || id != a.advisor {
+		t.Errorf("a consult on the advisor's id fails: id=%q err=%v", id, err)
 	}
 	consult := *helper
 	consult.Consult = "c1"
 	if s := a.e.advisorSection(&consult); strings.Contains(s, "code-reviewed") || !strings.Contains(s, "situation `plan`") {
 		t.Errorf("a consult's advisor section: %q", s)
 	}
+	lead, _ := a.e.st.Thread(a.lead.ID)
 	pre := a.e.renderPreamble(a.p, lead, &store.Model{})
 	if strings.Contains(pre, "## The advisor") || strings.Contains(pre, "the advisor model must have code-reviewed it") {
 		t.Error("the coordinator gets an advisor section or the review gate")
 	}
-	for _, want := range []string{"The advisor's review of finished work", "One of those is the advisor review"} {
+	for _, want := range []string{"The advisor's review of finished work", "starts its own consult reviewer on the advisor"} {
 		if !strings.Contains(pre, want) {
 			t.Errorf("the coordinator isn't told %q", want)
 		}

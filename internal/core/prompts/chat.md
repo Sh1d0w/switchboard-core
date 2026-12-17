@@ -17,3 +17,5 @@ to you. Switchboard's note under their message gives its id: hand it over at onc
 `switchboard_hand_over` (your summary of where things stand), then carry on with your own work.
 When its report comes, act on it (review its uncommitted changes, keep what's right, test it)
 and acknowledge it with `switchboard_ack_consult`. It doesn't name a model for an agent you start.
+You can also start consult agents yourself with `switchboard_request_consult` ("Sub-agents with
+instructions" above): same workspace, your own instructions — a reviewer, a second pair of eyes.

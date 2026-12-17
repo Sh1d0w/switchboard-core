@@ -215,6 +215,9 @@ var allTools = []ToolDef{
 	{"hand_over", "Hand over to a consult agent the user asked with @model in their message: your summary for it, so it starts where you are. It then works in your container and workspace, alongside you, and reports back to you; you carry on with your own work meanwhile. Call it once, as soon as Switchboard asks you to.",
 		obj(map[string]any{"consult": str("The consult agent's id (from Switchboard's note under the user's message)"),
 			"summary": str("For the consult agent: what you were doing, what you tried and what happened, where you're stuck, the files and commands that matter. When the user asked for a review or an investigation, name its target — the pull request, branch, diff or files — and what to look at: the consult has the whole checkout and can read far beyond what you paste. Switchboard adds the user's words and this chat's facts")}, "consult", "summary")},
+	{"request_consult", "Start a consult-style sub-agent in this chat's container and workspace, with instructions of yours: it works alongside you (read-only git, no agent slot) and reports back to you. Use it for a second pair of eyes on work in this workspace — a code reviewer on the `code-review` skill, a check on an approach, a second opinion with files in hand — not for independent parallel work (that's an agent your coordinator starts). Its report comes to you as a message: act on it, then acknowledge it with switchboard_ack_consult; switchboard_report is refused while one works.",
+		obj(map[string]any{"task": str("What the consult agent should do: the goal, the files and the branch it should look at, what to check and what counts as done. For a review: name the target (the branch, the diff, the files) and that it should load the code-review skill and go wide, not just your diff"),
+			"model": str("Optional: a model id or name (e.g. 'Opus 5.5'). Left out: the project's advisor when it can run agents, else the project's default agent model, else your own")}, "task")},
 	{"ack_consult", "Acknowledge a consult agent's report once you've acted on it: adopted (you took it), partly, or declined, with a note saying what you did with it or why not. Required for every consult report you get: your turn's end and your own report are held back until you do.",
 		obj(map[string]any{"consult": str("The consult agent's id"),
 			"outcome": map[string]any{"type": "string", "enum": []string{"adopted", "partly", "declined"}},
@@ -250,12 +253,13 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 	}
 	var out []ToolDef
 	mcpOK := sync.OnceValue(func() bool { return e.mcpAllowed(t) }) // (both connected-tool tools ask; every server is read once)
+	agentWrote := e.agentInitiated(t)                               // (a consult an agent asked for itself: consult.go)
 	for _, d := range allTools {
 		if isConsult(t) && consultOff[d.Name] {
 			continue
 		}
 		switch d.Name {
-		case "hand_over", "ack_consult": // a chat that can ask consult agents (consult.go: not the coordinator, nor a chat at the last level)
+		case "hand_over", "ack_consult", "request_consult": // a chat that can ask consult agents (consult.go: not the coordinator, nor a chat at the last level)
 			if leanChat(t) || e.level(t)+1 > maxLevels {
 				continue
 			}
@@ -283,8 +287,8 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			if e.leanNow(t) {
 				continue
 			}
-		case reviewReplyTool.Name: // its chat has no branch to review (reviewThread)
-			if leanChat(t) {
+		case reviewReplyTool.Name, "comment_pull_request", "upload_image": // its chat has no branch to review (reviewThread); a consult an agent asked for itself writes nothing outside the workspace (consult.go): its report carries the findings, the asker decides what to post
+			if leanChat(t) || agentWrote {
 				continue
 			}
 		case "artifact_delete": // the user's own chats only, never a helper
@@ -577,6 +581,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			if err := e.consultAckGate(t); err != nil { // (a consult's report it hasn't acted on: consult.go)
 				return refused(err)
 			}
+			if err := e.consultLiveGate(t); err != nil { // (a consult it asked itself is still working: consult.go)
+				return refused(err)
+			}
 			if err := researchGate(rt, s("result")); err != nil { // (searched, opened no page: progress.go)
 				return refused(err)
 			}
@@ -648,6 +655,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 
 	case "hand_over":
 		return e.handOverTool(t, s("consult"), s("summary"))
+	case "request_consult":
+		return e.requestConsult(rt, t, s("task"), s("model"))
 	case "ack_consult":
 		return e.ackConsult(t, s("consult"), s("outcome"), s("note"))
 
