@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -945,5 +946,41 @@ func TestCancelConfirmationAndEnforce(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "enforce") {
 		t.Errorf("audit after enforce: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A body past the memory window spills to a temp file and comes back to the handler intact:
+// the hash covers the exact bytes, and the handler can read them all again.
+func TestConfirmBodySpillKeepsTheBytes(t *testing.T) {
+	const n = (32 << 20) + 4096
+	body := []byte(strings.Repeat("x", n))
+	want := sha256.Sum256(body)
+	wantHex := hex.EncodeToString(want[:])
+	var gotHash string
+	var readBack int
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, err := readBodyForHash(r)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		gotHash = got
+		all, _ := io.ReadAll(r.Body)
+		readBack = len(all)
+		w.Write([]byte(got))
+	})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	resp, err := http.Post(srv.URL, "application/octet-stream", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || string(out) != wantHex || gotHash != wantHex {
+		t.Errorf("spill hash: %d %s, want 200 %s", resp.StatusCode, out, wantHex)
+	}
+	if readBack != n {
+		t.Errorf("handler read %d of %d bytes back", readBack, n)
 	}
 }

@@ -250,7 +250,10 @@ Getting a token, and what a client does with the answers:
   a revoked device's streams close at once). The client drops its token and opens its pairing
   or claim screen (`/whoami.security` says which fits). During an unexpired grace the server
   serves unpaired callers with a warning instead, so a client may also meet `200`s without a
-  token until the Owner enforces.
+  token until the Owner enforces. The hardening's own admin surface (device management, the
+  confirmations and their answers, the audit log, enforce, pairing codes, the vault, machine
+  rotation) refuses unpaired callers with the same 401 in every mode — `optional` and `grace`
+  keep serving old clients on the pre-hardening owner routes only.
 - **Owner and confirm routes**: the routes that hand over the server (backup, restore, server
   update, provider and machine admin, vault, device admin) need an **Owner**-scope token, and
   the most sensitive a **confirm credential** on top — `X-Switchboard-Confirm: …`, one of two,

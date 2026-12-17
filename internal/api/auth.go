@@ -252,12 +252,15 @@ func readBodyForHash(r *http.Request) (string, error) {
 		return "", nil
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, hashBodyMem+1))
-	r.Body.Close()
 	if err != nil {
+		r.Body.Close()
 		return "", err
 	}
 	if int64(len(body)) <= hashBodyMem {
 		sum := sha256.Sum256(body)
+		// (the original closes before the handler's replacement: the spill path below still
+		// reads the remainder from it, and a closed server body reads as ErrBodyReadAfterClose)
+		r.Body.Close()
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		return hex.EncodeToString(sum[:]), nil
 	}
@@ -266,12 +269,11 @@ func readBodyForHash(r *http.Request) (string, error) {
 		return "", err
 	}
 	drop := func() { tmp.Close(); os.Remove(tmp.Name()) }
-	h := sha256.New()
 	if _, err := tmp.Write(body); err != nil {
 		drop()
 		return "", err
 	}
-	h.Write(body)
+	h := sha256.New()
 	room := hashBodyMax - int64(len(body))
 	copied, err := io.CopyN(tmp, r.Body, room+1)
 	r.Body.Close()
