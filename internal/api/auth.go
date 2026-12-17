@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -181,7 +182,7 @@ func (a *API) consumeConfirmBytes(w http.ResponseWriter, r *http.Request, hash s
 	// rides only on another device's request. The bootstrap secret issues no device's token,
 	// so its tokens confirm for any Owner device. Checked before the token is consumed, so a
 	// refused self-confirm leaves the token usable by the device it was meant for.
-	if dev, ok, err := a.st.ConfirmTokenDevice(store.AuthTokenHash(tok)); err == nil && ok && dev != "" && dev == deviceID(r) {
+	if dev, expired, ok, err := a.st.ConfirmTokenDevice(store.AuthTokenHash(tok)); err == nil && ok && !expired && dev != "" && dev == deviceID(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "a device cannot confirm its own change: another Owner device (or the bootstrap secret) must confirm"})
 		return false
 	}
@@ -299,6 +300,11 @@ func readBodyForHash(r *http.Request) (string, error) {
 	if r.Body == nil {
 		return "", nil
 	}
+	if r.ContentLength > hashBodyMax {
+		// the header says it past the limit before a byte is read (or spilled to a temp
+		// file for nothing): refused here
+		return "", errBodyTooLarge
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, hashBodyMem+1))
 	if err != nil {
 		r.Body.Close()
@@ -399,30 +405,10 @@ func (a *API) deviceAuth(next http.Handler) http.Handler {
 		mode := a.e.Auth().Mode()
 		d, _ := a.e.Auth().VerifyDevice(bearerToken(r))
 		if d == nil {
-			if isAdminRoute(pattern) {
-				// the hardening's own admin surface: no released client calls it, so an
-				// unpaired caller is refused it in every mode — optional and grace serve old
-				// clients on the pre-hardening owner routes only
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "pair_required", "detail": "this server needs a paired device: claim it with the bootstrap secret, or pair with a code (Settings → Security on an Owner device)"})
+			if a.unpairedRefused(w, r, pattern, mode) {
 				return
 			}
-			switch mode {
-			case core.AuthModeOptional:
-				// an upgraded server before its first claim: its old clients keep working
-				a.warnUnpaired(mode, r)
-				next.ServeHTTP(w, r)
-				return
-			case core.AuthModeGrace:
-				// the grace period: old clients keep their daily use working until the
-				// operator ends it (`swbctl auth enforce`, or the Owner's route). The
-				// planned end (grace_until, 14 days after the claim) is a banner's date,
-				// not a cutoff: nothing ends the grace by itself, and nothing serves
-				// fewer paired devices after it than before.
-				a.warnUnpaired(mode, r)
-				next.ServeHTTP(w, r)
-				return
-			}
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "pair_required", "detail": "this server needs a paired device: claim it with the bootstrap secret, or pair with a code (Settings → Security on an Owner device)"})
+			next.ServeHTTP(w, r)
 			return
 		}
 		if mode == core.AuthModeLocked {
@@ -435,6 +421,29 @@ func (a *API) deviceAuth(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(withDevice(r.Context(), d)))
 	})
+}
+
+// unpairedRefused answers what an unpaired caller is refused, reporting whether the request
+// was answered (true: written, stop). The hardening's own admin surface is refused in every
+// mode — no released client calls it, so optional and grace serve old clients on the
+// pre-hardening owner routes only. Enforced refuses everything: old clients must pair.
+// Optional and grace pass the rest through, warned (once per window): an upgraded server's
+// old clients keep their daily use working until the operator ends it (`swbctl auth enforce`,
+// or the Owner's route). The planned end (grace_until, 14 days after the claim) is a banner's
+// date, not a cutoff: nothing ends the grace by itself, and nothing serves fewer paired
+// devices after it than before.
+func (a *API) unpairedRefused(w http.ResponseWriter, r *http.Request, pattern, mode string) bool {
+	const detail = "this server needs a paired device: claim it with the bootstrap secret, or pair with a code (Settings → Security on an Owner device)"
+	if isAdminRoute(pattern) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "pair_required", "detail": detail})
+		return true
+	}
+	if mode != core.AuthModeOptional && mode != core.AuthModeGrace {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "pair_required", "detail": detail})
+		return true
+	}
+	a.warnUnpaired(mode, r)
+	return false
 }
 
 // resolveScope is the request's route's scope and the registered pattern the mux routes it to
@@ -457,6 +466,10 @@ const (
 	pairLimitPerCode    = 5  // tries per pairing code per 10 minutes
 	publicLimitPerIP    = 30 // claim + pair tries per IP per 10 minutes
 	publicLimitWindow   = 10 * time.Minute
+	// what a claim or pair may store as the device's name and kind (runes): the apps send
+	// their model names, and a public route shouldn't bound what the devices table holds
+	deviceNameLimit = 128
+	deviceKindLimit = 64
 )
 
 // rateLimiter counts tries per key in a window (claim and pair only; memory only).
@@ -548,7 +561,14 @@ func (a *API) authRoutes(h func(string, func(http.ResponseWriter, *http.Request)
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this server has no device auth"})
 			return nil
 		}
-		d, token, err := a.e.Auth().Claim(strings.TrimSpace(req.Secret), strings.TrimSpace(req.Name), strings.TrimSpace(req.Kind), ip)
+	// a claim and a pair are public routes: the name and kind are bounded before they're
+	// stored, so neither can park a megabyte in the devices table
+	name, kind := strings.TrimSpace(req.Name), strings.TrimSpace(req.Kind)
+	if utf8.RuneCountInString(name) > deviceNameLimit || utf8.RuneCountInString(kind) > deviceKindLimit {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("the device name is at most %d characters, its kind %d", deviceNameLimit, deviceKindLimit)})
+		return nil
+	}
+	d, token, err := a.e.Auth().Claim(strings.TrimSpace(req.Secret), name, kind, ip)
 		if err != nil {
 			switch {
 			case errors.Is(err, core.ErrClaimed):
@@ -582,7 +602,12 @@ func (a *API) authRoutes(h func(string, func(http.ResponseWriter, *http.Request)
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this server has no device auth"})
 			return nil
 		}
-		d, token, err := a.e.Auth().Pair(strings.TrimSpace(req.Code), strings.TrimSpace(req.Name), strings.TrimSpace(req.Kind), ip)
+	name, kind := strings.TrimSpace(req.Name), strings.TrimSpace(req.Kind)
+	if utf8.RuneCountInString(name) > deviceNameLimit || utf8.RuneCountInString(kind) > deviceKindLimit {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("the device name is at most %d characters, its kind %d", deviceNameLimit, deviceKindLimit)})
+		return nil
+	}
+	d, token, err := a.e.Auth().Pair(strings.TrimSpace(req.Code), name, kind, ip)
 		if err != nil {
 			msg := err.Error()
 			if errors.Is(err, store.ErrNotFound) {
@@ -746,6 +771,7 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		return nil
 	})
 	a.scoped(h, "POST /api/v1/auth/devices/{id}/revoke", "owner", false, func(w http.ResponseWriter, r *http.Request) error {
+		defer r.Body.Close() // (a body the caller sent goes with the request)
 		id := r.PathValue("id")
 		if id == deviceID(r) {
 			return errors.New("this device can't revoke itself")
@@ -954,7 +980,9 @@ func (a *API) securityInfo() map[string]any {
 		return out // auth wasn't initialised (the test engines): nothing to pair against
 	}
 	out["mode"] = am.Mode()
-	claimed := false
+	// fail closed: a store that can't be read doesn't advertise a claim path (the claim
+	// route itself still checks the secret; this only hides the affordance)
+	claimed := true
 	if n, err := a.st.CountAuthOwners(); err == nil {
 		claimed = n > 0
 	}

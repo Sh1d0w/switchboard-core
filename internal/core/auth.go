@@ -183,9 +183,12 @@ type AuthManager struct {
 	// vcache holds recent token-hash→device lookups, vat when they were last refreshed, and
 	// touched the last time each device was seen (the store throttles last_seen to once a
 	// minute itself; the in-memory copy keeps the per-request write off the hot path). All
-	// are cleared wholesale on every device change, so a revocation takes effect at once.
+	// are cleared wholesale on every device change (vgen counts the clearings, so a lookup
+	// in flight when one lands doesn't put its stale entry back), so a revocation takes
+	// effect at once.
 	vcache  map[string]*store.AuthDevice
 	vat     time.Time
+	vgen    uint64
 	touched map[string]time.Time
 	// secretPath is <data>/bootstrap-secret; stderr gets a minted secret (never the log ring).
 	secretPath string
@@ -390,7 +393,16 @@ func WriteSecretFile(path, secret string) error {
 	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	// the directory's own sync: without it a power loss can undo the rename (the secret
+	// would come back as "never claimed" on a server that was claimed)
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
 }
 
 // Claim makes the first Owner device with the bootstrap secret. The server must have no Owner
@@ -520,6 +532,7 @@ func (a *AuthManager) VerifyDevice(token string) (*store.AuthDevice, error) {
 		// (the server's shell) doesn't ride a stale entry
 		a.vcache, a.vat = map[string]*store.AuthDevice{}, time.Time{}
 	}
+	gen := a.vgen
 	d, ok := a.vcache[h]
 	touch := false
 	if ok {
@@ -536,8 +549,12 @@ func (a *AuthManager) VerifyDevice(token string) (*store.AuthDevice, error) {
 			return nil, err
 		}
 		a.mu.Lock()
-		a.vcache[h] = d
-		a.vat = time.Now()
+		// a device change landed while the lookup was in flight (a revoke mid-read empties
+		// the cache): the stale entry doesn't go back into it
+		if a.vgen == gen {
+			a.vcache[h] = d
+			a.vat = time.Now()
+		}
 		a.mu.Unlock()
 	}
 	if touch {
@@ -556,5 +573,6 @@ func (a *AuthManager) InvalidateDeviceCache() {
 	a.mu.Lock()
 	a.vcache, a.vat = map[string]*store.AuthDevice{}, time.Time{}
 	a.touched = map[string]time.Time{}
+	a.vgen++ // lookups in flight don't put their (now stale) entries back
 	a.mu.Unlock()
 }

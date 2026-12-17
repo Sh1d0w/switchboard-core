@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Credentials (provider keys, project secrets, Git connection secrets) are stored encrypted
@@ -22,6 +23,11 @@ import (
 // its column, so values can't be swapped between places.
 
 const sealedPrefix = "enc1:"
+
+// prevVaultWindow: how long a rotation keeps the cipher it retired around, for reads that
+// straddle the re-seal's commit (one transaction, so the straddle is brief). After it the
+// retired key opens nothing, however long the process lives.
+const prevVaultWindow = 24 * time.Hour
 
 // LoadVaultKey reads the key file, creating it (owner-only, written atomically) when there
 // is none yet.
@@ -78,6 +84,7 @@ func (s *Store) UseVaultKey(key []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.prevAEAD.Store(nil) // a start (or an adoption) has no rotation behind it
+	s.prevAEDSince.Store(0)
 	s.aead.Store(&vaultCipher{gcm: gcm})
 	s.vaultKey = append([]byte(nil), key...)
 	for _, c := range sealedColumns {
@@ -203,7 +210,15 @@ func (s *Store) unseal(where, v string) (string, error) {
 	if err != nil || len(b) < sc.gcm.NonceSize() {
 		return "", fmt.Errorf("%s: damaged encrypted value", where)
 	}
-	out, err := openWith(s.prevAEAD.Load(), sc.gcm, where, b)
+	prev := s.prevAEAD.Load()
+	if prev != nil && now()-s.prevAEDSince.Load() > prevVaultWindow.Milliseconds() {
+		// the window passed: the retired cipher goes, so a key a rotation retired long ago
+		// can't open anything however long this process lives
+		s.prevAEAD.Store(nil)
+		s.prevAEDSince.Store(0)
+		prev = nil
+	}
+	out, err := openWith(prev, sc.gcm, where, b)
 	if err != nil {
 		return "", err
 	}
@@ -340,6 +355,7 @@ func (s *Store) RotateVaultKey(oldKey, newKey []byte) error {
 	}
 	freshSc := &vaultCipher{gcm: fresh}
 	s.prevAEAD.Store(oldSc)
+	s.prevAEDSince.Store(now())
 	s.aead.Store(freshSc)
 	committed := false
 	// a failure anywhere before the commit leaves the store sealing with oldKey again

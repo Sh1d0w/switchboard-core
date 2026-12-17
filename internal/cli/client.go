@@ -258,6 +258,10 @@ func saveDeviceToken(tok string) (string, error) {
 		tmp.Close()
 		return "", err
 	}
+	if err := tmp.Sync(); err != nil { // durable before the rename lands
+		tmp.Close()
+		return "", err
+	}
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
@@ -266,6 +270,10 @@ func saveDeviceToken(tok string) (string, error) {
 	}
 	if err := os.Rename(tmpName, path); err != nil {
 		return "", err
+	}
+	if d, err := os.Open(dir); err == nil { // the rename itself, durable
+		_ = d.Sync()
+		d.Close()
 	}
 	return path, nil
 }

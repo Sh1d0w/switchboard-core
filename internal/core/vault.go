@@ -65,7 +65,17 @@ func ParseVaultKeys(b []byte) ([]VaultKeyEntry, error) {
 		if len(f.Keys) == 0 {
 			return nil, errors.New("the vault key file holds no keys")
 		}
+		// the archive's key id picks the key at restore: an empty or repeated one makes the
+		// pick ambiguous, so the file is refused rather than guessed at
+		seen := map[string]bool{}
 		for _, k := range f.Keys {
+			if strings.TrimSpace(k.KeyID) == "" {
+				return nil, errors.New("a key in the file has no key id")
+			}
+			if seen[k.KeyID] {
+				return nil, fmt.Errorf("the file holds two keys under the id %s", k.KeyID)
+			}
+			seen[k.KeyID] = true
 			if _, err := ParseVaultKey(k.Key); err != nil {
 				return nil, fmt.Errorf("key %s in the file: %w", k.KeyID, err)
 			}

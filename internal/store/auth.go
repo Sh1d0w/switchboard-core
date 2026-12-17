@@ -481,20 +481,23 @@ func (s *Store) CancelAuthConfirmation(id, deviceID string) error {
 }
 
 // ConfirmTokenDevice returns the device a confirm token was issued for ("": the bootstrap
-// secret's), without consuming it: a device that checks whether a token is its own must not
-// lose the token by asking.
-func (s *Store) ConfirmTokenDevice(tokenHash string) (string, bool, error) {
+// secret's), and whether it has expired, without consuming it: a device that checks whether
+// a token is its own must not lose the token by asking. An expired token reads as expired
+// here so the guard's self-confirm refusal (403) doesn't mask it — the consume answers the
+// expiry (409).
+func (s *Store) ConfirmTokenDevice(tokenHash string) (deviceID string, expired, ok bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var id string
-	err := s.db.QueryRow(`SELECT device_id FROM auth_confirm_tokens WHERE token_hash=?`, tokenHash).Scan(&id)
+	var expires int64
+	err = s.db.QueryRow(`SELECT device_id, expires_at FROM auth_confirm_tokens WHERE token_hash=?`, tokenHash).Scan(&id, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
-	return id, true, nil
+	return id, now() >= expires, true, nil
 }
 
 // UseAuthConfirmation marks an approved confirmation used — the guarded request ran once.

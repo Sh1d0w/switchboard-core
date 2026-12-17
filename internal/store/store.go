@@ -293,8 +293,11 @@ type Store struct {
 	// guarded by s.mu.
 	aead     atomic.Pointer[vaultCipher]
 	prevAEAD atomic.Pointer[vaultCipher]
-	vaultKey []byte
-	mu       sync.Mutex // serialises writes; SQLite has one writer anyway
+	// prevAEDSince is when prevAEAD was stored (ms; 0: none): the retired cipher is for reads
+	// straddling the re-seal's commit, and a bounded time after the rotation it goes (vault.go)
+	prevAEDSince atomic.Int64
+	vaultKey     []byte
+	mu           sync.Mutex // serialises writes; SQLite has one writer anyway
 	// creds: CredentialsVersion (vault.go)
 	creds atomic.Uint64
 }
