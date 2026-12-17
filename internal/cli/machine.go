@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
@@ -169,7 +168,7 @@ func machineCmd(args []string) error {
 		if err := call("POST", "/machines/"+url.PathEscape(pos[0])+"/rotate", map[string]any{}, &r); err != nil {
 			return err
 		}
-		fmt.Fprintf(cmdOut, "new machine token (shown only now):\n\n  %s\n\nThe old token stops working. Put this one on the machine — SB_TOKEN in\n%sswitchboard-machine/env, or the SB_TOKEN_FILE's file — and a running machine picks it up\nwithin its next poll (otherwise restart switchboard-machine there, or re-enrol it with\nswbctl machine add). A healthy machine doesn't need this: it rotates itself at its hello.\n", r.Token, machineEnvDir())
+		fmt.Fprint(cmdOut, machineRotatedText(r.Token))
 		return nil
 	case "rm":
 		fs := flag.NewFlagSet("machine rm", flag.ContinueOnError)
@@ -204,17 +203,17 @@ func machineCmd(args []string) error {
 	return usagef("%s", machineUsage)
 }
 
-// machineEnvDir is where a machine's env file (SB_SERVER/SB_TOKEN) lives, as the service
-// manager reads it: $XDG_CONFIG_HOME/switchboard-machine, else ~/.config/switchboard-machine.
-// The trailing slash keeps the rotate message's "%sswitchboard-machine/env" readable.
-func machineEnvDir() string {
-	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
-		return filepath.Clean(x) + string(filepath.Separator)
-	}
-	if h, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(h, ".config") + string(filepath.Separator)
-	}
-	return "~/.config" + string(filepath.Separator)
+// machineRotatedText is what `swbctl machine rotate` prints: the new token, and where it goes.
+// The paths are the machine's (its service user's), not this computer's — the command runs
+// wherever the Owner is — so they're written as the machine reads them.
+func machineRotatedText(token string) string {
+	return "new machine token (shown only now):\n\n  " + token + "\n\n" + `The old token stops working. On the machine, put this one in SB_TOKEN in the env file of
+the user its service runs as: ~/.config/switchboard-machine/env (or
+$XDG_CONFIG_HOME/switchboard-machine/env), or in the file that env file's SB_TOKEN_FILE
+names. A running machine picks it up within 5 minutes (or restart switchboard-machine
+there; or re-enrol it with swbctl machine add). A healthy machine doesn't need this: it
+rotates itself at its hello.
+`
 }
 
 // machineSetup is `swbctl machine setup --kvm [--user U]` (as root): what Docker for agents

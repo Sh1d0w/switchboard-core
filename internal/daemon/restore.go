@@ -178,20 +178,7 @@ func Restore(args []string) error {
 	if aside != "" {
 		fmt.Fprintf(Stdout, "the data that was there is in %s (delete it when you're sure)\n", aside)
 	}
-	fmt.Fprint(Stdout, `
-Next:
-  - start the server (systemctl --user restart switchboard; from a source checkout, make start)
-  - the restored server has no paired devices: claim it again with the bootstrap secret it
-    prints at its first start (kept in <data>/bootstrap-secret)
-  - chats come back stopped; they start again from their branches when you message them
-  - machines reconnect by themselves if this server has the old address. A machine that
-    rotated its token after this backup was taken (they rotate about every 83 days) can't:
-    the restored server doesn't know its new token, and it waits with "doesn't know this
-    machine's token". Rotate it here (swbctl machine rotate <id>) and put the new token on
-    it, or re-enrol it (swbctl machine add). If the address changed, set SB_SERVER in
-    `+machineEnvFile()+` on each machine and restart switchboard-machine there
-  - scheduled backups are paused: resume them in Settings → Backups
-`)
+	fmt.Fprint(Stdout, restoreNextSteps)
 	if names := restoredMachineNames(dir); len(names) > 0 {
 		fmt.Fprintf(Stdout, "\nMachines in this backup: %s\n", joinNames(names))
 	}
@@ -222,6 +209,26 @@ func restoredMachineNames(dir string) []string {
 	return out
 }
 
+// restoreNextSteps is what a restore prints after it: the paths in it are a machine's (its
+// service user's), not the computer's that runs the restore.
+const restoreNextSteps = `
+Next:
+  - start the server (systemctl --user restart switchboard; from a source checkout, make start)
+  - the restored server has no paired devices: claim it again with the bootstrap secret it
+    prints at its first start (kept in <data>/bootstrap-secret)
+  - chats come back stopped; they start again from their branches when you message them
+  - machines reconnect by themselves if this server has the old address. A machine that
+    rotated its token after this backup was taken (they rotate about every 83 days) can't:
+    the restored server doesn't know its new token, and it waits with "doesn't know this
+    machine's token". Rotate it here (swbctl machine rotate <id>) and, on the machine, put
+    the new token in SB_TOKEN in ~/.config/switchboard-machine/env (or
+    $XDG_CONFIG_HOME/switchboard-machine/env) of the user its service runs as, or in the
+    file its SB_TOKEN_FILE names: it picks it up within 5 minutes. Or re-enrol it
+    (swbctl machine add). If the address changed, set SB_SERVER in that env file on each
+    machine and restart switchboard-machine there
+  - scheduled backups are paused: resume them in Settings → Backups
+`
+
 // joinNames lists machine names for the restore's output: up to five, then the rest counted.
 func joinNames(names []string) string {
 	const max = 5
@@ -229,17 +236,6 @@ func joinNames(names []string) string {
 		return strings.Join(names, ", ")
 	}
 	return strings.Join(names[:max], ", ") + fmt.Sprintf(" and %d others", len(names)-max)
-}
-
-// machineEnvFile is the env file a machine's service manager reads (SB_SERVER/SB_TOKEN).
-func machineEnvFile() string {
-	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
-		return filepath.Join(x, "switchboard-machine", "env")
-	}
-	if h, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(h, ".config", "switchboard-machine", "env")
-	}
-	return "~/.config/switchboard-machine/env"
 }
 
 func orDash(s string) string {
