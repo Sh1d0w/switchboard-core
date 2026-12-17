@@ -156,15 +156,38 @@ func claimOwner(t *testing.T, e *core.Engine, h http.Handler, secret string) str
 	return out.Token
 }
 
-func pairDevice(t *testing.T, e *core.Engine, h http.Handler, ownerToken, scope string) string {
+func pairDevice(t *testing.T, e *core.Engine, h http.Handler, ownerToken, scope, secret string) string {
 	t.Helper()
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, func() *http.Request {
-		req := httptest.NewRequest("POST", "/api/v1/auth/pair/code",
-			strings.NewReader(`{"scope":"`+scope+`","caps":["approve"]}`))
+	body := `{"scope":"` + scope + `","caps":["approve"]}`
+	mkCode := func() *http.Request {
+		req := httptest.NewRequest("POST", "/api/v1/auth/pair/code", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+ownerToken)
 		return req
-	}())
+	}
+	rec := httptest.NewRecorder()
+	// an Owner-scope code creates a new confirmer: it takes a confirmation like promoting a
+	// device does (the bootstrap secret issues one), so the second Owner the tests pair in
+	// comes the legitimate way
+	if scope == "owner" {
+		sum := sha256.Sum256([]byte(body))
+		crec := httptest.NewRecorder()
+		h.ServeHTTP(crec, httptest.NewRequest("POST", "/api/v1/auth/confirm",
+			strings.NewReader(fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/auth/pair/code","body_sha256":%q,"secret":%q}`, hex.EncodeToString(sum[:]), secret))))
+		if crec.Code != 201 {
+			t.Fatalf("confirm issue (pair code): %d %s", crec.Code, crec.Body.String())
+		}
+		var conf struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(crec.Body.Bytes(), &conf); err != nil {
+			t.Fatal(err)
+		}
+		req := mkCode()
+		req.Header.Set("X-Switchboard-Confirm", conf.Token)
+		h.ServeHTTP(rec, req)
+	} else {
+		h.ServeHTTP(rec, mkCode())
+	}
 	if rec.Code != 201 {
 		t.Fatalf("pair code: %d %s", rec.Code, rec.Body.String())
 	}
@@ -247,7 +270,7 @@ func TestDeviceAuthEnforcement(t *testing.T) {
 		t.Errorf("bad secret: %d, want 403", rec.Code)
 	}
 	// pair a Device-scope device: it reads, but the Owner's routes are its own
-	dev := pairDevice(t, e, h, owner, "device")
+	dev := pairDevice(t, e, h, owner, "device", secret)
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest("GET", "/api/v1/projects", nil)
 	req.Header.Set("Authorization", "Bearer "+dev)
@@ -288,7 +311,7 @@ func TestDeviceAuthEnforcement(t *testing.T) {
 	}
 	// the approved design: a device can't confirm its own change. A confirm token from
 	// another Owner device lets the request through, once
-	owner2 := pairDevice(t, e, h, owner, "owner")
+	owner2 := pairDevice(t, e, h, owner, "owner", secret)
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest("POST", "/api/v1/auth/confirm", strings.NewReader(
 		fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/restore","body_sha256":%q}`, hash)))
@@ -498,7 +521,7 @@ func TestDeviceAuthEnforcement(t *testing.T) {
 func TestConfirmEnforcement(t *testing.T) {
 	e, h, secret := newAuthTestAPI(t, "")
 	owner := claimOwner(t, e, h, secret)
-	owner2 := pairDevice(t, e, h, owner, "owner")
+	owner2 := pairDevice(t, e, h, owner, "owner", secret)
 	body := "{}"
 	sum := sha256.Sum256([]byte(body))
 	hash := hex.EncodeToString(sum[:])
@@ -702,6 +725,108 @@ func TestConfirmEnforcement(t *testing.T) {
 	}
 }
 
+// TestOwnerCodeNeedsConfirm walks the four-step takeover the confirm layer exists for: a
+// single stolen Owner token mints an Owner-scope pairing code (step 1), pairs it into a
+// second Owner (step 2), that second Owner issues a confirm token (step 3) and the stolen
+// token runs a guarded route with it (step 4). Step 1 is refused without a confirmation —
+// minting an Owner code creates a new confirmer, so it needs an existing one (another Owner
+// device or the bootstrap secret). With that confirmation the same four steps run: the
+// legitimate way an Owner gets its second device.
+func TestOwnerCodeNeedsConfirm(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, core.AuthModeEnforced)
+	tok1 := claimOwner(t, e, h, secret)
+	hashOf := func(body string) string { s := sha256.Sum256([]byte(body)); return hex.EncodeToString(s[:]) }
+	codeBody := `{"scope":"owner"}`
+
+	// step 1: the stolen token asks for an Owner-scope code, no confirmation
+	rec := httptest.NewRecorder()
+	q := httptest.NewRequest("POST", "/api/v1/auth/pair/code", strings.NewReader(codeBody))
+	q.Header.Set("Authorization", "Bearer "+tok1)
+	h.ServeHTTP(rec, q)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("step 1 (stolen Owner, no confirmation): %d %s, want 409", rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["error"] != "confirm_required" {
+		t.Errorf("step 1 error: %v, want confirm_required", out["error"])
+	}
+	// a Device-scope code — a phone's, approvals included — stays a plain Owner action
+	rec = httptest.NewRecorder()
+	q = httptest.NewRequest("POST", "/api/v1/auth/pair/code", strings.NewReader(`{"scope":"device","caps":["approve"]}`))
+	q.Header.Set("Authorization", "Bearer "+tok1)
+	h.ServeHTTP(rec, q)
+	if rec.Code != 201 {
+		t.Errorf("Device-scope code without confirmation: %d %s, want 201", rec.Code, rec.Body.String())
+	}
+
+	issue := func(tok, method, path, body string) string {
+		t.Helper()
+		req := fmt.Sprintf(`{"purpose":"test","method":%q,"path":%q,"body_sha256":%q`, method, path, hashOf(body))
+		if tok == "" {
+			req += `,"secret":` + strconv.Quote(secret)
+		}
+		req += "}"
+		r := httptest.NewRecorder()
+		q := httptest.NewRequest("POST", "/api/v1/auth/confirm", strings.NewReader(req))
+		if tok != "" {
+			q.Header.Set("Authorization", "Bearer "+tok)
+		}
+		h.ServeHTTP(r, q)
+		if r.Code != 201 {
+			t.Fatalf("confirm issue (%s %s): %d %s", method, path, r.Code, r.Body.String())
+		}
+		var o struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(r.Body.Bytes(), &o); err != nil {
+			t.Fatal(err)
+		}
+		return o.Token
+	}
+
+	// step 1 again, confirmed by the bootstrap secret: the legitimate path
+	rec = httptest.NewRecorder()
+	q = httptest.NewRequest("POST", "/api/v1/auth/pair/code", strings.NewReader(codeBody))
+	q.Header.Set("Authorization", "Bearer "+tok1)
+	q.Header.Set("X-Switchboard-Confirm", issue("", "POST", "/api/v1/auth/pair/code", codeBody))
+	h.ServeHTTP(rec, q)
+	if rec.Code != 201 {
+		t.Fatalf("step 1 with the bootstrap secret's confirmation: %d %s", rec.Code, rec.Body.String())
+	}
+	var code struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &code); err != nil {
+		t.Fatal(err)
+	}
+	// step 2: the code pairs a second Owner device
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/auth/pair",
+		strings.NewReader(`{"code":"`+code.Code+`","name":"owner2","kind":"desktop"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("step 2 (pair): %d %s", rec.Code, rec.Body.String())
+	}
+	var tok2 struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &tok2); err != nil {
+		t.Fatal(err)
+	}
+	// steps 3 and 4: the second Owner issues a confirm token for a guarded route (an Owner
+	// may, by design) and the first token runs that route with it: the request runs, past
+	// the confirm and the scope
+	guarded := `{}`
+	rec = httptest.NewRecorder()
+	q = httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader(guarded))
+	q.Header.Set("Authorization", "Bearer "+tok1)
+	q.Header.Set("X-Switchboard-Confirm", issue(tok2.Token, "POST", "/api/v1/restore", guarded))
+	h.ServeHTTP(rec, q)
+	if rec.Code == http.StatusConflict || rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
+		t.Fatalf("step 4 (guarded route, the second Owner's confirmation): %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 // TestGraceMode: an upgraded server keeps its old clients working; the grace date is a
 // banner, not a cutoff — nothing ends the grace by itself, and only the operator ending it
 // (swbctl auth enforce, or the Owner's route) refuses unpaired callers.
@@ -772,7 +897,7 @@ func TestGraceMode(t *testing.T) {
 	if rec.Code != 200 {
 		t.Errorf("expired grace, Owner: %d, want 200", rec.Code)
 	}
-	dev := pairDevice(t, e, h, owner, "device")
+	dev := pairDevice(t, e, h, owner, "device", secret)
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest("GET", "/api/v1/projects", nil)
 	req.Header.Set("Authorization", "Bearer "+dev)
@@ -801,7 +926,7 @@ func TestGraceMode(t *testing.T) {
 func TestGrantNeedsOwnerDevice(t *testing.T) {
 	e, h, secret := newAuthTestAPI(t, "")
 	owner := claimOwner(t, e, h, secret)
-	dev := pairDevice(t, e, h, owner, "device")
+	dev := pairDevice(t, e, h, owner, "device", secret)
 	routes := [][2]string{
 		{"POST", "/api/v1/threads/t_missing/messages"},
 		{"POST", "/api/v1/projects/p_missing/threads"},
@@ -834,7 +959,7 @@ func TestGrantNeedsOwnerDevice(t *testing.T) {
 func TestConfirmBoundToQuery(t *testing.T) {
 	e, h, secret := newAuthTestAPI(t, "")
 	owner := claimOwner(t, e, h, secret)
-	owner2 := pairDevice(t, e, h, owner, "owner") // a second Owner device raises the confirms
+	owner2 := pairDevice(t, e, h, owner, "owner", secret) // a second Owner device raises the confirms
 	body := "{}"
 	sum := sha256.Sum256([]byte(body))
 	hash := hex.EncodeToString(sum[:])
@@ -975,13 +1100,75 @@ func TestLockedModeClaim(t *testing.T) {
 	}
 }
 
+// TestRestoreResetsAuthToLocked: a restored database starts locked — its devices pair again
+// with a bootstrap secret minted at the start, and the old tokens are no tokens. The mode is
+// stored as locked rather than deleted: InitAuth infers only when no mode is stored at all,
+// and a restored database always has content — inferring would call it an upgraded server and
+// serve every unpaired caller.
+func TestRestoreResetsAuthToLocked(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, core.AuthModeEnforced)
+	owner := claimOwner(t, e, h, secret)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/v1/projects", nil)
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("claimed server, Owner: %d, want 200", rec.Code)
+	}
+	// the restore prepares the database (what the daemon's restore does before the restart)
+	if err := e.Store().PrepareRestored(); err != nil {
+		t.Fatal(err)
+	}
+	// the next start: the stored mode is locked, not inferred optional
+	if _, err := e.InitAuth("", "", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if e.Auth().Mode() != core.AuthModeLocked {
+		t.Errorf("mode after restore: %s, want locked", e.Auth().Mode())
+	}
+	if ds, err := e.Store().AuthDevices(); err != nil || len(ds) != 0 {
+		t.Errorf("devices after restore: %v, %v", ds, err)
+	}
+	// the old Owner token is no token
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/v1/projects", nil)
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("old Owner token after restore: %d, want 401", rec.Code)
+	}
+	// whoami says locked and claimable again
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/whoami", nil))
+	var m map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &m)
+	sec, _ := m["security"].(map[string]any)
+	if sec == nil || sec["mode"] != core.AuthModeLocked || sec["claimed"] != false || sec["claim_available"] != true {
+		t.Errorf("restored whoami security: %v", m["security"])
+	}
+	// a secret minted anew at the start claims the server again
+	secret2, err := os.ReadFile(filepath.Join(e.DataDir(), "bootstrap-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(secret2)) == secret {
+		t.Error("the bootstrap secret is the same after the restore: the start mints a new one")
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/auth/claim",
+		strings.NewReader(`{"secret":"`+strings.TrimSpace(string(secret2))+`","name":"owner2","kind":"test"}`)))
+	if rec.Code != 201 {
+		t.Errorf("claim after restore: %d %s, want 201", rec.Code, rec.Body.String())
+	}
+}
+
 func TestCancelConfirmationAndEnforce(t *testing.T) {
 	e, h, secret := newAuthTestAPI(t, core.AuthModeOptional)
 	owner := claimOwner(t, e, h, secret) // an upgraded server: the claim starts the grace
 	if e.Auth().Mode() != core.AuthModeGrace {
 		t.Fatalf("after claim: mode %s, want grace", e.Auth().Mode())
 	}
-	owner2 := pairDevice(t, e, h, owner, "owner")
+	owner2 := pairDevice(t, e, h, owner, "owner", secret)
 	body := "{}"
 	sum := sha256.Sum256([]byte(body))
 	hash := hex.EncodeToString(sum[:])
@@ -1089,7 +1276,7 @@ func TestCancelConfirmationAndEnforce(t *testing.T) {
 		t.Errorf("enforced server, Owner: %d, want 200", rec.Code)
 	}
 	// a Device-scope device can't enforce: that's the Owner's own surface
-	dev := pairDevice(t, e, h, owner, "device")
+	dev := pairDevice(t, e, h, owner, "device", secret)
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest("POST", "/api/v1/auth/enforce", strings.NewReader("{}"))
 	req.Header.Set("Authorization", "Bearer "+dev)

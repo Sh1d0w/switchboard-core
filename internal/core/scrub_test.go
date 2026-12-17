@@ -184,4 +184,22 @@ func TestScrubSecretsSwitchboardShapes(t *testing.T) {
 			t.Errorf("left alone: %q → %q", keep, got)
 		}
 	}
+	// ordinary uppercase hyphenated words that fit a pairing code's shape are left alone (a
+	// code's halves each hold a letter and the whole a digit); lowercase codes and an
+	// uppercase SBVK1 prefix are still scrubbed
+	for _, keep := range []string{"TEST-CASE", "DATA-SETS", "FAST-PATH", "NEXT-STEP", "DEAD-BEEF", "CAFE-BABE", "the release is DEAD-BEEF and the path is FAST-PATH"} {
+		if got := ScrubSecrets(keep); got != keep {
+			t.Errorf("changed ordinary text: %q → %q", keep, got)
+		}
+	}
+	for _, c := range []struct{ name, in, want string }{
+		{"lowercase code", "pair with 3f7k-9m2q now", "pair with ••• now"},
+		{"lowercase code after its word", "code: 3f7k-9m2q", "code: •••"},
+		{"uppercase vault key", "key SBVK1-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF-GGGGG-HHHHH-JJJJJ-KKKKK-LLLLL here", "key SBVK1-••• here"},
+		{"two codes one space apart", "paste 3F7K-9M2Q 8WQ4-2D7F now", "paste ••• ••• now"},
+	} {
+		if got := ScrubSecrets(c.in); got != c.want {
+			t.Errorf("%s: %q → %q, want %q", c.name, c.in, got, c.want)
+		}
+	}
 }

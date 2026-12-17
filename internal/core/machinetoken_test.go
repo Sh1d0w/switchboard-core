@@ -184,7 +184,7 @@ func TestMachineTokenRotation(t *testing.T) {
 
 // The token format every side checks strictly: sbm_ + 64 hex, and a rotation id's shape.
 func TestMachineTokenShape(t *testing.T) {
-	if !ValidMachineToken("sbm_"+strings.Repeat("a", 64)) {
+	if !ValidMachineToken("sbm_" + strings.Repeat("a", 64)) {
 		t.Fatal("a well-formed token was refused")
 	}
 	for _, bad := range []string{

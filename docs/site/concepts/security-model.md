@@ -72,11 +72,12 @@ flowchart LR
   them a **confirm token** on top (single-use, bound to one request, answered by another Owner
   device or the bootstrap secret — a device never confirms its own change). A server's first device is claimed with the **bootstrap
   secret** it prints at its first start (kept 0600 in `<data>/bootstrap-secret`, never in the
-  log); other devices pair with a single-use 8-character code from an Owner's screen. Unpaired
-  callers are served with a warning while an upgraded server's grace runs (planned end; never
-  ended by itself before the Android clients ship) and refused (`401 pair_required`) after it or
-  on a claimed server. An Owner ends the grace early (`POST /auth/enforce`, the API route of
-  `swbctl auth enforce`). A pending confirmation the device raised can be cancelled
+  log); other devices pair with a single-use 8-character code from an Owner's screen (a code
+  can carry the Owner scope too — raising it is an Owner action either way). Unpaired
+  callers are served with a warning while an upgraded server's grace runs; its planned end is
+  a banner's date, not a cutoff — nothing ends the grace by itself, the Owner ends it
+  (`POST /auth/enforce`, the API route of `swbctl auth enforce`) and a claimed server refuses
+  unpaired callers (`401 pair_required`) from the start. A pending confirmation the device raised can be cancelled
   (`DELETE /auth/confirmations/{id}`); another Owner denies it instead of cancelling. Revoking a
   device closes its streams at once and ends the confirmations it issued. See
   [Open-by-design decisions](access-decisions.md#device-auth) for what stays open and why.
@@ -232,11 +233,15 @@ talk to them.
   in the backups**: export it (Settings → Security → **Export vault key**, Owner + confirm; a
   `.sbvk` file or its `sbvk1-…` text) and keep it offline (a password manager), never on the
   backup destination. A **restore** refuses an archive it wasn't given the matching key for
-  (the archive names its key id; the restore picks the key from the `.sbvk`), or you say
-  explicitly that the archive's **credentials are discarded** (the sealed columns blank; the
-  rows stay). The key can be **rotated** (Settings → Security, Owner + confirm): everything
-  sealed is re-sealed in one transaction, and the old keys stay in the `.sbvk` history until
-  old archives leave retention.
+  (the archive names its key id; the restore picks the key from the `.sbvk`). Archives from
+  before the key left them carry their own copy; for a newer one whose `.sbvk` is lost you say
+  explicitly that the archive's **credentials are discarded** (`discard_credentials`): the
+  sealed columns blank, every sealed setting row goes with them — the backup destination and
+  its key, web-search credentials, any sealed value — and the kept old keys drop, so the
+  restored server makes a fresh key at its start and its backup configuration must be set up
+  again. The key can be **rotated** (Settings → Security, Owner + confirm): everything
+  sealed is re-sealed in one transaction; the old keys stay in the `.sbvk` history and the
+  database until a discard-credentials restore (nothing prunes them by retention).
 - **Provider keys and Git tokens never enter containers.** The gateway adds API keys on the
   host; Git tokens are used only by host git, passed through the environment of one command
   (`GIT_CONFIG_*`), never in arguments, and pinned to their own host. Connected tool
@@ -282,7 +287,10 @@ on click. Links that carry credentials are refused, and redirects aren't followe
 ## Pool machines
 
 A machine token (`sbm_…`) works only on `/machine/v1/`, and only for the chats placed on that
-machine. Only its hash is stored. **Tokens rotate on their own**: a token lives 90 days (a
+machine. Only its hash is stored — except during a rotation's 10-minute window, when the new
+token is also kept sealed in the database so a retry of a lost answer gets the same token; the
+database blanks it once the window has passed (at a start, and on the next lookup). **Tokens
+rotate on their own**: a token lives 90 days (a
 machine enrolled before rotation counts from its first hello after the upgrade), its hello says
 `rotate_required` in the last week, and it gets a new one at `/machine/v1/token/rotate`
 (idempotent for 10 minutes; the old one works through the window). Past 90 days a 30-day grace

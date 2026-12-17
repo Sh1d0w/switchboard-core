@@ -45,7 +45,6 @@ file against its manifest. It restores nothing.
 | In the backup | Why |
 |---|---|
 | `switchboard.db` | Projects, chats and their transcripts, artifacts, settings, providers and model keys, Git connections, automations, machines (their token hashes, and those of removed machines), usage, inbox. A consistent copy (`VACUUM INTO`), taken while the server runs. |
-| `vault.key` | It opens the credentials sealed inside the database. |
 | `projects/<id>/memory/` | Each project's memory and its git history. It's copied under the memory lock. |
 | `projects/<id>/skills/` | The project's skills and their git history. It's copied under the skills lock. |
 | `projects/<id>/repos/*.git` | The shared repositories: every chat's published branch, and the only copy of repositories without a URL. |
@@ -54,6 +53,7 @@ file against its manifest. It restores nothing.
 
 | Left out | Why |
 |---|---|
+| `vault.key` | The key that opens the database's sealed credentials is **not** in the backup: a destination (often off-machine) holding it would hand over every secret with the archive. Keep it offline — **Settings → Security → Export vault key** downloads a `.sbvk` file (Owner, confirm); a restore matches the archive's key id against it. Archives from before the key left them carry their own copy. |
 | `threads/` (chat workspaces and homes) | Scratch space. Committed work is in the shared repositories. **Work a running chat hasn't committed is not in a backup.** |
 | `projects/<id>/upstream` | A copy of the Git host's repository. It's cloned again when needed. |
 | `projects/<id>/stage` | Push staging. Pending push approvals are denied on restore, so ask again. |
@@ -134,10 +134,17 @@ backup was made and by which version, without downloading it.
 ## Restoring
 
 Restore is for when the server is gone (a dead disk, a deleted data directory) or when you
-move to another machine. Have two things ready:
+move to another machine. Have three things ready:
 
 - the storage details: endpoint, region, bucket, folder, access key and secret;
-- the backup key.
+- the backup key;
+- the vault key (the `.sbvk` file from **Settings → Security → Export vault key**) for a
+  backup taken since the key left the archives: the restore matches the archive's key id
+  against it, and refuses without it unless you say the credentials are discarded
+  (`swbctl restore -discard-credentials`: the sealed columns blank, every sealed setting row
+  deleted with them — the backup destination and its key, web-search credentials, any sealed
+  value — and the kept old keys drop; the restored server makes a fresh key at its start and
+  its backup configuration is set up again).
 
 ### From the app (a new computer or server)
 
@@ -214,7 +221,12 @@ systemctl --user start switchboard
   - One from a **newer** Switchboard is refused with the versions in the message. Update
     Switchboard first.
 - **Machines** reconnect by themselves when the restored server has the same address (the
-  same tailnet name). Their tokens are in the backup.
+  same tailnet name). Their tokens are in the backup — except a machine that **rotated its
+  token after this backup was taken** (they rotate about every 83 days): the restored server
+  doesn't know its new token, and the machine waits with "doesn't know this machine's token".
+  Rotate it on the restored server (`swbctl machine rotate <id>`) and put the new token on it,
+  or enrol it again (`swbctl machine add`). `swbctl restore` lists the machines the backup
+  holds.
   - If the address changed, set `SB_SERVER` in `~/.config/switchboard-machine/env` on each
     machine and run `systemctl --user restart switchboard-machine`.
   - A new, empty server answers machines it doesn't know with "try again later" rather
@@ -224,7 +236,9 @@ systemctl --user start switchboard
   - A machine removed after the backup was taken shows up again, offline: it uninstalled
     itself when it was removed. Remove it again.
 - **The app:** other computers connect to the restored server by its address (Settings →
-  Server → Change server).
+  Server → Change server). A restore resets the server's auth state: the paired devices are
+  gone, and the first client to connect claims the server again with the bootstrap secret it
+  prints at the restored server's first start (kept in `<data>/bootstrap-secret`).
 
 ## Checking it works
 

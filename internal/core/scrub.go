@@ -46,11 +46,15 @@ var scrubRules = []scrubRule{
 	{lazyRegexp(`\b(SBO-)([0-9A-HJ-KM-NP-TV-Z]{4}(?:-[0-9A-HJ-KM-NP-TV-Z]{4}){3})`), []string{"SBO-"}, nil},
 	{lazyRegexp(`\b(sbd_)([0-9a-f]{64})`), []string{"sbd_"}, nil},
 	{lazyRegexp(`\b(sbm_)([0-9a-f]{64})`), []string{"sbm_"}, nil},
-	{lazyRegexp(`\b(sbvk1-)([A-Z2-7]{5}(?:-[A-Z2-7]{5}){10})`), []string{"sbvk1", "SBVK1"}, nil},
-	// a pairing code (8 Crockford chars, XXXX-XXXX), standing on its own — not part of a
-	// hyphenated name (a model's "480B-A35B" is not one) — and each half holding a letter,
-	// so dates and numbers ("2026-1216") are left alone
-	{lazyRegexp(`(^|[^A-Za-z0-9_\-])([0-9A-HJ-KM-NP-TV-Z]{4}-[0-9A-HJ-KM-NP-TV-Z]{4})([^A-Za-z0-9_\-]|$)`), nil, pairingCodeLike},
+	{lazyRegexp(`(?i)\b(sbvk1-)([A-Z2-7]{5}(?:-[A-Z2-7]{5}){10})`), []string{"sbvk1", "SBVK1"}, nil},
+	// a pairing code after its word ("pairing code: 3F7K-9M2Q", {"code": "…"}): the shape alone
+	// would mask ordinary hyphenated words, so the word is what makes it one
+	{lazyRegexp(`(?i)(\b(?:pairing[_ ]|pair[_ ]|claim[_ ]|device[_ ])?code["']?\s*[=:]\s*["']?)([0-9A-HJ-KM-NP-TV-Z]{4}-[0-9A-HJ-KM-NP-TV-Z]{4})`), []string{"ode"}, nil},
+	// a pairing code standing on its own (the pairing screen's log line, a pasted code): each
+	// half a letter and the whole a digit, so TEST-CASE, DATA-SETS and "2026-1216" are left
+	// alone (~5% of real codes hold no digit and slip past this rule — the one above by its
+	// word, and the server's mask, still cover the common cases)
+	{lazyRegexp(`(?i)(^|[^A-Za-z0-9_\-])([0-9A-HJ-KM-NP-TV-Z]{4}-[0-9A-HJ-KM-NP-TV-Z]{4})([^A-Za-z0-9_\-]|$)`), nil, pairingCodeLike},
 	// a password in a URL (https://user:password@host)
 	{lazyRegexp(`(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:)([^\s/@]+)@`), []string{"://"}, notMark},
 	// an Authorization header's value after its scheme
@@ -94,22 +98,38 @@ func ScrubSecrets(s string) string {
 }
 
 func (r scrubRule) apply(s string) string {
-	locs := r.re.FindAllStringSubmatchIndex(s, -1)
-	if len(locs) == 0 {
-		return s
-	}
 	var b strings.Builder
 	last := 0
-	for _, l := range locs {
-		from, to := l[4], l[5]
-		if from < 0 || from == to || (r.ok != nil && !r.ok(s[from:to])) {
+	matched := false
+	for off := 0; off <= len(s); {
+		l := r.re.FindStringSubmatchIndex(s[off:])
+		if l == nil {
+			break
+		}
+		if l[1] == 0 { // a rule that matches nothing can't loop
+			off++
+			continue
+		}
+		from, to := off+l[4], off+l[5]
+		if from == to || (r.ok != nil && !r.ok(s[from:to])) {
+			off += l[1]
 			continue
 		}
 		b.WriteString(s[last:from])
 		b.WriteString(secretMark)
 		last = to
+		matched = true
+		// A rule with a third group ends in a boundary that mustn't be eaten ("AAAA-BBBB
+		// CCCC-DDDD": the space is the first code's boundary and the second's start). The
+		// text after the secret is written back with the rest, and the scan resumes there
+		// instead of past the boundary, so the next secret isn't hidden behind it.
+		if len(l) > 6 && l[6] >= 0 {
+			off = to
+		} else {
+			off += l[1]
+		}
 	}
-	if last == 0 {
+	if !matched {
 		return s
 	}
 	b.WriteString(s[last:])
@@ -132,18 +152,21 @@ func tokenLike(s string) bool { return notMark(s) && (hasDigit(s) || len(s) >= 2
 
 func notMark(s string) bool { return !strings.Contains(s, secretMark) }
 
-// pairingCodeLike: a pairing code's two halves each hold a letter, so a date or a number
-// ("2026-1216") that happens to fit the shape is left alone.
+// pairingCodeLike: a pairing code's two halves each hold a letter and the whole holds a digit,
+// so a date or a number ("2026-1216") and ordinary hyphenated words ("TEST-CASE", "DATA-SETS",
+// "FAST-PATH") that happen to fit the shape are left alone.
 func pairingCodeLike(s string) bool {
 	if !notMark(s) {
 		return false
 	}
 	a, b, ok := strings.Cut(s, "-")
-	return ok && hasLetter(a) && hasLetter(b)
+	return ok && hasLetter(a) && hasLetter(b) && hasDigit(s)
 }
 
 func hasLetter(s string) bool {
-	return strings.ContainsFunc(s, func(r rune) bool { return r >= 'A' && r <= 'Z' })
+	return strings.ContainsFunc(s, func(r rune) bool {
+		return r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z'
+	})
 }
 
 // randomMin is the shortest run of token characters scrubRandom looks at, and randomPart the

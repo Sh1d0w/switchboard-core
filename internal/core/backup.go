@@ -28,7 +28,8 @@ import (
 //	switchboard.db  projects, chats and transcripts, artifacts, settings, providers and
 //	                keys, Git connections, schedules, machines (their token hashes), usage,
 //	                inbox — a consistent copy (VACUUM INTO), taken while the server runs
-//	vault.key       opens the credentials sealed in the database
+//	                (the vault key that opens its sealed credentials is not in the archive:
+//	                export it beside the backup, Settings → Security → Export vault key)
 //	machine-id      the identity chats see as /etc/machine-id (tools license against it)
 //	instance        this control plane's id (labels its containers)
 //	blobs/          attachments and media

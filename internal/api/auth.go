@@ -615,14 +615,29 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 			Caps    []string `json:"caps"`
 			Minutes int      `json:"minutes"`
 		}
+		hash, err := readBodyForHash(r)
+		if err != nil {
+			return err
+		}
+		defer r.Body.Close() // (a spilled body goes with the request: the server closes the original)
 		if err := decode(r, &req); err != nil {
 			return err
 		}
 		if req.Scope == "" {
 			req.Scope = "device"
 		}
+		if req.Scope != "owner" && req.Scope != "device" {
+			return errors.New("a code is device or owner")
+		}
 		if a.e.Auth() == nil {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this server has no device auth"})
+			return nil
+		}
+		// An Owner-scope code creates a new confirmer: handing one out needs a confirmation
+		// like promoting a device does, or a single stolen Owner token walks the four-step
+		// takeover (code → second Owner → confirm token → guarded routes). A Device-scope
+		// code — a phone's, approvals included — is a plain Owner action.
+		if req.Scope == "owner" && !a.consumeConfirmBytes(w, r, hash) {
 			return nil
 		}
 		if req.Minutes == 0 {
@@ -729,9 +744,14 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		}
 		// revoking an Owner device needs a confirmation (another Owner device or the
 		// bootstrap secret): a stolen Owner token alone can't cut the Owner's other
-		// devices off. Device-scope revocations need none.
+		// devices off. Device-scope revocations need none. A device that can't be read
+		// is not revoked (fail closed, not on a DB error).
+		d, err := a.st.AuthDevice(id)
+		if err != nil {
+			return err
+		}
 		confirmed := false
-		if d, err := a.st.AuthDevice(id); err == nil && d.IsOwner() {
+		if d.IsOwner() {
 			if !a.consumeConfirm(w, r) {
 				return nil
 			}
