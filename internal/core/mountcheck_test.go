@@ -13,26 +13,35 @@ import (
 
 // No chat mounts the project's mirrors' parent read-write, in any mode: one that could
 // would put a link in place of a mirror, which Docker follows on the host when it mounts that
-// mirror for the next chat. Each mirror is mounted on its own.
+// mirror for the next chat. Each mirror is mounted on its own — and so is each upstream copy
+// (read-only): a repository leaving the project has its copy deleted, and a chat that mounted
+// the parent would keep seeing it (repocleanup.go).
 func TestChatsNeverMountTheMirrorsParent(t *testing.T) {
 	dir := t.TempDir()
 	paths := ChatPaths{Work: filepath.Join(dir, "work"), Home: filepath.Join(dir, "home"), Cfg: filepath.Join(dir, "cfg"),
 		Repos: filepath.Join(dir, "repos"), Upstream: filepath.Join(dir, "upstream")}
-	_ = os.MkdirAll(filepath.Join(paths.Upstream, "api.git"), 0o700)
+	_ = os.MkdirAll(filepath.Join(paths.Upstream, "api.git"), 0o700) // api has an upstream copy; app hasn't
 	for _, spec := range []*ChatSpec{{Repos: []string{"app", "api"}}, {Repos: []string{"api"}, Only: true}} {
 		args := containerArgs(spec, paths, "h", "img", 1, 1)
 		for i, a := range args {
 			if strings.HasPrefix(a, paths.Repos+":") {
 				t.Errorf("only %v: the mirrors' parent is mounted: %q", spec.Only, args[i])
 			}
+			if strings.HasPrefix(a, paths.Upstream+":") {
+				t.Errorf("only %v: the upstream copies' parent is mounted: %q", spec.Only, args[i])
+			}
 		}
 		for _, r := range spec.Repos {
 			if !slices.Contains(args, filepath.Join(paths.Repos, r+".git")+":/sb/repos/"+r+".git") {
 				t.Errorf("only %v: %s's mirror isn't mounted: %q", spec.Only, r, args)
 			}
-		}
-		if spec.Only && slices.Contains(args, paths.Upstream+":/sb/upstream:ro") {
-			t.Error("a chat limited to some repositories sees every upstream copy")
+			up := filepath.Join(paths.Upstream, r+".git") + ":/sb/upstream/" + r + ".git:ro"
+			if r == "api" && !slices.Contains(args, up) { // the copy is there: mounted on its own
+				t.Errorf("only %v: %s's upstream copy isn't mounted: %q", spec.Only, r, args)
+			}
+			if r == "app" && slices.Contains(args, up) { // the copy isn't there: mounting it would make Docker create an empty directory
+				t.Errorf("only %v: %s's missing upstream copy is mounted: %q", spec.Only, r, args)
+			}
 		}
 	}
 	if args := strings.Join(containerArgs(&ChatSpec{Lean: true, Repos: []string{"app"}}, paths, "h", "img", 1, 1), " "); strings.Contains(args, "/sb/repos") {

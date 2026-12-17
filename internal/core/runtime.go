@@ -891,20 +891,18 @@ func containerArgs(spec *ChatSpec, paths ChatPaths, host, image string, uid, gid
 	args = append(args, shadowArgs(paths)...)
 	// Each repository's mirror is mounted on its own, never their parent read-write: a chat
 	// that could write the parent could put a link in place of a mirror, which Docker would
-	// follow on the host when it mounts that mirror for the next chat. A chat limited to some
-	// repositories sees only theirs.
+	// follow on the host when it mounts that mirror for the next chat. The upstream copies are
+	// mounted on their own too, read-only — never their parent: a repository leaving the
+	// project has its upstream copy deleted, and a chat that mounted the parent would keep
+	// seeing it (repocleanup.go). A chat limited to some repositories sees only theirs.
+	// (A copy not there at the start is not mounted: Docker would make an empty directory
+	// for it.)
 	if !spec.Lean { // (a lean chat has no checkout and sees no repositories)
 		for _, r := range spec.Repos {
 			args = append(args, "-v", filepath.Join(paths.Repos, r+".git")+":/sb/repos/"+r+".git")
-			if !spec.Only {
-				continue
-			}
 			if fi, err := os.Stat(filepath.Join(paths.Upstream, r+".git")); err == nil && fi.IsDir() {
 				args = append(args, "-v", filepath.Join(paths.Upstream, r+".git")+":/sb/upstream/"+r+".git:ro")
 			}
-		}
-		if !spec.Only { // (host-only, read-only)
-			args = append(args, "-v", paths.Upstream+":/sb/upstream:ro")
 		}
 	}
 	if !spec.Lean {
