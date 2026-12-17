@@ -375,7 +375,7 @@ func (a *Agent) inputStream(ctx context.Context, thread, cid string) (*http.Resp
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.Token)
+	req.Header.Set("Authorization", "Bearer "+a.token())
 	resp, err := a.client.Do(req)
 	if err != nil {
 		return nil, err

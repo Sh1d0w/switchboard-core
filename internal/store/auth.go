@@ -48,13 +48,14 @@ CREATE INDEX IF NOT EXISTS auth_audit_ts ON auth_audit(ts DESC);
 
 // Auth settings (the settings table).
 const (
-	AuthModeKey        = "auth_mode"         // locked | optional | grace | enforced
-	AuthGraceUntilKey  = "auth_grace_until"  // ms; when the grace period was planned to end
-	AuthBootstrapKey   = "auth_bootstrap_at" // ms; when the bootstrap secret was minted
-	AuthBootstrapHashK = "auth_bootstrap_hash"
-	VaultKeyIDKey      = "vault_key_id"      // fingerprint of the vault key in use
-	VaultExportedKey   = "vault_exported_at" // ms; the last .sbvk export
-	VaultRotatingKey   = "vault_rotating"    // fingerprint of a rotation's new key, while it's under way
+	AuthModeKey           = "auth_mode"         // locked | optional | grace | enforced
+	AuthGraceUntilKey     = "auth_grace_until"  // ms; when the grace period was planned to end
+	AuthBootstrapKey      = "auth_bootstrap_at" // ms; when the bootstrap secret was minted
+	AuthBootstrapHashK    = "auth_bootstrap_hash"
+	VaultKeyIDKey         = "vault_key_id"          // fingerprint of the vault key in use
+	VaultExportedKey      = "vault_exported_at"     // ms; the last .sbvk export prepared
+	VaultExportedKeyIDKey = "vault_exported_key_id" // fingerprint the last export covered (staleness after a rotation)
+	VaultRotatingKey      = "vault_rotating"        // fingerprint of a rotation's new key, while it's under way
 )
 
 // AuthDevice is a paired device.
@@ -571,42 +572,43 @@ func (s *Store) KillDeviceConfirmations(deviceID string) error {
 
 // RevokeAllDevices revokes every device that hasn't been revoked, ending the pairing codes and
 // the confirmations alive on them (swbctl auth recover: all devices lost, claim again). The
-// confirm tokens go with them (the bootstrap secret rotates too).
-func (s *Store) RevokeAllDevices() error {
+// confirm tokens go with them (the bootstrap secret rotates too). It returns how many devices
+// it revoked.
+func (s *Store) RevokeAllDevices() (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ids := []string{}
 	rows, err := s.db.Query(`SELECT id FROM client_devices WHERE revoked_at=0`)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return err
+			return 0, err
 		}
 		ids = append(ids, id)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	for _, id := range ids {
 		if _, err := s.db.Exec(`UPDATE client_devices SET revoked_at=? WHERE id=? AND revoked_at=0`, now(), id); err != nil {
-			return err
+			return 0, err
 		}
 		if _, err := s.db.Exec(`DELETE FROM pairing_codes WHERE created_by=? AND used_at=0`, id); err != nil {
-			return err
+			return 0, err
 		}
 		if _, err := s.db.Exec(`UPDATE auth_confirmations SET status='denied' WHERE (answered_by=? AND status='approved') OR (device_id=? AND status='pending')`, id, id); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	if _, err := s.db.Exec(`DELETE FROM auth_confirm_tokens`); err != nil {
-		return err
+		return 0, err
 	}
-	return nil
+	return len(ids), nil
 }
 
 // PruneAuthConfirmations removes confirmations and tokens that expired or were answered long

@@ -286,7 +286,7 @@ func (a *Agent) postStream(ctx context.Context, path, ctype string, body io.Read
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.Token)
+	req.Header.Set("Authorization", "Bearer "+a.token())
 	req.Header.Set("Content-Type", ctype)
 	resp, err := a.client.Do(req)
 	if err != nil {

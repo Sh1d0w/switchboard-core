@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -183,12 +184,62 @@ Next:
   - the restored server has no paired devices: claim it again with the bootstrap secret it
     prints at its first start (kept in <data>/bootstrap-secret)
   - chats come back stopped; they start again from their branches when you message them
-  - machines reconnect by themselves if this server has the old address; otherwise set
-    SB_SERVER in ~/.config/switchboard-machine/env on each machine and restart
-    switchboard-machine there
+  - machines reconnect by themselves if this server has the old address. A machine that
+    rotated its token after this backup was taken (they rotate about every 83 days) can't:
+    the restored server doesn't know its new token, and it waits with "doesn't know this
+    machine's token". Rotate it here (swbctl machine rotate <id>) and put the new token on
+    it, or re-enrol it (swbctl machine add). If the address changed, set SB_SERVER in
+    `+machineEnvFile()+` on each machine and restart switchboard-machine there
   - scheduled backups are paused: resume them in Settings → Backups
 `)
+	if names := restoredMachineNames(dir); len(names) > 0 {
+		fmt.Fprintf(Stdout, "\nMachines in this backup: %s\n", joinNames(names))
+	}
 	return nil
+}
+
+// restoredMachineNames lists the machines a restored data directory knows (their tokens are
+// the ones from the backup; best effort — nil when the database can't be read read-only).
+func restoredMachineNames(dir string) []string {
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "switchboard.db")+"?mode=ro&_pragma=busy_timeout(500)")
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT name FROM machines WHERE token_hash != '' ORDER BY created`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+// joinNames lists machine names for the restore's output: up to five, then the rest counted.
+func joinNames(names []string) string {
+	const max = 5
+	if len(names) <= max {
+		return strings.Join(names, ", ")
+	}
+	return strings.Join(names[:max], ", ") + fmt.Sprintf(" and %d others", len(names)-max)
+}
+
+// machineEnvFile is the env file a machine's service manager reads (SB_SERVER/SB_TOKEN).
+func machineEnvFile() string {
+	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+		return filepath.Join(x, "switchboard-machine", "env")
+	}
+	if h, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(h, ".config", "switchboard-machine", "env")
+	}
+	return "~/.config/switchboard-machine/env"
 }
 
 func orDash(s string) string {

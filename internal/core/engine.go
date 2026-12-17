@@ -137,27 +137,27 @@ type Engine struct {
 	hub              *Hub
 	op               opState // Operator: its own stream, turns and proposals (operator.go)
 	mu               sync.Mutex
-	rts              map[string]*threadRT // live thread runtimes, by thread id
-	guests           map[string]*threadRT // live consult agents' runtimes, by thread id (no container of their own: consult.go; under mu)
-	consultEnds      sync.Map             // consult id -> chan int: its host's runner confirmed it ended it (consult.go)
-	consultOpenEnds  sync.Map             // consult id -> host chat id: an end not confirmed yet, tried again (retryEnds)
-	consultWatch     sync.Map             // "await:<id>" / "start:<id>": a goroutine on it already (a second restore starts none)
-	consultRetrying  atomic.Bool          // retryEnds under way
-	consultSeams     *consultSeams        // tests: Docker and the config write stood in for (nil: the real ones)
-	queued           map[string][]Command // control for a chat whose runtime is being made (contextactions.go; under mu)
-	emitMu           sync.Mutex           // keeps event ids and publish order identical
-	masks            maskCache            // what the masks mask (servermask.go)
-	log              *logring.Ring        // the server's own log (Config.Log)
-	ownLog           bool                 // the engine made log (Close stops it)
-	auth             *AuthManager         // device auth (auth.go; nil when the server didn't InitAuth)
-	noteSecret       string               // what chats' note keys come from (notekey.go; under noteKeyMu)
-	locks            sync.Map             // "build:<project>" / "memory:<project>" -> *sync.Mutex
-	reg              *Registry            // the images machines pull (registry.go, imageshare.go)
-	push             pusher               // the registry's loopback listener for this process's pushes
-	imageIDs         sync.Map             // image tag -> cachedID (imageshare.go)
-	baseJobs         sync.Map             // machine id -> *baseJob under way (imageshare.go)
-	mreqMu           sync.Mutex           // guards mreqs and mreqSeq
-	mreqSeq          uint64               // in-flight machine requests' ids
+	rts              map[string]*threadRT                     // live thread runtimes, by thread id
+	guests           map[string]*threadRT                     // live consult agents' runtimes, by thread id (no container of their own: consult.go; under mu)
+	consultEnds      sync.Map                                 // consult id -> chan int: its host's runner confirmed it ended it (consult.go)
+	consultOpenEnds  sync.Map                                 // consult id -> host chat id: an end not confirmed yet, tried again (retryEnds)
+	consultWatch     sync.Map                                 // "await:<id>" / "start:<id>": a goroutine on it already (a second restore starts none)
+	consultRetrying  atomic.Bool                              // retryEnds under way
+	consultSeams     *consultSeams                            // tests: Docker and the config write stood in for (nil: the real ones)
+	queued           map[string][]Command                     // control for a chat whose runtime is being made (contextactions.go; under mu)
+	emitMu           sync.Mutex                               // keeps event ids and publish order identical
+	masks            maskCache                                // what the masks mask (servermask.go)
+	log              *logring.Ring                            // the server's own log (Config.Log)
+	ownLog           bool                                     // the engine made log (Close stops it)
+	auth             *AuthManager                             // device auth (auth.go; nil when the server didn't InitAuth)
+	noteSecret       string                                   // what chats' note keys come from (notekey.go; under noteKeyMu)
+	locks            sync.Map                                 // "build:<project>" / "memory:<project>" -> *sync.Mutex
+	reg              *Registry                                // the images machines pull (registry.go, imageshare.go)
+	push             pusher                                   // the registry's loopback listener for this process's pushes
+	imageIDs         sync.Map                                 // image tag -> cachedID (imageshare.go)
+	baseJobs         sync.Map                                 // machine id -> *baseJob under way (imageshare.go)
+	mreqMu           sync.Mutex                               // guards mreqs and mreqSeq
+	mreqSeq          uint64                                   // in-flight machine requests' ids
 	mreqs            map[string]map[uint64]context.CancelFunc // machine id -> its requests in flight (machines.go: an Owner's rotation ends them)
 
 	// project images built on the machines that run them (workerbuilds.go)

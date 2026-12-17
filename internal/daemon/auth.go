@@ -19,9 +19,9 @@ import (
 // secret itself is written for the terminal to show, never the log.
 
 const authShellUsage = `usage: swbctl auth bootstrap [-data DIR] [--rotate]   the server's bootstrap secret (or a new one: the old stops working)
-       swbctl auth recover [-data DIR]                     a new bootstrap secret (all devices lost: claim again with it)
+       swbctl auth recover [-data DIR]                     a new bootstrap secret and every device revoked (all devices lost: claim again with it)
        swbctl auth enforce [-data DIR]                     end the grace now: unpaired requests are refused
-       swbctl auth grace [-data DIR] [WHEN]                plan the grace's end (a date 2006-01-02, or ms); none: 14 days out
+       swbctl auth grace [-data DIR] [WHEN]                the grace banner's date (2006-01-02, or ms); none: 14 days out. Nothing is cut off at it
 `
 
 func AuthCmd(args []string) error {
@@ -29,8 +29,10 @@ func AuthCmd(args []string) error {
 		return usageErr("%s", authShellUsage)
 	}
 	switch args[0] {
-	case "bootstrap", "recover":
+	case "bootstrap":
 		return authBootstrap(args)
+	case "recover":
+		return authRecover(args[1:])
 	case "enforce":
 		return authEnforce(args[1:])
 	case "grace":
@@ -65,7 +67,7 @@ func authBootstrap(args []string) error {
 			return nil
 		}
 		if st.Setting(store.AuthBootstrapHashK) != "" {
-			return fmt.Errorf("the secret's file (%s) is gone, but the secret still works: `swbctl auth bootstrap --rotate` (or `swbctl auth recover`) mints a new one", secretPath)
+			return fmt.Errorf("the secret's file (%s) is gone, but the secret still works: `swbctl auth bootstrap --rotate` mints a new one", secretPath)
 		}
 		// the server never ran with auth: mint it here, as its first start would
 		*rotate = true
@@ -100,6 +102,47 @@ func authBootstrap(args []string) error {
 	return nil
 }
 
+// authRecover is the way back when every device is lost: it mints a new bootstrap secret and
+// revokes every device — the lost ones are still un-revoked Owners, and a claim is refused
+// while one exists — so `swbctl auth claim` works again. Run it on the server's own computer:
+// that is the trust root. Audited like any Owner action.
+func authRecover(args []string) error {
+	fs := flag.NewFlagSet("auth recover", flag.ContinueOnError)
+	data := fs.String("data", dataDefault(), "data directory")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return usageErr("swbctl auth recover takes -data only, not %q", fs.Arg(0))
+	}
+	st, err := store.Open(filepath.Join(*data, "switchboard.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	secret := core.NewBootstrapSecret()
+	secretPath := filepath.Join(*data, "bootstrap-secret")
+	if err := core.WriteSecretFile(secretPath, secret); err != nil {
+		return err
+	}
+	if err := st.SetSetting(store.AuthBootstrapHashK, core.HashToken(secret)); err != nil {
+		return err
+	}
+	// every device goes: its pairing codes end with it, and the confirmations alive on it
+	// (cards it raised or approved) are denied; the confirm tokens go with the old secret
+	n, err := st.RevokeAllDevices()
+	if err != nil {
+		return err
+	}
+	if err := st.SetSetting(store.AuthBootstrapKey, fmt.Sprintf("%d", time.Now().UnixMilli())); err != nil {
+		return err
+	}
+	st.LogAuthAudit("", "auth", "recover", fmt.Sprintf("secret minted, %d devices revoked", n), "")
+	fmt.Fprintf(Stdout, "Switchboard owner bootstrap secret:\n\n  %s\n\nPrinted once here, never written to the server log, and kept in %s (0600).\n", secret, secretPath)
+	fmt.Fprintf(Stdout, "\n%d device(s) revoked (their pairing codes and live confirmations ended with them). Claim a device with this new secret: `swbctl auth claim`.\n", n)
+	return nil
+}
+
 // authEnforce ends the grace now: the server refuses unpaired requests from its next check.
 func authEnforce(args []string) error {
 	fs := flag.NewFlagSet("auth enforce", flag.ContinueOnError)
@@ -123,9 +166,10 @@ func authEnforce(args []string) error {
 	return nil
 }
 
-// authGrace plans the grace period's end (a date, or ms); with none, 14 days out (as a claim
-// plans it). The server keeps serving unpaired clients, warned, until then — it never ends
-// grace by itself before the rollout.
+// authGrace sets the grace banner's date (a date, or ms); if nothing is given, 14 days out (as
+// at claim time). The server keeps serving unpaired clients, with a warning, until the operator
+// ends the grace (`swbctl auth enforce`, or the Owner's route) — the date itself cuts nothing
+// off, it is when the banner says the rollout was meant to be done.
 func authGrace(args []string) error {
 	fs := flag.NewFlagSet("auth grace", flag.ContinueOnError)
 	data := fs.String("data", dataDefault(), "data directory")
@@ -155,7 +199,7 @@ func authGrace(args []string) error {
 		return err
 	}
 	st.LogAuthAudit("", "auth", "grace", time.UnixMilli(ms).UTC().Format(time.RFC3339), "")
-	fmt.Fprintf(Stdout, "The grace period ends %s. Until then unpaired requests work, warned; after it, they're refused.\n", time.UnixMilli(ms).Format("2006-01-02 15:04"))
+	fmt.Fprintf(Stdout, "The grace banner's date is %s. Unpaired requests keep working, warned, until you end the grace: `swbctl auth enforce` (or the Owner's route) — the date itself cuts nothing off.\n", time.UnixMilli(ms).Format("2006-01-02 15:04"))
 	return nil
 }
 

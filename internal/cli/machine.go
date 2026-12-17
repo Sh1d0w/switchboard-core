@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
@@ -168,7 +169,7 @@ func machineCmd(args []string) error {
 		if err := call("POST", "/machines/"+url.PathEscape(pos[0])+"/rotate", map[string]any{}, &r); err != nil {
 			return err
 		}
-		fmt.Fprintf(cmdOut, "new machine token (shown only now):\n\n  %s\n\nThe old token stops working. Put this one on the machine (SB_TOKEN in\n%s/env, or SB_TOKEN_FILE's file) and restart switchboard-machine there — or re-enrol it\n(swbctl machine add). A healthy machine doesn't need this: it rotates itself at its hello.\n", r.Token, "~/.config/switchboard-machine")
+		fmt.Fprintf(cmdOut, "new machine token (shown only now):\n\n  %s\n\nThe old token stops working. Put this one on the machine — SB_TOKEN in\n%sswitchboard-machine/env, or the SB_TOKEN_FILE's file — and a running machine picks it up\nwithin its next poll (otherwise restart switchboard-machine there, or re-enrol it with\nswbctl machine add). A healthy machine doesn't need this: it rotates itself at its hello.\n", r.Token, machineEnvDir())
 		return nil
 	case "rm":
 		fs := flag.NewFlagSet("machine rm", flag.ContinueOnError)
@@ -201,6 +202,19 @@ func machineCmd(args []string) error {
 		return nil
 	}
 	return usagef("%s", machineUsage)
+}
+
+// machineEnvDir is where a machine's env file (SB_SERVER/SB_TOKEN) lives, as the service
+// manager reads it: $XDG_CONFIG_HOME/switchboard-machine, else ~/.config/switchboard-machine.
+// The trailing slash keeps the rotate message's "%sswitchboard-machine/env" readable.
+func machineEnvDir() string {
+	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+		return filepath.Clean(x) + string(filepath.Separator)
+	}
+	if h, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(h, ".config") + string(filepath.Separator)
+	}
+	return "~/.config" + string(filepath.Separator)
 }
 
 // machineSetup is `swbctl machine setup --kvm [--user U]` (as root): what Docker for agents

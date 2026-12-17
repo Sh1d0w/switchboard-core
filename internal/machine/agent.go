@@ -149,7 +149,7 @@ func validName(s string) bool {
 // Run connects and serves until ctx ends, reconnecting as needed.
 func (a *Agent) Run(ctx context.Context) error {
 	a.Server = strings.TrimRight(a.Server, "/")
-	if a.Server == "" || !strings.HasPrefix(a.Token, "sbm_") {
+	if a.Server == "" || !ValidMachineToken(a.Token) {
 		return fmt.Errorf("set SB_SERVER and SB_TOKEN (a machine token from Settings > Machines)")
 	}
 	if err := secureServer(a.Server, a.PlainOK); err != nil {
@@ -231,9 +231,19 @@ func (a *Agent) Run(ctx context.Context) error {
 			sleep(ctx, 5*time.Minute)
 		case errors.Is(err, errTokenInvalid):
 			// the token is gone but the machine isn't removed: keep its work, pick up a new
-			// token the moment one is put on the machine, and ask again meanwhile
+			// token the moment one is put on the machine (the token file or the env file),
+			// and ask again meanwhile
 			if a.reloadToken() {
-				log.Print("picked up a new token from the token file; carrying on with it")
+				log.Print("picked up a new token; carrying on with it")
+				a.mu.Lock()
+				tok := a.Token
+				a.mu.Unlock()
+				if a.TokenFile != "" {
+					// keep it in the token file too, so the next start reads it directly
+					if err := a.writeTokenFile(tok); err != nil {
+						log.Printf("the token isn't kept in %s (%v)", a.TokenFile, err)
+					}
+				}
 				continue
 			}
 			log.Printf("control plane: %v (waiting for a new token; asking again in 5 minutes)", err)
@@ -963,7 +973,7 @@ func (a *Agent) do(ctx context.Context, method, path string, body io.Reader, out
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.Token)
+	req.Header.Set("Authorization", "Bearer "+a.token())
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.client.Do(req)
 	if err != nil {
@@ -993,42 +1003,100 @@ func (a *Agent) do(ctx context.Context, method, path string, body io.Reader, out
 	return resp.StatusCode, b, nil
 }
 
+// token is this machine's token: rotation and pickup change it while the agent runs (its
+// workers keep going), so every reader takes the lock — a racing read of the field is a data
+// race, not just a stale token.
+func (a *Agent) token() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.Token
+}
+
 // reloadToken picks up a new token someone put on this machine (its Owner rotated and handed
-// one over): the token file the service reads from. It says whether the token changed.
+// one over): the token file the service reads from, or the env file the service manager loaded
+// — the operator's route ("put it in SB_TOKEN") — which is what makes that instruction take
+// effect while the machine runs. It says whether the token changed.
 func (a *Agent) reloadToken() bool {
-	if a.TokenFile == "" {
-		return false
+	var candidates []string
+	if a.TokenFile != "" {
+		if b, err := os.ReadFile(a.TokenFile); err == nil {
+			if t := strings.TrimSpace(string(b)); ValidMachineToken(t) {
+				candidates = append(candidates, t)
+			}
+		}
 	}
-	b, err := os.ReadFile(a.TokenFile)
-	if err != nil {
-		return false
-	}
-	t := strings.TrimSpace(string(b))
-	if !strings.HasPrefix(t, "sbm_") {
-		return false
+	for _, p := range a.envFiles() {
+		if t, ok := sbTokenIn(p); ok {
+			candidates = append(candidates, t)
+		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if t == a.Token {
-		return false
+	for _, t := range candidates {
+		if t != a.Token {
+			a.Token = t
+			return true
+		}
 	}
-	a.Token = t
-	return true
+	return false
 }
+
+// envFiles are the env files a service manager may have loaded the token from: the one beside
+// the token file (a new install keeps both in one folder), then the standard location.
+func (a *Agent) envFiles() []string {
+	var out []string
+	if a.TokenFile != "" {
+		out = append(out, filepath.Join(filepath.Dir(a.TokenFile), "env"))
+	}
+	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+		out = append(out, filepath.Join(x, "switchboard-machine", "env"))
+	} else if h, err := os.UserHomeDir(); err == nil {
+		out = append(out, filepath.Join(h, ".config", "switchboard-machine", "env"))
+	}
+	return out
+}
+
+// sbTokenIn reads SB_TOKEN from an env file (a KEY=VALUE line); ok says the file held one.
+func sbTokenIn(path string) (string, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "SB_TOKEN="); ok {
+			if t := strings.TrimSpace(v); ValidMachineToken(t) {
+				return t, true
+			}
+		}
+	}
+	return "", false
+}
+
+// machineTokenRe is a machine token's shape: sbm_ and 64 hex chars (32 random bytes). A token
+// is validated everywhere it is accepted — a rotate answer, the token file, the env file, the
+// environment — because it goes into the systemd env file verbatim: a newline in it would
+// repoint the machine to another server at the next restart.
+var machineTokenRe = regexp.MustCompile(`^sbm_[0-9a-f]{64}$`)
+
+func ValidMachineToken(s string) bool { return machineTokenRe.MatchString(s) }
 
 // rotateToken asks the control plane for a new machine token (it said to: hello flagged it,
 // or a route answered the rotation header), keeps it where the service reads it from, and
-// carries on with it. The rotation is idempotent for its window: a retry after a lost answer
-// gets the same token, and the one it replaces works meanwhile.
+// carries on with it. The rotation carries a rotation id the server binds the new token to: a
+// retry — the answer was lost, or the agent restarted before it saved the token — gets the
+// same token, and the one it replaces works meanwhile. The id is kept beside the token file
+// until the rotation succeeds.
 func (a *Agent) rotateToken(ctx context.Context) error {
-	a.mu.Lock()
-	tok := a.Token
-	a.mu.Unlock()
-	req, err := http.NewRequestWithContext(ctx, "POST", a.Server+"/machine/v1/token/rotate", bytes.NewReader([]byte("{}")))
+	rid, err := a.rotationID()
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+tok)
+	body, _ := json.Marshal(map[string]string{"rotation_id": rid, "boot": a.boot})
+	req, err := http.NewRequestWithContext(ctx, "POST", a.Server+"/machine/v1/token/rotate", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+a.token())
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.client.Do(req)
 	if err != nil {
@@ -1045,7 +1113,7 @@ func (a *Agent) rotateToken(ctx context.Context) error {
 	var out struct {
 		Token string `json:"token"`
 	}
-	if err := json.Unmarshal(b, &out); err != nil || !strings.HasPrefix(out.Token, "sbm_") {
+	if err := json.Unmarshal(b, &out); err != nil || !ValidMachineToken(out.Token) {
 		return errors.New("the control plane sent no machine token")
 	}
 	if a.TokenFile == "" {
@@ -1053,6 +1121,7 @@ func (a *Agent) rotateToken(ctx context.Context) error {
 	} else if err := a.writeTokenFile(out.Token); err != nil {
 		return err
 	}
+	a.forgetRotationID()
 	a.mu.Lock()
 	a.Token = out.Token
 	a.mu.Unlock()
@@ -1060,19 +1129,93 @@ func (a *Agent) rotateToken(ctx context.Context) error {
 	return nil
 }
 
-// writeTokenFile keeps the new token where the service reads it from (0600, atomically), and
-// the env file beside it in step: a restart — or an older agent's, which reads SB_TOKEN —
-// gets the token that works, not the one it replaced.
+// rotationID is the id this machine's rotation carries (a random string, at most 64 letters,
+// digits, - or _): the server binds the pending token to it, so a retry gets the same token
+// instead of being refused ("a rotation is in flight"). It is kept beside the token file (a
+// restart mid-rotation must retry with the same id) until the rotation succeeds.
+func (a *Agent) rotationID() (string, error) {
+	if a.TokenFile != "" {
+		if b, err := os.ReadFile(a.TokenFile + ".rotating"); err == nil {
+			if rid := strings.TrimSpace(string(b)); validRotationID(rid) {
+				return rid, nil
+			}
+		}
+	}
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	rid := hex.EncodeToString(b) // 48 chars of [0-9a-f]: validRotationID's alphabet
+	if a.TokenFile != "" {
+		if err := writeFile0600(a.TokenFile+".rotating", rid+"\n"); err != nil {
+			return "", err
+		}
+	}
+	return rid, nil
+}
+
+func (a *Agent) forgetRotationID() {
+	if a.TokenFile != "" {
+		os.Remove(a.TokenFile + ".rotating")
+	}
+}
+
+// validRotationID mirrors the control plane's check (internal/core): at most 64 letters,
+// digits, - or _. The agent generates hex; the check keeps a hand-placed file from carrying
+// something else.
+func validRotationID(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, r := range s {
+		if !strings.ContainsAny(string(r), "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") {
+			return false
+		}
+	}
+	return true
+}
+
+// writeFile0600 writes path durably: a fresh owner-only temp file in the same directory, its
+// bytes synced, then renamed over path, then the directory synced (a crash must not leave a
+// half-written token, or lose the rename itself).
+func writeFile0600(path, content string) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // (a no-op once the rename lands)
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	return store.FsyncDir(dir)
+}
+
+// writeTokenFile keeps the new token where the service reads it from (0600, durably), and the
+// env file beside it in step (also durably: a crash mid-write must not leave SB_SERVER gone,
+// or the service can't start). The step holds when the env file sits next to the token file —
+// a new install does; a legacy install's env file elsewhere is picked up at a refused token
+// instead (reloadToken).
 func (a *Agent) writeTokenFile(tok string) error {
 	dir := filepath.Dir(a.TokenFile)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := a.TokenFile + ".new"
-	if err := os.WriteFile(tmp, []byte(tok+"\n"), 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, a.TokenFile); err != nil {
+	if err := writeFile0600(a.TokenFile, tok+"\n"); err != nil {
 		return err
 	}
 	envPath := filepath.Join(dir, "env")
@@ -1091,7 +1234,7 @@ func (a *Agent) writeTokenFile(tok string) error {
 	if !changed {
 		return nil
 	}
-	if err := os.WriteFile(envPath, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+	if err := writeFile0600(envPath, strings.Join(lines, "\n")); err != nil {
 		log.Printf("the token file is updated; the env file beside it isn't (%v)", err)
 	}
 	return nil

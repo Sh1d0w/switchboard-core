@@ -272,7 +272,7 @@ func (a *AuthManager) Mode() string {
 	}
 	m := a.e.st.Setting(store.AuthModeKey)
 	if m == "" {
-		m = AuthModeLocked // a server that never ran InitAuth: nothing is enforced (tests)
+		m = AuthModeLocked // a server that never ran InitAuth: no mode stored, nothing is paired in (fail closed; the engine's own auth checks are what tests run without)
 	}
 	a.mode, a.at = m, time.Now()
 	return m
@@ -332,12 +332,12 @@ func (a *AuthManager) GraceExpired() bool {
 // EnsureBootstrap makes sure the bootstrap secret exists: the first time it mints one, writes
 // it to <data>/bootstrap-secret (0600, atomically) and prints it to stderr — never to the log
 // ring. It returns the secret only when it minted it ("" otherwise). A secret whose file is
-// gone is reported on stderr (recover it with `swbctl auth recover` on the server).
+// gone is reported on stderr (a new one: `swbctl auth bootstrap --rotate` on the server).
 func (a *AuthManager) EnsureBootstrap() (string, error) {
 	st := a.e.st
 	if st.Setting(store.AuthBootstrapHashK) != "" {
 		if _, err := os.Stat(a.secretPath); err != nil {
-			fmt.Fprintf(a.stderr, "switchboard: the bootstrap secret's file (%s) is gone; the secret still works to claim and confirm, but keep it safe — `swbctl auth bootstrap` on the server prints it again, `swbctl auth recover` mints a new one\n", a.secretPath)
+			fmt.Fprintf(a.stderr, "switchboard: the bootstrap secret's file (%s) is gone; the secret still works to claim and confirm, but keep it safe — `swbctl auth bootstrap --rotate` on the server mints a new one\n", a.secretPath)
 		}
 		return "", nil
 	}

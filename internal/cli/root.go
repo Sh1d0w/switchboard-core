@@ -222,9 +222,11 @@ sudo swbctl machine setup --kvm [--user U]          what Docker for agents needs
 
 		{"auth", "The server (on its own computer)", `swbctl auth claim [--secret-file F | --secret-stdin] [--name N]   claim a new server (the bootstrap secret)
 swbctl auth pair --code XXXX-XXXX [--name N]                       pair with a code from the server's screen
-swbctl auth code [--scope device|owner] [--caps approve] [--minutes N]
-                                                                                       a pairing code for a new device (Owner)
-swbctl auth devices | revoke <device-id>                           the server's devices; revoke one
+swbctl auth code [--scope device|owner] [--caps approve] [--minutes N] [--confirm TOKEN]
+                                                                                       a pairing code for a new device (Owner;
+                                                                                                            an Owner-scope code: a confirmation, raised and waited for)
+swbctl auth devices | revoke <device-id> [--confirm TOKEN]           the server's devices; revoke one
+                                                                                       (an Owner device: a confirmation, raised and waited for)
 swbctl auth confirmations | answer <id> --approve|--deny           the confirmations waiting; answer one (another Owner device)
 swbctl auth confirm --purpose P --method M --path /api/v1/… [--body-file F | --body B]
                                                                                        a confirm token for a request (scripts)

@@ -3,10 +3,14 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -173,20 +177,20 @@ func request(ctx context.Context, method, path string, body io.Reader) (*http.Re
 	return req, nil
 }
 
-// The device token: this computer's identity with the server (swbctl auth claim/pair keeps
+// The device token: this computer's identity with a server (swbctl auth claim/pair keeps
 // it). SWB_DEVICE_TOKEN wins over the token file (scripts and tests), which wins over
 // nothing: without one, requests go unpaired (which the server's mode decides for).
+//
+// The token file is keyed by the server: a token is only ever sent to the server it was
+// issued by, so pointing SB_ADDR at a scratch server can't leak the live server's token to
+// it (and claiming against a scratch one can't replace the live server's token).
 func deviceToken() string {
 	if v := strings.TrimSpace(os.Getenv("SWB_DEVICE_TOKEN")); v != "" {
 		return v
 	}
-	path := os.Getenv("SWB_DEVICE_TOKEN_FILE")
+	path := deviceTokenPath()
 	if path == "" {
-		dir, err := os.UserConfigDir()
-		if err != nil {
-			return ""
-		}
-		path = filepath.Join(dir, "switchboard", "device-token")
+		return ""
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -195,24 +199,72 @@ func deviceToken() string {
 	return strings.TrimSpace(string(b))
 }
 
-// saveDeviceToken keeps a token claim or pair gave, owner-only (the file others can't read).
-func saveDeviceToken(tok string) (string, error) {
-	path := os.Getenv("SWB_DEVICE_TOKEN_FILE")
-	if path == "" {
-		dir, err := os.UserConfigDir()
-		if err != nil {
-			return "", err
+// deviceTokenPath is this server's token file: $SWB_DEVICE_TOKEN_FILE when set, else
+// <config>/switchboard/device-tokens/<the server's fingerprint> ("" when there's no config
+// directory).
+func deviceTokenPath() string {
+	if path := os.Getenv("SWB_DEVICE_TOKEN_FILE"); path != "" {
+		return path
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "switchboard", "device-tokens", serverKey())
+}
+
+// serverKey fingerprints the server a device token belongs to: the normalised base URL,
+// hashed (a filename that reveals nothing of the address, stable across runs). The
+// normalisation folds what can't make a different server: scheme and host case, a default
+// port, a trailing slash. A path is kept: two servers can live under one host.
+func serverKey() string {
+	normalized := base
+	if u, err := url.Parse(base); err == nil {
+		u.Scheme = strings.ToLower(u.Scheme)
+		if h, p, ok := strings.Cut(u.Host, ":"); ok &&
+			((u.Scheme == "http" && p == "80") || (u.Scheme == "https" && p == "443")) {
+			u.Host = h
 		}
-		path = filepath.Join(dir, "switchboard", "device-token")
+		u.Host = strings.ToLower(u.Host)
+		u.RawQuery, u.Fragment = "", ""
+		u.Path = strings.TrimSuffix(u.Path, "/")
+		normalized = u.String()
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	sum := sha256.Sum256([]byte(normalized))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// saveDeviceToken keeps a token claim or pair gave, owner-only (the file others can't read),
+// under this server's name: the token is only ever sent to the server that issued it.
+func saveDeviceToken(tok string) (string, error) {
+	path := deviceTokenPath()
+	if path == "" {
+		return "", errors.New("no config directory to keep the token in: set SWB_DEVICE_TOKEN_FILE")
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	tmp := path + ".new"
-	if err := os.WriteFile(tmp, []byte(tok+"\n"), 0o600); err != nil {
+	if err := os.Chmod(dir, 0o700); err != nil { // (MkdirAll leaves an existing directory's mode alone)
 		return "", err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	tmp, err := os.CreateTemp(dir, ".device-token-*") // fresh, owner-only from the first byte
+	if err != nil {
+		return "", err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // (a no-op once the rename lands)
+	if _, err := tmp.WriteString(tok + "\n"); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -284,6 +336,37 @@ func callCtx(ctx context.Context, method, path string, body, out any) error {
 // callRaw is call for an answer that isn't JSON (a skill's file): its bytes.
 func callRaw(method, path string) ([]byte, error) {
 	return callBytes(context.Background(), method, path, nil)
+}
+
+// callHeader is call with extra headers on the request (the confirm dance carries the
+// confirmation's id as X-Switchboard-Confirm).
+func callHeader(method, path string, body, out any, header map[string]string) error {
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	req, err := request(context.Background(), method, path, rd)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+	resp, err := send(httpClient, req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if out != nil && len(b) > 0 {
+		return json.Unmarshal(b, out)
+	}
+	return nil
 }
 
 func callBytes(ctx context.Context, method, path string, body any) ([]byte, error) {

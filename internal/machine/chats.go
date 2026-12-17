@@ -359,7 +359,7 @@ func (a *Agent) serve(s savedChat, starting bool) error {
 			pr.Out.URL.Path = target.Path + pr.In.URL.Path
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = target.Host
-			pr.Out.Header.Set("Authorization", "Bearer "+a.Token)
+			pr.Out.Header.Set("Authorization", "Bearer "+a.token())
 		},
 		Transport:     a.client.Transport,
 		FlushInterval: -1,

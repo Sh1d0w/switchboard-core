@@ -35,10 +35,11 @@ func machineFlags(name string) (*flag.FlagSet, *string, *string) {
 // MachineServe is `swbctl machine serve`: this computer as one of a control plane's machines.
 // SB_SERVER (the control plane's address) and SB_TOKEN (this machine's token) come from the
 // environment, as the installer writes them (SB_PLAIN_OK=1: plain HTTP is fine); SB_TOKEN_FILE
-// (or the data directory's own token file) holds a rotated token and wins over SB_TOKEN. It
-// returns machine.ErrRemoved when the control plane removed this machine (exit 3: the service
-// doesn't restart on it). A self-update re-execs the new binary with os.Args and doesn't
-// return.
+// (or the data directory's own token file) holds a rotated token and wins over SB_TOKEN at
+// start — and when a token is refused, the agent picks up a new one from either file while it
+// runs (an Owner's rotate instructions work without a restart). It returns
+// machine.ErrRemoved when the control plane removed this machine (exit 3: the service doesn't
+// restart on it). A self-update re-execs the new binary with os.Args and doesn't return.
 func MachineServe(args []string) error {
 	fs, data, run := machineFlags("serve")
 	if err := parseFlags(fs, args); err != nil {
@@ -53,14 +54,19 @@ func MachineServe(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// The token: the file the last rotation kept it in (SB_TOKEN_FILE, or this machine's data
-	// directory) when there is one, else the env's (what the installer wrote).
+	// directory) when there is one, else the env's (what the installer wrote). A token is
+	// validated to its shape (sbm_ + 64 hex) wherever it is read: it goes into the env file
+	// the service manager loads verbatim.
 	tokenFile := os.Getenv("SB_TOKEN_FILE")
 	if tokenFile == "" {
 		tokenFile = filepath.Join(*data, "token")
 	}
 	tok := os.Getenv("SB_TOKEN")
+	if !machine.ValidMachineToken(tok) {
+		tok = ""
+	}
 	if b, err := os.ReadFile(tokenFile); err == nil {
-		if t := strings.TrimSpace(string(b)); strings.HasPrefix(t, "sbm_") {
+		if t := strings.TrimSpace(string(b)); machine.ValidMachineToken(t) {
 			tok = t // a rotated token outlives the env file's
 		}
 	}

@@ -5,7 +5,6 @@ package store
 
 import (
 	"cmp"
-	"crypto/cipher"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -287,8 +286,15 @@ ALTER TABLE machines ADD COLUMN token_pending_at INTEGER NOT NULL DEFAULT 0`, ""
 type Store struct {
 	db   *sql.DB
 	path string
-	aead cipher.AEAD // credentials encryption (vault.go); nil in tests
-	mu   sync.Mutex  // serialises writes; SQLite has one writer anyway
+	// credentials encryption (vault.go), published atomically: readers (unseal) don't hold
+	// s.mu, and a rotation swaps the cipher mid-flight. prevAEAD keeps the cipher a rotation
+	// retired, so a read that straddles the re-seal's commit still opens. vaultKey is the
+	// key in use (the export and the rotation work from it, not from the file on disk),
+	// guarded by s.mu.
+	aead     atomic.Pointer[vaultCipher]
+	prevAEAD atomic.Pointer[vaultCipher]
+	vaultKey []byte
+	mu       sync.Mutex // serialises writes; SQLite has one writer anyway
 	// creds: CredentialsVersion (vault.go)
 	creds atomic.Uint64
 }

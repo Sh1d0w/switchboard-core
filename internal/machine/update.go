@@ -116,7 +116,7 @@ func (a *Agent) download(ctx context.Context, path string, required bool) (io.Re
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.Token)
+	req.Header.Set("Authorization", "Bearer "+a.token())
 	resp, err := a.client.Do(req)
 	if err != nil {
 		return nil, err
