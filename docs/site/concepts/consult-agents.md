@@ -58,9 +58,8 @@ The difference from your `@`:
   can run agents, else the project's default agent model, else the asking chat's own model.
 - **Capped:** at most 3 a turn and 2 at a time, per chat (the consults you `@` stay unlimited).
   Past that the call is refused with the cap and what to do instead.
-- **Nothing outside the workspace:** one the agent asked also writes nothing to the git host — no
-  pull-request comments, no review replies, no image uploads. Its report carries the findings;
-  the asking chat decides what to post.
+- **No PR commenting:** one the agent asked for itself also has no `comment_pull_request` — its
+  report carries the findings, and the asking chat decides what to post.
 - **Its report lands before the asker's:** the asking chat's own `report` is refused while one it
   asked works — wait for the report (or end the turn: it wakes the chat), act on it, acknowledge
   it, then report.
@@ -116,8 +115,8 @@ chat: they ran before the chat looked at the change.
 ## What a consult can't do
 
 - Start agents, set timers, open, update or merge pull requests, push, accept or mark anything
-  done, or change automations. One an agent asked for itself also writes nothing to the git host
-  (no pull-request comments, review replies or image uploads: above).
+  done, or change automations. One an agent asked for itself also has no pull-request comments
+  (above).
 - Commit or move the checkout (above).
 - Take messages once it has ended: its chat is read-only, and it can't be unarchived.
 

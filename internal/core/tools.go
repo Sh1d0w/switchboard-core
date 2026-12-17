@@ -287,8 +287,12 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			if e.leanNow(t) {
 				continue
 			}
-		case reviewReplyTool.Name, "comment_pull_request", "upload_image": // its chat has no branch to review (reviewThread); a consult an agent asked for itself writes nothing outside the workspace (consult.go): its report carries the findings, the asker decides what to post
-			if leanChat(t) || agentWrote {
+		case reviewReplyTool.Name: // its chat has no branch to review (reviewThread)
+			if leanChat(t) {
+				continue
+			}
+		case "comment_pull_request": // an agent-asked consult writes nothing outside the workspace (consult.go, decision 5): its report carries the findings, the asker decides what to post
+			if agentWrote {
 				continue
 			}
 		case "artifact_delete": // the user's own chats only, never a helper

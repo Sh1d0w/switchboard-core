@@ -67,9 +67,9 @@ func TestRequestConsult(t *testing.T) {
 		t.Errorf("its task reads as a user's @-mention:\n%s", ms[0].Body)
 	}
 
-	// the guest's tools: nothing outside the workspace, no consults of its own (last level)
+	// the guest's tools: no PR commenting outside the workspace, no consults of its own (last level)
 	gt := consultToolNames(e, c)
-	for _, n := range []string{"request_consult", "hand_over", "comment_pull_request", "review_reply", "upload_image", "spawn_agent", "push_branch", "open_pull_request"} {
+	for _, n := range []string{"request_consult", "hand_over", "comment_pull_request", "spawn_agent", "push_branch", "open_pull_request"} {
 		if gt[n] {
 			t.Errorf("an agent-asked consult has %s", n)
 		}
