@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -251,18 +252,26 @@ func TestRemovedReposCleanedOnSave(t *testing.T) {
 		t.Errorf("the other project's tip was cleaned: %q", s)
 	}
 
-	// A chat started after the save: clean spec, clean mounts, clean /sb/upstream.
+	// A chat started after the save: clean spec, clean mounts — each repository's mirror and
+	// upstream copy mounted on its own, never the directories (a whole upstream mount would
+	// keep showing the removed repositories' copies to a chat started before the deletion).
 	chat2 := f.startChat(t)
 	m2 := f.mountsOf(t, chat2)
 	if _, ok := m2["/sb/repos/alpha.git"]; !ok {
 		t.Errorf("chat2: no mount for the kept repo: %v", m2)
 	}
+	if _, ok := m2["/sb/upstream/alpha.git"]; !ok {
+		t.Errorf("chat2: no upstream mount for the kept repo: %v", m2)
+	}
+	if _, ok := m2["/sb/upstream"]; ok {
+		t.Error("chat2 mounts the upstream directory whole: every project repository's copy would be visible")
+	}
 	for _, n := range []string{"beta", "gamma"} {
 		if _, ok := m2["/sb/repos/"+n+".git"]; ok {
 			t.Errorf("chat2 mounts the removed repo %s", n)
 		}
-		if src, ok := m2["/sb/upstream"]; ok && exists(filepath.Join(src, n+".git")) {
-			t.Errorf("chat2's container sees the removed repo %s's copy at /sb/upstream", n)
+		if _, ok := m2["/sb/upstream/"+n+".git"]; ok {
+			t.Errorf("chat2 mounts the removed repo %s's upstream copy", n)
 		}
 	}
 	t2, err := e.st.Thread(chat2.ID)
@@ -368,13 +377,16 @@ func TestRemovedReposSweepCleansLeftovers(t *testing.T) {
 	}
 }
 
-// TestRemovedReposImplicitRepoKept: a project whose repo list is nil (one made in code, never
-// saved: the store always saves a list) has one implicit repo named after the project; its
-// mirror is not "removed" data and must survive a sweep.
+// TestRemovedReposImplicitRepoKept: a project with an empty repository list (the store always
+// saves one) has one implicit repo named after the project; its mirror is not "removed" data
+// and must survive a sweep.
 func TestRemovedReposImplicitRepoKept(t *testing.T) {
 	f := newRemovalFixture(t)
 	e := f.e
-	implicit := &store.Project{Name: "solo", Repos: nil}
+	implicit := &store.Project{Name: "solo"}
+	if err := e.st.CreateProject(implicit); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.ensureMirrors(implicit); err != nil {
 		t.Fatal(err)
 	}
@@ -388,8 +400,10 @@ func TestRemovedReposImplicitRepoKept(t *testing.T) {
 	}
 }
 
-// removalWarnings counts the coordinator's "a repository left the project" warnings.
-func (f *removalFixture) removalWarnings(t *testing.T, threadID string) int {
+// removalNotices counts the coordinator's notices about removed repositories whose message
+// contains one of the phrases: the head ("… left the project") and the move notice
+// ("… removed folder").
+func (f *removalFixture) removalNotices(t *testing.T, threadID string, phrases ...string) int {
 	t.Helper()
 	evs, err := f.e.st.RecentEvents(threadID, []string{"warning"}, 100)
 	if err != nil {
@@ -397,8 +411,12 @@ func (f *removalFixture) removalWarnings(t *testing.T, threadID string) int {
 	}
 	n := 0
 	for _, ev := range evs {
-		if strings.Contains(string(ev.Payload), "left the project") {
-			n++
+		s := string(ev.Payload)
+		for _, ph := range phrases {
+			if strings.Contains(s, ph) {
+				n++
+				break
+			}
 		}
 	}
 	return n
@@ -406,7 +424,8 @@ func (f *removalFixture) removalWarnings(t *testing.T, threadID string) int {
 
 // TestRemovedReposWarningSaidOnce: the coordinator is told a repository left the project once,
 // at the removal — not again on the sweeps that follow while a running chat holds its mirror —
-// and told again when the chat stops and the mirror can finally move. (Without this, the
+// and told again when the chat stops and the mirror can finally move (then as a move notice,
+// without the "left the project" head: the removal was told already). (Without this, the
 // ten-minute Reconcile sweep would repeat the notice for as long as the chat runs.)
 func TestRemovedReposWarningSaidOnce(t *testing.T) {
 	f := newRemovalFixture(t)
@@ -425,21 +444,291 @@ func TestRemovedReposWarningSaidOnce(t *testing.T) {
 	if _, err := e.PatchProject(f.ctx, p.ID, ProjectPatch{Repos: &reduced}); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.removalWarnings(t, coord.ID); n != 1 {
-		t.Fatalf("after the removal: %d warnings, want 1", n)
+	if n := f.removalNotices(t, coord.ID, "left the project", "removed folder"); n != 1 {
+		t.Fatalf("after the removal: %d notices, want 1", n)
+	}
+	if n := f.removalNotices(t, coord.ID, "left the project"); n != 1 {
+		t.Fatalf("after the removal: %d heads, want 1", n)
 	}
 
 	// The sweeps that follow while chat1 still holds the mirror have nothing new to say.
 	e.SweepRemovedRepos(f.ctx)
 	e.SweepRemovedRepos(f.ctx)
-	if n := f.removalWarnings(t, coord.ID); n != 1 {
-		t.Fatalf("repeated sweeps while the mirror is held: %d warnings, want 1 (no repeat)", n)
+	if n := f.removalNotices(t, coord.ID, "left the project", "removed folder"); n != 1 {
+		t.Fatalf("repeated sweeps while the mirror is held: %d notices, want 1 (no repeat)", n)
 	}
 
-	// chat1 stops: the mirror can move now, and the coordinator is told.
+	// chat1 stops: the mirror can move now, and the coordinator is told — the move, not the
+	// removal again.
 	e.StopContainer(chat1.ID)
 	e.SweepRemovedRepos(f.ctx)
-	if n := f.removalWarnings(t, coord.ID); n != 2 {
-		t.Fatalf("after the mirror moved: %d warnings, want 2", n)
+	if n := f.removalNotices(t, coord.ID, "left the project", "removed folder"); n != 2 {
+		t.Fatalf("after the mirror moved: %d notices, want 2", n)
+	}
+	if n := f.removalNotices(t, coord.ID, "left the project"); n != 1 {
+		t.Fatalf("after the mirror moved: %d heads, want 1 (the move notice carries no head)", n)
+	}
+}
+
+// dropRepo saves the project without the named repository (the save itself is not what these
+// tests drive: the sweep is, from a snapshot taken before the removal).
+func (f *removalFixture) dropRepo(t *testing.T, name string) *store.Project {
+	t.Helper()
+	cur, err := f.e.st.Project(f.p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reduced []store.Repo
+	for _, r := range cur.Repos {
+		if r.Name != name {
+			reduced = append(reduced, r)
+		}
+	}
+	cur.Repos = reduced
+	if err := f.e.st.UpdateProject(cur); err != nil {
+		t.Fatal(err)
+	}
+	return cur
+}
+
+// TestRemovedReposDockerUnlistedWaits: when Docker couldn't be asked, no mirror is moved —
+// but the unguarded cleanups (the upstream copy, staging, the settings) still go, and the
+// notice says the shared copy is kept. Once Docker answers again, the sweep moves it.
+func TestRemovedReposDockerUnlistedWaits(t *testing.T) {
+	f := newRemovalFixture(t)
+	e, p := f.e, f.p
+	f.setRepoData(t, "beta")
+	f.dropRepo(t, "beta")
+	coord := &store.Thread{ProjectID: p.ID, Kind: "orchestrator", ModelID: f.model}
+	if err := e.st.CreateThread(coord); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("FAKE_DOCKER_PS_FAIL", "Cannot connect to the Docker daemon")
+	e.SweepRemovedRepos(f.ctx)
+	if exists(e.upstreamPath(p.ID, "beta")) || exists(e.stagePath(p.ID, "beta")) {
+		t.Error("beta's upstream copy or staging survived a sweep that couldn't ask Docker (they are not guarded)")
+	}
+	if s := e.st.Setting("base:" + p.ID + "/beta"); s != "" {
+		t.Errorf("beta's base setting survived: %q", s)
+	}
+	if !exists(e.mirrorPath(p.ID, "beta")) {
+		t.Error("beta's mirror was moved while Docker couldn't say whether a container holds it")
+	}
+	if n := f.removalNotices(t, coord.ID, "kept until those chats stop"); n != 1 {
+		t.Errorf("the kept notice was not said: %d", n)
+	}
+
+	// Docker answers again: the sweep moves what it held, and says so.
+	os.Unsetenv("FAKE_DOCKER_PS_FAIL")
+	e.SweepRemovedRepos(f.ctx)
+	if exists(e.mirrorPath(p.ID, "beta")) {
+		t.Error("beta's mirror survived the sweep once Docker answered")
+	}
+	if !exists(filepath.Join(e.removedDir(p.ID), "beta.git")) {
+		t.Error("beta's mirror was not moved to the removed folder")
+	}
+	if n := f.removalNotices(t, coord.ID, "removed folder"); n != 1 {
+		t.Errorf("the move notice was not said: %d", n)
+	}
+	if n := f.removalNotices(t, coord.ID, "left the project"); n != 1 {
+		t.Errorf("the removal head was said %d times, want 1", n)
+	}
+}
+
+// TestRemovedReposMirrorHeldByParentMount: a container that mounted the repositories
+// directory itself (the host's git helpers do: machinesync.go) sees every mirror under it:
+// the sweep waits for it although the mirror's own path is not among its mounts. The
+// unguarded deletes still go — only the mirror waits.
+func TestRemovedReposMirrorHeldByParentMount(t *testing.T) {
+	f := newRemovalFixture(t)
+	e, p := f.e, f.p
+	f.setRepoData(t, "beta")
+	f.dropRepo(t, "beta")
+	f.fake.update(func(s *fakeState) {
+		s.Boxes = append(s.Boxes, fakeBox{ID: "holder0000000", Name: "sb-helper", State: "running",
+			Labels: map[string]string{"switchboard": "1"},
+			Mounts: []fakeMount{{Source: e.reposDir(p.ID), Destination: "/sb/repos"}}})
+	})
+
+	e.SweepRemovedRepos(f.ctx)
+	if !exists(e.mirrorPath(p.ID, "beta")) {
+		t.Error("beta's mirror was moved while a container mounted the repositories directory itself")
+	}
+	if exists(e.upstreamPath(p.ID, "beta")) {
+		t.Error("beta's upstream copy survived: only the mirror waits for a container")
+	}
+
+	f.fake.update(func(s *fakeState) { s.Boxes = nil })
+	e.SweepRemovedRepos(f.ctx)
+	if exists(e.mirrorPath(p.ID, "beta")) {
+		t.Error("beta's mirror survived the sweep once the holder went")
+	}
+}
+
+// TestRemovedReposStaleSnapshotDoesNotRecreate: a caller holding the project as it was
+// before the removal — a turn's refresh, a start's mirror check — does not make the removed
+// repository's data again: each of them re-reads what is saved (repocleanup.go's
+// repoSavedNow).
+func TestRemovedReposStaleSnapshotDoesNotRecreate(t *testing.T) {
+	f := newRemovalFixture(t)
+	e, p := f.e, f.p
+	f.setRepoData(t, "beta")
+	stale := p // the snapshot a turn took before the removal: it still has beta
+	f.dropRepo(t, "beta")
+	e.SweepRemovedRepos(f.ctx) // the mirror and the copy are gone
+
+	if err := e.ensureMirrors(stale); err != nil {
+		t.Fatal(err)
+	}
+	if exists(e.mirrorPath(p.ID, "beta")) {
+		t.Error("ensureMirrors made the removed repository's mirror again")
+	}
+	beta := store.Repo{Name: "beta", URL: f.urls["beta"]}
+	if err := e.ensureUpstream(f.ctx, stale, beta); err != nil {
+		t.Fatal(err)
+	}
+	if exists(e.upstreamPath(p.ID, "beta")) {
+		t.Error("ensureUpstream cloned the removed repository's copy again")
+	}
+	if e.refreshOneUpstream(f.ctx, stale, beta, "t") {
+		t.Error("refreshOneUpstream called the removed repository's copy fresh")
+	}
+	if exists(e.upstreamPath(p.ID, "beta")) {
+		t.Error("the refresh made the removed repository's copy again")
+	}
+	if _, err := e.ensureStage(stale, beta); err == nil {
+		t.Error("ensureStage staged for the removed repository")
+	}
+}
+
+// TestRemovedReposReAddedMidSweep: the sweep re-reads what is saved before it deletes, moves
+// or tells: a repository added back while the sweep was reading the disk keeps its data, and
+// the coordinator is not told it left (the startup and Reconcile sweeps don't hold the
+// project's lock a save does).
+func TestRemovedReposReAddedMidSweep(t *testing.T) {
+	f := newRemovalFixture(t)
+	e, p := f.e, f.p
+	f.setRepoData(t, "beta")
+	coord := &store.Thread{ProjectID: p.ID, Kind: "orchestrator", ModelID: f.model}
+	if err := e.st.CreateThread(coord); err != nil {
+		t.Fatal(err)
+	}
+
+	// The store loses beta and gets it back; the sweep's snapshot is the one from the moment
+	// beta was still gone.
+	with := append([]store.Repo(nil), p.Repos...)
+	cur := f.dropRepo(t, "beta")
+	stale := &store.Project{}
+	*stale = *cur // the snapshot: beta gone
+	cur.Repos = with
+	if err := e.st.UpdateProject(cur); err != nil {
+		t.Fatal(err)
+	}
+
+	e.sweepRemovedRepos(f.ctx, stale)
+	for _, what := range []string{e.mirrorPath(p.ID, "beta"), e.upstreamPath(p.ID, "beta"), e.stagePath(p.ID, "beta")} {
+		if !exists(what) {
+			t.Errorf("the re-added repository's data was cleaned: %s is gone", what)
+		}
+	}
+	if n := f.removalNotices(t, coord.ID, "beta"); n != 0 {
+		t.Errorf("the coordinator was told about the re-added repository: %d notices", n)
+	}
+}
+
+// TestRemovedReposNoURLHeldAndMoved: a repository without a URL has no upstream copy to
+// delete: the removal notice carries no "deleted" sentence, says the shared copy is kept
+// while the chat runs, and the move notice follows when the chat stops.
+func TestRemovedReposNoURLHeldAndMoved(t *testing.T) {
+	f := newRemovalFixture(t)
+	e, p := f.e, f.p
+	cur, err := e.st.Project(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur.Repos = append(append([]store.Repo(nil), cur.Repos...), store.Repo{Name: "local"})
+	if err := e.st.UpdateProject(cur); err != nil {
+		t.Fatal(err)
+	}
+	f.p = cur
+	if err := e.ensureMirrors(cur); err != nil { // seeds local's mirror; there is no upstream copy
+		t.Fatal(err)
+	}
+	if exists(e.upstreamPath(p.ID, "local")) {
+		t.Fatal("a repository without a URL got an upstream copy")
+	}
+	coord := &store.Thread{ProjectID: p.ID, Kind: "orchestrator", ModelID: f.model}
+	if err := e.st.CreateThread(coord); err != nil {
+		t.Fatal(err)
+	}
+	chat1 := f.startChat(t) // holds local's mirror
+
+	reduced := []store.Repo{{Name: "alpha", URL: f.urls["alpha"]}, {Name: "beta", URL: f.urls["beta"]}, {Name: "gamma", URL: f.urls["gamma"]}}
+	if _, err := e.PatchProject(f.ctx, p.ID, ProjectPatch{Repos: &reduced}); err != nil {
+		t.Fatal(err)
+	}
+	evs, err := e.st.RecentEvents(coord.ID, []string{"warning"}, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notice string
+	for _, ev := range evs {
+		if s := string(ev.Payload); strings.Contains(s, "local") {
+			notice = s
+		}
+	}
+	if !strings.Contains(notice, "left the project") || !strings.Contains(notice, "kept until those chats stop") {
+		t.Fatalf("the removal notice is not the expected one: %q", notice)
+	}
+	if strings.Contains(notice, "upstream copies") {
+		t.Errorf("the notice claims copies were deleted, but there were none: %q", notice)
+	}
+
+	e.StopContainer(chat1.ID)
+	e.SweepRemovedRepos(f.ctx)
+	if !exists(filepath.Join(e.removedDir(p.ID), "local.git")) {
+		t.Error("local's mirror was not moved after the chat stopped")
+	}
+	if n := f.removalNotices(t, coord.ID, "removed folder"); n != 1 {
+		t.Errorf("the move notice was not said: %d", n)
+	}
+}
+
+// TestPatchProjectWaitsForTheProjectLock: two patches to one project run one at a time
+// through the save and the sweep: a patch checking against a half-saved project, or a sweep
+// cleaning by the other patch's list, would accept or remove the wrong thing.
+func TestPatchProjectWaitsForTheProjectLock(t *testing.T) {
+	f := newRemovalFixture(t)
+	e, p := f.e, f.p
+	l := e.lock("project:" + p.ID)
+	l.Lock()
+	done := make(chan error, 1)
+	reduced := []store.Repo{{Name: "alpha", URL: f.urls["alpha"]}}
+	go func() {
+		_, err := e.PatchProject(f.ctx, p.ID, ProjectPatch{Repos: &reduced})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		l.Unlock()
+		t.Fatalf("PatchProject ran while the project's lock was held: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	l.Unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("PatchProject did not finish after the lock was released")
+	}
+	saved, err := e.st.Project(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Repos) != 1 || saved.Repos[0].Name != "alpha" {
+		t.Fatalf("the patch did not save: %v", saved.Repos)
 	}
 }

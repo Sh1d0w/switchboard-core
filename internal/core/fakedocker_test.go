@@ -152,6 +152,12 @@ func fakeDocker(args []string) int {
 		fmt.Fprintln(os.Stderr, out)
 		return 1
 	}
+	// FAKE_DOCKER_PS_FAIL: `ps` prints it and fails (the removed-repos sweep's "Docker
+	// couldn't be asked" path: no mirror is moved while it's set)
+	if out := os.Getenv("FAKE_DOCKER_PS_FAIL"); out != "" && args[0] == "ps" {
+		fmt.Fprintln(os.Stderr, out)
+		return 1
+	}
 	if args[0] == "container" && len(args) > 1 { // docker container inspect …
 		args = args[1:]
 	}

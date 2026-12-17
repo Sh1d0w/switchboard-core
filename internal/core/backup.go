@@ -39,8 +39,10 @@ import (
 //
 // Left out: threads/ (chat workspaces and homes: scratch; committed work is in repos/),
 // projects/<id>/upstream (re-cloned from the Git host), projects/<id>/stage (push staging),
-// build/, registry/ and images (rebuilt from each project's bootstrap), assets/ (written at start),
-// tmp/, update/, and damaged repository copies set aside.
+// projects/<id>/removed (mirrors of repositories that left the project: kept out like the
+// copies they came from), build/, registry/ and images (rebuilt from each project's
+// bootstrap), assets/ (written at start), tmp/, update/, and damaged repository copies set
+// aside.
 
 // BackupRun is one backup's outcome.
 type BackupRun struct {
@@ -667,6 +669,9 @@ func (e *Engine) snapshotProject(id, dst string) (skipped []string, err error) {
 		err := backup.SnapshotRepoIn(repos, name+".git", filepath.Join(dst, "repos", name+".git"))
 		l.Unlock()
 		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // (the repository left the project between the listing and the lock: its mirror was moved aside, repocleanup.go)
+			}
 			skipped = append(skipped, fmt.Sprintf("project %s, %s: %v", id, name, err))
 		}
 	}

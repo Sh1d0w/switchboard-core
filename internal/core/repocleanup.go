@@ -14,7 +14,9 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -26,10 +28,27 @@ import (
 )
 
 // removedDir is where a removed repository's mirror is moved to. Nothing mounts it: containers
-// see their repositories' mirrors (repos/) and the upstream directory (upstream/) and nothing
-// else of the project's.
+// see their repositories' mirrors (repos/) and, one per repository, the upstream copies
+// (upstream/), and nothing else of the project's.
 func (e *Engine) removedDir(projectID string) string {
 	return filepath.Join(e.projectDir(projectID), "removed")
+}
+
+// repoSavedNow reports whether the repository is one of the project's repositories as it is
+// saved now. Callers that hold a project snapshot from before a removal — a turn's refresh, a
+// sweep that read the disk a moment ago — would otherwise keep, or make again, the removed
+// repository's data.
+func (e *Engine) repoSavedNow(projectID, name string) bool {
+	p, err := e.st.Project(projectID)
+	if err != nil {
+		return false
+	}
+	for _, r := range ProjectRepos(p) {
+		if r.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // SweepRemovedRepos sweeps every project (the server does it once at start — leftovers of
@@ -38,6 +57,7 @@ func (e *Engine) removedDir(projectID string) string {
 func (e *Engine) SweepRemovedRepos(ctx context.Context) {
 	ps, err := e.st.Projects()
 	if err != nil {
+		log.Printf("the removed repositories' sweep couldn't read the projects: %v", err)
 		return
 	}
 	for i := range ps {
@@ -52,6 +72,7 @@ func (e *Engine) sweepRemovedRepos(ctx context.Context, p *store.Project) {
 	have := map[string]bool{}
 	for _, r := range ProjectRepos(p) {
 		have[r.Name] = true
+		e.removalTold.Delete(p.ID + "\x00" + r.Name) // (back in the project: a later removal is told again)
 	}
 	gone := map[string]bool{} // repository names on disk the project no longer has
 	for _, dir := range []string{e.reposDir(p.ID), e.upstreamDir(p.ID), filepath.Join(e.projectDir(p.ID), "stage")} {
@@ -68,85 +89,143 @@ func (e *Engine) sweepRemovedRepos(ctx context.Context, p *store.Project) {
 	if len(gone) == 0 {
 		return
 	}
-	// A mirror a live container mounts is left where it is: removing it from under a running
-	// chat would break that chat's git. (Upstream copies and staging are not mounted whole
-	// per repository — the upstream directory is, read-only, and a repository leaving it is
-	// the point — so those go at once.)
-	mounted, listed := mountedMirrorSources(ctx)
+	names := make([]string, 0, len(gone))
+	for name := range gone {
+		names = append(names, name)
+	}
+	slices.Sort(names)
 
-	var moved []string
-	if listed {
-		ents, err := os.ReadDir(e.reposDir(p.ID))
-		if err == nil {
-			for _, en := range ents {
-				name, ok := entryRepoName(en.Name())
-				if !ok || have[name] || mounted[e.mirrorPath(p.ID, name)] {
-					continue
-				}
-				// A machine's branch being taken in (or a chat's own mirror work) runs under
-				// this lock: wait for it rather than move the mirror from under it.
-				l := e.lock("mirror:" + p.ID + "/" + name)
-				l.Lock()
-				dest, err := e.setAside(p.ID, en.Name())
+	// The upstream copies and staging go first: reproducible clones of the Git host (made
+	// again when the repository comes back), and nothing guards them — chats mount each
+	// repository's copy on its own, never the directories (runtime.go).
+	deleted := []string{}
+	for _, name := range names {
+		if e.deleteRepoData(p, name) {
+			deleted = append(deleted, name)
+		}
+	}
+
+	// The mirrors are the guarded part: one a live container mounts is left where it is, until
+	// the container stops (removing it from under a running chat would break that chat's git).
+	mounted, listed := mountedMirrorSources(ctx)
+	moved, held := []string{}, []string{}
+	if ents, err := os.ReadDir(e.reposDir(p.ID)); err == nil {
+		for _, en := range ents {
+			name, ok := entryRepoName(en.Name())
+			if !ok || have[name] {
+				continue
+			}
+			if !listed || mirrorMounted(mounted, e.mirrorPath(p.ID, name)) {
+				held = append(held, name) // (Docker couldn't be asked: no mirror is moved)
+				continue
+			}
+			// A machine's branch being taken in (or a chat's own mirror work) runs under
+			// this lock: wait for it rather than move the mirror from under it.
+			l := e.lock("mirror:" + p.ID + "/" + name)
+			l.Lock()
+			if e.repoSavedNow(p.ID, name) { // (added back while this sweep read the disk: its data is the project's again)
 				l.Unlock()
-				if err != nil {
+				continue
+			}
+			dest, err := e.setAside(p.ID, en.Name())
+			l.Unlock()
+			if err != nil {
+				if !errors.Is(err, fs.ErrNotExist) { // (gone meanwhile: another sweep or ensureMirrors took it)
 					log.Printf("project %s: moving the shared copy of %s aside: %v", p.ID, name, err)
-					continue
 				}
-				moved = append(moved, name)
-				log.Printf("project %s: the removed repository %s's shared copy was moved to %s", p.ID, name, dest)
+				continue
+			}
+			moved = append(moved, name)
+			log.Printf("project %s: the removed repository %s's shared copy was moved to %s", p.ID, name, dest)
+		}
+	}
+
+	// The notice: said once per removal (the head), with what this sweep did — copies deleted,
+	// mirrors moved — and said again when a mirror a running chat held can finally move (then
+	// without the head: the removal was told already). A sweep with nothing new stays quiet.
+	heads, dels, moves, holds := []string{}, []string{}, []string{}, []string{}
+	for _, name := range names {
+		if e.repoSavedNow(p.ID, name) { // (added back while this sweep worked — PatchProject saves under its own project lock, but the startup and Reconcile sweeps don't hold it: nothing was touched, nothing to tell)
+			continue
+		}
+		_, told := e.removalTold.Load(p.ID + "\x00" + name)
+		isMoved, isHeld, isDel := slices.Contains(moved, name), slices.Contains(held, name), slices.Contains(deleted, name)
+		switch {
+		case !told:
+			heads = append(heads, name)
+			if isDel {
+				dels = append(dels, name)
+			}
+			if isHeld {
+				holds = append(holds, name)
+			}
+		case isMoved || isDel: // (told already; this sweep moved its mirror or finished a deletion)
+			if isMoved {
+				moves = append(moves, name)
+			}
+			if isDel {
+				dels = append(dels, name)
 			}
 		}
 	}
-	names := make([]string, 0, len(gone))
-	deleted := false
-	for name := range gone {
-		names = append(names, name)
-		if e.deleteRepoData(p, name) {
-			deleted = true
-		}
-	}
-	slices.Sort(names)
-	// Warn only when this sweep did new work: moved a mirror, or deleted an upstream/staging
-	// copy that was still there. A mirror a running chat still holds is reported once, at the
-	// removal (PatchProject sweeps right after it saves); the sweeps that follow while it is
-	// held have nothing new to say and stay quiet, and the move is reported when the chat
-	// stops and the mirror can finally go.
-	if len(moved) == 0 && !deleted {
+	if len(heads) == 0 && len(dels) == 0 && len(moves) == 0 && len(holds) == 0 {
 		return
 	}
-	msg := fmt.Sprintf("Repositories %s left the project: their upstream copies and push staging are deleted.", strings.Join(names, ", "))
-	switch {
-	case len(moved) == len(gone):
-		msg += " Their shared copies were moved to the project's removed folder. A copy there may hold branches agents published but never pushed; no chat can see it there. Delete the project's data to reclaim the space."
-	case len(moved) > 0:
-		msg += " Shared copies running chats still hold are kept until those chats stop; the rest were moved to the project's removed folder, where a copy may hold branches agents published but never pushed (no chat can see it there). Delete the project's data to reclaim the space."
-	default:
-		msg += " Shared copies running chats still hold are kept until those chats stop."
+	var b strings.Builder
+	if len(heads) > 0 {
+		b.WriteString("Repositories " + strings.Join(heads, ", ") + " left the project.")
 	}
-	e.warnLead(p, msg)
+	if len(dels) > 0 {
+		if len(heads) > 0 {
+			b.WriteString(" Their upstream copies and push staging are deleted.")
+		} else {
+			b.WriteString(" Upstream copies and push staging of removed repositories were deleted.")
+		}
+	}
+	if len(holds) > 0 {
+		b.WriteString(" Shared copies of " + strings.Join(holds, ", ") + " that running chats still hold are kept until those chats stop.")
+	}
+	if len(moves) > 0 {
+		b.WriteString(" Shared copies of " + strings.Join(moves, ", ") + " were moved to the project's removed folder. A copy there may hold branches agents published but never pushed; no chat can see it there. Delete the project to reclaim the space.")
+	}
+	e.warnLead(p, b.String())
+	for _, name := range names {
+		if slices.Contains(heads, name) || slices.Contains(moves, name) || slices.Contains(dels, name) {
+			e.removalTold.Store(p.ID+"\x00"+name, true)
+		}
+	}
 }
 
 // deleteRepoData deletes one removed repository's upstream copy and staging repository (both
 // rebuilt from the Git host when the repository comes back) and forgets what was recorded for
 // it. The mirror is not touched here: it is moved aside by the sweep, guarded. It reports
-// whether an upstream or staging copy was actually there to delete (a sweep that finds only a
-// mirror a running chat holds has nothing new to report).
+// whether an upstream or staging copy was actually deleted (a sweep that finds only a mirror a
+// running chat holds has nothing new to report).
 func (e *Engine) deleteRepoData(p *store.Project, name string) (deleted bool) {
+	if e.repoSavedNow(p.ID, name) {
+		return false // (added back while the sweep read the disk: its data is the project's again)
+	}
 	up := e.upstreamPath(p.ID, name)
 	l := e.lock("upstream:" + up) // (as ensureUpstream and stageBranch: one git at a time here)
 	l.Lock()
+	if e.repoSavedNow(p.ID, name) { // (re-checked under the lock: the clone or fetch waiting here would make the copy again)
+		l.Unlock()
+		return false
+	}
 	if exists(up) {
-		deleted = true
+		if err := os.RemoveAll(up); err != nil {
+			log.Printf("project %s: deleting the removed repository %s's upstream copy: %v", p.ID, name, err)
+		} else {
+			deleted = true
+		}
 	}
-	if err := os.RemoveAll(up); err != nil {
-		log.Printf("project %s: deleting the removed repository %s's upstream copy: %v", p.ID, name, err)
-	}
-	if exists(e.stagePath(p.ID, name)) {
-		deleted = true
-	}
-	if err := os.RemoveAll(e.stagePath(p.ID, name)); err != nil {
-		log.Printf("project %s: deleting the removed repository %s's staging: %v", p.ID, name, err)
+	st := e.stagePath(p.ID, name)
+	if exists(st) {
+		if err := os.RemoveAll(st); err != nil {
+			log.Printf("project %s: deleting the removed repository %s's staging: %v", p.ID, name, err)
+		} else {
+			deleted = true
+		}
 	}
 	l.Unlock()
 	upstreamFetched.Delete(up)
@@ -160,12 +239,22 @@ func (e *Engine) deleteRepoData(p *store.Project, name string) (deleted bool) {
 	baseAhead.Delete(p.ID + "/" + name)
 	// The recorded tips and the base tip: dead once the repository is gone, and stale ones
 	// would cry "tampered" at a fresh copy if the repository comes back. Scoped to this
-	// project's chats: another project can have the same repository name.
-	_ = e.st.DeleteSettings("base:" + p.ID + "/" + name)
+	// project's chats: another project can have the same repository name. The settings go by
+	// GLOB pattern, so only a plain repository name (ValidateRepos' rule — a leftover on disk
+	// is never a saved repository's) may drive the pattern.
+	if !repoNameRe.MatchString(name) {
+		return deleted
+	}
+	forget := func(glob string) {
+		if err := e.st.DeleteSettings(glob); err != nil {
+			log.Printf("project %s: forgetting the removed repository %s's settings: %v", p.ID, name, err)
+		}
+	}
+	forget("base:" + p.ID + "/" + name)
 	if threads, err := e.st.Threads(p.ID); err == nil {
 		for _, t := range threads {
-			_ = e.st.DeleteSettings("tip:" + t.ID + "/" + name)
-			_ = e.st.DeleteSettings("pin:" + t.ID + "/" + name)
+			forget("tip:" + t.ID + "/" + name)
+			forget("pin:" + t.ID + "/" + name)
 		}
 	}
 	return deleted
@@ -196,6 +285,8 @@ func (e *Engine) setAside(projectID, entry string) (string, error) {
 // start, not corrupt it; only exited and dead containers are passed over. The second answer
 // says whether Docker could be asked at all: when it couldn't, no mirror is moved.
 func mountedMirrorSources(ctx context.Context) (map[string]bool, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second) // (a hung Docker must not hold the sweep — and the save it runs under — indefinitely)
+	defer cancel()
 	mounted := map[string]bool{}
 	out, err := docker(ctx, "ps", "-a", "--filter", "label=switchboard=1", "--format", "{{.ID}}|{{.State}}")
 	if err != nil {
@@ -222,6 +313,35 @@ func mountedMirrorSources(ctx context.Context) (map[string]bool, bool) {
 		}
 	}
 	return mounted, true
+}
+
+// mirrorMounted reports whether any live container's mount covers the mirror: a container
+// that mounted the repositories directory itself (the host's git helpers do: machinesync.go)
+// sees every mirror under it, so its exact path is not in the list.
+func mirrorMounted(mounted map[string]bool, mirror string) bool {
+	for src := range mounted {
+		if mountCovers(src, mirror) {
+			return true
+		}
+	}
+	return false
+}
+
+// mountCovers reports whether src covers dst: dst is src, or inside it. Both are made absolute
+// and cleaned first, so a recorded source with a trailing slash or a "." still matches, and a
+// relative data directory matches what Docker recorded (it resolves sources against the same
+// working directory).
+func mountCovers(src, dst string) bool {
+	a, err1 := filepath.Abs(src)
+	b, err2 := filepath.Abs(dst)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(a, b)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 // entryRepoName is a repository's name from an entry of a project's repositories, upstream or
