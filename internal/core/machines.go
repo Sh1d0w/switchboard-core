@@ -622,8 +622,9 @@ func (e *Engine) Machines() ([]MachineView, error) {
 }
 
 // MachineTokenLife is how long a machine token lasts before it must rotate, and the
-// rotate-only grace after that: expired tokens keep working for rotation alone (the machine
-// rotates at its next hello), and after the grace only the Owner's rotate or re-enrol works.
+// rotate-only grace after that: an expired token serves hello, the rotation and the binary
+// download alone (the machine rotates at its next hello; an outdated one updates first), and
+// after the grace only the Owner's rotate or re-enrol works.
 const (
 	MachineTokenLife  = 90 * 24 * time.Hour
 	MachineTokenGrace = 30 * 24 * time.Hour

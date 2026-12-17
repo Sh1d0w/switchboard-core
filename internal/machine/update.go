@@ -2,6 +2,7 @@ package machine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -43,6 +44,8 @@ func (a *Agent) update(ctx context.Context) error {
 		if err != nil || len(sig) > release.MaxUpdateSig {
 			sig = nil
 		}
+	} else if errors.Is(err, errTokenRotate) {
+		return err // (the token must rotate first: Run does, then updates)
 	}
 	if sig == nil && !release.IsDevBuild(core.Build) {
 		_, err := release.CheckFollow(core.Build, "", 0, runtime.GOARCH, nil)
@@ -110,7 +113,9 @@ var (
 )
 
 // download GETs a machine route of the control plane with this machine's token. A 404 is an
-// error too (required or not: optional only changes the message).
+// error too (required or not: optional only changes the message). A 403 with the rotate header
+// is errTokenRotate: a control plane that serves the binary only on a token in date (this one
+// serves it in the rotate-only grace too) has the machine rotate first.
 func (a *Agent) download(ctx context.Context, path string, required bool) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", a.Server+path, nil)
 	if err != nil {
@@ -123,6 +128,9 @@ func (a *Agent) download(ctx context.Context, path string, required bool) (io.Re
 	}
 	if resp.StatusCode != 200 {
 		resp.Body.Close()
+		if resp.StatusCode == http.StatusForbidden && resp.Header.Get(core.MachineRotateHeader) == "1" {
+			return nil, errTokenRotate
+		}
 		if !required && resp.StatusCode == http.StatusNotFound {
 			return nil, fmt.Errorf("%s: none", path)
 		}

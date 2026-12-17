@@ -28,6 +28,7 @@ const (
 // picks up a new token the moment one is put on the machine; the removed header is still the
 // only thing that means gone.
 func TestAgentUnknownTokenKeepsWork(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // (no env file of this computer's user is read)
 	dir := t.TempDir()
 	tokenFile := filepath.Join(dir, "token")
 	if err := os.WriteFile(tokenFile, []byte(testTokOld+"\n"), 0o600); err != nil {
@@ -78,6 +79,7 @@ func TestAgentUnknownTokenKeepsWork(t *testing.T) {
 // call to rotate, the rotation keeps the new token where the service reads it from, and the
 // env file beside it keeps its SB_TOKEN in step (so a restart reads the token that works).
 func TestAgentRotatesToken(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dir := t.TempDir()
 	tokenFile := filepath.Join(dir, "token")
 	envPath := filepath.Join(dir, "env")

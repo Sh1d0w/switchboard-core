@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/machine"
 	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 )
@@ -62,11 +63,11 @@ func MachineServe(args []string) error {
 		tokenFile = filepath.Join(*data, "token")
 	}
 	tok := os.Getenv("SB_TOKEN")
-	if !machine.ValidMachineToken(tok) {
+	if !core.ValidMachineToken(tok) {
 		tok = ""
 	}
 	if b, err := os.ReadFile(tokenFile); err == nil {
-		if t := strings.TrimSpace(string(b)); machine.ValidMachineToken(t) {
+		if t := strings.TrimSpace(string(b)); core.ValidMachineToken(t) {
 			tok = t // a rotated token outlives the env file's
 		}
 	}

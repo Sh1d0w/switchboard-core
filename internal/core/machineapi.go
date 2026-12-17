@@ -28,8 +28,10 @@ import (
 // stops): a wrong or restored server mustn't wipe a machine.
 const MachineRemovedHeader = "X-Switchboard-Machine-Removed"
 
-// MachineRotateHeader is set on the 403 an expired machine's token gets on a route but the
-// rotation itself: its agent then rotates the token and carries on.
+// MachineRotateHeader says a machine's token must rotate: on the 403 an expired or replaced
+// token gets on a route that doesn't serve it (all but hello, the rotation and the binary
+// download), and on an outdated hello's 409 when the token is due. Its agent then rotates the
+// token and carries on.
 const MachineRotateHeader = "X-Switchboard-Token-Rotate"
 
 // ValidMachineToken says whether s is a machine token's shape: sbm_ + 64 hex (32 random

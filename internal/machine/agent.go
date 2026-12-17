@@ -49,6 +49,20 @@ type Agent struct {
 	// own): a rotation outlives this process. Empty: the token doesn't survive a restart.
 	TokenFile string
 
+	// The token's bookkeeping (guarded by mu, like Token):
+	// lastGood is the token the control plane last took (a hello, a rotation; at the start,
+	// the one the service started with): a refusal that tried the other tokens on this
+	// machine goes back to it.
+	lastGood string
+	// tried: the tokens a refusal (a bare 401) tried since the last one taken, so each is
+	// tried once before the 5-minute wait (no back-to-back hellos).
+	tried map[string]bool
+	// unsaved: a token this process carries but hasn't kept in TokenFile yet — one picked up
+	// from the token or env file (kept once a hello takes it: one the control plane refuses
+	// never overwrites the token that last worked), or a rotated one whose write failed
+	// (tried again at the next hello).
+	unsaved string
+
 	client    *http.Client
 	images    *core.ImageBuilder
 	reg       *regProxy // its Docker's way to the control plane's registry (images.go)
@@ -103,10 +117,11 @@ var (
 	// The machine keeps its work and waits for a new token to be put on it; only the removed
 	// header means gone.
 	errTokenInvalid = errors.New("the control plane doesn't know this machine's token")
-	// errTokenRotate: the control plane says this machine's token has expired: rotate it (a
-	// route answers 403 with the rotation header; hello says rotate_required). The agent then
-	// rotates and carries on with the new token.
-	errTokenRotate = errors.New("this machine's token has expired: rotating it")
+	// errTokenRotate: the control plane says this machine's token must rotate (a route answers
+	// 403 with the rotate header — the token expired, or a rotation replaced it; an outdated
+	// hello answers 409 with it; hello says rotate_required). The agent then rotates and
+	// carries on with the new token.
+	errTokenRotate = errors.New("this machine's token must rotate: rotating it")
 	errOutdated    = errors.New("outdated")
 	idRe           = regexp.MustCompile(`^[A-Za-z0-9_]{3,40}$`)
 	envNameRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
@@ -149,7 +164,7 @@ func validName(s string) bool {
 // Run connects and serves until ctx ends, reconnecting as needed.
 func (a *Agent) Run(ctx context.Context) error {
 	a.Server = strings.TrimRight(a.Server, "/")
-	if a.Server == "" || !ValidMachineToken(a.Token) {
+	if a.Server == "" || !core.ValidMachineToken(a.Token) {
 		return fmt.Errorf("set SB_SERVER and SB_TOKEN (a machine token from Settings > Machines)")
 	}
 	if err := secureServer(a.Server, a.PlainOK); err != nil {
@@ -161,6 +176,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.busy = map[string]bool{}
 	a.starting, a.touched, a.gcAt = map[string]int{}, map[string]time.Time{}, map[string]time.Time{}
 	a.boot = randomID()
+	a.mu.Lock()
+	a.lastGood = a.Token // (what the service started with: the best this process knows of)
+	a.mu.Unlock()
 	core.SetChatUser(core.ResolveChatUser()) // (root: the sb-chat user, never uid 0)
 	_ = os.RemoveAll(a.spool())              // bundles left by a crash
 	for _, d := range []string{a.DataDir, a.RunDir, a.spool()} {
@@ -208,6 +226,15 @@ func (a *Agent) Run(ctx context.Context) error {
 		switch {
 		case errors.Is(err, errOutdated):
 			if err := a.update(ctx); err != nil {
+				if errors.Is(err, errTokenRotate) {
+					// a control plane that serves its binary only on a token that's in date:
+					// rotate first, then update
+					if rerr := a.rotateToken(ctx); rerr != nil {
+						log.Printf("token rotation before the update: %v (reconnecting)", rerr)
+						sleep(ctx, 5*time.Second)
+					}
+					continue
+				}
 				log.Printf("update: %v", err)
 				sleep(ctx, 5*time.Minute)
 			}
@@ -231,26 +258,18 @@ func (a *Agent) Run(ctx context.Context) error {
 			sleep(ctx, 5*time.Minute)
 		case errors.Is(err, errTokenInvalid):
 			// the token is gone but the machine isn't removed: keep its work, pick up a new
-			// token the moment one is put on the machine (the token file or the env file),
-			// and ask again meanwhile
+			// token the moment one is put on the machine (the token file or the env file) —
+			// each tried once, and kept in the token file only once a hello takes it — and
+			// ask again meanwhile
 			if a.reloadToken() {
-				log.Print("picked up a new token; carrying on with it")
-				a.mu.Lock()
-				tok := a.Token
-				a.mu.Unlock()
-				if a.TokenFile != "" {
-					// keep it in the token file too, so the next start reads it directly
-					if err := a.writeTokenFile(tok); err != nil {
-						log.Printf("the token isn't kept in %s (%v)", a.TokenFile, err)
-					}
-				}
+				log.Print("trying another token found on this machine")
 				continue
 			}
 			log.Printf("control plane: %v (waiting for a new token; asking again in 5 minutes)", err)
 			sleep(ctx, 5*time.Minute)
 		case errors.Is(err, errTokenRotate):
-			// the token's 90 days are up (its rotate-only grace): rotate now, and the polls
-			// carry on with the new token
+			// the token's 90 days are up (its rotate-only grace), or a rotation replaced it
+			// and its answer was lost: rotate now, and the polls carry on with the new token
 			if rerr := a.rotateToken(ctx); rerr != nil {
 				log.Printf("token rotation: %v (reconnecting)", rerr)
 			}
@@ -294,7 +313,13 @@ func (a *Agent) session(ctx context.Context) error {
 		Name           string `json:"name"`
 		RotateRequired bool   `json:"rotate_required"`
 	}
+	tok := a.token() // (only this loop changes it: what the hello carries)
 	status, body, err := a.post(ctx, "/machine/v1/hello", map[string]any{"info": info, "boot": a.boot}, &hello)
+	if errors.Is(err, errTokenRotate) {
+		// outdated, and the token is due: rotate first (Run), then this hello's 409 again,
+		// and the update
+		return err
+	}
 	if status == http.StatusConflict {
 		log.Printf("control plane: %s", strings.TrimSpace(string(body)))
 		return errOutdated
@@ -325,6 +350,7 @@ func (a *Agent) session(ctx context.Context) error {
 		}
 	}
 	a.greeted.Store(true)
+	a.helloAccepted(tok)
 	log.Printf("connected to %s as %q (%s)", a.Server, hello.Name, hello.MachineID)
 	if hello.RotateRequired {
 		// the control plane says the token is due (or past) its 90 days: rotate before the
@@ -333,7 +359,8 @@ func (a *Agent) session(ctx context.Context) error {
 			return err
 		}
 	}
-	running, err := core.RunningChats(ctx, a.hostLabel(), a.DataDir)
+	helloAt := time.Now()
+	running, err := runningChats(ctx, a.hostLabel(), a.DataDir)
 	if err != nil {
 		return fmt.Errorf("docker: %v", err)
 	}
@@ -341,7 +368,7 @@ func (a *Agent) session(ctx context.Context) error {
 	var acked []string
 	for ctx.Err() == nil {
 		served := a.served() // before listing containers: one that starts meanwhile isn't a death
-		running, old, images, err := core.ChatsRunning(ctx, a.hostLabel(), a.DataDir)
+		running, old, images, err := chatsRunning(ctx, a.hostLabel(), a.DataDir)
 		if err != nil {
 			return fmt.Errorf("docker: %v", err)
 		}
@@ -365,8 +392,46 @@ func (a *Agent) session(ctx context.Context) error {
 			acked = append(acked, c.ID)
 			a.enqueue(ctx, c)
 		}
+		if time.Since(helloAt) >= rehelloEvery && len(acked) == 0 {
+			// a long session says hello again (Run reconnects at once): the hello is where
+			// the control plane says the token is due, so the machine rotates in the first
+			// day of its last week — not whenever it next happens to reconnect, which leaves
+			// the due week open to a rotation by someone else
+			return nil
+		}
 	}
 	return nil
+}
+
+// rehelloEvery: how long a session runs before it says hello again (tests shorten it).
+var rehelloEvery = 24 * time.Hour
+
+// The chats' container listings (tests replace them: they need Docker).
+var (
+	runningChats = core.RunningChats
+	chatsRunning = core.ChatsRunning
+)
+
+// helloAccepted: the control plane took this token at a hello. It is the one to go back to,
+// the refusal's tried list starts over, and a token this process carries unsaved (picked up,
+// or a rotation's whose write failed) is kept in the token file now.
+func (a *Agent) helloAccepted(tok string) {
+	a.mu.Lock()
+	a.lastGood, a.tried = tok, nil
+	save := a.unsaved != "" && a.unsaved == tok
+	a.mu.Unlock()
+	if !save || a.TokenFile == "" {
+		return
+	}
+	if err := a.writeTokenFile(tok); err != nil {
+		log.Printf("the token isn't kept in %s (%v): this process carries on with it, and tries again at its next hello", a.TokenFile, err)
+		return
+	}
+	a.mu.Lock()
+	if a.unsaved == tok {
+		a.unsaved = ""
+	}
+	a.mu.Unlock()
 }
 
 // served lists the chats served here whose container should be up (not starting).
@@ -952,7 +1017,27 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 	}
 	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	_, _, _ = a.post(rctx, "/machine/v1/results/"+c.ID, out, nil)
+	a.postResult(rctx, c.ID, out)
+}
+
+// postResult sends a command's result (fire and forget). A rotation that lands while the
+// command runs turns the token it read away (403, the rotate header: the replaced token serves
+// only hello and the rotation): it waits for the main loop's rotation to bring the new token
+// (bounded by ctx) and sends it once more — otherwise the result is lost and the control
+// plane waits out its timeout.
+func (a *Agent) postResult(ctx context.Context, id string, out any) {
+	path := "/machine/v1/results/" + id
+	tok := a.token()
+	if _, _, err := a.post(ctx, path, out, nil); !errors.Is(err, errTokenRotate) {
+		return
+	}
+	for a.token() == tok && ctx.Err() == nil {
+		sleep(ctx, 200*time.Millisecond)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	_, _, _ = a.post(ctx, path, out, nil)
 }
 
 // ---------- plumbing ----------
@@ -990,7 +1075,9 @@ func (a *Agent) do(ctx context.Context, method, path string, body io.Reader, out
 	case resp.StatusCode == http.StatusUnauthorized:
 		// without the removed header the machine isn't gone: its token just doesn't work
 		return resp.StatusCode, b, errTokenInvalid
-	case resp.StatusCode == http.StatusForbidden && resp.Header.Get(core.MachineRotateHeader) == "1" && path != "/machine/v1/token/rotate":
+	case (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusConflict) && resp.Header.Get(core.MachineRotateHeader) == "1" && path != "/machine/v1/token/rotate":
+		// a route's 403 (the token expired, or was replaced), or an outdated hello's 409 on a
+		// token that's due: rotate
 		return resp.StatusCode, b, errTokenRotate
 	case resp.StatusCode >= 300 && resp.StatusCode != http.StatusAccepted:
 		return resp.StatusCode, b, fmt.Errorf("%s %s: HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(b)))
@@ -1013,14 +1100,23 @@ func (a *Agent) token() string {
 }
 
 // reloadToken picks up a new token someone put on this machine (its Owner rotated and handed
-// one over): the token file the service reads from, or the env file the service manager loaded
-// — the operator's route ("put it in SB_TOKEN") — which is what makes that instruction take
-// effect while the machine runs. It says whether the token changed.
+// one over), after a refusal (a bare 401): the token file the service reads from, or the env
+// file the service manager loaded — the operator's route ("put it in SB_TOKEN") — which is what
+// makes that instruction take effect while the machine runs. Each candidate is tried once per
+// refusal: it says whether there is one this refusal hasn't tried. Once they're all tried it
+// goes back to the token the control plane last took (a refusal from something that isn't the
+// control plane — a proxy's moment, another server at the address — mustn't leave the machine
+// on a token that never worked) and returns false: the caller waits 5 minutes, and the next
+// refusal tries them all again. A picked-up token isn't written anywhere here: a hello that
+// takes it keeps it (helloAccepted), so one the control plane refuses never overwrites the
+// token file's.
 func (a *Agent) reloadToken() bool {
 	var candidates []string
+	fileTok := "" // (what the token file holds)
 	if a.TokenFile != "" {
 		if b, err := os.ReadFile(a.TokenFile); err == nil {
-			if t := strings.TrimSpace(string(b)); ValidMachineToken(t) {
+			if t := strings.TrimSpace(string(b)); core.ValidMachineToken(t) {
+				fileTok = t
 				candidates = append(candidates, t)
 			}
 		}
@@ -1032,10 +1128,22 @@ func (a *Agent) reloadToken() bool {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.tried == nil {
+		a.tried = map[string]bool{}
+	}
+	a.tried[a.Token] = true // (refused just now)
 	for _, t := range candidates {
-		if t != a.Token {
-			a.Token = t
+		if !a.tried[t] {
+			a.tried[t] = true
+			a.Token, a.unsaved = t, t
 			return true
+		}
+	}
+	a.tried, a.unsaved = nil, ""
+	if a.lastGood != "" {
+		a.Token = a.lastGood
+		if a.TokenFile != "" && fileTok != a.lastGood {
+			a.unsaved = a.lastGood // (a rotated token whose write failed: kept at the next hello)
 		}
 	}
 	return false
@@ -1064,7 +1172,7 @@ func sbTokenIn(path string) (string, bool) {
 	}
 	for _, l := range strings.Split(string(b), "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "SB_TOKEN="); ok {
-			if t := strings.TrimSpace(v); ValidMachineToken(t) {
+			if t := strings.TrimSpace(v); core.ValidMachineToken(t) {
 				return t, true
 			}
 		}
@@ -1072,20 +1180,15 @@ func sbTokenIn(path string) (string, bool) {
 	return "", false
 }
 
-// machineTokenRe is a machine token's shape: sbm_ and 64 hex chars (32 random bytes). A token
-// is validated everywhere it is accepted — a rotate answer, the token file, the env file, the
-// environment — because it goes into the systemd env file verbatim: a newline in it would
-// repoint the machine to another server at the next restart.
-var machineTokenRe = regexp.MustCompile(`^sbm_[0-9a-f]{64}$`)
-
-func ValidMachineToken(s string) bool { return machineTokenRe.MatchString(s) }
-
-// rotateToken asks the control plane for a new machine token (it said to: hello flagged it,
-// or a route answered the rotation header), keeps it where the service reads it from, and
-// carries on with it. The rotation carries a rotation id the server binds the new token to: a
-// retry — the answer was lost, or the agent restarted before it saved the token — gets the
-// same token, and the one it replaces works meanwhile. The id is kept beside the token file
-// until the rotation succeeds.
+// rotateToken asks the control plane for a new machine token (it said to: hello flagged it, or
+// a route answered the rotate header) and carries on with it: the new token is this process's
+// at once — before it is written anywhere, since the one it replaces serves only hello and the
+// rotation from now on, and the workers' requests need the new one — then kept where the
+// service reads it from (a write that fails is logged, and tried again at the next hello: the
+// token stays in use either way). The rotation carries a rotation id the server binds the new
+// token to: a retry — the answer was lost, or the agent restarted before it saved the token —
+// gets the same token, until the new token's first use. The id is kept beside the token file
+// until the rotation's answer arrives.
 func (a *Agent) rotateToken(ctx context.Context) error {
 	rid, err := a.rotationID()
 	if err != nil {
@@ -1113,30 +1216,39 @@ func (a *Agent) rotateToken(ctx context.Context) error {
 	var out struct {
 		Token string `json:"token"`
 	}
-	if err := json.Unmarshal(b, &out); err != nil || !ValidMachineToken(out.Token) {
+	if err := json.Unmarshal(b, &out); err != nil || !core.ValidMachineToken(out.Token) {
 		return errors.New("the control plane sent no machine token")
 	}
-	if a.TokenFile == "" {
-		log.Print("token rotated, but there's no token file to keep it in (SB_TOKEN_FILE): it won't survive a restart")
-	} else if err := a.writeTokenFile(out.Token); err != nil {
-		return err
-	}
-	a.forgetRotationID()
 	a.mu.Lock()
-	a.Token = out.Token
+	a.Token, a.lastGood, a.tried, a.unsaved = out.Token, out.Token, nil, out.Token
+	a.mu.Unlock()
+	a.forgetRotationID()
+	if a.TokenFile == "" {
+		log.Print("machine token rotated, but there's no token file to keep it in (SB_TOKEN_FILE): it won't survive a restart")
+		return nil
+	}
+	if err := a.writeTokenFile(out.Token); err != nil {
+		log.Printf("machine token rotated, but it isn't kept in %s (%v): this process carries on with it, and tries again at its next hello", a.TokenFile, err)
+		return nil
+	}
+	a.mu.Lock()
+	if a.unsaved == out.Token {
+		a.unsaved = ""
+	}
 	a.mu.Unlock()
 	log.Printf("machine token rotated (kept in %s)", a.TokenFile)
 	return nil
 }
 
 // rotationID is the id this machine's rotation carries (a random string, at most 64 letters,
-// digits, - or _): the server binds the pending token to it, so a retry gets the same token
-// instead of being refused ("a rotation is in flight"). It is kept beside the token file (a
-// restart mid-rotation must retry with the same id) until the rotation succeeds.
+// digits, - or _: core.ValidRotationID): the server binds the pending token to it, so a retry
+// gets the same token instead of being refused ("a rotation is in flight"). It is kept beside
+// the token file (a restart mid-rotation must retry with the same id) until the rotation's
+// answer arrives; a hand-placed file that isn't an id's shape is ignored.
 func (a *Agent) rotationID() (string, error) {
 	if a.TokenFile != "" {
 		if b, err := os.ReadFile(a.TokenFile + ".rotating"); err == nil {
-			if rid := strings.TrimSpace(string(b)); validRotationID(rid) {
+			if rid := strings.TrimSpace(string(b)); core.ValidRotationID(rid) {
 				return rid, nil
 			}
 		}
@@ -1145,7 +1257,7 @@ func (a *Agent) rotationID() (string, error) {
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	rid := hex.EncodeToString(b) // 48 chars of [0-9a-f]: validRotationID's alphabet
+	rid := hex.EncodeToString(b) // 48 chars of [0-9a-f]: a rotation id's alphabet
 	if a.TokenFile != "" {
 		if err := writeFile0600(a.TokenFile+".rotating", rid+"\n"); err != nil {
 			return "", err
@@ -1158,21 +1270,6 @@ func (a *Agent) forgetRotationID() {
 	if a.TokenFile != "" {
 		os.Remove(a.TokenFile + ".rotating")
 	}
-}
-
-// validRotationID mirrors the control plane's check (internal/core): at most 64 letters,
-// digits, - or _. The agent generates hex; the check keeps a hand-placed file from carrying
-// something else.
-func validRotationID(s string) bool {
-	if s == "" || len(s) > 64 {
-		return false
-	}
-	for _, r := range s {
-		if !strings.ContainsAny(string(r), "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") {
-			return false
-		}
-	}
-	return true
 }
 
 // writeFile0600 writes path durably: a fresh owner-only temp file in the same directory, its
