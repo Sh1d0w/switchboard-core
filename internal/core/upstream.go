@@ -40,6 +40,9 @@ func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 // policy, with the connection's credentials if it has one). The policy is checked even when
 // the copy exists: everything that reads the repository comes through here.
 func (e *Engine) ensureUpstream(ctx context.Context, p *store.Project, r store.Repo) error {
+	if !e.repoSavedNow(p.ID, r.Name) {
+		return nil // (the repository left the project while the caller held its snapshot: nothing to keep)
+	}
 	if err := ValidateRepos([]store.Repo{r}); err != nil { // also covers rows saved before the check
 		return err
 	}
@@ -126,6 +129,9 @@ const upstreamFetchers = 4
 // within the minute; true when the copy is fresh: fetched now or within the minute. It waits
 // for another fetch of the same copy only while ctx lasts.
 func (e *Engine) refreshOneUpstream(ctx context.Context, p *store.Project, r store.Repo, threadID string) bool {
+	if !e.repoSavedNow(p.ID, r.Name) {
+		return false // (the repository left the project while the turn held its snapshot: nothing to refresh)
+	}
 	cache := e.upstreamPath(p.ID, r.Name)
 	// settled: fetched or failed within the minute (a failure is told to this chat instead)
 	settled := func() (done, fresh bool) {
@@ -274,6 +280,9 @@ func (e *Engine) stagePath(projectID, name string) string {
 // ensureStage creates the host-only staging repository. It borrows objects from the
 // upstream copy (also host-only), so staged bundles only add the chat's new commits.
 func (e *Engine) ensureStage(p *store.Project, r store.Repo) (string, error) {
+	if !e.repoSavedNow(p.ID, r.Name) {
+		return "", fmt.Errorf("repository %s is no longer in the project", r.Name)
+	}
 	st := e.stagePath(p.ID, r.Name)
 	if exists(filepath.Join(st, "HEAD")) {
 		return st, nil

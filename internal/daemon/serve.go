@@ -141,7 +141,8 @@ func Serve(args []string) error {
 	defer stop()
 	eng.AfterRestore()
 	eng.Restore()
-	go eng.StartWebSearch() // the built-in SearXNG, when it's in use
+	go eng.SweepRemovedRepos(ctx) // the server's own start: leftovers of removals done before there was a sweep
+	go eng.StartWebSearch()       // the built-in SearXNG, when it's in use
 	go eng.Reconcile(ctx, *idle)
 	go eng.RunResources(ctx) // Docker for agents: this server's chats' VMs
 	go eng.RunDevices(ctx)   // Android devices: this server's chats' devices

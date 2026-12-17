@@ -17,15 +17,25 @@ For each repository in a project, the control plane keeps:
 
 | Copy | Path (in the data directory) | Who writes it | Mounted into chats as |
 |---|---|---|---|
-| **Upstream copy** | `projects/<id>/upstream/<repo>.git` | Only the host, with your Git connection's credentials | `/sb/upstream`, **read-only**, remote `upstream` |
-| **Mirror** | `projects/<id>/repos/<repo>.git` | Chats (they publish their branches here) | `/sb/repos`, remote `origin` |
+| **Upstream copy** | `projects/<id>/upstream/<repo>.git` | Only the host, with your Git connection's credentials | `/sb/upstream/<repo>.git`, **read-only**, remote `upstream` — one mount per repository, never the directory |
+| **Mirror** | `projects/<id>/repos/<repo>.git` | Chats (they publish their branches here) | `/sb/repos/<repo>.git`, remote `origin` — one mount per repository, never the directory |
 | **Workspace** | `threads/<chat>/work/<repo>` | The chat's agent | `/work/<repo>` |
 
 Repositories with a URL get an upstream copy. It's refreshed before every turn (at most
 once a minute), so `git merge upstream/<default-branch>` always picks up the latest work
 from GitHub or GitLab.
 
-<!-- source: internal/core/env.go:230-241,334-346; internal/core/upstream.go:30; internal/core/runtime.go:456-462; workspace.md prompt -->
+A repository that leaves the project is cleaned up on the save: its mirror is moved to
+`projects/<id>/removed/` (kept — it may hold branches agents published but never pushed — and
+never mounted by a container; one a running chat still holds waits for that chat), its
+upstream copy and push staging are deleted, and its recorded tips go with it. A chat that was
+already started keeps its own `/work` checkout until it is deleted or moved — but its
+`upstream` remote for the removed repository stops working as soon as the copy is deleted
+(the checkout and the mirror's branches remain until the chat stops). Renaming a repository
+(the same URL under a new name) is a removal and a fresh add: the new name starts from the
+remote, without the old name's mirror history.
+
+<!-- source: internal/core/repocleanup.go (sweepRemovedRepos, deleteRepoData, setAside); internal/core/runtime.go:892-906 (the per-repository mounts); internal/core/env.go:230-241,334-346; internal/core/upstream.go:30; internal/core/runtime.go:456-462; workspace.md prompt -->
 
 **Why three copies?** The mirror and the workspaces are writable by agents. Running git on
 the host inside an agent-writable repository could run hooks or config an agent planted.

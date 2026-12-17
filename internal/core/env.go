@@ -675,6 +675,9 @@ func (e *Engine) ensureMirrors(p *store.Project) error {
 }
 
 func (e *Engine) buildMirror(p *store.Project, r store.Repo, m string) error {
+	if !e.repoSavedNow(p.ID, r.Name) {
+		return nil // (the repository left the project while the caller held its snapshot: the sweep is moving its data aside)
+	}
 	stage, err := os.MkdirTemp(e.spoolDir(), "mirror-")
 	if err != nil {
 		return err

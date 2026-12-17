@@ -282,14 +282,28 @@ func (e *Engine) CheckProjectPatch(ctx context.Context, id string, req ProjectPa
 // for a new permission mode or advisor (after their current turn), and a changed bootstrap
 // script builds the image again. It returns the project as saved.
 func (e *Engine) PatchProject(ctx context.Context, id string, req ProjectPatch) (*store.Project, error) {
+	// One patch at a time per project, through the save and the sweep of the removed
+	// repositories: two patches interleaving could each clean the repositories the other's
+	// snapshot still had (the sweep works on the list it just saved), and a patch checked
+	// against a half-saved project accepts or refuses the wrong thing. The fan-out below the
+	// sweep is not part of the critical section.
+	l := e.lock("project:" + id)
+	l.Lock()
 	c, err := e.checkProjectPatch(ctx, id, req)
 	if err != nil {
+		l.Unlock()
 		return nil, err
 	}
 	p := c.p
 	if err := e.st.UpdateProject(p); err != nil {
+		l.Unlock()
 		return nil, err
 	}
+	// A repository that left the list has its data cleaned before the save is done, so a chat
+	// started on the next request never sees it in /sb/upstream; the sweep itself is quick and
+	// its slow parts (Docker's listing) are logged, retried by Reconcile.
+	e.sweepRemovedRepos(ctx, p)
+	l.Unlock()
 	e.RepoBranchesChanged(p, c.before) // (sb/main follows a repository's new branch while it holds no accepted work)
 	e.Emit(p.ID, "", "project", p, false)
 	e.ProjectUpdated(p)

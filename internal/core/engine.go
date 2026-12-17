@@ -209,7 +209,10 @@ type Engine struct {
 	runChats    sync.Map             // chat id -> the automation run it is (automations.go)
 
 	tidyRetry sync.Map // project id -> no automatic memory tidy before (memtidy.go)
-	clock     func() time.Time
+	// removalTold: project id + "\x00" + repo name -> the coordinator was told that repository
+	// left the project, so the notice is said once per removal, not on every sweep (repocleanup.go)
+	removalTold sync.Map
+	clock       func() time.Time
 
 	checkWorkspace workspaceCheck // tests: instead of workspaceStatus (done.go)
 	sweeping       atomic.Bool    // a sweep of finished chats is under way (cleanup.go)
