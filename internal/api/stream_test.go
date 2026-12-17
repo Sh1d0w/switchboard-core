@@ -20,6 +20,7 @@ import (
 
 func newStreamTestAPI(t *testing.T) (*core.Engine, *store.Store, http.Handler) {
 	t.Helper()
+	resetPublicTries()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "db"))
 	if err != nil {
