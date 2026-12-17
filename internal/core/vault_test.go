@@ -465,3 +465,90 @@ func TestVaultRotationDurableFailureKeepsNext(t *testing.T) {
 		t.Fatalf("the sealed setting after the stopped rotation: %q %v", v, err)
 	}
 }
+
+// Retired keys are listed in the status (metadata only) and forgotten by id or all at once:
+// the key in use never, an unknown id forgets nothing, and nothing while a rotation is under
+// way or unresolved. A later export no longer carries a forgotten key.
+func TestForgetRetiredVaultKeys(t *testing.T) {
+	dir := t.TempDir()
+	e, st := plane(t, dir)
+	_ = st.SetSealedSetting("websearch_token", "hunter2")
+	if s := e.VaultStatus(); s.RetiredKeys == nil || len(s.RetiredKeys) != 0 || s.OldKeys != 0 {
+		t.Fatalf("status before a rotation: %+v", s)
+	}
+	first := e.VaultKeyID()
+	if _, err := e.RotateVaultKey(); err != nil {
+		t.Fatal(err)
+	}
+	second := e.VaultKeyID()
+	if _, err := e.RotateVaultKey(); err != nil {
+		t.Fatal(err)
+	}
+	s := e.VaultStatus()
+	if s.OldKeys != 2 || len(s.RetiredKeys) != 2 || s.RetiredKeys[0].KeyID != first || s.RetiredKeys[1].KeyID != second || s.RetiredKeys[0].Created == 0 {
+		t.Fatalf("the retired keys: %+v", s)
+	}
+	// the body: exactly one of key_ids and all
+	for _, c := range []struct {
+		ids []string
+		all bool
+	}{{nil, false}, {[]string{first}, true}, {[]string{""}, false}} {
+		if _, err := e.ForgetRetiredVaultKeys(c.ids, c.all); err == nil || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrConflict) {
+			t.Errorf("forget %v all=%v: %v, want a bad request", c.ids, c.all, err)
+		}
+	}
+	// the key in use: never
+	if _, err := e.ForgetRetiredVaultKeys([]string{e.VaultKeyID()}, false); err == nil || errors.Is(err, store.ErrNotFound) || !strings.Contains(err.Error(), "in use") {
+		t.Fatalf("forgetting the key in use: %v", err)
+	}
+	// an unknown id: nothing forgotten
+	if _, err := e.ForgetRetiredVaultKeys([]string{first, "0123456789abcdef"}, false); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("an unknown id: %v, want not found", err)
+	}
+	if n := e.VaultStatus().OldKeys; n != 2 {
+		t.Fatalf("a refused forget forgot keys: %d left", n)
+	}
+	// a rotation under way (the slot) or unresolved (the marker): refused
+	if _, err := e.bk.start("rotate", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ForgetRetiredVaultKeys([]string{first}, false); !errors.Is(err, ErrVaultRotating) {
+		t.Fatalf("forget during a rotation: %v, want rotation in progress", err)
+	}
+	e.bk.finish(nil, nil)
+	if err := st.SetSetting(store.VaultRotatingKey, "deadbeefdeadbeef"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ForgetRetiredVaultKeys(nil, true); !errors.Is(err, ErrVaultRotating) {
+		t.Fatalf("forget with a rotation unresolved: %v, want rotation in progress", err)
+	}
+	if err := st.DeleteSettings(store.VaultRotatingKey); err != nil {
+		t.Fatal(err)
+	}
+	// by id
+	if n, err := e.ForgetRetiredVaultKeys([]string{first}, false); err != nil || n != 1 {
+		t.Fatalf("forget the first key: %d %v", n, err)
+	}
+	f, err := e.VaultExport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range f.Keys {
+		if k.KeyID == first {
+			t.Fatal("the export still carries the forgotten key")
+		}
+	}
+	if len(f.Keys) != 2 {
+		t.Fatalf("the export's keys: %d, want the key in use and one retired", len(f.Keys))
+	}
+	// all
+	if n, err := e.ForgetRetiredVaultKeys(nil, true); err != nil || n != 1 {
+		t.Fatalf("forget all: %d %v", n, err)
+	}
+	if s := e.VaultStatus(); s.OldKeys != 0 || len(s.RetiredKeys) != 0 {
+		t.Fatalf("status after forgetting all: %+v", s)
+	}
+	if v, err := st.SealedSetting("websearch_token"); v != "hunter2" || err != nil {
+		t.Fatalf("the sealed setting after the forget: %q %v", v, err)
+	}
+}

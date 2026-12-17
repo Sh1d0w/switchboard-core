@@ -18,9 +18,9 @@ func classifyRoute(pattern string) string {
 	if _, ok := publicRoutes[pattern]; ok {
 		return "public"
 	}
-	// owner+confirm (32): the changes that hand out access, move backups, replace a server
-	// or change what a project may do; plus the vault's export and rotate (the new-routes
-	// table: both need a confirmation)
+	// owner+confirm (33): the changes that hand out access, move backups, replace a server
+	// or change what a project may do; plus the vault's export, rotate and the forgetting of
+	// retired keys (the new-routes table: each needs a confirmation)
 	switch pattern {
 	case "PUT /api/v1/backup/destination",
 		"POST /api/v1/backup/enable",
@@ -53,6 +53,7 @@ func classifyRoute(pattern string) string {
 		"PUT /api/v1/server/update/{file}",
 		"PUT /api/v1/settings/repositories",
 		"POST /api/v1/vault/export",
+		"POST /api/v1/vault/retired-keys/forget",
 		"POST /api/v1/vault/rotate":
 		return "owner+confirm"
 	}
@@ -179,6 +180,7 @@ var adminRoutes = []string{
 	"GET /api/v1/vault",
 	"POST /api/v1/vault/export",
 	"POST /api/v1/vault/export/ack",
+	"POST /api/v1/vault/retired-keys/forget",
 	"POST /api/v1/vault/rotate",
 	"POST /api/v1/machines/{id}/rotate",
 }

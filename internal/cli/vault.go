@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/api"
@@ -26,6 +27,8 @@ import (
 const vaultUsage = `usage: swbctl vault status                                   the vault key's metadata (no key texts)
        swbctl vault export --out FILE [--confirm C | --secret SBO-…]   the server's vault keys, to a file (0600) to keep offline
        swbctl vault rotate [--confirm C | --secret SBO-…]               a new key: everything re-sealed; export again after
+       swbctl vault forget --key ID [--key ID…] | --all [--confirm C | --secret SBO-…]
+                                                                         forget retired keys: archives sealed under them can't be restored any more
 
   The confirm credential: by default the command raises a card and waits for another Owner
   device to approve it (Settings → Security); --confirm carries a confirm token or card id
@@ -57,12 +60,22 @@ func vaultEntry(_ context.Context, _ *Env, args []string) error {
 			ExportedAt    int64  `json:"exported_at"`
 			ExportedStale bool   `json:"exported_stale"`
 			OldKeys       int    `json:"old_keys"`
-			Format        string `json:"format"`
+			RetiredKeys   []struct {
+				KeyID   string `json:"key_id"`
+				Created int64  `json:"created"`
+			} `json:"retired_keys"`
+			Format string `json:"format"`
 		}
 		if err := call("GET", "/vault", nil, &st); err != nil {
 			return err
 		}
 		fmt.Fprintf(cmdOut, "Vault key %s (%s), %d older key%s kept for the archives they open.\n", st.KeyID, st.Format, st.OldKeys, plural(st.OldKeys))
+		for _, k := range st.RetiredKeys {
+			fmt.Fprintf(cmdOut, "  retired %s (kept since %s)\n", k.KeyID, time.UnixMilli(k.Created).Format("2006-01-02 15:04"))
+		}
+		if len(st.RetiredKeys) > 0 {
+			fmt.Fprintln(cmdOut, "  (swbctl vault forget --key ID | --all: forget retired keys whose archives you no longer need)")
+		}
 		if st.Rotating {
 			fmt.Fprintln(cmdOut, "A rotation is under way; wait for it to finish.")
 		}
@@ -81,6 +94,8 @@ func vaultEntry(_ context.Context, _ *Env, args []string) error {
 		return vaultExport(args[1:])
 	case "rotate":
 		return vaultRotate(args[1:])
+	case "forget":
+		return vaultForget(args[1:])
 	}
 	return usagef("%s", vaultUsage)
 }
@@ -90,10 +105,11 @@ func vaultExport(args []string) error {
 	out := fs.String("out", "", "file to write the .sbvk export to (0600; it holds the server's keys)")
 	secret := fs.String("secret", "", "confirm with the bootstrap secret")
 	confirm := fs.String("confirm", "", "a confirm token or card id from another Owner device (or this one's card)")
-	if _, err := parse(fs, args); err != nil {
+	pos, err := parse(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() > 0 || *out == "" {
+	if len(pos) > 0 || *out == "" {
 		return usagef("usage: swbctl vault export --out FILE [--confirm C | --secret SBO-…]")
 	}
 	if *secret != "" {
@@ -113,9 +129,9 @@ func vaultExport(args []string) error {
 	if perr != nil {
 		return fmt.Errorf("the server's export didn't read back as a vault key file: %w", perr)
 	}
-	var vf core.VaultFile
-	if err := json.Unmarshal(b, &vf); err != nil || vf.KeyID == "" || vf.Created <= 0 {
-		return fmt.Errorf("the server's export names no key id or time: %v", err)
+	var vf core.VaultFile // (its key id and created time: what the acknowledgement names)
+	if json.Unmarshal(b, &vf) != nil || vf.KeyID == "" || vf.Created <= 0 {
+		return errors.New("the server's export names no key id or time: nothing was written")
 	}
 	if err := writeFile0600(*out, b); err != nil {
 		return err
@@ -149,10 +165,11 @@ func vaultRotate(args []string) error {
 	fs := flag.NewFlagSet("vault rotate", flag.ContinueOnError)
 	secret := fs.String("secret", "", "confirm with the bootstrap secret")
 	confirm := fs.String("confirm", "", "a confirm token or card id from another Owner device (or this one's card)")
-	if _, err := parse(fs, args); err != nil {
+	pos, err := parse(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() > 0 {
+	if len(pos) > 0 {
 		return usagef("usage: swbctl vault rotate [--confirm C | --secret SBO-…]")
 	}
 	if *secret != "" {
@@ -172,6 +189,54 @@ func vaultRotate(args []string) error {
 	}
 	fmt.Fprintf(cmdOut, "Rotated: everything sealed is now under key %s. The old keys stay for the archives they open.\n", r.KeyID)
 	fmt.Fprintln(cmdOut, "Export the new file now (swbctl vault export --out FILE) and keep it offline: a restore of a backup taken from now on asks for it.")
+	return nil
+}
+
+func vaultForget(args []string) error {
+	fs := flag.NewFlagSet("vault forget", flag.ContinueOnError)
+	var keys multi
+	fs.Var(&keys, "key", "a retired key's id to forget (repeat for more; swbctl vault status lists them)")
+	all := fs.Bool("all", false, "forget every retired key")
+	secret := fs.String("secret", "", "confirm with the bootstrap secret")
+	confirm := fs.String("confirm", "", "a confirm token or card id from another Owner device (or this one's card)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 || (len(keys) > 0) == *all {
+		return usagef("usage: swbctl vault forget --key ID [--key ID…] | --all [--confirm C | --secret SBO-…]")
+	}
+	if *secret != "" {
+		argvWarning("--secret") // the secret is on the command line: shell history and process list
+	}
+	// the bytes hashed for the confirmation are the bytes sent
+	req := map[string]any{"all": true}
+	what := "every retired vault key"
+	if !*all {
+		req = map[string]any{"key_ids": []string(keys)}
+		what = "the retired vault key" + plural(len(keys)) + " " + strings.Join(keys, ", ")
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(cmdOut, "Forgetting %s. Warning: a backup sealed under a forgotten key can't be restored any more, unless you kept an earlier .sbvk export that holds it.\n", what)
+	tok, err := vaultCredential(*confirm, *secret, "POST", "/api/v1/vault/retired-keys/forget", body, "Forget "+what)
+	if err != nil {
+		return err
+	}
+	var r struct {
+		OK          bool `json:"ok"`
+		Forgotten   int  `json:"forgotten"`
+		RetiredKeys []struct {
+			KeyID string `json:"key_id"`
+		} `json:"retired_keys"`
+	}
+	if _, err := vaultCallConfirmed("POST", "/vault/retired-keys/forget", body, tok, &r); err != nil {
+		return err
+	}
+	fmt.Fprintf(cmdOut, "Forgot %d retired key%s; %d left.\n", r.Forgotten, plural(r.Forgotten), len(r.RetiredKeys))
+	fmt.Fprintln(cmdOut, "An .sbvk file exported before still holds them: replace it with a fresh export (swbctl vault export --out FILE) if they must be gone.")
 	return nil
 }
 

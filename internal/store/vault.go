@@ -559,13 +559,80 @@ func (s *Store) OldVaultKeys() ([]VaultKeyRecord, error) {
 	return out, rows.Err()
 }
 
-// CountOldVaultKeys counts the keys rotations left behind, without opening any of them (the
-// status shows the count; only the export needs the keys themselves).
-func (s *Store) CountOldVaultKeys() (int, error) {
-	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM vault_old_keys`).Scan(&n); err != nil {
+// VaultKeyMeta is a retired vault key's metadata: its fingerprint and when the rotation that
+// retired it kept it. Never the key.
+type VaultKeyMeta struct {
+	KeyID   string `json:"key_id"`
+	Created int64  `json:"created"`
+}
+
+// RetiredVaultKeys lists the keys rotations left behind, oldest first, without opening any of
+// them (the status shows them; only the export needs the keys themselves). Never nil.
+func (s *Store) RetiredVaultKeys() ([]VaultKeyMeta, error) {
+	rows, err := s.db.Query(`SELECT key_id, created FROM vault_old_keys ORDER BY created, key_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []VaultKeyMeta{}
+	for rows.Next() {
+		var m VaultKeyMeta
+		if err := rows.Scan(&m.KeyID, &m.Created); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// ForgetVaultKeys deletes retired keys — the ids given, or every one with all — in one
+// transaction, and says how many went. Every id must be a retired key: an unknown one is
+// ErrNotFound and nothing is deleted. secure_delete overwrites the rows on disk, and the WAL's
+// copies leave with the checkpoint after the commit (best-effort, as after a rotation).
+func (s *Store) ForgetVaultKeys(ids []string, all bool) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
 		return 0, err
 	}
+	defer tx.Rollback()
+	n := 0
+	if all {
+		res, err := tx.Exec(`DELETE FROM vault_old_keys`)
+		if err != nil {
+			return 0, err
+		}
+		k, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		n = int(k)
+	} else {
+		seen := map[string]bool{}
+		for _, id := range ids {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			res, err := tx.Exec(`DELETE FROM vault_old_keys WHERE key_id=?`, id)
+			if err != nil {
+				return 0, err
+			}
+			k, err := res.RowsAffected()
+			if err != nil {
+				return 0, err
+			}
+			if k == 0 {
+				return 0, fmt.Errorf("no retired vault key %s: %w", id, ErrNotFound)
+			}
+			n += int(k)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return n, nil
 }
 

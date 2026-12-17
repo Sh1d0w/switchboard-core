@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -305,8 +306,8 @@ func TestVaultRotateFromKeyInUse(t *testing.T) {
 	if err != nil || !bytes.Equal(got, newKey) {
 		t.Fatalf("the key in use didn't follow the rotation: %x %v", got, err)
 	}
-	if n, err := st.CountOldVaultKeys(); err != nil || n != 1 {
-		t.Fatalf("the old-key count: %d %v", n, err)
+	if ks, err := st.RetiredVaultKeys(); err != nil || len(ks) != 1 || ks[0].KeyID != VaultKeyFingerprint(key) {
+		t.Fatalf("the retired keys: %+v %v", ks, err)
 	}
 }
 
@@ -435,5 +436,70 @@ func TestVaultRotationRacesSealedWrites(t *testing.T) {
 	c, err := st.BackupConfig()
 	if err != nil || c == nil || c.Bucket != "b" {
 		t.Fatalf("backup settings after the rotations: %v %v", c, err)
+	}
+}
+
+// The retired keys are listed without opening any of them, and forgotten by id (every id must
+// be a retired key, or nothing goes) or all at once; the credentials stay readable.
+func TestForgetVaultKeys(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if ks, err := st.RetiredVaultKeys(); err != nil || ks == nil || len(ks) != 0 {
+		t.Fatalf("no rotation yet: %+v %v, want an empty list", ks, err)
+	}
+	k0, k1, k2, k3 := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32), bytes.Repeat([]byte{4}, 32)
+	if err := st.UseVaultKey(k0); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSealedSetting("k", "v"); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range [][2][]byte{{k0, k1}, {k1, k2}, {k2, k3}} {
+		if err := st.RotateVaultKey(r[0], r[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ks, err := st.RetiredVaultKeys()
+	if err != nil || len(ks) != 3 {
+		t.Fatalf("retired keys after three rotations: %+v %v", ks, err)
+	}
+	for _, k := range ks {
+		if k.KeyID == VaultKeyFingerprint(k3) || k.Created == 0 {
+			t.Fatalf("a retired key's metadata: %+v", k)
+		}
+	}
+	// an unknown id among known ones: refused, nothing forgotten
+	if _, err := st.ForgetVaultKeys([]string{VaultKeyFingerprint(k0), "0123456789abcdef"}, false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown id: %v, want ErrNotFound", err)
+	}
+	if ks, _ := st.RetiredVaultKeys(); len(ks) != 3 {
+		t.Fatalf("a refused forget deleted keys: %+v", ks)
+	}
+	// by id (a repeated id counts once)
+	n, err := st.ForgetVaultKeys([]string{VaultKeyFingerprint(k0), VaultKeyFingerprint(k0)}, false)
+	if err != nil || n != 1 {
+		t.Fatalf("forget k0: %d %v", n, err)
+	}
+	old, err := st.OldVaultKeys()
+	if err != nil || len(old) != 2 {
+		t.Fatalf("the old keys after forgetting one: %+v %v", old, err)
+	}
+	for _, r := range old {
+		if r.KeyID == VaultKeyFingerprint(k0) {
+			t.Fatal("the forgotten key is still kept")
+		}
+	}
+	// all
+	if n, err := st.ForgetVaultKeys(nil, true); err != nil || n != 2 {
+		t.Fatalf("forget all: %d %v", n, err)
+	}
+	if ks, err := st.RetiredVaultKeys(); err != nil || ks == nil || len(ks) != 0 {
+		t.Fatalf("after forgetting all: %+v %v", ks, err)
+	}
+	if v, err := st.SealedSetting("k"); v != "v" || err != nil {
+		t.Fatalf("the sealed setting after the forget: %q %v", v, err)
 	}
 }

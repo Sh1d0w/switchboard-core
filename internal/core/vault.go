@@ -47,9 +47,11 @@ type VaultStatus struct {
 	ExportedAt int64 `json:"exported_at"`
 	// ExportedStale: an export was kept, but under a key the server has since rotated away
 	// from — the file can't restore backups taken after the rotation.
-	ExportedStale bool   `json:"exported_stale"`
-	OldKeys       int    `json:"old_keys"` // keys kept from rotations before the current one
-	Format        string `json:"format"`
+	ExportedStale bool `json:"exported_stale"`
+	OldKeys       int  `json:"old_keys"` // keys kept from rotations before the current one
+	// RetiredKeys are those keys' metadata, oldest first ([] when none): never a key's text.
+	RetiredKeys []store.VaultKeyMeta `json:"retired_keys"`
+	Format      string               `json:"format"`
 }
 
 // ParseVaultKeys reads a .sbvk export (the JSON file) or a bare sbvk1- key text, and returns
@@ -100,7 +102,10 @@ func (e *Engine) VaultKeyID() string { return e.st.Setting(store.VaultKeyIDKey) 
 
 // VaultStatus is the keys' metadata: what Settings → Security shows.
 func (e *Engine) VaultStatus() VaultStatus {
-	old, _ := e.st.CountOldVaultKeys() // the count only: no key material for a metadata call
+	retired, _ := e.st.RetiredVaultKeys() // metadata only: no key material for a metadata call
+	if retired == nil {
+		retired = []store.VaultKeyMeta{}
+	}
 	var exported int64
 	fmt.Sscanf(e.st.Setting(store.VaultExportedKey), "%d", &exported)
 	exportedKey := e.st.Setting(store.VaultExportedKeyIDKey)
@@ -110,7 +115,8 @@ func (e *Engine) VaultStatus() VaultStatus {
 		Rotating:      e.st.Setting(store.VaultRotatingKey) != "",
 		ExportedAt:    exported,
 		ExportedStale: exported != 0 && exportedKey != "" && exportedKey != cur,
-		OldKeys:       old,
+		OldKeys:       len(retired),
+		RetiredKeys:   retired,
 		Format:        VaultFormat,
 	}
 }
@@ -173,6 +179,56 @@ func (e *Engine) VaultExportAck(keyID string, created int64) (VaultStatus, error
 		return VaultStatus{}, ErrVaultExportStale
 	}
 	return e.VaultStatus(), nil
+}
+
+// ErrVaultRotating: a vault key rotation is under way, or one that didn't finish waits for the
+// server's next start to adopt or discard it.
+var ErrVaultRotating error = resErr{"rotation in progress", store.ErrConflict}
+
+// ForgetRetiredVaultKeys deletes keys rotations left behind: the ids given, or every one with
+// all (exactly one of the two). Archives sealed under a forgotten key can't be restored from
+// this server's exports any more. The key in use is never forgotten (a plain error: 400); an
+// id that isn't a retired key forgets nothing (store.ErrNotFound: 404). It runs in the slot a
+// rotation runs in, refused (ErrVaultRotating) while one is under way or unresolved, and no
+// rotation starts until it is done. The audit row is the API handler's.
+func (e *Engine) ForgetRetiredVaultKeys(ids []string, all bool) (int, error) {
+	if all == (len(ids) > 0) {
+		return 0, errors.New("send key_ids (the retired keys to forget) or all: true, not both")
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			return 0, errors.New("a key id is empty")
+		}
+	}
+	n := 0
+	err := e.bk.unlessRotating(func() error {
+		if e.st.Setting(store.VaultRotatingKey) != "" {
+			return ErrVaultRotating
+		}
+		// (checked with the slot held: no rotation can change the key in use meanwhile)
+		cur := e.VaultKeyID()
+		for _, id := range ids {
+			if id == cur {
+				return errors.New("the key in use can't be forgotten: it seals the credentials and every backup taken since the last rotation")
+			}
+		}
+		var err error
+		n, err = e.st.ForgetVaultKeys(ids, all)
+		return err
+	})
+	return n, err
+}
+
+// unlessRotating runs fn holding the backup job's slot, so no rotation starts meanwhile;
+// ErrVaultRotating when a rotation holds it. Other jobs (a backup, a check) don't stop fn: it
+// is a short write, and they read the database consistently either way.
+func (b *backupState) unlessRotating(fn func() error) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.job != nil && b.job.Finished == 0 && b.job.Kind == "rotate" {
+		return ErrVaultRotating
+	}
+	return fn()
 }
 
 // RotateVaultKey makes a new vault key and re-seals everything under it. It runs in the

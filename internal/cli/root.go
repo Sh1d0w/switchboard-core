@@ -237,7 +237,8 @@ swbctl auth enforce | grace [WHEN]                                 end the grace
 
 		{"vault", "The server (on its own computer)", `swbctl vault status                                the vault key's metadata (no key texts)
 swbctl vault export --out FILE [--secret SBO-…]          the server's vault keys, to a file (0600) to keep offline
-swbctl vault rotate [--secret SBO-…]                     a new key: everything re-sealed; export again after`, vaultEntry},
+swbctl vault rotate [--secret SBO-…]                     a new key: everything re-sealed; export again after
+swbctl vault forget --key ID… | --all [--secret SBO-…]   forget retired keys (their archives can't be restored any more)`, vaultEntry},
 
 		{"serve", "The server (on its own computer)", `swbctl serve [-addr 127.0.0.1:7777] [-public-url URL]... [-listen-iface IF]... [-allow-cidr CIDR]...
                [-allow-tap] [-network KIND] [-data DIR] [-run DIR] [-repo DIR] [-idle-stop 30m]

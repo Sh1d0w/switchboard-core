@@ -89,3 +89,95 @@ func TestVaultExportAckRoute(t *testing.T) {
 		t.Fatalf("the status after the rotation: %d %v, want exported_stale", code, st)
 	}
 }
+
+// GET /vault lists the retired keys (metadata only); POST /vault/retired-keys/forget forgets
+// them by id or all: the key in use is a 400, an unknown id a 404 (nothing forgotten), a
+// rotation unresolved a 409 "rotation in progress", and a bad body a 400.
+func TestVaultForgetRetiredKeysRoute(t *testing.T) {
+	e, h := newVaultTestAPI(t)
+	code, st := do(t, h, "GET", "/api/v1/vault", "", "")
+	if rk, ok := st["retired_keys"].([]any); code != 200 || !ok || len(rk) != 0 {
+		t.Fatalf("retired_keys before a rotation: %d %v, want []", code, st)
+	}
+	first := e.VaultKeyID()
+	for i := 0; i < 2; i++ {
+		if _, err := e.RotateVaultKey(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, st = do(t, h, "GET", "/api/v1/vault", "", "")
+	rk, _ := st["retired_keys"].([]any)
+	if code != 200 || len(rk) != 2 || st["old_keys"] != float64(2) {
+		t.Fatalf("the status after two rotations: %d %v", code, st)
+	}
+	k0, _ := rk[0].(map[string]any)
+	if k0["key_id"] != first || k0["created"] == nil || len(k0) != 2 {
+		t.Fatalf("a retired key's metadata: %v, want key_id and created only", k0)
+	}
+	forget := "/api/v1/vault/retired-keys/forget"
+	for _, bad := range []string{`{`, `{}`, `{"all":false}`, `{"key_ids":[]}`, `{"key_ids":["` + first + `"],"all":true}`, `{"key_ids":"` + first + `"}`} {
+		if code, out := do(t, h, "POST", forget, "", bad); code != http.StatusBadRequest {
+			t.Errorf("forget %s: %d %v, want 400", bad, code, out)
+		}
+	}
+	if code, out := do(t, h, "POST", forget, "", `{"key_ids":["`+e.VaultKeyID()+`"]}`); code != http.StatusBadRequest {
+		t.Errorf("forget the key in use: %d %v, want 400", code, out)
+	}
+	if code, out := do(t, h, "POST", forget, "", `{"key_ids":["`+first+`","0123456789abcdef"]}`); code != http.StatusNotFound {
+		t.Errorf("forget an unknown id: %d %v, want 404", code, out)
+	}
+	if err := e.Store().SetSetting(store.VaultRotatingKey, "deadbeefdeadbeef"); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := do(t, h, "POST", forget, "", `{"all":true}`); code != http.StatusConflict || out["error"] != "rotation in progress" || out["detail"] == nil {
+		t.Errorf("forget during a rotation: %d %v, want 409 rotation in progress", code, out)
+	}
+	if err := e.Store().DeleteSettings(store.VaultRotatingKey); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.VaultStatus().OldKeys; n != 2 {
+		t.Fatalf("a refused forget forgot keys: %d left", n)
+	}
+	code, out := do(t, h, "POST", forget, "", `{"key_ids":["`+first+`"]}`)
+	left, _ := out["retired_keys"].([]any)
+	if code != 200 || out["ok"] != true || out["forgotten"] != float64(1) || len(left) != 1 {
+		t.Fatalf("forget one: %d %v", code, out)
+	}
+	if !hasAudit(t, e.Store(), "forget_retired_keys", "ok (1 forgotten: "+first+")") {
+		t.Error("the forget has no audit row")
+	}
+	code, out = do(t, h, "POST", forget, "", `{"all":true}`)
+	left, ok := out["retired_keys"].([]any)
+	if code != 200 || out["forgotten"] != float64(1) || !ok || len(left) != 0 {
+		t.Fatalf("forget all: %d %v, want forgotten 1 and retired_keys []", code, out)
+	}
+}
+
+// The forget is confirmed: an Owner device without a confirm token is refused 409
+// confirm_required, and nothing is forgotten.
+func TestVaultForgetNeedsConfirm(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, "")
+	k, err := store.LoadVaultKey(filepath.Join(e.DataDir(), "vault.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store().UseVaultKey(k); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RotateVaultKey(); err != nil {
+		t.Fatal(err)
+	}
+	owner := claimOwner(t, e, h, secret)
+	code, out := do(t, h, "POST", "/api/v1/vault/retired-keys/forget", owner, `{"all":true}`)
+	if code != http.StatusConflict || out["error"] != "confirm_required" {
+		t.Fatalf("an unconfirmed forget: %d %v, want 409 confirm_required", code, out)
+	}
+	if n := e.VaultStatus().OldKeys; n != 1 {
+		t.Fatalf("an unconfirmed forget forgot keys: %d left", n)
+	}
+	// the acknowledgement needs no confirm: an Owner device's ack of no export is just stale
+	code, out = do(t, h, "POST", "/api/v1/vault/export/ack", owner, `{"key_id":"`+e.VaultKeyID()+`","created":1}`)
+	if code != http.StatusConflict || out["error"] != "export_stale" {
+		t.Fatalf("an Owner's ack: %d %v, want 409 export_stale (no confirm asked)", code, out)
+	}
+}

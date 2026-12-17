@@ -2,7 +2,9 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
@@ -65,6 +67,35 @@ func (a *API) vaultRoutes(h func(string, func(http.ResponseWriter, *http.Request
 		}
 		a.st.LogAuthAudit(deviceID(r), "vault", "rotate", "ok", clientIP(r))
 		writeJSON(w, 200, map[string]any{"ok": true, "key_id": keyID})
+		return nil
+	})
+	// Forgetting retired keys: the ids given, or all. Archives sealed under them can't be
+	// restored from this server's exports any more, so it is confirmed. The key in use is
+	// never forgotten (400), an unknown id forgets nothing (404), and it waits for no rotation:
+	// refused while one is under way or unresolved (409 "rotation in progress").
+	h("POST /api/v1/vault/retired-keys/forget", func(w http.ResponseWriter, r *http.Request) error {
+		var req struct {
+			KeyIDs []string `json:"key_ids"`
+			All    bool     `json:"all"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		n, err := a.e.ForgetRetiredVaultKeys(req.KeyIDs, req.All)
+		if errors.Is(err, core.ErrVaultRotating) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "rotation in progress",
+				"detail": "a vault key rotation is under way, or one that didn't finish waits for the server's next start: forget retired keys after it"})
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		what := "all"
+		if !req.All {
+			what = strings.Join(req.KeyIDs, ", ")
+		}
+		a.st.LogAuthAudit(deviceID(r), "vault", "forget_retired_keys", fmt.Sprintf("ok (%d forgotten: %s)", n, what), clientIP(r))
+		writeJSON(w, 200, map[string]any{"ok": true, "forgotten": n, "retired_keys": a.e.VaultStatus().RetiredKeys})
 		return nil
 	})
 }

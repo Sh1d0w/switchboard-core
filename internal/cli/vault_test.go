@@ -124,3 +124,68 @@ func TestVaultExportAckRefusals(t *testing.T) {
 		t.Fatalf("acks: %d, want 1", n)
 	}
 }
+
+// swbctl vault forget: --key (repeatable) or --all, never both or neither; the body the
+// confirmation is bound to is the body sent; the warning comes before anything is asked.
+func TestVaultForget(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	var confirms []string
+	fakeServer(t, "1-2", `{}`, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/vault/retired-keys/forget":
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			bodies = append(bodies, string(b))
+			confirms = append(confirms, r.Header.Get("X-Switchboard-Confirm"))
+			mu.Unlock()
+			fmt.Fprint(w, `{"ok":true,"forgotten":2,"retired_keys":[{"key_id":"cccc","created":3}]}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	out := captureOut(t)
+	for _, bad := range [][]string{{"forget"}, {"forget", "--all", "--key", "aaaa"}, {"forget", "stray", "--all"}} {
+		if err := vaultEntry(context.Background(), nil, bad); err == nil {
+			t.Errorf("swbctl vault %v: no usage error", bad)
+		}
+	}
+	if err := vaultEntry(context.Background(), nil, []string{"forget", "--key", "aaaa", "--key", "bbbb", "--confirm", "cf1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := vaultEntry(context.Background(), nil, []string{"forget", "--all", "--confirm", "cf2"}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 || bodies[0] != `{"key_ids":["aaaa","bbbb"]}` || bodies[1] != `{"all":true}` {
+		t.Fatalf("bodies sent: %q", bodies)
+	}
+	if confirms[0] != "cf1" || confirms[1] != "cf2" {
+		t.Fatalf("confirm credentials sent: %q", confirms)
+	}
+	o := out.String()
+	if !strings.Contains(o, "can't be restored any more") || !strings.Contains(o, "aaaa, bbbb") || !strings.Contains(o, "Forgot 2 retired keys; 1 left.") {
+		t.Fatalf("output: %s", o)
+	}
+}
+
+// swbctl vault status lists the retired keys by id and says when the last kept export is
+// stale.
+func TestVaultStatusRetiredKeys(t *testing.T) {
+	fakeServer(t, "1-2", `{}`, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"key_id":"cur0","rotating":false,"exported_at":1765000000000,"exported_stale":true,"old_keys":2,`+
+			`"retired_keys":[{"key_id":"old1","created":1764000000000},{"key_id":"old2","created":1764500000000}],"format":"sbvk1"}`)
+	})
+	out := captureOut(t)
+	if err := vaultEntry(context.Background(), nil, []string{"status"}); err != nil {
+		t.Fatal(err)
+	}
+	o := out.String()
+	for _, want := range []string{"Vault key cur0", "retired old1", "retired old2", "swbctl vault forget", "rotated away since"} {
+		if !strings.Contains(o, want) {
+			t.Errorf("status lacks %q:\n%s", want, o)
+		}
+	}
+}
