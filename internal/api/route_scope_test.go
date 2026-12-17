@@ -99,8 +99,9 @@ func TestRouteScopeMap(t *testing.T) {
 		"POST /api/v1/auth/pair/code":                 "owner",
 		"GET /api/v1/auth/devices":                    "owner",
 		"PATCH /api/v1/auth/devices/{id}":             "owner",
-		"POST /api/v1/auth/devices/{id}/revoke":       "owner",
+		"POST /api/v1/auth/devices/{id}/revoke":       "device",
 		"GET /api/v1/auth/confirmations":              "owner",
+		"GET /api/v1/auth/confirmations/{id}":         "owner",
 		"POST /api/v1/auth/confirmations":             "owner",
 		"POST /api/v1/auth/confirmations/{id}/answer": "owner",
 		"DELETE /api/v1/auth/confirmations/{id}":      "owner",
@@ -968,8 +969,8 @@ func TestDeviceReadsProviders(t *testing.T) {
 // in its new scope.
 func TestDemotionEndsDeviceAccess(t *testing.T) {
 	e, h, secret := newAuthTestAPI(t, "")
-	owner1 := claimOwner(t, e, h, secret)                   // kind "test"
-	owner2 := pairDevice(t, e, h, owner1, "owner", secret)  // a second Owner: demoting owner1 is no last-Owner case
+	owner1 := claimOwner(t, e, h, secret)                  // kind "test"
+	owner2 := pairDevice(t, e, h, owner1, "owner", secret) // a second Owner: demoting owner1 is no last-Owner case
 	var o1id string
 	ds, err := e.Store().AuthDevices()
 	if err != nil {
@@ -1040,9 +1041,28 @@ func TestDemotionEndsDeviceAccess(t *testing.T) {
 	}
 	json.Unmarshal(rec.Body.Bytes(), &tok)
 
-	// owner2 demotes owner1 (two Owners: no last-Owner confirm needed)
+	// owner2 demotes owner1: demoting another Owner needs a confirmation, like revoking one
+	// (one stolen Owner token must not strip the other Owners) — refused without, run with one
 	req = httptest.NewRequest("PATCH", "/api/v1/auth/devices/"+o1id, strings.NewReader(`{"scope":"device"}`))
 	req.Header.Set("Authorization", "Bearer "+owner2)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "confirm_required") {
+		t.Fatalf("demote another Owner, no confirmation: %d %s, want 409 confirm_required", rec.Code, rec.Body.String())
+	}
+	dsum := sha256.Sum256([]byte(`{"scope":"device"}`))
+	rec = post("/api/v1/auth/confirm", secret,
+		fmt.Sprintf(`{"purpose":"test","method":"PATCH","path":"/api/v1/auth/devices/%s","body_sha256":%q,"secret":%q}`, o1id, hex.EncodeToString(dsum[:]), secret))
+	if rec.Code != 201 {
+		t.Fatalf("confirm issue (demote): %d %s", rec.Code, rec.Body.String())
+	}
+	var dconf struct {
+		Token string `json:"token"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &dconf)
+	req = httptest.NewRequest("PATCH", "/api/v1/auth/devices/"+o1id, strings.NewReader(`{"scope":"device"}`))
+	req.Header.Set("Authorization", "Bearer "+owner2)
+	req.Header.Set("X-Switchboard-Confirm", dconf.Token)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 {
@@ -1082,7 +1102,8 @@ func TestDemotionEndsDeviceAccess(t *testing.T) {
 	}
 
 	// losing only the approve capability ends the leftovers the same way: owner2 (paired with
-	// it) issues a token, loses the capability, and the token dies with it
+	// it) issues a token, drops its own capability (lowering itself needs no confirmation),
+	// and the token dies with it
 	var o2id string
 	ds, _ = e.Store().AuthDevices()
 	for _, d := range ds {
@@ -1179,7 +1200,9 @@ func TestGrantNeedsOwnerDevice(t *testing.T) {
 		}
 		return it.ID
 	}
-	prItem := func() core.Ask { return core.Ask{Kind: "confirm", PR: &store.AskedPR{Repo: "p", Number: 20, Action: "ready"}} }
+	prItem := func() core.Ask {
+		return core.Ask{Kind: "confirm", PR: &store.AskedPR{Repo: "p", Number: 20, Action: "ready"}}
+	}
 	netItem := func() core.Ask {
 		return core.Ask{Kind: "choice", Network: &core.AskNetwork{Host: "api.example.com"}, Options: []core.AskOption{
 			{Label: "Deny"}, {Label: "Allow for this chat"}, {Label: "Always allow"},
@@ -1284,15 +1307,18 @@ func TestConfirmBoundToQuery(t *testing.T) {
 // lands on the same string — and keeps every value of every key, escaped.
 func TestCanonicalTarget(t *testing.T) {
 	for _, v := range [][2]string{
-		{"/api/v1/restore", "/api/v1/restore"},                     // no query
-		{"/api/v1/restore?", "/api/v1/restore"},                    // empty query
-		{"/api/v1/restore?b=2&a=1", "/api/v1/restore?a=1&b=2"},     // keys sorted
-		{"/api/v1/restore?a=1&a=2", "/api/v1/restore?a=1&a=2"},     // repeated values kept, in order
+		{"/api/v1/restore", "/api/v1/restore"},                 // no query
+		{"/api/v1/restore?", "/api/v1/restore"},                // empty query
+		{"/api/v1/restore?b=2&a=1", "/api/v1/restore?a=1&b=2"}, // keys sorted
+		{"/api/v1/restore?a=1&a=2", "/api/v1/restore?a=1&a=2"}, // repeated values kept, in order
 		{"/api/v1/restore?a=1&a=2&b=3", "/api/v1/restore?a=1&a=2&b=3"},
-		{"/api/v1/restore?a=hello%20world", "/api/v1/restore?a=hello+world"}, // %20 and + are one value
-		{"/api/v1/restore?a=1#frag", "/api/v1/restore?a=1"},                 // the fragment never reaches the server
-		{"/api/v1/restore?a", "/api/v1/restore?a="},                          // a bare key is an empty value
-		{"/api/v1/restore?a=%zz", "/api/v1/restore?a=%zz"},                   // unparseable: bound exactly as sent
+		{"/api/v1/restore?a=hello%20world", "/api/v1/restore?a=hello+world"},  // %20 and + are one value
+		{"/api/v1/machines/m1?#&force=1", "/api/v1/machines/m1?%23=&force=1"}, // a raw '#' is part of the query: never cut
+		{"/api/v1/machines/m1%3Fforce=1", "/api/v1/machines/m1%3Fforce=1"},    // an escaped '?' in the path is not a query
+		{"/api/v1/projects/p%2Fsecrets", "/api/v1/projects/p%2Fsecrets"},      // an escaped '/' stays escaped
+		{"/api/v1/restore?&", "/api/v1/restore"},                              // parses to no pairs: no query
+		{"/api/v1/restore?a", "/api/v1/restore?a="},                           // a bare key is an empty value
+		{"/api/v1/restore?a=%zz", "/api/v1/restore?a=%zz"},                    // unparseable: bound exactly as sent
 	} {
 		if got := CanonicalTarget(v[0]); got != v[1] {
 			t.Errorf("CanonicalTarget(%q) = %q, want %q", v[0], got, v[1])

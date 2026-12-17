@@ -70,7 +70,9 @@ type AuthDevice struct {
 	RevokedAt int64    `json:"revoked_at"`
 }
 
-// CanApprove says whether a device may answer confirmations (the approve capability).
+// CanApprove says whether a device has the approve capability: it may answer the agents'
+// approvals and the grant-bearing questions (POST /inbox/{id}/answer). It is not a confirmer:
+// confirmation cards and confirm tokens are the Owner scope's alone.
 func (d *AuthDevice) CanApprove() bool {
 	if d == nil {
 		return false
@@ -164,6 +166,11 @@ func (s *Store) AuthDeviceByToken(tokenHash string) (*AuthDevice, error) {
 	return scanAuthDevice(s.db.QueryRow(`SELECT `+authDeviceCols+` FROM client_devices WHERE token_hash=? AND revoked_at=0`, tokenHash))
 }
 
+// ErrLastOwner: the change would leave the server without an active Owner device (revoking or
+// demoting the last one). Checked inside the change's own transaction, so two changes at
+// once can't both pass a count that each of them makes stale.
+var ErrLastOwner = errors.New("last_owner")
+
 // AuthTouchDevice records that a device was seen (at most once a minute per device).
 func (s *Store) AuthTouchDevice(id string) {
 	_, _ = s.db.Exec(`UPDATE client_devices SET last_seen=? WHERE id=? AND (last_seen=0 OR last_seen<?)`, now(), id, now()-60000)
@@ -178,43 +185,54 @@ func endDeviceAccess(e execer, deviceID string) error {
 	if _, err := e.Exec(`DELETE FROM pairing_codes WHERE created_by=? AND used_at=0`, deviceID); err != nil {
 		return err
 	}
-	if _, err := e.Exec(`UPDATE auth_confirmations SET status='denied' WHERE (answered_by=? AND status='approved') OR (device_id=? AND status='pending')`, deviceID, deviceID); err != nil {
+	if _, err := e.Exec(`UPDATE auth_confirmations SET status='denied' WHERE (answered_by=? AND status='approved') OR (device_id=? AND status IN ('pending','issued'))`, deviceID, deviceID); err != nil {
 		return err
 	}
 	_, err := e.Exec(`DELETE FROM auth_confirm_tokens WHERE device_id=?`, deviceID)
 	return err
 }
 
-// EndDeviceAccess ends a device's leftovers in one transaction (see endDeviceAccess). Called
-// when a device is demoted: what it left behind is bounded by the power it has now, and a
-// demoted device must not keep pairing devices or running its approvals.
-func (s *Store) EndDeviceAccess(deviceID string) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := endDeviceAccess(tx, deviceID); err != nil {
-		return err
-	}
-	return tx.Commit()
+// otherOwners counts the active Owner devices other than id (inside the caller's transaction).
+func otherOwners(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, id string) (int, error) {
+	var n int
+	err := q.QueryRow(`SELECT COUNT(*) FROM client_devices WHERE scope='owner' AND revoked_at=0 AND id!=?`, id).Scan(&n)
+	return n, err
 }
 
 // RevokeAuthDeviceAndEndDevice marks a device revoked (its token stops working at once) and
 // ends what it left behind, in one transaction: a revoke that died between the two would leave
-// the codes and approvals of a device that no longer exists.
+// the codes and approvals of a device that no longer exists. The last active Owner is never
+// revoked (ErrLastOwner): the count is read in the same locked transaction as the revoke.
 func (s *Store) RevokeAuthDeviceAndEndDevice(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE client_devices SET revoked_at=? WHERE id=? AND revoked_at=0`, now(), id)
+	var scope string
+	var revoked int64
+	err = tx.QueryRow(`SELECT scope, revoked_at FROM client_devices WHERE id=?`, id).Scan(&scope, &revoked)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && revoked != 0) {
+		return ErrNotFound
+	}
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	if scope == "owner" {
+		n, err := otherOwners(tx, id)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrLastOwner
+		}
+	}
+	if _, err := tx.Exec(`UPDATE client_devices SET revoked_at=? WHERE id=? AND revoked_at=0`, now(), id); err != nil {
+		return err
 	}
 	if err := endDeviceAccess(tx, id); err != nil {
 		return err
@@ -222,35 +240,69 @@ func (s *Store) RevokeAuthDeviceAndEndDevice(id string) error {
 	return tx.Commit()
 }
 
-// UpdateAuthDevice changes a device's name, scope or capabilities.
-func (s *Store) UpdateAuthDevice(id string, name *string, scope *string, caps *[]string) (*AuthDevice, error) {
-	d, err := s.AuthDevice(id)
+// UpdateAuthDevice changes a device's name, scope or capabilities in one locked transaction.
+// endAccess also ends what the device left behind (endDeviceAccess: a device that loses its
+// Owner scope or its approve capability loses its codes, cards and tokens with it), in the
+// same transaction. A change that takes the last active Owner's Owner scope away is refused
+// (ErrLastOwner) and changes nothing: the count is read inside the transaction, so two
+// demotions at once can't leave the server without an Owner.
+func (s *Store) UpdateAuthDevice(id string, name *string, scope *string, caps *[]string, endAccess bool) (*AuthDevice, error) {
+	var c []byte
+	if caps != nil {
+		var err error
+		if c, err = json.Marshal(*caps); err != nil {
+			return nil, err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
-	if name != nil {
-		if _, err := s.db.Exec(`UPDATE client_devices SET name=? WHERE id=?`, *name, id); err != nil {
-			return nil, err
-		}
-		d.Name = *name
+	defer tx.Rollback()
+	var old string
+	var revoked int64
+	err = tx.QueryRow(`SELECT scope, revoked_at FROM client_devices WHERE id=?`, id).Scan(&old, &revoked)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && revoked != 0) {
+		return nil, ErrNotFound
 	}
-	if scope != nil {
-		if _, err := s.db.Exec(`UPDATE client_devices SET scope=? WHERE id=?`, *scope, id); err != nil {
-			return nil, err
-		}
-		d.Scope = *scope
+	if err != nil {
+		return nil, err
 	}
-	if caps != nil {
-		c, err := json.Marshal(*caps)
+	if scope != nil && *scope != "owner" && old == "owner" {
+		n, err := otherOwners(tx, id)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.db.Exec(`UPDATE client_devices SET caps=? WHERE id=?`, string(c), id); err != nil {
+		if n == 0 {
+			return nil, ErrLastOwner
+		}
+	}
+	if name != nil {
+		if _, err := tx.Exec(`UPDATE client_devices SET name=? WHERE id=?`, *name, id); err != nil {
 			return nil, err
 		}
-		d.Caps = *caps
 	}
-	return s.AuthDevice(id)
+	if scope != nil {
+		if _, err := tx.Exec(`UPDATE client_devices SET scope=? WHERE id=?`, *scope, id); err != nil {
+			return nil, err
+		}
+	}
+	if caps != nil {
+		if _, err := tx.Exec(`UPDATE client_devices SET caps=? WHERE id=?`, string(c), id); err != nil {
+			return nil, err
+		}
+	}
+	if endAccess {
+		if err := endDeviceAccess(tx, id); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return scanAuthDevice(s.db.QueryRow(`SELECT `+authDeviceCols+` FROM client_devices WHERE id=?`, id))
 }
 
 // CountAuthOwners says how many devices have not been revoked with the owner scope.
@@ -357,7 +409,9 @@ func (s *Store) PrunePairingCodes() {
 // ---------- confirmations ----------
 
 // AuthConfirmation is a high-risk change's confirmation: a request one device made, bound to
-// its method, path and body's hash, that another Owner (or an approve-capable device) answers.
+// its method, path and body's hash, that another Owner device answers. A confirm token's
+// issuance (POST /auth/confirm) is recorded as one too, in the "issued" state: nobody answers
+// it and its id runs nothing — only its token does, once.
 type AuthConfirmation struct {
 	ID         string `json:"id"`
 	DeviceID   string `json:"device_id"`
@@ -365,7 +419,7 @@ type AuthConfirmation struct {
 	Method     string `json:"method"`
 	Path       string `json:"path"`
 	BodySHA256 string `json:"body_sha256"`
-	Status     string `json:"status"` // pending | approved | denied | expired
+	Status     string `json:"status"` // pending | issued | approved | denied | expired | used | cancelled
 	ExpiresAt  int64  `json:"expires_at"`
 	AnsweredBy string `json:"answered_by"`
 	AnsweredAt int64  `json:"answered_at"`
@@ -413,6 +467,30 @@ func (s *Store) AuthConfirmations() ([]AuthConfirmation, error) {
 	return out, rows.Err()
 }
 
+// IssueConfirmation records a confirm token's issuance (POST /auth/confirm) and stores the
+// token's hash, in one transaction: the card is "issued" — not answerable, not runnable by
+// its id (only the token runs the request, once), cancellable by its issuer — and it expires
+// with the token (2 minutes), so it is never shown as waiting for anyone.
+func (s *Store) IssueConfirmation(id, deviceID, purpose, method, path, bodySHA256, tokenHash string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	t := now()
+	if _, err := tx.Exec(`INSERT INTO auth_confirmations(id,device_id,purpose,method,path,body_sha256,status,expires_at,answered_by,answered_at,created)
+		VALUES(?,?,?,?,?,?,'issued',?,?,?,?)`, id, deviceID, purpose, method, path, bodySHA256, t+confirmTTLMs, deviceID, t, t); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO auth_confirm_tokens(token_hash,confirmation_id,device_id,method,path,body_sha256,created,expires_at)
+		VALUES(?,?,?,?,?,?,?,?)`, tokenHash, id, deviceID, method, path, bodySHA256, t, t+confirmTTLMs); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // AnswerAuthConfirmation approves or denies a pending confirmation: the approving device's
 // id is recorded (the API refuses the raising device answering its own). An approved
 // confirmation lets the raising device's own request go on when it carries the id
@@ -422,11 +500,14 @@ func (s *Store) AnswerAuthConfirmation(id, answeredBy string, approve bool) (*Au
 	if err != nil {
 		return nil, err
 	}
+	if c.Status == "issued" {
+		return nil, errors.New("this confirmation was issued as a confirm token: there is nothing to answer")
+	}
 	if c.Status != "pending" {
 		return nil, fmt.Errorf("this confirmation was already %s", c.Status)
 	}
 	if c.ExpiresAt < now() {
-		_, _ = s.db.Exec(`UPDATE auth_confirmations SET status='expired' WHERE id=?`, id)
+		_, _ = s.db.Exec(`UPDATE auth_confirmations SET status='expired' WHERE id=? AND status='pending'`, id)
 		return nil, errors.New("this confirmation has expired")
 	}
 	status := "denied"
@@ -449,15 +530,16 @@ func (s *Store) AnswerAuthConfirmation(id, answeredBy string, approve bool) (*Au
 	return s.AuthConfirmation(id)
 }
 
-// CancelAuthConfirmation cancels a pending confirmation: the device that raised it, or any
-// Owner for one raised with the bootstrap secret (its card belongs to no device). A card
-// another device raised is answered (denied) on that device's route instead, not cancelled.
+// CancelAuthConfirmation cancels a pending confirmation, or an issued confirm token's card
+// (its token dies with it): the device that raised or issued it, or any Owner for one the
+// bootstrap secret issued (its card belongs to no device). A card another device raised is
+// answered (denied) on that device's route instead, not cancelled.
 func (s *Store) CancelAuthConfirmation(id, deviceID string) error {
 	c, err := s.AuthConfirmation(id)
 	if err != nil {
 		return err
 	}
-	if c.Status != "pending" {
+	if c.Status != "pending" && c.Status != "issued" {
 		return fmt.Errorf("this confirmation was already %s", c.Status)
 	}
 	if c.DeviceID != "" && c.DeviceID != deviceID {
@@ -465,7 +547,7 @@ func (s *Store) CancelAuthConfirmation(id, deviceID string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.Exec(`UPDATE auth_confirmations SET status='cancelled' WHERE id=? AND status='pending'`, id)
+	res, err := s.db.Exec(`UPDATE auth_confirmations SET status='cancelled' WHERE id=? AND status IN ('pending','issued')`, id)
 	if err != nil {
 		return err
 	}
@@ -480,24 +562,22 @@ func (s *Store) CancelAuthConfirmation(id, deviceID string) error {
 	return nil
 }
 
-// ConfirmTokenDevice returns the device a confirm token was issued for ("": the bootstrap
-// secret's), and whether it has expired, without consuming it: a device that checks whether
-// a token is its own must not lose the token by asking. An expired token reads as expired
-// here so the guard's self-confirm refusal (403) doesn't mask it — the consume answers the
-// expiry (409).
-func (s *Store) ConfirmTokenDevice(tokenHash string) (deviceID string, expired, ok bool, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var id string
-	var expires int64
-	err = s.db.QueryRow(`SELECT device_id, expires_at FROM auth_confirm_tokens WHERE token_hash=?`, tokenHash).Scan(&id, &expires)
+// ConfirmTokenInfo reads a confirm token's record without consuming it (ok false: no such
+// token): the guard checks who issued it, its expiry and the request it is bound to before it
+// reads (and hashes) the request's body — a device that checks whether a token is its own
+// must not lose the token by asking, and a token for another request costs no upload.
+func (s *Store) ConfirmTokenInfo(tokenHash string) (t *ConfirmToken, ok bool, err error) {
+	var c ConfirmToken
+	err = s.db.QueryRow(`SELECT confirmation_id, device_id, method, path, body_sha256, expires_at
+		FROM auth_confirm_tokens WHERE token_hash=?`, tokenHash).Scan(
+		&c.ConfirmationID, &c.DeviceID, &c.Method, &c.Path, &c.BodySHA256, &c.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, false, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return "", false, false, err
+		return nil, false, err
 	}
-	return id, now() >= expires, true, nil
+	return &c, true, nil
 }
 
 // UseAuthConfirmation marks an approved confirmation used — the guarded request ran once.
@@ -530,15 +610,6 @@ type ConfirmToken struct {
 	Path           string
 	BodySHA256     string
 	ExpiresAt      int64
-}
-
-// IssueConfirmToken stores a confirm token's hash (the text is shown to the caller once):
-// single use, valid 2 minutes, bound to the requesting device and the confirmation's method,
-// path and body hash.
-func (s *Store) IssueConfirmToken(tokenHash, confirmationID, deviceID, method, path, bodySHA256 string) error {
-	_, err := s.db.Exec(`INSERT INTO auth_confirm_tokens(token_hash,confirmation_id,device_id,method,path,body_sha256,created,expires_at)
-		VALUES(?,?,?,?,?,?,?,?)`, tokenHash, confirmationID, deviceID, method, path, bodySHA256, now(), now()+confirmTTLMs)
-	return err
 }
 
 // confirmTTLMs is how long a confirm token is valid (2 minutes).
@@ -574,7 +645,7 @@ func (s *Store) ConsumeConfirmToken(tokenHash, method, target, bodySHA256 string
 	}
 	// the card goes with the token (one confirmation, one run): the status and the expiry are
 	// in the UPDATE, so a card answered or spent meanwhile stops the request
-	res, err := s.db.Exec(`UPDATE auth_confirmations SET status='used' WHERE id=? AND status IN ('pending','approved') AND expires_at>?`, t.ConfirmationID, now())
+	res, err := s.db.Exec(`UPDATE auth_confirmations SET status='used' WHERE id=? AND status IN ('issued','pending','approved') AND expires_at>?`, t.ConfirmationID, now())
 	if err != nil {
 		return nil, err
 	}
@@ -600,14 +671,21 @@ func (s *Store) ConsumeConfirmToken(tokenHash, method, target, bodySHA256 string
 }
 
 // RevokeAllDevices revokes every device that hasn't been revoked, ending the pairing codes and
-// the confirmations alive on them (swbctl auth recover: all devices lost, claim again). The
-// confirm tokens go with them (the bootstrap secret rotates too). It returns how many devices
-// it revoked.
+// the confirmations alive on them (swbctl auth recover: all devices lost, claim again), in one
+// transaction and through the same endDeviceAccess a single revoke uses. The confirm tokens
+// go with them (the bootstrap secret rotates too). It returns how many devices it revoked.
+// (A running server's open streams notice within their re-check interval: recover runs in
+// another process, and the streams re-check their caller's token on a timer.)
 func (s *Store) RevokeAllDevices() (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
 	ids := []string{}
-	rows, err := s.db.Query(`SELECT id FROM client_devices WHERE revoked_at=0`)
+	rows, err := tx.Query(`SELECT id FROM client_devices WHERE revoked_at=0`)
 	if err != nil {
 		return 0, err
 	}
@@ -624,17 +702,17 @@ func (s *Store) RevokeAllDevices() (int, error) {
 		return 0, err
 	}
 	for _, id := range ids {
-		if _, err := s.db.Exec(`UPDATE client_devices SET revoked_at=? WHERE id=? AND revoked_at=0`, now(), id); err != nil {
+		if _, err := tx.Exec(`UPDATE client_devices SET revoked_at=? WHERE id=? AND revoked_at=0`, now(), id); err != nil {
 			return 0, err
 		}
-		if _, err := s.db.Exec(`DELETE FROM pairing_codes WHERE created_by=? AND used_at=0`, id); err != nil {
-			return 0, err
-		}
-		if _, err := s.db.Exec(`UPDATE auth_confirmations SET status='denied' WHERE (answered_by=? AND status='approved') OR (device_id=? AND status='pending')`, id, id); err != nil {
+		if err := endDeviceAccess(tx, id); err != nil {
 			return 0, err
 		}
 	}
-	if _, err := s.db.Exec(`DELETE FROM auth_confirm_tokens`); err != nil {
+	if _, err := tx.Exec(`DELETE FROM auth_confirm_tokens`); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	return len(ids), nil
@@ -643,7 +721,7 @@ func (s *Store) RevokeAllDevices() (int, error) {
 // PruneAuthConfirmations removes confirmations and tokens that expired or were answered long
 // ago.
 func (s *Store) PruneAuthConfirmations() {
-	_, _ = s.db.Exec(`DELETE FROM auth_confirmations WHERE (status IN ('pending','approved','cancelled') AND expires_at < ?) OR (status IN ('approved','denied','used') AND answered_at < ?)`,
+	_, _ = s.db.Exec(`DELETE FROM auth_confirmations WHERE (status IN ('pending','issued','approved','cancelled') AND expires_at < ?) OR (status IN ('approved','denied','used') AND answered_at < ?)`,
 		now(), now()-86400000)
 	_, _ = s.db.Exec(`DELETE FROM auth_confirm_tokens WHERE expires_at < ?`, now()-86400000)
 }

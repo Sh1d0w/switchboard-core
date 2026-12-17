@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -126,45 +127,63 @@ func (a *API) confirmGuard(confirm bool, pattern string, fn func(http.ResponseWr
 			// Device-scope device is refused on it too: the scope map says owner).
 			if mode := a.e.Auth().Mode(); d == nil && (mode == core.AuthModeOptional || mode == core.AuthModeGrace) && !isAdminRoute(pattern) {
 				a.warnUnpaired(mode, r)
-				defer r.Body.Close() // (the spilled confirm body goes with the request)
 				return fn(w, r)
 			}
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this change needs an Owner device"})
 			return nil
 		}
-		ok := a.consumeConfirm(w, r)
-		// the body the confirm hash spilled to disk goes whether the request runs or not:
-		// the server closes the body it captured before the swap, not this one
-		defer r.Body.Close()
-		if !ok {
+		// r.Body is read when the guard returns, not now: the confirm hash may swap in a body
+		// spilled to a temp file, and its Close deletes the file whether the request ran or not
+		defer closeBody(r)
+		if !a.consumeConfirm(w, r, a.bodyHash(w, r)) {
 			return nil
 		}
 		return fn(w, r)
 	}
 }
 
-// consumeConfirm checks and consumes the request's confirm credential — a token from another
-// Owner device or the bootstrap secret, or a card this device raised and another approved
-// (routes that need one only in some cases — revoking or demoting the last Owner device —
-// check it themselves). It writes the answer when it is missing or wrong.
-func (a *API) consumeConfirm(w http.ResponseWriter, r *http.Request) bool {
-	hash, err := readBodyForHash(r)
-	if err != nil {
-		code := http.StatusBadRequest
-		if errors.Is(err, errBodyTooLarge) {
-			code = http.StatusRequestEntityTooLarge
-		}
-		writeJSON(w, code, map[string]string{"error": err.Error()})
-		return false
+// closeBody closes the request's body as it is now (a spilled confirm body deletes its temp
+// file); deferred as closeBody(r), it reads r.Body when the handler returns.
+func closeBody(r *http.Request) {
+	if r.Body != nil {
+		r.Body.Close()
 	}
-	return a.consumeConfirmBytes(w, r, hash)
 }
 
-// consumeConfirmBytes is consumeConfirm with the request's body already read (the handler
-// decoded it): the credential must match the body's hash, so the body it was read from is
-// what gets hashed. The header carries either a confirm token (sbd_…) or a confirmation
-// card's id (cf…): the card goes on once another device approved it.
-func (a *API) consumeConfirmBytes(w http.ResponseWriter, r *http.Request, hash string) bool {
+// hashFunc gives the request body's SHA-256 (hex) when the confirm check needs it, or false
+// once it wrote the refusal (the body couldn't be read).
+type hashFunc func() (string, bool)
+
+// bodyHash reads the request's body for its hash only when it is called: the cheap checks of
+// the confirm credential (a missing header, a card still waiting, a token bound to another
+// request) answer without reading — or spilling — an upload.
+func (a *API) bodyHash(w http.ResponseWriter, r *http.Request) hashFunc {
+	return func() (string, bool) {
+		h, err := readBodyForHash(r)
+		if err != nil {
+			code := http.StatusBadRequest
+			if errors.Is(err, errBodyTooLarge) {
+				code = http.StatusRequestEntityTooLarge
+			}
+			writeJSON(w, code, map[string]string{"error": err.Error()})
+			return "", false
+		}
+		return h, true
+	}
+}
+
+// knownHash is a hashFunc for a body the handler already read (it decides from the body
+// whether the change needs a confirmation at all).
+func knownHash(h string) hashFunc { return func() (string, bool) { return h, true } }
+
+// consumeConfirm checks and consumes the request's confirm credential — a token from another
+// Owner device or the bootstrap secret, or a card this device raised and another approved
+// (routes that need one only in some cases — revoking or demoting another Owner device,
+// promoting one, an Owner-scope pairing code — check it themselves). It writes the answer when
+// it is missing or wrong. The header carries either a confirm token (sbd_…) or a confirmation
+// card's id (cf…). Everything that can be answered without the body is answered first: the
+// body is hashed only for a credential that could run this request.
+func (a *API) consumeConfirm(w http.ResponseWriter, r *http.Request, hash hashFunc) bool {
 	tok := strings.TrimSpace(r.Header.Get("X-Switchboard-Confirm"))
 	if tok == "" {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "confirm_required", "detail": "this change needs a confirmation from another Owner device (or the bootstrap secret)"})
@@ -178,34 +197,59 @@ func (a *API) consumeConfirmBytes(w http.ResponseWriter, r *http.Request, hash s
 	if !strings.HasPrefix(tok, "sbd_") {
 		return a.consumeConfirmation(w, r, tok, hash)
 	}
-	// A device can't confirm its own change (the approved design): a token issued by a device
-	// rides only on another device's request. The bootstrap secret issues no device's token,
-	// so its tokens confirm for any Owner device. Checked before the token is consumed, so a
-	// refused self-confirm leaves the token usable by the device it was meant for.
-	if dev, expired, ok, err := a.st.ConfirmTokenDevice(store.AuthTokenHash(tok)); err == nil && ok && !expired && dev != "" && dev == deviceID(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "a device cannot confirm its own change: another Owner device (or the bootstrap secret) must confirm"})
+	th := store.AuthTokenHash(tok)
+	t, ok, err := a.st.ConfirmTokenInfo(th)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return false
 	}
-	if _, err := a.st.ConsumeConfirmToken(store.AuthTokenHash(tok), r.Method, confirmTarget(r), hash); err != nil {
+	switch {
+	case !ok:
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation is not valid"})
+		return false
+	case t.ExpiresAt < time.Now().UnixMilli():
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation has expired"})
+		return false
+	case t.DeviceID != "" && t.DeviceID == deviceID(r):
+		// A device can't confirm its own change (the approved design): a token issued by a
+		// device rides only on another device's request. The bootstrap secret issues no
+		// device's token, so its tokens confirm for any Owner device. Checked before the token
+		// is consumed, so a refused self-confirm leaves the token usable by the device it was
+		// meant for.
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "a device cannot confirm its own change: another Owner device (or the bootstrap secret) must confirm"})
+		return false
+	case t.Method != r.Method || t.Path != confirmTarget(r):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation is bound to another request"})
+		return false
+	}
+	h, ok := hash()
+	if !ok {
+		return false
+	}
+	if _, err := a.st.ConsumeConfirmToken(th, r.Method, confirmTarget(r), h); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return false
 	}
 	return true
 }
 
-// confirmTarget is the request's canonical target: its path and query with the query's keys
-// sorted, every value kept and escaped the way net/url encodes it (the vectors in
-// docs/site/reference/client-contract.md are the contract; clients compute this themselves).
-// A confirm token or card is bound to it: two requests with the same path but a different
-// query — DELETE /machines/{id} and DELETE /machines/{id}?force=1 — are different requests,
-// and an approval for one doesn't run the other.
+// confirmTarget is the request's canonical target, as it came on the wire: its escaped path
+// (r.URL.EscapedPath — a %3F or %2F in a segment stays escaped, so it can't read as a query
+// or a second segment) and its query, with the query's keys sorted and every value kept and
+// escaped the way net/url encodes it (the vectors in docs/site/reference/client-contract.md
+// are the contract; clients compute this themselves). The query is the request's structural
+// one (r.URL.RawQuery, everything after the first '?', a raw '#' included: the handler's
+// r.URL.Query() reads it too). A confirm token or card is bound to it: two requests with the
+// same path but a different query — DELETE /machines/{id} and DELETE /machines/{id}?force=1 —
+// are different requests, and an approval for one doesn't run the other.
 func confirmTarget(r *http.Request) string {
-	return CanonicalTarget(r.URL.Path + "?" + r.URL.RawQuery)
+	return canonicalTarget(r.URL.EscapedPath(), r.URL.RawQuery)
 }
 
-// CanonicalTarget normalises a target ("path", "path?query" or "path?query#fragment" — the
-// fragment never reaches the server) the way confirmTarget does, so what a client sends when
-// it raises a card and what the server computes when the request runs agree. It is idempotent:
+// CanonicalTarget normalises a target ("path" or "path?query", the path escaped as it goes on
+// the wire) the way confirmTarget does, so what a client sends when it raises a card and what
+// the server computes when the request runs agree. The target is cut at its first '?' only —
+// never at a '#': the server receives a raw '#' as part of the query. It is idempotent:
 // canonical(canonical(x)) == canonical(x), which is what lets a client send its own canonical
 // form to the card-raise route and have the server's re-normalisation land on the same string.
 // Every value of every key is kept (?a=1&a=2 is not ?a=1) and values are escaped, so two
@@ -214,31 +258,42 @@ func confirmTarget(r *http.Request) string {
 // docs/site/reference/client-contract.md are the contract for the other clients.
 func CanonicalTarget(target string) string {
 	path, query, _ := strings.Cut(target, "?")
-	query = strings.SplitN(query, "#", 2)[0]
+	return canonicalTarget(path, query)
+}
+
+// canonicalTarget is the one rule both sides use: a query that doesn't parse is bound exactly
+// as sent; any other is re-encoded with its keys sorted, and one that encodes to nothing (""
+// or "&": no pairs) is no query.
+func canonicalTarget(path, query string) string {
 	if query == "" {
 		return path
 	}
 	vals, err := url.ParseQuery(query)
-	if err != nil || len(vals) == 0 {
-		return target // not parseable (or empty): bind it exactly as sent
+	if err != nil {
+		return path + "?" + query
 	}
-	return path + "?" + vals.Encode()
+	if enc := vals.Encode(); enc != "" {
+		return path + "?" + enc
+	}
+	return path
 }
 
 // consumeConfirmation runs a guarded request against a confirmation card: raised by this
-// device, bound to this method, path and body, and approved on another device. While it
-// waits for the answer the request is refused confirm_pending (409), so the client retries;
-// the card runs the request once.
-func (a *API) consumeConfirmation(w http.ResponseWriter, r *http.Request, id, bodyHash string) bool {
+// device, bound to this method, target and body, and approved on another device. While it
+// waits for the answer the request is refused confirm_pending (409) without its body being
+// read — the client polls GET /auth/confirmations/{id} and sends the request once it is
+// approved; the card runs the request once.
+func (a *API) consumeConfirmation(w http.ResponseWriter, r *http.Request, id string, hash hashFunc) bool {
 	c, err := a.st.AuthConfirmation(id)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation is not valid"})
 		return false
 	}
-	if c.DeviceID != deviceID(r) || c.Method != r.Method || c.Path != confirmTarget(r) || c.BodySHA256 != bodyHash {
+	if c.DeviceID != deviceID(r) || c.Method != r.Method || c.Path != confirmTarget(r) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation is bound to another request"})
 		return false
 	}
+	now := time.Now().UnixMilli()
 	switch {
 	case c.Status == "used":
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation was already used"})
@@ -246,16 +301,25 @@ func (a *API) consumeConfirmation(w http.ResponseWriter, r *http.Request, id, bo
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "another Owner device denied this change"})
 	case c.Status == "cancelled":
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation was cancelled"})
-	case c.Status == "pending" && c.ExpiresAt < time.Now().UnixMilli():
+	case c.Status == "issued":
+		// a confirm token's issuance: only its token runs the request (on another device)
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation runs only with the confirm token it was issued as"})
+	case c.Status == "pending" && c.ExpiresAt < now:
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation has expired"})
 	case c.Status == "pending":
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "confirm_pending", "detail": "waiting for another Owner device to approve", "confirmation_id": c.ID})
-	case c.Status == "approved" && c.ExpiresAt < time.Now().UnixMilli():
-		// the approval is as old as the card: a stale approval runs nothing
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation has expired"})
-	case c.Status != "approved":
+	case c.Status != "approved" || c.ExpiresAt < now:
+		// (an approval is as old as its card: a stale approval runs nothing)
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation has expired"})
 	default:
+		h, ok := hash()
+		if !ok {
+			return false
+		}
+		if c.BodySHA256 != h {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation is bound to another request"})
+			return false
+		}
 		used, err := a.st.UseAuthConfirmation(c.ID)
 		if err != nil {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
@@ -272,8 +336,8 @@ func (a *API) consumeConfirmation(w http.ResponseWriter, r *http.Request, id, bo
 
 // The body a confirm guard hashes: up to hashBodyMem it stays in memory, larger ones (the
 // contract's biggest upload is PUT /server/update/{file}) spill to a temp file the handler
-// reads back and the server's close of the body deletes, and past hashBodyMax the request is
-// refused rather than confirmed from truncated bytes.
+// reads back and the guard's own deferred close (closeBody) deletes, and past hashBodyMax the
+// request is refused rather than confirmed from truncated bytes.
 const (
 	hashBodyMem = 32 << 20
 	hashBodyMax = 512 << 20
@@ -281,8 +345,9 @@ const (
 
 var errBodyTooLarge = errors.New("this request's body is too large to confirm")
 
-// tempBody is a spilled request body: the handler reads it back from the file, and the close
-// the server always does after the handler deletes the file.
+// tempBody is a spilled request body: the handler reads it back from the file, and its Close
+// (the guard's deferred closeBody — the server only closes the body it handed over) deletes
+// the file.
 type tempBody struct {
 	*os.File
 	name string
@@ -380,7 +445,8 @@ func bearerToken(r *http.Request) string {
 // deviceAuth: the token check every /api/v1 route goes through (mounted after the CSRF
 // guard and gzipJSON, before the mux). It pairs the request with its device, checks the
 // route's scope and the mode, and answers 401 pair_required to a request that needs a token
-// and hasn't one (the clients open their pairing screen on it).
+// and hasn't one (the clients open their pairing screen on it), and 401 device_revoked to one
+// whose token is a revoked (or unknown) device's, in every mode.
 func (a *API) deviceAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if a.e.Auth() == nil {
@@ -396,54 +462,131 @@ func (a *API) deviceAuth(next http.Handler) http.Handler {
 		}
 		if sc.scope == "public" {
 			// a public route still reads a presented token: /whoami trims for unpaired callers
+			// and names the caller's device for paired ones. A token that doesn't verify is
+			// not refused here — claim and pair must work for a device whose old token is
+			// gone — it is simply no token (/whoami then carries no device).
 			if d, _ := a.e.Auth().VerifyDevice(bearerToken(r)); d != nil {
 				r = r.WithContext(withDevice(r.Context(), d))
 			}
 			next.ServeHTTP(w, r)
 			return
 		}
-		mode := a.e.Auth().Mode()
-		d, _ := a.e.Auth().VerifyDevice(bearerToken(r))
+		d, code, body := a.authorize(r, pattern, sc)
+		if code != 0 {
+			writeJSON(w, code, body)
+			return
+		}
 		if d == nil {
-			if a.unpairedRefused(w, r, pattern, mode) {
-				return
-			}
+			// an unpaired caller optional or grace lets through: warned and audited
+			a.warnUnpaired(a.e.Auth().Mode(), r)
 			next.ServeHTTP(w, r)
-			return
-		}
-		if mode == core.AuthModeLocked {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this server is locked until it is claimed: claim it with the bootstrap secret printed on the server's terminal"})
-			return
-		}
-		if sc.scope == "owner" && !d.IsOwner() {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this needs an Owner device"})
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(withDevice(r.Context(), d)))
 	})
 }
 
-// unpairedRefused answers what an unpaired caller is refused, reporting whether the request
-// was answered (true: written, stop). The hardening's own admin surface is refused in every
-// mode — no released client calls it, so optional and grace serve old clients on the
-// pre-hardening owner routes only. Enforced refuses everything: old clients must pair.
-// Optional and grace pass the rest through, warned (once per window): an upgraded server's
-// old clients keep their daily use working until the operator ends it (`swbctl auth enforce`,
-// or the Owner's route). The planned end (grace_until, 14 days after the claim) is a banner's
-// date, not a cutoff: nothing ends the grace by itself, and nothing serves fewer paired
-// devices after it than before.
-func (a *API) unpairedRefused(w http.ResponseWriter, r *http.Request, pattern, mode string) bool {
+// authorize is the middleware's decision for a request to a non-public route: the device it
+// pairs with (nil: an unpaired caller the mode lets through), or the status and body that
+// refuse it (code 0: let through). The long-lived streams re-run it to end themselves when
+// their caller loses access (guardStream).
+func (a *API) authorize(r *http.Request, pattern string, sc routeScope) (*store.AuthDevice, int, map[string]string) {
+	mode := a.e.Auth().Mode()
+	tok := bearerToken(r)
+	if tok == "" {
+		if refused, body := a.unpairedRefusal(pattern, mode); refused {
+			return nil, http.StatusUnauthorized, body
+		}
+		return nil, 0, nil
+	}
+	d, err := a.e.Auth().VerifyDevice(tok)
+	if d == nil {
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			// the store couldn't be read: not a verdict on the token (a client that took a
+			// 401 here would drop a token that still works)
+			return nil, http.StatusServiceUnavailable, map[string]string{"error": "the server can't check device tokens right now: try again"}
+		}
+		// A presented token that matches no active device is refused in every mode — never
+		// served as an unpaired caller: optional and grace keep old clients, which send no
+		// token, and a revoked phone must not get back in by being "unpaired".
+		if core.ValidDeviceToken(tok) {
+			return nil, http.StatusUnauthorized, map[string]string{"error": "device_revoked", "detail": "this device's token was revoked (or isn't this server's): pair it again"}
+		}
+		return nil, http.StatusUnauthorized, map[string]string{"error": "pair_required", "detail": "that isn't a device token: pair this device (Settings → Security on an Owner device)"}
+	}
+	if mode == core.AuthModeLocked {
+		return nil, http.StatusForbidden, map[string]string{"error": "this server is locked until it is claimed: claim it with the bootstrap secret printed on the server's terminal"}
+	}
+	if sc.scope == "owner" && !d.IsOwner() {
+		return nil, http.StatusForbidden, map[string]string{"error": "this needs an Owner device"}
+	}
+	return d, 0, nil
+}
+
+// streamRecheck is how often a long-lived stream (the event streams, the live screens)
+// re-checks its caller when nothing in this process changed: a revoke from the server's shell
+// (swbctl auth recover) or a mode change there lands within it. A change this process makes
+// (a revoke, a demotion, enforce) wakes the check at once. Tests shrink it.
+var streamRecheck = 15 * time.Second
+
+// guardStream ties a long-lived response to its caller's access: the returned request's
+// context ends as soon as the middleware would refuse the caller — its device revoked or
+// demoted below the route's scope (in this process or from the server's shell), or an
+// unpaired caller once the grace is enforced — and also covers a revoke that landed between
+// the middleware's check and the stream's start. stop releases the watcher.
+func (a *API) guardStream(r *http.Request) (*http.Request, func()) {
+	am := a.e.Auth()
+	if am == nil {
+		return r, func() {}
+	}
+	pattern, sc := a.resolveScope(r)
+	ctx, cancel := context.WithCancel(r.Context())
+	allowed := func() bool {
+		_, code, _ := a.authorize(r, pattern, sc)
+		// a store that can't be read is not a verdict: the stream goes on until it can say
+		return code == 0 || code == http.StatusServiceUnavailable
+	}
+	go func() {
+		t := time.NewTicker(streamRecheck)
+		defer t.Stop()
+		changed := am.Changed()
+		if !allowed() {
+			cancel()
+			return
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			case <-changed:
+			}
+			// (the next wake-up is taken before the check: a change during it isn't missed)
+			changed = am.Changed()
+			if !allowed() {
+				cancel()
+				return
+			}
+		}
+	}()
+	return r.WithContext(ctx), cancel
+}
+
+// unpairedRefusal says what an unpaired caller (no token at all) is refused (true: refuse
+// with the body, 401). The hardening's own admin surface is refused in every mode — no
+// released client calls it, so optional and grace serve old clients on the pre-hardening
+// owner routes only. Enforced refuses everything: old clients must pair. Optional and grace
+// pass the rest through, warned (once an hour): an upgraded server's old clients keep their
+// daily use working until the operator ends it (`swbctl auth enforce`, or the Owner's
+// route). The planned end (grace_until, 14 days after the claim) is a banner's date, not a
+// cutoff: nothing ends the grace by itself, and nothing serves fewer paired devices after it
+// than before.
+func (a *API) unpairedRefusal(pattern, mode string) (bool, map[string]string) {
 	const detail = "this server needs a paired device: claim it with the bootstrap secret, or pair with a code (Settings → Security on an Owner device)"
-	if isAdminRoute(pattern) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "pair_required", "detail": detail})
-		return true
+	if isAdminRoute(pattern) || (mode != core.AuthModeOptional && mode != core.AuthModeGrace) {
+		return true, map[string]string{"error": "pair_required", "detail": detail}
 	}
-	if mode != core.AuthModeOptional && mode != core.AuthModeGrace {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "pair_required", "detail": detail})
-		return true
-	}
-	a.warnUnpaired(mode, r)
-	return false
+	return false, nil
 }
 
 // resolveScope is the request's route's scope and the registered pattern the mux routes it to
@@ -561,14 +704,14 @@ func (a *API) authRoutes(h func(string, func(http.ResponseWriter, *http.Request)
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this server has no device auth"})
 			return nil
 		}
-	// a claim and a pair are public routes: the name and kind are bounded before they're
-	// stored, so neither can park a megabyte in the devices table
-	name, kind := strings.TrimSpace(req.Name), strings.TrimSpace(req.Kind)
-	if utf8.RuneCountInString(name) > deviceNameLimit || utf8.RuneCountInString(kind) > deviceKindLimit {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("the device name is at most %d characters, its kind %d", deviceNameLimit, deviceKindLimit)})
-		return nil
-	}
-	d, token, err := a.e.Auth().Claim(strings.TrimSpace(req.Secret), name, kind, ip)
+		// a claim and a pair are public routes: the name and kind are bounded before they're
+		// stored, so neither can park a megabyte in the devices table
+		name, kind := strings.TrimSpace(req.Name), strings.TrimSpace(req.Kind)
+		if utf8.RuneCountInString(name) > deviceNameLimit || utf8.RuneCountInString(kind) > deviceKindLimit {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("the device name is at most %d characters, its kind %d", deviceNameLimit, deviceKindLimit)})
+			return nil
+		}
+		d, token, err := a.e.Auth().Claim(strings.TrimSpace(req.Secret), name, kind, ip)
 		if err != nil {
 			switch {
 			case errors.Is(err, core.ErrClaimed):
@@ -602,12 +745,12 @@ func (a *API) authRoutes(h func(string, func(http.ResponseWriter, *http.Request)
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this server has no device auth"})
 			return nil
 		}
-	name, kind := strings.TrimSpace(req.Name), strings.TrimSpace(req.Kind)
-	if utf8.RuneCountInString(name) > deviceNameLimit || utf8.RuneCountInString(kind) > deviceKindLimit {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("the device name is at most %d characters, its kind %d", deviceNameLimit, deviceKindLimit)})
-		return nil
-	}
-	d, token, err := a.e.Auth().Pair(strings.TrimSpace(req.Code), name, kind, ip)
+		name, kind := strings.TrimSpace(req.Name), strings.TrimSpace(req.Kind)
+		if utf8.RuneCountInString(name) > deviceNameLimit || utf8.RuneCountInString(kind) > deviceKindLimit {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("the device name is at most %d characters, its kind %d", deviceNameLimit, deviceKindLimit)})
+			return nil
+		}
+		d, token, err := a.e.Auth().Pair(strings.TrimSpace(req.Code), name, kind, ip)
 		if err != nil {
 			msg := err.Error()
 			if errors.Is(err, store.ErrNotFound) {
@@ -632,10 +775,10 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 			Minutes int      `json:"minutes"`
 		}
 		hash, err := readBodyForHash(r)
+		defer closeBody(r) // (read at return: a spilled body deletes its temp file)
 		if err != nil {
 			return err
 		}
-		defer r.Body.Close() // (a spilled body goes with the request: the server closes the original)
 		if err := decode(r, &req); err != nil {
 			return err
 		}
@@ -652,8 +795,10 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		// An Owner-scope code creates a new confirmer: handing one out needs a confirmation
 		// like promoting a device does, or a single stolen Owner token walks the four-step
 		// takeover (code → second Owner → confirm token → guarded routes). A Device-scope
-		// code — a phone's, approvals included — is a plain Owner action.
-		if req.Scope == "owner" && !a.consumeConfirmBytes(w, r, hash) {
+		// code is a plain Owner action, the approve capability included: approve answers the
+		// agents' approvals (POST /inbox/{id}/answer) and confirms nothing — the same rule as
+		// PATCH /auth/devices/{id}.
+		if req.Scope == "owner" && !a.consumeConfirm(w, r, knownHash(hash)) {
 			return nil
 		}
 		if req.Minutes == 0 {
@@ -689,10 +834,10 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 			Caps  *[]string `json:"caps"`
 		}
 		hash, err := readBodyForHash(r)
+		defer closeBody(r) // (read at return: a spilled body deletes its temp file)
 		if err != nil {
 			return err
 		}
-		defer r.Body.Close() // (a spilled body goes with the request: the server closes the original)
 		if err := decode(r, &req); err != nil {
 			return err
 		}
@@ -704,59 +849,40 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		if err != nil {
 			return err
 		}
-		// Handing out Owner-level access needs a confirmation: promoting a device to Owner
-		// or giving it the approve capability creates a new confirmer, and a stolen Owner
-		// token alone must not be able to (the four-step takeover). Demoting the last Owner
-		// needs one too: the server would be left without an Owner but the one doing it.
-		if req.Scope != nil || req.Caps != nil {
-			promoted := req.Scope != nil && *req.Scope == "owner" && !old.IsOwner()
-			approveGained := false
-			if req.Caps != nil && !old.CanApprove() {
-				for _, c := range *req.Caps {
-					if c == "approve" {
-						approveGained = true
-					}
-				}
-			}
-			// a device that loses power loses what it left behind with it: its codes would
-			// keep pairing new devices (Owner scope included), its approvals would still run
-			// requests it never saw. Ended before the update: if the update fails the device
-			// keeps its power but no leftovers (fail closed, a retry ends them); the other
-			// order would leave a demoted device's codes alive with no retry that spends them.
-			approveLost := false
-			if req.Caps != nil && old.CanApprove() {
-				approveLost = true
-				for _, c := range *req.Caps {
-					if c == "approve" {
-						approveLost = false
-						break
-					}
-				}
-			}
-			demoted := (req.Scope != nil && *req.Scope == "device" && old.IsOwner()) || approveLost
-			lastOwner := false
-			if req.Scope != nil && *req.Scope == "device" && old.IsOwner() {
-				n, err := a.st.CountAuthOwners()
-				if err != nil {
-					return err
-				}
-				lastOwner = n <= 1
-			}
-			if (promoted || approveGained || lastOwner) && !a.consumeConfirmBytes(w, r, hash) {
-				return nil
-			}
-			if demoted {
-				if err := a.st.EndDeviceAccess(id); err != nil {
-					return err
-				}
-			}
+		if old.RevokedAt != 0 {
+			return store.ErrNotFound
 		}
-		d, err := a.st.UpdateAuthDevice(id, req.Name, req.Scope, req.Caps)
+		self := id == deviceID(r)
+		promoted := req.Scope != nil && *req.Scope == "owner" && !old.IsOwner()
+		demoted := req.Scope != nil && *req.Scope == "device" && old.IsOwner()
+		approveLost := false
+		if req.Caps != nil && old.CanApprove() {
+			approveLost = !slices.Contains(*req.Caps, "approve")
+		}
+		// Owner-level power changes hands only with a confirmation (another Owner device or
+		// the bootstrap secret): promoting a device creates a new confirmer, and taking an
+		// Owner's power away — its scope, or its approve capability with what it approved —
+		// from another Owner device must not be one stolen Owner token's to do (it would
+		// strip every other Owner and keep the server). A device lowering itself needs none;
+		// the last Owner can't lose its Owner scope at all (409 last_owner, checked in the
+		// update's own transaction). Gaining approve is a plain Owner action: it answers the
+		// agents' approvals and confirms nothing (the same rule as a pairing code's caps).
+		if (promoted || (!self && old.IsOwner() && (demoted || approveLost))) && !a.consumeConfirm(w, r, knownHash(hash)) {
+			return nil
+		}
+		// a device that loses power loses what it left behind with it, in the update's own
+		// transaction: its codes would keep pairing new devices (Owner scope included), its
+		// approvals would still run requests it never saw
+		d, err := a.st.UpdateAuthDevice(id, req.Name, req.Scope, req.Caps, demoted || approveLost)
+		if errors.Is(err, store.ErrLastOwner) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "last_owner", "detail": "this is the server's last Owner device: pair or promote another Owner first"})
+			return nil
+		}
 		if err != nil {
 			return err
 		}
 		// the device's cached lookups go with the change: its new scope and caps apply at
-		// once, not within the verify cache's window
+		// once, not within the verify cache's window (and its live screens re-check)
 		if a.e.Auth() != nil {
 			a.e.Auth().InvalidateDeviceCache()
 		}
@@ -770,32 +896,61 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		writeJSON(w, 200, d)
 		return nil
 	})
-	a.scoped(h, "POST /api/v1/auth/devices/{id}/revoke", "owner", false, func(w http.ResponseWriter, r *http.Request) error {
-		defer r.Body.Close() // (a body the caller sent goes with the request)
+	// Revoke a device. Any paired device may revoke itself (signing out: no confirmation,
+	// unless it is the last Owner — 409 last_owner, and its token keeps working). Revoking
+	// another device is the Owner's, and revoking another Owner device needs a confirmation
+	// (a stolen Owner token alone can't cut the Owner's other devices off).
+	a.scoped(h, "POST /api/v1/auth/devices/{id}/revoke", "device", false, func(w http.ResponseWriter, r *http.Request) error {
+		defer closeBody(r) // (read at return: the confirm may swap in a spilled body)
 		id := r.PathValue("id")
-		if id == deviceID(r) {
-			return errors.New("this device can't revoke itself")
-		}
 		if a.e.Auth() == nil {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this server has no device auth"})
 			return nil
 		}
-		// revoking an Owner device needs a confirmation (another Owner device or the
-		// bootstrap secret): a stolen Owner token alone can't cut the Owner's other
-		// devices off. Device-scope revocations need none. A device that can't be read
-		// is not revoked (fail closed, not on a DB error).
+		me := deviceFrom(r)
+		if me == nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "pair_required"})
+			return nil
+		}
+		lastOwner := func() {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "last_owner", "detail": "this is the server's last Owner device: pair or promote another Owner first (or use `swbctl auth recover` on the server)"})
+		}
+		if id == me.ID {
+			// signing out: the device ends its own token (and what it left behind)
+			if err := a.e.Auth().RevokeDevice(id, clientIP(r), true); err != nil {
+				if errors.Is(err, store.ErrLastOwner) {
+					lastOwner()
+					return nil
+				}
+				return err
+			}
+			writeJSON(w, 200, map[string]any{"ok": true})
+			return nil
+		}
+		if !me.IsOwner() {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this needs an Owner device"})
+			return nil
+		}
+		// A device that can't be read is not revoked (fail closed, not on a DB error).
 		d, err := a.st.AuthDevice(id)
 		if err != nil {
 			return err
 		}
+		if d.RevokedAt != 0 {
+			return store.ErrNotFound
+		}
 		confirmed := false
 		if d.IsOwner() {
-			if !a.consumeConfirm(w, r) {
+			if !a.consumeConfirm(w, r, a.bodyHash(w, r)) {
 				return nil
 			}
 			confirmed = true
 		}
 		if err := a.e.Auth().RevokeDevice(id, clientIP(r), confirmed); err != nil {
+			if errors.Is(err, store.ErrLastOwner) {
+				lastOwner()
+				return nil
+			}
 			return err
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
@@ -836,7 +991,9 @@ func (a *API) grantAllowed(w http.ResponseWriter, r *http.Request, g store.Grant
 
 func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Request) error)) {
 	// POST /auth/confirm: an Owner (or the bootstrap secret) issues a confirm token for a
-	// request another device is about to make: bound to its method, path and body hash.
+	// request another device is about to make: bound to its method, path and body hash. The
+	// issuance is recorded as an "issued" card (the audit trail, and its issuer can cancel
+	// it): nobody answers it, its id runs nothing, and it expires with the token.
 	h("POST /api/v1/auth/confirm", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
 			Purpose    string `json:"purpose"`
@@ -880,11 +1037,8 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 			device = d.ID
 		}
 		method, path := strings.ToUpper(req.Method), CanonicalTarget(strings.TrimSpace(req.Path))
-		if _, err := a.st.CreateAuthConfirmation(id, device, strings.TrimSpace(req.Purpose), method, path, strings.TrimSpace(req.BodySHA256), 10*time.Minute); err != nil {
-			return err
-		}
 		token := core.NewDeviceToken() // sbd_ + 64 hex: the confirm token's shape
-		if err := a.st.IssueConfirmToken(store.AuthTokenHash(token), id, device, method, path, strings.TrimSpace(req.BodySHA256)); err != nil {
+		if err := a.st.IssueConfirmation(id, device, strings.TrimSpace(req.Purpose), method, path, strings.TrimSpace(req.BodySHA256), store.AuthTokenHash(token)); err != nil {
 			return err
 		}
 		actor := device
@@ -901,6 +1055,19 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 			return err
 		}
 		writeJSON(w, 200, nonNil(cs))
+		return nil
+	})
+	// One card, for the device that raised it to poll while it waits (instead of sending the
+	// guarded request again and again): its status says when to send the request, once.
+	a.scoped(h, "GET /api/v1/auth/confirmations/{id}", "owner", false, func(w http.ResponseWriter, r *http.Request) error {
+		c, err := a.st.AuthConfirmation(r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if c.Status == "pending" && c.ExpiresAt < time.Now().UnixMilli() {
+			c.Status = "expired" // (the store marks it lazily; the poller learns it now)
+		}
+		writeJSON(w, 200, c)
 		return nil
 	})
 	a.scoped(h, "POST /api/v1/auth/confirmations", "owner", false, func(w http.ResponseWriter, r *http.Request) error {
@@ -972,8 +1139,11 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 }
 
 // securityInfo is /whoami's security object: what a client needs to decide between claiming,
-// pairing and going straight in (the appendix: /whoami.security routes claim/pair).
-func (a *API) securityInfo() map[string]any {
+// pairing and going straight in (the appendix: /whoami.security routes claim/pair), and for a
+// paired caller its own device — id, name, scope and caps as the server has them now (the
+// clients take their scope from here on every /whoami, not from what pairing returned: a
+// promotion or demotion since shows at once). An unpaired caller gets no "device".
+func (a *API) securityInfo(r *http.Request) map[string]any {
 	out := map[string]any{"mode": "none", "claimed": false, "grace_until": int64(0), "grace_expired": false, "claim_available": false}
 	am := a.e.Auth()
 	if am == nil {
@@ -992,21 +1162,37 @@ func (a *API) securityInfo() map[string]any {
 		out["grace_until"] = g
 	}
 	out["grace_expired"] = am.GraceExpired()
+	if d := deviceFrom(r); d != nil {
+		caps := d.Caps
+		if caps == nil {
+			caps = []string{}
+		}
+		out["device"] = map[string]any{"id": d.ID, "name": d.Name, "scope": d.Scope, "caps": caps}
+	}
 	return out
 }
 
 // clientIP is the request's address, for the audit and the claim/pair rate limits. Behind
 // the documented tailscale serve front door — a local reverse proxy — every remote device
-// arrives as loopback, and the proxy's X-Forwarded-For carries the real client: taken only
-// from a loopback connection, so a remote caller's header is ignored (it could spend
-// another device's rate-limit budget or poison the audit).
+// arrives as loopback, and the proxy's X-Forwarded-For carries the real client. It is read
+// only from a loopback connection (a remote caller's header is ignored), and only its last
+// entry counts: the one the local proxy appended. The entries before it are whatever the
+// client sent — a proxy that appends (nginx's $proxy_add_x_forwarded_for, Go's ReverseProxy)
+// keeps them — so trusting the first would let any caller pick its own address, spending
+// another's rate-limit budget or writing what it likes into the audit.
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		if fwd := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); fwd != "" {
+		vals := r.Header.Values("X-Forwarded-For")
+		last := ""
+		if len(vals) > 0 {
+			parts := strings.Split(vals[len(vals)-1], ",")
+			last = parts[len(parts)-1]
+		}
+		if fwd := strings.TrimSpace(last); fwd != "" {
 			if h, _, err := net.SplitHostPort(fwd); err == nil {
 				fwd = h
 			}
@@ -1023,7 +1209,10 @@ func clientIP(r *http.Request) string {
 func (a *API) warnUnpaired(mode string, r *http.Request) {
 	a.unpaired.mu.Lock()
 	due := time.Since(a.unpaired.at) >= time.Hour
-	a.unpaired.at = time.Now()
+	if due {
+		// (moved only when it fires: steady traffic must not push the hourly line away)
+		a.unpaired.at = time.Now()
+	}
 	a.unpaired.mu.Unlock()
 	if !due {
 		return

@@ -95,7 +95,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			out["network"] = a.net.Summary() // read-only: it changes only from the server's shell
 		}
 		out["operator"] = true // Operator's routes and stream are served (operator.go)
-		out["security"] = a.securityInfo()
+		out["security"] = a.securityInfo(r)
 		writeJSON(w, 200, out)
 		return nil
 	})
@@ -1454,6 +1454,9 @@ func (a *API) createThread(w http.ResponseWriter, r *http.Request) error {
 // stream is the SSE event feed: replay stored events after ?since=, then live events
 // (including ephemeral text deltas). Filter with ?project=.
 func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
+	// the stream ends when its caller loses access (revoked, demoted, enforced): guardStream
+	r, stop := a.guardStream(r)
+	defer stop()
 	project := r.URL.Query().Get("project")
 	return serveStream(w, r, a.e.Hub(), project, func(since int64, limit int) ([]store.Event, error) {
 		return a.st.StreamEvents(project, since, limit)
@@ -1471,7 +1474,8 @@ func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project 
 		since, _ = strconv.ParseInt(v, 10, 64)
 	}
 	// a device's stream belongs to its device: revoking (or demoting) it closes the stream,
-	// the way a stolen phone's open feed stops the moment the Owner revokes it
+	// the way a stolen phone's open feed stops the moment the Owner revokes it (the callers'
+	// guardStream also ends it for changes made elsewhere — the server's shell, enforce)
 	var sub *core.Sub
 	if d := deviceFrom(r); d != nil {
 		sub = hub.SubscribeWireDevice(d.ID, project)

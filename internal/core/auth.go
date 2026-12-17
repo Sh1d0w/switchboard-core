@@ -190,6 +190,9 @@ type AuthManager struct {
 	vat     time.Time
 	vgen    uint64
 	touched map[string]time.Time
+	// changed is closed (and replaced) on every device or mode change this process makes:
+	// the long-lived streams wait on it and re-check their caller at once (Changed)
+	changed chan struct{}
 	// secretPath is <data>/bootstrap-secret; stderr gets a minted secret (never the log ring).
 	secretPath string
 	stderr     io.Writer
@@ -288,6 +291,7 @@ func (a *AuthManager) SetMode(mode string) error {
 	}
 	a.mu.Lock()
 	a.mode, a.at = mode, time.Now()
+	a.broadcastLocked() // (enforce: the unpaired streams re-check and end)
 	a.mu.Unlock()
 	return nil
 }
@@ -308,8 +312,9 @@ func (a *AuthManager) SetGrace(when string) error {
 	if err := a.e.st.SetSetting(store.AuthGraceUntilKey, fmt.Sprintf("%d", ms)); err != nil {
 		return err
 	}
+	// the mode cache is dropped, not refreshed: the next Mode() reads the store again
 	a.mu.Lock()
-	a.at = time.Now()
+	a.mode = ""
 	a.mu.Unlock()
 	return nil
 }
@@ -488,10 +493,12 @@ func (a *AuthManager) NewPairingCode(scope string, caps []string, ttl time.Durat
 }
 
 // RevokeDevice ends a device: its token stops working, the pairing codes it minted are spent,
-// its confirmations die and its streams (the event stream and Operator's) are closed. Revoking
-// an Owner needs a confirmation (confirmed: the handler consumed one, or the caller holds the
-// bootstrap secret) — a stolen Owner token must not be able to end the other Owners; a
-// Device-scope device revokes without one.
+// its confirmations die and its streams (the event stream, Operator's and the live screens)
+// are closed. Revoking another Owner needs a confirmation (confirmed: the handler consumed
+// one) — a stolen Owner token must not be able to end the other Owners; a Device-scope device
+// revokes without one, and so does a device signing itself out (the handler passes confirmed
+// for it). The last Owner is never revoked: store.ErrLastOwner, checked in the same store
+// transaction as the revoke, so two revokes at once can't leave the server without an Owner.
 func (a *AuthManager) RevokeDevice(id, byIP string, confirmed bool) error {
 	d, err := a.e.st.AuthDevice(id)
 	if err != nil {
@@ -503,6 +510,9 @@ func (a *AuthManager) RevokeDevice(id, byIP string, confirmed bool) error {
 	// what the device left dies with it: its codes would keep pairing new devices (Owner
 	// scope included), its approvals would still run requests it never saw
 	if err := a.e.st.RevokeAuthDeviceAndEndDevice(id); err != nil {
+		if errors.Is(err, store.ErrLastOwner) {
+			a.e.st.LogAuthAudit(id, "revoke", d.Name, "refused (last Owner)", byIP)
+		}
 		return err
 	}
 	a.InvalidateDeviceCache()
@@ -534,12 +544,6 @@ func (a *AuthManager) VerifyDevice(token string) (*store.AuthDevice, error) {
 	}
 	gen := a.vgen
 	d, ok := a.vcache[h]
-	touch := false
-	if ok {
-		if last, seen := a.touched[d.ID]; !seen || time.Since(last) >= touchInterval {
-			touch = true
-		}
-	}
 	a.mu.Unlock()
 
 	if !ok {
@@ -557,13 +561,55 @@ func (a *AuthManager) VerifyDevice(token string) (*store.AuthDevice, error) {
 		}
 		a.mu.Unlock()
 	}
-	if touch {
-		a.mu.Lock()
+	// seen, on a cache hit and a miss alike: a device whose requests come further apart than
+	// the cache's window (a phone holding only its stream, a CLI) is still marked seen
+	a.mu.Lock()
+	touch := false
+	if last, seen := a.touched[d.ID]; !seen || time.Since(last) >= touchInterval {
 		a.touched[d.ID] = time.Now()
-		a.mu.Unlock()
+		touch = true
+	}
+	a.mu.Unlock()
+	if touch {
 		a.e.st.AuthTouchDevice(d.ID)
 	}
 	return d, nil
+}
+
+// ValidDeviceToken says whether s has a device token's shape (sbd_ + 64 lowercase hex): a
+// presented token of that shape that matches no active device is a revoked (or unknown)
+// device's, refused device_revoked in every mode.
+func ValidDeviceToken(s string) bool {
+	rest, ok := strings.CutPrefix(s, "sbd_")
+	if !ok || len(rest) != 64 {
+		return false
+	}
+	for _, c := range rest {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// Changed is closed at the next device or mode change this process makes (a revoke, a
+// demotion, a capability change, enforce): a long-lived stream waits on it, and on a timer for
+// the changes made elsewhere (the server's shell), and re-checks its caller.
+func (a *AuthManager) Changed() <-chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.changed == nil {
+		a.changed = make(chan struct{})
+	}
+	return a.changed
+}
+
+// broadcastLocked wakes everything waiting on Changed (a.mu held).
+func (a *AuthManager) broadcastLocked() {
+	if a.changed != nil {
+		close(a.changed)
+	}
+	a.changed = make(chan struct{})
 }
 
 // InvalidateDeviceCache drops the cached token lookups and the touch throttle: every device
@@ -574,5 +620,6 @@ func (a *AuthManager) InvalidateDeviceCache() {
 	a.vcache, a.vat = map[string]*store.AuthDevice{}, time.Time{}
 	a.touched = map[string]time.Time{}
 	a.vgen++ // lookups in flight don't put their (now stale) entries back
+	a.broadcastLocked()
 	a.mu.Unlock()
 }

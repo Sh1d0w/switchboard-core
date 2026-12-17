@@ -106,6 +106,8 @@ func (a *API) operatorRoutes(h func(string, func(http.ResponseWriter, *http.Requ
 		return nil
 	})
 	h("GET /api/v1/operator/stream", func(w http.ResponseWriter, r *http.Request) error {
+		r, stop := a.guardStream(r) // (ends when the caller loses Owner access)
+		defer stop()
 		return serveStream(w, r, a.e.OperatorHub(), "", a.st.OpStreamEvents)
 	})
 }

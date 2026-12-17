@@ -87,7 +87,8 @@ func ownerRoute(pattern string) bool {
 			"/api/v1/settings/resources", "/api/v1/settings/uploads", "/api/v1/vault",
 			"/api/v1/websearch",
 			// the Owner's device management (the appendix's new routes)
-			"/api/v1/auth/audit", "/api/v1/auth/confirmations", "/api/v1/auth/devices":
+			"/api/v1/auth/audit", "/api/v1/auth/confirmations", "/api/v1/auth/confirmations/{id}",
+			"/api/v1/auth/devices":
 			return true
 		}
 	case "POST":
@@ -107,8 +108,10 @@ func ownerRoute(pattern string) bool {
 			"/api/v1/providers/{id}/refresh", "/api/v1/resources/setup", "/api/v1/schedules/{id}/run",
 			"/api/v1/websearch/restart", "/api/v1/websearch/test",
 			// the Owner's device management (the appendix's new routes)
+			// (POST /api/v1/auth/devices/{id}/revoke is NOT here: any paired device signs
+			// itself out with it; the handler keeps revoking another device the Owner's)
 			"/api/v1/auth/pair/code", "/api/v1/auth/confirmations", "/api/v1/auth/confirmations/{id}/answer",
-			"/api/v1/auth/devices/{id}/revoke", "/api/v1/auth/enforce":
+			"/api/v1/auth/enforce":
 			return true
 		}
 	case "PUT":
@@ -161,6 +164,7 @@ func ownerRoute(pattern string) bool {
 var adminRoutes = []string{
 	"GET /api/v1/auth/audit",
 	"GET /api/v1/auth/confirmations",
+	"GET /api/v1/auth/confirmations/{id}",
 	"GET /api/v1/auth/devices",
 	"PATCH /api/v1/auth/devices/{id}",
 	"POST /api/v1/auth/pair/code",
