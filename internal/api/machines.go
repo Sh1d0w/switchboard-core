@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	_ "embed"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -148,7 +150,7 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 	// again; until then the machine waits with its work intact.
 	h("POST /api/v1/machines/{id}/rotate", func(w http.ResponseWriter, r *http.Request) error {
 		id := r.PathValue("id")
-		tok, err := a.e.RotateMachineToken(id, false, "") // the Owner replaces it: the old token ends at once
+		tok, err := a.e.RotateMachineToken(id) // the Owner replaces it: the old token ends at once
 		if err != nil {
 			return err
 		}
@@ -163,22 +165,26 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 		_, _ = w.Write(installScript)
 	})
-	machineOnly := func(w http.ResponseWriter, r *http.Request) bool {
-		tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-		// the same gate the machine's own routes apply (shape, lookup, age, replaced token):
-		// the binary download is no rotation route, so a token in the rotate-only grace or on
-		// a replaced one is told to rotate first
-		_, _, ok := core.MachineTokenGate(a.e, w, tok, false)
-		return ok
+	// machineOnly: the same gate the machine's own routes apply (shape, lookup, age, replaced
+	// token, and the request registered so an Owner's rotation ends it). The binary and its
+	// signature are let through on a token in its rotate-only grace and on a replaced one, like
+	// hello and the rotation: an outdated machine updates first (its hello answers 409 before it
+	// says rotate), and its new build's hello rotates — refused here, an older agent couldn't do
+	// either and would die at 120 days. They serve the server's own public program.
+	machineOnly := func(w http.ResponseWriter, r *http.Request) (*http.Request, func(), bool) {
+		_, r, done, ok := core.MachineTokenGate(a.e, w, r, true)
+		return r, done, ok
 	}
 	// the release's manifest and signature for the binary below (the swbctl.sig upload's form):
 	// a machine that isn't a development build runs the binary only when it checks out. 404 when
 	// the running build has none (a development build, or its swbctl.sig wasn't kept).
 	recordRegistered("GET /machine/v1/binary.sig")
 	root.HandleFunc("GET /machine/v1/binary.sig", func(w http.ResponseWriter, r *http.Request) {
-		if !machineOnly(w, r) {
+		_, done, ok := machineOnly(w, r)
+		if !ok {
 			return
 		}
+		defer done()
 		sig := a.up.runningSig()
 		if sig == nil {
 			http.Error(w, "this control plane's build ("+core.Build+") has no release signature", http.StatusNotFound)
@@ -189,9 +195,11 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 	})
 	recordRegistered("GET /machine/v1/binary")
 	root.HandleFunc("GET /machine/v1/binary", func(w http.ResponseWriter, r *http.Request) {
-		if !machineOnly(w, r) {
+		r, done, ok := machineOnly(w, r)
+		if !ok {
 			return
 		}
+		defer done()
 		f, err := runningBinary()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -204,11 +212,29 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 			return
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
-		http.ServeContent(w, r, "swbctl", fi.ModTime(), f)
+		// (read under the request's context: an Owner's rotation ends a download on the token
+		// it replaced mid-way)
+		http.ServeContent(w, r, "swbctl", fi.ModTime(), ctxReadSeeker{r.Context(), f})
 	})
 	recordRegistered("/machine/v1/")
 	root.Handle("/machine/v1/", a.e.MachineAPI())
 }
+
+// ctxReadSeeker reads rs until ctx ends: a stream that the context's cancel stops mid-way
+// (http.ServeContent copies to the end otherwise).
+type ctxReadSeeker struct {
+	ctx context.Context
+	rs  io.ReadSeeker
+}
+
+func (c ctxReadSeeker) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.rs.Read(p)
+}
+
+func (c ctxReadSeeker) Seek(off int64, whence int) (int64, error) { return c.rs.Seek(off, whence) }
 
 var errMachineName = &apiError{"give the machine a name (up to 60 characters)"}
 

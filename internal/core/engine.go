@@ -156,8 +156,9 @@ type Engine struct {
 	push             pusher                                   // the registry's loopback listener for this process's pushes
 	imageIDs         sync.Map                                 // image tag -> cachedID (imageshare.go)
 	baseJobs         sync.Map                                 // machine id -> *baseJob under way (imageshare.go)
-	mreqMu           sync.Mutex                               // guards mreqs and mreqSeq
+	mreqMu           sync.Mutex                               // guards mreqs, mreqSeq and mreqGen
 	mreqSeq          uint64                                   // in-flight machine requests' ids
+	mreqGen          uint64                                   // Owner rotations so far (machines.go machineReqGuard: a request that looked its token up before one checks it again)
 	mreqs            map[string]map[uint64]context.CancelFunc // machine id -> its requests in flight (machines.go: an Owner's rotation ends them)
 
 	// project images built on the machines that run them (workerbuilds.go)

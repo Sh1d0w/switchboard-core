@@ -217,8 +217,8 @@ func (e *Engine) deviceNote(thread, text string) {
 
 // RunDevices runs this server's devices, and every 10 minutes the sweep of those of chats
 // that are gone, the tidy (every machine's versions unused for 14 days) and the auth
-// housekeeping (spent confirmations and tokens, the audit's retention). It returns when ctx
-// ends.
+// housekeeping (spent confirmations and tokens, the audit's retention, machine rotations'
+// expired sealed tokens). It returns when ctx ends.
 func (e *Engine) RunDevices(ctx context.Context) {
 	go e.runQuietIdle(ctx) // (every machine's devices: devicequiet.go)
 	if e.devs != nil {
@@ -241,11 +241,19 @@ func (e *Engine) RunDevices(ctx context.Context) {
 			}
 		}
 		e.tidyAndroidVersionsAll()
-		// the auth tables grow with every claim attempt and confirmation; without this a
-		// burst of refused claims pushes the real events out of the audit's view
-		e.st.PruneAuthConfirmations()
-		e.st.PruneAuthAudit()
+		e.authHousekeeping()
 	}
+}
+
+// authHousekeeping is the auth tables' periodic sweep (RunDevices, every 10 minutes). They
+// grow with every claim attempt and confirmation: without it a burst of refused claims pushes
+// the real events out of the audit's view. And a machine rotation's sealed token whose window
+// passed unused is blanked, so a working token sits in the database (and its backups) for the
+// window and one sweep at most, not until that machine's next rotation.
+func (e *Engine) authHousekeeping() {
+	e.st.PruneAuthConfirmations()
+	e.st.PruneAuthAudit()
+	e.st.BlankExpiredMachineTokens()
 }
 
 // androidUnusedFor: a version that isn't kept ready (Settings) is removed from a machine

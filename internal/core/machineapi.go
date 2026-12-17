@@ -34,9 +34,9 @@ const MachineRotateHeader = "X-Switchboard-Token-Rotate"
 
 // ValidMachineToken says whether s is a machine token's shape: sbm_ + 64 hex (32 random
 // bytes). Everything that accepts a token from the world — a rotate answer, a token file,
-// the environment — checks it strictly, so a control plane (or anything on the path when
-// plain HTTP is allowed) can't slip newlines and further variables into what a machine
-// writes and systemd reads.
+// the environment, the control plane's gate — checks it with this one function, so a control
+// plane (or anything on the path when plain HTTP is allowed) can't slip newlines and further
+// variables into what a machine writes and systemd reads.
 func ValidMachineToken(s string) bool {
 	if len(s) != 68 || !strings.HasPrefix(s, "sbm_") {
 		return false
@@ -49,8 +49,10 @@ func ValidMachineToken(s string) bool {
 	return true
 }
 
-// validRotationID: a rotation's id — the agent's random string, compared and never parsed.
-func validRotationID(s string) bool {
+// ValidRotationID: a rotation's id — the agent's random string, compared and never parsed: at
+// most 64 letters, digits, - or _. The control plane and the agent (for the id it keeps beside
+// its token file) check it with this one function.
+func ValidRotationID(s string) bool {
 	if s == "" || len(s) > 64 {
 		return false
 	}
@@ -64,7 +66,8 @@ func validRotationID(s string) bool {
 }
 
 // viaPrevKey marks a request that authenticated with the token its rotation replaced (still
-// within the window): hello says rotate, the other routes answer the rotate 403.
+// within the window): only hello and the rotation get this far with it — hello says rotate,
+// and the rotation's retry gets the new token.
 type viaPrevKey struct{}
 
 func machineViaPrev(r *http.Request) bool {
@@ -72,10 +75,16 @@ func machineViaPrev(r *http.Request) bool {
 	return v
 }
 
-// isRotationRoute: the two routes a machine on a replaced token may still call (they're how
-// it learns of the new token and fetches it).
+// isRotationRoute: the machine API's routes a machine on a replaced or expired token (its
+// rotate-only grace) may still call — they're how it learns of the new token and fetches it.
+// (The API's binary routes are let through too: MachineTokenGate's rotation argument.)
 func isRotationRoute(r *http.Request) bool {
 	return r.Method == "POST" && (r.URL.Path == "/machine/v1/hello" || r.URL.Path == "/machine/v1/token/rotate")
+}
+
+// machineBearer is the token a machine request carries.
+func machineBearer(r *http.Request) string {
+	return strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 }
 
 // clientAddr is the request's address without its port (the audit's ip).
@@ -87,18 +96,73 @@ func clientAddr(r *http.Request) string {
 	return host
 }
 
-// MachineTokenGate is the token check every machine route applies — the API's binary
-// download included — in one place, so the order and the wording can't drift apart: the
-// shape (ValidMachineToken — strict, so nothing with newlines in it reaches what a machine
-// writes and systemd reads), the lookup (MachineByToken, the replaced token's window
-// included), the removed-machine check, the token's age (90 days, then a 30-day rotate-only
-// grace, then nothing), and the replaced-token check. rotation says whether this request is
-// one of the rotation routes (hello or the rotate itself): the grace and the replaced token
-// let those through — they're how the machine learns of the new token and fetches it — and
-// refuse the rest with the rotate header. On refusal the answer is written and ok is false;
-// on success it returns the machine and whether it arrived on the token its rotation
-// replaced.
-func MachineTokenGate(e *Engine, w http.ResponseWriter, tok string, rotation bool) (m *store.Machine, viaPrev, ok bool) {
+// machineGateHook runs between a request's token lookup and its registration (tests: an
+// Owner's rotation lands in that gap).
+var machineGateHook func()
+
+// MachineTokenGate is the check every machine route applies — the API's binary download
+// included — in one place, so the order and the wording can't drift apart: the token's shape
+// (ValidMachineToken), the lookup (MachineByToken, the replaced token's window included), the
+// removed-machine check, the token's age (90 days, then a 30-day rotate-only grace, then
+// nothing), and the replaced-token check. rotation says whether this request is one a machine
+// on a replaced or expired token still needs: hello, the rotation itself, and the binary and
+// its signature (an outdated machine updates before its new build's hello rotates; they serve
+// the server's own public program). Those are let through; the rest are refused with the
+// rotate header.
+//
+// A request let through is registered as in flight on its machine (an Owner's rotation, which
+// ends the token at once, cancels it), and its token is checked again when an Owner's rotation
+// ran between the lookup and the registration — so no request slips past the cancel. The
+// token's clock starts at its first request when it has none, and a rotation's sealed copy of
+// the token is blanked at the token's first use.
+//
+// On refusal the answer is written and ok is false. Otherwise it returns the machine, the
+// request carrying the guarded context (and whether it arrived on the replaced token:
+// machineViaPrev), and done, to call when the request ends.
+func MachineTokenGate(e *Engine, w http.ResponseWriter, r *http.Request, rotation bool) (m *store.Machine, req *http.Request, done func(), ok bool) {
+	tok := machineBearer(r)
+	gen := e.machineReqGen() // (before the lookup: a rotation after it bumps the generation)
+	m, viaPrev, ok := machineTokenCheck(e, w, tok, rotation)
+	if !ok {
+		return nil, nil, nil, false
+	}
+	if machineGateHook != nil {
+		machineGateHook()
+	}
+	ctx, done, stale := e.machineReqGuard(r, m.ID, gen)
+	if stale {
+		// an Owner's rotation ran after the lookup and before the registration: its cancel
+		// missed this request, so the token is looked up again (refused if it's gone)
+		m2, v2, ok := machineTokenCheck(e, w, tok, rotation)
+		if !ok || m2.ID != m.ID {
+			done()
+			if ok {
+				http.Error(w, "unknown machine", http.StatusUnauthorized)
+			}
+			return nil, nil, nil, false
+		}
+		m, viaPrev = m2, v2
+	}
+	if m.TokenIssued == 0 {
+		// a token without a clock yet (enrolled, or from before rotation): its 90 days begin
+		// at its first request — a hello that never gets through (a version mismatch, a
+		// refusal) doesn't strand the clock at zero. A rotated token's begin at its issue.
+		_ = e.st.StampMachineTokenIssued(m.ID)
+	}
+	if !viaPrev && m.TokenPending {
+		// the machine uses the token its rotation gave it: the sealed copy kept for a retry
+		// of a lost answer has served its purpose
+		_ = e.st.ConfirmMachineToken(m.ID, tok)
+	}
+	if viaPrev {
+		ctx = context.WithValue(ctx, viaPrevKey{}, true)
+	}
+	return m, r.WithContext(ctx), done, true
+}
+
+// machineTokenCheck is the gate's token check (MachineTokenGate): on refusal the answer is
+// written and ok is false.
+func machineTokenCheck(e *Engine, w http.ResponseWriter, tok string, rotation bool) (m *store.Machine, viaPrev, ok bool) {
 	if !ValidMachineToken(tok) {
 		http.Error(w, "unknown machine", http.StatusUnauthorized)
 		return nil, false, false
@@ -160,26 +224,14 @@ func (e *Engine) MachineAPI() http.Handler {
 	type handler func(w http.ResponseWriter, r *http.Request, m *store.Machine)
 	auth := func(h handler) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-			m, viaPrev, ok := MachineTokenGate(e, w, tok, isRotationRoute(r))
+			// (in flight on this machine once through: an Owner's rotation, which ends the
+			// token at once, cancels it, the way revoking a device closes its streams)
+			m, r, done, ok := MachineTokenGate(e, w, r, isRotationRoute(r))
 			if !ok {
 				return
 			}
-			// the token's 90 days begin at its first use: a machine enrolled before rotation
-			// starts the scheme when it first connects, a rotated one at its first request
-			// under the new token (a hello that never gets through — a version mismatch, a
-			// refusal — doesn't strand the clock at zero)
-			if m.TokenIssued == 0 {
-				_ = e.st.StampMachineTokenIssued(m.ID)
-			}
-			// in flight on this machine: an Owner's rotation (which ends the token at once)
-			// cancels them, the way revoking a device closes its streams
-			ctx, done := e.machineReqGuard(r, m.ID)
 			defer done()
-			if viaPrev {
-				ctx = context.WithValue(ctx, viaPrevKey{}, true)
-			}
-			h(w, r.WithContext(ctx), m)
+			h(w, r, m)
 		}
 	}
 	// a chat placed on this machine
@@ -219,7 +271,18 @@ func (e *Engine) MachineAPI() http.Handler {
 		// restarts). A machine on another kind of CPU can't use it, so only the runner and
 		// protocol have to match there.
 		sameCPU := req.Info.Arch == "" || req.Info.Arch == runtime.GOARCH
+		// One nearing expiry (or in the grace) is told to rotate, so it does before its token
+		// dies rather than after. One on the token its rotation replaced (its answer was
+		// lost) is told to rotate too: its retry, with the rotation id it started with, gets
+		// the same token — the old one dies at the window's end, so it can't carry on with it.
+		rotateRequired := machineViaPrev(r) || machineTokenAgeOf(m) > MachineTokenLife-machineRotateHeadsUp
 		if req.Info.Version != Version || sameCPU && !SameBuild(req.Info.Build) {
+			if rotateRequired {
+				// an outdated machine that is also due rotates first (a newer agent reads the
+				// header on this 409), then updates; an older agent updates first — the
+				// binary routes serve a token in its grace — and its new build's hello rotates
+				w.Header().Set(MachineRotateHeader, "1")
+			}
 			// (shown in the Machines pane: a machine on another CPU can't update itself)
 			if e.conn(m.ID).setOutdated(&MachineOutdated{Build: clip(firstNonEmpty(req.Info.Build, req.Info.Version), 80),
 				Arch: clip(req.Info.Arch, 20), SelfUpdate: sameCPU, Since: time.Now().Unix()}) {
@@ -267,19 +330,22 @@ func (e *Engine) MachineAPI() http.Handler {
 			})
 		}
 		e.androidHello(m.ID)
-		// One nearing expiry (or in the grace) is told to rotate, so it does before its token
-		// dies rather than after. One on the token its rotation replaced (its answer was
-		// lost) is told to rotate too: its retry, with the rotation id it started with, gets
-		// the same token — the old one dies at the window's end, so it can't carry on with it.
-		rotateRequired := machineViaPrev(r) || machineTokenAgeOf(m) > MachineTokenLife-machineRotateHeadsUp
 		writeJSON(w, 200, map[string]any{"machine_id": m.ID, "name": m.Name, "rotate_required": rotateRequired})
 	}))
 
-	// A machine rotates its own token (protocol 6): the control plane says to at its hello,
-	// or a route answers the rotation header. The new token is shown once; the one it
-	// replaces works for the rotation window, and a retry — the same rotation id — gets the
-	// same token. A token that isn't due doesn't rotate on its own (a theft signal: refused
-	// and audited), and the pending token answers only the rotation that asked for it.
+	// A machine rotates its own token (protocol 6): the control plane says to at its hello
+	// (rotate_required, or the rotate header on its 409), or a route answers 403 with the rotate
+	// header. The contract (security-model.md, "Pool machines"):
+	//   - the body carries rotation_id (a random string of at most 64 letters, digits, - or _:
+	//     ValidRotationID), else 400;
+	//   - 200 {"ok":true,"token":"sbm_…"}: the new token, shown once. A retry with the same
+	//     rotation id within the 10-minute window — the answer was lost, so it may carry the
+	//     token it replaced — gets the same token, until the new token's first use;
+	//   - 409: a rotation under another id is in flight, or the token was already replaced
+	//     (its new one is in use); 403 (no rotate header): the token isn't due. Each is a sign
+	//     someone besides the machine holds its token: refused, audited, and the Owner is told
+	//     (an inbox notice on the machine, until the Owner rotates its token);
+	//   - the token it replaces serves hello and this route for the window, and nothing else.
 	mux.HandleFunc("POST /machine/v1/token/rotate", auth(func(w http.ResponseWriter, r *http.Request, m *store.Machine) {
 		var req struct {
 			RotationID string `json:"rotation_id"`
@@ -290,7 +356,7 @@ func (e *Engine) MachineAPI() http.Handler {
 			return
 		}
 		rid := strings.TrimSpace(req.RotationID)
-		if !validRotationID(rid) {
+		if !ValidRotationID(rid) {
 			http.Error(w, "a rotation carries a rotation id: a random string of at most 64 letters, digits, - or _", http.StatusBadRequest)
 			return
 		}
@@ -302,38 +368,30 @@ func (e *Engine) MachineAPI() http.Handler {
 			detail += " (boot " + boot + ")"
 		}
 		ip := clientAddr(r)
-		// a rotation already in flight: its own rotation id gets the same token (a retry of
-		// the answer that was lost); any other id is refused — a thief holding the replaced
-		// one can't keep pace with the machine's rotations
-		if tok, ok, err := e.st.PendingMachineToken(m.ID); err == nil && ok {
-			nonce, _ := e.st.PendingMachineNonce(m.ID)
-			if nonce == rid {
-				e.st.LogAuthAudit(m.ID, "machine", detail+" (retry)", "ok", ip)
-				writeJSON(w, 200, map[string]any{"ok": true, "token": tok})
-				return
-			}
-			e.st.LogAuthAudit(m.ID, "machine", detail+" refused (a rotation is in flight, another id)", "refused", ip)
+		// the due date: hello's rotate_required and a route's rotate 403 both come at
+		// MachineTokenLife minus the heads-up (or in the grace) — that's when a machine rotates
+		dueBefore := time.Now().Add(-(MachineTokenLife - machineRotateHeadsUp)).UnixMilli()
+		tok, retry, err := e.st.RotateOwnMachineToken(m.ID, machineBearer(r), rid, dueBefore)
+		switch {
+		case err == nil && retry:
+			e.st.LogAuthAudit(m.ID, "machine", detail+" (retry)", "ok", ip)
+			writeJSON(w, 200, map[string]any{"ok": true, "token": tok})
+		case err == nil:
+			e.st.LogAuthAudit(m.ID, "machine", detail, "ok", ip)
+			e.machinesChanged() // (its rotation date)
+			writeJSON(w, 200, map[string]any{"ok": true, "token": tok})
+		case errors.Is(err, store.ErrRotationInFlight):
+			e.machineRotationRefused(m, detail, ip, "another rotation of its token is in flight")
 			http.Error(w, "a rotation is in flight for this machine: retry it with the rotation id it started with", http.StatusConflict)
-			return
-		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "try again", http.StatusServiceUnavailable)
-			return
-		}
-		// the due-date gate: hello's rotate_required and a route's rotate 403 both come at
-		// MachineTokenLife minus the heads-up (or in the grace) — that's when a machine
-		// rotates; one doing so early on its own is refused and audited
-		if age := machineTokenAgeOf(m); age <= MachineTokenLife-machineRotateHeadsUp {
-			e.st.LogAuthAudit(m.ID, "machine", detail+" refused (not due)", "refused", ip)
+		case errors.Is(err, store.ErrTokenReplaced):
+			e.machineRotationRefused(m, detail, ip, "the token it carried was already replaced, and the new one is in use")
+			http.Error(w, "this machine's token was already replaced", http.StatusConflict)
+		case errors.Is(err, store.ErrRotationNotDue):
+			e.machineRotationRefused(m, detail, ip, "its token isn't due to rotate yet")
 			http.Error(w, "this machine's token doesn't need rotating yet", http.StatusForbidden)
-			return
-		}
-		tok, err := e.RotateMachineToken(m.ID, true, rid) // its own rotation: the old token works for the window
-		if err != nil {
+		default:
 			http.Error(w, "try again", http.StatusServiceUnavailable)
-			return
 		}
-		e.st.LogAuthAudit(m.ID, "machine", detail, "ok", ip)
-		writeJSON(w, 200, map[string]any{"ok": true, "token": tok})
 	}))
 
 	// What the machine's chats hold beside their containers (resources.go): every resource,

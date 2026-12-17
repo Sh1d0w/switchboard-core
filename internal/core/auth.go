@@ -262,7 +262,7 @@ func (e *Engine) InitAuth(mode, graceUntil string, stderr io.Writer) (*AuthManag
 		return nil, err
 	}
 	// a rotation's sealed token outlives its window nowhere: blank what expired while the
-	// server was down (a running server blanks lazily, in PendingMachineToken)
+	// server was down (a running server's housekeeping does every 10 minutes: authHousekeeping)
 	st.BlankExpiredMachineTokens()
 	e.auth = a
 	return a, nil
