@@ -279,7 +279,7 @@ func TestDeviceAuthEnforcement(t *testing.T) {
 		t.Errorf("device route with Device token: %d %s, want 200", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest("GET", "/api/v1/providers", nil)
+	req = httptest.NewRequest("GET", "/api/v1/machines", nil)
 	req.Header.Set("Authorization", "Bearer "+dev)
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
@@ -287,7 +287,7 @@ func TestDeviceAuthEnforcement(t *testing.T) {
 	}
 	// the Owner's own surface answers for the Owner
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest("GET", "/api/v1/providers", nil)
+	req = httptest.NewRequest("GET", "/api/v1/machines", nil)
 	req.Header.Set("Authorization", "Bearer "+owner)
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 {
@@ -923,6 +923,196 @@ func TestGraceMode(t *testing.T) {
 // nonexistent resource: a Device device is refused the grant (403) before the lookup, while the
 // Owner device — and a Device device sending no grant — reach the lookup (these routes are the
 // device's own; only the grant is refused).
+// TestDeviceReadsProviders: the provider list is metadata (the key is json:"-") and every
+// paired device reads it — both apps' main UI needs it for model labels, and a Device-scope
+// phone that can't read it dead-ends at the model gate (adding a provider is owner+confirm).
+// The mutations, the account and catalog reads and the rest of the Owner surface stay the
+// Owner's. (access-decisions.md, 2026-12-17.)
+func TestDeviceReadsProviders(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, "")
+	owner := claimOwner(t, e, h, secret)
+	dev := pairDevice(t, e, h, owner, "device", secret)
+	get := func(target, token string) int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", target, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if c := get("/api/v1/providers", dev); c != http.StatusOK {
+		t.Errorf("GET /providers, Device: %d, want 200 (the list is metadata)", c)
+	}
+	for _, rt := range [][2]string{
+		{"GET", "/api/v1/machines"},
+		{"GET", "/api/v1/providers/pv_missing/account"},
+		{"GET", "/api/v1/operator"},
+	} {
+		if c := get(rt[1], dev); c != http.StatusForbidden {
+			t.Errorf("%s %s, Device: %d, want 403 (still the Owner's)", rt[0], rt[1], c)
+		}
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/v1/providers", strings.NewReader(`{"name":"x","kind":"openai","base_url":"http://x","api_key":"k"}`))
+	req.Header.Set("Authorization", "Bearer "+dev)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("POST /providers, Device: %d, want 403 (adding a provider is the Owner's)", rec.Code)
+	}
+}
+
+// TestDemotionEndsDeviceAccess: what a demoted device left behind dies with it — the consult
+// review's live proof: an Owner demoted to Device left an unused pairing code that still paired
+// a new device (201). Its codes, the confirmations alive on it and the confirm tokens it issued
+// end in the same transaction revoke uses (EndDeviceAccess), whether it loses its Owner scope
+// or only the approve capability. Demotion is not revocation: the device itself keeps working,
+// in its new scope.
+func TestDemotionEndsDeviceAccess(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, "")
+	owner1 := claimOwner(t, e, h, secret)                   // kind "test"
+	owner2 := pairDevice(t, e, h, owner1, "owner", secret)  // a second Owner: demoting owner1 is no last-Owner case
+	var o1id string
+	ds, err := e.Store().AuthDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range ds {
+		if d.Kind == "test" {
+			o1id = d.ID
+		}
+	}
+	if o1id == "" {
+		t.Fatal("the claiming device is not in the store")
+	}
+	post := func(target, token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", target, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	empty := sha256.Sum256(nil)
+	emptySHA := hex.EncodeToString(empty[:])
+
+	// an unused Owner-scope code owner1 minted (minting one takes a confirm, like pairDevice's)
+	codeBody := `{"scope":"owner","caps":["approve"],"minutes":10}`
+	csum := sha256.Sum256([]byte(codeBody))
+	rec := post("/api/v1/auth/confirm", secret,
+		fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/auth/pair/code","body_sha256":%q,"secret":%q}`, hex.EncodeToString(csum[:]), secret))
+	if rec.Code != 201 {
+		t.Fatalf("confirm issue (pair code): %d %s", rec.Code, rec.Body.String())
+	}
+	var conf struct {
+		Token string `json:"token"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &conf)
+	req := httptest.NewRequest("POST", "/api/v1/auth/pair/code", strings.NewReader(codeBody))
+	req.Header.Set("Authorization", "Bearer "+owner1)
+	req.Header.Set("X-Switchboard-Confirm", conf.Token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 201 {
+		t.Fatalf("mint code: %d %s", rec.Code, rec.Body.String())
+	}
+	var codeOut struct {
+		Code string `json:"code"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &codeOut)
+
+	// a pending card owner1 raised, and a confirm token owner1 issued as a device (no secret:
+	// a secret-issued token binds to no device by design; a device-issued one is the device's
+	// and dies with it)
+	rec = post("/api/v1/auth/confirmations", owner1,
+		fmt.Sprintf(`{"purpose":"test","method":"DELETE","path":"/api/v1/machines/m9","body_sha256":%q}`, emptySHA))
+	if rec.Code != 201 {
+		t.Fatalf("raise card: %d %s", rec.Code, rec.Body.String())
+	}
+	var card struct {
+		ConfirmationID string `json:"confirmation_id"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &card)
+	rec = post("/api/v1/auth/confirm", owner1,
+		fmt.Sprintf(`{"purpose":"test","method":"DELETE","path":"/api/v1/machines/m9","body_sha256":%q}`, emptySHA))
+	if rec.Code != 201 {
+		t.Fatalf("issue token: %d %s", rec.Code, rec.Body.String())
+	}
+	var tok struct {
+		Token string `json:"token"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &tok)
+
+	// owner2 demotes owner1 (two Owners: no last-Owner confirm needed)
+	req = httptest.NewRequest("PATCH", "/api/v1/auth/devices/"+o1id, strings.NewReader(`{"scope":"device"}`))
+	req.Header.Set("Authorization", "Bearer "+owner2)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("demote: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// the code no longer pairs a device (the review's proof: it paired one, 201); the pair
+	// route is for unpaired callers, so no credential rides this one
+	req = httptest.NewRequest("POST", "/api/v1/auth/pair", strings.NewReader(`{"code":"`+codeOut.Code+`","name":"phone","kind":"android"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code == 201 {
+		t.Errorf("the demoted Owner's code still pairs a device: 201")
+	}
+	// the card owner1 raised no longer answers (it died with the demotion)
+	rec = post("/api/v1/auth/confirmations/"+card.ConfirmationID+"/answer", owner2, `{"approve":true}`)
+	if rec.Code == 200 {
+		t.Errorf("the demoted Owner's card still answers: 200")
+	}
+	// the token owner1 issued no longer confirms: the guard refuses it (409), the handler
+	// never runs (a live token would reach the lookup: 404, the machine doesn't exist)
+	req = httptest.NewRequest("DELETE", "/api/v1/machines/m9", nil)
+	req.Header.Set("Authorization", "Bearer "+owner2)
+	req.Header.Set("X-Switchboard-Confirm", tok.Token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("the demoted Owner's token: %d %s, want 409 (the token died with the demotion)", rec.Code, rec.Body.String())
+	}
+	// demotion is not revocation: owner1 keeps working, as a Device
+	req = httptest.NewRequest("GET", "/api/v1/projects", nil)
+	req.Header.Set("Authorization", "Bearer "+owner1)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Errorf("the demoted device itself: %d, want 200 (it works in its new scope)", rec.Code)
+	}
+
+	// losing only the approve capability ends the leftovers the same way: owner2 (paired with
+	// it) issues a token, loses the capability, and the token dies with it
+	var o2id string
+	ds, _ = e.Store().AuthDevices()
+	for _, d := range ds {
+		if d.Kind == "android" {
+			o2id = d.ID
+		}
+	}
+	rec = post("/api/v1/auth/confirm", owner2,
+		fmt.Sprintf(`{"purpose":"test","method":"DELETE","path":"/api/v1/machines/m8","body_sha256":%q}`, emptySHA))
+	if rec.Code != 201 {
+		t.Fatalf("issue token (owner2): %d %s", rec.Code, rec.Body.String())
+	}
+	json.Unmarshal(rec.Body.Bytes(), &tok)
+	req = httptest.NewRequest("PATCH", "/api/v1/auth/devices/"+o2id, strings.NewReader(`{"caps":[]}`))
+	req.Header.Set("Authorization", "Bearer "+owner2)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("drop approve cap: %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest("DELETE", "/api/v1/machines/m8", nil)
+	req.Header.Set("Authorization", "Bearer "+owner2)
+	req.Header.Set("X-Switchboard-Confirm", tok.Token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("the token of a device that lost approve: %d %s, want 409", rec.Code, rec.Body.String())
+	}
+}
+
 func TestGrantNeedsOwnerDevice(t *testing.T) {
 	e, h, secret := newAuthTestAPI(t, "")
 	owner := claimOwner(t, e, h, secret)
@@ -950,6 +1140,80 @@ func TestGrantNeedsOwnerDevice(t *testing.T) {
 		if c := post(rt[1], dev, `{}`); c == http.StatusForbidden {
 			t.Errorf("%s %s, Device, no grant: 403, want the route usable without a grant", rt[0], rt[1])
 		}
+	}
+
+	// answering a question that carries a grant hands it out the same way: a Yes to a PR
+	// question permits that one request's action (askgrant.go), a Yes to a network question
+	// opens that host (netask.go). A Device device without the approve capability may not
+	// give it; a plain question stays answerable; an Owner answers either. (dev above has
+	// approve — pairDevice pairs it in — so the gate cases need a plain one.)
+	rec := httptest.NewRecorder()
+	codeReq := httptest.NewRequest("POST", "/api/v1/auth/pair/code",
+		strings.NewReader(`{"scope":"device","caps":[],"minutes":10}`))
+	codeReq.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, codeReq)
+	if rec.Code != 201 {
+		t.Fatalf("pair code (plain): %d %s", rec.Code, rec.Body.String())
+	}
+	var codeOut struct {
+		Code string `json:"code"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &codeOut)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/auth/pair",
+		strings.NewReader(`{"code":"`+codeOut.Code+`","name":"plain","kind":"test"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("pair (plain): %d %s", rec.Code, rec.Body.String())
+	}
+	var plainTok struct {
+		Token string `json:"token"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &plainTok)
+	plainDev := plainTok.Token
+
+	item := func(ask core.Ask) string {
+		b, _ := json.Marshal(ask)
+		it := &store.InboxItem{Kind: "question", Body: "grant?", Ask: b}
+		if err := e.Store().PutInbox(it); err != nil {
+			t.Fatal(err)
+		}
+		return it.ID
+	}
+	prItem := func() core.Ask { return core.Ask{Kind: "confirm", PR: &store.AskedPR{Repo: "p", Number: 20, Action: "ready"}} }
+	netItem := func() core.Ask {
+		return core.Ask{Kind: "choice", Network: &core.AskNetwork{Host: "api.example.com"}, Options: []core.AskOption{
+			{Label: "Deny"}, {Label: "Allow for this chat"}, {Label: "Always allow"},
+		}}
+	}
+	// each token gets its own item: an answer is single use. Every answer here grants
+	// nothing (a PR question's "No" — only a plain Yes permits; a network question's "Deny"
+	// label): the gate fires before the answer is even validated, so what matters is who it
+	// lets answer. What a granting Yes delivers is askgrant_test.go's, with a real thread.
+	for _, c := range []struct {
+		mk     func() core.Ask
+		answer string
+		what   string
+	}{
+		{prItem, "No", "a PR question"},
+		{netItem, "Deny", "a network question"},
+	} {
+		for _, who := range []struct {
+			token    string
+			want     int
+			describe string
+		}{
+			{plainDev, http.StatusForbidden, "Device without approve"},
+			{dev, http.StatusOK, "Device with approve"},
+			{owner, http.StatusOK, "Owner"},
+		} {
+			id := item(c.mk())
+			if code := post("/api/v1/inbox/"+id+"/answer", who.token, `{"text":`+strconv.Quote(c.answer)+`}`); code != who.want {
+				t.Errorf("answer %s, %s: %d, want %d", c.what, who.describe, code, who.want)
+			}
+		}
+	}
+	if code := post("/api/v1/inbox/"+item(core.Ask{Kind: "text"})+"/answer", plainDev, `{"text":"an answer"}`); code == http.StatusForbidden {
+		t.Errorf("answer a plain question, Device without approve: 403, want the route usable (no grant rides it)")
 	}
 }
 

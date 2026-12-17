@@ -169,16 +169,57 @@ func (s *Store) AuthTouchDevice(id string) {
 	_, _ = s.db.Exec(`UPDATE client_devices SET last_seen=? WHERE id=? AND (last_seen=0 OR last_seen<?)`, now(), id, now()-60000)
 }
 
-// RevokeAuthDevice marks a device revoked (its token stops working at once).
-func (s *Store) RevokeAuthDevice(id string) error {
-	res, err := s.db.Exec(`UPDATE client_devices SET revoked_at=? WHERE id=? AND revoked_at=0`, now(), id)
+// endDeviceAccess ends what a revoked or demoted device left behind: the unused pairing codes
+// it minted (a stolen Owner token mints them before it is cut off, and they would keep pairing
+// new devices), the confirmations still alive on it (its approvals must not run requests it
+// never saw; the pending cards it raised must not run on a leftover approval) and the confirm
+// tokens it issued. Revoke and demote share it so both cut a device's leftovers the same way.
+func endDeviceAccess(e execer, deviceID string) error {
+	if _, err := e.Exec(`DELETE FROM pairing_codes WHERE created_by=? AND used_at=0`, deviceID); err != nil {
+		return err
+	}
+	if _, err := e.Exec(`UPDATE auth_confirmations SET status='denied' WHERE (answered_by=? AND status='approved') OR (device_id=? AND status='pending')`, deviceID, deviceID); err != nil {
+		return err
+	}
+	_, err := e.Exec(`DELETE FROM auth_confirm_tokens WHERE device_id=?`, deviceID)
+	return err
+}
+
+// EndDeviceAccess ends a device's leftovers in one transaction (see endDeviceAccess). Called
+// when a device is demoted: what it left behind is bounded by the power it has now, and a
+// demoted device must not keep pairing devices or running its approvals.
+func (s *Store) EndDeviceAccess(deviceID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := endDeviceAccess(tx, deviceID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RevokeAuthDeviceAndEndDevice marks a device revoked (its token stops working at once) and
+// ends what it left behind, in one transaction: a revoke that died between the two would leave
+// the codes and approvals of a device that no longer exists.
+func (s *Store) RevokeAuthDeviceAndEndDevice(id string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE client_devices SET revoked_at=? WHERE id=? AND revoked_at=0`, now(), id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if err := endDeviceAccess(tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // UpdateAuthDevice changes a device's name, scope or capabilities.
@@ -293,13 +334,6 @@ func (s *Store) CreatePairingCode(codeHash, scope string, caps []string, ttl tim
 	}
 	_, err = s.db.Exec(`INSERT INTO pairing_codes(code_hash,scope,caps,created,expires_at,created_by) VALUES(?,?,?,?,?,?)`,
 		codeHash, scope, string(c), now(), now()+ttl.Milliseconds(), createdBy)
-	return err
-}
-
-// SpendPairingCodesBy removes the unused codes a device minted: revoking it must end the codes
-// it left (a stolen Owner token mints them before it is revoked).
-func (s *Store) SpendPairingCodesBy(deviceID string) error {
-	_, err := s.db.Exec(`DELETE FROM pairing_codes WHERE created_by=? AND used_at=0`, deviceID)
 	return err
 }
 
@@ -560,14 +594,6 @@ func (s *Store) ConsumeConfirmToken(tokenHash, method, target, bodySHA256 string
 		return nil, err
 	}
 	return &t, nil
-}
-
-// KillDeviceConfirmations ends the confirmations a revoked (or demoted) device still has alive:
-// the cards it approved that never ran (its approval must not carry on for them) and the pending
-// cards it raised (its request must not run on a leftover approval).
-func (s *Store) KillDeviceConfirmations(deviceID string) error {
-	_, err := s.db.Exec(`UPDATE auth_confirmations SET status='denied' WHERE (answered_by=? AND status='approved') OR (device_id=? AND status='pending')`, deviceID, deviceID)
-	return err
 }
 
 // RevokeAllDevices revokes every device that hasn't been revoked, ending the pairing codes and

@@ -18,7 +18,7 @@ func classifyRoute(pattern string) string {
 	if _, ok := publicRoutes[pattern]; ok {
 		return "public"
 	}
-	// owner+confirm (30): the changes that hand out access, move backups, replace a server
+	// owner+confirm (32): the changes that hand out access, move backups, replace a server
 	// or change what a project may do; plus the vault's export and rotate (the new-routes
 	// table: both need a confirmation)
 	switch pattern {
@@ -77,7 +77,12 @@ func ownerRoute(pattern string) bool {
 			"/api/v1/operator", "/api/v1/operator/conversations/{id}/events", "/api/v1/operator/proposals",
 			"/api/v1/operator/stream", "/api/v1/projects/{id}/mcp", "/api/v1/projects/{id}/memory-tidy",
 			"/api/v1/projects/{id}/pulls", "/api/v1/projects/{id}/registry-logins",
-			"/api/v1/providers", "/api/v1/providers/{id}/account", "/api/v1/providers/{id}/catalog",
+			// GET /api/v1/providers is NOT here: every paired device reads it (metadata
+			// only — the key is json:"-"); both apps' main UI needs it for model labels,
+			// and a Device-scope phone that can't read it dead-ends at the model gate
+			// (adding a provider is owner+confirm). The account and catalog reads stay
+			// the Owner's. (access-decisions.md, 2026-12-17.)
+			"/api/v1/providers/{id}/account", "/api/v1/providers/{id}/catalog",
 			"/api/v1/resources", "/api/v1/resources/setup", "/api/v1/restore",
 			"/api/v1/settings/resources", "/api/v1/settings/uploads", "/api/v1/vault",
 			"/api/v1/websearch",

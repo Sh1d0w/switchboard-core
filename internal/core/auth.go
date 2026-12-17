@@ -488,18 +488,9 @@ func (a *AuthManager) RevokeDevice(id, byIP string, confirmed bool) error {
 	if d.IsOwner() && !confirmed {
 		return errors.New("revoking an Owner device needs a confirmation (another Owner device or the bootstrap secret)")
 	}
-	if err := a.e.st.RevokeAuthDevice(id); err != nil {
-		return err
-	}
 	// what the device left dies with it: its codes would keep pairing new devices (Owner
 	// scope included), its approvals would still run requests it never saw
-	if err := a.e.st.SpendPairingCodesBy(id); err != nil {
-		return err
-	}
-	if err := a.e.st.KillDeviceConfirmations(id); err != nil {
-		return err
-	}
-	if err := a.e.st.DeleteAuthConfirmTokens(id); err != nil {
+	if err := a.e.st.RevokeAuthDeviceAndEndDevice(id); err != nil {
 		return err
 	}
 	a.InvalidateDeviceCache()

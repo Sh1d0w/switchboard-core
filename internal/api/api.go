@@ -993,12 +993,22 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			return err
 		}
 		// answering an approval hands out access: an Owner device, or one paired with the
-		// approve capability (the appendix: device/owner by item kind). A request with no
-		// device (an upgraded server before its claim) keeps working as it did.
+		// approve capability (the appendix: device/owner by item kind). A question that
+		// carries a grant hands it out the same way: a Yes to a PR question permits that
+		// one request's action (askgrant.go), a Yes to a network question opens that host
+		// (netask.go) — neither without the authority. A request with no device (an upgraded
+		// server before its claim) keeps working as it did.
 		if d := deviceFrom(r); d != nil && !d.IsOwner() && !d.CanApprove() {
-			if it, err := a.st.InboxItem(r.PathValue("id")); err == nil && it.Kind == "approval" {
-				writeJSON(w, http.StatusForbidden, map[string]string{"error": "answering an approval needs an Owner device, or one paired with the approve capability"})
-				return nil
+			if it, err := a.st.InboxItem(r.PathValue("id")); err == nil {
+				if it.Kind == "approval" {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "answering an approval needs an Owner device, or one paired with the approve capability"})
+					return nil
+				}
+				var ask core.Ask
+				if it.Kind == "question" && len(it.Ask) > 0 && json.Unmarshal(it.Ask, &ask) == nil && (ask.PR != nil || ask.Network != nil) {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "answering a question that grants access needs an Owner device, or one paired with the approve capability"})
+					return nil
+				}
 			}
 		}
 		return ok(w, a.e.AnswerInboxAlways(r.PathValue("id"), req.Text, req.Always))

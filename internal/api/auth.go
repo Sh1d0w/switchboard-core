@@ -693,6 +693,22 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 					}
 				}
 			}
+			// a device that loses power loses what it left behind with it: its codes would
+			// keep pairing new devices (Owner scope included), its approvals would still run
+			// requests it never saw. Ended before the update: if the update fails the device
+			// keeps its power but no leftovers (fail closed, a retry ends them); the other
+			// order would leave a demoted device's codes alive with no retry that spends them.
+			approveLost := false
+			if req.Caps != nil && old.CanApprove() {
+				approveLost = true
+				for _, c := range *req.Caps {
+					if c == "approve" {
+						approveLost = false
+						break
+					}
+				}
+			}
+			demoted := (req.Scope != nil && *req.Scope == "device" && old.IsOwner()) || approveLost
 			lastOwner := false
 			if req.Scope != nil && *req.Scope == "device" && old.IsOwner() {
 				n, err := a.st.CountAuthOwners()
@@ -703,6 +719,11 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 			}
 			if (promoted || approveGained || lastOwner) && !a.consumeConfirmBytes(w, r, hash) {
 				return nil
+			}
+			if demoted {
+				if err := a.st.EndDeviceAccess(id); err != nil {
+					return err
+				}
 			}
 		}
 		d, err := a.st.UpdateAuthDevice(id, req.Name, req.Scope, req.Caps)
