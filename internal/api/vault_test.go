@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -104,6 +105,7 @@ func TestVaultForgetRetiredKeysRoute(t *testing.T) {
 		if _, err := e.RotateVaultKey(); err != nil {
 			t.Fatal(err)
 		}
+		time.Sleep(2 * time.Millisecond) // (the retired keys are listed by when they were kept)
 	}
 	code, st = do(t, h, "GET", "/api/v1/vault", "", "")
 	rk, _ := st["retired_keys"].([]any)

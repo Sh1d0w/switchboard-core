@@ -481,6 +481,7 @@ func TestForgetRetiredVaultKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := e.VaultKeyID()
+	time.Sleep(2 * time.Millisecond) // (the retired keys are listed by when they were kept)
 	if _, err := e.RotateVaultKey(); err != nil {
 		t.Fatal(err)
 	}

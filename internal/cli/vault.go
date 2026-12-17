@@ -146,8 +146,7 @@ func vaultExport(args []string) error {
 }
 
 // vaultExportAck tells the server the export's file is kept (written and synced): the export
-// then counts (exported_at). An older server, which doesn't know the acknowledgement, counted
-// the export when it prepared it.
+// then counts (exported_at).
 func vaultExportAck(vf core.VaultFile) error {
 	err := call("POST", "/vault/export/ack", map[string]any{"key_id": vf.KeyID, "created": vf.Created}, nil)
 	switch {
@@ -155,8 +154,6 @@ func vaultExportAck(vf core.VaultFile) error {
 		return nil
 	case err.Error() == "export_stale":
 		return errors.New("the server's vault key changed since this export was prepared (a rotation), so it can't restore backups taken from now on: export again")
-	case err.Error() == "not found":
-		return nil // (an older server: no acknowledgement to send)
 	}
 	return fmt.Errorf("the server didn't record the export (%v): export again, so the server knows the key is kept", err)
 }

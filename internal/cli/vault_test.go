@@ -71,7 +71,7 @@ func TestVaultExportAcksAfterWrite(t *testing.T) {
 		}
 	})
 	captureOut(t)
-	if err := vaultEntry(context.Background(), nil, []string{"export", "--out", out, "--confirm", "cf1"}); err != nil {
+	if err := vaultEntry(context.Background(), nil, []string{"export", "--out", out, "--confirm", "sbd_test1"}); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -108,7 +108,7 @@ func TestVaultExportAckRefusals(t *testing.T) {
 	})
 	captureOut(t)
 	missing := filepath.Join(t.TempDir(), "no-such-dir", "keys.sbvk")
-	if err := vaultEntry(context.Background(), nil, []string{"export", "--out", missing, "--confirm", "cf1"}); err == nil {
+	if err := vaultEntry(context.Background(), nil, []string{"export", "--out", missing, "--confirm", "sbd_test1"}); err == nil {
 		t.Fatal("writing into a missing directory succeeded")
 	}
 	if acked.Load() != 0 {
@@ -116,7 +116,7 @@ func TestVaultExportAckRefusals(t *testing.T) {
 	}
 	stale.Store(true)
 	out := filepath.Join(t.TempDir(), "keys.sbvk")
-	err := vaultEntry(context.Background(), nil, []string{"export", "--out", out, "--confirm", "cf1"})
+	err := vaultEntry(context.Background(), nil, []string{"export", "--out", out, "--confirm", "sbd_test1"})
 	if err == nil || !strings.Contains(err.Error(), "export again") || !strings.Contains(err.Error(), out) {
 		t.Fatalf("a stale ack: %v, want an error naming the file and saying to export again", err)
 	}
@@ -151,10 +151,10 @@ func TestVaultForget(t *testing.T) {
 			t.Errorf("swbctl vault %v: no usage error", bad)
 		}
 	}
-	if err := vaultEntry(context.Background(), nil, []string{"forget", "--key", "aaaa", "--key", "bbbb", "--confirm", "cf1"}); err != nil {
+	if err := vaultEntry(context.Background(), nil, []string{"forget", "--key", "aaaa", "--key", "bbbb", "--confirm", "sbd_test1"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := vaultEntry(context.Background(), nil, []string{"forget", "--all", "--confirm", "cf2"}); err != nil {
+	if err := vaultEntry(context.Background(), nil, []string{"forget", "--all", "--confirm", "sbd_test2"}); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -162,7 +162,7 @@ func TestVaultForget(t *testing.T) {
 	if len(bodies) != 2 || bodies[0] != `{"key_ids":["aaaa","bbbb"]}` || bodies[1] != `{"all":true}` {
 		t.Fatalf("bodies sent: %q", bodies)
 	}
-	if confirms[0] != "cf1" || confirms[1] != "cf2" {
+	if confirms[0] != "sbd_test1" || confirms[1] != "sbd_test2" {
 		t.Fatalf("confirm credentials sent: %q", confirms)
 	}
 	o := out.String()
