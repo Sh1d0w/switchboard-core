@@ -344,7 +344,10 @@ Getting a token, and what a client does with the answers:
 
   A confirm raised for one query does not run another: `?force=1` and the bare path are
   different requests. Compute the target from the request you are about to send — the
-  escaped path you put on the wire, query and all.
+  escaped path you put on the wire, query and all. Percent-encode the path the way HTTP
+  libraries do before you compute it: a byte a URL path can't carry as it is (anything
+  outside ASCII, a quote, `<`, `>`) is bound in its escaped form (`é` is `%C3%A9`), even if it
+  was sent raw.
 - **The token is this device's identity**: store it per server (the desktop keys it by the
   server's URL, 0600; Android wraps it in a Keystore key), never in a log, and drop it on
   `401 device_revoked` (and when signing out succeeds). There are still no accounts: a device is the whole identity, and one person's setup

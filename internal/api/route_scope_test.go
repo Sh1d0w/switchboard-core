@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1310,25 +1312,56 @@ func TestConfirmBoundToQuery(t *testing.T) {
 // may send its own canonical form to the card-raise route and the server's re-normalisation
 // lands on the same string — and keeps every value of every key, escaped.
 func TestCanonicalTarget(t *testing.T) {
-	for _, v := range [][2]string{
-		{"/api/v1/restore", "/api/v1/restore"},                 // no query
-		{"/api/v1/restore?", "/api/v1/restore"},                // empty query
-		{"/api/v1/restore?b=2&a=1", "/api/v1/restore?a=1&b=2"}, // keys sorted
-		{"/api/v1/restore?a=1&a=2", "/api/v1/restore?a=1&a=2"}, // repeated values kept, in order
-		{"/api/v1/restore?a=1&a=2&b=3", "/api/v1/restore?a=1&a=2&b=3"},
-		{"/api/v1/restore?a=hello%20world", "/api/v1/restore?a=hello+world"},  // %20 and + are one value
-		{"/api/v1/machines/m1?#&force=1", "/api/v1/machines/m1?%23=&force=1"}, // a raw '#' is part of the query: never cut
-		{"/api/v1/machines/m1%3Fforce=1", "/api/v1/machines/m1%3Fforce=1"},    // an escaped '?' in the path is not a query
-		{"/api/v1/projects/p%2Fsecrets", "/api/v1/projects/p%2Fsecrets"},      // an escaped '/' stays escaped
+	vectors := [][2]string{
+		{"/api/v1/restore", "/api/v1/restore"},                                // no query
+		{"/api/v1/restore?", "/api/v1/restore"},                               // empty query
 		{"/api/v1/restore?&", "/api/v1/restore"},                              // parses to no pairs: no query
+		{"/api/v1/restore?b=2&a=1", "/api/v1/restore?a=1&b=2"},                // keys sorted
+		{"/api/v1/machines/m1?force=1", "/api/v1/machines/m1?force=1"},        // a query the handler reads
+		{"/api/v1/restore?a=1&a=2", "/api/v1/restore?a=1&a=2"},                // repeated values kept, in order
+		{"/api/v1/restore?a=hello%20world", "/api/v1/restore?a=hello+world"},  // %20 and + are one value
 		{"/api/v1/restore?a", "/api/v1/restore?a="},                           // a bare key is an empty value
 		{"/api/v1/restore?a=%zz", "/api/v1/restore?a=%zz"},                    // unparseable: bound exactly as sent
-	} {
+		{"/api/v1/machines/m1%3Fforce=1", "/api/v1/machines/m1%3Fforce=1"},    // an escaped '?' in the path is not a query
+		{"/api/v1/projects/p%2Fsecrets", "/api/v1/projects/p%2Fsecrets"},      // an escaped '/' stays escaped
+		{"/api/v1/machines/m1?#&force=1", "/api/v1/machines/m1?%23=&force=1"}, // a raw '#' is part of the query: never cut
+	}
+	for _, v := range vectors {
 		if got := CanonicalTarget(v[0]); got != v[1] {
 			t.Errorf("CanonicalTarget(%q) = %q, want %q", v[0], got, v[1])
 		}
 		if got := CanonicalTarget(v[1]); got != v[1] {
 			t.Errorf("CanonicalTarget not idempotent at %q: %q -> %q", v[1], v[1], got)
+		}
+	}
+	// the contract's table is these vectors, row for row (the other clients are built from
+	// it): one added or changed on either side alone fails here
+	page, err := os.ReadFile("../../docs/site/reference/client-contract.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, ok := strings.Cut(string(page), "| the request | the canonical target |")
+	if !ok {
+		t.Fatal("client-contract.md has no canonical target table")
+	}
+	row := regexp.MustCompile("^\\s*\\| `[A-Z]+ ([^`]+)` \\| `([^`]+)`[^|]*\\|\\s*$")
+	var documented [][2]string
+	for i, line := range strings.Split(table, "\n")[1:] {
+		if i == 0 && strings.Contains(line, "---") {
+			continue
+		}
+		m := row.FindStringSubmatch(line)
+		if m == nil {
+			break // the table's end
+		}
+		documented = append(documented, [2]string{m[1], m[2]})
+	}
+	if !slices.Equal(documented, vectors) {
+		t.Errorf("client-contract.md's canonical target table and this test's vectors differ:\n docs: %q\n test: %q", documented, vectors)
+	}
+	for _, v := range documented {
+		if strings.Contains(v[0], "#frag") {
+			t.Errorf("client-contract.md still has a #frag vector: %q", v)
 		}
 	}
 }

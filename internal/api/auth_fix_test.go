@@ -88,6 +88,11 @@ func TestConfirmTargetIsTheWireForm(t *testing.T) {
 			t.Errorf("CanonicalTarget(%s) = %q, want %q (the client's form must be the server's)", c.target, got, c.want)
 		}
 	}
+	// a byte a path can't carry as it is (sent raw all the same) is bound escaped: the form an
+	// HTTP library puts on the wire, and what the contract tells clients to compute
+	if got := confirmTarget(httptest.NewRequest("DELETE", "/api/v1/machines/m\u00e9", nil)); got != "/api/v1/machines/m%C3%A9" {
+		t.Errorf("confirmTarget of a raw non-ASCII path = %q, want /api/v1/machines/m%%C3%%A9", got)
+	}
 	// end to end: an approval for the bare path doesn't run the request whose query carries a
 	// raw '#' ahead of force=1 — the handler would read force=1
 	e, h, secret := newAuthTestAPI(t, "")
