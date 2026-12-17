@@ -1108,6 +1108,28 @@ Backups go to S3-compatible storage, encrypted with a key the server makes ([Bac
 
 <!-- source: internal/api/backup.go, internal/core/backup.go, internal/core/restore.go, internal/backup/s3.go, internal/backup/names.go -->
 
+### The vault key
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/vault` | The vault key's metadata (Owner): never a key's text |
+| `POST` | `/api/v1/vault/export` | The `.sbvk` file: the key in use and the retired keys (Owner + confirm) |
+| `POST` | `/api/v1/vault/export/ack` | The client kept that file: the export counts (Owner) |
+| `POST` | `/api/v1/vault/rotate` | A new key: everything sealed is re-sealed under it (Owner + confirm) |
+| `POST` | `/api/v1/vault/retired-keys/forget` | Forget retired keys (Owner + confirm) |
+
+The vault key seals every stored credential and is kept out of the backups, so a restore asks for it ([security model](../concepts/security-model.md)). These are the hardening's admin routes: an unpaired caller gets `401 pair_required` in every mode.
+
+**`GET /api/v1/vault`** answers `{key_id, rotating, exported_at, exported_stale, old_keys, retired_keys, format}`: `key_id` is the fingerprint of the key in use; `rotating` says a rotation is under way or didn't finish (the server's next start adopts or discards it); `exported_at` (ms, `0`: never) is when a client last **acknowledged** an export as kept, and `exported_stale` says that export was under a key rotated away since (it can't restore later backups); `retired_keys` is `[{key_id, created}]`, the keys rotations left behind, oldest first (`[]` when none; `created` is when the rotation kept it), and `old_keys` their count; `format` is `"sbvk1"`.
+
+**Exporting.** `POST /api/v1/vault/export` (body `{}`) answers the file, `Cache-Control: no-store`, as an attachment: `{format: "sbvk1", instance, key_id, created, keys: [{key_id, key, created}]}`, the key in use first. It is audited, but it doesn't count as an export yet: the server records it as the export it prepared last. Once the file is written and synced to disk, the client sends `POST /api/v1/vault/export/ack` `{key_id, created}` — the file's own — and gets the `GET /api/v1/vault` object, with `exported_at` now set. The acknowledgement needs no confirm; it counts only for the last export prepared under the key still in use: anything else (a rotation since, another export since, or none) is `409 {"error": "export_stale", "detail": …}` and records nothing — export again. A body without `key_id` or `created`, or one that isn't JSON, is a 400. A download that never landed therefore never reads as a kept key.
+
+**Rotating.** `POST /api/v1/vault/rotate` (body `{}`) answers `{ok: true, key_id}` with the new key's fingerprint. It runs in the backup job's slot (`a backup is already under way`, …), and is refused while a previous rotation is unresolved (`a previous rotation didn't finish: … restart the server first`). The old key is kept, sealed under the new one, for the archives it still opens; export again afterwards.
+
+**Forgetting retired keys.** `POST /api/v1/vault/retired-keys/forget` takes exactly one of `{"key_ids": ["…"]}` and `{"all": true}` and answers `{ok: true, forgotten: n, retired_keys: [{key_id, created}]}` (what is left). An archive sealed under a forgotten key can't be restored with this server's exports any more (only with an older `.sbvk` that still holds it). The key in use can't be forgotten (400); an id that isn't a retired key is a 404 and nothing is forgotten; a body with both, neither, or an empty id is a 400. While a rotation is under way or unresolved it answers `409 {"error": "rotation in progress", "detail": …}`, and no rotation starts while it runs. Audited.
+
+<!-- source: internal/api/vault.go, internal/core/vault.go (VaultStatus, VaultExport, VaultExportAck, ForgetRetiredVaultKeys), internal/store/vault.go -->
+
 ## Server update and restart
 
 | Method | Path | What it does |

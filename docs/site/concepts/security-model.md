@@ -244,7 +244,9 @@ talk to them.
   beside it in `vault.key`. A copy of the database alone reveals none of them. **The key is not
   in the backups**: export it (Settings → Security → **Export vault key**, Owner + confirm; a
   `.sbvk` file or its `sbvk1-…` text) and keep it offline (a password manager), never on the
-  backup destination. A **restore** refuses an archive it wasn't given the matching key for
+  backup destination. An export counts (the vault status's "last exported") only once the
+  client has written the file to disk and acknowledged it; a download that never landed
+  doesn't. A **restore** refuses an archive it wasn't given the matching key for
   (the archive names its key id; the restore picks the key from the `.sbvk`). Archives from
   before the key left them carry their own copy; for a newer one whose `.sbvk` is lost you say
   explicitly that the archive's **credentials are discarded** (`discard_credentials`): the
@@ -252,8 +254,12 @@ talk to them.
   its key, web-search credentials, any sealed value — and the kept old keys drop, so the
   restored server makes a fresh key at its start and its backup configuration must be set up
   again. The key can be **rotated** (Settings → Security, Owner + confirm): everything
-  sealed is re-sealed in one transaction; the old keys stay in the `.sbvk` history and the
-  database until a discard-credentials restore (nothing prunes them by retention).
+  sealed is re-sealed in one transaction; the old (**retired**) keys stay in the `.sbvk`
+  history and the database — nothing prunes them by retention — until the Owner **forgets**
+  them (`swbctl vault forget --key ID | --all`, or `POST /vault/retired-keys/forget`; Owner + confirm,
+  refused while a rotation is under way) or a discard-credentials restore drops them. An
+  archive sealed under a forgotten key can't be restored any more, unless an older `.sbvk`
+  that holds it was kept; the status lists the retired keys' ids, never their text.
 - **Provider keys and Git tokens never enter containers.** The gateway adds API keys on the
   host; Git tokens are used only by host git, passed through the environment of one command
   (`GIT_CONFIG_*`), never in arguments, and pinned to their own host. Connected tool
@@ -277,7 +283,7 @@ talk to them.
   of projects with a login for that registry, never in Docker without a VM (whose chats share
   one cache socket; such a machine is sent no logins). See [Docker for agents](../how-to/docker-for-agents.md#registry-logins).
 
-<!-- source: internal/store/vault.go (RotateVaultKey, VaultKeyFingerprint); internal/core/vault.go (VaultExport, ParseVaultKeys); internal/api/vault.go; internal/core/restore.go (RestoreVault, gateVault); internal/store/registry.go; internal/core/registrylogins.go; internal/chatvm/logins.go; internal/daemon/serve.go; internal/core/env.go:36-45; internal/core/images.go:126-140; internal/core/imageshare.go (shareBase); internal/core/workerbuilds.go (buildRemote); runner/main.ts:231-266 -->
+<!-- source: internal/store/vault.go (RotateVaultKey, VaultKeyFingerprint, ForgetVaultKeys); internal/core/vault.go (VaultExport, VaultExportAck, ForgetRetiredVaultKeys, ParseVaultKeys); internal/api/vault.go; internal/core/restore.go (RestoreVault, gateVault); internal/store/registry.go; internal/core/registrylogins.go; internal/chatvm/logins.go; internal/daemon/serve.go; internal/core/env.go:36-45; internal/core/images.go:126-140; internal/core/imageshare.go (shareBase); internal/core/workerbuilds.go (buildRemote); runner/main.ts:231-266 -->
 
 **Containers on Docker's bridge can reach the mesh.** SearXNG and image builds run on the
 server's Docker bridge; Docker masquerades them, so they can connect to other devices on the
