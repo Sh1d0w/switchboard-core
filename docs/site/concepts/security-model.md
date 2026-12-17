@@ -330,13 +330,15 @@ is validated on both sides.
 - `409`: a rotation under another id is in flight, or the token presented was already
   replaced and its new one is in use. `403` (without the rotate header): the token isn't due.
   The agent does none of these by itself, so each is a sign someone else holds the token: it
-  is refused, audited, and the Owner gets an inbox notice on the machine ("Someone else may
-  hold …'s token") until they rotate it. The check and the issue are one step: two racing
+  is refused, audited (each reason at most once a minute per machine), and the Owner gets an
+  inbox notice on the machine ("Someone else may hold …'s token") until they rotate it. The check and the issue are one step: two racing
   rotations never both get a token.
 - The token it replaces serves hello (which says `rotate_required`, so the machine retries
   the rotation) and the rotation for those 10 minutes, and nothing else: every other route
-  answers `403` with the rotate header. The agent switches to the new token before it writes
-  it to disk, and sends a command's result again if the swap refused it.
+  answers `403` with the rotate header. The agent writes the new token to its token file,
+  then switches to it (if the write fails it switches all the same, and writes it at its next
+  hello), then forgets the rotation id — a crash at any point restarts on a token that works
+  or on a retry that gets one — and sends a command's result again if the swap refused it.
 - An outdated machine whose token is due gets its hello's `409` with the rotate header: it
   rotates, then updates. An older agent that updates first is served the binary on its
   grace token, and its new build's hello rotates.
