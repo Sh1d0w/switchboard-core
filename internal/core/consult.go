@@ -103,19 +103,42 @@ var (
 
 // consultRecord is what's kept of a consult beyond its chat (settings, consult:<id>).
 type consultRecord struct {
-	Asker    string `json:"asker"`
-	Task     string `json:"task"`     // the user's request, as the agents read it
-	Asked    int64  `json:"asked"`    // when (ms)
-	Mail     int64  `json:"mail"`     // the user's message to the asker (its request to hand over)
-	Summary  bool   `json:"summary"`  // the asker handed over
-	Launched int64  `json:"launched"` // when its runner was asked to start (ms; 0: not yet)
-	Seen     bool   `json:"seen"`     // its runner called in
-	Report   int64  `json:"report"`   // its report's mail to the asker (0: none yet)
-	Acked    bool   `json:"acked"`
-	Reminded int    `json:"reminded"` // the asker's turns reminded to acknowledge it
-	Outcome  string `json:"outcome,omitempty"`
-	Why      string `json:"why,omitempty"`
-	Left     int    `json:"left,omitempty"` // processes its end had to kill after its runner (-1: not confirmed)
+	Asker     string `json:"asker"`
+	Task      string `json:"task"`                // the request, as the consult reads it (the user's words, or the agent's instructions)
+	Asked     int64  `json:"asked"`               // when (ms)
+	Initiator string `json:"initiator,omitempty"` // "agent" when the asker's agent asked it (request_consult); "" the user (@model)
+	Mail      int64  `json:"mail"`                // the user's message to the asker (its request to hand over)
+	Summary   bool   `json:"summary"`             // the asker handed over
+	Launched  int64  `json:"launched"`            // when its runner was asked to start (ms; 0: not yet)
+	Seen      bool   `json:"seen"`                // its runner called in
+	Report    int64  `json:"report"`              // its report's mail to the asker (0: none yet)
+	Acked     bool   `json:"acked"`
+	Reminded  int    `json:"reminded"` // the asker's turns reminded to acknowledge it
+	Outcome   string `json:"outcome,omitempty"`
+	Why       string `json:"why,omitempty"`
+	Left      int    `json:"left,omitempty"` // processes its end had to kill after its runner (-1: not confirmed)
+}
+
+// The caps on consults an agent asks for itself (request_consult): at most 3 a turn and 2 at a
+// time, per chat. A user's @model consults stay unlimited (D10).
+const (
+	maxAgentConsultsPerTurn    = 3
+	maxAgentConsultsConcurrent = 2
+)
+
+// agentInitiated: the consult an agent asked for with request_consult (consult.go). Its guest
+// doesn't comment on pull requests (decision 5) and the asker's report waits for it
+// (consultLiveGate). False for every other chat: a plain thread check first, so reading the
+// record costs nothing elsewhere.
+func (e *Engine) agentInitiated(t *store.Thread) bool {
+	if !isConsult(t) {
+		return false
+	}
+	rec, err := e.consultRecErr(t.ID)
+	if err != nil { // (the store failing: fail closed, the guest keeps losing comment_pull_request)
+		return true
+	}
+	return rec.Initiator == "agent"
 }
 
 func consultKey(id string) string { return "consult:" + id }
@@ -247,27 +270,38 @@ func consultNote(c *store.Thread, label string) string {
 		"`git commit -a` take them too). Its report comes to you as a message: act on it, then call switchboard_ack_consult.", label, c.ID, c.ID)
 }
 
+// consultChecks: the gates every consult asks of its asker (both triggers): not ended, a level
+// below the last, not a memory tidy, and a host chat with a workspace on a machine that knows
+// consults. The host it found, for the consult's MachineID.
+func (e *Engine) consultChecks(asker *store.Thread) (*store.Thread, error) {
+	if asker.Consult == consultEnded {
+		return nil, errConsultEnded
+	}
+	if e.level(asker)+1 > maxLevels {
+		return nil, fmt.Errorf("a consult agent can't be asked from here: at most %d levels (coordinator, agent, consult); ask from the chat above", maxLevels)
+	}
+	if e.isTidy(asker) {
+		return nil, errors.New("a memory tidy can't ask a consult agent")
+	}
+	host, err := e.hostOf(asker)
+	if err != nil {
+		return nil, err
+	}
+	if leanChat(host) {
+		return nil, errors.New("this chat has no workspace for a consult agent to work in")
+	}
+	if err := e.consultsSupported(host); err != nil {
+		return nil, err
+	}
+	return host, nil
+}
+
 // askConsult: the user's message in asker mentions one model (in a chat other than the
 // coordinator): a consult agent on it is asked. The message goes to the asker as usual, with
 // the request to hand over; the consult starts once it does (launchConsult).
 func (e *Engine) askConsult(asker *store.Thread, plan *mentionPlan, grant store.Grant, atts []store.Attachment) error {
-	if asker.Consult == consultEnded {
-		return errConsultEnded
-	}
-	if e.level(asker)+1 > maxLevels {
-		return fmt.Errorf("a consult agent can't be asked from here: at most %d levels (coordinator, agent, consult); ask from the chat above", maxLevels)
-	}
-	if e.isTidy(asker) {
-		return errors.New("a memory tidy can't ask a consult agent")
-	}
-	host, err := e.hostOf(asker)
+	host, err := e.consultChecks(asker)
 	if err != nil {
-		return err
-	}
-	if leanChat(host) {
-		return errors.New("this chat has no workspace for a consult agent to work in")
-	}
-	if err := e.consultsSupported(host); err != nil {
 		return err
 	}
 	var snap MentionSnap
@@ -317,6 +351,150 @@ func (e *Engine) askConsult(asker *store.Thread, plan *mentionPlan, grant store.
 	e.wakeForUser(asker)
 	e.relayToCoordinator(asker, said, len(atts))
 	return nil
+}
+
+// ---------- the consult an agent asks for itself (request_consult) ----------
+
+// requestConsult is switchboard_request_consult (consult.go's agent path): an agent (or a plain
+// chat) starts a consult agent in its own container and workspace, with instructions of its
+// own. No handover to wait for — it launches at once — capped (maxAgentConsults*), on the
+// consult model chain (consultModel), and its guest writes nothing outside the workspace
+// (toolsFor's strip). The asker's report waits for it (consultLiveGate).
+func (e *Engine) requestConsult(rt *threadRT, t *store.Thread, task, model string) (string, error) {
+	task = strings.TrimSpace(task)
+	if task == "" {
+		return "", errors.New("task is required: what the consult agent should do — for a review, its target (the branch, the diff, the files) " +
+			"and that it should load the code-review skill and go wide, not just your diff")
+	}
+	host, err := e.consultChecks(t)
+	if err != nil {
+		return "", err
+	}
+	// (parallel tool calls in one turn: the cap check, the create and the record write are one
+	// step, or two callers in the same breath both see room — the advisor review, 2026-12-17)
+	l := e.lock("consultreq:" + t.ID)
+	l.Lock()
+	defer l.Unlock()
+	if err := e.agentConsultCap(t, rt); err != nil {
+		return "", err
+	}
+	id, err := e.consultModel(t, model)
+	if err != nil {
+		return "", err
+	}
+	c := &store.Thread{ProjectID: t.ProjectID, ParentID: t.ID, Kind: "sub", Role: "consult", Title: fallbackTitle("consult", task),
+		ModelID: id, Repos: t.Repos, Status: "starting", Consult: consultHandover, MachineID: host.MachineID} // (no branch of its own: it works on its host's)
+	if err := e.st.CreateThread(c); err != nil {
+		return "", err
+	}
+	// (the record before anything else that could stop the world: a restart then finds what this
+	// consult is and starts it again, not a handover for one that was never asked for)
+	e.updateConsult(c.ID, func(r *consultRecord) {
+		r.Asker, r.Task, r.Asked, r.Initiator = t.ID, task, time.Now().UnixMilli(), "agent"
+	})
+	e.autoTitle(c, task)
+	e.Emit(c.ProjectID, c.ID, "thread", c, false)
+	if !e.launchConsult(c.ID, "", "") {
+		e.endConsult(c.ID, outcomeFailed, "its start didn't go through")
+		return "", fmt.Errorf("consult agent %s couldn't start (the store failed): try again", c.ID)
+	}
+	// (what is true of each asker: an agent's report is refused while its consult works; a plain
+	// chat has no report tool, so it is told to act on the report before it finishes)
+	until := "Until it reports, hold edits to the files it changes and don't finish without acting on its report " +
+		"(wait for the report with switchboard_wait_for_messages, or end your turn: it wakes you)."
+	if t.Kind == "sub" {
+		until = "Until it reports, hold edits to the files it changes and don't report yet — switchboard_report is refused while it works " +
+			"(wait for the report with switchboard_wait_for_messages, or end your turn: it wakes you)."
+	}
+	return fmt.Sprintf("Started consult agent %s on %s: it works in your container and workspace (read-only git), alongside you, and reports back to you. "+
+		"Its report comes to you as a message: act on it, then call switchboard_ack_consult. %s",
+		c.ID, e.modelName(id), until), nil
+}
+
+// agentConsultCap: whether t may start another consult agent of its own (request_consult): at
+// most maxAgentConsultsConcurrent of its own open, and maxAgentConsultsPerTurn of its own this
+// turn (rt's count; a nil rt — a test's direct call — has no turn). User-@-mention consults are
+// never counted (D10).
+func (e *Engine) agentConsultCap(t *store.Thread, rt *threadRT) error {
+	live := 0
+	for _, c := range e.openConsultsOf(t.ID) {
+		rec, err := e.consultRecErr(c.ID)
+		if err != nil { // (fail closed: a cap that can't be read is a cap not raised)
+			return fmt.Errorf("not started: Switchboard couldn't read this chat's consult records (%v): retry", err)
+		}
+		if rec.Initiator == "agent" {
+			live++
+		}
+	}
+	if live >= maxAgentConsultsConcurrent {
+		return fmt.Errorf("not started: %d consult agents you asked are still working (the cap is %d at a time): wait for one's report "+
+			"(switchboard_wait_for_messages, or end your turn — it comes to you as a message and wakes you) before asking another", live, maxAgentConsultsConcurrent)
+	}
+	if rt == nil {
+		return nil
+	}
+	rt.mu.Lock()
+	over := rt.agentConsults >= maxAgentConsultsPerTurn
+	if !over {
+		rt.agentConsults++
+	}
+	rt.mu.Unlock()
+	if over {
+		return fmt.Errorf("not started: you asked %d consult agents this turn (the cap is %d): carry on with what you have, or ask the user", maxAgentConsultsPerTurn, maxAgentConsultsPerTurn)
+	}
+	return nil
+}
+
+// consultModel is the model an agent-requested consult runs on: the one named, else the
+// project's advisor when it can run agents, else the project's default agent model, else the
+// asker's own model — spawnModel's chain (modelres.go), with the advisor in between. A
+// no-tools advisor falls through to the next link instead of failing.
+func (e *Engine) consultModel(t *store.Thread, requested string) (string, error) {
+	if s := strings.TrimSpace(requested); s != "" {
+		return e.resolveForChat(t, s)
+	}
+	if m, _, ok := e.advisorFor(t); ok && CanRunAgents(*m) {
+		return m.ID, nil
+	}
+	if m := e.agentModel(t.ProjectID); m != "" {
+		return m, nil
+	}
+	return t.ModelID, nil
+}
+
+// consultLiveGate refuses the asker's report while a consult agent it asked itself
+// (request_consult) is still working: the review lands before the handover, and the agent's
+// fixes are what its report then tells (decision 6). One that reported, failed or ended clears
+// it — a consult that died with its container can't block report forever.
+func (e *Engine) consultLiveGate(t *store.Thread) error {
+	var live []string
+	for _, c := range e.openConsultsOf(t.ID) {
+		rec, err := e.consultRecErr(c.ID)
+		if err != nil { // (fail closed: a gate that can't be read is a gate held, retryable)
+			return fmt.Errorf("Switchboard couldn't read this chat's consult records (%v): retry the report", err)
+		}
+		if rec.Initiator == "agent" && rec.Report == 0 {
+			live = append(live, c.ID)
+		}
+	}
+	if len(live) == 0 {
+		return nil
+	}
+	are := "are"
+	if len(live) == 1 {
+		are = "is"
+	}
+	return fmt.Errorf("consult agent %s %s still working: hold further edits to what it changes and wait for its report — "+
+		"switchboard_wait_for_messages, or end your turn (the report comes to you as a message and wakes you). Act on it, "+
+		"acknowledge it with switchboard_ack_consult, then report", strings.Join(live, ", "), are)
+}
+
+// consultTurnStarted: a turn of the chat started (advisorWatch's run_started): the consult
+// agents this chat asked itself start counting afresh (request_consult's per-turn cap).
+func (rt *threadRT) consultTurnStarted() {
+	rt.mu.Lock()
+	rt.agentConsults = 0
+	rt.mu.Unlock()
 }
 
 // emitConsult tells the apps how a consult stands, in the chat that asked it (its card).
@@ -464,13 +642,21 @@ func (e *Engine) launchConsult(id, summary, why string) bool {
 // consultTask is the consult's first message.
 func (e *Engine) consultTask(c, asker *store.Thread, rec consultRecord, summary, why string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "The user asked you this in the chat of %s (%q), which you work for as a consult agent:\n\n%s\n\n", e.agentLabel(asker.ID), stateLine(asker.Title, 80), rec.Task)
+	agent := rec.Initiator == "agent" // (an agent asked it with request_consult: its instructions are the task, no handover to wait for)
+	if agent {
+		fmt.Fprintf(&b, "Agent %s asked you to do this in its chat (%q), which you work for as a consult agent:\n\n%s\n\n", e.agentLabel(asker.ID), stateLine(asker.Title, 80), rec.Task)
+	} else {
+		fmt.Fprintf(&b, "The user asked you this in the chat of %s (%q), which you work for as a consult agent:\n\n%s\n\n", e.agentLabel(asker.ID), stateLine(asker.Title, 80), rec.Task)
+	}
 	if note := e.artifactRefNote(c.ProjectID, rec.Task); note != "" {
 		b.WriteString(note + "\n\n")
 	}
-	if summary != "" {
+	switch {
+	case summary != "":
 		fmt.Fprintf(&b, "## Handover from %s\n\n%s\n\n", asker.ID, strings.TrimSpace(summary))
-	} else {
+	case agent:
+		// (its instructions above are the whole task: it asked you itself, there is no handover)
+	default:
 		fmt.Fprintf(&b, "## Handover\n\n%s didn't hand over (%s): what follows is Switchboard's record of its chat alone.\n\n", asker.ID, why)
 	}
 	b.WriteString("## From Switchboard's record of that chat\n\n")
@@ -523,8 +709,12 @@ func (e *Engine) consultTask(c, asker *store.Thread, rec consultRecord, summary,
 			b.WriteString("\n## Its recent conversation\n\n" + conv + "\n")
 		}
 	}
-	b.WriteString("\nWork on the user's request in /work, the same workspace as that chat (it keeps working there too). It holds the whole checkout with its " +
-		"git history: read across the codebase rather than working from the handover alone. Don't stage, commit, stash, reset or " +
+	onWhat, fromWhat := "the user's request", "the handover alone"
+	if agent {
+		onWhat, fromWhat = "it", "the instructions alone"
+	}
+	b.WriteString("\nWork on " + onWhat + " in /work, the same workspace as that chat (it keeps working there too). It holds the whole checkout with its " +
+		"git history: read across the codebase rather than working from " + fromWhat + ". Don't stage, commit, stash, reset or " +
 		"switch branches: leave your changes uncommitted for it. When you're done, report with switchboard_report: what you found and did, the files you changed, " +
 		"how you verified it.")
 	return b.String()
@@ -1536,7 +1726,26 @@ func (e *Engine) restoreConsults(threads []store.Thread) {
 				}
 			}
 		case consultHandover:
-			e.goBG(func() { e.awaitHandover(t.ID) })
+			rec, rerr := e.consultRecErr(t.ID)
+			switch {
+			case rerr != nil: // (can't tell what it is: leave it — the next restore decides)
+			case rec.Initiator == "agent": // (one the agent asked itself: no handover to wait for — start it again, don't hold it for minutes)
+				e.goBG(func() {
+					if !e.launchConsult(t.ID, "", "") {
+						if c, err := e.st.Thread(t.ID); err == nil && c.Consult == consultHandover {
+							e.endConsult(t.ID, outcomeFailed, "the server restarted before its start went through")
+						}
+					}
+				})
+			case rec.Task == "" && rec.Asked == 0: // (no record at all: the restart cut the start before it was written — no task to start it with and no handover can come: end it, so nothing waits on it)
+				e.goBG(func() {
+					if c, err := e.st.Thread(t.ID); err == nil && c.Consult == consultHandover {
+						e.endConsult(t.ID, outcomeFailed, "the server restarted before its start went through")
+					}
+				})
+			default:
+				e.goBG(func() { e.awaitHandover(t.ID) })
+			}
 		case consultWorking:
 			host, err := e.hostOf(&t)
 			var hrt *threadRT

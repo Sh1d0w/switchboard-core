@@ -26,7 +26,7 @@ Every conversation is a **chat** (a "thread" in the API). There are three kinds:
 | **Agent** (sub-agent) | `sub` | `subagent.md` | Started by another agent to do one task in its own container and branch, then reports. |
 | **Plain chat** | `chat` | `chat.md` | A chat you start yourself that works directly in its own checkout, and can start agents too. |
 
-A **consult agent** is an agent of a particular sort (`sub`, role `consult`, prompt `consult.md`): a model you ask with `@` in a plain chat or an agent's chat. It works in that chat's container and workspace instead of its own, reports back to it and ends. See [Consult agents](consult-agents.md).
+A **consult agent** is an agent of a particular sort (`sub`, role `consult`, prompt `consult.md`): a model you ask with `@` in a plain chat or an agent's chat, or one an agent or plain chat asks for itself with `request_consult`. It works in that chat's container and workspace instead of its own, reports back to it and ends. See [Consult agents](consult-agents.md).
 
 You start a plain chat (or a second coordinator) through the API, for example with
 `swbctl chat new`; the desktop app doesn't create them. It lists them under their project

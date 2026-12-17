@@ -291,3 +291,46 @@ func TestEndedConsultHelloChangesNothing(t *testing.T) {
 		t.Errorf("its message was handed back: %d", d)
 	}
 }
+
+// A restart between an agent's request_consult and its start: the consult waits for a handover
+// that can never come. Restore starts it again (it was asked to start at once, not handed
+// over), rather than holding it for the handover wait.
+func TestRestoreRestartsAnAgentAskedConsult(t *testing.T) {
+	e, _, agent, rt, _, _ := remoteConsultSetup(t)
+	out, err := requestConsultAt(t, e, agent, nil, "review my changes", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest, _ := strings.CutPrefix(out, "Started consult agent ")
+	cID, _, _ := strings.Cut(rest, " ")
+	rt.dropConsultCommands(cID) // (the restart lost what was queued)
+	e.dropRuntime(cID)
+	if err := e.st.SetThreadField(cID, "consult", consultHandover); err != nil {
+		t.Fatal(err)
+	}
+
+	threads, _ := e.st.Threads("")
+	e.restoreConsults(threads)
+	waitUntil(t, "its start", func() bool { return controlCount(rt, "consult_start", cID) == 1 })
+	if cur, _ := e.st.Thread(cID); cur.Consult != consultWorking {
+		t.Errorf("after the restart it is %q, not started again", cur.Consult)
+	}
+}
+
+// One with no record at all — the crash cut the start before the record was written: no task to
+// start it with and no handover can come, so restore ends it failed instead of leaving it
+// waiting (and the asker's report gate clear of it).
+func TestRestoreEndsAConsultWithNoRecord(t *testing.T) {
+	e, _, agent, _, machine, _ := remoteConsultSetup(t)
+	ghost := &store.Thread{ProjectID: agent.ProjectID, ParentID: agent.ID, Kind: "sub", Role: "consult",
+		Title: "consult", Status: "starting", Consult: consultHandover, ModelID: agent.ModelID, MachineID: machine}
+	if err := e.st.CreateThread(ghost); err != nil {
+		t.Fatal(err)
+	}
+	threads, _ := e.st.Threads("")
+	e.restoreConsults(threads)
+	waitUntil(t, "its end", func() bool { return e.consultRec(ghost.ID).Outcome != "" })
+	if rec := e.consultRec(ghost.ID); rec.Outcome != outcomeFailed {
+		t.Errorf("%+v", rec)
+	}
+}

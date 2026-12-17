@@ -1,6 +1,6 @@
 ---
 title: Consult agents
-description: Typing @model in an agent's chat or a plain chat asks that model as a consult agent, a second agent that works in the same container and workspace, reports back, and is then freed completely.
+description: Typing @model in an agent's chat or a plain chat asks that model as a consult agent — and an agent can ask one for itself with request_consult. It works in the same container and workspace, reports back, and is then freed completely.
 sidebar_position: 7.6
 tags: [concepts, agents, models]
 ---
@@ -43,6 +43,29 @@ chat), `@` still names the model for an agent it starts
    acknowledges it with `switchboard_ack_consult` (adopted, partly or declined). Until it does,
    it can't report itself. At the end of each turn Switchboard reminds it, at most 3 times; after
    that, you see an error in its chat.
+
+## Asking one yourself
+
+A chat doesn't need you to ask one: outside the coordinator, an agent or a plain chat can start
+a consult **for itself** with `switchboard_request_consult`, with instructions of its own — a
+code reviewer on the `code-review` skill, a second pair of eyes on work in progress or finished.
+The difference from your `@`:
+
+- **No handover, no wait.** The consult starts at once, in the asking chat's container and
+  workspace; its first message is the agent's instructions ("Agent … asked you to do this"), with
+  Switchboard's record of the chat as usual.
+- **A model chain, not your pick:** the model the agent names, else the project's advisor when it
+  can run agents, else the project's default agent model, else the asking chat's own model.
+- **Capped:** at most 3 a turn and 2 at a time, per chat (the consults you `@` stay unlimited).
+  Past that the call is refused with the cap and what to do instead.
+- **No PR commenting:** one the agent asked for itself also has no `comment_pull_request` — its
+  report carries the findings, and the asking chat decides what to post.
+- **Its report lands before the asker's:** an agent asking chat's own `report` is refused while
+  one it asked works (a plain chat has no report tool) — wait for the report (or end the turn: it
+  wakes the chat), act on it, acknowledge it, then report.
+
+Everything else is the same consult: same container and rights, same `git` wrapper, no agent
+slot, freed completely once it reports.
 
 ## Same workspace, uncommitted changes
 
@@ -92,7 +115,8 @@ chat: they ran before the chat looked at the change.
 ## What a consult can't do
 
 - Start agents, set timers, open, update or merge pull requests, push, accept or mark anything
-  done, or change automations.
+  done, or change automations. One an agent asked for itself also has no pull-request comments
+  (above).
 - Commit or move the checkout (above).
 - Take messages once it has ended: its chat is read-only, and it can't be unarchived.
 

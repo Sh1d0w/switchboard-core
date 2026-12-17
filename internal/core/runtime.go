@@ -74,9 +74,12 @@ type threadRT struct {
 
 	toldIdle time.Time    // wait_for_messages last said at once that no helper is at work (tools.go)
 	advisor  advisorState // this turn's consultations and reminders (advisor.go)
-	loop     loopState    // this turn's tool calls, watched for a loop (loopguard.go)
-	calls    *seenCalls   // the tool calls it has had (replayed.go)
-	spoke    bool         // the agent wrote to the user in this turn (spawn_agent reminds a coordinator that hasn't)
+	// agentConsults: consult agents this chat asked itself this turn (consult.go's
+	// request_consult, its per-turn cap; reset at run_started)
+	agentConsults int
+	loop          loopState  // this turn's tool calls, watched for a loop (loopguard.go)
+	calls         *seenCalls // the tool calls it has had (replayed.go)
+	spoke         bool       // the agent wrote to the user in this turn (spawn_agent reminds a coordinator that hasn't)
 	// toldParent: in this turn the agent wrote to the agent that started it (endedSilently)
 	toldParent bool
 	turnReply  string // the user's message that starts the turn being handed out (replywatch.go: armed at run_started)
