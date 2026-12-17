@@ -193,44 +193,35 @@ func (a *API) consumeConfirmBytes(w http.ResponseWriter, r *http.Request, hash s
 }
 
 // confirmTarget is the request's canonical target: its path and query with the query's keys
-// sorted (values as decoded). A confirm token or card is bound to it: two requests with the
-// same path but a different query — DELETE /machines/{id} and DELETE /machines/{id}?force=1 —
-// are different requests, and an approval for one doesn't run the other. Clients raise the
-// card for this exact target (the contract's "confirming" part).
+// sorted, every value kept and escaped the way net/url encodes it (the vectors in
+// docs/site/reference/client-contract.md are the contract; clients compute this themselves).
+// A confirm token or card is bound to it: two requests with the same path but a different
+// query — DELETE /machines/{id} and DELETE /machines/{id}?force=1 — are different requests,
+// and an approval for one doesn't run the other.
 func confirmTarget(r *http.Request) string {
-	return canonicalTarget(r.URL.Path + "?" + r.URL.RawQuery)
+	return CanonicalTarget(r.URL.Path + "?" + r.URL.RawQuery)
 }
 
-// canonicalTarget normalises a target ("path", "path?query" or "path?query#fragment" — the
+// CanonicalTarget normalises a target ("path", "path?query" or "path?query#fragment" — the
 // fragment never reaches the server) the way confirmTarget does, so what a client sends when
-// it raises a card and what the server computes when the request runs agree.
-func canonicalTarget(target string) string {
+// it raises a card and what the server computes when the request runs agree. It is idempotent:
+// canonical(canonical(x)) == canonical(x), which is what lets a client send its own canonical
+// form to the card-raise route and have the server's re-normalisation land on the same string.
+// Every value of every key is kept (?a=1&a=2 is not ?a=1) and values are escaped, so two
+// different queries can't normalise to one target. Exported because swbctl (internal/cli)
+// binds its confirms with this same function — the vectors in
+// docs/site/reference/client-contract.md are the contract for the other clients.
+func CanonicalTarget(target string) string {
 	path, query, _ := strings.Cut(target, "?")
 	query = strings.SplitN(query, "#", 2)[0]
 	if query == "" {
 		return path
 	}
 	vals, err := url.ParseQuery(query)
-	if err != nil {
-		return target // not parseable: bind it exactly as sent
+	if err != nil || len(vals) == 0 {
+		return target // not parseable (or empty): bind it exactly as sent
 	}
-	keys := make([]string, 0, len(vals))
-	for k := range vals {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var b strings.Builder
-	b.WriteString(path)
-	b.WriteString("?")
-	for i, k := range keys {
-		if i > 0 {
-			b.WriteString("&")
-		}
-		b.WriteString(k)
-		b.WriteString("=")
-		b.WriteString(vals.Get(k))
-	}
-	return b.String()
+	return path + "?" + vals.Encode()
 }
 
 // consumeConfirmation runs a guarded request against a confirmation card: raised by this
@@ -841,7 +832,7 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 		if secret == "" && d != nil {
 			device = d.ID
 		}
-		method, path := strings.ToUpper(req.Method), canonicalTarget(strings.TrimSpace(req.Path))
+		method, path := strings.ToUpper(req.Method), CanonicalTarget(strings.TrimSpace(req.Path))
 		if _, err := a.st.CreateAuthConfirmation(id, device, strings.TrimSpace(req.Purpose), method, path, strings.TrimSpace(req.BodySHA256), 10*time.Minute); err != nil {
 			return err
 		}
@@ -876,7 +867,7 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 			return err
 		}
 		id := store.NewID("cf")
-		if _, err := a.st.CreateAuthConfirmation(id, deviceID(r), strings.TrimSpace(req.Purpose), strings.ToUpper(req.Method), canonicalTarget(strings.TrimSpace(req.Path)), strings.TrimSpace(req.BodySHA256), 10*time.Minute); err != nil {
+		if _, err := a.st.CreateAuthConfirmation(id, deviceID(r), strings.TrimSpace(req.Purpose), strings.ToUpper(req.Method), CanonicalTarget(strings.TrimSpace(req.Path)), strings.TrimSpace(req.BodySHA256), 10*time.Minute); err != nil {
 			return err
 		}
 		writeJSON(w, 201, map[string]any{"confirmation_id": id})

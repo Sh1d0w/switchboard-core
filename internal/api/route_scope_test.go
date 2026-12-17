@@ -1004,6 +1004,39 @@ func TestConfirmBoundToQuery(t *testing.T) {
 	if c := present("/api/v1/restore?b=2&a=1", issue("/api/v1/restore?a=1&b=2")); c == http.StatusConflict {
 		t.Errorf("sorted query: %d, want the confirm to run", c)
 	}
+	// every value counts: a confirm for ?a=1 does not run ?a=1&a=2 (the old normalisation
+	// dropped repeated values and let one approve the other)
+	if c := present("/api/v1/restore?a=1&a=2", issue("/api/v1/restore?a=1")); c != http.StatusConflict {
+		t.Errorf("repeated value added: %d, want 409", c)
+	}
+	if c := present("/api/v1/restore?a=1&a=2", issue("/api/v1/restore?a=1&a=2")); c == http.StatusConflict {
+		t.Errorf("repeated value matched: %d, want the confirm to run", c)
+	}
+}
+
+// TestCanonicalTarget: the fixed vectors every client implements (docs/site/reference/
+// client-contract.md carries the same table). The normalisation is idempotent — a client
+// may send its own canonical form to the card-raise route and the server's re-normalisation
+// lands on the same string — and keeps every value of every key, escaped.
+func TestCanonicalTarget(t *testing.T) {
+	for _, v := range [][2]string{
+		{"/api/v1/restore", "/api/v1/restore"},                     // no query
+		{"/api/v1/restore?", "/api/v1/restore"},                    // empty query
+		{"/api/v1/restore?b=2&a=1", "/api/v1/restore?a=1&b=2"},     // keys sorted
+		{"/api/v1/restore?a=1&a=2", "/api/v1/restore?a=1&a=2"},     // repeated values kept, in order
+		{"/api/v1/restore?a=1&a=2&b=3", "/api/v1/restore?a=1&a=2&b=3"},
+		{"/api/v1/restore?a=hello%20world", "/api/v1/restore?a=hello+world"}, // %20 and + are one value
+		{"/api/v1/restore?a=1#frag", "/api/v1/restore?a=1"},                 // the fragment never reaches the server
+		{"/api/v1/restore?a", "/api/v1/restore?a="},                          // a bare key is an empty value
+		{"/api/v1/restore?a=%zz", "/api/v1/restore?a=%zz"},                   // unparseable: bound exactly as sent
+	} {
+		if got := CanonicalTarget(v[0]); got != v[1] {
+			t.Errorf("CanonicalTarget(%q) = %q, want %q", v[0], got, v[1])
+		}
+		if got := CanonicalTarget(v[1]); got != v[1] {
+			t.Errorf("CanonicalTarget not idempotent at %q: %q -> %q", v[1], v[1], got)
+		}
+	}
 }
 
 // TestResolveScopeEscapedSegment: the scope check routes with the mux, not a second matcher

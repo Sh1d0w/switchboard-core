@@ -1,19 +1,17 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/Sh1d0w/switchboard-core/internal/api"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
@@ -34,6 +32,10 @@ const vaultUsage = `usage: swbctl vault status                                  
 
 // cardWaitLimit is how long a raised card is waited for (cards live 10 minutes).
 const cardWaitLimit = 11 * time.Minute
+
+// confirmRetryDelay is the gap between polls while a raised card waits for its answer (tests
+// shrink it; the server's card lives 10 minutes, so a fast poll costs nothing).
+var confirmRetryDelay = 2 * time.Second
 
 func vaultEntry(_ context.Context, _ *Env, args []string) error {
 	if len(args) == 0 {
@@ -150,71 +152,24 @@ func vaultCredential(confirm, secret, method, path string, body []byte, purpose 
 		return confirm, nil
 	}
 	sum := sha256.Sum256(body)
-	req := map[string]any{"purpose": purpose, "method": method, "path": path, "body_sha256": hex.EncodeToString(sum[:])}
-	if secret != "" {
-		req["secret"] = secret
-		var r struct {
-			Token string `json:"token"`
-		}
-		if err := call("POST", "/auth/confirm", req, &r); err != nil {
-			return "", err
-		}
-		if r.Token == "" {
-			return "", errors.New("the server issued no confirm token")
-		}
-		return r.Token, nil
-	}
-	var r struct {
-		ConfirmationID string `json:"confirmation_id"`
-	}
-	if err := call("POST", "/auth/confirmations", req, &r); err != nil {
-		return "", err
-	}
-	if r.ConfirmationID == "" {
-		return "", errors.New("the server raised no confirmation")
-	}
-	fmt.Fprintf(cmdOut, "Raised confirmation %s: approve it on another Owner device (Settings → Security), or run this again with --secret SBO-… to confirm with the bootstrap secret.\n", r.ConfirmationID)
-	return r.ConfirmationID, nil
+	return issueConfirm(secret, method, api.CanonicalTarget(path), hex.EncodeToString(sum[:]), purpose,
+		"or run this again with --secret SBO-… to confirm with the bootstrap secret.")
 }
 
 // vaultCallConfirmed posts a confirmed request and answers its bytes, retrying while the
 // confirmation card waits for its answer (the card runs the request once, so the retry that
 // finds it approved is the request itself).
 func vaultCallConfirmed(method, path string, body []byte, tok string, out any) ([]byte, error) {
-	deadline := time.Now().Add(cardWaitLimit)
-	waited := false
-	for {
-		req, err := request(context.Background(), method, path, bytes.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Switchboard-Confirm", tok)
-		resp, err := send(httpClient, req) // >= 300: an error with the server's words
-		if err != nil {
-			// send's words are the server's error field: a card still waiting for its answer
-			if err.Error() == "confirm_pending" && time.Now().Before(deadline) {
-				if !waited {
-					fmt.Fprintln(cmdOut, "Waiting for another Owner device to approve…")
-					waited = true
-				}
-				time.Sleep(2 * time.Second)
-				continue
-			}
-			return nil, err
-		}
-		b, rerr := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if rerr != nil {
-			return nil, rerr
-		}
-		if out != nil && len(b) > 0 {
-			if err := json.Unmarshal(b, out); err != nil {
-				return nil, err
-			}
-		}
-		return b, nil
+	b, err := sendConfirmed(context.Background(), method, path, body, tok)
+	if err != nil {
+		return nil, err
 	}
+	if out != nil && len(b) > 0 {
+		if err := json.Unmarshal(b, out); err != nil {
+			return nil, err
+		}
+	}
+	return b, nil
 }
 
 func plural(n int) string {

@@ -327,47 +327,79 @@ func runVersion(ctx context.Context, bin string) (string, error) {
 
 // upload PUTs a file to /server/update/<name>. With wantSum, the file is opened once, its
 // SHA-256 checked to be the verified one, and those same bytes sent (not the path opened again).
+// The route is owner+confirm and hashes the upload itself: the bytes are hashed as they go on
+// the wire, so a 409 confirm_required is answered with a credential bound to exactly them.
 func upload(name, path, wantSum string, progress func(done, total int64)) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if wantSum != "" {
+	target := api.CanonicalTarget("/api/v1/server/update/" + name)
+	var cred string
+	deadline := time.Now().Add(cardWaitLimit)
+	waited := false
+	for {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		fi, err := f.Stat()
+		if err != nil {
+			f.Close()
+			return err
+		}
+		if wantSum != "" {
+			vh := sha256.New()
+			if _, err := io.Copy(vh, f); err != nil {
+				f.Close()
+				return err
+			}
+			if hex.EncodeToString(vh.Sum(nil)) != wantSum {
+				f.Close()
+				return fmt.Errorf("%s changed since it was checked against the signed manifest: not sent", path)
+			}
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				f.Close()
+				return err
+			}
+		}
 		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil {
+		var body io.Reader = io.TeeReader(f, h)
+		if progress != nil {
+			body = &countingReader{r: body, total: fi.Size(), report: progress}
+		}
+		req, err := request(context.Background(), "PUT", "/server/update/"+name, body)
+		if err != nil {
+			f.Close()
 			return err
 		}
-		if hex.EncodeToString(h.Sum(nil)) != wantSum {
-			return fmt.Errorf("%s changed since it was checked against the signed manifest: not sent", path)
+		req.ContentLength = fi.Size()
+		req.Header.Set("Content-Type", "application/octet-stream")
+		if cred != "" {
+			req.Header.Set("X-Switchboard-Confirm", cred)
 		}
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return err
+		resp, err := send(httpClient, req)
+		f.Close()
+		if err != nil {
+			if cred == "" && err.Error() == "confirm_required" {
+				cred, err = confirmCredential("PUT", target, hex.EncodeToString(h.Sum(nil)), "swbctl PUT "+target)
+				if err != nil {
+					return fmt.Errorf("uploading %s: %w", name, err)
+				}
+				continue
+			}
+			if cred != "" && err.Error() == "confirm_pending" && time.Now().Before(deadline) {
+				if !waited {
+					fmt.Fprintln(cmdOut, "Waiting for another Owner device to approve…")
+					waited = true
+				}
+				time.Sleep(confirmRetryDelay)
+				continue
+			}
+			return fmt.Errorf("uploading %s: %v", name, err)
 		}
+		resp.Body.Close()
+		if progress != nil {
+			progress(fi.Size(), fi.Size())
+		}
+		return nil
 	}
-	var body io.Reader = f
-	if progress != nil {
-		body = &countingReader{r: f, total: fi.Size(), report: progress}
-	}
-	req, err := request(context.Background(), "PUT", "/server/update/"+name, body)
-	if err != nil {
-		return err
-	}
-	req.ContentLength = fi.Size()
-	req.Header.Set("Content-Type", "application/octet-stream")
-	resp, err := send(httpClient, req)
-	if err != nil {
-		return fmt.Errorf("uploading %s: %v", name, err)
-	}
-	resp.Body.Close()
-	if progress != nil {
-		progress(fi.Size(), fi.Size())
-	}
-	return nil
 }
 
 type countingReader struct {

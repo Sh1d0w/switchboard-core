@@ -262,11 +262,11 @@ Getting a token, and what a client does with the answers:
   the most sensitive a **confirm credential** on top — `X-Switchboard-Confirm: …`, one of two,
   and never the requesting device's own approval (a device can't confirm its own change):
   - a **confirm token** (`sbd_…`): `POST /api/v1/auth/confirm` `{purpose, method, path,
-    body_sha256[, secret]}` issues one — single-use, 2 minutes, bound to one method, path and
-    body hash. An Owner device confirms from its own screen (the token then rides only on
-    *another* device's request — the same device's request is refused 403); with `secret`,
-    the bootstrap secret confirms and the token binds to no device, so any Owner device's
-    request may carry it.
+    body_sha256[, secret]}` issues one — single-use, 2 minutes, bound to one method, the
+    **canonical target** of the request and its body hash. An Owner device confirms from its
+    own screen (the token then rides only on *another* device's request — the same device's
+    request is refused 403); with `secret`, the bootstrap secret confirms and the token binds
+    to no device, so any Owner device's request may carry it.
   - a **confirmation card's id** (`cf…`): the requesting device raises one with `POST
     /api/v1/auth/confirmations` `{purpose, method, path, body_sha256}`; another Owner device
     answers it at `POST /api/v1/auth/confirmations/{id}/answer` `{approve}` (the raising
@@ -275,6 +275,28 @@ Getting a token, and what a client does with the answers:
     card is approved; `403` when denied; the card runs the request once, and an approval that
     outlives the card's 10 minutes runs nothing.
   A `409 {"error": "confirm_required", "detail": …}` tells the client to raise one.
+- **The canonical target** (the `path` of a confirm): the request's path plus its query with
+  the query keys sorted, **every** value kept in order and escaped the way Go's
+  `net/url` encodes it (`url.Values.Encode`); a request with no query binds the bare path;
+  a fragment never reaches the server. The client sends this exact string as `path` when it
+  raises the token or card — the server re-canonicalises what it is sent, and the result is
+  idempotent, so sending your own canonical form always lands. Fixed vectors (the server's
+  `TestCanonicalTarget` and these are one table):
+
+  | the request | the canonical target |
+  |---|---|
+  | `POST /api/v1/restore` | `/api/v1/restore` |
+  | `POST /api/v1/restore?` | `/api/v1/restore` |
+  | `POST /api/v1/restore?b=2&a=1` | `/api/v1/restore?a=1&b=2` |
+  | `DELETE /api/v1/machines/m1?force=1` | `/api/v1/machines/m1?force=1` |
+  | `POST /api/v1/restore?a=1&a=2` | `/api/v1/restore?a=1&a=2` (repeated values are kept — `?a=1` does **not** bind `?a=1&a=2`) |
+  | `POST /api/v1/restore?a=hello%20world` | `/api/v1/restore?a=hello+world` (`%20` and `+` are one value) |
+  | `POST /api/v1/restore?a=1#frag` | `/api/v1/restore?a=1` |
+  | `POST /api/v1/restore?a` | `/api/v1/restore?a=` |
+
+  A confirm raised for one query does not run another: `?force=1` and the bare path are
+  different requests. Compute the target from the request you are about to send, query and
+  all.
 - **The token is this device's identity**: store it per server (the desktop keys it by the
   server's URL, 0600; Android wraps it in a Keystore key), never in a log, and drop it on
   `401`. There are still no accounts: a device is the whole identity, and one person's setup
@@ -578,7 +600,7 @@ curl -s -X POST $S/api/v1/inbox/ib_1a2b3c4d5e/answer -H 'Content-Type: applicati
 |---|---|---|
 | Health and version | `GET /health`, `GET /whoami` | Section 1 |
 | Device auth: claim, pair, devices | `POST /auth/claim` `{secret, name, kind}` → `{device, token}` (409 claimed, 403 wrong secret), `POST /auth/pair` `{code, name, kind}` → `{device, token}` (403 unknown or used code), `POST /auth/pair/code` `{scope, caps, minutes}` → `{code, expires_at}` (Owner; an Owner-scope code needs a confirm credential), `GET /auth/devices` (Owner), `PATCH /auth/devices/{id}` (Owner; promoting a device to Owner, giving it `approve`, or demoting the last Owner needs a confirm), `POST /auth/devices/{id}/revoke` (Owner; revoking an Owner device needs a confirm; its streams close) | Section 1, "Device tokens and pairing". The token is shown once: store it per server. |
-| Device auth: confirmations | `GET /auth/confirmations` (waiting cards), `POST /auth/confirmations/{id}/answer` `{approve}` (another Owner device — the raising device's own answer is refused), `DELETE /auth/confirmations/{id}` (the raising device cancels a card it raised — a secret-issued card, belonging to no device, any Owner may cancel; another Owner denies instead), `POST /auth/confirm` `{purpose, method, path, body_sha256[, secret]}` → `{confirmation_id, token, expires_at}` (an Owner device, or the bootstrap secret with `secret`; the token rides as `X-Switchboard-Confirm`), `POST /auth/confirmations` `{purpose, method, path, body_sha256}` → `{confirmation_id}` (the requesting device raises a card), `GET /auth/audit` (Owner) | The confirm routes' `409 {"error": "confirm_required"}` tells the client to raise one. A confirm token is single-use and bound to one method, path and body hash; a device's token never rides its own device's request (403). A card id rides on the raising device's own request: `409 confirm_pending` while it waits, the request goes on once another device approved it, the card runs it once. A cancelled card answers `409 {"error": "this confirmation was cancelled"}`. |
+| Device auth: confirmations | `GET /auth/confirmations` (waiting cards), `POST /auth/confirmations/{id}/answer` `{approve}` (another Owner device — the raising device's own answer is refused), `DELETE /auth/confirmations/{id}` (the raising device cancels a card it raised — a secret-issued card, belonging to no device, any Owner may cancel; another Owner denies instead), `POST /auth/confirm` `{purpose, method, path, body_sha256[, secret]}` → `{confirmation_id, token, expires_at}` (an Owner device, or the bootstrap secret with `secret`; the token rides as `X-Switchboard-Confirm`), `POST /auth/confirmations` `{purpose, method, path, body_sha256}` → `{confirmation_id}` (the requesting device raises a card), `GET /auth/audit` (Owner) | The confirm routes' `409 {"error": "confirm_required"}` tells the client to raise one. A confirm token is single-use and bound to one method, the request's canonical target (see "Confirming a change" above — the query counts) and body hash; a device's token never rides its own device's request (403). A card id rides on the raising device's own request: `409 confirm_pending` while it waits, the request goes on once another device approved it, the card runs it once. A cancelled card answers `409 {"error": "this confirmation was cancelled"}`. |
 | Device auth: enforce | `POST /auth/enforce` (Owner) → `{ok, mode: "enforced"}` | The optional or grace period ends now: unpaired requests are refused from the next one on (`401 pair_required`), paired devices are untouched. The API route of `swbctl auth enforce`; the desktop's grace banner's **Enforce now** |
 | Vault key | `GET /vault` (Owner; metadata: `key_id`, `rotating`, `exported_at`, `exported_stale`, `old_keys`, `format`), `POST /vault/export` (Owner + confirm; the `.sbvk` file as an attachment, `Cache-Control: no-store`), `POST /vault/rotate` (Owner + confirm; runs in the backup job's slot) | Settings → Security. The export downloads the keys to keep offline; `exported_stale` says the last export was under a key since rotated away from (it can't restore later backups). A rotation re-seals everything and keeps the old keys — they stay in the `.sbvk` history and the database until a discard-credentials restore; nothing prunes them by retention. |
 | Machine token (Owner) | `POST /machines/{id}/rotate` → `{token}` (shown once; the machine's old token ends at once) | An expired machine's way back: put the token on it, or re-enrol it. |

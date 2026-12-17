@@ -370,22 +370,99 @@ func callHeader(method, path string, body, out any, header map[string]string) er
 }
 
 func callBytes(ctx context.Context, method, path string, body any) ([]byte, error) {
-	var rd io.Reader
+	var b []byte
 	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = bytes.NewReader(b)
+		b, _ = json.Marshal(body)
 	}
-	req, err := request(ctx, method, path, rd)
-	if err != nil {
-		return nil, err
+	return sendConfirmed(ctx, method, path, b, "")
+}
+
+// sendConfirmed does method+path with the bytes that go on the wire, and on the server's
+// 409 confirm_required raises a confirm credential and retries — the dance every owner+confirm
+// route asks of a client. With cred given (a token or card id from the caller's own flags),
+// it only waits: while the card is unanswered the server answers 409 confirm_pending, and the
+// retry that finds it approved is the request itself (the card runs it once).
+func sendConfirmed(ctx context.Context, method, path string, body []byte, cred string) ([]byte, error) {
+	deadline := time.Now().Add(cardWaitLimit)
+	waited := false
+	for {
+		var rd io.Reader
+		if body != nil {
+			rd = bytes.NewReader(body)
+		}
+		req, err := request(ctx, method, path, rd)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if cred != "" {
+			req.Header.Set("X-Switchboard-Confirm", cred)
+		}
+		resp, err := send(httpClient, req) // >= 300: an error with the server's words
+		if err != nil {
+			if cred == "" && err.Error() == "confirm_required" {
+				target := api.CanonicalTarget("/api/v1" + path)
+				sum := sha256.Sum256(body)
+				cred, err = confirmCredential(method, target, hex.EncodeToString(sum[:]), "swbctl "+method+" "+target)
+				if err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if cred != "" && err.Error() == "confirm_pending" && time.Now().Before(deadline) {
+				if !waited {
+					fmt.Fprintln(cmdOut, "Waiting for another Owner device to approve…")
+					waited = true
+				}
+				time.Sleep(confirmRetryDelay)
+				continue
+			}
+			return nil, err
+		}
+		defer resp.Body.Close()
+		return io.ReadAll(resp.Body)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := send(httpClient, req)
-	if err != nil {
-		return nil, err
+}
+
+// confirmCredential is the confirm credential for one confirmed request: SWB_CONFIRM as
+// given, else one the bootstrap secret (SWB_CONFIRM_SECRET) issues, else a card this computer
+// raises and waits for another Owner device (or the bootstrap secret) to approve.
+func confirmCredential(method, target, bodySHA256, purpose string) (string, error) {
+	if cred := strings.TrimSpace(os.Getenv("SWB_CONFIRM")); cred != "" {
+		return cred, nil
 	}
-	defer resp.Body.Close()
-	return io.ReadAll(resp.Body)
+	return issueConfirm(strings.TrimSpace(os.Getenv("SWB_CONFIRM_SECRET")), method, target, bodySHA256, purpose,
+		"or set SWB_CONFIRM_SECRET to the bootstrap secret and run it again to confirm with the secret.")
+}
+
+// issueConfirm gets a credential for one confirmed request: the bootstrap secret issues a
+// token, and with no secret a card is raised for another Owner device to answer.
+func issueConfirm(secret, method, target, bodySHA256, purpose, retryHint string) (string, error) {
+	req := map[string]any{"purpose": purpose, "method": method, "path": target, "body_sha256": bodySHA256}
+	if secret != "" {
+		req["secret"] = secret
+		var r struct {
+			Token string `json:"token"`
+		}
+		if err := call("POST", "/auth/confirm", req, &r); err != nil {
+			return "", err
+		}
+		if r.Token == "" {
+			return "", errors.New("the server issued no confirm token")
+		}
+		return r.Token, nil
+	}
+	var r struct {
+		ConfirmationID string `json:"confirmation_id"`
+	}
+	if err := call("POST", "/auth/confirmations", req, &r); err != nil {
+		return "", err
+	}
+	if r.ConfirmationID == "" {
+		return "", errors.New("the server raised no confirmation")
+	}
+	fmt.Fprintf(cmdOut, "Raised confirmation %s: approve it on another Owner device (Settings → Security on it), %s\n", r.ConfirmationID, retryHint)
+	return r.ConfirmationID, nil
 }
 
 func printJSON(v any) {
