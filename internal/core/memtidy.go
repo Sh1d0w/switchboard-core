@@ -597,6 +597,10 @@ type TidyResult struct {
 
 const tidyDiffMax = 12000
 
+// tidyReportMax is the tidy's report as it rides the memory_tidied line: whole, because the
+// tidy's verdict list runs one line per MEMORY.md entry (~4 KB for a full one).
+const tidyReportMax = 12000
+
 // tidyChanges works out a TidyResult's counts and diff from the memory's history.
 func (e *Engine) tidyChanges(projectID, before, after string, res *TidyResult) {
 	d := e.memoryDir(projectID)
@@ -747,7 +751,7 @@ func (e *Engine) finishTidy(t *store.Thread, report string, failed bool) {
 		return
 	}
 	res := TidyResult{Child: t.ID, Questions: questions, Changes: len(commits), Commits: commits, Before: base, After: head,
-		Summary: clip(strings.TrimSpace(report), 4000)}
+		Summary: clip(strings.TrimSpace(report), tidyReportMax)}
 	if res.Commits == nil {
 		res.Commits = []string{}
 	}

@@ -856,9 +856,10 @@ func (e *Engine) AgentMemoryWrite(projectID, threadID, rel, content, reason stri
 	return err
 }
 
-// AgentMemoryWriteSummary is an agent's memory_write, reporting what changed (memDiffSummary).
-// The whole file is replaced in one validated call, up to maxMemoryContent: a tidy's rework
-// of a file goes in one call, not in many one-line edits.
+// AgentMemoryWriteSummary is an agent's memory_write, reporting what changed (memDiffSummary)
+// and warning about over-long lines (memLineWarning). The whole file is replaced in one
+// validated call, up to maxMemoryContent: a tidy's rework of a file goes in one call, not in
+// many one-line edits.
 func (e *Engine) AgentMemoryWriteSummary(projectID, threadID, rel, content, reason string, force bool) (string, error) {
 	for _, s := range []string{content, rel} { // (scanned apart: a join could match across the boundary)
 		if f := toolCallFragment.FindString(s); f != "" {
@@ -869,7 +870,14 @@ func (e *Engine) AgentMemoryWriteSummary(projectID, threadID, rel, content, reas
 		return "", fmt.Errorf("Not saved: the file would be %d bytes, over the %d-byte limit for a whole-file write "+
 			"(memory is small and line-based). Keep the file under the limit, or move detail into notes/", len(content), maxMemoryContent)
 	}
-	return e.agentMemoryChange(projectID, threadID, rel, reason, force, nil, func(string) (string, error) { return content, nil })
+	summary, err := e.agentMemoryChange(projectID, threadID, rel, reason, force, nil, func(string) (string, error) { return content, nil })
+	if err != nil {
+		return "", err
+	}
+	if w := memLineWarning(rel, content); w != "" {
+		summary += "\n\n" + w
+	}
+	return summary, nil
 }
 
 // AgentMemoryEdit is an agent's memory_edit (see MemoryEdit), checked for duplicates
@@ -880,18 +888,33 @@ func (e *Engine) AgentMemoryEdit(projectID, threadID, rel, old, new, reason stri
 }
 
 // AgentMemoryEditSummary is an agent's memory_edit, reporting what changed
-// (memDiffSummary).
+// (memDiffSummary) and warning about the over-long lines it results in (memLineWarningEdit).
 func (e *Engine) AgentMemoryEditSummary(projectID, threadID, rel, old, new, reason string, force bool) (string, error) {
 	for _, s := range []string{new, rel} { // (scanned apart: a join could match across the boundary)
 		if f := toolCallFragment.FindString(s); f != "" {
 			return "", memFragmentError(f)
 		}
 	}
-	return e.agentMemoryChange(projectID, threadID, rel, reason, force, func(cur, next string) error {
-		return verifyMemoryEdit(rel, cur, old, new, next)
+	// the warning is about the lines the edit results in, not just its new text: replacing part
+	// of a line keeps the rest of it, so only cur and next together show those — check is the
+	// one place both are in hand.
+	var warn string
+	summary, err := e.agentMemoryChange(projectID, threadID, rel, reason, force, func(cur, next string) error {
+		if err := verifyMemoryEdit(rel, cur, old, new, next); err != nil {
+			return err
+		}
+		warn = memLineWarningEdit(rel, cur, next)
+		return nil
 	}, func(cur string) (string, error) {
 		return applyMemoryEdit(rel, cur, old, new)
 	})
+	if err != nil {
+		return "", err
+	}
+	if warn != "" {
+		summary += "\n\n" + warn
+	}
+	return summary, nil
 }
 
 // agentMemoryChange applies an agent's change to a memory file under the memory lock and

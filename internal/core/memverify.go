@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Memory writes are verified before they're committed (the 2026-12-16 incident: a write
@@ -15,6 +16,72 @@ import (
 // maxMemoryContent caps a whole-file write: memory is small and line-based, so a tidy's rework
 // of one file goes in a single verified call, not in many one-line edits.
 const maxMemoryContent = 64 << 10
+
+// memLineWarnLen is the length over which a line a call writes into MEMORY.md or RULES.md earns
+// a warning in the result (never a refusal): memory is one bullet per row, and a longer line is
+// prose that belongs in notes/.
+const memLineWarnLen = 240
+
+// memLineWarning is the length warning a memory_write's result carries: every line of the
+// content over memLineWarnLen — the whole file is what the call writes. notes/ and archive/ are
+// exempt — they hold the detail and the verbatim text.
+func memLineWarning(rel, written string) string {
+	rel = memRel(rel) // (as safeMemPath resolves it: "./MEMORY.md" is MEMORY.md)
+	if rel != indexFile && rel != rulesFile {
+		return ""
+	}
+	var long []string
+	for _, l := range strings.Split(strings.TrimRight(written, "\n"), "\n") {
+		l = strings.TrimSuffix(l, "\r") // (CRLF is allowed: the \r is not part of the line)
+		if utf8.RuneCountInString(l) > memLineWarnLen {
+			long = append(long, l)
+		}
+	}
+	return memLineWarn(rel, long)
+}
+
+// memLineWarningEdit is the length warning a memory_edit's result carries: the over-long lines
+// it results in that the file didn't hold before — the lines it adds and the lines it rewrites
+// (replacing part of a line keeps the rest of it, so only the result shows those).
+func memLineWarningEdit(rel, cur, next string) string {
+	rel = memRel(rel)
+	if rel != indexFile && rel != rulesFile {
+		return ""
+	}
+	had := map[string]bool{}
+	for _, l := range strings.Split(cur, "\n") {
+		had[strings.TrimSuffix(l, "\r")] = true
+	}
+	var long []string
+	for _, l := range strings.Split(strings.TrimRight(next, "\n"), "\n") {
+		l = strings.TrimSuffix(l, "\r")
+		if !had[l] && utf8.RuneCountInString(l) > memLineWarnLen {
+			long = append(long, l)
+		}
+	}
+	return memLineWarn(rel, long)
+}
+
+// memLineWarn is the warning itself: the over-long lines of a change to MEMORY.md or RULES.md,
+// pointing at notes/. It never refuses — the write stands.
+func memLineWarn(rel string, long []string) string {
+	if len(long) == 0 {
+		return ""
+	}
+	longest := 0
+	for _, l := range long {
+		if r := utf8.RuneCountInString(l); r > longest {
+			longest = r
+		}
+	}
+	noun, verb := "line", "is"
+	if len(long) != 1 {
+		noun, verb = "lines", "are"
+	}
+	return fmt.Sprintf("Note: %d %s you wrote to %s %s over %d characters (longest: %d). Memory is one bullet per row: "+
+		"move the detail into notes/<topic>.md and keep the gist and a pointer to the note. The write stands.",
+		len(long), noun, rel, verb, memLineWarnLen, longest)
+}
 
 // verifyMemoryEdit checks that next is really old→new applied to cur: it re-derives the
 // expected result independently of applyMemoryEdit and compares. A mismatch means the change

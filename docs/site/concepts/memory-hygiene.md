@@ -43,6 +43,10 @@ of adding a second one.
 
 No model is asked: the check is plain word comparison and takes no time.
 
+A line over 240 characters that the call writes to `MEMORY.md` or `RULES.md` is saved with a
+note pointing at `notes/` — never refused: memory is one bullet per row, and long lines are
+moved out of the index, not blocked.
+
 ## The tidy agent
 
 <!-- source: internal/core/memtidy.go:38-70, internal/core/memtidy.go:353-415, internal/core/memtidy.go:145-171, internal/core/prompts/memory-tidy.md, internal/core/env.go:447-459, internal/core/agentcfg.go:223-226 -->
@@ -51,8 +55,12 @@ Now and then a **memory tidy** goes through the project's memory. It's an agent 
 project's chat (role `memory`), on its own branch from the project's base (`sb/main`). It:
 
 - merges duplicate **facts**, keeping the newest information and date;
-- checks facts against the repositories (build and test commands against the Makefile and
-  CI files, paths, pinned versions), corrects the wrong ones in place and cites the evidence;
+- gives every `MEMORY.md` entry a **verdict** — keep, update or archive — citing the evidence:
+  facts checked against the repositories (build and test commands against the Makefile and CI
+  files, paths, pinned versions), and facts about a pull request or a release checked with `gh`
+  before they're kept or retired (a deploy or server-state fact is checked where the
+  repositories show it — `gh` can't see it); wrong ones corrected in place, anything nothing
+  could check marked unverified rather than guessed, and its report lists the verdicts;
 - moves long facts into `notes/<topic>.md` with a pointer line, and deletes notes nothing
   points to;
 - moves facts that are only history (a finished investigation, a fixed bug, a status that's

@@ -591,7 +591,9 @@ throughout goes in one call, up to 64 KB.
 | `force` | boolean | no | Save even though it looks like an existing entry. |
 
 **Returns** `Saved to project memory: <path>` followed by a summary of the change (bytes and
-lines before→after, lines added and removed, and a short unified diff, capped). The write is
+lines before→after, lines added and removed, and a short unified diff, capped), plus a note
+pointing at `notes/` when a line the call writes to `MEMORY.md` or `RULES.md` is over 240
+characters (a warning, never a refusal — the write stands). The write is
 verified before it's committed: if the file doesn't hold the content afterwards, it's rolled
 back to its previous state, nothing is committed, and the error says so — a write is never
 reported saved unless it was. A payload holding a tool-call markup fragment (a leaked
@@ -612,7 +614,9 @@ Changes memory in place, safely alongside other agents. It replaces `old` (exact
 | `force` | boolean | no | Save even though it looks like an existing entry (`true` or `"true"`). |
 
 **Returns** `Saved to project memory: <path>` followed by a summary of the change (bytes and
-lines before→after, lines added and removed, and a short unified diff, capped). The change is
+lines before→after, lines added and removed, and a short unified diff, capped), plus a note
+pointing at `notes/` when a line the edit results in is over 240 characters in `MEMORY.md` or
+`RULES.md` (a warning, never a refusal — the write stands). The change is
 verified before it's committed, two ways: the result is re-derived from `old`/`new`
 independently and compared for equality — a computed result that differs in any way (truncated,
 garbage appended) is refused before anything is written — and after the write the file is read
@@ -627,7 +631,7 @@ to ask the user. A change to `RULES.md` that adds, rewords or removes a rule is 
 with `force`, unless the user's own message started the turn. Removing a whole line (`new` empty) takes its
 line break with it. See [Memory hygiene](../concepts/memory-hygiene.md).
 
-<!-- source: internal/core/memverify.go:19-67, internal/core/env.go:796-982, internal/core/memdedup.go:279-338 -->
+<!-- source: internal/core/memverify.go:15-160, internal/core/env.go:852-1055, internal/core/memdedup.go:279-338 -->
 
 ### The memory tidy's tools
 
