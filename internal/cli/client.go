@@ -346,53 +346,26 @@ func callRaw(method, path string) ([]byte, error) {
 	return callBytes(context.Background(), method, path, nil)
 }
 
-// callHeader is call with extra headers on the request (the confirm dance carries the
-// confirmation's id as X-Switchboard-Confirm).
-func callHeader(method, path string, body, out any, header map[string]string) error {
-	var rd io.Reader
-	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = bytes.NewReader(b)
-	}
-	req, err := request(context.Background(), method, path, rd)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	for k, v := range header {
-		req.Header.Set(k, v)
-	}
-	resp, err := send(httpClient, req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-	if out != nil && len(b) > 0 {
-		return json.Unmarshal(b, out)
-	}
-	return nil
-}
-
 func callBytes(ctx context.Context, method, path string, body any) ([]byte, error) {
 	var b []byte
 	if body != nil {
 		b, _ = json.Marshal(body)
 	}
-	return sendConfirmed(ctx, method, path, b, "")
+	return sendConfirmed(ctx, method, path, b, "", "")
 }
 
 // sendConfirmed does method+path with the bytes that go on the wire, and on the server's
-// 409 confirm_required raises a confirm credential and retries — the dance every owner+confirm
-// route asks of a client. With cred given (a token or card id from the caller's own flags),
-// it only waits: while the card is unanswered the server answers 409 confirm_pending, and the
-// retry that finds it approved is the request itself (the card runs it once).
-func sendConfirmed(ctx context.Context, method, path string, body []byte, cred string) ([]byte, error) {
-	deadline := time.Now().Add(cardWaitLimit)
-	waited := false
+// 409 confirm_required gets a confirm credential and sends the request again — the dance every
+// owner+confirm route asks of a client. A card (raised here, or given) is waited for on
+// GET /auth/confirmations/{id} and the request is sent once it is approved, not re-sent while
+// it waits. cred is a token or card id from the caller's own flags (sent on the first try);
+// purpose is what a raised card says ("": the method and target).
+func sendConfirmed(ctx context.Context, method, path string, body []byte, cred, purpose string) ([]byte, error) {
+	target := api.CanonicalTarget("/api/v1" + path)
+	if purpose == "" {
+		purpose = "swbctl " + method + " " + target
+	}
+	awaited := false
 	for {
 		var rd io.Reader
 		if body != nil {
@@ -407,28 +380,78 @@ func sendConfirmed(ctx context.Context, method, path string, body []byte, cred s
 			req.Header.Set("X-Switchboard-Confirm", cred)
 		}
 		resp, err := send(httpClient, req) // >= 300: an error with the server's words
-		if err != nil {
-			if cred == "" && err.Error() == "confirm_required" {
-				target := api.CanonicalTarget("/api/v1" + path)
-				sum := sha256.Sum256(body)
-				cred, err = confirmCredential(method, target, hex.EncodeToString(sum[:]), "swbctl "+method+" "+target)
-				if err != nil {
+		if err == nil {
+			defer resp.Body.Close()
+			return io.ReadAll(resp.Body)
+		}
+		switch {
+		case cred == "" && err.Error() == "confirm_required":
+			sum := sha256.Sum256(body)
+			if cred, err = confirmCredential(method, target, hex.EncodeToString(sum[:]), purpose); err != nil {
+				return nil, err
+			}
+			if isCard(cred) {
+				if err := awaitCard(ctx, cred); err != nil {
 					return nil, err
 				}
-				continue
+				awaited = true
 			}
-			if cred != "" && err.Error() == "confirm_pending" && time.Now().Before(deadline) {
-				if !waited {
-					fmt.Fprintln(cmdOut, "Waiting for another Owner device to approve…")
-					waited = true
-				}
-				time.Sleep(confirmRetryDelay)
-				continue
+			continue
+		case cred != "" && isCard(cred) && !awaited && err.Error() == "confirm_pending":
+			// a card given from elsewhere (--confirm, SWB_CONFIRM) that isn't answered yet:
+			// wait for its answer, then send the request once more
+			if err := awaitCard(ctx, cred); err != nil {
+				return nil, err
 			}
-			return nil, err
+			awaited = true
+			continue
 		}
-		defer resp.Body.Close()
-		return io.ReadAll(resp.Body)
+		return nil, err
+	}
+}
+
+// isCard says whether a confirm credential is a card's id (cf…) rather than a confirm token
+// (sbd_…): a card runs the request only once another Owner device approved it.
+func isCard(cred string) bool { return cred != "" && !strings.HasPrefix(cred, "sbd_") }
+
+// awaitCard polls a card (GET /auth/confirmations/{id}) until another device answers it: nil
+// once it is approved, an error that says why when it is denied, cancelled or expired, or when
+// it is still waiting after cardWaitLimit (cards live 10 minutes).
+func awaitCard(ctx context.Context, id string) error {
+	deadline := time.Now().Add(cardWaitLimit)
+	said := false
+	for {
+		var c struct {
+			Status string `json:"status"`
+		}
+		if err := callCtx(ctx, "GET", "/auth/confirmations/"+url.PathEscape(id), nil, &c); err != nil {
+			return err
+		}
+		switch c.Status {
+		case "approved":
+			return nil
+		case "pending":
+		case "denied":
+			return fmt.Errorf("another Owner device denied the confirmation %s: nothing was changed", id)
+		case "cancelled":
+			return fmt.Errorf("the confirmation %s was cancelled: nothing was changed", id)
+		case "issued":
+			return fmt.Errorf("%s records a confirm token, not a card to wait for: pass the token itself (sbd_…)", id)
+		default: // expired, used: it can't run the request any more
+			return fmt.Errorf("the confirmation %s is %s: run the command again to raise a new one", id, c.Status)
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("the confirmation %s is still waiting (cards live 10 minutes): answer it, or run the command again", id)
+		}
+		if !said {
+			fmt.Fprintln(cmdOut, "Waiting for another Owner device to approve…")
+			said = true
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(confirmRetryDelay):
+		}
 	}
 }
 

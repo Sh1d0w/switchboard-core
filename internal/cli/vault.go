@@ -156,11 +156,11 @@ func vaultCredential(confirm, secret, method, path string, body []byte, purpose 
 		"or run this again with --secret SBO-… to confirm with the bootstrap secret.")
 }
 
-// vaultCallConfirmed posts a confirmed request and answers its bytes, retrying while the
-// confirmation card waits for its answer (the card runs the request once, so the retry that
-// finds it approved is the request itself).
+// vaultCallConfirmed posts a confirmed request and answers its bytes, waiting while the
+// confirmation card waits for its answer (polled on GET /auth/confirmations/{id}) and sending
+// the request once it is approved (the card runs it once).
 func vaultCallConfirmed(method, path string, body []byte, tok string, out any) ([]byte, error) {
-	b, err := sendConfirmed(context.Background(), method, path, body, tok)
+	b, err := sendConfirmed(context.Background(), method, path, body, tok, "")
 	if err != nil {
 		return nil, err
 	}

@@ -27,8 +27,8 @@ const authUsage = `usage: swbctl auth claim [--secret-file F | --secret-stdin] [
        swbctl auth code [--scope device|owner] [--caps approve] [--minutes N] [--confirm TOKEN]
                                                                           a pairing code for a new device (Owner;
                                                                                                     an Owner-scope code: a confirmation, raised and waited for)
-       swbctl auth devices | revoke <device-id> [--confirm TOKEN]          the server's devices; revoke one
-                                                                                                    (an Owner device: a confirmation, raised and waited for)
+       swbctl auth devices | revoke <device-id> [--confirm TOKEN]          the server's devices; revoke one (this computer's own: sign out)
+                                                                                                    (another Owner device: a confirmation, raised and waited for)
        swbctl auth confirmations | answer <id> --approve|--deny           the confirmations waiting; answer one (another Owner device)
        swbctl auth confirm --purpose P --method M --path /api/v1/… [--body-file F | --body B]
                                                                           a confirm token for a request (scripts: Owner device or --secret)
@@ -244,15 +244,16 @@ func authPair(args []string) error {
 // authCode makes a pairing code for a new device (the Owner's screen does the same). An
 // Owner-scope code creates a new confirmer, so the server asks for a confirmation (a stolen
 // Owner token alone must not mint a second Owner): the CLI raises a card for that exact
-// request, waits for another Owner device to answer it, and carries the card's id. --confirm
-// carries a token (sbd_…) or a card (cf_…) another device gave, for scripts.
+// request, waits for another Owner device to answer it, and sends the request once approved.
+// --confirm carries a token (sbd_…) or a card (cf…) another device gave, for scripts: it rides
+// the first request, and no card is raised.
 func authCode(args []string) error {
 	fs := flag.NewFlagSet("auth code", flag.ContinueOnError)
 	scope := fs.String("scope", "device", "what the new device gets: device, or owner")
 	var caps multi
 	fs.Var(&caps, "caps", "a capability the code carries (approve; repeatable)")
 	minutes := fs.Int("minutes", 10, "how long the code stays valid")
-	confirmTok := fs.String("confirm", "", "a confirm token (sbd_…) or card (cf_…) another Owner device gave, for an Owner-scope code")
+	confirmTok := fs.String("confirm", "", "a confirm token (sbd_…) or card (cf…) another Owner device gave, for an Owner-scope code")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -260,146 +261,108 @@ func authCode(args []string) error {
 	if err := need(pos, 0, "auth code [flags]"); err != nil {
 		return err
 	}
+	body, _ := json.Marshal(map[string]any{"scope": *scope, "caps": []string(caps), "minutes": *minutes})
+	purpose := ""
+	if *scope == "owner" {
+		purpose = "pair a new Owner device"
+		if len(caps) > 0 {
+			purpose += " (code: " + strings.Join(caps, ", ") + ")"
+		}
+	}
+	b, err := sendConfirmed(context.Background(), "POST", "/auth/pair/code", body, strings.TrimSpace(*confirmTok), purpose)
+	if err != nil {
+		return err
+	}
 	var r struct {
 		Code      string `json:"code"`
 		ExpiresAt int64  `json:"expires_at"`
 	}
-	body := map[string]any{"scope": *scope, "caps": []string(caps), "minutes": *minutes}
-	done := func() {
-		exp := ""
-		if r.ExpiresAt > 0 {
-			exp = " (until " + time.UnixMilli(r.ExpiresAt).Local().Format("15:04") + ")"
-		}
-		fmt.Fprintf(cmdOut, "pairing code: %s%v\nOn the new device: swbctl auth pair --code %s\n", r.Code, exp, r.Code)
-	}
-	err = call("POST", "/auth/pair/code", body, &r)
-	if err == nil {
-		done()
-		return nil
-	}
-	if *scope != "owner" {
+	if err := json.Unmarshal(b, &r); err != nil {
 		return err
 	}
-	if *confirmTok != "" {
-		if err := callHeader("POST", "/auth/pair/code", body, &r, map[string]string{"X-Switchboard-Confirm": *confirmTok}); err != nil {
-			return err
-		}
-		done()
-		return nil
+	exp := ""
+	if r.ExpiresAt > 0 {
+		exp = " (until " + time.UnixMilli(r.ExpiresAt).Local().Format("15:04") + ")"
 	}
-	if !strings.Contains(err.Error(), "confirm_required") {
-		return err
-	}
-	// the card binds to the exact bytes the retry sends: the same map, marshalled the same
-	// way (encoding/json orders a map's keys the same way every time)
-	b, _ := json.Marshal(body)
-	sum := sha256.Sum256(b)
-	purpose := "pair a new Owner device (code: " + strings.Join(caps, ", ") + ")"
-	if len(caps) == 0 {
-		purpose = "pair a new Owner device"
-	}
-	var cr struct {
-		ConfirmationID string `json:"confirmation_id"`
-	}
-	if err := call("POST", "/auth/confirmations", map[string]any{"purpose": purpose, "method": "POST", "path": "/api/v1/auth/pair/code", "body_sha256": hex.EncodeToString(sum[:])}, &cr); err != nil {
-		return err
-	}
-	fmt.Fprintf(cmdOut, "an Owner-scope code needs a confirmation: raised %s (%s).\nAnother Owner device must approve it — Settings → Security, or there: swbctl auth answer %s --approve. Waiting…\n", cr.ConfirmationID, purpose, cr.ConfirmationID)
-	status, err := waitForConfirmation(cr.ConfirmationID)
-	if err != nil {
-		return err
-	}
-	switch status {
-	case "approved":
-	case "denied":
-		return fmt.Errorf("another Owner device denied the confirmation; no code was made")
-	case "cancelled":
-		return fmt.Errorf("the confirmation was cancelled; no code was made")
-	default: // expired, used, anything else: it can't run the request any more
-		return fmt.Errorf("the confirmation %s is %s; run the code command again to raise a new one", cr.ConfirmationID, status)
-	}
-	if err := callHeader("POST", "/auth/pair/code", body, &r, map[string]string{"X-Switchboard-Confirm": cr.ConfirmationID}); err != nil {
-		return err
-	}
-	done()
+	fmt.Fprintf(cmdOut, "pairing code: %s%v\nOn the new device: swbctl auth pair --code %s\n", r.Code, exp, r.Code)
 	return nil
 }
 
-// authRevoke revokes a device. A device-scope device needs no confirmation; an Owner device
-// does (a stolen Owner token alone must not cut the Owner's other devices off): the CLI raises
-// a confirmation card for that exact request, waits for another Owner device to answer it,
-// and then carries the card's id on the revoke. --confirm carries a token (sbd_…) or a card
-// (cf_…) another device gave, for scripts.
+// authRevoke revokes a device. This computer's own device is signing out: no confirmation
+// (unless it is the server's last Owner, which the server refuses: last_owner), and the token
+// file is removed once the server has ended the token. A Device-scope device needs no
+// confirmation; another Owner device does (a stolen Owner token alone must not cut the Owner's
+// other devices off): the server answers confirm_required, and the CLI raises a card for that
+// exact request, waits for another Owner device to answer it and sends the revoke once.
+// --confirm carries a token (sbd_…) or a card (cf…) another device gave, for scripts.
 func authRevoke(id, confirmTok string) error {
 	path := "/auth/devices/" + url.PathEscape(id) + "/revoke"
-	body := map[string]any{} // the card's body hash binds to these exact bytes
-	revoked := func() {
-		fmt.Fprintln(cmdOut, "device revoked: its next request is refused, and its streams closed")
-	}
-	if confirmTok != "" {
-		if err := callHeader("POST", path, body, nil, map[string]string{"X-Switchboard-Confirm": confirmTok}); err != nil {
-			return err
-		}
-		revoked()
-		return nil
-	}
-	// an Owner device that isn't revoked needs the confirmation; a device-scope one doesn't.
-	// When the list can't be read (an older server), the revoke goes as it is and the server
-	// decides.
-	name, owner, alreadyRevoked := "", false, false
-	if ds, err := authDevices(); err == nil {
-		for _, d := range ds {
-			if fmt.Sprint(d["id"]) != id {
-				continue
-			}
-			name, _ = d["name"].(string)
-			scope, _ := d["scope"].(string)
-			rv, _ := d["revoked_at"].(float64)
-			owner = scope == "owner" && rv == 0
-			alreadyRevoked = rv != 0
-		}
-	}
-	if alreadyRevoked {
-		fmt.Fprintf(cmdOut, "device %s is already revoked\n", id)
-		return nil
-	}
-	if !owner {
-		if err := call("POST", path, body, nil); err != nil {
-			return err
-		}
-		revoked()
-		return nil
-	}
-	sum := sha256.Sum256([]byte("{}"))
+	self := ownDeviceID() == id
 	purpose := "revoke device " + id
-	if name != "" {
-		purpose = "revoke device " + name + " (" + id + ")"
+	if !self {
+		// the name for the card, and an early word for a device already gone (best effort:
+		// a Device-scope computer can't read the list, and the server decides either way)
+		if ds, err := authDevices(); err == nil {
+			for _, d := range ds {
+				if fmt.Sprint(d["id"]) != id {
+					continue
+				}
+				if name, _ := d["name"].(string); name != "" {
+					purpose = "revoke device " + name + " (" + id + ")"
+				}
+				if rv, _ := d["revoked_at"].(float64); rv != 0 {
+					fmt.Fprintf(cmdOut, "device %s is already revoked\n", id)
+					return nil
+				}
+			}
+		}
 	}
-	var r struct {
-		ConfirmationID string `json:"confirmation_id"`
-	}
-	if err := call("POST", "/auth/confirmations", map[string]any{"purpose": purpose, "method": "POST", "path": "/api/v1" + path, "body_sha256": hex.EncodeToString(sum[:])}, &r); err != nil {
+	if _, err := sendConfirmed(context.Background(), "POST", path, []byte("{}"), strings.TrimSpace(confirmTok), purpose); err != nil {
+		if err.Error() == "last_owner" {
+			return fmt.Errorf("this is the server's last Owner device, so it can't be revoked: pair or promote another Owner device first (this computer keeps its token)")
+		}
 		return err
 	}
-	fmt.Fprintf(cmdOut, "revoking an Owner device needs a confirmation: raised %s (%s).\nAnother Owner device must approve it — Settings → Security, or there: swbctl auth answer %s --approve. Waiting…\n", r.ConfirmationID, purpose, r.ConfirmationID)
-	status, err := waitForConfirmation(r.ConfirmationID)
-	if err != nil {
-		return err
+	if self {
+		fmt.Fprintln(cmdOut, "signed out: this computer's device token is revoked.")
+		forgetDeviceToken()
+		return nil
 	}
-	switch status {
-	case "approved":
-	case "denied":
-		return fmt.Errorf("another Owner device denied the confirmation; the device stays")
-	case "cancelled":
-		return fmt.Errorf("the confirmation was cancelled; the device stays")
-	default: // expired, used, anything else: it can't run the request any more
-		return fmt.Errorf("the confirmation %s is %s; run the revoke again to raise a new one", r.ConfirmationID, status)
-	}
-	if err := callHeader("POST", path, body, nil, map[string]string{"X-Switchboard-Confirm": r.ConfirmationID}); err != nil {
-		return err
-	}
-	revoked()
+	fmt.Fprintln(cmdOut, "device revoked: its next request is refused, and its open streams close")
 	return nil
+}
+
+// ownDeviceID is this computer's device id on the server ("" unpaired, or when /whoami can't
+// say: the server names the caller's device in whoami.security.device).
+func ownDeviceID() string {
+	if deviceToken() == "" {
+		return ""
+	}
+	var w struct {
+		Security struct {
+			Device struct {
+				ID string `json:"id"`
+			} `json:"device"`
+		} `json:"security"`
+	}
+	if err := call("GET", "/whoami", nil, &w); err != nil {
+		return ""
+	}
+	return w.Security.Device.ID
+}
+
+// forgetDeviceToken removes this server's token file after a sign-out (SWB_DEVICE_TOKEN, an
+// environment variable, is the caller's to unset).
+func forgetDeviceToken() {
+	if strings.TrimSpace(os.Getenv("SWB_DEVICE_TOKEN")) != "" {
+		fmt.Fprintln(cmdOut, "SWB_DEVICE_TOKEN still holds the revoked token: unset it.")
+		return
+	}
+	if path := deviceTokenPath(); path != "" {
+		if err := os.Remove(path); err == nil {
+			fmt.Fprintf(cmdOut, "Removed %s.\n", path)
+		}
+	}
 }
 
 // authDevices lists the server's devices (best effort: the caller treats an error as "the
@@ -410,31 +373,6 @@ func authDevices() ([]map[string]any, error) {
 		return nil, err
 	}
 	return ds, nil
-}
-
-// waitForConfirmation watches a raised card until another device answers it (or it expires
-// or is cancelled): the card's life is 10 minutes.
-func waitForConfirmation(id string) (string, error) {
-	deadline := time.Now().Add(11 * time.Minute)
-	for time.Now().Before(deadline) {
-		var cs []map[string]any
-		if err := call("GET", "/auth/confirmations", nil, &cs); err != nil {
-			return "", err
-		}
-		for _, c := range cs {
-			if fmt.Sprint(c["id"]) != id {
-				continue
-			}
-			st, _ := c["status"].(string)
-			switch st {
-			case "pending":
-			default:
-				return st, nil
-			}
-		}
-		time.Sleep(time.Second)
-	}
-	return "", fmt.Errorf("the confirmation %s is still waiting (cards live 10 minutes; answer it or run the revoke again)", id)
 }
 
 // authConfirm issues a confirm token for a request another device (or this one, with the

@@ -325,48 +325,61 @@ func runVersion(ctx context.Context, bin string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// upload PUTs a file to /server/update/<name>. With wantSum, the file is opened once, its
-// SHA-256 checked to be the verified one, and those same bytes sent (not the path opened again).
-// The route is owner+confirm and hashes the upload itself: the bytes are hashed as they go on
-// the wire, so a 409 confirm_required is answered with a credential bound to exactly them.
+// upload PUTs a file to /server/update/<name>. The file is opened once and hashed (with
+// wantSum, checked to be the verified one), and those same bytes are sent (not the path opened
+// again). The route is owner+confirm and binds its credential to the body's hash, which is
+// known before a byte goes up: a paired swbctl (an Owner device, or the route refuses it
+// anyway) gets its credential first — a card is waited for on GET /auth/confirmations/{id} —
+// and uploads the file once, instead of once to learn confirm_required and again on every
+// poll while the card waits. Without a device token (an optional or grace server's unpaired
+// caller) it sends straight away, and answers a confirm_required the same way.
 func upload(name, path, wantSum string, progress func(done, total int64)) error {
 	target := api.CanonicalTarget("/api/v1/server/update/" + name)
+	purpose := "swbctl PUT " + target
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	if wantSum != "" && sum != wantSum {
+		return fmt.Errorf("%s changed since it was checked against the signed manifest: not sent", path)
+	}
+	credential := func() (string, error) {
+		cred, err := confirmCredential("PUT", target, sum, purpose)
+		if err != nil {
+			return "", fmt.Errorf("uploading %s: %w", name, err)
+		}
+		if isCard(cred) {
+			if err := awaitCard(context.Background(), cred); err != nil {
+				return "", fmt.Errorf("uploading %s: %w", name, err)
+			}
+		}
+		return cred, nil
+	}
 	var cred string
-	deadline := time.Now().Add(cardWaitLimit)
-	waited := false
+	if deviceToken() != "" {
+		if cred, err = credential(); err != nil {
+			return err
+		}
+	}
 	for {
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		fi, err := f.Stat()
-		if err != nil {
-			f.Close()
-			return err
-		}
-		if wantSum != "" {
-			vh := sha256.New()
-			if _, err := io.Copy(vh, f); err != nil {
-				f.Close()
-				return err
-			}
-			if hex.EncodeToString(vh.Sum(nil)) != wantSum {
-				f.Close()
-				return fmt.Errorf("%s changed since it was checked against the signed manifest: not sent", path)
-			}
-			if _, err := f.Seek(0, io.SeekStart); err != nil {
-				f.Close()
-				return err
-			}
-		}
-		h := sha256.New()
-		var body io.Reader = io.TeeReader(f, h)
+		// a section of the open file per attempt: the request doesn't close the file, and a
+		// second attempt sends the same bytes from the start
+		var body io.Reader = io.NewSectionReader(f, 0, fi.Size())
 		if progress != nil {
 			body = &countingReader{r: body, total: fi.Size(), report: progress}
 		}
 		req, err := request(context.Background(), "PUT", "/server/update/"+name, body)
 		if err != nil {
-			f.Close()
 			return err
 		}
 		req.ContentLength = fi.Size()
@@ -375,21 +388,11 @@ func upload(name, path, wantSum string, progress func(done, total int64)) error 
 			req.Header.Set("X-Switchboard-Confirm", cred)
 		}
 		resp, err := send(httpClient, req)
-		f.Close()
 		if err != nil {
 			if cred == "" && err.Error() == "confirm_required" {
-				cred, err = confirmCredential("PUT", target, hex.EncodeToString(h.Sum(nil)), "swbctl PUT "+target)
-				if err != nil {
-					return fmt.Errorf("uploading %s: %w", name, err)
+				if cred, err = credential(); err != nil {
+					return err
 				}
-				continue
-			}
-			if cred != "" && err.Error() == "confirm_pending" && time.Now().Before(deadline) {
-				if !waited {
-					fmt.Fprintln(cmdOut, "Waiting for another Owner device to approve…")
-					waited = true
-				}
-				time.Sleep(confirmRetryDelay)
 				continue
 			}
 			return fmt.Errorf("uploading %s: %v", name, err)
