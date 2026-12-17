@@ -87,6 +87,71 @@ func clientAddr(r *http.Request) string {
 	return host
 }
 
+// MachineTokenGate is the token check every machine route applies — the API's binary
+// download included — in one place, so the order and the wording can't drift apart: the
+// shape (ValidMachineToken — strict, so nothing with newlines in it reaches what a machine
+// writes and systemd reads), the lookup (MachineByToken, the replaced token's window
+// included), the removed-machine check, the token's age (90 days, then a 30-day rotate-only
+// grace, then nothing), and the replaced-token check. rotation says whether this request is
+// one of the rotation routes (hello or the rotate itself): the grace and the replaced token
+// let those through — they're how the machine learns of the new token and fetches it — and
+// refuse the rest with the rotate header. On refusal the answer is written and ok is false;
+// on success it returns the machine and whether it arrived on the token its rotation
+// replaced.
+func MachineTokenGate(e *Engine, w http.ResponseWriter, tok string, rotation bool) (m *store.Machine, viaPrev, ok bool) {
+	if !ValidMachineToken(tok) {
+		http.Error(w, "unknown machine", http.StatusUnauthorized)
+		return nil, false, false
+	}
+	m, viaPrev, err := e.st.MachineByToken(tok)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			if id, name, rerr := e.st.RemovedMachine(tok); rerr == nil {
+				// removed from the pool here: still a 401 (an older agent stops on it), and
+				// the header tells a newer one to uninstall itself
+				log.Printf("machine %s (%s), removed from the pool, connected: it is told to uninstall itself", id, name)
+				w.Header().Set(MachineRemovedHeader, "1")
+				http.Error(w, "this machine was removed from the pool", http.StatusUnauthorized)
+				return nil, false, false
+			}
+			if e.requireEmpty() == nil {
+				// a new control plane, perhaps about to be restored from a backup that knows
+				// this machine: it waits, rather than take this for being removed
+				http.Error(w, "this control plane is new and doesn't know any machines yet", http.StatusServiceUnavailable)
+			} else {
+				// the agent waits and asks again (its Owner may re-place its token): only the
+				// removed header above stops it for good
+				http.Error(w, "unknown machine (was it removed from the pool?)", http.StatusUnauthorized)
+			}
+			return nil, false, false
+		}
+		http.Error(w, "try again", http.StatusServiceUnavailable)
+		return nil, false, false
+	}
+	if age := machineTokenAgeOf(m); age > MachineTokenLife {
+		switch {
+		case age > MachineTokenLife+MachineTokenGrace:
+			http.Error(w, "this machine's token has expired: its Owner must rotate it (Settings → Machines) or enrol this machine again", http.StatusUnauthorized)
+			return nil, false, false
+		case !rotation:
+			w.Header().Set(MachineRotateHeader, "1")
+			http.Error(w, "this machine's token has expired: rotate it", http.StatusForbidden)
+			return nil, false, false
+		}
+	}
+	if viaPrev && !rotation {
+		// A token replaced minutes ago (its rotation window still open): the machine missed
+		// the new one — hello says rotate (its retry gets the same token), and the other
+		// routes answer the rotate 403 rather than serve a credential on its way out. (Its
+		// age was reset when the new token issued, so the grace check above can't see this:
+		// the replaced token is told apart here.)
+		w.Header().Set(MachineRotateHeader, "1")
+		http.Error(w, "this machine's token was replaced: rotate it", http.StatusForbidden)
+		return nil, false, false
+	}
+	return m, viaPrev, true
+}
+
 // MachineAPI serves /machine/v1/ to the machines in the pool. It takes only machine tokens
 // (which work nowhere else), and a machine reaches only the chats placed on it and their
 // projects.
@@ -96,34 +161,8 @@ func (e *Engine) MachineAPI() http.Handler {
 	auth := func(h handler) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-			if !ValidMachineToken(tok) {
-				http.Error(w, "unknown machine", http.StatusUnauthorized)
-				return
-			}
-			m, viaPrev, err := e.st.MachineByToken(tok)
-			if errors.Is(err, store.ErrNotFound) {
-				if id, name, rerr := e.st.RemovedMachine(tok); rerr == nil {
-					// removed from the pool here: still a 401 (an older agent stops on it), and
-					// the header tells a newer one to uninstall itself
-					log.Printf("machine %s (%s), removed from the pool, connected: it is told to uninstall itself", id, name)
-					w.Header().Set(MachineRemovedHeader, "1")
-					http.Error(w, "this machine was removed from the pool", http.StatusUnauthorized)
-					return
-				}
-			}
-			switch {
-			case errors.Is(err, store.ErrNotFound) && e.requireEmpty() == nil:
-				// a new control plane, perhaps about to be restored from a backup that knows
-				// this machine: it waits, rather than take this for being removed
-				http.Error(w, "this control plane is new and doesn't know any machines yet", http.StatusServiceUnavailable)
-				return
-			case errors.Is(err, store.ErrNotFound):
-				// the agent waits and asks again (its Owner may re-place its token): only the
-				// removed header above stops it for good
-				http.Error(w, "unknown machine (was it removed from the pool?)", http.StatusUnauthorized)
-				return
-			case err != nil:
-				http.Error(w, "try again", http.StatusServiceUnavailable)
+			m, viaPrev, ok := MachineTokenGate(e, w, tok, isRotationRoute(r))
+			if !ok {
 				return
 			}
 			// the token's 90 days begin at its first use: a machine enrolled before rotation
@@ -140,34 +179,7 @@ func (e *Engine) MachineAPI() http.Handler {
 			if viaPrev {
 				ctx = context.WithValue(ctx, viaPrevKey{}, true)
 			}
-			r = r.WithContext(ctx)
-			// The token's age: 90 days, then a 30-day rotate-only grace, then nothing. In the
-			// grace, hello and the rotation itself still work — that's how the machine learns
-			// of it and fixes itself; past it, only the Owner's rotate or re-enrol does.
-			if age := machineTokenAgeOf(m); age > MachineTokenLife {
-				rotate := r.Method == "POST" && r.URL.Path == "/machine/v1/token/rotate"
-				hello := r.Method == "POST" && r.URL.Path == "/machine/v1/hello"
-				switch {
-				case age > MachineTokenLife+MachineTokenGrace:
-					http.Error(w, "this machine's token has expired: its Owner must rotate it (Settings → Machines) or enrol this machine again", http.StatusUnauthorized)
-					return
-				case !rotate && !hello:
-					w.Header().Set(MachineRotateHeader, "1")
-					http.Error(w, "this machine's token has expired: rotate it", http.StatusForbidden)
-					return
-				}
-			}
-			// A token replaced minutes ago (its rotation window still open): the machine
-			// missed the new one — hello says rotate (its retry gets the same token), and
-			// the other routes answer the rotate 403 rather than serve a credential on its
-			// way out. (Its age was reset when the new token issued, so the grace check
-			// above can't see this: the replaced token is told apart here.)
-			if viaPrev && !isRotationRoute(r) {
-				w.Header().Set(MachineRotateHeader, "1")
-				http.Error(w, "this machine's token was replaced: rotate it", http.StatusForbidden)
-				return
-			}
-			h(w, r, m)
+			h(w, r.WithContext(ctx), m)
 		}
 	}
 	// a chat placed on this machine

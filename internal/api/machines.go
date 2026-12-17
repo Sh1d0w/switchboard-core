@@ -164,16 +164,12 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		_, _ = w.Write(installScript)
 	})
 	machineOnly := func(w http.ResponseWriter, r *http.Request) bool {
-		tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if _, _, err := a.st.MachineByToken(tok); tok == "" || err != nil {
-			if err != nil && strings.HasPrefix(tok, "sbm_") && a.e.Empty() { // a new server, perhaps about to be restored
-				http.Error(w, "this control plane is new and doesn't know any machines yet", http.StatusServiceUnavailable)
-				return false
-			}
-			http.Error(w, "unknown machine", http.StatusUnauthorized)
-			return false
-		}
-		return true
+		tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		// the same gate the machine's own routes apply (shape, lookup, age, replaced token):
+		// the binary download is no rotation route, so a token in the rotate-only grace or on
+		// a replaced one is told to rotate first
+		_, _, ok := core.MachineTokenGate(a.e, w, tok, false)
+		return ok
 	}
 	// the release's manifest and signature for the binary below (the swbctl.sig upload's form):
 	// a machine that isn't a development build runs the binary only when it checks out. 404 when
