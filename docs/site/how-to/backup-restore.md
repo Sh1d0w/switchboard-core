@@ -62,8 +62,13 @@ restore.
   - Chats come back stopped, and start again from their branches when you message them.
   - Project images rebuild on first use.
   - Scheduled backups wait until you resume them.
-  - Machines reconnect if the server kept its address. Otherwise, update `SB_SERVER` on
-    each one.
+  - Machines reconnect if the server kept its address. A machine that rotated its token
+    after this backup was taken can't (the restored server doesn't know its new token):
+    `swbctl machine rotate <id>` and put the new token on it, or `swbctl machine add`.
+    `swbctl restore` lists the machines the backup holds. Otherwise, update `SB_SERVER` in
+    `~/.config/switchboard-machine/env` on each one.
+  - The restored server has no paired devices: the first client claims it again with the
+    bootstrap secret printed at its first start (`<data>/bootstrap-secret`).
 
 ```mermaid
 flowchart LR

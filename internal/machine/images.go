@@ -89,7 +89,7 @@ func (a *Agent) startRegistryProxy(ctx context.Context) error {
 			pr.Out.URL.Path = strings.TrimRight(target.Path, "/") + "/machine/v1/registry" + pr.In.URL.Path
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = target.Host
-			pr.Out.Header.Set("Authorization", "Bearer "+a.Token)
+			pr.Out.Header.Set("Authorization", "Bearer "+a.token())
 		},
 		Transport: a.client.Transport,
 	}

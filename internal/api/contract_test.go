@@ -3,9 +3,11 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -150,36 +152,97 @@ func TestContractPrematureRaise(t *testing.T) {
 
 func TestContractHealthAndWhoami(t *testing.T) {
 	c := readCompat(t)
-	h := newTestAPI(t)
+	e, h := newTestAPIEngine(t)
 	want := fmt.Sprintf("%d-%d", core.APIMin, core.APIVersion)
-	for _, ep := range []string{"health", "whoami"} {
-		req := httptest.NewRequest("GET", "/api/v1/"+ep, nil)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != 200 {
-			t.Fatalf("%s: %d", ep, rec.Code)
-		}
-		if got := rec.Header().Get(APIRangeHeader); got != want {
-			t.Errorf("%s: %s %q, want %q", ep, APIRangeHeader, got, want)
-		}
-		var m map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
-			t.Fatal(err)
-		}
-		var keys []string
-		for k := range m {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		doc := slices.Clone(c.Keys[ep])
-		sort.Strings(doc)
-		if !slices.Equal(keys, doc) {
-			t.Errorf("%s answers %v; compat.json documents %v", ep, keys, doc)
-		}
-		if m["api"] != float64(core.APIVersion) || m["api_min"] != float64(core.APIMin) || m["version"] != core.Build {
-			t.Errorf("%s: %v", ep, m)
-		}
+	// /health answers anyone
+	req := httptest.NewRequest("GET", "/api/v1/health", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("health: %d", rec.Code)
 	}
+	if got := rec.Header().Get(APIRangeHeader); got != want {
+		t.Errorf("health: %s %q, want %q", APIRangeHeader, got, want)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	keys := sortedKeys(m)
+	doc := slices.Clone(c.Keys["health"])
+	sort.Strings(doc)
+	if !slices.Equal(keys, doc) {
+		t.Errorf("health answers %v; compat.json documents %v", keys, doc)
+	}
+	if m["api"] != float64(core.APIVersion) || m["api_min"] != float64(core.APIMin) || m["version"] != core.Build {
+		t.Errorf("health: %v", m)
+	}
+	// /whoami: the full key set for a paired device, trimmed for an unpaired caller. The
+	// test engine starts without auth: initialise it (an empty store infers locked) and
+	// claim the first Owner device with the bootstrap secret.
+	if _, err := e.InitAuth("", "", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := os.ReadFile(filepath.Join(e.DataDir(), "bootstrap-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := e.Auth().Claim(strings.TrimSpace(string(secret)), "contract", "test", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest("GET", "/api/v1/whoami", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("whoami: %d", rec.Code)
+	}
+	if got := rec.Header().Get(APIRangeHeader); got != want {
+		t.Errorf("whoami: %s %q, want %q", APIRangeHeader, got, want)
+	}
+	m = nil // a fresh map: unmarshalling into the health one would merge the keys
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	keys = sortedKeys(m)
+	doc = slices.Clone(c.Keys["whoami"])
+	sort.Strings(doc)
+	if !slices.Equal(keys, doc) {
+		t.Errorf("whoami answers %v; compat.json documents %v", keys, doc)
+	}
+	if m["api"] != float64(core.APIVersion) || m["api_min"] != float64(core.APIMin) || m["version"] != core.Build {
+		t.Errorf("whoami: %v", m)
+	}
+	sec, _ := m["security"].(map[string]any)
+	if sec == nil || sec["mode"] != core.AuthModeEnforced || sec["claimed"] != true {
+		t.Errorf("whoami security: %v", m["security"])
+	}
+	// an unpaired caller: no network (the server's addresses stay private), security still there
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/whoami", nil))
+	if rec.Code != 200 {
+		t.Fatalf("whoami unpaired: %d", rec.Code)
+	}
+	m = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["network"]; ok {
+		t.Errorf("whoami for an unpaired caller carries network: %v", sortedKeys(m))
+	}
+	if m["security"] == nil {
+		t.Error("whoami for an unpaired caller has no security")
+	}
+}
+
+func sortedKeys(m map[string]any) []string {
+	var keys []string
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // Every response carries the levels: the API's, a 404, the machines' routes, and the host

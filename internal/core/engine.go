@@ -137,24 +137,30 @@ type Engine struct {
 	hub              *Hub
 	op               opState // Operator: its own stream, turns and proposals (operator.go)
 	mu               sync.Mutex
-	rts              map[string]*threadRT // live thread runtimes, by thread id
-	guests           map[string]*threadRT // live consult agents' runtimes, by thread id (no container of their own: consult.go; under mu)
-	consultEnds      sync.Map             // consult id -> chan int: its host's runner confirmed it ended it (consult.go)
-	consultOpenEnds  sync.Map             // consult id -> host chat id: an end not confirmed yet, tried again (retryEnds)
-	consultWatch     sync.Map             // "await:<id>" / "start:<id>": a goroutine on it already (a second restore starts none)
-	consultRetrying  atomic.Bool          // retryEnds under way
-	consultSeams     *consultSeams        // tests: Docker and the config write stood in for (nil: the real ones)
-	queued           map[string][]Command // control for a chat whose runtime is being made (contextactions.go; under mu)
-	emitMu           sync.Mutex           // keeps event ids and publish order identical
-	masks            maskCache            // what the masks mask (servermask.go)
-	log              *logring.Ring        // the server's own log (Config.Log)
-	ownLog           bool                 // the engine made log (Close stops it)
-	noteSecret       string               // what chats' note keys come from (notekey.go; under noteKeyMu)
-	locks            sync.Map             // "build:<project>" / "memory:<project>" -> *sync.Mutex
-	reg              *Registry            // the images machines pull (registry.go, imageshare.go)
-	push             pusher               // the registry's loopback listener for this process's pushes
-	imageIDs         sync.Map             // image tag -> cachedID (imageshare.go)
-	baseJobs         sync.Map             // machine id -> *baseJob under way (imageshare.go)
+	rts              map[string]*threadRT                     // live thread runtimes, by thread id
+	guests           map[string]*threadRT                     // live consult agents' runtimes, by thread id (no container of their own: consult.go; under mu)
+	consultEnds      sync.Map                                 // consult id -> chan int: its host's runner confirmed it ended it (consult.go)
+	consultOpenEnds  sync.Map                                 // consult id -> host chat id: an end not confirmed yet, tried again (retryEnds)
+	consultWatch     sync.Map                                 // "await:<id>" / "start:<id>": a goroutine on it already (a second restore starts none)
+	consultRetrying  atomic.Bool                              // retryEnds under way
+	consultSeams     *consultSeams                            // tests: Docker and the config write stood in for (nil: the real ones)
+	queued           map[string][]Command                     // control for a chat whose runtime is being made (contextactions.go; under mu)
+	emitMu           sync.Mutex                               // keeps event ids and publish order identical
+	masks            maskCache                                // what the masks mask (servermask.go)
+	log              *logring.Ring                            // the server's own log (Config.Log)
+	ownLog           bool                                     // the engine made log (Close stops it)
+	auth             *AuthManager                             // device auth (auth.go; nil when the server didn't InitAuth)
+	noteSecret       string                                   // what chats' note keys come from (notekey.go; under noteKeyMu)
+	locks            sync.Map                                 // "build:<project>" / "memory:<project>" -> *sync.Mutex
+	reg              *Registry                                // the images machines pull (registry.go, imageshare.go)
+	push             pusher                                   // the registry's loopback listener for this process's pushes
+	imageIDs         sync.Map                                 // image tag -> cachedID (imageshare.go)
+	baseJobs         sync.Map                                 // machine id -> *baseJob under way (imageshare.go)
+	mreqMu           sync.Mutex                               // guards mreqs, mreqSeq and mreqGen
+	mreqSeq          uint64                                   // in-flight machine requests' ids
+	mreqGen          uint64                                   // Owner rotations so far (machines.go machineReqGuard: a request that looked its token up before one checks it again)
+	mrefused         map[string]map[string]time.Time          // machine id -> refusal reason -> when it was last recorded (machines.go machineRotationRefused: guarded by mreqMu)
+	mreqs            map[string]map[uint64]context.CancelFunc // machine id -> its requests in flight (machines.go: an Owner's rotation ends them)
 
 	// project images built on the machines that run them (workerbuilds.go)
 	markMu        sync.Mutex
@@ -386,6 +392,9 @@ func instanceID(dataDir string) (string, error) {
 }
 
 func (e *Engine) Store() *store.Store { return e.st }
+
+// Instance is this control plane's id (DataDir/instance; labels its containers).
+func (e *Engine) Instance() string { return e.instance }
 
 func (e *Engine) DataDir() string { return e.cfg.DataDir }
 func (e *Engine) Hub() *Hub       { return e.hub }
@@ -698,6 +707,7 @@ func (e *Engine) BlobPath(sha string) string { return filepath.Join(e.cfg.DataDi
 type Sub struct {
 	C       chan *store.Event
 	project string
+	device  string // the device whose connection this is ("" : the machine's, or none); revoked with it
 	lagged  atomic.Bool
 	wire    bool // (SubscribeWire: it sends the events' JSON on)
 }
@@ -731,6 +741,47 @@ func (h *Hub) Unsubscribe(s *Sub) {
 	h.mu.Lock()
 	delete(h.subs, s)
 	h.mu.Unlock()
+}
+
+// SubscribeWireDevice is SubscribeWire for a connection that belongs to a device (so revoking
+// the device closes it): a device whose token is revoked — or demoted out of the scope the
+// stream serves — must not keep reading events or Operator's stream.
+func (h *Hub) SubscribeWireDevice(device, projectID string) *Sub {
+	s := h.Subscribe(projectID)
+	s.device = device
+	s.wire = true
+	return s
+}
+
+// CloseDevice closes the connections of one device (revoking it) and tells each of them its
+// token is gone, so a client sees the stream end and re-pairs rather than hang.
+func (h *Hub) CloseDevice(device string) {
+	h.closeDevice(device, "auth.revoked")
+}
+
+// CloseDeviceDemoted closes a device's streams the way CloseDevice does, telling each why
+// (its Owner access changed; its device-scope use goes on: the client reconnects what it may).
+func (h *Hub) CloseDeviceDemoted(device string) {
+	h.closeDevice(device, "auth.demoted")
+}
+
+func (h *Hub) closeDevice(device, event string) {
+	if device == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for s := range h.subs {
+		if s.device != device {
+			continue
+		}
+		delete(h.subs, s)
+		select {
+		case s.C <- &store.Event{Type: event}:
+		default:
+		}
+		close(s.C)
+	}
 }
 
 func (h *Hub) Publish(ev *store.Event) {

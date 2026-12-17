@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
+	"time"
 )
 
 // Machines run chat containers for the control plane. "local" (this machine) is built in;
@@ -30,6 +32,12 @@ type Machine struct {
 	Info           MachineInfo `json:"info"` // what it reported when it connected
 	Created        int64       `json:"created"`
 	LastSeen       int64       `json:"last_seen"`
+	// TokenIssued: when this token's 90 days began (0: never connected since token rotation
+	// began, or enrolled before it and not yet re-helloed). The clients show the rotation date.
+	TokenIssued int64 `json:"token_issued,omitempty"`
+	// TokenPending: a rotation's new token is still kept sealed (its window open, its token
+	// not used yet). The machine gate blanks it at the token's first use (never sent).
+	TokenPending bool `json:"-"`
 }
 
 type MachineInfo struct {
@@ -77,12 +85,12 @@ type DockerNotice struct {
 	Docs    string `json:"docs,omitempty"`
 }
 
-const machineCols = `id,name,labels,capacity,state,info,created,last_seen,price,docker_no_vm,docker_cache_max`
+const machineCols = `id,name,labels,capacity,state,info,created,last_seen,price,docker_no_vm,docker_cache_max,token_issued,token_pending!=''`
 
 func scanMachine(sc interface{ Scan(...any) error }) (*Machine, error) {
 	var m Machine
 	var labels, info string
-	if err := sc.Scan(&m.ID, &m.Name, &labels, &m.Capacity, &m.State, &info, &m.Created, &m.LastSeen, &m.Price, &m.DockerNoVM, &m.DockerCacheMax); err != nil {
+	if err := sc.Scan(&m.ID, &m.Name, &labels, &m.Capacity, &m.State, &info, &m.Created, &m.LastSeen, &m.Price, &m.DockerNoVM, &m.DockerCacheMax, &m.TokenIssued, &m.TokenPending); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(labels), &m.Labels)
@@ -95,11 +103,10 @@ func scanMachine(sc interface{ Scan(...any) error }) (*Machine, error) {
 
 // CreateMachine enrols a machine and returns its token (shown once).
 func (s *Store) CreateMachine(name string, labels []string, capacity int) (*Machine, string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
+	token, err := newMachineToken()
+	if err != nil {
 		return nil, "", err
 	}
-	token := "sbm_" + hex.EncodeToString(b)
 	if labels == nil {
 		labels = []string{}
 	}
@@ -107,17 +114,33 @@ func (s *Store) CreateMachine(name string, labels []string, capacity int) (*Mach
 	lj, _ := json.Marshal(labels)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`INSERT INTO machines(id,name,token_hash,labels,capacity,state,created) VALUES(?,?,?,?,?,?,?)`,
+	_, err = s.db.Exec(`INSERT INTO machines(id,name,token_hash,labels,capacity,state,created) VALUES(?,?,?,?,?,?,?)`,
 		m.ID, m.Name, tokenHash(token), string(lj), m.Capacity, m.State, m.Created)
 	return m, token, err
 }
 
-func (s *Store) MachineByToken(token string) (*Machine, error) {
-	m, err := scanMachine(s.db.QueryRow(`SELECT `+machineCols+` FROM machines WHERE token_hash=?`, tokenHash(token)))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+// MachineByToken finds a machine by its token: the current one, or the one it replaced within
+// its rotation window. viaPrev says which matched — the replaced one: hello tells that machine
+// to rotate (it carries a token whose answer may have been lost), and the rotation retry is
+// bound to the nonce the rotation started with. Two indexed lookups, so the replaced token's
+// window doesn't scan the table.
+func (s *Store) MachineByToken(token string) (*Machine, bool, error) {
+	h := tokenHash(token)
+	m, err := scanMachine(s.db.QueryRow(`SELECT `+machineCols+` FROM machines WHERE token_hash=?`, h))
+	if err == nil {
+		return m, false, nil
 	}
-	return m, err
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, false, err
+	}
+	m, err = scanMachine(s.db.QueryRow(`SELECT `+machineCols+` FROM machines WHERE token_prev=? AND token_prev_until>?`, h, now()))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, ErrNotFound
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return m, true, nil
 }
 
 func (s *Store) Machine(id string) (*Machine, error) {
@@ -223,8 +246,173 @@ func (s *Store) CreateLocalMachine(capacity int) error {
 	return err
 }
 
-// tokenHash is how a machine's token is kept: only its hash.
+// tokenHash is how a machine's token is kept: only its hash (the sealed token_pending holds
+// the newest one a machine's own rotation issued, until its first use or its window's end).
 func tokenHash(token string) string {
 	h := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(h[:])
+}
+
+// MachineRotateWindow is how long a machine's own token rotation is idempotent (a rotation
+// whose answer was lost gets the same token on retry, with the rotation id it started with),
+// and how long the token it replaces still serves hello and the rotation — the routes a machine
+// that missed the answer learns of the new token on. Every other route refuses it at once.
+const MachineRotateWindow = 10 * time.Minute
+
+// The refusals of a machine's own rotation (RotateOwnMachineToken). Each is a sign the token
+// is held by someone besides the machine, and the control plane tells the Owner.
+var (
+	// ErrRotationInFlight: a rotation is in flight for this machine under another rotation id:
+	// the pending token answers only the rotation that asked for it, so a thief holding the
+	// replaced token can't keep pace with the machine's rotations.
+	ErrRotationInFlight = errors.New("a rotation is in flight for this machine")
+	// ErrTokenReplaced: the token presented was already replaced, and the rotation that
+	// replaced it isn't this one (its new token was used, or another id started it).
+	ErrTokenReplaced = errors.New("this machine's token was already replaced")
+	// ErrRotationNotDue: the token isn't due to rotate (a machine rotates only when its hello
+	// or a route says so).
+	ErrRotationNotDue = errors.New("this machine's token doesn't need rotating yet")
+)
+
+// IssueMachineToken is an Owner's rotation: a new token, shown once, its 90 days starting now.
+// The old token ends at once (the Owner is replacing it: the machine has to pick the new one
+// up), and nothing is kept for a retry — no machine asked for this token, so nothing could
+// fetch it again: only its hash is stored.
+func (s *Store) IssueMachineToken(id string) (string, error) {
+	token, err := newMachineToken()
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var old string
+	if err := s.db.QueryRow(`SELECT token_hash FROM machines WHERE id=?`, id).Scan(&old); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+	if err := usableMachineToken(old); err != nil {
+		return "", err
+	}
+	_, err = s.db.Exec(`UPDATE machines SET token_hash=?, token_prev='', token_prev_until=0, token_pending='', token_pending_at=0, token_pending_nonce='', token_issued=? WHERE id=?`,
+		tokenHash(token), now(), id)
+	return token, err
+}
+
+// RotateOwnMachineToken is a machine's own rotation, checked and issued in one locked step (so
+// two rotations can't both pass the checks and both issue). presented is the token the request
+// carried (the current one, or the one a rotation replaced within its window), nonce the
+// rotation id the machine's attempt started with, and dueBefore the issue time a token must be
+// older than to rotate (its last week, or the grace: unix ms). In order:
+//   - a rotation in flight with this rotation id: its token again (retry true) — the answer
+//     was lost, and the machine asks again, perhaps on the token it replaced;
+//   - one in flight under another id: ErrRotationInFlight;
+//   - presented isn't the current token (it was replaced, and the new one is in use):
+//     ErrTokenReplaced;
+//   - the current token isn't due: ErrRotationNotDue;
+//   - otherwise a new token, kept sealed for the window (a retry gets it) until its first use
+//     blanks it (ConfirmMachineToken); the replaced one serves hello and the rotation for the
+//     window.
+func (s *Store) RotateOwnMachineToken(id, presented, nonce string, dueBefore int64) (token string, retry bool, err error) {
+	if nonce == "" {
+		return "", false, errors.New("a machine's rotation carries its rotation id")
+	}
+	fresh, err := newMachineToken()
+	if err != nil {
+		return "", false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var cur, sealed, pendNonce string
+	var pendAt, issued int64
+	if err := s.db.QueryRow(`SELECT token_hash, token_pending, token_pending_at, token_pending_nonce, token_issued FROM machines WHERE id=?`, id).
+		Scan(&cur, &sealed, &pendAt, &pendNonce, &issued); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, ErrNotFound
+		}
+		return "", false, err
+	}
+	if err := usableMachineToken(cur); err != nil {
+		return "", false, err
+	}
+	t := now()
+	if sealed != "" && pendAt > 0 {
+		if t-pendAt <= MachineRotateWindow.Milliseconds() {
+			if pendNonce != nonce {
+				return "", false, ErrRotationInFlight
+			}
+			v, err := s.unseal("machines.token_pending", sealed)
+			if err != nil {
+				return "", false, err
+			}
+			return v, true, nil
+		}
+		// its window passed: no retry can ask for it now
+		if _, err := s.db.Exec(`UPDATE machines SET token_pending='', token_pending_at=0, token_pending_nonce='' WHERE id=?`, id); err != nil {
+			return "", false, err
+		}
+	}
+	if tokenHash(presented) != cur {
+		return "", false, ErrTokenReplaced
+	}
+	if issued == 0 || issued >= dueBefore {
+		return "", false, ErrRotationNotDue
+	}
+	_, err = s.db.Exec(`UPDATE machines SET token_hash=?, token_prev=?, token_prev_until=?, token_pending=?, token_pending_at=?, token_pending_nonce=?, token_issued=? WHERE id=?`,
+		tokenHash(fresh), cur, t+MachineRotateWindow.Milliseconds(), s.seal("machines.token_pending", fresh), t, nonce, t, id)
+	if err != nil {
+		return "", false, err
+	}
+	return fresh, false, nil
+}
+
+// ConfirmMachineToken blanks the sealed copy of a machine's new token at its first use: the
+// machine has it, so no retry needs it, and the database holds its hash alone again. token is
+// the one the request carried: only its own pending copy is blanked (never a newer rotation's).
+func (s *Store) ConfirmMachineToken(id, token string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE machines SET token_pending='', token_pending_at=0, token_pending_nonce='' WHERE id=? AND token_hash=? AND token_pending!=''`,
+		id, tokenHash(token))
+	return err
+}
+
+// BlankExpiredMachineTokens blanks the sealed rotation tokens whose window has passed unused:
+// at a start, and by the server's periodic housekeeping (every 10 minutes), so no working
+// machine token outlives its window in the database (or in a backup taken meanwhile) by more
+// than that.
+func (s *Store) BlankExpiredMachineTokens() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = s.db.Exec(`UPDATE machines SET token_pending='', token_pending_at=0, token_pending_nonce='' WHERE token_pending!='' AND token_pending_at<?`,
+		now()-MachineRotateWindow.Milliseconds())
+}
+
+// StampMachineTokenIssued starts the 90 days of a token that has none yet: a machine enrolled
+// before token rotation (at its first request since the upgrade), or a newly enrolled one (at
+// its first request). A rotated token's days start at its issue instead. Machines without a
+// usable token (this machine) are left alone.
+func (s *Store) StampMachineTokenIssued(id string) error {
+	_, err := s.db.Exec(`UPDATE machines SET token_issued=? WHERE id=? AND token_issued=0 AND token_hash!='' AND token_hash NOT LIKE 'unusable:%'`, now(), id)
+	return err
+}
+
+func newMachineToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "sbm_" + hex.EncodeToString(b), nil
+}
+
+// usableMachineToken: a machine's stored token hash is one a rotation may replace.
+func usableMachineToken(hash string) error {
+	if hash == "" {
+		return errors.New("this machine has no token") // "this machine" enrols without one
+	}
+	if strings.HasPrefix(hash, "unusable:") {
+		return errors.New("this machine doesn't use a token")
+	}
+	return nil
 }

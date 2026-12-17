@@ -20,37 +20,57 @@ const secretMark = "•••"
 // scrubRule finds a secret by its shape: group 1 is what stays in front of it (a vendor's prefix,
 // a header's name: they tell the reader what was there), group 2 the secret, replaced by
 // secretMark when ok says so (nil: always). A rule runs only on text holding one of its hints
-// (none: every text), which keeps the scrubber cheap on the many lines that hold no secret.
+// and passing pre (none: every text), which keeps the scrubber cheap on the many lines that
+// hold no secret.
 type scrubRule struct {
 	re    *lazyRE
 	hints []string
 	ok    func(secret string) bool
+	pre   func(s string) bool // a cheap test the text must pass first (nil: none)
 }
 
 var scrubRules = []scrubRule{
 	// a private key's block, up to its END line (or to where a clip cut it)
 	{lazyRegexp(`(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)([A-Za-z0-9+/=\s\\:,.\-]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[A-Za-z0-9+/=\s\\:,.\-]*)`),
-		[]string{"PRIVATE KEY-----"}, func(s string) bool { return strings.TrimSpace(s) != "" }},
+		[]string{"PRIVATE KEY-----"}, func(s string) bool { return strings.TrimSpace(s) != "" }, nil},
 	// a JSON Web Token: header.payload.signature, the first two base64url JSON objects
-	{lazyRegexp(`\b()(eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*)`), []string{"eyJ"}, nil},
+	{lazyRegexp(`\b()(eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*)`), []string{"eyJ"}, nil, nil},
 	// vendors' API keys and tokens
-	{lazyRegexp(`\b(sk-(?:ant-|or-|proj-|svcacct-)?)([A-Za-z0-9_\-]{20,})`), []string{"sk-"}, hasDigit},
-	{lazyRegexp(`\b(gh[pousr]_)([A-Za-z0-9]{30,})`), []string{"gh"}, nil},
-	{lazyRegexp(`\b(github_pat_)([A-Za-z0-9_]{30,})`), []string{"github_pat_"}, nil},
-	{lazyRegexp(`\b(glpat-)([A-Za-z0-9_\-]{20,})`), []string{"glpat-"}, nil},
-	{lazyRegexp(`\b(xox[baprs]-)([A-Za-z0-9\-]{10,})`), []string{"xox"}, nil},
-	{lazyRegexp(`\b(AKIA|ASIA)([A-Z0-9]{16})\b`), []string{"AKIA", "ASIA"}, nil},
-	{lazyRegexp(`\b(AIza)([0-9A-Za-z_\-]{35})`), []string{"AIza"}, nil},
+	{lazyRegexp(`\b(sk-(?:ant-|or-|proj-|svcacct-)?)([A-Za-z0-9_\-]{20,})`), []string{"sk-"}, hasDigit, nil},
+	{lazyRegexp(`\b(gh[pousr]_)([A-Za-z0-9]{30,})`), []string{"gh"}, nil, nil},
+	{lazyRegexp(`\b(github_pat_)([A-Za-z0-9_]{30,})`), []string{"github_pat_"}, nil, nil},
+	{lazyRegexp(`\b(glpat-)([A-Za-z0-9_\-]{20,})`), []string{"glpat-"}, nil, nil},
+	{lazyRegexp(`\b(xox[baprs]-)([A-Za-z0-9\-]{10,})`), []string{"xox"}, nil, nil},
+	{lazyRegexp(`\b(AKIA|ASIA)([A-Z0-9]{16})\b`), []string{"AKIA", "ASIA"}, nil, nil},
+	{lazyRegexp(`\b(AIza)([0-9A-Za-z_\-]{35})`), []string{"AIza"}, nil, nil},
+	// Switchboard's own: the bootstrap secret, a device token, a machine token, a vault key
+	// (prefixes are unambiguous, so the shapes can be strict)
+	{lazyRegexp(`\b(SBO-)([0-9A-HJ-KM-NP-TV-Z]{4}(?:-[0-9A-HJ-KM-NP-TV-Z]{4}){3})`), []string{"SBO-"}, nil, nil},
+	{lazyRegexp(`\b(sbd_)([0-9a-f]{64})`), []string{"sbd_"}, nil, nil},
+	{lazyRegexp(`\b(sbm_)([0-9a-f]{64})`), []string{"sbm_"}, nil, nil},
+	{lazyRegexp(`(?i)\b(sbvk1-)([A-Z2-7]{5}(?:-[A-Z2-7]{5}){10})`), []string{"sbvk1", "SBVK1"}, nil, nil},
+	// a pairing code after its word ("pairing code: 3F7K-9M2Q", {"code": "…"}): the shape alone
+	// would mask ordinary hyphenated words, so the word is what makes it one
+	{re: lazyRegexp(`(?i)(\b(?:pairing[_ ]|pair[_ ]|claim[_ ]|device[_ ])?code["']?\s*[=:]\s*["']?)([0-9A-HJ-KM-NP-TV-Z]{4}-[0-9A-HJ-KM-NP-TV-Z]{4})`),
+		pre: func(s string) bool { return containsFoldASCII(s, "code") }},
+	// a pairing code standing on its own (the pairing screen's log line, a pasted code), as
+	// codes are shown: uppercase. Each half a letter and the whole a digit, so TEST-CASE,
+	// DATA-SETS and "2026-1216" are left alone, and lowercase names that fit the shape
+	// (fp16-bf16, py39-test) aren't codes (~5% of real codes hold no digit and slip past this
+	// rule — the one above by its word, and the server's mask, still cover the common cases).
+	// It runs only on text with a '-' between an uppercase letter or digit on each side.
+	{re: lazyRegexp(`(^|[^A-Za-z0-9_\-])([0-9A-HJ-KM-NP-TV-Z]{4}-[0-9A-HJ-KM-NP-TV-Z]{4})([^A-Za-z0-9_\-]|$)`),
+		ok: pairingCodeLike, pre: hasCodeDash},
 	// a password in a URL (https://user:password@host)
-	{lazyRegexp(`(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:)([^\s/@]+)@`), []string{"://"}, notMark},
+	{lazyRegexp(`(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:)([^\s/@]+)@`), []string{"://"}, notMark, nil},
 	// an Authorization header's value after its scheme
-	{lazyRegexp(`(?i)(\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|bot|digest)\s+)([^\s"',;]{4,})`), nil, notMark},
+	{lazyRegexp(`(?i)(\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|bot|digest)\s+)([^\s"',;]{4,})`), nil, notMark, nil},
 	// after any other scheme's word, when it reads as a token ("authorization: invalid grant" is an error)
-	{lazyRegexp(`(?i)(\bauthorization["']?\s*[:=]\s*["']?[a-z][a-z0-9_\-]*\s+)([^\s"',;]{4,})`), nil, tokenLike},
+	{lazyRegexp(`(?i)(\bauthorization["']?\s*[:=]\s*["']?[a-z][a-z0-9_\-]*\s+)([^\s"',;]{4,})`), nil, tokenLike, nil},
 	// and with no scheme, unless it reads as a word ("authorization: invalid_grant")
-	{lazyRegexp(`(?i)(\bauthorization["']?\s*[:=]\s*["']?)([^\s"',;]{4,})`), nil, tokenLike},
+	{lazyRegexp(`(?i)(\bauthorization["']?\s*[:=]\s*["']?)([^\s"',;]{4,})`), nil, tokenLike, nil},
 	// a bearer token anywhere else (one with a digit: "Bearer authentication" is prose)
-	{lazyRegexp(`\b((?i:bearer)\s+)([A-Za-z0-9\-._~+/]{16,}=*)`), nil, hasDigit},
+	{lazyRegexp(`\b((?i:bearer)\s+)([A-Za-z0-9\-._~+/]{16,}=*)`), nil, hasDigit, nil},
 	// name=value and name: value, where the name ends in password, secret, token or a key's word
 	// (an environment line, a query string, a config file, JSON); a number is left alone
 	// ("token: 5000" in a usage line), so are a word that says how the value is ("token:
@@ -60,7 +80,7 @@ var scrubRules = []scrubRule{
 		nil, func(s string) bool {
 			return notMark(s) && strings.Trim(s, "0123456789.") != "" && !scrubStateWords[strings.ToLower(strings.TrimRight(s, ".:)]}"))] &&
 				!(strings.Contains(s, "_") && strings.Trim(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") == "")
-		}},
+		}, nil},
 }
 
 // scrubStateWords: what stands after "token:" or "secret=" to say how the value is, not what.
@@ -78,28 +98,47 @@ func ScrubSecrets(s string) string {
 		if len(r.hints) > 0 && !containsAny(s, r.hints) {
 			continue
 		}
+		if r.pre != nil && !r.pre(s) {
+			continue
+		}
 		s = r.apply(s)
 	}
 	return scrubRandom(s)
 }
 
 func (r scrubRule) apply(s string) string {
-	locs := r.re.FindAllStringSubmatchIndex(s, -1)
-	if len(locs) == 0 {
-		return s
-	}
 	var b strings.Builder
 	last := 0
-	for _, l := range locs {
-		from, to := l[4], l[5]
-		if from < 0 || from == to || (r.ok != nil && !r.ok(s[from:to])) {
+	matched := false
+	for off := 0; off <= len(s); {
+		l := r.re.FindStringSubmatchIndex(s[off:])
+		if l == nil {
+			break
+		}
+		if l[1] == 0 { // a rule that matches nothing can't loop
+			off++
+			continue
+		}
+		from, to := off+l[4], off+l[5]
+		if from == to || (r.ok != nil && !r.ok(s[from:to])) {
+			off += l[1]
 			continue
 		}
 		b.WriteString(s[last:from])
 		b.WriteString(secretMark)
 		last = to
+		matched = true
+		// A rule with a third group ends in a boundary that mustn't be eaten ("AAAA-BBBB
+		// CCCC-DDDD": the space is the first code's boundary and the second's start). The
+		// text after the secret is written back with the rest, and the scan resumes there
+		// instead of past the boundary, so the next secret isn't hidden behind it.
+		if len(l) > 6 && l[6] >= 0 {
+			off = to
+		} else {
+			off += l[1]
+		}
 	}
-	if last == 0 {
+	if !matched {
 		return s
 	}
 	b.WriteString(s[last:])
@@ -115,12 +154,68 @@ func containsAny(s string, subs []string) bool {
 	return false
 }
 
+// containsFoldASCII: s holds sub (lowercase ASCII) in any case, without lowering a copy of s.
+func containsFoldASCII(s, sub string) bool {
+	n := len(sub)
+	for i := 0; i+n <= len(s); i++ {
+		j := 0
+		for ; j < n; j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != sub[j] {
+				break
+			}
+		}
+		if j == n {
+			return true
+		}
+	}
+	return false
+}
+
+// hasCodeDash: s has a '-' with an uppercase letter or a digit on each side, as a pairing
+// code's middle has (most text has none, and the standalone code rule's regexp skips it).
+func hasCodeDash(s string) bool {
+	for i := strings.IndexByte(s, '-'); i >= 0; {
+		if i > 0 && i+1 < len(s) && upperOrDigit(s[i-1]) && upperOrDigit(s[i+1]) {
+			return true
+		}
+		j := strings.IndexByte(s[i+1:], '-')
+		if j < 0 {
+			break
+		}
+		i += 1 + j
+	}
+	return false
+}
+
+func upperOrDigit(c byte) bool { return c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' }
+
 func hasDigit(s string) bool { return strings.ContainsAny(s, "0123456789") }
 
 // tokenLike: s has a digit or is long, as a token is and a word of an error isn't.
 func tokenLike(s string) bool { return notMark(s) && (hasDigit(s) || len(s) >= 20) }
 
 func notMark(s string) bool { return !strings.Contains(s, secretMark) }
+
+// pairingCodeLike: a pairing code's two halves each hold a letter and the whole holds a digit,
+// so a date or a number ("2026-1216") and ordinary hyphenated words ("TEST-CASE", "DATA-SETS",
+// "FAST-PATH") that happen to fit the shape are left alone.
+func pairingCodeLike(s string) bool {
+	if !notMark(s) {
+		return false
+	}
+	a, b, ok := strings.Cut(s, "-")
+	return ok && hasLetter(a) && hasLetter(b) && hasDigit(s)
+}
+
+func hasLetter(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool {
+		return r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z'
+	})
+}
 
 // randomMin is the shortest run of token characters scrubRandom looks at, and randomPart the
 // shortest stretch of it between '-' and '_' that must look random: names made of short words

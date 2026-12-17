@@ -89,6 +89,9 @@ func (a *API) reviewRoutes(h func(string, func(http.ResponseWriter, *http.Reques
 		if err := decode(r, &req); err != nil {
 			return err
 		}
+		if !a.grantAllowed(w, r, req.Grant) {
+			return nil
+		}
 		rep, err := a.e.ReplyToReviewComment(r.PathValue("id"), r.PathValue("cid"), req.Body, req.Grant)
 		if err != nil {
 			return err
@@ -107,6 +110,9 @@ func (a *API) reviewRoutes(h func(string, func(http.ResponseWriter, *http.Reques
 		}
 		if err := decode(r, &req); err != nil {
 			return err
+		}
+		if !a.grantAllowed(w, r, req.Grant) {
+			return nil
 		}
 		id, cs, err := a.e.SendReview(r.PathValue("id"), req.Body, req.Grant, req.Comments, req.Drafts)
 		if err != nil {

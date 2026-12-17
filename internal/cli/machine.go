@@ -12,7 +12,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/daemon"
 )
 
-const machineUsage = "usage: swbctl machine add <name> [--label L]... [--capacity N] | list | drain <id> | resume <id> | rm <id> [--now]\n" +
+const machineUsage = "usage: swbctl machine add <name> [--label L]... [--capacity N] | list | drain <id> | resume <id> | rotate <id> | rm <id> [--now]\n" +
 	"       swbctl machine docker-no-vm <id> on|off   (Docker for agents without a VM where it has no KVM: weaker isolation)\n" +
 	"       swbctl machine image-cache <id> SIZE|default   (how much its image cache keeps: 20GB by default)\n" +
 	"       swbctl machine serve [-data DIR] [-run DIR] | check | uninstall [-data DIR] [-run DIR]   (this computer as one of a server's machines)\n" +
@@ -38,7 +38,7 @@ func machineEntry(_ context.Context, _ *Env, args []string) error {
 }
 
 func machineCmd(args []string) error {
-	if err := flaglessSub("machine", &args, "list", "drain", "resume", "docker-no-vm", "image-cache"); err != nil {
+	if err := flaglessSub("machine", &args, "list", "drain", "resume", "rotate", "docker-no-vm", "image-cache"); err != nil {
 		return err
 	}
 	if len(args) == 0 {
@@ -154,6 +154,22 @@ func machineCmd(args []string) error {
 			fmt.Fprintf(cmdOut, "That machine's image cache keeps up to %s.\n", byteSize(*m.DockerCacheMax))
 		}
 		return nil
+	case "rotate":
+		pos, err := parse(flag.NewFlagSet("machine rotate", flag.ContinueOnError), args[1:])
+		if err != nil {
+			return err
+		}
+		if err := need(pos, 1, "machine rotate <id>"); err != nil {
+			return err
+		}
+		var r struct {
+			Token string `json:"token"`
+		}
+		if err := call("POST", "/machines/"+url.PathEscape(pos[0])+"/rotate", map[string]any{}, &r); err != nil {
+			return err
+		}
+		fmt.Fprint(cmdOut, machineRotatedText(r.Token))
+		return nil
 	case "rm":
 		fs := flag.NewFlagSet("machine rm", flag.ContinueOnError)
 		nowFlag := fs.Bool("now", false, "stop its chats instead of waiting for them")
@@ -185,6 +201,19 @@ func machineCmd(args []string) error {
 		return nil
 	}
 	return usagef("%s", machineUsage)
+}
+
+// machineRotatedText is what `swbctl machine rotate` prints: the new token, and where it goes.
+// The paths are the machine's (its service user's), not this computer's — the command runs
+// wherever the Owner is — so they're written as the machine reads them.
+func machineRotatedText(token string) string {
+	return "new machine token (shown only now):\n\n  " + token + "\n\n" + `The old token stops working. On the machine, put this one in SB_TOKEN in the env file of
+the user its service runs as: ~/.config/switchboard-machine/env (or
+$XDG_CONFIG_HOME/switchboard-machine/env), or in the file that env file's SB_TOKEN_FILE
+names. A running machine picks it up within 5 minutes (or restart switchboard-machine
+there; or re-enrol it with swbctl machine add). A healthy machine doesn't need this: it
+rotates itself at its hello.
+`
 }
 
 // machineSetup is `swbctl machine setup --kvm [--user U]` (as root): what Docker for agents

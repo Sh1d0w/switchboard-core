@@ -242,7 +242,10 @@ swbctl serve -addr 127.0.0.1:7777 -public-url https://switchboard.mesh.example.c
 ```
 
 The proxy must listen on the mesh address only (never `0.0.0.0`), forward to
-`127.0.0.1:7777`, and keep the `Host` header. The server ignores `X-Forwarded-*` headers. A
+`127.0.0.1:7777`, and keep the `Host` header. The server ignores `X-Forwarded-Host` and its
+kind; it reads `X-Forwarded-For` only from a loopback connection, and only its last entry —
+the one your proxy appends (nginx's `$proxy_add_x_forwarded_for`) — for the audit's address and
+the pairing rate limits, so a client can't pick its own address by sending the header. A
 proxy reachable from the internet or the LAN is not supported: it would hand the server to
 anyone who reaches it.
 

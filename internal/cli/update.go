@@ -325,9 +325,17 @@ func runVersion(ctx context.Context, bin string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// upload PUTs a file to /server/update/<name>. With wantSum, the file is opened once, its
-// SHA-256 checked to be the verified one, and those same bytes sent (not the path opened again).
+// upload PUTs a file to /server/update/<name>. The file is opened once and hashed (with
+// wantSum, checked to be the verified one), and those same bytes are sent (not the path opened
+// again). The route is owner+confirm and binds its credential to the body's hash, which is
+// known before a byte goes up: a paired swbctl (an Owner device, or the route refuses it
+// anyway) gets its credential first — a card is waited for on GET /auth/confirmations/{id} —
+// and uploads the file once, instead of once to learn confirm_required and again on every
+// poll while the card waits. Without a device token (an optional or grace server's unpaired
+// caller) it sends straight away, and answers a confirm_required the same way.
 func upload(name, path, wantSum string, progress func(done, total int64)) error {
+	target := api.CanonicalTarget("/api/v1/server/update/" + name)
+	purpose := "swbctl PUT " + target
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -337,37 +345,64 @@ func upload(name, path, wantSum string, progress func(done, total int64)) error 
 	if err != nil {
 		return err
 	}
-	if wantSum != "" {
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil {
-			return err
-		}
-		if hex.EncodeToString(h.Sum(nil)) != wantSum {
-			return fmt.Errorf("%s changed since it was checked against the signed manifest: not sent", path)
-		}
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return err
-		}
-	}
-	var body io.Reader = f
-	if progress != nil {
-		body = &countingReader{r: f, total: fi.Size(), report: progress}
-	}
-	req, err := request(context.Background(), "PUT", "/server/update/"+name, body)
-	if err != nil {
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
 		return err
 	}
-	req.ContentLength = fi.Size()
-	req.Header.Set("Content-Type", "application/octet-stream")
-	resp, err := send(httpClient, req)
-	if err != nil {
-		return fmt.Errorf("uploading %s: %v", name, err)
+	sum := hex.EncodeToString(h.Sum(nil))
+	if wantSum != "" && sum != wantSum {
+		return fmt.Errorf("%s changed since it was checked against the signed manifest: not sent", path)
 	}
-	resp.Body.Close()
-	if progress != nil {
-		progress(fi.Size(), fi.Size())
+	credential := func() (string, error) {
+		cred, err := confirmCredential("PUT", target, sum, purpose)
+		if err != nil {
+			return "", fmt.Errorf("uploading %s: %w", name, err)
+		}
+		if isCard(cred) {
+			if err := awaitCard(context.Background(), cred); err != nil {
+				return "", fmt.Errorf("uploading %s: %w", name, err)
+			}
+		}
+		return cred, nil
 	}
-	return nil
+	var cred string
+	if deviceToken() != "" {
+		if cred, err = credential(); err != nil {
+			return err
+		}
+	}
+	for {
+		// a section of the open file per attempt: the request doesn't close the file, and a
+		// second attempt sends the same bytes from the start
+		var body io.Reader = io.NewSectionReader(f, 0, fi.Size())
+		if progress != nil {
+			body = &countingReader{r: body, total: fi.Size(), report: progress}
+		}
+		req, err := request(context.Background(), "PUT", "/server/update/"+name, body)
+		if err != nil {
+			return err
+		}
+		req.ContentLength = fi.Size()
+		req.Header.Set("Content-Type", "application/octet-stream")
+		if cred != "" {
+			req.Header.Set("X-Switchboard-Confirm", cred)
+		}
+		resp, err := send(httpClient, req)
+		if err != nil {
+			if cred == "" && err.Error() == "confirm_required" {
+				if cred, err = credential(); err != nil {
+					return err
+				}
+				continue
+			}
+			return fmt.Errorf("uploading %s: %v", name, err)
+		}
+		resp.Body.Close()
+		if progress != nil {
+			progress(fi.Size(), fi.Size())
+		}
+		return nil
+	}
 }
 
 type countingReader struct {

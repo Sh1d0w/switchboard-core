@@ -59,6 +59,11 @@ func (s *Store) PutRegistryLogin(projectID, host, username, password string) err
 	if err != nil {
 		return err
 	}
+	// the seal happens under the store's lock, in the same hold as the write: a rotation
+	// in between would leave the login sealed under the retired key, which nothing reads
+	// again.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.changeRegistryLogins(projectID, `INSERT INTO secrets(project_id,name,value,scope) VALUES(?,?,?,?)
 	  ON CONFLICT(project_id,name) DO UPDATE SET value=excluded.value, scope=excluded.scope`,
 		projectID, RegistryLoginPrefix+host, s.seal("secrets.value", string(b)), ScopeRegistry)
@@ -67,16 +72,16 @@ func (s *Store) PutRegistryLogin(projectID, host, username, password string) err
 // DeleteRegistryLogin removes the project's login for host (none there: nothing) and moves the
 // project's registry generation on.
 func (s *Store) DeleteRegistryLogin(projectID, host string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.changeRegistryLogins(projectID, `DELETE FROM secrets WHERE project_id=? AND name=? AND scope=?`,
 		projectID, RegistryLoginPrefix+host, ScopeRegistry)
 }
 
 // changeRegistryLogins makes a change to the project's logins and moves its registry
 // generation on, both or neither: a changed set under the generation a machine already holds
-// would never be sent to it.
+// would never be sent to it. The caller holds s.mu.
 func (s *Store) changeRegistryLogins(projectID, change string, args ...any) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	defer s.credentialsChanged()
 	tx, err := s.db.Begin()
 	if err != nil {

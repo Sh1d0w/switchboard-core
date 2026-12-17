@@ -66,19 +66,46 @@ flowchart LR
   mesh interface without a default route, bound to it (checked before every connection by the
   app and the agent), and the app dials the address it checked instead of resolving the name
   again. While the mesh is down, or when a LAN uses the same range, nothing is sent.
-- **No accounts or tokens.** Everything that reaches the server may use and manage it. Your
-  mesh membership is the lock, so keep the tailnet or mesh to your own devices (or use its
-  ACLs). The network is changed only from the server's shell, never through the API.
+- **Every API caller is a paired device** (since 2026-12-16). The server keeps a list of devices
+  with tokens (`sbd_…`, shown once, stored hashed); a caller presents one on every request, and
+  the routes that hand over the server or its secrets need the **Owner** scope, the most of
+  them a **confirm token** on top (single-use, bound to one request, answered by another Owner
+  device or the bootstrap secret — a device never confirms its own change). A server's first device is claimed with the **bootstrap
+  secret** it prints at its first start (kept 0600 in `<data>/bootstrap-secret`, never in the
+  log); other devices pair with a single-use 8-character code from an Owner's screen (a code
+  can carry the Owner scope too — raising it is an Owner action either way). Unpaired
+  callers (no token at all) are served with a warning while an upgraded server's grace runs;
+  its planned end is a banner's date, not a cutoff — nothing ends the grace by itself, the
+  Owner ends it (`POST /auth/enforce`, the API route of `swbctl auth enforce`) and a claimed
+  server refuses unpaired callers (`401 pair_required`) from the start. A token that matches no
+  active device — a revoked one — is refused (`401 device_revoked`) in every mode, grace
+  included: revoking a stolen phone works at once. A pending confirmation the device raised
+  can be cancelled (`DELETE /auth/confirmations/{id}`); another Owner denies it instead of
+  cancelling. Any device can sign itself out (revoke its own id, no confirmation); demoting,
+  or revoking, **another** Owner device needs a confirmation like promoting one does, so one
+  stolen Owner token can't strip the other Owners, and no change leaves the server without an
+  Owner (`409 last_owner`, checked in the change's own transaction). Revoking a device ends
+  the confirmations it issued and its open streams and live screens: at once when the revoke
+  goes through the API, within 15 seconds when it is made on the server's shell
+  (`swbctl auth recover`); enforcing ends the unpaired callers' streams the same way. See
+  [Open-by-design decisions](access-decisions.md#device-auth) for what stays open and why.
+- **The mesh is still the network's lock.** Device auth sorts callers; it doesn't replace your
+  mesh membership — keep the tailnet or mesh to your own devices (or use its ACLs). The network
+  is changed only from the server's shell, never through the API.
 - **Web pages in your browser can't use it.** No cookies, no CORS. The server answers only
   requests addressed to its own names (loopback, its public URLs, its mesh listeners'
   addresses; with today's flags also `*.ts.net` and IP literals), so DNS rebinding gets
-  nothing, and `X-Forwarded-*` headers are ignored. It refuses changes (anything but GET/HEAD)
+  nothing; `X-Forwarded-Host` and the like play no part in it. `X-Forwarded-For` is read for
+  one thing only — the address the audit and the claim/pair rate limits record — and only on a
+  connection from loopback (a local reverse proxy such as `tailscale serve`), and then only its
+  **last** entry, the one that proxy added (the entries before it are whatever the client
+  sent). It refuses changes (anything but GET/HEAD)
   whose `Origin` isn't its own (including `Origin: null`) or whose `Sec-Fetch-Site` is
   `cross-site` or `same-site`.
 - **Machines and containers listen on nothing** but private unix sockets. Containers
   publish no ports. Machines dial the control plane; nothing dials them.
 
-<!-- source: internal/daemon/network.go (netFlags.network); internal/listen/check.go (Check, ParseAllow, CheckAllow); internal/listen/mesh.go (Mesh, filtered); internal/listen/sys_linux.go (ReadSystem, bindToDevice); internal/api/network.go (Network.HostGuard, ownOrigin); internal/api/api.go (API.guard); internal/setup/setup-host.sh (Funnel check) -->
+<!-- source: internal/daemon/network.go (netFlags.network); internal/listen/check.go (Check, ParseAllow, CheckAllow); internal/listen/mesh.go (Mesh, filtered); internal/listen/sys_linux.go (ReadSystem, bindToDevice); internal/api/network.go (Network.HostGuard, ownOrigin); internal/api/api.go (API.guard); internal/api/auth.go (deviceAuth, claim, pair, confirm); internal/core/auth.go (AuthManager); internal/setup/setup-host.sh (Funnel check) -->
 
 ## Containing an agent
 
@@ -213,9 +240,26 @@ talk to them.
 
 - **Provider API keys, project secrets, Git connection secrets, web search credentials**
   (SearXNG's secret key, your own instance's password or token) **and connected tool
-  sign-ins** (tokens, keys, client secrets) are encrypted in SQLite
-  with a key kept beside it in `vault.key`. A copy of the database alone reveals none of
-  them. **Back up `vault.key` together with the database**, or the secrets can't be read.
+  sign-ins** (tokens, keys, client secrets) are encrypted in SQLite with a key the server keeps
+  beside it in `vault.key`. A copy of the database alone reveals none of them. **The key is not
+  in the backups**: export it (Settings → Security → **Export vault key**, Owner + confirm; a
+  `.sbvk` file or its `sbvk1-…` text) and keep it offline (a password manager), never on the
+  backup destination. An export counts (the vault status's "last exported") only once the
+  client has written the file to disk and acknowledged it; a download that never landed
+  doesn't. A **restore** refuses an archive it wasn't given the matching key for
+  (the archive names its key id; the restore picks the key from the `.sbvk`). Archives from
+  before the key left them carry their own copy; for a newer one whose `.sbvk` is lost you say
+  explicitly that the archive's **credentials are discarded** (`discard_credentials`): the
+  sealed columns blank, every sealed setting row goes with them — the backup destination and
+  its key, web-search credentials, any sealed value — and the kept old keys drop, so the
+  restored server makes a fresh key at its start and its backup configuration must be set up
+  again. The key can be **rotated** (Settings → Security, Owner + confirm): everything
+  sealed is re-sealed in one transaction; the old (**retired**) keys stay in the `.sbvk`
+  history and the database — nothing prunes them by retention — until the Owner **forgets**
+  them (`swbctl vault forget --key ID | --all`, or `POST /vault/retired-keys/forget`; Owner + confirm,
+  refused while a rotation is under way) or a discard-credentials restore drops them. An
+  archive sealed under a forgotten key can't be restored any more, unless an older `.sbvk`
+  that holds it was kept; the status lists the retired keys' ids, never their text.
 - **Provider keys and Git tokens never enter containers.** The gateway adds API keys on the
   host; Git tokens are used only by host git, passed through the environment of one command
   (`GIT_CONFIG_*`), never in arguments, and pinned to their own host. Connected tool
@@ -239,7 +283,7 @@ talk to them.
   of projects with a login for that registry, never in Docker without a VM (whose chats share
   one cache socket; such a machine is sent no logins). See [Docker for agents](../how-to/docker-for-agents.md#registry-logins).
 
-<!-- source: internal/store/vault.go; internal/store/registry.go; internal/core/registrylogins.go; internal/chatvm/logins.go; internal/daemon/serve.go; internal/core/env.go:36-45; internal/core/images.go:126-140; internal/core/imageshare.go (shareBase); internal/core/workerbuilds.go (buildRemote); runner/main.ts:231-266 -->
+<!-- source: internal/store/vault.go (RotateVaultKey, VaultKeyFingerprint, ForgetVaultKeys); internal/core/vault.go (VaultExport, VaultExportAck, ForgetRetiredVaultKeys, ParseVaultKeys); internal/api/vault.go; internal/core/restore.go (RestoreVault, gateVault); internal/store/registry.go; internal/core/registrylogins.go; internal/chatvm/logins.go; internal/daemon/serve.go; internal/core/env.go:36-45; internal/core/images.go:126-140; internal/core/imageshare.go (shareBase); internal/core/workerbuilds.go (buildRemote); runner/main.ts:231-266 -->
 
 **Containers on Docker's bridge can reach the mesh.** SearXNG and image builds run on the
 server's Docker bridge; Docker masquerades them, so they can connect to other devices on the
@@ -261,9 +305,51 @@ on click. Links that carry credentials are refused, and redirects aren't followe
 ## Pool machines
 
 A machine token (`sbm_…`) works only on `/machine/v1/`, and only for the chats placed on that
-machine. Only its hash is stored. Machines need HTTPS (or loopback/tailnet) to the control
-plane, or plain http to a mesh listener's IP address when the server's install command says
-so (`SB_PLAIN_OK=1`, never to a name), and everything exchanged is validated on both sides.
+machine. Only its hash is stored. **Tokens rotate on their own**: a token lives 90 days (a
+machine enrolled before rotation counts from its first request after the upgrade), its hello
+says `rotate_required` in the last week (an agent says hello at least once a day, so it rotates
+at the start of that week), and it gets a new one at `/machine/v1/token/rotate`. Past 90 days a
+30-day grace keeps hello, the rotation and the binary download (`/machine/v1/binary`, `.sig`:
+an outdated machine updates first) working while every other route is refused with the rotate
+header (the agent rotates, keeps the new token and carries on); past that only its Owner's
+rotate (Settings → Machines) or re-enrol brings it back. Machines need HTTPS (or
+loopback/tailnet) to the control plane, or plain http to a mesh listener's IP address when the
+server's install command says so (`SB_PLAIN_OK=1`, never to a name), and everything exchanged
+is validated on both sides.
+
+**The rotation's contract** (`POST /machine/v1/token/rotate`, machine token):
+
+- The body is `{"rotation_id": "…", "boot": "…"}`. `rotation_id` is the agent's own random
+  string (at most 64 letters, digits, `-` or `_`; the agent keeps it beside its token file
+  until the answer arrives, so a restart retries with it): without it, `400`.
+- `200 {"ok": true, "token": "sbm_…"}`: the new token, shown once. A retry with the same
+  `rotation_id` within 10 minutes — the answer was lost, so it may carry the token it replaced —
+  gets the same token. For that, the new token is kept sealed in the database until its
+  first use, or the window's end (the 10-minute housekeeping blanks it, and a start does):
+  never longer than that. An Owner's rotate keeps no copy.
+- `409`: a rotation under another id is in flight, or the token presented was already
+  replaced and its new one is in use. `403` (without the rotate header): the token isn't due.
+  The agent does none of these by itself, so each is a sign someone else holds the token: it
+  is refused, audited (each reason at most once a minute per machine), and the Owner gets an
+  inbox notice on the machine ("Someone else may hold …'s token") until they rotate it. The check and the issue are one step: two racing
+  rotations never both get a token.
+- The token it replaces serves hello (which says `rotate_required`, so the machine retries
+  the rotation) and the rotation for those 10 minutes, and nothing else: every other route
+  answers `403` with the rotate header. The agent writes the new token to its token file,
+  then switches to it (if the write fails it switches all the same, and writes it at its next
+  hello), then forgets the rotation id — a crash at any point restarts on a token that works
+  or on a retry that gets one — and sends a command's result again if the swap refused it.
+- An outdated machine whose token is due gets its hello's `409` with the rotate header: it
+  rotates, then updates. An older agent that updates first is served the binary on its
+  grace token, and its new build's hello rotates.
+
+An Owner's rotate ends the old token at once, and the requests open on it with it (a
+request that had passed the token check but not yet registered is checked again). The new
+token goes on the machine by hand: `SB_TOKEN` in the env file of the user its service runs as
+(`~/.config/switchboard-machine/env`, or `$XDG_CONFIG_HOME/switchboard-machine/env`), or the
+file its `SB_TOKEN_FILE` names. A running machine refused with a bare `401` tries each token
+it finds there once — keeping one in its token file only once a hello takes it — then goes back
+to the token that last worked and asks again in 5 minutes.
 
 ### The image registry
 
@@ -293,7 +379,7 @@ the image another machine runs: each builds and runs its own, and none pushes an
 - **Exception:** a machine with another kind of CPU than the server can't run its base
   image. It builds that too, at a chat's start.
 
-<!-- source: internal/core/machineapi.go; internal/core/workerbuilds.go; internal/store/machines.go; internal/core/registry.go (Handler); internal/core/imageshare.go (pusher, machineSharesImages); internal/machine/images.go (startRegistryProxy) -->
+<!-- source: internal/core/machineapi.go (token rotate, expiry grace); internal/core/machines.go (RotateMachineToken); internal/machine/agent.go (rotateToken); internal/core/workerbuilds.go; internal/store/machines.go; internal/core/registry.go (Handler); internal/core/imageshare.go (pusher, machineSharesImages); internal/machine/images.go (startRegistryProxy) -->
 
 ## Worth knowing
 

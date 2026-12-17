@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/machine"
 	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 )
@@ -34,7 +35,10 @@ func machineFlags(name string) (*flag.FlagSet, *string, *string) {
 
 // MachineServe is `swbctl machine serve`: this computer as one of a control plane's machines.
 // SB_SERVER (the control plane's address) and SB_TOKEN (this machine's token) come from the
-// environment, as the installer writes them (SB_PLAIN_OK=1: plain HTTP is fine). It returns
+// environment, as the installer writes them (SB_PLAIN_OK=1: plain HTTP is fine); SB_TOKEN_FILE
+// (or the data directory's own token file) holds a rotated token and wins over SB_TOKEN at
+// start — and when a token is refused, the agent picks up a new one from either file while it
+// runs (an Owner's rotate instructions work without a restart). It returns
 // machine.ErrRemoved when the control plane removed this machine (exit 3: the service doesn't
 // restart on it). A self-update re-execs the new binary with os.Args and doesn't return.
 func MachineServe(args []string) error {
@@ -50,7 +54,24 @@ func MachineServe(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	a := &machine.Agent{Server: os.Getenv("SB_SERVER"), Token: os.Getenv("SB_TOKEN"), DataDir: *data, RunDir: *run, PlainOK: os.Getenv("SB_PLAIN_OK") == "1"}
+	// The token: the file the last rotation kept it in (SB_TOKEN_FILE, or this machine's data
+	// directory) when there is one, else the env's (what the installer wrote). A token is
+	// validated to its shape (sbm_ + 64 hex) wherever it is read: it goes into the env file
+	// the service manager loads verbatim.
+	tokenFile := os.Getenv("SB_TOKEN_FILE")
+	if tokenFile == "" {
+		tokenFile = filepath.Join(*data, "token")
+	}
+	tok := os.Getenv("SB_TOKEN")
+	if !core.ValidMachineToken(tok) {
+		tok = ""
+	}
+	if b, err := os.ReadFile(tokenFile); err == nil {
+		if t := strings.TrimSpace(string(b)); core.ValidMachineToken(t) {
+			tok = t // a rotated token outlives the env file's
+		}
+	}
+	a := &machine.Agent{Server: os.Getenv("SB_SERVER"), Token: tok, TokenFile: tokenFile, DataDir: *data, RunDir: *run, PlainOK: os.Getenv("SB_PLAIN_OK") == "1"}
 	err := a.Run(ctx)
 	if errors.Is(err, machine.ErrRemoved) {
 		log.Print(err)

@@ -67,10 +67,14 @@ func (s *Store) PutBackupConfig(c *BackupConfig) error {
 	if err != nil {
 		return err
 	}
+	// the seal happens under the store's lock, in the same hold as the write: a rotation
+	// in between would leave the settings sealed under the retired key, which nothing
+	// reads again. (SetSetting takes the lock itself, so the write is inlined here.)
 	s.mu.Lock()
-	sealed := s.seal("settings."+backupKey, string(b))
-	s.mu.Unlock()
-	return s.SetSetting(backupKey, sealed)
+	defer s.mu.Unlock()
+	_, err = s.db.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+		backupKey, s.seal("settings."+backupKey, string(b)))
+	return err
 }
 
 // SnapshotTo writes a consistent copy of the database to path (which must not exist),
@@ -112,6 +116,15 @@ func (c Counts) Empty() bool {
 func (s *Store) PrepareRestored() error {
 	if err := s.stopRestored(); err != nil {
 		return fmt.Errorf("preparing the restored database: %w", err)
+	}
+	// the restored server's devices pair again (revoked ones can't resurrect) and its
+	// bootstrap secret is minted anew at the next start; a rotation marker from before the
+	// backup is stale (the half-finished key file isn't in a backup)
+	if err := s.ResetAuthState(); err != nil {
+		return fmt.Errorf("preparing the restored database: %w", err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM settings WHERE key=?`, VaultRotatingKey); err != nil {
+		return err
 	}
 	c, err := s.BackupConfig()
 	if err != nil || c == nil {

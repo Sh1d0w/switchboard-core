@@ -286,7 +286,7 @@ func (a *Agent) fetchBundle(ctx context.Context, path string, haves map[string]s
 	if err != nil {
 		return nil, "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.Token)
+	req.Header.Set("Authorization", "Bearer "+a.token())
 	resp, err := a.client.Do(req)
 	if err != nil {
 		return nil, "", err
@@ -457,7 +457,7 @@ func (a *Agent) upload(ctx context.Context, path, tip, file string) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.Token)
+	req.Header.Set("Authorization", "Bearer "+a.token())
 	req.Header.Set("X-Sb-Tip", tip)
 	resp, err := a.client.Do(req)
 	if err != nil {

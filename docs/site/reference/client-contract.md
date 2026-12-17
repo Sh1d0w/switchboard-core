@@ -112,7 +112,8 @@ Until the client is connected and has at least one provider and one project, the
 | Call | Answer |
 |---|---|
 | `GET /api/v1/health` | `{"ok": true, "mode": "local", "version": "<build>", "api": <n>, "api_min": <n>, "time": "<RFC 3339>"}` |
-| `GET /api/v1/whoami` | `{"version", "api", "api_min", "arch", "updatable", "restartable", "url", "network"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, and how it's reached (below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it). `api_min` is the oldest client level the server still serves (`core.APIMin`; missing from servers older than it: treat it as equal to `api`). Additive features say they're there with a key of their own, no level: `"feed": true` (the Dashboard's feed), `"log": true` (`GET /log`, the server's own log), `"operator": true` (Operator: [its contract](operator.md)); a server without the key hasn't the feature |
+| `GET /api/v1/whoami` | `{"version", "api", "api_min", "arch", "updatable", "restartable", "url", "network", "security"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, how it's reached (below), and its device auth state (`security`, below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it). `api_min` is the oldest client level the server still serves (`core.APIMin`; missing from servers older than it: treat it as equal to `api`). Additive features say they're there with a key of their own, no level: `"feed": true` (the Dashboard's feed), `"log": true` (`GET /log`, the server's own log), `"operator": true` (Operator: [its contract](operator.md)); a server without the key hasn't the feature |
+| `GET /api/v1/whoami` → `security` | `{"mode", "claimed", "grace_until", "grace_expired", "claim_available"[, "device"]}` (`device` — `{"id", "name", "scope", "caps"}`, the caller's own — only for a paired caller): the server's device auth mode (`none` — a server that doesn't check devices — `locked`, `optional`, `grace`, `enforced`), whether an Owner device exists, when the grace was planned to end (ms; 0: none) and whether it has — a banner's date: nothing is cut off at it, the Owner ends the grace — and whether a claim is possible (a server with no Owner yet: it can be claimed with the bootstrap secret). **`network` is trimmed for unpaired callers** (a server in `grace` or `optional` mode answers unpaired requests, but not with its network map): a client reads `security` to know what it is, and on a `401 {"error": "pair_required"}` (or `device_revoked`: drop the token first) to open its pairing screen |
 
 Every API response also carries `Switchboard-Api: <api_min>-<api>` (today `1-2`), the host
 guard's `421 unknown host` included. A client may send `Switchboard-Client-Api: <its level>` on
@@ -222,19 +223,165 @@ The API levels so far:
 
 <!-- source: Sh1d0w/switchboard:src/backend.cpp (compareApi, serverUpdate, updateServer, updateRefusal, tooOld); Sh1d0w/switchboard:src/backend.h (clientApi, clientApiMin); Sh1d0w/switchboard:src/semver.cpp; Sh1d0w/switchboard:src/ServerPane.qml; Sh1d0w/switchboard:src/VersionBlock.qml; Sh1d0w/switchboard:src/Sidebar.qml; scripts/version.sh; internal/api/update.go; internal/api/compat.go; docs/site/reference/versions.md -->
 
-### No tokens, on purpose
+### Device tokens and pairing
 
-The API has no accounts, passwords or tokens. The server listens on `127.0.0.1:7777` by default; other devices reach it only over the user's private mesh: through `tailscale serve` (HTTPS, tailnet only), or a listener bound to a mesh interface (Headscale without certificates, WireGuard, NetBird, ZeroTier, Nebula: plain `http` to the server's mesh address, which the mesh encrypts), or an SSH tunnel to its loopback port. Everything that can reach it is one of your own devices, so everything that reaches it may use and manage it. Agents can't reach it: their containers have no network, and their egress proxy refuses local, tailnet and mesh addresses. A mobile client doesn't open SSH tunnels.
+Since device auth (2026-12-16) the server checks every `/api/v1` caller against its list of
+paired devices. **A client carries its device token** — `Authorization: Bearer sbd_…` — on
+every request, streams included. The server listens on `127.0.0.1:7777` by default; other
+devices reach it only over the user's private mesh: through `tailscale serve` (HTTPS, tailnet
+only), or a listener bound to a mesh interface (Headscale without certificates, WireGuard,
+NetBird, ZeroTier, Nebula: plain `http` to the server's mesh address, which the mesh encrypts),
+or an SSH tunnel to its loopback port. Agents can't reach it: their containers have no network,
+and their egress proxy refuses local, tailnet and mesh addresses. A mobile client doesn't open
+SSH tunnels.
 
-So a client sends no `Authorization` header. The one exception is not a client concern: pool machines use an `sbm_` token on `/machine/v1/`. There, `GET /machine/v1/binary` serves the program the server **runs** (`/proc/self/exe`), even after the file at its path was replaced without a restart, and `GET /machine/v1/binary.sig` the release's `{"manifest": "<base64>", "signature": "<line>"}` for it (`404` when it has none). A machine that isn't a development build takes that binary only when it verifies against the signature (no version floor for machines); the machine installer checks its first download the same way (hash and size, then `swbctl release verify --update-sig`), keeps `swbctl.sig`, and warns when a non-development build comes unsigned. A machine's build matches the control plane's exactly (`core.SameBuild`), unless the control plane is a development build.
+Getting a token, and what a client does with the answers:
 
-<!-- source: internal/api/api.go (API.guard); internal/daemon/network.go (netFlags.network); internal/api/machines.go (GET /machine/v1/binary); internal/core/machineapi.go -->
+- **`security.claim_available`** (`/whoami`): a server with no Owner device yet is claimed once
+  with its **bootstrap secret** — `POST /api/v1/auth/claim {"secret", "name", "kind"}` answers
+  `{"device", "token"}`, shown once. The secret is printed at the server's first start and shown
+  again on its shell (`swbctl auth bootstrap`); a client never stores it after claiming.
+- **Pairing**: an Owner makes a code (`POST /api/v1/auth/pair/code`, 8 Crockford characters,
+  1–60 minutes, single use) and shows it; the new device spends it with
+  `POST /api/v1/auth/pair {"code", "name", "kind"}` → `{"device", "token"}`. The code says the
+  device's scope (Device, or Owner) and its capabilities (a Device-scope phone may carry
+  `approve`: answering the agents' approvals and grant-bearing questions,
+  `POST /api/v1/inbox/{id}/answer` — it confirms nothing); a device can't raise its own. An
+  **Owner-scope code** creates a new confirmer, so it takes a **confirm credential** like the
+  routes below (a stolen Owner token alone can't mint a second Owner); a Device-scope code is a
+  plain Owner action, `approve` included — as is giving an existing device `approve` with
+  `PATCH /api/v1/auth/devices/{id} {"caps": [...]}`.
+- **Your own device** (`/whoami.security.device`): for a paired caller, `/whoami` names its
+  device as the server has it now — `"device": {"id", "name", "scope", "caps"}`; the key is
+  absent for an unpaired caller. Take the scope and capabilities from here on every `/whoami`,
+  not from what pairing returned: a promotion or demotion since shows at once.
+- **`401 {"error": "pair_required", "detail": …}`**: this request needs a paired device and
+  carries no token (or something that isn't a device token's shape, `sbd_` + 64 hex). The
+  client opens its pairing or claim screen (`/whoami.security` says which fits).
+- **`401 {"error": "device_revoked", "detail": …}`**: the token the client presented is a
+  revoked (or unknown) device's. This answer comes **in every mode** — a revoked token is
+  never served as an unpaired caller, not even in `optional` or `grace`. The client drops its
+  token for that server and shows the pair gate. A revoked device's open streams end too: at
+  once when the revoke is made through the API, within 15 seconds when it is made on the
+  server's shell (`swbctl auth recover`); the live screens likewise. The public routes
+  (`/health`, `/whoami`, claim, pair, confirm) don't refuse a token that doesn't verify — it is
+  simply no token there (`/whoami` then names no device), so a device whose token is gone can
+  pair again.
+- **Unpaired callers** (no token at all): during an upgraded server's grace (`optional`,
+  `grace`) the server serves them on the pre-hardening routes with a warning, so a client may
+  meet `200`s without a token until the Owner enforces; enforcing ends their open streams as
+  well. The hardening's own admin surface (device management, the confirmations and their
+  answers, the audit log, enforce, pairing codes, the vault, machine rotation) refuses unpaired
+  callers with `401 pair_required` in every mode.
+- **Signing out is revoking your own device**: `POST /api/v1/auth/devices/{own id}/revoke`
+  (the id from `/whoami.security.device`) needs no confirmation, from any paired device, Device
+  scope included. `200 {"ok": true}`: drop the local token. `409 {"error": "last_owner",
+  "detail": …}`: this is the server's last Owner device — show the message and **keep** the
+  token. On a network error, offer "forget on this device only" explicitly (the server still
+  knows the device until an Owner revokes it). Clients put a confirm dialog in front of it.
+- **Owner and confirm routes**: the routes that hand over the server (backup, restore, server
+  update, provider and machine admin, vault, device admin) need an **Owner**-scope token, and
+  the most sensitive a **confirm credential** on top — `X-Switchboard-Confirm: …`, one of two,
+  and never the requesting device's own approval (a device can't confirm its own change):
+  - a **confirm token** (`sbd_…`): `POST /api/v1/auth/confirm` `{purpose, method, path,
+    body_sha256[, secret]}` issues one — single-use, 2 minutes, bound to one method, the
+    **canonical target** of the request and its body hash → `201 {"confirmation_id", "token",
+    "expires_at"}`. An Owner device confirms from its own screen (the token then rides only on
+    *another* device's request — the same device's request is refused 403); with `secret`, the
+    bootstrap secret confirms and the token binds to no device, so any Owner device's request
+    may carry it. The issuance is listed as a card with status **`issued`**: nobody answers it,
+    its id runs nothing (only the token does), its issuer may cancel it (the token dies with
+    it), and it expires with the token.
+  - a **confirmation card's id** (`cf…`): the requesting device raises one with `POST
+    /api/v1/auth/confirmations` `{purpose, method, path, body_sha256}` → `201
+    {"confirmation_id"}`; another Owner device answers it at `POST
+    /api/v1/auth/confirmations/{id}/answer` `{approve}` (the raising device's own answer is
+    refused). While it waits, the requesting device **polls `GET
+    /api/v1/auth/confirmations/{id}`** (Owner scope; the card's JSON — `{id, device_id,
+    purpose, method, path, body_sha256, status, expires_at, answered_by, answered_at,
+    created}`, `status` one of `pending`, `approved`, `denied`, `expired`, `cancelled`,
+    `used`, `issued`) instead of re-sending the request, and sends the request **once**, with
+    the card's id, when the status is `approved`. Sent earlier, the request is answered `409
+    {"error": "confirm_pending", "confirmation_id"}` without its body being read; `403` when
+    denied; the card runs the request once, and an approval that outlives the card's 10
+    minutes runs nothing.
+
+  A `409 {"error": "confirm_required", "detail": …}` tells the client to get one; the server
+  answers it — and `confirm_pending`, and a token bound to another method or target — before it
+  reads the request's body, so a large upload isn't sent twice to learn it.
+  **Demoting or revoking another Owner device** (`PATCH /api/v1/auth/devices/{id}`
+  `{"scope": "device"}`, or `{"caps": [...]}` without `approve` for an Owner; `POST
+  …/{id}/revoke` of an Owner) and **promoting** a device to Owner are confirm-guarded the same
+  way (`409 confirm_required` → token or card). A device lowering itself needs none. No change
+  leaves the server without an Owner: demoting or revoking the last one answers `409
+  {"error": "last_owner", "detail": …}`, checked in the same transaction as the change. A
+  `PATCH` whose device was changed by someone else while it was on its way (promoted,
+  demoted, its capabilities changed) answers a plain `409` with a message and changes
+  nothing: read the devices again and retry.
+- **The canonical target** (the `path` of a confirm) is the request **as it goes on the
+  wire**: its **escaped** path (`%3F`, `%2F` and every other escape stay as sent — a `%3F` in
+  a path is not a query, a `%2F` not a second segment) and, when the query is not empty, `?`
+  plus the query's pairs re-encoded the way Go's `url.Values.Encode` does it — keys sorted,
+  **every** value kept in order, escaped. The query is everything after the first `?`, a raw
+  `#` included (the server receives it as part of the query: nothing is ever cut at `#`). A
+  query that doesn't parse (a bad `%` escape, a `;`) is bound exactly as sent; one that encodes
+  to nothing (`?`, `?&`) is no query. The client sends this exact string as `path` when it
+  raises the token or card — the server re-canonicalises what it is sent, and the result is
+  idempotent, so sending your own canonical form always lands. Fixed vectors (the server's
+  `TestCanonicalTarget` and these are one table):
+
+  | the request | the canonical target |
+  |---|---|
+  | `POST /api/v1/restore` | `/api/v1/restore` |
+  | `POST /api/v1/restore?` | `/api/v1/restore` |
+  | `POST /api/v1/restore?&` | `/api/v1/restore` |
+  | `POST /api/v1/restore?b=2&a=1` | `/api/v1/restore?a=1&b=2` |
+  | `DELETE /api/v1/machines/m1?force=1` | `/api/v1/machines/m1?force=1` |
+  | `POST /api/v1/restore?a=1&a=2` | `/api/v1/restore?a=1&a=2` (repeated values are kept — `?a=1` does **not** bind `?a=1&a=2`) |
+  | `POST /api/v1/restore?a=hello%20world` | `/api/v1/restore?a=hello+world` (`%20` and `+` are one value) |
+  | `POST /api/v1/restore?a` | `/api/v1/restore?a=` |
+  | `POST /api/v1/restore?a=%zz` | `/api/v1/restore?a=%zz` (doesn't parse: bound as sent) |
+  | `DELETE /api/v1/machines/m1%3Fforce=1` | `/api/v1/machines/m1%3Fforce=1` (an escaped `?` is part of the path) |
+  | `PUT /api/v1/projects/p%2Fsecrets` | `/api/v1/projects/p%2Fsecrets` (an escaped `/` stays escaped) |
+  | `DELETE /api/v1/machines/m1?#&force=1` | `/api/v1/machines/m1?%23=&force=1` (a raw `#` is part of the query) |
+
+  A confirm raised for one query does not run another: `?force=1` and the bare path are
+  different requests. Compute the target from the request you are about to send — the
+  escaped path you put on the wire, query and all. Percent-encode the path the way HTTP
+  libraries do before you compute it: a byte a URL path can't carry as it is (anything
+  outside ASCII, a quote, `<`, `>`) is bound in its escaped form (`é` is `%C3%A9`), even if it
+  was sent raw.
+- **The token is this device's identity**: store it per server (the desktop keys it by the
+  server's URL, 0600; Android wraps it in a Keystore key), never in a log, and drop it on
+  `401 device_revoked` (and when signing out succeeds). There are still no accounts: a device is the whole identity, and one person's setup
+  has few of them.
+
+Pool machines keep their own token, outside device auth: an `sbm_` token on `/machine/v1/`
+(now rotating: its hello says `rotate_required` near the end of its life, and
+`POST /machine/v1/token/rotate` with the agent's `rotation_id` gives it a new one — `400`
+without the id, `409` for another rotation in flight or an already-replaced token, `403` when
+it isn't due; the agent keeps it in `SB_TOKEN_FILE` and the env file beside it; the full
+contract is in [the security model](../concepts/security-model.md#pool-machines); past its
+grace only the Owner's rotate, `POST /api/v1/machines/{id}/rotate`, or re-enrol works). An
+expired (grace) or replaced token is served on hello, the rotation and the binary routes only;
+elsewhere it gets `403` with `X-Switchboard-Token-Rotate: 1`, as does an outdated hello's `409`
+when the token is due. There, `GET /machine/v1/binary` serves the program the server
+**runs** (`/proc/self/exe`), even after the file at its path was replaced without a restart,
+and `GET /machine/v1/binary.sig` the release's `{"manifest": "<base64>", "signature": "<line>"}`
+for it (`404` when it has none). A machine that isn't a development build takes that binary only
+when it verifies against the signature (no version floor for machines); the machine installer
+checks its first download the same way (hash and size, then `swbctl release verify --update-sig`),
+keeps `swbctl.sig`, and warns when a non-development build comes unsigned. A machine's build
+matches the control plane's exactly (`core.SameBuild`), unless the control plane is a development
+build.
+
+<!-- source: internal/api/api.go (API.guard); internal/api/auth.go (deviceAuth, claim, pair, confirm); internal/core/auth.go (AuthManager); internal/daemon/network.go (netFlags.network); internal/api/machines.go (GET /machine/v1/binary); internal/core/machineapi.go (token rotate) -->
 
 ### The cross-site guard
 
 Two checks protect the API from web pages open in a browser on the same device or tailnet:
 
-1. **Host allowlist** (`HostGuard`). The `Host` header (port removed, brackets removed, lower-cased) must be `localhost`, the host of one of the server's public URLs, or, on a server started with today's flags only, any IP address literal or a name ending in `.ts.net`. On a server with the newer network flags (`-listen-iface`, `-allow-cidr`, `-network`, more than one `-public-url`) the list is strict instead: `localhost`, loopback addresses, the public URLs' hosts and the mesh listeners' current addresses; no `*.ts.net`, no other IP. Anything else gets HTTP 421 "unknown host". This stops DNS rebinding. `X-Forwarded-*` headers are ignored.
+1. **Host allowlist** (`HostGuard`). The `Host` header (port removed, brackets removed, lower-cased) must be `localhost`, the host of one of the server's public URLs, or, on a server started with today's flags only, any IP address literal or a name ending in `.ts.net`. On a server with the newer network flags (`-listen-iface`, `-allow-cidr`, `-network`, more than one `-public-url`) the list is strict instead: `localhost`, loopback addresses, the public URLs' hosts and the mesh listeners' current addresses; no `*.ts.net`, no other IP. Anything else gets HTTP 421 "unknown host". This stops DNS rebinding. `X-Forwarded-Host` and the like are ignored (`X-Forwarded-For` is read only to name the client in the audit, from a loopback proxy: its last entry).
 2. **Requests from web pages** (`guard`). A request that changes something (any method other than `GET` and `HEAD`) is refused with HTTP 403 `{"error": "requests from web pages aren't accepted"}` when it carries an `Origin` header that isn't one of the server's own public URLs (or, with the newer flags, a mesh listener's `http://<address>:<port>`; compared case-insensitively, trailing `/` ignored; `Origin: null` is refused), or `Sec-Fetch-Site: cross-site` or `same-site`.
 
 What this means for a mobile client:
@@ -511,6 +658,11 @@ curl -s -X POST $S/api/v1/inbox/ib_1a2b3c4d5e/answer -H 'Content-Type: applicati
 | Feature | Calls | Notes |
 |---|---|---|
 | Health and version | `GET /health`, `GET /whoami` | Section 1 |
+| Device auth: claim, pair, devices | `POST /auth/claim` `{secret, name, kind}` → `{device, token}` (409 claimed, 403 wrong secret), `POST /auth/pair` `{code, name, kind}` → `{device, token}` (403 unknown or used code), `POST /auth/pair/code` `{scope, caps, minutes}` → `201 {code, scope, caps, expires_at}` (Owner; an Owner-scope code needs a confirm credential), `GET /auth/devices` (Owner), `PATCH /auth/devices/{id}` (Owner; promoting a device to Owner, or demoting another Owner — its scope, or its `approve` — needs a confirm; giving `approve` doesn't; the last Owner's scope: `409 last_owner`), `POST /auth/devices/{id}/revoke` (any device for its own id — signing out, no confirm, `409 last_owner` for the last Owner; the Owner for another device, another Owner needing a confirm; the revoked token gets `401 device_revoked` in every mode and its streams and live screens close) | Section 1, "Device tokens and pairing". The token is shown once: store it per server. Your scope and caps: `/whoami.security.device`. |
+| Device auth: confirmations | `GET /auth/confirmations` (the cards: `pending` ones wait for an answer, `issued` ones record a confirm token), `GET /auth/confirmations/{id}` (one card: poll it while it waits), `POST /auth/confirmations/{id}/answer` `{approve}` (another Owner device — the raising device's own answer is refused), `DELETE /auth/confirmations/{id}` (the raising device cancels a card it raised — a secret-issued card, belonging to no device, any Owner may cancel; another Owner denies instead), `POST /auth/confirm` `{purpose, method, path, body_sha256[, secret]}` → `{confirmation_id, token, expires_at}` (an Owner device, or the bootstrap secret with `secret`; the token rides as `X-Switchboard-Confirm`), `POST /auth/confirmations` `{purpose, method, path, body_sha256}` → `{confirmation_id}` (the requesting device raises a card), `GET /auth/audit` (Owner) | The confirm routes' `409 {"error": "confirm_required"}` tells the client to raise one. A confirm token is single-use and bound to one method, the request's canonical target (see "Confirming a change" above — the query counts) and body hash; a device's token never rides its own device's request (403). A card id rides on the raising device's own request: poll `GET /auth/confirmations/{id}` until its `status` is `approved` and send the request once (sent earlier: `409 confirm_pending`, the body unread); the card runs it once. A cancelled card answers `409 {"error": "this confirmation was cancelled"}`. |
+| Device auth: enforce | `POST /auth/enforce` (Owner) → `{ok, mode: "enforced"}` | The optional or grace period ends now: unpaired requests are refused from the next one on (`401 pair_required`), paired devices are untouched. The API route of `swbctl auth enforce`; the desktop's grace banner's **Enforce now** |
+| Vault key | `GET /vault` (Owner; metadata: `key_id`, `rotating`, `exported_at`, `exported_stale`, `old_keys`, `retired_keys` — `[{key_id, created}]`, `[]` when none, never a key's text — `format`), `POST /vault/export` (Owner + confirm; the `.sbvk` file as an attachment, `Cache-Control: no-store`), `POST /vault/export/ack` (Owner, no confirm; `{key_id, created}` from the file; answers the `GET /vault` object; `409 export_stale` with a `detail` when it isn't the last export prepared under the key in use), `POST /vault/rotate` (Owner + confirm; runs in the backup job's slot), `POST /vault/retired-keys/forget` (Owner + confirm; `{key_ids: [...]}` or `{all: true}`, exactly one; answers `{ok, forgotten, retired_keys}`; the key in use 400, an unknown id 404 with nothing forgotten, `409 "rotation in progress"` while a rotation is under way or unresolved) | Settings → Security. The export downloads the keys to keep offline; a client acknowledges it only after the file is written and synced to disk, and only then does `exported_at` move. `exported_stale` says the last kept export was under a key since rotated away from (it can't restore later backups). A rotation re-seals everything and keeps the old keys — they stay in the `.sbvk` history and the database, never pruned by retention, until the Owner forgets them (archives sealed under a forgotten key can't be restored any more; say so before asking for the confirmation) or a discard-credentials restore. |
+| Machine token (Owner) | `POST /machines/{id}/rotate` → `{token}` (shown once; the machine's old token ends at once) | An expired machine's way back: put the token on it, or re-enrol it. |
 | Update the server | `PUT /server/update/swbctl`, and `PUT /server/update/swbctl.sig` for a release-build server (raw bytes, 512 MB max, 1 MB for the signature; `switchboardd` and `sbctl`, an older app's uploads, are refused with "this app is older than the server: update the app"; any other name with 400 "an update carries swbctl (and its release's swbctl.sig) only"), `POST /server/update` `{version}` (202; 400 when the signature doesn't fit, or for a release older than a release-build server), `POST /server/restart` (202). Every refusal carries a stable `code` beside `error` (`trial_open`, `older_than_server`, `unordered_version`, `unsigned`, `manifest_mismatch`, `untrusted_key`, …; the list is in the REST reference, "Refusal codes"): map by `code`, fall back to the text for a server from before the codes, and show a general sentence for a code you don't know | The desktop (**Update server**: `swbctl` and `swbctl.sig` from `swbctl release fetch`) and `swbctl server update` |
 | Live events | `GET /stream`, `GET /last_event` | Section 2 |
 | Chat resources (Docker for agents) | `GET /threads/{id}/resources`, `POST /threads/{id}/resources/{kind}/stop`, `DELETE /threads/{id}/resources/{kind}/disk`, `GET`/`POST /projects/{id}/resources…`, `GET`/`POST /machines/{id}/resources…`, `GET /resources`, `/resources/setup`, `/settings/resources`; chats' `resources`, projects' `docker`, machines' `capability` and `resources` | Additive (no level): gate on machines' `capability`. Section 4, "Chat resources" |
@@ -1818,7 +1970,7 @@ The password never comes back, and a login isn't a secret of the secrets list: `
 - `resource_gone` (ephemeral) `{id, kind, thread_id, machine_id}`: its disk went (freed, chat done or deleted, its machine removed).
 - `resource_shared` (ephemeral, server-wide), the payload a shared item: an item appeared, changed or was `removed`.
 - `resource_note` (stored, the chat's) `{kind, text}`: a system line of the transcript ("Docker was stopped: 10 minutes without use", "Docker couldn't start: …"); drawn with the kind's icon, not news for a coordinator.
-- `resource_notice` (stored, server-wide, like `automation_notice`) `{id, machine_id, kind, cause, title, text}` with an inbox item of kind `resource` (no chat; body `{action: "resource_notice", machine_id, kind, cause, title, text}`): a cause only the user can fix (`capability` lost, a `prepare` failing three times). One per machine, kind and cause while it lasts; it leaves the inbox (`inbox_resolved`) when the cause goes. An older app shows it as a generic "needs you" line.
+- `resource_notice` (stored, server-wide, like `automation_notice`) `{id, machine_id, kind, cause, title, text}` with an inbox item of kind `resource` (no chat; body `{action: "resource_notice", machine_id, kind, cause, title, text}`): a cause only the user can fix (`capability` lost, a `prepare` failing three times; or `kind` `machine` with `cause` `token`: a rotation of the machine's token was refused — someone else may hold it — which the Owner's rotate of that machine settles). One per machine, kind and cause while it lasts; it leaves the inbox (`inbox_resolved`) when the cause goes. An older app shows it as a generic "needs you" line.
 
 <!-- source: internal/core/resources.go; internal/core/resourcetypes.go; internal/api/resources.go; internal/chatvm -->
 

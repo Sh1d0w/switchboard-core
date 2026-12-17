@@ -27,15 +27,24 @@ Every response carries `Switchboard-Api: <api_min>-<api>` (today `1-2`): the cli
 
 <!-- source: internal/daemon/network.go; internal/api/network.go -->
 
-### No tokens, and the two guards
+### Device tokens, and the two guards
 
-There are no accounts, sessions or tokens on `/api/v1/`. Anything that can reach the server may use and manage it. That's safe only because the server is reachable from this computer or your tailnet or mesh alone, and agents can't reach it (their containers have no network, and their proxy refuses local, tailnet and mesh addresses).
+Since 2026-12-16 every `/api/v1/` caller is checked against the server's paired devices
+(device auth): a caller presents its device token — `Authorization: Bearer sbd_…` — and the
+routes that hand over the server or its secrets need an **Owner**-scope token, the most
+sensitive a **confirm token** on top (`X-Switchboard-Confirm`; see
+[Device auth](#device-auth)). Unpaired callers (no token) are served with a warning while an
+upgraded server is in `optional` or `grace`, until the Owner enforces, and refused with
+`401 {"error": "pair_required"}` on an enforced or fresh server; a revoked device's token is
+refused with `401 {"error": "device_revoked"}` in every mode. There are still no accounts: a device is the whole identity. The server is reachable
+from this computer or your tailnet or mesh alone, and agents can't reach it (their containers
+have no network, and their proxy refuses local, tailnet and mesh addresses).
 
 A web page open in your browser could still try to send the server requests. Two checks stop that:
 
 | Check | Applies to | Refuses | Answer |
 | --- | --- | --- | --- |
-| Host check (`HostGuard`) | Every request, on every path | A `Host` header that isn't `localhost` or a public URL's host name; with today's flags only, also any IP address or a name ending in `.ts.net` pass; with the newer network flags only loopback addresses and the mesh listeners' current addresses do. `X-Forwarded-*` never counts | `421 Misdirected Request`, plain text `unknown host` |
+| Host check (`HostGuard`) | Every request, on every path | A `Host` header that isn't `localhost` or a public URL's host name; with today's flags only, also any IP address or a name ending in `.ts.net` pass; with the newer network flags only loopback addresses and the mesh listeners' current addresses do. `X-Forwarded-Host` and the like never count | `421 Misdirected Request`, plain text `unknown host` |
 | Web page check (`guard`) | Requests under `/api/v1/` that change something (any method but `GET` and `HEAD`) | An `Origin` header that isn't one of the server's own public URLs (with the newer flags, or a mesh listener's `http://` address; `null` never is), or `Sec-Fetch-Site: cross-site` / `same-site` | `403`, JSON `{"error": "requests from web pages aren't accepted"}` |
 
 Why both:
@@ -46,6 +55,38 @@ Why both:
 Tools like `curl` and `swbctl` send neither header, so they pass. The GitHub connect pages (`/connect/github/...`) and the machine routes (`/machine/...`) sit outside the web page check but inside the host check.
 
 <!-- source: internal/api/api.go:659-664, internal/api/api.go:709-726, internal/api/machines.go:138-160 -->
+
+### Device auth
+
+The routes a device pairs, signs out and is managed with. The rules (scopes, the confirm
+credential, the canonical target, the error codes) are the
+[client contract's](client-contract.md#device-tokens-and-pairing); why they are what they are,
+the [access decisions](../concepts/access-decisions.md#device-auth).
+
+| Method | Path | Scope | What it does |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/auth/claim` | public | The first Owner device, with the bootstrap secret: `{secret, name, kind}` → `201 {device, token}` |
+| `POST` | `/api/v1/auth/pair` | public | A device, with a pairing code: `{code, name, kind}` → `201 {device, token}` |
+| `POST` | `/api/v1/auth/pair/code` | Owner (an Owner-scope code: + confirm) | A pairing code: `{scope, caps, minutes}` → `201 {code, scope, caps, expires_at}` |
+| `GET` | `/api/v1/auth/devices` | Owner | The devices not revoked, newest first: `[{id, name, kind, scope, caps, created, last_seen, revoked_at}]` |
+| `PATCH` | `/api/v1/auth/devices/{id}` | Owner (promoting, or demoting another Owner: + confirm) | `{name?, scope?, caps?}` → the device; `409 last_owner` for the last Owner's scope |
+| `POST` | `/api/v1/auth/devices/{id}/revoke` | Device for its own id (signing out), Owner for another's (another Owner: + confirm) | → `{ok: true}`; `409 last_owner` for the last Owner |
+| `POST` | `/api/v1/auth/confirm` | public (an Owner device, or `secret`) | A confirm token: `{purpose, method, path, body_sha256, secret?}` → `201 {confirmation_id, token, expires_at}` |
+| `GET` | `/api/v1/auth/confirmations` | Owner | The cards, newest first (at most 100) |
+| `POST` | `/api/v1/auth/confirmations` | Owner | Raise a card for a guarded request: `{purpose, method, path, body_sha256}` → `201 {confirmation_id}` |
+| `GET` | `/api/v1/auth/confirmations/{id}` | Owner | One card, to poll while it waits: `{id, device_id, purpose, method, path, body_sha256, status, expires_at, answered_by, answered_at, created}` |
+| `POST` | `/api/v1/auth/confirmations/{id}/answer` | Owner (another device than the one that raised it) | `{approve}` → `{ok: true}` |
+| `DELETE` | `/api/v1/auth/confirmations/{id}` | Owner (the device that raised or issued it) | Cancel a `pending` or `issued` card (an issued card's token dies with it) |
+| `POST` | `/api/v1/auth/enforce` | Owner | End `optional`/`grace` now: unpaired callers are refused, their streams end |
+| `GET` | `/api/v1/auth/audit` | Owner | The last 200 auth events |
+
+A card's `status` is `pending` (waiting for another Owner device), `issued` (a confirm token's
+record: nothing to answer), `approved`, `denied`, `expired`, `cancelled` or `used` (its request
+ran). Errors with a fixed `error` string a client acts on: `pair_required` (401),
+`device_revoked` (401), `confirm_required` (409), `confirm_pending` (409, with
+`confirmation_id`) and `last_owner` (409); each comes with a `detail` to show.
+
+<!-- source: internal/api/auth.go (deviceAuth, authorize, deviceAdminRoutes, confirmRoutes); internal/api/scope.go -->
 
 ### Requests and errors
 
@@ -87,9 +128,20 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 
 ```json
 {"version": "<build>", "api": 2, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "log": true, "operator": true, "url": "http://127.0.0.1:7777",
+ "security": {"mode": "enforced", "claimed": true, "grace_until": 0, "grace_expired": false, "claim_available": false},
  "network": {"kind": "local", "primary": "http://127.0.0.1:7777", "urls": ["http://127.0.0.1:7777"], "machines": false,
              "listeners": [{"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true}]}}
 ```
+
+`security` says the server's device auth state: `mode` (`none` — a server that doesn't check
+devices — `locked`, `optional`, `grace` or `enforced`), `claimed` (an Owner device exists),
+`grace_until` (ms; when the grace was planned to end, 0: none), `grace_expired` and
+`claim_available` (a server with no Owner yet can be claimed with its bootstrap secret).
+For a paired caller it also names the caller's own device: `device` (`{id, name, scope, caps}`,
+as the server has it now; absent for an unpaired caller).
+**`network` is trimmed for unpaired callers**: a server serving unpaired requests (`grace`,
+`optional`) answers them without its network map, so a client that isn't paired yet sees
+`security` and little else until it pairs.
 
 `network` says how the server is reached: its kind (the `-network` label, or inferred), its public URLs (the main one first), whether other computers can join as machines, and each listener (a mesh one with `interface`, `port`, `addresses`, the `sources` it accepts, `up` and an `error` when it's down). It's read-only: the network changes only from the server's shell. See the [client contract](client-contract.md#health-whoami-and-versions).
 
@@ -1055,6 +1107,28 @@ Backups go to S3-compatible storage, encrypted with a key the server makes ([Bac
 **Restoring** works only into a server with nothing set up yet (no projects, chats, models or machines); a server in use answers `this server is already in use …` (replace one with `swbctl restore -force` on it). `POST /api/v1/restore/list` takes a destination and answers its backups as above. `POST /api/v1/restore` `{…destination, key, name}` checks the backup (one made by a newer Switchboard is refused: update this server first), downloads it, and restarts the server into it; a server that can't restart itself answers ``this server can't restart itself: restore with `swbctl restore` instead``. Restored backups stay paused until resumed. `GET /api/v1/restore` answers `{job}`: `{kind: "backup" | "verify" | "restore", phase: "preparing" | "uploading" | "downloading" | "checking" | "finishing" | "restarting" | "done" | "failed", name, done, total, started, finished, error, result}`, or `{job: null}`. One job runs at a time (`a backup is already under way`, `a check …`, `a restore …`).
 
 <!-- source: internal/api/backup.go, internal/core/backup.go, internal/core/restore.go, internal/backup/s3.go, internal/backup/names.go -->
+
+### The vault key
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/vault` | The vault key's metadata (Owner): never a key's text |
+| `POST` | `/api/v1/vault/export` | The `.sbvk` file: the key in use and the retired keys (Owner + confirm) |
+| `POST` | `/api/v1/vault/export/ack` | The client kept that file: the export counts (Owner) |
+| `POST` | `/api/v1/vault/rotate` | A new key: everything sealed is re-sealed under it (Owner + confirm) |
+| `POST` | `/api/v1/vault/retired-keys/forget` | Forget retired keys (Owner + confirm) |
+
+The vault key seals every stored credential and is kept out of the backups, so a restore asks for it ([security model](../concepts/security-model.md)). These are the hardening's admin routes: an unpaired caller gets `401 pair_required` in every mode.
+
+**`GET /api/v1/vault`** answers `{key_id, rotating, exported_at, exported_stale, old_keys, retired_keys, format}`: `key_id` is the fingerprint of the key in use; `rotating` says a rotation is under way or didn't finish (the server's next start adopts or discards it); `exported_at` (ms, `0`: never) is when a client last **acknowledged** an export as kept, and `exported_stale` says that export was under a key rotated away since (it can't restore later backups); `retired_keys` is `[{key_id, created}]`, the keys rotations left behind, oldest first (`[]` when none; `created` is when the rotation kept it), and `old_keys` their count; `format` is `"sbvk1"`.
+
+**Exporting.** `POST /api/v1/vault/export` (body `{}`) answers the file, `Cache-Control: no-store`, as an attachment: `{format: "sbvk1", instance, key_id, created, keys: [{key_id, key, created}]}`, the key in use first. It is audited, but it doesn't count as an export yet: the server records it as the export it prepared last. Once the file is written and synced to disk, the client sends `POST /api/v1/vault/export/ack` `{key_id, created}` — the file's own — and gets the `GET /api/v1/vault` object, with `exported_at` now set. The acknowledgement needs no confirm; it counts only for the last export prepared under the key still in use: anything else (a rotation since, another export since, or none) is `409 {"error": "export_stale", "detail": …}` and records nothing — export again. A body without `key_id` or `created`, or one that isn't JSON, is a 400. A download that never landed therefore never reads as a kept key.
+
+**Rotating.** `POST /api/v1/vault/rotate` (body `{}`) answers `{ok: true, key_id}` with the new key's fingerprint. It runs in the backup job's slot (`a backup is already under way`, …), and is refused while a previous rotation is unresolved (`a previous rotation didn't finish: … restart the server first`). The old key is kept, sealed under the new one, for the archives it still opens; export again afterwards.
+
+**Forgetting retired keys.** `POST /api/v1/vault/retired-keys/forget` takes exactly one of `{"key_ids": ["…"]}` and `{"all": true}` and answers `{ok: true, forgotten: n, retired_keys: [{key_id, created}]}` (what is left). An archive sealed under a forgotten key can't be restored with this server's exports any more (only with an older `.sbvk` that still holds it). The key in use can't be forgotten (400); an id that isn't a retired key is a 404 and nothing is forgotten; a body with both, neither, or an empty id is a 400. While a rotation is under way or unresolved it answers `409 {"error": "rotation in progress", "detail": …}`, and no rotation starts while it runs. Audited.
+
+<!-- source: internal/api/vault.go, internal/core/vault.go (VaultStatus, VaultExport, VaultExportAck, ForgetRetiredVaultKeys), internal/store/vault.go -->
 
 ## Server update and restart
 

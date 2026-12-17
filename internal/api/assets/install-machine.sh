@@ -111,7 +111,7 @@ else
 fi
 mv "$NEW" "$BIN/swbctl"
 if [ "$CODE" = 200 ]; then chmod 644 "$SIG"; mv "$SIG" "$BIN/swbctl.sig"; else rm -f "$BIN/swbctl.sig"; fi
-( umask 077; printf 'SB_SERVER=%s\nSB_TOKEN=%s\n' "$SERVER" "$TOKEN" > "$CONF/env"; [ -z "$PLAIN" ] || echo SB_PLAIN_OK=1 >> "$CONF/env" )
+( umask 077; printf 'SB_SERVER=%s\nSB_TOKEN=%s\nSB_TOKEN_FILE=%s/token\n' "$SERVER" "$TOKEN" "$CONF" > "$CONF/env"; [ -z "$PLAIN" ] || echo SB_PLAIN_OK=1 >> "$CONF/env"; printf '%s\n' "$TOKEN" > "$CONF/token" )
 # just added to the docker group (SB_SG is sg's path): run through sg until the next login
 RUN="$BIN/swbctl machine serve"
 [ -z "${SB_SG:-}" ] || RUN="$SB_SG docker -c 'exec $BIN/swbctl machine serve'"

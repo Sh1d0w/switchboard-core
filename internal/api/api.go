@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	logo "github.com/Sh1d0w/switchboard-core/docs/images"
@@ -33,6 +34,15 @@ type API struct {
 	base string // e.g. http://127.0.0.1:7777, for browser redirects
 	up   *updater
 	net  *Network // how it's reached (network.go)
+	mux  *http.ServeMux
+	// pending are the scopes a.scoped set in this build, before the h closure registers the
+	// route (the global map outlives a build, so it can't tell the two apart)
+	pending map[string]routeScope
+	// unpaired warns about unpaired activity during optional/grace at most hourly
+	unpaired struct {
+		mu sync.Mutex
+		at time.Time
+	}
 	once sentOnce // messages sent with a client_id (sentonce.go)
 }
 
@@ -47,27 +57,45 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	a := &API{e: e, st: e.Store(), base: n.Primary(), net: n, up: newUpdater(filepath.Join(e.DataDir(), "update"), up)}
 	e.SetOperatorNetwork(n.Summary) // (Operator's network_mode tool reads what whoami shows)
 	mux := http.NewServeMux()
+	a.mux = mux
+	a.pending = map[string]routeScope{}
 	h := func(pattern string, fn func(w http.ResponseWriter, r *http.Request) error) {
-		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			if err := fn(w, r); err != nil {
-				code := http.StatusBadRequest
-				switch {
-				case errors.Is(err, store.ErrNotFound):
-					code = http.StatusNotFound
-				case errors.Is(err, store.ErrConflict):
-					code = http.StatusConflict
-				case errors.Is(err, core.ErrOperatorCap):
-					code = http.StatusTooManyRequests
+		recordRegistered(pattern)
+		reg := func(fn func(w http.ResponseWriter, r *http.Request) error) {
+			mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+				if err := fn(w, r); err != nil {
+					writeJSON(w, errorStatus(err), map[string]string{"error": err.Error()})
 				}
-				writeJSON(w, code, map[string]string{"error": err.Error()})
-			}
-		})
+			})
+		}
+		if sc, ok := a.pending[pattern]; ok {
+			// a.scoped set this route's scope in this build (its handler is already wrapped)
+			setScope(pattern, sc)
+			reg(fn)
+			return
+		}
+		sc := classifyRoute(pattern)
+		switch sc {
+		case "public":
+			reg(fn) // (already in the scope map: publicRoutes)
+		case "owner+confirm":
+			setScope(pattern, routeScope{scope: "owner", confirm: true})
+			reg(a.confirmGuard(true, pattern, fn))
+		default:
+			setScope(pattern, routeScope{scope: sc})
+			reg(fn)
+		}
 	}
 	h("GET /api/v1/whoami", func(w http.ResponseWriter, r *http.Request) error {
 		out := a.up.info() // the server's version, and whether it can update itself
 		out["url"] = a.base
-		out["network"] = a.net.Summary() // read-only: it changes only from the server's shell
-		out["operator"] = true           // Operator's routes and stream are served (operator.go)
+		if deviceFrom(r) != nil {
+			// the network summary is for a paired device: an unpaired caller doesn't get the
+			// server's addresses (the appendix: /whoami trims network for unpaired callers)
+			out["network"] = a.net.Summary() // read-only: it changes only from the server's shell
+		}
+		out["operator"] = true // Operator's routes and stream are served (operator.go)
+		out["security"] = a.securityInfo(r)
 		writeJSON(w, 200, out)
 		return nil
 	})
@@ -665,6 +693,11 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if err := decode(r, &req); err != nil {
 			return err
 		}
+		// a message's grant (push, a pull request) hands the agent access to the repository:
+		// only an Owner device may send one (the appendix: device+owner; grant needs owner)
+		if !a.grantAllowed(w, r, req.Grant) {
+			return nil
+		}
 		if len(req.ClientID) > clientIDMax {
 			writeJSON(w, 400, map[string]string{"error": fmt.Sprintf("client_id is over %d characters", clientIDMax)})
 			return nil
@@ -959,6 +992,25 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if err := decode(r, &req); err != nil {
 			return err
 		}
+		// answering an approval hands out access: an Owner device, or one paired with the
+		// approve capability (the appendix: device/owner by item kind). A question that
+		// carries a grant hands it out the same way: a Yes to a PR question permits that
+		// one request's action (askgrant.go), a Yes to a network question opens that host
+		// (netask.go) — neither without the authority. A request with no device (an upgraded
+		// server before its claim) keeps working as it did.
+		if d := deviceFrom(r); d != nil && !d.IsOwner() && !d.CanApprove() {
+			if it, err := a.st.InboxItem(r.PathValue("id")); err == nil {
+				if it.Kind == "approval" {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "answering an approval needs an Owner device, or one paired with the approve capability"})
+					return nil
+				}
+				var ask core.Ask
+				if it.Kind == "question" && len(it.Ask) > 0 && json.Unmarshal(it.Ask, &ask) == nil && (ask.PR != nil || ask.Network != nil) {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "answering a question that grants access needs an Owner device, or one paired with the approve capability"})
+					return nil
+				}
+			}
+		}
 		return ok(w, a.e.AnswerInboxAlways(r.PathValue("id"), req.Text, req.Always))
 	})
 	// blobs
@@ -975,7 +1027,9 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		w.Header().Set("Content-Type", b.Mime)
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		// a blob can be a private attachment: never cached by a shared cache (the appendix:
+		// blob GET cache becomes private, no-store)
+		w.Header().Set("Cache-Control", "private, no-store")
 		http.ServeContent(w, r, b.Name, time.Time{}, f) // supports Range for video seeking
 		return nil
 	})
@@ -1090,7 +1144,14 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	a.resourceRoutes(h)
 	a.skillRoutes(h)
 	a.mcpRoutes(h) // connected tools (mcp.go)
-	root.Handle("/", a.guard(gzipJSON(mux)))
+	a.authRoutes(h)
+	a.deviceAdminRoutes(h)
+	a.confirmRoutes(h)
+	a.vaultRoutes(h)
+	// the chain every /api/v1 request goes through: the Host guard and the client's API
+	// level stay outside, then the device auth pairs the request with its device before the
+	// mux. The connect and machine protocol routes sit on root and keep their own auth.
+	root.Handle("/", a.guard(gzipJSON(a.deviceAuth(mux))))
 	return apiLevels(root) // (compat.go: the Switchboard-Api header, and 426 for a too-old client)
 }
 
@@ -1104,6 +1165,7 @@ func (a *API) connectRoutes(mux *http.ServeMux) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action https://github.com; script-src 'unsafe-inline'")
 		fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>%s</title><body style="font:16px system-ui;background:#1a1b26;color:#c0caf5;display:grid;place-items:center;min-height:90vh"><div style="max-width:520px;text-align:center"><h2>%s</h2>%s</div>`, html.EscapeString(title), html.EscapeString(title), body)
 	}
+	recordRegistered("GET /connect/github/start")
 	mux.HandleFunc("GET /connect/github/start", func(w http.ResponseWriter, r *http.Request) {
 		name, valid := a.e.TakeGitHubState(r.URL.Query().Get("state"))
 		if !valid {
@@ -1116,6 +1178,7 @@ func (a *API) connectRoutes(mux *http.ServeMux) {
 <form id="f" method="post" action="https://github.com/settings/apps/new?state=%s"><input type="hidden" name="manifest" value="%s"><button>Continue to GitHub</button></form>
 <script>document.getElementById("f").submit()</script>`, url.QueryEscape(next), html.EscapeString(string(manifest))))
 	})
+	recordRegistered("GET /connect/github/callback")
 	mux.HandleFunc("GET /connect/github/callback", func(w http.ResponseWriter, r *http.Request) {
 		name, valid := a.e.TakeGitHubState(r.URL.Query().Get("state"))
 		if !valid {
@@ -1130,6 +1193,7 @@ func (a *API) connectRoutes(mux *http.ServeMux) {
 		a.e.Emit("", "", "connection", map[string]string{"id": c.ID, "kind": "github"}, true)
 		http.Redirect(w, r, "https://github.com/apps/"+url.PathEscape(slug)+"/installations/new", http.StatusFound)
 	})
+	recordRegistered("GET /connect/github/installed")
 	mux.HandleFunc("GET /connect/github/installed", func(w http.ResponseWriter, r *http.Request) {
 		// Installing (or changing repositories) on github.com lands here. Nothing is recorded:
 		// installations are read live from GitHub with the app's key, so this only refreshes.
@@ -1140,9 +1204,11 @@ func (a *API) connectRoutes(mux *http.ServeMux) {
 			a.iconStep("")+"</section>")
 	})
 	// The same step for an app connected before (Settings → Git hosts); connection keeps it to one.
+	recordRegistered("GET /connect/github/icon")
 	mux.HandleFunc("GET /connect/github/icon", func(w http.ResponseWriter, r *http.Request) {
 		page(w, "Give the app Switchboard's icon", `<div style="text-align:left">`+a.iconStep(r.URL.Query().Get("connection"))+"</div>")
 	})
+	recordRegistered("GET /connect/github/logo.png")
 	mux.HandleFunc("GET /connect/github/logo.png", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -1339,6 +1405,10 @@ func (a *API) createThread(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &req); err != nil {
 		return err
 	}
+	// the first message's grant is a message's grant (see grantAllowed)
+	if !a.grantAllowed(w, r, req.Grant) {
+		return nil
+	}
 	p, err := a.st.Project(r.PathValue("id"))
 	if err != nil {
 		return err
@@ -1384,6 +1454,9 @@ func (a *API) createThread(w http.ResponseWriter, r *http.Request) error {
 // stream is the SSE event feed: replay stored events after ?since=, then live events
 // (including ephemeral text deltas). Filter with ?project=.
 func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
+	// the stream ends when its caller loses access (revoked, demoted, enforced): guardStream
+	r, stop := a.guardStream(r)
+	defer stop()
 	project := r.URL.Query().Get("project")
 	return serveStream(w, r, a.e.Hub(), project, func(since int64, limit int) ([]store.Event, error) {
 		return a.st.StreamEvents(project, since, limit)
@@ -1400,7 +1473,15 @@ func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project 
 	if v := r.Header.Get("Last-Event-ID"); v != "" {
 		since, _ = strconv.ParseInt(v, 10, 64)
 	}
-	sub := hub.SubscribeWire(project)
+	// a device's stream belongs to its device: revoking (or demoting) it closes the stream,
+	// the way a stolen phone's open feed stops the moment the Owner revokes it (the callers'
+	// guardStream also ends it for changes made elsewhere — the server's shell, enforce)
+	var sub *core.Sub
+	if d := deviceFrom(r); d != nil {
+		sub = hub.SubscribeWireDevice(d.ID, project)
+	} else {
+		sub = hub.SubscribeWire(project)
+	}
 	defer hub.Unsubscribe(sub)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -1464,8 +1545,17 @@ func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project 
 			if !flush() {
 				return nil
 			}
-		case ev := <-sub.C:
+		case ev, ok := <-sub.C:
+			if !ok {
+				// the device this stream belonged to was revoked (or demoted) and the hub
+				// closed it: end the stream — its token is gone, the client re-pairs
+				if buf.Len() > 0 {
+					flush()
+				}
+				return nil
+			}
 			// this event and those already waiting (up to 256 KB) go with one flush
+			closed := false
 			for {
 				if sub.TakeLagged() && !replay() {
 					return nil
@@ -1479,25 +1569,37 @@ func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project 
 				if buf.Len() >= 256<<10 {
 					break
 				}
-				next, ok := tryRecv(sub.C)
-				if !ok {
+				next, has, chClosed := tryRecv(sub.C)
+				if chClosed {
+					closed = true // the channel closed: end after this flush
 					break
+				}
+				if !has {
+					break // (nothing else waiting right now)
 				}
 				ev = next
 			}
 			if buf.Len() > 0 && !flush() {
 				return nil
 			}
+			if closed {
+				return nil
+			}
 		}
 	}
 }
 
-func tryRecv(c chan *store.Event) (*store.Event, bool) {
+// tryRecv takes an event without waiting: has says it got one, closed says the channel is
+// closed (the stream's device was revoked or demoted).
+func tryRecv(c chan *store.Event) (ev *store.Event, has, closed bool) {
 	select {
-	case ev := <-c:
-		return ev, true
+	case e, ok := <-c:
+		if !ok {
+			return nil, false, true
+		}
+		return e, true, false
 	default:
-		return nil, false
+		return nil, false, false
 	}
 }
 

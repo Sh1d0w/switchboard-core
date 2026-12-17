@@ -5,7 +5,6 @@ package store
 
 import (
 	"cmp"
-	"crypto/cipher"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -265,13 +264,40 @@ var migrations = []struct{ add, then string }{
 	// wake long-finished chats with messages that aren't true.
 	{`ALTER TABLE inbox ADD COLUMN outcome TEXT NOT NULL DEFAULT ''`,
 		`UPDATE inbox SET outcome='pre-upgrade' WHERE kind='approval' AND answered!=0 AND json_valid(body) AND json_extract(body,'$.action')='bootstrap_save'`},
+	// machine token rotation (protocol 6): when a machine's token was issued (90 days from
+	// then it must rotate; 0 until its first hello under the new scheme), the token it
+	// replaced and until when it still works (the 10-minute rotation window), and the newest
+	// token, sealed, for a rotation's retries to get the same one
+	{`ALTER TABLE machines ADD COLUMN token_issued INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN token_prev TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN token_prev_until INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN token_pending TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN token_pending_at INTEGER NOT NULL DEFAULT 0`, ""},
+	// the rotation's retry is bound to the id the machine's rotation started with (a token
+	// replaced minutes ago can't collect the pending one from a caller that didn't ask for it)
+	{`ALTER TABLE machines ADD COLUMN token_pending_nonce TEXT NOT NULL DEFAULT ''`, ""},
+	// device auth (this build): the pairing codes' minter, so revoking a device spends the
+	// codes it minted (they would keep pairing new devices until they expired)
+	{`ALTER TABLE pairing_codes ADD COLUMN created_by TEXT NOT NULL DEFAULT ''`, ""},
+	// the replaced token's rotation-window lookup (MachineByToken's second query) is indexed
+	{`CREATE INDEX machines_token_prev ON machines(token_prev)`, ""},
 }
 
 type Store struct {
 	db   *sql.DB
 	path string
-	aead cipher.AEAD // credentials encryption (vault.go); nil in tests
-	mu   sync.Mutex  // serialises writes; SQLite has one writer anyway
+	// credentials encryption (vault.go), published atomically: readers (unseal) don't hold
+	// s.mu, and a rotation swaps the cipher mid-flight. prevAEAD keeps the cipher a rotation
+	// retired, so a read that straddles the re-seal's commit still opens. vaultKey is the
+	// key in use (the export and the rotation work from it, not from the file on disk),
+	// guarded by s.mu.
+	aead     atomic.Pointer[vaultCipher]
+	prevAEAD atomic.Pointer[vaultCipher]
+	// prevAEDSince is when prevAEAD was stored (ms; 0: none): the retired cipher is for reads
+	// straddling the re-seal's commit, and a bounded time after the rotation it goes (vault.go)
+	prevAEDSince atomic.Int64
+	vaultKey     []byte
+	mu           sync.Mutex // serialises writes; SQLite has one writer anyway
 	// creds: CredentialsVersion (vault.go)
 	creds atomic.Uint64
 }
@@ -334,6 +360,12 @@ func Open(path string) (*Store, error) {
 	}
 	if _, err := db.Exec(netGrantSchema); err != nil { // network requests' chat grants and their audit (netgrant.go)
 		return nil, fmt.Errorf("net grants schema: %w", err)
+	}
+	if _, err := db.Exec(authSchema); err != nil { // device auth: devices, pairing codes, confirmations, audit (auth.go)
+		return nil, fmt.Errorf("auth schema: %w", err)
+	}
+	if _, err := db.Exec(vaultKeysSchema); err != nil { // vault keys kept from rotations (vault.go)
+		return nil, fmt.Errorf("vault keys schema: %w", err)
 	}
 	for _, f := range []string{path, path + "-wal", path + "-shm"} { // transcripts: this user's only
 		if err := os.Chmod(f, 0o600); err != nil && !os.IsNotExist(err) {

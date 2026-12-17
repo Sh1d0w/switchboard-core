@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -617,6 +619,150 @@ func (e *Engine) Machines() ([]MachineView, error) {
 			Capability: e.capabilityOf(m.ID), Resources: Totals(rs, e.sharedOf(m.ID)), Docker: e.machineDocker(&m)})
 	}
 	return out, nil
+}
+
+// MachineTokenLife is how long a machine token lasts before it must rotate, and the
+// rotate-only grace after that: an expired token serves hello, the rotation and the binary
+// download alone (the machine rotates at its next hello; an outdated one updates first), and
+// after the grace only the Owner's rotate or re-enrol works.
+const (
+	MachineTokenLife  = 90 * 24 * time.Hour
+	MachineTokenGrace = 30 * 24 * time.Hour
+	// machineRotateHeadsUp: hello says rotate_required this long before expiry, so a machine
+	// rotates on its own before its token dies rather than after.
+	machineRotateHeadsUp = 7 * 24 * time.Hour
+)
+
+// RotateMachineToken is an Owner's rotation: the machine gets a new token, shown once. The
+// old token ends at once — and the requests already open on it end with it (and any that
+// passed the token check and hadn't registered yet are checked again: MachineTokenGate) —
+// so the machine has to pick the new one up. A notice that someone else may hold the token
+// (machineRotationRefused) is settled by it. (A machine's own rotation is its route's:
+// store.RotateOwnMachineToken.)
+func (e *Engine) RotateMachineToken(id string) (string, error) {
+	tok, err := e.st.IssueMachineToken(id)
+	if err != nil {
+		return "", err
+	}
+	e.cancelMachineReqs(id) // the old token ends at once: what's open on it ends too
+	e.clearResourceNotices(id, machineNoticeKind, machineNoticeCause)
+	e.mreqMu.Lock()
+	delete(e.mrefused, id) // (a refusal after this is a new one: told at once)
+	e.mreqMu.Unlock()
+	// the audit row is the caller's (it knows the actor)
+	e.machinesChanged()
+	return tok, nil
+}
+
+// The inbox notice a refused rotation raises (resourceNotice: kind "resource", one per
+// machine while it lasts; both apps show its title and text, and open Machines from it).
+const (
+	machineNoticeKind  = "machine"
+	machineNoticeCause = "token"
+)
+
+// machineRotationRefused records a machine's own rotation the control plane refused — another
+// rotation in flight, a token already replaced, a token that isn't due: the machine's agent
+// does none of these by itself, so someone besides the machine may hold its token. It is
+// audited, and the Owner is told with an inbox notice (Settings → Machines' rotate settles
+// it): a thief who rotated first is otherwise the machine from then on, unseen. Each reason
+// is recorded at most once a minute per machine (until the Owner rotates): whoever holds the
+// token can ask as often as it likes, and a refusal per request would push every other event
+// out of the audit's bounded view and raise the notice again each time the Owner closes it.
+func (e *Engine) machineRotationRefused(m *store.Machine, detail, ip, why string) {
+	now := time.Now()
+	e.mreqMu.Lock()
+	last, seen := e.mrefused[m.ID][why]
+	due := !seen || now.Sub(last) >= machineRefusalEvery
+	if due {
+		if e.mrefused == nil {
+			e.mrefused = map[string]map[string]time.Time{}
+		}
+		if e.mrefused[m.ID] == nil {
+			e.mrefused[m.ID] = map[string]time.Time{}
+		}
+		e.mrefused[m.ID][why] = now
+	}
+	e.mreqMu.Unlock()
+	if !due {
+		return
+	}
+	e.st.LogAuthAudit(m.ID, "machine", detail+" refused ("+why+")", "refused", ip)
+	log.Printf("machine %s (%s): a rotation of its token was refused from %s: %s", m.ID, m.Name, ip, why)
+	e.resourceNotice(m.ID, machineNoticeKind, machineNoticeCause, "Someone else may hold "+cmp.Or(m.Name, m.ID)+"'s token",
+		"A rotation of this machine's token was refused from "+ip+": "+why+". The machine itself never asks that way, so its token may have been copied. Rotate its token in Settings → Machines and put the new one on the machine.")
+}
+
+// machineRefusalEvery: how often one reason for refusing a machine's rotation is recorded.
+const machineRefusalEvery = time.Minute
+
+// machineTokenAgeOf is how old a machine's token is, from its loaded row (0 before token
+// rotation began: its 90 days start at its first use under the scheme).
+func machineTokenAgeOf(m *store.Machine) time.Duration {
+	if m.TokenIssued == 0 {
+		return 0
+	}
+	return time.Since(time.UnixMilli(m.TokenIssued))
+}
+
+// machineReqGuard registers a machine request in flight and returns its context (the
+// request's, cancellable) and the function to run when the request ends. An Owner's rotation
+// — which ends the token at once — cancels them all, the way revoking a device closes its
+// streams: a stolen token keeps nothing that was already open on it. gen is the rotations'
+// generation read before the request's token lookup (machineReqGen): stale says a rotation ran
+// since, so its cancel may have missed this request, and the caller checks the token again
+// (registered by then, so a later rotation cancels it).
+func (e *Engine) machineReqGuard(r *http.Request, machineID string, gen uint64) (ctx context.Context, done func(), stale bool) {
+	ctx, cancel := context.WithCancel(r.Context())
+	e.mreqMu.Lock()
+	if e.mreqs == nil {
+		e.mreqs = map[string]map[uint64]context.CancelFunc{}
+	}
+	e.mreqSeq++
+	id := e.mreqSeq
+	set := e.mreqs[machineID]
+	if set == nil {
+		set = map[uint64]context.CancelFunc{}
+		e.mreqs[machineID] = set
+	}
+	set[id] = cancel
+	stale = e.mreqGen != gen
+	e.mreqMu.Unlock()
+	var once sync.Once
+	return ctx, func() {
+		once.Do(func() {
+			e.mreqMu.Lock()
+			delete(e.mreqs[machineID], id)
+			if len(e.mreqs[machineID]) == 0 {
+				delete(e.mreqs, machineID)
+			}
+			e.mreqMu.Unlock()
+			cancel()
+		})
+	}, stale
+}
+
+// machineReqGen is the Owner rotations' generation (cancelMachineReqs bumps it): read before a
+// request's token lookup, it tells the request's registration whether a rotation ran between.
+func (e *Engine) machineReqGen() uint64 {
+	e.mreqMu.Lock()
+	defer e.mreqMu.Unlock()
+	return e.mreqGen
+}
+
+// cancelMachineReqs cancels the requests in flight on a machine (an Owner's rotation ends the
+// token they carry; it runs after the new token is stored), and bumps the generation in the
+// same step, so a request that looked its token up before the rotation and registers after
+// this checks it again.
+func (e *Engine) cancelMachineReqs(machineID string) {
+	e.mreqMu.Lock()
+	e.mreqGen++
+	set := e.mreqs[machineID]
+	delete(e.mreqs, machineID)
+	e.mreqMu.Unlock()
+	for _, cancel := range set {
+		cancel()
+	}
 }
 
 // machineOnline: the machine can take work (placement, consults, usage, storage, its tidying):
