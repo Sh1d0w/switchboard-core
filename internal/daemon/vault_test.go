@@ -140,3 +140,36 @@ func TestOpenVaultReportsBothKeys(t *testing.T) {
 		t.Fatalf("openVault: %v", err)
 	}
 }
+
+// A rotation marker left behind after a finished rotation (the key in use opens the database,
+// no .next waits) is cleared at the start: it would refuse every later rotation for good.
+func TestOpenVaultClearsStaleMarker(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "switchboard.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	key := keyByte(7)
+	if err := os.WriteFile(filepath.Join(dir, "vault.key"), key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UseVaultKey(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSealedSetting("k", "v"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSetting(store.VaultRotatingKey, store.VaultKeyFingerprint(key)); err != nil {
+		t.Fatal(err)
+	}
+	if err := openVault(st, dir); err != nil {
+		t.Fatal(err)
+	}
+	if st.Setting(store.VaultRotatingKey) != "" {
+		t.Fatal("the stale rotation marker survived the start")
+	}
+	if v, err := st.SealedSetting("k"); v != "v" || err != nil {
+		t.Fatalf("the sealed setting: %q %v", v, err)
+	}
+}

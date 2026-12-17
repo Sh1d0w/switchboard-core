@@ -248,6 +248,18 @@ func openVault(st *store.Store, dataDir string) error {
 			_ = os.Remove(nextPath)
 			_ = st.DeleteSettings(store.VaultRotatingKey)
 			st.LogAuthAudit("", "vault", "rotate", "abandoned (its re-seal never committed)", "")
+			return nil
+		}
+		// the key in use opens the database and no rotation's key waits: a marker left
+		// behind (a crash or a failed delete after the rotation finished, or a lost unsynced
+		// delete) is stale, and would refuse every later rotation for good
+		if st.Setting(store.VaultRotatingKey) != "" {
+			if err := st.DeleteSettings(store.VaultRotatingKey); err != nil {
+				// (the server works without it; only a rotation stays refused until a start clears it)
+				log.Printf("vault: a finished rotation's marker couldn't be cleared: %v", err)
+			} else {
+				st.LogAuthAudit("", "vault", "rotate", "stale marker cleared (the rotation had finished)", "")
+			}
 		}
 		return nil
 	}
