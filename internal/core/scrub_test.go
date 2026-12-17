@@ -185,21 +185,48 @@ func TestScrubSecretsSwitchboardShapes(t *testing.T) {
 		}
 	}
 	// ordinary uppercase hyphenated words that fit a pairing code's shape are left alone (a
-	// code's halves each hold a letter and the whole a digit); lowercase codes and an
-	// uppercase SBVK1 prefix are still scrubbed
-	for _, keep := range []string{"TEST-CASE", "DATA-SETS", "FAST-PATH", "NEXT-STEP", "DEAD-BEEF", "CAFE-BABE", "the release is DEAD-BEEF and the path is FAST-PATH"} {
+	// code's halves each hold a letter and the whole a digit), and so are lowercase names of
+	// the shape (precisions, test names: codes are shown uppercase, so a lowercase one
+	// standing alone isn't taken for one); a code after its word in any case, and an
+	// uppercase SBVK1 prefix, are still scrubbed
+	for _, keep := range []string{"TEST-CASE", "DATA-SETS", "FAST-PATH", "NEXT-STEP", "DEAD-BEEF", "CAFE-BABE", "the release is DEAD-BEEF and the path is FAST-PATH",
+		"fp16-bf16", "loading bf16-fp32 weights", "cast fp32-fp16", "tox -e py39-test", "web3-dapp", "pair with 3f7k-9m2q now"} {
 		if got := ScrubSecrets(keep); got != keep {
 			t.Errorf("changed ordinary text: %q → %q", keep, got)
 		}
 	}
 	for _, c := range []struct{ name, in, want string }{
-		{"lowercase code", "pair with 3f7k-9m2q now", "pair with ••• now"},
 		{"lowercase code after its word", "code: 3f7k-9m2q", "code: •••"},
+		{"code after its uppercase word", "CODE: 3F7K-9M2Q", "CODE: •••"},
+		{"digitless code after its uppercase word", "CODE: ABCD-EFGH", "CODE: •••"},
+		{"code after its mixed-case word", "Pairing CoDe = 3F7K-9M2Q", "Pairing CoDe = •••"},
+		{"uppercase code standing alone", "pair with 3F7K-9M2Q now", "pair with ••• now"},
 		{"uppercase vault key", "key SBVK1-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF-GGGGG-HHHHH-JJJJJ-KKKKK-LLLLL here", "key SBVK1-••• here"},
 		{"two codes one space apart", "paste 3F7K-9M2Q 8WQ4-2D7F now", "paste ••• ••• now"},
 	} {
 		if got := ScrubSecrets(c.in); got != c.want {
 			t.Errorf("%s: %q → %q, want %q", c.name, c.in, got, c.want)
+		}
+	}
+}
+
+// The pairing-code rules' prefilters: the standalone rule's regexp runs only on text with a '-'
+// between an uppercase letter or a digit on each side, and the context rule's word is found in
+// any case.
+func TestScrubPairingCodePrefilters(t *testing.T) {
+	for s, want := range map[string]bool{
+		"3F7K-9M2Q": true, "x A-B y": true, "a 1-2": true, "-3F7K": false, "3F7K-": false,
+		"fp16-bf16": false, "no dash here": false, "a - b": false, "f-9": false, "": false, "a-b-C-9": true,
+	} {
+		if got := hasCodeDash(s); got != want {
+			t.Errorf("hasCodeDash(%q) = %v, want %v", s, got, want)
+		}
+	}
+	for s, want := range map[string]bool{
+		"code": true, "CODE": true, "Pairing Code": true, "cOdE:": true, "cod": false, "mode": false, "": false,
+	} {
+		if got := containsFoldASCII(s, "code"); got != want {
+			t.Errorf("containsFoldASCII(%q, code) = %v, want %v", s, got, want)
 		}
 	}
 }
