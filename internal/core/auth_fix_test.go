@@ -120,7 +120,7 @@ func TestLastOwnerIsKept(t *testing.T) {
 		t.Fatalf("revoking the only Owner: %v, want ErrLastOwner", err)
 	}
 	dev := "device"
-	if _, err := st.UpdateAuthDevice(o1.ID, nil, &dev, nil, true); !errors.Is(err, store.ErrLastOwner) {
+	if _, err := st.UpdateAuthDevice(o1.ID, nil, nil, &dev, nil, true); !errors.Is(err, store.ErrLastOwner) {
 		t.Fatalf("demoting the only Owner: %v, want ErrLastOwner", err)
 	}
 	if d, _ := st.AuthDevice(o1.ID); d == nil || !d.IsOwner() || d.RevokedAt != 0 {
@@ -136,7 +136,7 @@ func TestLastOwnerIsKept(t *testing.T) {
 		wg.Add(1)
 		go func(i int, id string) {
 			defer wg.Done()
-			_, errs[i] = st.UpdateAuthDevice(id, nil, &dev, nil, true)
+			_, errs[i] = st.UpdateAuthDevice(id, nil, nil, &dev, nil, true)
 		}(i, id)
 	}
 	wg.Wait()
@@ -178,5 +178,47 @@ func TestRevokeAllDevicesEndsLeftovers(t *testing.T) {
 		if c.Status != "denied" {
 			t.Errorf("card %s after recover: %s, want denied", id, c.Status)
 		}
+	}
+}
+
+// A device change is decided on the device as it was read (does taking this away need a
+// confirmation?): one that changed in between — promoted while a demotion decided on a
+// Device-scope device was on its way — is a conflict, and nothing is changed.
+func TestUpdateAuthDeviceRefusesAStaleRead(t *testing.T) {
+	e, _ := newAuthEngine(t)
+	st := e.Store()
+	if _, err := st.CreateAuthDevice(store.NewID("dev"), "o1", "test", "owner", nil, store.AuthTokenHash(NewDeviceToken())); err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.CreateAuthDevice(store.NewID("dev"), "phone", "test", "device", nil, store.AuthTokenHash(NewDeviceToken()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, err := st.AuthDevice(d.ID) // read while it is a Device-scope device: no confirmation needed
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, dev := "owner", "device"
+	if _, err := st.UpdateAuthDevice(d.ID, seen, nil, &owner, nil, false); err != nil {
+		t.Fatalf("promoting on a fresh read: %v", err)
+	}
+	if _, err := st.UpdateAuthDevice(d.ID, seen, nil, &dev, nil, false); !errors.Is(err, store.ErrDeviceChanged) || !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("demoting on a read from before the promotion: %v, want ErrDeviceChanged (a conflict)", err)
+	}
+	if got, _ := st.AuthDevice(d.ID); got == nil || !got.IsOwner() {
+		t.Fatalf("the refused change changed the device: %+v", got)
+	}
+	// capabilities count too: approve given in between
+	seen, _ = st.AuthDevice(d.ID)
+	caps := []string{"approve"}
+	if _, err := st.UpdateAuthDevice(d.ID, seen, nil, nil, &caps, false); err != nil {
+		t.Fatalf("giving approve on a fresh read: %v", err)
+	}
+	none := []string{}
+	if _, err := st.UpdateAuthDevice(d.ID, seen, nil, nil, &none, false); !errors.Is(err, store.ErrDeviceChanged) {
+		t.Fatalf("dropping caps on a read from before approve was given: %v, want ErrDeviceChanged", err)
+	}
+	if got, _ := st.AuthDevice(d.ID); got == nil || !got.CanApprove() {
+		t.Fatalf("the refused change dropped approve: %+v", got)
 	}
 }

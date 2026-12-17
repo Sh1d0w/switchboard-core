@@ -314,7 +314,10 @@ Getting a token, and what a client does with the answers:
   …/{id}/revoke` of an Owner) and **promoting** a device to Owner are confirm-guarded the same
   way (`409 confirm_required` → token or card). A device lowering itself needs none. No change
   leaves the server without an Owner: demoting or revoking the last one answers `409
-  {"error": "last_owner", "detail": …}`, checked in the same transaction as the change.
+  {"error": "last_owner", "detail": …}`, checked in the same transaction as the change. A
+  `PATCH` whose device was changed by someone else while it was on its way (promoted,
+  demoted, its capabilities changed) answers a plain `409` with a message and changes
+  nothing: read the devices again and retry.
 - **The canonical target** (the `path` of a confirm) is the request **as it goes on the
   wire**: its **escaped** path (`%3F`, `%2F` and every other escape stay as sent — a `%3F` in
   a path is not a query, a `%2F` not a second segment) and, when the query is not empty, `?`

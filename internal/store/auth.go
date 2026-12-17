@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -240,13 +241,29 @@ func (s *Store) RevokeAuthDeviceAndEndDevice(id string) error {
 	return tx.Commit()
 }
 
+// ErrDeviceChanged: the device's scope or capabilities are no longer what the caller decided
+// on (another change landed in between): nothing is changed, and the caller looks again. A
+// conflict (409).
+var ErrDeviceChanged error = deviceChangedError{}
+
+type deviceChangedError struct{}
+
+func (deviceChangedError) Error() string {
+	return "this device was changed meanwhile: read it again and retry"
+}
+func (deviceChangedError) Is(target error) bool { return target == ErrConflict }
+
 // UpdateAuthDevice changes a device's name, scope or capabilities in one locked transaction.
+// seen is the device as the caller read it when it decided what the change needs (a
+// confirmation for taking an Owner's power away, endAccess): a scope or capabilities that
+// differ by now are ErrDeviceChanged and nothing is changed, so a change decided on a
+// Device-scope device never lands on one promoted in between (nil: no check).
 // endAccess also ends what the device left behind (endDeviceAccess: a device that loses its
 // Owner scope or its approve capability loses its codes, cards and tokens with it), in the
 // same transaction. A change that takes the last active Owner's Owner scope away is refused
 // (ErrLastOwner) and changes nothing: the count is read inside the transaction, so two
 // demotions at once can't leave the server without an Owner.
-func (s *Store) UpdateAuthDevice(id string, name *string, scope *string, caps *[]string, endAccess bool) (*AuthDevice, error) {
+func (s *Store) UpdateAuthDevice(id string, seen *AuthDevice, name *string, scope *string, caps *[]string, endAccess bool) (*AuthDevice, error) {
 	var c []byte
 	if caps != nil {
 		var err error
@@ -261,14 +278,21 @@ func (s *Store) UpdateAuthDevice(id string, name *string, scope *string, caps *[
 		return nil, err
 	}
 	defer tx.Rollback()
-	var old string
+	var old, oldCaps string
 	var revoked int64
-	err = tx.QueryRow(`SELECT scope, revoked_at FROM client_devices WHERE id=?`, id).Scan(&old, &revoked)
+	err = tx.QueryRow(`SELECT scope, caps, revoked_at FROM client_devices WHERE id=?`, id).Scan(&old, &oldCaps, &revoked)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && revoked != 0) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	if seen != nil {
+		var curCaps []string
+		_ = json.Unmarshal([]byte(oldCaps), &curCaps)
+		if old != seen.Scope || !slices.Equal(curCaps, seen.Caps) {
+			return nil, ErrDeviceChanged
+		}
 	}
 	if scope != nil && *scope != "owner" && old == "owner" {
 		n, err := otherOwners(tx, id)

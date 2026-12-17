@@ -873,7 +873,9 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		// a device that loses power loses what it left behind with it, in the update's own
 		// transaction: its codes would keep pairing new devices (Owner scope included), its
 		// approvals would still run requests it never saw
-		d, err := a.st.UpdateAuthDevice(id, req.Name, req.Scope, req.Caps, demoted || approveLost)
+		// (old is what the confirmation was decided on: a device changed in between — promoted
+		// while this demotion was on its way — is a conflict, not a change without one)
+		d, err := a.st.UpdateAuthDevice(id, old, req.Name, req.Scope, req.Caps, demoted || approveLost)
 		if errors.Is(err, store.ErrLastOwner) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "last_owner", "detail": "this is the server's last Owner device: pair or promote another Owner first"})
 			return nil
