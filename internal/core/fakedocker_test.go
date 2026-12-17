@@ -122,7 +122,10 @@ type inspectView struct {
 }
 
 func render(format string, v any) string {
-	tm, err := template.New("f").Parse(format)
+	tm, err := template.New("f").Funcs(template.FuncMap{"json": func(v any) (string, error) {
+		b, err := json.Marshal(v)
+		return string(b), err
+	}}).Parse(format)
 	if err != nil {
 		return "bad format: " + err.Error()
 	}
