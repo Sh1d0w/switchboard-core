@@ -113,7 +113,7 @@ Until the client is connected and has at least one provider and one project, the
 |---|---|
 | `GET /api/v1/health` | `{"ok": true, "mode": "local", "version": "<build>", "api": <n>, "api_min": <n>, "time": "<RFC 3339>"}` |
 | `GET /api/v1/whoami` | `{"version", "api", "api_min", "arch", "updatable", "restartable", "url", "network", "security"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, how it's reached (below), and its device auth state (`security`, below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it). `api_min` is the oldest client level the server still serves (`core.APIMin`; missing from servers older than it: treat it as equal to `api`). Additive features say they're there with a key of their own, no level: `"feed": true` (the Dashboard's feed), `"log": true` (`GET /log`, the server's own log), `"operator": true` (Operator: [its contract](operator.md)); a server without the key hasn't the feature |
-| `GET /api/v1/whoami` → `security` | `{"mode", "claimed", "grace_until", "grace_expired", "claim_available"}`: the server's device auth mode (`none` — a server that doesn't check devices — `locked`, `optional`, `grace`, `enforced`), whether an Owner device exists, when the grace was planned to end (ms; 0: none) and whether it has — a banner's date: nothing is cut off at it, the Owner ends the grace — and whether a claim is possible (a server with no Owner yet: it can be claimed with the bootstrap secret). **`network` is trimmed for unpaired callers** (a server in `grace` or `optional` mode answers unpaired requests, but not with its network map): a client reads `security` to know what it is, and on a `401 {"error": "pair_required…"}` to open its pairing screen |
+| `GET /api/v1/whoami` → `security` | `{"mode", "claimed", "grace_until", "grace_expired", "claim_available"[, "device"]}` (`device` — `{"id", "name", "scope", "caps"}`, the caller's own — only for a paired caller): the server's device auth mode (`none` — a server that doesn't check devices — `locked`, `optional`, `grace`, `enforced`), whether an Owner device exists, when the grace was planned to end (ms; 0: none) and whether it has — a banner's date: nothing is cut off at it, the Owner ends the grace — and whether a claim is possible (a server with no Owner yet: it can be claimed with the bootstrap secret). **`network` is trimmed for unpaired callers** (a server in `grace` or `optional` mode answers unpaired requests, but not with its network map): a client reads `security` to know what it is, and on a `401 {"error": "pair_required"}` (or `device_revoked`: drop the token first) to open its pairing screen |
 
 Every API response also carries `Switchboard-Api: <api_min>-<api>` (today `1-2`), the host
 guard's `421 unknown host` included. A client may send `Switchboard-Client-Api: <its level>` on
@@ -245,40 +245,84 @@ Getting a token, and what a client does with the answers:
   1–60 minutes, single use) and shows it; the new device spends it with
   `POST /api/v1/auth/pair {"code", "name", "kind"}` → `{"device", "token"}`. The code says the
   device's scope (Device, or Owner) and its capabilities (a Device-scope phone may carry
-  `approve`: answering the server's approvals); a device can't raise its own. An **Owner-scope
-  code** creates a new confirmer, so it takes a **confirm credential** like the routes below
-  (a stolen Owner token alone can't mint a second Owner); a Device-scope code is a plain Owner
-  action.
-- **`401 {"error": "pair_required…"}`** on any call: this device isn't paired (or was revoked —
-  a revoked device's streams close at once). The client drops its token and opens its pairing
-  or claim screen (`/whoami.security` says which fits). During an unexpired grace the server
-  serves unpaired callers with a warning instead, so a client may also meet `200`s without a
-  token until the Owner enforces. The hardening's own admin surface (device management, the
-  confirmations and their answers, the audit log, enforce, pairing codes, the vault, machine
-  rotation) refuses unpaired callers with the same 401 in every mode — `optional` and `grace`
-  keep serving old clients on the pre-hardening owner routes only.
+  `approve`: answering the agents' approvals and grant-bearing questions,
+  `POST /api/v1/inbox/{id}/answer` — it confirms nothing); a device can't raise its own. An
+  **Owner-scope code** creates a new confirmer, so it takes a **confirm credential** like the
+  routes below (a stolen Owner token alone can't mint a second Owner); a Device-scope code is a
+  plain Owner action, `approve` included — as is giving an existing device `approve` with
+  `PATCH /api/v1/auth/devices/{id} {"caps": [...]}`.
+- **Your own device** (`/whoami.security.device`): for a paired caller, `/whoami` names its
+  device as the server has it now — `"device": {"id", "name", "scope", "caps"}`; the key is
+  absent for an unpaired caller. Take the scope and capabilities from here on every `/whoami`,
+  not from what pairing returned: a promotion or demotion since shows at once.
+- **`401 {"error": "pair_required", "detail": …}`**: this request needs a paired device and
+  carries no token (or something that isn't a device token's shape, `sbd_` + 64 hex). The
+  client opens its pairing or claim screen (`/whoami.security` says which fits).
+- **`401 {"error": "device_revoked", "detail": …}`**: the token the client presented is a
+  revoked (or unknown) device's. This answer comes **in every mode** — a revoked token is
+  never served as an unpaired caller, not even in `optional` or `grace`. The client drops its
+  token for that server and shows the pair gate. A revoked device's open streams end too: at
+  once when the revoke is made through the API, within 15 seconds when it is made on the
+  server's shell (`swbctl auth recover`); the live screens likewise. The public routes
+  (`/health`, `/whoami`, claim, pair, confirm) don't refuse a token that doesn't verify — it is
+  simply no token there (`/whoami` then names no device), so a device whose token is gone can
+  pair again.
+- **Unpaired callers** (no token at all): during an upgraded server's grace (`optional`,
+  `grace`) the server serves them on the pre-hardening routes with a warning, so a client may
+  meet `200`s without a token until the Owner enforces; enforcing ends their open streams as
+  well. The hardening's own admin surface (device management, the confirmations and their
+  answers, the audit log, enforce, pairing codes, the vault, machine rotation) refuses unpaired
+  callers with `401 pair_required` in every mode.
+- **Signing out is revoking your own device**: `POST /api/v1/auth/devices/{own id}/revoke`
+  (the id from `/whoami.security.device`) needs no confirmation, from any paired device, Device
+  scope included. `200 {"ok": true}`: drop the local token. `409 {"error": "last_owner",
+  "detail": …}`: this is the server's last Owner device — show the message and **keep** the
+  token. On a network error, offer "forget on this device only" explicitly (the server still
+  knows the device until an Owner revokes it). Clients put a confirm dialog in front of it.
 - **Owner and confirm routes**: the routes that hand over the server (backup, restore, server
   update, provider and machine admin, vault, device admin) need an **Owner**-scope token, and
   the most sensitive a **confirm credential** on top — `X-Switchboard-Confirm: …`, one of two,
   and never the requesting device's own approval (a device can't confirm its own change):
   - a **confirm token** (`sbd_…`): `POST /api/v1/auth/confirm` `{purpose, method, path,
     body_sha256[, secret]}` issues one — single-use, 2 minutes, bound to one method, the
-    **canonical target** of the request and its body hash. An Owner device confirms from its
-    own screen (the token then rides only on *another* device's request — the same device's
-    request is refused 403); with `secret`, the bootstrap secret confirms and the token binds
-    to no device, so any Owner device's request may carry it.
+    **canonical target** of the request and its body hash → `201 {"confirmation_id", "token",
+    "expires_at"}`. An Owner device confirms from its own screen (the token then rides only on
+    *another* device's request — the same device's request is refused 403); with `secret`, the
+    bootstrap secret confirms and the token binds to no device, so any Owner device's request
+    may carry it. The issuance is listed as a card with status **`issued`**: nobody answers it,
+    its id runs nothing (only the token does), its issuer may cancel it (the token dies with
+    it), and it expires with the token.
   - a **confirmation card's id** (`cf…`): the requesting device raises one with `POST
-    /api/v1/auth/confirmations` `{purpose, method, path, body_sha256}`; another Owner device
-    answers it at `POST /api/v1/auth/confirmations/{id}/answer` `{approve}` (the raising
-    device's own answer is refused). The requesting device carries the id on its request:
-    `409 {"error": "confirm_pending"}` while it waits — retry; the request goes on once the
-    card is approved; `403` when denied; the card runs the request once, and an approval that
-    outlives the card's 10 minutes runs nothing.
-  A `409 {"error": "confirm_required", "detail": …}` tells the client to raise one.
-- **The canonical target** (the `path` of a confirm): the request's path plus its query with
-  the query keys sorted, **every** value kept in order and escaped the way Go's
-  `net/url` encodes it (`url.Values.Encode`); a request with no query binds the bare path;
-  a fragment never reaches the server. The client sends this exact string as `path` when it
+    /api/v1/auth/confirmations` `{purpose, method, path, body_sha256}` → `201
+    {"confirmation_id"}`; another Owner device answers it at `POST
+    /api/v1/auth/confirmations/{id}/answer` `{approve}` (the raising device's own answer is
+    refused). While it waits, the requesting device **polls `GET
+    /api/v1/auth/confirmations/{id}`** (Owner scope; the card's JSON — `{id, device_id,
+    purpose, method, path, body_sha256, status, expires_at, answered_by, answered_at,
+    created}`, `status` one of `pending`, `approved`, `denied`, `expired`, `cancelled`,
+    `used`, `issued`) instead of re-sending the request, and sends the request **once**, with
+    the card's id, when the status is `approved`. Sent earlier, the request is answered `409
+    {"error": "confirm_pending", "confirmation_id"}` without its body being read; `403` when
+    denied; the card runs the request once, and an approval that outlives the card's 10
+    minutes runs nothing.
+
+  A `409 {"error": "confirm_required", "detail": …}` tells the client to get one; the server
+  answers it — and `confirm_pending`, and a token bound to another method or target — before it
+  reads the request's body, so a large upload isn't sent twice to learn it.
+  **Demoting or revoking another Owner device** (`PATCH /api/v1/auth/devices/{id}`
+  `{"scope": "device"}`, or `{"caps": [...]}` without `approve` for an Owner; `POST
+  …/{id}/revoke` of an Owner) and **promoting** a device to Owner are confirm-guarded the same
+  way (`409 confirm_required` → token or card). A device lowering itself needs none. No change
+  leaves the server without an Owner: demoting or revoking the last one answers `409
+  {"error": "last_owner", "detail": …}`, checked in the same transaction as the change.
+- **The canonical target** (the `path` of a confirm) is the request **as it goes on the
+  wire**: its **escaped** path (`%3F`, `%2F` and every other escape stay as sent — a `%3F` in
+  a path is not a query, a `%2F` not a second segment) and, when the query is not empty, `?`
+  plus the query's pairs re-encoded the way Go's `url.Values.Encode` does it — keys sorted,
+  **every** value kept in order, escaped. The query is everything after the first `?`, a raw
+  `#` included (the server receives it as part of the query: nothing is ever cut at `#`). A
+  query that doesn't parse (a bad `%` escape, a `;`) is bound exactly as sent; one that encodes
+  to nothing (`?`, `?&`) is no query. The client sends this exact string as `path` when it
   raises the token or card — the server re-canonicalises what it is sent, and the result is
   idempotent, so sending your own canonical form always lands. Fixed vectors (the server's
   `TestCanonicalTarget` and these are one table):
@@ -287,19 +331,23 @@ Getting a token, and what a client does with the answers:
   |---|---|
   | `POST /api/v1/restore` | `/api/v1/restore` |
   | `POST /api/v1/restore?` | `/api/v1/restore` |
+  | `POST /api/v1/restore?&` | `/api/v1/restore` |
   | `POST /api/v1/restore?b=2&a=1` | `/api/v1/restore?a=1&b=2` |
   | `DELETE /api/v1/machines/m1?force=1` | `/api/v1/machines/m1?force=1` |
   | `POST /api/v1/restore?a=1&a=2` | `/api/v1/restore?a=1&a=2` (repeated values are kept — `?a=1` does **not** bind `?a=1&a=2`) |
   | `POST /api/v1/restore?a=hello%20world` | `/api/v1/restore?a=hello+world` (`%20` and `+` are one value) |
-  | `POST /api/v1/restore?a=1#frag` | `/api/v1/restore?a=1` |
   | `POST /api/v1/restore?a` | `/api/v1/restore?a=` |
+  | `POST /api/v1/restore?a=%zz` | `/api/v1/restore?a=%zz` (doesn't parse: bound as sent) |
+  | `DELETE /api/v1/machines/m1%3Fforce=1` | `/api/v1/machines/m1%3Fforce=1` (an escaped `?` is part of the path) |
+  | `PUT /api/v1/projects/p%2Fsecrets` | `/api/v1/projects/p%2Fsecrets` (an escaped `/` stays escaped) |
+  | `DELETE /api/v1/machines/m1?#&force=1` | `/api/v1/machines/m1?%23=&force=1` (a raw `#` is part of the query) |
 
   A confirm raised for one query does not run another: `?force=1` and the bare path are
-  different requests. Compute the target from the request you are about to send, query and
-  all.
+  different requests. Compute the target from the request you are about to send — the
+  escaped path you put on the wire, query and all.
 - **The token is this device's identity**: store it per server (the desktop keys it by the
   server's URL, 0600; Android wraps it in a Keystore key), never in a log, and drop it on
-  `401`. There are still no accounts: a device is the whole identity, and one person's setup
+  `401 device_revoked` (and when signing out succeeds). There are still no accounts: a device is the whole identity, and one person's setup
   has few of them.
 
 Pool machines keep their own token, outside device auth: an `sbm_` token on `/machine/v1/`
@@ -322,7 +370,7 @@ build.
 
 Two checks protect the API from web pages open in a browser on the same device or tailnet:
 
-1. **Host allowlist** (`HostGuard`). The `Host` header (port removed, brackets removed, lower-cased) must be `localhost`, the host of one of the server's public URLs, or, on a server started with today's flags only, any IP address literal or a name ending in `.ts.net`. On a server with the newer network flags (`-listen-iface`, `-allow-cidr`, `-network`, more than one `-public-url`) the list is strict instead: `localhost`, loopback addresses, the public URLs' hosts and the mesh listeners' current addresses; no `*.ts.net`, no other IP. Anything else gets HTTP 421 "unknown host". This stops DNS rebinding. `X-Forwarded-*` headers are ignored.
+1. **Host allowlist** (`HostGuard`). The `Host` header (port removed, brackets removed, lower-cased) must be `localhost`, the host of one of the server's public URLs, or, on a server started with today's flags only, any IP address literal or a name ending in `.ts.net`. On a server with the newer network flags (`-listen-iface`, `-allow-cidr`, `-network`, more than one `-public-url`) the list is strict instead: `localhost`, loopback addresses, the public URLs' hosts and the mesh listeners' current addresses; no `*.ts.net`, no other IP. Anything else gets HTTP 421 "unknown host". This stops DNS rebinding. `X-Forwarded-Host` and the like are ignored (`X-Forwarded-For` is read only to name the client in the audit, from a loopback proxy: its last entry).
 2. **Requests from web pages** (`guard`). A request that changes something (any method other than `GET` and `HEAD`) is refused with HTTP 403 `{"error": "requests from web pages aren't accepted"}` when it carries an `Origin` header that isn't one of the server's own public URLs (or, with the newer flags, a mesh listener's `http://<address>:<port>`; compared case-insensitively, trailing `/` ignored; `Origin: null` is refused), or `Sec-Fetch-Site: cross-site` or `same-site`.
 
 What this means for a mobile client:
@@ -599,8 +647,8 @@ curl -s -X POST $S/api/v1/inbox/ib_1a2b3c4d5e/answer -H 'Content-Type: applicati
 | Feature | Calls | Notes |
 |---|---|---|
 | Health and version | `GET /health`, `GET /whoami` | Section 1 |
-| Device auth: claim, pair, devices | `POST /auth/claim` `{secret, name, kind}` → `{device, token}` (409 claimed, 403 wrong secret), `POST /auth/pair` `{code, name, kind}` → `{device, token}` (403 unknown or used code), `POST /auth/pair/code` `{scope, caps, minutes}` → `{code, expires_at}` (Owner; an Owner-scope code needs a confirm credential), `GET /auth/devices` (Owner), `PATCH /auth/devices/{id}` (Owner; promoting a device to Owner, giving it `approve`, or demoting the last Owner needs a confirm), `POST /auth/devices/{id}/revoke` (Owner; revoking an Owner device needs a confirm; its streams close) | Section 1, "Device tokens and pairing". The token is shown once: store it per server. |
-| Device auth: confirmations | `GET /auth/confirmations` (waiting cards), `POST /auth/confirmations/{id}/answer` `{approve}` (another Owner device — the raising device's own answer is refused), `DELETE /auth/confirmations/{id}` (the raising device cancels a card it raised — a secret-issued card, belonging to no device, any Owner may cancel; another Owner denies instead), `POST /auth/confirm` `{purpose, method, path, body_sha256[, secret]}` → `{confirmation_id, token, expires_at}` (an Owner device, or the bootstrap secret with `secret`; the token rides as `X-Switchboard-Confirm`), `POST /auth/confirmations` `{purpose, method, path, body_sha256}` → `{confirmation_id}` (the requesting device raises a card), `GET /auth/audit` (Owner) | The confirm routes' `409 {"error": "confirm_required"}` tells the client to raise one. A confirm token is single-use and bound to one method, the request's canonical target (see "Confirming a change" above — the query counts) and body hash; a device's token never rides its own device's request (403). A card id rides on the raising device's own request: `409 confirm_pending` while it waits, the request goes on once another device approved it, the card runs it once. A cancelled card answers `409 {"error": "this confirmation was cancelled"}`. |
+| Device auth: claim, pair, devices | `POST /auth/claim` `{secret, name, kind}` → `{device, token}` (409 claimed, 403 wrong secret), `POST /auth/pair` `{code, name, kind}` → `{device, token}` (403 unknown or used code), `POST /auth/pair/code` `{scope, caps, minutes}` → `{code, expires_at}` (Owner; an Owner-scope code needs a confirm credential), `GET /auth/devices` (Owner), `PATCH /auth/devices/{id}` (Owner; promoting a device to Owner, or demoting another Owner — its scope, or its `approve` — needs a confirm; giving `approve` doesn't; the last Owner's scope: `409 last_owner`), `POST /auth/devices/{id}/revoke` (any device for its own id — signing out, no confirm, `409 last_owner` for the last Owner; the Owner for another device, another Owner needing a confirm; the revoked token gets `401 device_revoked` in every mode and its streams and live screens close) | Section 1, "Device tokens and pairing". The token is shown once: store it per server. Your scope and caps: `/whoami.security.device`. |
+| Device auth: confirmations | `GET /auth/confirmations` (the cards: `pending` ones wait for an answer, `issued` ones record a confirm token), `GET /auth/confirmations/{id}` (one card: poll it while it waits), `POST /auth/confirmations/{id}/answer` `{approve}` (another Owner device — the raising device's own answer is refused), `DELETE /auth/confirmations/{id}` (the raising device cancels a card it raised — a secret-issued card, belonging to no device, any Owner may cancel; another Owner denies instead), `POST /auth/confirm` `{purpose, method, path, body_sha256[, secret]}` → `{confirmation_id, token, expires_at}` (an Owner device, or the bootstrap secret with `secret`; the token rides as `X-Switchboard-Confirm`), `POST /auth/confirmations` `{purpose, method, path, body_sha256}` → `{confirmation_id}` (the requesting device raises a card), `GET /auth/audit` (Owner) | The confirm routes' `409 {"error": "confirm_required"}` tells the client to raise one. A confirm token is single-use and bound to one method, the request's canonical target (see "Confirming a change" above — the query counts) and body hash; a device's token never rides its own device's request (403). A card id rides on the raising device's own request: poll `GET /auth/confirmations/{id}` until its `status` is `approved` and send the request once (sent earlier: `409 confirm_pending`, the body unread); the card runs it once. A cancelled card answers `409 {"error": "this confirmation was cancelled"}`. |
 | Device auth: enforce | `POST /auth/enforce` (Owner) → `{ok, mode: "enforced"}` | The optional or grace period ends now: unpaired requests are refused from the next one on (`401 pair_required`), paired devices are untouched. The API route of `swbctl auth enforce`; the desktop's grace banner's **Enforce now** |
 | Vault key | `GET /vault` (Owner; metadata: `key_id`, `rotating`, `exported_at`, `exported_stale`, `old_keys`, `format`), `POST /vault/export` (Owner + confirm; the `.sbvk` file as an attachment, `Cache-Control: no-store`), `POST /vault/rotate` (Owner + confirm; runs in the backup job's slot) | Settings → Security. The export downloads the keys to keep offline; `exported_stale` says the last export was under a key since rotated away from (it can't restore later backups). A rotation re-seals everything and keeps the old keys — they stay in the `.sbvk` history and the database until a discard-credentials restore; nothing prunes them by retention. |
 | Machine token (Owner) | `POST /machines/{id}/rotate` → `{token}` (shown once; the machine's old token ends at once) | An expired machine's way back: put the token on it, or re-enrol it. |

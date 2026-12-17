@@ -74,12 +74,20 @@ flowchart LR
   secret** it prints at its first start (kept 0600 in `<data>/bootstrap-secret`, never in the
   log); other devices pair with a single-use 8-character code from an Owner's screen (a code
   can carry the Owner scope too — raising it is an Owner action either way). Unpaired
-  callers are served with a warning while an upgraded server's grace runs; its planned end is
-  a banner's date, not a cutoff — nothing ends the grace by itself, the Owner ends it
-  (`POST /auth/enforce`, the API route of `swbctl auth enforce`) and a claimed server refuses
-  unpaired callers (`401 pair_required`) from the start. A pending confirmation the device raised can be cancelled
-  (`DELETE /auth/confirmations/{id}`); another Owner denies it instead of cancelling. Revoking a
-  device closes its streams at once and ends the confirmations it issued. See
+  callers (no token at all) are served with a warning while an upgraded server's grace runs;
+  its planned end is a banner's date, not a cutoff — nothing ends the grace by itself, the
+  Owner ends it (`POST /auth/enforce`, the API route of `swbctl auth enforce`) and a claimed
+  server refuses unpaired callers (`401 pair_required`) from the start. A token that matches no
+  active device — a revoked one — is refused (`401 device_revoked`) in every mode, grace
+  included: revoking a stolen phone works at once. A pending confirmation the device raised
+  can be cancelled (`DELETE /auth/confirmations/{id}`); another Owner denies it instead of
+  cancelling. Any device can sign itself out (revoke its own id, no confirmation); demoting,
+  or revoking, **another** Owner device needs a confirmation like promoting one does, so one
+  stolen Owner token can't strip the other Owners, and no change leaves the server without an
+  Owner (`409 last_owner`, checked in the change's own transaction). Revoking a device ends
+  the confirmations it issued and its open streams and live screens: at once when the revoke
+  goes through the API, within 15 seconds when it is made on the server's shell
+  (`swbctl auth recover`); enforcing ends the unpaired callers' streams the same way. See
   [Open-by-design decisions](access-decisions.md#device-auth) for what stays open and why.
 - **The mesh is still the network's lock.** Device auth sorts callers; it doesn't replace your
   mesh membership — keep the tailnet or mesh to your own devices (or use its ACLs). The network
@@ -87,7 +95,11 @@ flowchart LR
 - **Web pages in your browser can't use it.** No cookies, no CORS. The server answers only
   requests addressed to its own names (loopback, its public URLs, its mesh listeners'
   addresses; with today's flags also `*.ts.net` and IP literals), so DNS rebinding gets
-  nothing, and `X-Forwarded-*` headers are ignored. It refuses changes (anything but GET/HEAD)
+  nothing; `X-Forwarded-Host` and the like play no part in it. `X-Forwarded-For` is read for
+  one thing only — the address the audit and the claim/pair rate limits record — and only on a
+  connection from loopback (a local reverse proxy such as `tailscale serve`), and then only its
+  **last** entry, the one that proxy added (the entries before it are whatever the client
+  sent). It refuses changes (anything but GET/HEAD)
   whose `Origin` isn't its own (including `Origin: null`) or whose `Sec-Fetch-Site` is
   `cross-site` or `same-site`.
 - **Machines and containers listen on nothing** but private unix sockets. Containers

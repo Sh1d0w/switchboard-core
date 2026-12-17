@@ -33,9 +33,10 @@ Since 2026-12-16 every `/api/v1/` caller is checked against the server's paired 
 (device auth): a caller presents its device token — `Authorization: Bearer sbd_…` — and the
 routes that hand over the server or its secrets need an **Owner**-scope token, the most
 sensitive a **confirm token** on top (`X-Switchboard-Confirm`; see
-[Device auth](#device-auth)). Unpaired callers are served with a warning while an upgraded
-server's grace runs, and refused with `401 {"error": "pair_required…"}` after it or on a claimed
-server. There are still no accounts: a device is the whole identity. The server is reachable
+[Device auth](#device-auth)). Unpaired callers (no token) are served with a warning while an
+upgraded server is in `optional` or `grace`, until the Owner enforces, and refused with
+`401 {"error": "pair_required"}` on an enforced or fresh server; a revoked device's token is
+refused with `401 {"error": "device_revoked"}` in every mode. There are still no accounts: a device is the whole identity. The server is reachable
 from this computer or your tailnet or mesh alone, and agents can't reach it (their containers
 have no network, and their proxy refuses local, tailnet and mesh addresses).
 
@@ -43,7 +44,7 @@ A web page open in your browser could still try to send the server requests. Two
 
 | Check | Applies to | Refuses | Answer |
 | --- | --- | --- | --- |
-| Host check (`HostGuard`) | Every request, on every path | A `Host` header that isn't `localhost` or a public URL's host name; with today's flags only, also any IP address or a name ending in `.ts.net` pass; with the newer network flags only loopback addresses and the mesh listeners' current addresses do. `X-Forwarded-*` never counts | `421 Misdirected Request`, plain text `unknown host` |
+| Host check (`HostGuard`) | Every request, on every path | A `Host` header that isn't `localhost` or a public URL's host name; with today's flags only, also any IP address or a name ending in `.ts.net` pass; with the newer network flags only loopback addresses and the mesh listeners' current addresses do. `X-Forwarded-Host` and the like never count | `421 Misdirected Request`, plain text `unknown host` |
 | Web page check (`guard`) | Requests under `/api/v1/` that change something (any method but `GET` and `HEAD`) | An `Origin` header that isn't one of the server's own public URLs (with the newer flags, or a mesh listener's `http://` address; `null` never is), or `Sec-Fetch-Site: cross-site` / `same-site` | `403`, JSON `{"error": "requests from web pages aren't accepted"}` |
 
 Why both:
@@ -54,6 +55,38 @@ Why both:
 Tools like `curl` and `swbctl` send neither header, so they pass. The GitHub connect pages (`/connect/github/...`) and the machine routes (`/machine/...`) sit outside the web page check but inside the host check.
 
 <!-- source: internal/api/api.go:659-664, internal/api/api.go:709-726, internal/api/machines.go:138-160 -->
+
+### Device auth
+
+The routes a device pairs, signs out and is managed with. The rules (scopes, the confirm
+credential, the canonical target, the error codes) are the
+[client contract's](client-contract.md#device-tokens-and-pairing); why they are what they are,
+the [access decisions](../concepts/access-decisions.md#device-auth).
+
+| Method | Path | Scope | What it does |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/auth/claim` | public | The first Owner device, with the bootstrap secret: `{secret, name, kind}` → `201 {device, token}` |
+| `POST` | `/api/v1/auth/pair` | public | A device, with a pairing code: `{code, name, kind}` → `201 {device, token}` |
+| `POST` | `/api/v1/auth/pair/code` | Owner (an Owner-scope code: + confirm) | A pairing code: `{scope, caps, minutes}` → `201 {code, scope, caps, expires_at}` |
+| `GET` | `/api/v1/auth/devices` | Owner | The devices not revoked, newest first: `[{id, name, kind, scope, caps, created, last_seen, revoked_at}]` |
+| `PATCH` | `/api/v1/auth/devices/{id}` | Owner (promoting, or demoting another Owner: + confirm) | `{name?, scope?, caps?}` → the device; `409 last_owner` for the last Owner's scope |
+| `POST` | `/api/v1/auth/devices/{id}/revoke` | Device for its own id (signing out), Owner for another's (another Owner: + confirm) | → `{ok: true}`; `409 last_owner` for the last Owner |
+| `POST` | `/api/v1/auth/confirm` | public (an Owner device, or `secret`) | A confirm token: `{purpose, method, path, body_sha256, secret?}` → `201 {confirmation_id, token, expires_at}` |
+| `GET` | `/api/v1/auth/confirmations` | Owner | The cards, newest first (at most 100) |
+| `POST` | `/api/v1/auth/confirmations` | Owner | Raise a card for a guarded request: `{purpose, method, path, body_sha256}` → `201 {confirmation_id}` |
+| `GET` | `/api/v1/auth/confirmations/{id}` | Owner | One card, to poll while it waits: `{id, device_id, purpose, method, path, body_sha256, status, expires_at, answered_by, answered_at, created}` |
+| `POST` | `/api/v1/auth/confirmations/{id}/answer` | Owner (another device than the one that raised it) | `{approve}` → `{ok: true}` |
+| `DELETE` | `/api/v1/auth/confirmations/{id}` | Owner (the device that raised or issued it) | Cancel a `pending` or `issued` card (an issued card's token dies with it) |
+| `POST` | `/api/v1/auth/enforce` | Owner | End `optional`/`grace` now: unpaired callers are refused, their streams end |
+| `GET` | `/api/v1/auth/audit` | Owner | The last 200 auth events |
+
+A card's `status` is `pending` (waiting for another Owner device), `issued` (a confirm token's
+record: nothing to answer), `approved`, `denied`, `expired`, `cancelled` or `used` (its request
+ran). Errors with a fixed `error` string a client acts on: `pair_required` (401),
+`device_revoked` (401), `confirm_required` (409), `confirm_pending` (409, with
+`confirmation_id`) and `last_owner` (409); each comes with a `detail` to show.
+
+<!-- source: internal/api/auth.go (deviceAuth, authorize, deviceAdminRoutes, confirmRoutes); internal/api/scope.go -->
 
 ### Requests and errors
 
@@ -104,8 +137,10 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 devices — `locked`, `optional`, `grace` or `enforced`), `claimed` (an Owner device exists),
 `grace_until` (ms; when the grace was planned to end, 0: none), `grace_expired` and
 `claim_available` (a server with no Owner yet can be claimed with its bootstrap secret).
-**`network` is trimmed for unpaired callers**: a server serving unpaired requests (an unexpired
-grace, `optional`) answers them without its network map, so a client that isn't paired yet sees
+For a paired caller it also names the caller's own device: `device` (`{id, name, scope, caps}`,
+as the server has it now; absent for an unpaired caller).
+**`network` is trimmed for unpaired callers**: a server serving unpaired requests (`grace`,
+`optional`) answers them without its network map, so a client that isn't paired yet sees
 `security` and little else until it pairs.
 
 `network` says how the server is reached: its kind (the `-network` label, or inferred), its public URLs (the main one first), whether other computers can join as machines, and each listener (a mesh one with `interface`, `port`, `addresses`, the `sources` it accepts, `up` and an `error` when it's down). It's read-only: the network changes only from the server's shell. See the [client contract](client-contract.md#health-whoami-and-versions).
