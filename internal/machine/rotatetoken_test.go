@@ -102,8 +102,8 @@ func TestAgentRotatesToken(t *testing.T) {
 	a := &Agent{Server: srv.URL, Token: testTokOld, TokenFile: tokenFile, client: srv.Client()}
 
 	// a route answers the rotation header: the agent takes it for a call to rotate
-	if _, _, err := a.do(context.Background(), "GET", "/machine/v1/poll", nil, nil); err == nil || !strings.Contains(err.Error(), "expired") {
-		t.Fatalf("poll on an expired token: %v", err)
+	if _, _, err := a.do(context.Background(), "GET", "/machine/v1/poll", nil, nil); !errors.Is(err, errTokenRotate) {
+		t.Fatalf("poll on an expired token: %v, want errTokenRotate", err)
 	}
 	if err := a.rotateToken(context.Background()); err != nil {
 		t.Fatal(err)
