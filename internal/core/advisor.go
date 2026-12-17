@@ -793,8 +793,16 @@ func (e *Engine) advisorSection(t *store.Thread) string {
 	// An advisor that can't run agents can't host a reviewer either (the consult's model chain
 	// falls through such models), so the gate only renders when a reviewer can actually be started.
 	gate := ""
+	// (a plain chat has no report tool to refuse; an agent's report is refused while the reviewer works)
+	hold := "Until the reviewer reports, hold further edits to what it changes and don't conclude with your own report: wait for its report with switchboard_wait_for_messages, or end your turn — it wakes you."
+	if t.Kind == "sub" {
+		hold = "Until the reviewer reports, hold further edits to what it changes: your own report is refused while it works (wait for its report with switchboard_wait_for_messages, or end your turn — it wakes you)."
+	}
 	switch {
 	case isConsult(t):
+	case e.level(t)+1 > maxLevels: // (the last level: toolsFor leaves request_consult out, so no reviewer can run from here)
+		gate = "\n\n**Review of finished work.** This chat sits at the last level, where consult agents can't be asked, so no reviewer can run from here: " +
+			"the `code-review` skill self-review is what counts — say in your report that the advisor review wasn't possible from this chat."
 	case CanRunAgents(*m):
 		gate = "\n\n**Review of finished work.** Before you hand over code you changed — before you consider the task done and report it (your parent, or the user) — " +
 			"the advisor model must have code-reviewed it: start a reviewer yourself with `switchboard_request_consult`, on the advisor named above " +
@@ -804,8 +812,7 @@ func (e *Engine) advisorSection(t *store.Thread) string {
 			"as it stands — uncommitted changes included — and reports back to you. Act on its report: fix everything the review finds " +
 			"(a finding you don't fix gets its reason in the report), re-run your checks, and report with what it found and what you fixed — " +
 			"one review pass: the fixes go in that report, not through a second review, unless they substantially changed the work. " +
-			"Until the reviewer reports, hold further edits to what it changes: your own report is refused while it works " +
-			"(wait for its report with switchboard_wait_for_messages, or end your turn — it wakes you)."
+			hold
 	default:
 		gate = "\n\n**Review of finished work.** The advisor model above can't run agents (it doesn't call tools), so no reviewer can run on it: " +
 			"this review isn't available. The `code-review` skill self-review is what counts — say in your report that the advisor review wasn't possible."

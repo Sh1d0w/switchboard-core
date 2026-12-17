@@ -452,9 +452,9 @@ A consult agent the chat asks for itself, with instructions of its own: it start
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `task` | string | yes | What the consult agent should do: the goal, the files and the branch it should look at, what to check and what counts as done. For a review: name the target (the branch, the diff, the files) and that it should load the `code-review` skill and go wide, not just your diff. |
-| `model` | string | no | A model id or name. Left out, the chain picks: the project's advisor when it can run agents, else the project's default agent model, else the asking chat's own model. A named one resolves as `spawn_agent`'s does. |
+| `model` | string | no | A model id or name. Left out, the chain picks: the project's advisor when it can run agents, else the project's default agent model, else the asking chat's own model. A named one resolves against the project's models and the chat's allowed ones; a name that matches none is refused (`default` isn't a name here — leave it out for the chain). |
 
-**Returns** `Started consult agent <id> on <model>: …`, and the consult starts at once: its first message is the task, framed as the agent's instructions, with Switchboard's record of the chat (branch, open todos, artifacts, latest steps) as for a `@`-asked consult (`handover: agent` on the `consult` event). The asking chat's own `report` is refused while one it asked works (`consultLiveGate`): wait for the report (or end the turn: it wakes the chat), act on it, acknowledge it with `ack_consult`, then report.
+**Returns** `Started consult agent <id> on <model>: …`, and the consult starts at once: its first message is the task, framed as the agent's instructions, with Switchboard's record of the chat (branch, open todos, artifacts, latest steps) as for a `@`-asked consult (`handover: agent` on the `consult` event). An agent asking chat's own `report` is refused while one it asked works (`consultLiveGate`; a plain chat has no report tool): wait for the report (or end the turn: it wakes the chat), act on it, acknowledge it with `ack_consult`, then report.
 
 **Rules**
 

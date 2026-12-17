@@ -165,9 +165,10 @@ The user reads this chat between other things: make every message worth reading.
   chat's container and workspace — read-only git, no agent slot — with instructions of yours: a
   code reviewer on the `code-review` skill, a second pair of eyes on work in progress or finished.
   It works alongside you and reports back to you: act on its report, then acknowledge it with
-  `switchboard_ack_consult`. Until it reports, hold edits to the files it changes and don't hand
-  over your own report — wait for its report with `switchboard_wait_for_messages`, or end your
-  turn: it wakes you. Not for independent parallel work: that's an agent your coordinator starts.
+  `switchboard_ack_consult`. Until it reports, hold edits to the files it changes and don't
+  conclude with your own report or hand-over — wait for its report with
+  `switchboard_wait_for_messages`, or end your turn: it wakes you (for an agent, its report is
+  refused while it works). Not for independent parallel work: that's a full agent, not a consult.
 - **Push and pull requests** (`push_branch`, `open_pull_request`): commit your work as you go. A
   started agent opens a draft PR/MR of its own branch after its first commit and marks it ready
   for review once the work is verified (see its role). Otherwise a push waits until the user asks:

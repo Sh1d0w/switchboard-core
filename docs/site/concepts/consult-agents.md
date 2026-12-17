@@ -60,9 +60,9 @@ The difference from your `@`:
   Past that the call is refused with the cap and what to do instead.
 - **No PR commenting:** one the agent asked for itself also has no `comment_pull_request` — its
   report carries the findings, and the asking chat decides what to post.
-- **Its report lands before the asker's:** the asking chat's own `report` is refused while one it
-  asked works — wait for the report (or end the turn: it wakes the chat), act on it, acknowledge
-  it, then report.
+- **Its report lands before the asker's:** an agent asking chat's own `report` is refused while
+  one it asked works (a plain chat has no report tool) — wait for the report (or end the turn: it
+  wakes the chat), act on it, acknowledge it, then report.
 
 Everything else is the same consult: same container and rights, same `git` wrapper, no agent
 slot, freed completely once it reports.

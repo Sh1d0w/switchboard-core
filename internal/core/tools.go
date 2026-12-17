@@ -291,7 +291,7 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			if leanChat(t) {
 				continue
 			}
-		case "comment_pull_request": // an agent-asked consult writes nothing outside the workspace (consult.go, decision 5): its report carries the findings, the asker decides what to post
+		case "comment_pull_request": // an agent-asked consult doesn't comment on pull requests (consult.go, decision 5): its report carries the findings, the asker decides what to post
 			if agentWrote {
 				continue
 			}

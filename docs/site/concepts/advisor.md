@@ -72,9 +72,9 @@ support) can't host a reviewer: the chat's instructions say the review isn't ava
 self-review is what counts. A consult agent's changes are covered by the chat that asked it (a
 consult never commits). The reviewer is an ordinary consult: its tokens count in **Usage** like
 any agent's. The gate is instructions, not a refusal: the self-review gate (HELP-024) still
-refuses a report on changed code without the `code-review` skill — and a chat whose own
+refuses a report on changed code without the `code-review` skill — and an agent whose own
 `request_consult` consult still works is refused its report until it acts on the review
-(`consultLiveGate`).
+(`consultLiveGate`; a plain chat has no report to refuse).
 
 <!-- source: internal/core/advisor.go (advisorSection), internal/core/prompts/subagent.md, internal/core/prompts/orchestrator.md -->
 

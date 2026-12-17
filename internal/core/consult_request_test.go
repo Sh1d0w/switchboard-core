@@ -3,7 +3,9 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -21,9 +23,9 @@ func requestConsultAt(t *testing.T, e *Engine, asker *store.Thread, rt *threadRT
 
 // An agent asks a consult for itself: it starts at once in the agent's container and workspace
 // (no handover), its task is the agent's instructions ("Agent X asked you"), the record knows
-// the initiator, and the guest writes nothing outside the workspace (no PR comments, no review
-// replies, no image uploads) nor asks consults of its own (it's at the last level). The agent's
-// own report is refused while the consult works, and the guest's report is not.
+// the initiator, and the guest doesn't comment on pull requests (decision 5) nor asks consults
+// of its own (it's at the last level). The agent's own report is refused while the consult
+// works, and the guest's report is not.
 func TestRequestConsult(t *testing.T) {
 	e, opus, _, agent := consultSetup(t)
 	out, err := requestConsultAt(t, e, agent, nil, "Review my uncommitted changes: load the code-review skill and go wide", "")
@@ -162,6 +164,40 @@ func TestRequestConsultCaps(t *testing.T) {
 	}
 }
 
+// Parallel tool calls in one turn can't walk past the 2-at-a-time cap: the cap check, the create
+// and the record write hold one per-chat lock, so the second caller sees the first's consult.
+func TestRequestConsultCapRace(t *testing.T) {
+	e, _, _, agent := consultSetup(t)
+	asker, _ := e.st.Thread(agent.ID)
+	rt := &threadRT{id: agent.ID, ch: make(chan struct{})}
+	const calls = 4
+	errs := make([]error, calls)
+	var wg sync.WaitGroup
+	for i := 0; i < calls; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = e.requestConsult(rt, asker, fmt.Sprintf("review %d", i), "")
+		}(i)
+	}
+	wg.Wait()
+	started := 0
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			started++
+		case !strings.Contains(err.Error(), "cap is 2"):
+			t.Errorf("call %d: %v", i, err)
+		}
+	}
+	if started != maxAgentConsultsConcurrent {
+		t.Errorf("%d of %d parallel calls started, want %d", started, calls, maxAgentConsultsConcurrent)
+	}
+	if rt.agentConsults != started {
+		t.Errorf("the turn counted %d, want %d", rt.agentConsults, started)
+	}
+}
+
 // The model chain: the one named, else the project's advisor when it can run agents, else the
 // project's default agent model, else the asker's own. A no-tools advisor falls through.
 func TestRequestConsultModelChain(t *testing.T) {
@@ -233,6 +269,12 @@ func TestRequestConsultGating(t *testing.T) {
 	_ = e.st.CreateThread(plain)
 	if !consultToolNames(e, plain)["request_consult"] {
 		t.Error("a plain chat hasn't request_consult")
+	}
+	// a plain chat has no report tool: its tool's answer must not promise one is refused
+	if pout, perr := requestConsultAt(t, e, plain, nil, "review this", ""); perr != nil {
+		t.Fatal(perr)
+	} else if strings.Contains(pout, "switchboard_report") {
+		t.Error("a plain chat's answer names switchboard_report, which it doesn't have")
 	}
 	out, err := requestConsultAt(t, e, lead, nil, "review this", "")
 	if err == nil || !strings.Contains(err.Error(), "not available") {
