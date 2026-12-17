@@ -646,6 +646,9 @@ func (e *Engine) RotateMachineToken(id string) (string, error) {
 	}
 	e.cancelMachineReqs(id) // the old token ends at once: what's open on it ends too
 	e.clearResourceNotices(id, machineNoticeKind, machineNoticeCause)
+	e.mreqMu.Lock()
+	delete(e.mrefused, id) // (a refusal after this is a new one: told at once)
+	e.mreqMu.Unlock()
 	// the audit row is the caller's (it knows the actor)
 	e.machinesChanged()
 	return tok, nil
@@ -662,13 +665,36 @@ const (
 // rotation in flight, a token already replaced, a token that isn't due: the machine's agent
 // does none of these by itself, so someone besides the machine may hold its token. It is
 // audited, and the Owner is told with an inbox notice (Settings → Machines' rotate settles
-// it): a thief who rotated first is otherwise the machine from then on, unseen.
+// it): a thief who rotated first is otherwise the machine from then on, unseen. Each reason
+// is recorded at most once a minute per machine (until the Owner rotates): whoever holds the
+// token can ask as often as it likes, and a refusal per request would push every other event
+// out of the audit's bounded view and raise the notice again each time the Owner closes it.
 func (e *Engine) machineRotationRefused(m *store.Machine, detail, ip, why string) {
+	now := time.Now()
+	e.mreqMu.Lock()
+	last, seen := e.mrefused[m.ID][why]
+	due := !seen || now.Sub(last) >= machineRefusalEvery
+	if due {
+		if e.mrefused == nil {
+			e.mrefused = map[string]map[string]time.Time{}
+		}
+		if e.mrefused[m.ID] == nil {
+			e.mrefused[m.ID] = map[string]time.Time{}
+		}
+		e.mrefused[m.ID][why] = now
+	}
+	e.mreqMu.Unlock()
+	if !due {
+		return
+	}
 	e.st.LogAuthAudit(m.ID, "machine", detail+" refused ("+why+")", "refused", ip)
 	log.Printf("machine %s (%s): a rotation of its token was refused from %s: %s", m.ID, m.Name, ip, why)
 	e.resourceNotice(m.ID, machineNoticeKind, machineNoticeCause, "Someone else may hold "+cmp.Or(m.Name, m.ID)+"'s token",
 		"A rotation of this machine's token was refused from "+ip+": "+why+". The machine itself never asks that way, so its token may have been copied. Rotate its token in Settings → Machines and put the new one on the machine.")
 }
+
+// machineRefusalEvery: how often one reason for refusing a machine's rotation is recorded.
+const machineRefusalEvery = time.Minute
 
 // machineTokenAgeOf is how old a machine's token is, from its loaded row (0 before token
 // rotation began: its 90 days start at its first use under the scheme).

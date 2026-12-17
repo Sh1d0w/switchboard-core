@@ -523,3 +523,53 @@ func TestMachineOutdatedHelloSaysRotate(t *testing.T) {
 		t.Fatalf("a fresh outdated hello: %d (header %q)", rec.Code, rec.Header().Get(MachineRotateHeader))
 	}
 }
+
+// A refused rotation is recorded once a minute per reason, not once per request: whoever
+// holds a machine's token can't flood the audit (its view is bounded) with refusals, or raise
+// the notice again each time the Owner closes it. The Owner's rotation starts it over.
+func TestMachineRotationRefusalsAreRecordedOnce(t *testing.T) {
+	g := newTokenRig(t)
+	refusals := func() int {
+		t.Helper()
+		entries, err := g.e.st.AuthAudit(500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, a := range entries {
+			if a.DeviceID == g.m.ID && a.Outcome == "refused" {
+				n++
+			}
+		}
+		return n
+	}
+	// a token that isn't due, asked for again and again
+	for i := 0; i < 5; i++ {
+		if _, c := g.rotate(g.tok, "rot-early"); c != http.StatusForbidden {
+			t.Fatalf("a rotation that isn't due: %d, want 403", c)
+		}
+	}
+	if n := refusals(); n != 1 {
+		t.Fatalf("audit rows for five refusals of one kind: %d, want 1", n)
+	}
+	if n := g.tokenNotices(); n != 1 {
+		t.Fatalf("the Owner's notices: %d, want 1", n)
+	}
+	// the Owner rotates: the notice is settled, and the next refusal is told at once
+	tok, err := g.e.RotateMachineToken(g.m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := g.tokenNotices(); n != 0 {
+		t.Fatalf("the notice outlived the Owner's rotation: %d", n)
+	}
+	if _, c := g.rotate(tok, "rot-early-2"); c != http.StatusForbidden {
+		t.Fatalf("a rotation of the Owner's new token: %d, want 403", c)
+	}
+	if n := refusals(); n != 2 {
+		t.Fatalf("audit rows after the Owner's rotation and a new refusal: %d, want 2", n)
+	}
+	if n := g.tokenNotices(); n != 1 {
+		t.Fatalf("the notice for a refusal after the Owner's rotation: %d, want 1", n)
+	}
+}

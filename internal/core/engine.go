@@ -159,6 +159,7 @@ type Engine struct {
 	mreqMu           sync.Mutex                               // guards mreqs, mreqSeq and mreqGen
 	mreqSeq          uint64                                   // in-flight machine requests' ids
 	mreqGen          uint64                                   // Owner rotations so far (machines.go machineReqGuard: a request that looked its token up before one checks it again)
+	mrefused         map[string]map[string]time.Time          // machine id -> refusal reason -> when it was last recorded (machines.go machineRotationRefused: guarded by mreqMu)
 	mreqs            map[string]map[uint64]context.CancelFunc // machine id -> its requests in flight (machines.go: an Owner's rotation ends them)
 
 	// project images built on the machines that run them (workerbuilds.go)
