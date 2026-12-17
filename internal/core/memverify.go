@@ -27,6 +27,7 @@ const memLineWarnLen = 240
 // pointing at notes/. notes/ and archive/ are exempt — they hold the detail and the verbatim
 // text. The write stands: the warning moves prose out of the index, it doesn't refuse.
 func memLineWarning(rel, written string) string {
+	rel = memRel(rel) // (as safeMemPath resolves it: "./MEMORY.md" is MEMORY.md)
 	if rel != indexFile && rel != rulesFile {
 		return ""
 	}
@@ -48,7 +49,7 @@ func memLineWarning(rel, written string) string {
 	}
 	return fmt.Sprintf("Note: %d %s you wrote to %s %s over %d characters (longest: %d). Memory is one bullet per row: "+
 		"move the detail into notes/<topic>.md and keep the line the gist plus a pointer. The write stands.",
-		over, noun, memRel(rel), verb, memLineWarnLen, longest)
+		over, noun, rel, verb, memLineWarnLen, longest)
 }
 
 // verifyMemoryEdit checks that next is really old→new applied to cur: it re-derives the

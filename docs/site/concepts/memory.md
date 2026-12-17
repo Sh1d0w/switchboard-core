@@ -143,7 +143,7 @@ result pointing at `notes/` — memory is one bullet per row. The note never ref
 Agents are told never to store secrets in memory, and the work log masks the project's
 secrets in reports.
 
-<!-- source: internal/core/tools.go; internal/core/env.go -->
+<!-- source: internal/core/tools.go; internal/core/env.go; internal/core/memverify.go -->
 
 ## Search
 

@@ -59,7 +59,8 @@ project's chat (role `memory`), on its own branch from the project's base (`sb/m
   facts checked against the repositories (build and test commands against the Makefile and CI
   files, paths, pinned versions), and facts about a pull request, a release, a deploy or the
   server's state checked with `gh` before they're kept or retired; wrong ones corrected in
-  place, and anything nothing could check marked unverified rather than guessed;
+  place, anything nothing could check marked unverified rather than guessed, and its report
+  lists the verdicts;
 - moves long facts into `notes/<topic>.md` with a pointer line, and deletes notes nothing
   points to;
 - moves facts that are only history (a finished investigation, a fixed bug, a status that's
