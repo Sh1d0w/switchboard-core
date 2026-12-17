@@ -352,9 +352,14 @@ Getting a token, and what a client does with the answers:
 
 Pool machines keep their own token, outside device auth: an `sbm_` token on `/machine/v1/`
 (now rotating: its hello says `rotate_required` near the end of its life, and
-`POST /machine/v1/token/rotate` gives it a new one — the agent keeps it in `SB_TOKEN_FILE` and
-the env file beside it; past its grace only the Owner's rotate, `POST /api/v1/machines/{id}/
-rotate`, or re-enrol works). There, `GET /machine/v1/binary` serves the program the server
+`POST /machine/v1/token/rotate` with the agent's `rotation_id` gives it a new one — `400`
+without the id, `409` for another rotation in flight or an already-replaced token, `403` when
+it isn't due; the agent keeps it in `SB_TOKEN_FILE` and the env file beside it; the full
+contract is in [the security model](../concepts/security-model.md#pool-machines); past its
+grace only the Owner's rotate, `POST /api/v1/machines/{id}/rotate`, or re-enrol works). An
+expired (grace) or replaced token is served on hello, the rotation and the binary routes only;
+elsewhere it gets `403` with `X-Switchboard-Token-Rotate: 1`, as does an outdated hello's `409`
+when the token is due. There, `GET /machine/v1/binary` serves the program the server
 **runs** (`/proc/self/exe`), even after the file at its path was replaced without a restart,
 and `GET /machine/v1/binary.sig` the release's `{"manifest": "<base64>", "signature": "<line>"}`
 for it (`404` when it has none). A machine that isn't a development build takes that binary only

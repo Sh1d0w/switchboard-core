@@ -305,18 +305,49 @@ on click. Links that carry credentials are refused, and redirects aren't followe
 ## Pool machines
 
 A machine token (`sbm_…`) works only on `/machine/v1/`, and only for the chats placed on that
-machine. Only its hash is stored — except during a rotation's 10-minute window, when the new
-token is also kept sealed in the database so a retry of a lost answer gets the same token; the
-database blanks it once the window has passed (at a start, and on the next lookup). **Tokens
-rotate on their own**: a token lives 90 days (a
-machine enrolled before rotation counts from its first hello after the upgrade), its hello says
-`rotate_required` in the last week, and it gets a new one at `/machine/v1/token/rotate`
-(idempotent for 10 minutes; the old one works through the window). Past 90 days a 30-day grace
-keeps hello and the rotation working while every other route is refused with the rotate header
-(the agent rewrites its token and reconnects); past that only its Owner's rotate (Settings →
-Machines) or re-enrol brings it back. Machines need HTTPS (or loopback/tailnet) to the control
-plane, or plain http to a mesh listener's IP address when the server's install command says
-so (`SB_PLAIN_OK=1`, never to a name), and everything exchanged is validated on both sides.
+machine. Only its hash is stored. **Tokens rotate on their own**: a token lives 90 days (a
+machine enrolled before rotation counts from its first request after the upgrade), its hello
+says `rotate_required` in the last week (an agent says hello at least once a day, so it rotates
+at the start of that week), and it gets a new one at `/machine/v1/token/rotate`. Past 90 days a
+30-day grace keeps hello, the rotation and the binary download (`/machine/v1/binary`, `.sig`:
+an outdated machine updates first) working while every other route is refused with the rotate
+header (the agent rotates, keeps the new token and carries on); past that only its Owner's
+rotate (Settings → Machines) or re-enrol brings it back. Machines need HTTPS (or
+loopback/tailnet) to the control plane, or plain http to a mesh listener's IP address when the
+server's install command says so (`SB_PLAIN_OK=1`, never to a name), and everything exchanged
+is validated on both sides.
+
+**The rotation's contract** (`POST /machine/v1/token/rotate`, machine token):
+
+- The body is `{"rotation_id": "…", "boot": "…"}`. `rotation_id` is the agent's own random
+  string (at most 64 letters, digits, `-` or `_`; the agent keeps it beside its token file
+  until the answer arrives, so a restart retries with it): without it, `400`.
+- `200 {"ok": true, "token": "sbm_…"}`: the new token, shown once. A retry with the same
+  `rotation_id` within 10 minutes — the answer was lost, so it may carry the token it replaced —
+  gets the same token. For that, the new token is kept sealed in the database until its
+  first use, or the window's end (the 10-minute housekeeping blanks it, and a start does):
+  never longer than that. An Owner's rotate keeps no copy.
+- `409`: a rotation under another id is in flight, or the token presented was already
+  replaced and its new one is in use. `403` (without the rotate header): the token isn't due.
+  The agent does none of these by itself, so each is a sign someone else holds the token: it
+  is refused, audited, and the Owner gets an inbox notice on the machine ("Someone else may
+  hold …'s token") until they rotate it. The check and the issue are one step: two racing
+  rotations never both get a token.
+- The token it replaces serves hello (which says `rotate_required`, so the machine retries
+  the rotation) and the rotation for those 10 minutes, and nothing else: every other route
+  answers `403` with the rotate header. The agent switches to the new token before it writes
+  it to disk, and sends a command's result again if the swap refused it.
+- An outdated machine whose token is due gets its hello's `409` with the rotate header: it
+  rotates, then updates. An older agent that updates first is served the binary on its
+  grace token, and its new build's hello rotates.
+
+An Owner's rotate ends the old token at once, and the requests open on it with it (a
+request that had passed the token check but not yet registered is checked again). The new
+token goes on the machine by hand: `SB_TOKEN` in the env file of the user its service runs as
+(`~/.config/switchboard-machine/env`, or `$XDG_CONFIG_HOME/switchboard-machine/env`), or the
+file its `SB_TOKEN_FILE` names. A running machine refused with a bare `401` tries each token
+it finds there once — keeping one in its token file only once a hello takes it — then goes back
+to the token that last worked and asks again in 5 minutes.
 
 ### The image registry
 
