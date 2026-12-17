@@ -113,7 +113,7 @@ the server's kind of CPU) is restarted once the same way, on an image its machin
 | `/sb/runner` | The runner | read-only |
 | `/sb/memory` | The project's memory files | read-only |
 | `/sb/repos/<repo>.git` | Each of the chat's repositories' mirror (`origin`), mounted one by one | read-write |
-| `/sb/upstream` | The upstream copies (`upstream`); a repository that left the project is gone from it at once (its copy is deleted with the removal) | read-only |
+| `/sb/upstream/<repo>.git` | Each of the chat's repositories' upstream copy (`upstream`), mounted one by one — never the directory: a repository that left the project has its copy deleted with the removal, and a whole-directory mount would keep showing it. A chat started after the removal has no mount for it; one that was already running loses the files under its mount | read-only |
 | `/sb/secrets` | Start-only secrets, removed by the host once the start hook has read them, before the agent runs | read-only |
 | `/etc/machine-id` | One id per machine, shared by its chats (so per-machine licences such as Unity's see one machine) | read-only |
 | `/work/opencode.json(c)`, `/work/.opencode`, `/work/AGENTS.md`, `/work/CLAUDE.md`, `/work/CONTEXT.md`, `~/.opencode`, `~/.claude/skills`, `~/.claude/CLAUDE.md`, `~/.agents/skills` | Empty read-only **stand-ins** over every place OpenCode would read config, commands, skills or instructions from | read-only |
@@ -140,7 +140,7 @@ mirror for the next chat to mount). Right after the start, the host checks that 
 sees those very folders there (device and inode); if not, the container is removed and the
 chat shows why.
 
-<!-- source: internal/core/runtime.go:444-470 (containerArgs); internal/core/shadow.go (shadowMounts, homeParents, shadowArgs, configMounts); runner/mounts.ts (checkConfigMounts); internal/core/runtime.go:408-438 (HostIdentity) -->
+<!-- source: internal/core/runtime.go:892-907 (containerArgs: the per-repository mirror and upstream mounts); internal/core/shadow.go (shadowMounts, homeParents, shadowArgs, configMounts); runner/mounts.ts (checkConfigMounts); internal/core/runtime.go:408-438 (HostIdentity) -->
 
 The container runs with:
 
