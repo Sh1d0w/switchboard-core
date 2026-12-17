@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
@@ -86,6 +87,9 @@ func vaultExport(args []string) error {
 	if fs.NArg() > 0 || *out == "" {
 		return usagef("usage: swbctl vault export --out FILE [--confirm C | --secret SBO-…]")
 	}
+	if *secret != "" {
+		argvWarning("--secret") // the secret is on the command line: shell history and process list
+	}
 	body := []byte("{}")
 	tok, err := vaultCredential(*confirm, *secret, "POST", "/api/v1/vault/export", body, "Export the server's vault key")
 	if err != nil {
@@ -100,7 +104,7 @@ func vaultExport(args []string) error {
 	if perr != nil {
 		return fmt.Errorf("the server's export didn't read back as a vault key file: %w", perr)
 	}
-	if err := os.WriteFile(*out, b, 0o600); err != nil {
+	if err := writeFile0600(*out, b); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmdOut, "Wrote %s (0600): the server's vault keys, %d of them.\n", *out, len(keys))
@@ -117,6 +121,9 @@ func vaultRotate(args []string) error {
 	}
 	if fs.NArg() > 0 {
 		return usagef("usage: swbctl vault rotate [--confirm C | --secret SBO-…]")
+	}
+	if *secret != "" {
+		argvWarning("--secret") // the secret is on the command line: shell history and process list
 	}
 	body := []byte("{}")
 	tok, err := vaultCredential(*confirm, *secret, "POST", "/api/v1/vault/rotate", body, "Rotate the server's vault key")
@@ -215,4 +222,28 @@ func plural(n int) string {
 		return ""
 	}
 	return "s"
+}
+
+// writeFile0600 writes owner-only even when the path already exists with a looser mode: a
+// temp file in the same directory, chmod 0600, then rename over it (os.WriteFile's mode
+// applies only on creation, and the export holds the server's keys).
+func writeFile0600(path string, b []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
 }

@@ -218,6 +218,34 @@ func (s *Store) CountAuthOwners() (int, error) {
 	return n, err
 }
 
+// ClaimFirstOwner inserts the device only when no Owner device exists yet, and says whether it
+// did: the check and the insert are one locked step, so two claims arriving together can't
+// both make an Owner.
+func (s *Store) ClaimFirstOwner(id, name, kind string, caps []string, tokenHash string) (bool, error) {
+	if caps == nil {
+		caps = []string{}
+	}
+	c, err := json.Marshal(caps)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM client_devices WHERE scope='owner' AND revoked_at=0`).Scan(&n); err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return false, nil
+	}
+	_, err = s.db.Exec(`INSERT INTO client_devices(id,name,kind,scope,caps,token_hash,created) VALUES(?,?,?,?,?,?,?)`,
+		id, name, kind, "owner", string(c), tokenHash, now())
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // ---------- pairing codes ----------
 
 // PairingCode is an unused pairing code's record (the code text itself is never stored).
@@ -391,6 +419,8 @@ func (s *Store) CancelAuthConfirmation(id, deviceID string) error {
 	if c.DeviceID != "" && c.DeviceID != deviceID {
 		return errors.New("only the device that raised it can cancel it")
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	res, err := s.db.Exec(`UPDATE auth_confirmations SET status='cancelled' WHERE id=? AND status='pending'`, id)
 	if err != nil {
 		return err
@@ -398,7 +428,29 @@ func (s *Store) CancelAuthConfirmation(id, deviceID string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return errors.New("this confirmation was already answered")
 	}
+	// a cancelled card's confirm token dies with it: cancelling stops the request the card
+	// was shown for, not only the card
+	if _, err := s.db.Exec(`DELETE FROM auth_confirm_tokens WHERE confirmation_id=?`, id); err != nil {
+		return err
+	}
 	return nil
+}
+
+// ConfirmTokenDevice returns the device a confirm token was issued for ("": the bootstrap
+// secret's), without consuming it: a device that checks whether a token is its own must not
+// lose the token by asking.
+func (s *Store) ConfirmTokenDevice(tokenHash string) (string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var id string
+	err := s.db.QueryRow(`SELECT device_id FROM auth_confirm_tokens WHERE token_hash=?`, tokenHash).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return id, true, nil
 }
 
 // UseAuthConfirmation marks an approved confirmation used — the guarded request ran once.

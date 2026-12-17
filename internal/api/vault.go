@@ -20,6 +20,7 @@ func (a *API) vaultRoutes(h func(string, func(http.ResponseWriter, *http.Request
 		if err != nil {
 			return err
 		}
+		a.st.LogAuthAudit(deviceID(r), "vault", "export", "ok", clientIP(r))
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Disposition", `attachment; filename="switchboard-vault-`+f.Instance+`-`+time.Now().UTC().Format("20060102")+`.sbvk"`)
 		writeJSON(w, 200, f)
@@ -33,6 +34,7 @@ func (a *API) vaultRoutes(h func(string, func(http.ResponseWriter, *http.Request
 		if err != nil {
 			return err
 		}
+		a.st.LogAuthAudit(deviceID(r), "vault", "rotate", "ok", clientIP(r))
 		writeJSON(w, 200, map[string]any{"ok": true, "key_id": keyID})
 		return nil
 	})

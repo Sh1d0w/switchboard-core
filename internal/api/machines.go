@@ -142,15 +142,17 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		writeJSON(w, 200, map[string]bool{"removed": removed})
 		return nil
 	})
-	// A machine's token, rotated: the new one is shown once (the machine picks it up at its
-	// next hello only if it's online and healthy — a token given here has to be put on the
-	// machine by hand, or the machine re-enrolled). An expired machine's own rotation no
-	// longer reaches it, so this is how it gets a token again.
+	// A machine's token, rotated: the new one is shown once and the machine can't fetch it —
+	// it has to be put on the machine by hand (its token file), or the machine re-enrolled.
+	// An expired machine's own rotation no longer reaches it, so this is how it gets a token
+	// again; until then the machine waits with its work intact.
 	h("POST /api/v1/machines/{id}/rotate", func(w http.ResponseWriter, r *http.Request) error {
-		tok, err := a.e.RotateMachineToken(r.PathValue("id"), false) // the Owner replaces it: the old token ends at once
+		id := r.PathValue("id")
+		tok, err := a.e.RotateMachineToken(id, false) // the Owner replaces it: the old token ends at once
 		if err != nil {
 			return err
 		}
+		a.st.LogAuthAudit(deviceID(r), "machine", id, "ok", clientIP(r))
 		writeJSON(w, 200, map[string]any{"ok": true, "token": tok})
 		return nil
 	})

@@ -307,6 +307,7 @@ func authConfirm(args []string) error {
 	}
 	req := map[string]any{"purpose": *purpose, "method": *method, "path": *path, "body_sha256": hex.EncodeToString(sum[:])}
 	if *secret != "" {
+		argvWarning("--secret") // the secret is on the command line: shell history and process list
 		req["secret"] = *secret
 	}
 	if err := call("POST", "/auth/confirm", req, &r); err != nil {

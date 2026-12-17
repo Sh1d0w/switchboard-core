@@ -524,6 +524,20 @@ func TestConfirmEnforcement(t *testing.T) {
 		h.ServeHTTP(r, q)
 		return r.Code
 	}
+	// a device can't confirm its own change — and asking must not burn the token: after the
+	// refusal another Owner device still gets through with it
+	selfTok := issue(owner2, false)
+	sr := httptest.NewRecorder()
+	sq := httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader(body))
+	sq.Header.Set("Authorization", "Bearer "+owner2)
+	sq.Header.Set("X-Switchboard-Confirm", selfTok)
+	h.ServeHTTP(sr, sq)
+	if sr.Code != http.StatusForbidden {
+		t.Errorf("self-confirm: %d %s, want 403", sr.Code, sr.Body.String())
+	}
+	if c := present(selfTok); c == http.StatusConflict || c == http.StatusForbidden || c == http.StatusUnauthorized {
+		t.Errorf("a refused self-confirm burned its token: %d, want the request to run", c)
+	}
 	// the same confirm token consumed by five requests at once: exactly one gets through
 	tok := issue(owner2, false)
 	codes := make([]int, 5)
@@ -659,12 +673,34 @@ func TestConfirmEnforcement(t *testing.T) {
 // the grace period; then unpaired callers are refused and Device-scope devices must re-pair.
 func TestGraceMode(t *testing.T) {
 	e, h, secret := newAuthTestAPI(t, core.AuthModeOptional)
+	// the hardening's admin surface is not part of what old clients keep: an unpaired caller
+	// is refused on it in every mode (a minted pairing code would hand out Owner tokens)
+	checkAdminSurface := func(hh http.Handler, phase string) {
+		t.Helper()
+		for _, a := range [][2]string{
+			{"POST", "/api/v1/auth/pair/code"},
+			{"POST", "/api/v1/auth/confirmations"},
+			{"GET", "/api/v1/auth/confirmations"},
+			{"GET", "/api/v1/auth/devices"},
+			{"GET", "/api/v1/auth/audit"},
+			{"POST", "/api/v1/auth/enforce"},
+			{"GET", "/api/v1/vault"},
+			{"POST", "/api/v1/machines/mc_1/rotate"},
+		} {
+			rec := httptest.NewRecorder()
+			hh.ServeHTTP(rec, httptest.NewRequest(a[0], a[1], nil))
+			if rec.Code != http.StatusUnauthorized {
+				t.Errorf("%s server, unpaired %s %s: %d %s, want 401", phase, a[0], a[1], rec.Code, rec.Body.String())
+			}
+		}
+	}
 	// optional (pre-claim): old clients keep working, unpaired
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/projects", nil))
 	if rec.Code != 200 {
 		t.Errorf("optional server, unpaired: %d, want 200", rec.Code)
 	}
+	checkAdminSurface(h, "optional")
 	// claim: the server becomes grace, 14 days
 	owner := claimOwner(t, e, h, secret)
 	if got := e.Auth().Mode(); got != core.AuthModeGrace {
@@ -679,6 +715,7 @@ func TestGraceMode(t *testing.T) {
 	if rec.Code != 200 {
 		t.Errorf("grace server, unpaired: %d, want 200", rec.Code)
 	}
+	checkAdminSurface(h, "grace")
 	// the grace date passes (the operator set it, or swbctl auth enforce): unpaired refused
 	if err := e.Auth().SetGrace("1"); err != nil {
 		t.Fatal(err)
@@ -835,6 +872,39 @@ func TestCancelConfirmationAndEnforce(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &errOut)
 	if rec.Code != http.StatusConflict || errOut["error"] != "this confirmation was cancelled" {
 		t.Errorf("cancelled card: %d %s, want 409 this confirmation was cancelled", rec.Code, rec.Body.String())
+	}
+	// cancelling ends the confirm token issued for the card too: the request the card was
+	// shown for can't run on a token already in somebody's hand
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/auth/confirm", strings.NewReader(
+		fmt.Sprintf(`{"purpose":"test","method":"POST","path":"/api/v1/restore","body_sha256":%q}`, hash)))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 201 {
+		t.Fatalf("issue confirm token: %d %s", rec.Code, rec.Body.String())
+	}
+	var issued struct {
+		ConfirmationID string `json:"confirmation_id"`
+		Token          string `json:"token"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &issued); err != nil {
+		t.Fatal(err)
+	}
+	// (the cancel closure above cancels the first card — this is the token's own card)
+	crec := httptest.NewRecorder()
+	creq := httptest.NewRequest("DELETE", "/api/v1/auth/confirmations/"+issued.ConfirmationID, nil)
+	creq.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(crec, creq)
+	if crec.Code != 200 {
+		t.Fatalf("cancel the token's card: %d %s", crec.Code, crec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	req.Header.Set("X-Switchboard-Confirm", issued.Token)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("a cancelled card's confirm token: %d %s, want 409", rec.Code, rec.Body.String())
 	}
 	// enforce: the grace ends now — unpaired is refused, paired devices go on
 	rec = httptest.NewRecorder()

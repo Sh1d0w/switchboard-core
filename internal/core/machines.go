@@ -647,7 +647,8 @@ func (e *Engine) RotateMachineToken(id string, keepOld bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	e.st.LogAuthAudit("", "machine", "rotate", id, "")
+	// the audit row is the caller's (it knows the actor): the Owner's route and the machine's
+	// own rotation route each log it
 	e.machinesChanged()
 	return tok, nil
 }

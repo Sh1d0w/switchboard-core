@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +85,8 @@ func errorStatus(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, core.ErrOperatorCap):
 		return http.StatusTooManyRequests
+	case errors.Is(err, errBodyTooLarge):
+		return http.StatusRequestEntityTooLarge
 	}
 	return http.StatusBadRequest
 }
@@ -128,19 +131,23 @@ func (a *API) confirmGuard(confirm bool, fn func(http.ResponseWriter, *http.Requ
 // (routes that need one only in some cases — revoking or demoting the last Owner device —
 // check it themselves). It writes the answer when it is missing or wrong.
 func (a *API) consumeConfirm(w http.ResponseWriter, r *http.Request) bool {
-	body, err := readBodyForHash(r)
+	hash, err := readBodyForHash(r)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		code := http.StatusBadRequest
+		if errors.Is(err, errBodyTooLarge) {
+			code = http.StatusRequestEntityTooLarge
+		}
+		writeJSON(w, code, map[string]string{"error": err.Error()})
 		return false
 	}
-	return a.consumeConfirmBytes(w, r, body)
+	return a.consumeConfirmBytes(w, r, hash)
 }
 
 // consumeConfirmBytes is consumeConfirm with the request's body already read (the handler
 // decoded it): the credential must match the body's hash, so the body it was read from is
 // what gets hashed. The header carries either a confirm token (sbd_…) or a confirmation
 // card's id (cf…): the card goes on once another device approved it.
-func (a *API) consumeConfirmBytes(w http.ResponseWriter, r *http.Request, body []byte) bool {
+func (a *API) consumeConfirmBytes(w http.ResponseWriter, r *http.Request, hash string) bool {
 	tok := strings.TrimSpace(r.Header.Get("X-Switchboard-Confirm"))
 	if tok == "" {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "confirm_required", "detail": "this change needs a confirmation from another Owner device (or the bootstrap secret)"})
@@ -151,21 +158,19 @@ func (a *API) consumeConfirmBytes(w http.ResponseWriter, r *http.Request, body [
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "confirming needs a paired device"})
 		return false
 	}
-	sum := sha256.Sum256(body)
-	hash := hex.EncodeToString(sum[:])
 	if !strings.HasPrefix(tok, "sbd_") {
 		return a.consumeConfirmation(w, r, tok, hash)
 	}
-	t, err := a.st.ConsumeConfirmToken(store.AuthTokenHash(tok), r.Method, r.URL.Path, hash)
-	if err != nil {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-		return false
-	}
 	// A device can't confirm its own change (the approved design): a token issued by a device
 	// rides only on another device's request. The bootstrap secret issues no device's token,
-	// so its tokens confirm for any Owner device.
-	if t.DeviceID != "" && t.DeviceID == deviceID(r) {
+	// so its tokens confirm for any Owner device. Checked before the token is consumed, so a
+	// refused self-confirm leaves the token usable by the device it was meant for.
+	if dev, ok, err := a.st.ConfirmTokenDevice(store.AuthTokenHash(tok)); err == nil && ok && dev != "" && dev == deviceID(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "a device cannot confirm its own change: another Owner device (or the bootstrap secret) must confirm"})
+		return false
+	}
+	if _, err := a.st.ConsumeConfirmToken(store.AuthTokenHash(tok), r.Method, r.URL.Path, hash); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return false
 	}
 	return true
@@ -216,19 +221,82 @@ func (a *API) consumeConfirmation(w http.ResponseWriter, r *http.Request, id, bo
 	return false
 }
 
-// readBodyForHash reads the request body (up to 64 MB) and returns a request whose body the
-// handler can read again.
-func readBodyForHash(r *http.Request) ([]byte, error) {
+// The body a confirm guard hashes: up to hashBodyMem it stays in memory, larger ones (the
+// contract's biggest upload is PUT /server/update/{file}) spill to a temp file the handler
+// reads back and the server's close of the body deletes, and past hashBodyMax the request is
+// refused rather than confirmed from truncated bytes.
+const (
+	hashBodyMem = 32 << 20
+	hashBodyMax = 512 << 20
+)
+
+var errBodyTooLarge = errors.New("this request's body is too large to confirm")
+
+// tempBody is a spilled request body: the handler reads it back from the file, and the close
+// the server always does after the handler deletes the file.
+type tempBody struct {
+	*os.File
+	name string
+}
+
+func (t *tempBody) Close() error {
+	err := t.File.Close()
+	os.Remove(t.name)
+	return err
+}
+
+// readBodyForHash reads the request body and returns the sha256 hex of its exact bytes, and
+// leaves a request whose body the handler can read again (from memory or from the temp file).
+func readBodyForHash(r *http.Request) (string, error) {
 	if r.Body == nil {
-		return nil, nil
+		return "", nil
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
-	if err != nil {
-		return nil, err
-	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, hashBodyMem+1))
 	r.Body.Close()
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	return body, nil
+	if err != nil {
+		return "", err
+	}
+	if int64(len(body)) <= hashBodyMem {
+		sum := sha256.Sum256(body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		return hex.EncodeToString(sum[:]), nil
+	}
+	tmp, err := os.CreateTemp("", "swb-confirm-body-")
+	if err != nil {
+		return "", err
+	}
+	drop := func() { tmp.Close(); os.Remove(tmp.Name()) }
+	h := sha256.New()
+	if _, err := tmp.Write(body); err != nil {
+		drop()
+		return "", err
+	}
+	h.Write(body)
+	room := hashBodyMax - int64(len(body))
+	copied, err := io.CopyN(tmp, r.Body, room+1)
+	r.Body.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		drop()
+		return "", err
+	}
+	if copied > room {
+		drop()
+		return "", errBodyTooLarge
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		drop()
+		return "", err
+	}
+	if _, err := io.Copy(h, tmp); err != nil {
+		drop()
+		return "", err
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		drop()
+		return "", err
+	}
+	r.Body = &tempBody{File: tmp, name: tmp.Name()}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // ---------- the device ----------
@@ -264,7 +332,7 @@ func (a *API) deviceAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		sc := a.scopeFor(r)
+		pattern, sc := a.resolveScope(r)
 		if sc.scope == "" {
 			// not a registered route: the mux would 404 it, and nothing runs either way
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
@@ -281,6 +349,13 @@ func (a *API) deviceAuth(next http.Handler) http.Handler {
 		mode := a.e.Auth().Mode()
 		d, _ := a.e.Auth().VerifyDevice(bearerToken(r))
 		if d == nil {
+			if isAdminRoute(pattern) {
+				// the hardening's own admin surface: no released client calls it, so an
+				// unpaired caller is refused it in every mode — optional and grace serve old
+				// clients on the pre-hardening owner routes only
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "pair_required", "detail": "this server needs a paired device: claim it with the bootstrap secret, or pair with a code (Settings → Security on an Owner device)"})
+				return
+			}
 			switch {
 			case mode == core.AuthModeOptional:
 				// an upgraded server before its first claim: its old clients keep working
@@ -314,28 +389,30 @@ func (a *API) deviceAuth(next http.Handler) http.Handler {
 	})
 }
 
-// scopeFor is the request's route's scope: the registered pattern the mux would route it to
-// (the request's path carries the values, so the patterns are matched here — the mux sets
-// r.Pattern only once it routes, which is after this middleware). A HEAD request answers the
-// GET route (the mux routes it that way).
-func (a *API) scopeFor(r *http.Request) routeScope {
+// resolveScope is the request's route's scope and the registered pattern it matched ("" and
+// none when the route has no scope: a new route the contract test fails on). The request's
+// path carries the values, so the patterns are matched here — the mux sets r.Pattern only
+// once it routes, which is after this middleware. A HEAD request answers the GET route (the
+// mux routes it that way).
+func (a *API) resolveScope(r *http.Request) (string, routeScope) {
 	pattern := r.Method + " " + r.URL.Path
 	sc := scopeOf(pattern)
 	if sc.scope == "" && r.Method == "HEAD" {
-		sc = scopeOf("GET " + r.URL.Path)
+		pattern = "GET " + r.URL.Path
+		sc = scopeOf(pattern)
 	}
 	if sc.scope != "" {
-		return sc
+		return pattern, sc
 	}
 	// a parameterised route: find the registered pattern it matches
 	scopes.mu.RLock()
 	defer scopes.mu.RUnlock()
 	for p, s := range scopes.m {
 		if m, path, ok := strings.Cut(p, " "); ok && (m == r.Method || (m == "GET" && r.Method == "HEAD")) && patternMatch(path, r.URL.Path) {
-			return s
+			return p, s
 		}
 	}
-	return routeScope{}
+	return "", routeScope{}
 }
 
 // patternMatch is a registered pattern ("/api/v1/files/{path...}") against a request path,
@@ -457,7 +534,12 @@ func (a *API) authRoutes(h func(string, func(http.ResponseWriter, *http.Request)
 		}
 		d, token, err := a.e.Auth().Pair(strings.TrimSpace(req.Code), strings.TrimSpace(req.Name), strings.TrimSpace(req.Kind), ip)
 		if err != nil {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+			msg := err.Error()
+			if errors.Is(err, store.ErrNotFound) {
+				// the store's bare "not found" is what the pairing screens show: say so plainly
+				msg = "that isn't a valid pairing code"
+			}
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": msg})
 			return nil
 		}
 		writeJSON(w, 201, map[string]any{"device": d, "token": token})
@@ -514,7 +596,7 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 			Scope *string   `json:"scope"`
 			Caps  *[]string `json:"caps"`
 		}
-		body, err := readBodyForHash(r)
+		hash, err := readBodyForHash(r)
 		if err != nil {
 			return err
 		}
@@ -537,7 +619,7 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 				if err != nil {
 					return err
 				}
-				if n <= 1 && !a.consumeConfirmBytes(w, r, body) {
+				if n <= 1 && !a.consumeConfirmBytes(w, r, hash) {
 					return nil
 				}
 			}
@@ -649,7 +731,11 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 		if err := a.st.IssueConfirmToken(store.AuthTokenHash(token), id, device, method, path, strings.TrimSpace(req.BodySHA256)); err != nil {
 			return err
 		}
-		a.st.LogAuthAudit(device, "confirm_issue", id, "ok", clientIP(r))
+		actor := device
+		if secret != "" {
+			actor = "secret" // the audit shows who raised it: the bootstrap secret, not "no device"
+		}
+		a.st.LogAuthAudit(actor, "confirm_issue", id, "ok", clientIP(r))
 		writeJSON(w, 201, map[string]any{"confirmation_id": id, "token": token, "expires_at": time.Now().Add(2 * time.Minute).UnixMilli()})
 		return nil
 	})
@@ -771,5 +857,5 @@ func (a *API) warnUnpaired(mode string, r *http.Request) {
 		return
 	}
 	fmt.Fprintf(a.e.Log(), "switchboard: unpaired %s %s served while the server is %s — pair this device (Settings → Security on an Owner device), or `swbctl auth enforce` to end the period\n", r.Method, r.URL.Path, mode)
-	a.st.LogAuthAudit("", "unpaired_"+mode, r.Method+" "+r.URL.Path, "served", clientIP(r))
+	a.st.LogAuthAudit("unpaired", "unpaired_"+mode, r.Method+" "+r.URL.Path, "served", clientIP(r))
 }

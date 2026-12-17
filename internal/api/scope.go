@@ -143,6 +143,39 @@ func ownerRoute(pattern string) bool {
 	return false
 }
 
+// adminRoutes: the Owner's surface the device-auth hardening added (device management,
+// confirmations, the audit log, enforce, the vault, machine token rotation). No released
+// client calls them, so an unpaired caller is refused them in every mode: optional and grace
+// serve old clients on the pre-hardening owner routes only (the middleware checks this before
+// it lets an unpaired caller through).
+var adminRoutes = []string{
+	"GET /api/v1/auth/audit",
+	"GET /api/v1/auth/confirmations",
+	"GET /api/v1/auth/devices",
+	"PATCH /api/v1/auth/devices/{id}",
+	"POST /api/v1/auth/pair/code",
+	"POST /api/v1/auth/confirmations",
+	"POST /api/v1/auth/confirmations/{id}/answer",
+	"DELETE /api/v1/auth/confirmations/{id}",
+	"POST /api/v1/auth/devices/{id}/revoke",
+	"POST /api/v1/auth/enforce",
+	"GET /api/v1/vault",
+	"POST /api/v1/vault/export",
+	"POST /api/v1/vault/rotate",
+	"POST /api/v1/machines/{id}/rotate",
+}
+
+// isAdminRoute is whether a registered pattern is one of the hardening's admin routes
+// (resolveScope hands the matched pattern over, so an exact match is the whole test).
+func isAdminRoute(pattern string) bool {
+	for _, p := range adminRoutes {
+		if p == pattern {
+			return true
+		}
+	}
+	return false
+}
+
 // registered records the routes the server serves (every registration path records itself:
 // the h closure, the connect pages and the machine routes). The contract test reads it: a
 // route without a scope entry fails the build, and a scope entry that serves nothing is

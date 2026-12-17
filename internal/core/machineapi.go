@@ -189,6 +189,7 @@ func (e *Engine) MachineAPI() http.Handler {
 			http.Error(w, "try again", http.StatusServiceUnavailable)
 			return
 		}
+		e.st.LogAuthAudit(m.ID, "machine", m.ID, "ok", "")
 		writeJSON(w, 200, map[string]any{"ok": true, "token": tok})
 	}))
 

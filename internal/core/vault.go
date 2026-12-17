@@ -122,7 +122,7 @@ func (e *Engine) VaultExport() (*VaultFile, error) {
 		f.Keys = append(f.Keys, VaultKeyEntry{KeyID: r.KeyID, Key: VaultKeyText(r.Key), Created: r.Created})
 	}
 	_ = e.st.SetSetting(store.VaultExportedKey, fmt.Sprintf("%d", now.UnixMilli()))
-	e.st.LogAuthAudit("", "vault", "export", "ok", "")
+	// the audit row is the API handler's: it knows who asked
 	return f, nil
 }
 
@@ -174,7 +174,7 @@ func (e *Engine) runVaultRotation() (string, error) {
 		return "", fmt.Errorf("the credentials are re-sealed, but the new key isn't in place yet (%s): the server finishes the rotation at its next start: %w", next, err)
 	}
 	_ = e.st.DeleteSettings(store.VaultRotatingKey)
-	e.st.LogAuthAudit("", "vault", "rotate", "ok", "")
+	// the audit row is the API handler's: it knows who asked
 	return VaultKeyID(newKey), nil
 }
 

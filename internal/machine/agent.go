@@ -92,11 +92,17 @@ type Agent struct {
 }
 
 var (
-	// ErrRemoved: the control plane no longer knows this machine; the service should stop.
+	// ErrRemoved: the control plane removed this machine (its token answered the removed
+	// header); the service stops.
 	ErrRemoved = errors.New("this machine was removed from the pool (its token no longer works)")
 	// errUninstall: the control plane says it removed this machine (core.MachineRemovedHeader):
-	// it uninstalls itself. A bare 401 (a server that never knew it) only stops it.
+	// it uninstalls itself.
 	errUninstall = fmt.Errorf("%w: uninstalling", ErrRemoved)
+	// errTokenInvalid: the control plane doesn't know this machine's token — its Owner rotated
+	// it, it expired past its rotate-only grace, or a control plane was restored without it.
+	// The machine keeps its work and waits for a new token to be put on it; only the removed
+	// header means gone.
+	errTokenInvalid = errors.New("the control plane doesn't know this machine's token")
 	// errTokenRotate: the control plane says this machine's token has expired: rotate it (a
 	// route answers 403 with the rotation header; hello says rotate_required). The agent then
 	// rotates and carries on with the new token.
@@ -223,9 +229,15 @@ func (a *Agent) Run(ctx context.Context) error {
 			log.Printf("uninstall: %v (trying again in 5 minutes)", uerr)
 			wctx = work()
 			sleep(ctx, 5*time.Minute)
-		case errors.Is(err, ErrRemoved):
-			a.removeAll()
-			return err
+		case errors.Is(err, errTokenInvalid):
+			// the token is gone but the machine isn't removed: keep its work, pick up a new
+			// token the moment one is put on the machine, and ask again meanwhile
+			if a.reloadToken() {
+				log.Print("picked up a new token from the token file; carrying on with it")
+				continue
+			}
+			log.Printf("control plane: %v (waiting for a new token; asking again in 5 minutes)", err)
+			sleep(ctx, 5*time.Minute)
 		case errors.Is(err, errTokenRotate):
 			// the token's 90 days are up (its rotate-only grace): rotate now, and the polls
 			// carry on with the new token
@@ -966,7 +978,8 @@ func (a *Agent) do(ctx context.Context, method, path string, body io.Reader, out
 	case resp.StatusCode == http.StatusUnauthorized && resp.Header.Get(core.MachineRemovedHeader) == "1":
 		return resp.StatusCode, b, errUninstall
 	case resp.StatusCode == http.StatusUnauthorized:
-		return resp.StatusCode, b, ErrRemoved
+		// without the removed header the machine isn't gone: its token just doesn't work
+		return resp.StatusCode, b, errTokenInvalid
 	case resp.StatusCode == http.StatusForbidden && resp.Header.Get(core.MachineRotateHeader) == "1" && path != "/machine/v1/token/rotate":
 		return resp.StatusCode, b, errTokenRotate
 	case resp.StatusCode >= 300 && resp.StatusCode != http.StatusAccepted:
@@ -978,6 +991,29 @@ func (a *Agent) do(ctx context.Context, method, path string, body io.Reader, out
 		}
 	}
 	return resp.StatusCode, b, nil
+}
+
+// reloadToken picks up a new token someone put on this machine (its Owner rotated and handed
+// one over): the token file the service reads from. It says whether the token changed.
+func (a *Agent) reloadToken() bool {
+	if a.TokenFile == "" {
+		return false
+	}
+	b, err := os.ReadFile(a.TokenFile)
+	if err != nil {
+		return false
+	}
+	t := strings.TrimSpace(string(b))
+	if !strings.HasPrefix(t, "sbm_") {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if t == a.Token {
+		return false
+	}
+	a.Token = t
+	return true
 }
 
 // rotateToken asks the control plane for a new machine token (it said to: hello flagged it,

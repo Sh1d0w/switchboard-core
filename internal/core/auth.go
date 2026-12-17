@@ -408,16 +408,18 @@ func (a *AuthManager) Claim(secret, name, kind, ip string) (*store.AuthDevice, s
 		a.e.st.LogAuthAudit("", "claim", "", "refused (bad secret)", ip)
 		return nil, "", ErrNotClaimed
 	}
-	n, err := a.e.st.CountAuthOwners()
+	token := NewDeviceToken()
+	id := store.NewID("dev")
+	// the count and the insert are one locked step: two claims arriving together with the
+	// secret can't both make an Owner
+	inserted, err := a.e.st.ClaimFirstOwner(id, name, kind, []string{"approve"}, store.AuthTokenHash(token))
 	if err != nil {
 		return nil, "", err
 	}
-	if n > 0 {
+	if !inserted {
 		return nil, "", ErrClaimed
 	}
-	token := NewDeviceToken()
-	id := store.NewID("dev")
-	d, err := a.e.st.CreateAuthDevice(id, name, kind, "owner", []string{"approve"}, store.AuthTokenHash(token))
+	d, err := a.e.st.AuthDevice(id)
 	if err != nil {
 		return nil, "", err
 	}
@@ -444,16 +446,20 @@ func (a *AuthManager) Claim(secret, name, kind, ip string) (*store.AuthDevice, s
 func (a *AuthManager) Pair(code, name, kind, ip string) (*store.AuthDevice, string, error) {
 	p, err := a.e.st.PairingCodeByHash(PairingCodeHash(code))
 	if err != nil {
-		a.e.st.LogAuthAudit("", "pair", NormalizePairingCode(code), "refused ("+err.Error()+")", ip)
+		// the code text is never stored and never logged: the audit says why it was refused,
+		// with a hash prefix to tie the row to a code, not the code itself
+		a.e.st.LogAuthAudit("", "pair", "code "+PairingCodeHash(code)[:8], "refused ("+err.Error()+")", ip)
 		return nil, "", err
 	}
 	token := NewDeviceToken()
 	id := store.NewID("dev")
-	d, err := a.e.st.CreateAuthDevice(id, name, kind, p.Scope, p.Caps, store.AuthTokenHash(token))
-	if err != nil {
+	// the code is spent before the device is made: a lost race leaves a spent code, never an
+	// active device no pairing code knows about
+	if err := a.e.st.UsePairingCode(PairingCodeHash(code), id); err != nil {
 		return nil, "", err
 	}
-	if err := a.e.st.UsePairingCode(PairingCodeHash(code), id); err != nil {
+	d, err := a.e.st.CreateAuthDevice(id, name, kind, p.Scope, p.Caps, store.AuthTokenHash(token))
+	if err != nil {
 		return nil, "", err
 	}
 	a.e.st.LogAuthAudit(id, "pair", name+" ("+p.Scope+")", "ok", ip)
