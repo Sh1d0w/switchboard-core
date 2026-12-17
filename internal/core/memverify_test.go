@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -417,5 +418,93 @@ func TestMemDiffSummaryCaps(t *testing.T) {
 	}
 	if a, r := lineCounts("a\n", ""); a != 0 || r != 1 {
 		t.Errorf("one line → empty: +%d −%d", a, r)
+	}
+}
+
+// A line over the length guideline earns a warning in the result, never a refusal: the write
+// stands and the warning points at notes/. Lines the call didn't write don't warn, and notes/
+// is exempt — it holds the detail.
+func TestMemoryLineWarning(t *testing.T) {
+	e := newTestEngine(t)
+	p := newMemProject(t, e)
+	over := fmt.Sprintf("over %d characters", memLineWarnLen)
+
+	// at and under the guideline: saved, no warning
+	for _, n := range []int{memLineWarnLen - 1, memLineWarnLen} {
+		summary, err := e.AgentMemoryEditSummary(p.ID, "th_a", indexFile, "", strings.Repeat("w", n), "x", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(summary, over) {
+			t.Errorf("a line of %d warned:\n%s", n, summary)
+		}
+	}
+
+	// one over: the warning comes with the summary, and the write stands
+	tooLong := strings.Repeat("w", memLineWarnLen+1)
+	summary, err := e.AgentMemoryEditSummary(p.ID, "th_a", indexFile, "", tooLong, "x", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"1 line", "MEMORY.md", over, "notes/", "The write stands."} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("the warning lacks %q:\n%s", want, summary)
+		}
+	}
+	if got, _ := e.MemoryRead(p.ID, indexFile); !strings.Contains(got, tooLong) {
+		t.Errorf("the warned line wasn't saved:\n%s", got)
+	}
+
+	// two over-long lines in one edit: counted
+	summary, err = e.AgentMemoryEditSummary(p.ID, "th_a", indexFile, "", strings.Repeat("x", memLineWarnLen+10)+"\n"+strings.Repeat("y", memLineWarnLen+20)+"\n", "x", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(summary, "2 lines") || !strings.Contains(summary, "are over") {
+		t.Errorf("the warning doesn't count two lines:\n%s", summary)
+	}
+
+	// a memory_write warns too: the whole content is what it writes
+	summary, err = e.AgentMemoryWriteSummary(p.ID, "th_a", indexFile, "# Project memory\n\n- short (2026-12-17)\n"+strings.Repeat("z", memLineWarnLen+5)+"\n", "x", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(summary, "1 line") || !strings.Contains(summary, over) {
+		t.Errorf("a long line in a memory_write didn't warn:\n%s", summary)
+	}
+
+	// notes/ holds the detail: no warning there
+	summary, err = e.AgentMemoryWriteSummary(p.ID, "th_a", "notes/detail.md", "# Detail\n\n"+strings.Repeat("d", memLineWarnLen+10)+"\n", "x", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(summary, over) {
+		t.Errorf("a long line in notes/ warned:\n%s", summary)
+	}
+
+	// a long line already in the file doesn't warn when the edit didn't write it
+	if err := e.MemoryWrite(p.ID, "", indexFile, memBase+strings.Repeat("v", memLineWarnLen+20)+"\n", "seed"); err != nil {
+		t.Fatal(err)
+	}
+	summary, err = e.AgentMemoryEditSummary(p.ID, "th_a", indexFile, "- The API listens on port 8080 (2026-11-05)", "- The API listens on port 9090 (2026-12-17)", "port moved", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(summary, over) {
+		t.Errorf("the file's own long line warned:\n%s", summary)
+	}
+
+	// RULES.md warns too, in a turn of the user's
+	agent := &store.Thread{ProjectID: p.ID, Kind: "orchestrator"}
+	if err := e.st.CreateThread(agent); err != nil {
+		t.Fatal(err)
+	}
+	grantTurn(t, e, agent.ID, store.Grant{})
+	summary, err = e.AgentMemoryEditSummary(p.ID, agent.ID, rulesFile, rulesBase, rulesBase+"- "+strings.Repeat("r", memLineWarnLen+1)+"\n", "x", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(summary, "RULES.md") || !strings.Contains(summary, over) {
+		t.Errorf("a long line in RULES.md didn't warn:\n%s", summary)
 	}
 }

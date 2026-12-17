@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Memory writes are verified before they're committed (the 2026-12-16 incident: a write
@@ -15,6 +16,40 @@ import (
 // maxMemoryContent caps a whole-file write: memory is small and line-based, so a tidy's rework
 // of one file goes in a single verified call, not in many one-line edits.
 const maxMemoryContent = 64 << 10
+
+// memLineWarnLen is the length over which a line a call writes into MEMORY.md or RULES.md earns
+// a warning in the result (never a refusal): memory is one bullet per row, and a longer line is
+// prose that belongs in notes/.
+const memLineWarnLen = 240
+
+// memLineWarning is the length warning a change to MEMORY.md or RULES.md carries in its result:
+// the lines the call writes (memory_edit's new, memory_write's content) over memLineWarnLen,
+// pointing at notes/. notes/ and archive/ are exempt — they hold the detail and the verbatim
+// text. The write stands: the warning moves prose out of the index, it doesn't refuse.
+func memLineWarning(rel, written string) string {
+	if rel != indexFile && rel != rulesFile {
+		return ""
+	}
+	var over, longest int
+	for _, l := range strings.Split(strings.TrimRight(written, "\n"), "\n") {
+		if r := utf8.RuneCountInString(l); r > memLineWarnLen {
+			over++
+			if r > longest {
+				longest = r
+			}
+		}
+	}
+	if over == 0 {
+		return ""
+	}
+	noun, verb := "line", "is"
+	if over != 1 {
+		noun, verb = "lines", "are"
+	}
+	return fmt.Sprintf("Note: %d %s you wrote to %s %s over %d characters (longest: %d). Memory is one bullet per row: "+
+		"move the detail into notes/<topic>.md and keep the line the gist plus a pointer. The write stands.",
+		over, noun, memRel(rel), verb, memLineWarnLen, longest)
+}
 
 // verifyMemoryEdit checks that next is really old→new applied to cur: it re-derives the
 // expected result independently of applyMemoryEdit and compares. A mismatch means the change

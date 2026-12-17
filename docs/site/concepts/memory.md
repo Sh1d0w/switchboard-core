@@ -137,6 +137,9 @@ too.
 | `switchboard_memory_search` | Search by words and meaning. |
 | `switchboard_memory_list` | List the files. |
 
+A line over 240 characters that a call writes to `MEMORY.md` or `RULES.md` earns a note in the
+result pointing at `notes/` — memory is one bullet per row. The note never refuses the write.
+
 Agents are told never to store secrets in memory, and the work log masks the project's
 secrets in reports.
 
