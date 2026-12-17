@@ -279,8 +279,10 @@ func (s *Store) PairingCodeByHash(codeHash string) (*PairingCode, error) {
 	return &p, nil
 }
 
-// CreatePairingCode stores a code's hash (the text is shown to the caller once).
-func (s *Store) CreatePairingCode(codeHash, scope string, caps []string, ttl time.Duration) error {
+// CreatePairingCode stores a code's hash (the text is shown to the caller once); createdBy is
+// the device that minted it — revoking that device spends the codes it left (they would keep
+// pairing new devices, Owner scope included, for up to an hour).
+func (s *Store) CreatePairingCode(codeHash, scope string, caps []string, ttl time.Duration, createdBy string) error {
 	if caps == nil {
 		caps = []string{}
 	}
@@ -288,8 +290,15 @@ func (s *Store) CreatePairingCode(codeHash, scope string, caps []string, ttl tim
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO pairing_codes(code_hash,scope,caps,created,expires_at) VALUES(?,?,?,?,?)`,
-		codeHash, scope, string(c), now(), now()+ttl.Milliseconds())
+	_, err = s.db.Exec(`INSERT INTO pairing_codes(code_hash,scope,caps,created,expires_at,created_by) VALUES(?,?,?,?,?,?)`,
+		codeHash, scope, string(c), now(), now()+ttl.Milliseconds(), createdBy)
+	return err
+}
+
+// SpendPairingCodesBy removes the unused codes a device minted: revoking it must end the codes
+// it left (a stolen Owner token mints them before it is revoked).
+func (s *Store) SpendPairingCodesBy(deviceID string) error {
+	_, err := s.db.Exec(`DELETE FROM pairing_codes WHERE created_by=? AND used_at=0`, deviceID)
 	return err
 }
 
@@ -498,8 +507,11 @@ func (s *Store) IssueConfirmToken(tokenHash, confirmationID, deviceID, method, p
 const confirmTTLMs = 2 * 60 * 1000
 
 // ConsumeConfirmToken checks a confirm token (by its hash) against the request it guards and
-// marks it used: single use, and only for the method, path and body hash it was bound to.
-func (s *Store) ConsumeConfirmToken(tokenHash, method, path, bodySHA256 string) (*ConfirmToken, error) {
+// marks it used: single use, and only for the method, target (path and query) and body hash it
+// was bound to. Spending a token spends the card it was issued with — the confirmation is one,
+// and the request runs once whether it rode the token or the card — and a card another device
+// denied or cancelled stops the request even while its token is still valid.
+func (s *Store) ConsumeConfirmToken(tokenHash, method, target, bodySHA256 string) (*ConfirmToken, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var t ConfirmToken
@@ -516,16 +528,85 @@ func (s *Store) ConsumeConfirmToken(tokenHash, method, path, bodySHA256 string) 
 		_, _ = s.db.Exec(`DELETE FROM auth_confirm_tokens WHERE token_hash=?`, tokenHash)
 		return nil, errors.New("this confirmation has expired")
 	}
-	if t.Method != method || t.Path != path {
+	if t.Method != method || t.Path != target {
 		return nil, errors.New("this confirmation is bound to another request")
 	}
 	if t.BodySHA256 != bodySHA256 {
 		return nil, errors.New("this confirmation's request changed: confirm it again")
 	}
+	// the card goes with the token (one confirmation, one run): the status and the expiry are
+	// in the UPDATE, so a card answered or spent meanwhile stops the request
+	res, err := s.db.Exec(`UPDATE auth_confirmations SET status='used' WHERE id=? AND status IN ('pending','approved') AND expires_at>?`, t.ConfirmationID, now())
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		c, cerr := s.AuthConfirmation(t.ConfirmationID)
+		if cerr != nil {
+			return nil, errors.New("this confirmation is not valid")
+		}
+		switch c.Status {
+		case "denied":
+			return nil, errors.New("another Owner device denied this change")
+		case "cancelled":
+			return nil, errors.New("this confirmation was cancelled")
+		case "used":
+			return nil, errors.New("this confirmation was already used")
+		}
+		return nil, errors.New("this confirmation has expired")
+	}
 	if _, err := s.db.Exec(`DELETE FROM auth_confirm_tokens WHERE token_hash=?`, tokenHash); err != nil {
 		return nil, err
 	}
 	return &t, nil
+}
+
+// KillDeviceConfirmations ends the confirmations a revoked (or demoted) device still has alive:
+// the cards it approved that never ran (its approval must not carry on for them) and the pending
+// cards it raised (its request must not run on a leftover approval).
+func (s *Store) KillDeviceConfirmations(deviceID string) error {
+	_, err := s.db.Exec(`UPDATE auth_confirmations SET status='denied' WHERE (answered_by=? AND status='approved') OR (device_id=? AND status='pending')`, deviceID, deviceID)
+	return err
+}
+
+// RevokeAllDevices revokes every device that hasn't been revoked, ending the pairing codes and
+// the confirmations alive on them (swbctl auth recover: all devices lost, claim again). The
+// confirm tokens go with them (the bootstrap secret rotates too).
+func (s *Store) RevokeAllDevices() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := []string{}
+	rows, err := s.db.Query(`SELECT id FROM client_devices WHERE revoked_at=0`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := s.db.Exec(`UPDATE client_devices SET revoked_at=? WHERE id=? AND revoked_at=0`, now(), id); err != nil {
+			return err
+		}
+		if _, err := s.db.Exec(`DELETE FROM pairing_codes WHERE created_by=? AND used_at=0`, id); err != nil {
+			return err
+		}
+		if _, err := s.db.Exec(`UPDATE auth_confirmations SET status='denied' WHERE (answered_by=? AND status='approved') OR (device_id=? AND status='pending')`, id, id); err != nil {
+			return err
+		}
+	}
+	if _, err := s.db.Exec(`DELETE FROM auth_confirm_tokens`); err != nil {
+		return err
+	}
+	return nil
 }
 
 // PruneAuthConfirmations removes confirmations and tokens that expired or were answered long
@@ -534,6 +615,14 @@ func (s *Store) PruneAuthConfirmations() {
 	_, _ = s.db.Exec(`DELETE FROM auth_confirmations WHERE (status IN ('pending','approved','cancelled') AND expires_at < ?) OR (status IN ('approved','denied','used') AND answered_at < ?)`,
 		now(), now()-86400000)
 	_, _ = s.db.Exec(`DELETE FROM auth_confirm_tokens WHERE expires_at < ?`, now()-86400000)
+}
+
+// PruneAuthAudit keeps the audit bounded: the newest 2000 events, none older than 90 days. A
+// burst of refused claims appends too (its failures are recorded), and unpruned it would push
+// the real events out of the view the Owner reads.
+func (s *Store) PruneAuthAudit() {
+	_, _ = s.db.Exec(`DELETE FROM auth_audit WHERE id NOT IN (SELECT id FROM auth_audit ORDER BY id DESC LIMIT 2000) OR ts < ?`,
+		now()-90*86400000)
 }
 
 // ---------- the audit ----------
@@ -579,7 +668,10 @@ func (s *Store) AuthAudit(limit int) ([]AuthAuditEntry, error) {
 
 // ResetAuthState clears the paired devices, pairing codes and confirmations and the auth
 // settings, so a restored server starts locked and its devices pair again (the bootstrap
-// secret is minted anew at the next start). The audit stays: it is the record of what happened.
+// secret is minted anew at the next start). The mode is set to locked rather than deleted:
+// InitAuth infers only when no mode is stored at all, and a restored database always has
+// content — inferring would call it an upgraded server and serve every unpaired caller. The
+// audit stays: it is the record of what happened.
 func (s *Store) ResetAuthState() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -593,7 +685,8 @@ func (s *Store) ResetAuthState() error {
 		`DELETE FROM pairing_codes`,
 		`DELETE FROM auth_confirmations`,
 		`DELETE FROM auth_confirm_tokens`,
-		`DELETE FROM settings WHERE key IN ('` + AuthModeKey + `','` + AuthGraceUntilKey + `','` + AuthBootstrapKey + `','` + AuthBootstrapHashK + `')`,
+		`DELETE FROM settings WHERE key IN ('` + AuthGraceUntilKey + `','` + AuthBootstrapKey + `','` + AuthBootstrapHashK + `')`,
+		`INSERT OR REPLACE INTO settings(key,value) VALUES('` + AuthModeKey + `','locked')`,
 	} {
 		if _, err := tx.Exec(q); err != nil {
 			return err

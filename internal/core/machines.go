@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -630,22 +631,39 @@ const (
 	machineRotateHeadsUp = 7 * 24 * time.Hour
 )
 
+// ErrRotationInFlight: a rotation is already in flight for this machine and the caller didn't
+// start it (its rotation id differs): the pending token answers only the rotation that asked
+// for it, so a thief holding the replaced one can't keep pace with the machine's rotations.
+var ErrRotationInFlight = errors.New("a rotation is in flight for this machine")
+
 // RotateMachineToken gives a machine a new token, shown once. keepOld: the machine's own
 // rotation — the token it replaces works for the rotation window (a rotation in flight isn't
-// cut off, and a retry gets the same token). An Owner's rotation ends the old token at once:
-// the machine has to pick the new one up.
-func (e *Engine) RotateMachineToken(id string, keepOld bool) (string, error) {
-	if keepOld {
-		// a rotation's retries get the same token (the answer may have been lost)
-		if tok, ok, err := e.st.PendingMachineToken(id); err == nil && ok {
-			return tok, nil
-		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+// cut off), and a retry of it (the same rotation id) gets this same token; a different id is
+// refused ErrRotationInFlight. An Owner's rotation (keepOld false, no nonce) ends the old
+// token at once — and the requests already open on it end with it: the machine has to pick
+// the new one up. nonce is the rotation id the machine's attempt started with.
+func (e *Engine) RotateMachineToken(id string, keepOld bool, nonce string) (string, error) {
+	if keepOld && nonce != "" {
+		// a rotation's retries get the same token (the answer may have been lost) — but only
+		// the rotation that asked for it: the pending one answers its own rotation id alone
+		tok, ok, err := e.st.PendingMachineToken(id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return "", err
 		}
+		if ok {
+			pend, _ := e.st.PendingMachineNonce(id)
+			if pend != nonce {
+				return "", ErrRotationInFlight
+			}
+			return tok, nil
+		}
 	}
-	tok, err := e.st.IssueMachineToken(id, keepOld)
+	tok, err := e.st.IssueMachineToken(id, keepOld, nonce)
 	if err != nil {
 		return "", err
+	}
+	if !keepOld {
+		e.cancelMachineReqs(id) // the old token ends at once: what's open on it ends too
 	}
 	// the audit row is the caller's (it knows the actor): the Owner's route and the machine's
 	// own rotation route each log it
@@ -653,14 +671,58 @@ func (e *Engine) RotateMachineToken(id string, keepOld bool) (string, error) {
 	return tok, nil
 }
 
-// machineTokenAge is how old a machine's token is (0 before token rotation began: its 90
-// days start at its first hello under the scheme).
-func (e *Engine) machineTokenAge(id string) time.Duration {
-	issued, err := e.st.MachineTokenIssued(id)
-	if err != nil || issued == 0 {
+// machineTokenAgeOf is how old a machine's token is, from its loaded row (0 before token
+// rotation began: its 90 days start at its first use under the scheme).
+func machineTokenAgeOf(m *store.Machine) time.Duration {
+	if m.TokenIssued == 0 {
 		return 0
 	}
-	return time.Since(time.UnixMilli(issued))
+	return time.Since(time.UnixMilli(m.TokenIssued))
+}
+
+// machineReqGuard registers a machine request in flight and returns its context (the
+// request's, cancellable) and the function to run when the request ends. An Owner's rotation
+// — which ends the token at once — cancels them all, the way revoking a device closes its
+// streams: a stolen token keeps nothing that was already open on it.
+func (e *Engine) machineReqGuard(r *http.Request, machineID string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(r.Context())
+	e.mreqMu.Lock()
+	if e.mreqs == nil {
+		e.mreqs = map[string]map[uint64]context.CancelFunc{}
+	}
+	e.mreqSeq++
+	id := e.mreqSeq
+	set := e.mreqs[machineID]
+	if set == nil {
+		set = map[uint64]context.CancelFunc{}
+		e.mreqs[machineID] = set
+	}
+	set[id] = cancel
+	e.mreqMu.Unlock()
+	var once sync.Once
+	return ctx, func() {
+		once.Do(func() {
+			e.mreqMu.Lock()
+			delete(e.mreqs[machineID], id)
+			if len(e.mreqs[machineID]) == 0 {
+				delete(e.mreqs, machineID)
+			}
+			e.mreqMu.Unlock()
+			cancel()
+		})
+	}
+}
+
+// cancelMachineReqs cancels the requests in flight on a machine (an Owner's rotation ends the
+// token they carry).
+func (e *Engine) cancelMachineReqs(machineID string) {
+	e.mreqMu.Lock()
+	set := e.mreqs[machineID]
+	delete(e.mreqs, machineID)
+	e.mreqMu.Unlock()
+	for _, cancel := range set {
+		cancel()
+	}
 }
 
 // machineOnline: the machine can take work (placement, consults, usage, storage, its tidying):

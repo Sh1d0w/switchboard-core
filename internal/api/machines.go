@@ -148,7 +148,7 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 	// again; until then the machine waits with its work intact.
 	h("POST /api/v1/machines/{id}/rotate", func(w http.ResponseWriter, r *http.Request) error {
 		id := r.PathValue("id")
-		tok, err := a.e.RotateMachineToken(id, false) // the Owner replaces it: the old token ends at once
+		tok, err := a.e.RotateMachineToken(id, false, "") // the Owner replaces it: the old token ends at once
 		if err != nil {
 			return err
 		}
@@ -165,7 +165,7 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 	})
 	machineOnly := func(w http.ResponseWriter, r *http.Request) bool {
 		tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if _, err := a.st.MachineByToken(tok); tok == "" || err != nil {
+		if _, _, err := a.st.MachineByToken(tok); tok == "" || err != nil {
 			if err != nil && strings.HasPrefix(tok, "sbm_") && a.e.Empty() { // a new server, perhaps about to be restored
 				http.Error(w, "this control plane is new and doesn't know any machines yet", http.StatusServiceUnavailable)
 				return false

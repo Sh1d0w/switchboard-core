@@ -156,6 +156,9 @@ type Engine struct {
 	push             pusher               // the registry's loopback listener for this process's pushes
 	imageIDs         sync.Map             // image tag -> cachedID (imageshare.go)
 	baseJobs         sync.Map             // machine id -> *baseJob under way (imageshare.go)
+	mreqMu           sync.Mutex           // guards mreqs and mreqSeq
+	mreqSeq          uint64               // in-flight machine requests' ids
+	mreqs            map[string]map[uint64]context.CancelFunc // machine id -> its requests in flight (machines.go: an Owner's rotation ends them)
 
 	// project images built on the machines that run them (workerbuilds.go)
 	markMu        sync.Mutex
@@ -735,18 +738,29 @@ func (h *Hub) Unsubscribe(s *Sub) {
 	h.mu.Unlock()
 }
 
-// SubscribeDevice subscribes a connection that belongs to a device (so revoking the device
-// closes it): a device whose token is revoked must not keep reading events or Operator's
-// stream.
-func (h *Hub) SubscribeDevice(device, projectID string) *Sub {
+// SubscribeWireDevice is SubscribeWire for a connection that belongs to a device (so revoking
+// the device closes it): a device whose token is revoked — or demoted out of the scope the
+// stream serves — must not keep reading events or Operator's stream.
+func (h *Hub) SubscribeWireDevice(device, projectID string) *Sub {
 	s := h.Subscribe(projectID)
 	s.device = device
+	s.wire = true
 	return s
 }
 
 // CloseDevice closes the connections of one device (revoking it) and tells each of them its
 // token is gone, so a client sees the stream end and re-pairs rather than hang.
 func (h *Hub) CloseDevice(device string) {
+	h.closeDevice(device, "auth.revoked")
+}
+
+// CloseDeviceDemoted closes a device's streams the way CloseDevice does, telling each why
+// (its Owner access changed; its device-scope use goes on: the client reconnects what it may).
+func (h *Hub) CloseDeviceDemoted(device string) {
+	h.closeDevice(device, "auth.demoted")
+}
+
+func (h *Hub) closeDevice(device, event string) {
 	if device == "" {
 		return
 	}
@@ -758,7 +772,7 @@ func (h *Hub) CloseDevice(device string) {
 		}
 		delete(h.subs, s)
 		select {
-		case s.C <- &store.Event{Type: "auth.revoked"}:
+		case s.C <- &store.Event{Type: event}:
 		default:
 		}
 		close(s.C)

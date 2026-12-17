@@ -16,14 +16,14 @@ func TestMachineTokenRotationWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	// the token it replaces works inside the window
-	t1, err := s.IssueMachineToken(m.ID, true)
+	t1, err := s.IssueMachineToken(m.ID, true, "rot-1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if t1 == tok || !strings.HasPrefix(t1, "sbm_") {
 		t.Fatalf("the new token: %q", t1)
 	}
-	if _, err := s.MachineByToken(tok); err != nil {
+	if _, _, err := s.MachineByToken(tok); err != nil {
 		t.Fatalf("the replaced token inside its window: %v", err)
 	}
 	// a retry within the window gets the same token back
@@ -31,15 +31,19 @@ func TestMachineTokenRotationWindow(t *testing.T) {
 	if err != nil || !ok || got != t1 {
 		t.Fatalf("the pending token: %q %v %v", got, ok, err)
 	}
+	// the pending token carries the rotation id it was issued for
+	if nonce, err := s.PendingMachineNonce(m.ID); err != nil || nonce != "rot-1" {
+		t.Fatalf("the pending nonce: %q %v", nonce, err)
+	}
 	// an Owner's rotation ends the old token at once
-	t2, err := s.IssueMachineToken(m.ID, false)
+	t2, err := s.IssueMachineToken(m.ID, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.MachineByToken(t1); err != ErrNotFound {
+	if _, _, err := s.MachineByToken(t1); err != ErrNotFound {
 		t.Fatalf("the token an Owner's rotation replaced: %v", err)
 	}
-	if _, err := s.MachineByToken(t2); err != nil {
+	if _, _, err := s.MachineByToken(t2); err != nil {
 		t.Fatalf("the Owner's token: %v", err)
 	}
 }

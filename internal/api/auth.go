@@ -10,7 +10,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -100,12 +102,12 @@ func (a *API) scoped(h func(string, func(http.ResponseWriter, *http.Request) err
 		a.pending = map[string]routeScope{}
 	}
 	a.pending[pattern] = routeScope{scope: scope, confirm: confirm}
-	h(pattern, a.confirmGuard(confirm, fn))
+	h(pattern, a.confirmGuard(confirm, pattern, fn))
 }
 
 // confirmGuard checks the confirm token an owner+confirm route needs: X-Switchboard-Confirm,
-// single use, bound to the method, path and the request's body hash.
-func (a *API) confirmGuard(confirm bool, fn func(http.ResponseWriter, *http.Request) error) func(http.ResponseWriter, *http.Request) error {
+// single use, bound to the method, the canonical target (path and query) and the body hash.
+func (a *API) confirmGuard(confirm bool, pattern string, fn func(http.ResponseWriter, *http.Request) error) func(http.ResponseWriter, *http.Request) error {
 	if !confirm {
 		return fn
 	}
@@ -116,10 +118,24 @@ func (a *API) confirmGuard(confirm bool, fn func(http.ResponseWriter, *http.Requ
 		}
 		d := deviceFrom(r)
 		if d == nil || !d.IsOwner() {
+			// optional and unenforced grace keep serving old (unpaired) clients on the
+			// pre-hardening routes — this one included — warned and audited, as the
+			// middleware does. The hardening's admin surface stays refused in every mode
+			// (the middleware refuses unpaired callers on it before here; a paired
+			// Device-scope device is refused on it too: the scope map says owner).
+			if mode := a.e.Auth().Mode(); d == nil && (mode == core.AuthModeOptional || mode == core.AuthModeGrace) && !isAdminRoute(pattern) {
+				a.warnUnpaired(mode, r)
+				defer r.Body.Close() // (the spilled confirm body goes with the request)
+				return fn(w, r)
+			}
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this change needs an Owner device"})
 			return nil
 		}
-		if !a.consumeConfirm(w, r) {
+		ok := a.consumeConfirm(w, r)
+		// the body the confirm hash spilled to disk goes whether the request runs or not:
+		// the server closes the body it captured before the swap, not this one
+		defer r.Body.Close()
+		if !ok {
 			return nil
 		}
 		return fn(w, r)
@@ -169,11 +185,52 @@ func (a *API) consumeConfirmBytes(w http.ResponseWriter, r *http.Request, hash s
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "a device cannot confirm its own change: another Owner device (or the bootstrap secret) must confirm"})
 		return false
 	}
-	if _, err := a.st.ConsumeConfirmToken(store.AuthTokenHash(tok), r.Method, r.URL.Path, hash); err != nil {
+	if _, err := a.st.ConsumeConfirmToken(store.AuthTokenHash(tok), r.Method, confirmTarget(r), hash); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return false
 	}
 	return true
+}
+
+// confirmTarget is the request's canonical target: its path and query with the query's keys
+// sorted (values as decoded). A confirm token or card is bound to it: two requests with the
+// same path but a different query — DELETE /machines/{id} and DELETE /machines/{id}?force=1 —
+// are different requests, and an approval for one doesn't run the other. Clients raise the
+// card for this exact target (the contract's "confirming" part).
+func confirmTarget(r *http.Request) string {
+	return canonicalTarget(r.URL.Path + "?" + r.URL.RawQuery)
+}
+
+// canonicalTarget normalises a target ("path", "path?query" or "path?query#fragment" — the
+// fragment never reaches the server) the way confirmTarget does, so what a client sends when
+// it raises a card and what the server computes when the request runs agree.
+func canonicalTarget(target string) string {
+	path, query, _ := strings.Cut(target, "?")
+	query = strings.SplitN(query, "#", 2)[0]
+	if query == "" {
+		return path
+	}
+	vals, err := url.ParseQuery(query)
+	if err != nil {
+		return target // not parseable: bind it exactly as sent
+	}
+	keys := make([]string, 0, len(vals))
+	for k := range vals {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString(path)
+	b.WriteString("?")
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteString("&")
+		}
+		b.WriteString(k)
+		b.WriteString("=")
+		b.WriteString(vals.Get(k))
+	}
+	return b.String()
 }
 
 // consumeConfirmation runs a guarded request against a confirmation card: raised by this
@@ -186,7 +243,7 @@ func (a *API) consumeConfirmation(w http.ResponseWriter, r *http.Request, id, bo
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation is not valid"})
 		return false
 	}
-	if c.DeviceID != deviceID(r) || c.Method != r.Method || c.Path != r.URL.Path || c.BodySHA256 != bodyHash {
+	if c.DeviceID != deviceID(r) || c.Method != r.Method || c.Path != confirmTarget(r) || c.BodySHA256 != bodyHash {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "this confirmation is bound to another request"})
 		return false
 	}
@@ -358,15 +415,18 @@ func (a *API) deviceAuth(next http.Handler) http.Handler {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "pair_required", "detail": "this server needs a paired device: claim it with the bootstrap secret, or pair with a code (Settings → Security on an Owner device)"})
 				return
 			}
-			switch {
-			case mode == core.AuthModeOptional:
+			switch mode {
+			case core.AuthModeOptional:
 				// an upgraded server before its first claim: its old clients keep working
 				a.warnUnpaired(mode, r)
 				next.ServeHTTP(w, r)
 				return
-			case mode == core.AuthModeGrace && !a.e.Auth().GraceExpired():
+			case core.AuthModeGrace:
 				// the grace period: old clients keep their daily use working until the
-				// operator ends it (the plan: never auto-ended before the rollout)
+				// operator ends it (`swbctl auth enforce`, or the Owner's route). The
+				// planned end (grace_until, 14 days after the claim) is a banner's date,
+				// not a cutoff: nothing ends the grace by itself, and nothing serves
+				// fewer paired devices after it than before.
 				a.warnUnpaired(mode, r)
 				next.ServeHTTP(w, r)
 				return
@@ -378,11 +438,6 @@ func (a *API) deviceAuth(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this server is locked until it is claimed: claim it with the bootstrap secret printed on the server's terminal"})
 			return
 		}
-		if mode == core.AuthModeGrace && !d.IsOwner() && a.e.Auth().GraceExpired() {
-			// the grace period's planned end has passed: only Owner devices go on
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "the grace period has ended: pair this device again with an Owner device"})
-			return
-		}
 		if sc.scope == "owner" && !d.IsOwner() {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this needs an Owner device"})
 			return
@@ -391,52 +446,17 @@ func (a *API) deviceAuth(next http.Handler) http.Handler {
 	})
 }
 
-// resolveScope is the request's route's scope and the registered pattern it matched ("" and
-// none when the route has no scope: a new route the contract test fails on). The request's
-// path carries the values, so the patterns are matched here — the mux sets r.Pattern only
-// once it routes, which is after this middleware. A HEAD request answers the GET route (the
-// mux routes it that way).
+// resolveScope is the request's route's scope and the registered pattern the mux routes it to
+// ("" and none when the route has none: a new route the contract test fails on). The mux does
+// the matching — its own precedence, escaping (%2F stays inside a segment, so the scope check
+// and the handler can't disagree about which route this is), HEAD→GET and trailing-slash rules
+// — instead of a second matcher over the decoded path.
 func (a *API) resolveScope(r *http.Request) (string, routeScope) {
-	pattern := r.Method + " " + r.URL.Path
-	sc := scopeOf(pattern)
-	if sc.scope == "" && r.Method == "HEAD" {
-		pattern = "GET " + r.URL.Path
-		sc = scopeOf(pattern)
+	_, pattern := a.mux.Handler(r)
+	if pattern == "" {
+		return "", routeScope{}
 	}
-	if sc.scope != "" {
-		return pattern, sc
-	}
-	// a parameterised route: find the registered pattern it matches
-	scopes.mu.RLock()
-	defer scopes.mu.RUnlock()
-	for p, s := range scopes.m {
-		if m, path, ok := strings.Cut(p, " "); ok && (m == r.Method || (m == "GET" && r.Method == "HEAD")) && patternMatch(path, r.URL.Path) {
-			return p, s
-		}
-	}
-	return "", routeScope{}
-}
-
-// patternMatch is a registered pattern ("/api/v1/files/{path...}") against a request path,
-// with the mux's wildcard rules: {name} matches one segment, a trailing {name...} matches
-// zero or more (the mux routes /a/b and /a/b/ to /a/b/{x...} alike).
-func patternMatch(pattern, path string) bool {
-	ps, pp := strings.Split(pattern, "/"), strings.Split(path, "/")
-	for i, seg := range ps {
-		if i == len(ps)-1 && len(seg) > 4 && seg[0] == '{' && strings.HasSuffix(seg, "...}") {
-			return true // {name...}: zero or more segments
-		}
-		if i >= len(pp) {
-			return false
-		}
-		if len(seg) > 1 && seg[0] == '{' && seg[len(seg)-1] == '}' {
-			continue // {name}: one segment, any value
-		}
-		if seg != pp[i] {
-			return false
-		}
-	}
-	return len(ps) == len(pp)
+	return pattern, scopeOf(pattern)
 }
 
 // ---------- claim and pair: the public routes ----------
@@ -469,10 +489,47 @@ func (l *rateLimiter) allow(key string, max int, window time.Duration) bool {
 		return false
 	}
 	l.hits[key] = append(kept, now)
-	if len(l.hits) > 4096 { // (a flood of keys: keep the window bounded)
-		l.hits = map[string][]time.Time{}
+	// A flood of keys (one IPv6 prefix spends a 30-try bucket per address) must not wipe the
+	// live counters with it: the spent ones go, and only a flood that keeps them all live
+	// pushes past the hard cap — then the oldest go, which are the ones closest to spent.
+	if len(l.hits) > 1024 {
+		l.evict(now, window)
+	}
+	if len(l.hits) > 16384 {
+		l.evictOldest(len(l.hits) - 8192)
 	}
 	return true
+}
+
+// evict drops the keys whose every hit is outside the window (the hits are kept in order, so
+// the last is the newest).
+func (l *rateLimiter) evict(now time.Time, window time.Duration) {
+	cutoff := now.Add(-window)
+	for k, ts := range l.hits {
+		if len(ts) == 0 || ts[len(ts)-1].Before(cutoff) {
+			delete(l.hits, k)
+		}
+	}
+}
+
+// evictOldest drops the n keys whose newest hit is the oldest.
+func (l *rateLimiter) evictOldest(n int) {
+	type entry struct {
+		key string
+		at  time.Time
+	}
+	all := make([]entry, 0, len(l.hits))
+	for k, ts := range l.hits {
+		if len(ts) == 0 {
+			all = append(all, entry{k, time.Time{}})
+			continue
+		}
+		all = append(all, entry{k, ts[len(ts)-1]})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+	for _, e := range all[:n] {
+		delete(l.hits, e.key)
+	}
 }
 
 var publicTries = &rateLimiter{hits: map[string][]time.Time{}}
@@ -576,7 +633,9 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 			return nil
 		}
 		ttl := time.Duration(req.Minutes) * time.Minute
-		code, err := a.e.Auth().NewPairingCode(req.Scope, req.Caps, ttl)
+		// the minter goes with the code (the store spends it when its device is revoked:
+		// the codes it made die with it)
+		code, err := a.e.Auth().NewPairingCode(req.Scope, req.Caps, ttl, deviceID(r))
 		if err != nil {
 			return err
 		}
@@ -602,6 +661,7 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		if err != nil {
 			return err
 		}
+		defer r.Body.Close() // (a spilled body goes with the request: the server closes the original)
 		if err := decode(r, &req); err != nil {
 			return err
 		}
@@ -609,26 +669,50 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		if req.Scope != nil && *req.Scope != "owner" && *req.Scope != "device" {
 			return errors.New("a device is owner or device")
 		}
-		// demoting the last Owner device needs a confirmation (consumed here, bound to
-		// this method, path and body)
-		if req.Scope != nil && *req.Scope == "device" {
-			d, err := a.st.AuthDevice(id)
-			if err != nil {
-				return err
+		old, err := a.st.AuthDevice(id)
+		if err != nil {
+			return err
+		}
+		// Handing out Owner-level access needs a confirmation: promoting a device to Owner
+		// or giving it the approve capability creates a new confirmer, and a stolen Owner
+		// token alone must not be able to (the four-step takeover). Demoting the last Owner
+		// needs one too: the server would be left without an Owner but the one doing it.
+		if req.Scope != nil || req.Caps != nil {
+			promoted := req.Scope != nil && *req.Scope == "owner" && !old.IsOwner()
+			approveGained := false
+			if req.Caps != nil && !old.CanApprove() {
+				for _, c := range *req.Caps {
+					if c == "approve" {
+						approveGained = true
+					}
+				}
 			}
-			if d.IsOwner() {
+			lastOwner := false
+			if req.Scope != nil && *req.Scope == "device" && old.IsOwner() {
 				n, err := a.st.CountAuthOwners()
 				if err != nil {
 					return err
 				}
-				if n <= 1 && !a.consumeConfirmBytes(w, r, hash) {
-					return nil
-				}
+				lastOwner = n <= 1
+			}
+			if (promoted || approveGained || lastOwner) && !a.consumeConfirmBytes(w, r, hash) {
+				return nil
 			}
 		}
 		d, err := a.st.UpdateAuthDevice(id, req.Name, req.Scope, req.Caps)
 		if err != nil {
 			return err
+		}
+		// the device's cached lookups go with the change: its new scope and caps apply at
+		// once, not within the verify cache's window
+		if a.e.Auth() != nil {
+			a.e.Auth().InvalidateDeviceCache()
+		}
+		// a device that lost Owner access stops receiving what only Owners carry: its open
+		// streams (the Operator's especially) close, and it reconnects within its new scope
+		if old.IsOwner() && !d.IsOwner() {
+			a.e.Hub().CloseDeviceDemoted(id)
+			a.e.OperatorHub().CloseDeviceDemoted(id)
 		}
 		a.st.LogAuthAudit(deviceID(r), "device_update", id, "ok", clientIP(r))
 		writeJSON(w, 200, d)
@@ -639,20 +723,19 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		if id == deviceID(r) {
 			return errors.New("this device can't revoke itself")
 		}
-		// revoking the last Owner device needs a confirmation (consumed here, bound to
-		// this method, path and body)
-		confirmed := false
 		if a.e.Auth() == nil {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this server has no device auth"})
 			return nil
 		}
+		// revoking an Owner device needs a confirmation (another Owner device or the
+		// bootstrap secret): a stolen Owner token alone can't cut the Owner's other
+		// devices off. Device-scope revocations need none.
+		confirmed := false
 		if d, err := a.st.AuthDevice(id); err == nil && d.IsOwner() {
-			if n, err := a.st.CountAuthOwners(); err == nil && n <= 1 {
-				if !a.consumeConfirm(w, r) {
-					return nil
-				}
-				confirmed = true
+			if !a.consumeConfirm(w, r) {
+				return nil
 			}
+			confirmed = true
 		}
 		if err := a.e.Auth().RevokeDevice(id, clientIP(r), confirmed); err != nil {
 			return err
@@ -676,6 +759,19 @@ func deviceID(r *http.Request) string {
 		return d.ID
 	}
 	return ""
+}
+
+// grantAllowed is the push/PR grant check every route that takes a store.Grant from its body
+// runs: a message's grant hands the agent repository access, an Owner's to give — a paired
+// Device-scope device is refused it on every such route, not just /messages. An unpaired
+// caller is served as the middleware serves it: optional and grace keep old clients on their
+// pre-hardening reach, grant included (access-decisions.md records that).
+func (a *API) grantAllowed(w http.ResponseWriter, r *http.Request, g store.Grant) bool {
+	if d := deviceFrom(r); d != nil && !d.IsOwner() && (g.Push || g.PR) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "a message's push or pull-request grant needs an Owner device"})
+		return false
+	}
+	return true
 }
 
 // ---------- confirmations: the cards an Owner answers on another device ----------
@@ -725,7 +821,7 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 		if secret == "" && d != nil {
 			device = d.ID
 		}
-		method, path := strings.ToUpper(req.Method), req.Path
+		method, path := strings.ToUpper(req.Method), canonicalTarget(strings.TrimSpace(req.Path))
 		if _, err := a.st.CreateAuthConfirmation(id, device, strings.TrimSpace(req.Purpose), method, path, strings.TrimSpace(req.BodySHA256), 10*time.Minute); err != nil {
 			return err
 		}
@@ -760,7 +856,7 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 			return err
 		}
 		id := store.NewID("cf")
-		if _, err := a.st.CreateAuthConfirmation(id, deviceID(r), strings.TrimSpace(req.Purpose), strings.ToUpper(req.Method), req.Path, strings.TrimSpace(req.BodySHA256), 10*time.Minute); err != nil {
+		if _, err := a.st.CreateAuthConfirmation(id, deviceID(r), strings.TrimSpace(req.Purpose), strings.ToUpper(req.Method), canonicalTarget(strings.TrimSpace(req.Path)), strings.TrimSpace(req.BodySHA256), 10*time.Minute); err != nil {
 			return err
 		}
 		writeJSON(w, 201, map[string]any{"confirmation_id": id})
@@ -839,11 +935,25 @@ func (a *API) securityInfo() map[string]any {
 	return out
 }
 
-// clientIP is the request's address, for the audit.
+// clientIP is the request's address, for the audit and the claim/pair rate limits. Behind
+// the documented tailscale serve front door — a local reverse proxy — every remote device
+// arrives as loopback, and the proxy's X-Forwarded-For carries the real client: taken only
+// from a loopback connection, so a remote caller's header is ignored (it could spend
+// another device's rate-limit budget or poison the audit).
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if fwd := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); fwd != "" {
+			if h, _, err := net.SplitHostPort(fwd); err == nil {
+				fwd = h
+			}
+			if net.ParseIP(fwd) != nil {
+				return fwd
+			}
+		}
 	}
 	return host
 }

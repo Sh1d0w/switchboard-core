@@ -274,6 +274,14 @@ ALTER TABLE machines ADD COLUMN token_prev TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN token_prev_until INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE machines ADD COLUMN token_pending TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN token_pending_at INTEGER NOT NULL DEFAULT 0`, ""},
+	// the rotation's retry is bound to the id the machine's rotation started with (a token
+	// replaced minutes ago can't collect the pending one from a caller that didn't ask for it)
+	{`ALTER TABLE machines ADD COLUMN token_pending_nonce TEXT NOT NULL DEFAULT ''`, ""},
+	// device auth (this build): the pairing codes' minter, so revoking a device spends the
+	// codes it minted (they would keep pairing new devices until they expired)
+	{`ALTER TABLE pairing_codes ADD COLUMN created_by TEXT NOT NULL DEFAULT ''`, ""},
+	// the replaced token's rotation-window lookup (MachineByToken's second query) is indexed
+	{`CREATE INDEX machines_token_prev ON machines(token_prev)`, ""},
 }
 
 type Store struct {

@@ -76,8 +76,17 @@ func TestRouteScopeMap(t *testing.T) {
 			t.Errorf("scope entry %s serves no route", p)
 		}
 	}
-	// the special cases of the table: the finer rules live in the handlers
-	for _, p := range []string{"POST /api/v1/inbox/{id}/answer", "POST /api/v1/threads/{id}/messages"} {
+	// the special cases of the table: the finer rules live in the handlers — answering an
+	// approval needs the approve capability, and a message's push/PR grant needs an Owner on
+	// every route that carries one (grantAllowed): a grant-carrying route outside this list
+	// is a grant that skips the check
+	for _, p := range []string{
+		"POST /api/v1/inbox/{id}/answer",
+		"POST /api/v1/threads/{id}/messages",
+		"POST /api/v1/projects/{id}/threads",
+		"POST /api/v1/threads/{id}/review",
+		"POST /api/v1/threads/{id}/review/comments/{cid}/replies",
+	} {
 		if sc := scopeOf(p); sc.scope != "device" {
 			t.Errorf("route %s: scope %v, want device (the handler checks the finer rule)", p, sc)
 		}
@@ -647,9 +656,28 @@ func TestConfirmEnforcement(t *testing.T) {
 		t.Fatal("the second Owner is not in the store")
 	}
 	tok2 := issue(owner2, false)
+	// revoking an Owner device needs a confirmation (a stolen Owner token alone can't cut the
+	// Owner's other devices off): the bootstrap secret's credential confirms this request,
+	// bound to POST …/revoke and the empty body's hash
+	emptySum := sha256.Sum256(nil)
+	rev := httptest.NewRecorder()
+	rq := httptest.NewRequest("POST", "/api/v1/auth/confirm", strings.NewReader(fmt.Sprintf(
+		`{"purpose":"test","method":"POST","path":"/api/v1/auth/devices/%s/revoke","body_sha256":%q,"secret":%q}`,
+		owner2DevID, hex.EncodeToString(emptySum[:]), secret)))
+	h.ServeHTTP(rev, rq)
+	if rev.Code != 201 {
+		t.Fatalf("confirm issue (revoke): %d %s", rev.Code, rev.Body.String())
+	}
+	var revTok struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(rev.Body.Bytes(), &revTok); err != nil {
+		t.Fatal(err)
+	}
 	rec = httptest.NewRecorder()
 	q = httptest.NewRequest("POST", "/api/v1/auth/devices/"+owner2DevID+"/revoke", nil)
 	q.Header.Set("Authorization", "Bearer "+owner)
+	q.Header.Set("X-Switchboard-Confirm", revTok.Token)
 	h.ServeHTTP(rec, q)
 	if rec.Code != 200 {
 		t.Fatalf("revoke: %d %s", rec.Code, rec.Body.String())
@@ -657,9 +685,13 @@ func TestConfirmEnforcement(t *testing.T) {
 	if c := present(tok2); c != http.StatusConflict {
 		t.Errorf("a revoked device's confirm token: %d, want 409", c)
 	}
-	// rotating the bootstrap secret ends the confirm tokens it issued
+	// rotating the bootstrap secret ends the confirm tokens it issued (what
+	// `swbctl auth bootstrap --rotate` does: a new hash, and the old secret's tokens go)
 	tok3 := issue("", true)
-	if _, err := e.Auth().RotateBootstrap(); err != nil {
+	if err := e.Store().SetSetting(store.AuthBootstrapHashK, core.HashToken(core.NewBootstrapSecret())); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store().DeleteAuthConfirmTokens(""); err != nil {
 		t.Fatal(err)
 	}
 	if e.Auth().CheckBootstrap(secret) {
@@ -670,8 +702,9 @@ func TestConfirmEnforcement(t *testing.T) {
 	}
 }
 
-// TestGraceMode: an upgraded server keeps its old clients working until the operator ends
-// the grace period; then unpaired callers are refused and Device-scope devices must re-pair.
+// TestGraceMode: an upgraded server keeps its old clients working; the grace date is a
+// banner, not a cutoff — nothing ends the grace by itself, and only the operator ending it
+// (swbctl auth enforce, or the Owner's route) refuses unpaired callers.
 func TestGraceMode(t *testing.T) {
 	e, h, secret := newAuthTestAPI(t, core.AuthModeOptional)
 	// the hardening's admin surface is not part of what old clients keep: an unpaired caller
@@ -717,7 +750,9 @@ func TestGraceMode(t *testing.T) {
 		t.Errorf("grace server, unpaired: %d, want 200", rec.Code)
 	}
 	checkAdminSurface(h, "grace")
-	// the grace date passes (the operator set it, or swbctl auth enforce): unpaired refused
+	// the grace date passes: it is a banner's date, not a cutoff. Nothing ends the grace by
+	// itself — unpaired callers keep their pre-hardening reach, Device-scope devices keep
+	// theirs — until the operator ends it (swbctl auth enforce, or the Owner's route).
 	if err := e.Auth().SetGrace("1"); err != nil {
 		t.Fatal(err)
 	}
@@ -726,10 +761,10 @@ func TestGraceMode(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/projects", nil))
-	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("expired grace, unpaired: %d, want 401", rec.Code)
+	if rec.Code != 200 {
+		t.Errorf("expired grace, unpaired: %d, want 200 (the grace date is a banner, not a cutoff)", rec.Code)
 	}
-	// the Owner goes on; a Device-scope device must pair again
+	// paired devices keep working, Owner and Device-scope alike
 	rec = httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/api/v1/projects", nil)
 	req.Header.Set("Authorization", "Bearer "+owner)
@@ -742,8 +777,8 @@ func TestGraceMode(t *testing.T) {
 	req = httptest.NewRequest("GET", "/api/v1/projects", nil)
 	req.Header.Set("Authorization", "Bearer "+dev)
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("expired grace, Device token: %d, want 403", rec.Code)
+	if rec.Code != 200 {
+		t.Errorf("expired grace, Device token: %d, want 200", rec.Code)
 	}
 	// an Owner token still reaches the Owner's routes
 	rec = httptest.NewRecorder()
@@ -752,6 +787,129 @@ func TestGraceMode(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Errorf("expired grace, Owner on owner route: %d, want 200", rec.Code)
+	}
+	// the hardening's admin surface stays refused for unpaired callers even past the date
+	checkAdminSurface(h, "expired grace")
+}
+
+// TestGrantNeedsOwnerDevice: a message's push/PR grant hands the agent repository access — an
+// Owner's to give. Every route that carries a grant refuses it from a paired Device-scope
+// device (the check used to live on /messages alone). The four routes are probed with a
+// nonexistent resource: a Device device is refused the grant (403) before the lookup, while the
+// Owner device — and a Device device sending no grant — reach the lookup (these routes are the
+// device's own; only the grant is refused).
+func TestGrantNeedsOwnerDevice(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, "")
+	owner := claimOwner(t, e, h, secret)
+	dev := pairDevice(t, e, h, owner, "device")
+	routes := [][2]string{
+		{"POST", "/api/v1/threads/t_missing/messages"},
+		{"POST", "/api/v1/projects/p_missing/threads"},
+		{"POST", "/api/v1/threads/t_missing/review"},
+		{"POST", "/api/v1/threads/t_missing/review/comments/c_missing/replies"},
+	}
+	post := func(target, token, body string) int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", target, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, rt := range routes {
+		if c := post(rt[1], dev, `{"grant":{"push":true}}`); c != http.StatusForbidden {
+			t.Errorf("%s %s, Device + grant: %d, want 403 (a Device device may not give a grant)", rt[0], rt[1], c)
+		}
+		if c := post(rt[1], owner, `{"grant":{"push":true}}`); c == http.StatusForbidden {
+			t.Errorf("%s %s, Owner + grant: 403, want the grant allowed (reaches the lookup)", rt[0], rt[1])
+		}
+		if c := post(rt[1], dev, `{}`); c == http.StatusForbidden {
+			t.Errorf("%s %s, Device, no grant: 403, want the route usable without a grant", rt[0], rt[1])
+		}
+	}
+}
+
+// TestConfirmBoundToQuery: a confirm token is bound to the method, the canonical target (path
+// and query, keys sorted) and the body hash. A token raised for one query does not run the
+// request with another — and the same query in a different key order is the same request.
+func TestConfirmBoundToQuery(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, "")
+	owner := claimOwner(t, e, h, secret)
+	owner2 := pairDevice(t, e, h, owner, "owner") // a second Owner device raises the confirms
+	body := "{}"
+	sum := sha256.Sum256([]byte(body))
+	hash := hex.EncodeToString(sum[:])
+	issue := func(path string) string {
+		t.Helper()
+		r := httptest.NewRecorder()
+		q := httptest.NewRequest("POST", "/api/v1/auth/confirm", strings.NewReader(fmt.Sprintf(
+			`{"purpose":"test","method":"POST","path":%q,"body_sha256":%q}`, path, hash)))
+		q.Header.Set("Authorization", "Bearer "+owner2)
+		h.ServeHTTP(r, q)
+		if r.Code != 201 {
+			t.Fatalf("confirm issue (%s): %d %s", path, r.Code, r.Body.String())
+		}
+		var out struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Token
+	}
+	present := func(target, tok string) int {
+		r := httptest.NewRecorder()
+		q := httptest.NewRequest("POST", target, strings.NewReader(body))
+		q.Header.Set("Authorization", "Bearer "+owner)
+		q.Header.Set("X-Switchboard-Confirm", tok)
+		h.ServeHTTP(r, q)
+		return r.Code
+	}
+	// a token raised for ?x=1 runs ?x=1 …
+	if c := present("/api/v1/restore?x=1", issue("/api/v1/restore?x=1")); c == http.StatusConflict {
+		t.Errorf("matching query: %d, want the confirm to run", c)
+	}
+	// … but not ?x=2, and not the bare path
+	if c := present("/api/v1/restore?x=2", issue("/api/v1/restore?x=1")); c != http.StatusConflict {
+		t.Errorf("different query: %d, want 409", c)
+	}
+	if c := present("/api/v1/restore", issue("/api/v1/restore?x=1")); c != http.StatusConflict {
+		t.Errorf("no query: %d, want 409", c)
+	}
+	// the same query keys in another order are the same request (the target is canonicalised)
+	if c := present("/api/v1/restore?b=2&a=1", issue("/api/v1/restore?a=1&b=2")); c == http.StatusConflict {
+		t.Errorf("sorted query: %d, want the confirm to run", c)
+	}
+}
+
+// TestResolveScopeEscapedSegment: the scope check routes with the mux, not a second matcher
+// over the decoded path. An encoded slash (%2F) stays inside one segment, so
+// GET /api/v1/projects/abc%2Fdef is the device route GET /api/v1/projects/{id} (id "abc/def")
+// — refused 401 on a locked server, not a 404 from a scope that failed to match. A plain
+// two-segment path is not that route: the mux 404s it.
+func TestResolveScopeEscapedSegment(t *testing.T) {
+	_, h, _ := newAuthTestAPI(t, "") // a new install: locked
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/projects/abc%2Fdef", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("escaped segment, unpaired: %d %s, want 401 (the route resolved; locked refuses)", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/projects/abc/def", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("two segments: %d, want 404", rec.Code)
+	}
+}
+
+// TestConfirmGuardUnpairedPassThrough: optional and grace serve old (unpaired) clients on the
+// pre-hardening routes — the owner+confirm routes included — warned and audited, not refused
+// "needs an Owner". (The hardening's admin surface is refused in every mode; the middleware
+// refuses it before the guard, and the guard checks too.)
+func TestConfirmGuardUnpairedPassThrough(t *testing.T) {
+	_, h, _ := newAuthTestAPI(t, core.AuthModeOptional)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader("{}")))
+	if rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
+		t.Errorf("optional, unpaired, owner+confirm: %d %s, want the handler to run, not a refusal", rec.Code, rec.Body.String())
 	}
 }
 

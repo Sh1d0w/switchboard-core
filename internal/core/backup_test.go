@@ -240,7 +240,7 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 	if !notice {
 		t.Fatal("no notice that automations were paused")
 	}
-	if m, err := st2.MachineByToken(p.token); err != nil || m.Name != "gpu-box" {
+	if m, _, err := st2.MachineByToken(p.token); err != nil || m.Name != "gpu-box" {
 		t.Fatalf("machine token: %v", err) // machines reconnect with their tokens
 	}
 	evs, _ := st2.Events(p.project, p.chat, 0, 100)

@@ -216,8 +216,9 @@ func (e *Engine) deviceNote(thread, text string) {
 }
 
 // RunDevices runs this server's devices, and every 10 minutes the sweep of those of chats
-// that are gone and the tidy (every machine's versions unused for 14 days). It returns when
-// ctx ends.
+// that are gone, the tidy (every machine's versions unused for 14 days) and the auth
+// housekeeping (spent confirmations and tokens, the audit's retention). It returns when ctx
+// ends.
 func (e *Engine) RunDevices(ctx context.Context) {
 	go e.runQuietIdle(ctx) // (every machine's devices: devicequiet.go)
 	if e.devs != nil {
@@ -240,6 +241,10 @@ func (e *Engine) RunDevices(ctx context.Context) {
 			}
 		}
 		e.tidyAndroidVersionsAll()
+		// the auth tables grow with every claim attempt and confirmation; without this a
+		// burst of refused claims pushes the real events out of the audit's view
+		e.st.PruneAuthConfirmations()
+		e.st.PruneAuthAudit()
 	}
 }
 

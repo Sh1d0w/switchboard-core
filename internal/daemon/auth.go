@@ -71,7 +71,7 @@ func authBootstrap(args []string) error {
 		*rotate = true
 	}
 	secret := core.NewBootstrapSecret()
-	if err := writeSecretFile(secretPath, secret); err != nil {
+	if err := core.WriteSecretFile(secretPath, secret); err != nil {
 		return err
 	}
 	if err := st.SetSetting(store.AuthBootstrapHashK, core.HashToken(secret)); err != nil {
@@ -175,28 +175,4 @@ func parseGraceWhen(when, stored string) (int64, error) {
 		return v, nil
 	}
 	return 0, fmt.Errorf("%q is not a date (2006-01-02) or a time in ms", when)
-}
-
-// writeSecretFile writes a secret file owner-only, atomically.
-func writeSecretFile(path, secret string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".bootstrap-secret-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(secret + "\n"); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
 }

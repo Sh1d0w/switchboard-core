@@ -80,7 +80,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			reg(fn) // (already in the scope map: publicRoutes)
 		case "owner+confirm":
 			setScope(pattern, routeScope{scope: "owner", confirm: true})
-			reg(a.confirmGuard(true, fn))
+			reg(a.confirmGuard(true, pattern, fn))
 		default:
 			setScope(pattern, routeScope{scope: sc})
 			reg(fn)
@@ -694,10 +694,8 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			return err
 		}
 		// a message's grant (push, a pull request) hands the agent access to the repository:
-		// only an Owner device may send one (the appendix: device+owner; grant needs owner).
-		// A request with no device (an upgraded server before its claim) keeps working.
-		if d := deviceFrom(r); d != nil && !d.IsOwner() && (req.Grant.Push || req.Grant.PR) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "a message's push or pull-request grant needs an Owner device"})
+		// only an Owner device may send one (the appendix: device+owner; grant needs owner)
+		if !a.grantAllowed(w, r, req.Grant) {
 			return nil
 		}
 		if len(req.ClientID) > clientIDMax {
@@ -1397,6 +1395,10 @@ func (a *API) createThread(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &req); err != nil {
 		return err
 	}
+	// the first message's grant is a message's grant (see grantAllowed)
+	if !a.grantAllowed(w, r, req.Grant) {
+		return nil
+	}
 	p, err := a.st.Project(r.PathValue("id"))
 	if err != nil {
 		return err
@@ -1458,7 +1460,14 @@ func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project 
 	if v := r.Header.Get("Last-Event-ID"); v != "" {
 		since, _ = strconv.ParseInt(v, 10, 64)
 	}
-	sub := hub.SubscribeWire(project)
+	// a device's stream belongs to its device: revoking (or demoting) it closes the stream,
+	// the way a stolen phone's open feed stops the moment the Owner revokes it
+	var sub *core.Sub
+	if d := deviceFrom(r); d != nil {
+		sub = hub.SubscribeWireDevice(d.ID, project)
+	} else {
+		sub = hub.SubscribeWire(project)
+	}
 	defer hub.Unsubscribe(sub)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -1522,8 +1531,17 @@ func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project 
 			if !flush() {
 				return nil
 			}
-		case ev := <-sub.C:
+		case ev, ok := <-sub.C:
+			if !ok {
+				// the device this stream belonged to was revoked (or demoted) and the hub
+				// closed it: end the stream — its token is gone, the client re-pairs
+				if buf.Len() > 0 {
+					flush()
+				}
+				return nil
+			}
 			// this event and those already waiting (up to 256 KB) go with one flush
+			closed := false
 			for {
 				if sub.TakeLagged() && !replay() {
 					return nil
@@ -1537,25 +1555,37 @@ func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project 
 				if buf.Len() >= 256<<10 {
 					break
 				}
-				next, ok := tryRecv(sub.C)
-				if !ok {
+				next, has, chClosed := tryRecv(sub.C)
+				if chClosed {
+					closed = true // the channel closed: end after this flush
 					break
+				}
+				if !has {
+					break // (nothing else waiting right now)
 				}
 				ev = next
 			}
 			if buf.Len() > 0 && !flush() {
 				return nil
 			}
+			if closed {
+				return nil
+			}
 		}
 	}
 }
 
-func tryRecv(c chan *store.Event) (*store.Event, bool) {
+// tryRecv takes an event without waiting: has says it got one, closed says the channel is
+// closed (the stream's device was revoked or demoted).
+func tryRecv(c chan *store.Event) (ev *store.Event, has, closed bool) {
 	select {
-	case ev := <-c:
-		return ev, true
+	case e, ok := <-c:
+		if !ok {
+			return nil, false, true
+		}
+		return e, true, false
 	default:
-		return nil, false
+		return nil, false, false
 	}
 }
 

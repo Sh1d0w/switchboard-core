@@ -100,7 +100,7 @@ func ownerRoute(pattern string) bool {
 			"/api/v1/projects/{id}/schedules", "/api/v1/projects/{id}/skill-imports",
 			"/api/v1/projects/{id}/skill-imports/{iid}/install",
 			"/api/v1/providers/{id}/refresh", "/api/v1/resources/setup", "/api/v1/schedules/{id}/run",
-			"/api/v1/server/restart", "/api/v1/server/update", "/api/v1/websearch/restart", "/api/v1/websearch/test",
+			"/api/v1/websearch/restart", "/api/v1/websearch/test",
 			// the Owner's device management (the appendix's new routes)
 			"/api/v1/auth/pair/code", "/api/v1/auth/confirmations", "/api/v1/auth/confirmations/{id}/answer",
 			"/api/v1/auth/devices/{id}/revoke", "/api/v1/auth/enforce":
@@ -120,8 +120,11 @@ func ownerRoute(pattern string) bool {
 		}
 	case "PATCH":
 		switch p {
-		case "/api/v1/automations/{id}", "/api/v1/mcp/servers/{id}", "/api/v1/models/{id...}",
+		case "/api/v1/automations/{id}", "/api/v1/models/{id...}",
 			"/api/v1/threads/{id}", "/api/v1/threads/{id}/review/comments/{cid}",
+			// the machine's own settings (name, capacity, drain, price, docker_no_vm):
+			// the pool is the Owner's to shape
+			"/api/v1/machines/{id}",
 			// the Owner's device management (the appendix's new routes)
 			"/api/v1/auth/devices/{id}":
 			return true
@@ -129,12 +132,14 @@ func ownerRoute(pattern string) bool {
 	case "DELETE":
 		switch p {
 		case "/api/v1/artifacts/{id}", "/api/v1/automations/{id}", "/api/v1/mcp/auth/{state}",
-			"/api/v1/mcp/servers/{id}", "/api/v1/openrouter/auth/{state}",
+			"/api/v1/openrouter/auth/{state}",
 			"/api/v1/operator/conversations", "/api/v1/operator/conversations/{id}",
 			"/api/v1/projects/{id}/cache", "/api/v1/projects/{id}/mcp/{server}",
 			"/api/v1/projects/{id}/memory/{path...}", "/api/v1/projects/{id}/skill-imports/{iid}",
 			"/api/v1/projects/{id}/skills/{name}", "/api/v1/projects/{id}/skills/{name}/files/{path...}",
-			"/api/v1/providers/{id}", "/api/v1/schedules/{id}", "/api/v1/threads/{id}",
+			"/api/v1/schedules/{id}", "/api/v1/threads/{id}",
+			// a machine's shared resources (its caches) are the pool's, not any device's
+			"/api/v1/machines/{id}/resources/shared/{item}",
 			// the Owner's device management: cancelling a confirmation this device raised
 			"/api/v1/auth/confirmations/{id}":
 			return true
