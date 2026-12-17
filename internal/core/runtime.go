@@ -1504,6 +1504,11 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 			e.sweepFinished()
 			e.sweepUploads()
 			e.goBG(e.sweepBases) // (up to minutes a project: not in the way of noticing dead chats)
+			e.goBG(func() {       // (removed repos' mirrors a running chat held: repocleanup.go)
+				sweepCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+				defer cancel()
+				e.SweepRemovedRepos(sweepCtx)
+			})
 			e.machineConns.Range(func(k, _ any) bool {
 				if id := k.(string); id != store.LocalMachine && e.machineOnline(id) {
 					e.machineGC(id)

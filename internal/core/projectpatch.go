@@ -291,6 +291,10 @@ func (e *Engine) PatchProject(ctx context.Context, id string, req ProjectPatch) 
 		return nil, err
 	}
 	e.RepoBranchesChanged(p, c.before) // (sb/main follows a repository's new branch while it holds no accepted work)
+	// A repository that left the list has its data cleaned before the save is done, so a chat
+	// started on the next request never sees it in /sb/upstream; the sweep itself is quick and
+	// its slow parts (Docker's listing) are logged, retried by Reconcile.
+	e.sweepRemovedRepos(ctx, p)
 	e.Emit(p.ID, "", "project", p, false)
 	e.ProjectUpdated(p)
 	if p.Docker != c.docker {
