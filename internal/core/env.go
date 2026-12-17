@@ -888,23 +888,31 @@ func (e *Engine) AgentMemoryEdit(projectID, threadID, rel, old, new, reason stri
 }
 
 // AgentMemoryEditSummary is an agent's memory_edit, reporting what changed
-// (memDiffSummary) and warning about over-long lines (memLineWarning).
+// (memDiffSummary) and warning about the over-long lines it results in (memLineWarningEdit).
 func (e *Engine) AgentMemoryEditSummary(projectID, threadID, rel, old, new, reason string, force bool) (string, error) {
 	for _, s := range []string{new, rel} { // (scanned apart: a join could match across the boundary)
 		if f := toolCallFragment.FindString(s); f != "" {
 			return "", memFragmentError(f)
 		}
 	}
+	// the warning is about the lines the edit results in, not just its new text: replacing part
+	// of a line keeps the rest of it, so only cur and next together show those — check is the
+	// one place both are in hand.
+	var warn string
 	summary, err := e.agentMemoryChange(projectID, threadID, rel, reason, force, func(cur, next string) error {
-		return verifyMemoryEdit(rel, cur, old, new, next)
+		if err := verifyMemoryEdit(rel, cur, old, new, next); err != nil {
+			return err
+		}
+		warn = memLineWarningEdit(rel, cur, next)
+		return nil
 	}, func(cur string) (string, error) {
 		return applyMemoryEdit(rel, cur, old, new)
 	})
 	if err != nil {
 		return "", err
 	}
-	if w := memLineWarning(rel, new); w != "" {
-		summary += "\n\n" + w
+	if warn != "" {
+		summary += "\n\n" + warn
 	}
 	return summary, nil
 }

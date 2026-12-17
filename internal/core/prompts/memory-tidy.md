@@ -65,14 +65,16 @@ goes to the archive, with the reason in your report.
    what you can against the repositories under `/work` (you are on the project's base,
    `sb/main`): build and test commands against the Makefile, `package.json`, `go.mod`, CI files
    and scripts (run a command when it's quick and harmless); paths with `ls`; versions in the
-   files that pin them. A fact about a pull request, a release, a deploy or the server's state
-   must be checked with `gh` before you keep or retire it — a PR's open or merged state
-   (`gh pr view`), a release's tags (`gh release list`, `git tag`) — because a "PR #42 is open"
-   fact is stale the moment it merges. Correct a wrong fact in place: `memory_edit` with `old`
-   the fact's line and `new` the corrected line, in one call, the reason citing the evidence,
-   e.g. "tidy: the Makefile has no `build` target; the build is `make app`". When `gh` is
-   unavailable or refuses, or nothing can check a fact, keep it and mark it unverified in your
-   report rather than guessing.
+   files that pin them. A fact about a pull request or a release must be checked with `gh`
+   before you keep or retire it — a PR's open or merged state (`gh pr view <number>`, run in
+   the repository under `/work` or with `-R owner/repo`), a release's tags (`gh release list`,
+   `git tag`) — because a "PR #42 is open" fact is stale the moment it merges. `gh` can't see a
+   deploy or the server's state: check such a fact where the repositories show it (a deploy
+   script, a CI config). Correct a wrong fact in place: `memory_edit` with `old` the fact's
+   line and `new` the corrected line, in one call, the reason citing the evidence, e.g. "tidy:
+   the Makefile has no `build` target; the build is `make app`". When `gh` is unavailable or
+   refuses, or nothing can check a fact, keep it and mark it unverified in your report rather
+   than guessing.
 4. **Archive what's history.** For each fact to retire: first add it, word for word, as a
    line of `archive/<year>.md` (`memory_edit` with `old` empty; the file is created if
    missing), then remove its line from `MEMORY.md` (`old`: the line exactly, `new`: empty).
@@ -86,7 +88,7 @@ goes to the archive, with the reason in your report.
 
 ### Finish
 
-Call `switchboard_report` with a report that lists every `MEMORY.md` entry's verdict — kept,
-updated or archived, with its evidence, and "unverified" where nothing could check it — then
-what you merged, what you moved, and the rules you asked about. Switchboard shows the user
-exactly what changed.
+Call `switchboard_report` with a report that lists every `MEMORY.md` entry's verdict — one
+short line per entry: kept, updated or archived, with its evidence, and "unverified" where
+nothing could check it — then what you merged, what you moved, and the rules you asked about.
+Switchboard shows the user exactly what changed.

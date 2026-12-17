@@ -422,8 +422,9 @@ func TestMemDiffSummaryCaps(t *testing.T) {
 }
 
 // A line over the length guideline earns a warning in the result, never a refusal: the write
-// stands and the warning points at notes/. Lines the call didn't write don't warn, and notes/
-// is exempt — it holds the detail.
+// stands and the warning points at notes/. A memory_edit's warning covers the lines it results
+// in (replacing part of a line keeps the rest of it); lines the file already held and files
+// other than MEMORY.md and RULES.md don't warn.
 func TestMemoryLineWarning(t *testing.T) {
 	e := newTestEngine(t)
 	p := newMemProject(t, e)
@@ -492,6 +493,64 @@ func TestMemoryLineWarning(t *testing.T) {
 	}
 	if strings.Contains(summary, over) {
 		t.Errorf("the file's own long line warned:\n%s", summary)
+	}
+
+	// a substring replacement that results in an over-long line warns, though its new is short
+	if err := e.MemoryWrite(p.ID, "", indexFile, memBase+"head-"+strings.Repeat("x", 200)+"-tail\n", "seed"); err != nil {
+		t.Fatal(err)
+	}
+	summary, err = e.AgentMemoryEditSummary(p.ID, "th_a", indexFile, "-tail", strings.Repeat("n", 60), "extend the line", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(summary, over) || !strings.Contains(summary, "longest: 265") {
+		t.Errorf("a partial-line edit that results in an over-long line didn't warn:\n%s", summary)
+	}
+
+	// shortening an over-long line below the guideline doesn't warn
+	if err := e.MemoryWrite(p.ID, "", indexFile, memBase+strings.Repeat("a", 300)+"\n", "seed"); err != nil {
+		t.Fatal(err)
+	}
+	summary, err = e.AgentMemoryEditSummary(p.ID, "th_a", indexFile, strings.Repeat("a", 250), strings.Repeat("a", 40), "shorten", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(summary, over) {
+		t.Errorf("shortening an over-long line warned:\n%s", summary)
+	}
+
+	// CRLF is allowed: the trailing \r is not counted as part of the line
+	summary, err = e.AgentMemoryEditSummary(p.ID, "th_a", indexFile, "", strings.Repeat("c", memLineWarnLen)+"\r\n", "crlf", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(summary, over) {
+		t.Errorf("a CRLF line at the guideline warned:\n%s", summary)
+	}
+	summary, err = e.AgentMemoryEditSummary(p.ID, "th_a", indexFile, "", strings.Repeat("c", memLineWarnLen+1)+"\r\n", "crlf", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(summary, over) || !strings.Contains(summary, "longest: 241") {
+		t.Errorf("a CRLF line over the guideline didn't warn, or counted the \\r:\n%s", summary)
+	}
+
+	// the path check resolves like the write path: ./MEMORY.md is MEMORY.md; other files are exempt
+	summary, err = e.AgentMemoryWriteSummary(p.ID, "th_a", "./MEMORY.md", "# Project memory\n\n"+strings.Repeat("p", memLineWarnLen+1)+"\n", "x", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(summary, over) {
+		t.Errorf("./MEMORY.md didn't warn:\n%s", summary)
+	}
+	for _, rel := range []string{"notes/MEMORY.md", "archive/MEMORY.md"} {
+		summary, err = e.AgentMemoryWriteSummary(p.ID, "th_a", rel, "# x\n\n"+strings.Repeat("p", memLineWarnLen+1)+"\n", "x", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(summary, over) {
+			t.Errorf("%s warned:\n%s", rel, summary)
+		}
 	}
 
 	// RULES.md warns too, in a turn of the user's
