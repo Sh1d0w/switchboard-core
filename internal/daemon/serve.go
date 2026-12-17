@@ -267,6 +267,11 @@ func openVault(st *store.Store, dataDir string) error {
 	if rerr := os.Rename(nextPath, keyPath); rerr != nil {
 		return rerr
 	}
+	// the adopted key is in place; making the rename durable is best-effort (a failure here
+	// can only matter to a power loss in the next moments)
+	if ferr := store.FsyncDir(dataDir); ferr != nil {
+		log.Printf("vault: the adopted key is in place, but its directory didn't fsync (%v)", ferr)
+	}
 	_ = st.DeleteSettings(store.VaultRotatingKey)
 	st.LogAuthAudit("", "vault", "rotate", "finished (adopted after an interrupted run)", "")
 	return nil

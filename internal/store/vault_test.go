@@ -3,9 +3,11 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -267,5 +269,171 @@ func TestVaultDiscard(t *testing.T) {
 	}
 	if err := fresh.CheckSealedSetting(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The rotation works from the key the store seals with (CurrentVaultKey), and refuses one
+// that isn't it: re-sealing from a key the database isn't sealed under would leave every
+// value unreadable.
+func TestVaultRotateFromKeyInUse(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_ = st.SetSealedSetting("websearch_token", "hunter2")
+	key, err := LoadVaultKey(filepath.Join(dir, "vault.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UseVaultKey(key); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.CurrentVaultKey()
+	if err != nil || !bytes.Equal(got, key) {
+		t.Fatalf("the key in use: %x %v", got, err)
+	}
+	if err := st.RotateVaultKey(bytes.Repeat([]byte{3}, 32), bytes.Repeat([]byte{4}, 32)); err == nil {
+		t.Fatal("rotated from a key that isn't in use")
+	}
+	newKey := bytes.Repeat([]byte{7}, 32)
+	if err := st.RotateVaultKey(key, newKey); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.CurrentVaultKey()
+	if err != nil || !bytes.Equal(got, newKey) {
+		t.Fatalf("the key in use didn't follow the rotation: %x %v", got, err)
+	}
+	if n, err := st.CountOldVaultKeys(); err != nil || n != 1 {
+		t.Fatalf("the old-key count: %d %v", n, err)
+	}
+}
+
+// An error from RotateVaultKey means nothing was committed: the store still seals and opens
+// with the key in use. (The engine discards the new key file on an error, so a post-commit
+// error would delete the only copy of the key the database is sealed under.)
+func TestVaultRotationErrorLeavesStoreUsable(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_ = st.SetSealedSetting("websearch_token", "hunter2")
+	_ = st.SetSealedSetting("other_token", "hunter3")
+	key, err := LoadVaultKey(filepath.Join(dir, "vault.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UseVaultKey(key); err != nil {
+		t.Fatal(err)
+	}
+	// a sealed value no key can open
+	if _, err := st.db.Exec(`UPDATE settings SET value=? WHERE key=?`, sealedPrefix+"notavalidkey", "other_token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RotateVaultKey(key, bytes.Repeat([]byte{7}, 32)); err == nil {
+		t.Fatal("a rotation over a damaged value went through")
+	}
+	if v, err := st.SealedSetting("websearch_token"); v != "hunter2" || err != nil {
+		t.Fatalf("after the failed rotation: %q %v", v, err)
+	}
+	got, err := st.CurrentVaultKey()
+	if err != nil || !bytes.Equal(got, key) {
+		t.Fatalf("the key in use changed: %x %v", got, err)
+	}
+	if err := st.SetSealedSetting("third", "hunter4"); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := st.SealedSetting("third"); v != "hunter4" || err != nil {
+		t.Fatalf("sealing after the failed rotation: %q %v", v, err)
+	}
+}
+
+// Sealed writes racing a rotation stay readable: the seal happens under the store's lock,
+// in the same hold as the write, and a read that straddles the re-seal's commit falls back
+// to the retired cipher. (Run with -race: the cipher is published atomically.)
+func TestVaultRotationRacesSealedWrites(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.PutSecret("pj", "TOKEN", "s3cret", "chat"); err != nil {
+		t.Fatal(err)
+	}
+	key, err := LoadVaultKey(filepath.Join(dir, "vault.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UseVaultKey(key); err != nil {
+		t.Fatal(err)
+	}
+	k1, k2 := bytes.Repeat([]byte{7}, 32), bytes.Repeat([]byte{8}, 32)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				host := fmt.Sprintf("h%d.example.com", i)
+				if err := st.PutRegistryLogin("pj", host, "u", "pw-"+host); err != nil {
+					t.Error(err)
+					return
+				}
+				if err := st.PutBackupConfig(&BackupConfig{Endpoint: "https://e.example.com", Bucket: "b", Key: "k"}); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}(i)
+	}
+	// the store's key first, then k1 and k2 back and forth
+	pairs := [][2][]byte{{key, k1}, {k1, k2}, {k2, k1}, {k1, k2}, {k2, k1}}
+	var rotErr error
+	for _, p := range pairs {
+		if rotErr = st.RotateVaultKey(p[0], p[1]); rotErr != nil {
+			break
+		}
+	}
+	close(stop)
+	wg.Wait()
+	if rotErr != nil {
+		t.Fatal(rotErr)
+	}
+	secs, err := st.Secrets("pj")
+	if err != nil {
+		t.Fatalf("secrets after the rotations: %v", err)
+	}
+	var token, logins int
+	for _, s := range secs {
+		if s.Name == "TOKEN" {
+			token++
+			if s.Value != "s3cret" {
+				t.Errorf("TOKEN: %q", s.Value)
+			}
+		}
+		if strings.HasPrefix(s.Name, RegistryLoginPrefix) {
+			logins++
+		}
+	}
+	if token != 1 || logins != 4 {
+		t.Fatalf("after the rotations: TOKEN x%d, logins x%d", token, logins)
+	}
+	l, err := st.RegistryLogins("pj")
+	if err != nil || len(l) != 4 {
+		t.Fatalf("registry logins after the rotations: %v %v", l, err)
+	}
+	c, err := st.BackupConfig()
+	if err != nil || c == nil || c.Bucket != "b" {
+		t.Fatalf("backup settings after the rotations: %v %v", c, err)
 	}
 }

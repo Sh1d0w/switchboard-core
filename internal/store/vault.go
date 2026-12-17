@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -76,7 +77,9 @@ func (s *Store) UseVaultKey(key []byte) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.aead = gcm
+	s.prevAEAD.Store(nil) // a start (or an adoption) has no rotation behind it
+	s.aead.Store(&vaultCipher{gcm: gcm})
+	s.vaultKey = append([]byte(nil), key...)
 	for _, c := range sealedColumns {
 		var v string
 		err := s.db.QueryRow(`SELECT ` + c.col + ` FROM ` + c.table + ` WHERE ` + c.col + ` LIKE '` + sealedPrefix + `%' LIMIT 1`).Scan(&v)
@@ -87,7 +90,8 @@ func (s *Store) UseVaultKey(key []byte) error {
 			return err
 		}
 		if _, err := s.unseal(c.table+"."+c.col, v); err != nil {
-			s.aead = nil
+			s.aead.Store(nil)
+			s.vaultKey = nil
 			return fmt.Errorf("vault.key doesn't open the stored credentials (was it replaced or lost? restore it from a backup): %v", err)
 		}
 	}
@@ -168,15 +172,22 @@ func (s *Store) sealColumn(table, col string) (int, error) {
 	return len(todo), nil
 }
 
+// vaultCipher wraps the cipher so it can be published with atomic.Pointer (a pointer to an
+// interface is not a valid type argument).
+type vaultCipher struct{ gcm cipher.AEAD }
+
 // seal encrypts a value for a column ("table.col"); empty stays empty. Without a key (tests)
-// values are stored as they are.
+// values are stored as they are. Callers that write the value hold s.mu across the seal and
+// the write: a rotation between the two would leave it sealed under the retired key, which
+// nothing reads again.
 func (s *Store) seal(where, v string) string {
-	if s.aead == nil || v == "" {
+	sc := s.aead.Load()
+	if sc == nil || v == "" {
 		return v
 	}
-	nonce := make([]byte, s.aead.NonceSize())
+	nonce := make([]byte, sc.gcm.NonceSize())
 	_, _ = rand.Read(nonce)
-	return sealedPrefix + base64.StdEncoding.EncodeToString(s.aead.Seal(nonce, nonce, []byte(v), []byte(where)))
+	return sealedPrefix + base64.StdEncoding.EncodeToString(sc.gcm.Seal(nonce, nonce, []byte(v), []byte(where)))
 }
 
 func (s *Store) unseal(where, v string) (string, error) {
@@ -184,18 +195,35 @@ func (s *Store) unseal(where, v string) (string, error) {
 	if !ok {
 		return v, nil // stored before encryption (encrypted on the next start)
 	}
-	if s.aead == nil {
+	sc := s.aead.Load()
+	if sc == nil {
 		return "", fmt.Errorf("%s is encrypted but the vault key isn't loaded", where)
 	}
 	b, err := base64.StdEncoding.DecodeString(enc)
-	if err != nil || len(b) < s.aead.NonceSize() {
+	if err != nil || len(b) < sc.gcm.NonceSize() {
 		return "", fmt.Errorf("%s: damaged encrypted value", where)
 	}
-	out, err := s.aead.Open(nil, b[:s.aead.NonceSize()], b[s.aead.NonceSize():], []byte(where))
+	out, err := openWith(s.prevAEAD.Load(), sc.gcm, where, b)
 	if err != nil {
-		return "", fmt.Errorf("%s: can't decrypt (wrong vault key?)", where)
+		return "", err
 	}
 	return string(out), nil
+}
+
+// openWith opens b (the nonce first) under gcm, falling back to prev — the cipher a rotation
+// retired — when gcm can't: a read that straddles the re-seal's commit finds rows sealed
+// under either key until the swap lands.
+func openWith(prev *vaultCipher, gcm cipher.AEAD, where string, b []byte) ([]byte, error) {
+	out, err := gcm.Open(nil, b[:gcm.NonceSize()], b[gcm.NonceSize():], []byte(where))
+	if err == nil {
+		return out, nil
+	}
+	if prev != nil && prev.gcm != gcm && len(b) >= prev.gcm.NonceSize() {
+		if out2, err2 := prev.gcm.Open(nil, b[:prev.gcm.NonceSize()], b[prev.gcm.NonceSize():], []byte(where)); err2 == nil {
+			return out2, nil
+		}
+	}
+	return nil, fmt.Errorf("%s: can't decrypt (wrong vault key?)", where)
 }
 
 // SealedSetting reads a setting stored encrypted with SetSealedSetting ("" when unset).
@@ -282,22 +310,44 @@ func newAEAD(key []byte) (cipher.AEAD, error) {
 // RotateVaultKey re-seals every sealed value — the sealed columns and every enc1: settings
 // row, the backup settings included — under a new key, in one transaction, and keeps the old
 // key sealed under the new one (vault_old_keys) so an export can still carry it for archives
-// made before the rotation. oldKey must be the key in use; from the commit on, the store
-// encrypts with newKey. secure_delete overwrites the old ciphertext as values are replaced,
-// so nothing of the old key's work stays in the database file.
+// made before the rotation. oldKey must be the key in use (CurrentVaultKey); from the commit
+// on, the store encrypts with newKey. secure_delete overwrites the old ciphertext as values
+// are replaced, so nothing of the old key's work stays in the database file.
+//
+// An error means nothing was committed: the store still seals with oldKey (the engine may
+// then discard the new key file). The new cipher is published before the commit and the old
+// one kept as the read fallback, so a reader that straddles the commit finds rows under
+// either key; writers are held off by s.mu throughout.
 func (s *Store) RotateVaultKey(oldKey, newKey []byte) error {
 	if len(oldKey) != 32 || len(newKey) != 32 {
 		return errors.New("a vault key is 32 bytes")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.aead == nil {
+	oldSc := s.aead.Load()
+	if oldSc == nil {
 		return errors.New("no vault key is in use: this server doesn't seal its credentials")
+	}
+	old := oldSc.gcm
+	// the key in use, not some other key that happens to be on disk: re-sealing from a key
+	// the database isn't sealed under would leave every value unreadable
+	if subtle.ConstantTimeCompare(oldKey, s.vaultKey) != 1 {
+		return errors.New("that isn't the vault key in use")
 	}
 	fresh, err := newAEAD(newKey)
 	if err != nil {
 		return err
 	}
+	freshSc := &vaultCipher{gcm: fresh}
+	s.prevAEAD.Store(oldSc)
+	s.aead.Store(freshSc)
+	committed := false
+	// a failure anywhere before the commit leaves the store sealing with oldKey again
+	defer func() {
+		if !committed {
+			s.aead.Store(oldSc)
+		}
+	}()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -305,18 +355,18 @@ func (s *Store) RotateVaultKey(oldKey, newKey []byte) error {
 	defer tx.Rollback()
 	// the sealed columns, then every sealed settings row (the backup settings included)
 	for _, c := range sealedColumns {
-		if err := resealRows(tx, s.aead, fresh, `SELECT rowid, `+c.col+` FROM `+c.table+` WHERE `+c.col+` LIKE ?`,
+		if err := resealRows(tx, old, fresh, `SELECT rowid, `+c.col+` FROM `+c.table+` WHERE `+c.col+` LIKE ?`,
 			func(string) string { return c.table + "." + c.col }, `UPDATE `+c.table+` SET `+c.col+`=? WHERE rowid=?`); err != nil {
 			return err
 		}
 	}
 	// every sealed settings row (the backup settings included), then the keys kept from
 	// earlier rotations (sealed under the key they were kept with, now the new one)
-	if err := resealRows(tx, s.aead, fresh, `SELECT key, value FROM settings WHERE value LIKE ?`,
+	if err := resealRows(tx, old, fresh, `SELECT key, value FROM settings WHERE value LIKE ?`,
 		func(id string) string { return "settings." + id }, `UPDATE settings SET value=? WHERE key=?`); err != nil {
 		return err
 	}
-	if err := resealRows(tx, s.aead, fresh, `SELECT key_id, sealed FROM vault_old_keys WHERE sealed LIKE ?`,
+	if err := resealRows(tx, old, fresh, `SELECT key_id, sealed FROM vault_old_keys WHERE sealed LIKE ?`,
 		func(id string) string { return "vault_old_keys." + id }, `UPDATE vault_old_keys SET sealed=? WHERE key_id=?`); err != nil {
 		return err
 	}
@@ -333,12 +383,15 @@ func (s *Store) RotateVaultKey(oldKey, newKey []byte) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.aead = fresh
+	committed = true
+	s.vaultKey = append([]byte(nil), newKey...)
 	s.creds.Add(1) // the masks re-read with the new key
-	// the WAL's frames hold the old key's ciphertext until this discards them
-	if _, err := s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-		return err
-	}
+	// the WAL's frames hold the old key's ciphertext until this discards them. A failure
+	// here is not a rotation failure: the re-seal is committed and durable in the WAL, and
+	// the frames leave with the next checkpoint or when the database closes. (Returning it
+	// as an error would have the caller discard the new key file — the only copy of the key
+	// the database is now sealed under.)
+	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return nil
 }
 
@@ -402,9 +455,11 @@ type VaultKeyRecord struct {
 // so archives made before a rotation still restore. A record the current key can't open is
 // left out (nothing could read it either).
 func (s *Store) OldVaultKeys() ([]VaultKeyRecord, error) {
-	if s.aead == nil {
+	sc := s.aead.Load()
+	if sc == nil {
 		return nil, nil
 	}
+	prev := s.prevAEAD.Load()
 	rows, err := s.db.Query(`SELECT key_id, sealed, created FROM vault_old_keys ORDER BY created, key_id`)
 	if err != nil {
 		return nil, err
@@ -418,10 +473,10 @@ func (s *Store) OldVaultKeys() ([]VaultKeyRecord, error) {
 			return nil, err
 		}
 		b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(sealed, sealedPrefix))
-		if err != nil || len(b) < s.aead.NonceSize()+32 {
+		if err != nil || len(b) < sc.gcm.NonceSize()+32 {
 			continue
 		}
-		plain, err := s.aead.Open(nil, b[:s.aead.NonceSize()], b[s.aead.NonceSize():], []byte("vault_old_keys."+r.KeyID))
+		plain, err := openWith(prev, sc.gcm, "vault_old_keys."+r.KeyID, b)
 		if err != nil || len(plain) != 32 {
 			continue
 		}
@@ -429,6 +484,39 @@ func (s *Store) OldVaultKeys() ([]VaultKeyRecord, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// CountOldVaultKeys counts the keys rotations left behind, without opening any of them (the
+// status shows the count; only the export needs the keys themselves).
+func (s *Store) CountOldVaultKeys() (int, error) {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM vault_old_keys`).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// CurrentVaultKey is a copy of the key the store seals with — the key in use. The export and
+// the rotation work from it rather than from the file on disk, which a rename that failed can
+// leave holding a retired key while the database is sealed under the next one.
+func (s *Store) CurrentVaultKey() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.aead.Load() == nil {
+		return nil, errors.New("no vault key is in use: this server doesn't seal its credentials")
+	}
+	return append([]byte(nil), s.vaultKey...), nil
+}
+
+// FsyncDir makes a directory's entries durable — a rename's new name included — so a power
+// loss can't leave the rename un-made while what depends on it is already committed.
+func FsyncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // DiscardSealedCredentials blanks every sealed value — the sealed columns and every enc1:

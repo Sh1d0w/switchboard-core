@@ -212,6 +212,94 @@ func TestGateVaultOldArchive(t *testing.T) {
 	}
 }
 
+// The export and a further rotation work from the key the store seals with, not from the
+// file: a rename that failed leaves a retired key on disk while the server runs on the key
+// in .next. The export must carry the key in use (a backup taken since can only be opened
+// with it), and the next rotation must succeed from it.
+func TestVaultUsesKeyInUseNotFile(t *testing.T) {
+	dir := t.TempDir()
+	e, st := plane(t, dir)
+	_ = st.SetSealedSetting("websearch_token", "hunter2")
+	stale, err := os.ReadFile(filepath.Join(dir, "vault.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := e.RotateVaultKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the rename failed: the file on disk holds the retired key again
+	if err := os.WriteFile(filepath.Join(dir, "vault.key"), stale, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := e.VaultExport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.KeyID != first || len(f.Keys) == 0 || f.Keys[0].KeyID != first {
+		t.Fatalf("the export carried the file's key, not the one in use: %+v", f)
+	}
+	// a further rotation works from the key in use and puts the file right
+	second, err := e.RotateVaultKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "vault.key"))
+	if err != nil || VaultKeyID(b) != second {
+		t.Fatalf("the key file didn't follow the rotation: %v", err)
+	}
+	if v, err := st.SealedSetting("websearch_token"); v != "hunter2" || err != nil {
+		t.Fatalf("the sealed setting after two rotations: %q %v", v, err)
+	}
+}
+
+// The status says an export is stale once the key is rotated: the file can't restore
+// backups taken after the rotation.
+func TestVaultStatusExportStale(t *testing.T) {
+	dir := t.TempDir()
+	e, _ := plane(t, dir)
+	if _, err := e.VaultExport(); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.VaultStatus(); s.ExportedAt == 0 || s.ExportedStale {
+		t.Fatalf("status after an export: %+v", s)
+	}
+	if _, err := e.RotateVaultKey(); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.VaultStatus(); !s.ExportedStale {
+		t.Fatalf("the export is stale after a rotation: %+v", s)
+	}
+	if _, err := e.VaultExport(); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.VaultStatus(); s.ExportedStale {
+		t.Fatalf("a fresh export is still stale: %+v", s)
+	}
+}
+
+// A rotation that didn't finish is refused until the server's next start adopts or discards
+// it: rotating over it could discard the only copy of the key the database is sealed under.
+func TestVaultRotateRefusesWhileRotating(t *testing.T) {
+	dir := t.TempDir()
+	e, st := plane(t, dir)
+	if err := st.SetSetting(store.VaultRotatingKey, "deadbeefdeadbeef"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RotateVaultKey(); err == nil || !strings.Contains(err.Error(), "restart") {
+		t.Fatalf("rotated over an unfinished one: %v", err)
+	}
+	if !e.VaultStatus().Rotating {
+		t.Fatal("the status doesn't show the rotation under way")
+	}
+	if err := st.DeleteSettings(store.VaultRotatingKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RotateVaultKey(); err != nil {
+		t.Fatalf("after the restart would have resolved it: %v", err)
+	}
+}
+
 // backupHasFile says whether an archive holds a file (its manifest lists every one).
 func backupHasFile(archive []byte, key []byte, name string) bool {
 	found := false

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,9 +41,12 @@ type VaultFile struct {
 type VaultStatus struct {
 	KeyID      string `json:"key_id"`
 	Rotating   bool   `json:"rotating"`    // a rotation is under way or was interrupted
-	ExportedAt int64  `json:"exported_at"` // ms; the last export
-	OldKeys    int    `json:"old_keys"`    // keys kept from rotations before the current one
-	Format     string `json:"format"`
+	ExportedAt int64  `json:"exported_at"` // ms; the last export prepared
+	// ExportedStale: an export was prepared, but under a key the server has since rotated
+	// away from — the file can't restore backups taken after the rotation.
+	ExportedStale bool   `json:"exported_stale"`
+	OldKeys       int    `json:"old_keys"` // keys kept from rotations before the current one
+	Format        string `json:"format"`
 }
 
 // ParseVaultKeys reads a .sbvk export (the JSON file) or a bare sbvk1- key text, and returns
@@ -83,15 +87,18 @@ func (e *Engine) VaultKeyID() string { return e.st.Setting(store.VaultKeyIDKey) 
 
 // VaultStatus is the keys' metadata: what Settings → Security shows.
 func (e *Engine) VaultStatus() VaultStatus {
-	old, _ := e.st.OldVaultKeys()
+	old, _ := e.st.CountOldVaultKeys() // the count only: no key material for a metadata call
 	var exported int64
 	fmt.Sscanf(e.st.Setting(store.VaultExportedKey), "%d", &exported)
+	exportedKey := e.st.Setting(store.VaultExportedKeyIDKey)
+	cur := e.VaultKeyID()
 	return VaultStatus{
-		KeyID:      e.VaultKeyID(),
-		Rotating:   e.st.Setting(store.VaultRotatingKey) != "",
-		ExportedAt: exported,
-		OldKeys:    len(old),
-		Format:     VaultFormat,
+		KeyID:         cur,
+		Rotating:      e.st.Setting(store.VaultRotatingKey) != "",
+		ExportedAt:    exported,
+		ExportedStale: exported != 0 && exportedKey != "" && exportedKey != cur,
+		OldKeys:       old,
+		Format:        VaultFormat,
 	}
 }
 
@@ -99,9 +106,12 @@ func (e *Engine) VaultStatus() VaultStatus {
 // key texts are returned once, for the caller to write offline (the API sends it no-store
 // and the export is audited); nothing stores them.
 func (e *Engine) VaultExport() (*VaultFile, error) {
-	k, err := os.ReadFile(e.vaultKeyPath())
+	// the key in use, from the store — not the file: a rename that failed can leave a
+	// retired key on disk while the database is sealed under the next one, and the export
+	// must carry the key that opens the database (and every backup taken since).
+	k, err := e.st.CurrentVaultKey()
 	if err != nil {
-		return nil, fmt.Errorf("reading the vault key: %w", err)
+		return nil, err
 	}
 	if len(k) != 32 {
 		return nil, fmt.Errorf("the vault key is damaged (%d bytes, want 32)", len(k))
@@ -121,17 +131,24 @@ func (e *Engine) VaultExport() (*VaultFile, error) {
 	for _, r := range old {
 		f.Keys = append(f.Keys, VaultKeyEntry{KeyID: r.KeyID, Key: VaultKeyText(r.Key), Created: r.Created})
 	}
+	// when the server prepared an export and which key it covers: the status can then say
+	// an export is stale after a rotation. (The client writes the file afterwards; the
+	// timestamp is when the server built the response, not when the client confirmed it.)
 	_ = e.st.SetSetting(store.VaultExportedKey, fmt.Sprintf("%d", now.UnixMilli()))
+	_ = e.st.SetSetting(store.VaultExportedKeyIDKey, VaultKeyID(k))
 	// the audit row is the API handler's: it knows who asked
 	return f, nil
 }
 
 // RotateVaultKey makes a new vault key and re-seals everything under it. It runs in the
 // backup job's slot, so a backup never overlaps it, and it's crash-safe: the new key is
-// written and fsynced as vault.key.next first, the re-seal is one transaction, and the
-// rename comes last — a crash anywhere leaves the server able to start (the next start
-// finishes or abandons the rotation). The old key is kept, sealed under the new one, so
-// archives made before the rotation still restore; its text goes out with the next export.
+// written, fsynced and its directory entry made durable as vault.key.next first, the re-seal
+// is one transaction, and the rename comes last — a crash anywhere leaves the server able to
+// start (the next start finishes or abandons the rotation). The old key is kept, sealed
+// under the new one, so archives made before the rotation still restore; its text goes out
+// with the next export. Refused while a previous rotation is unresolved: the server adopts
+// or discards it at its next start. The key rotated from is the one the store seals with,
+// not the file on disk, which a failed rename can leave stale.
 func (e *Engine) RotateVaultKey() (string, error) {
 	if _, err := e.bk.start("rotate", ""); err != nil {
 		return "", err
@@ -146,15 +163,21 @@ func (e *Engine) RotateVaultKey() (string, error) {
 }
 
 func (e *Engine) runVaultRotation() (string, error) {
-	oldKey, err := os.ReadFile(e.vaultKeyPath())
-	if err != nil {
-		return "", fmt.Errorf("reading the vault key: %w", err)
+	// a previous rotation that didn't finish leaves its key half in place; the server
+	// adopts or discards it at its next start (openVault). Rotating over it could discard
+	// the only copy of the key the database is sealed under.
+	if e.st.Setting(store.VaultRotatingKey) != "" {
+		return "", errors.New("a previous rotation didn't finish: the server adopts or discards it at its next start — restart the server first")
 	}
-	if len(oldKey) != 32 {
-		return "", fmt.Errorf("the vault key is damaged (%d bytes, want 32)", len(oldKey))
+	// the key in use, from the store — not the file: a rename that failed can leave a
+	// retired key on disk (the server keeps running on the key in .next until its restart)
+	oldKey, err := e.st.CurrentVaultKey()
+	if err != nil {
+		return "", err
 	}
 	newKey := randomBytes(32)
-	// the new key, on disk and fsynced, before anything depends on it
+	// the new key, on disk, fsynced, and its directory entry made durable, before anything
+	// depends on it
 	next := e.vaultKeyPath() + ".next"
 	if err := writeVaultKeyFile(next, newKey); err != nil {
 		return "", err
@@ -173,12 +196,19 @@ func (e *Engine) runVaultRotation() (string, error) {
 	if err := os.Rename(next, e.vaultKeyPath()); err != nil {
 		return "", fmt.Errorf("the credentials are re-sealed, but the new key isn't in place yet (%s): the server finishes the rotation at its next start: %w", next, err)
 	}
+	// the rename is made (the error above is the one that matters); making its directory
+	// entry durable after a commit can only be best-effort
+	if err := store.FsyncDir(filepath.Dir(e.vaultKeyPath())); err != nil {
+		log.Printf("vault: the new key file is in place, but its directory didn't fsync (%v): a power loss right now could lose it", err)
+	}
 	_ = e.st.DeleteSettings(store.VaultRotatingKey)
 	// the audit row is the API handler's: it knows who asked
 	return VaultKeyID(newKey), nil
 }
 
-// writeVaultKeyFile writes a vault key owner-only, atomically (a temp file, fsync, rename).
+// writeVaultKeyFile writes a vault key owner-only, atomically (a temp file, fsync, rename),
+// and makes the rename's directory entry durable: a power loss must not leave the database
+// committed under a key whose file never landed.
 func writeVaultKeyFile(path string, key []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".vault-key-*")
 	if err != nil {
@@ -199,5 +229,8 @@ func writeVaultKeyFile(path string, key []byte) error {
 	if err := os.Chmod(tmp.Name(), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	return store.FsyncDir(filepath.Dir(path))
 }
