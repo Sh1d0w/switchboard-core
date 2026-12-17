@@ -113,7 +113,7 @@ the server's kind of CPU) is restarted once the same way, on an image its machin
 | `/sb/runner` | The runner | read-only |
 | `/sb/memory` | The project's memory files | read-only |
 | `/sb/repos/<repo>.git` | Each of the chat's repositories' mirror (`origin`), mounted one by one | read-write |
-| `/sb/upstream` | The upstream copies (`upstream`) | read-only |
+| `/sb/upstream` | The upstream copies (`upstream`); a repository that left the project is gone from it at once (its copy is deleted with the removal) | read-only |
 | `/sb/secrets` | Start-only secrets, removed by the host once the start hook has read them, before the agent runs | read-only |
 | `/etc/machine-id` | One id per machine, shared by its chats (so per-machine licences such as Unity's see one machine) | read-only |
 | `/work/opencode.json(c)`, `/work/.opencode`, `/work/AGENTS.md`, `/work/CLAUDE.md`, `/work/CONTEXT.md`, `~/.opencode`, `~/.claude/skills`, `~/.claude/CLAUDE.md`, `~/.agents/skills` | Empty read-only **stand-ins** over every place OpenCode would read config, commands, skills or instructions from | read-only |

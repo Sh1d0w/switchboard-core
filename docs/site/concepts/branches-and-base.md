@@ -25,6 +25,12 @@ Repositories with a URL get an upstream copy. It's refreshed before every turn (
 once a minute), so `git merge upstream/<default-branch>` always picks up the latest work
 from GitHub or GitLab.
 
+A repository that leaves the project is cleaned up on the save: its mirror is moved to
+`projects/<id>/removed/` (kept — it may hold branches agents published but never pushed — and
+never mounted by a container; one a running chat still holds waits for that chat), its
+upstream copy and push staging are deleted, and its recorded tips go with it. A chat that was
+already started keeps its own `/work` checkout until it is deleted or moved.
+
 <!-- source: internal/core/env.go:230-241,334-346; internal/core/upstream.go:30; internal/core/runtime.go:456-462; workspace.md prompt -->
 
 **Why three copies?** The mirror and the workspaces are writable by agents. Running git on

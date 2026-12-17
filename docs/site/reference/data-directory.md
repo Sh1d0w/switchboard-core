@@ -49,8 +49,11 @@ On start, both directories must be real directories owned by the user running Sw
 │       │   └── <name>.git.damaged-<t> a mirror found damaged and set aside
 │       ├── upstream/
 │       │   └── <name>.git             host-only copy of the real remote
-│       └── stage/
-│           └── <name>.git             host-only staging repository pushes go from
+│       ├── stage/
+│       │   └── <name>.git             host-only staging repository pushes go from
+│       └── removed/
+│           └── <name>.git[.damaged-<t>] a removed repository's mirror, kept out of
+│                                      every container's reach until you delete the project
 ├── threads/
 │   └── <chat id>/
 │       ├── work/                      the chat's workspace, mounted at /work
@@ -93,6 +96,7 @@ On start, both directories must be real directories owned by the user running Sw
 | `projects/<id>/repos/<name>.git.damaged-<t>` | A mirror that lost its `HEAD`, moved aside rather than repaired. The first and the latest are kept. | Control plane | Yes (it was a mirror) | Optional |
 | `projects/<id>/upstream/` | A host-only bare clone of each repository that has a URL, made with your credentials. | Control plane | No (read-only mount at `/sb/upstream`) | No, cloned again |
 | `projects/<id>/stage/` | A host-only staging repository per repository. A chat's branch is imported here, with object checks, and pushed from here. | Control plane | No (never mounted) | No |
+| `projects/<id>/removed/` | The mirror of a repository that left the project, moved out of `repos/` (and of its damaged copies): kept because it may hold branches agents published but never pushed, and no container mounts it. Gone when the project is deleted. | Control plane | No (never mounted) | No (backups leave it out, like `upstream/` and `stage/`) |
 | `threads/<id>/work/` | The chat's workspace: one checkout per repository plus `.attachments/` and the agent's `.scratch/`. Uncommitted work lives here. | Agent | **Yes** (`/work`) | Yes, for uncommitted work |
 | `threads/<id>/work-before-lean/` | Checkouts a project's main chat had before it became a lean coordinator. Nothing is deleted. `work.lean` next to it marks the move as done and lists the checkouts that had work not committed or not published. | Control plane (moved once) | No | Optional |
 | `threads/<id>/home/` | The agent's home directory, including its OpenCode session. Places where OpenCode would read configuration (`.opencode`, `.claude/skills`, `.claude/CLAUDE.md`, `.agents/skills`, `.config/opencode`) are covered by read-only mounts. | Agent | **Yes** (`/home/sb`) | Optional |
@@ -107,7 +111,7 @@ On start, both directories must be real directories owned by the user running Sw
 
 A `token` file left by older versions is deleted when the server starts.
 
-A chat's `threads/<id>/` folder goes when its disk is freed: when the chat is archived and checked, or deleted. A project's `projects/<id>/` and `build/<id>/` go when you delete the project.
+A chat's `threads/<id>/` folder goes when its disk is freed: when the chat is archived and checked, or deleted. A project's `projects/<id>/` and `build/<id>/` go when you delete the project. A repository's data goes when it leaves the project: its mirror is moved to `projects/<id>/removed/` (kept until the project is deleted, because it may hold branches agents published but never pushed), its upstream copy and staging are deleted, and its recorded tips go with it — a mirror a running chat still mounts waits for that chat.
 
 <!-- source: internal/store/store.go:20-97, internal/store/store.go:134-146, internal/store/vault.go:16-60, internal/core/engine.go:112-123, internal/core/runtime.go:411-440, internal/core/runtime.go:445-466, internal/core/env.go:341-390, internal/core/env.go:460-478, internal/core/upstream.go:1-35, internal/core/upstream.go:145-160, internal/core/runtime.go:538-561, internal/core/agentcfg.go:26-60, internal/core/shadow.go:11-86, internal/core/skills.go:229-260, internal/core/skills.go:356-420, internal/core/base.go:19-24, internal/core/cleanup.go:69-76, internal/core/cleanup.go:352-362, internal/api/update.go:45-150, internal/daemon/serve.go -->
 
