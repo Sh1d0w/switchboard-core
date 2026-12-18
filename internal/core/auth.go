@@ -509,7 +509,8 @@ func (a *AuthManager) RevokeDevice(id, byIP string, confirmed bool) error {
 	}
 	// what the device left dies with it: its codes would keep pairing new devices (Owner
 	// scope included), its approvals would still run requests it never saw
-	if err := a.e.st.RevokeAuthDeviceAndEndDevice(id); err != nil {
+	ending, err := a.e.st.RevokeAuthDeviceAndEndDevice(id)
+	if err != nil {
 		if errors.Is(err, store.ErrLastOwner) {
 			a.e.st.LogAuthAudit(id, "revoke", d.Name, "refused (last Owner)", byIP)
 		}
@@ -518,6 +519,9 @@ func (a *AuthManager) RevokeDevice(id, byIP string, confirmed bool) error {
 	a.InvalidateDeviceCache()
 	a.e.Hub().CloseDevice(id)
 	a.e.OperatorHub().CloseDevice(id)
+	for _, cid := range ending {
+		a.e.ConfirmationChanged(cid, "denied") // (other Owners' modals for its cards close)
+	}
 	a.e.st.LogAuthAudit(id, "revoke", d.Name, "ok", byIP)
 	return nil
 }

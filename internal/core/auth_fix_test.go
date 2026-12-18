@@ -120,7 +120,7 @@ func TestLastOwnerIsKept(t *testing.T) {
 		t.Fatalf("revoking the only Owner: %v, want ErrLastOwner", err)
 	}
 	dev := "device"
-	if _, err := st.UpdateAuthDevice(o1.ID, nil, nil, &dev, nil, true); !errors.Is(err, store.ErrLastOwner) {
+	if _, _, err := st.UpdateAuthDevice(o1.ID, nil, nil, &dev, nil, true); !errors.Is(err, store.ErrLastOwner) {
 		t.Fatalf("demoting the only Owner: %v, want ErrLastOwner", err)
 	}
 	if d, _ := st.AuthDevice(o1.ID); d == nil || !d.IsOwner() || d.RevokedAt != 0 {
@@ -136,7 +136,7 @@ func TestLastOwnerIsKept(t *testing.T) {
 		wg.Add(1)
 		go func(i int, id string) {
 			defer wg.Done()
-			_, errs[i] = st.UpdateAuthDevice(id, nil, nil, &dev, nil, true)
+			_, _, errs[i] = st.UpdateAuthDevice(id, nil, nil, &dev, nil, true)
 		}(i, id)
 	}
 	wg.Wait()
@@ -199,10 +199,10 @@ func TestUpdateAuthDeviceRefusesAStaleRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner, dev := "owner", "device"
-	if _, err := st.UpdateAuthDevice(d.ID, seen, nil, &owner, nil, false); err != nil {
+	if _, _, err := st.UpdateAuthDevice(d.ID, seen, nil, &owner, nil, false); err != nil {
 		t.Fatalf("promoting on a fresh read: %v", err)
 	}
-	if _, err := st.UpdateAuthDevice(d.ID, seen, nil, &dev, nil, false); !errors.Is(err, store.ErrDeviceChanged) || !errors.Is(err, store.ErrConflict) {
+	if _, _, err := st.UpdateAuthDevice(d.ID, seen, nil, &dev, nil, false); !errors.Is(err, store.ErrDeviceChanged) || !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("demoting on a read from before the promotion: %v, want ErrDeviceChanged (a conflict)", err)
 	}
 	if got, _ := st.AuthDevice(d.ID); got == nil || !got.IsOwner() {
@@ -211,11 +211,11 @@ func TestUpdateAuthDeviceRefusesAStaleRead(t *testing.T) {
 	// capabilities count too: approve given in between
 	seen, _ = st.AuthDevice(d.ID)
 	caps := []string{"approve"}
-	if _, err := st.UpdateAuthDevice(d.ID, seen, nil, nil, &caps, false); err != nil {
+	if _, _, err := st.UpdateAuthDevice(d.ID, seen, nil, nil, &caps, false); err != nil {
 		t.Fatalf("giving approve on a fresh read: %v", err)
 	}
 	none := []string{}
-	if _, err := st.UpdateAuthDevice(d.ID, seen, nil, nil, &none, false); !errors.Is(err, store.ErrDeviceChanged) {
+	if _, _, err := st.UpdateAuthDevice(d.ID, seen, nil, nil, &none, false); !errors.Is(err, store.ErrDeviceChanged) {
 		t.Fatalf("dropping caps on a read from before approve was given: %v, want ErrDeviceChanged", err)
 	}
 	if got, _ := st.AuthDevice(d.ID); got == nil || !got.CanApprove() {

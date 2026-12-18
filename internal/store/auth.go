@@ -182,15 +182,41 @@ func (s *Store) AuthTouchDevice(id string) {
 // new devices), the confirmations still alive on it (its approvals must not run requests it
 // never saw; the pending cards it raised must not run on a leftover approval) and the confirm
 // tokens it issued. Revoke and demote share it so both cut a device's leftovers the same way.
-func endDeviceAccess(e execer, deviceID string) error {
-	if _, err := e.Exec(`DELETE FROM pairing_codes WHERE created_by=? AND used_at=0`, deviceID); err != nil {
-		return err
+// It returns the ids of the device's cards that were still waiting (the caller tells the other
+// Owners they ended, once the transaction commits).
+func endDeviceAccess(tx *sql.Tx, deviceID string) ([]string, error) {
+	if _, err := tx.Exec(`DELETE FROM pairing_codes WHERE created_by=? AND used_at=0`, deviceID); err != nil {
+		return nil, err
 	}
-	if _, err := e.Exec(`UPDATE auth_confirmations SET status='denied' WHERE (answered_by=? AND status='approved') OR (device_id=? AND status IN ('pending','issued'))`, deviceID, deviceID); err != nil {
-		return err
+	ending, err := queryIDs(tx, `SELECT id FROM auth_confirmations WHERE device_id=? AND `+livePending, deviceID, now())
+	if err != nil {
+		return nil, err
 	}
-	_, err := e.Exec(`DELETE FROM auth_confirm_tokens WHERE device_id=?`, deviceID)
-	return err
+	if _, err := tx.Exec(`UPDATE auth_confirmations SET status='denied' WHERE (answered_by=? AND status='approved') OR (device_id=? AND status IN ('pending','issued'))`, deviceID, deviceID); err != nil {
+		return nil, err
+	}
+	_, err = tx.Exec(`DELETE FROM auth_confirm_tokens WHERE device_id=?`, deviceID)
+	return ending, err
+}
+
+// livePending is the condition of a card still waiting for an answer (its argument: now()).
+const livePending = `status='pending' AND expires_at>?`
+
+func queryIDs(tx *sql.Tx, q string, args ...any) ([]string, error) {
+	rows, err := tx.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // otherOwners counts the active Owner devices other than id (inside the caller's transaction).
@@ -206,39 +232,43 @@ func otherOwners(q interface {
 // ends what it left behind, in one transaction: a revoke that died between the two would leave
 // the codes and approvals of a device that no longer exists. The last active Owner is never
 // revoked (ErrLastOwner): the count is read in the same locked transaction as the revoke.
-func (s *Store) RevokeAuthDeviceAndEndDevice(id string) error {
+func (s *Store) RevokeAuthDeviceAndEndDevice(id string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	var scope string
 	var revoked int64
 	err = tx.QueryRow(`SELECT scope, revoked_at FROM client_devices WHERE id=?`, id).Scan(&scope, &revoked)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && revoked != 0) {
-		return ErrNotFound
+		return nil, ErrNotFound
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if scope == "owner" {
 		n, err := otherOwners(tx, id)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if n == 0 {
-			return ErrLastOwner
+			return nil, ErrLastOwner
 		}
 	}
 	if _, err := tx.Exec(`UPDATE client_devices SET revoked_at=? WHERE id=? AND revoked_at=0`, now(), id); err != nil {
-		return err
+		return nil, err
 	}
-	if err := endDeviceAccess(tx, id); err != nil {
-		return err
+	ending, err := endDeviceAccess(tx, id)
+	if err != nil {
+		return nil, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ending, nil
 }
 
 // ErrDeviceChanged: the device's scope or capabilities are no longer what the caller decided
@@ -260,73 +290,75 @@ func (deviceChangedError) Is(target error) bool { return target == ErrConflict }
 // Device-scope device never lands on one promoted in between (nil: no check).
 // endAccess also ends what the device left behind (endDeviceAccess: a device that loses its
 // Owner scope or its approve capability loses its codes, cards and tokens with it), in the
-// same transaction. A change that takes the last active Owner's Owner scope away is refused
+// same transaction, and returns the ids of its cards that were still waiting. A change that takes the last active Owner's Owner scope away is refused
 // (ErrLastOwner) and changes nothing: the count is read inside the transaction, so two
 // demotions at once can't leave the server without an Owner.
-func (s *Store) UpdateAuthDevice(id string, seen *AuthDevice, name *string, scope *string, caps *[]string, endAccess bool) (*AuthDevice, error) {
+func (s *Store) UpdateAuthDevice(id string, seen *AuthDevice, name *string, scope *string, caps *[]string, endAccess bool) (*AuthDevice, []string, error) {
 	var c []byte
 	if caps != nil {
 		var err error
 		if c, err = json.Marshal(*caps); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer tx.Rollback()
 	var old, oldCaps string
 	var revoked int64
 	err = tx.QueryRow(`SELECT scope, caps, revoked_at FROM client_devices WHERE id=?`, id).Scan(&old, &oldCaps, &revoked)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && revoked != 0) {
-		return nil, ErrNotFound
+		return nil, nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if seen != nil {
 		var curCaps []string
 		_ = json.Unmarshal([]byte(oldCaps), &curCaps)
 		if old != seen.Scope || !slices.Equal(curCaps, seen.Caps) {
-			return nil, ErrDeviceChanged
+			return nil, nil, ErrDeviceChanged
 		}
 	}
 	if scope != nil && *scope != "owner" && old == "owner" {
 		n, err := otherOwners(tx, id)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if n == 0 {
-			return nil, ErrLastOwner
+			return nil, nil, ErrLastOwner
 		}
 	}
 	if name != nil {
 		if _, err := tx.Exec(`UPDATE client_devices SET name=? WHERE id=?`, *name, id); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if scope != nil {
 		if _, err := tx.Exec(`UPDATE client_devices SET scope=? WHERE id=?`, *scope, id); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if caps != nil {
 		if _, err := tx.Exec(`UPDATE client_devices SET caps=? WHERE id=?`, string(c), id); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
+	var ending []string
 	if endAccess {
-		if err := endDeviceAccess(tx, id); err != nil {
-			return nil, err
+		if ending, err = endDeviceAccess(tx, id); err != nil {
+			return nil, nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return scanAuthDevice(s.db.QueryRow(`SELECT `+authDeviceCols+` FROM client_devices WHERE id=?`, id))
+	d, err := scanAuthDevice(s.db.QueryRow(`SELECT `+authDeviceCols+` FROM client_devices WHERE id=?`, id))
+	return d, ending, err
 }
 
 // CountAuthOwners says how many devices have not been revoked with the owner scope.
@@ -460,6 +492,36 @@ func (s *Store) CreateAuthConfirmation(id, deviceID, purpose, method, path, body
 	return s.AuthConfirmation(id)
 }
 
+// ErrTooManyPending: the device already has the most cards it may have waiting.
+var ErrTooManyPending = errors.New("too many pending confirmations")
+
+// RaiseAuthConfirmation is CreateAuthConfirmation for a device that may have at most max cards
+// waiting: the count and the insert are one locked step, so requests at once can't pass it.
+func (s *Store) RaiseAuthConfirmation(id, deviceID, purpose, method, path, bodySHA256 string, ttl time.Duration, max int) (*AuthConfirmation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM auth_confirmations WHERE device_id=? AND `+livePending, deviceID, now()).Scan(&n); err != nil {
+		return nil, err
+	}
+	if n >= max {
+		return nil, ErrTooManyPending
+	}
+	if _, err := tx.Exec(`INSERT INTO auth_confirmations(id,device_id,purpose,method,path,body_sha256,status,expires_at,created)
+		VALUES(?,?,?,?,?,?,'pending',?,?)`, id, deviceID, purpose, method, path, bodySHA256, now()+ttl.Milliseconds(), now()); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.AuthConfirmation(id)
+}
+
 // AuthConfirmation is one confirmation by id.
 func (s *Store) AuthConfirmation(id string) (*AuthConfirmation, error) {
 	var c AuthConfirmation
@@ -472,10 +534,27 @@ func (s *Store) AuthConfirmation(id string) (*AuthConfirmation, error) {
 	return &c, err
 }
 
-// AuthConfirmations lists confirmations, newest first (the requester's own and the open ones).
-func (s *Store) AuthConfirmations() ([]AuthConfirmation, error) {
-	rows, err := s.db.Query(`SELECT id,device_id,purpose,method,path,body_sha256,status,expires_at,answered_by,answered_at,created
-		FROM auth_confirmations ORDER BY created DESC LIMIT 100`)
+// AuthConfirmations lists confirmations, newest first (the requester's own and the open ones),
+// the latest 100 of them. status filters them first: "pending" lists the ones still waiting
+// (all of them: capped per device), "expired" pending ones past due, any other a stored status.
+func (s *Store) AuthConfirmations(status string) ([]AuthConfirmation, error) {
+	where, args := "", []any{}
+	switch status {
+	case "":
+	case "pending":
+		where, args = `WHERE `+livePending, []any{now()}
+	case "expired":
+		where, args = `WHERE status='pending' AND expires_at<=?`, []any{now()}
+	default:
+		where, args = `WHERE status=?`, []any{status}
+	}
+	limit := ` LIMIT 100`
+	if status == "pending" {
+		limit = ""
+	}
+	q := `SELECT id,device_id,purpose,method,path,body_sha256,status,expires_at,answered_by,answered_at,created
+		FROM auth_confirmations ` + where + ` ORDER BY created DESC` + limit
+	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -729,7 +808,7 @@ func (s *Store) RevokeAllDevices() (int, error) {
 		if _, err := tx.Exec(`UPDATE client_devices SET revoked_at=? WHERE id=? AND revoked_at=0`, now(), id); err != nil {
 			return 0, err
 		}
-		if err := endDeviceAccess(tx, id); err != nil {
+		if _, err := endDeviceAccess(tx, id); err != nil {
 			return 0, err
 		}
 	}

@@ -1482,7 +1482,7 @@ func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project 
 	// guardStream also ends it for changes made elsewhere — the server's shell, enforce)
 	var sub *core.Sub
 	if d := deviceFrom(r); d != nil {
-		sub = hub.SubscribeWireDevice(d.ID, project)
+		sub = hub.SubscribeWireDevice(d.ID, project, d.IsOwner())
 	} else {
 		sub = hub.SubscribeWire(project)
 	}
