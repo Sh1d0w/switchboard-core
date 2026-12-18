@@ -662,7 +662,7 @@ curl -s "$SB/api/v1/projects/<project id>/artifacts?q=release&kind=plan,markdown
 | `POST` | `/api/v1/feed/read-all` | Mark every unread item read (`{"project": "<id>"}` for one project): `{"changed": n}` |
 
 The **feed** is where the project's agents and automations post short things you should read (a
-digest, a list, an alert, a reminder, a note); the Dashboard shows it beside *On it now*. An
+digest, a list, an alert, a reminder, a note); the Dashboard shows it beside *Moving now*. An
 item is:
 
 ```json

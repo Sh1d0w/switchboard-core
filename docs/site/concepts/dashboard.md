@@ -1,6 +1,6 @@
 ---
 title: Dashboard
-description: One page over every project: who is working, what needs you, tasks in flight, machines, automations, pull requests and today's numbers.
+description: One page over every project: what needs you, what's moving, machines, pull requests and today's numbers.
 sidebar_position: 17
 tags: [concepts, dashboard, desktop]
 ---
@@ -23,24 +23,29 @@ opens its chat instead.
 - **The header** has today's date and a one-line summary ("2 waiting on you, 1 at work").
   **All projects** narrows every widget to one project. The time chip says when the numbers
   were read; click it to reload.
-- **Status board:** how many chats are working, need you, are queued or idle, and how many
-  finished today. A state with chats in it is lit in its colour, the same colour the sidebar
-  uses for it.
-- **Feed:** what the project's agents and automations posted for you to read, beside *On it
+- **Three tiles:** **Need you** (with what waits, by kind: "1 approval, 1 question"), **At
+  work** (working and queued chats, "1 queued for a slot") and **Done today** (with the
+  scope's cost and tokens). A tile with chats in it is lit in its state's colour, the same
+  colour the sidebar uses for it.
+- **Feed:** what the project's agents and automations posted for you to read, beside *Moving
   now*: unread first, a *Needs a look* band for unread alerts, *Pinned*, then a group per day.
   Both cards have the same fixed height and scroll inside themselves, so a long feed never
   moves the widgets below. Read items collapse to one line; **All**/**Unread**, **Mark all
   read**, and on hover pin, mark read and dismiss (with **Undo**). See [the feed](#the-feed).
-- **On it now:** the chats at work, waiting on you or queued, each with its current step and
-  task-list progress when it has one. Below them, while there's room, is what **finished
-  today**. Click a row to open the chat.
+  A server too old for the feed gets no card, only one line at the page's foot: "The feed
+  needs a newer server. Update in Settings › Server", which opens that page.
+- **Moving now:** the chats at work, then the queued ones, then any other chat with a task
+  list under way (newest first in each group), each with its current step and the list's
+  progress; then the automations whose last run failed, marked so, with **Open**. Chats
+  waiting on you are in *Needs you*, not here. Below them, up to eight rows in all, is what
+  **finished today**. Click a row to open the chat.
 - **Needs you:** the first approvals and questions from the [Needs you inbox](../reference/features.md#notif-001--needs-you-inbox).
   **Answer** opens the inbox (Ctrl+I).
-- **Tasks in flight:** each chat with an unfinished task list, with done/total and a bar.
-- **Machines:** each machine, online or offline, how many chats it runs, and its CPU,
-  memory and disk use (the disk Docker keeps images on, red below 5 GiB free; hover for the
-  free space). Settings → Machines → ⓘ → **Storage** shows what Switchboard keeps there.
-- **Automations:** the next run, "running now", or "last run failed". Click one to open it.
+- **Machines:** "2 of 3 online", then one row each: how many chats it runs and its CPU,
+  memory and disk use in a line ("CPU 34% · RAM 50% · disk 62%"), only a reading in trouble
+  in red (CPU or memory at 90% and up; the disk Docker keeps images on below the server's
+  floor, 15% of the disk within 5–100 GiB free); an offline one says since when ("offline
+  3d"). Settings → Machines → ⓘ → **Storage** shows what Switchboard keeps there.
 - **Pull requests:** the open ones first, with draft/open/merged state and checks. Click one
   to open it in the browser. The card loads until the first answer — a skeleton, never an
   empty list over real pull requests: when every read fails it says so with a retry, and a
@@ -50,14 +55,16 @@ opens its chat instead.
 
 ## How the numbers are counted
 
-- **Working, need you, queued, idle** count the chats that aren't archived, by the same rule
-  as the sidebar's states.
+- **Need you** counts the inbox's items and the approvals put off for later; **At work**
+  counts the chats working or queued that aren't archived, by the same rule as the sidebar's
+  states.
 - **Done today** and **finished today** count chats whose status is done and that last
   changed after local midnight, archived ones included: finishing a chat archives it.
 - **Chats started** counts chats created since midnight, archived ones included.
 - **Cost, tokens and model requests** add up the server's usage records since the server's
   local midnight (`GET /usage?days=1`). Tokens are input plus output; cached input isn't
-  counted. Model requests are model calls.
+  counted. Model requests are model calls. The *Done today* tile takes the scope's rows only;
+  the *Today* card all of them.
 - **Machines online** counts machines the server sees connected now.
 
 The numbers come from what the server already answers: threads, the inbox, automations,
@@ -88,7 +95,7 @@ never becomes an instruction to an agent.
   ones stay; a project holds 200 items and a chat may post 30 an hour, refused with what to do
   over that, never silently dropped.
 
-On Android the feed is a card of the same Dashboard, above *On it now*, with the same five
+On Android the feed is a card of the same Dashboard, above *Moving now*, with the same five
 kinds, groups and actions.
 
 The sidebar entry shows a lamp with the number of working chats and a badge with how many
