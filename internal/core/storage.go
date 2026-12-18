@@ -76,6 +76,7 @@ type ScanImage struct {
 type StorageBuildCache struct {
 	Size        int64        `json:"size"`
 	Reclaimable int64        `json:"reclaimable"`
+	Stale       int64        `json:"stale,omitempty"` // (additive) unused buildCacheAge: what Tidy prunes
 	Clean       *CleanOption `json:"clean,omitempty"` // (the report's; a scan has none)
 }
 
@@ -513,8 +514,19 @@ type dfOut struct {
 		ID, Size, UniqueSize, Containers string
 	}
 	BuildCache []struct {
-		Description, Size, InUse string
+		Description, Size, InUse, LastUsedAt, CreatedAt string
 	}
+}
+
+// cacheUnusedFor: how long a build cache record has gone unused, from Docker's times
+// ("2026-12-18 16:54:59.15 +0000 UTC"); 0 when neither reads.
+func cacheUnusedFor(lastUsed, created string, now time.Time) time.Duration {
+	for _, v := range []string{lastUsed, created} {
+		if t, err := time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", v); err == nil {
+			return now.Sub(t)
+		}
+	}
+	return 0
 }
 
 // buildStepsRe matches Switchboard's own build steps in the build cache (switchboardBuildSteps,
@@ -533,12 +545,16 @@ func dockerImages(ctx context.Context) ([]rawImage, StorageBuildCache, error) {
 		return nil, StorageBuildCache{}, err
 	}
 	var cache StorageBuildCache
+	now := time.Now()
 	for _, c := range df.BuildCache {
 		if buildStepsRe.MatchString(c.Description) {
 			n := int64(parseDockerSize(c.Size))
 			cache.Size += n
 			if c.InUse != "true" {
 				cache.Reclaimable += n
+				if cacheUnusedFor(c.LastUsedAt, c.CreatedAt, now) >= buildCacheAge {
+					cache.Stale += n
+				}
 			}
 		}
 	}

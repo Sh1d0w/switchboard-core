@@ -179,6 +179,20 @@ func TestImageRepo(t *testing.T) {
 	}
 }
 
+// A build cache record counts toward Tidy once it went unused buildCacheAge (Docker's times).
+func TestCacheUnusedFor(t *testing.T) {
+	now := time.Date(2026, 12, 18, 17, 0, 0, 0, time.UTC)
+	if d := cacheUnusedFor("2026-12-17 16:54:59.15419645 +0000 UTC", "", now); d < buildCacheAge {
+		t.Errorf("used a day ago: %v", d)
+	}
+	if d := cacheUnusedFor("", "2026-12-18 18:30:00 +0200 EET", now); d != 30*time.Minute {
+		t.Errorf("never used, created half an hour ago: %v", d)
+	}
+	if d := cacheUnusedFor("", "", now); d != 0 {
+		t.Errorf("no times: %v", d)
+	}
+}
+
 func TestParseDFAndInspect(t *testing.T) {
 	out := `{"Images":[{"Containers":"0","CreatedAt":"2026-12-08 10:19:05 +0200 EET","ID":"sha256:aa","Repository":"127.0.0.1:5555/sb/p-pj_test1","SharedSize":"4.066GB","Size":"4.1GB","Tag":"bbbb","UniqueSize":"31.5MB"},` +
 		`{"Containers":"2","ID":"sha256:bb","Repository":"switchboard/base","Size":"4.07GB","Tag":"b6188966a61b","UniqueSize":"N/A"}],` +
@@ -596,6 +610,22 @@ func TestStorageReportGuards(t *testing.T) {
 	local := e.storageReport(store.LocalMachine, &StorageScan{Projects: []ScanProject{{ID: pFree.ID, Parts: ProjectParts{Repos: 1}}}})
 	if c := local.Projects[0].Clean; c.OK || !strings.Contains(c.WhyNot, "server's own copy") {
 		t.Errorf("local project: %+v", c)
+	}
+	// a deleted chat's folder counts here once Tidy would remove it (orphanAfter)
+	old := filepath.Join(e.cfg.DataDir, "threads", "t_oldgone")
+	if err := os.MkdirAll(filepath.Join(e.cfg.DataDir, "threads", "t_newgone"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(old, time.Now().Add(-2*orphanAfter), time.Now().Add(-2*orphanAfter)); err != nil {
+		t.Fatal(err)
+	}
+	local = e.storageReport(store.LocalMachine, &StorageScan{Chats: []ScanChat{
+		{ID: "t_oldgone", Parts: ChatParts{Work: 3 << 20}}, {ID: "t_newgone", Parts: ChatParts{Work: 7 << 20}}}})
+	if local.Totals.Tidy != 3<<20 || local.Totals.Reclaimable != 3<<20 {
+		t.Errorf("local deleted chats: tidy %d, reclaimable %d", local.Totals.Tidy, local.Totals.Reclaimable)
 	}
 
 	// a clean-up the report doesn't offer is refused before anything runs (409)

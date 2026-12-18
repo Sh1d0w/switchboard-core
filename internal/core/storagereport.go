@@ -431,7 +431,7 @@ func (e *Engine) storageReport(mid string, s *StorageScan) *StorageReport {
 	case s.BuildCache.Reclaimable > 0:
 		bc = cleanOK("Switchboard's build steps only: images stay")
 		r.Totals.Reclaimable += s.BuildCache.Reclaimable
-		r.Totals.Tidy += s.BuildCache.Reclaimable
+		r.Totals.Tidy += s.BuildCache.Stale // (Tidy prunes what went unused a day)
 	case s.BuildCache.Size > 0:
 		bc = cleanNo("a build under way uses it")
 	}
@@ -476,6 +476,12 @@ func (e *Engine) storageReport(mid string, s *StorageScan) *StorageReport {
 		r.Totals.Projects += out.Size
 		r.Projects = append(r.Projects, out)
 	}
+	orphan := map[string]bool{} // (a deleted chat's folder Tidy removes now: left orphanAfter)
+	if local {
+		for _, id := range e.orphanChatDirs(time.Now()) {
+			orphan[id] = true
+		}
+	}
 	for _, c := range s.Chats {
 		out := StorageChat{ID: c.ID, Size: c.Parts.total(), Parts: c.Parts, Partial: c.Partial, State: "unknown"}
 		t := byID[c.ID]
@@ -507,7 +513,7 @@ func (e *Engine) storageReport(mid string, s *StorageScan) *StorageReport {
 			out.CleanCache = cleanOK("motion and recording caches and stills: made again when needed; videos and recordings stay")
 			r.Totals.Reclaimable += c.Parts.ScratchCache
 		}
-		if out.State == "deleted" || !local && out.State != "running" && !gcKept[c.ID] && !busy[c.ID] && !pending[c.ID] {
+		if orphan[c.ID] || !local && out.State != "running" && !gcKept[c.ID] && !busy[c.ID] && !pending[c.ID] {
 			r.Totals.Tidy += out.Size // (a copy no chat needs: Tidy removes it; diskfree.go, the machine's gc)
 			if out.State == "deleted" {
 				r.Totals.Reclaimable += out.Size - min(out.Size, c.Parts.ScratchCache)
