@@ -24,8 +24,11 @@ export function shellResult(rawOutput: any): { exit?: number | null; timed_out?:
 // and kept whole up to 2000 characters, its opening always (withoutNote finds it by that).
 export function recordOutput(s: string, n: number): string {
   // OpenCode's truncation marker ([showing …; full output saved to …]) is the evidence a result
-  // was cut: keep it whole at the end, whatever the body and note clipping does.
-  const marker = /(?:\n|^)(\[showing [^\n]*\])$/.exec(s);
+  // was cut: keep it whole at the end, whatever the body and note clipping does. Only a short
+  // one (OpenCode's are under 200 characters): a long last line shaped like it is output, and
+  // clipped as such. (One followed by more, the shell's "Exit code: N", stays in the end the
+  // clipping keeps.)
+  const marker = /(?:\n|^)(\[showing [^\n]{1,300}\])$/.exec(s);
   let oc = "";
   if (marker && /full output (?:saved to|could not be saved)/.test(marker[1])) {
     oc = marker[1];

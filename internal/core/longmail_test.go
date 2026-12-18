@@ -972,3 +972,19 @@ func TestPluginToolOutputCapMatchesConfig(t *testing.T) {
 		}
 	}
 }
+
+// The advisor's view of a tool's output keeps OpenCode's truncation marker the record moved
+// after Switchboard's note (runner/toolcall.ts recordOutput), and drops the note.
+func TestWithoutNoteKeepsTheCutMarker(t *testing.T) {
+	const marker = "\n[showing lines 1-1785 of 2000 (last line cut); full output saved to /tmp/tool_abc]"
+	note := "\n\n<switchboard-note key=\"k\">\nnote\n</switchboard-note>"
+	if got := withoutNote("output" + note + marker); got != "output"+marker {
+		t.Errorf("marker after the note: %q", got)
+	}
+	if got := withoutNote("output" + note); got != "output" {
+		t.Errorf("no marker: %q", got)
+	}
+	if got := withoutNote("output" + note + "\n[showing " + strings.Repeat("y", 400) + "; full output saved to /x]"); got != "output" {
+		t.Errorf("a long marker-like line kept: %q", got[:min(len(got), 80)])
+	}
+}

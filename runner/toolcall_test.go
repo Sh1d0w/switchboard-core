@@ -61,8 +61,10 @@ console.log(JSON.stringify([
   recordOutput(body + note, 4000),
   recordOutput("a" + "\u{1F600}".repeat(3000), 4000),
   recordOutput("a" + "\n\n<switchboard-note key=\"k\">" + "n".repeat(5000) + "</switchboard-note>", 4000).length,
-  recordOutput(body + marker, 4000),
+  recordOutput(body + "\n[showing " + "y".repeat(10000) + "; full output saved to /x]", 4000).length,
   recordOutput("a" + "\n\n<switchboard-note key=\"k\">" + "n".repeat(5000) + "</switchboard-note>" + marker, 4000),
+  recordOutput(body + "\n[showing lines 2-2001 of 2001; full output saved to /x]\nExit code: 1", 4000),
+  recordOutput(body + marker + note, 4000),
 ]));
 `
 	cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script)
@@ -104,12 +106,23 @@ console.log(JSON.stringify([
 	if n := got[4].(float64); n > 2100 {
 		t.Errorf("a long note isn't bounded: %v characters", n)
 	}
-	// OpenCode's truncation marker survives at the end, even when the note was clipped.
+	// A last line shaped like OpenCode's marker but long is output: clipped, never kept whole.
+	if n := got[5].(float64); n > 4200 {
+		t.Errorf("a long marker-like line went unclipped: %v characters", n)
+	}
+	// OpenCode's truncation marker survives at the end, even when the note was clipped (the
+	// result cut after the plugin appended to it).
 	const marker = "\n[showing lines 1-1785 of 2000 (last line cut); full output saved to /tmp/tool_abc]"
-	for _, i := range []int{5, 6} {
-		if s := got[i].(string); !strings.HasSuffix(s, marker) {
-			t.Errorf("case %d: the truncation marker was dropped: %q", i, s[max(0, len(s)-120):])
-		}
+	if s := got[6].(string); !strings.HasSuffix(s, marker) || strings.Count(s, marker) != 1 {
+		t.Errorf("the truncation marker was dropped: %q", s[max(0, len(s)-120):])
+	}
+	// the shell's layout (its marker, then its exit code) and a marker before the note: both
+	// stay, in the end the clipping keeps
+	if s := got[7].(string); !strings.Contains(s, "[showing lines 2-2001 of 2001; full output saved to /x]\nExit code: 1") {
+		t.Errorf("the shell's marker was dropped: %q", s[max(0, len(s)-120):])
+	}
+	if s := got[8].(string); !strings.Contains(s, marker+"\n\n<switchboard-note") || !strings.HasSuffix(s, "</switchboard-note>") {
+		t.Errorf("a marker before the note: %q", s[max(0, len(s)-500):])
 	}
 }
 

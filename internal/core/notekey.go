@@ -47,10 +47,19 @@ func (e *Engine) noteFrame(threadID, text string) string {
 }
 
 // withoutNote is a tool's result without the note handed over with it (the advisor reads the
-// tool's own output). The note is last: a lookalike earlier in the output stays.
+// tool's own output). The note is last: a lookalike earlier in the output stays. OpenCode's
+// truncation marker, which the record keeps after the note (runner/toolcall.ts recordOutput),
+// stays: it is the tool's, and the evidence its output was cut.
 func withoutNote(out string) string {
-	if i := strings.LastIndex(out, "\n\n<switchboard-note key="); i >= 0 {
-		return out[:i]
+	i := strings.LastIndex(out, "\n\n<switchboard-note key=")
+	if i < 0 {
+		return out
 	}
-	return out
+	if m := cutMarker.FindString(out[i:]); m != "" {
+		return out[:i] + m
+	}
+	return out[:i]
 }
+
+// cutMarker is OpenCode's truncation marker as the last line of a record (recordOutput's).
+var cutMarker = lazyRegexp(`\n\[showing [^\n]{1,300}; full output (?:saved to|could not be saved)[^\n]{0,300}\]$`)

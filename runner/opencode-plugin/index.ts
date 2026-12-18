@@ -93,14 +93,15 @@ async function beforeShell(callID: unknown, command: string): Promise<string | u
   } catch {} // (a fix that fails leaves the command as the agent wrote it)
 }
 
-// OpenCode re-bounds the combined content after execute.after (tool_output: 51,200 B / 2,000
-// lines). afterTool measures the room a result leaves and passes it to /interject, so the
-// server only takes mail that fits; with no room for even the smallest handover, /interject
-// isn't called and the mail stays pending for the next smaller result or the next turn.
+// OpenCode bounds a generic tool's result (tool_output: 51,200 B / 2,000 lines, pinned in
+// the agent's config: internal/core/agentcfg.go, which a test ties to these) after
+// execute.after, so with what the plugin appended; a result that bounds itself
+// (metadata.truncated set: OpenCode 2.4.3's shell and grep) isn't bounded again. afterTool
+// measures the room a result leaves and passes it to /interject, which hands over only what
+// fits it, and always calls it: the loop guard's, the watchdog's and the advisor's notes go
+// with the same answer (in what room there is), and the advisor's workspace request too.
 const RESULT_MAX_BYTES = 51_200;
 const RESULT_MAX_LINES = 2_000;
-const MIN_ROOM_BYTES = 1024;
-const MIN_ROOM_LINES = 200;
 
 function resultText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -120,34 +121,43 @@ function countLines(text: string): number {
   return n;
 }
 
-// roomFor: bytes and lines the result leaves for the /interject note (2 reserved for its
-// joining newline/line), or null when there isn't room for a handover.
-function roomFor(result: any): { bytes: number; lines: number } | null {
+type Room = { bytes: number; lines: number };
+
+// roomFor: bytes and lines the result leaves for what is appended (2 reserved for the join),
+// never below 0; the whole cap for a result OpenCode won't bound again.
+function roomFor(result: any): Room {
+  if (result?.metadata?.truncated !== undefined) return { bytes: RESULT_MAX_BYTES, lines: RESULT_MAX_LINES };
   const text = resultText(result?.content);
-  const bytes = RESULT_MAX_BYTES - Buffer.byteLength(text, "utf8") - 2;
-  const lines = RESULT_MAX_LINES - countLines(text) - 2;
-  return bytes < MIN_ROOM_BYTES || lines < MIN_ROOM_LINES ? null : { bytes, lines };
+  return {
+    bytes: Math.max(0, RESULT_MAX_BYTES - Buffer.byteLength(text, "utf8") - 2),
+    lines: Math.max(0, RESULT_MAX_LINES - countLines(text) - 2),
+  };
 }
 
 // afterTool is what follows a tool's result for the model: the shell fixes' notes, a note
-// (the timeout), and the messages waiting for the agent.
-// Messages are taken (and marked delivered) only when the result can carry them; otherwise
-// they wait for the next smaller result, or the next turn.
-async function afterTool(callID: unknown, note: string, room: { bytes: number; lines: number } | null): Promise<string> {
+// (the timeout), and what /interject hands over in the room left (messages, Switchboard's
+// notes). The notes are the plugin's own and short; they come whatever the room (they are
+// for shell calls, whose results OpenCode doesn't bound again).
+async function afterTool(callID: unknown, note: string, room: Room): Promise<string> {
   const notes = typeof callID === "string" ? fixed.get(callID) : undefined;
   if (typeof callID === "string") fixed.delete(callID);
-  if (!room) return "";
   const base = (notes ? "\n\n" + notes.join("\n") : "") + note;
-  const baseBytes = Buffer.byteLength(base, "utf8");
-  const baseLines = countLines(base);
-  const mailRoom = { bytes: room.bytes - baseBytes - 2, lines: room.lines - baseLines - 2 };
-  if (mailRoom.bytes < MIN_ROOM_BYTES || mailRoom.lines < MIN_ROOM_LINES) {
-    return baseBytes + 2 <= room.bytes && baseLines + 2 <= room.lines ? base : "";
-  }
+  const mailRoom = {
+    bytes: Math.max(0, room.bytes - Buffer.byteLength(base, "utf8")),
+    lines: Math.max(0, room.lines - countLines(base)),
+  };
   let add = base;
   const { text, files, workspace } = await interject(mailRoom);
   if (workspace) void sendWorkspace();
-  if (text) add += text + (await save(files));
+  if (text) {
+    add += text;
+    const saved = await save(files);
+    if (saved) {
+      // (the server kept a little of the room free for this line: a long one is said shortly)
+      const fits = Buffer.byteLength(text + saved, "utf8") <= mailRoom.bytes && countLines(text + saved) <= mailRoom.lines;
+      add += fits ? saved : "\n\n[Some attached files could not be saved.]";
+    }
+  }
   return add;
 }
 
