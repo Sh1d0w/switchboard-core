@@ -5,7 +5,7 @@ sidebar_position: 10
 tags: [reference, clients, api, android]
 ---
 
-This page is the contract for any Switchboard client: the desktop app, `swbctl`, and the coming Android app. It says how to reach the server safely, how to follow the live event stream, which REST calls each feature uses, and the client-side behaviour the desktop app has, described closely enough that you can build it again. The desktop client (`Sh1d0w/switchboard:src`) is the reference implementation and every rule below points at its source. Where the desktop does something only a desktop can (SSH, `systemctl`, keyboard shortcuts), the page says so. Section 4 describes the chat, sidebar, inbox, artifact, changes, memory and skills behaviour in detail; the settings screens (models and providers, usage, Git connections, machines, project settings, memory search) are covered by their REST calls in section 3, with their behaviour left to the desktop source. The page matches the desktop at commit `789d29a`; section 5 covers code blocks, written from their branch before it merged (re-check it against the merged source).
+This page is the contract for any Switchboard client: the desktop app, `swbctl`, and the Android app. It says how to reach the server safely, how to follow the live event stream, which REST calls each feature uses, and the client-side behaviour the desktop app has, described closely enough that you can build it again. The desktop client (`Sh1d0w/switchboard:src`) is the reference implementation and every rule below points at its source. Where the desktop does something only a desktop can (SSH, `systemctl`, keyboard shortcuts), the page says so. Section 4 describes the chat, sidebar, inbox, artifact, changes, memory and skills behaviour in detail; the settings screens (models and providers, usage, Git connections, machines, project settings, memory search) are covered by their REST calls in section 3, with their behaviour left to the desktop source. The page matches the desktop at commit `789d29a`; section 5 covers code blocks, written from their branch before it merged (re-check it against the merged source).
 
 In prose this page says "chat"; the API and its fields say "thread" (`thread_id`, `/threads/...`).
 
@@ -828,6 +828,7 @@ The transcript has two views. The default, tidy, folds the agent's steps; **Sett
 | `wait_for_messages` | Waiting for agents |
 | `send_message` | Messaging an agent |
 | `team_status` | Checking on agents |
+| `drop_pending` | Dropping a pending agent |
 | `report` | Reporting back |
 | `ask_user` | Asking you |
 | `attach` | Attaching a file |
