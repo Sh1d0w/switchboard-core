@@ -608,6 +608,9 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			rt.nudgeWithheld() // (one pending had no room in this answer)
 		}
 		mails = ij.mails
+		if len(mails) > 0 {
+			rt.forgetRead(mails)
+		}
 		ids := make([]int64, len(mails))
 		for i, m := range mails {
 			ids[i] = m.ID
@@ -786,8 +789,10 @@ func (e *Engine) interjectAnswer(rt *threadRT, t *store.Thread, mails, long []st
 	for {
 		marked := interjectMarked(mails)
 		notes := ""
+		readNote := ""
 		if len(mails) > 0 { // (once per set of mail: recall remembers what it gave)
 			notes = e.recallNoteFor(marked) + e.questionNoteFor(marked)
+			readNote = rt.readNoteFor(mails)
 		}
 		build := func(entries int, withNotes bool, nudge string) (string, []store.Mail) {
 			text := ""
@@ -797,6 +802,13 @@ func (e *Engine) interjectAnswer(rt *threadRT, t *store.Thread, mails, long []st
 					n = notes
 				}
 				text = e.interjectionWith(marked, n)
+			}
+			if readNote != "" {
+				if text != "" {
+					text = readNote + "\n\n" + text
+				} else {
+					text = readNote
+				}
 			}
 			nt, listed := notice.text(entries)
 			if nt != "" {

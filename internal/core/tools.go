@@ -47,7 +47,7 @@ var allTools = []ToolDef{
 		obj(map[string]any{"to": str("Agent id"), "text": str("Message"), "urgent": map[string]any{"type": "boolean", "description": "Only for a message to the agent that started you: true when it must act now (you need a decision or another agent, or something other agents depend on changed). Otherwise your message (progress, a finding) waits for its next turn, and reaches it at the latest when you wait for an answer or your turn ends."}}, "to", "text")},
 	{"wait_for_messages", "Wait for messages or reports from other agents (or the user). Returns as soon as something arrives, or after the timeout. Use this instead of sleep. A message too long for a tool result comes back as its mail id and a short summary; its full text arrives as a prompt at your next turn or can be read now with switchboard_read_mail.",
 		obj(map[string]any{"timeout_seconds": map[string]any{"type": "integer", "description": "Max seconds to wait (default 90, max 240)"}})},
-	{"read_mail", "Read the whole text of a stored message or report by its mail id (named in a long-message notice, a wait_for_messages answer, or a report's confirmation): one you received, or one you sent. Paged so a page stays well under the tool-result cap (at most limit bytes and 1500 lines): pass offset (default 0) and limit (default 24000, max 32000), and continue with the offset the answer gives. Secret values are masked. The full text stays stored after the sender ends, is archived, or its disk is freed. Reading a message doesn't deliver it: it still comes as a prompt at your next turn (which says so when you read it whole).",
+	{"read_mail", "Read the whole text of a stored message or report by its mail id (named in a long-message notice, a wait_for_messages answer, or a report's confirmation): one you received, or one you sent. Paged so a page stays well under the tool-result cap (at most limit bytes and 1500 lines): pass offset (default 0) and limit (default 24000, max 32000), and continue with the offset the answer gives. Secret values are masked. The full text stays stored after the sender ends, is archived, or its disk is freed. Reading a message doesn't deliver it: it still comes with the delivery (a tool result if it is busy and there is room, otherwise the prompt at your next turn), which says so when you read it whole.",
 		obj(map[string]any{"id": map[string]any{"type": "integer", "description": "The mail id (the N in mail #N)"},
 			"offset": map[string]any{"type": "integer", "description": "Byte offset to start at (default 0)"},
 			"limit":  map[string]any{"type": "integer", "description": "At most this many bytes (default 24000, max 32000; a page also ends after 1500 lines)"}}, "id")},
@@ -515,12 +515,17 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				}
 				notice, shown := e.longMailNotice(t, rt.unnotifiedLong(long))
 				if len(mails) > 0 || notice != "" {
-					out := e.waitResultWithDeferred(t, mails, notice)
+					readNote := ""
+					if len(mails) > 0 {
+						readNote = rt.readNoteFor(mails)
+					}
+					out := e.waitResultWithDeferred(t, mails, notice, readNote)
 					if ctx.Err() != nil {
 						return undeliver(), nil
 					}
 					rt.markLongNotified(shown)
 					if len(mails) > 0 {
+						rt.forgetRead(mails)
 						files, _ := e.mailFiles(t, mails, false)
 						addFiles(ctx, files)
 						if evs := userEvents(mails); len(evs) > 0 { // (the apps: those bubbles are no longer queued)
@@ -1111,10 +1116,17 @@ func (e *Engine) waitBody(mails []store.Mail) string {
 
 // waitResultWithDeferred is waitResult plus the notice of long mail that stayed pending for
 // the next turn's prompt (its id, sender, size and opening words; read_mail serves it whole).
-func (e *Engine) waitResultWithDeferred(t *store.Thread, mails []store.Mail, notice string) string {
+func (e *Engine) waitResultWithDeferred(t *store.Thread, mails []store.Mail, notice, readNote string) string {
 	body := ""
 	if len(mails) > 0 {
 		body = e.waitBody(mails)
+	}
+	if readNote != "" {
+		if body != "" {
+			body = readNote + "\n\n" + body
+		} else {
+			body = readNote
+		}
 	}
 	if notice != "" {
 		if body != "" {

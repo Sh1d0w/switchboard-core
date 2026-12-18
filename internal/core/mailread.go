@@ -23,7 +23,7 @@ const (
 	promptMailMax   = toolOutputMaxBytes
 	promptMailCount = 20
 	noticeMaxBytes  = 4 * 1024 // the long-mail notice itself (entries + "… and N more")
-	// noticeMaxEntries: mail listed in one notice (each one's preview is read: MailPreview)
+	// noticeMaxEntries: mail listed in one notice (each one's preview is read from its body)
 	noticeMaxEntries = 20
 	mailReadDefault  = 24_000
 	mailReadMax      = 32_000
@@ -100,13 +100,13 @@ func (e *Engine) MaskedMail(projectID string, m store.Mail) store.Mail {
 	return m
 }
 
-// noticeWorthy: deferred mail a notice points at: too long for any tool result, or held
-// behind such a message of its sender. (Mail left only for the budget comes with a later
-// tool result.)
+// noticeWorthy: deferred mail a notice points at: too long (body, lines or cost) for any
+// tool result, or held behind such a message of its sender. (Mail left only for the shared
+// budget of one handover comes with a later tool result.)
 func noticeWorthy(mails []store.Mail) []store.Mail {
 	var out []store.Mail
 	for _, m := range mails {
-		if m.Behind || mailBytes(m) > inlineMailMax {
+		if m.Behind || mailBytes(m) > inlineMailMax || m.Cost > inlineMailTotal || m.Lines > inlineMailLines {
 			out = append(out, m)
 		}
 	}
@@ -182,22 +182,25 @@ func fromUserMail(m store.Mail) bool {
 	return m.FromThread == "user" && (m.Kind == "user" || m.Kind == "answer")
 }
 
-// mailPreview: a message's opening words, masked, on one line. Only its opening is read
-// (MailPreview); a secret cut by that read is beyond what the preview keeps.
+// mailPreview: a message's opening words, masked, on one line. The whole body is masked
+// before it is cut: a secret longer than the cut (or starting in the opening) must never
+// show even its prefix, and ServerMask only replaces whole forms.
 func (e *Engine) mailPreview(t *store.Thread, m store.Mail) string {
-	const read, keep = 4096, 2048 // (characters read; bytes kept of the masked opening when cut)
-	head := m.Body
-	if head == "" && m.ID > 0 {
-		head, _ = e.st.MailPreview(m.ID, read)
-	} else if utf8.RuneCountInString(head) > read {
-		head = string([]rune(head)[:read])
+	const read, keep = 4096, 2048 // (characters kept; bytes kept of the masked opening when cut)
+	body := m.Body
+	if body == "" && m.ID > 0 {
+		if full, err := e.st.MailByID(m.ID); err == nil {
+			body = full.Body
+		}
 	}
-	cut := len(head) < mailBytes(m)
-	head = e.mailText(t.ProjectID, head)
-	if cut && len(head) > keep {
-		head = strings.ToValidUTF8(head[:keep], "")
+	body = e.mailText(t.ProjectID, body)
+	if utf8.RuneCountInString(body) > read {
+		body = string([]rune(body)[:read])
 	}
-	p := oneLine(agentFrames.Replace(head), mailNoticePreview)
+	if len(body) > keep {
+		body = strings.ToValidUTF8(body[:keep], "")
+	}
+	p := oneLine(agentFrames.Replace(body), mailNoticePreview)
 	if p == "" {
 		p = "(empty)"
 	}

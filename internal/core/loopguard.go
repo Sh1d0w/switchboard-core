@@ -63,9 +63,12 @@ type loopState struct {
 	todo       todoWatch   // the todo watch's bookkeeping (todowatch.go)
 	reply      replyWait   // the user's message handed over mid-turn, not answered yet (replywatch.go)
 
-	// withheld: an /interject answer had no room for the nudge, which waits for one that has
-	// (ctl.go): meanwhile a warning in it doesn't count as ignored
-	withheld bool
+	// withheld: an /interject answer had no room for the pending warning, which waits for one
+	// that has (ctl.go): meanwhile that warning doesn't count as ignored.
+	// warnPending: a loop-guard or progress warning is still in nudge (cleared when taken),
+	// so an unrelated note withheld for room doesn't set withheld after a warning was delivered.
+	withheld    bool
+	warnPending bool
 }
 
 // waitingCall: a call that waits on purpose (for messages, CI, a server coming up), by its
@@ -199,7 +202,7 @@ func (e *Engine) loopWatch(rt *threadRT, t *store.Thread, typ string, payload js
 			why = fmt.Sprintf("it was warned earlier in this turn, and still %s (%d calls this turn)", st.what(false), counted)
 		case stalled && (l.looped || l.stalled): // (the warning is still on its way to it: neither a second one nor a stop)
 		case stalled:
-			l.stalled, l.nudge = true, joinNotes(l.nudge, stallWarning(t, st))
+			l.stalled, l.warnPending, l.nudge = true, true, joinNotes(l.nudge, stallWarning(t, st))
 			l.prog.afresh()
 			l.recent, l.titles = nil, nil // (a loop guard stop needs a whole window from here)
 		case counted >= stepNoteAt && !l.noted: // (once; a call that brought another note doesn't lose it)
@@ -249,7 +252,7 @@ func (e *Engine) warnLoop(rt *threadRT, t *store.Thread, turn, counted int, summ
 		if !isLoop(l.recent) {
 			return
 		}
-		l.warned, l.looped, l.nudge = true, true, joinNotes(l.nudge, text) // (only a warning it got counts against a later loop)
+		l.warned, l.looped, l.warnPending, l.nudge = true, true, true, joinNotes(l.nudge, text) // (only a warning it got counts against a later loop)
 		l.recent, l.titles = nil, nil
 		l.prog.afresh() // (the watchdog waits a whole window from the warning too)
 	}

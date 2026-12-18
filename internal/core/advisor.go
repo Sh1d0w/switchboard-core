@@ -136,7 +136,7 @@ func (rt *threadRT) takeNudge() string {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	n := strings.TrimSpace(rt.advisor.nudge + "\n\n" + rt.loop.nudge) // (and the loop guard's warning)
-	rt.advisor.nudge, rt.loop.nudge, rt.loop.withheld = "", "", false
+	rt.advisor.nudge, rt.loop.nudge, rt.loop.withheld, rt.loop.warnPending = "", "", false, false
 	return n
 }
 
@@ -164,7 +164,7 @@ func (rt *threadRT) takeNudgeIf(n string) bool {
 	if strings.TrimSpace(rt.advisor.nudge+"\n\n"+rt.loop.nudge) != n {
 		return false
 	}
-	rt.advisor.nudge, rt.loop.nudge, rt.loop.withheld = "", "", false
+	rt.advisor.nudge, rt.loop.nudge, rt.loop.withheld, rt.loop.warnPending = "", "", false, false
 	return true
 }
 
@@ -173,7 +173,7 @@ func (rt *threadRT) takeNudgeIf(n string) bool {
 func (rt *threadRT) nudgeWithheld() {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if strings.TrimSpace(rt.advisor.nudge+"\n\n"+rt.loop.nudge) != "" {
+	if rt.loop.warnPending && strings.TrimSpace(rt.advisor.nudge+"\n\n"+rt.loop.nudge) != "" {
 		rt.loop.withheld = true
 	}
 }

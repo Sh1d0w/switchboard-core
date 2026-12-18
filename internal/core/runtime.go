@@ -200,10 +200,9 @@ func (rt *threadRT) mailRead(id int64, start, end, total int) {
 	}
 }
 
-// readWholeNote takes the messages of mails that read_mail read whole before they were
-// delivered, and says so: the prompt carries them anyway (the session may not hold the read
-// any more), but they aren't news to act on a second time.
-func (rt *threadRT) readWholeNote(mails []store.Mail) string {
+// readNoteFor says which of mails read_mail read whole before they are delivered, without
+// clearing the record (for an answer that may yet be discarded).
+func (rt *threadRT) readNoteFor(mails []store.Mail) string {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	var ids []string
@@ -211,13 +210,30 @@ func (rt *threadRT) readWholeNote(mails []store.Mail) string {
 		if rt.readOf[m.ID] < 0 {
 			ids = append(ids, fmt.Sprintf("#%d", m.ID))
 		}
-		delete(rt.readOf, m.ID)
 	}
 	if len(ids) == 0 {
 		return ""
 	}
 	return "[Switchboard] You already read mail " + strings.Join(ids, ", ") + " in full with switchboard_read_mail before it was delivered, " +
 		"and may have acted on it. It is below because it is delivered only now: don't do again what you already did about it."
+}
+
+// forgetRead drops the read record of mails that are now delivered.
+func (rt *threadRT) forgetRead(mails []store.Mail) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for _, m := range mails {
+		delete(rt.readOf, m.ID)
+	}
+}
+
+// readWholeNote takes the messages of mails that read_mail read whole before they were
+// delivered, and says so: the prompt carries them anyway (the session may not hold the read
+// any more), but they aren't news to act on a second time.
+func (rt *threadRT) readWholeNote(mails []store.Mail) string {
+	note := rt.readNoteFor(mails)
+	rt.forgetRead(mails)
+	return note
 }
 
 // setPromptNoticed records the mail a prompt's notice listed (promptNoticed).

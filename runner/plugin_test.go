@@ -61,7 +61,7 @@ srv.close();
 `
 	cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script)
 	cmd.Dir = "."
-	cmd.Env = append(cmd.Environ(), "SB_SOCK_DIR="+t.TempDir())
+	cmd.Env = append(cmd.Environ(), "SB_SOCK_DIR="+t.TempDir(), "SB_GUEST=")
 	raw, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, raw)

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1028,5 +1029,253 @@ func TestLoopWarningWithheldForRoom(t *testing.T) {
 	loopFor(rt, 1)
 	if cancels(rt) != 1 {
 		t.Errorf("not stopped once the warning went: %d cancels", cancels(rt))
+	}
+}
+
+// Major 1: a secret longer than the notice's read cut must not show its prefix; the whole
+// body is masked before the preview is cut (both for stored and in-memory bodies).
+func TestMailNoticeMasksLongSecretBeforeCut(t *testing.T) {
+	a, _, rt := longMailSetup(t)
+	e := a.e
+	rt.mu.Lock()
+	rt.busy = true
+	rt.mu.Unlock()
+	lead, _ := e.st.Thread(a.lead.ID)
+	secret := "SECRETSTART" + strings.Repeat("S", 5000) + "SECRETEND"
+	if err := e.st.PutSecret(a.p.ID, "LONG", secret, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	m := &store.Mail{ThreadID: lead.ID, FromThread: a.helper.ID, Kind: "report", Body: secret + strings.Repeat("y", 14000)}
+	if err := e.st.PutMail(m); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	rt.ctl.ServeHTTP(rec, httptest.NewRequest("POST", "/interject", nil))
+	var out struct{ Text string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if strings.Contains(out.Text, "SECRETSTART") || strings.Contains(out.Text, "SSSSSSSS") {
+		t.Errorf("the notice preview leaked a long secret's prefix: %q", out.Text[:min(len(out.Text), 400)])
+	}
+	if !strings.Contains(out.Text, secretMark) {
+		t.Errorf("the masked notice didn't mark the secret: %q", out.Text[:min(len(out.Text), 400)])
+	}
+	if p := e.mailPreview(lead, store.Mail{FromThread: a.helper.ID, Kind: "report", Body: secret + "tail", Bytes: len(secret) + 4}); strings.Contains(p, "SECRETSTART") || !strings.Contains(p, secretMark) {
+		t.Errorf("in-memory body preview leaked: %q", p)
+	}
+}
+
+// Major 2: a cancelled /interject, an answer that sheds mail for room, and UndeliverMail put
+// mail back to waiting WITHOUT keeping its grant, ask, mentions or user-turn; a turn's
+// earlier grant from delivered prompt mail stays.
+func TestInterjectCancelledRevertsGrantAndMentions(t *testing.T) {
+	a, _, rt := longMailSetup(t)
+	e := a.e
+	rt.mu.Lock()
+	rt.busy = true
+	rt.mu.Unlock()
+	lead, _ := e.st.Thread(a.lead.ID)
+	grant := store.Grant{Push: true, Ask: &store.AskedPR{Repo: "app", Number: 7, Action: "merge"}}
+	mentionModel := lead.ModelID
+	if err := e.PostUserMessageWith(lead.ID, "please push and merge #7", grant, nil, []Mention{{ModelID: mentionModel, Text: "@m"}}); err != nil {
+		t.Fatal(err)
+	}
+	ms, _ := e.st.WaitingMail(lead.ID)
+	if len(ms) != 1 {
+		t.Fatalf("waiting: %+v", ms)
+	}
+	if g := e.st.Grant(lead.ID); g.Push || g.Ask != nil || g.User {
+		t.Fatalf("a waiting message granted before delivery: %+v", g)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rec := httptest.NewRecorder()
+	rt.ctl.ServeHTTP(rec, httptest.NewRequest("POST", "/interject", nil).WithContext(ctx))
+	if st, _ := e.st.MailState(ms[0].ID); st != 0 {
+		t.Errorf("cancelled /interject left mail state %d, want waiting 0", st)
+	}
+	if g := e.st.Grant(lead.ID); g.Push || g.PR || g.Ask != nil || g.User || g.Wrote {
+		t.Errorf("cancelled /interject kept the message's grant: %+v", g)
+	}
+	if ids, _ := e.st.OpenMentions(lead.ID); len(ids) != 0 {
+		t.Errorf("cancelled /interject kept the message's mentions: %v", ids)
+	}
+}
+
+func TestInterjectSheddingRevertsGrant(t *testing.T) {
+	a, _, rt := longMailSetup(t)
+	e := a.e
+	rt.mu.Lock()
+	rt.busy = true
+	rt.mu.Unlock()
+	lead, _ := e.st.Thread(a.lead.ID)
+	if err := e.PostUserMessage(lead.ID, "please push it", store.Grant{Push: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ms, _ := e.st.WaitingMail(lead.ID)
+	if len(ms) != 1 {
+		t.Fatalf("waiting: %+v", ms)
+	}
+	rec := httptest.NewRecorder()
+	rt.ctl.ServeHTTP(rec, httptest.NewRequest("POST", "/interject?room=1&lines=1", nil))
+	if st, _ := e.st.MailState(ms[0].ID); st != 0 {
+		t.Errorf("shed mail state %d, want waiting 0", st)
+	}
+	if g := e.st.Grant(lead.ID); g.Push || g.User || g.Wrote {
+		t.Errorf("shed mail kept its grant: %+v", g)
+	}
+}
+
+func TestUndeliverMailRevertsOnlyUndoneGrant(t *testing.T) {
+	a := newAdvisorSetup(t)
+	e := a.e
+	lead, _ := e.st.Thread(a.lead.ID)
+	first := &store.Mail{ThreadID: lead.ID, FromThread: "user", Kind: "user", Body: "start", Grant: store.Grant{PR: true}}
+	if err := e.st.PutMail(first); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.st.TakeMail(lead.ID, 10, true); len(got) != 1 {
+		t.Fatalf("take: %+v", got)
+	}
+	if _, err := e.st.ConfirmMail(lead.ID, []int64{first.ID}); err != nil {
+		t.Fatal(err)
+	}
+	mid := &store.Mail{ThreadID: lead.ID, FromThread: "user", Kind: "user", Body: "also push", Grant: store.Grant{Push: true, Ask: &store.AskedPR{Repo: "app", Number: 2, Action: "ready"}}, Mentions: []string{"m1"}}
+	if err := e.st.PutMail(mid); err != nil {
+		t.Fatal(err)
+	}
+	inline, _, err := e.st.InterjectMailInline(lead.ID, 10, inlineMailMax, inlineMailTotal, inlineMailLines)
+	if err != nil || len(inline) != 1 {
+		t.Fatalf("interject: %+v %v", inline, err)
+	}
+	if g := e.st.Grant(lead.ID); !g.Push || !g.PR || g.Ask == nil || !g.User {
+		t.Fatalf("mid grant: %+v", g)
+	}
+	if ids, _ := e.st.OpenMentions(lead.ID); !slices.Contains(ids, "m1") {
+		t.Fatalf("mentions: %v", ids)
+	}
+	if err := e.st.UndeliverMail(lead.ID, []int64{mid.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := e.st.MailState(mid.ID); st != 0 {
+		t.Errorf("mail state %d, want waiting 0", st)
+	}
+	g := e.st.Grant(lead.ID)
+	if g.Push || g.Ask != nil || !g.PR || !g.User || !g.Wrote {
+		t.Errorf("after undo: %+v, want the turn's PR/user grant without the undone push/ask", g)
+	}
+	if ids, _ := e.st.OpenMentions(lead.ID); slices.Contains(ids, "m1") {
+		t.Errorf("undone mention survived: %v", ids)
+	}
+}
+
+// Minor 3: mail too big for any handover by lines or cost is pointed at by /interject, not
+// silently deferred forever.
+func TestNoticeWorthyIncludesLineAndCostOverBudget(t *testing.T) {
+	a, _, rt := longMailSetup(t)
+	e := a.e
+	rt.mu.Lock()
+	rt.busy = true
+	rt.mu.Unlock()
+	lead, _ := e.st.Thread(a.lead.ID)
+	lineMail := &store.Mail{ThreadID: lead.ID, FromThread: "ghost-line", Kind: "report", Body: strings.Repeat("line\n", 700)}
+	costMail := &store.Mail{ThreadID: lead.ID, FromThread: "ghost-cost", Kind: "report", Body: strings.Repeat("c", 16000), RunLine: strings.Repeat("r", 2000)}
+	for _, m := range []*store.Mail{lineMail, costMail} {
+		if err := e.st.PutMail(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := httptest.NewRecorder()
+	rt.ctl.ServeHTTP(rec, httptest.NewRequest("POST", "/interject", nil))
+	var out struct{ Text string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if !strings.Contains(out.Text, fmt.Sprintf("mail #%d", lineMail.ID)) || !strings.Contains(out.Text, fmt.Sprintf("mail #%d", costMail.ID)) {
+		t.Errorf("/interject didn't point at the over-lines and over-cost mail: %q", out.Text)
+	}
+	if !strings.Contains(out.Text, "2 messages queued") {
+		t.Errorf("notice count: %q", out.Text[:min(len(out.Text), 300)])
+	}
+	for _, m := range []*store.Mail{lineMail, costMail} {
+		if st, _ := e.st.MailState(m.ID); st != 0 {
+			t.Errorf("mail #%d state %d, want waiting 0", m.ID, st)
+		}
+	}
+}
+
+// Minor 4: an unrelated note withheld for room after a loop warning was delivered must not
+// stop the loop guard from stopping the turn.
+func TestUnrelatedWithheldNoteStillStopsLoop(t *testing.T) {
+	a := newAdvisorSetup(t)
+	h, _ := a.e.st.Thread(a.helper.ID)
+	loopFor := func(rt *threadRT, n int) {
+		for i := 0; i < n; i++ {
+			a.e.loopWatch(rt, h, "tool_call", []json.RawMessage{loopA, loopB}[i%2])
+		}
+	}
+	rt := &threadRT{id: h.ID, ch: make(chan struct{})}
+	a.e.loopWatch(rt, h, "run_started", nil)
+	loopFor(rt, loopWindow)
+	if !strings.Contains(rt.takeNudge(), "going round in a loop") {
+		t.Fatal("no loop warning")
+	}
+	rt.mu.Lock()
+	rt.loop.nudge = "[Switchboard] Your todo list hasn't changed"
+	rt.mu.Unlock()
+	rt.nudgeWithheld()
+	loopFor(rt, 2*loopWindow)
+	if cancels(rt) == 0 {
+		t.Fatal("turn wasn't stopped: an unrelated withheld note suppressed the loop stop")
+	}
+}
+
+// Minor 5: a short pending message read whole with read_mail and then delivered inline
+// (/interject or wait_for_messages) carries the "already read" note and its read record is
+// cleared on delivery.
+func TestReadWholeInlineDeliveryAddsNote(t *testing.T) {
+	a, _, rt := longMailSetup(t)
+	e := a.e
+	rt.mu.Lock()
+	rt.busy = true
+	rt.mu.Unlock()
+	lead, _ := e.st.Thread(a.lead.ID)
+	helper, _ := e.st.Thread(a.helper.ID)
+	m := &store.Mail{ThreadID: lead.ID, FromThread: helper.ID, Kind: "report", Body: "first short message"}
+	if err := e.st.PutMail(m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.callTool(t.Context(), rt, lead, "read_mail", json.RawMessage(fmt.Sprintf(`{"id":%d}`, m.ID))); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	rt.ctl.ServeHTTP(rec, httptest.NewRequest("POST", "/interject", nil))
+	var out struct{ Text string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if !strings.Contains(out.Text, fmt.Sprintf("You already read mail #%d", m.ID)) || !strings.Contains(out.Text, "first short message") {
+		t.Errorf("interject missing read note/body: %q", out.Text)
+	}
+	rt.mu.Lock()
+	_, stale := rt.readOf[m.ID]
+	rt.mu.Unlock()
+	if stale {
+		t.Error("read record left after inline interject delivery")
+	}
+	m2 := &store.Mail{ThreadID: lead.ID, FromThread: helper.ID, Kind: "report", Body: "second short message"}
+	if err := e.st.PutMail(m2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.callTool(t.Context(), rt, lead, "read_mail", json.RawMessage(fmt.Sprintf(`{"id":%d}`, m2.ID))); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.callTool(t.Context(), rt, lead, "wait_for_messages", json.RawMessage(`{"timeout_seconds":2}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res, fmt.Sprintf("You already read mail #%d", m2.ID)) || !strings.Contains(res, "second short message") {
+		t.Errorf("wait_for_messages missing read note/body: %q", res)
+	}
+	rt.mu.Lock()
+	_, stale = rt.readOf[m2.ID]
+	rt.mu.Unlock()
+	if stale {
+		t.Error("read record left after wait_for_messages delivery")
 	}
 }
