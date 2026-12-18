@@ -12,10 +12,26 @@ official **Claude Code** for them, signed in to your plan, and keeps everything 
 OpenCode stays the agent loop, with Switchboard's tools, approvals, network rules, memory and
 usage records. Claude Code is only the model; it gets none of its own tools.
 
-:::caution Check your plan's terms
+:::warning Anthropic's terms may not allow this use
 
-Whether Anthropic's terms for your plan allow this use is yours to check. Switchboard sends
-nothing to Anthropic but the agents' model requests.
+A Pro or Max plan is a consumer plan, under Anthropic's
+[Consumer Terms](https://www.anthropic.com/legal/consumer-terms). Anthropic's
+[Claude Code legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) says that signing in with a plan "is
+designed to support ordinary use of Claude Code and other native Anthropic applications";
+that third-party developers may not "route requests through Free, Pro, Max, or Ultra plan
+credentials on behalf of their users" or "collect, store, or intermediate Claude.ai
+credentials or session tokens"; that the plans' usage limits "assume ordinary, individual
+usage"; and that Anthropic may enforce these restrictions "without prior notice". The same
+page says this doesn't prevent "an end user from signing in to the unmodified Claude Code
+binary with their own Claude subscription".
+
+Switchboard runs the unmodified Claude Code, but it **stores your token on your server and
+its gateway puts the token into Claude Code's requests**. That may fall outside what those
+terms allow, and the risk (your plan limited or your account suspended) is yours. Read the
+terms before you add a subscription. Use it only for your own work. For a server other people
+use, or for unattended automations, use an Anthropic API key instead.
+
+Switchboard sends nothing to Anthropic but the agents' model requests.
 
 :::
 

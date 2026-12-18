@@ -243,7 +243,10 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
 - A Claude subscription (`claude-subscription`, MODEL-011) runs agents through the pinned
   Claude Code (`internal/claudecode`, mounted at `/sb/claude`) as OpenCode's Claude Agent
   provider; the token stays on the server (the gateway swaps Claude Code's placeholder).
-  Checked against a mock of Anthropic's API only. ChatGPT sign-in is not built.
+  Checked against a mock of Anthropic's API only. Anthropic's Claude Code legal page
+  (https://code.claude.com/docs/en/legal-and-compliance) says third parties may not store or intermediate plan tokens
+  or route requests through them, which the server's gateway does: the how-to says so as a
+  warning, and the risk to the account is the owner's. ChatGPT sign-in is not built.
 
 ## Model fallback
 

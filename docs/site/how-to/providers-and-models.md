@@ -199,5 +199,7 @@ search by meaning: **Settings → Models → Memory search → pick the model �
 ## Subscriptions
 
 A **Claude** subscription (Pro or Max) can run your agents, through the official Claude Code:
-see [Use your Claude subscription](claude-subscription.md). A ChatGPT subscription (Codex
-sign-in) is not supported: use an OpenAI API key.
+see [Use your Claude subscription](claude-subscription.md), and read its warning first:
+Anthropic's terms may not allow a plan's token to be stored and used this way, and the risk
+to your account is yours. A ChatGPT subscription (Codex sign-in) is not supported: use an
+OpenAI API key.
