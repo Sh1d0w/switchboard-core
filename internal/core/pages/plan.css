@@ -51,7 +51,8 @@ body { container: page / inline-size; }
 .fact b { display: block; font-size: 20px; line-height: 1.2; color: var(--strong); letter-spacing: -.01em; overflow-wrap: anywhere; }
 .fact b.good { color: var(--ok); } .fact b.mid { color: var(--warn); } .fact b.bad { color: var(--bad); }
 .fact span { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); line-height: 1.35; }
-@container page (max-width: 640px) { .facts { grid-template-columns: 1fr 1fr; } }
+@container page (max-width: 640px) { .facts { grid-template-columns: 1fr 1fr; } .facts > :last-child:nth-child(odd), .opener > .stats > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .opener > .stats { grid-template-columns: 1fr 1fr; } }
 .callout.lead { margin: 0; max-width: none; border-width: 0 0 0 3px; border-radius: 0 9px 9px 0; padding: 12px 16px;
   background: color-mix(in srgb, var(--accent) 8%, var(--surface)); --c: var(--accent); font-size: 14.5px; color: var(--strong); }
 .callout.lead .ic { background: var(--accent); color: var(--on-accent); }
@@ -185,7 +186,7 @@ ul.tasks li.done > span { color: var(--muted); text-decoration: line-through; }
 .empty { display: none; padding: 30px; text-align: center; color: var(--muted); }
 /* narrow (a phone), after the rules it overrides: the contents become a sticky bar of section chips */
 @container page (max-width: 860px) {
-  .sbp { grid-template-columns: 1fr; gap: 16px; padding: 16px 16px 60px; }
+  .sbp { grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 16px 16px 60px; }
   .toc { top: 0; z-index: 2; min-width: 0; max-height: none; overflow: visible; margin: 0 -16px; padding: 8px 16px; background: var(--bg); }
   .toc .tools, .toc li.sub, .toc .progress, .toc li a .n { display: none !important; }
   .toc ol { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
