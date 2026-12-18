@@ -604,6 +604,9 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 		if ij.nudge != "" && !rt.takeNudgeIf(ij.nudge) { // (it grew since it was measured: it goes whole with a later answer)
 			ij = e.interjectAnswer(rt, t, ij.mails, ij.long, room, roomLines, false)
 		}
+		if ij.nudge == "" {
+			rt.nudgeWithheld() // (one pending had no room in this answer)
+		}
 		mails = ij.mails
 		ids := make([]int64, len(mails))
 		for i, m := range mails {
@@ -835,7 +838,7 @@ func (e *Engine) interjectAnswer(rt *threadRT, t *store.Thread, mails, long []st
 	}
 }
 
-// interjectMarked: the user's own words marked as theirs (interjection's).
+// interjectMarked: the user's own words marked as theirs (interjectionWith's).
 func interjectMarked(mails []store.Mail) []store.Mail {
 	marked := make([]store.Mail, len(mails))
 	for i, m := range mails {
@@ -847,24 +850,16 @@ func interjectMarked(mails []store.Mail) []store.Mail {
 	return marked
 }
 
-// interjection: what a chat's messages look like when they arrive in the middle of its turn
-// (appended to a tool's result by the agent's plugin, runner/opencode-plugin/index.ts)
+// interjectionWith: what a chat's messages look like when they arrive in the middle of its
+// turn (appended to a tool's result by the agent's plugin, runner/opencode-plugin/index.ts),
+// for mail already marked (interjectMarked), with the notes that go with it (recall, open
+// questions: formatMail's, which interjectAnswer reads once).
 //
 // The user's own words are marked as theirs: in a tool's result, among Switchboard's notes,
 // unmarked they read as one more note. A small model 360 calls into a turn took "maybe consult
 // advisor?" that way, answered nothing and never consulted (it had let seven todo reminders
 // pass the same way). Each gets a line back before the agent's next call: the user sees it
 // read their message.
-func (e *Engine) interjection(mails []store.Mail) string {
-	if len(mails) == 0 {
-		return ""
-	}
-	marked := interjectMarked(mails)
-	return e.interjectionWith(marked, e.recallNoteFor(marked)+e.questionNoteFor(marked))
-}
-
-// interjectionWith is interjection of mail already marked (interjectMarked), with the notes
-// that go with it (recall, open questions: formatMail's).
 func (e *Engine) interjectionWith(marked []store.Mail, notes string) string {
 	user, relayed := false, false
 	for _, m := range marked {

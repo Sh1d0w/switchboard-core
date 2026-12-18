@@ -62,6 +62,10 @@ type loopState struct {
 	noted      bool        // the turn was told how long it has taken (stepNote)
 	todo       todoWatch   // the todo watch's bookkeeping (todowatch.go)
 	reply      replyWait   // the user's message handed over mid-turn, not answered yet (replywatch.go)
+
+	// withheld: an /interject answer had no room for the nudge, which waits for one that has
+	// (ctl.go): meanwhile a warning in it doesn't count as ignored
+	withheld bool
 }
 
 // waitingCall: a call that waits on purpose (for messages, CI, a server coming up), by its
@@ -183,7 +187,7 @@ func (e *Engine) loopWatch(rt *threadRT, t *store.Thread, typ string, payload js
 		why = fmt.Sprintf("it went round in a loop after it was warned earlier in this turn that it was getting nowhere (%d calls this turn), repeating:\n%s", counted, summary)
 	case !l.warned:
 		warn, l.consulting = true, true // (until the warning is delivered: no second one, no stop)
-	case l.nudge != "": // its warning hasn't reached it yet (no tool result had room for it): not stopped for ignoring it
+	case l.withheld: // its warning hasn't reached it yet (no tool result had room for it): not stopped for ignoring it
 	default: // the window was emptied when it was warned: it has looped for a whole window since
 		why = fmt.Sprintf("it kept repeating the same few tool calls (%d calls this turn), even after it was told:\n%s", counted, summary)
 	}
@@ -191,7 +195,7 @@ func (e *Engine) loopWatch(rt *threadRT, t *store.Thread, typ string, payload js
 	// warning never asks the advisor; after either guard's warning, a stall stops the turn
 	if why == "" && !warn && !l.consulting {
 		switch {
-		case stalled && (l.looped || l.stalled) && l.nudge == "":
+		case stalled && (l.looped || l.stalled) && !l.withheld:
 			why = fmt.Sprintf("it was warned earlier in this turn, and still %s (%d calls this turn)", st.what(false), counted)
 		case stalled && (l.looped || l.stalled): // (the warning is still on its way to it: neither a second one nor a stop)
 		case stalled:

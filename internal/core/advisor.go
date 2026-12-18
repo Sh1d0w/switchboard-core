@@ -131,12 +131,12 @@ func (rt *threadRT) advisorTurnStarted() {
 }
 
 // takeNudge is the reminder (and the loop guard's warning, loopguard.go) to hand over with a
-// tool's result, once.
+// tool's result, once. (/interject measures it first and takes it with takeNudgeIf.)
 func (rt *threadRT) takeNudge() string {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	n := strings.TrimSpace(rt.advisor.nudge + "\n\n" + rt.loop.nudge) // (and the loop guard's warning)
-	rt.advisor.nudge, rt.loop.nudge = "", ""
+	rt.advisor.nudge, rt.loop.nudge, rt.loop.withheld = "", "", false
 	return n
 }
 
@@ -164,8 +164,18 @@ func (rt *threadRT) takeNudgeIf(n string) bool {
 	if strings.TrimSpace(rt.advisor.nudge+"\n\n"+rt.loop.nudge) != n {
 		return false
 	}
-	rt.advisor.nudge, rt.loop.nudge = "", ""
+	rt.advisor.nudge, rt.loop.nudge, rt.loop.withheld = "", "", false
 	return true
+}
+
+// nudgeWithheld records an /interject answer that left the nudge for lack of room (the loop
+// guard doesn't count a warning in it as ignored until it goes: loopguard.go).
+func (rt *threadRT) nudgeWithheld() {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if strings.TrimSpace(rt.advisor.nudge+"\n\n"+rt.loop.nudge) != "" {
+		rt.loop.withheld = true
+	}
 }
 
 // advisorWatch follows a chat's steps for the two moments it should consult on its own: a

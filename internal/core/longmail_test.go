@@ -400,8 +400,11 @@ func TestLongMailInlineBoundary(t *testing.T) {
 	if len(inline) != 1 || len(inline[0].Body) != inlineMailMax || len(deferred) != 1 || deferred[0].Body != "" {
 		t.Fatalf("inline=%d deferred=%d", len(inline), len(deferred))
 	}
-	if b, err := a.e.st.MailBody(deferred[0].ID); err != nil || len(b) != inlineMailMax+1 {
-		t.Errorf("deferred body: %d bytes, %v", len(b), err)
+	if deferred[0].Bytes != inlineMailMax+1 {
+		t.Errorf("deferred size: %d bytes, want %d", deferred[0].Bytes, inlineMailMax+1)
+	}
+	if m, err := a.e.st.MailByID(deferred[0].ID); err != nil || len(m.Body) != inlineMailMax+1 {
+		t.Errorf("deferred body: %d bytes, %v", len(m.Body), err)
 	}
 	if n, _ := a.e.st.PendingMail(a.lead.ID); n != 1 {
 		t.Errorf("pending after boundary: %d, want 1 (the deferred one)", n)
@@ -986,5 +989,44 @@ func TestWithoutNoteKeepsTheCutMarker(t *testing.T) {
 	}
 	if got := withoutNote("output" + note + "\n[showing " + strings.Repeat("y", 400) + "; full output saved to /x]"); got != "output" {
 		t.Errorf("a long marker-like line kept: %q", got[:min(len(got), 80)])
+	}
+}
+
+// A loop warning that an /interject answer had no room for doesn't count as ignored until it
+// goes; one that only waits for a result (failing calls get no answer appended) still does,
+// and the turn is stopped as before.
+func TestLoopWarningWithheldForRoom(t *testing.T) {
+	a := newAdvisorSetup(t)
+	h, _ := a.e.st.Thread(a.helper.ID)
+	loopFor := func(rt *threadRT, n int) {
+		for i := 0; i < n; i++ {
+			a.e.loopWatch(rt, h, "tool_call", []json.RawMessage{loopA, loopB}[i%2])
+		}
+	}
+	rt := &threadRT{id: h.ID, ch: make(chan struct{})}
+	a.e.loopWatch(rt, h, "run_started", nil)
+	loopFor(rt, loopWindow)
+	if !strings.Contains(rt.peekNudge(), "going round in a loop") {
+		t.Fatal("no warning")
+	}
+	loopFor(rt, loopWindow) // never handed over, never withheld: stopped as before
+	if cancels(rt) != 1 {
+		t.Fatalf("not stopped: %d cancels", cancels(rt))
+	}
+
+	rt = &threadRT{id: h.ID, ch: make(chan struct{})}
+	a.e.loopWatch(rt, h, "run_started", nil)
+	loopFor(rt, loopWindow)
+	rt.nudgeWithheld() // (an answer had no room for it)
+	loopFor(rt, 2*loopWindow)
+	if cancels(rt) != 0 {
+		t.Fatalf("stopped for a warning it never got: %d cancels", cancels(rt))
+	}
+	if !strings.Contains(rt.takeNudge(), "going round in a loop") {
+		t.Fatal("the withheld warning is gone")
+	}
+	loopFor(rt, 1)
+	if cancels(rt) != 1 {
+		t.Errorf("not stopped once the warning went: %d cancels", cancels(rt))
 	}
 }

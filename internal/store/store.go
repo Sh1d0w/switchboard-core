@@ -2462,9 +2462,6 @@ func (s *Store) InterjectMailInline(threadID string, n, maxInline, maxTotal, max
 	return inline, deferred, nil
 }
 
-// MailBody reads one stored message's body alone.
-func (s *Store) MailBody(id int64) (string, error) { return s.mailBody(id) }
-
 // MailPreview is the opening of a stored message's body, at most n characters (a notice's
 // preview), without the rest of it.
 func (s *Store) MailPreview(id int64, n int) (string, error) {

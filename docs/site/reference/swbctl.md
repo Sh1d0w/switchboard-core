@@ -829,10 +829,11 @@ swbctl mail <chat-id> [<mail-id>] [--limit N] [--offset N]
 ```
 
 Without a mail id, lists the chat's stored messages and reports, received and sent, newest
-first, from `GET /api/v1/threads/{id}/mail` (`#id`, kind, sender, bytes, time). `--limit`
+first, from `GET /api/v1/threads/{id}/mail` (`#id`, kind, sender, stored size in bytes, time). `--limit`
 (default 50, at most 200) and `--offset` page through older mail; a full page prints the next
 `--offset` to use. With a mail id, prints that message whole from
-`GET /api/v1/threads/{id}/mail/{mail_id}`, run line included: the recovery path for a report too
+`GET /api/v1/threads/{id}/mail/{mail_id}`, run line included, secret values masked (as in events):
+the recovery path for a report too
 long for a tool result, or one whose sender has ended and been archived (its disk freed; the
 stored mail stays). `--limit`/`--offset` are for listing; the single-message form refuses them.
 
