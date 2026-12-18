@@ -397,3 +397,24 @@ func wanted(e *Engine) bool {
 	}
 	return on
 }
+
+// Operator runs on Switchboard's own model client, never through Claude Code: a subscription's
+// model can't be Operator's (set now, or set before), nor the server's advisor through an
+// Operator proposal.
+func TestClaudeSubNotOperator(t *testing.T) {
+	e := newTestEngine(t)
+	_, th := claudeSubChat(t, e, "https://api.anthropic.com/v1", "sk-ant-oat01-secret", "open")
+	id := th.ModelID
+	if _, err := e.SetOperatorSettings(OperatorSettingsPatch{ModelID: &id}); err != errClaudeSubOperator {
+		t.Errorf("Operator's model: %v", err)
+	}
+	if err := e.st.SetSetting(opModelSetting, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.opModel(); err != errClaudeSubOperator {
+		t.Errorf("Operator's model set before: %v", err)
+	}
+	if err := opKinds["set_advisor_model"].check(context.Background(), e, "", map[string]string{"advisor_model": id}); err == nil {
+		t.Error("an Operator proposal made a subscription's model the server's advisor")
+	}
+}
