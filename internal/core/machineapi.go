@@ -973,7 +973,8 @@ func (pc *pendingCall) writeResult(w http.ResponseWriter) {
 // undeliveredCall gives back what a call took when its answer never reached the runner: a
 // prompt's messages go back to the mailbox, a control command back to the queue.
 func (e *Engine) undeliveredCall(rt *threadRT, pc *pendingCall) {
-	callPath := pc.path
+	// (the path as the machine relayed it, query included: /interject?room=…&lines=…)
+	callPath, _, _ := strings.Cut(pc.path, "?")
 	if id, rest, ok := consultPath(callPath); ok { // a consult agent's call, through its host's (consult.go)
 		if rt = e.guestOf(rt.id, id); rt == nil {
 			return

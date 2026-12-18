@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -564,6 +565,32 @@ func TestConsultRouteIsolation(t *testing.T) {
 	}
 	if d, _ := e.st.MailState(hostMail.ID); d != store.MailInFlight {
 		t.Errorf("the host's was given back instead: %d", d)
+	}
+
+	// /interject as the plugin calls it, with its room in the query: the mail it handed over
+	// goes back to the guest (and to the host for the host's own call)
+	inter := &store.Mail{ThreadID: c.ID, FromThread: agent.ID, Kind: "agent", Body: "interjected"}
+	_ = e.st.PutMail(inter)
+	got, err := e.st.InterjectMail(c.ID, 5)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("interject the guest's mail: %v %v", got, err)
+	}
+	pc = &pendingCall{rec: &recorder{header: http.Header{}, status: 200}, path: "/consult/" + c.ID + "/interject?room=2000&lines=100"}
+	pc.rec.body.WriteString(fmt.Sprintf(`{"text":"x","mail_ids":[%d]}`, inter.ID))
+	e.undeliveredCall(rt, pc)
+	if d, _ := e.st.MailState(inter.ID); d != 0 {
+		t.Errorf("the guest's interjected mail wasn't given back (query in the path): %d", d)
+	}
+	hostInter := &store.Mail{ThreadID: agent.ID, FromThread: "system", Kind: "system", Body: "y"}
+	_ = e.st.PutMail(hostInter)
+	if got, err := e.st.InterjectMail(agent.ID, 5); err != nil || len(got) == 0 {
+		t.Fatalf("interject the host's mail: %v %v", got, err)
+	}
+	pc = &pendingCall{rec: &recorder{header: http.Header{}, status: 200}, path: "/interject?room=11196&lines=1995"}
+	pc.rec.body.WriteString(fmt.Sprintf(`{"text":"y","mail_ids":[%d]}`, hostInter.ID))
+	e.undeliveredCall(rt, pc)
+	if d, _ := e.st.MailState(hostInter.ID); d != 0 {
+		t.Errorf("the host's interjected mail wasn't given back (query in the path): %d", d)
 	}
 
 	e.endConsult(c.ID, outcomeCancelled, "x")
