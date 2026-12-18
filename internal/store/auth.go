@@ -460,6 +460,13 @@ func (s *Store) CreateAuthConfirmation(id, deviceID, purpose, method, path, body
 	return s.AuthConfirmation(id)
 }
 
+// PendingAuthConfirmations counts a device's cards still waiting for an answer.
+func (s *Store) PendingAuthConfirmations(deviceID string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM auth_confirmations WHERE device_id=? AND status='pending' AND expires_at>?`, deviceID, now()).Scan(&n)
+	return n, err
+}
+
 // AuthConfirmation is one confirmation by id.
 func (s *Store) AuthConfirmation(id string) (*AuthConfirmation, error) {
 	var c AuthConfirmation

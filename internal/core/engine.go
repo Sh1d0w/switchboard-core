@@ -719,6 +719,7 @@ type Sub struct {
 	C       chan *store.Event
 	project string
 	device  string // the device whose connection this is ("" : the machine's, or none); revoked with it
+	owner   bool   // the device is an Owner: it gets ownerOnly events
 	lagged  atomic.Bool
 	wire    bool // (SubscribeWire: it sends the events' JSON on)
 }
@@ -757,11 +758,29 @@ func (h *Hub) Unsubscribe(s *Sub) {
 // SubscribeWireDevice is SubscribeWire for a connection that belongs to a device (so revoking
 // the device closes it): a device whose token is revoked — or demoted out of the scope the
 // stream serves — must not keep reading events or Operator's stream.
-func (h *Hub) SubscribeWireDevice(device, projectID string) *Sub {
+func (h *Hub) SubscribeWireDevice(device, projectID string, owner bool) *Sub {
 	s := h.Subscribe(projectID)
 	s.device = device
+	s.owner = owner
 	s.wire = true
 	return s
+}
+
+// ownerOnly are the event types only Owner devices' streams get: a confirmation card is an
+// Owner's to answer, and a Device-scope phone must not learn one exists.
+var ownerOnly = map[string]bool{"auth_confirmation": true}
+
+// OwnerDevicesOnline counts the Owner devices other than except with an open stream.
+func (h *Hub) OwnerDevicesOnline(except string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	seen := map[string]bool{}
+	for s := range h.subs {
+		if s.owner && s.device != "" && s.device != except {
+			seen[s.device] = true
+		}
+	}
+	return len(seen)
 }
 
 // CloseDevice closes the connections of one device (revoking it) and tells each of them its
@@ -801,6 +820,9 @@ func (h *Hub) Publish(ev *store.Event) {
 	for s := range h.subs {
 		if s.project != "" && ev.ProjectID != "" && s.project != ev.ProjectID {
 			continue // events without a project (connections) go to everyone
+		}
+		if !s.owner && ownerOnly[ev.Type] {
+			continue
 		}
 		if s.wire && ev.Wire == nil { // (set before the event goes to anyone: then only read)
 			ev.Wire, _ = json.Marshal(ev)
