@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Moves the Claude Code pin (internal/claudecode/claude-code.lock): the official binary the
+chats of a Claude subscription run (internal/core/claudesub.go).
+
+  scripts/bump-claude-code <version>|stable|latest
+
+Reads npm's registry (registry.npmjs.org, over HTTPS) for the release's Linux platform packages
+(@anthropic-ai/claude-code-linux-x64 and -arm64), downloads each into a temporary folder,
+checks it against npm's own sha512 integrity, and writes its URL, size and SHA-256 into the
+lock: the machines then refuse any file that differs. Nothing else moves the pin. Then:
+
+  1. SB_CLAUDE_E2E=1 go test ./internal/claudecode -run TestPinnedBinaryOffline -v
+     (the new binary against a local mock: only POST /v1/messages may leave)
+  2. claudeSubModels (internal/core/claudesub.go): the release's models, by full id
+  3. review the diff and commit it on its own ("build: pin Claude Code <version>")
+"""
+import base64, hashlib, json, os, sys, tempfile, urllib.parse, urllib.request
+
+REGISTRY = "https://registry.npmjs.org/"
+PACKAGES = {"amd64": "@anthropic-ai/claude-code-linux-x64", "arm64": "@anthropic-ai/claude-code-linux-arm64"}
+LOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "internal", "claudecode", "claude-code.lock")
+
+
+def get_json(url):
+    with urllib.request.urlopen(url, timeout=60) as r:
+        return json.load(r)
+
+
+def resolve(want):
+    meta = get_json(REGISTRY + urllib.parse.quote("@anthropic-ai/claude-code", safe="@"))
+    tags = meta.get("dist-tags", {})
+    version = tags.get(want, want)
+    if version not in meta.get("versions", {}):
+        sys.exit(f"no Claude Code {want} on npm (tags: {tags})")
+    return version
+
+
+def fetch(pkg, version, tmp):
+    info = get_json(REGISTRY + urllib.parse.quote(pkg, safe="@") + "/" + version)
+    url, integrity = info["dist"]["tarball"], info["dist"].get("integrity", "")
+    if not url.startswith(REGISTRY + pkg + "/-/") or not integrity.startswith("sha512-"):
+        sys.exit(f"{pkg}@{version}: unexpected tarball {url} / integrity {integrity!r}")
+    path = os.path.join(tmp, os.path.basename(url))
+    s256, s512, size = hashlib.sha256(), hashlib.sha512(), 0
+    with urllib.request.urlopen(url, timeout=600) as r, open(path, "wb") as f:
+        while chunk := r.read(1 << 20):
+            f.write(chunk)
+            s256.update(chunk)
+            s512.update(chunk)
+            size += len(chunk)
+    if base64.b64encode(s512.digest()).decode() != integrity[len("sha512-"):]:
+        sys.exit(f"{pkg}@{version}: the download doesn't match npm's integrity")
+    print(f"{pkg}@{version}: {size} bytes, sha256 {s256.hexdigest()}")
+    return {"url": url, "size": size, "sha256": s256.hexdigest()}
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
+        sys.exit(__doc__)
+    version = resolve(sys.argv[1])
+    with tempfile.TemporaryDirectory() as tmp:
+        archives = {arch: fetch(pkg, version, tmp) for arch, pkg in PACKAGES.items()}
+    with open(LOCK, "w") as f:
+        json.dump({"version": version, "archives": archives}, f, indent=2)
+        f.write("\n")
+    print(f"pinned Claude Code {version} in {os.path.relpath(LOCK)}; now the steps in this script's help")
+
+
+if __name__ == "__main__":
+    main()

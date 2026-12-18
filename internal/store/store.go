@@ -283,6 +283,9 @@ ALTER TABLE machines ADD COLUMN token_pending_at INTEGER NOT NULL DEFAULT 0`, ""
 	{`ALTER TABLE pairing_codes ADD COLUMN created_by TEXT NOT NULL DEFAULT ''`, ""},
 	// the replaced token's rotation-window lookup (MachineByToken's second query) is indexed
 	{`CREATE INDEX machines_token_prev ON machines(token_prev)`, ""},
+	// when a provider's key was saved (ms): a Claude subscription's token runs out a year
+	// after (Provider.Expires); providers from before count from when they were made
+	{`ALTER TABLE providers ADD COLUMN key_set INTEGER NOT NULL DEFAULT 0`, `UPDATE providers SET key_set=created`},
 	// recovery listing reads both sides of a chat's mail by id, through their own indexes
 	{`CREATE INDEX IF NOT EXISTS mailbox_recv ON mailbox(thread_id, id); CREATE INDEX IF NOT EXISTS mailbox_from ON mailbox(from_thread, id)`, ""},
 }
@@ -560,6 +563,21 @@ type Provider struct {
 	// ServiceTier: OpenRouter's service_tier sent with every request ("" sends none: the
 	// workspace's default). Set by the user only; agents can't choose it.
 	ServiceTier string `json:"service_tier"`
+	// KeySet: when the key was saved (ms: made, or replaced)
+	KeySet int64 `json:"key_set"`
+	// Expires: when the key runs out (ms), for a kind whose keys do (keyLife); absent otherwise
+	Expires int64 `json:"expires,omitempty"`
+}
+
+// keyLife is how long a kind's keys last (ms): a Claude subscription's `claude setup-token`
+// token a year (Anthropic's docs; counted from when it was saved here, as the token's own date
+// can't be read). Kinds not listed keep theirs until the vendor revokes them.
+var keyLife = map[string]int64{"claude-subscription": 365 * 24 * 60 * 60 * 1000}
+
+func (p *Provider) setExpires() {
+	if life := keyLife[p.Kind]; life > 0 && p.KeySet > 0 && p.APIKey != "" { // (no key: nothing runs out)
+		p.Expires = p.KeySet + life
+	}
 }
 
 // ErrNameTaken: another provider has that name. It reads as a conflict (409).
@@ -668,13 +686,15 @@ func (s *Store) CreateProvider(name, kind, baseURL, key string) (*Provider, erro
 		return nil, &ErrNameTaken{name}
 	}
 	p := &Provider{ID: NewID("pv_"), Name: name, Kind: kind, BaseURL: strings.TrimRight(baseURL, "/"), APIKey: key, Created: now()}
-	_, err := s.db.Exec(`INSERT INTO providers(id,name,kind,base_url,api_key,created) VALUES(?,?,?,?,?,?)`, p.ID, p.Name, p.Kind, p.BaseURL, s.seal("providers.api_key", p.APIKey), p.Created)
+	p.KeySet = p.Created
+	_, err := s.db.Exec(`INSERT INTO providers(id,name,kind,base_url,api_key,created,key_set) VALUES(?,?,?,?,?,?,?)`, p.ID, p.Name, p.Kind, p.BaseURL, s.seal("providers.api_key", p.APIKey), p.Created, p.KeySet)
 	p.HasKey = key != ""
+	p.setExpires()
 	return p, err
 }
 
 func (s *Store) Providers() ([]Provider, error) {
-	rows, err := s.db.Query(`SELECT id,name,kind,base_url,api_key,created,service_tier FROM providers ORDER BY created`)
+	rows, err := s.db.Query(`SELECT id,name,kind,base_url,api_key,created,service_tier,key_set FROM providers ORDER BY created`)
 	if err != nil {
 		return nil, err
 	}
@@ -682,13 +702,14 @@ func (s *Store) Providers() ([]Provider, error) {
 	var out []Provider
 	for rows.Next() {
 		var p Provider
-		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.APIKey, &p.Created, &p.ServiceTier); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.APIKey, &p.Created, &p.ServiceTier, &p.KeySet); err != nil {
 			return nil, err
 		}
 		if p.APIKey, err = s.unseal("providers.api_key", p.APIKey); err != nil {
 			return nil, err
 		}
 		p.HasKey = p.APIKey != ""
+		p.setExpires()
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -696,7 +717,7 @@ func (s *Store) Providers() ([]Provider, error) {
 
 func (s *Store) Provider(id string) (*Provider, error) {
 	var p Provider
-	err := s.db.QueryRow(`SELECT id,name,kind,base_url,api_key,created,service_tier FROM providers WHERE id=?`, id).Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.APIKey, &p.Created, &p.ServiceTier)
+	err := s.db.QueryRow(`SELECT id,name,kind,base_url,api_key,created,service_tier,key_set FROM providers WHERE id=?`, id).Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.APIKey, &p.Created, &p.ServiceTier, &p.KeySet)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -704,7 +725,22 @@ func (s *Store) Provider(id string) (*Provider, error) {
 		p.APIKey, err = s.unseal("providers.api_key", p.APIKey)
 	}
 	p.HasKey = p.APIKey != ""
+	p.setExpires()
 	return &p, err
+}
+
+// ProviderKind is a provider's kind (its key isn't read).
+func (s *Store) ProviderKind(id string) (string, error) {
+	var kind string
+	err := s.db.QueryRow(`SELECT kind FROM providers WHERE id=?`, id).Scan(&kind)
+	return kind, err
+}
+
+// HasProviderKind: a provider of this kind is set up (its keys aren't read).
+func (s *Store) HasProviderKind(kind string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM providers WHERE kind=?`, kind).Scan(&n)
+	return n > 0, err
 }
 
 // SetProviderKey replaces a provider's API key (reconnecting an account).
@@ -712,7 +748,7 @@ func (s *Store) SetProviderKey(id, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.credentialsChanged()
-	res, err := s.db.Exec(`UPDATE providers SET api_key=? WHERE id=?`, s.seal("providers.api_key", key), id)
+	res, err := s.db.Exec(`UPDATE providers SET api_key=?,key_set=? WHERE id=?`, s.seal("providers.api_key", key), now(), id)
 	if err != nil {
 		return err
 	}

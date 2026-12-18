@@ -25,7 +25,7 @@ Next:
   Use it from this terminal:
     export SB_ADDR=https://box.tail1234.ts.net
   Add an AI provider (it asks for the key):
-    swbctl provider add <name> --kind anthropic|openai|google|openrouter
+    swbctl provider add <name> --kind anthropic|openai|google|openrouter|claude-subscription
   Add a machine to run agents' chats:
     swbctl setup machine <ssh-target>
   Or open it in the Switchboard app, on your computer or Android

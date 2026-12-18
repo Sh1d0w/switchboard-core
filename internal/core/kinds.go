@@ -26,6 +26,17 @@ type providerKind struct {
 	// model lists (GET) only, so a chat can't reach a vendor's file, batch, fine-tuning or
 	// admin APIs with the user's key (signed with llm.SetHeaders)
 	routes *regexp.Regexp
+	// auth signs the gateway's requests in place of llm.SetHeaders (nil: llm.SetHeaders): the
+	// subscription's token goes as an OAuth bearer with its beta (claudeSubAuth)
+	auth func(h http.Header, key string)
+	// wire: the API the requests speak when it is another kind's ("": the kind's own), for the
+	// gateway's checks, shaping, usage, image limits and context breakdown
+	wire string
+	// agent: OpenCode's built-in provider the chat runs on instead of npm through baseURL
+	// ("claude-agent": Claude Code itself, signed in with the subscription: claudesub.go)
+	agent string
+	// forward: headers of the container's requests passed on as they are, beyond forwardHeaders
+	forward []string
 }
 
 const (
@@ -34,6 +45,10 @@ const (
 	KindOpenAI     = llm.KindOpenAI
 	KindGoogle     = llm.KindGoogle
 	KindOpenRouter = llm.KindOpenRouter
+	// KindClaudeSub: the user's Claude subscription (a `claude setup-token` OAuth token), used
+	// only by agents, through Claude Code (claudesub.go). Not a kind of package llm: Switchboard's
+	// own calls never use it (errClaudeSubOwnCalls)
+	KindClaudeSub = "claude-subscription"
 )
 
 var kinds = map[string]providerKind{
@@ -48,6 +63,17 @@ var kinds = map[string]providerKind{
 	KindAnthropic: {
 		npm: "@ai-sdk/anthropic", baseURL: "https://api.anthropic.com/v1", prefix: "/v1",
 		routes: regexp.MustCompile(`^(POST /messages(/count_tokens)?|GET /models(/[^/]+)?)$`),
+	},
+	// The subscription: Claude Code in the container sends Anthropic's Messages API with a
+	// placeholder OAuth token; the gateway puts the real one in its place. Inference only (no
+	// model list: Claude Code knows its models, and Switchboard makes no calls of its own with it).
+	KindClaudeSub: {
+		baseURL: "https://api.anthropic.com/v1", prefix: "/v1",
+		routes: regexp.MustCompile(`^POST /messages(/count_tokens)?$`),
+		auth:   claudeSubAuth, wire: KindAnthropic, agent: "claude-agent",
+		// (its betas pass on every network: Claude Code needs its own with the token, as
+		// measured; vendor-side tools are refused from the body off open networks all the same)
+		forward: []string{"Anthropic-Beta", "X-App", "X-Claude-Code-Session-Id"},
 	},
 	// OpenRouter: an OpenAI-style API in front of many vendors' models. OpenCode's own
 	// OpenRouter package (bundled) passes reasoning settings the way OpenRouter reads them
@@ -74,9 +100,10 @@ var (
 // forwardableHeaders builds the headers sent upstream. Anthropic beta features (some run
 // tools on Anthropic's side, such as web fetch) are passed only for projects with full
 // internet access.
-func forwardableHeaders(in http.Header, openNetwork bool) http.Header {
+// extra: the kind's own (providerKind.forward), passed whatever the network.
+func forwardableHeaders(in http.Header, openNetwork bool, extra ...string) http.Header {
 	out := http.Header{}
-	for _, k := range forwardHeaders {
+	for _, k := range append(forwardHeaders[:len(forwardHeaders):len(forwardHeaders)], extra...) {
 		if v := in.Values(k); len(v) > 0 {
 			out[k] = v
 		}
@@ -90,6 +117,14 @@ func forwardableHeaders(in http.Header, openNetwork bool) http.Header {
 		out["Anthropic-Beta"] = v
 	}
 	return out
+}
+
+// wireKind is the kind whose API a kind's requests speak (itself, for most).
+func wireKind(kind string) string {
+	if k, ok := kinds[kind]; ok && k.wire != "" {
+		return k.wire
+	}
+	return kind
 }
 
 func kindOf(pv *store.Provider) providerKind {
@@ -125,12 +160,24 @@ func NormalizeProvider(kind, baseURL, key string) (string, string, error) {
 		// its key comes from a sign-in: it may only ever be sent to OpenRouter
 		return "", "", fmt.Errorf("OpenRouter's address is fixed (%s)", k.baseURL)
 	}
+	if kind == KindClaudeSub && strings.TrimRight(baseURL, "/") != k.baseURL {
+		// the token signs in as the user's Claude account: it may only ever be sent to Anthropic
+		return "", "", fmt.Errorf("a Claude subscription's address is fixed (%s)", k.baseURL)
+	}
 	u, err := url.Parse(baseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", "", fmt.Errorf("an http(s) base URL is required, e.g. http://localhost:8000/v1")
 	}
 	if kind != KindCompatible && key == "" {
 		return "", "", fmt.Errorf("an API key is required for %s", kind)
+	}
+	if err := notAClaudeToken(kind, key); err != nil {
+		return "", "", err
+	}
+	if kind == KindClaudeSub {
+		if err := CheckClaudeToken(key); err != nil {
+			return "", "", err
+		}
 	}
 	if kind != KindCompatible && !strings.HasSuffix(strings.TrimRight(u.Path, "/"), k.prefix) {
 		return "", "", fmt.Errorf("a %s base URL ends in %s, like %s", kind, k.prefix, k.baseURL)
@@ -160,6 +207,8 @@ func listModels(ctx context.Context, pv *store.Provider) ([]string, map[string]s
 	caps := map[string]store.Caps{}
 	var names []string
 	switch pv.Kind {
+	case KindClaudeSub: // (Claude Code's own list: no call with the subscription's token)
+		names, caps = claudeSubModels()
 	case KindAnthropic:
 		c := anthropicClient(pv)
 		iter := c.Models.ListAutoPaging(ctx, anthropic.ModelListParams{})
@@ -322,6 +371,8 @@ func completeWith(ctx context.Context, pv *store.Provider, model, system, user s
 		return short
 	}
 	switch pv.Kind {
+	case KindClaudeSub:
+		return "", tokenUsage{}, errClaudeSubOwnCalls
 	case KindAnthropic:
 		c := llm.AnthropicClient(providerOf(pv), clientFor(ctx))
 		msg, err := c.Messages.New(ctx, anthropic.MessageNewParams{

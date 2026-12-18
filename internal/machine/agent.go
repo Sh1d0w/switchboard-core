@@ -19,6 +19,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
+	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
 	"io"
 	"log"
 	"net/http"
@@ -103,6 +104,8 @@ type Agent struct {
 	// heard since this agent started; browser.go)
 	webLimit atomic.Int32
 	rep      resReports
+	// claude: Claude Code here, for chats while a Claude subscription is set up (core/claudesub.go)
+	claude *claudecode.Installer
 }
 
 var (
@@ -194,6 +197,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		return err
 	}
 	a.runnerDir = runnerDir
+	a.claude = claudecode.New(a.DataDir)
+	a.claude.Bind(ctx) // (a download stops with this agent, not with the chat start that waited for it)
 	if a.identity, err = core.HostIdentity(a.DataDir); err != nil {
 		return err
 	}

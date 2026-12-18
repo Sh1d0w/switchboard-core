@@ -217,7 +217,7 @@ The setup installs what's missing, puts `swbctl` in `~/.local/bin`, runs `swbctl
 
 ```sh
 export SB_ADDR=https://atlas.your-tailnet.ts.net             # the address the setup printed
-swbctl provider add myserver http://localhost:8000/v1        # or: provider add <name> --kind anthropic|openai|google|openrouter
+swbctl provider add myserver http://localhost:8000/v1        # or: provider add <name> --kind anthropic|openai|google|openrouter|claude-subscription
 swbctl models --test <model-id>                              # checks tool calling and vision
 swbctl project create myproj --repo api=https://github.com/me/api.git
 swbctl send <main-chat-id> --wait "Add rate limiting to the API, with tests"

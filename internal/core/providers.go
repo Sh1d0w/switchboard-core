@@ -41,6 +41,9 @@ func clientFor(ctx context.Context) *http.Client {
 }
 
 func providerRequest(ctx context.Context, pv *store.Provider, method, path string, body any) ([]byte, error) {
+	if pv.Kind == KindClaudeSub { // (its token answers agents only, through the gateway: claudesub.go)
+		return nil, errClaudeSubOwnCalls
+	}
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -158,6 +161,9 @@ func (e *Engine) testModel(ctx context.Context, m *store.Model) error {
 	pv, err := e.st.Provider(m.ProviderID)
 	if err != nil {
 		return err
+	}
+	if pv.Kind == KindClaudeSub {
+		return errClaudeSubOwnCalls
 	}
 	if pv.Kind != "" && pv.Kind != KindCompatible {
 		ans, _, err := complete(ctx, pv, m.Name, "Answer with one word.", "Say OK.") // (a test, not a chat's: not metered)

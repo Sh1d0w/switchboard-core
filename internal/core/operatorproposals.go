@@ -280,6 +280,9 @@ var opKinds = map[string]*opKind{
 				if _, err := e.st.Model(id); err != nil {
 					return fmt.Errorf("unknown model %q", id)
 				}
+				if err := CheckAdvisor(e.st, id); err != nil {
+					return err
+				}
 			}
 			return nil
 		},

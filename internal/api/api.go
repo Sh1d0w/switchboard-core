@@ -1302,6 +1302,9 @@ func (a *API) createProvider(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if kind == core.KindClaudeSub { // (Claude Code downloaded now, not at the first chat)
+		a.e.WarmClaude()
+	}
 	models, err := a.e.RefreshModels(r.Context(), p.ID)
 	resp := map[string]any{"provider": p, "models": nonNil(models)}
 	if err != nil {

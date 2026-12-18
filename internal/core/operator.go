@@ -146,6 +146,9 @@ func (e *Engine) SetOperatorSettings(p OperatorSettingsPatch) (OperatorSettings,
 			if m.Caps.Tools != nil && !*m.Caps.Tools {
 				return OperatorSettings{}, fmt.Errorf("%s can't call tools, and Operator works only through them: choose another model", m.Name)
 			}
+			if isClaudeSub(e.st, id) {
+				return OperatorSettings{}, errClaudeSubOperator
+			}
 		}
 	}
 	if p.DailyCap != nil && (*p.DailyCap < 0 || *p.DailyCap > opMaxCap) {
@@ -218,6 +221,9 @@ func (e *Engine) opModel() (*store.Model, *store.Provider, error) {
 	pv, err := e.st.Provider(m.ProviderID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("the provider of Operator's model (%s) is gone: choose another model in Settings → Operator", id)
+	}
+	if pv.Kind == KindClaudeSub { // (one set before the check, or a provider's kind changed under it)
+		return nil, nil, errClaudeSubOperator
 	}
 	return m, pv, nil
 }

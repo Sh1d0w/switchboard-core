@@ -160,6 +160,8 @@ type BuildResult struct {
 	Hash    string `json:"hash,omitempty"`
 	Built   bool   `json:"built,omitempty"`   // built now (it wasn't there)
 	Seconds int    `json:"seconds,omitempty"` // how long the build took
+	// ImageID: a chat start's container label (switchboard.image), as the machine gave it
+	ImageID string `json:"image_id,omitempty"`
 }
 
 // remoteBuild is a "build" command under way: its log lines arrive with its id.
