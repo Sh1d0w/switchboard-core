@@ -651,6 +651,7 @@ func (m *Manager) remove(thread string) error {
 		return err
 	}
 	_ = os.Remove(m.shared("specs", m.UnitName(thread)+".json"))
+	_ = os.Remove(m.stopPath(thread))
 	if err := os.Remove(m.statePath(thread)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

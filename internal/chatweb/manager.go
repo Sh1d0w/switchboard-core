@@ -289,6 +289,31 @@ func validThread(t string) bool { return threadRe.MatchString(t) }
 
 func (m *Manager) chatDir(t string) string   { return filepath.Join(m.cfg.Dir, "chats", t) }
 func (m *Manager) statePath(t string) string { return filepath.Join(m.cfg.Dir, "state", t+".json") }
+
+// stopPath marks when a chat's resource stopped: its state file's time is its start's, and
+// a restart reads the stop from here (a later start's state file outdates it).
+func (m *Manager) stopPath(t string) string { return filepath.Join(m.cfg.Dir, "state", t+".stopped") }
+
+func (m *Manager) markStopped(t string) {
+	j, err := os.Stat(m.statePath(t))
+	if err != nil {
+		return
+	}
+	if s, err := os.Stat(m.stopPath(t)); err == nil && !s.ModTime().Before(j.ModTime()) {
+		return // (stopped since its start already: the first stop counts)
+	}
+	_ = os.WriteFile(m.stopPath(t), nil, 0o600)
+}
+
+// stoppedAt: when an adopted stopped resource stopped; now when nothing saw it stop.
+func (m *Manager) stoppedAt(t string) time.Time {
+	j, jerr := os.Stat(m.statePath(t))
+	s, serr := os.Stat(m.stopPath(t))
+	if jerr == nil && serr == nil && !s.ModTime().Before(j.ModTime()) {
+		return s.ModTime()
+	}
+	return time.Now()
+}
 func (m *Manager) specPath(unit string) string {
 	return filepath.Join(m.cfg.Dir, "shared", "specs", unit+".json")
 }
@@ -384,9 +409,7 @@ func (m *Manager) adopt(ctx context.Context) {
 			d.project, d.width, d.height, d.held = s.Project, s.Width, s.Height, s.Held
 			d.memCap, d.diskCap, d.webgl = s.MemCap, s.DiskCap, s.WebGL
 			d.state, d.by = Stopped, ByMachine
-			if fi, err := os.Stat(m.statePath(t)); err == nil {
-				d.ended = fi.ModTime()
-			}
+			d.ended = m.stoppedAt(t)
 		}
 		m.mu.Unlock()
 	}
@@ -679,6 +702,12 @@ func (m *Manager) Running() []string {
 }
 
 func (m *Manager) changed(d *browser) {
+	m.mu.Lock()
+	stopped := d.state == Stopped || d.state == Failed
+	m.mu.Unlock()
+	if stopped {
+		m.markStopped(d.thread)
+	}
 	if m.cfg.Changed == nil {
 		return
 	}
@@ -1154,6 +1183,7 @@ func (m *Manager) removeKeepShare(thread string) error {
 		return err
 	}
 	_ = os.Remove(m.specPath(m.UnitName(thread)))
+	_ = os.Remove(m.stopPath(thread))
 	if err := os.Remove(m.statePath(thread)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -1166,6 +1196,7 @@ func (m *Manager) remove(thread string) error {
 		return err
 	}
 	_ = os.Remove(m.specPath(m.UnitName(thread)))
+	_ = os.Remove(m.stopPath(thread))
 	if err := os.Remove(m.statePath(thread)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

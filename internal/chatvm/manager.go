@@ -315,6 +315,31 @@ func validThread(t string) bool { return threadRe.MatchString(t) }
 func (m *Manager) chatDir(t string) string   { return filepath.Join(m.cfg.Dir, "chats", t) }
 func (m *Manager) statePath(t string) string { return filepath.Join(m.cfg.Dir, "state", t+".json") }
 
+// stopPath marks when a chat's resource stopped: its state file's time is its start's, and
+// a restart reads the stop from here (a later start's state file outdates it).
+func (m *Manager) stopPath(t string) string { return filepath.Join(m.cfg.Dir, "state", t+".stopped") }
+
+func (m *Manager) markStopped(t string) {
+	j, err := os.Stat(m.statePath(t))
+	if err != nil {
+		return
+	}
+	if s, err := os.Stat(m.stopPath(t)); err == nil && !s.ModTime().Before(j.ModTime()) {
+		return // (stopped since its start already: the first stop counts)
+	}
+	_ = os.WriteFile(m.stopPath(t), nil, 0o600)
+}
+
+// stoppedAt: when an adopted stopped resource stopped; now when nothing saw it stop.
+func (m *Manager) stoppedAt(t string) time.Time {
+	j, jerr := os.Stat(m.statePath(t))
+	s, serr := os.Stat(m.stopPath(t))
+	if jerr == nil && serr == nil && !s.ModTime().Before(j.ModTime()) {
+		return s.ModTime()
+	}
+	return time.Now()
+}
+
 // UnitName is the unit of a chat's VM. Its prefix names this manager's folder: servers and
 // machine agents sharing one computer's systemd (a test server beside a machine agent) each
 // keep to their own units.
@@ -385,9 +410,7 @@ func (m *Manager) adopt(ctx context.Context) {
 				v := m.vmLocked(t)
 				v.project, v.work, v.owner, v.cid, v.token = s.Project, s.Work, Owner{s.UID, s.GID}, s.CID, s.Token
 				v.state, v.by, v.progress, v.tier = Stopped, ByMachine, nil, tierOf(s.Tier)
-				if fi, err := os.Stat(m.statePath(t)); err == nil {
-					v.ended = fi.ModTime()
-				}
+				v.ended = m.stoppedAt(t)
 			}
 		}
 		m.mu.Unlock()
@@ -1383,6 +1406,7 @@ func (m *Manager) remove(thread string) error {
 	if err := os.RemoveAll(m.chatDir(thread)); err != nil {
 		return err
 	}
+	_ = os.Remove(m.stopPath(thread))
 	if err := os.Remove(m.statePath(thread)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -1677,6 +1701,12 @@ func (m *Manager) State(thread string) (string, bool) {
 }
 
 func (m *Manager) changed(v *vm) {
+	m.mu.Lock()
+	stopped := v.state == Stopped || v.state == Failed
+	m.mu.Unlock()
+	if stopped {
+		m.markStopped(v.thread)
+	}
 	if m.cfg.Changed == nil {
 		return
 	}

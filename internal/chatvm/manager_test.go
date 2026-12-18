@@ -330,6 +330,40 @@ func TestAdopt(t *testing.T) {
 	}
 }
 
+// A restart reads a stopped VM's stop time back (its disk's day stopped counts from it), not
+// its state file's (its start's); one that stopped unseen counts from the restart.
+func TestAdoptKeepsTheStopTime(t *testing.T) {
+	r := newRig(t, time.Hour)
+	ping(t, r.attach(t, "t1"), "/_ping")
+	if err := r.m.Stop(r.ctx, "t1", chatvm.ByUser); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(r.dir, "vm", "state")
+	started, stopped := time.Now().Add(-72*time.Hour), time.Now().Add(-2*time.Hour)
+	os.Chtimes(filepath.Join(state, "t1.json"), started, started)
+	os.Chtimes(filepath.Join(state, "t1.stopped"), stopped, stopped)
+	adopted := func() time.Time {
+		exe, _ := os.Executable()
+		m, err := chatvm.New(chatvm.Config{Dir: filepath.Join(r.dir, "vm"), Program: exe, Units: r.f, Dial: r.f.Dial, MemMB: 4096, CPUs: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chatvm.AdoptForTests(m, r.ctx)
+		s, ok := m.Get("t1")
+		if !ok || s.State != chatvm.Stopped {
+			t.Fatalf("not adopted stopped: %+v", s)
+		}
+		return s.StoppedAt
+	}
+	if at := adopted(); at.Sub(stopped).Abs() > time.Second {
+		t.Fatalf("stopped at %v, want %v", at, stopped)
+	}
+	os.Remove(filepath.Join(state, "t1.stopped"))
+	if at := adopted(); time.Since(at) > time.Minute {
+		t.Fatalf("an unseen stop dated %v: its disk would go early", at)
+	}
+}
+
 func (r *rig) attach2(t *testing.T, m *chatvm.Manager, thread string) string {
 	sock := filepath.Join(r.dir, "sock2", thread)
 	os.MkdirAll(sock, 0o700)

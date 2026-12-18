@@ -32,8 +32,8 @@ func (e *Engine) diskTidyable(r Resource, now time.Time, sweep bool) (ok, idle b
 		return false, false
 	}
 	t, err := e.st.Thread(r.ThreadID)
-	if err != nil || t.Status == "starting" || t.Status == "running" && e.inTurn(t) {
-		return false, false
+	if err != nil || t.Status == "starting" || e.inTurn(t) || len(e.hostedConsults(t.ID)) > 0 {
+		return false, false // (an archived chat's consults work on in its container)
 	}
 	if t.Archived || t.DoneBy != "" || t.Status == "done" {
 		return !sweep || finished(t), false
@@ -60,6 +60,13 @@ func (e *Engine) freeStoppedDisks(machineID string, sweep bool) []Resource {
 		}
 		l := e.lock("start:" + r.ThreadID)
 		if !l.TryLock() { // (starting: it may be about to use it)
+			continue
+		}
+		if fr, err := e.resourceOf(r.ThreadID, r.Kind); err != nil {
+			l.Unlock()
+			continue
+		} else if ok, idle = e.diskTidyable(fr, time.Now(), sweep); !ok { // (started or woken meanwhile)
+			l.Unlock()
 			continue
 		}
 		ctx, cancel := context.WithTimeout(e.bgCtx, time.Minute)

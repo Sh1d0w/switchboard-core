@@ -50,6 +50,14 @@ func TestDiskTidyable(t *testing.T) {
 	done := mk(func(id string) { _ = e.st.SetArchived(id, true); _, _ = e.st.SetThreadDone(id, "user") })
 	archived := mk(func(id string) { _ = e.st.SetArchived(id, true) }) // (just archived: not finished)
 	starting := mk(func(id string) { _ = e.st.SetThreadStatus(id, "starting") })
+	midTurn := mk(nil) // (stored idle, its turn begun: run_started not seen yet)
+	e.mu.Lock()
+	e.rts[midTurn] = &threadRT{id: midTurn, ch: make(chan struct{}), busy: true}
+	e.mu.Unlock()
+	host := mk(func(id string) { _ = e.st.SetArchived(id, true); _, _ = e.st.SetThreadDone(id, "user") })
+	if err := e.st.CreateThread(&store.Thread{ProjectID: p.ID, Kind: "chat", ParentID: host, Consult: "working"}); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
 	day, hour := now.Add(-25*time.Hour).UnixMilli(), now.Add(-time.Hour).UnixMilli()
 	res := func(th string, state string, stopped int64) Resource {
@@ -70,6 +78,8 @@ func TestDiskTidyable(t *testing.T) {
 		{"archived, Tidy", res(archived, ResStopped, hour), false, true, false},
 		{"archived, not finished: the sweep waits", res(archived, ResStopped, hour), true, false, false},
 		{"starting", res(starting, ResStopped, day), false, false, false},
+		{"mid-turn, stored idle", res(midTurn, ResStopped, day), false, false, false},
+		{"done, a consult works in it", res(host, ResStopped, day), false, false, false},
 		{"deleted chat", res("t_gone", ResStopped, day), false, false, false},
 		{"stale list", Resource{ThreadID: idle, Kind: KindDocker, State: ResStopped, StoppedAt: day, Stale: true}, false, false, false},
 	} {
