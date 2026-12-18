@@ -284,8 +284,18 @@ func (e *Engine) buildMark(t *store.Thread, p *store.Project) string {
 
 // currentImage is what a chat's container should run now ("": can't tell), comparable with
 // the switchboard.image label its container got (containerArgs): on a machine, what its image
-// is built from (buildMark); here, the image's id.
+// is built from (buildMark); here, the image's id. With Claude Code's mark while a Claude
+// subscription is set up (withClaudeMark): a container from before it, or after it, restarts.
 func (e *Engine) currentImage(t *store.Thread, p *store.Project, machine string) string {
+	on, err := e.claudeWanted()
+	if err != nil {
+		return "" // (can't tell: no restart on a guess)
+	}
+	return withClaudeMark(e.currentBuild(t, p, machine), on)
+}
+
+// currentBuild is currentImage without Claude Code's mark.
+func (e *Engine) currentBuild(t *store.Thread, p *store.Project, machine string) string {
 	scripted := !leanChat(t) && strings.TrimSpace(p.Bootstrap) != ""
 	if machine != "" && machine != store.LocalMachine {
 		if scripted && p.BuildStatus != "ready" {
@@ -349,7 +359,9 @@ func (e *Engine) staleImage(rt *threadRT) bool {
 		return false
 	}
 	cur := e.currentImage(t, p, rt.machine)
-	return cur != "" && img != cur
+	// (a chat on the subscription's model is restarted all the same: its start then says why
+	// Claude Code can't be had, rather than its turns failing on a missing binary)
+	return cur != "" && img != cur && (isClaudeSub(e.st, t.ModelID) || !e.claudeMissingAccepted(rt.machine, img, cur))
 }
 
 // sweepRegistry keeps the base image (and the one before it, for an hour) and removes the

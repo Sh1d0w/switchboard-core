@@ -34,6 +34,7 @@ func TestScrubSecretsFindsSecrets(t *testing.T) {
 		name, in, want string
 	}{
 		{"anthropic", "key sk-" + "ant-api03-" + fakeToken(7, 90, b64url) + " end", "key sk-ant-••• end"},
+		{"claude setup-token", "paste sk-" + "ant-oat01-" + fakeToken(60, 95, b64url) + " end", "paste sk-ant-••• end"},
 		{"openrouter", "SK=sk-" + "or-v1-" + fakeToken(8, 64, "0123456789abcdef"), "SK=sk-or-•••"},
 		{"openai project", `"sk-` + `proj-` + fakeToken(9, 48, b64url) + `"`, `"sk-proj-•••"`},
 		{"plain sk", "sk-" + fakeToken(10, 48, alnum), "sk-•••"},

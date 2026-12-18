@@ -240,10 +240,13 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
   can spawn see a short "Models you can give agents" list in their instructions.
   `swbctl models --resolve` and `GET /models/resolve` resolve a name the same way; switching
   a chat's model (`PATCH /threads/{id}`) takes exact ids.
-- Subscription sign-in (Claude, ChatGPT) is not built: it needs a vendor token inside chat
-  containers (see the plan's warning). ACP adapters exist for both
-  (`@agentclientprotocol/claude-agent-acp`, `@zed-industries/codex-acp`), so the runner could
-  drive them unchanged once that is decided.
+- A Claude subscription (`claude-subscription`, MODEL-011) runs agents through the pinned
+  Claude Code (`internal/claudecode`, mounted at `/sb/claude`) as OpenCode's Claude Agent
+  provider; the token stays on the server (the gateway swaps Claude Code's placeholder).
+  Checked against a mock of Anthropic's API only. Anthropic's Claude Code legal page
+  (https://code.claude.com/docs/en/legal-and-compliance) says third parties may not store or intermediate plan tokens
+  or route requests through them, which the server's gateway does: the how-to says so as a
+  warning, and the risk to the account is the owner's. ChatGPT sign-in is not built.
 
 ## Model fallback
 
@@ -555,9 +558,8 @@ Worth knowing:
   simulated second machine on the same computer (`SMOKE_MACHINE=1 scripts/smoke.sh`: every
   check passes with all chats placed there), not yet across two real hosts on a tailnet.
 - Android.
-- Not planned (decided 2026-11-28): running chats on a Claude or ChatGPT subscription
-  (Claude Code / Codex sign-in). It would put a login token in reach of agents, and consumer
-  subscriptions may not be meant for third-party tools. Use API keys or your own model.
+- Not planned: running chats on a ChatGPT subscription (Codex sign-in). A Claude subscription
+  is supported since 2026-12-13 (MODEL-011), with its token kept out of agents' containers.
 - Old project and base images are removed after a newer build; chat history (events) is kept.
 - Provider keys, project secrets and Git connection secrets are encrypted in SQLite with a
   key in `vault.key` beside it (a copy of the database alone reveals none of them). Backups

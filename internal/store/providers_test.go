@@ -86,3 +86,43 @@ func TestDuplicateProviderNamesMigrated(t *testing.T) {
 		}
 	}
 }
+
+// A provider records when its key was saved; a Claude subscription's runs out a year after,
+// counted again when the token is replaced. Other kinds have no end.
+func TestProviderKeyExpiry(t *testing.T) {
+	st := openTest(t)
+	api, _ := st.CreateProvider("API", "anthropic", "https://api.anthropic.com/v1", "k")
+	sub, err := st.CreateProvider("Claude", "claude-subscription", "https://api.anthropic.com/v1", "sk-ant-oat01-x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	year := int64(365 * 24 * 60 * 60 * 1000)
+	if sub.KeySet == 0 || sub.Expires != sub.KeySet+year || api.Expires != 0 || api.KeySet == 0 {
+		t.Fatalf("made: sub %+v, api %+v", sub, api)
+	}
+	if _, err := st.db.Exec(`UPDATE providers SET key_set=1000 WHERE id=?`, sub.ID); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := st.Provider(sub.ID); p.Expires != 1000+year {
+		t.Errorf("read: %+v", p)
+	}
+	if err := st.SetProviderKey(sub.ID, "sk-ant-oat01-y"); err != nil {
+		t.Fatal(err)
+	}
+	ps, _ := st.Providers()
+	for _, p := range ps {
+		if p.ID == sub.ID && (p.KeySet <= 1000 || p.Expires != p.KeySet+year) {
+			t.Errorf("replaced: %+v", p)
+		}
+		if p.ID == api.ID && p.Expires != 0 {
+			t.Errorf("an API key ends: %+v", p)
+		}
+	}
+	// no token, nothing that runs out
+	if err := st.SetProviderKey(sub.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := st.Provider(sub.ID); p.HasKey || p.Expires != 0 {
+		t.Errorf("without a token: %+v", p)
+	}
+}

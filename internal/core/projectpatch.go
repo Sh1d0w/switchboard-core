@@ -179,6 +179,9 @@ func (req ProjectPatch) apply(p *store.Project, st *store.Store) error {
 			if _, err := st.Model(v); err != nil {
 				return fmt.Errorf("unknown advisor model %q (use a model id, \"off\", or empty for the server's default)", v)
 			}
+			if err := CheckAdvisor(st, v); err != nil {
+				return err
+			}
 		}
 		p.Advisor = v
 	}

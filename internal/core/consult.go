@@ -304,6 +304,9 @@ func (e *Engine) askConsult(asker *store.Thread, plan *mentionPlan, grant store.
 	if err != nil {
 		return err
 	}
+	if err := e.claudeForConsult(host, plan.switchTo); err != nil {
+		return err
+	}
 	var snap MentionSnap
 	for _, s := range plan.snaps {
 		if s.ModelID == plan.switchTo {
@@ -380,6 +383,9 @@ func (e *Engine) requestConsult(rt *threadRT, t *store.Thread, task, model strin
 	}
 	id, err := e.consultModel(t, model)
 	if err != nil {
+		return "", err
+	}
+	if err := e.claudeForConsult(host, id); err != nil {
 		return "", err
 	}
 	c := &store.Thread{ProjectID: t.ProjectID, ParentID: t.ID, Kind: "sub", Role: "consult", Title: fallbackTitle("consult", task),
@@ -985,6 +991,10 @@ func (e *Engine) startGuest(id string) {
 			case <-time.After(time.Second):
 			}
 		}
+	}
+	if why := e.claudeMissingFor(c.ModelID, rt); why != "" { // (a subscription's model runs Claude Code, in this container)
+		e.endConsult(id, outcomeFailed, why)
+		return
 	}
 	if err := e.writeConsultConfig(c, host, rt.machine); err != nil {
 		e.endConsult(id, outcomeFailed, "its config: "+err.Error())

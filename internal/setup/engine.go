@@ -1032,7 +1032,7 @@ func (e *Engine) nextSteps() []ui.NextStep {
 		n = append(n, ui.NextStep{Title: "Use it from this terminal", Command: "export SB_ADDR=" + url})
 	}
 	n = append(n,
-		ui.NextStep{Title: "Add an AI provider (it asks for the key)", Command: "swbctl provider add <name> --kind anthropic|openai|google|openrouter"},
+		ui.NextStep{Title: "Add an AI provider (it asks for the key)", Command: "swbctl provider add <name> --kind anthropic|openai|google|openrouter|claude-subscription"},
 		ui.NextStep{Title: "Add a machine to run agents' chats", Command: "swbctl setup machine <ssh-target>"},
 		ui.NextStep{Title: "Or open it in the Switchboard app, on your computer or Android", Command: ""},
 	)

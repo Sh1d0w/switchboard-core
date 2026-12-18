@@ -87,6 +87,9 @@ func (e *Engine) PatchProvider(ctx context.Context, id string, req ProviderPatch
 		if err := e.st.SetProviderKey(c.p.ID, c.key); err != nil {
 			return nil, nil, err
 		}
+		if c.p.Kind == KindClaudeSub { // (a new token: Claude Code tried again now, if it failed before)
+			e.WarmClaude()
+		}
 	}
 	p, err := e.st.Provider(c.p.ID)
 	if err != nil {

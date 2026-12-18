@@ -504,6 +504,9 @@ func (e *Engine) embedBatch(m *store.Model, pv *store.Provider, chunks []store.M
 
 // embedTexts asks a provider for normalised embedding vectors.
 func embedTexts(ctx context.Context, pv *store.Provider, model string, texts []string) ([][]float32, error) {
+	if pv.Kind == KindClaudeSub {
+		return nil, errClaudeSubOwnCalls
+	}
 	if pv.Kind == KindAnthropic || pv.Kind == KindGoogle {
 		return nil, fmt.Errorf("memory embeddings use an OpenAI-compatible /embeddings endpoint")
 	}

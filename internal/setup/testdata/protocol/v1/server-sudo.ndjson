@@ -12,5 +12,5 @@
 {"type":"step","id":"git","state":"ok","text":"Installed git and curl"}
 {"type":"step","id":"install","state":"ok","text":"Running 0.2.0"}
 {"type":"step","id":"publish","state":"skip","text":"This computer only (127.0.0.1:7777): connect through an SSH tunnel"}
-{"type":"result","network":"local","url":"http://127.0.0.1:7777","next":[{"title":"Reach it through an SSH tunnel","command":"ssh -N -L 7777:127.0.0.1:7777 me@box"},{"title":"Add an AI provider (it asks for the key)","command":"swbctl provider add <name> --kind anthropic|openai|google|openrouter"},{"title":"Add a machine to run agents' chats","command":"swbctl setup machine <ssh-target>"},{"title":"Or open it in the Switchboard app, on your computer or Android"}]}
+{"type":"result","network":"local","url":"http://127.0.0.1:7777","next":[{"title":"Reach it through an SSH tunnel","command":"ssh -N -L 7777:127.0.0.1:7777 me@box"},{"title":"Add an AI provider (it asks for the key)","command":"swbctl provider add <name> --kind anthropic|openai|google|openrouter|claude-subscription"},{"title":"Add a machine to run agents' chats","command":"swbctl setup machine <ssh-target>"},{"title":"Or open it in the Switchboard app, on your computer or Android"}]}
 {"type":"done"}

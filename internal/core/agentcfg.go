@@ -224,20 +224,22 @@ func (e *Engine) agentFiles(p *store.Project, t *store.Thread) (map[string]strin
 	if p.Permission == "ask" {
 		perm = "ask"
 	}
+	providerID, provider := "sb", map[string]any{
+		// the gateway (socket-forwarded to 127.0.0.1:4000) swaps in the real key
+		"npm":  k.npm,
+		"name": "Switchboard",
+		// (a consult agent's through its host's: consultRoute)
+		"options": sdkOptions(pv, "http://127.0.0.1:4000"+consultBase(t)+k.prefix),
+		"models":  ocModels,
+	}
+	if k.agent != "" { // one of OpenCode's own (the subscription: Claude Code, claudesub.go), still through the gateway
+		providerID, provider = agentProvider(k, "http://127.0.0.1:4000"+consultBase(t), ocModels)
+	}
 	cfg := map[string]any{
-		"$schema": "https://opencode.ai/config.json",
-		"provider": map[string]any{
-			"sb": map[string]any{
-				// the gateway (socket-forwarded to 127.0.0.1:4000) swaps in the real key
-				"npm":  k.npm,
-				"name": "Switchboard",
-				// (a consult agent's through its host's: consultRoute)
-				"options": sdkOptions(pv, "http://127.0.0.1:4000"+consultBase(t)+k.prefix),
-				"models":  ocModels,
-			},
-		},
-		"model":              "sb/" + m.Name,
-		"small_model":        "sb/" + m.Name,
+		"$schema":            "https://opencode.ai/config.json",
+		"provider":           map[string]any{providerID: provider},
+		"model":              providerID + "/" + m.Name,
+		"small_model":        providerID + "/" + m.Name,
 		"disabled_providers": []string{"opencode"},
 		"autoupdate":         false,
 		"share":              "disabled",

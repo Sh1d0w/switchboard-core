@@ -10,6 +10,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -37,8 +38,20 @@ func (e *Engine) SetAdvisorModel(id string) error {
 		if _, err := e.st.Model(id); err != nil {
 			return fmt.Errorf("unknown model %q", id)
 		}
+		if err := CheckAdvisor(e.st, id); err != nil {
+			return err
+		}
 	}
 	return e.st.SetSetting(advisorSetting, id)
+}
+
+// CheckAdvisor refuses a model that can't advise: a Claude subscription's answers agents only
+// (claudesub.go), and the advisor is Switchboard's own call.
+func CheckAdvisor(st *store.Store, id string) error {
+	if isClaudeSub(st, id) {
+		return errors.New("a Claude subscription's model can't be the advisor: it answers agents only; pick a model of an API key or a self-hosted one")
+	}
+	return nil
 }
 
 // ChangeAdvisorModel sets the server's default advisor ("" for none) as Settings and Operator
@@ -83,7 +96,7 @@ func (e *Engine) advisorFor(t *store.Thread) (*store.Model, *store.Provider, boo
 		return nil, nil, false
 	}
 	pv, err := e.st.Provider(m.ProviderID)
-	if err != nil {
+	if err != nil || pv.Kind == KindClaudeSub { // (refused as the advisor: CheckAdvisor)
 		return nil, nil, false
 	}
 	return m, pv, true

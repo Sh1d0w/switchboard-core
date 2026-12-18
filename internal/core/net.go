@@ -644,6 +644,16 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "provider removed", http.StatusBadGateway)
 		return
 	}
+	if pv.Kind == KindClaudeSub { // (its one-year token goes to Anthropic only, whatever the database says: a restore, a hand edit)
+		if err := claudeSubAddress(pv); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		if pv.APIKey == "" { // (a hand edit: never a bare "Bearer " in the placeholder's place)
+			http.Error(w, "the Claude subscription has no token: replace it in Settings → Models", http.StatusBadGateway)
+			return
+		}
+	}
 	target, err := url.Parse(pv.BaseURL)
 	if err != nil {
 		http.Error(w, "bad provider URL", http.StatusBadGateway)
@@ -652,6 +662,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Only the kind's inference and model-list routes are forwarded with the key. The path
 	// is cleaned so "../" can't reach anything else on the provider host.
 	k := kindOf(pv)
+	wire := wireKind(pv.Kind) // (the API its requests speak: the subscription's is Anthropic's)
 	suffix, ok := strings.CutPrefix(path.Clean(r.URL.Path), k.prefix)
 	if !ok || !k.routes.MatchString(r.Method+" "+suffix) {
 		http.Error(w, "this API call is not forwarded", http.StatusNotFound)
@@ -687,9 +698,9 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "the request is too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		req, err := parseRequest(pv.Kind, suffix, body)
+		req, err := parseRequest(wire, suffix, body)
 		if err == nil {
-			err = req.check(pv.Kind, m.Name, openNetwork)
+			err = req.check(wire, m.Name, openNetwork)
 		}
 		if err != nil {
 			// 400, not 403: OpenCode reads a 401 or 403 as the provider's key failing and
@@ -706,15 +717,15 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			tier = pv.ServiceTier
 		}
 		step := len(req.Tools) > 0 && !isCompaction
-		if body, err = llm.Shape(pv.Kind, suffix, body, step, effortFor(t, m, p), tier); err != nil {
+		if body, err = llm.Shape(wire, suffix, body, step, effortFor(t, m, p), tier); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		// images: at most as many as the model takes (a limit its server told before), and
 		// when it refuses a request for holding more, once more with the newest only (imagecap.go)
-		if imageRoute(pv.Kind, suffix) && bytes.Contains(body, []byte("image")) {
+		if imageRoute(wire, suffix) && bytes.Contains(body, []byte("image")) {
 			if limit := imageLimit(m.ID); limit > 0 {
-				if capped, _, err := capImages(pv.Kind, suffix, body, limit); err == nil {
+				if capped, _, err := capImages(wire, suffix, body, limit); err == nil {
 					body = capped
 				}
 			}
@@ -722,7 +733,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if base == nil {
 				base = http.DefaultTransport
 			}
-			capT = &imageCapTransport{base: base, kind: pv.Kind, suffix: suffix, modelID: m.ID, chat: g.threadID, body: body}
+			capT = &imageCapTransport{base: base, kind: wire, suffix: suffix, modelID: m.ID, chat: g.threadID, body: body}
 			transport = capT
 		}
 		// The agent step's request, classified into context categories from the body as it
@@ -736,7 +747,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// The body the retry sends again is held the same way (imageCapTransport). So once
 		// the classifications are done, a streaming response keeps neither body.
 		if agentStep {
-			estimate = classifyAsync(pv.Kind, body)
+			estimate = classifyAsync(wire, body)
 		}
 		held := &heldBody{b: body}
 		r.Body, _ = held.open()
@@ -763,9 +774,13 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			pr.Out.Host = target.Host
 			// no Accept-Encoding: the transport asks for gzip itself and hands back plain
 			// bytes, which the usage meter reads
-			pr.Out.Header = forwardableHeaders(r.Header, openNetwork)
+			pr.Out.Header = forwardableHeaders(r.Header, openNetwork, k.forward...)
 			// Switchboard's own (generic) attribution, never the chat's, and the key
-			llm.SetHeaders(pr.Out.Header, pv.Kind, pv.APIKey)
+			if k.auth != nil {
+				k.auth(pr.Out.Header, pv.APIKey)
+			} else {
+				llm.SetHeaders(pr.Out.Header, pv.Kind, pv.APIKey)
+			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			// whether the model's endpoint answers (modelwait.go): a 502, 503 or 504 is a server
@@ -780,7 +795,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if capT != nil { // the images' retry is over: its copies of the bodies go here
 				if estimate != nil && capT.resent != nil { // (answered with fewer images: that body's split)
-					estimate = classifyAsync(pv.Kind, capT.resent) // (the first body's classification is dropped)
+					estimate = classifyAsync(wire, capT.resent) // (the first body's classification is dropped)
 				}
 				capT.body, capT.resent = nil, nil
 			}
@@ -808,7 +823,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					case http.StatusPaymentRequired:
 						outOfCredits()
 					}
-					u = u.Normalise(pv.Kind)
+					u = u.Normalise(wire) // (the subscription's usage reads as Anthropic's)
 					g.e.recordUsage(t, m, u)
 					if compaction {
 						g.e.compacted(t, mt.text.String())

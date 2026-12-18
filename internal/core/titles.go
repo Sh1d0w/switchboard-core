@@ -200,7 +200,7 @@ func (e *Engine) autoTitle(t *store.Thread, task string) {
 			return
 		}
 		pv, err := e.st.Provider(m.ProviderID)
-		if err != nil {
+		if err != nil || pv.Kind == KindClaudeSub { // (a subscription answers agents only: the chat keeps its first words)
 			return
 		}
 		ans, used, err := complete(ctx, pv, m.Name, titleSystem, titleRequest(task))

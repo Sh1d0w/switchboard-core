@@ -16,6 +16,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
+	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
 	"log"
 	"net/url"
 	"os"
@@ -56,6 +57,10 @@ type Engine struct {
 	// who watches each device (screen.go), screens the streams waiting for a machine's upload
 	devs         *chatdev.Manager
 	androidChats sync.Map
+	// claude: Claude Code on this server, for the chats of a Claude subscription (claudesub.go);
+	// claudeFails: when each machine last started a chat without it (noteClaudeStart)
+	claude      *claudecode.Installer
+	claudeFails sync.Map
 	// androidSwitching: projects whose Android switch-off is under way; androidOffDone: chats
 	// whose device that switch-off (or a machine's report after it) turned off and told
 	androidSwitching, androidOffDone sync.Map
@@ -281,7 +286,9 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	}
 	e.log.SetClean(e.cleanLog)
 	e.reg = NewRegistry(filepath.Join(cfg.DataDir, "registry"))
+	e.claude = claudecode.New(cfg.DataDir)
 	e.bgCtx, e.bgStop = context.WithCancel(context.Background())
+	e.claude.Bind(e.bgCtx) // (a download stops with the server, not with a chat that waited for it)
 	if err := e.ensureLocalMachine(); err != nil {
 		return nil, err
 	}
@@ -302,11 +309,15 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	e.settleInterruptedBuilds()
 	e.settleBuildAttempts()
 	e.reconcileBootstrapApprovals()
-	e.migrateWorkerBuilds()  // (once: this computer keeps only the images its own chats run: workerbuilds.go)
-	e.migrateMemoryLayouts() // (rules out of MEMORY.md, into RULES.md: memlayout.go)
-	e.recheckCanvases()      // (once: canvases taken by their marks, checked as a save is now)
-	e.sweepParts(true)       // (part files of uploads that went, and of streams a stop cut: chunkupload.go)
-	e.opBoot()               // (Operator's turns a stop cut, its proposals settled: operator.go)
+	e.migrateWorkerBuilds()            // (once: this computer keeps only the images its own chats run: workerbuilds.go)
+	e.migrateMemoryLayouts()           // (rules out of MEMORY.md, into RULES.md: memlayout.go)
+	e.recheckCanvases()                // (once: canvases taken by their marks, checked as a save is now)
+	e.sweepParts(true)                 // (part files of uploads that went, and of streams a stop cut: chunkupload.go)
+	e.opBoot()                         // (Operator's turns a stop cut, its proposals settled: operator.go)
+	if on, _ := e.claudeWanted(); on { // (a pin moved by an update, or a restored server: downloaded before chats need it)
+		e.WarmClaude()
+		e.syncClaudeModels() // (and its models, which move with it)
+	}
 	return e, nil
 }
 
