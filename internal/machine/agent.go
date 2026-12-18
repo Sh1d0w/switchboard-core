@@ -198,6 +198,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.runnerDir = runnerDir
 	a.claude = claudecode.New(a.DataDir)
+	a.claude.Bind(ctx) // (a download stops with this agent, not with the chat start that waited for it)
 	if a.identity, err = core.HostIdentity(a.DataDir); err != nil {
 		return err
 	}
