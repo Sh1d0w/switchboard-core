@@ -31,19 +31,6 @@
 html { scroll-behavior: smooth; scroll-padding-top: 16px; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 var(--font); -webkit-font-smoothing: antialiased; }
 .sbp { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 28px; max-width: 1240px; margin: 0 auto; padding: 28px 28px 80px; }
-/* narrow (a phone): the contents become a sticky bar of section chips */
-@container page (max-width: 860px) {
-  .sbp { grid-template-columns: 1fr; gap: 16px; padding: 16px 16px 60px; }
-  .toc { top: 0; z-index: 2; max-height: none; overflow: visible; margin: 0 -16px; padding: 8px 16px; background: var(--bg); }
-  .toc .tools, .toc li.sub, .toc .progress, .toc li a .n { display: none !important; }
-  .toc ol { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
-  .toc li a { white-space: nowrap; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); font-size: 13px; }
-  .toc li a.on { border-color: transparent; }
-  .top h1 { font-size: 21px; }
-  section.card > header { padding: 14px 14px; }
-  section.card > .body { padding: 0 14px 16px; }
-  .srow { padding: 10px 12px; }
-}
 body { container: page / inline-size; }
 
 /* header: title, status and version on one line, the other fields as one line under it */
@@ -196,4 +183,17 @@ ul.tasks li.done > span { color: var(--muted); text-decoration: line-through; }
 
 .hl { animation: hl 1.2s ease; } @keyframes hl { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: 0 0 0 0 transparent; } }
 .empty { display: none; padding: 30px; text-align: center; color: var(--muted); }
+/* narrow (a phone), after the rules it overrides: the contents become a sticky bar of section chips */
+@container page (max-width: 860px) {
+  .sbp { grid-template-columns: 1fr; gap: 16px; padding: 16px 16px 60px; }
+  .toc { top: 0; z-index: 2; min-width: 0; max-height: none; overflow: visible; margin: 0 -16px; padding: 8px 16px; background: var(--bg); }
+  .toc .tools, .toc li.sub, .toc .progress, .toc li a .n { display: none !important; }
+  .toc ol { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+  .toc li a { white-space: nowrap; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); font-size: 13px; }
+  .toc li a.on { border-color: transparent; }
+  .top h1 { font-size: 21px; }
+  section.card > header { padding: 14px 14px; }
+  section.card > .body { padding: 0 14px 16px; }
+  .srow { padding: 10px 12px; }
+}
 @media print { .toc { display: none; } .sbp { grid-template-columns: 1fr; } section.card.shut > .body { display: block; } section.card { break-inside: avoid-page; } }
