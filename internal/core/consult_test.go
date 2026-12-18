@@ -198,7 +198,7 @@ func TestConsultReportAckAndEnd(t *testing.T) {
 	}
 	cur, _ := e.st.Thread(c.ID)
 	out, err := e.callTool(context.Background(), nil, cur, "report", json.RawMessage(`{"result":"done: the cache wasn't reset between runs\n**Changes** none"}`))
-	if err != nil || !strings.Contains(out, "Report delivered") {
+	if err != nil || !strings.Contains(out, "Report stored") {
 		t.Fatalf("report: %q %v", out, err)
 	}
 	ms, _ := e.st.TakeMail(agent.ID, 10, false)

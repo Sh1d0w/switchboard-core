@@ -54,12 +54,15 @@ func TestRecordOutput(t *testing.T) {
 import { recordOutput } from "./toolcall.ts";
 const body = "START" + "x".repeat(10000) + "--- FAIL: TestZ";
 const note = "\n\n<switchboard-note key=\"k\">" + "n".repeat(300) + "</switchboard-note>";
+const marker = "\n[showing lines 1-1785 of 2000 (last line cut); full output saved to /tmp/tool_abc]";
 console.log(JSON.stringify([
   recordOutput("short", 4000),
   recordOutput(body, 4000),
   recordOutput(body + note, 4000),
   recordOutput("a" + "\u{1F600}".repeat(3000), 4000),
   recordOutput("a" + "\n\n<switchboard-note key=\"k\">" + "n".repeat(5000) + "</switchboard-note>", 4000).length,
+  recordOutput(body + marker, 4000),
+  recordOutput("a" + "\n\n<switchboard-note key=\"k\">" + "n".repeat(5000) + "</switchboard-note>" + marker, 4000),
 ]));
 `
 	cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script)
@@ -100,6 +103,13 @@ console.log(JSON.stringify([
 	}
 	if n := got[4].(float64); n > 2100 {
 		t.Errorf("a long note isn't bounded: %v characters", n)
+	}
+	// OpenCode's truncation marker survives at the end, even when the note was clipped.
+	const marker = "\n[showing lines 1-1785 of 2000 (last line cut); full output saved to /tmp/tool_abc]"
+	for _, i := range []int{5, 6} {
+		if s := got[i].(string); !strings.HasSuffix(s, marker) {
+			t.Errorf("case %d: the truncation marker was dropped: %q", i, s[max(0, len(s)-120):])
+		}
 	}
 }
 

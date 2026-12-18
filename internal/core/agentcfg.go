@@ -45,10 +45,14 @@ const (
 	// before compaction); on small windows the floor in compactReserve still binds, so the
 	// change mostly helps large windows.
 	compactAt = 925
-	// toolStepTokens is the largest a single step can grow the conversation by before the
-	// next overflow check: OpenCode truncates a tool result at 51,200 bytes and counts
-	// about four bytes to a token (its own estimator is len/4).
-	toolStepTokens = 51200 / 4
+	// toolOutputMaxBytes / toolOutputMaxLines: the generic tool-result cap Switchboard emits in
+	// every chat's config (OpenCode's default, kept explicit so the policy is Switchboard's; long
+	// mail never rides a tool result — mailread.go). toolStepTokens is the largest a single step
+	// can grow the conversation by before the next overflow check, counting about four bytes to
+	// a token (OpenCode's own estimator is len/4).
+	toolOutputMaxBytes = 51_200
+	toolOutputMaxLines = 2_000
+	toolStepTokens     = toolOutputMaxBytes / 4
 )
 
 // workingContext is the context a chat's agent works with: its model's window. A model
@@ -244,6 +248,9 @@ func (e *Engine) agentFiles(p *store.Project, t *store.Thread) (map[string]strin
 		// OpenCode 2.x's own scheduler would wake the session where Switchboard can't see or
 		// stop it: agents set timers (switchboard_set_timer) and ask for automations instead
 		"automations": false,
+		// pinned: generic tool results stay at OpenCode's 51,200 B / 2,000 lines (never raised);
+		// its [showing …] marker is kept in the record (runner/toolcall.ts recordOutput)
+		"tool_output": map[string]any{"max_bytes": toolOutputMaxBytes, "max_lines": toolOutputMaxLines},
 		// skill: OpenCode's own skills come from files an agent can write (the workspace, its
 		// home); Switchboard's skill tool serves the project's instead
 		"permission": chatPermissions(t, perm),

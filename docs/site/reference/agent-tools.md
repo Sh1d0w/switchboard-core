@@ -43,7 +43,7 @@ There are three kinds of chat. The **main chat** (kind `orchestrator`, no parent
 | Tool | Main chat | Plain chat | Agent |
 |---|---|---|---|
 | `spawn_agent`, `stop_agent` | yes | yes | no (asks its coordinator) |
-| `send_message`, `wait_for_messages`, `list_agents`, `team_status` | yes | yes | yes |
+| `send_message`, `wait_for_messages`, `read_mail`, `list_agents`, `team_status` | yes | yes | yes |
 | `report` | no | no | yes |
 | `mark_done` | its agents only | its agents only | itself |
 | `memory_read`, `memory_write`, `memory_edit`, `memory_search`, `memory_list` | yes | yes | yes |
@@ -137,12 +137,13 @@ Sends a message to another agent in the same project: the parent, one of its age
 | `text` | string | yes | Message. |
 | `urgent` | boolean | no | Only for an agent's message to the agent that started it: true when it must act now (a decision, another agent, a change other agents depend on). |
 
-**Returns** `Sent.`
+**Returns** `Sent.`; for a message over 16 KiB (`inlineMailMax`): `Sent. (Stored as mail #N; it is over 16384 bytes, so <id> gets a short notice now and the full text as a prompt at its next turn, or reads it with switchboard_read_mail id=N.)`, then the handed-files line.
 
 **Rules**
 
 - The recipient must be in the same project and can't be the sender. An empty message is refused.
-- If the recipient is busy, the message reaches it after its current step: OpenCode's Switchboard plugin appends waiting messages to the next tool result. Otherwise it starts the recipient's next turn.
+- Short mail (at most 16 KiB) to a busy recipient reaches it after its current step: OpenCode's Switchboard plugin appends waiting messages to the next tool result.
+- **Long mail (over 16 KiB) never rides a tool result**: OpenCode truncates generic tool results at 51,200 bytes / 2,000 lines, cutting mid-word. It stays queued for the recipient's next turn, whose prompt carries it whole; a busy recipient gets only a short notice (how many are queued, each mail id, sender, size and opening words) and the notice isn't repeated after every tool call. The recipient can read it whole, paged, with `switchboard_read_mail`, and it stays stored for recovery.
 - **An agent's message to its parent is held unless `urgent`** (progress, a finding; an agent writes only in its turn): it doesn't start the parent's turn, and goes with the parent's next one (or after its current step, when the parent is busy or waiting for messages). It starts the parent's turn once the agent calls `wait_for_messages` (it wants an answer), its turn ends or its container stops, or its oldest held message has waited 20 minutes (then all of that agent's go together). `urgent: true` starts the parent's turn at once, as every other message does. A Stop of the parent keeps held messages for its next turn. The `agent_message` event shows in both chats when it's sent, as before, with `starts_turn: false`: the apps don't show the parent as queued for it. (A stream of updates used to start a stream of coordinator turns, and as many "nothing new" lines to you.)
 - A recipient that was `done` or `stopped` goes back to `idle`, and an archived chat comes back out of the archive.
 - The message shows in both chats as an `agent_message` event.
@@ -336,7 +337,23 @@ The agent's MCP client waits up to 300 seconds for any Switchboard tool (`experi
 
 **Returns** as soon as something arrives: up to 20 waiting messages, each framed by who sent it. Your own message is marked as yours and says it comes first (`[Switchboard] The user wrote to you…`), so the agent does what you ask before going on with its agents. Files you attached to a message are saved into the workspace. If one of them is your message, the push or PR permission it carries joins the current turn's. When the agent has agents and none of them is at work (in a turn, running, starting, or with a message waiting to start it; an agent whose start failed doesn't count), it returns at once that nothing is on its way, tells the agent not to wait again but to answer you and end its turn, and lists each agent's status; an agent that writes later starts a new turn. An agent that waits again within a minute of being told so waits for its timeout as usual (no instant answers to spin on). Otherwise, on timeout it returns `No new messages yet.` plus each agent's id, role and status. If you stop the chat while it waits, it returns `Interrupted by the user. Stop and end your turn.`
 
-<!-- source: internal/core/tools.go:41-42, internal/core/tools.go:161-191, internal/core/tools.go:431-441, internal/store/store.go:1144-1190 -->
+**Long messages.** A message over 16 KiB is never returned in full inside this tool result. It stays queued (not marked delivered) and `wait_for_messages` returns at once with a short notice inside the keyed frame: how many are queued, each one's stable mail id (`mail #N`), sender, kind, byte and line counts, and its opening words. The full text arrives as a prompt at the agent's next turn (all queued mail batched into that one prompt), or the agent reads it now, paged, with `switchboard_read_mail`. A notice is not repeated for the same mail within one turn.
+
+<!-- source: internal/core/tools.go (wait_for_messages, waitResultWithDeferred), internal/core/mailread.go (inlineMailMax, longMailNotice, readMailTool), internal/store/store.go (InterjectMailInline) -->
+
+### `switchboard_read_mail`
+
+Reads the whole stored text of a message or report by its mail id: one the caller received, or one it sent (a mail id named in a long-message notice, a `wait_for_messages` answer, or a `report` confirmation). Available to every chat. It reads SQLite storage directly, so the full text stays readable after its sender ends, is archived, or its disk is freed.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `id` | integer | yes | The mail id (the `N` in `mail #N`). |
+| `offset` | integer | no | Byte offset to start at. Default 0. |
+| `limit` | integer | no | At most this many bytes. Default 24000, max 32000 (well under OpenCode's 51,200 B tool-result cap). |
+
+**Returns** `Mail #N — <kind> from <sender>, <age> ago (<bytes> bytes, <lines> lines)` (attachments and Switchboard's run line when any), then the requested bytes (never splitting a UTF-8 character), then either `[end of message #N: <bytes> bytes]` or `[showing bytes A-B of T; call switchboard_read_mail with id=N offset=B for the rest]`. An id outside the caller's own mail (sent or received, same project) is refused as no such message. The user has the same recovery through `GET /api/v1/threads/{id}/mail` and `GET /api/v1/threads/{id}/mail/{mail_id}` (`swbctl mail`).
+
+<!-- source: internal/core/mailread.go (readMailTool, SliceMail, mailAccessible), internal/core/tools.go (allTools, read_mail case), internal/api/mail.go, internal/cli/mail.go -->
 
 ### `switchboard_list_agents`
 
@@ -513,11 +530,11 @@ The coordinator's prompt tells it to answer questions about pull requests from t
 
 <!-- source: internal/core/prlist.go; internal/core/issues.go (list_pull_requests, read_pull_request); internal/core/state.go (stateRequestsLine) -->
 
-**Returns** `Report delivered. Your task is complete; end your turn now.`
+**Returns** an honest confirmation of what happened to the body: `Report stored as mail #N and queued for <parent>. The full text reaches it whole — after its current step if it is busy, otherwise at its next turn (it can also read it with switchboard_read_mail id=N).` (for a report over 16 KiB: `... It is over 16384 bytes, so it is never put in a tool result: <parent> gets a short notice now and the full text as a prompt at its next turn (it can also read it whole, paged, with switchboard_read_mail id=N).`), followed by `Your task is complete: end your turn now, without another message (don't summarize or repeat the report).` It never claims the parent's model saw the whole report when the body may only be queued or pointed at. A memory tidy's report is recorded in the main chat (`Report stored: the memory tidy is recorded in the main chat. …`).
 
 **Refused** while the agent's todo list has items `pending` or `in_progress`, with `Update your todo list first: mark finished items completed and dropped ones cancelled. Still open: <items>. Then call report again`. Nothing is delivered then. An item that is the report itself ("Report", "Send the final report", "Report to the coordinator") doesn't count: it's marked completed once the report is delivered, or once the agent sends its coordinator a message (`send_message`) with everything else on its list done, as a follow-up's result often goes. An empty `result` is refused. An agent that never wrote a todo list may report; the reminder that follows its task asks it to write one, says the user follows its progress only there, and says that `report` is refused while items are open. A memory tidy isn't checked.
 
-**What happens:** Switchboard records the commits the agent had published when it reported, in every repository; that is what `accept` later takes. The report goes to the parent's mailbox as a `report` message. The agent's status becomes `done` and it moves to the project's archive. The parent's chat gets a `subagent_finished` event. The runner refuses the call while the workspace has uncommitted changes (see above).
+**What happens:** Switchboard records the commits the agent had published when it reported, in every repository; that is what `accept` later takes. The report goes to the parent's mailbox as a `report` message, whole (SQLite has no body cap). Short reports reach a busy parent after its current step; reports over 16 KiB stay queued for the parent's next turn, whose prompt carries them whole (a busy parent gets a notice with the mail id, never the body in a tool result). The full text stays stored for recovery (`switchboard_read_mail`, `GET /api/v1/threads/{id}/mail/{mail_id}`, `swbctl mail`) even after the agent ends, is archived, or its disk is freed. The agent's status becomes `done` and it moves to the project's archive. The parent's chat gets a `subagent_finished` event. The runner refuses the call while the workspace has uncommitted changes (see above).
 
 <!-- source: internal/core/tools.go:45-46, internal/core/tools.go:211-223, internal/core/base.go:241-251, runner/mcp.ts:47-54, runner/git.ts:82-96, internal/core/prompts/subagent.md:27-31 -->
 

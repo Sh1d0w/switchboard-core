@@ -95,7 +95,7 @@ func TestRequestConsult(t *testing.T) {
 		t.Errorf("the agent's report while its consult works: %v", err)
 	}
 	guest, _ := e.st.Thread(id)
-	if out, err := e.callTool(context.Background(), nil, guest, "report", json.RawMessage(`{"result":"reviewed: two findings\n**Changes** none"}`)); err != nil || !strings.Contains(out, "Report delivered") {
+	if out, err := e.callTool(context.Background(), nil, guest, "report", json.RawMessage(`{"result":"reviewed: two findings\n**Changes** none"}`)); err != nil || !strings.Contains(out, "Report stored") {
 		t.Fatalf("the guest's report: %q %v", out, err)
 	}
 	if rec := e.consultRec(id); rec.Report == 0 {

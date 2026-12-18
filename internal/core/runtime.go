@@ -96,6 +96,9 @@ type threadRT struct {
 	cmds      map[string]*RunningCommand
 	turnError string
 	heldError json.RawMessage
+	// longNotified: long mail already pointed at in this turn (it stays pending for the next
+	// turn's prompt, so the notice isn't repeated after every tool call); reset at run_started
+	longNotified map[int64]bool
 	// handMu: handing the user's mail over mid-turn (/interject, wait_for_messages) and Send
 	// now's check that some waits, one at a time: a message taken meanwhile isn't left behind
 	// by a turn cancelled for it
@@ -149,6 +152,30 @@ func (rt *threadRT) moreWorkMidTurn(t *store.Thread, mails []store.Mail) {
 			return
 		}
 	}
+}
+
+// unnotifiedLong returns the deferred mail not yet pointed at in this turn and marks it so;
+// nil rt (a test without a running chat) notices every time.
+func (rt *threadRT) unnotifiedLong(mails []store.Mail) []store.Mail {
+	if len(mails) == 0 {
+		return nil
+	}
+	if rt == nil {
+		return mails
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.longNotified == nil {
+		rt.longNotified = map[int64]bool{}
+	}
+	var out []store.Mail
+	for _, m := range mails {
+		if !rt.longNotified[m.ID] {
+			rt.longNotified[m.ID] = true
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func (rt *threadRT) setLastWork(t time.Time) {
@@ -1505,7 +1532,7 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 			e.sweepFinished()
 			e.sweepUploads()
 			e.goBG(e.sweepBases) // (up to minutes a project: not in the way of noticing dead chats)
-			e.goBG(func() {       // (removed repos' mirrors a running chat held: repocleanup.go)
+			e.goBG(func() {      // (removed repos' mirrors a running chat held: repocleanup.go)
 				sweepCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 				defer cancel()
 				e.SweepRemovedRepos(sweepCtx)

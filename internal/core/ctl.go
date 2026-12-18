@@ -135,7 +135,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					if cur, err := thread(); err == nil && (e.maybeRefresh(rt, cur) || !e.refreshRestarted(rt, cur)) {
 						continue // (the restart goes first; the mail waits for the fresh session)
 					}
-					if mails, err = e.st.TakeMail(rt.id, 20, true); err != nil {
+					if mails, err = e.st.TakeMail(rt.id, 0, true); err != nil {
 						http.Error(w, err.Error(), 500)
 						return
 					}
@@ -295,6 +295,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				rt.busy, rt.lastWork, rt.afterTurn = true, time.Now(), ""
 				rt.interrupting, rt.handed = false, false // (a Send now is over once a turn starts)
 				rt.turn++
+				rt.longNotified = nil // (a new turn: long mail pending is pointed at again, then prompted)
 				rt.reportRefused = "" // (a refusal from an earlier turn isn't this one's)
 				rt.noteTurn = e.questionNoteMail(t.ID, p.MailIDs)
 				rt.mu.Unlock()
@@ -544,7 +545,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			writeJSON(w, 200, map[string]string{"text": ""})
 			return
 		}
-		mails, err := e.handOver(rt, t.ID) // (none after a Send now: interrupt.go)
+		mails, deferred, err := e.handOver(rt, t.ID) // (none after a Send now: interrupt.go)
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
@@ -571,6 +572,9 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 		}
 		files, _ := e.mailFiles(t, mails, false) // a tool's result carries text only
 		text := e.interjection(mails)
+		if notice := e.longMailNotice(rt.unnotifiedLong(deferred)); notice != "" {
+			text = strings.TrimLeft(text+"\n\n"+notice, "\n")
+		}
 		if text != "" {
 			text += e.followUpTodoNote(t, mails)
 		}

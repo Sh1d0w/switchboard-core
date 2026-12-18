@@ -45,8 +45,12 @@ var allTools = []ToolDef{
 		obj(map[string]any{"agent": str("The id of the agent you started"), "reason": str("Why it's stopped, in a sentence (the agent reads it if it's brought back)")}, "agent", "reason")},
 	{"send_message", "Send a message to another agent in this project (your parent, an agent you started, or a sibling). It reaches a busy agent after its current step, so you can steer your agents mid-task; an idle or finished agent you started picks it up in a new turn, in its own workspace and branch.",
 		obj(map[string]any{"to": str("Agent id"), "text": str("Message"), "urgent": map[string]any{"type": "boolean", "description": "Only for a message to the agent that started you: true when it must act now (you need a decision or another agent, or something other agents depend on changed). Otherwise your message (progress, a finding) waits for its next turn, and reaches it at the latest when you wait for an answer or your turn ends."}}, "to", "text")},
-	{"wait_for_messages", "Wait for messages or reports from other agents (or the user). Returns as soon as something arrives, or after the timeout. Use this instead of sleep.",
+	{"wait_for_messages", "Wait for messages or reports from other agents (or the user). Returns as soon as something arrives, or after the timeout. Use this instead of sleep. A message too long for a tool result comes back as its mail id and a short summary; its full text arrives as a prompt at your next turn or can be read now with switchboard_read_mail.",
 		obj(map[string]any{"timeout_seconds": map[string]any{"type": "integer", "description": "Max seconds to wait (default 90, max 240)"}})},
+	{"read_mail", "Read the whole text of a stored message or report by its mail id (named in a long-message notice, a wait_for_messages answer, or a report's confirmation): one you received, or one you sent. Paged in bytes, so it never hits the tool-result cap: pass offset (default 0) and limit (default 24000, max 32000), and continue with the offset the answer gives. The full text stays stored after the sender ends, is archived, or its disk is freed.",
+		obj(map[string]any{"id": map[string]any{"type": "integer", "description": "The mail id (the N in mail #N)"},
+			"offset": map[string]any{"type": "integer", "description": "Byte offset to start at (default 0)"},
+			"limit":  map[string]any{"type": "integer", "description": "At most this many bytes (default 24000, max 32000)"}}, "id")},
 	{"wait_for", "Wait for something in your container instead of sleeping: a line in a log file (file + pattern), a port that accepts connections (port), or a process that ends (pid). " +
 		"Returns as soon as it's there, when the job writing the log has ended without it (nothing has the file open for writing any more), when a message arrives for you, or after timeout_seconds, with the log's last lines. Start the build or server in the background first, writing to a log " +
 		"(setsid nohup CMD > /work/.scratch/x.log 2>&1 < /dev/null &), then wait_for it. Use this instead of sleep N. " +
@@ -447,13 +451,18 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		}
 		urgent, _ := a["urgent"].(bool)
 		var handed []store.Attachment
-		if err := e.deliverOpts(t, to, "agent", s("text"), runNote{handed: &handed}, urgent); err != nil {
+		var mid int64
+		if err := e.deliverOpts(t, to, "agent", s("text"), runNote{handed: &handed, mailID: &mid}, urgent); err != nil {
 			return "", err
 		}
 		if t.Kind == "sub" && to.ID == t.ParentID && len(e.unfinishedTodos(t)) == 0 {
 			e.tickReportTodos(t) // (all else done: a follow-up's result, sent as a message, is its report)
 		}
-		return "Sent." + e.handedLine(t, handed, s("text")), nil
+		out := "Sent."
+		if deferredMail(store.Mail{Body: s("text")}) {
+			out = fmt.Sprintf("Sent. (Stored as mail #%d; it is over %d bytes, so %s gets a short notice now and the full text as a prompt at its next turn, or reads it with switchboard_read_mail id=%d.)", mid, inlineMailMax, to.ID, mid)
+		}
+		return out + e.handedLine(t, handed, s("text")), nil
 
 	case "wait_for_messages":
 		e.releaseHeld(t.ID) // (what it told its coordinator mid-turn: it waits for an answer now)
@@ -473,36 +482,43 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			if rt.isInterrupting() { // the user's Send now: their messages start the next turn (interrupt.go)
 				return "Interrupted by the user. Stop and end your turn.", nil
 			}
-			var mails []store.Mail
+			var mails, deferred []store.Mail
 			var err error // (relays alone don't end a wait: they go with what does)
 			if n, _ := e.st.WaitEndingMail(t.ID); n > 0 {
-				if mails, err = e.handOver(rt, t.ID); err != nil { // (a grant in one joins the turn's)
+				if mails, deferred, err = e.handOver(rt, t.ID); err != nil { // (a grant in one joins the turn's)
 					return "", err
 				}
-				if len(mails) == 0 && rt.isInterrupting() { // (a Send now came first)
+				if len(mails) == 0 && len(deferred) == 0 && rt.isInterrupting() { // (a Send now came first)
 					return "Interrupted by the user. Stop and end your turn.", nil
 				}
 			}
-			if len(mails) > 0 {
+			if len(mails) > 0 || len(deferred) > 0 {
 				if ctx.Err() != nil { // the call went away: they weren't handed over
-					ids := make([]int64, len(mails))
-					for i, m := range mails {
-						ids[i] = m.ID
+					if len(mails) > 0 {
+						ids := make([]int64, len(mails))
+						for i, m := range mails {
+							ids[i] = m.ID
+						}
+						_ = e.st.UndeliverMail(t.ID, ids)
 					}
-					_ = e.st.UndeliverMail(t.ID, ids)
 					return "Interrupted.", nil
 				}
-				files, _ := e.mailFiles(t, mails, false)
-				addFiles(ctx, files)
-				if evs := userEvents(mails); len(evs) > 0 { // (the apps: those bubbles are no longer queued)
-					ids, kinds := make([]int64, len(mails)), make([]string, len(mails))
-					for i, m := range mails {
-						ids[i], kinds[i] = m.ID, m.Kind
+				noticed := rt.unnotifiedLong(deferred)
+				if len(mails) > 0 || len(noticed) > 0 {
+					if len(mails) > 0 {
+						files, _ := e.mailFiles(t, mails, false)
+						addFiles(ctx, files)
+						if evs := userEvents(mails); len(evs) > 0 { // (the apps: those bubbles are no longer queued)
+							ids, kinds := make([]int64, len(mails)), make([]string, len(mails))
+							for i, m := range mails {
+								ids[i], kinds[i] = m.ID, m.Kind
+							}
+							e.Emit(t.ProjectID, t.ID, "interjected", map[string]any{"mail_ids": ids, "kinds": kinds, "events": evs}, true)
+						}
+						rt.moreWorkMidTurn(t, mails)
 					}
-					e.Emit(t.ProjectID, t.ID, "interjected", map[string]any{"mail_ids": ids, "kinds": kinds, "events": evs}, true)
+					return e.waitResultWithDeferred(t, mails, noticed), nil
 				}
-				rt.moreWorkMidTurn(t, mails)
-				return e.waitResult(t, mails), nil
 			}
 			if kids, busy := e.helpersAtWork(t); len(kids) > 0 && !busy && rt.sayIdleNow() {
 				return e.waitSummary(t), nil // nothing is on its way: don't sit out the timeout
@@ -515,6 +531,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				return "Interrupted.", nil
 			}
 		}
+
+	case "read_mail":
+		return e.readMailTool(t, int64(n("id")), n("offset"), n("limit"))
 
 	case "team_status":
 		return e.teamStatus(t)
@@ -614,10 +633,11 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			run = runNote{line: led.runLine(mask), brief: led.runBrief(mask)}
 		}
 		if e.tidyReported(ctx, t, s("result")) { // a memory tidy: a line in the main chat (memtidy.go)
-			return reportDelivered, nil
+			return reportDeliveredTidy, nil
 		}
 		var edited, ran []string
 		var reportMail int64
+		run.mailID = &reportMail
 		if isConsult(t) { // Switchboard's line on the files it changed, with the run line (consult.go)
 			edited, ran = e.consultChanges(t)
 			if files := changesLine(edited, ran); files != "" {
@@ -625,19 +645,19 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			} else {
 				run.line = strings.TrimSpace(run.line + " It changed no file.")
 			}
-			run.mailID = &reportMail
 		} else {
 			e.pinReport(t) // (what accept takes: the runner published just before)
 		}
 		if err := e.deliverMail(t, parent, "report", text, run); err != nil {
 			return "", err
 		}
+		stored := reportStored(parent.ID, reportMail, text)
 		if isConsult(t) {
 			e.consultReported(t, parent, reportMail, edited, ran)
 			e.logWork(t, e.maskText(t.ProjectID, s("result")))
 			e.tickReportTodos(t)
 			e.reportStatus(t, "done")
-			return "Report delivered to " + parent.ID + ". You're done: end your turn now, without another message. Your runner ends when your turn does, and this chat is kept as a read-only archive.", nil
+			return stored + " You're done: end your turn now, without another message. Your runner ends when your turn does, and this chat is kept as a read-only archive.", nil
 		}
 		// what it did goes to memory's work log (worklog.go)
 		e.logWork(t, e.maskText(t.ProjectID, s("result")))
@@ -645,14 +665,14 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		e.Emit(parent.ProjectID, parent.ID, "subagent_finished", map[string]string{"child": t.ID, "role": t.Role, "title": t.Title}, false)
 		if e.hasOpenPR(t) { // its work isn't in until its request is merged: it stays (pulls.go)
 			e.reportStatus(t, "idle")
-			return "Report delivered, and shown to the user in this chat. Your request stays open, and so do you: Switchboard watches it and wakes you when it needs you " +
+			return stored + " Shown to the user in this chat. Your request stays open, and so do you: Switchboard watches it and wakes you when it needs you " +
 				"(conflicts, failing checks, reviews) and marks you done when it's merged. End your turn now, without another message: don't summarize or repeat the report.", nil
 		}
 		e.reportStatus(t, "done")
 		if !e.keepRunOpen(t) {
 			_ = e.SetArchived(t.ID, true) // finished helpers move to the project's archive
 		}
-		return reportDelivered, nil
+		return stored + " Shown to the user in this chat. Your task is complete: end your turn now, without another message (don't summarize or repeat the report).", nil
 
 	case "mark_done":
 		return e.markDoneTool(ctx, t, s("chat"))
@@ -1050,6 +1070,10 @@ const listAgentsMax = 60
 // went on with its helpers instead of doing what the user asked. It's Switchboard's own
 // note (a tool's result), so it comes in the chat's keyed frame (notekey.go).
 func (e *Engine) waitResult(t *store.Thread, mails []store.Mail) string {
+	return strings.TrimLeft(e.noteFrame(t.ID, e.waitBody(mails)), "\n")
+}
+
+func (e *Engine) waitBody(mails []store.Mail) string {
 	parts := make([]string, len(mails))
 	for i, m := range mails {
 		parts[i] = e.formatMailOnly(mails[i:i+1], nil)
@@ -1058,7 +1082,24 @@ func (e *Engine) waitResult(t *store.Thread, mails []store.Mail) string {
 		}
 	}
 	// (the reminder of open questions once, after them all, last)
-	return strings.TrimLeft(e.noteFrame(t.ID, strings.Join(parts, "\n\n---\n\n")+e.recallNoteFor(mails)+e.questionNoteFor(mails)), "\n")
+	return strings.Join(parts, "\n\n---\n\n") + e.recallNoteFor(mails) + e.questionNoteFor(mails)
+}
+
+// waitResultWithDeferred is waitResult plus the notices of long mail that stayed pending for
+// the next turn's prompt (its id, sender, size and opening words; read_mail serves it whole).
+func (e *Engine) waitResultWithDeferred(t *store.Thread, mails, deferred []store.Mail) string {
+	body := ""
+	if len(mails) > 0 {
+		body = e.waitBody(mails)
+	}
+	if notice := e.longMailNotice(deferred); notice != "" {
+		if body != "" {
+			body += "\n\n---\n\n" + notice
+		} else {
+			body = notice
+		}
+	}
+	return strings.TrimLeft(e.noteFrame(t.ID, body), "\n")
 }
 
 // helpersAtWork: a chat's helpers, and whether any of them (or theirs) is at work: in a
@@ -1349,6 +1390,9 @@ func (e *Engine) deliverOpts(from, to *store.Thread, kind, text string, run runN
 		if err := e.st.PutMail(&m); err != nil {
 			return err
 		}
+		if run.mailID != nil {
+			*run.mailID = m.ID
+		}
 		if rt := e.liveRuntime(to.ID); rt != nil {
 			rt.signal()
 		}
@@ -1360,7 +1404,13 @@ func (e *Engine) deliverOpts(from, to *store.Thread, kind, text string, run runN
 		// nothing starts it meanwhile.
 		_, shown := e.mailFiles(to, []store.Mail{m}, true) // (its files go on with it: shown as images then)
 		m.Body, m.Kind, m.RunLine = e.formatMailOnly([]store.Mail{m}, shown), store.NoteMail, ""
-		return e.st.PutMail(&m)
+		if err := e.st.PutMail(&m); err != nil {
+			return err
+		}
+		if run.mailID != nil {
+			*run.mailID = m.ID
+		}
+		return nil
 	}
 	if err := e.st.PutMail(&m); err != nil {
 		return err
@@ -1527,9 +1577,8 @@ func (e *Engine) PutBlob(projectID, name string, data []byte) (*store.Blob, erro
 	return b, e.st.PutBlob(b)
 }
 
-// reportDelivered: report's result for a task that's complete. The report shows in the agent's own
-// chat too: a summary after it says the same thing twice.
-const reportDelivered = "Report delivered, and shown to the user in this chat. Your task is complete: end your turn now, without another message (don't summarize or repeat the report)."
+// reportDeliveredTidy: a memory tidy's report isn't mail; it is recorded in the main chat.
+const reportDeliveredTidy = "Report stored: the memory tidy is recorded in the main chat. Your task is complete: end your turn now, without another message (don't summarize or repeat the report)."
 
 // fileUnread: an artifact call that gave file and no content (the runner reads the file into
 // content, so the file reached the server unread).

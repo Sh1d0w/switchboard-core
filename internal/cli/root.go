@@ -103,6 +103,10 @@ func init() {
                                                      asks it as a consult agent; the server adds the @token`, plain(sendCmd)},
 		{"chats", "Chats and agents", `swbctl chats <project-id>                           tree of chats and agents`, plain(chatsCmd)},
 		{"log", "Chats and agents", `swbctl log <chat-id>                                transcript`, plain(logCmd)},
+		{"mail", "Chats and agents", `swbctl mail <chat-id> [<mail-id>]                  stored messages and reports of a chat (ids, kinds,
+                                                       sizes); with <mail-id>: print one whole — a long
+                                                       message stays stored after its sender ends or is
+                                                       archived`, plain(mailCmd)},
 		{"watch", "Chats and agents", `swbctl watch <project-id>                           live activity of the whole project`, plain(watchCmd)},
 		{"stop", "Chats and agents", `swbctl stop <chat-id> [--tree]`, plain(stopCmd)},
 		{"end-consult", "Chats and agents", `swbctl end-consult <chat-id>                        end a consult agent: everything of it freed, its

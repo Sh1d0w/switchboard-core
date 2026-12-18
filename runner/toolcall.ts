@@ -23,9 +23,17 @@ export function shellResult(rawOutput: any): { exit?: number | null; timed_out?:
 // agent's plugin appends it: opencode-plugin) is kept apart, so it never takes the end's place,
 // and kept whole up to 2000 characters, its opening always (withoutNote finds it by that).
 export function recordOutput(s: string, n: number): string {
+  // OpenCode's truncation marker ([showing …; full output saved to …]) is the evidence a result
+  // was cut: keep it whole at the end, whatever the body and note clipping does.
+  const marker = /(?:\n|^)(\[showing [^\n]*\])$/.exec(s);
+  let oc = "";
+  if (marker && /full output (?:saved to|could not be saved)/.test(marker[1])) {
+    oc = marker[1];
+    s = s.slice(0, marker.index);
+  }
   const at = s.lastIndexOf("\n\n<switchboard-note key=");
   const [body, note] = at < 0 ? [s, ""] : [s.slice(0, at), s.slice(at)];
-  return clipEnds(body, n) + (note.length > 2000 ? cutAt(note, 2000, -1) + "\n…" : note);
+  return clipEnds(body, n) + (note.length > 2000 ? cutAt(note, 2000, -1) + "\n…" : note) + (oc ? "\n" + oc : "");
 }
 
 function clipEnds(s: string, n: number): string {

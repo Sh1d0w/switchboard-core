@@ -74,16 +74,18 @@ func nonNilEvents(evs []int64) []int64 {
 	return evs
 }
 
-// handOver is what a busy agent may take of its mail now (InterjectMail): nothing after a
-// Send now, whose messages start the next turn. Under handMu, so a Send now can't cancel a
-// turn for a message that is being handed to it.
-func (e *Engine) handOver(rt *threadRT, threadID string) ([]store.Mail, error) {
+// handOver is what a busy agent may take of its mail now: short mail delivered with a tool
+// result (InterjectMailInline), and long mail left pending as deferred, for a notice only —
+// its full text comes as a prompt on the next turn. Nothing after a Send now, whose messages
+// start the next turn. Under handMu, so a Send now can't cancel a turn for a message that is
+// being handed to it.
+func (e *Engine) handOver(rt *threadRT, threadID string) (delivered, deferred []store.Mail, err error) {
 	rt.handMu.Lock()
 	defer rt.handMu.Unlock()
 	if rt.isInterrupting() {
-		return nil, nil
+		return nil, nil, nil
 	}
-	return e.st.InterjectMail(threadID, 20)
+	return e.st.InterjectMailInline(threadID, 20, inlineMailMax)
 }
 
 // Interrupt is Send now: the chat's turn is cancelled so the user's queued messages start the
