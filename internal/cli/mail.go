@@ -34,6 +34,9 @@ func mailCmd(args []string) error {
 	if err := need(args, 2, "mail <chat-id> [<mail-id>]"); err != nil {
 		return err
 	}
+	if len(args) > 2 {
+		return usagef("usage: swbctl mail <chat-id> [<mail-id>]")
+	}
 	var m struct {
 		ID         int64  `json:"id"`
 		FromThread string `json:"from_thread"`

@@ -460,7 +460,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		}
 		out := "Sent."
 		if deferredMail(store.Mail{Body: s("text")}) {
-			out = fmt.Sprintf("Sent. (Stored as mail #%d; it is over %d bytes, so %s gets a short notice now and the full text as a prompt at its next turn, or reads it with switchboard_read_mail id=%d.)", mid, inlineMailMax, to.ID, mid)
+			out = fmt.Sprintf("Sent. (Stored as mail #%d; it is over %d bytes, so it is never put in a tool result: %s gets a short notice when busy and the full text as a prompt at its next turn, or reads it with switchboard_read_mail id=%d.)", mid, inlineMailMax, to.ID, mid)
 		}
 		return out + e.handedLine(t, handed, s("text")), nil
 

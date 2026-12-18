@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -317,5 +318,53 @@ func TestAgentConfigPinsToolOutputPolicy(t *testing.T) {
 	}
 	if cfg.ToolOutput.MaxBytes != 51200 || cfg.ToolOutput.MaxLines != 2000 {
 		t.Errorf("tool_output = %+v, want max_bytes 51200 max_lines 2000", cfg.ToolOutput)
+	}
+}
+
+// The inline/deferred boundary: exactly inlineMailMax bytes stays inline; one byte more is
+// deferred for the next-turn prompt, never put in a tool result.
+func TestLongMailInlineBoundary(t *testing.T) {
+	a := newAdvisorSetup(t)
+	atCap := strings.Repeat("a", inlineMailMax)
+	overCap := strings.Repeat("b", inlineMailMax+1)
+	if err := a.e.st.PutMail(&store.Mail{ThreadID: a.lead.ID, FromThread: a.helper.ID, Kind: "report", Body: atCap}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.e.st.PutMail(&store.Mail{ThreadID: a.lead.ID, FromThread: a.helper.ID, Kind: "report", Body: overCap}); err != nil {
+		t.Fatal(err)
+	}
+	inline, deferred, err := a.e.st.InterjectMailInline(a.lead.ID, 10, inlineMailMax)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inline) != 1 || len(inline[0].Body) != inlineMailMax || len(deferred) != 1 || len(deferred[0].Body) != inlineMailMax+1 {
+		t.Fatalf("inline=%d deferred=%d", len(inline), len(deferred))
+	}
+	if n, _ := a.e.st.PendingMail(a.lead.ID); n != 1 {
+		t.Errorf("pending after boundary: %d, want 1 (the deferred one)", n)
+	}
+}
+
+// read_mail's byte paging never splits a multi-byte character.
+func TestSliceMailNeverSplitsUTF8(t *testing.T) {
+	body := strings.Repeat("aé😀", 1000)
+	var got strings.Builder
+	offset := 0
+	for i := 0; i < 2000; i++ {
+		chunk, start, end := SliceMail(body, offset, 7)
+		if start != offset || len(chunk) == 0 && end != len(body) {
+			t.Fatalf("page %d: start=%d offset=%d end=%d len=%d", i, start, offset, end, len(chunk))
+		}
+		if !utf8.ValidString(chunk) {
+			t.Fatalf("page %d split a character: %q", i, chunk)
+		}
+		got.WriteString(chunk)
+		if end == len(body) {
+			break
+		}
+		offset = end
+	}
+	if got.String() != body {
+		t.Errorf("reassembled %d bytes, want %d", got.Len(), len(body))
 	}
 }

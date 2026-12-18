@@ -23,7 +23,8 @@ function interject(): Promise<Interjection> {
   return new Promise((resolve) => {
     // (a consult agent's runner reaches its own through its host's socket: runner/ctl.ts)
     const guest = /^[A-Za-z0-9_-]{1,64}$/.test(process.env.SB_GUEST ?? "") ? `/consult/${process.env.SB_GUEST}` : "";
-    const req = http.request({ socketPath: "/sb/sock/ctl.sock", path: guest + "/interject", method: "POST", timeout: 5000 }, (res) => {
+    const sock = process.env.SB_SOCK_DIR || "/sb/sock";
+    const req = http.request({ socketPath: sock + "/ctl.sock", path: guest + "/interject", method: "POST", timeout: 5000 }, (res) => {
       req.setTimeout(0);
       const chunks: Buffer[] = [];
       res.on("data", (c: Buffer) => chunks.push(c));

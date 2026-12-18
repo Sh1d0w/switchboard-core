@@ -169,7 +169,7 @@ func (e *Engine) readMailTool(t *store.Thread, id int64, offset, limit int) (str
 func reportStored(parentID string, mailID int64, body string) string {
 	if deferredMail(store.Mail{Body: body}) {
 		return fmt.Sprintf("Report stored as mail #%d and queued for %s. It is over %d bytes, so it is never put in a tool result: "+
-			"%s gets a short notice now and the full text as a prompt at its next turn (it can also read it whole, paged, with switchboard_read_mail id=%d).",
+			"%s gets a short notice when busy and the full text as a prompt at its next turn (it can also read it whole, paged, with switchboard_read_mail id=%d).",
 			mailID, parentID, inlineMailMax, parentID, mailID)
 	}
 	return fmt.Sprintf("Report stored as mail #%d and queued for %s. The full text reaches it whole — after its current step if it is busy, otherwise at its next turn (it can also read it with switchboard_read_mail id=%d).",
