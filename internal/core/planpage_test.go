@@ -39,7 +39,7 @@ func TestPlanPageEscapes(t *testing.T) {
 	if p := PlanPageAt("T", "# T", 3, "user"); !strings.Contains(p, `id="sb-plan" data-version="3" data-by="user"></div>`) {
 		t.Error("the page doesn't carry its version and author")
 	}
-	if p := PlanPageAt("T", "# T", 0, "agent\" onload=\"x"); strings.Contains(p, "data-by") || strings.Contains(p, "data-version") {
+	if p := PlanPageAt("T", "# T", 0, "agent\" onload=\"x"); !strings.Contains(p, `id="sb-plan"></div>`) {
 		t.Error("an agent's or an unknown version leaks into the page")
 	}
 }
