@@ -528,7 +528,7 @@ func (s *Store) AuthConfirmations(live bool) ([]AuthConfirmation, error) {
 		FROM auth_confirmations ORDER BY created DESC LIMIT 100`, []any{}
 	if live {
 		q, args = `SELECT id,device_id,purpose,method,path,body_sha256,status,expires_at,answered_by,answered_at,created
-		FROM auth_confirmations WHERE status='pending' AND expires_at>=? ORDER BY created DESC`, []any{now()}
+		FROM auth_confirmations WHERE status='pending' AND expires_at>? ORDER BY created DESC`, []any{now()}
 	}
 	rows, err := s.db.Query(q, args...)
 	if err != nil {

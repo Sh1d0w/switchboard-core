@@ -734,7 +734,12 @@ type Hub struct {
 func NewHub() *Hub { return &Hub{subs: map[*Sub]struct{}{}} }
 
 func (h *Hub) Subscribe(projectID string) *Sub {
-	s := &Sub{C: make(chan *store.Event, 2048), project: projectID}
+	return h.add(&Sub{project: projectID})
+}
+
+// add registers s whole (Publish reads its fields under h.mu).
+func (h *Hub) add(s *Sub) *Sub {
+	s.C = make(chan *store.Event, 2048)
 	h.mu.Lock()
 	h.subs[s] = struct{}{}
 	h.mu.Unlock()
@@ -744,9 +749,7 @@ func (h *Hub) Subscribe(projectID string) *Sub {
 // SubscribeWire is Subscribe for a subscriber that sends the events on as JSON (the event
 // stream): each event is encoded once, into its Wire, for all of them.
 func (h *Hub) SubscribeWire(projectID string) *Sub {
-	s := h.Subscribe(projectID)
-	s.wire = true
-	return s
+	return h.add(&Sub{project: projectID, wire: true})
 }
 
 func (h *Hub) Unsubscribe(s *Sub) {
@@ -759,11 +762,7 @@ func (h *Hub) Unsubscribe(s *Sub) {
 // the device closes it): a device whose token is revoked — or demoted out of the scope the
 // stream serves — must not keep reading events or Operator's stream.
 func (h *Hub) SubscribeWireDevice(device, projectID string, owner bool) *Sub {
-	s := h.Subscribe(projectID)
-	s.device = device
-	s.owner = owner
-	s.wire = true
-	return s
+	return h.add(&Sub{project: projectID, device: device, owner: owner, wire: true})
 }
 
 // ownerOnly are the event types only Owner devices' streams get: a confirmation card is an
