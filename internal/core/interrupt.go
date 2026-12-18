@@ -80,12 +80,16 @@ func nonNilEvents(evs []int64) []int64 {
 // start the next turn. Under handMu, so a Send now can't cancel a turn for a message that is
 // being handed to it.
 func (e *Engine) handOver(rt *threadRT, threadID string) (delivered, deferred []store.Mail, err error) {
+	return e.handOverBudget(rt, threadID, inlineMailTotal, inlineMailLines)
+}
+
+func (e *Engine) handOverBudget(rt *threadRT, threadID string, maxTotal, maxLines int) (delivered, deferred []store.Mail, err error) {
 	rt.handMu.Lock()
 	defer rt.handMu.Unlock()
 	if rt.isInterrupting() {
 		return nil, nil, nil
 	}
-	return e.st.InterjectMailInline(threadID, 20, inlineMailMax)
+	return e.st.InterjectMailInline(threadID, 20, inlineMailMax, maxTotal, maxLines)
 }
 
 // Interrupt is Send now: the chat's turn is cancelled so the user's queued messages start the

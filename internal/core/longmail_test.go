@@ -333,12 +333,15 @@ func TestLongMailInlineBoundary(t *testing.T) {
 	if err := a.e.st.PutMail(&store.Mail{ThreadID: a.lead.ID, FromThread: a.helper.ID, Kind: "report", Body: overCap}); err != nil {
 		t.Fatal(err)
 	}
-	inline, deferred, err := a.e.st.InterjectMailInline(a.lead.ID, 10, inlineMailMax)
+	inline, deferred, err := a.e.st.InterjectMailInline(a.lead.ID, 10, inlineMailMax, inlineMailTotal, inlineMailLines)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(inline) != 1 || len(inline[0].Body) != inlineMailMax || len(deferred) != 1 || len(deferred[0].Body) != inlineMailMax+1 {
+	if len(inline) != 1 || len(inline[0].Body) != inlineMailMax || len(deferred) != 1 || deferred[0].Body != "" {
 		t.Fatalf("inline=%d deferred=%d", len(inline), len(deferred))
+	}
+	if b, err := a.e.st.MailBody(deferred[0].ID); err != nil || len(b) != inlineMailMax+1 {
+		t.Errorf("deferred body: %d bytes, %v", len(b), err)
 	}
 	if n, _ := a.e.st.PendingMail(a.lead.ID); n != 1 {
 		t.Errorf("pending after boundary: %d, want 1 (the deferred one)", n)
@@ -366,5 +369,330 @@ func TestSliceMailNeverSplitsUTF8(t *testing.T) {
 	}
 	if got.String() != body {
 		t.Errorf("reassembled %d bytes, want %d", got.Len(), len(body))
+	}
+}
+
+// B1: several sub-16 KiB mails in one handover must stay under OpenCode's 51,200 B cap; the
+// ones past the total budget stay pending (MailState 0), never marked delivered and cut.
+func TestLongMailHandoverBudgets(t *testing.T) {
+	body := func(i int) string {
+		prefix := fmt.Sprintf("BODY-%d ", i)
+		return prefix + strings.Repeat(string(rune('a'+i)), 14_000-len(prefix))
+	}
+	t.Run("wait_for_messages", func(t *testing.T) {
+		a, _, rt := longMailSetup(t)
+		e := a.e
+		lead, _ := e.st.Thread(a.lead.ID)
+		helper, _ := e.st.Thread(a.helper.ID)
+		var ids []int64
+		for i := 0; i < 4; i++ {
+			m := &store.Mail{ThreadID: lead.ID, FromThread: helper.ID, Kind: "report", Body: body(i)}
+			if err := e.st.PutMail(m); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, m.ID)
+		}
+		out, err := e.callTool(t.Context(), rt, lead, "wait_for_messages", json.RawMessage(`{"timeout_seconds":2}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out) >= 51_200 {
+			t.Fatalf("wait_for_messages result %d bytes, over 51,200", len(out))
+		}
+		if !strings.Contains(out, body(0)) || strings.Contains(out, body(1)) {
+			t.Errorf("inline selection wrong: has full body0 %v, full body1 %v", strings.Contains(out, body(0)), strings.Contains(out, body(1)))
+		}
+		if st, _ := e.st.MailState(ids[0]); st <= 0 {
+			t.Errorf("first mail not delivered: %d", st)
+		}
+		for _, id := range ids[1:] {
+			if st, _ := e.st.MailState(id); st != 0 {
+				t.Errorf("excess mail #%d marked delivered=%d, want pending 0", id, st)
+			}
+		}
+		if n, _ := e.st.PendingMail(lead.ID); n != 3 {
+			t.Errorf("pending after budget = %d, want 3", n)
+		}
+	})
+	t.Run("interject", func(t *testing.T) {
+		a, _, rt := longMailSetup(t)
+		e := a.e
+		rt.mu.Lock()
+		rt.busy = true
+		rt.mu.Unlock()
+		lead, _ := e.st.Thread(a.lead.ID)
+		helper, _ := e.st.Thread(a.helper.ID)
+		var ids []int64
+		for i := 0; i < 4; i++ {
+			m := &store.Mail{ThreadID: lead.ID, FromThread: helper.ID, Kind: "report", Body: body(i)}
+			if err := e.st.PutMail(m); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, m.ID)
+		}
+		rec := httptest.NewRecorder()
+		rt.ctl.ServeHTTP(rec, httptest.NewRequest("POST", "/interject", nil))
+		var out struct{ Text string }
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		if len(out.Text) >= 51_200 {
+			t.Fatalf("interject result %d bytes, over 51,200", len(out.Text))
+		}
+		if !strings.Contains(out.Text, body(0)) || strings.Contains(out.Text, body(1)) {
+			t.Errorf("inline selection wrong in interject (%d bytes): full body0 %v, full body1 %v", len(out.Text), strings.Contains(out.Text, body(0)), strings.Contains(out.Text, body(1)))
+		}
+		if st, _ := e.st.MailState(ids[0]); st <= 0 {
+			t.Errorf("first mail not delivered: %d", st)
+		}
+		for _, id := range ids[1:] {
+			if st, _ := e.st.MailState(id); st != 0 {
+				t.Errorf("excess mail #%d marked delivered=%d, want pending 0", id, st)
+			}
+		}
+	})
+}
+
+// M1: a notice lists only as many entries as fit (<= 4 KiB, <= 20 entries), says how many
+// more wait, marks only the listed ones pointed at, and the next call lists the next batch.
+func TestLongMailNoticeCapAndNextBatch(t *testing.T) {
+	idsOf := func(out string) []string {
+		re := regexp.MustCompile(`mail #(\d+)`)
+		var outIDs []string
+		for _, m := range re.FindAllStringSubmatch(out, -1) {
+			outIDs = append(outIDs, m[1])
+		}
+		return outIDs
+	}
+	for _, path := range []string{"wait", "interject"} {
+		t.Run(path, func(t *testing.T) {
+			a, _, rt := longMailSetup(t)
+			e := a.e
+			rt.mu.Lock()
+			rt.busy = path == "interject"
+			rt.mu.Unlock()
+			lead, _ := e.st.Thread(a.lead.ID)
+			helper, _ := e.st.Thread(a.helper.ID)
+			for i := 0; i < 200; i++ {
+				prefix := fmt.Sprintf("LONG%03d ", i)
+				m := &store.Mail{ThreadID: lead.ID, FromThread: helper.ID, Kind: "report", Body: prefix + strings.Repeat("z", 16_500)}
+				if err := e.st.PutMail(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			call := func() string {
+				if path == "wait" {
+					out, err := e.callTool(t.Context(), rt, lead, "wait_for_messages", json.RawMessage(`{"timeout_seconds":2}`))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return out
+				}
+				rec := httptest.NewRecorder()
+				rt.ctl.ServeHTTP(rec, httptest.NewRequest("POST", "/interject", nil))
+				var out struct{ Text string }
+				_ = json.Unmarshal(rec.Body.Bytes(), &out)
+				return out.Text
+			}
+			first := call()
+			if len(first) > noticeMaxBytes+400 || len(first) >= 51_200 {
+				t.Fatalf("notice %d bytes, want <= ~%d", len(first), noticeMaxBytes)
+			}
+			firstIDs := idsOf(first)
+			if len(firstIDs) == 0 || len(firstIDs) > noticeMaxEntries {
+				t.Fatalf("first notice listed %d ids (max %d)", len(firstIDs), noticeMaxEntries)
+			}
+			if !strings.Contains(first, "200 messages queued") || !strings.Contains(first, "and "+fmt.Sprint(200-len(firstIDs))+" more queued") {
+				t.Errorf("notice header/more line missing: %q", first[:min(len(first), 400)])
+			}
+			if n, _ := e.st.PendingMail(lead.ID); n != 200 {
+				t.Errorf("pending = %d, want 200", n)
+			}
+			second := call()
+			secondIDs := idsOf(second)
+			if len(secondIDs) == 0 || len(secondIDs) > noticeMaxEntries {
+				t.Fatalf("second notice listed %d ids", len(secondIDs))
+			}
+			seen := map[string]bool{}
+			for _, id := range firstIDs {
+				seen[id] = true
+			}
+			for _, id := range secondIDs {
+				if seen[id] {
+					t.Errorf("second notice repeated id %s", id)
+				}
+			}
+			for i := 0; i < 200; i++ {
+				// every mail stays pending until the next turn's prompt
+				ms, _ := e.st.WaitingMail(lead.ID)
+				if len(ms) != 200 {
+					t.Fatalf("waiting mail = %d, want 200", len(ms))
+				}
+				_ = i
+				break
+			}
+			rt.mu.Lock()
+			notified := len(rt.longNotified)
+			rt.mu.Unlock()
+			if notified != len(firstIDs)+len(secondIDs) {
+				t.Errorf("notified = %d, want %d (only the listed ids)", notified, len(firstIDs)+len(secondIDs))
+			}
+		})
+	}
+}
+
+// M2: a deferred long user message still joins the current turn's permission, mentions and
+// user-turn while its row stays pending for the next turn's prompt.
+func TestDeferredLongUserMailKeepsGrant(t *testing.T) {
+	a, _, rt := longMailSetup(t)
+	e := a.e
+	rt.mu.Lock()
+	rt.busy = true
+	rt.mu.Unlock()
+	lead, _ := e.st.Thread(a.lead.ID)
+	body := "LONG-USER " + strings.Repeat("u", inlineMailMax+100)
+	if err := e.PostUserMessage(lead.ID, body, store.Grant{Push: true, PR: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ms, _ := e.st.WaitingMail(lead.ID)
+	if len(ms) != 1 || ms[0].Kind != "user" {
+		t.Fatalf("waiting mail: %+v", ms)
+	}
+	rec := httptest.NewRecorder()
+	rt.ctl.ServeHTTP(rec, httptest.NewRequest("POST", "/interject", nil))
+	var out struct{ Text string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if !strings.Contains(out.Text, "1 message queued") || !strings.Contains(out.Text, fmt.Sprintf("mail #%d", ms[0].ID)) {
+		t.Fatalf("interject notice: %q", out.Text)
+	}
+	if st, _ := e.st.MailState(ms[0].ID); st != 0 {
+		t.Errorf("deferred user mail marked delivered=%d, want pending 0", st)
+	}
+	g := e.st.Grant(lead.ID)
+	if !g.Push || !g.PR || !g.Wrote || !g.User {
+		t.Errorf("deferred long user mail lost its grant/user-turn: %+v", g)
+	}
+}
+
+// M4: a wait after long mail was already pointed at must not claim nothing is on its way.
+func TestWaitForMessagesDeferredSummary(t *testing.T) {
+	a, _, rt := longMailSetup(t)
+	e := a.e
+	lead, _ := e.st.Thread(a.lead.ID)
+	helper, _ := e.st.Thread(a.helper.ID)
+	m := &store.Mail{ThreadID: lead.ID, FromThread: helper.ID, Kind: "report", Body: strings.Repeat("q", inlineMailMax+1)}
+	if err := e.st.PutMail(m); err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.callTool(t.Context(), rt, lead, "wait_for_messages", json.RawMessage(`{"timeout_seconds":2}`))
+	if err != nil || !strings.Contains(out, "1 message queued") {
+		t.Fatalf("first wait: %q %v", out, err)
+	}
+	out, err = e.callTool(t.Context(), rt, lead, "wait_for_messages", json.RawMessage(`{"timeout_seconds":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "still") && !strings.Contains(out, "queued message is already pointed at") {
+		t.Errorf("second wait didn't say the long mail is still queued: %q", out)
+	}
+	if strings.Contains(out, "None of your agents is working") || strings.Contains(out, "no new messages. None") {
+		t.Errorf("second wait claimed nothing is on its way: %q", out)
+	}
+}
+
+// n2: the confirmation's short/long choice follows the stored body's length.
+func TestReportStoredBoundary(t *testing.T) {
+	if s := reportStored("p", 1, inlineMailMax); !strings.Contains(s, "full text reaches it whole") || strings.Contains(s, "never put in a tool result") {
+		t.Errorf("at cap: %q", s)
+	}
+	if s := reportStored("p", 1, inlineMailMax+1); !strings.Contains(s, "never put in a tool result") {
+		t.Errorf("over cap: %q", s)
+	}
+}
+
+// SliceMail edges: empty body, offset at/past the end, default limit, and a mid-rune offset.
+func TestSliceMailEdges(t *testing.T) {
+	big := strings.Repeat("x", 30_000)
+	if chunk, s, e := SliceMail("", 0, 10); chunk != "" || s != 0 || e != 0 {
+		t.Errorf("empty: chunk=%q s=%d e=%d", chunk, s, e)
+	}
+	if chunk, s, e := SliceMail("abc", 3, 10); chunk != "" || s != 3 || e != 3 {
+		t.Errorf("at end: chunk=%q s=%d e=%d", chunk, s, e)
+	}
+	if chunk, s, e := SliceMail("abc", 99, 10); chunk != "" || s != 3 || e != 3 {
+		t.Errorf("past end: chunk=%q s=%d e=%d", chunk, s, e)
+	}
+	if chunk, s, e := SliceMail(big, 0, 0); len(chunk) != mailReadDefault || s != 0 || e != mailReadDefault {
+		t.Errorf("default limit: len=%d s=%d e=%d", len(chunk), s, e)
+	}
+	if chunk, _, _ := SliceMail(big, 0, -5); len(chunk) != mailReadDefault {
+		t.Errorf("negative limit: len=%d", len(chunk))
+	}
+	// "aé": a=1 byte, é=2 bytes; offset 2 is inside é -> starts at the next rune
+	body := "aé😀b"
+	chunk, s, e := SliceMail(body, 2, 4)
+	if !utf8.ValidString(chunk) || s != 3 || e != 7 || body[s:e] != chunk {
+		t.Errorf("mid-rune: chunk=%q s=%d e=%d", chunk, s, e)
+	}
+}
+
+// InterjectMail keeps its old contract (up to n pending mails, no budget check).
+func TestInterjectMailLegacyLimit(t *testing.T) {
+	a := newAdvisorSetup(t)
+	for i := 0; i < 5; i++ {
+		if err := a.e.st.PutMail(&store.Mail{ThreadID: a.lead.ID, FromThread: a.helper.ID, Kind: "report", Body: fmt.Sprintf("m%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := a.e.st.InterjectMail(a.lead.ID, 2)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("InterjectMail: %d %v", len(got), err)
+	}
+	if n, _ := a.e.st.PendingMail(a.lead.ID); n != 3 {
+		t.Errorf("pending = %d, want 3", n)
+	}
+}
+
+// B2 server side: /interject takes only what fits the room its caller reports; too small a
+// room leaves mail pending (never marked delivered and then cut).
+func TestInterjectRespectsRoom(t *testing.T) {
+	a, _, rt := longMailSetup(t)
+	e := a.e
+	rt.mu.Lock()
+	rt.busy = true
+	rt.mu.Unlock()
+	lead, _ := e.st.Thread(a.lead.ID)
+	helper, _ := e.st.Thread(a.helper.ID)
+	m := &store.Mail{ThreadID: lead.ID, FromThread: helper.ID, Kind: "report", Body: "SMALL " + strings.Repeat("r", 2000)}
+	if err := e.st.PutMail(m); err != nil {
+		t.Fatal(err)
+	}
+	post := func(q string) string {
+		rec := httptest.NewRecorder()
+		rt.ctl.ServeHTTP(rec, httptest.NewRequest("POST", "/interject"+q, nil))
+		var out struct{ Text string }
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.Text
+	}
+	// room too small for any handover: nothing delivered, mail stays pending
+	if got := post("?room=2000&lines=2000"); got != "" {
+		t.Errorf("small room got text (%d bytes)", len(got))
+	}
+	if st, _ := e.st.MailState(m.ID); st != 0 {
+		t.Errorf("mail delivered into a too-small room: state=%d", st)
+	}
+	// room large enough: the text fits it and the mail is delivered
+	got := post("?room=12000&lines=2000")
+	if !strings.Contains(got, "SMALL ") || len(got) > 12000 || strings.Count(got, "\n")+1 > 2000 {
+		t.Errorf("room result: %d bytes, body %v", len(got), strings.Contains(got, "SMALL "))
+	}
+	if st, _ := e.st.MailState(m.ID); st <= 0 {
+		t.Errorf("mail not delivered with room: state=%d", st)
+	}
+	// bad room values are refused
+	for _, q := range []string{"?room=-1", "?room=x", "?lines=-1", "?lines=x"} {
+		rec := httptest.NewRecorder()
+		rt.ctl.ServeHTTP(rec, httptest.NewRequest("POST", "/interject"+q, nil))
+		if rec.Code != 400 {
+			t.Errorf("%s: %d, want 400", q, rec.Code)
+		}
 	}
 }

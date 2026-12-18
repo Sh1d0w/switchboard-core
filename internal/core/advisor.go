@@ -127,6 +127,17 @@ func (rt *threadRT) takeNudge() string {
 	return n
 }
 
+// nudgeSize is the pending nudge's bytes and lines, without taking it.
+func (rt *threadRT) nudgeSize() (bytes, lines int) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	n := strings.TrimSpace(rt.advisor.nudge + "\n\n" + rt.loop.nudge)
+	if n == "" {
+		return 0, 0
+	}
+	return len(n), strings.Count(n, "\n") + 1
+}
+
 // advisorWatch follows a chat's steps for the two moments it should consult on its own: a
 // new plan (a todo list with open items where there were none) and a run of failures. Small
 // models don't reliably think of it themselves, so Switchboard reminds them once a turn,

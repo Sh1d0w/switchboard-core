@@ -154,8 +154,8 @@ func (rt *threadRT) moreWorkMidTurn(t *store.Thread, mails []store.Mail) {
 	}
 }
 
-// unnotifiedLong returns the deferred mail not yet pointed at in this turn and marks it so;
-// nil rt (a test without a running chat) notices every time.
+// unnotifiedLong returns the deferred mail not yet pointed at in this turn; nil rt (a test
+// without a running chat) sees every one. markLongNotified records only what a notice listed.
 func (rt *threadRT) unnotifiedLong(mails []store.Mail) []store.Mail {
 	if len(mails) == 0 {
 		return nil
@@ -165,17 +165,27 @@ func (rt *threadRT) unnotifiedLong(mails []store.Mail) []store.Mail {
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.longNotified == nil {
-		rt.longNotified = map[int64]bool{}
-	}
 	var out []store.Mail
 	for _, m := range mails {
 		if !rt.longNotified[m.ID] {
-			rt.longNotified[m.ID] = true
 			out = append(out, m)
 		}
 	}
 	return out
+}
+
+func (rt *threadRT) markLongNotified(mails []store.Mail) {
+	if rt == nil || len(mails) == 0 {
+		return
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.longNotified == nil {
+		rt.longNotified = map[int64]bool{}
+	}
+	for _, m := range mails {
+		rt.longNotified[m.ID] = true
+	}
 }
 
 func (rt *threadRT) setLastWork(t time.Time) {

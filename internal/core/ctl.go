@@ -545,10 +545,43 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			writeJSON(w, 200, map[string]string{"text": ""})
 			return
 		}
-		mails, deferred, err := e.handOver(rt, t.ID) // (none after a Send now: interrupt.go)
-		if err != nil {
-			http.Error(w, err.Error(), 500)
-			return
+		// room (bytes/lines) the tool result leaves for what is appended; default the whole cap
+		// for an older runner. Mail and notice are budgeted within it, so a near-cap result
+		// never gets mail marked delivered that OpenCode would then cut.
+		room, roomLines := toolOutputMaxBytes, toolOutputMaxLines
+		q := r.URL.Query()
+		if v := q.Get("room"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				http.Error(w, "room must be a non-negative number", http.StatusBadRequest)
+				return
+			}
+			room = n
+		}
+		if v := q.Get("lines"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				http.Error(w, "lines must be a non-negative number", http.StatusBadRequest)
+				return
+			}
+			roomLines = n
+		}
+		nudgeBytes, nudgeLines := rt.nudgeSize()
+		mailBytes := room - (1024 + nudgeBytes + noticeMaxBytes)
+		mailLines := roomLines - (160 + nudgeLines)
+		var mails, deferred []store.Mail
+		if mailBytes >= 512 && mailLines >= 20 { // (enough for a small handover; else mail waits for the next turn)
+			if mailBytes > inlineMailTotal {
+				mailBytes = inlineMailTotal
+			}
+			if mailLines > inlineMailLines {
+				mailLines = inlineMailLines
+			}
+			mails, deferred, err = e.handOverBudget(rt, t.ID, mailBytes, mailLines) // (none after a Send now: interrupt.go)
+			if err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
 		}
 		ids := make([]int64, len(mails))
 		for i, m := range mails {
@@ -572,7 +605,9 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 		}
 		files, _ := e.mailFiles(t, mails, false) // a tool's result carries text only
 		text := e.interjection(mails)
-		if notice := e.longMailNotice(rt.unnotifiedLong(deferred)); notice != "" {
+		notice, shown := e.longMailNotice(rt.unnotifiedLong(deferred))
+		rt.markLongNotified(shown)
+		if notice != "" {
 			text = strings.TrimLeft(text+"\n\n"+notice, "\n")
 		}
 		if text != "" {

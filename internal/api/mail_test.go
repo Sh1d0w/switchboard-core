@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -83,5 +84,63 @@ func TestThreadMailRecoveryRoutes(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/threads/"+parent.ID+"/mail/999999", nil))
 	if rec.Code != 404 {
 		t.Errorf("missing mail: %d", rec.Code)
+	}
+}
+
+// Pagination, clamp, bad parameters and paging edges of the recovery routes.
+func TestThreadMailEdges(t *testing.T) {
+	e, h := newTestAPIEngine(t)
+	p := &store.Project{Name: "p"}
+	_ = e.Store().CreateProject(p)
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat"}
+	_ = e.Store().CreateThread(th)
+	for i := 0; i < 202; i++ {
+		if err := e.Store().PutMail(&store.Mail{ThreadID: th.ID, FromThread: "user", Kind: "user", Body: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(path string) (int, map[string]any, []map[string]any) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		var one map[string]any
+		var list []map[string]any
+		b := rec.Body.Bytes()
+		_ = json.Unmarshal(b, &one)
+		_ = json.Unmarshal(b, &list)
+		return rec.Code, one, list
+	}
+	if code, _, list := get("/api/v1/threads/" + th.ID + "/mail"); code != 200 || len(list) != 50 {
+		t.Errorf("default list: %d %d rows, want 50", code, len(list))
+	}
+	if code, _, list := get("/api/v1/threads/" + th.ID + "/mail?limit=999&offset=0"); code != 200 || len(list) != 200 {
+		t.Errorf("clamped list: %d %d rows, want 200", code, len(list))
+	}
+	if code, _, list := get("/api/v1/threads/" + th.ID + "/mail?limit=10&offset=200"); code != 200 || len(list) != 2 {
+		t.Errorf("tail page: %d %d rows, want 2", code, len(list))
+	}
+	for _, q := range []string{"limit=0", "limit=-1", "limit=x", "offset=-1", "offset=x"} {
+		if code, _, _ := get("/api/v1/threads/" + th.ID + "/mail?" + q); code != 400 {
+			t.Errorf("%s: %d, want 400", q, code)
+		}
+	}
+	big := &store.Mail{ThreadID: th.ID, FromThread: "user", Kind: "user", Body: strings.Repeat("aé😀", 8000)}
+	_ = e.Store().PutMail(big)
+	base := "/api/v1/threads/" + th.ID + "/mail/" + strconv.FormatInt(big.ID, 10)
+	if code, one, _ := get(base + "?limit=99999"); code != 200 || len(one["body"].(string)) != 32000 || int(one["end"].(float64)) != 32000 || int(one["next_offset"].(float64)) != 32000 {
+		t.Errorf("clamp page: %d body=%d end=%v next=%v", code, len(one["body"].(string)), one["end"], one["next_offset"])
+	}
+	if code, one, _ := get(base + "?offset=" + strconv.Itoa(len(big.Body))); code != 200 || one["body"] != "" || int(one["offset"].(float64)) != len(big.Body) || one["next_offset"] != nil {
+		t.Errorf("at end: %d %v", code, one)
+	}
+	if code, one, _ := get(base + "?offset=100000"); code != 200 || one["body"] != "" || int(one["offset"].(float64)) != len(big.Body) {
+		t.Errorf("past end: %d %v", code, one)
+	}
+	empty := &store.Mail{ThreadID: th.ID, FromThread: "user", Kind: "user", Body: ""}
+	_ = e.Store().PutMail(empty)
+	if code, one, _ := get("/api/v1/threads/" + th.ID + "/mail/" + strconv.FormatInt(empty.ID, 10) + "?offset=0&limit=5"); code != 200 || one["body"] != "" || int(one["bytes"].(float64)) != 0 || int(one["lines"].(float64)) != 0 || one["next_offset"] != nil {
+		t.Errorf("empty mail: %d %v", code, one)
+	}
+	if code, _, _ := get("/api/v1/threads/" + th.ID + "/mail/notanumber"); code != 400 {
+		t.Errorf("bad mail id: %d, want 400", code)
 	}
 }

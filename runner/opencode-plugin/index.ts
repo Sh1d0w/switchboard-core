@@ -18,13 +18,14 @@ type Interjection = { text: string; files: unknown[]; workspace: boolean };
 
 // The server marks the messages delivered when it answers: once it has, the answer is
 // read to the end (no timeout cuts it short), so a message is never lost on the way.
-function interject(): Promise<Interjection> {
+function interject(room: { bytes: number; lines: number }): Promise<Interjection> {
   const none = { text: "", files: [], workspace: false };
   return new Promise((resolve) => {
     // (a consult agent's runner reaches its own through its host's socket: runner/ctl.ts)
     const guest = /^[A-Za-z0-9_-]{1,64}$/.test(process.env.SB_GUEST ?? "") ? `/consult/${process.env.SB_GUEST}` : "";
     const sock = process.env.SB_SOCK_DIR || "/sb/sock";
-    const req = http.request({ socketPath: sock + "/ctl.sock", path: guest + "/interject", method: "POST", timeout: 5000 }, (res) => {
+    const path = `${guest}/interject?room=${Math.floor(room.bytes)}&lines=${Math.floor(room.lines)}`;
+    const req = http.request({ socketPath: sock + "/ctl.sock", path, method: "POST", timeout: 5000 }, (res) => {
       req.setTimeout(0);
       const chunks: Buffer[] = [];
       res.on("data", (c: Buffer) => chunks.push(c));
@@ -92,15 +93,59 @@ async function beforeShell(callID: unknown, command: string): Promise<string | u
   } catch {} // (a fix that fails leaves the command as the agent wrote it)
 }
 
+// OpenCode re-bounds the combined content after execute.after (tool_output: 51,200 B / 2,000
+// lines). afterTool measures the room a result leaves and passes it to /interject, so the
+// server only takes mail that fits; with no room for even the smallest handover, /interject
+// isn't called and the mail stays pending for the next smaller result or the next turn.
+const RESULT_MAX_BYTES = 51_200;
+const RESULT_MAX_LINES = 2_000;
+const MIN_ROOM_BYTES = 1024;
+const MIN_ROOM_LINES = 200;
+
+function resultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  let out = "";
+  for (const item of content) {
+    if (!item || item.type !== "text" || typeof item.text !== "string") continue;
+    out = out === "" || out.endsWith("\n") ? out + item.text : out + "\n" + item.text;
+  }
+  return out;
+}
+
+function countLines(text: string): number {
+  if (text === "") return 0;
+  let n = 1;
+  for (let i = text.indexOf("\n"); i !== -1 && i < text.length - 1; i = text.indexOf("\n", i + 1)) n++;
+  return n;
+}
+
+// roomFor: bytes and lines the result leaves for the /interject note (2 reserved for its
+// joining newline/line), or null when there isn't room for a handover.
+function roomFor(result: any): { bytes: number; lines: number } | null {
+  const text = resultText(result?.content);
+  const bytes = RESULT_MAX_BYTES - Buffer.byteLength(text, "utf8") - 2;
+  const lines = RESULT_MAX_LINES - countLines(text) - 2;
+  return bytes < MIN_ROOM_BYTES || lines < MIN_ROOM_LINES ? null : { bytes, lines };
+}
+
 // afterTool is what follows a tool's result for the model: the shell fixes' notes, a note
 // (the timeout), and the messages waiting for the agent.
 // Messages are taken (and marked delivered) only when the result can carry them; otherwise
-// they wait for the next step, or the next turn.
-async function afterTool(callID: unknown, note: string): Promise<string> {
+// they wait for the next smaller result, or the next turn.
+async function afterTool(callID: unknown, note: string, room: { bytes: number; lines: number } | null): Promise<string> {
   const notes = typeof callID === "string" ? fixed.get(callID) : undefined;
   if (typeof callID === "string") fixed.delete(callID);
-  let add = (notes ? "\n\n" + notes.join("\n") : "") + note;
-  const { text, files, workspace } = await interject();
+  if (!room) return "";
+  const base = (notes ? "\n\n" + notes.join("\n") : "") + note;
+  const baseBytes = Buffer.byteLength(base, "utf8");
+  const baseLines = countLines(base);
+  const mailRoom = { bytes: room.bytes - baseBytes - 2, lines: room.lines - baseLines - 2 };
+  if (mailRoom.bytes < MIN_ROOM_BYTES || mailRoom.lines < MIN_ROOM_LINES) {
+    return baseBytes + 2 <= room.bytes && baseLines + 2 <= room.lines ? base : "";
+  }
+  let add = base;
+  const { text, files, workspace } = await interject(mailRoom);
   if (workspace) void sendWorkspace();
   if (text) add += text + (await save(files));
   return add;
@@ -231,7 +276,7 @@ export default {
           "start it in the background writing to a log in /work/.scratch, then switchboard_wait_for it.)";
         event.result = { ...event.result, metadata: { ...(event.result.metadata ?? {}), timed_out: true } };
       }
-      const add = await afterTool(event.id, note);
+      const add = await afterTool(event.id, note, roomFor(event.result));
       if (add) event.result = v2Append(event.result, add);
     });
   },

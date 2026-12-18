@@ -452,14 +452,15 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		urgent, _ := a["urgent"].(bool)
 		var handed []store.Attachment
 		var mid int64
-		if err := e.deliverOpts(t, to, "agent", s("text"), runNote{handed: &handed, mailID: &mid}, urgent); err != nil {
+		var storedBytes int
+		if err := e.deliverOpts(t, to, "agent", s("text"), runNote{handed: &handed, mailID: &mid, storedBytes: &storedBytes}, urgent); err != nil {
 			return "", err
 		}
 		if t.Kind == "sub" && to.ID == t.ParentID && len(e.unfinishedTodos(t)) == 0 {
 			e.tickReportTodos(t) // (all else done: a follow-up's result, sent as a message, is its report)
 		}
 		out := "Sent."
-		if deferredMail(store.Mail{Body: s("text")}) {
+		if storedBytes > inlineMailMax {
 			out = fmt.Sprintf("Sent. (Stored as mail #%d; it is over %d bytes, so it is never put in a tool result: %s gets a short notice when busy and the full text as a prompt at its next turn, or reads it with switchboard_read_mail id=%d.)", mid, inlineMailMax, to.ID, mid)
 		}
 		return out + e.handedLine(t, handed, s("text")), nil
@@ -484,10 +485,12 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			}
 			var mails, deferred []store.Mail
 			var err error // (relays alone don't end a wait: they go with what does)
+			queued := 0
 			if n, _ := e.st.WaitEndingMail(t.ID); n > 0 {
 				if mails, deferred, err = e.handOver(rt, t.ID); err != nil { // (a grant in one joins the turn's)
 					return "", err
 				}
+				queued = len(deferred)
 				if len(mails) == 0 && len(deferred) == 0 && rt.isInterrupting() { // (a Send now came first)
 					return "Interrupted by the user. Stop and end your turn.", nil
 				}
@@ -503,8 +506,10 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 					}
 					return "Interrupted.", nil
 				}
-				noticed := rt.unnotifiedLong(deferred)
-				if len(mails) > 0 || len(noticed) > 0 {
+				fresh := rt.unnotifiedLong(deferred)
+				notice, shown := e.longMailNotice(fresh)
+				rt.markLongNotified(shown)
+				if len(mails) > 0 || notice != "" {
 					if len(mails) > 0 {
 						files, _ := e.mailFiles(t, mails, false)
 						addFiles(ctx, files)
@@ -517,15 +522,19 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 						}
 						rt.moreWorkMidTurn(t, mails)
 					}
-					return e.waitResultWithDeferred(t, mails, noticed), nil
+					return e.waitResultWithDeferred(t, mails, notice), nil
 				}
+				// deferred mail already pointed at this turn: keep waiting without an idle summary
 			}
-			if kids, busy := e.helpersAtWork(t); len(kids) > 0 && !busy && rt.sayIdleNow() {
+			if kids, busy := e.helpersAtWork(t); len(kids) > 0 && !busy && queued == 0 && rt.sayIdleNow() {
 				return e.waitSummary(t), nil // nothing is on its way: don't sit out the timeout
 			}
 			select {
 			case <-ch:
 			case <-deadline.C:
+				if queued > 0 {
+					return e.waitSummaryQueued(queued), nil
+				}
 				return e.waitSummary(t), nil
 			case <-ctx.Done():
 				return "Interrupted.", nil
@@ -637,7 +646,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		}
 		var edited, ran []string
 		var reportMail int64
+		var reportBytes int
 		run.mailID = &reportMail
+		run.storedBytes = &reportBytes
 		if isConsult(t) { // Switchboard's line on the files it changed, with the run line (consult.go)
 			edited, ran = e.consultChanges(t)
 			if files := changesLine(edited, ran); files != "" {
@@ -651,7 +662,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		if err := e.deliverMail(t, parent, "report", text, run); err != nil {
 			return "", err
 		}
-		stored := reportStored(parent.ID, reportMail, text)
+		stored := reportStored(parent.ID, reportMail, reportBytes)
 		if isConsult(t) {
 			e.consultReported(t, parent, reportMail, edited, ran)
 			e.logWork(t, e.maskText(t.ProjectID, s("result")))
@@ -1085,14 +1096,14 @@ func (e *Engine) waitBody(mails []store.Mail) string {
 	return strings.Join(parts, "\n\n---\n\n") + e.recallNoteFor(mails) + e.questionNoteFor(mails)
 }
 
-// waitResultWithDeferred is waitResult plus the notices of long mail that stayed pending for
+// waitResultWithDeferred is waitResult plus the notice of long mail that stayed pending for
 // the next turn's prompt (its id, sender, size and opening words; read_mail serves it whole).
-func (e *Engine) waitResultWithDeferred(t *store.Thread, mails, deferred []store.Mail) string {
+func (e *Engine) waitResultWithDeferred(t *store.Thread, mails []store.Mail, notice string) string {
 	body := ""
 	if len(mails) > 0 {
 		body = e.waitBody(mails)
 	}
-	if notice := e.longMailNotice(deferred); notice != "" {
+	if notice != "" {
 		if body != "" {
 			body += "\n\n---\n\n" + notice
 		} else {
@@ -1100,6 +1111,14 @@ func (e *Engine) waitResultWithDeferred(t *store.Thread, mails, deferred []store
 		}
 	}
 	return strings.TrimLeft(e.noteFrame(t.ID, body), "\n")
+}
+
+// waitSummaryQueued: a wait timed out with deferred mail already pointed at this turn.
+func (e *Engine) waitSummaryQueued(n int) string {
+	if n == 1 {
+		return "No new messages yet. 1 queued message is already pointed at for your next turn — its full text arrives as a prompt then; read it now with switchboard_read_mail."
+	}
+	return fmt.Sprintf("No new messages yet. %d queued messages are already pointed at for your next turn — their full text arrives as a prompt then; read one now with switchboard_read_mail.", n)
 }
 
 // helpersAtWork: a chat's helpers, and whether any of them (or theirs) is at work: in a
@@ -1327,6 +1346,7 @@ type runNote struct {
 	line, brief string
 	handed      *[]store.Attachment // (set: the files the mail carries, for the sender's tool result)
 	mailID      *int64              // (set: the mail's id, when it starts a turn)
+	storedBytes *int                // (set: the length of the body as stored, after framing)
 }
 
 // deliverMail is deliver, for a report with its run line (runledger.go): a field of its own on
@@ -1393,6 +1413,9 @@ func (e *Engine) deliverOpts(from, to *store.Thread, kind, text string, run runN
 		if run.mailID != nil {
 			*run.mailID = m.ID
 		}
+		if run.storedBytes != nil {
+			*run.storedBytes = len(m.Body)
+		}
 		if rt := e.liveRuntime(to.ID); rt != nil {
 			rt.signal()
 		}
@@ -1410,6 +1433,9 @@ func (e *Engine) deliverOpts(from, to *store.Thread, kind, text string, run runN
 		if run.mailID != nil {
 			*run.mailID = m.ID
 		}
+		if run.storedBytes != nil {
+			*run.storedBytes = len(m.Body)
+		}
 		return nil
 	}
 	if err := e.st.PutMail(&m); err != nil {
@@ -1417,6 +1443,9 @@ func (e *Engine) deliverOpts(from, to *store.Thread, kind, text string, run runN
 	}
 	if run.mailID != nil {
 		*run.mailID = m.ID
+	}
+	if run.storedBytes != nil {
+		*run.storedBytes = len(m.Body)
 	}
 	e.wakeForMail(to)
 	return nil

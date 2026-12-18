@@ -198,7 +198,7 @@ never returned** (they're write-only), but their *names* are.
 
 | Data | Proposed permission |
 |---|---|
-| A project's chats, events, artifacts, memory, skills, changes, reviews, automations, and a push or PR approval's staged diff (`GET /inbox/{id}/diff`) | Viewer of that project |
+| A project's chats, events, artifacts, memory, skills, changes, reviews, automations, mailbox (messages and reports, bodies and run lines: `GET /threads/{id}/mail`, `GET /threads/{id}/mail/{mail_id}`), and a push or PR approval's staged diff (`GET /inbox/{id}/diff`) | Viewer of that project |
 | A video's files: each version's review copy, poster and captions and the newest version's full-quality file (`GET /blobs/{sha}`, decision log 2026-12-10) | Viewer of that project |
 | The upload limits (`GET /uploads/limits`) | Viewer (any signed-in user: the apps read them before they upload) |
 | Usage and costs | Viewer (own projects); Admin (all) |
