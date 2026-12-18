@@ -571,9 +571,9 @@ func TestConsultRouteIsolation(t *testing.T) {
 	// goes back to the guest (and to the host for the host's own call)
 	inter := &store.Mail{ThreadID: c.ID, FromThread: agent.ID, Kind: "agent", Body: "interjected"}
 	_ = e.st.PutMail(inter)
-	got, err := e.st.InterjectMail(c.ID, 5)
-	if err != nil || len(got) != 1 {
-		t.Fatalf("interject the guest's mail: %v %v", got, err)
+	got, err := e.st.InterjectMail(c.ID, 5) // (with what was given back above)
+	if err != nil || !slices.ContainsFunc(got, func(m store.Mail) bool { return m.ID == inter.ID }) {
+		t.Fatalf("interject the guest's mail: %d mails, %v", len(got), err)
 	}
 	pc = &pendingCall{rec: &recorder{header: http.Header{}, status: 200}, path: "/consult/" + c.ID + "/interject?room=2000&lines=100"}
 	pc.rec.body.WriteString(fmt.Sprintf(`{"text":"x","mail_ids":[%d]}`, inter.ID))
@@ -583,8 +583,8 @@ func TestConsultRouteIsolation(t *testing.T) {
 	}
 	hostInter := &store.Mail{ThreadID: agent.ID, FromThread: "system", Kind: "system", Body: "y"}
 	_ = e.st.PutMail(hostInter)
-	if got, err := e.st.InterjectMail(agent.ID, 5); err != nil || len(got) == 0 {
-		t.Fatalf("interject the host's mail: %v %v", got, err)
+	if got, err := e.st.InterjectMail(agent.ID, 5); err != nil || !slices.ContainsFunc(got, func(m store.Mail) bool { return m.ID == hostInter.ID }) {
+		t.Fatalf("interject the host's mail: %d mails, %v", len(got), err)
 	}
 	pc = &pendingCall{rec: &recorder{header: http.Header{}, status: 200}, path: "/interject?room=11196&lines=1995"}
 	pc.rec.body.WriteString(fmt.Sprintf(`{"text":"y","mail_ids":[%d]}`, hostInter.ID))
