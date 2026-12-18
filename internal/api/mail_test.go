@@ -144,3 +144,63 @@ func TestThreadMailEdges(t *testing.T) {
 		t.Errorf("bad mail id: %d, want 400", code)
 	}
 }
+
+// The mail routes mask the project's secret values as events do: a read, a page of it (paged
+// over the masked text, so a page never holds part of a secret), the run line and an
+// attachment's name; the list's offset is bounded.
+func TestThreadMailMasksSecrets(t *testing.T) {
+	e, h := newTestAPIEngine(t)
+	p := &store.Project{Name: "p"}
+	_ = e.Store().CreateProject(p)
+	parent := &store.Thread{ProjectID: p.ID, Kind: "orchestrator"}
+	_ = e.Store().CreateThread(parent)
+	sender := &store.Thread{ProjectID: p.ID, ParentID: parent.ID, Kind: "sub"}
+	_ = e.Store().CreateThread(sender)
+	const secret = "sk-live-mail-0123456789abcdef"
+	if err := e.Store().PutSecret(p.ID, "STRIPE_KEY", secret, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	body := "env output:\nSTRIPE_KEY=" + secret + "\n" + strings.Repeat("filler line\n", 100) + "again " + secret
+	m := &store.Mail{ThreadID: parent.ID, FromThread: sender.ID, Kind: "report", Body: body, RunLine: "ran: curl -H 'Authorization: " + secret + "'"}
+	if err := e.Store().PutMail(m); err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) (int, string, map[string]any) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		var one map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &one)
+		return rec.Code, rec.Body.String(), one
+	}
+	base := "/api/v1/threads/" + parent.ID + "/mail/" + strconv.FormatInt(m.ID, 10)
+	code, raw, one := get(base)
+	if code != 200 || strings.Contains(raw, secret) || !strings.Contains(one["body"].(string), "STRIPE_KEY=") {
+		t.Fatalf("read: %d %s", code, raw)
+	}
+	if int(one["bytes"].(float64)) != len(one["body"].(string)) {
+		t.Errorf("bytes %v is not the masked body's %d", one["bytes"], len(one["body"].(string)))
+	}
+	if strings.Contains(one["run_line"].(string), secret) {
+		t.Errorf("run line unmasked: %q", one["run_line"])
+	}
+	// pages over the masked text: put back together, they are the masked body, and none holds part of the secret
+	var all strings.Builder
+	for off := 0; ; {
+		code, raw, page := get(base + "?offset=" + strconv.Itoa(off) + "&limit=13")
+		if code != 200 || strings.Contains(raw, secret[:12]) {
+			t.Fatalf("page at %d: %d %s", off, code, raw)
+		}
+		all.WriteString(page["body"].(string))
+		next, ok := page["next_offset"].(float64)
+		if !ok {
+			break
+		}
+		off = int(next)
+	}
+	if all.String() != one["body"].(string) {
+		t.Errorf("pages don't make up the masked body")
+	}
+	if code, _, _ := get("/api/v1/threads/" + parent.ID + "/mail?offset=100001"); code != 400 {
+		t.Errorf("offset past the bound: %d, want 400", code)
+	}
+}

@@ -47,10 +47,10 @@ var allTools = []ToolDef{
 		obj(map[string]any{"to": str("Agent id"), "text": str("Message"), "urgent": map[string]any{"type": "boolean", "description": "Only for a message to the agent that started you: true when it must act now (you need a decision or another agent, or something other agents depend on changed). Otherwise your message (progress, a finding) waits for its next turn, and reaches it at the latest when you wait for an answer or your turn ends."}}, "to", "text")},
 	{"wait_for_messages", "Wait for messages or reports from other agents (or the user). Returns as soon as something arrives, or after the timeout. Use this instead of sleep. A message too long for a tool result comes back as its mail id and a short summary; its full text arrives as a prompt at your next turn or can be read now with switchboard_read_mail.",
 		obj(map[string]any{"timeout_seconds": map[string]any{"type": "integer", "description": "Max seconds to wait (default 90, max 240)"}})},
-	{"read_mail", "Read the whole text of a stored message or report by its mail id (named in a long-message notice, a wait_for_messages answer, or a report's confirmation): one you received, or one you sent. Paged in bytes, so it never hits the tool-result cap: pass offset (default 0) and limit (default 24000, max 32000), and continue with the offset the answer gives. The full text stays stored after the sender ends, is archived, or its disk is freed.",
+	{"read_mail", "Read the whole text of a stored message or report by its mail id (named in a long-message notice, a wait_for_messages answer, or a report's confirmation): one you received, or one you sent. Paged so a page stays well under the tool-result cap (at most limit bytes and 1500 lines): pass offset (default 0) and limit (default 24000, max 32000), and continue with the offset the answer gives. Secret values are masked. The full text stays stored after the sender ends, is archived, or its disk is freed. Reading a message doesn't deliver it: it still comes as a prompt at your next turn (which says so when you read it whole).",
 		obj(map[string]any{"id": map[string]any{"type": "integer", "description": "The mail id (the N in mail #N)"},
 			"offset": map[string]any{"type": "integer", "description": "Byte offset to start at (default 0)"},
-			"limit":  map[string]any{"type": "integer", "description": "At most this many bytes (default 24000, max 32000)"}}, "id")},
+			"limit":  map[string]any{"type": "integer", "description": "At most this many bytes (default 24000, max 32000; a page also ends after 1500 lines)"}}, "id")},
 	{"wait_for", "Wait for something in your container instead of sleeping: a line in a log file (file + pattern), a port that accepts connections (port), or a process that ends (pid). " +
 		"Returns as soon as it's there, when the job writing the log has ended without it (nothing has the file open for writing any more), when a message arrives for you, or after timeout_seconds, with the log's last lines. Start the build or server in the background first, writing to a log " +
 		"(setsid nohup CMD > /work/.scratch/x.log 2>&1 < /dev/null &), then wait_for it. Use this instead of sleep N. " +
@@ -490,13 +490,17 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				if mails, deferred, err = e.handOver(rt, t.ID); err != nil { // (a grant in one joins the turn's)
 					return "", err
 				}
-				queued = len(deferred)
 				if len(mails) == 0 && len(deferred) == 0 && rt.isInterrupting() { // (a Send now came first)
 					return "Interrupted by the user. Stop and end your turn.", nil
 				}
 			}
 			if len(mails) > 0 || len(deferred) > 0 {
-				if ctx.Err() != nil { // the call went away: they weren't handed over
+				long := noticeWorthy(deferred)
+				if len(mails) == 0 { // (none fits a wait's result at all: each waits for the next turn, or read_mail)
+					long = deferred
+				}
+				queued = len(long)
+				undeliver := func() string { // the call went away: they weren't handed over, nor pointed at
 					if len(mails) > 0 {
 						ids := make([]int64, len(mails))
 						for i, m := range mails {
@@ -504,12 +508,18 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 						}
 						_ = e.st.UndeliverMail(t.ID, ids)
 					}
-					return "Interrupted.", nil
+					return "Interrupted."
 				}
-				fresh := rt.unnotifiedLong(deferred)
-				notice, shown := e.longMailNotice(fresh)
-				rt.markLongNotified(shown)
+				if ctx.Err() != nil {
+					return undeliver(), nil
+				}
+				notice, shown := e.longMailNotice(t, rt.unnotifiedLong(long))
 				if len(mails) > 0 || notice != "" {
+					out := e.waitResultWithDeferred(t, mails, notice)
+					if ctx.Err() != nil {
+						return undeliver(), nil
+					}
+					rt.markLongNotified(shown)
 					if len(mails) > 0 {
 						files, _ := e.mailFiles(t, mails, false)
 						addFiles(ctx, files)
@@ -522,11 +532,14 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 						}
 						rt.moreWorkMidTurn(t, mails)
 					}
-					return e.waitResultWithDeferred(t, mails, notice), nil
+					return out, nil
 				}
-				// deferred mail already pointed at this turn: keep waiting without an idle summary
+				// mail waiting for the next turn, already pointed at this turn: no idle summary
 			}
-			if kids, busy := e.helpersAtWork(t); len(kids) > 0 && !busy && queued == 0 && rt.sayIdleNow() {
+			if kids, busy := e.helpersAtWork(t); len(kids) > 0 && !busy && rt.sayIdleNow() {
+				if queued > 0 { // nothing else is on its way: say so now, not after the timeout
+					return e.waitSummaryQueued(queued), nil
+				}
 				return e.waitSummary(t), nil // nothing is on its way: don't sit out the timeout
 			}
 			select {

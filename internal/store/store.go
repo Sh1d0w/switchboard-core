@@ -286,8 +286,6 @@ ALTER TABLE machines ADD COLUMN token_pending_at INTEGER NOT NULL DEFAULT 0`, ""
 	// when a provider's key was saved (ms): a Claude subscription's token runs out a year
 	// after (Provider.Expires); providers from before count from when they were made
 	{`ALTER TABLE providers ADD COLUMN key_set INTEGER NOT NULL DEFAULT 0`, `UPDATE providers SET key_set=created`},
-	// recovery listing reads both sides of a chat's mail by id, through their own indexes
-	{`CREATE INDEX IF NOT EXISTS mailbox_recv ON mailbox(thread_id, id); CREATE INDEX IF NOT EXISTS mailbox_from ON mailbox(from_thread, id)`, ""},
 }
 
 type Store struct {
@@ -1962,6 +1960,14 @@ type Mail struct {
 	// Mentions: the models the user @mentioned in a message to the coordinator (their ids; the
 	// user's own mail only). Taken, they are the chat's open mentions (mentions.go).
 	Mentions []string `json:"-"`
+	// Bytes: the stored body's length, when the body itself wasn't read (mail left waiting by
+	// a handover or a turn's take: InterjectMailInline, TakeMailBudget).
+	Bytes int `json:"-"`
+	// Behind: left waiting only to keep its sender's order, behind an earlier message of the
+	// same sender that was too long for the handover (InterjectMailInline).
+	Behind bool `json:"-"`
+	// Delivered: the row's state as MailByID read it (MailState's values).
+	Delivered int64 `json:"-"`
 }
 
 // Attachment is a file the user sent with a message: a blob, under the name they gave it.
@@ -2067,9 +2073,10 @@ func (s *Store) MailState(id int64) (int64, error) {
 	return d, err
 }
 
-// takeOrder: of more waiting messages than one take holds, those that start a turn go first
-// (a backlog of notes and relays never crowds out the message the turn is for); a take is
-// then put back in the order the messages came (sortMail).
+// takeOrderBy: of more waiting messages than one take holds (a count, or a byte budget:
+// TakeMailBudget, InterjectMailInline), those that start a turn go first (a backlog of notes
+// and relays never crowds out the message the turn is for); a take is then put back in the
+// order the messages came (sortMail).
 const takeOrderBy = ` ORDER BY kind IN ('` + NoteMail + `', '` + RelayMail + `', '` + HeldMail + `'), id`
 
 func sortMail(ms []Mail) { slices.SortFunc(ms, func(a, b Mail) int { return cmp.Compare(a.ID, b.ID) }) }
@@ -2118,6 +2125,103 @@ func (s *Store) TakeMail(threadID string, n int, inFlight bool) ([]Mail, error) 
 		return nil, err
 	}
 	return out, nil
+}
+
+// TakeMailBudget is TakeMail for a turn's prompt: up to n messages whose bodies (with run
+// line, files and a frame's slack: mailCost) total at most maxBytes, the first always (a
+// message is never too long to start a turn with). It stops at the first that doesn't fit,
+// so what's taken keeps takeOrderBy's order; the rest stay waiting and come back in left
+// without their bodies (Bytes set), for the prompt's notice.
+func (s *Store) TakeMailBudget(threadID string, n, maxBytes int, inFlight bool) (taken, left []Mail, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all, err := s.pendingMeta(threadID)
+	if err != nil || len(all) == 0 {
+		return nil, nil, err
+	}
+	total := 0
+	for i, x := range all {
+		if i > 0 && (len(taken) >= n || total+x.cost > maxBytes) {
+			for _, y := range all[i:] {
+				left = append(left, y.m)
+			}
+			break
+		}
+		if x.m.Body, err = s.mailBody(x.m.ID); err != nil {
+			return nil, nil, err
+		}
+		total += x.cost
+		taken = append(taken, x.m)
+	}
+	sortMail(taken)
+	sortMail(left)
+	state := now()
+	if inFlight {
+		state = mailInFlight
+	}
+	err = s.inTx(func(tx *sql.Tx) error {
+		for _, m := range taken {
+			if _, err := tx.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, state, m.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return taken, left, nil
+}
+
+// pendingMail is a waiting message's row without its body (pendingMeta).
+type pendingMail struct {
+	m     Mail
+	p, r  int
+	ask   string
+	cost  int // body + run line + attachments JSON + frame slack
+	bytes int // the body's
+}
+
+// pendingMaxRows bounds one read of a chat's waiting mail (what's past it waits its turn).
+const pendingMaxRows = 500
+
+// pendingMeta reads a chat's waiting mail in takeOrderBy's order without the bodies: their
+// lengths come from octet_length, which SQLite answers from the record's header without
+// reading the text (SQLite 3.43+; the bundled one is newer). The caller holds s.mu.
+func (s *Store) pendingMeta(threadID string) ([]pendingMail, error) {
+	rows, err := s.db.Query(`SELECT id,thread_id,from_thread,kind,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id,mentions,octet_length(body) FROM mailbox WHERE thread_id=? AND delivered=0`+takeOrderBy+` LIMIT ?`, threadID, pendingMaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []pendingMail
+	for rows.Next() {
+		var x pendingMail
+		var atts, ms string
+		if err := rows.Scan(&x.m.ID, &x.m.ThreadID, &x.m.FromThread, &x.m.Kind, &x.m.Created, &x.p, &x.r, &atts, &x.ask, &x.m.RunLine, &x.m.EventID, &ms, &x.bytes); err != nil {
+			return nil, err
+		}
+		x.m.Attachments = parseAttachments(atts)
+		x.m.Mentions = parseMentions(ms)
+		x.m.Bytes = x.bytes
+		x.cost = mailCost(x.bytes, len(x.m.RunLine), len(atts))
+		all = append(all, x)
+	}
+	return all, rows.Err()
+}
+
+// mailCost is what a message takes of a handover's or a prompt's budget: its body, run line
+// and files, and slack for the frame it's put in.
+func mailCost(body, runLine, atts int) int { return body + runLine + atts + 256 }
+
+// mailBody reads one body (the caller holds s.mu, or needs no lock: a read).
+func (s *Store) mailBody(id int64) (string, error) {
+	var body string
+	err := s.db.QueryRow(`SELECT body FROM mailbox WHERE id=?`, id).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return body, err
 }
 
 // inTx runs f in one transaction, committed if f succeeds (the caller holds s.mu): a
@@ -2209,91 +2313,103 @@ func (s *Store) UndeliverMail(threadID string, ids []int64) error {
 
 // InterjectMail takes up to n messages waiting for a chat in the middle of its turn: they're
 // delivered now (handed over with a tool's result). Permission one of them gives is added to
-// the turn's, not put in its place.
+// the turn's, not put in its place. (The engine hands mail over with InterjectMailInline; this
+// is its form without budgets, which tests use.)
 func (s *Store) InterjectMail(threadID string, n int) ([]Mail, error) {
-	inline, _, err := s.interjectMail(threadID, n, 0, 0, 0)
+	inline, _, err := s.InterjectMailInline(threadID, n, 0, 0, 0)
 	return inline, err
 }
 
 // InterjectMailInline is InterjectMail with budgets for what a tool result can carry: mail
-// over maxInline bytes, and mail past n, maxTotal body bytes or maxLines body lines, is not
-// handed over (it stays pending, delivered=0, for the chat's next turn) and comes back in
-// deferred as pointers (their bodies are not loaded); only inline mail is marked delivered.
-// The permission, mentions and user-turn of the handed-over user mail (inline or deferred)
-// join the current turn, as they would have if the mail were taken whole.
+// over maxInline bytes, and mail past n, maxTotal (mailCost) or maxLines body lines, is not
+// handed over: it stays waiting (delivered=0) and comes back in deferred without its body
+// (Bytes set). Once a sender's message is left waiting for its length or the budget, that
+// sender's later ones wait too (Behind), so nobody's words arrive out of order (the user's
+// "ignore that" ahead of what it is about). Only inline mail is delivered, and only its
+// permission, mentions and user-turn join the turn, once: deferred mail gives theirs when
+// it is delivered (a later handover, or the turn it starts: ConfirmMail). maxInline 0: no
+// budgets (InterjectMail).
 func (s *Store) InterjectMailInline(threadID string, n, maxInline, maxTotal, maxLines int) (inline, deferred []Mail, err error) {
-	return s.interjectMail(threadID, n, maxInline, maxTotal, maxLines)
-}
-
-func (s *Store) interjectMail(threadID string, n, maxInline, maxTotal, maxLines int) (inline, deferred []Mail, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Metadata only: long/overflow bodies are never read here (they stay pending and a notice
-	// points at their ids); only the chosen inline bodies are fetched below.
-	rows, err := s.db.Query(`SELECT id,thread_id,from_thread,kind,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id,mentions,length(CAST(body AS BLOB)) FROM mailbox WHERE thread_id=? AND delivered=0`+takeOrderBy, threadID)
-	if err != nil {
+	all, err := s.pendingMeta(threadID)
+	if err != nil || len(all) == 0 { // (nothing waiting, the usual case after a tool call: no transaction)
 		return nil, nil, err
 	}
-	type pending struct {
-		m     Mail
-		p, r  int
-		ask   string
-		ms    string
-		bytes int
-		cost  int // body + run line + attachments JSON + frame slack
-	}
-	var all []pending
-	for rows.Next() {
-		var x pending
-		var atts string
-		if err := rows.Scan(&x.m.ID, &x.m.ThreadID, &x.m.FromThread, &x.m.Kind, &x.m.Created, &x.p, &x.r, &atts, &x.ask, &x.m.RunLine, &x.m.EventID, &x.ms, &x.bytes); err != nil {
-			rows.Close()
-			return nil, nil, err
-		}
-		x.m.Attachments = parseAttachments(atts)
-		x.m.Mentions = parseMentions(x.ms)
-		x.cost = x.bytes + len(x.m.RunLine) + len(atts) + 256
-		all = append(all, x)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, nil, err
-	}
-	totalBytes, totalLines := 0, 0
-	for _, x := range all {
-		if len(inline) >= n || (maxInline > 0 && (x.bytes > maxInline || totalBytes+x.cost > maxTotal)) {
-			deferred = append(deferred, x.m)
+	// Bodies are read only for the mail taken inline; what waits is pointed at by id.
+	take := make([]bool, len(all))
+	over := make([]bool, len(all)) // left waiting for its length or the budget (not the count)
+	totalBytes, totalLines, count := 0, 0, 0
+	for i := range all {
+		x := &all[i]
+		if count >= n {
 			continue
 		}
-		var body string
-		if err := s.db.QueryRow(`SELECT body FROM mailbox WHERE id=?`, x.m.ID).Scan(&body); err != nil {
+		if maxInline > 0 && (x.bytes > maxInline || totalBytes+x.cost > maxTotal) {
+			over[i] = true
+			continue
+		}
+		body, err := s.mailBody(x.m.ID)
+		if err != nil {
 			return nil, nil, err
 		}
 		lines := MailLines(body)
 		if maxLines > 0 && totalLines+lines > maxLines {
-			deferred = append(deferred, x.m)
+			over[i] = true
 			continue
 		}
 		x.m.Body = body
+		take[i] = true
 		totalBytes += x.cost
 		totalLines += lines
-		inline = append(inline, x.m)
+		count++
+	}
+	// In the order the messages came: a sender with one left waiting keeps the later ones too.
+	order := make([]int, len(all))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int { return cmp.Compare(all[a].m.ID, all[b].m.ID) })
+	waiting := map[string]bool{}
+	for _, i := range order {
+		x := &all[i]
+		who := x.m.FromThread
+		if fromUser(x.m.FromThread, x.m.Kind) {
+			who = "user"
+		}
+		if take[i] && waiting[who] {
+			take[i], x.m.Body, x.m.Behind = false, "", true
+		}
+		if !take[i] && (over[i] || x.m.Behind) {
+			waiting[who] = true
+		}
+	}
+	var picked []pendingMail
+	for i, x := range all {
+		if take[i] {
+			picked = append(picked, x)
+			inline = append(inline, x.m)
+		} else {
+			deferred = append(deferred, x.m)
+		}
 	}
 	sortMail(inline)
 	sortMail(deferred)
+	if len(inline) == 0 {
+		return nil, deferred, nil
+	}
 	var mentioned []string
 	var push, pr bool
-	user := 0
+	user := 0 // userTurnOf, the largest
 	var asked *AskedPR
 	askConflict := false
-	for _, x := range all {
+	for _, x := range picked {
 		p, r, ask := x.p, x.r, x.ask
 		if stale(x.m.Created) {
 			p, r, ask = 0, 0, ""
 		}
 		if a := parseAsked(ask); a != nil {
-			if asked != nil && !sameAsked(asked, a) {
+			if asked != nil && !sameAsked(asked, a) { // two different requests: neither is granted
 				askConflict = true
 			}
 			asked = a
@@ -2312,6 +2428,8 @@ func (s *Store) interjectMail(threadID string, n, maxInline, maxTotal, maxLines 
 			return nil, nil, err
 		}
 	}
+	// The permission a message gives joins the turn's, if that's still in force: an expired
+	// one stays expired. The models it mentions join those open (mentions.go).
 	newAsk := askJSON(asked)
 	if len(mentioned) > 0 {
 		if err := putMentions(tx, threadID, mentioned, false); err != nil {
@@ -2344,15 +2462,18 @@ func (s *Store) interjectMail(threadID string, n, maxInline, maxTotal, maxLines 
 	return inline, deferred, nil
 }
 
-// MailBody reads one stored message's body alone (a notice's lines and preview need no other
-// fields; read_mail uses MailByID for the whole row).
-func (s *Store) MailBody(id int64) (string, error) {
-	var body string
-	err := s.db.QueryRow(`SELECT body FROM mailbox WHERE id=?`, id).Scan(&body)
+// MailBody reads one stored message's body alone.
+func (s *Store) MailBody(id int64) (string, error) { return s.mailBody(id) }
+
+// MailPreview is the opening of a stored message's body, at most n characters (a notice's
+// preview), without the rest of it.
+func (s *Store) MailPreview(id int64, n int) (string, error) {
+	var head string
+	err := s.db.QueryRow(`SELECT substr(body,1,?) FROM mailbox WHERE id=?`, n, id).Scan(&head)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
-	return body, err
+	return head, err
 }
 
 // MailLines counts a body's lines ("" has none).
@@ -2374,8 +2495,8 @@ func MailLines(s string) int {
 func (s *Store) MailByID(id int64) (Mail, error) {
 	var m Mail
 	var atts string
-	err := s.db.QueryRow(`SELECT id,thread_id,from_thread,kind,body,created,attachments,run_line,event_id FROM mailbox WHERE id=?`, id).
-		Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Body, &m.Created, &atts, &m.RunLine, &m.EventID)
+	err := s.db.QueryRow(`SELECT id,thread_id,from_thread,kind,body,created,attachments,run_line,event_id,delivered FROM mailbox WHERE id=?`, id).
+		Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Body, &m.Created, &atts, &m.RunLine, &m.EventID, &m.Delivered)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Mail{}, ErrNotFound
 	}
@@ -2395,58 +2516,28 @@ type MailList struct {
 	Attachments []Attachment `json:"attachments,omitempty"`
 }
 
-// ThreadMail lists the mail of a chat, received or sent, newest first. It reads no bodies,
-// and reads each side through its own (thread_id, id) / (from_thread, id) index.
+// ThreadMail lists the mail of a chat, received or sent, newest first. It reads no bodies
+// (octet_length: their lengths from the records' headers), each side through its own
+// (thread_id, id) / (from_thread, id) index, merged and paged by SQLite.
 func (s *Store) ThreadMail(threadID string, limit, offset int) ([]MailList, error) {
-	need := limit + offset
-	list := func(q string, args ...any) ([]MailList, error) {
-		rows, err := s.db.Query(q, args...)
-		if err != nil {
+	const cols = `SELECT id,thread_id,from_thread,kind,created,octet_length(body),delivered,attachments FROM mailbox `
+	rows, err := s.db.Query(cols+`WHERE thread_id=? UNION ALL `+cols+`WHERE from_thread=? AND thread_id!=? ORDER BY id DESC LIMIT ? OFFSET ?`,
+		threadID, threadID, threadID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MailList{}
+	for rows.Next() {
+		var m MailList
+		var atts string
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Created, &m.Bytes, &m.Delivered, &atts); err != nil {
 			return nil, err
 		}
-		defer rows.Close()
-		var out []MailList
-		for rows.Next() {
-			var m MailList
-			var atts string
-			if err := rows.Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Created, &m.Bytes, &m.Delivered, &atts); err != nil {
-				return nil, err
-			}
-			m.Attachments = parseAttachments(atts)
-			out = append(out, m)
-		}
-		return out, rows.Err()
+		m.Attachments = parseAttachments(atts)
+		out = append(out, m)
 	}
-	const cols = `SELECT id,thread_id,from_thread,kind,created,length(CAST(body AS BLOB)),delivered,attachments FROM mailbox `
-	got, err := list(cols+`WHERE thread_id=? ORDER BY id DESC LIMIT ?`, threadID, need)
-	if err != nil {
-		return nil, err
-	}
-	sent, err := list(cols+`WHERE from_thread=? AND thread_id!=? ORDER BY id DESC LIMIT ?`, threadID, threadID, need)
-	if err != nil {
-		return nil, err
-	}
-	all := make([]MailList, 0, len(got)+len(sent))
-	i, j := 0, 0
-	for i < len(got) || j < len(sent) {
-		var next MailList
-		if j >= len(sent) || (i < len(got) && got[i].ID >= sent[j].ID) {
-			next = got[i]
-			i++
-		} else {
-			next = sent[j]
-			j++
-		}
-		all = append(all, next)
-	}
-	if offset >= len(all) {
-		return []MailList{}, nil
-	}
-	all = all[offset:]
-	if len(all) > limit {
-		all = all[:limit]
-	}
-	return all, nil
+	return out, rows.Err()
 }
 
 func (s *Store) RequeueMail(threadID string) error {

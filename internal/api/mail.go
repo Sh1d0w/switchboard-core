@@ -11,11 +11,17 @@ import (
 
 // Recovery of stored mail: every agent message and report stays whole in SQLite, even after
 // its sender is archived or its disk is freed. The user can list a chat's mail and read any
-// message in full (the agent's read_mail serves the parent the same text, paged).
+// message in full (the agent's read_mail serves the parent the same text, paged). Secret
+// values are masked as in events (core.MaskedMail, with the chat's project): bytes, lines and
+// offsets of a read refer to the masked text; the list's bytes are the stored size.
+// maxMailOffset bounds a mail list's offset (SQLite reads past what it skips).
+const maxMailOffset = 100_000
+
 func (a *API) mailRoutes(h func(string, func(http.ResponseWriter, *http.Request) error)) {
 	h("GET /api/v1/threads/{id}/mail", func(w http.ResponseWriter, r *http.Request) error {
 		id := r.PathValue("id")
-		if _, err := a.st.Thread(id); err != nil {
+		th, err := a.st.Thread(id)
+		if err != nil {
 			return err
 		}
 		q := r.URL.Query()
@@ -29,8 +35,8 @@ func (a *API) mailRoutes(h func(string, func(http.ResponseWriter, *http.Request)
 		}
 		if v := q.Get("offset"); v != "" {
 			n, err := strconv.Atoi(v)
-			if err != nil || n < 0 {
-				return fmt.Errorf("offset must be a non-negative number")
+			if err != nil || n < 0 || n > maxMailOffset {
+				return fmt.Errorf("offset must be a number from 0 to %d", maxMailOffset)
 			}
 			offset = n
 		}
@@ -38,12 +44,16 @@ func (a *API) mailRoutes(h func(string, func(http.ResponseWriter, *http.Request)
 		if err != nil {
 			return err
 		}
+		for i := range list { // (an attachment's name is the user's text)
+			list[i].Attachments = a.e.MaskedMail(th.ProjectID, store.Mail{Attachments: list[i].Attachments}).Attachments
+		}
 		writeJSON(w, 200, nonNil(list))
 		return nil
 	})
 	h("GET /api/v1/threads/{id}/mail/{mail_id}", func(w http.ResponseWriter, r *http.Request) error {
 		id := r.PathValue("id")
-		if _, err := a.st.Thread(id); err != nil {
+		th, err := a.st.Thread(id)
+		if err != nil {
 			return err
 		}
 		mailID, err := strconv.ParseInt(r.PathValue("mail_id"), 10, 64)
@@ -57,6 +67,7 @@ func (a *API) mailRoutes(h func(string, func(http.ResponseWriter, *http.Request)
 		if m.ThreadID != id && m.FromThread != id {
 			return store.ErrNotFound
 		}
+		m = a.e.MaskedMail(th.ProjectID, m) // (paged over the masked text: a secret is never split by a page)
 		q := r.URL.Query()
 		body := m.Body
 		offset, limit, paged := 0, 0, false

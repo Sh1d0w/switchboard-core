@@ -142,13 +142,30 @@ func (rt *threadRT) takeNudge() string {
 
 // nudgeSize is the pending nudge's bytes and lines, without taking it.
 func (rt *threadRT) nudgeSize() (bytes, lines int) {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	n := strings.TrimSpace(rt.advisor.nudge + "\n\n" + rt.loop.nudge)
+	n := rt.peekNudge()
 	if n == "" {
 		return 0, 0
 	}
 	return len(n), strings.Count(n, "\n") + 1
+}
+
+// peekNudge is what takeNudge would hand over, left where it is.
+func (rt *threadRT) peekNudge() string {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return strings.TrimSpace(rt.advisor.nudge + "\n\n" + rt.loop.nudge)
+}
+
+// takeNudgeIf takes the nudge if it is still n (what an answer measured and carries): one
+// that grew meanwhile stays for the next answer whole.
+func (rt *threadRT) takeNudgeIf(n string) bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if strings.TrimSpace(rt.advisor.nudge+"\n\n"+rt.loop.nudge) != n {
+		return false
+	}
+	rt.advisor.nudge, rt.loop.nudge = "", ""
+	return true
 }
 
 // advisorWatch follows a chat's steps for the two moments it should consult on its own: a

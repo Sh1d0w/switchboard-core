@@ -183,6 +183,7 @@ func (e *Engine) loopWatch(rt *threadRT, t *store.Thread, typ string, payload js
 		why = fmt.Sprintf("it went round in a loop after it was warned earlier in this turn that it was getting nowhere (%d calls this turn), repeating:\n%s", counted, summary)
 	case !l.warned:
 		warn, l.consulting = true, true // (until the warning is delivered: no second one, no stop)
+	case l.nudge != "": // its warning hasn't reached it yet (no tool result had room for it): not stopped for ignoring it
 	default: // the window was emptied when it was warned: it has looped for a whole window since
 		why = fmt.Sprintf("it kept repeating the same few tool calls (%d calls this turn), even after it was told:\n%s", counted, summary)
 	}
@@ -190,8 +191,9 @@ func (e *Engine) loopWatch(rt *threadRT, t *store.Thread, typ string, payload js
 	// warning never asks the advisor; after either guard's warning, a stall stops the turn
 	if why == "" && !warn && !l.consulting {
 		switch {
-		case stalled && (l.looped || l.stalled):
+		case stalled && (l.looped || l.stalled) && l.nudge == "":
 			why = fmt.Sprintf("it was warned earlier in this turn, and still %s (%d calls this turn)", st.what(false), counted)
+		case stalled && (l.looped || l.stalled): // (the warning is still on its way to it: neither a second one nor a stop)
 		case stalled:
 			l.stalled, l.nudge = true, joinNotes(l.nudge, stallWarning(t, st))
 			l.prog.afresh()

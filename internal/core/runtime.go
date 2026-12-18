@@ -100,6 +100,12 @@ type threadRT struct {
 	// longNotified: long mail already pointed at in this turn (it stays pending for the next
 	// turn's prompt, so the notice isn't repeated after every tool call); reset at run_started
 	longNotified map[int64]bool
+	// promptNoticed: the mail a turn's prompt listed as waiting (TakeMailBudget's left over):
+	// pointed at already when its turn starts (run_started makes it longNotified)
+	promptNoticed map[int64]bool
+	// readOf: how far read_mail has read a message waiting for this chat, from its start
+	// (bytes; -1: whole), so the prompt that delivers it says it was read (readWholeNote)
+	readOf map[int64]int
 	// handMu: handing the user's mail over mid-turn (/interject, wait_for_messages) and Send
 	// now's check that some waits, one at a time: a message taken meanwhile isn't left behind
 	// by a turn cancelled for it
@@ -173,6 +179,58 @@ func (rt *threadRT) unnotifiedLong(mails []store.Mail) []store.Mail {
 		}
 	}
 	return out
+}
+
+// mailRead records a read_mail page [start, end) of a message of total bytes waiting for this
+// chat: read from its start up to its end, it was read whole.
+func (rt *threadRT) mailRead(id int64, start, end, total int) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.readOf == nil || len(rt.readOf) > 500 { // (mail delivered otherwise is never taken out)
+		rt.readOf = map[int64]int{}
+	}
+	upTo, ok := rt.readOf[id]
+	if upTo < 0 || start > upTo || (!ok && start > 0) {
+		return // (whole already, or a page past what was read in order)
+	}
+	if end >= total {
+		rt.readOf[id] = -1
+	} else if end > upTo {
+		rt.readOf[id] = end
+	}
+}
+
+// readWholeNote takes the messages of mails that read_mail read whole before they were
+// delivered, and says so: the prompt carries them anyway (the session may not hold the read
+// any more), but they aren't news to act on a second time.
+func (rt *threadRT) readWholeNote(mails []store.Mail) string {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	var ids []string
+	for _, m := range mails {
+		if rt.readOf[m.ID] < 0 {
+			ids = append(ids, fmt.Sprintf("#%d", m.ID))
+		}
+		delete(rt.readOf, m.ID)
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	return "[Switchboard] You already read mail " + strings.Join(ids, ", ") + " in full with switchboard_read_mail before it was delivered, " +
+		"and may have acted on it. It is below because it is delivered only now: don't do again what you already did about it."
+}
+
+// setPromptNoticed records the mail a prompt's notice listed (promptNoticed).
+func (rt *threadRT) setPromptNoticed(mails []store.Mail) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.promptNoticed = nil
+	for _, m := range mails {
+		if rt.promptNoticed == nil {
+			rt.promptNoticed = map[int64]bool{}
+		}
+		rt.promptNoticed[m.ID] = true
+	}
 }
 
 func (rt *threadRT) markLongNotified(mails []store.Mail) {
