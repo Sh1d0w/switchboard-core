@@ -888,6 +888,12 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		// approvals would still run requests it never saw
 		// (old is what the confirmation was decided on: a device changed in between — promoted
 		// while this demotion was on its way — is a conflict, not a change without one)
+		var ending []string // (its waiting cards end with its power: other Owners' modals close)
+		if demoted || approveLost {
+			if ending, err = a.st.PendingAuthConfirmationIDs(id); err != nil {
+				return err
+			}
+		}
 		d, err := a.st.UpdateAuthDevice(id, old, req.Name, req.Scope, req.Caps, demoted || approveLost)
 		if errors.Is(err, store.ErrLastOwner) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "last_owner", "detail": "this is the server's last Owner device: pair or promote another Owner first"})
@@ -906,6 +912,12 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		if old.IsOwner() && !d.IsOwner() {
 			a.e.Hub().CloseDeviceDemoted(id)
 			a.e.OperatorHub().CloseDeviceDemoted(id)
+		}
+		if !old.IsOwner() && d.IsOwner() {
+			a.e.Hub().SetDeviceOwner(id, true) // (its open streams get Owner events, and it counts as an approver)
+		}
+		for _, cid := range ending {
+			a.emitConfirmation(cid, "denied")
 		}
 		a.st.LogAuthAudit(deviceID(r), "device_update", id, "ok", clientIP(r))
 		writeJSON(w, 200, d)
@@ -930,6 +942,17 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		lastOwner := func() {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "last_owner", "detail": "this is the server's last Owner device: pair or promote another Owner first (or use `swbctl auth recover` on the server)"})
 		}
+		ending, err := a.st.PendingAuthConfirmationIDs(id) // (end with the device: other Owners' modals close)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if a.revoked(id) {
+				for _, cid := range ending {
+					a.emitConfirmation(cid, "denied")
+				}
+			}
+		}()
 		if id == me.ID {
 			// signing out: the device ends its own token (and what it left behind)
 			if err := a.e.Auth().RevokeDevice(id, clientIP(r), true); err != nil {
@@ -979,6 +1002,12 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		writeJSON(w, 200, nonNil(entries))
 		return nil
 	})
+}
+
+// revoked says whether the device's record is revoked now.
+func (a *API) revoked(id string) bool {
+	d, err := a.st.AuthDevice(id)
+	return err == nil && d.RevokedAt != 0
 }
 
 // deviceID is the requesting device's id ("" for a request the middleware didn't pair).
@@ -1065,7 +1094,7 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 		return nil
 	})
 	a.scoped(h, "GET /api/v1/auth/confirmations", "owner", false, func(w http.ResponseWriter, r *http.Request) error {
-		cs, err := a.st.AuthConfirmations()
+		cs, err := a.st.AuthConfirmations(r.URL.Query().Get("status") == "pending")
 		if err != nil {
 			return err
 		}
@@ -1110,20 +1139,19 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 		if err := decode(r, &req); err != nil {
 			return err
 		}
-		if n, err := a.st.PendingAuthConfirmations(deviceID(r)); err != nil {
-			return err
-		} else if n >= maxPendingConfirmations {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf("this device already has %d changes waiting for approval: answer or cancel one first", n)})
+		id := store.NewID("cf")
+		c, err := a.st.RaiseAuthConfirmation(id, deviceID(r), strings.TrimSpace(req.Purpose), strings.ToUpper(req.Method), CanonicalTarget(strings.TrimSpace(req.Path)), strings.TrimSpace(req.BodySHA256), 10*time.Minute, maxPendingConfirmations)
+		if errors.Is(err, store.ErrTooManyPending) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf("this device already has %d changes waiting for approval: answer or cancel one first", maxPendingConfirmations)})
 			return nil
 		}
-		id := store.NewID("cf")
-		c, err := a.st.CreateAuthConfirmation(id, deviceID(r), strings.TrimSpace(req.Purpose), strings.ToUpper(req.Method), CanonicalTarget(strings.TrimSpace(req.Path)), strings.TrimSpace(req.BodySHA256), 10*time.Minute)
 		if err != nil {
 			return err
 		}
 		a.emitConfirmation(id, "pending")
-		// approvers_online: the other Owner devices with an open stream, the ones a modal
-		// reaches now (0: the raising device says so, and points at the bootstrap secret)
+		// approvers_online: the other Owner devices with an open stream (an older app among
+		// them lists the card without a modal; 0: the raising device says so, and points at
+		// the bootstrap secret)
 		writeJSON(w, 201, map[string]any{"confirmation_id": id, "expires_at": c.ExpiresAt,
 			"approvers_online": a.e.Hub().OwnerDevicesOnline(deviceID(r))})
 		return nil

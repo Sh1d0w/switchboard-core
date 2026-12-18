@@ -295,7 +295,8 @@ Getting a token, and what a client does with the answers:
   - a **confirmation card's id** (`cf…`): the requesting device raises one with `POST
     /api/v1/auth/confirmations` `{purpose, method, path, body_sha256}` → `201
     {"confirmation_id", "expires_at", "approvers_online"}` (`approvers_online`: the other Owner
-    devices with an open event stream; 0 → the raising device says nobody can see it now and
+    devices with an open event stream — an app older than the approval modal counts too, and
+    only lists the card; 0 → the raising device says nobody can see it now and
     offers the bootstrap secret; a device with 3 cards waiting is refused `429`); another
     Owner device answers it at `POST
     /api/v1/auth/confirmations/{id}/answer` `{approve}` (the raising device's own answer is

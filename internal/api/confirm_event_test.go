@@ -67,6 +67,18 @@ func nextConfirmation(ch <-chan map[string]any, wait time.Duration) map[string]a
 	}
 }
 
+// confirmationOf waits for the next auth_confirmation event about card id (others skipped).
+func confirmationOf(ch <-chan map[string]any, id string, wait time.Duration) map[string]any {
+	end := time.Now().Add(wait)
+	for time.Now().Before(end) {
+		p := nextConfirmation(ch, time.Until(end))
+		if p == nil || p["id"] == id {
+			return p
+		}
+	}
+	return nil
+}
+
 func waitOwnersOnline(t *testing.T, srv func() int, want int) {
 	t.Helper()
 	for i := 0; i < 200 && srv() != want; i++ {
@@ -82,7 +94,7 @@ func TestConfirmationEventReachesOwnersOnly(t *testing.T) {
 	owner2 := pairDevice(t, e, h, owner, "owner", secret)
 	phone := pairDevice(t, e, h, owner, "device", secret)
 	srv := httptest.NewServer(h)
-	defer srv.Close()
+	t.Cleanup(srv.Close) // (after the streams' own cleanups: Close waits for open streams)
 
 	raise := func() (int, map[string]any) {
 		return doReq(t, h, "POST", "/api/v1/auth/confirmations", owner,
@@ -139,7 +151,7 @@ func TestConfirmationEventOnUse(t *testing.T) {
 	owner := claimOwner(t, e, h, secret)
 	owner2 := pairDevice(t, e, h, owner, "owner", secret)
 	srv := httptest.NewServer(h)
-	defer srv.Close()
+	t.Cleanup(srv.Close) // (after the streams' own cleanups: Close waits for open streams)
 	events := streamEvents(t, srv, owner2)
 	_, out := doReq(t, h, "POST", "/api/v1/auth/confirmations", owner,
 		fmt.Sprintf(`{"purpose":"t","method":"POST","path":"/api/v1/restore","body_sha256":%q}`, sha("{}")), nil)
@@ -190,5 +202,99 @@ func TestConfirmationListAndCap(t *testing.T) {
 	}
 	if got := list("?status=pending"); len(got) != 3 {
 		t.Errorf("?status=pending: %d cards, want 3", len(got))
+	}
+}
+
+// A device that loses its power takes its waiting cards with it, and the other Owners'
+// streams hear each one end (their modals close); a device promoted while its stream is open
+// gets the Owner events from then on and counts as an approver.
+func TestConfirmationEventsFollowDevicePower(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, "")
+	owner := claimOwner(t, e, h, secret)
+	owner2 := pairDevice(t, e, h, owner, "owner", secret)
+	phone := pairDevice(t, e, h, owner, "device", secret)
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close) // (after the streams' own cleanups: Close waits for open streams)
+	ownerEvents := streamEvents(t, srv, owner)
+	phoneEvents := streamEvents(t, srv, phone)
+	o2, phoneID := deviceIDOf(t, h, owner2), deviceIDOf(t, h, phone)
+	waitOwnersOnline(t, func() int { return e.Hub().OwnerDevicesOnline(o2) }, 1)
+
+	raise := func(tok string) string {
+		code, out := doReq(t, h, "POST", "/api/v1/auth/confirmations", tok,
+			`{"purpose":"p","method":"POST","path":"/api/v1/server/restart"}`, nil)
+		if code != 201 {
+			t.Fatalf("raise: %d %v", code, out)
+		}
+		return out["confirmation_id"].(string)
+	}
+	id := raise(owner2)
+	nextConfirmation(ownerEvents, 5*time.Second)
+	path := "/api/v1/auth/devices/" + o2 + "/revoke"
+	tok := secretToken(t, h, secret, "POST", path, "")
+	if code, out := doReq(t, h, "POST", path, owner, "", map[string]string{"X-Switchboard-Confirm": tok}); code != 200 {
+		t.Fatalf("revoke: %d %v", code, out)
+	}
+	if p := confirmationOf(ownerEvents, id, 5*time.Second); p == nil || p["status"] != "denied" {
+		t.Fatalf("revoked device's card: %v, want denied", p)
+	}
+
+	if n := e.Hub().OwnerDevicesOnline(""); n != 1 {
+		t.Fatalf("owners online before the promotion: %d, want 1", n)
+	}
+	body := `{"scope":"owner"}`
+	ppath := "/api/v1/auth/devices/" + phoneID
+	tok = secretToken(t, h, secret, "PATCH", ppath, body)
+	if code, out := doReq(t, h, "PATCH", ppath, owner, body, map[string]string{"X-Switchboard-Confirm": tok}); code != 200 {
+		t.Fatalf("promote: %d %v", code, out)
+	}
+	if n := e.Hub().OwnerDevicesOnline(deviceIDOf(t, h, owner)); n != 1 {
+		t.Errorf("approvers online after the promotion: %d, want 1 (the promoted phone's open stream)", n)
+	}
+	id = raise(owner)
+	if p := confirmationOf(phoneEvents, id, 5*time.Second); p == nil {
+		t.Errorf("the promoted phone's open stream: %v, want the card's event", p)
+	}
+}
+
+// Ten parallel raises leave exactly three cards waiting (the cap is one locked step), and the
+// pending list isn't cut by the history's 100 rows.
+func TestConfirmationCapIsAtomicAndPendingListIsWhole(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, "")
+	owner := claimOwner(t, e, h, secret)
+	dev := deviceIDOf(t, h, owner)
+	codes := make(chan int, 10)
+	for i := 0; i < 10; i++ {
+		go func() {
+			req := httptest.NewRequest("POST", "/api/v1/auth/confirmations", strings.NewReader(`{"purpose":"p","method":"POST","path":"/api/v1/server/restart"}`))
+			req.Header.Set("Authorization", "Bearer "+owner)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			codes <- rec.Code
+		}()
+	}
+	made := 0
+	for i := 0; i < 10; i++ {
+		if <-codes == 201 {
+			made++
+		}
+	}
+	if made != 3 {
+		t.Errorf("parallel raises made %d cards, want 3", made)
+	}
+	time.Sleep(2 * time.Millisecond)
+	for i := 0; i < 101; i++ {
+		if _, err := e.Store().CreateAuthConfirmation(fmt.Sprintf("cf_h%03d", i), dev, "old", "POST", "/x", "", -time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := httptest.NewRequest("GET", "/api/v1/auth/confirmations?status=pending", nil)
+	req.Header.Set("Authorization", "Bearer "+owner)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var cs []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &cs); err != nil || len(cs) != 3 {
+		t.Errorf("?status=pending under 101 newer expired rows: %d cards (%v), want 3", len(cs), err)
 	}
 }

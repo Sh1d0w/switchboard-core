@@ -783,6 +783,20 @@ func (h *Hub) OwnerDevicesOnline(except string) int {
 	return len(seen)
 }
 
+// SetDeviceOwner marks a device's open connections as an Owner's (promoted) or not.
+func (h *Hub) SetDeviceOwner(device string, owner bool) {
+	if device == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for s := range h.subs {
+		if s.device == device {
+			s.owner = owner
+		}
+	}
+}
+
 // CloseDevice closes the connections of one device (revoking it) and tells each of them its
 // token is gone, so a client sees the stream end and re-pairs rather than hang.
 func (h *Hub) CloseDevice(device string) {

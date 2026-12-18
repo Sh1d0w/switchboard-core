@@ -460,11 +460,52 @@ func (s *Store) CreateAuthConfirmation(id, deviceID, purpose, method, path, body
 	return s.AuthConfirmation(id)
 }
 
-// PendingAuthConfirmations counts a device's cards still waiting for an answer.
-func (s *Store) PendingAuthConfirmations(deviceID string) (int, error) {
+// ErrTooManyPending: the device already has the most cards it may have waiting.
+var ErrTooManyPending = errors.New("too many pending confirmations")
+
+// RaiseAuthConfirmation is CreateAuthConfirmation for a device that may have at most max cards
+// waiting: the count and the insert are one locked step, so requests at once can't pass it.
+func (s *Store) RaiseAuthConfirmation(id, deviceID, purpose, method, path, bodySHA256 string, ttl time.Duration, max int) (*AuthConfirmation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM auth_confirmations WHERE device_id=? AND status='pending' AND expires_at>?`, deviceID, now()).Scan(&n)
-	return n, err
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM auth_confirmations WHERE device_id=? AND status='pending' AND expires_at>?`, deviceID, now()).Scan(&n); err != nil {
+		return nil, err
+	}
+	if n >= max {
+		return nil, ErrTooManyPending
+	}
+	if _, err := tx.Exec(`INSERT INTO auth_confirmations(id,device_id,purpose,method,path,body_sha256,status,expires_at,created)
+		VALUES(?,?,?,?,?,?,'pending',?,?)`, id, deviceID, purpose, method, path, bodySHA256, now()+ttl.Milliseconds(), now()); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.AuthConfirmation(id)
+}
+
+// PendingAuthConfirmationIDs are the ids of a device's cards still waiting for an answer.
+func (s *Store) PendingAuthConfirmationIDs(deviceID string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT id FROM auth_confirmations WHERE device_id=? AND status='pending' AND expires_at>?`, deviceID, now())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // AuthConfirmation is one confirmation by id.
@@ -480,9 +521,16 @@ func (s *Store) AuthConfirmation(id string) (*AuthConfirmation, error) {
 }
 
 // AuthConfirmations lists confirmations, newest first (the requester's own and the open ones).
-func (s *Store) AuthConfirmations() ([]AuthConfirmation, error) {
-	rows, err := s.db.Query(`SELECT id,device_id,purpose,method,path,body_sha256,status,expires_at,answered_by,answered_at,created
-		FROM auth_confirmations ORDER BY created DESC LIMIT 100`)
+// live: only the pending ones not yet expired, all of them (capped per device, never cut by
+// the history's limit).
+func (s *Store) AuthConfirmations(live bool) ([]AuthConfirmation, error) {
+	q, args := `SELECT id,device_id,purpose,method,path,body_sha256,status,expires_at,answered_by,answered_at,created
+		FROM auth_confirmations ORDER BY created DESC LIMIT 100`, []any{}
+	if live {
+		q, args = `SELECT id,device_id,purpose,method,path,body_sha256,status,expires_at,answered_by,answered_at,created
+		FROM auth_confirmations WHERE status='pending' AND expires_at>=? ORDER BY created DESC`, []any{now()}
+	}
+	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
