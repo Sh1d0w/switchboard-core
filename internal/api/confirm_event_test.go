@@ -203,6 +203,9 @@ func TestConfirmationListAndCap(t *testing.T) {
 	if got := list("?status=pending"); len(got) != 3 {
 		t.Errorf("?status=pending: %d cards, want 3", len(got))
 	}
+	if got := list("?status=expired"); len(got) != 1 || got[0]["id"] != "cf_old" || got[0]["status"] != "expired" {
+		t.Errorf("?status=expired: %v, want cf_old alone", got)
+	}
 }
 
 // A device that loses its power takes its waiting cards with it, and the other Owners'
@@ -239,10 +242,23 @@ func TestConfirmationEventsFollowDevicePower(t *testing.T) {
 		t.Fatalf("revoked device's card: %v, want denied", p)
 	}
 
+	owner3 := pairDevice(t, e, h, owner, "owner", secret)
+	id = raise(owner3)
+	confirmationOf(ownerEvents, id, 5*time.Second) // (past the pairing's own "used")
+	body := `{"scope":"device"}`
+	dpath := "/api/v1/auth/devices/" + deviceIDOf(t, h, owner3)
+	tok = secretToken(t, h, secret, "PATCH", dpath, body)
+	if code, out := doReq(t, h, "PATCH", dpath, owner, body, map[string]string{"X-Switchboard-Confirm": tok}); code != 200 {
+		t.Fatalf("demote: %d %v", code, out)
+	}
+	if p := confirmationOf(ownerEvents, id, 5*time.Second); p == nil || p["status"] != "denied" {
+		t.Fatalf("demoted device's card: %v, want denied", p)
+	}
+
 	if n := e.Hub().OwnerDevicesOnline(""); n != 1 {
 		t.Fatalf("owners online before the promotion: %d, want 1", n)
 	}
-	body := `{"scope":"owner"}`
+	body = `{"scope":"owner"}`
 	ppath := "/api/v1/auth/devices/" + phoneID
 	tok = secretToken(t, h, secret, "PATCH", ppath, body)
 	if code, out := doReq(t, h, "PATCH", ppath, owner, body, map[string]string{"X-Switchboard-Confirm": tok}); code != 200 {
@@ -296,5 +312,12 @@ func TestConfirmationCapIsAtomicAndPendingListIsWhole(t *testing.T) {
 	var cs []map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &cs); err != nil || len(cs) != 3 {
 		t.Errorf("?status=pending under 101 newer expired rows: %d cards (%v), want 3", len(cs), err)
+	}
+	req = httptest.NewRequest("GET", "/api/v1/auth/confirmations?status=expired", nil)
+	req.Header.Set("Authorization", "Bearer "+owner)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if err := json.Unmarshal(rec.Body.Bytes(), &cs); err != nil || len(cs) != 100 {
+		t.Errorf("?status=expired under 3 newer pending rows: %d cards (%v), want the latest 100", len(cs), err)
 	}
 }

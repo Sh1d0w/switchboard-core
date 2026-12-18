@@ -415,6 +415,12 @@ func (e *Engine) lock(key string) *sync.Mutex {
 	return m.(*sync.Mutex)
 }
 
+// ConfirmationChanged tells the Owner devices' streams a confirmation card changed (the id and
+// status only: they read the card itself).
+func (e *Engine) ConfirmationChanged(id, status string) {
+	e.Emit("", "", "auth_confirmation", map[string]string{"id": id, "status": status}, true)
+}
+
 // Emit records an event (unless ephemeral) and fans it out to subscribers.
 // Secret values of the project are masked before anything is stored or sent.
 func (e *Engine) Emit(projectID, threadID, typ string, payload any, ephemeral bool) *store.Event {
@@ -782,8 +788,9 @@ func (h *Hub) OwnerDevicesOnline(except string) int {
 	return len(seen)
 }
 
-// SetDeviceOwner marks a device's open connections as an Owner's (promoted) or not.
-func (h *Hub) SetDeviceOwner(device string, owner bool) {
+// MarkDeviceOwner marks a promoted device's open connections as an Owner's (a demoted device's
+// are closed instead: CloseDeviceDemoted).
+func (h *Hub) MarkDeviceOwner(device string) {
 	if device == "" {
 		return
 	}
@@ -791,7 +798,7 @@ func (h *Hub) SetDeviceOwner(device string, owner bool) {
 	defer h.mu.Unlock()
 	for s := range h.subs {
 		if s.device == device {
-			s.owner = owner
+			s.owner = true
 		}
 	}
 }

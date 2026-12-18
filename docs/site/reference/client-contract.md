@@ -297,7 +297,8 @@ Getting a token, and what a client does with the answers:
     {"confirmation_id", "expires_at", "approvers_online"}` (`approvers_online`: the other Owner
     devices with an open event stream — an app older than the approval modal counts too, and
     only lists the card; 0 → the raising device says nobody can see it now and
-    offers the bootstrap secret; a device with 3 cards waiting is refused `429`); another
+    offers the bootstrap secret; a device with 3 cards waiting is refused `429`; a request
+    with no paired device `403 pair_required`); another
     Owner device answers it at `POST
     /api/v1/auth/confirmations/{id}/answer` `{approve}` (the raising device's own answer is
     refused). While it waits, the requesting device **polls `GET
@@ -314,7 +315,8 @@ Getting a token, and what a client does with the answers:
   `approved`, `denied`, `cancelled`, `used`) is an ephemeral global `auth_confirmation` event
   `{id, status}`, sent only to Owner devices' streams (never a Device-scope device's, never an
   unpaired one's). It is only a wake-up: a client reads `GET /api/v1/auth/confirmations`
-  (`?status=pending` lists only the waiting ones; a past-due card is listed `expired`) on the
+  (the latest 100 cards; `?status=` filters before that cut: `pending` lists every waiting
+  one, `expired` the past-due ones, which the list shows as `expired`) on the
   stream's `ready`, on each event, and every 30 s while it is an Owner, and shows each pending
   card it didn't raise (`device_id` ≠ its own) as a modal: method and path first, the
   requester's `purpose` labelled as its claim, and a countdown to `expires_at` on the server's

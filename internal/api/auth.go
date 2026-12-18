@@ -237,9 +237,7 @@ func (a *API) consumeConfirm(w http.ResponseWriter, r *http.Request, hash hashFu
 
 // emitConfirmation tells the Owner devices' streams a card changed (ids only: they read the
 // list), so another Owner's approval modal opens, or closes, at once.
-func (a *API) emitConfirmation(id, status string) {
-	a.e.Emit("", "", "auth_confirmation", map[string]string{"id": id, "status": status}, true)
-}
+func (a *API) emitConfirmation(id, status string) { a.e.ConfirmationChanged(id, status) }
 
 // confirmTarget is the request's canonical target, as it came on the wire: its escaped path
 // (r.URL.EscapedPath — a %3F or %2F in a segment stays escaped, so it can't read as a query
@@ -888,13 +886,8 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		// approvals would still run requests it never saw
 		// (old is what the confirmation was decided on: a device changed in between — promoted
 		// while this demotion was on its way — is a conflict, not a change without one)
-		var ending []string // (its waiting cards end with its power: other Owners' modals close)
-		if demoted || approveLost {
-			if ending, err = a.st.PendingAuthConfirmationIDs(id); err != nil {
-				return err
-			}
-		}
-		d, err := a.st.UpdateAuthDevice(id, old, req.Name, req.Scope, req.Caps, demoted || approveLost)
+		// (its waiting cards end with its power: other Owners' modals close)
+		d, ending, err := a.st.UpdateAuthDevice(id, old, req.Name, req.Scope, req.Caps, demoted || approveLost)
 		if errors.Is(err, store.ErrLastOwner) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "last_owner", "detail": "this is the server's last Owner device: pair or promote another Owner first"})
 			return nil
@@ -914,10 +907,10 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 			a.e.OperatorHub().CloseDeviceDemoted(id)
 		}
 		if !old.IsOwner() && d.IsOwner() {
-			a.e.Hub().SetDeviceOwner(id, true) // (its open streams get Owner events, and it counts as an approver)
+			a.e.Hub().MarkDeviceOwner(id) // (its open streams get Owner events, and it counts as an approver)
 		}
 		for _, cid := range ending {
-			a.emitConfirmation(cid, "denied")
+			a.e.ConfirmationChanged(cid, "denied")
 		}
 		a.st.LogAuthAudit(deviceID(r), "device_update", id, "ok", clientIP(r))
 		writeJSON(w, 200, d)
@@ -942,17 +935,6 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		lastOwner := func() {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "last_owner", "detail": "this is the server's last Owner device: pair or promote another Owner first (or use `swbctl auth recover` on the server)"})
 		}
-		ending, err := a.st.PendingAuthConfirmationIDs(id) // (end with the device: other Owners' modals close)
-		if err != nil {
-			return err
-		}
-		defer func() {
-			if a.revoked(id) {
-				for _, cid := range ending {
-					a.emitConfirmation(cid, "denied")
-				}
-			}
-		}()
 		if id == me.ID {
 			// signing out: the device ends its own token (and what it left behind)
 			if err := a.e.Auth().RevokeDevice(id, clientIP(r), true); err != nil {
@@ -1002,12 +984,6 @@ func (a *API) deviceAdminRoutes(h func(string, func(http.ResponseWriter, *http.R
 		writeJSON(w, 200, nonNil(entries))
 		return nil
 	})
-}
-
-// revoked says whether the device's record is revoked now.
-func (a *API) revoked(id string) bool {
-	d, err := a.st.AuthDevice(id)
-	return err == nil && d.RevokedAt != 0
 }
 
 // deviceID is the requesting device's id ("" for a request the middleware didn't pair).
@@ -1094,24 +1070,15 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 		return nil
 	})
 	a.scoped(h, "GET /api/v1/auth/confirmations", "owner", false, func(w http.ResponseWriter, r *http.Request) error {
-		cs, err := a.st.AuthConfirmations(r.URL.Query().Get("status") == "pending")
+		cs, err := a.st.AuthConfirmations(r.URL.Query().Get("status"))
 		if err != nil {
 			return err
 		}
 		now := time.Now().UnixMilli()
 		for i := range cs {
-			if cs[i].Status == "pending" && cs[i].ExpiresAt < now {
+			if cs[i].Status == "pending" && cs[i].ExpiresAt <= now {
 				cs[i].Status = "expired" // (as the single card's route: the store marks it lazily)
 			}
-		}
-		if st := r.URL.Query().Get("status"); st != "" {
-			kept := cs[:0]
-			for _, c := range cs {
-				if c.Status == st {
-					kept = append(kept, c)
-				}
-			}
-			cs = kept
 		}
 		writeJSON(w, 200, nonNil(cs))
 		return nil
@@ -1138,6 +1105,12 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 		}
 		if err := decode(r, &req); err != nil {
 			return err
+		}
+		if deviceID(r) == "" {
+			// (a card is answered on another device than the one that raised it, and its cap is
+			// per device: a request with no device has neither)
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "pair_required"})
+			return nil
 		}
 		id := store.NewID("cf")
 		c, err := a.st.RaiseAuthConfirmation(id, deviceID(r), strings.TrimSpace(req.Purpose), strings.ToUpper(req.Method), CanonicalTarget(strings.TrimSpace(req.Path)), strings.TrimSpace(req.BodySHA256), 10*time.Minute, maxPendingConfirmations)
