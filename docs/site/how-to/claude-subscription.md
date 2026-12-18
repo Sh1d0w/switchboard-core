@@ -14,9 +14,9 @@ usage records. Claude Code is only the model; it gets none of its own tools.
 
 :::warning Anthropic's terms may not allow this use
 
-A Pro or Max plan is a consumer plan, under Anthropic's
-[Consumer Terms](https://www.anthropic.com/legal/consumer-terms). Anthropic's
-[Claude Code legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) says that signing in with a plan "is
+A Pro or Max plan is a consumer plan, under Anthropic's Consumer Terms of Service. Anthropic's
+[Claude Code legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) (which links those terms) says that
+signing in with a plan "is
 designed to support ordinary use of Claude Code and other native Anthropic applications";
 that third-party developers may not "route requests through Free, Pro, Max, or Ultra plan
 credentials on behalf of their users" or "collect, store, or intermediate Claude.ai
@@ -60,7 +60,10 @@ project's default or its agent model as you would any other.
 ## How it works
 
 - **The token stays on the server.** It's stored encrypted like an API key and sent only to
-  `https://api.anthropic.com` (a subscription's address can't be changed). Claude Code in a
+  `https://api.anthropic.com` (a subscription's address can't be changed). Backups carry it
+  encrypted, as they do API keys: only the exported vault key opens it. A restore that
+  discards the stored credentials leaves the subscription without a token: its chats then
+  stop with "the Claude subscription has no token" until you use **Replace token**. Claude Code in a
   container is signed in with a placeholder; its requests go to the chat's gateway, which puts
   your token in the placeholder's place, records the usage and checks each request as it does
   for an API key.
@@ -130,7 +133,9 @@ Everything above was measured in the design spike, with the pinned Claude Code a
 runner against a local mock of Anthropic's API, never with a real token
 (`SB_CLAUDE_E2E=1 go test ./internal/claudecode -run TestPinnedBinaryOffline` repeats the
 binary's part; it isn't in CI). Not yet confirmed: that Anthropic accepts the token from your server's address, the
-exact errors at a plan's limits, and the model list and context sizes for each plan.
+exact errors at a plan's limits, the model list and context sizes for each plan, and the
+token's exact form (Switchboard takes `sk-ant-oat01-` followed by letters, digits, `-` and `_`
+only, the characters such tokens are made of).
 
 ## Moving the pin
 

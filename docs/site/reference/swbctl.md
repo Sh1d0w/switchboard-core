@@ -365,7 +365,8 @@ This adds a provider and lists its models right away. It calls `POST /api/v1/pro
   or `claude-subscription`. OpenRouter's address is fixed, its key is checked first, and it
   starts with no models: choose them with `provider enable` (or in the app). A
   `claude-subscription`'s address is fixed too, and its key is the token `claude setup-token`
-  prints (see [Use your Claude subscription](../how-to/claude-subscription.md)).
+  prints. Read [its warning](../how-to/claude-subscription.md) first: Anthropic's terms may
+  not allow a plan's token to be stored and used this way.
 - An OpenAI-compatible endpoint needs a base URL. A vendor kind fills in the vendor's own URL when
   you leave it out, and needs a key.
 - **The key never needs to be on the command line.** On a terminal, swbctl asks for it without
