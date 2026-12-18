@@ -103,8 +103,9 @@ turns the screen (a game in landscape), the picture turns with it, upright, usua
 | No adb use for 5 minutes while the chat isn't working (Settings → Docker & devices: **Stop an idle device after**), or 20 minutes during a turn | stops | kept |
 | You stop the chat, or its container stops (idle) | stops with it, at once | kept |
 | The chat restarts on a new image | keeps running | kept |
-| The chat is archived | stops | freed with the workspace |
+| The chat is archived | stops | freed once the chat is finished (10 minutes idle), or at once with **Tidy now** or a low disk |
 | The chat is done or deleted | stops | freed |
+| Stopped for a day while the chat is idle | n/a | freed (the agent is told; the next start is a fresh device) |
 | The project's switch is turned off | stops ("Android devices were turned off for this project", where your own **Stop** reads "you stopped it"); the agent is told, and its device tools go (a machine that was away then stops it as soon as it's back) | kept until the chat is done |
 | The emulator crashes or runs out of its memory | `failed`, with the reason; the agent starts it again | kept |
 | The machine is removed | stops | freed |

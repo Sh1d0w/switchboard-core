@@ -1023,8 +1023,9 @@ The token is shown this once; the server keeps only its hash. Run the install co
 - `projects[].parts`: `repos` (mirrors), `upstream`, `cache` (package caches), `build` (image build files), `other` (memory, skills). `chats_here` counts the project's chats on this machine: `running`, `held` (finished or not, still holding a workspace) and `freed`; `last_active` is the newest of them (empty when none).
 - `chats[].state` is `running`, `idle`, `done`, `archived`, `deleted` (a folder whose chat is gone: the next sweep removes it), or `unknown`. `parts`: `work`, `scratch_cache` (motion and recording caches and stills: made again when needed), `renders` (videos and recordings in `/work/.scratch`: listed, never cleaned), `home`.
 - Each `clean`, `clean_cache` is `{ok, note}` (what the clean-up costs later) or `{ok: false, why_not}`.
-- `totals.reclaimable` is what the offered clean-ups would free together, but for what chats start from (current images, package caches: offered item by item, not counted), plus the chats' stopped disks Tidy frees.
-- `totals.tidy` (additive) is about what `tidy` frees now: earlier images, the build cache, copies no chat needs (on machines), chat folders whose chat is gone, and the stopped Docker, browser and device disks of done and archived chats and of idle chats stopped for a day. Clients show it, when present, as what Tidy frees.
+- `totals.reclaimable` is what the offered clean-ups would free together, but for what chats start from (the current images of projects used there, package caches: offered item by item, not counted), plus every chat's stopped disk (each offered: **Free disk**).
+- `build_cache.stale` (additive, omitted when 0) is the part of the build cache unused for a day: what `tidy` prunes of it.
+- `totals.tidy` (additive) is about what `tidy` frees now: earlier images and the images of projects no chat needs there, the build cache unused for a day, copies no chat needs (on machines), chat folders whose chat is gone, and the stopped Docker, browser and device disks of done and archived chats and of idle chats stopped for a day. Clients show it, when present, as what Tidy frees.
 
 It answers `503` `{"error"}` when the machine can't be measured now (offline, restarting), and `409` `{"error": "update this machine …"}` when the machine runs a Switchboard from before storage reports.
 
@@ -1037,7 +1038,7 @@ It answers `503` `{"error"}` when the machine can't be measured now (offline, re
 | `project_cache` | project id | the project's package cache there |
 | `chat_cache` | chat id | the chat's motion and recording caches and stills (videos, recordings and compositions stay); refused while it runs |
 | `build_cache` | — | Switchboard's own Docker build cache there |
-| `tidy` | — | the regular tidy-up, now: chats and projects the machine no longer needs, earlier images, oversized package caches, the build cache, the stopped disks of done and archived chats and of idle chats stopped for a day, chat folders whose chat is gone; never the current images, the shared registry or package caches under their cap |
+| `tidy` | — | the regular tidy-up, now: chats and projects the machine no longer needs, earlier images, oversized package caches, the build cache, the stopped disks of done and archived chats and of idle chats stopped for a day, chat folders whose chat is gone; never the current images of projects used there, the shared registry or package caches under their cap |
 | `resource_disk` | `<chat>/<kind>` | a chat's Docker VM disk (its images, containers, volumes); refused while it runs |
 | `resource_shared` | the item's `id` | the machine's VM image; refused while a VM uses it (built again on next use) |
 

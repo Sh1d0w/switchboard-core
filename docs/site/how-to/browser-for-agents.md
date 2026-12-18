@@ -106,7 +106,7 @@ run through Switchboard's process, though, and are closed; the chat gets a line,
 note, and it connects again. A connection it makes while Switchboard restarts waits for it (up
 to 20 s) instead of failing.
 
-Its profile (sign-ins, site data) is kept while the chat lives; **Free disk** removes it.
+Its profile (sign-ins, site data) is kept while the chat lives, until it sits stopped for a day while the chat is idle (the agent is told; the next browser starts fresh); **Free disk** removes it, and **Tidy now** or a low disk removes a done or archived chat's.
 
 ## Limits
 

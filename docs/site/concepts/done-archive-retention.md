@@ -212,15 +212,16 @@ chat's container on the server that stopped by itself is removed when Switchboar
 A chat's Docker, browser and Android device each keep a disk while stopped, so the next start
 is quick. Switchboard frees them (the workspace always stays):
 
-- a done or archived chat's, once it is finished (10 minutes after archiving, its workspace
-  checked), at the next sweep;
+- a done or archived chat's, once it is finished (marked done, or 10 minutes after
+  archiving), at the next sweep;
 - an idle chat's, once stopped for a day; its agent is told with its next tool result;
 - any of these at once with **Tidy now** in the machine's Storage tab, or when the machine is
   low on disk (an archived chat's too, unfinished or not).
 
-Never a running one, a chat mid-turn or starting, nor what chats start from: base and project
-images, the shared registry and layer cache (private images included), package caches, the
-machines' VM, browser and Android images. A chat folder whose chat is gone (a delete cut
+Never a running one, a chat mid-turn or starting, one an archived chat's consult still works
+in, nor what chats start from: the base image and the current images of projects used there,
+the shared registry and layer cache (private images included), package caches under their
+cap, the machines' VM, browser and Android images. A chat folder whose chat is gone (a delete cut
 short) is removed at the next sweep once it is an hour old; the Storage tab shows it as
 **deleted** until then.
 
