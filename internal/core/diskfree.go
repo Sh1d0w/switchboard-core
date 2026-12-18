@@ -73,7 +73,7 @@ func (e *Engine) freeStoppedDisks(machineID string, sweep bool) []Resource {
 		err := e.FreeResource(ctx, r.ThreadID, r.Kind)
 		cancel()
 		l.Unlock()
-		if errors.Is(err, ErrNoResource) { // (freed meanwhile: a finished chat's reclaim)
+		if errors.Is(err, ErrNoResource) || errors.Is(err, ErrResourceRunning) { // (freed or started meanwhile)
 			continue
 		}
 		if err != nil {
