@@ -118,4 +118,11 @@ func TestProviderKeyExpiry(t *testing.T) {
 			t.Errorf("an API key ends: %+v", p)
 		}
 	}
+	// no token, nothing that runs out
+	if err := st.SetProviderKey(sub.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := st.Provider(sub.ID); p.HasKey || p.Expires != 0 {
+		t.Errorf("without a token: %+v", p)
+	}
 }

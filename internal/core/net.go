@@ -649,6 +649,10 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
+		if pv.APIKey == "" { // (a hand edit: never a bare "Bearer " in the placeholder's place)
+			http.Error(w, "the Claude subscription has no token: replace it in Settings → Models", http.StatusBadGateway)
+			return
+		}
 	}
 	target, err := url.Parse(pv.BaseURL)
 	if err != nil {

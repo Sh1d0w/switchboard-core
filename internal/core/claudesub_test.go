@@ -120,6 +120,14 @@ func TestClaudeSubGateway(t *testing.T) {
 	if rec := send("POST", "/v1/messages", `{"model":"claude-sonnet-5-5","tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[]}`, claude); rec.Code != http.StatusBadRequest {
 		t.Errorf("server tool on no network: %d", rec.Code)
 	}
+	// a subscription whose token is gone (a hand edit) sends nothing, never a bare bearer
+	m, _ := e.st.Model(th.ModelID)
+	if err := e.st.SetProviderKey(m.ProviderID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if rec := send("POST", "/v1/messages", `{"model":"claude-sonnet-5-5","messages":[]}`, claude); rec.Code != http.StatusBadGateway || got != nil {
+		t.Errorf("no token: %d, sent %v", rec.Code, got != nil)
+	}
 }
 
 // A subscription chat runs on OpenCode's Claude Agent provider through the gateway, with Claude
@@ -182,7 +190,11 @@ func TestClaudeSubChatConfig(t *testing.T) {
 	if _, _, err := NormalizeProvider(KindClaudeSub, "https://proxy.example/v1", "sk-ant-oat01-x"); err == nil {
 		t.Error("a subscription's token would go to another address")
 	}
-	for _, bad := range []string{"", "sk-ant-oat01-", "sk-ant-oat01-a b", "sk-ant-oat01-x\n", claudePlaceholder} {
+	if err := CheckClaudeToken("sk-ant-oat01-" + strings.Repeat("Ab9_-", 19) + "AA"); err != nil {
+		t.Errorf("a token of the setup-token's form: %v", err)
+	}
+	for _, bad := range []string{"", "sk-ant-oat01-", "sk-ant-oat01-a b", "sk-ant-oat01-x\n", claudePlaceholder,
+		"sk-ant-oat01-x\x00", "sk-ant-oat01-x\u00e9", "sk-ant-oat01-a/b+c=", "sk-ant-oat01-x\"", "sk-ant-oat01-" + strings.Repeat("a", 1024)} {
 		if CheckClaudeToken(bad) == nil {
 			t.Errorf("token %q taken", bad)
 		}

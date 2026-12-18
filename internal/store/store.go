@@ -571,7 +571,7 @@ type Provider struct {
 var keyLife = map[string]int64{"claude-subscription": 365 * 24 * 60 * 60 * 1000}
 
 func (p *Provider) setExpires() {
-	if life := keyLife[p.Kind]; life > 0 && p.KeySet > 0 {
+	if life := keyLife[p.Kind]; life > 0 && p.KeySet > 0 && p.APIKey != "" { // (no key: nothing runs out)
 		p.Expires = p.KeySet + life
 	}
 }

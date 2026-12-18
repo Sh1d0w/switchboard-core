@@ -61,13 +61,23 @@ func claudeSubAuth(h http.Header, token string) {
 }
 
 // CheckClaudeToken: key is a token `claude setup-token` printed (by its form: Switchboard makes
-// no call with it to check, as its only calls go through Claude Code).
+// no call with it to check, as its only calls go through Claude Code): the prefix, then
+// base64url characters only (what it is made of; anything else is a paste gone wrong, and
+// would go out in a header).
 func CheckClaudeToken(key string) error {
-	if !strings.HasPrefix(key, claudeTokenPrefix) || len(key) <= len(claudeTokenPrefix) || strings.ContainsAny(key, " \t\r\n") || key == claudePlaceholder {
+	rest, ok := strings.CutPrefix(key, claudeTokenPrefix)
+	if !ok || rest == "" || len(key) > maxClaudeToken || strings.Trim(rest, tokenAlphabet) != "" || key == claudePlaceholder {
 		return fmt.Errorf("a Claude subscription takes the token `claude setup-token` prints (it starts %s)", claudeTokenPrefix)
 	}
 	return nil
 }
+
+// tokenAlphabet is what a setup-token is made of after its prefix (base64url); maxClaudeToken
+// bounds one (they are about 108 characters).
+const (
+	tokenAlphabet  = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	maxClaudeToken = 1024
+)
 
 // notAClaudeToken refuses a Claude setup-token as another kind's key: it signs in as the
 // user's Claude account, and goes to Anthropic only, through Claude Code.
